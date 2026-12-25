@@ -1,7 +1,11 @@
-// A test of the runtime writes a shared object (sharedobjects.maxon) to a directory of its own. It is compiled without the library, of
-// which the writer takes two members: they stand here. A test that names this file names the one below too.
+// A test of the runtime writes a shared object (sharedobjects.maxon), or on macOS a dynamic library (dylibs.maxon), to a directory of its
+// own. It is compiled without the library, of which the writers take two members: they stand here. A test that names this file names those
+// below too.
 // with: sharedobjects
+// with: dylibs
+// with: arm64_callees
 // with: recorded_c
+// with: library_code
 
 export enum NameSearchError implements Error
 	notFound
@@ -31,7 +35,7 @@ export extension Array where Element implements Equatable
 	end 'findFirst'
 end 'Array'
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	// writtenDirectory is the path of the directory of temporary files that this process has by a name.
 	export function writtenDirectory(name String) returns String
 		var refused = 0 as Count
@@ -50,16 +54,28 @@ end 'Array'
 	end 'imageWritten'
 #endif
 
-#if os(Linux)
-	// The name that a shared object of the writer's gives itself, by which a foreign type names it.
-	export let writtenLibraryName = "libmx-recorded.so"
+#if os(Linux) or os(macOS)
+	// The name that a library of the writer's gives itself, by which a foreign type names it.
+	#if os(Linux)
+		export let writtenLibraryName = "libmx-recorded.so"
 
-	// libraryWritten makes the directory of a name with libraryOfC in it, and gives its path, which libraryRemoved takes back with the
+		function recordedImage() returns ByteArray
+			return libraryOfC()
+		end 'recordedImage'
+	#else
+		export let writtenLibraryName = "libmx-recorded.dylib"
+
+		function recordedImage() returns ByteArray
+			return dylibOfC()
+		end 'recordedImage'
+	#endif
+
+	// libraryWritten makes the directory of a name with the library of the functions of recorded_c in it, and gives its path, which libraryRemoved takes back with the
 	// one file that the test made in it beside, by the name of extra.
 	export function libraryWritten(name String) returns String
 		let directory = writtenDirectory(name)
 		if not osCreateDirectory(directory) then panic("no directory to work in")
-		imageWritten("{directory}/{writtenLibraryName}", image: libraryOfC())
+		imageWritten("{directory}/{writtenLibraryName}", image: recordedImage())
 		return directory
 	end 'libraryWritten'
 

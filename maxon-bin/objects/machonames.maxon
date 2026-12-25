@@ -22,6 +22,11 @@ let lcLoadWeakDylib = 0x80000018 as Count
 
 let lcReexportDylib = 0x8000001F as Count
 
+let lcLoadUpwardDylib = 0x80000023 as Count
+
+// Its path is a name that stands where a command that loads a dylib keeps the dylib's.
+let lcRpath = 0x8000001C as Count
+
 let lcDyldInfo = 0x22 as Count
 
 let lcDyldInfoOnly = 0x80000022 as Count
@@ -195,14 +200,19 @@ function machoImage(file ByteArray, image target.FileSpan, mutates budget NameBu
 	var ownName = Option.none as Option with String
 	var reexports = ast.StringList.create(0)
 	var needs = ast.StringList.create(0)
+	var loads = ImageLoads.none()
 	for command in commands 'commands'
 		if command.kind == lcIdDylib 'own'
 			ownName = Option.some(try machoDylibName(file, command: command, budget: budget))
 		end 'own' else if command.kind == lcReexportDylib 'reexport'
 			reexports.push(try machoDylibName(file, command: command, budget: budget))
 		end 'reexport' else if command.kind == lcLoadDylib or command.kind == lcLoadWeakDylib 'load'
-			try machoLoadedDylib(file, command: command, budget: budget, reexports: reexports, needs: needs)
-		end 'load'
+			try machoLoadedDylib(file, command: command, budget: budget, reexports: reexports, needs: needs, loads: loads)
+		end 'load' else if command.kind == lcLoadUpwardDylib 'upward'
+			loads.unsearched.push(try machoDylibName(file, command: command, budget: budget))
+		end 'upward' else if command.kind == lcRpath 'runPath'
+			loads.runPaths.push(try machoDylibName(file, command: command, budget: budget))
+		end 'runPath'
 	end 'commands'
 	var names = NameList.new()
 	let layout = try machoLayoutOf(file, commands: commands)
@@ -210,7 +220,7 @@ function machoImage(file ByteArray, image target.FileSpan, mutates budget NameBu
 		some(trie) then try machoTrieNames(file, trie: trie, layout: layout, budget: budget, names: names)
 		none then try machoSymbolNames(file, image: image, commands: commands, layout: layout, scope: MachoSymbolScope.exported, budget: budget, names: names)
 	end 'trie'
-	return ImageRead.image(LibraryImage.make(machoProcessorOf(header.cpuType), system: try machoSystemOf(file, commands: commands), ownName: ownName, names: names.sorted(), reexports: reexports, needs: needs))
+	return ImageRead.image(LibraryImage.make(machoProcessorOf(header.cpuType), system: try machoSystemOf(file, commands: commands), ownName: ownName, names: names.sorted(), reexports: reexports, needs: needs, loads: loads))
 end 'machoImage'
 
 // machoMember adds the names that an object of an archive defines, those private to a linked image too.
@@ -240,12 +250,16 @@ end 'machoDylibName'
 
 // machoLoadedDylib adds the dylib of a command that loads one, as a lookup in the image's handle takes it: dyld's
 // Loader::hasExportedSymbol searches what the image re-exports and loads, and neither an upward nor a delayed-init dependency.
-function machoLoadedDylib(file ByteArray, command target.MachOCommand, mutates budget NameBudget, mutates reexports ast.StringList, mutates needs ast.StringList) throws target.FieldError
+function machoLoadedDylib(file ByteArray, command target.MachOCommand, mutates budget NameBudget, mutates reexports ast.StringList, mutates needs ast.StringList, mutates loads ImageLoads) throws target.FieldError
 	var flags = 0 as Count
 	let marker = try machoCommandField(file, command: command, at: dylibUseMarkerAt)
 	if marker == dylibUseMarker then flags = try machoCommandField(file, command: command, at: dylibUseFlagsAt)
-	if (flags and (dylibUseUpward or dylibUseDelayedInit)) != 0 then return
+	if (flags and dylibUseDelayedInit) != 0 then return
 	let name = try machoDylibName(file, command: command, budget: budget)
+	if (flags and dylibUseUpward) != 0 'upward'
+		loads.unsearched.push(name)
+		return
+	end 'upward'
 	if (flags and dylibUseReexport) != 0 'reexport'
 		reexports.push(name)
 		return

@@ -1,13 +1,16 @@
 let TargetsCaseDirName = "cli-safeffi-check-asks-each-target-for-its-own-library"
 
-let TargetsProgram = "#if os(Windows)\n\tforeign type Rows has library \"total.dll\"\n\t\tforeign function total() returns CInt\n\tend 'Rows'\n#elseif arch(x64)\n\tforeign type Rows has library \"libtotal-elf-x64.so\"\n\t\tforeign function total() returns CInt\n\tend 'Rows'\n#else\n\tforeign type Rows has library \"libtotal-elf-arm64.so\"\n\t\tforeign function total() returns CInt\n\tend 'Rows'\n#endif\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+let TargetsProgram = "#if os(Windows)\n\tforeign type Rows has library \"total.dll\"\n\t\tforeign function total() returns CInt\n\tend 'Rows'\n#elseif os(macOS)\n\tforeign type Rows has library \"libtotal-macho-arm64.dylib\"\n\t\tforeign function total() returns CInt\n\tend 'Rows'\n#elseif arch(x64)\n\tforeign type Rows has library \"libtotal-elf-x64.so\"\n\t\tforeign function total() returns CInt\n\tend 'Rows'\n#else\n\tforeign type Rows has library \"libtotal-elf-arm64.so\"\n\t\tforeign function total() returns CInt\n\tend 'Rows'\n#endif\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
 test 'safeffi check asks each target for the library that its branch names'
-	let libraries = ["total.dll", "libtotal-elf-x64.so", "libtotal-elf-arm64.so"]
+	let libraries = ["total.dll", "libtotal-elf-x64.so", "libtotal-elf-arm64.so", "libtotal-macho-arm64.dylib"]
+	// A Mach-O library names the system's own, which no file holds.
+	let behind = ["", "", "", "  needs /usr/lib/libSystem.B.dylib, which was not read: it is not at hand\nfound; 1 needed library not read\n"]
 	let checking = SafeffiCase.staged(TargetsCaseDirName, program: TargetsProgram, libraries: libraries)
-	for (i, named) in ["x64-windows", "x64-linux", "arm64-linux"].enumerated() 'targets'
+	for (i, named) in ["x64-windows", "x64-linux", "arm64-linux", "arm64-macos"].enumerated() 'targets'
 		let library = try libraries.get(i) otherwise panic("a target without its library")
-		checking.expect(checking.run([librarySpelledBeside(library)], target: "--target={named}"), exitCode: 0, stdout: "{library} (../{library}): 1 of 1 function found\n", stderr: "", what: "`maxon safeffi check --target={named}` of the program")
+		let needed = try behind.get(i) otherwise panic("a target without what its library needs")
+		checking.expect(checking.run([librarySpelledBeside(library)], target: "--target={named}"), exitCode: 0, stdout: "{library} (../{library}): 1 of 1 function found\n{needed}", stderr: "", what: "`maxon safeffi check --target={named}` of the program")
 	end 'targets'
 	checking.discard()
 end 'safeffi check asks each target for the library that its branch names'

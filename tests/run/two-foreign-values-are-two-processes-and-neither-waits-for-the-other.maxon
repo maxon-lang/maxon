@@ -1,10 +1,10 @@
 // Each value of a foreign type has a process of its own, and a call holds up its green thread alone. The green threads of two
 // services are inside a call at once: neither call can return before the other is being made. While a call waits, main counts, and the
 // crash of another value's worker during its call leaves the call that waits as it is. On Windows each call signals the other and waits
-// for it; on Linux one writes into a named pipe more than a pipe holds and the other reads all of it.
+// for it; elsewhere one writes into a named pipe more than a pipe holds and the other reads all of it.
 // with: foreigners
 // with: core_limit
-// unsupported-targets: arm64-macos, wasm32-wasi
+// unsupported-targets: wasm32-wasi
 // native-only: foreignLibrary
 //> two values, two processes, neither the program's: true
 //> each met the other inside its call: 0, 0
@@ -90,30 +90,22 @@ let countedRounds = 1000 as Tally
 
 	foreign pointer Pipe
 
-	// Watched is C's struct pollfd.
-	type Watched
-		export var file as CInt
-		export var events as CInt16
-		export var revents as CInt16
+	#if os(macOS)
+		let library = "/usr/lib/libSystem.B.dylib"
+	#else
+		let library = "libc.so.6"
+	#endif
 
-		static function of(file CInt) returns Self
-			return Self{file: file, events: readable, revents: 0}
-		end 'of'
-	end 'Watched'
-
-	foreign type Kernel has library "libc.so.6"
+	foreign type Kernel has library library
 		foreign function getpid() returns CInt
 		foreign function mkfifo(path String, mode CUint) returns CInt
 		foreign function fopen(path String, mode String) returns Pipe
 		foreign function fileno(pipe Pipe) returns CInt
 		foreign function write(file CInt, bytes Letters, count CSize) returns CLong
+		foreign function read(file CInt, mutates bytes Letters, count CSize) returns CLong
 		foreign function fread(mutates bytes Letters, size CSize, count CSize, pipe Pipe) returns CSize
-		foreign function poll(mutates watched Watched, count CSize, milliseconds CInt) returns CInt
 		foreign function raise(signal CInt) returns CInt
 	end 'Kernel'
-
-	// POLLIN.
-	let readable = 1
 
 	// Far more than a pipe holds, whatever the size of the processor's pages.
 	let passedBytes = 0x400000
@@ -157,16 +149,18 @@ let countedRounds = 1000 as Tally
 		return 0 if written == passedBytes else 1
 	end 'filled'
 
-	// drained reads all that filled writes, a call that cannot return before the writer's call has written the last of it.
-	function drained(mutates k Kernel, path String) returns CUint32 throws ForeignError
+	// drained reads what is left of what filled writes, all but taken of its bytes, a call that cannot return before the writer's
+	// call has written the last of it.
+	function drained(mutates k Kernel, path String, taken CSize = 0) returns CUint32 throws ForeignError
+		let left = try passedBytes - taken as CSize otherwise panic("more was taken than was written")
 		let pipe = try opened(k, path: path)
-		var bytes = Letters.create(passedBytes)
-		let taken = try k.fread(bytes, size: 1, count: passedBytes, pipe: pipe) otherwise (e) 'failed'
+		var bytes = Letters.create(left)
+		let read = try k.fread(bytes, size: 1, count: left, pipe: pipe) otherwise (e) 'failed'
 			pipe.abandon()
 			throw e
 		end 'failed'
 		pipe.abandon()
-		return 0 if taken == passedBytes else 1
+		return 0 if read == left else 1
 	end 'drained'
 
 	// Meeting is the two named pipes: the one that the call that meets another goes through, and the one that the waiting call fills.
@@ -187,18 +181,19 @@ let countedRounds = 1000 as Tally
 		return try drained(k, path: other) if own.endsWith("there") else try filled(k, path: own)
 	end 'met'
 
-	// entered waits for bytes in the pipe of the waiting call, which only that call writes, and leaves them there: 0 where they came.
+	// entered takes the first byte of the waiting call's write, which only that call writes, and no more, which the C buffering
+	// of a stream would: 0 where it came. It is a read, since macOS wakes no poll for a write that waits for room.
 	function entered(mutates signaller Kernel, meeting Meeting) returns CUint32
 		let pipe = try opened(signaller, path: meeting.inside) otherwise return 1
 		let file = try signaller.fileno(pipe) otherwise -1
 		pipe.abandon()
-		var watched = Watched.of(file)
-		let ready = try signaller.poll(watched, count: 1, milliseconds: boundMs) otherwise 0
-		return 0 if ready == 1 else 1
+		var first = Letters.create(1)
+		let read = try signaller.read(file, bytes: first, count: 1) otherwise 0
+		return 0 if read == 1 else 1
 	end 'entered'
 
 	function released(mutates signaller Kernel, meeting Meeting) returns CInt
-		let left = try drained(signaller, path: meeting.inside) otherwise 1
+		let left = try drained(signaller, path: meeting.inside, taken: 1) otherwise 1
 		return 1 if left == 0 else 0
 	end 'released'
 

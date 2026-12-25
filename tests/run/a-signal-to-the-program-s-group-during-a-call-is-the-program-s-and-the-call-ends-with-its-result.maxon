@@ -5,7 +5,7 @@
 // program does not lead finds none and sends nothing. The call is in C when the signal comes: it writes more to a FIFO than a FIFO
 // holds, and the other worker has read the first bytes and not yet the rest.
 // with: foreigners
-// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// unsupported-targets: x64-windows, wasm32-wasi
 // native-only: manages
 //> the signal was sent to the program's group: true
 //> the program's watch has it: true
@@ -18,7 +18,13 @@ foreign pointer CFile
 
 typealias Bytes = Array with CUint8
 
-foreign type Libc has library "libc.so.6"
+#if os(macOS)
+	let library = "/usr/lib/libSystem.B.dylib"
+#else
+	let library = "libc.so.6"
+#endif
+
+foreign type Libc has library library
 	foreign function getpid() returns CInt
 	foreign function kill(process CInt, signal CInt) returns CInt
 	foreign function mkfifo(path String, mode CUint32) returns CInt
@@ -130,7 +136,7 @@ end 'signalled'
 // leader is the program under test, which leads its own group.
 function leader(top FilePath) returns ExitCode
 	let own = try Process.id() as CInt otherwise panic("an id past a CInt")
-	var watch = try InterruptWatch.watch([Signal.interrupt]) otherwise panic("interrupt is watched on Linux")
+	var watch = try InterruptWatch.watch([Signal.interrupt]) otherwise panic("interrupt is watched")
 	var libc = try Libc.open() otherwise panic("a worker did not start")
 	let place = top.join("fifo")
 	let fifo = place.path.clone()

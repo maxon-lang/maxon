@@ -10,14 +10,14 @@
 // reply. So a message is always there before its reader looks, and neither side is ever to sleep or to be woken.
 // with: runtime/foreigners
 // with: runtime/members
-// unsupported-targets: arm64-macos, wasm32-wasi
+// unsupported-targets: wasm32-wasi
 // model-gap: files
 //> 1500 calls and the calls in them each kept their own: true
 //> calls six deep: true, calls with more arguments than a frame holds: true
 //> a call in which the worker ended left the call around it: true
 //> no side slept: true
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	// How many choices a draw is among.
 	typealias Choices = int(1 to 100000)
 
@@ -221,8 +221,14 @@
 			__Raw.storeWord(served, offset: foreignSection, value: wordAt(worker, offset: foreignSection))
 		#else
 			servedHolds(served, offset: foreignSection, identity: servedSectionIdentity, fd: wordAt(worker, offset: foreignSection))
+		#endif
+		#if os(Linux)
 			// A record that says nothing of its process is one that a fork has cleared.
 			__Raw.storeWord(served, offset: servedProcess, value: servedWiped)
+		#endif
+		#if os(macOS)
+			// What C comes back to is the worker's alone to serve, which the record says by the id of its process.
+			__Raw.storeWord(served, offset: servedProcess, value: osProcessId())
 		#endif
 		stubServed(served, stub: __Raw.codeAddress("callsBack"))
 		return served
@@ -264,7 +270,7 @@
 	end 'harness'
 #else
 	function harness() returns ExitCode
-		panic("a foreign library's worker is Windows's and Linux's alone")
+		panic("this target has no foreign library's worker")
 	end 'harness'
 #endif
 

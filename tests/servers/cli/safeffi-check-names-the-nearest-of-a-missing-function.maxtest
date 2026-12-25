@@ -3,7 +3,7 @@ let NearestCaseDirName = "cli-safeffi-check-names-the-nearest-of-a-missing-funct
 test 'safeffi check names the nearest of each function that the library does not have and exits 1'
 	let program = safeffiProgram(foreignTypeLines("Totals", libraries: "\"total.dll\"", functions: ["total", "total_of_every_row", "totals", "_total", "nothing_like_it"]))
 	let checking = SafeffiCase.staged("{NearestCaseDirName}-named", program: program, libraries: ["total.dll"])
-	checking.expect(checking.run([librarySpelledBeside("total.dll")]), exitCode: 1, stdout: "window.maxon:4:2: total.dll has no 'totals'; it has 'total'\nwindow.maxon:5:2: total.dll has no '_total'; it has 'total'\nwindow.maxon:6:2: total.dll has no 'nothing_like_it'\ntotal.dll (../total.dll): 2 of 5 functions found\n", stderr: "", what: "`maxon safeffi check` of a library that lacks three functions")
+	checking.expect(checking.run([librarySpelledBeside("total.dll")]), exitCode: 1, stdout: "window.maxon:4:2: total.dll has no 'totals'; it has 'total'\nwindow.maxon:5:2: total.dll has no '_total'; it has 'total'\nwindow.maxon:6:2: total.dll has no 'nothing_like_it'\ntotal.dll (../total.dll): 2 of 5 functions found\n3 missing\n", stderr: "", what: "`maxon safeffi check` of a library that lacks three functions")
 	checking.discard()
 end 'safeffi check names the nearest of each function that the library does not have and exits 1'
 
@@ -13,7 +13,7 @@ end 'safeffi check names the nearest of each function that the library does not 
 		let checking = SafeffiCase.staged("{NearestCaseDirName}-user32", program: program, libraries: StringArray.create(0))
 		let systemRoot = try Process.environmentVariable("SystemRoot") otherwise panic("the gate could not run — SystemRoot is not set")
 		let found = FilePath.toSlash("{systemRoot}/System32/user32.dll")
-		checking.expect(checking.run(StringArray.create(0)), exitCode: 1, stdout: "window.maxon:4:2: user32.dll has no 'MessageBox'; it has 'MessageBoxA', 'MessageBoxW'\nuser32.dll ({found}): 3 of 4 functions found\n", stderr: "", what: "`maxon safeffi check` of MessageBox")
+		checking.expect(checking.run(StringArray.create(0)), exitCode: 1, stdout: "window.maxon:4:2: user32.dll has no 'MessageBox'; it has 'MessageBoxA', 'MessageBoxW'\nuser32.dll ({found}): 3 of 4 functions found\n1 missing\n", stderr: "", what: "`maxon safeffi check` of MessageBox")
 		checking.discard()
 	end 'safeffi check of user32 names MessageBoxA and MessageBoxW for MessageBox'
 #endif
@@ -29,13 +29,17 @@ end 'safeffi check names the nearest of each function that the library does not 
 		let found = parts.get(1).split(")").get(0).clone()
 		if not found.startsWith("/") or not found.endsWith("/libm.so.6") then panic("libm was read from {found}")
 		// Which libraries libm needs, and where they are, are the distribution's too.
-		let report = "window.maxon:3:2: libm.so.6 has no 'cosz'; it has 'cos', 'cosf', 'cosh'\nlibm.so.6 ({found}): 1 of 2 functions found\n"
+		let said = "{ran.stdout}{ran.stderr}"
+		let lines = ran.stdout.split("\n")
+		let first = lines.get(0).clone()
+		if not first.startsWith("window.maxon:3:2: 'cosz' is not found in libm.so.6, which has 'cos', 'cosf', 'cosh'; it may come from ") or not first.endsWith(" is not judged") then panic("cosz was not said to be not found: {said}")
+		let report = "{first}\nlibm.so.6 ({found}): 1 of 2 functions found\n"
 		var needed = StringArray.create(0)
 		for line in ran.stdout.split("\n") 'lines'
 			if line.startsWith("  needs ") and line.contains(" (/") then needed.push("{line}\n")
 		end 'lines'
 		if needed.isEmpty() then panic("no library that libm needs is read: {ran.stdout}{ran.stderr}")
-		checking.expect(ran, exitCode: 1, stdout: "{report}{needed.joined(separator: "")}", stderr: "", what: "`maxon safeffi check` of libm")
+		checking.expect(ran, exitCode: 1, stdout: "{report}{needed.joined(separator: "")}1 not found\n", stderr: "", what: "`maxon safeffi check` of libm")
 		checking.discard()
 	end 'safeffi check of the system libm finds cos and names it for cosz'
 #endif

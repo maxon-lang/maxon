@@ -1,8 +1,9 @@
 // What C wrote for an array that it was lent to change goes back to as many elements as the array was lent with. Where the array has another
 // length by then, the program stops and copies nothing: a copy by the new length would read past the array's block of the request. The
 // check of ownership refuses each program that changes the length, so a green thread of the test's does it by hand, once the program has
-// asked, and then answers the call as a worker does. No worker does: on Windows the record of one is made by hand, and on Linux the
-// worker is inside a call of C that reads a FIFO which nothing writes, and the green thread has a copy of its end of the socket pair.
+// asked, and then answers the call as a worker does. No worker does: on Windows the record of one is made by hand, and elsewhere the
+// worker is inside a call of C that reads a FIFO which nothing writes, and the green thread has a copy of its end of the socket pair on
+// Linux, or stands on macOS at the other end of a socket pair of its own, which the record has in place of the worker's.
 // with: runtime/foreigners
 // with: runtime/members
 // with: runtime/drains
@@ -10,7 +11,10 @@
 // with: sharedobjects
 // with: recorded_c
 // with: recorded_c
-// unsupported-targets: arm64-macos, wasm32-wasi
+// with: library_code
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: wasm32-wasi
 // model-gap: files
 // expect-exit: 2
 // expect-stderr: an array that a C function was lent changed its length during the call
@@ -21,7 +25,7 @@
 // expect-ir: Lender.ranged calls rt.foreign.lengthKept
 //> an array of the length that it was lent with: 107 108
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	export typealias Score = int(-1 to 1000) implements CInt
 
 	export typealias Scores = Array with Score
@@ -101,7 +105,7 @@
 			// The open for writing returns once the worker has the FIFO open for reading, in the call, which ends only once the writer is
 			// closed: the test never closes it.
 			enterBlocking()
-			let writer = dsFifoOpened(fifo, flags: linuxOpenWriteOnly or linuxOpenCloseOnExec)
+			let writer = dsFifoOpened(fifo, flags: fifoWriteFlags)
 			exitBlocking()
 			if failed(writer) then panic("the worker did not come to the FIFO: {errnoOf(writer)}")
 			freeUncounted(fifo)
@@ -109,21 +113,62 @@
 			// The worker said that it is awake as it took the request, and is to be woken for the next one as one that waits for it is.
 			let next = __Raw.wrappingAdd(foreignRequestWord(record, offset: foreignRequestNumberOffset), right: 1)
 			__Raw.storeRelease(wordAt(record, offset: foreignView), offset: foreignWorkerSleepOffset, value: foreignAsleepFor(next))
+			#if os(macOS)
+				stoodInFor(record)
+			#endif
 			return record
 		end 'recordOfNone'
 
-		function requestAwaitedBy(record Count)
-			let socket = workersEnd(record)
+		#if os(Linux)
+			let fifoWriteFlags = linuxOpenWriteOnly or linuxOpenCloseOnExec
+
+			function requestAwaitedBy(record Count)
+				let socket = workersEnd(record)
+				wakeAwaited(socket)
+				closeFd(socket)
+			end 'requestAwaitedBy'
+
+			function wakesProgram(record Count)
+				wokenFromItsEnd(record)
+			end 'wakesProgram'
+		#else
+			let fifoWriteFlags = macosOpenWriteOnly or macosOpenCloseOnExec
+
+			// The descriptor of the test's end of the socket pair that stands for the worker's, which nothing else takes.
+			let standInDescriptor = 200 as Count
+
+			// F_DUPFD, a new descriptor at the lowest number from the one given.
+			let duplicateFrom = 0 as Count
+
+			// stoodInFor gives the record a socket pair of the test's in place of the worker's, which it keeps open, and has the program's
+			// wait hear of it. macOS gives no process a copy of another's descriptor.
+			function stoodInFor(record Count)
+				let pair = __Raw.frameBuffer(pipeFdsBytes)
+				if failed(socketPairMade(pair, kind: sockStream)) then panic("the test's socket pair was not made")
+				let ours = pipeFd(pair, writeEnd: false)
+				let theirs = pipeFd(pair, writeEnd: true)
+				if checkedInt(__Raw.callImport3("fcntl", arg1: theirs, arg2: duplicateFrom, arg3: standInDescriptor)) != standInDescriptor then panic("the test's end of the socket is not at its descriptor")
+				closeFd(theirs)
+				nonblockingCloseOnExec(ours)
+				__Raw.storeWord(record, offset: foreignSocket, value: ours)
+				if failed(foreignSocketListened(foreignQueueFd(record), socket: ours, flags: macosEvAdd)) then panic("the program's wait does not hear of the test's socket")
+			end 'stoodInFor'
+
+			function requestAwaitedBy(record Count)
+				wakeAwaited(standInDescriptor)
+			end 'requestAwaitedBy'
+
+			function wakesProgram(record Count)
+				if foreignWakeSent(standInDescriptor) != 1 then panic("the wake was not sent")
+			end 'wakesProgram'
+		#endif
+
+		function wakeAwaited(socket Count)
 			enterBlocking()
 			let got = foreignWakesTaken(socket, waits: true)
 			exitBlocking()
 			if got != 1 then panic("the test's worker was not woken")
-			closeFd(socket)
-		end 'requestAwaitedBy'
-
-		function wakesProgram(record Count)
-			wokenFromItsEnd(record)
-		end 'wakesProgram'
+		end 'wakeAwaited'
 	#endif
 
 	// repliedTo does what C does with the request of a worker's record, and answers it.
@@ -183,7 +228,7 @@
 	end 'rangedOf'
 #else
 	function harness() returns ExitCode
-		panic("a foreign library's worker is Windows's and Linux's alone")
+		panic("this target has no foreign library's worker")
 	end 'harness'
 #endif
 

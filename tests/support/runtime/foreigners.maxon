@@ -338,6 +338,21 @@
 	end 'leftByLibrary'
 
 	let calledIndex = 200 as Count
+
+	// tookTerminal gives a worker whose library has put the worker's group in front: on Linux one that it makes the worker the leader of, by
+	// the terminal that is the worker's input, and on macOS the one of the worker's run, by its output.
+	export function tookTerminal(worker Count) returns Count
+		#if os(Linux)
+			_ = resultOf(worker, name: "signal", words: 2, first: linuxSigttou, second: signalIgnore)
+			if (resultOf(worker, name: "setpgid", words: 2) and lowHalfMask) != 0 then panic("the worker leads no group")
+			let terminal = inputStream as Count
+		#else
+			let terminal = 1 as Count
+		#endif
+		let group = resultOf(worker, name: "getpgrp", words: 0) and lowHalfMask
+		if (resultOf(worker, name: "tcsetpgrp", words: 2, first: terminal, second: group) and lowHalfMask) != 0 then panic("the library did not put its group in front")
+		return worker
+	end 'tookTerminal'
 #endif
 
 #if os(Windows) or os(macOS)
@@ -475,6 +490,55 @@
 		freeUncounted(block)
 		return count
 	end 'childrenThere'
+
+	// childrenAwaited waits until this program has no more than a number of children: a run's anchor, which the close of its worker ends,
+	// may be waited for after the close, by the event queue.
+	export function childrenAwaited(most Count)
+		_ = lookedUntil(__Raw.codeAddress("childrenLooked"), subject: most, deadline: treeEndDeadline(), greenThread: greenWalk())
+	end 'childrenAwaited'
+
+	// childrenLooked is the look of childrenAwaited.
+	function childrenLooked(most Count) returns Count
+		return set if Held.now().children <= most else unset
+	end 'childrenLooked'
+
+	// heldSince is what is held past what was before, once the children that are to be waited for have been.
+	export function heldSince(before Held) returns String
+		childrenAwaited(before.children)
+		return Held.now().since(before)
+	end 'heldSince'
+
+	// softLimit sets the soft limit of a resource and gives the one that was.
+	export function softLimit(resource Count, soft Count) returns Count
+		let limit = __Raw.frameBuffer(fileLimitBytes)
+		if failed(readFileLimit(limit, resource: resource)) then panic("a limit was not told")
+		let before = wordAt(limit, offset: 0)
+		__Raw.storeWord(limit, offset: 0, value: soft)
+		if failed(writeFileLimit(limit, resource: resource)) then panic("a limit was not set")
+		return before
+	end 'softLimit'
+
+	// PROX_FDTYPE_SOCKET, the type of a socket in a struct proc_fdinfo, whose type is past its descriptor.
+	let socketDescriptorType = 2 as Count
+
+	let descriptorTypeOffset = 4 as Count
+
+	// socketOf is the descriptor of a process that is a socket, past the standard streams: in a worker, its end of the socket pair.
+	export function socketOf(pid Count) returns Count
+		let room = entriesBytes(descriptorsMost, each: descriptorEntryBytes)
+		let entries = allocUncounted(room)
+		let filled = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: descriptorsFlavor, arg3: 0, arg4: entries, arg5: room))
+		if filled == 0 or failed(filled) or filled == room then panic("the descriptors of the process {pid} were not listed")
+		var socket = 0 as Count
+		for at in 0 upto filled / descriptorEntryBytes 'descriptors'
+			let entry = fieldAt(entries, offset: entriesBytes(at, each: descriptorEntryBytes))
+			let fd = __Raw.loadWord32(entry, offset: 0) and lowHalfMask
+			if fd > stderrFd and (__Raw.loadWord32(entry, offset: descriptorTypeOffset) and lowHalfMask) == socketDescriptorType then socket = fd
+		end 'descriptors'
+		freeUncounted(entries)
+		if socket == 0 then panic("the process {pid} has no socket past its standard streams")
+		return socket
+	end 'socketOf'
 #endif
 
 #if os(Windows)

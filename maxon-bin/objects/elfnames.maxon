@@ -135,20 +135,32 @@ end 'elfDynamicSegment'
 // elfSharedLibrary is what a shared object says of itself by its dynamic table.
 function elfSharedLibrary(file ByteArray, identity ElfIdentity, segments target.ElfSegments, dynamic target.ElfSegment, mutates budget NameBudget) returns LibraryRead throws target.FieldError
 	var needed = ElfDynamicList.create(0)
-	let entries = try elfDynamicOf(file, segment: dynamic, needed: needed)
+	var filtees = ElfDynamicList.create(0)
+	let entries = try elfDynamicOf(file, segment: dynamic, needed: needed, filtees: filtees)
 	if isPositionIndependentExecutable(entries) then return LibraryRead.notALibrary("a position-independent ELF executable")
 	let strings = try elfStringsOf(file, segments: segments, entries: entries, dynamic: dynamic)
 	var names = NameList.new()
 	try elfSymbolNames(file, segments: segments, entries: entries, dynamic: dynamic, strings: strings, budget: budget, names: names)
 	var ownName = Option.none as Option with String
 	if entries.has(elfTagOwnName) then ownName = Option.some(try stringTableName(file, strings: strings, at: entries.expect(elfTagOwnName, what: "the library's own name").value, budget: budget))
-	var needs = NameList.new()
-	for entry in needed 'needed'
-		needs.add(try stringTableName(file, strings: strings, at: entry.value, budget: budget))
-	end 'needed'
-	let image = LibraryImage.make(elfProcessorOf(identity.machine), system: elfSystemOf(identity.osAbi), ownName: ownName, names: names.sorted(), reexports: ast.StringList.create(0), needs: needs.names.clone())
+	let needs = try elfNamesOf(file, entries: needed, strings: strings, budget: budget)
+	var loads = ImageLoads.none()
+	loads.filtees = try elfNamesOf(file, entries: filtees, strings: strings, budget: budget)
+	for tag in [target.elfDynamicRPath, target.elfDynamicRunPath] 'runPaths'
+		if entries.has(tag) then loads.runPaths.push(try stringTableName(file, strings: strings, at: entries.expect(tag, what: "a run path").value, budget: budget))
+	end 'runPaths'
+	let image = LibraryImage.make(elfProcessorOf(identity.machine), system: elfSystemOf(identity.osAbi), ownName: ownName, names: names.sorted(), reexports: ast.StringList.create(0), needs: needs, loads: loads)
 	return LibraryRead.library(LibraryFile.thin(LibraryFormat.elf, image: image))
 end 'elfSharedLibrary'
+
+// elfNamesOf are the names that the entries give in the string table, each once, in their order.
+function elfNamesOf(file ByteArray, entries ElfDynamicList, strings target.FileSpan, mutates budget NameBudget) returns ast.StringList throws target.FieldError
+	var names = NameList.new()
+	for entry in entries 'entries'
+		names.add(try stringTableName(file, strings: strings, at: entry.value, budget: budget))
+	end 'entries'
+	return names.names.clone()
+end 'elfNamesOf'
 
 function isPositionIndependentExecutable(entries ElfDynamicEntries) returns bool
 	if not entries.has(elfTagFlags1) then return false

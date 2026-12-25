@@ -1,22 +1,24 @@
 // A foreign library's worker has the current directory that the program had when the worker was opened (runtime/foreign.maxon): one opened
 // after the program changed it finds the copy of a library in the new directory, and one opened before it still finds the copy in the
-// old one. Windows looks for a bare name in the current directory; Linux takes a name from there only where it is a path. No library call
-// changes the directory of the process, so the test asks the system itself.
+// old one. Windows and macOS look for a bare name in the current directory, macOS after the directory of the program's file; Linux takes a
+// name from there only where it is a path. No library call changes the directory of the process, so the test asks the system itself.
 // with: runtime/foreigners
 // with: runtime/members
 // with: runtime/sharedwriting
 // with: dlls
 // with: sharedobjects
 // with: recorded_c
-// with: recorded_c
-// unsupported-targets: arm64-macos, wasm32-wasi
+// with: library_code
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: wasm32-wasi
 // model-gap: files
 //> before the change: 1
 //> after the change: 2
 //> a worker opened before the change, a load after it: 1
 //> left behind: no
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	let copyIndex = 0 as Count
 
 	#if os(Windows)
@@ -33,6 +35,21 @@
 			let wide = wideOf(directory)
 			if __Raw.callHost1(libraryFunction(kernel, name: "SetCurrentDirectoryW"), arg1: wide) == 0 then panic("the directory was not changed")
 			freeUncounted(wide)
+		end 'moveTo'
+	#elseif os(macOS)
+		let libraryName = "mx-moved.dylib"
+
+		function copyImage(number CopyNumber) returns ByteArray
+			return dylibOf(number)
+		end 'copyImage'
+
+		function moveTo(directory String)
+			let name = cStringOf("chdir")
+			let change = __Raw.callImport2("dlsym", arg1: macosRtldDefault, arg2: name)
+			freeUncounted(name)
+			let path = cStringOf(directory)
+			if change == 0 or __Raw.callHost1(change, arg1: path) != 0 then panic("the directory was not changed")
+			freeUncounted(path)
 		end 'moveTo'
 	#else
 		let libraryName = "./mx-moved.so"

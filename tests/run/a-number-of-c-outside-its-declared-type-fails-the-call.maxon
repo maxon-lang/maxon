@@ -2,7 +2,7 @@
 // subtype, and, for a float whose type says its bounds, the NaN and the infinity that a whole CDouble or CFloat takes. The value goes on
 // after such a call. What a call left in the C library, GetLastError and errno, is read after it, and each call clears errno.
 // with: foreigners
-// unsupported-targets: arm64-macos, wasm32-wasi
+// unsupported-targets: wasm32-wasi
 // native-only: foreignLibrary
 //> atoi of 10: 10
 //> atoi of 11: outOfRange(atoi)
@@ -19,6 +19,10 @@
 
 typealias Digit = int(-3 to 10) implements CInt
 
+#if os(macOS)
+	typealias LongDigit = int(-3 to 10) implements CLong
+#endif
+
 typealias Share = float(0.0 to 1.0) implements CDouble
 
 typealias Few = float(0.0 to 8.0) implements CFloat
@@ -29,9 +33,16 @@ typealias Few = float(0.0 to 8.0) implements CFloat
 	// errno is EDOM, and GetLastError what SetLastError put there.
 	let leftByC = "33, 5"
 #else
-	let libraries = ["libm.so.6", "libc.so.6"]
+	#if os(macOS)
+		let libraries = ["/usr/lib/libSystem.B.dylib"]
 
-	let leftByC = "33"
+		// The mathematics of macOS sets no errno, so the call whose error is read is strtol's, of a number past a long: ERANGE.
+		let leftByC = "34"
+	#else
+		let libraries = ["libm.so.6", "libc.so.6"]
+
+		let leftByC = "33"
+	#endif
 #endif
 
 foreign type C has library libraries
@@ -43,6 +54,9 @@ foreign type C has library libraries
 	foreign function powf(x CFloat, y CFloat) returns CFloat
 	#if os(Windows)
 		foreign function SetLastError(code CUint32)
+	#endif
+	#if os(macOS)
+		foreign function strtol(text String, rest ForeignPointer, base CInt) returns LongDigit
 	#endif
 	foreign function abs(n CInt) returns CInt
 end 'C'
@@ -82,6 +96,18 @@ function shortPower(mutates c C, x CFloat) returns String
 	return "{given}"
 end 'shortPower'
 
+// failsWithAnError makes a call that C leaves errno of and that fails with outOfRange.
+function failsWithAnError(mutates c C) returns String
+	#if os(macOS)
+		let given = try c.strtol("99999999999999999999", rest: ForeignPointer.none, base: 10) otherwise (e) 'failed'
+			return callText(e)
+		end 'failed'
+		return "{given}"
+	#else
+		return root(c, x: -1.0)
+	#endif
+end 'failsWithAnError'
+
 function lastText(last ForeignLastError) returns String
 	#if os(Windows)
 		return "{last.errno}, {last.windowsError}"
@@ -104,7 +130,7 @@ function run(mutates c C) throws ForeignError
 	#if os(Windows)
 		try c.SetLastError(5)
 	#endif
-	_ = root(c, x: -1.0)
+	_ = failsWithAnError(c)
 	let failed = lastText(c.lastError())
 	print("the last error of a call that failed so: {asExpected(failed, expected: leftByC, word: "as C left it")}\n")
 	_ = try c.abs(1)

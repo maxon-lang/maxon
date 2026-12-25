@@ -1,11 +1,13 @@
-// Dynamic libraries for arm64 macOS that a test writes from bytes, since no test has a C compiler: each has which_copy, which returns a
-// number of the test's choice, which tells one copy from another, and the functions of arm64_callees, which a test names beside this file.
-// How it is signed, its install name, the libraries it needs and what its load runs are the test's choice too. The compiler's own writer and signer make
-// programs alone, and are modules that no test of the corpus can name.
+// Dynamic libraries for arm64 macOS that a test writes from bytes, since no test has a C compiler. Those of dylibOf have which_copy, which
+// returns a number of the test's choice, which tells one copy from another, and the functions of arm64_callees; how such a one is signed,
+// its install name, the libraries it needs and what its load runs are the test's choice too. Those of dylibOfC and dylibRunning have the
+// functions of recorded_c. The compiler's own writer and signer make programs alone, and are modules that no test of the corpus can name.
 //
 // macOS keeps what it checked of a signature with the file, so a test puts another library at a path as a new file: it deletes the old one
 // first, or a program that loads the new one can be killed.
 // with: arm64_callees
+// with: library_code
+// with: recorded_c
 
 // DylibSignature is how a library is signed.
 export enum DylibSignature
@@ -16,8 +18,6 @@ export enum DylibSignature
 	// Not at all: the load is refused.
 	missing
 end 'DylibSignature'
-
-typealias CalleePlaces = Array with Count
 
 typealias MachAlignment = int(1 to 16384)
 
@@ -60,8 +60,8 @@ let buildVersionCommandBytes = 24
 
 let dyldInfoCommandBytes = 48
 
-// The places and sizes of the rebases and of the three kinds of binds, of which the library has none.
-let dyldInfoFixupBytes = 32
+// The places and sizes of the weak and the lazy binds, of which the library has none.
+let dyldInfoUnboundBytes = 16
 
 let signatureCommandBytes = 16
 
@@ -77,6 +77,8 @@ let machUuidAt = machHeaderBytes + 8
 
 // Reading and running.
 let codeProtection = 5
+
+let dataProtection = 3
 
 let readProtection = 1
 
@@ -99,6 +101,9 @@ let machPageBytes = 0x4000
 let machCodeAt = 0x1000
 
 let systemLibrary = "/usr/lib/libSystem.B.dylib"
+
+// dyld refuses a library in which a part of what it reads for it does not start at a multiple of this.
+let linkeditAlignment = 8
 
 // The fields of the signature are big-endian: an outer blob that holds one CodeDirectory, which hashes the file up to the signature.
 let signatureMagic = 0xFADE0CC0
@@ -127,75 +132,376 @@ let signatureAlignment = 16
 
 let signedName = "maxon-test-library"
 
-// dylibOf is the file of a library whose which_copy returns a number. It needs libSystem, of which it uses nothing, since dyld refuses a
-// library that needs none, and the libraries of needs after it.
-export function dylibOf(number CopyNumber, signature DylibSignature = DylibSignature.adHoc, installName String = "@rpath/libwhich.dylib", needs StringArray = StringArray.create(0), onLoad MachineWords = MachineWords.create(0)) returns ByteArray
+// The names of the library's own that a load runs, which no name finds.
+let onLoadName = "mx_on_load"
+
+let whichCopyName = "which_copy"
+
+// The opcodes of the rebases and the binds that dyld applies to the words of __DATA, which is the second segment: each sets the kind of a
+// pointer, the segment and the place in it, and then does one. A bind first says which needed library has the name, and the name.
+let dataSegmentIndex = 1
+
+let pointerType = 1
+
+let opcodeDone = 0x00
+
+let rebaseSetsType = 0x10
+
+let rebaseSetsPlace = 0x20
+
+let rebaseDoes = 0x50
+
+let bindSetsLibrary = 0x10
+
+let bindSetsName = 0x40
+
+let bindSetsType = 0x50
+
+let bindSetsPlace = 0x70
+
+let bindDoes = 0x90
+
+// libSystem, which a library needs first.
+let systemLibraryOrdinal = 1
+
+// dylibOf is the file of a library whose which_copy returns a number, with the functions of also beside those of arm64_callees. It needs
+// libSystem, of which it uses nothing, since dyld refuses a library that needs none, and the libraries of needs after it.
+export function dylibOf(number CopyNumber, signature DylibSignature = DylibSignature.adHoc, installName String = "@rpath/libwhich.dylib", needs StringArray = StringArray.create(0), onLoad MachineWords = MachineWords.create(0), also Arm64Callees = Arm64Callees.create(0)) returns ByteArray
+	var library = Dylib.empty()
 	var callees = Arm64Callees.create(0)
 	callees.push(whichCopy(number))
 	callees.append(bothCallees())
 	callees.append(appleCallees())
-	var code = MachBytes.empty()
-	var places = CalleePlaces.create(0)
+	callees.append(also.clone())
 	for callee in callees 'code'
-		places.push(placePast(machCodeAt, by: code.written.count()))
-		for word in callee.words 'words'
-			code.little(word as Count, bytes: 4)
-		end 'words'
+		library.code.addsBytes(callee.name, instructions: bytesOf(callee.words))
+		library.exports(callee.name, of: callee.name)
 	end 'code'
-	// The initializer is run by the load, and no name finds it.
-	let initializerAt = placePast(machCodeAt, by: code.written.count())
-	for word in onLoad 'initializer'
-		code.little(word as Count, bytes: 4)
+	if onLoad.count() != 0 'initializer'
+		library.code.addsBytes(onLoadName, instructions: bytesOf(onLoad))
+		library.starters.push(library.code.named(onLoadName).at)
 	end 'initializer'
-	let trie = exportsTrieOf(callees, places: places)
-	let signatureAt = roundedUp(placePast(machPageBytes, by: trie.count()), to: signatureAlignment)
-	let signatureBytes = match signature 'signed'
-		adHoc or
-		wrongPage gives signatureBytesOf(signatureAt)
-		missing gives 0 as Count
-	end 'signed'
-	var file = MachBytes.empty()
-	file.header(installName, needs: needs, codeBytes: code.written.count(), initialized: onLoad.count() != 0, trieBytes: trie.count(), signatureAt: signatureAt, signatureBytes: signatureBytes)
-	file.zerosTo(machCodeAt)
-	file.written.append(code.written)
-	if onLoad.count() != 0 then file.little(initializerAt, bytes: initOffsetBytes)
-	file.zerosTo(machPageBytes)
-	file.written.append(trie)
-	file.zerosTo(signatureAt)
-	file.identified()
-	if signatureBytes != 0 then file.signed(signature)
-	return file.written
+	return library.written(signature, installName: installName, needs: needs)
 end 'dylibOf'
 
-// exportsTrieOf spells the names that dlsym finds: a root with an edge of each whole name, and a leaf for each. dyld takes the first edge
-// that begins the name it looks for, so no name may begin another.
-function exportsTrieOf(callees Arm64Callees, places CalleePlaces) returns ByteArray
-	var rootBytes = 2 as Count
-	for callee in callees 'edges'
-		for other in callees 'others'
-			if other.name != callee.name and other.name.startsWith(callee.name) then panic("the function {callee.name} hides {other.name}")
-		end 'others'
-		// The underscore, the name, its NUL and the leaf's place in two bytes.
-		rootBytes = placePast(rootBytes, by: placePast(callee.name.byteLength(), by: 4))
+// dylibOfC is a library that exports every function of recordedC.
+export function dylibOfC() returns ByteArray
+	var library = Dylib.ofC()
+	return library.written(DylibSignature.adHoc, installName: "@rpath/libmx-recorded.dylib", needs: StringArray.create(0))
+end 'dylibOfC'
+
+// dylibRunning is dylibOfC with a which_copy that is the recorded function of a name.
+export function dylibRunning(name String) returns ByteArray
+	var library = Dylib.ofC()
+	library.exports(whichCopyName, of: name)
+	return library.written(DylibSignature.adHoc, installName: "@rpath/libmx-recorded.dylib", needs: StringArray.create(0))
+end 'dylibRunning'
+
+// The words that an initializer of dylibOf runs, each of which calls the system, if at all, with its number in x16 and its arguments from
+// x0 on. mov xN, #value has the value in the 16 bits from bit 5 on.
+let moveWord = 0xD2800000
+
+let movedValueUnit = 32
+
+let systemCall = 0xD4001001
+
+let systemExit = 1
+
+let systemGetpid = 20
+
+let systemKill = 37
+
+typealias MovedRegister = int(0 to 30)
+
+typealias MovedValue = int(0 to 0xFFFF)
+
+export typealias ExitNumber = int(0 to 255)
+
+export typealias SignalNumber = int(1 to 31)
+
+function movesToRegister(number MovedRegister, value MovedValue) returns MachineWord
+	return (moveWord + value * movedValueUnit + number) as MachineWord
+end 'movesToRegister'
+
+// loadExits ends the process with a code, by the system's own exit, which runs nothing of C's.
+export function loadExits(code ExitNumber) returns MachineWords
+	return [movesToRegister(0, value: code as MovedValue), movesToRegister(16, value: systemExit), systemCall]
+end 'loadExits'
+
+// loadSignals sends the process a signal.
+export function loadSignals(signal SignalNumber) returns MachineWords
+	return [movesToRegister(16, value: systemGetpid), systemCall, movesToRegister(1, value: signal as MovedValue), movesToRegister(16, value: systemKill), systemCall]
+end 'loadSignals'
+
+// loadReadsNoMemory reads the word at address 0: mov x0, xzr; ldr x0, [x0].
+export function loadReadsNoMemory() returns MachineWords
+	return [0xAA1F03E0, 0xF9400000]
+end 'loadReadsNoMemory'
+
+// trapsADivision is double mx_traps_a_division(void), which turns on the trap of a division by zero and divides by it: mrs x0, fpcr;
+// orr x0, x0, #0x200; msr fpcr, x0; fmov d0, #1.0; fmov d1, xzr; fdiv d0, d0, d1; ret.
+export function trapsADivision() returns Arm64Callee
+	return Arm64Callee.make("mx_traps_a_division", words: [0xD53B4400, 0xB2770000, 0xD51B4400, 0x1E6E1000, 0x9E6703E1, 0x1E611800, 0xD65F03C0])
+end 'trapsADivision'
+
+function bytesOf(words MachineWords) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for word in words 'words'
+		codeAppend(bytes, value: word as CodePlace, bytes: 4)
+	end 'words'
+	return bytes
+end 'bytesOf'
+
+// Export is a name that dlsym finds, and where its function starts in the code.
+type Export
+	export let name as ByteArray
+	export let at as CodePlace
+
+	static function of(name ByteArray, at CodePlace) returns Self
+		return Self{name: name.clone(), at: at}
+	end 'of'
+end 'Export'
+
+typealias Exports = Array with Export
+
+// Dylib is what a library has, before its file is written.
+type Dylib
+	export var code as LibraryCode
+	var exported as Exports
+	// Where the functions are in the code that a load runs.
+	export var starters as CodePlaces
+	var number as CopyNumber
+
+	static function empty() returns Self
+		return Self{code: LibraryCode.empty(), exported: Exports.create(0), starters: CodePlaces.create(0), number: 0}
+	end 'empty'
+
+	static function ofC() returns Self
+		var library = Self.empty()
+		for entry in recordedC().functions 'functions'
+			library.code.adds(entry.name, lines: entry.apple)
+			library.exports(entry.name, of: entry.name)
+		end 'functions'
+		return library
+	end 'ofC'
+
+	// exports has dlsym find a function of the code under a name.
+	function exports(mutates self, name String, of String)
+		exported.push(Export.of(name.toByteArray(), at: code.named(of).at))
+	end 'exports'
+
+	// written is the file: the headers, the code and its initializers, in a page of its own the words that dyld fills in and the numbers,
+	// and in another what dyld reads to do that, the exports and the signature.
+	function written(mutates self, signature DylibSignature, installName String, needs StringArray) returns ByteArray
+		let words = code.reached.count()
+		let codeBytes = placePast(code.text.count(), by: timesOf(words, each: libraryVeneerBytes))
+		let initsAt = placePast(machCodeAt, by: codeBytes)
+		let initsBytes = timesOf(starters.count(), each: initOffsetBytes)
+		let textBytes = roundedUp(placePast(initsAt, by: initsBytes), to: machPageBytes)
+		let wordsBytes = timesOf(words, each: libraryWordBytes)
+		let numbersAt = placePast(textBytes, by: wordsBytes)
+		var numbersBytes = 0 as Count
+		if words != 0 then numbersBytes = timesOf(libraryNumberNames.count(), each: libraryNumberBytes)
+		let dataBytes = placePast(wordsBytes, by: numbersBytes)
+		let linkAt = placePast(textBytes, by: roundedUp(dataBytes, to: machPageBytes))
+		var rebases = MachBytes.empty()
+		var binds = MachBytes.empty()
+		var data = MachBytes.empty()
+		for (i, name) in code.reached.enumerated() 'words'
+			let place = timesOf(i as Count, each: libraryWordBytes)
+			if code.has(name) 'own'
+				rebases.rebased(place)
+				data.little(placePast(machCodeAt, by: code.named(name).at as Count), bytes: libraryWordBytes)
+			end 'own' else if libraryNumberNames.contains(name) 'number'
+				rebases.rebased(place)
+				data.little(placePast(numbersAt, by: libraryNumberAt(name) as Count), bytes: libraryWordBytes)
+			end 'number' else 'system'
+				binds.bound(place, name: "_{name}")
+				data.little(0, bytes: libraryWordBytes)
+			end 'system'
+		end 'words'
+		if words != 0 'numbers'
+			data.little(number as Count, bytes: libraryNumberBytes)
+			data.little(0, bytes: libraryNumberBytes * 2)
+		end 'numbers'
+		if rebases.written.count() != 0 then rebases.little(opcodeDone, bytes: 1)
+		if binds.written.count() != 0 then binds.little(opcodeDone, bytes: 1)
+		// The zeros are opcodeDone.
+		rebases.zerosTo(roundedUp(rebases.written.count(), to: linkeditAlignment))
+		binds.zerosTo(roundedUp(binds.written.count(), to: linkeditAlignment))
+		code.resolve(codePlace(machCodeAt), wordsAt: codePlace(textBytes), processor: CodeProcessor.arm64)
+		let rebaseBytes = rebases.written.count()
+		let bindBytes = binds.written.count()
+		var link = MachBytes.empty()
+		link.written.append(rebases.written)
+		link.written.append(binds.written)
+		let trie = exportsTrieOf(exported)
+		let trieBytes = trie.count()
+		link.written.append(trie)
+		let signatureAt = roundedUp(placePast(linkAt, by: link.written.count()), to: signatureAlignment)
+		let signatureBytes = match signature 'signed'
+			adHoc or
+			wrongPage gives signatureBytesOf(signatureAt)
+			missing gives 0 as Count
+		end 'signed'
+		let layout = DylibLayout.of(textBytes, codeBytes: codeBytes, initsBytes: initsBytes, dataBytes: dataBytes, linkAt: linkAt, rebaseBytes: rebaseBytes, bindBytes: bindBytes, trieBytes: trieBytes, signatureAt: signatureAt, signatureBytes: signatureBytes)
+		var file = MachBytes.empty()
+		file.header(installName, needs: needs, layout: layout)
+		file.zerosTo(machCodeAt)
+		file.written.append(code.text.clone())
+		for starter in starters 'starters'
+			file.little(placePast(machCodeAt, by: starter as Count), bytes: initOffsetBytes)
+		end 'starters'
+		file.zerosTo(textBytes)
+		file.written.append(data.written)
+		file.zerosTo(linkAt)
+		file.written.append(link.written)
+		file.zerosTo(signatureAt)
+		file.identified()
+		if signatureBytes != 0 then file.signed(signature, textBytes: textBytes)
+		return file.written
+	end 'written'
+end 'Dylib'
+
+// DylibLayout is where the parts of a library's file lie, which its load commands say.
+type DylibLayout
+	export let textBytes as Count
+	export let codeBytes as Count
+	export let initsBytes as Count
+	export let dataBytes as Count
+	export let linkAt as Count
+	export let rebaseBytes as Count
+	export let bindBytes as Count
+	export let trieBytes as Count
+	export let signatureAt as Count
+	export let signatureBytes as Count
+
+	static function of(textBytes Count, codeBytes Count, initsBytes Count, dataBytes Count, linkAt Count, rebaseBytes Count, bindBytes Count, trieBytes Count, signatureAt Count, signatureBytes Count) returns Self
+		return Self{textBytes: textBytes, codeBytes: codeBytes, initsBytes: initsBytes, dataBytes: dataBytes, linkAt: linkAt, rebaseBytes: rebaseBytes, bindBytes: bindBytes, trieBytes: trieBytes, signatureAt: signatureAt, signatureBytes: signatureBytes}
+	end 'of'
+end 'DylibLayout'
+
+// TrieEdge leads from a node of the exports trie to the node of the names that go on with its bytes.
+type TrieEdge
+	export let label as ByteArray
+	export let node as Count
+
+	static function of(label ByteArray, node Count) returns Self
+		return Self{label: label.clone(), node: node}
+	end 'of'
+end 'TrieEdge'
+
+typealias TrieEdges = Array with TrieEdge
+
+// TrieNode is what a node holds: the function whose name ends there, where one does, and where the names go on.
+type TrieNode
+	export let terminal as ByteArray
+	export let edges as TrieEdges
+
+	static function of(terminal ByteArray, edges TrieEdges) returns Self
+		return Self{terminal: terminal.clone(), edges: edges.clone()}
+	end 'of'
+end 'TrieNode'
+
+typealias TrieNodes = Array with TrieNode
+
+typealias NodePlaces = Array with Count
+
+// A node's edge says where it goes in this many bytes of a number in groups of 7 bits, whatever the number needs, so that the sizes of the
+// nodes are known before their places.
+let edgePlaceBytes = 3
+
+// trieNode adds the node of the names that share their first depth bytes to nodes, after those below it, and gives its place among them.
+function trieNode(mutates nodes TrieNodes, names Exports, depth Count) returns Count
+	var terminal = MachBytes.empty()
+	var rest = Exports.create(0)
+	for name in names 'ends'
+		if name.name.count() != depth 'longer'
+			rest.push(name.clone())
+		end 'longer' else 'ending'
+			if terminal.written.count() != 0 then panic("two functions of a library have one name")
+			// A plain export, and its place from the start of the image.
+			terminal.uleb(0)
+			terminal.uleb(placePast(machCodeAt, by: name.at as Count))
+		end 'ending'
+	end 'ends'
+	var edges = TrieEdges.create(0)
+	while rest.count() > 0 'groups'
+		let first = rest.get(0)
+		let next = try first.name.get(depth) otherwise panic("a name shorter than its place in the trie")
+		var group = Exports.create(0)
+		var others = Exports.create(0)
+		var shared = first.name.count()
+		for name in rest 'group'
+			if (try name.name.get(depth) otherwise panic("a name shorter than its place in the trie")) != next 'other'
+				others.push(name.clone())
+			end 'other' else 'same'
+				group.push(name.clone())
+				var same = depth
+				while same < shared and same < name.name.count() and name.name.get(same) == (try first.name.get(same) otherwise panic("past a name")) 'common'
+					same = same + 1
+				end 'common'
+				shared = same
+			end 'same'
+		end 'group'
+		var label = ByteArray.create(0)
+		for i in depth upto shared 'label'
+			label.push(try first.name.get(i) otherwise panic("a label past its name"))
+		end 'label'
+		edges.push(TrieEdge.of(label, node: trieNode(nodes, names: group, depth: shared)))
+		rest = others
+	end 'groups'
+	nodes.push(TrieNode.of(terminal.written, edges: edges))
+	return nodes.count() - 1
+end 'trieNode'
+
+// nodeBytes is a node as the trie spells it, where places says where each node is.
+function nodeBytes(node TrieNode, places NodePlaces) returns ByteArray
+	var out = MachBytes.empty()
+	out.uleb(node.terminal.count())
+	out.written.append(node.terminal.clone())
+	out.little(node.edges.count(), bytes: 1)
+	for edge in node.edges 'edges'
+		out.written.append(edge.label.clone())
+		out.little(0, bytes: 1)
+		var place = try places.get(edge.node) otherwise panic("an edge to no node")
+		for i in 0 upto edgePlaceBytes 'groups'
+			let more = 0x80 as Count if i < edgePlaceBytes - 1 else 0
+			out.little((place and 0x7F) or more, bytes: 1)
+			place = place shr 7
+		end 'groups'
 	end 'edges'
-	var leaves = MachBytes.empty()
-	var root = MachBytes.empty()
-	root.little(0, bytes: 1)
-	root.little(callees.count(), bytes: 1)
-	for (i, callee) in callees.enumerated() 'names'
-		root.text("_{callee.name}")
-		root.uleb(placePast(rootBytes, by: leaves.written.count()))
-		var terminal = MachBytes.empty()
-		// A plain export, and its place from the start of the image.
-		terminal.uleb(0)
-		terminal.uleb(try places.get(i) otherwise panic("the function {callee.name} has no place"))
-		leaves.uleb(terminal.written.count())
-		leaves.written.append(terminal.written)
-		leaves.little(0, bytes: 1)
+	return out.written
+end 'nodeBytes'
+
+// exportsTrieOf spells the names that dlsym finds, each after an underscore, as dyld looks them up: from the root, which is first, along
+// the edge whose bytes go on with the name, to the node where the name ends.
+function exportsTrieOf(exported Exports) returns ByteArray
+	var spelled = Exports.create(0)
+	for name in exported 'names'
+		var underscored = "_".toByteArray()
+		underscored.append(name.name.clone())
+		spelled.push(Export.of(underscored, at: name.at))
 	end 'names'
-	if root.written.count() != rootBytes then panic("a leaf's place in the exports trie is not two bytes")
-	root.written.append(leaves.written)
-	return root.written
+	var nodes = TrieNodes.create(0)
+	let root = trieNode(nodes, names: spelled, depth: 0)
+	var places = NodePlaces.create(0)
+	for _ in 0 upto nodes.count() 'places'
+		places.push(0)
+	end 'places'
+	// The root is added last and written first, and each node after the one that leads to it.
+	var at = 0 as Count
+	for i in 0 upto nodes.count() 'sizes'
+		let index = try root - i otherwise panic("a node before the first")
+		try places.set(index, value: at) otherwise panic("a node with no place")
+		at = placePast(at, by: nodeBytes(try nodes.get(index) otherwise panic("no node"), places: places).count())
+	end 'sizes'
+	var trie = ByteArray.create(0)
+	for i in 0 upto nodes.count() 'nodes'
+		let index = try root - i otherwise panic("a node before the first")
+		trie.append(nodeBytes(try nodes.get(index) otherwise panic("no node"), places: places))
+	end 'nodes'
+	return trie
 end 'exportsTrieOf'
 
 function signatureBytesOf(signedBytes Count) returns Count
@@ -224,6 +530,11 @@ end 'roundedUp'
 function placePast(at Count, by Count) returns Count
 	return try at + by otherwise panic("a part of the library is past its end")
 end 'placePast'
+
+// timesOf is the size of so many parts of one size each.
+function timesOf(count Count, each Count) returns Count
+	return try count * each otherwise panic("a part of the library is past its end")
+end 'timesOf'
 
 // MachBytes is a part of a file, written from its start on.
 type MachBytes
@@ -270,15 +581,36 @@ type MachBytes
 		self.written.resize(size)
 	end 'zerosTo'
 
-	function header(mutates self, installName String, needs StringArray, codeBytes Count, initialized bool, trieBytes Count, signatureAt Count, signatureBytes Count)
+	function rebased(mutates self, place Count)
+		self.little(rebaseSetsType or pointerType, bytes: 1)
+		self.little(rebaseSetsPlace or dataSegmentIndex, bytes: 1)
+		self.uleb(place)
+		self.little(rebaseDoes or 1, bytes: 1)
+	end 'rebased'
+
+	function bound(mutates self, place Count, name String)
+		self.little(bindSetsLibrary or systemLibraryOrdinal, bytes: 1)
+		self.little(bindSetsName, bytes: 1)
+		self.text(name)
+		self.little(bindSetsType or pointerType, bytes: 1)
+		self.little(bindSetsPlace or dataSegmentIndex, bytes: 1)
+		self.uleb(place)
+		self.little(bindDoes, bytes: 1)
+	end 'bound'
+
+	function header(mutates self, installName String, needs StringArray, layout DylibLayout)
 		var commands = MachBytes.empty()
 		// First, so that its place is known; identified fills it in.
 		commands.command(loadUuid, bytes: uuidCommandBytes)
 		commands.zerosTo(uuidCommandBytes)
-		commands.segment("__TEXT", at: 0, bytes: machPageBytes, protection: codeProtection, sections: 2 if initialized else 1)
-		commands.textSection("__text", at: machCodeAt, bytes: codeBytes, flags: codeSectionFlags)
-		if initialized then commands.textSection("__init_offsets", at: placePast(machCodeAt, by: codeBytes), bytes: initOffsetBytes, flags: initOffsetsSectionFlags)
-		commands.segment("__LINKEDIT", at: machPageBytes, bytes: try placePast(signatureAt, by: signatureBytes) - machPageBytes otherwise panic("the signature is before its segment"), protection: readProtection, sections: 0)
+		commands.segment("__TEXT", at: 0, bytes: layout.textBytes, protection: codeProtection, sections: 2 if layout.initsBytes != 0 else 1)
+		commands.section("__TEXT", name: "__text", at: machCodeAt, bytes: layout.codeBytes, flags: codeSectionFlags)
+		if layout.initsBytes != 0 then commands.section("__TEXT", name: "__init_offsets", at: placePast(machCodeAt, by: layout.codeBytes), bytes: layout.initsBytes, flags: initOffsetsSectionFlags)
+		if layout.dataBytes != 0 'data'
+			commands.segment("__DATA", at: layout.textBytes, bytes: layout.dataBytes, protection: dataProtection, sections: 1)
+			commands.section("__DATA", name: "__data", at: layout.textBytes, bytes: layout.dataBytes, flags: 0)
+		end 'data'
+		commands.segment("__LINKEDIT", at: layout.linkAt, bytes: try placePast(layout.signatureAt, by: layout.signatureBytes) - layout.linkAt otherwise panic("the signature is before its segment"), protection: readProtection, sections: 0)
 		commands.library(loadIdDylib, name: installName)
 		commands.command(loadBuildVersion, bytes: buildVersionCommandBytes)
 		commands.little(platformOfMacos, bytes: 4)
@@ -290,13 +622,16 @@ type MachBytes
 			commands.library(loadDylib, name: name)
 		end 'needs'
 		commands.command(loadDyldInfoOnly, bytes: dyldInfoCommandBytes)
-		commands.zerosTo(placePast(commands.written.count(), by: dyldInfoFixupBytes))
-		commands.little(machPageBytes, bytes: 4)
-		commands.little(trieBytes, bytes: 4)
-		if signatureBytes != 0 'signed'
+		let bindsAt = placePast(layout.linkAt, by: layout.rebaseBytes)
+		commands.applied(layout.linkAt, size: layout.rebaseBytes)
+		commands.applied(bindsAt, size: layout.bindBytes)
+		commands.zerosTo(placePast(commands.written.count(), by: dyldInfoUnboundBytes))
+		commands.little(placePast(bindsAt, by: layout.bindBytes), bytes: 4)
+		commands.little(layout.trieBytes, bytes: 4)
+		if layout.signatureBytes != 0 'signed'
 			commands.command(loadCodeSignature, bytes: signatureCommandBytes)
-			commands.little(signatureAt, bytes: 4)
-			commands.little(signatureBytes, bytes: 4)
+			commands.little(layout.signatureAt, bytes: 4)
+			commands.little(layout.signatureBytes, bytes: 4)
 		end 'signed'
 		self.little(machMagic64, bytes: 4)
 		self.little(machCpuArm64, bytes: 4)
@@ -308,6 +643,12 @@ type MachBytes
 		self.little(0, bytes: 4)
 		self.written.append(commands.written)
 	end 'header'
+
+	// applied writes where the rebases or the binds are and how long they are, both 0 where there are none.
+	function applied(mutates self, at Count, size Count)
+		self.little(at if size != 0 else 0, bytes: 4)
+		self.little(size, bytes: 4)
+	end 'applied'
 
 	// command starts a load command of so many bytes in all.
 	function command(mutates self, kind Count, bytes Count)
@@ -330,10 +671,10 @@ type MachBytes
 		self.little(0, bytes: 4)
 	end 'segment'
 
-	// textSection writes a section of __TEXT, whose place in the file is its address.
-	function textSection(mutates self, name String, at Count, bytes Count, flags Count)
+	// section writes a section of a segment, whose place in the file is its address.
+	function section(mutates self, segment String, name String, at Count, bytes Count, flags Count)
 		self.name(name)
-		self.name("__TEXT")
+		self.name(segment)
 		self.little(at, bytes: 8)
 		self.little(bytes, bytes: 8)
 		self.little(at, bytes: 4)
@@ -342,7 +683,7 @@ type MachBytes
 		self.little(0, bytes: 8)
 		self.little(flags, bytes: 4)
 		self.zerosTo(placePast(self.written.count(), by: 12))
-	end 'textSection'
+	end 'section'
 
 	// name writes a segment's or a section's name, which fills its room with zeros.
 	function name(mutates self, name String)
@@ -371,8 +712,8 @@ type MachBytes
 		end 'each'
 	end 'identified'
 
-	// signed appends the signature of all the bytes so far.
-	function signed(mutates self, signature DylibSignature)
+	// signed appends the signature of all the bytes so far, of a library whose code segment is textBytes long.
+	function signed(mutates self, signature DylibSignature, textBytes Count)
 		let limit = self.written.count()
 		let pages = signedPagesOf(limit)
 		var hashes = MachBytes.empty()
@@ -408,7 +749,7 @@ type MachBytes
 		self.big(0, bytes: 8)
 		// The segment that runs, from the start of the file, and no flag, since the image is no main program.
 		self.big(0, bytes: 8)
-		self.big(machPageBytes, bytes: 8)
+		self.big(textBytes, bytes: 8)
 		self.big(0, bytes: 8)
 		self.text(signedName)
 		self.written.append(hashes.written)

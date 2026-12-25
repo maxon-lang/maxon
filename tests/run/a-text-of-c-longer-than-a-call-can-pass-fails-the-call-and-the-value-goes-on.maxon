@@ -2,7 +2,7 @@
 // has run, and the value goes on. The text of 1 GiB is 4 MiB of memory that the worker maps again and again, one view beside the other, so
 // that the test needs those 4 MiB and no more: the program copies nothing of it.
 // with: foreigners
-// unsupported-targets: arm64-macos, wasm32-wasi
+// unsupported-targets: wasm32-wasi
 // native-only: foreignLibrary
 //> the text of 4 MiB less one byte: 4194303 bytes
 //> the text of 1 GiB: tooLarge(strchr)
@@ -54,17 +54,34 @@ let letter = 0x61
 		print("the call after it: {try c.abs(-3)}\n")
 	end 'run'
 #else
-	foreign type C has library "libc.so.6"
+	typealias Letters = Array with CUint8
+
+	#if os(macOS)
+		let library = "/usr/lib/libSystem.B.dylib"
+
+		// mmap's flags for a mapping of no file that is its process's own.
+		let privateOfNoFile = 0x1002
+	#else
+		let library = "libc.so.6"
+
+		let privateOfNoFile = 0x22
+	#endif
+
+	foreign type C has library library
 		foreign function mmap(at Address, bytes CSize, protect CInt, flags CInt, file CInt, offset CLong) returns Address
-		foreign function memfd_create(name String, flags CUint) returns CInt
+		#if os(macOS)
+			foreign function mkstemp(mutates name Letters) returns CInt
+		#else
+			foreign function memfd_create(name String, flags CUint) returns CInt
+		#endif
 		foreign function ftruncate(file CInt, bytes CLong) returns CInt
 		foreign function memset(at Address, byte CInt, bytes CSize) returns Address
 		foreign function strchr(text Address, sought CInt) returns String
 		foreign function abs(n CInt) returns CInt
 	end 'C'
 
-	// mmap's protections that read and that read and write, and its flags for a mapping that the file's other mappings see, one of
-	// no file, and one at the address given.
+	// mmap's protections that read and that read and write, and its flags for a mapping that the file's other mappings see and for one at
+	// the address given.
 	let readOnly = 1
 
 	let readWrite = 3
@@ -73,9 +90,24 @@ let letter = 0x61
 
 	let fixedPlace = 0x10
 
-	let privateOfNoFile = 0x22
-
 	let noFile = -1
+
+	// fileOfViews is a file of no name for the views, which C makes: in memory on Linux, and on macOS in a directory that is removed.
+	function fileOfViews(mutates c C) returns CInt throws ForeignError
+		#if os(macOS)
+			let top = try Directory.createTemporary("mx-long-text-*") otherwise panic("no directory for the file of the views")
+			var name = Letters.create(0)
+			for byte in top.join("XXXXXX").path.toByteArray() 'bytes'
+				name.push(byte as CUint8)
+			end 'bytes'
+			name.push(0)
+			let file = try c.mkstemp(name)
+			if Directory.removeTree(top).count() != 0 then panic("the file of the views was not removed")
+			return file
+		#else
+			return try c.memfd_create("mx-long-text", flags: 0)
+		#endif
+	end 'fileOfViews'
 
 	// reserved is a place of the views and a page past them, of zeros, that no other mapping of the worker is in.
 	function reserved(mutates c C) returns Address throws ForeignError
@@ -83,8 +115,9 @@ let letter = 0x61
 	end 'reserved'
 
 	function run(mutates c C) throws ForeignError
-		let file = try c.memfd_create("mx-long-text", flags: 0)
-		if (try c.ftruncate(file, bytes: viewBytes)) != 0 then panic("the file of memory has no room")
+		let file = try fileOfViews(c)
+		if file < 0 then panic("C made no file for the views")
+		if (try c.ftruncate(file, bytes: viewBytes)) != 0 then panic("the file of the views has no room")
 		let place = try reserved(c)
 		for i in 0 upto views 'views'
 			let at = try place + i * viewBytes otherwise panic("a view past the end of the addresses")

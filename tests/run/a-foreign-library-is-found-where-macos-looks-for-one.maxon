@@ -1,0 +1,321 @@
+// What macOS does with the library of a foreign type that no other system does: where dyld looks for one of a name and for one of a path,
+// what a library that needs a second one finds, and what an open says of a library that macOS refuses or that ends its worker as it is
+// loaded. A library of a bare name is looked for in DYLD_LIBRARY_PATH, in the program's directory, in the current one, among the system's
+// and in DYLD_FALLBACK_LIBRARY_PATH; a path is a file from the current directory, for which DYLD_LIBRARY_PATH has a file of its last name
+// stand. A library beside the program's own file is found however the program was started, through PATH and through a symbolic link too,
+// and a file there that is no library ends the search. A library that needs a second one beside itself finds it by @loader_path alone.
+// Each copy of a library returns a number of its own, and the program under test is a copy of this one in a directory of its own, started
+// in a directory that may have a copy too.
+// with: foreigners
+// with: core_limit
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: library_search
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: executable
+//> only in the current directory: 1
+//> in DYLD_FALLBACK_LIBRARY_PATH alone: 4
+//> in it and in the current directory: 1
+//> nowhere: libraryNotFound(mx-which.dylib), dyld says that it is not there: true
+//> no library beside the program, a good one in the current directory: libraryNotFound(mx-which.dylib), dyld names mach-o file: true
+//> in the program's directory too: 2
+//> in DYLD_LIBRARY_PATH too: 3
+//> a relative path, and none in the program's directory: 5
+//> a relative path, DYLD_LIBRARY_PATH by its last name: 3
+//> an absolute path of a system's library: symbolNotFound(which_copy)
+//> an absolute path, DYLD_LIBRARY_PATH by its last name: 8
+//> a system's library by its name: symbolNotFound(which_copy)
+//> with a copy of it in the current directory: 8
+//> with a copy of it in DYLD_FALLBACK_LIBRARY_PATH: symbolNotFound(which_copy)
+//> started by a relative path: 2
+//> started through PATH: 2
+//> started through a symbolic link: 2
+//> started by a second hard link, the library beside that one: 10
+//> one that needs the one beside it by @loader_path: 9
+//> and none is beside it: libraryNotFound(lib/mx-which.dylib), dyld names libmx-needed.dylib: true
+//> one that names the needed one bare: libraryNotFound(lib/mx-which.dylib), dyld names libmx-needed.dylib: true
+//> the same, in DYLD_LIBRARY_PATH: 9
+//> a page that does not match its signature: as the system holds it
+//> no signature: as the system holds it
+//> a load that reads no memory: workerNotStarted(the worker process crashed with code 11 while it loaded the library 'mx-which.dylib')
+//> a load that aborts: workerNotStarted(the worker process crashed with code 6 while it loaded the library 'mx-which.dylib')
+//> a load that exits: workerNotStarted(the worker process exited with code 9 while it loaded the library 'mx-which.dylib')
+//> a float trap in a call: crashed(4)
+//> a worker's own thread is its main one: 1
+//> left behind: 0
+
+foreign type Bare has library "mx-which.dylib"
+	foreign function which_copy() returns CInt
+end 'Bare'
+
+foreign type Trapping has library "mx-which.dylib"
+	foreign function mx_traps_a_division() returns CDouble
+end 'Trapping'
+
+foreign type Relative has library "lib/mx-which.dylib"
+	foreign function which_copy() returns CInt
+end 'Relative'
+
+foreign type Absolute has library "/usr/lib/libz.1.dylib"
+	foreign function which_copy() returns CInt
+end 'Absolute'
+
+foreign type Named has library "libz.1.dylib"
+	foreign function which_copy() returns CInt
+end 'Named'
+
+foreign type System has library "/usr/lib/libSystem.B.dylib"
+	foreign function symlink(target String, path String) returns CInt
+	foreign function link(target String, path String) returns CInt
+	foreign function pthread_main_np() returns CInt
+end 'System'
+
+let childDeadlineMs = 8000 as WaitDeadlineMs
+
+let programName = "program"
+
+let libraryName = "mx-which.dylib"
+
+let neededName = "libmx-needed.dylib"
+
+let shadowName = "libz.1.dylib"
+
+let failed = -1
+
+let barePart = "bare"
+
+let relativePart = "relative"
+
+let absolutePart = "absolute"
+
+let namedPart = "named"
+
+let trappingPart = "trapping"
+
+// Said for a variable that the program under test does not set.
+let unsetPart = "-"
+
+// why is what an open that failed gave, with whether dyld's text has a name in it.
+function why(e ForeignOpenError, names String) returns String
+	return match e 'error'
+		libraryNotFound(name, reason) gives "libraryNotFound({name}), {toldOf(names)}: {reason.contains(names)}"
+		symbolNotFound(name) gives "symbolNotFound({name})"
+		workerNotStarted(reason) gives "workerNotStarted({reason})"
+	end 'error'
+end 'why'
+
+function toldOf(names String) returns String
+	return "dyld says that it is not there" if names == "no such file" else "dyld names {names}"
+end 'toldOf'
+
+function bare(names String) returns String
+	var c = try Bare.open() otherwise (e) 'failed'
+		return why(e, names: names)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'bare'
+
+function relative(names String) returns String
+	var c = try Relative.open() otherwise (e) 'failed'
+		return why(e, names: names)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'relative'
+
+function absolute(names String) returns String
+	var c = try Absolute.open() otherwise (e) 'failed'
+		return why(e, names: names)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'absolute'
+
+function named(names String) returns String
+	var c = try Named.open() otherwise (e) 'failed'
+		return why(e, names: names)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'named'
+
+function trapping(names String) returns String
+	var c = try Trapping.open() otherwise (e) 'failed'
+		return why(e, names: names)
+	end 'failed'
+	let quotient = try c.mx_traps_a_division() otherwise (e) 'failed'
+		c.close()
+		return callText(e)
+	end 'failed'
+	c.close()
+	return "{quotient}"
+end 'trapping'
+
+function set(variable String, value String)
+	if value == unsetPart then return
+	try Process.setEnvironmentVariable(variable, value: value) otherwise panic("{variable} was not set")
+end 'set'
+
+// asPart is what the program under test does: the open that its first argument names, of which a failure is asked whether it names the
+// second, with DYLD_LIBRARY_PATH and DYLD_FALLBACK_LIBRARY_PATH set by the program itself to the third and the fourth.
+function asPart(args StringArray) returns String
+	let part = try args.get(1) otherwise panic("no part was named")
+	let names = try args.get(2) otherwise panic("no name was given")
+	set(searchVariable, value: try args.get(3) otherwise panic("no search directory was given"))
+	set("DYLD_FALLBACK_LIBRARY_PATH", value: try args.get(4) otherwise panic("no fallback directory was given"))
+	if part == relativePart then return relative(names)
+	if part == absolutePart then return absolute(names)
+	if part == namedPart then return named(names)
+	if part == trappingPart then return trapping(names)
+	return bare(names)
+end 'asPart'
+
+function ran(program FilePath, inside FilePath, arguments StringArray) returns String
+	let out = try MxSubprocess.run(Executable.path(program.clone()), arguments: arguments.clone(), deadline: childDeadlineMs, workingDirectory: WorkingDirectory.at(inside.clone())) otherwise (e) 'failed'
+		return e.displayReason()
+	end 'failed'
+	return "{out.stdout}{out.stderr}"
+end 'ran'
+
+// opened has a copy of this program, started in a directory, open a part.
+function opened(program FilePath, inside FilePath, part String, names String = "no such file", search String = "-", fallback String = "-") returns String
+	return ran(program, inside: inside, arguments: [part.clone(), names.clone(), search.clone(), fallback.clone()])
+end 'opened'
+
+// shelled has /bin/sh start the program under test for the bare name, by a script whose $1 is where to start it and whose $2 is the
+// program's directory.
+function shelled(script String, inside FilePath, home FilePath) returns String
+	let shell = try FilePath.from("/bin/sh") otherwise panic("no shell")
+	return ran(shell, inside: inside, arguments: ["-c", script.clone(), "sh", inside.path.clone(), home.path.clone()])
+end 'shelled'
+
+// signaturesHeld is whether the system says that it holds files to their signatures: with System Integrity Protection off, as on many a
+// machine of a CI, it may load a library that it would else refuse.
+function signaturesHeld() returns bool
+	let tool = try FilePath.from("/usr/bin/csrutil") otherwise panic("no csrutil")
+	let out = try MxSubprocess.run(Executable.path(tool), arguments: ["status"], deadline: childDeadlineMs) otherwise panic("csrutil did not run")
+	return out.stdout.contains("status: enabled.")
+end 'signaturesHeld'
+
+// asHeld is what the system did with a library whose signature is not good: the answer of a system that holds files to theirs, or, where
+// the system does not say that it does, that of one which loads the library.
+function asHeld(outcome String, held bool, loaded String) returns String
+	let enforced = signaturesHeld()
+	if held or not enforced and outcome == loaded then return "as the system holds it"
+	return "{outcome}, where the system says that it holds files to their signatures: {enforced}"
+end 'asHeld'
+
+// written writes a library as mx-which.dylib in a new directory of a name, and gives the directory.
+function written(top FilePath, name String, image ByteArray) returns FilePath
+	let directory = top.join(name)
+	writtenLibrary(directory, name: libraryName, image: image)
+	return directory
+end 'written'
+
+// needing writes a library in the directory lib of a new directory, which needs another by a name, and that other one beside it where
+// besideIt says so.
+function needing(top FilePath, name String, as String, besideIt bool) returns FilePath
+	let directory = top.join(name)
+	writtenLibrary(directory.join("lib"), name: libraryName, image: dylibOf(9, needs: [as.clone()]))
+	if besideIt then writtenLibrary(directory.join("lib"), name: neededName, image: dylibOf(7, installName: "@rpath/{neededName}"))
+	return directory
+end 'needing'
+
+function searched(top FilePath)
+	let plain = top.join("plain")
+	let home = top.join("home")
+	let empty = top.join("empty")
+	programCopied(plain, name: programName)
+	programCopied(home, name: programName)
+	try Directory.createAll(empty) otherwise panic("no directory to work in")
+	let lone = plain.join(programName)
+	let program = home.join(programName)
+	let here = written(top, name: "here", image: dylibOf(1))
+	let libraries = written(top, name: "libraries", image: dylibOf(3))
+	let fallbacks = written(top, name: "fallbacks", image: dylibOf(4))
+	print("only in the current directory: {opened(lone, inside: here, part: barePart)}\n")
+	print("in DYLD_FALLBACK_LIBRARY_PATH alone: {opened(lone, inside: empty, part: barePart, fallback: fallbacks.path)}\n")
+	print("in it and in the current directory: {opened(lone, inside: here, part: barePart, fallback: fallbacks.path)}\n")
+	print("nowhere: {opened(lone, inside: empty, part: barePart)}\n")
+	var text = ""
+	for _ in 0 upto 8 'lines'
+		text = "{text}this file is no library\n"
+	end 'lines'
+	writtenLibrary(home, name: libraryName, image: text.toByteArray())
+	print("no library beside the program, a good one in the current directory: {opened(program, inside: here, part: barePart, names: "mach-o file")}\n")
+	// A library takes a path as a new file.
+	try File.delete(home.join(libraryName)) otherwise panic("the file that is no library was not removed")
+	writtenLibrary(home, name: libraryName, image: dylibOf(2))
+	print("in the program's directory too: {opened(program, inside: here, part: barePart)}\n")
+	print("in DYLD_LIBRARY_PATH too: {opened(program, inside: here, part: barePart, search: libraries.path)}\n")
+	writtenLibrary(here.join("lib"), name: libraryName, image: dylibOf(5))
+	print("a relative path, and none in the program's directory: {opened(program, inside: here, part: relativePart)}\n")
+	print("a relative path, DYLD_LIBRARY_PATH by its last name: {opened(program, inside: here, part: relativePart, search: libraries.path)}\n")
+	let shadow = top.join("shadow")
+	writtenLibrary(shadow, name: shadowName, image: dylibOf(8))
+	print("an absolute path of a system's library: {opened(program, inside: empty, part: absolutePart)}\n")
+	print("an absolute path, DYLD_LIBRARY_PATH by its last name: {opened(program, inside: empty, part: absolutePart, search: shadow.path)}\n")
+	print("a system's library by its name: {opened(program, inside: empty, part: namedPart)}\n")
+	print("with a copy of it in the current directory: {opened(program, inside: shadow, part: namedPart)}\n")
+	print("with a copy of it in DYLD_FALLBACK_LIBRARY_PATH: {opened(program, inside: empty, part: namedPart, fallback: shadow.path)}\n")
+	let started = "{barePart} 'no such file' {unsetPart} {unsetPart}"
+	print("started by a relative path: {shelled("cd \"$1\" && exec ../home/program {started}", inside: here, home: home)}\n")
+	print("started through PATH: {shelled("cd \"$1\" && PATH=\"$2:$PATH\" && exec program {started}", inside: here, home: home)}\n")
+	let elsewhere = written(top, name: "elsewhere", image: dylibOf(6))
+	var system = try System.open() otherwise panic("the C library did not open")
+	if (try system.symlink(program.path, path: elsewhere.join(programName).path) otherwise failed) != 0 then panic("the link was not made")
+	let second = written(top, name: "second", image: dylibOf(10))
+	if (try system.link(program.path, path: second.join(programName).path) otherwise failed) != 0 then panic("the hard link was not made")
+	system.close()
+	print("started through a symbolic link: {opened(elsewhere.join(programName), inside: elsewhere, part: barePart)}\n")
+	print("started by a second hard link, the library beside that one: {opened(second.join(programName), inside: empty, part: barePart)}\n")
+end 'searched'
+
+function needs(top FilePath)
+	let lone = top.join("plain").join(programName)
+	let byLoader = "@loader_path/{neededName}"
+	print("one that needs the one beside it by @loader_path: {opened(lone, inside: needing(top, name: "with", as: byLoader, besideIt: true), part: relativePart, names: neededName)}\n")
+	print("and none is beside it: {opened(lone, inside: needing(top, name: "without", as: byLoader, besideIt: false), part: relativePart, names: neededName)}\n")
+	let bareNeed = needing(top, name: "bare-need", as: neededName, besideIt: true)
+	print("one that names the needed one bare: {opened(lone, inside: bareNeed, part: relativePart, names: neededName)}\n")
+	print("the same, in DYLD_LIBRARY_PATH: {opened(lone, inside: bareNeed, part: relativePart, names: neededName, search: bareNeed.join("lib").path)}\n")
+end 'needs'
+
+function loads(top FilePath)
+	let lone = top.join("plain").join(programName)
+	let wrong = opened(lone, inside: written(top, name: "wrong-page", image: dylibOf(6, signature: DylibSignature.wrongPage)), part: barePart)
+	print("a page that does not match its signature: {asHeld(wrong, held: wrong == "workerNotStarted(the worker process crashed with code 9 while it loaded the library '{libraryName}')", loaded: "6")}\n")
+	let unsigned = opened(lone, inside: written(top, name: "unsigned", image: dylibOf(6, signature: DylibSignature.missing)), part: barePart, names: "code signature")
+	print("no signature: {asHeld(unsigned, held: unsigned == "libraryNotFound({libraryName}), dyld names code signature: true", loaded: "6")}\n")
+	print("a load that reads no memory: {opened(lone, inside: written(top, name: "faults", image: dylibOf(6, onLoad: loadReadsNoMemory())), part: barePart)}\n")
+	print("a load that aborts: {opened(lone, inside: written(top, name: "aborts", image: dylibOf(6, onLoad: loadSignals(abortSignal))), part: barePart)}\n")
+	print("a load that exits: {opened(lone, inside: written(top, name: "exits", image: dylibOf(6, onLoad: loadExits(9))), part: barePart)}\n")
+	print("a float trap in a call: {opened(lone, inside: written(top, name: "traps", image: dylibOf(6, also: [trapsADivision()])), part: trappingPart)}\n")
+end 'loads'
+
+let abortSignal = 6
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'part'
+		print("{asPart(args)}")
+		return 0
+	end 'part'
+	leaveNoCore()
+	let top = try Directory.createTemporary("mx-macos-search-*") otherwise panic("no directory to work in")
+	searched(top)
+	needs(top)
+	loads(top)
+	var system = try System.open() otherwise panic("the C library did not open")
+	print("a worker's own thread is its main one: {try system.pthread_main_np() otherwise failed}\n")
+	system.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

@@ -1,10 +1,10 @@
-// A foreign library's worker on Linux that cannot go on writes one line to standard error and ends with 127, as one whose library closed the
-// socket by which the program wakes it does. Each text that a worker can end with is a line, with its end and no other, so that what
-// is written after it starts a line. This program is run again for the worker, its errors collected to the last byte.
+// A foreign library's worker on Linux and macOS that cannot go on writes one line to standard error and ends with 127, as one whose library
+// closed the socket by which the program wakes it does. Each text that a worker there can end with is a line, with its end and no other, so
+// that what is written after it starts a line. This program is run again for the worker, its errors collected to the last byte.
 // with: runtime/foreigners
 // with: runtime/members
 // with: runtime/runs
-// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// unsupported-targets: x64-windows, wasm32-wasi
 // model-gap: files
 //> the socket closed: exited 127, and wrote [maxon: a foreign library's worker has lost the socket by which its program wakes it$]
 //> texts that are no line: 0
@@ -52,13 +52,22 @@ end 'socketClosed'
 
 function brokenLines() returns Count
 	var broken = 0 as Count
-	for text in [foreignRequestRefused, foreignRoleRefused, foreignOtherVersionRefused, foreignNoMemoryRefused, foreignSocketLost, foreignSectionLost, foreignSignalsRefused, foreignSectionUnmapped] 'texts'
-		if not isLine(text) then broken = __Raw.wrappingAdd(broken, right: 1)
+	for text in [foreignRequestRefused, foreignRoleRefused, foreignOtherVersionRefused, foreignNoMemoryRefused, foreignSocketLost, foreignSectionUnmapped] 'texts'
+		broken = __Raw.wrappingAdd(broken, right: brokenLine(text))
 	end 'texts'
+	// The texts of one system's worker alone.
+	#if os(macOS)
+		broken = __Raw.wrappingAdd(broken, right: brokenLine(foreignSettingsRefused))
+	#else
+		for text in [foreignSectionLost, foreignSignalsRefused] 'own'
+			broken = __Raw.wrappingAdd(broken, right: brokenLine(text))
+		end 'own'
+	#endif
 	return broken
 end 'brokenLines'
 
-function isLine(text String) returns bool
+// brokenLine is 1 for a text that is not one line with its end, and 0 for one that is.
+function brokenLine(text String) returns Count
 	let after = stringFind(text, needle: "\n", from: 0)
-	return after == __Raw.stringLength(text) and not says(text, part: "\\")
-end 'isLine'
+	return 0 if after == __Raw.stringLength(text) and not says(text, part: "\\") else 1
+end 'brokenLine'

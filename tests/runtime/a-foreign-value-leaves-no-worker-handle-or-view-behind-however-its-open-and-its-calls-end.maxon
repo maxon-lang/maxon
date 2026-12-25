@@ -10,7 +10,7 @@
 // with: runtime/foreigners
 // with: runtime/members
 // with: foreigners
-// unsupported-targets: arm64-macos, wasm32-wasi
+// unsupported-targets: wasm32-wasi
 // model-gap: files
 //> closed: Four
 //> crashed: as due
@@ -25,7 +25,7 @@
 //> handles, views and children left behind by 180 workers: none, 0, 0
 //> a process that the system refuses: as due, 0 views, 0 children
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	typealias ShortLength = int(0 to 4) implements CUint64
 
 	typealias Address = int(0 to u64.max) implements CUint64
@@ -86,35 +86,47 @@
 
 		let queriedAndWaitedFor = processQueryLimited or processSynchronize
 	#else
-		foreign type Crt has library "libc.so.6"
+		#if os(macOS)
+			let cLibrary = "/usr/lib/libSystem.B.dylib"
+
+			let missingLibrary = "libmx-no-such-library.dylib"
+
+			let refusedDue = "workerNotStarted(the system refused shm_open as the worker process was started: os error 24)"
+		#else
+			let cLibrary = "libc.so.6"
+
+			let missingLibrary = "libmx-no-such-library.so"
+
+			let refusedDue = "workerNotStarted(the worker process did not start: too many files are open)"
+		#endif
+
+		foreign type Crt has library cLibrary
 			foreign function strlen(text String) returns ShortLength
 			foreign function strnlen(address Address, most CUint64) returns CUint64
 		end 'Crt'
 
-		foreign type Places has library "libc.so.6"
+		foreign type Places has library cLibrary
 			foreign function div(n CInt, by CInt) returns Division
 			foreign function memcpy(mutates to Numbers, from Division, bytes CSize)
 			foreign function strdup(text String) returns Memory
 			foreign function memset(consumes at Memory, byte CInt, bytes CSize)
 		end 'Places'
 
-		foreign type Missing has library ["libc.so.6", "libmx-no-such-library.so"]
+		foreign type Missing has library [cLibrary, missingLibrary]
 			foreign function strlen(text String) returns CUint64
 		end 'Missing'
 
-		foreign type Lacking has library "libc.so.6"
+		foreign type Lacking has library cLibrary
 			foreign function no_such_function() returns CInt
 		end 'Lacking'
 
 		// SIGSEGV.
 		let badAddressDue = "crashed(11)"
 
-		let refusedDue = "workerNotStarted(the worker process did not start: too many files are open)"
-
-		// The reason is the loader's own text, which glibc and musl word each in its way, and which names the library.
+		// The reason is the loader's own text, which each loader words in its way, and which names the library.
 		function noLibraryDue(told String) returns bool
-			let named = "libraryNotFound(libmx-no-such-library.so, "
-			return says(told, part: named) and stringFind(told, needle: "libmx-no-such-library.so", from: __Raw.stringLength(named)) != 0
+			let named = "libraryNotFound({missingLibrary}, "
+			return says(told, part: named) and stringFind(told, needle: missingLibrary, from: __Raw.stringLength(named)) != 0
 		end 'noLibraryDue'
 
 		function duplicated(mutates c Places) returns Memory throws ForeignError
@@ -367,26 +379,52 @@
 			return 0
 		end 'harness'
 	#else
+		#if os(Linux)
+			// refusedByTheSystem is what an open says on a thread that the system refuses the pipes of a start.
+			function refusedByTheSystem() returns String
+				let pin = schedPinToken()
+				callRefused(linuxSysPipe2, errno: errnoTooManyFiles)
+				let told = refusedOpen()
+				schedUnpinToken(pin)
+				return told
+			end 'refusedByTheSystem'
+
+			function heldSettled(most Count) returns Held
+				return Held.now()
+			end 'heldSettled'
+		#else
+			// refusedByTheSystem is what an open says while the program may have no new descriptor.
+			function refusedByTheSystem() returns String
+				let limit = softLimit(openFilesResource, soft: 0)
+				let told = refusedOpen()
+				_ = softLimit(openFilesResource, soft: limit)
+				return told
+			end 'refusedByTheSystem'
+
+			// heldSettled is what is held once no more than a number of children are left: a close may leave one to be waited for after it.
+			function heldSettled(most Count) returns Held
+				childrenAwaited(most)
+				return Held.now()
+			end 'heldSettled'
+		#endif
+
 		function harness() returns ExitCode
 			leaveNoCore()
 			waysShown()
-			let before = Held.now()
+			let before = heldSettled(0)
 			manyRounds()
-			let after = Held.now()
+			let after = heldSettled(before.children)
 			let shown = "none" if after.descriptors == before.descriptors else "{after.descriptors} from {before.descriptors}"
 			print("handles, views and children left behind by {rounds * workersOfARound} workers: {shown}, {__Raw.wrappingSub(after.sections, right: before.sections)}, {__Raw.wrappingSub(after.children, right: before.children)}\n")
-			let pin = schedPinToken()
-			callRefused(linuxSysPipe2, errno: errnoTooManyFiles)
-			let refused = refusedOpen()
-			let left = Held.now()
+			let refused = refusedByTheSystem()
+			let left = heldSettled(before.children)
 			print("a process that the system refuses: {refused}, {__Raw.wrappingSub(left.sections, right: before.sections)} views, {__Raw.wrappingSub(left.children, right: before.children)} children\n")
-			schedUnpinToken(pin)
 			return 0
 		end 'harness'
 	#endif
 #else
 	function harness() returns ExitCode
-		panic("a foreign library's worker is Windows's and Linux's alone")
+		panic("this target has no foreign library's worker")
 	end 'harness'
 #endif
 

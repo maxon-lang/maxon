@@ -1,0 +1,68 @@
+let MisspelledCaseDirName = "cli-safeffi-check-says-not-found-of-a-name-that-the-c-library-may-have"
+
+// A library of a program's own that needs the system's C library and nothing else, and a misspelling of a name that it has.
+let MachOLibraryName = "libtotal-macho-arm64.dylib"
+
+let MisspelledName = "total_weka"
+
+function misspelledProgram(library String) returns String
+	return safeffiProgram(foreignTypeLines("Totals", libraries: "\"{library}\"", functions: [MisspelledName]))
+end 'misspelledProgram'
+
+test 'safeffi check says not found, and not missing, of a misspelled name of a macOS library'
+	let checking = SafeffiCase.staged("{MisspelledCaseDirName}-macos", program: misspelledProgram(MachOLibraryName), libraries: [MachOLibraryName])
+	let target = "--target=arm64-macos"
+	let ran = checking.run([librarySpelledBeside(MachOLibraryName)], target: target)
+	let document = checking.run([librarySpelledBeside(MachOLibraryName), JsonOutputFlag], target: target)
+	let needed = "/usr/lib/libSystem.B.dylib"
+	checking.expect(ran, exitCode: 1, stdout: "window.maxon:2:2: '{MisspelledName}' is not found in {MachOLibraryName}, which has 'total_weak'; it may come from {needed}, which was not read\n{MachOLibraryName} (../{MachOLibraryName}): 0 of 1 function found\n  needs {needed}, which was not read: it is not at hand\n1 not found; 1 needed library not read\n", stderr: "", what: "`maxon safeffi check` of a misspelled name")
+	checking.expect(document, exitCode: 1, stdout: "\{\"target\":\"arm64-macos\",\"types\":[\{\"name\":\"Totals\",\"file\":\"window.maxon\",\"line\":1,\"col\":1,\"libraries\":[\{\"name\":\"{MachOLibraryName}\",\"file\":\"../{MachOLibraryName}\",\"needs\":[\{\"name\":\"{needed}\",\"reason\":\"it is not at hand\"\}]\}],\"functions\":[\{\"name\":\"{MisspelledName}\",\"file\":\"window.maxon\",\"line\":2,\"col\":2,\"status\":\"notFound\",\"nearest\":[\{\"name\":\"total_weak\",\"kind\":\"export\"\}],\"mayComeFrom\":[\"{needed}\"]\}]\}],\"summary\":\"1 not found; 1 needed library not read\"\}\n", stderr: "", what: "`maxon safeffi check --json` of a misspelled name")
+	checking.discard()
+end 'safeffi check says not found, and not missing, of a misspelled name of a macOS library'
+
+#if os(Linux)
+	// The checked-in library that gives itself no name and needs the host's C library in its place.
+	#if arch(x64)
+		let HostLibraryName = "libtotal-elf-x64.so"
+
+		let HostSonameEntryAt = 0xEE8 as Count
+	#else
+		let HostLibraryName = "libtotal-elf-arm64.so"
+
+		let HostSonameEntryAt = 0xEE0 as Count
+	#endif
+
+	let CLibraryName = "libc.so.6"
+
+	test 'safeffi check says not found, and not missing, of a misspelled name of a Linux library'
+		var bytes = checkedLibraryBytes(HostLibraryName)
+		try bytes.set(HostSonameEntryAt, value: NeededTag) otherwise panic("the gate could not run — an entry past the end of the library")
+		// The name that the library gave itself becomes that of the library that it needs.
+		let own = HostLibraryName.toByteArray()
+		let needed = CLibraryName.toByteArray()
+		for at in 0 upto bytes.count() 'places'
+			if not bytesAt(bytes, at: at, wanted: own) then continue 'places'
+			for i in 0 to needed.count() 'letters'
+				let letter = needed.get(i) if i < needed.count() else NameEnd
+				try bytes.set(at + i, value: letter) otherwise panic("the gate could not run — a name past the end of the library")
+			end 'letters'
+		end 'places'
+		let checking = SafeffiCase.staged("{MisspelledCaseDirName}-linux", program: misspelledProgram("libfront.so"), libraries: StringArray.create(0))
+		checking.stageWithin("libfront.so", content: bytes)
+		let target = "--target={harness.hostTarget()}"
+		let ran = checking.run(StringArray.create(0), target: target)
+		let document = checking.run([JsonOutputFlag], target: target)
+		checking.removeWithin("libfront.so")
+		let said = "{ran.stdout}{ran.stderr}"
+		try Expect.isTrue(ran.status.exitCode().holds(1), message: "`maxon safeffi check` of a misspelled name {ran.status.description()}: {said}")
+		// The C library of a distribution needs more of it, its loader for one.
+		let first = ran.stdout.split("\n").get(0).clone()
+		let may = "window.maxon:2:2: '{MisspelledName}' is not found in libfront.so, which has 'total_weak'; it may come from {CLibraryName}"
+		try Expect.isTrue(first.startsWith(may) and first.endsWith(" is not judged"), message: "the misspelled name was not said to be not found: {said}")
+		try Expect.contains(ran.stdout, needle: "\n  needs {CLibraryName} (/", message: "the C library was not read: {said}")
+		try Expect.isTrue(ran.stdout.endsWith("\n1 not found\n"), message: "the last line does not count the name: {said}")
+		try Expect.contains(document.stdout, needle: "\"status\":\"notFound\"", message: "the document does not say so: {document.stdout}")
+		try Expect.contains(document.stdout, needle: "\"summary\":\"1 not found\"", message: "the document does not count the name: {document.stdout}")
+		checking.discard()
+	end 'safeffi check says not found, and not missing, of a misspelled name of a Linux library'
+#endif

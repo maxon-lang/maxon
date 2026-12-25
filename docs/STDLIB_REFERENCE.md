@@ -9092,7 +9092,7 @@ greaterThan equalTo greaterThan 5
 ## Foreign
 
 What a `foreign type` and its calls into C are made of. A program names no module to use them. A `foreign type` is
-declared for x64-windows, x64-linux and arm64-linux (`E3104` elsewhere).
+declared for x64-windows, x64-linux, arm64-linux and arm64-macos (`E3104` elsewhere).
 
 ### C types
 
@@ -9115,8 +9115,8 @@ A number crosses to C as one of these aliases or a typealias that implements one
 | `CSize` | `size_t` | `int(0 to u64.max)` |
 | `CFloat` | `float` | `float(f32.min to f32.max)`, held as a double and narrowed where it crosses |
 | `CDouble` | `double` | `float(f64.min to f64.max)` |
-| `WideText` | `const wchar_t *` | with a terminator, UTF-16 on Windows and UTF-32 on Linux, never a result |
-| `WorkerExitCode` | — | `int(0 to u32.max)`, the code a worker process ends with: on Windows its exit code, on Linux the number of the signal that ended it or the code that it gave to `exit` |
+| `WideText` | `const wchar_t *` | with a terminator, UTF-16 on Windows and UTF-32 on Linux and macOS, never a result |
+| `WorkerExitCode` | — | `int(0 to u32.max)`, the code a worker process ends with: on Windows its exit code, on Linux and macOS the number of the signal that ended it or the code that it gave to `exit` |
 
 | Method | Returns | Description |
 |--------|---------|-------------|
@@ -9137,9 +9137,9 @@ union ForeignError implements Error
 end 'ForeignError'
 ```
 
-Every call of a C function of a foreign type can fail with it. `crashed`: the worker died of a fault during the call, or on Linux of any signal, or answered it as no worker does and was ended for that; the code is
-the exception's on Windows and the signal's number on Linux, where such an answer gives 9.
-`exited`: the library ended the worker during the call; on Linux the code is 0 to 255. `ended`: the worker had already died, so no
+Every call of a C function of a foreign type can fail with it. `crashed`: the worker died of a fault during the call, or on Linux and macOS of any signal, or answered it as no worker does and was ended for that; the code is
+the exception's on Windows and the signal's number on Linux and macOS, where such an answer gives 9.
+`exited`: the library ended the worker during the call; on Linux and macOS the code is 0 to 255. `ended`: the worker had already died, so no
 call was made. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`. `textHoldsZero`: a text the
 call lends holds a zero, so C was not called. `tooLarge`: the call needs more of the shared section than it can hold, or
 than the system had the memory for; where it is the text that C returned, C has already run.
@@ -9170,7 +9170,7 @@ end 'ForeignOpenError'
 ```
 
 The `open` of a foreign type fails with it. `libraryNotFound`: a library of the type could not be loaded; the reason is
-the loader's text on Linux and the system's error code on Windows, or says what is wrong with the name.
+the loader's text on Linux and macOS and the system's error code on Windows, or says what is wrong with the name.
 `symbolNotFound`: no library of the type has a function of this name. `workerNotStarted`: no worker process could be
 started, or it died while it loaded a library or looked up a function; the reason says how, and names the library that it
 was loading.

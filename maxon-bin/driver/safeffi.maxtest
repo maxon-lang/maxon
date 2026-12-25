@@ -29,7 +29,7 @@ function declaring(libraries StringArray, functions StringArray, file String) re
 end 'declaring'
 
 function checkedFor(target ast.Target, types DeclaredLibraryTypes, named StringArray, places StringArray) returns String
-	let findings = checkDeclarations(types, named: named, target: target, host: ast.Target.linuxX64(), places: places)
+	let findings = checkDeclarations(types, named: named, target: target, host: ast.Target.linuxX64(), places: places, overrides: StringArray.create(0))
 	return findings.text()
 end 'checkedFor'
 
@@ -44,7 +44,7 @@ end 'macosOn'
 
 test 'an ELF library has one function and not another, whose nearest names are said'
 	let text = besideSource(ast.Target.linuxX64(), library: "libtotal-elf-x64.so", functions: ["total", "totals", "total_hidden"])
-	mustRead(text, wanted: "{declaringFile}:3:2: libtotal-elf-x64.so has no 'totals'; it has 'total'\n{declaringFile}:4:2: libtotal-elf-x64.so has no 'total_hidden'\nlibtotal-elf-x64.so ({checkedLibraries}/libtotal-elf-x64.so): 1 of 3 functions found\n")
+	mustRead(text, wanted: "{declaringFile}:3:2: libtotal-elf-x64.so has no 'totals'; it has 'total'\n{declaringFile}:4:2: libtotal-elf-x64.so has no 'total_hidden'\nlibtotal-elf-x64.so ({checkedLibraries}/libtotal-elf-x64.so): 1 of 3 functions found\n2 missing\n")
 end
 
 test 'the same declarations are answered for each target that they are asked for'
@@ -52,32 +52,33 @@ test 'the same declarations are answered for each target that they are asked for
 	let windows = checkedFor(ast.Target.windowsX64(), types: types, named: StringArray.create(0), places: StringArray.create(0))
 	mustRead(windows, wanted: "total.dll ({checkedLibraries}/total.dll): 1 of 1 function found\n")
 	let linux = checkedFor(ast.Target.linuxX64(), types: types, named: StringArray.create(0), places: StringArray.create(0))
-	mustRead(linux, wanted: "{declaringFile}:2:2: 'total' is not checked: total.dll was not read\ntotal.dll ({checkedLibraries}/total.dll): not checked: it is for x64-windows, not x64-linux; name its file with --library=\n")
+	mustRead(linux, wanted: "{declaringFile}:2:2: 'total' is not checked: total.dll was not read\ntotal.dll ({checkedLibraries}/total.dll): not checked: it is for x64-windows, not x64-linux; name its file with --library=\n1 not checked; 1 declared library not read\n")
 end
 
 test 'a Mach-O library answers for its processor, and a universal one for each of its two'
 	let arm64 = besideSource(macosOn(ast.TargetArch.arm64), library: "libtotal-macho-arm64.dylib", functions: ["total", "total_weak"])
 	let system = "  needs /usr/lib/libSystem.B.dylib, which was not read: it is not at hand\n"
-	mustRead(arm64, wanted: "libtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib): 2 of 2 functions found\n{system}")
+	mustRead(arm64, wanted: "libtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib): 2 of 2 functions found\n{system}found; 1 needed library not read\n")
 	let x64 = besideSource(macosOn(ast.TargetArch.x64), library: "libtotal-macho-arm64.dylib", functions: ["total"])
-	mustRead(x64, wanted: "{declaringFile}:2:2: 'total' is not checked: libtotal-macho-arm64.dylib was not read\nlibtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib): not checked: it is for arm64-macos, not x64-macos; name its file with --library=\n")
+	mustRead(x64, wanted: "{declaringFile}:2:2: 'total' is not checked: libtotal-macho-arm64.dylib was not read\nlibtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib): not checked: it is for arm64-macos, not x64-macos; name its file with --library=\n1 not checked; 1 declared library not read\n")
 	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
 		let universal = besideSource(macosOn(arch), library: "libtotal-macho-universal.dylib", functions: ["total"])
-		mustRead(universal, wanted: "libtotal-macho-universal.dylib ({checkedLibraries}/libtotal-macho-universal.dylib): 1 of 1 function found\n{system}")
+		mustRead(universal, wanted: "libtotal-macho-universal.dylib ({checkedLibraries}/libtotal-macho-universal.dylib): 1 of 1 function found\n{system}found; 1 needed library not read\n")
 	end 'arches'
 end
 
 test 'a .tbd answers with what it inlines, and says which re-exported library was not read'
 	let text = besideSource(macosOn(ast.TargetArch.arm64), library: "libtotal-v4.tbd", functions: ["total", "total_inside", "total_of_nothing"])
 	let library = "libtotal-v4.tbd ({checkedLibraries}/libtotal-v4.tbd): 2 of 3 functions found\n  re-exports /usr/lib/libelsewhere.dylib, which was not read: it is not at hand\n"
-	mustRead(text, wanted: "{declaringFile}:4:2: 'total_of_nothing' is not checked: it is not in libtotal-v4.tbd, and a needed library was not read: /usr/lib/libelsewhere.dylib\n{library}")
+	mustRead(text, wanted: "{declaringFile}:4:2: 'total_of_nothing' is not found in libtotal-v4.tbd; it may come from /usr/lib/libelsewhere.dylib, which was not read\n{library}1 not found; 1 needed library not read\n")
 end
 
 test 'a library that another re-exports is read from beside it'
 	let text = besideSource(macosOn(ast.TargetArch.arm64), library: "libforward-macho-arm64.dylib", functions: ["total_of_every_row_forward", "total_of_every_row", "total_again"])
 	let followed = "  re-exports @rpath/librow-cpp-macho-arm64.dylib ({checkedLibraries}/librow-cpp-macho-arm64.dylib)\n"
 	let needed = "  needs @rpath/libtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib)\n  needs /usr/lib/libSystem.B.dylib, which was not read: it is not at hand\n"
-	mustRead(text, wanted: "libforward-macho-arm64.dylib ({checkedLibraries}/libforward-macho-arm64.dylib): 3 of 3 functions found\n{followed}{needed}")
+	let inRow = "{declaringFile}:3:2: 'total_of_every_row' is found in {checkedLibraries}/librow-cpp-macho-arm64.dylib, a needed library of libforward-macho-arm64.dylib\n"
+	mustRead(text, wanted: "{inRow}libforward-macho-arm64.dylib ({checkedLibraries}/libforward-macho-arm64.dylib): 3 of 3 functions found\n{followed}{needed}found; 1 needed library not read\n")
 end
 
 test 'a C++ function of the name is said to be one, in either mangling'
@@ -85,10 +86,10 @@ test 'a C++ function of the name is said to be one, in either mangling'
 	let stub = systemStub(made.path)
 	let types = declaring(["librow-cpp-macho-arm64.dylib"], functions: ["total"], file: declaringFile)
 	let itanium = checkedFor(macosOn(ast.TargetArch.arm64), types: types, named: [stub.clone()], places: StringArray.create(0))
-	mustRead(itanium, wanted: "{declaringFile}:2:2: librow-cpp-macho-arm64.dylib has no 'total'; it has a C++ function 'total'; declare it extern \"C\" in the library\nlibrow-cpp-macho-arm64.dylib ({checkedLibraries}/librow-cpp-macho-arm64.dylib): 0 of 1 function found\n  needs /usr/lib/libSystem.B.dylib ({stub})\n")
+	mustRead(itanium, wanted: "{declaringFile}:2:2: librow-cpp-macho-arm64.dylib has no 'total'; it has a C++ function 'total'; declare it extern \"C\" in the library\nlibrow-cpp-macho-arm64.dylib ({checkedLibraries}/librow-cpp-macho-arm64.dylib): 0 of 1 function found\n  needs /usr/lib/libSystem.B.dylib ({stub})\n1 missing\n")
 	made.ended()
 	let microsoft = besideSource(ast.Target.windowsX64(), library: "total.dll", functions: ["scale"])
-	mustRead(microsoft, wanted: "{declaringFile}:2:2: total.dll has no 'scale'; it has a C++ function 'scale'; declare it extern \"C\" in the library\ntotal.dll ({checkedLibraries}/total.dll): 0 of 1 function found\n")
+	mustRead(microsoft, wanted: "{declaringFile}:2:2: total.dll has no 'scale'; it has a C++ function 'scale'; declare it extern \"C\" in the library\ntotal.dll ({checkedLibraries}/total.dll): 0 of 1 function found\n1 missing\n")
 end
 
 test 'a C++ symbol gives the name of the function that it names, and of data none'
@@ -122,9 +123,9 @@ test 'the system is searched for the host target alone, and a Linux search goes 
 	let places = [checkedLibraries.clone()]
 	let arm64 = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
 	let cross = checkedFor(arm64, types: elsewhere, named: StringArray.create(0), places: places)
-	mustRead(cross, wanted: "window.maxon:2:2: 'total' is not checked: libtotal-elf-arm64.so was not read\nlibtotal-elf-arm64.so: not checked: no file of this name is beside the source file, and the system's directories are searched for the host's own target alone; name its file with --library=\n")
+	mustRead(cross, wanted: "window.maxon:2:2: 'total' is not checked: libtotal-elf-arm64.so was not read\nlibtotal-elf-arm64.so: not checked: no file of this name is beside the source file, and the system's directories are searched for the host's own target alone; name its file with --library=\n1 not checked; 1 declared library not read\n")
 	let passed = checkedFor(ast.Target.linuxX64(), types: elsewhere, named: StringArray.create(0), places: places)
-	mustRead(passed, wanted: "window.maxon:2:2: 'total' is not checked: libtotal-elf-arm64.so was not read\nlibtotal-elf-arm64.so ({checkedLibraries}/libtotal-elf-arm64.so): not checked: it is for arm64-linux, not x64-linux; name its file with --library=\n")
+	mustRead(passed, wanted: "window.maxon:2:2: 'total' is not checked: libtotal-elf-arm64.so was not read\nlibtotal-elf-arm64.so ({checkedLibraries}/libtotal-elf-arm64.so): not checked: it is for arm64-linux, not x64-linux; name its file with --library=\n1 not checked; 1 declared library not read\n")
 	let present = declaring(["libtotal-elf-x64.so"], functions: ["total"], file: farFile)
 	let found = checkedFor(ast.Target.linuxX64(), types: present, named: StringArray.create(0), places: places)
 	mustRead(found, wanted: "libtotal-elf-x64.so ({checkedLibraries}/libtotal-elf-x64.so): 1 of 1 function found\n")
@@ -164,7 +165,7 @@ end
 test 'a declared path is read as it is, and no other place is tried for it'
 	let types = declaring(["no/such/total.dll"], functions: ["total"], file: declaringFile)
 	let text = checkedFor(ast.Target.windowsX64(), types: types, named: StringArray.create(0), places: [checkedLibraries.clone()])
-	mustRead(text, wanted: "{declaringFile}:2:2: 'total' is not checked: no/such/total.dll was not read\nno/such/total.dll (no/such/total.dll): not checked: there is no file at that path; name its file with --library=\n")
+	mustRead(text, wanted: "{declaringFile}:2:2: 'total' is not checked: no/such/total.dll was not read\nno/such/total.dll (no/such/total.dll): not checked: there is no file at that path; name its file with --library=\n1 not checked; 1 declared library not read\n")
 end
 
 test 'an archive answers for the DLLs that it imports and not for its objects'
@@ -173,9 +174,375 @@ test 'an archive answers for the DLLs that it imports and not for its objects'
 	let found = checkedFor(ast.Target.windowsX64(), types: types, named: imports, places: StringArray.create(0))
 	mustRead(found, wanted: "total_gnu ({checkedLibraries}/libtotal_gnu.dll.a): 1 of 1 function found\n")
 	let objectsAlone = ["{checkedLibraries}/total_big.lib"]
-	let findings = checkDeclarations(types, named: objectsAlone, target: ast.Target.windowsX64(), host: ast.Target.linuxX64(), places: StringArray.create(0))
+	let findings = checkDeclarations(types, named: objectsAlone, target: ast.Target.windowsX64(), host: ast.Target.linuxX64(), places: StringArray.create(0), overrides: StringArray.create(0))
 	mustRead(findings.optionErrors.joined(separator: "; "), wanted: "safeffi check: --library={checkedLibraries}/total_big.lib fits no library that the program declares")
 	mustHold(not findings.complete(), what: "a library that no file answers for is not checked")
+end
+
+test 'on macOS a file of DYLD_LIBRARY_PATH stands before the one beside the source and before a declared path, on the host alone'
+	let macos = macosOn(ast.TargetArch.arm64)
+	let overrides = [checkedLibraries.clone()]
+	let answered = "({checkedLibraries}/libtotal-macho-arm64.dylib): 1 of 1 function found\n"
+	for declared in ["libtotal-macho-arm64.dylib", "no/such/libtotal-macho-arm64.dylib"] 'declared'
+		let types = declaring([declared.clone()], functions: ["total"], file: farFile)
+		let findings = checkDeclarations(types, named: StringArray.create(0), target: macos, host: macos, places: StringArray.create(0), overrides: overrides)
+		mustHold(findings.text().startsWith("{declared} {answered}"), what: findings.text())
+	end 'declared'
+	let types = declaring(["no/such/libtotal-macho-arm64.dylib"], functions: ["total"], file: farFile)
+	let elsewhere = checkDeclarations(types, named: StringArray.create(0), target: macos, host: ast.Target.linuxX64(), places: StringArray.create(0), overrides: overrides)
+	mustHold(elsewhere.text().contains("not checked: there is no file at that path"), what: elsewhere.text())
+end
+
+test 'macOS is searched as dyld searches it: DYLD_LIBRARY_PATH before all else, and after the program the current directory, /usr/lib and DYLD_FALLBACK_LIBRARY_PATH'
+	try Process.setEnvironmentVariable("DYLD_LIBRARY_PATH", value: "/first::/second") otherwise panic("safeffi test: no variable")
+	try Process.setEnvironmentVariable("DYLD_FALLBACK_LIBRARY_PATH", value: "/last") otherwise panic("safeffi test: no variable")
+	let macos = macosOn(ast.TargetArch.arm64)
+	mustRead(hostOverrides(macos).joined(separator: " "), wanted: "/first /second")
+	mustRead(hostPlaces(macos).joined(separator: " "), wanted: ". /usr/lib /last")
+	mustRead(hostOverrides(ast.Target.windowsX64()).joined(separator: " "), wanted: "")
+end
+
+test 'an empty entry of LD_LIBRARY_PATH is the working directory, and an empty value no entry'
+	try Process.setEnvironmentVariable("LD_LIBRARY_PATH", value: "/first::/second;/third") otherwise panic("safeffi test: no variable")
+	mustRead(hostOverrides(ast.Target.linuxX64()).joined(separator: " "), wanted: "/first . /second /third")
+	let places = hostPlaces(ast.Target.linuxX64()).joined(separator: " ")
+	mustHold(places.startsWith("/lib "), what: places)
+	try Process.setEnvironmentVariable("LD_LIBRARY_PATH", value: "") otherwise panic("safeffi test: no variable")
+	mustRead(hostOverrides(ast.Target.linuxX64()).joined(separator: " "), wanted: "")
+end
+
+test 'glibc takes a file of LD_LIBRARY_PATH before the one beside the program, and goes past one that is not for the target'
+	var made = TestDirectory.make("safeffi", of: "ld-order")
+	let app = made.madeBelow("app")
+	let listed = made.madeBelow("listed")
+	let other = made.madeBelow("other")
+	let beside = copyOf(elfX64Total, directory: app, name: elfX64Total)
+	let first = copyOf(elfX64Total, directory: listed, name: elfX64Total)
+	_ = copyOf(elfArm64Total, directory: other, name: elfX64Total)
+	let linux = ast.Target.linuxX64()
+	let types = declaring([elfX64Total.clone()], functions: ["total"], file: FilePath.joinedSpelling(app, name: farFile))
+	let before = checkDeclarations(types, named: StringArray.create(0), target: linux, host: linux, places: StringArray.create(0), overrides: [listed.clone()])
+	mustPass(before, saying: "{elfX64Total} ({first}): 1 of 1 function found\n")
+	let past = checkDeclarations(types, named: StringArray.create(0), target: linux, host: linux, places: StringArray.create(0), overrides: [other.clone()])
+	mustPass(past, saying: "{elfX64Total} ({beside}): 1 of 1 function found\n")
+	made.ended()
+end
+
+// onMac are the findings of a macOS program on a macOS host, whose one type, declared in file, has the function total.
+function onMac(library String, total String, file String, places StringArray, overrides StringArray) returns LibraryFindings
+	let macos = macosOn(ast.TargetArch.arm64)
+	return checkDeclarations(declaring([library.clone()], functions: [total.clone()], file: file), named: StringArray.create(0), target: macos, host: macos, places: places.clone(), overrides: overrides.clone())
+end 'onMac'
+
+// onMacForward are onMac's findings for a program that stands in directory and declares the forward library by its name alone,
+// with places after the program's directory. A declaration that holds a path of the host would not read alike on every host.
+function onMacForward(directory String, total String, places StringArray) returns LibraryFindings
+	return onMac(machoForwardLibrary, total: total, file: FilePath.joinedSpelling(directory, name: farFile), places: places, overrides: StringArray.create(0))
+end 'onMacForward'
+
+// onMacFrom are onMac's findings for a program in directory that is started in current.
+function onMacFrom(directory String, current String) returns LibraryFindings
+	return onMac(machoNeededByForward, total: "total", file: FilePath.joinedSpelling(directory, name: farFile), places: [current.clone()], overrides: StringArray.create(0))
+end 'onMacFrom'
+
+// onMacWithSystem are onMacForward's findings with the system's library read from a stub that stands in directory.
+function onMacWithSystem(directory String, total String) returns LibraryFindings
+	let macos = macosOn(ast.TargetArch.arm64)
+	let types = declaring([machoForwardLibrary.clone()], functions: [total.clone()], file: FilePath.joinedSpelling(directory, name: farFile))
+	return checkDeclarations(types, named: [systemStub(directory)], target: macos, host: macos, places: StringArray.create(0), overrides: StringArray.create(0))
+end 'onMacWithSystem'
+
+// toolRan runs a tool of the system that makes what a test cannot.
+function toolRan(tool String, arguments StringArray)
+	let ran = try Subprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: 10000) otherwise panic("safeffi test: {tool} cannot be run")
+	mustHold(ran.status.exitCode().holds(0), what: "{tool} failed")
+end 'toolRan'
+
+function mustPass(findings LibraryFindings, saying String)
+	let said = findings.text()
+	mustHold(findings.complete() and said.contains(saying), what: "{said}not passed, or without: {saying}")
+end 'mustPass'
+
+function mustRefuse(findings LibraryFindings, saying String)
+	let said = findings.text()
+	mustHold(not findings.complete() and said.contains(saying), what: "{said}passed, or without: {saying}")
+end 'mustRefuse'
+
+// textNamed writes a file that is no library as name in dir.
+function textNamed(dir String, name String)
+	_ = libraryWritten(dir, name: name, bytes: "no library".toByteArray())
+end 'textNamed'
+
+test 'a file that dyld comes to after the directory of the system is not said to be the one that it loads'
+	var made = TestDirectory.make("safeffi", of: "behind-system")
+	let own = made.madeBelow("own")
+	let library = copyOf(machoNeededByForward, directory: own, name: machoNeededByForward)
+	let after = onMac(machoNeededByForward, total: "total", file: farFile, places: ["/usr/lib", own.clone()], overrides: StringArray.create(0))
+	mustRefuse(after, saying: "{machoNeededByForward} ({library}): not checked: macOS may hold a library of this name in no file")
+	let before = onMac(machoNeededByForward, total: "total", file: farFile, places: [own.clone(), "/usr/lib"], overrides: StringArray.create(0))
+	mustPass(before, saying: "({library}): 1 of 1 function found\n")
+	// A run path of the system's stands before a later one as its directory of libraries does.
+	_ = libraryWritten(own, name: machoForwardLibrary, bytes: runPathOver(withRunPath("@loader_path"), kind: lcUuid, runPath: "/usr/lib/s"))
+	_ = copyOf(machoRowLibrary, directory: own, name: machoRowLibrary)
+	let behind = onMacForward(own, total: "total", places: StringArray.create(0))
+	mustRefuse(behind, saying: "  needs @rpath/{machoNeededByForward}, which was not read: '{library}' was found, and macOS may hold")
+	// The system's own library is read from its stub, so that nothing but the one behind keeps the function from being missing.
+	mustRefuse(onMacWithSystem(own, total: "nothing_like_it"), saying: "'nothing_like_it' is not found in {machoForwardLibrary}; it may come from ")
+	made.ended()
+end
+
+test 'dyld goes past a file that it cannot load, but a program takes the one beside it'
+	var made = TestDirectory.make("safeffi", of: "passed-over")
+	let texts = made.madeBelow("texts")
+	let other = made.madeBelow("other")
+	let good = made.madeBelow("good")
+	textNamed(texts, name: machoNeededByForward)
+	_ = copyOf(elfX64Total, directory: other, name: machoNeededByForward)
+	let library = copyOf(machoNeededByForward, directory: good, name: machoNeededByForward)
+	let found = "({library}): 1 of 1 function found\n"
+	mustPass(onMac(machoNeededByForward, total: "total", file: farFile, places: [good.clone()], overrides: [texts.clone(), other.clone()]), saying: found)
+	mustPass(onMac(machoNeededByForward, total: "total", file: farFile, places: [texts.clone(), other.clone(), good.clone()], overrides: StringArray.create(0)), saying: found)
+	let besideText = onMacFrom(texts, current: good)
+	mustRefuse(besideText, saying: "({FilePath.joinedSpelling(texts, name: machoNeededByForward)}): not checked: ")
+	let folders = made.madeBelow("folders")
+	_ = made.madeBelow("folders/{machoNeededByForward}")
+	let besideFolder = onMacFrom(folders, current: good)
+	mustRefuse(besideFolder, saying: "({FilePath.joinedSpelling(folders, name: machoNeededByForward)}): not checked: it is a directory")
+	made.ended()
+end
+
+test 'a declared @loader_path or @executable_path name is read beside the program, which has no run path'
+	var made = TestDirectory.make("safeffi", of: "marked")
+	let app = made.madeBelow("app")
+	let library = copyOf(machoNeededByForward, directory: app, name: machoNeededByForward)
+	let program = FilePath.joinedSpelling(app, name: farFile)
+	for mark in ["@loader_path", "@executable_path"] 'marks'
+		mustPass(onMac("{mark}/{machoNeededByForward}", total: "total", file: program, places: StringArray.create(0), overrides: StringArray.create(0)), saying: "({library}): 1 of 1 function found\n")
+	end 'marks'
+	let ran = onMac("@rpath/{machoNeededByForward}", total: "total", file: program, places: [app.clone()], overrides: StringArray.create(0))
+	mustRefuse(ran, saying: "not checked: the program has no run path")
+	made.ended()
+end
+
+let machoRowLibrary = "librow-cpp-macho-arm64.dylib"
+
+// Where an rpath_command keeps the place of its path, and the path that stands there.
+let runPathOffsetAt = 8 as Count
+
+let runPathAt = 12 as Count
+
+let lcRunPath = 0x8000001C as Count
+
+let lcLoadWeak = 0x80000018 as Count
+
+let lcUuid = 0x1B as Count
+
+// The command by which a dylib names itself.
+let lcIdDylib = 0xD as Count
+
+// makeRunPath makes the command an LC_RPATH of runPath.
+function makeRunPath(mutates bytes ByteArray, command target.MachOCommand, runPath String)
+	mustHold(target.sum(runPathAt, b: withNul(runPath).count()) <= command.size, what: "no room for '{runPath}'")
+	writeWord(bytes, at: command.start, value: lcRunPath)
+	writeWord(bytes, at: target.sum(command.start, b: runPathOffsetAt), value: runPathAt)
+	for (i, b) in withNul(runPath).enumerated() 'path'
+		try bytes.set(target.sum(command.start, b: target.sum(runPathAt, b: i as Count)), value: b) otherwise panic("safeffi test: a place past the library")
+	end 'path'
+end 'makeRunPath'
+
+// withRunPath is the forward library with the command that needs the library of the system made one that names a run path.
+function withRunPath(runPath String) returns ByteArray
+	var bytes = checkedBytes(machoForwardLibrary)
+	makeRunPath(bytes, command: loadCommandOf(bytes, installName: machoSystemLibrary), runPath: runPath)
+	return bytes
+end 'withRunPath'
+
+// runPathOver is bytes with the first command of kind made one that names a run path.
+function runPathOver(consumes bytes ByteArray, kind Count, runPath String) returns ByteArray
+	var changed = bytes
+	let commands = try target.machoLoadCommands(changed, image: target.wholeFile(changed)) otherwise panic("safeffi test: a dylib has no load commands")
+	for command in commands 'commands'
+		if command.kind != kind then continue 'commands'
+		makeRunPath(changed, command: command, runPath: runPath)
+		return changed
+	end 'commands'
+	panic("safeffi test: a dylib has no command of the kind {kind}")
+end 'runPathOver'
+
+// needingAs is bytes with the need of the forward library's other one spelled name, by a command of kind.
+function needingAs(consumes bytes ByteArray, name String, kind Count) returns ByteArray
+	var changed = bytes
+	writeWord(changed, at: loadCommandOf(changed, installName: "@rpath/{machoNeededByForward}").start, value: kind)
+	overwrite(changed, name: "@rpath/{machoNeededByForward}", with: name)
+	return changed
+end 'needingAs'
+
+test 'what a library needs is looked for by its last name in DYLD_FALLBACK_LIBRARY_PATH, but what the system holds'
+	var made = TestDirectory.make("safeffi", of: "fallback")
+	let own = made.madeBelow("own")
+	let fallback = made.madeBelow("fallback")
+	let row = copyOf(machoRowLibrary, directory: fallback, name: machoRowLibrary)
+	let kept = copyOf(machoNeededByForward, directory: fallback, name: machoNeededByForward)
+	let gone = "/gone/{machoNeededByForward}"
+	forwardNeeding(own, bytes: checkedBytes(machoForwardLibrary), needed: gone)
+	let found = onMacForward(own, total: "total", places: [fallback.clone()])
+	mustPass(found, saying: "  re-exports @rpath/{machoRowLibrary} ({row})\n  needs {gone} ({kept})\n")
+	// A file that is no library where the name says is passed over.
+	let beside = "@loader_path/t.dylib"
+	textNamed(own, name: "t.dylib")
+	let other = copyOf(machoNeededByForward, directory: fallback, name: "t.dylib")
+	forwardNeeding(own, bytes: checkedBytes(machoForwardLibrary), needed: beside)
+	mustPass(onMacForward(own, total: "total", places: [fallback.clone()]), saying: "  needs {beside} ({other})\n")
+	let systems = "/usr/lib/t.dylib"
+	forwardNeeding(own, bytes: checkedBytes(machoForwardLibrary), needed: systems)
+	mustRefuse(onMacForward(own, total: "total", places: ["/usr/lib", fallback.clone()]), saying: "  needs {systems}, which was not read: '{other}' was found, and macOS may hold")
+	made.ended()
+end
+
+test 'a needed library that cannot be placed is listed as not read, and fails nothing by itself'
+	var made = TestDirectory.make("safeffi", of: "unplaced")
+	let own = made.madeBelow("own")
+	let spelled = "@rpath/dep.dylib"
+	let everyRow = "total_of_every_row_forward"
+	let unread = "  needs {spelled}, which was not read: it is not at hand\n"
+	_ = copyOf(machoRowLibrary, directory: own, name: machoRowLibrary)
+	for kind in [lcLoadDylib, lcLoadWeak, lcLoadUpwardDylib] 'kinds'
+		_ = libraryWritten(own, name: machoForwardLibrary, bytes: needingAs(withRunPath("@loader_path"), name: spelled, kind: kind))
+		mustPass(onMacWithSystem(own, total: everyRow), saying: unread)
+		let nowhere = onMacWithSystem(own, total: "nothing_like_it")
+		if kind == lcLoadUpwardDylib 'upward'
+			// No lookup searches an upward library, so it can have no function.
+			mustRefuse(nowhere, saying: "'nothing_like_it' is not found in {machoForwardLibrary}; it may come from @rpath/{machoRowLibrary}, and which file the loader takes for it is not judged\n")
+			mustRefuse(nowhere, saying: unread)
+		end 'upward' else 'searched'
+			mustRefuse(nowhere, saying: "'nothing_like_it' is not found in {machoForwardLibrary}; it may come from {spelled}, which was not read, or from @rpath/{machoRowLibrary}, and which file the loader takes for it is not judged\n")
+		end 'searched'
+	end 'kinds'
+	textNamed(own, name: "dep.dylib")
+	mustPass(onMacWithSystem(own, total: everyRow), saying: "  needs {spelled}, which was not read: it is in no format of a library that is known\n")
+	// An upward library that is there is not searched either, and what it cannot place is listed.
+	var reaching = rowNeeding("@rpath/deep.dylib")
+	_ = libraryWritten(own, name: "dep.dylib", bytes: reaching)
+	let beyond = onMacWithSystem(own, total: everyRow)
+	mustPass(beyond, saying: "  needs @rpath/deep.dylib, which was not read: it is not at hand\n")
+	mustHold(not beyond.text().contains(spelled), what: beyond.text())
+	made.ended()
+end
+
+test 'a run path of a library leads to what it names by @rpath, and to what those that it loads name'
+	var made = TestDirectory.make("safeffi", of: "run-path")
+	let own = made.madeBelow("own")
+	_ = libraryWritten(own, name: machoForwardLibrary, bytes: withRunPath("@loader_path"))
+	let row = libraryWritten(own, name: machoRowLibrary, bytes: rowNeeding("@rpath/dep.dylib"))
+	let needed = copyOf(machoNeededByForward, directory: own, name: machoNeededByForward)
+	let further = copyOf(machoNeededByForward, directory: own, name: "dep.dylib")
+	let found = onMacForward(own, total: "total", places: StringArray.create(0))
+	mustPass(found, saying: "  re-exports @rpath/{machoRowLibrary} ({row})\n  needs @rpath/{machoNeededByForward} ({needed})\n  needs @rpath/dep.dylib ({further})\n")
+	made.ended()
+end
+
+test '@executable_path, in a needed name or a run path, is the directory of the program'
+	var made = TestDirectory.make("safeffi", of: "executable-path")
+	let libs = made.madeBelow("libs")
+	let app = made.madeBelow("app")
+	_ = copyOf(machoRowLibrary, directory: libs, name: machoRowLibrary)
+	let spelled = "@executable_path/t.dylib"
+	forwardNeeding(libs, bytes: checkedBytes(machoForwardLibrary), needed: spelled)
+	let inApp = copyOf(machoNeededByForward, directory: app, name: "t.dylib")
+	mustPass(onMacForward(app, total: "total", places: [libs.clone()]), saying: "  needs {spelled} ({inApp})\n")
+	let row = copyOf(machoRowLibrary, directory: app, name: machoRowLibrary)
+	let needed = copyOf(machoNeededByForward, directory: app, name: machoNeededByForward)
+	_ = libraryWritten(libs, name: machoForwardLibrary, bytes: withRunPath("@executable_path"))
+	mustPass(onMacForward(app, total: "total", places: [libs.clone()]), saying: "  re-exports @rpath/{machoRowLibrary} ({row})\n  needs @rpath/{machoNeededByForward} ({needed})\n")
+	made.ended()
+end
+
+test 'DYLD_LIBRARY_PATH comes first for a needed library too'
+	var made = TestDirectory.make("safeffi", of: "override-need")
+	let own = made.madeBelow("own")
+	let over = made.madeBelow("over")
+	_ = libraryWritten(own, name: machoForwardLibrary, bytes: withRunPath("@loader_path"))
+	_ = copyOf(machoRowLibrary, directory: own, name: machoRowLibrary)
+	_ = copyOf(machoNeededByForward, directory: own, name: machoNeededByForward)
+	let overriding = copyOf(machoNeededByForward, directory: over, name: machoNeededByForward)
+	mustPass(onMac(machoForwardLibrary, total: "total", file: FilePath.joinedSpelling(own, name: farFile), places: StringArray.create(0), overrides: [over.clone()]), saying: "  needs @rpath/{machoNeededByForward} ({overriding})\n")
+	made.ended()
+end
+
+test 'a needed library is one by the file that it is found in, but by its @rpath name one by that name'
+	var made = TestDirectory.make("safeffi", of: "one-file")
+	let own = made.madeBelow("own")
+	let below = made.madeBelow("own/sub")
+	let further = made.madeBelow("own/sub/more")
+	// The forward library needs a name, and so does the one that it re-exports, which lies in a directory below.
+	let spelled = "@loader_path/dep.dylib"
+	forwardNeeding(own, bytes: withRunPath("@loader_path/sub"), needed: spelled)
+	_ = libraryWritten(below, name: machoRowLibrary, bytes: rowNeeding(spelled))
+	let near = copyOf(machoNeededByForward, directory: own, name: "dep.dylib")
+	let far = copyOf(machoNeededByForward, directory: below, name: "dep.dylib")
+	let files = onMacForward(own, total: "total", places: StringArray.create(0))
+	mustPass(files, saying: "  needs {spelled} ({near})\n  needs {spelled} ({far})\n")
+	// Each of the two has a run path of its own, which leads to a file of its own.
+	let byPath = "@rpath/dep.dylib"
+	forwardNeeding(own, bytes: withRunPath("@loader_path/sub"), needed: byPath)
+	let reaching = rowNeeding(byPath)
+	_ = libraryWritten(below, name: machoRowLibrary, bytes: runPathOver(reaching, kind: lcIdDylib, runPath: "@loader_path/more"))
+	let other = copyOf(machoNeededByForward, directory: further, name: "dep.dylib")
+	let named = onMacForward(own, total: "total", places: StringArray.create(0))
+	mustPass(named, saying: "  needs {byPath} ({far})\n")
+	mustHold(not named.text().contains(other), what: named.text())
+	made.ended()
+end
+
+#if not os(Windows)
+	test '@loader_path of a library that a link leads to is the directory of its file'
+		var made = TestDirectory.make("safeffi", of: "linked")
+		let app = made.madeBelow("app")
+		let store = made.madeBelow("store")
+		let spelled = "@loader_path/t.dylib"
+		forwardNeeding(store, bytes: withRunPath("@loader_path"), needed: spelled)
+		_ = copyOf(machoRowLibrary, directory: store, name: machoRowLibrary)
+		_ = copyOf(machoNeededByForward, directory: store, name: "t.dylib")
+		toolRan("ln", arguments: ["-s", "../store/{machoForwardLibrary}", FilePath.joinedSpelling(app, name: machoForwardLibrary)])
+		let physical = (try FilePath.init(store).resolvedPhysically() otherwise panic("safeffi test: {store} has no physical path")).path.clone()
+		let found = onMacForward(app, total: "total", places: StringArray.create(0))
+		mustPass(found, saying: "  re-exports @rpath/{machoRowLibrary} ({physical}/{machoRowLibrary})\n  needs {spelled} ({physical}/t.dylib)\n")
+		made.ended()
+	end
+#endif
+
+test '@executable_path and @loader_path in a search variable of dyld are the directories of the program and of the library that needs'
+	var made = TestDirectory.make("safeffi", of: "marked-places")
+	let app = made.madeBelow("app")
+	let libs = made.madeBelow("libs")
+	let further = made.madeBelow("further")
+	let program = FilePath.joinedSpelling(app, name: farFile)
+	// A declared name, in DYLD_LIBRARY_PATH.
+	_ = copyOf(machoNeededByForward, directory: libs, name: machoNeededByForward)
+	let listed = FilePath.joinedSpelling(FilePath.joinedSpelling(app, name: "../libs"), name: machoNeededByForward)
+	let override = onMac(machoNeededByForward, total: "total", file: program, places: StringArray.create(0), overrides: ["@executable_path/../libs"])
+	mustPass(override, saying: "{machoNeededByForward} ({listed}): 1 of 1 function found\n")
+	// A needed name, in DYLD_FALLBACK_LIBRARY_PATH: `@loader_path` is where the library that needs it was found.
+	forwardNeeding(libs, bytes: checkedBytes(machoForwardLibrary), needed: "/gone/t.dylib")
+	_ = copyOf(machoNeededByForward, directory: further, name: "t.dylib")
+	let beyond = FilePath.joinedSpelling(FilePath.joinedSpelling(FilePath.joinedSpelling(app, name: "../libs"), name: "../further"), name: "t.dylib")
+	let fallback = onMac(machoForwardLibrary, total: "total", file: program, places: ["@executable_path/../libs", "@loader_path/../further"], overrides: StringArray.create(0))
+	mustPass(fallback, saying: "  needs /gone/t.dylib ({beyond})\n")
+	made.ended()
+end
+
+test 'a Mach-O library that needs a bare name finds it where the system looks, and not beside itself'
+	var made = TestDirectory.make("safeffi", of: "bare-need")
+	let own = made.madeBelow("own")
+	var bytes = checkedBytes(machoForwardLibrary)
+	overwrite(bytes, name: "@rpath/{machoNeededByForward}", with: machoNeededByForward)
+	_ = libraryWritten(own, name: machoForwardLibrary, bytes: bytes)
+	_ = copyOf(machoNeededByForward, directory: own, name: machoNeededByForward)
+	let lost = onMacForward(own, total: "total", places: StringArray.create(0))
+	mustHold(lost.text().contains("  needs {machoNeededByForward}, which was not read"), what: lost.text())
+	let found = onMacForward(own, total: "total", places: [checkedLibraries.clone()])
+	mustHold(found.text().contains("  needs {machoNeededByForward} ({checkedLibraries}/{machoNeededByForward})\n"), what: found.text())
+	made.ended()
 end
 
 test 'a .tbd given by --library= answers for the library that its install name ends in'
@@ -184,6 +551,18 @@ test 'a .tbd given by --library= answers for the library that its install name e
 	let text = checkedFor(macosOn(ast.TargetArch.arm64), types: types, named: named, places: StringArray.create(0))
 	mustHold(text.startsWith("libtotal.dylib ({checkedLibraries}/libtotal-v4.tbd): 1 of 1 function found\n"), what: text)
 end
+
+// forwardNeeding writes bytes, those of a forward library, into dir with its need of the other one spelled needed.
+function forwardNeeding(dir String, consumes bytes ByteArray, needed String)
+	_ = libraryWritten(dir, name: machoForwardLibrary, bytes: needingAs(bytes, name: needed, kind: lcLoadDylib))
+end 'forwardNeeding'
+
+// rowNeeding are the bytes of the row library with its need of the system's library spelled needed.
+function rowNeeding(needed String) returns ByteArray
+	var bytes = checkedBytes(machoRowLibrary)
+	overwrite(bytes, name: machoSystemLibrary, with: needed)
+	return bytes
+end 'rowNeeding'
 
 // libraryWritten writes bytes as the file name of the directory dir, and gives its path.
 function libraryWritten(dir String, name String, consumes bytes ByteArray) returns String
@@ -204,7 +583,7 @@ end 'copyOf'
 // findingsOf are the findings of a type that declares libraries and functions in a file that is beside no library, on a Linux
 // host.
 function findingsOf(target ast.Target, libraries StringArray, functions StringArray, named StringArray, places StringArray) returns LibraryFindings
-	return checkDeclarations(declaring(libraries, functions: functions, file: farFile), named: named, target: target, host: ast.Target.linuxX64(), places: places)
+	return checkDeclarations(declaring(libraries, functions: functions, file: farFile), named: named, target: target, host: ast.Target.linuxX64(), places: places, overrides: StringArray.create(0))
 end 'findingsOf'
 
 // saidBy is the report and the errors of the `--library=` files.
@@ -227,7 +606,7 @@ end 'expectFound'
 function expectContested(first String, second String)
 	let findings = totalFindings("total.dll", named: [first.clone(), second.clone()])
 	let files = "--library={first} and --library={second} answer for"
-	mustRead(saidBy(findings), wanted: "window.maxon:2:2: 'total' is not checked: more than one --library= file answers for total.dll\ntotal.dll: not checked: {files} it; name one of them\nsafeffi check: {files} total.dll; name one of them")
+	mustRead(saidBy(findings), wanted: "window.maxon:2:2: 'total' is not checked: more than one --library= file answers for total.dll\ntotal.dll: not checked: {files} it; name one of them\n1 not checked; 1 declared library not read\nsafeffi check: {files} total.dll; name one of them")
 	mustHold(not findings.complete(), what: "two files that answer for one library")
 end 'expectContested'
 
@@ -246,7 +625,7 @@ test 'a --library= file for another processor beside the right one, or one named
 	let own = "{checkedLibraries}/total.dll"
 	expectFound("total.dll", answering: own, named: [narrow.clone(), own.clone(), own.clone()])
 	let alone = totalFindings("total.dll", named: [narrow.clone()])
-	mustRead(saidBy(alone), wanted: "window.maxon:2:2: 'total' is not checked: total.dll was not read\ntotal.dll ({narrow}): not checked: it is for x86-windows, not x64-windows\n")
+	mustRead(saidBy(alone), wanted: "window.maxon:2:2: 'total' is not checked: total.dll was not read\ntotal.dll ({narrow}): not checked: it is for x86-windows, not x64-windows\n1 not checked; 1 declared library not read\n")
 	made.ended()
 end
 
@@ -284,16 +663,30 @@ end
 		expectRefusedFile("/dev/null", reason: "it is empty or no ordinary file")
 		var made = TestDirectory.make("safeffi", of: "fifo")
 		let fifo = FilePath.joinedSpelling(made.path, name: "total.dll")
-		let ran = try Subprocess.run(Executable.name("mkfifo"), arguments: [fifo.clone()], deadline: 10000) otherwise panic("safeffi test: mkfifo cannot be run")
-		mustHold(ran.status.exitCode().holds(0), what: "mkfifo made no FIFO")
+		toolRan("mkfifo", arguments: [fifo.clone()])
 		expectRefusedFile(fifo, reason: "it is empty or no ordinary file")
+		made.ended()
+	end
+
+	test 'a link beside a macOS program that the system cannot follow ends the search, as the program does'
+		var made = TestDirectory.make("safeffi", of: "loop")
+		let app = made.madeBelow("app")
+		let good = made.madeBelow("good")
+		_ = copyOf(machoNeededByForward, directory: good, name: machoNeededByForward)
+		let loop = FilePath.joinedSpelling(app, name: machoNeededByForward)
+		toolRan("ln", arguments: ["-s", machoNeededByForward, loop.clone()])
+		mustRefuse(onMacFrom(app, current: good), saying: "({loop}): not checked: it could not be read: ")
+		// A link to nothing is passed over, as one that is not there.
+		let dangling = made.madeBelow("dangling")
+		toolRan("ln", arguments: ["-s", "/nothing/there", FilePath.joinedSpelling(dangling, name: machoNeededByForward)])
+		mustPass(onMacFrom(dangling, current: good), saying: "({FilePath.joinedSpelling(good, name: machoNeededByForward)}): 1 of 1 function found\n")
 		made.ended()
 	end
 #endif
 
 test 'a library that was not read fails the check though every function is found'
 	for other in ["libnowhere.so", "libtotal-elf-arm64.so"] 'others'
-		let findings = findingsOf(ast.Target.linuxX64(), libraries: ["libtotal-elf-x64.so", other.clone()], functions: ["total"], named: StringArray.create(0), places: [checkedLibraries.clone()])
+		let findings = linuxFindings(["libtotal-elf-x64.so", other.clone()], functions: ["total"], places: [checkedLibraries.clone()])
 		mustHold(findings.text().startsWith("libtotal-elf-x64.so ({checkedLibraries}/libtotal-elf-x64.so): 1 of 1 function found\n"), what: findings.text())
 		mustHold(not findings.complete(), what: "{other} was not read")
 	end 'others'
@@ -310,6 +703,11 @@ test 'a --library= file answers for a Windows library whatever the case of the l
 	expectFound("TOTAL.DLL", answering: own, named: [own.clone()])
 end
 
+// linuxFindings are the findings of an x64 Linux type whose libraries no `--library=` names.
+function linuxFindings(libraries StringArray, functions StringArray, places StringArray) returns LibraryFindings
+	return findingsOf(ast.Target.linuxX64(), libraries: libraries, functions: functions, named: StringArray.create(0), places: places)
+end 'linuxFindings'
+
 // expectPassed holds that a Linux search of two directories for a library goes past the one that the first holds, to the x64 one of
 // the second.
 function expectPassed(passed ByteArray, of String)
@@ -318,7 +716,7 @@ function expectPassed(passed ByteArray, of String)
 	_ = libraryWritten(first, name: "libtotal.so", bytes: passed.clone())
 	let second = made.madeBelow("second")
 	let wanted = libraryWritten(second, name: "libtotal.so", bytes: checkedBytes("libtotal-elf-x64.so"))
-	let findings = findingsOf(ast.Target.linuxX64(), libraries: ["libtotal.so"], functions: ["total"], named: StringArray.create(0), places: [first.clone(), second.clone()])
+	let findings = linuxFindings(["libtotal.so"], functions: ["total"], places: [first.clone(), second.clone()])
 	mustRead(saidBy(findings), wanted: "libtotal.so ({wanted}): 1 of 1 function found\n")
 	made.ended()
 end
@@ -342,7 +740,9 @@ test 'two --library= files that answer for a re-exported library are an error, a
 	let files = "--library={row} and --library={other} answer for"
 	let reexport = "@rpath/librow-cpp-macho-arm64.dylib"
 	let needed = "  needs @rpath/libtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib)\n  needs /usr/lib/libSystem.B.dylib, which was not read: it is not at hand\n"
-	mustRead(saidBy(findings), wanted: "window.maxon:3:2: '_Z5totalii' is not checked: it is not in libforward-macho-arm64.dylib, and needed libraries were not read: {reexport}, /usr/lib/libSystem.B.dylib\nlibforward-macho-arm64.dylib ({forward}): 2 of 3 functions found\n  re-exports {reexport}, which was not read: {files} it; name one of them\n{needed}safeffi check: {files} {reexport}; name one of them")
+	let elsewhere = "window.maxon:3:2: '_Z5totalii' is not found in libforward-macho-arm64.dylib; it may come from {reexport} or /usr/lib/libSystem.B.dylib, which were not read, or from @rpath/libtotal-macho-arm64.dylib, and which file the loader takes for it is not judged\n"
+	let inNeeded = "window.maxon:4:2: 'total_of_every_row' is found in {checkedLibraries}/libtotal-macho-arm64.dylib, a needed library of libforward-macho-arm64.dylib\n"
+	mustRead(saidBy(findings), wanted: "{elsewhere}{inNeeded}libforward-macho-arm64.dylib ({forward}): 2 of 3 functions found\n  re-exports {reexport}, which was not read: {files} it; name one of them\n{needed}1 not found; 2 needed libraries not read\nsafeffi check: {files} {reexport}; name one of them")
 	mustHold(not findings.complete(), what: "two files that answer for a re-exported library")
 	made.ended()
 end
@@ -365,6 +765,8 @@ let elfClassByte = 4 as Count
 let elfClassOfNarrowWords = 1 as Byte
 
 let elfOwnNameTag = 14 as Byte
+
+let elfSpareTag = 0 as Byte
 
 // withNul are the bytes of a text and the NUL that ends it.
 function withNul(text String) returns ByteArray
@@ -398,22 +800,27 @@ function overwrite(mutates bytes ByteArray, name String, with String)
 	end 'written'
 end 'overwrite'
 
-// needingCopy is a checked-in ELF library as one that gives itself no name and needs a library of the name needed, which is no
-// longer than its own: the entry of its own name becomes DT_NEEDED, and needed is written over that name.
-function needingCopy(library String, needed String) returns ByteArray
-	var bytes = checkedBytes(library)
-	overwrite(bytes, name: library, with: needed)
-	let segments = try target.elfProgramHeaders(bytes) otherwise panic("safeffi test: {library} has no program headers")
+// dynamicEntryAt is the offset of the first entry of tag in the dynamic table of a checked-in ELF library.
+function dynamicEntryAt(bytes ByteArray, tag Byte) returns Count
+	let segments = try target.elfProgramHeaders(bytes) otherwise panic("safeffi test: a library has no program headers")
 	for segment in segments 'segments'
 		if segment.kind != target.elfProgramDynamic then continue 'segments'
 		var at = segment.fileOffset
-		while (try bytes.get(at) otherwise panic("safeffi test: {library} has no name of its own")) != elfOwnNameTag 'entries'
+		while (try bytes.get(at) otherwise panic("safeffi test: a library without such a dynamic entry")) != tag 'entries'
 			at = target.sum(at, b: target.elfDynamicEntryBytes)
 		end 'entries'
-		try bytes.set(at, value: target.elfDynamicNeeded as Byte) otherwise panic("safeffi test: a place past the library")
-		return bytes
+		return at
 	end 'segments'
-	panic("safeffi test: {library} has no dynamic table")
+	panic("safeffi test: a library has no dynamic table")
+end 'dynamicEntryAt'
+
+// needingCopy is a checked-in ELF library as one that gives itself no name and needs a library of the name needed, which is no
+// longer than its own: the entry of its own name becomes one of tag, DT_NEEDED, and needed is written over that name.
+function needingCopy(library String, needed String, tag Count = target.elfDynamicNeeded) returns ByteArray
+	var bytes = checkedBytes(library)
+	overwrite(bytes, name: library, with: needed)
+	writeWord(bytes, at: dynamicEntryAt(bytes, tag: elfOwnNameTag), value: tag)
+	return bytes
 end 'needingCopy'
 
 // renamedCopy is bytes with one of its names changed for another.
@@ -450,7 +857,7 @@ function askedForWeak(target ast.Target, front String, places StringArray) retur
 end 'askedForWeak'
 
 function foundThrough(front String, needed String) returns String
-	return "{front} ({front}): 1 of 1 function found\n  needs libdep.so ({needed})\n"
+	return "window.maxon:2:2: 'total_weak' is found in {needed}, a needed library of {front}\n{front} ({front}): 1 of 1 function found\n  needs libdep.so ({needed})\n"
 end 'foundThrough'
 
 // expectThrough holds that an x64 front finds `total_weak` in the file needed, searching places.
@@ -459,27 +866,29 @@ function expectThrough(front String, places StringArray, needed String)
 end 'expectThrough'
 
 function notLookedIn(front String, reason String) returns String
-	return "window.maxon:2:2: 'total_weak' is not checked: it is not in {front}, and a needed library was not read: libdep.so\n{front} ({front}): 0 of 1 function found\n  needs libdep.so, which was not read: {reason}\n"
+	return "window.maxon:2:2: 'total_weak' is not found in {front}; it may come from libdep.so, which was not read\n{front} ({front}): 0 of 1 function found\n  needs libdep.so, which was not read: {reason}\n1 not found; 1 needed library not read\n"
 end 'notLookedIn'
 
-test 'a needed library is looked for beside the library and where the host looks, and for another target beside it alone'
+function besideAlone(beside String) returns String
+	return "'{beside}' is beside the library that needs it, where the loader does not look"
+end 'besideAlone'
+
+test 'a needed library of Linux is looked for where the system looks, and not beside the library that needs it'
 	let arm = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
 	var made = TestDirectory.make("safeffi", of: "needed")
 	let own = made.madeBelow("own")
 	let system = made.madeBelow("system")
 	let front = libraryWritten(own, name: "libfront.so", bytes: frontFor(elfX64Total, needed: "libdep.so"))
+	let beside = copyOf(elfX64Total, directory: own, name: "libdep.so")
+	mustRead(askedForWeak(ast.Target.linuxX64(), front: front, places: [system.clone()]), wanted: notLookedIn(front, reason: besideAlone(beside)))
 	let inSystem = copyOf(elfX64Total, directory: system, name: "libdep.so")
 	expectThrough(front, places: [system.clone()], needed: inSystem)
-	let beside = copyOf(elfX64Total, directory: own, name: "libdep.so")
-	expectThrough(front, places: [system.clone()], needed: beside)
+	// For another target nothing is looked for.
 	let cross = made.madeBelow("cross")
-	let armSystem = made.madeBelow("arm-system")
 	let crossFront = libraryWritten(cross, name: "libfront.so", bytes: frontFor(elfArm64Total, needed: "libdep.so"))
-	let armInSystem = copyOf(elfArm64Total, directory: armSystem, name: "libdep.so")
-	mustRead(askedForWeak(arm, front: crossFront, places: [armSystem.clone()]), wanted: notLookedIn(crossFront, reason: "it is not at hand"))
-	let armBeside = libraryWritten(cross, name: "libdep.so", bytes: checkedBytes(elfArm64Total))
-	mustRead(askedForWeak(arm, front: crossFront, places: [armSystem.clone()]), wanted: foundThrough(crossFront, needed: armBeside))
-	mustHold(armInSystem != armBeside, what: "two places")
+	mustRead(askedForWeak(arm, front: crossFront, places: [system.clone()]), wanted: notLookedIn(crossFront, reason: "it is not at hand"))
+	let armBeside = copyOf(elfArm64Total, directory: cross, name: "libdep.so")
+	mustRead(askedForWeak(arm, front: crossFront, places: [system.clone()]), wanted: notLookedIn(crossFront, reason: besideAlone(armBeside)))
 	made.ended()
 end
 
@@ -489,31 +898,32 @@ test 'a needed library of another processor or class is one that was not found'
 	try narrow.set(elfClassByte, value: elfClassOfNarrowWords) otherwise panic("safeffi test: a place past the library")
 	for (name, wrong, reason) in [("processor", checkedBytes(elfArm64Total), "' holds nothing for x64-linux"), ("class", narrow, "it is a 32-bit ELF file for x64")] 'kinds'
 		let own = made.madeBelow("{name}-own")
+		let first = made.madeBelow("{name}-first")
 		let system = made.madeBelow("{name}-system")
 		let front = libraryWritten(own, name: "libfront.so", bytes: frontFor(elfX64Total, needed: "libdep.so"))
-		let beside = libraryWritten(own, name: "libdep.so", bytes: wrong.clone())
-		let alone = askedForWeak(ast.Target.linuxX64(), front: front, places: [system.clone()])
-		let said = "'{beside}{reason}" if name == "processor" else reason.clone()
+		let passed = libraryWritten(first, name: "libdep.so", bytes: wrong.clone())
+		let alone = askedForWeak(ast.Target.linuxX64(), front: front, places: [first.clone()])
+		let said = "'{passed}{reason}" if name == "processor" else reason.clone()
 		mustRead(alone, wanted: notLookedIn(front, reason: said))
 		let right = copyOf(elfX64Total, directory: system, name: "libdep.so")
-		expectThrough(front, places: [system.clone()], needed: right)
+		expectThrough(front, places: [first.clone(), system.clone()], needed: right)
 	end 'kinds'
 	made.ended()
 end
 
-test 'a function that no library read has is not passed, and is missing only where every needed library was read'
+test 'a function that no library read has is not found where a needed library was not read'
 	var made = TestDirectory.make("safeffi", of: "unread")
 	let first = needingIn(made.path, name: "libfirst.so", library: elfArm64Total, needed: "libgone.so")
 	let second = needingIn(made.path, name: "libsecond.so", library: elfArm64Total, needed: "libaway.so")
 	let versions = copyOf("libtotal-elf-arm64-versions.so", directory: made.path, name: "libversions.so")
 	let findings = armFindings([first.clone(), versions.clone()], functions: ["total_default", "nothing"])
 	let gone = "  needs libgone.so, which was not read: it is not at hand\n"
-	mustRead(saidBy(findings), wanted: "window.maxon:3:2: 'nothing' is not checked: it is not in {first} or {versions}, and a needed library was not read: libgone.so\n{first} ({first}): 0 of 2 functions found\n{gone}{versions} ({versions}): 1 of 2 functions found\n")
+	mustRead(saidBy(findings), wanted: "window.maxon:3:2: 'nothing' is not found in {first} or {versions}; it may come from libgone.so, which was not read\n{first} ({first}): 0 of 2 functions found\n{gone}{versions} ({versions}): 1 of 2 functions found\n1 not found; 1 needed library not read\n")
 	mustHold(not findings.complete(), what: "a function in no library that was read")
 	let two = armFindings([first.clone(), second.clone()], functions: ["nothing"])
-	mustHold(two.text().startsWith("window.maxon:2:2: 'nothing' is not checked: it is not in {first} or {second}, and needed libraries were not read: libgone.so, libaway.so\n"), what: two.text())
+	mustHold(two.text().startsWith("window.maxon:2:2: 'nothing' is not found in {first} or {second}; it may come from libgone.so or libaway.so, which were not read\n"), what: two.text())
 	let behindThenGone = armFindings([first.clone(), "libnowhere.so"], functions: ["nothing"])
-	mustHold(behindThenGone.text().startsWith("window.maxon:2:2: 'nothing' is not checked: it is not in {first}, and a needed library was not read: libgone.so; libnowhere.so was not read\n"), what: behindThenGone.text())
+	mustHold(behindThenGone.text().startsWith("window.maxon:2:2: 'nothing' is not checked: it is not in {first}, and libnowhere.so was not read\n"), what: behindThenGone.text())
 	made.ended()
 end
 
@@ -521,8 +931,8 @@ test 'a cycle of needed libraries is followed once'
 	var made = TestDirectory.make("safeffi", of: "cycle")
 	let front = needingIn(made.path, name: "libfront.so", library: elfX64Total, needed: "libcycle.so")
 	let cycle = needingIn(made.path, name: "libcycle.so", library: elfX64Total, needed: "libfront.so")
-	let findings = findingsBeside(ast.Target.linuxX64(), libraries: [front.clone()], functions: ["total", "nothing_like_it"])
-	mustRead(saidBy(findings), wanted: "window.maxon:3:2: {front} has no 'nothing_like_it'\n{front} ({front}): 1 of 2 functions found\n  needs libcycle.so ({cycle})\n")
+	let findings = linuxFindings([front.clone()], functions: ["total", "nothing_like_it"], places: [made.path.clone()])
+	mustRead(saidBy(findings), wanted: "window.maxon:3:2: 'nothing_like_it' is not found in {front}; it may come from libcycle.so, and which file the loader takes for it is not judged\n{front} ({front}): 1 of 2 functions found\n  needs libcycle.so ({cycle})\n1 not found\n")
 	made.ended()
 end
 
@@ -530,10 +940,11 @@ test 'a name of a needed library that is under a hidden version alone is not fou
 	var made = TestDirectory.make("safeffi", of: "versions")
 	let front = needingIn(made.path, name: "libfront.so", library: elfArm64Total, needed: "libver.so")
 	let versions = copyOf("libtotal-elf-arm64-versions.so", directory: made.path, name: "libver.so")
-	let findings = armFindings([front.clone()], functions: ["total_default", "total_both", "total_old_only"])
+	let arm = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	let findings = findingsOf(arm, libraries: [front.clone()], functions: ["total_default", "total_both", "total_old_only"], named: [versions.clone()], places: StringArray.create(0))
 	let said = saidBy(findings)
-	mustHold(said.startsWith("window.maxon:4:2: {front} has no 'total_old_only'"), what: said)
-	mustHold(said.endsWith("{front} ({front}): 2 of 3 functions found\n  needs libver.so ({versions})\n"), what: said)
+	mustHold(said.contains("window.maxon:4:2: {front} has no 'total_old_only'"), what: said)
+	mustHold(said.endsWith("{front} ({front}): 2 of 3 functions found\n  needs libver.so ({versions})\n1 missing\n"), what: said)
 	made.ended()
 end
 
@@ -555,7 +966,9 @@ test 'a Mach-O library gives what it needs too, as dlsym of its handle does'
 	let row = "  re-exports @rpath/librow-cpp-macho-arm64.dylib ({checkedLibraries}/librow-cpp-macho-arm64.dylib)\n"
 	let needed = "  needs @rpath/{machoNeededByForward} ({checkedLibraries}/{machoNeededByForward})\n"
 	let system = "  needs {machoSystemLibrary}, which was not read: it is not at hand\n"
-	mustRead(text, wanted: "{declaringFile}:3:2: 'total_of_nothing' is not checked: it is not in {machoForwardLibrary}, and a needed library was not read: {machoSystemLibrary}\n{machoForwardLibrary} ({forward}): 1 of 2 functions found\n{row}{needed}{system}")
+	let inNeeded = "{declaringFile}:2:2: 'total' is found in {checkedLibraries}/{machoNeededByForward}, a needed library of {machoForwardLibrary}\n"
+	let elsewhere = "{declaringFile}:3:2: 'total_of_nothing' is not found in {machoForwardLibrary}; it may come from {machoSystemLibrary}, which was not read, or from @rpath/librow-cpp-macho-arm64.dylib or @rpath/{machoNeededByForward}, and which file the loader takes for them is not judged\n"
+	mustRead(text, wanted: "{inNeeded}{elsewhere}{machoForwardLibrary} ({forward}): 1 of 2 functions found\n{row}{needed}{system}1 not found; 1 needed library not read\n")
 end
 
 // The load commands that need a library, and what a dylib_use_command says of the need in a form of its own.
@@ -581,6 +994,354 @@ function writeWord(mutates bytes ByteArray, at Count, value Count)
 	end 'bytes'
 end 'writeWord'
 
+// expectAnswer holds the one function's line, the report's last line, its status in the document and that the check is not clean.
+function expectAnswer(findings LibraryFindings, line String, status String, summary String)
+	let said = findings.text()
+	mustHold(said.contains(line), what: "{said}without: {line}")
+	mustHold(said.endsWith("\n{summary}\n"), what: said)
+	let document = findings.json()
+	mustHold(document.contains("\"status\":\"{status}\"") and document.contains("\"summary\":\"{summary}\""), what: document)
+	mustHold(not findings.complete(), what: "a clean check of a name that no file has")
+end 'expectAnswer'
+
+test 'a misspelled name of a library that needs the C library is not found, and missing only where each needed one is named'
+	var made = TestDirectory.make("safeffi", of: "misspelled")
+	let none = StringArray.create(0)
+	let arm64 = macosOn(ast.TargetArch.arm64)
+	let types = declaring([machoNeededByForward.clone()], functions: ["total_weka"], file: declaringFile)
+	let unread = checkDeclarations(types, named: none, target: arm64, host: ast.Target.linuxX64(), places: none, overrides: none)
+	expectAnswer(unread, line: "'total_weka' is not found in {machoNeededByForward}, which has 'total_weak'; it may come from {machoSystemLibrary}, which was not read\n", status: "notFound", summary: "1 not found; 1 needed library not read")
+	mustHold(unread.json().contains("\"nearest\":[\{\"name\":\"total_weak\",\"kind\":\"export\"\}],\"mayComeFrom\":[\"{machoSystemLibrary}\"]"), what: unread.json())
+	let named = checkDeclarations(types, named: [systemStub(made.path)], target: arm64, host: ast.Target.linuxX64(), places: none, overrides: none)
+	expectAnswer(named, line: "{machoNeededByForward} has no 'total_weka'; it has 'total_weak'\n", status: "missing", summary: "1 missing")
+	let linux = ast.Target.linuxX64()
+	let own = made.madeBelow("own")
+	let system = made.madeBelow("system")
+	_ = libraryWritten(own, name: "libfront.so", bytes: needingCopy(elfX64Total, needed: "libc.so.6"))
+	let front = ["libfront.so"]
+	let weka = ["total_weka"]
+	let nearest = "'total_weka' is not found in libfront.so, which has 'total_weak'; it may come from libc.so.6"
+	let gone = findingsIn(own, target: linux, libraries: front, functions: weka, named: none)
+	expectAnswer(gone, line: "{nearest}, which was not read\n", status: "notFound", summary: "1 not found; 1 needed library not read")
+	let cLibrary = copyOf(elfX64Total, directory: system, name: "libc.so.6")
+	let placed = findingsIn(own, target: linux, libraries: front, functions: weka, named: none, places: [system.clone()])
+	expectAnswer(placed, line: "{nearest}, and which file the loader takes for it is not judged\n", status: "notFound", summary: "1 not found")
+	let given = findingsIn(own, target: linux, libraries: front, functions: weka, named: [cLibrary.clone()])
+	expectAnswer(given, line: "libfront.so has no 'total_weka'; it has 'total_weak'\n", status: "missing", summary: "1 missing")
+	let inside = findingsIn(own, target: linux, libraries: front, functions: ["total"], named: [cLibrary.clone()])
+	mustPass(inside, saying: "  needs libc.so.6 ({cLibrary})\n")
+	made.ended()
+end
+
+test 'a function of a needed library is found, and the report and the document name its file'
+	var made = TestDirectory.make("safeffi", of: "in-needed")
+	let front = libraryWritten(made.path, name: "libfront.so", bytes: frontFor(elfX64Total, needed: "libdep.so"))
+	let system = made.madeBelow("system")
+	let needed = copyOf(elfX64Total, directory: system, name: "libdep.so")
+	let findings = linuxFindings([front.clone()], functions: ["total_weak"], places: [system.clone()])
+	mustPass(findings, saying: "'total_weak' is found in {needed}, a needed library of {front}\n")
+	mustHold(findings.json().contains("\"status\":\"found\",\"library\":\"{front}\",\"neededFile\":\"{needed}\"".replace("\\", with: "\\\\")), what: findings.json())
+	made.ended()
+end
+
+// elfWithRunPath is a checked-in ELF library with an entry of tag in the first spare place of its dynamic table.
+function elfWithRunPath(consumes bytes ByteArray, tag Count) returns ByteArray
+	var changed = bytes
+	let spare = dynamicEntryAt(changed, tag: elfSpareTag)
+	writeWord(changed, at: spare, value: tag)
+	writeWord(changed, at: target.sum(spare, b: 8), value: 1)
+	return changed
+end 'elfWithRunPath'
+
+test 'no file is read for what a library with an RPATH or a RUNPATH needs'
+	var made = TestDirectory.make("safeffi", of: "elf-run-path")
+	let system = made.madeBelow("system")
+	_ = copyOf(elfX64Total, directory: system, name: "libdep.so")
+	for (name, tag) in [("rpath", target.elfDynamicRPath), ("runpath", target.elfDynamicRunPath)] 'tags'
+		let own = made.madeBelow(name)
+		let front = libraryWritten(own, name: "libfront.so", bytes: elfWithRunPath(frontFor(elfX64Total, needed: "libdep.so"), tag: tag))
+		mustRead(askedForWeak(ast.Target.linuxX64(), front: front, places: [system.clone()]), wanted: notLookedIn(front, reason: "a library that leads to it has a run path, which says where the loader looks"))
+	end 'tags'
+	made.ended()
+end
+
+// onLinuxWith are the findings of an x64 Linux program in dir that declares `total` in libdep.so, on such a host.
+function onLinuxWith(dir String, places StringArray, overrides StringArray) returns LibraryFindings
+	let types = declaring(["libdep.so"], functions: ["total"], file: FilePath.joinedSpelling(dir, name: farFile))
+	let linux = ast.Target.linuxX64()
+	return checkDeclarations(types, named: StringArray.create(0), target: linux, host: linux, places: places, overrides: overrides)
+end 'onLinuxWith'
+
+test 'the $ORIGIN of LD_LIBRARY_PATH is the directory of the program, and nothing behind another mark is read'
+	var made = TestDirectory.make("safeffi", of: "origin")
+	let app = made.madeBelow("app")
+	let v = made.madeBelow("v")
+	let beside = copyOf(elfX64Total, directory: app, name: "libdep.so")
+	let inV = copyOf(elfX64Total, directory: v, name: "libdep.so")
+	let none = StringArray.create(0)
+	for spelled in ["$ORIGIN/../v", "$\{ORIGIN\}/../v"] 'origins'
+		let found = onLinuxWith(app, places: none, overrides: [spelled.clone()])
+		mustPass(found, saying: "/../v")
+		mustHold(not found.text().contains(beside), what: found.text())
+	end 'origins'
+	let unexpanded = "an entry of LD_LIBRARY_PATH holds a `$` mark that the command does not expand"
+	for spelled in ["$LIB/x", "/opt/$PLATFORM", "$\{LIB\}"] 'marks'
+		mustRefuse(onLinuxWith(app, places: none, overrides: [spelled.clone(), v.clone()]), saying: "): not checked: {unexpanded}")
+	end 'marks'
+	mustPass(onLinuxWith(app, places: none, overrides: [v.clone(), "$LIB"]), saying: "libdep.so ({inV}): 1 of 1 function found\n")
+	made.ended()
+end
+
+test 'a name that more than one directory of the Linux system has is not read, unless they are one file'
+	var made = TestDirectory.make("safeffi", of: "several")
+	let app = made.madeBelow("app")
+	let one = made.madeBelow("one")
+	let two = made.madeBelow("two")
+	let first = copyOf(elfX64Total, directory: one, name: "libdep.so")
+	_ = copyOf(elfX64Total, directory: two, name: "libdep.so")
+	let none = StringArray.create(0)
+	let several = "more than one directory of the system has a file of this name"
+	mustRefuse(onLinuxWith(app, places: [one.clone(), two.clone()], overrides: none), saying: "libdep.so ({first}): not checked: {several}")
+	mustPass(onLinuxWith(app, places: [one.clone()], overrides: none), saying: "libdep.so ({first}): 1 of 1 function found\n")
+	let front = libraryWritten(app, name: "libfront.so", bytes: frontFor(elfX64Total, needed: "libdep.so"))
+	mustHold(askedForWeak(ast.Target.linuxX64(), front: front, places: [one.clone(), two.clone()]).contains("  needs libdep.so, which was not read: {several}"), what: "a needed name in two directories")
+	#if not os(Windows)
+		let linked = FilePath.joinedSpelling(made.path, name: "linked")
+		toolRan("ln", arguments: ["-s", "one", linked.clone()])
+		mustPass(onLinuxWith(app, places: [one.clone(), linked.clone()], overrides: none), saying: "libdep.so ({first}): 1 of 1 function found\n")
+	#endif
+	let beside = copyOf(elfX64Total, directory: app, name: "libdep.so")
+	mustPass(onLinuxWith(app, places: [one.clone(), two.clone()], overrides: none), saying: "libdep.so ({beside}): 1 of 1 function found\n")
+	made.ended()
+end
+
+test 'where DYLD_LIBRARY_PATH leads into the cache of the system first, no file is read for a declared or a needed name'
+	var made = TestDirectory.make("safeffi", of: "cache-override")
+	let own = made.madeBelow("own")
+	let v = made.madeBelow("v")
+	let file = FilePath.joinedSpelling(own, name: farFile)
+	let none = StringArray.create(0)
+	_ = copyOf(machoNeededByForward, directory: own, name: machoNeededByForward)
+	let led = "DYLD_LIBRARY_PATH leads there first"
+	for overrides in [["/usr/lib"], ["/usr/lib", v.clone()]] 'orders'
+		let findings = onMac(machoNeededByForward, total: "total", file: file, places: none, overrides: overrides.clone())
+		mustRefuse(findings, saying: "{machoNeededByForward} (/usr/lib/{machoNeededByForward}): not checked: {led}")
+	end 'orders'
+	let inV = copyOf(machoNeededByForward, directory: v, name: machoNeededByForward)
+	let before = onMac(machoNeededByForward, total: "total", file: file, places: none, overrides: [v.clone(), "/usr/lib"])
+	mustPass(before, saying: "({inV}): 1 of 1 function found\n")
+	// The declared one is in the first directory, and what it needs is not.
+	let first = made.madeBelow("first")
+	_ = copyOf(machoForwardLibrary, directory: first, name: machoForwardLibrary)
+	let needing = onMac(machoForwardLibrary, total: "total_of_every_row_forward", file: file, places: none, overrides: [first.clone(), "/usr/lib", v.clone()])
+	mustPass(needing, saying: "  needs @rpath/{machoNeededByForward}, which was not read: {led}")
+	made.ended()
+end
+
+test 'DYLD_LIBRARY_PATH does not stand for the path of a framework'
+	for path in ["Foo.framework/Foo", "Foo.framework/Versions/A/Foo"] 'frameworks'
+		mustHold(isFrameworkPath(path) and isFrameworkPath("/x/{path}"), what: path)
+	end 'frameworks'
+	for path in ["XFoo.framework/Foo", "Foo.framework/Resources/Foo", "Foo.framework/Versions/Foo", "lib/Foo", "Foo"] 'others'
+		mustHold(not isFrameworkPath(path), what: path)
+	end 'others'
+	var made = TestDirectory.make("safeffi", of: "framework")
+	let own = made.madeBelow("own")
+	let v = made.madeBelow("v")
+	let framework = made.madeBelow("own/Foo.framework")
+	_ = copyOf(machoNeededByForward, directory: framework, name: "Foo")
+	// What stands in the variable's directory by the framework's last name has no `total`.
+	_ = copyOf(machoRowLibrary, directory: v, name: "Foo")
+	let file = FilePath.joinedSpelling(own, name: farFile)
+	let none = StringArray.create(0)
+	let declared = onMac("@executable_path/Foo.framework/Foo", total: "total", file: file, places: none, overrides: [v.clone()])
+	mustPass(declared, saying: "({FilePath.joinedSpelling(own, name: "Foo.framework/Foo")}): 1 of 1 function found\n")
+	let spelled = "@loader_path/Foo.framework/Foo"
+	forwardNeeding(own, bytes: checkedBytes(machoForwardLibrary), needed: spelled)
+	let needing = onMac(machoForwardLibrary, total: "total", file: file, places: none, overrides: [v.clone()])
+	mustPass(needing, saying: "  needs {spelled} ({FilePath.joinedSpelling(own, name: "Foo.framework/Foo")})\n")
+	made.ended()
+end
+
+// onMacMoved are the findings of a macOS program whose one library is beside it, on a host of host where the variables moving
+// are set.
+function onMacMoved(dir String, library String, host ast.Target, moving StringArray, named StringArray) returns LibraryFindings
+	let types = declaring([library.clone()], functions: ["total"], file: FilePath.joinedSpelling(dir, name: farFile))
+	let none = StringArray.create(0)
+	return checkDeclarations(types, named: named, target: macosOn(ast.TargetArch.arm64), host: host, places: none, overrides: none, moving: moving)
+end 'onMacMoved'
+
+test 'a variable of dyld that may move a declared library leaves it unchecked, unless a --library= file answers'
+	var made = TestDirectory.make("safeffi", of: "moved")
+	let framework = made.madeBelow("Foo.framework")
+	_ = copyOf(machoNeededByForward, directory: framework, name: "Foo")
+	_ = copyOf(machoNeededByForward, directory: made.path, name: machoNeededByForward)
+	let macos = macosOn(ast.TargetArch.arm64)
+	let none = StringArray.create(0)
+	let inFramework = "@loader_path/Foo.framework/Foo"
+	let found = "1 of 1 function found\n"
+	for variable in ["DYLD_IMAGE_SUFFIX", "DYLD_VERSIONED_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "DYLD_VERSIONED_FRAMEWORK_PATH"] 'variables'
+		let ofAny = macosMovingVariables.contains(variable)
+		let unchecked = "not checked: {variable} is set, which may put another file in the place of "
+		let plain = onMacMoved(made.path, library: machoNeededByForward, host: macos, moving: [variable.clone()], named: none)
+		if ofAny 'any'
+			mustRefuse(plain, saying: "{unchecked}'{machoNeededByForward}'")
+		end 'any' else 'frameworks'
+			mustPass(plain, saying: found)
+		end 'frameworks'
+		mustRefuse(onMacMoved(made.path, library: inFramework, host: macos, moving: [variable.clone()], named: none), saying: "{unchecked}'{inFramework}'")
+		let given = onMacMoved(made.path, library: machoNeededByForward, host: macos, moving: [variable.clone()], named: ["{checkedLibraries}/{machoNeededByForward}"])
+		mustPass(given, saying: found)
+		// A host that is not the target's sets nothing that its loader reads.
+		mustPass(onMacMoved(made.path, library: machoNeededByForward, host: ast.Target.linuxX64(), moving: [variable.clone()], named: none), saying: found)
+	end 'variables'
+	try Process.setEnvironmentVariable("DYLD_IMAGE_SUFFIX", value: "_debug") otherwise panic("safeffi test: no variable")
+	mustRead(hostMovingVariables(macos).joined(separator: " "), wanted: "DYLD_IMAGE_SUFFIX")
+	mustRead(hostMovingVariables(ast.Target.linuxX64()).joined(separator: " "), wanted: "")
+	try Process.setEnvironmentVariable("DYLD_IMAGE_SUFFIX", value: "") otherwise panic("safeffi test: no variable")
+	mustRead(hostMovingVariables(macos).joined(separator: " "), wanted: "")
+	made.ended()
+end
+
+// expectLast holds the report's last line and the document's last field to summary.
+function expectLast(findings LibraryFindings, summary String)
+	let said = findings.text()
+	mustHold(said.endsWith("\n{summary}\n"), what: said)
+	let document = findings.json()
+	mustHold(document.endsWith(",\"summary\":\"{summary}\"\}\n"), what: document)
+end 'expectLast'
+
+// findingsIn are the findings for target of a type that declares libraries of the directory dir by their names alone.
+function findingsIn(dir String, target ast.Target, libraries StringArray, functions StringArray, named StringArray, places StringArray = StringArray.create(0)) returns LibraryFindings
+	let types = declaring(libraries, functions: functions, file: FilePath.joinedSpelling(dir, name: farFile))
+	return checkDeclarations(types, named: named, target: target, host: ast.Target.linuxX64(), places: places, overrides: StringArray.create(0))
+end 'findingsIn'
+
+test 'the report and the document end by saying how many needed libraries were not read, on Linux and macOS'
+	var made = TestDirectory.make("safeffi", of: "summary")
+	let linux = made.madeBelow("linux")
+	_ = needingIn(linux, name: "libfront.so", library: elfX64Total, needed: "libgone.so")
+	let front = ["libfront.so"]
+	expectLast(findingsIn(linux, target: ast.Target.linuxX64(), libraries: front, functions: ["total"], named: StringArray.create(0)), summary: "found; 1 needed library not read")
+	expectLast(findingsIn(linux, target: ast.Target.linuxX64(), libraries: front, functions: ["total", "nothing"], named: StringArray.create(0)), summary: "1 not found; 1 needed library not read")
+	let mac = made.madeBelow("mac")
+	_ = copyOf(machoForwardLibrary, directory: mac, name: machoForwardLibrary)
+	expectLast(onMacForward(mac, total: "total_of_every_row_forward", places: StringArray.create(0)), summary: "found; 3 needed libraries not read")
+	made.ended()
+end
+
+test 'a declared library that was not read is counted by the last line, also where no function waits for it'
+	let none = StringArray.create(0)
+	let linux = ast.Target.linuxX64()
+	let places = [checkedLibraries.clone()]
+	let second = findingsOf(linux, libraries: ["libtotal-elf-x64.so", "libnowhere.so"], functions: ["total"], named: none, places: places)
+	expectLast(second, summary: "found; 1 declared library not read")
+	mustHold(not second.complete(), what: "a declared library that was not read")
+	var types = declaring(["libtotal-elf-x64.so"], functions: ["total"], file: farFile)
+	for other in declaring(["libnowhere.so", "libgone.so"], functions: none, file: farFile) 'others'
+		types.push(other.clone())
+	end 'others'
+	let without = checkDeclarations(types, named: none, target: linux, host: linux, places: places, overrides: none)
+	expectLast(without, summary: "found; 2 declared libraries not read")
+	// A Windows name is one whatever its letter case.
+	let system = ast.Target.windowsX64()
+	let windows = checkDeclarations(declaring(["total.dll", "nowhere.dll", "NOWHERE.dll"], functions: ["total"], file: farFile), named: none, target: system, host: system, places: places, overrides: none)
+	expectLast(windows, summary: "found; 1 declared library not read")
+end
+
+// linuxCached are the findings of an x64 Linux program in dir that declares `total` in libzzt.so, whose system has the places
+// and the loader's cache.
+function linuxCached(dir String, places StringArray, cache String) returns LibraryFindings
+	let types = declaring(["libzzt.so"], functions: ["total"], file: FilePath.joinedSpelling(dir, name: farFile))
+	let linux = ast.Target.linuxX64()
+	let none = StringArray.create(0)
+	return checkDeclarations(types, named: none, target: linux, host: linux, places: places, overrides: none, cache: Option.some(cache.clone()))
+end 'linuxCached'
+
+// cacheOf writes, as the file name of dir, a cache that holds the paths, each behind lead.
+function cacheOf(dir String, name String, lead String, paths StringArray) returns String
+	var bytes = "glibc-ld.so.cache1.1".toByteArray()
+	for path in paths 'paths'
+		bytes.append(lead.toByteArray())
+		bytes.append(withNul(path))
+	end 'paths'
+	return libraryWritten(dir, name: name, bytes: bytes)
+end 'cacheOf'
+
+test 'a Linux library that the cache of the loader leads to in another file is not checked'
+	var made = TestDirectory.make("safeffi", of: "cache")
+	let app = made.madeBelow("app")
+	let system = made.madeBelow("system")
+	let inSystem = copyOf(elfX64Total, directory: system, name: "libzzt.so")
+	// The paths of a cache have no backslash.
+	let apart = copyOf(elfX64Total, directory: made.madeBelow("other"), name: "libzzt.so").replace("\\", with: "/")
+	let foreign = copyOf(elfArm64Total, directory: made.madeBelow("foreign"), name: "libzzt.so")
+	let found = "libzzt.so ({inSystem}): 1 of 1 function found\n"
+	let led = "not checked: the loader's cache leads to '{apart}' for this name, and which file the loader takes is not judged"
+	let nul = "\0"
+	// No cache, the file that was found, one of another processor and another name say nothing.
+	mustPass(linuxCached(app, places: [system.clone()], cache: FilePath.joinedSpelling(made.path, name: "absent")), saying: found)
+	for (name, path) in [("same", inSystem.replace("\\", with: "/")), ("foreign", foreign.clone()), ("named", apart.replace("libzzt", with: "libzz"))] 'harmless'
+		let cache = cacheOf(made.path, name: "cache-{name}", lead: nul, paths: [path.clone()])
+		mustPass(linuxCached(app, places: [system.clone()], cache: cache), saying: found)
+	end 'harmless'
+	let elsewhere = cacheOf(made.path, name: "elsewhere", lead: nul, paths: [inSystem.replace("\\", with: "/"), apart.clone()])
+	mustRefuse(linuxCached(app, places: [system.clone()], cache: elsewhere), saying: led)
+	// The cache alone has it.
+	let alone = cacheOf(made.path, name: "alone", lead: nul, paths: [apart.clone()])
+	mustRefuse(linuxCached(app, places: StringArray.create(0), cache: alone), saying: led)
+	mustRead(hostLoaderCache(ast.Target.linuxX64()).unwrap(), wanted: "/etc/ld.so.cache")
+	mustHold(not hostLoaderCache(macosOn(ast.TargetArch.arm64)).isSome(), what: "a cache on macOS")
+	made.ended()
+end
+
+#if not os(Windows)
+	test 'the first path of the loader cache is read though no NUL stands before it'
+		var made = TestDirectory.make("safeffi", of: "cache-first")
+		let other = made.madeBelow("other")
+		_ = copyOf(elfX64Total, directory: other, name: "libzzt.so")
+		let cache = cacheOf(made.path, name: "cache", lead: "@", paths: ["{other}/libzzt.so"])
+		mustRefuse(linuxCached(made.path, places: StringArray.create(0), cache: cache), saying: "the loader's cache leads to '{other}/libzzt.so'")
+		made.ended()
+	end
+#endif
+
+test 'a name that glibc-hwcaps below a directory of LD_LIBRARY_PATH has is not checked'
+	var made = TestDirectory.make("safeffi", of: "hwcaps")
+	let app = made.madeBelow("app")
+	let v = made.madeBelow("v")
+	let none = StringArray.create(0)
+	let inV = copyOf(elfX64Total, directory: v, name: "libdep.so")
+	_ = made.madeBelow("v/glibc-hwcaps")
+	let level = made.madeBelow("v/glibc-hwcaps/x86-64-v3")
+	mustPass(onLinuxWith(app, places: none, overrides: [v.clone()]), saying: "libdep.so ({inV}): 1 of 1 function found\n")
+	_ = copyOf(elfX64Total, directory: level, name: "libdep.so")
+	mustRefuse(onLinuxWith(app, places: none, overrides: [v.clone()]), saying: "not checked: a directory of glibc-hwcaps there has a file of this name")
+	made.ended()
+end
+
+test 'what a DT_FILTER or DT_AUXILIARY entry names is a needed library that was not read'
+	var made = TestDirectory.make("safeffi", of: "filter")
+	let none = StringArray.create(0)
+	let given = made.madeBelow("given")
+	let filtee = copyOf(elfX64Total, directory: given, name: "libfiltee.so")
+	let reason = "  needs libfiltee.so, which was not read: the command does not look for what a filter names\n"
+	for (name, tag) in [("auxiliary", target.elfDynamicAuxiliary), ("filter", target.elfDynamicFilter)] 'tags'
+		let own = made.madeBelow(name)
+		let front = renamedCopy(needingCopy(elfX64Total, needed: "libfiltee.so", tag: tag), name: "total_weak", with: "front_weak")
+		_ = libraryWritten(own, name: "libfront.so", bytes: front)
+		// The filtee beside the filter is not looked for.
+		_ = copyOf(elfX64Total, directory: own, name: "libfiltee.so")
+		let linux = ast.Target.linuxX64()
+		let lacking = findingsIn(own, target: linux, libraries: ["libfront.so"], functions: ["total_weak"], named: none, places: [own.clone()])
+		mustRefuse(lacking, saying: "; it may come from libfiltee.so, which was not read\n")
+		mustPass(findingsIn(own, target: linux, libraries: ["libfront.so"], functions: ["total"], named: none), saying: reason)
+		let named = findingsIn(own, target: linux, libraries: ["libfront.so"], functions: ["total_weak"], named: [filtee.clone()])
+		mustPass(named, saying: "'total_weak' is found in {filtee}, a needed library of libfront.so\n")
+	end 'tags'
+	made.ended()
+end
+
 // loadCommandOf is where the command starts by which a checked-in dylib needs the library of the install name.
 function loadCommandOf(bytes ByteArray, installName String) returns target.MachOCommand
 	let commands = try target.machoLoadCommands(bytes, image: target.wholeFile(bytes)) otherwise panic("safeffi test: a dylib has no load commands")
@@ -604,7 +1365,7 @@ function expectNotSearched(mutates made TestDirectory, name String, bytes ByteAr
 	_ = copyOf(machoNeededByForward, directory: own, name: machoNeededByForward)
 	_ = copyOf("librow-cpp-macho-arm64.dylib", directory: own, name: "librow-cpp-macho-arm64.dylib")
 	let said = saidBy(findingsOf(macosOn(ast.TargetArch.arm64), libraries: [forward.clone()], functions: ["total"], named: StringArray.create(0), places: StringArray.create(0)))
-	mustHold(said.startsWith("window.maxon:2:2: 'total' is not checked: it is not in {forward}, and a needed library was not read: {machoSystemLibrary}\n"), what: said)
+	mustHold(said.startsWith("window.maxon:2:2: 'total' is not found in {forward}, which has a C++ function 'total'; declare it extern \"C\" in the library; it may come from {machoSystemLibrary}, which was not read"), what: said)
 	mustHold(not said.contains(machoNeededByForward), what: said)
 end 'expectNotSearched'
 

@@ -1,0 +1,29 @@
+// SIGINT and SIGQUIT, which a key of the terminal sends to every process of the program's group, leave a foreign library's worker on Linux
+// as it is, in a call and between two, and a process that the library starts has the default action of both, as it would have none for a
+// signal that the worker ignored.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> SIGINT between two calls and in one: the worker goes on, and its signal ends a process of the library's: 2
+//> SIGQUIT between two calls and in one: the worker goes on, and its signal ends a process of the library's: 3
+
+function main() returns ExitCode
+	leaveNoCore()
+	print("SIGINT between two calls and in one: {goesOn(linuxSigint, name: "INT")}\n")
+	print("SIGQUIT between two calls and in one: {goesOn(linuxSigquit, name: "QUIT")}\n")
+	return 0
+end 'main'
+
+// goesOn sends the worker a signal as it waits for a request, and has it send itself one in a call.
+function goesOn(signal Count, name String) returns String
+	let worker = clibrary()
+	if signalProcess(workerPid(worker), signal: signal) != 0 then panic("the signal was not sent")
+	if (resultOf(worker, name: "raise", words: 1, first: signal) and lowHalfMask) != 0 then panic("raise failed")
+	let status = shellOf(worker, command: "kill -{name} $$; exit 1")
+	if statusKindOf(status) != resultSignalled then panic("the signal did not end the shell, which gave {status}")
+	let still = "goes on" if (resultOf(worker, name: "getpid", words: 0) and lowHalfMask) == workerPid(worker) else "is another"
+	foreignClose(worker)
+	return "the worker {still}, and its signal ends a process of the library's: {statusCodeOf(status)}"
+end 'goesOn'

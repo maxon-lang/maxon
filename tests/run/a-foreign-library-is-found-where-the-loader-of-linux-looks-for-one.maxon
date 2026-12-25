@@ -4,11 +4,13 @@
 // A library that needs a second library beside itself finds it where it says so itself, by a runpath of $ORIGIN, and else where
 // LD_LIBRARY_PATH names its directory: the loader does not look there otherwise. The loader's text then names the needed one.
 // Each copy of a library returns a number of its own, and the program under test is a copy of this one in a directory of its own, started
-// in a directory that has another copy of the library.
+// in a directory that has another copy of the library. An entry of the name beside the program that the loader cannot open, a link to
+// nothing or a file that may not be read, is passed over, and the system's library of the name is loaded, which has not the function.
 // with: foreigners
 // with: sharedobjects
 // with: recorded_c
 // with: library_search
+// with: library_code
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // native-only: executable
 //> started by a relative path: 2
@@ -18,6 +20,8 @@
 //> one that needs the one beside it, with its own $ORIGIN: 107
 //> the same without one: libraryNotFound(lib/mx-which.so), the loader names libmx-needed.so: true, as a file that is not there: true
 //> the same, in LD_LIBRARY_PATH: 107
+//> a link to nothing beside it: symbolNotFound(which_copy)
+//> a file beside it that may not be read is passed over, or this runs as root, which is refused no read: true
 //> left behind: 0
 
 foreign type Bare has library "mx-which.so"
@@ -28,9 +32,22 @@ foreign type Relative has library "lib/mx-which.so"
 	foreign function which_copy() returns CInt
 end 'Relative'
 
-foreign type Links has library "libc.so.6"
+foreign type Files has library "libc.so.6"
 	foreign function symlink(target String, path String) returns CInt
-end 'Links'
+	foreign function chmod(path String, mode CUint) returns CInt
+	foreign function geteuid() returns CUint
+end 'Files'
+
+// The system has a library of this name, which the program itself does not load and which has no such function.
+foreign type System has library "libm.so.6"
+	foreign function which_copy() returns CInt
+end 'System'
+
+let systemName = "libm.so.6"
+
+let systemPart = "system"
+
+let noFunction = "symbolNotFound(which_copy)"
 
 let childDeadlineMs = 8000 as WaitDeadlineMs
 
@@ -73,6 +90,15 @@ function relative(names String) returns String
 	return "{n}"
 end 'relative'
 
+function system(names String) returns String
+	var c = try System.open() otherwise (e) 'failed'
+		return why(e, names: names)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'system'
+
 // asPart is what the program under test does: the open that its first argument names, of which a failure is asked whether it names the
 // second, with LD_LIBRARY_PATH set by the program itself to the third where there is one.
 function asPart(args StringArray) returns String
@@ -82,6 +108,7 @@ function asPart(args StringArray) returns String
 		try Process.setEnvironmentVariable("LD_LIBRARY_PATH", value: args.get(3)) otherwise panic("LD_LIBRARY_PATH was not set")
 	end 'libraries'
 	if part == relativePart then return relative(names)
+	if part == systemPart then return system(names)
 	return bare(names)
 end 'asPart'
 
@@ -100,10 +127,19 @@ function shelled(script String, inside FilePath, home FilePath) returns String
 end 'shelled'
 
 function linked(target FilePath, path FilePath)
-	var links = try Links.open() otherwise panic("the C library did not open")
-	if (try links.symlink(target.path, path: path.path) otherwise failed) != 0 then panic("the link {path.path} was not made")
-	links.close()
+	var files = try Files.open() otherwise panic("the C library did not open")
+	if (try files.symlink(target.path, path: path.path) otherwise failed) != 0 then panic("the link {path.path} was not made")
+	files.close()
 end 'linked'
+
+// keptFromReading takes every permission of a file away, and says whether this user is one that is refused no read all the same.
+function keptFromReading(path FilePath) returns bool
+	var files = try Files.open() otherwise panic("the C library did not open")
+	if (try files.chmod(path.path, mode: 0) otherwise failed) != 0 then panic("{path.path} kept its permissions")
+	let root = (try files.geteuid() otherwise panic("no id of the user")) == 0
+	files.close()
+	return root
+end 'keptFromReading'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
@@ -140,6 +176,18 @@ function main() returns ExitCode
 	print("one that needs the one beside it, with its own $ORIGIN: {ran(program, inside: withOrigin, arguments: needs)}\n")
 	print("the same without one: {ran(program, inside: without, arguments: needs)}\n")
 	print("the same, in LD_LIBRARY_PATH: {ran(program, inside: without, arguments: [relativePart.clone(), needed.clone(), without.join("lib").path.clone()])}\n")
+	// Each of these is beside a copy of the program, under the name of a library of the system.
+	let beside = [systemPart, systemName] as StringArray
+	let dangling = top.join("dangling")
+	programCopied(dangling, name: programName)
+	linked(dangling.join("nothing"), path: dangling.join(systemName))
+	print("a link to nothing beside it: {ran(dangling.join(programName), inside: here, arguments: beside)}\n")
+	let unreadable = top.join("unreadable")
+	programCopied(unreadable, name: programName)
+	writtenLibrary(unreadable, name: systemName, image: soOf(9))
+	let root = keptFromReading(unreadable.join(systemName))
+	let passed = root or ran(unreadable.join(programName), inside: here, arguments: beside) == noFunction
+	print("a file beside it that may not be read is passed over, or this runs as root, which is refused no read: {passed}\n")
 	print("left behind: {Directory.removeTree(top).count()}\n")
 	return 0
 end 'main'

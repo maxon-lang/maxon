@@ -14,18 +14,20 @@ A program that needs many small calls writes a small C library of its own that m
 
 C never runs in the program's own process: the library runs in a **worker**, a second process of the program's own
 executable. This is a rule of the language, and nothing turns it off. Foreign types are for
-[x64-windows, x64-linux and arm64-linux](#targets-of-a-foreign-type).
+[x64-windows, x64-linux, arm64-linux and arm64-macos](#targets-of-a-foreign-type).
 
 ## Declaring a Foreign Type
 
 ```maxon
 #if os(Windows)
 	let mathsLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let mathsLibrary = "/usr/lib/libSystem.B.dylib"
 #else
 	let mathsLibrary = "libm.so.6"
 #endif
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Maths has library mathsLibrary
 		foreign function cos(x CDouble) returns CDouble
 		foreign function pow(x CDouble, y CDouble) returns CDouble
@@ -33,7 +35,7 @@ executable. This is a rule of the language, and nothing turns it off. Foreign ty
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var maths = try Maths.open() otherwise return 1
 		let one = try maths.cos(0.0) otherwise 0.0
 		let kilo = try maths.pow(2.0, y: 10.0) otherwise 0.0
@@ -51,8 +53,8 @@ A foreign type takes no `uses`, `implements`, `where` or `is noncopyable`.
 
 The constant after `library` is a `String` literal, a constant that is one, or an array of them, with at least one name
 and none empty (**E3933**). The libraries of an array are loaded in order into the one worker, and a function is taken
-from the first of them that has it. On Linux a library also has the functions of the libraries that it needs. A library's
-file has another name on each system, so a program for more than one chooses the name under `#if`, as above.
+from the first of them that has it. On Linux and macOS a library also has the functions of the libraries that it needs.
+A library's file has another name on each system, so a program for more than one chooses the name under `#if`, as above.
 
 The compiler cannot check a declaration against the C code. A `foreign function` that differs from the C function it
 names gives wrong values or crashes the worker.
@@ -109,14 +111,14 @@ used with no import:
 | `CInt32`, `CUint32` | `int32_t`, `uint32_t` | 4 |
 | `CInt64`, `CUint64` | `int64_t`, `uint64_t` | 8 |
 | `CInt`, `CUint` | `int`, `unsigned int` | 4 |
-| `CLong`, `CUlong` | `long`, `unsigned long` | 4 on Windows, 8 on Linux |
+| `CLong`, `CUlong` | `long`, `unsigned long` | 4 on Windows, 8 on Linux and macOS |
 | `CSize` | `size_t` | 8 |
 | `CFloat` | `float` | 4 |
 | `CDouble` | `double` | 8 |
 | `bool` | `bool` | 1 |
 | `ForeignPointer` | `void *` | 8 |
 | `String` | `const char *`, UTF-8 | 8 |
-| `WideText`, never a result | `const wchar_t *`: UTF-16 on Windows, UTF-32 on Linux | 8 |
+| `WideText`, never a result | `const wchar_t *`: UTF-16 on Windows, UTF-32 on Linux and macOS | 8 |
 
 A typealias of your own crosses when it [`implements`](/docs/language/ranged-typealiases/#subtypes-with-implements) one of the C types, and it crosses as
 that type:
@@ -160,6 +162,8 @@ or make a value whose own module lets no code there do so.
 ```maxon
 #if os(Windows)
 	let cLibraries = ["ucrtbase.dll"]
+#elseif os(macOS)
+	let cLibraries = ["/usr/lib/libSystem.B.dylib"]
 #else
 	let cLibraries = ["libc.so.6", "libm.so.6"]
 #endif
@@ -180,7 +184,7 @@ type Complex
 	end 'of'
 end 'Complex'
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Numbers has library cLibraries
 		foreign function div(dividend CInt, divisor CInt) returns Division
 		foreign function cabs(consumes z Complex) returns CDouble
@@ -189,7 +193,7 @@ end 'Complex'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var numbers = try Numbers.open() otherwise return 1
 		var divided = try numbers.div(17, divisor: 5) otherwise panic("no quotient")
 		print("{divided.quotient} {divided.remainder}\n") // 3 2
@@ -215,6 +219,8 @@ program then cuts to the length that C returns. An empty array is a valid addres
 ```maxon
 #if os(Windows)
 	let cLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let cLibrary = "/usr/lib/libSystem.B.dylib"
 #else
 	let cLibrary = "libc.so.6"
 #endif
@@ -229,7 +235,7 @@ typealias Letters = Array with Letter
 
 typealias Length = int(0 to 32767) implements CSize
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Memory has library cLibrary
 		foreign function memcpy(mutates to Readings, from Readings, bytes CSize) returns ForeignPointer
 		foreign function strncpy(mutates buffer Letters, text String, size CSize) returns ForeignPointer
@@ -238,7 +244,7 @@ typealias Length = int(0 to 32767) implements CSize
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var memory = try Memory.open() otherwise return 1
 		var from = [10, 20, 30] as Readings
 		var to = Readings.create(4)
@@ -279,8 +285,8 @@ One that is outside fails the call with `outOfRange`.
 
 A `String` argument, or a `String` in a record that goes to C, arrives as a `const char *`, UTF-8 with a terminating zero. A function that takes a
 `const wchar_t *`, as Windows' `W` functions and C's `wcs` functions do, takes a `WideText`, which `WideText.from(text)`
-makes with a terminator, as wide as the system's `wchar_t`: UTF-16 on Windows and UTF-32 on Linux. A text that holds a
-zero fails the call with `textHoldsZero`, and C is not called.
+makes with a terminator, as wide as the system's `wchar_t`: UTF-16 on Windows and UTF-32 on Linux and macOS. A text that
+holds a zero fails the call with `textHoldsZero`, and C is not called.
 
 C gets a copy. The pointer is good until the function returns, so the library must not keep it, and what C writes there
 never reaches the program's `String`.
@@ -293,11 +299,13 @@ Nothing frees C's text: wrap a function whose caller must free the result in a C
 ```maxon
 #if os(Windows)
 	let cLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let cLibrary = "/usr/lib/libSystem.B.dylib"
 #else
 	let cLibrary = "libc.so.6"
 #endif
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Texts has library cLibrary
 		foreign function getenv(name String) returns Option with String
 		foreign function wcslen(text WideText) returns CSize
@@ -305,7 +313,7 @@ Nothing frees C's text: wrap a function whose caller must free the result in a C
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var texts = try Texts.open() otherwise return 1
 		let path = try texts.getenv("PATH") otherwise Option.none
 		match path 'path'
@@ -313,7 +321,7 @@ function main() returns ExitCode
 			none then print("no PATH\n")
 		end 'path'
 		let units = try texts.wcslen(WideText.from("aé😀")) otherwise 0
-		print("{units}\n") // 4 on Windows, 3 on Linux
+		print("{units}\n") // 4 on Windows, 3 on Linux and macOS
 		texts.close()
 	#endif
 	return 0
@@ -347,11 +355,13 @@ typealias RowCount = int(0 to i32.max) implements CInt
 
 #if os(Windows)
 	let sqliteLibrary = "sqlite3.dll"
+#elseif os(macOS)
+	let sqliteLibrary = "/usr/lib/libsqlite3.dylib"
 #else
 	let sqliteLibrary = "libsqlite3.so.0"
 #endif
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Sqlite has library sqliteLibrary
 		foreign function sqlite3_open(path String, sets db Database) returns SqliteStatus
 		foreign function sqlite3_changes(db Database) returns RowCount
@@ -360,7 +370,7 @@ typealias RowCount = int(0 to i32.max) implements CInt
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var sqlite = try Sqlite.open() otherwise return 1
 		var db as Database
 		let opened = try sqlite.sqlite3_open(":memory:", db: db) otherwise panic("no database")
@@ -409,13 +419,17 @@ typealias MaybeFile = Option with File
 	let cLibrary = "ucrtbase.dll"
 
 	let nullDevice = "NUL"
+#elseif os(macOS)
+	let cLibrary = "/usr/lib/libSystem.B.dylib"
+
+	let nullDevice = "/dev/null"
 #else
 	let cLibrary = "libc.so.6"
 
 	let nullDevice = "/dev/null"
 #endif
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Files has library cLibrary
 		foreign function fopen(path String, mode String) returns Option with File
 		foreign function fflush(stream ForeignPointer) returns CInt
@@ -442,7 +456,7 @@ typealias MaybeFile = Option with File
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var files = try Files.open() otherwise return 1
 		let opened = try files.fopen(nullDevice, mode: "w") otherwise panic("the call failed")
 		let sink = opened.unwrap()
@@ -470,29 +484,34 @@ Every foreign function can fail with `ForeignError`, so a call without `try` is 
 
 | `ForeignError` | When |
 |----------------|------|
-| `crashed(code)` | a fault ended the worker during the call, such as an access violation, a stack overflow or a corrupt heap, or on Linux any signal did |
+| `crashed(code)` | a fault ended the worker during the call, such as an access violation, a stack overflow or a corrupt heap, or on Linux and macOS any signal did |
 | `exited(code)` | the library ended the worker during the call, by `exit`, by ending the process itself or by ending the thread of the call |
 | `ended` | the worker had already died, so no call was made |
 | `nullPointer(function)` | C gave null where the declaration has no `Option`: a `String` result, or a foreign pointer that it returned or `sets` |
 | `textHoldsZero` | a text the call lends, by itself or in a record, holds a zero, so C was not called |
-| `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or the system refused the memory for them; where it is the returned text, C has already run |
+| `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or the system refused the memory for them, which macOS does not do; where it is the returned text, C has already run |
 | `outOfRange(function)` | a number that C returned or wrote is outside its type's range |
 | `pointerOfAnother(function)` | a pointer that the call passes belongs to another foreign value, or to one that was opened before this one, so C was not called |
 
 `code` says how the worker's process ended:
 
-| | On Windows | On Linux |
+| | On Windows | On Linux and macOS |
 |---|---|---|
-| `crashed(code)` | the exit code of the process, from `0xC0000000` to `0xCFFFFFFF`, `0x80000001` to `0x80000004`, or `0xE06D7363`, a C++ exception | the number of the signal that ended it: 11 for a bad address, 6 for `abort` |
+| `crashed(code)` | the exit code of the process, from `0xC0000000` to `0xCFFFFFFF`, `0x80000001` to `0x80000004`, or `0xE06D7363`, a C++ exception | the number of the signal that ended it: 11 for a bad address (on macOS 10 for a write to a constant), 6 for `abort` |
 | `exited(code)` | any other exit code | the code that was given to `exit`, 0 to 255 |
 
+On macOS `crashed(4)` is an illegal instruction, which is also what a floating-point trap that C turned on raises.
+`crashed(9)` is a kill, which macOS sends to a process that runs a page of code that does not match its
+[signature](#how-a-library-is-found), and to one that it ends for want of memory.
+
 The program also checks every reply of the worker, and ends a worker that writes a malformed one: the call fails with
-`crashed`, and the code is `0xC000003E` on Windows and 9 on Linux.
+`crashed`, and the code is `0xC000003E` on Windows and 9 on Linux and macOS.
 
 A call that fails after C has run gives none of the pointers that C made. A function that `sets` a pointer and also fails
 with `outOfRange` leaves C's object in the worker, where `close` ends it.
 
-The worker runs every call on one thread, and ends when that thread does, whatever other threads the library has. C may end it
+The worker runs every call on one thread, and ends when that thread does, whatever other threads the library has, save on
+macOS, where one of them keeps it alive (see [What Is Isolated](#what-is-isolated)). C may end that thread
 alone: by `ExitThread` or a fiber that comes to its end on Windows, by `pthread_exit` or the system call `exit` on Linux. The call
 then fails with `exited`, and `code` is what the thread ended with, which is 0 after a `pthread_exit`. On Linux it is also 0 where the
 library has made its process undumpable (`prctl` with `PR_SET_DUMPABLE`), whose codes the system hides. A library that executes another
@@ -504,7 +523,7 @@ never started again: the value still has to be closed, and `open` makes another.
 
 | `ForeignOpenError` | When |
 |--------------------|------|
-| `libraryNotFound(name, reason)` | a library of the type could not be loaded; `name` is as the program wrote it, and `reason` is the loader's own text on Linux and the system's error code on Windows |
+| `libraryNotFound(name, reason)` | a library of the type could not be loaded; `name` is as the program wrote it, and `reason` is the loader's own text on Linux and macOS and the system's error code on Windows |
 | `symbolNotFound(name)` | no library of the type has a function of this name |
 | `workerNotStarted(reason)` | the worker could not be started, or it died while it loaded a library or looked up a function |
 
@@ -513,11 +532,13 @@ A failed `open` gives no value, so there is nothing to close.
 ```maxon
 #if os(Windows)
 	let cLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let cLibrary = "/usr/lib/libSystem.B.dylib"
 #else
 	let cLibrary = "libc.so.6"
 #endif
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Runtime has library cLibrary
 		foreign function exit(code CInt)
 		foreign function abs(n CInt) returns CInt
@@ -538,7 +559,7 @@ A failed `open` gives no value, so there is nothing to close.
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var runtime = try Runtime.open() otherwise (failure) 'unopened'
 			match failure 'why'
 				libraryNotFound(name, reason) then print("{name}: {reason}\n")
@@ -577,11 +598,13 @@ sets that runtime's `errno`, which `lastError` does not see: it gives such a lib
 ```maxon
 #if os(Windows)
 	let cLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let cLibrary = "/usr/lib/libSystem.B.dylib"
 #else
 	let cLibrary = "libc.so.6"
 #endif
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Numbers has library cLibrary
 		foreign function strtol(text String, rest ForeignPointer, base CInt) returns CLong
 	end 'Numbers'
@@ -594,7 +617,7 @@ sets that runtime's `errno`, which `lastError` does not see: it gives such a lib
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var numbers = try Numbers.open() otherwise return 1
 		let big = try numbers.strtol("99999999999999999999", rest: ForeignPointer.none, base: 10) otherwise 0
 		print("{big} {numbers.lastError().errno}\n") // the largest long, and 34: out of range
@@ -612,9 +635,10 @@ end 'main'
 
 ## How a Library Is Found
 
-The worker hands each name, as the program wrote it, to the system's loader, so a library is found as any program of the
-system finds one. The current directory and the environment are those that the program has at `open`, a `PATH` or an
-`LD_LIBRARY_PATH` that the program has changed among them. A later change does not reach the worker.
+The worker gives each name to the system's loader, so a library is found as any program of the system finds one, save that
+on macOS the worker looks in the program's directory itself. The current directory and the environment are those that the
+program has at `open`, a `PATH`, an `LD_LIBRARY_PATH` or a `DYLD_LIBRARY_PATH` that the program has changed among them. A
+later change does not reach the worker.
 
 **On Windows** the loader is `LoadLibraryExW`, with no flags, so a library is found as `LoadLibraryW` finds it. Windows
 looks in the program's directory, the system directories, the Windows directory, the current directory and the
@@ -628,15 +652,20 @@ directory.
 The bare name `ucrtbase.dll` is always the system's: the worker has loaded it for itself, and Windows answers a bare name
 with the library of that name that is loaded. A copy of your own is named by its path.
 
-**On Linux** the loader is `dlopen`, with `RTLD_NOW` and `RTLD_LOCAL`: every symbol that a library needs is bound as it
-is loaded, so a library that takes a symbol from another one must name that one among those it needs.
+**On Linux and macOS** the loader is `dlopen`, with `RTLD_NOW` and `RTLD_LOCAL`: every symbol that a library needs is bound
+as it is loaded, so a library that takes a symbol from another one must name that one among those it needs.
 
-- A name with no `/` is looked for in the directories of `LD_LIBRARY_PATH`, then in **the program's own directory**, then
-  in the loader's cache and the system directories. The current directory is not searched, and neither is `PATH`.
 - A name with a `/` is a path, from the current directory where it is relative.
 - Nothing is added to a name. It is the file's whole name, with its version, as `libm.so.6`.
 - The program's directory is that of the executable's file: a program started through a symbolic link finds what lies
   beside the file.
+
+**On Linux** a name with no `/` is looked for in the directories of `LD_LIBRARY_PATH`, then in **the program's own
+directory**, then in the loader's cache and the system directories. The current directory is not searched, and neither is
+`PATH`.
+
+- A file beside the program that cannot be read, or a link there that leads nowhere, is passed over, and the search goes
+  on.
 - **A shipped library that needs another** that is shipped beside it carries a search path of its own: link it with
   `-Wl,-rpath,'$ORIGIN'`. musl's loader searches the program's directory for it too, glibc's does not. Without either,
   `open` fails with `libraryNotFound`, whose reason names the library that is missing.
@@ -645,14 +674,42 @@ is loaded, so a library that takes a symbol from another one must name that one 
 
 A library must be built for the system's C library, glibc or musl, and for the program's processor.
 
+**On macOS** a name with no `/` is looked for in this order, and `PATH` is not searched:
+
+1. the directories of `DYLD_LIBRARY_PATH`;
+2. **the program's own directory**;
+3. **the current directory**, which comes before the system's libraries: a `libz.1.dylib` that lies where the program was
+   started is loaded in place of the system's, so **name a system library by its path**, as `/usr/lib/libSystem.B.dylib`;
+4. the system's libraries, then the directories of `DYLD_FALLBACK_LIBRARY_PATH`.
+
+- **`DYLD_LIBRARY_PATH` comes before a path too**: a file in it with the path's last name is loaded in the path's place.
+- Beside the program, a pipe, a directory or a socket that has the library's name gives `libraryNotFound` with the reason
+  `<path> is not a file`, and any other file that cannot be loaded, or one that the system refuses to tell of, gives
+  `libraryNotFound` too. Only where nothing is there, or a link to nothing, does the search go on.
+- `/usr/local/lib` and Homebrew's directories are not searched: name a library that lies there by its path.
+- "Beside the program" is the directory of the name that the program was started by, or of a name that its file still has
+  if that one is gone.
+- **A shipped library that needs another** that is shipped beside it names it `@loader_path/<file>`: build the second one
+  with that as its `-install_name`. A bare name is not looked for beside the library that needs it.
+- A library must be built for arm64.
+
+**Signatures.** macOS, as it is set by default, refuses a library without a signature (`libraryNotFound`, whose reason says
+so). It kills a worker that runs into a page of a library that does not match its signature: `open` fails with
+`workerNotStarted`, or a call with `crashed(9)`. With System Integrity Protection off it may load both. A program that you
+sign with the hardened runtime, as for notarisation, needs the entitlement
+`com.apple.security.cs.disable-library-validation` to load a library that neither Apple nor the program's team signed, and
+its worker takes no `DYLD_` variable and no relative path, so it searches no current directory.
+
 ```maxon
 #if os(Windows)
 	let sqlite = "C:\\tools\\sqlite\\sqlite3.dll"
+#elseif os(macOS)
+	let sqlite = "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib"
 #else
 	let sqlite = "/opt/sqlite/libsqlite3.so.0"
 #endif
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Sqlite has library sqlite
 		foreign function sqlite3_libversion() returns String
 	end 'Sqlite'
@@ -666,16 +723,25 @@ The worker keeps these apart from the program:
 - **Memory.** C reads and writes the worker's memory, and is given no address of the program's. The two share a section
   of memory for arguments and results, and the program reads what the worker writes there as data from outside, once,
   into its own memory, and checks it. A [foreign pointer](#foreign-pointers) is an address of the worker's, which the
-  program passes back to it and reads nothing through. On Linux a library cannot shorten the shared section, and where
-  the system writes core files, a worker that crashes leaves one with all of its memory but that section.
+  program passes back to it and reads nothing through. What a large call took of the section stays in use until `close`.
+  On Linux and macOS a library cannot shorten the section. Where Linux writes core files, a worker that crashes leaves one
+  with all of its memory but that section. On macOS the worker writes none, and a process that C starts inherits that limit
+  of 0.
 - **The life of the process.** A crash, an `exit` or a missing function is the error of a call or of `open`, never the end
-  of the program. The worker ends when the program ends, however it ends.
-- **The keys of the terminal.** Ctrl-C and Ctrl-Break on Windows, and Ctrl-C and Ctrl-\ on Linux, are the program's to
-  act on, by an `InterruptWatch`: the worker takes no notice of them, but a library that sets a handler of its own gets
-  them. On Linux the signal still breaks off a wait of C's, such as `sleep` or `poll`, which returns early with `EINTR`.
+  of the program. The worker ends when the program ends, however it ends. On macOS there is an exception: where a library
+  has taken the worker out of its run's process group (`setsid`, `setpgid`), or has killed the process that holds that
+  group, and the program is then killed, the worker ends only when the call that it is in returns, and processes that the
+  library started may go on.
+- **The keys of the terminal.** Ctrl-C and Ctrl-Break on Windows, and Ctrl-C and Ctrl-\ on Linux and macOS, are the
+  program's to act on, by an `InterruptWatch`: the worker takes no notice of them. On Windows and Linux a library that sets
+  a handler of its own gets them, and on Linux the signal still breaks off a wait of C's, such as `sleep` or `poll`, which
+  returns early with `EINTR`. On macOS the worker is in a process group of its own, behind the terminal, where no key
+  reaches it unless a library puts that group in front: Ctrl-C and Ctrl-\ then end the worker, and the program gets
+  neither.
 - **The other ends of a process.** The close of the console, a logoff and a shutdown on Windows, and on Linux another
   signal that is sent to the program's process group, such as `SIGTERM` or `SIGHUP`, end the worker as they would any
-  process, even where the program watches them.
+  process, even where the program watches them. On macOS a signal that is sent to the program's group does not reach the
+  worker.
 - **The program's version.** The worker is the program's own executable, started again. Another version of the program is
   never its worker: where the file has been replaced by one while the program runs, `open` fails with `workerNotStarted`.
   The worker compares the build ID of its own code with the program's. That tells another version, and is no protection
@@ -683,14 +749,28 @@ The worker keeps these apart from the program:
 
 The worker does not keep C from what the user may do. **The library has the user's rights**: it can read, write and delete files,
 open connections and start programs. Call only a library that you would run yourself. Nor can the program know that a
-value in range is the right one.
+value in range is the right one. A library whose thread reads the worker's own socket, overwrites the memory it shares
+with the program, or swaps a descriptor as the worker uses it can hang its own call. On macOS, C that ends the thread that
+called it, by `pthread_exit`, while another thread of its library lives, leaves the call waiting until the worker's
+process has ended, which is for ever where that thread does not end.
 
 A process that the library starts belongs to the worker: one that still runs is ended by `close`, or by the end of the
-program. So a library cannot leave a server or a viewer running.
+program, so a library cannot leave a server or a viewer running. macOS is the exception: there the close of a foreign
+value ends the worker and every process in its run's group, in which the worker was started, or in the group that the
+worker leads; a process that made a session or a group of its own, as a server does by `setsid`, goes on. On macOS the
+close also ends any process that joined the group that the worker leads, another library's worker or a run of the program's
+among them; it does not end what is in a group that the worker led and has left again.
 
-The worker has the program's standard input, output and error. A text that C prints goes to the program's standard output
-when C writes out its own buffer, which for C's streams, those of `ucrtbase.dll` on Windows, is at `close` at the latest.
-A worker that crashes loses what the buffer holds.
+The worker has the program's standard input, output and error, save that on macOS, where the program's standard input is
+its controlling terminal, the worker's is the null device: a read of it meets the end of the input.
+
+When a foreign library's worker ends or is closed, the program has its terminal back if the group in front is one that
+the worker, or a process that it started, made and that the system still ties to it; in any other case the program
+leaves the terminal alone. A program that ends without closing the library leaves the terminal where the library put it,
+and one that reads the terminal while the library has it is stopped.
+
+A text that C prints goes to the program's standard output when C writes out its own buffer, which for C's streams, those
+of `ucrtbase.dll` on Windows, is at `close` at the latest. A worker that crashes loses what the buffer holds.
 
 ## Calls, Threads and Processes
 
@@ -756,14 +836,15 @@ Also refused:
 - a static library, a name that ends in `.lib` or `.a` (**E3931**).
 
 A variadic function, as `printf`, is not refused: nothing in a declaration tells one. Do not declare one, and wrap it in a
-C function of your own.
+C function of your own. On macOS such a function does not even find its variadic arguments, which Apple passes on the
+stack.
 
 ## Targets of a Foreign Type
 
-A foreign type is for x64-windows, x64-linux and arm64-linux. Declaring one in a program for any other target is
-**E3104**, so a program that is built for more targets declares it, and uses it, inside `#if os(Windows) or os(Linux)`. A
-[`foreign pointer`](#foreign-pointers) and `ForeignPointer` may be named on every target. `maxon interp` runs no C: a
-program it runs stops at `open`.
+A foreign type is for x64-windows, x64-linux, arm64-linux and arm64-macos. Declaring one in a program for any other
+target is **E3104**, so a program that is built for more targets declares it, and uses it, inside
+`#if os(Windows) or os(Linux) or os(macOS)`. A [`foreign pointer`](#foreign-pointers) and `ForeignPointer` may be named
+on every target. `maxon interp` runs no C: a program it runs stops at `open`.
 
 On Linux a program is one executable with no C library in it, which the kernel starts as a static one. Only its worker has
 a C library: the worker is the same file, started by the loader of the system's C library. `open` fails with
@@ -780,8 +861,13 @@ a C library: the worker is the same file, started by the loader of the system's 
 - the program is set-user-id or set-group-id and `LD_LIBRARY_PATH` is set, where the system's loader may end the worker as
   it starts. Remove the variable from the environment first.
 
-A worker is one process. Where a C function forks on Linux and returns in the new process too, that process ends there and
-answers nothing.
+On macOS `open` fails with `workerNotStarted` where the program's file was replaced or removed while it ran, or where a
+limit of the process is too low: below 1 GiB for the length of a file (`ulimit -f`), or too few files or processes. A
+program that is killed as `open` makes the shared section, before the section's name is withdrawn, leaves that name, of an
+empty object, until the system restarts.
+
+A worker is one process. Where a C function forks on Linux or macOS and returns in the new process too, that process ends
+there and answers nothing.
 
 ## Many Small Calls Made One
 
@@ -810,18 +896,20 @@ The program declares that one function, and calls it once:
 ```maxon
 #if os(Windows)
 	let pricesLibrary = "prices_all.dll"
+#elseif os(macOS)
+	let pricesLibrary = "libprices_all.dylib"
 #else
 	let pricesLibrary = "libprices_all.so"
 #endif
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Prices has library pricesLibrary
 		foreign function total_of_file(path String) returns CDouble
 	end 'Prices'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var prices = try Prices.open() otherwise return 1
 		let total = try prices.total_of_file("prices.dat") otherwise 0.0
 		print("{total}\n")
@@ -854,11 +942,13 @@ end 'Powers'
 
 #if os(Windows)
 	let mathsLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let mathsLibrary = "/usr/lib/libSystem.B.dylib"
 #else
 	let mathsLibrary = "libm.so.6"
 #endif
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Maths has library mathsLibrary
 		foreign function pow(x Real, y Real) returns Real
 		foreign function frexp(x Real, sets exponent Exponent) returns Real
@@ -899,7 +989,7 @@ function describe(mutates powers T) uses T returns String where T implements Pow
 end 'describe'
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var maths = try Maths.open() otherwise return 1
 		print("{describe(maths)}\n") // 0.5 times 2 to the 4, and 256.0
 		maths.close()

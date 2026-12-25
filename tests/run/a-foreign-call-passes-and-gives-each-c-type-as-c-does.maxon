@@ -1,12 +1,16 @@
 // Each argument goes where C looks for one of its type under the system's convention: a double and an int side by side, a 32-bit float,
-// two wide texts, and more arguments than registers hold, on Windows five texts and words and eight of words, doubles and texts, on Linux
+// two wide texts, and more arguments than registers hold, on Windows five texts and words and eight of words, doubles and texts, elsewhere
 // twenty numbers. A 32-bit result keeps its sign, and a bool is any byte but 0. Two foreign types of one program each find their own
 // functions.
 // with: foreigners
 // with: sharedobjects
 // with: recorded_c
 // with: recorded_library
-// unsupported-targets: arm64-macos, wasm32-wasi
+// with: library_code
+// with: dylibs
+// with: arm64_callees
+// with: library_search
+// unsupported-targets: wasm32-wasi
 // native-only: foreignLibrary
 //> pow: 1024.0
 //> ldexp: 48.0
@@ -26,6 +30,8 @@ typealias Address = int(0 to u64.max) implements CUint64
 
 #if os(Windows)
 	let libraries = ["ucrtbase.dll"]
+#elseif os(macOS)
+	let libraries = ["/usr/lib/libSystem.B.dylib"]
 #else
 	let libraries = ["libm.so.6", "libc.so.6"]
 #endif
@@ -73,7 +79,13 @@ end 'C'
 		foreign function mx_weighs_twenty(a CInt32, b CFloat, c CInt64, d CDouble, e CInt32, f CFloat, g CInt64, h CDouble, i CInt32, j CFloat, k CInt64, l CDouble, m CInt32, n CFloat, o CInt64, p CDouble, q CInt32, r CFloat, s CInt64, t CDouble) returns CInt64
 	end 'Formatter'
 
-	foreign type Kernel has library "libc.so.6"
+	#if os(macOS)
+		let systemC = "/usr/lib/libSystem.B.dylib"
+	#else
+		let systemC = "libc.so.6"
+	#endif
+
+	foreign type Kernel has library systemC
 		foreign function wcscmp(a WideText, b WideText) returns CInt
 		foreign function getpid() returns CInt
 	end 'Kernel'
@@ -138,7 +150,7 @@ end 'calls'
 #endif
 
 function main() returns ExitCode
-	#if os(Linux)
+	#if os(Linux) or os(macOS)
 		let recorded = recordedLibraryPlaced()
 	#endif
 	var c = try C.open() otherwise panic("C did not open")
@@ -156,7 +168,7 @@ function main() returns ExitCode
 	k.close()
 	f.close()
 	c.close()
-	#if os(Linux)
+	#if os(Linux) or os(macOS)
 		recordedLibraryRemoved(recorded)
 	#endif
 	return 0

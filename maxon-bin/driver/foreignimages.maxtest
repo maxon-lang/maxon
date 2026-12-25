@@ -75,17 +75,22 @@ function requireWorkerParts(linked LinkedImage, symbols StringArray, names Strin
 	end 'names'
 end 'requireWorkerParts'
 
-test 'a program without a foreign type links nothing of the foreign runtime and imports none of its functions of Windows'
+// requireWorkerOnlyWhereForeign links a program with a foreign type and one without for platform, and holds the image of the first to
+// having each symbol and name and that of the second to having none.
+function requireWorkerOnlyWhereForeign(platform ast.Target, symbols StringArray, names StringArray, of String)
 	var made = TestDirectory.make("images", of: "foreign")
-	let windows = ast.Target.windowsX64()
-	let shared = sharedFor(made, platform: windows)
-	let calling = linkedImage(made, shared: shared, platform: windows, name: "calling", source: callingImageSource)
-	let plain = linkedImage(made, shared: shared, platform: windows, name: "plain", source: plainImageSource)
+	let shared = sharedFor(made, platform: platform)
+	let calling = linkedImage(made, shared: shared, platform: platform, name: "calling", source: callingImageSource)
+	let plain = linkedImage(made, shared: shared, platform: platform, name: "plain", source: plainImageSource)
 	made.ended()
+	requireWorkerParts(calling, symbols: symbols, names: names, present: true, of: "{of} with a foreign type")
+	requireWorkerParts(plain, symbols: symbols, names: names, present: false, of: "{of} without one")
+end 'requireWorkerOnlyWhereForeign'
+
+test 'a program without a foreign type links nothing of the foreign runtime and imports none of its functions of Windows'
 	var symbols = workerSymbols.clone()
 	symbols.push(consoleHandlerSymbol.clone())
-	requireWorkerParts(calling, symbols: symbols, names: workerImports, present: true, of: "a program with a foreign type")
-	requireWorkerParts(plain, symbols: symbols, names: workerImports, present: false, of: "a program without one")
+	requireWorkerOnlyWhereForeign(ast.Target.windowsX64(), symbols: symbols, names: workerImports, of: "a program")
 end 'a program without a foreign type links nothing of the foreign runtime and imports none of its functions of Windows'
 
 let calledBackName = "called-back"
@@ -178,12 +183,20 @@ test 'a Linux program with a foreign type links its worker and what the loader b
 	made.ended()
 end 'a Linux program with a foreign type links its worker and what the loader binds, built with --sanitize too'
 
+let macosWorkerSymbols = [" runtime::serveForeign", " runtime::foreignStarted", " foreign worker's entry"]
+
+// What an image of macOS with a foreign type names that its runtime imports nowhere else: what loads a library and finds its functions.
+let macosLoaderNames = ["_dlopen", "_dlsym", "_dlerror"]
+
+test 'a macOS program links its worker and what the loader binds where it has a foreign type, and nothing of it where it has none'
+	let macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	requireWorkerOnlyWhereForeign(macos, symbols: macosWorkerSymbols, names: macosLoaderNames, of: "a macOS program")
+end 'a macOS program links its worker and what the loader binds where it has a foreign type, and nothing of it where it has none'
+
 // A test of the runtime that opens a worker, and one that opens none.
 let openingRuntimeSource = "function main() returns ExitCode\n\tforeignClose(foreignOpen())\n\treturn 0\nend 'main'\n"
 
 let plainRuntimeSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
-
-let macosWorkerSymbols = [" runtime::serveForeign", " runtime::foreignStarted", " foreign worker's entry"]
 
 test 'a macOS program that opens no foreign library links nothing of the worker, and one that opens one links its role'
 	var made = TestDirectory.make("images", of: "foreign")

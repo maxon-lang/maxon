@@ -27,27 +27,29 @@ function totalOfTheFront() returns String
 	return safeffiProgram(foreignTypeLines("Totals", libraries: "\"{NeedingLibraryName}\"", functions: ["total"]))
 end 'totalOfTheFront'
 
-test 'safeffi check finds a function in a library that the declared one needs'
-	let checking = SafeffiCase.staged("{NeededCaseDirName}-found", program: totalOfTheFront(), libraries: StringArray.create(0))
+test 'safeffi check finds a function in a needed library that --library= names, and reads none from beside'
+	let checking = SafeffiCase.staged("{NeededCaseDirName}-found", program: totalOfTheFront(), libraries: [NeededLibraryName])
 	checking.stageWithin(NeedingLibraryName, content: needingLibrary())
 	checking.stageWithin(NeededLibraryName, content: checkedLibraryBytes(NeededLibraryName))
-	let ran = checking.run(StringArray.create(0), target: LinuxTargetFlag)
+	let beside = checking.run(StringArray.create(0), target: LinuxTargetFlag)
+	let named = checking.run([librarySpelledBeside(NeededLibraryName)], target: LinuxTargetFlag)
 	checking.removeWithin(NeedingLibraryName)
 	checking.removeWithin(NeededLibraryName)
-	checking.expect(ran, exitCode: 0, stdout: "{NeedingLibraryName} ({NeedingLibraryName}): 1 of 1 function found\n  needs {NeededLibraryName} ({NeededLibraryName})\n", stderr: "", what: "`maxon safeffi check` of a function of a needed library")
+	checking.expect(beside, exitCode: 1, stdout: "window.maxon:2:2: 'total' is not found in {NeedingLibraryName}, which has 'tota1'; it may come from {NeededLibraryName}, which was not read\n{NeedingLibraryName} ({NeedingLibraryName}): 0 of 1 function found\n  needs {NeededLibraryName}, which was not read: '{NeededLibraryName}' is beside the library that needs it, where the loader does not look\n1 not found; 1 needed library not read\n", stderr: "", what: "`maxon safeffi check` with a needed library beside the one that needs it")
+	checking.expect(named, exitCode: 0, stdout: "window.maxon:2:2: 'total' is found in ../{NeededLibraryName}, a needed library of {NeedingLibraryName}\n{NeedingLibraryName} ({NeedingLibraryName}): 1 of 1 function found\n  needs {NeededLibraryName} (../{NeededLibraryName})\n", stderr: "", what: "`maxon safeffi check` of a function of a needed library that `--library=` names")
 	checking.discard()
-end 'safeffi check finds a function in a library that the declared one needs'
+end 'safeffi check finds a function in a needed library that --library= names, and reads none from beside'
 
-test 'safeffi check does not call missing a function that a needed library it did not find may have'
+test 'safeffi check says not found of a function that a needed library it did not read may have'
 	let checking = SafeffiCase.staged("{NeededCaseDirName}-absent", program: totalOfTheFront(), libraries: StringArray.create(0))
 	checking.stageWithin(NeedingLibraryName, content: needingLibrary())
 	let ran = checking.run(StringArray.create(0), target: LinuxTargetFlag)
 	let document = checking.run([JsonOutputFlag], target: LinuxTargetFlag)
 	checking.removeWithin(NeedingLibraryName)
-	checking.expect(ran, exitCode: 1, stdout: "window.maxon:2:2: 'total' is not checked: it is not in {NeedingLibraryName}, and a needed library was not read: {NeededLibraryName}\n{NeedingLibraryName} ({NeedingLibraryName}): 0 of 1 function found\n  needs {NeededLibraryName}, which was not read: it is not at hand\n", stderr: "", what: "`maxon safeffi check` with a needed library not at hand")
-	checking.expect(document, exitCode: 1, stdout: "\{\"target\":\"x64-linux\",\"types\":[\{\"name\":\"Totals\",\"file\":\"window.maxon\",\"line\":1,\"col\":1,\"libraries\":[\{\"name\":\"{NeedingLibraryName}\",\"file\":\"{NeedingLibraryName}\",\"needs\":[\{\"name\":\"{NeededLibraryName}\",\"reason\":\"it is not at hand\"\}]\}],\"functions\":[\{\"name\":\"total\",\"file\":\"window.maxon\",\"line\":2,\"col\":2,\"status\":\"notChecked\",\"library\":\"{NeedingLibraryName}\"\}]\}]\}\n", stderr: "", what: "`maxon safeffi check --json` with a needed library not at hand")
+	checking.expect(ran, exitCode: 1, stdout: "window.maxon:2:2: 'total' is not found in {NeedingLibraryName}, which has 'tota1'; it may come from {NeededLibraryName}, which was not read\n{NeedingLibraryName} ({NeedingLibraryName}): 0 of 1 function found\n  needs {NeededLibraryName}, which was not read: it is not at hand\n1 not found; 1 needed library not read\n", stderr: "", what: "`maxon safeffi check` with a needed library not at hand")
+	checking.expect(document, exitCode: 1, stdout: "\{\"target\":\"x64-linux\",\"types\":[\{\"name\":\"Totals\",\"file\":\"window.maxon\",\"line\":1,\"col\":1,\"libraries\":[\{\"name\":\"{NeedingLibraryName}\",\"file\":\"{NeedingLibraryName}\",\"needs\":[\{\"name\":\"{NeededLibraryName}\",\"reason\":\"it is not at hand\"\}]\}],\"functions\":[\{\"name\":\"total\",\"file\":\"window.maxon\",\"line\":2,\"col\":2,\"status\":\"notFound\",\"nearest\":[\{\"name\":\"tota1\",\"kind\":\"export\"\}],\"mayComeFrom\":[\"{NeededLibraryName}\"]\}]\}],\"summary\":\"1 not found; 1 needed library not read\"\}\n", stderr: "", what: "`maxon safeffi check --json` with a needed library not at hand")
 	checking.discard()
-end 'safeffi check does not call missing a function that a needed library it did not find may have'
+end 'safeffi check says not found of a function that a needed library it did not read may have'
 
 #if os(Linux)
 	test 'safeffi check finds atoi through libm, which needs the C library'

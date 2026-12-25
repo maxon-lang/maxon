@@ -1,0 +1,300 @@
+// The code of a library that a test writes, as sharedobjects.maxon and dylibs.maxon place it: functions one after another, each at a
+// multiple of 16 bytes, whose instructions may reach a name through a word that the loader fills with the name's address.
+
+// CodeProcessor is the processor that the code is for.
+export enum CodeProcessor
+	x64
+	arm64
+
+	// own is the processor of the program itself.
+	export static function own() returns Self
+		#if arch(arm64)
+			return CodeProcessor.arm64
+		#else
+			return CodeProcessor.x64
+		#endif
+	end 'own'
+end 'CodeProcessor'
+
+export typealias CodePlace = int(0 to u32.max)
+
+export typealias CodePlaces = Array with CodePlace
+
+export typealias CodeWidth = int(0 to 8)
+
+export typealias CodeAlignment = int(1 to 65536)
+
+// The data of a recorded library that its functions reach by name, a number each, in this order.
+export let libraryNumberNames = ["mx_number", "mx_code", "mx_live"] as StringArray
+
+export let libraryNumberBytes = 4
+
+export let libraryWordBytes = 8
+
+// The bytes of a veneer of arm64, which resolve appends for each name that the code reaches.
+export let libraryVeneerBytes = 8
+
+export let libraryFunctionAlignment = 16
+
+// libraryNumberAt is where a number of the library lies among them.
+export function libraryNumberAt(name String) returns CodePlace
+	for (i, known) in libraryNumberNames.enumerated() 'numbers'
+		if known == name then return codeStep(0, count: codePlace(i as Count), each: libraryNumberBytes)
+	end 'numbers'
+	panic("a library has no number of the name {name}")
+end 'libraryNumberAt'
+
+// CodeFunction is a function of the code: its name, where it starts and how long it is.
+export type CodeFunction
+	export let name as String
+	export let at as CodePlace
+	export let bytes as CodePlace
+
+	static function of(name String, at CodePlace, bytes CodePlace) returns Self
+		return Self{name: name.clone(), at: at, bytes: bytes}
+	end 'of'
+end 'CodeFunction'
+
+export typealias CodeFunctions = Array with CodeFunction
+
+// CodeMark is an instruction, or the last four bytes of one, that is to reach the word of a name, by the name's place among those that
+// the code reaches.
+type CodeMark
+	export let at as CodePlace
+	export let word as CodePlace
+
+	static function of(at CodePlace, word CodePlace) returns Self
+		return Self{at: at, word: word}
+	end 'of'
+end 'CodeMark'
+
+typealias CodeMarks = Array with CodeMark
+
+// The brackets around the name that a mark reaches, among the digits of a function.
+let nameStarts = 0x3C
+
+let nameEnds = 0x3E
+
+// An instruction of arm64 is told how far it goes in a field of its own: a load from a word of its own code in 19 bits and a branch in 26,
+// both counting instructions; a page's address by the pages from that of the instruction, 21 bits in two parts; and a load from a place
+// within that page by the place, counting words of 8 bytes, in 12 bits.
+let instructionBytes = 4
+
+let literalLoadOpcode = 0x58
+
+let literalLoadField = 0x7FFFF
+
+let literalLoadShift = 5
+
+let branchOpcode = 0x14
+
+let branchLinkOpcode = 0x94
+
+let pageAddressMask = 0x9F000000
+
+let pageAddressOpcode = 0x90000000
+
+let offsetLoadMask = 0xFFC00000
+
+let offsetLoadOpcode = 0xF9400000
+
+let offsetLoadShift = 10
+
+let arm64PageBytes = 0x1000
+
+let pagesLowShift = 29
+
+let pagesHighShift = 5
+
+// A branch of arm64 to a name goes to a veneer, as a linker has it: ldr x16, the word of its address; br x16.
+let veneerLoadsX16 = 0x58000010
+
+let veneerBranchesToX16 = 0xD61F0200
+
+export type LibraryCode
+	export var text as ByteArray
+	var marks as CodeMarks
+	// The names that the code reaches, each through a word of its own that the writer places.
+	export var reached as StringArray
+	export var functions as CodeFunctions
+
+	export static function empty() returns Self
+		return Self{text: ByteArray.create(0), marks: CodeMarks.create(0), reached: StringArray.create(0), functions: CodeFunctions.create(0)}
+	end 'empty'
+
+	// adds appends a function of lines of hexadecimal digits, where a name in angle brackets, which the end of no line divides, marks the
+	// four bytes before it. It reads the bytes one by one, since a test of the runtime, which compiles this file too, has no member of the
+	// library's that divides a text.
+	export function adds(mutates self, name String, lines StringArray)
+		let start = opens()
+		for line in lines 'lines'
+			var digits = ByteArray.create(0)
+			var named = ByteArray.create(0)
+			var isName = false
+			for character in line.toByteArray() 'characters'
+				if character == nameStarts 'starts'
+					takesDigits(digits)
+					digits.clear()
+					isName = true
+				end 'starts' else if character == nameEnds 'ends'
+					let word = wordOf(String.from(named))
+					marks.push(CodeMark.of(codeLess(codePlace(text.count()), by: instructionBytes), word: word))
+					named.clear()
+					isName = false
+				end 'ends' else if isName 'named'
+					named.push(character)
+				end 'named' else 'digit'
+					digits.push(character)
+				end 'digit'
+			end 'characters'
+			takesDigits(digits)
+		end 'lines'
+		closes(name, start: start)
+	end 'adds'
+
+	// addsBytes appends a function of instructions that reach no name.
+	export function addsBytes(mutates self, name String, instructions ByteArray)
+		let start = opens()
+		text.append(instructions.clone())
+		closes(name, start: start)
+	end 'addsBytes'
+
+	// opens pads the code to where a function starts, and gives that place.
+	function opens(mutates self) returns CodePlace
+		while text.count() mod libraryFunctionAlignment != 0 'padding'
+			text.push(0)
+		end 'padding'
+		return codePlace(text.count())
+	end 'opens'
+
+	function closes(mutates self, name String, start CodePlace)
+		functions.push(CodeFunction.of(name, at: start, bytes: codeLess(codePlace(text.count()), by: start)))
+	end 'closes'
+
+	function takesDigits(mutates self, digits ByteArray)
+		var high = 0 as CodeDigit
+		for (i, character) in digits.enumerated() 'digits'
+			let digit = codeDigit(character)
+			if i mod 2 == 1 then text.push((high * 16 + digit) as Byte)
+			high = digit
+		end 'digits'
+	end 'takesDigits'
+
+	// wordOf is the place of a name among those that the code reaches, which it joins the first time.
+	function wordOf(mutates self, name String) returns CodePlace
+		for (i, known) in reached.enumerated() 'reached'
+			if known == name then return codePlace(i as Count)
+		end 'reached'
+		reached.push(name.clone())
+		return codePlace(reached.count() - 1)
+	end 'wordOf'
+
+	// named is the function of a name that the code has.
+	export function named(name String) returns CodeFunction
+		for known in functions 'functions'
+			if known.name == name then return known.clone()
+		end 'functions'
+		panic("the library's code has no function of the name {name}")
+	end 'named'
+
+	export function has(name String) returns bool
+		for known in functions 'functions'
+			if known.name == name then return true
+		end 'functions'
+		return false
+	end 'has'
+
+	// resolve has each mark reach the word of its name, where the code is at codeAt in the library and the words of the names that it
+	// reaches are at wordsAt, one after another. For arm64 it appends a veneer for each name, which a branch to it goes to.
+	export function resolve(mutates self, codeAt CodePlace, wordsAt CodePlace, processor CodeProcessor)
+		let veneersAt = codePlace(text.count())
+		if processor == CodeProcessor.arm64 'veneers'
+			for i in 0 upto reached.count() 'reached'
+				let at = codePast(codeAt, by: codePlace(text.count()))
+				let word = codeStep(wordsAt, count: codePlace(i), each: libraryWordBytes)
+				codeAppend(text, value: veneerLoadsX16 or literalDistance(codeLess(word, by: at)), bytes: instructionBytes)
+				codeAppend(text, value: veneerBranchesToX16, bytes: instructionBytes)
+			end 'reached'
+		end 'veneers'
+		for mark in marks 'marks'
+			let at = codePast(codeAt, by: mark.at)
+			let word = codeStep(wordsAt, count: mark.word, each: libraryWordBytes)
+			let field = match processor 'processor'
+				x64 gives codeLess(word, by: codePast(at, by: instructionBytes))
+				arm64 gives reaching(instructionAt(text, at: mark.at), at: at, word: word, veneer: codeStep(codePast(codeAt, by: veneersAt), count: mark.word, each: libraryVeneerBytes))
+			end 'processor'
+			codeReplace(text, at: mark.at, value: field)
+		end 'marks'
+	end 'resolve'
+end 'LibraryCode'
+
+// reaching is an instruction of arm64 at a place that is told where it goes: a load from the word of a name, whole or by the word's page
+// and its place in it, or a branch to the name's veneer.
+function reaching(instruction CodePlace, at CodePlace, word CodePlace, veneer CodePlace) returns CodePlace
+	if (instruction and pageAddressMask) == pageAddressOpcode 'page'
+		let pages = codeLess(word / arm64PageBytes, by: at / arm64PageBytes) as Count
+		return codePlace((instruction as Count) or ((pages and 3) shl pagesLowShift) or ((pages shr 2) shl pagesHighShift))
+	end 'page'
+	if (instruction and offsetLoadMask) == offsetLoadOpcode then return codePlace((instruction as Count) or (((word mod arm64PageBytes) / libraryWordBytes) as Count) shl offsetLoadShift)
+	let opcode = instruction shr 24
+	if opcode == literalLoadOpcode then return instruction or literalDistance(codeLess(word, by: at))
+	if opcode == branchOpcode or opcode == branchLinkOpcode then return instruction or codeLess(veneer, by: at) / instructionBytes
+	panic("an instruction at {at} reaches a name and is no load, no page's address and no branch")
+end 'reaching'
+
+function literalDistance(bytes CodePlace) returns CodePlace
+	let distance = bytes / instructionBytes
+	if distance > literalLoadField / 2 then panic("a word is too far for a load to reach")
+	return codePlace(distance shl literalLoadShift)
+end 'literalDistance'
+
+function instructionAt(text ByteArray, at CodePlace) returns CodePlace
+	var instruction = 0 as CodePlace
+	for i in 0 upto instructionBytes 'bytes'
+		instruction = instruction or ((try text.get(at + i) otherwise panic("a mark past the end of the code")) as CodePlace) shl (i * 8)
+	end 'bytes'
+	return instruction
+end 'instructionAt'
+
+typealias CodeDigit = int(0 to 15)
+
+function codeDigit(character Byte) returns CodeDigit
+	if character >= 0x30 and character <= 0x39 then return character - 0x30
+	if character >= 0x61 and character <= 0x66 then return character - 0x61 + 10
+	panic("a character of {character} is no hexadecimal digit")
+end 'codeDigit'
+
+export function codePlace(count Count) returns CodePlace
+	return try count as CodePlace otherwise panic("a library is longer than its places reach")
+end 'codePlace'
+
+export function codeLess(at CodePlace, by CodePlace) returns CodePlace
+	return try at - by otherwise panic("{at} is not past {by} in a library")
+end 'codeLess'
+
+export function codePast(at CodePlace, by CodePlace) returns CodePlace
+	return try at + by otherwise panic("a part of a library is past what its places reach")
+end 'codePast'
+
+// codeStep is the place of an entry of a table that starts at a place.
+export function codeStep(from CodePlace, count CodePlace, each CodePlace) returns CodePlace
+	return try from + count * each otherwise panic("a table of a library is longer than its places reach")
+end 'codeStep'
+
+export function codeAligned(at CodePlace, to CodeAlignment) returns CodePlace
+	let each = to as CodePlace
+	return codeStep(0, count: codePlace((at + each - 1) / each), each: each)
+end 'codeAligned'
+
+// codeAppend appends a number of a few bytes, its lowest first.
+export function codeAppend(mutates to ByteArray, value CodePlace, bytes CodeWidth)
+	for i in 0 upto bytes 'bytes'
+		to.push(((value shr (i * 8)) and 0xFF) as Byte)
+	end 'bytes'
+end 'codeAppend'
+
+function codeReplace(mutates text ByteArray, at CodePlace, value CodePlace)
+	for i in 0 upto instructionBytes 'bytes'
+		try text.set(at + i, value: ((value shr (i * 8)) and 0xFF) as Byte) otherwise panic("a mark past the end of the code")
+	end 'bytes'
+end 'codeReplace'

@@ -1,8 +1,9 @@
 // A foreign library's worker on macOS takes nothing of its program's terminal: the program is run at a terminal of its own, which the
 // system's `script` makes, and leads its foreground group, which stays in front while a worker is open. The worker's standard input is
-// no terminal where the program's is its controlling one, so a read of it meets its end. A SIGINT to the program's group, as a key of
-// the terminal sends it, which the library itself sends in a call, reaches the program's watch, and the call gives its result: the
-// worker is in another group.
+// no terminal where the program's is its controlling one, so a read of it meets its end. A SIGINT or a SIGQUIT to the program's group, as
+// the keys of the terminal send them, which the library itself sends in a call, reaches the program's watch, and the call gives its
+// result: the worker is in another group. A library that puts the worker's group in front takes the keys from the program: SIGINT to the group
+// then in front ends the worker, and the program's watch gets none.
 // with: runtime/foreigners
 // with: runtime/members
 // with: runtime/runs
@@ -13,7 +14,9 @@
 //> and while the worker is open: true
 //> the worker's input is a terminal: false, and a read of it gives the end of the input: true
 //> SIGINT to the program's group in a call: the call gave 0, the watch took it: true, the worker goes on: true
+//> SIGQUIT to the program's group in a call: the call gave 0, the watch took it: true, the worker goes on: true
 //> closed: the program is in front: true
+//> SIGINT to the group in front once the library has put the worker's there: crashed 2, the watch took it: false, and after the close the program is in front: true
 
 let atTerminalMode = "at-terminal"
 
@@ -25,22 +28,43 @@ end 'main'
 
 function atTerminal() returns ExitCode
 	print("the program is in front before the open: {inFront()}\n")
-	let watch = osInterruptWatch(signalBit(interruptSignal), record: 0)
+	let watch = osInterruptWatch(signalBit(interruptSignal) or signalBit(quitSignal), record: 0)
 	let worker = clibrary()
 	print("and while the worker is open: {inFront()}\n")
 	let terminal = (resultOf(worker, name: "isatty", words: 1) and lowHalfMask) != 0
 	let ended = (resultOf(worker, name: "getchar", words: 0) and lowHalfMask) == lowHalfMask
 	print("the worker's input is a terminal: {terminal}, and a read of it gives the end of the input: {ended}\n")
-	let group = __Raw.wrappingSub(0, right: ownGroup())
-	let gave = resultOf(worker, name: "kill", words: 2, first: group, second: interruptSignal) and lowHalfMask
-	let taken = osInterruptNext(watch, ms: memberWithinMs) == interruptSignal
-	let next = (resultOf(worker, name: "getpid", words: 0) and lowHalfMask) == workerPid(worker)
-	print("SIGINT to the program's group in a call: the call gave {gave}, the watch took it: {taken}, the worker goes on: {next}\n")
+	pressed(worker, watch: watch, signal: interruptSignal, name: "SIGINT")
+	pressed(worker, watch: watch, signal: quitSignal, name: "SIGQUIT")
 	foreignClose(worker)
 	print("closed: the program is in front: {inFront()}\n")
+	keyInFront(watch)
 	_ = osInterruptCancel(watch)
 	return 0
 end 'atTerminal'
 
-// SIGINT, which a key of the terminal sends.
+// keyInFront has a library put its worker's group in front, and send SIGINT to the group in front as Ctrl-C then does.
+function keyInFront(watch Count)
+	let worker = tookTerminal(clibrary())
+	let front = __Raw.wrappingSub(0, right: groupInFront(inputStream as Count))
+	let status = calledOf(worker, name: "kill", words: 2, first: front, second: interruptSignal)
+	// The call has ended with the worker, so a signal that the program's group had too has come.
+	let taken = osInterruptNext(watch, ms: 1) == interruptSignal
+	print("SIGINT to the group in front once the library has put the worker's there: {endingName(worker, status: status)}, the watch took it: {taken}")
+	foreignClose(worker)
+	print(", and after the close the program is in front: {inFront()}\n")
+end 'keyInFront'
+
+// SIGINT and SIGQUIT, which the keys of the terminal send.
 let interruptSignal = 2 as Count
+
+let quitSignal = 3 as Count
+
+// pressed has the library send a signal to the program's group, in a call, and says what became of the call, the watch and the worker.
+function pressed(worker Count, watch Count, signal Count, name String)
+	let group = __Raw.wrappingSub(0, right: ownGroup())
+	let gave = resultOf(worker, name: "kill", words: 2, first: group, second: signal) and lowHalfMask
+	let taken = osInterruptNext(watch, ms: memberWithinMs) == signal
+	let next = (resultOf(worker, name: "getpid", words: 0) and lowHalfMask) == workerPid(worker)
+	print("{name} to the program's group in a call: the call gave {gave}, the watch took it: {taken}, the worker goes on: {next}\n")
+end 'pressed'

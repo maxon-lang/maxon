@@ -335,6 +335,7 @@ one, and needs no C compiler.
 $ maxon safeffi check window.maxon
 window.maxon:4:2: user32.dll has no 'MessageBox'; it has 'MessageBoxA', 'MessageBoxW'
 user32.dll (C:\Windows\System32\user32.dll): 3 of 4 functions found
+1 missing
 ```
 
 `check` is the command's one verb. The path is read as `maxon check` reads it, for the target of `--target=`, and the
@@ -352,16 +353,28 @@ Each `foreign function` of each foreign type of the program's own modules is loo
 in the libraries that its type names, in their order. The first library that has it answers. Where a library that would be
 asked first was not read, the function is `not checked`, though a later one has it. A foreign type in a file of tests is not
 checked: the program is read as `maxon check` reads it without `--tests`. Foreign types are for
-[Windows and Linux](LANGUAGE_REFERENCE.md#targets-of-a-foreign-type), so a program that declares one is refused for any other
+[Windows, Linux and macOS](LANGUAGE_REFERENCE.md#targets-of-a-foreign-type), so a program that declares one is refused for any other
 target (E3104); on another host than the program's, `--target=` with `--library=` reads the library from a file.
 
-**The libraries behind a declared one** are looked up with it, as the program's `open` finds their functions through it: what an
-ELF library needs (`DT_NEEDED`), and what a Mach-O library or a `.tbd` re-exports, a Mach-O library what it loads too, but
-for an upward or a delayed-init dependency; and what those in turn re-export or need, breadth first, each once. A function
-found in any of them is the declared library's. A function that none of the libraries read has, where one behind them was
-not read, is `not checked`, and its line names each that was not; it is reported missing only where all of them were read.
-Unlike a declared library that was not read, such a one does not hold up the libraries that come after it in
-the clause. A DLL's forwarders are names of its own.
+**The answer for a function**, where the files of its type's libraries were read, is one of three:
+
+| Answer | Meaning |
+|---|---|
+| found | a declared library has it, or a library that one of them needs or re-exports, which was read, has it; for the second, a line names the function, that file and the declared library |
+| missing | no file read has it, and none of the program's libraries can: each needed and re-exported library that a lookup searches was named with `--library=`, or there is none |
+| not found | no file read has it, and a needed or re-exported library may: the line names each that may, which was not read, or which the command placed by its own search, so that the loader may take another file |
+
+It is `not checked` where a declared library itself was not read, or could not be told from another file of its name.
+
+**The libraries behind a declared one** are looked up with it, as the program's `open` finds their functions through it:
+what an ELF library needs (`DT_NEEDED`) or takes definitions from as a filter (`DT_FILTER`, `DT_AUXILIARY`), and what a
+Mach-O library or a `.tbd` re-exports, a Mach-O library what it loads too; and what those in turn re-export or need,
+breadth first. Each file is read once, and an ELF name, or a Mach-O `@rpath/` name, is one library by that name. What a
+filter names is not looked for: it is listed as not read where no `--library=` file is it. A lookup does not search an
+upward dependency of a Mach-O library or what only such a one leads to, so neither can have a function: where one is not
+read it is listed as not read all the same. A delayed-init dependency is not looked at. On Windows a lookup searches the
+DLL alone, so what a DLL imports is not looked at; an export that forwards to a function of another DLL is a name that the
+DLL has, found whether or not that function is there.
 
 **Which file is read** for a declared library, the first of these that applies:
 
@@ -371,21 +384,63 @@ the clause. A DLL's forwarders are names of its own.
    processor answers, whatever else fits; two such files are an error that names both, and that library is not checked. A
    library that a file re-exports or needs takes its `--library=` file by the same rule. A `--library=` file that fits no
    library asked for is an error, and so is one that is not there, cannot be read or is damaged, whether or not another answers.
-2. A declared name that is a path is read as it is, from the working directory.
-3. A plain name is looked for beside the source file that declares the type and then, for the host's own target alone, where
-   the system looks: on Windows the system directory, the Windows directory, the working directory and `PATH`; on Linux
-   `LD_LIBRARY_PATH`, then `/lib`, `/usr/lib`, `/usr/local/lib`, `lib64` beside each and the directory of the target's triplet
-   in each; on macOS `/usr/local/lib` and `/usr/lib`.
+2. On macOS, for the host's own target, a file in a directory of `DYLD_LIBRARY_PATH` that has the declared name's last
+   name, the name a path or not, as dyld takes it, but not for the path of a framework (`Foo.framework/Foo`, or
+   `Foo.framework/Versions/<version>/Foo`). A file that is no library for the target is passed over, as dyld passes it.
+   A directory of the system in the variable may hold the name in no file: where no file there is taken, the library is
+   `not checked`. `@executable_path/` and `@loader_path/` in an entry of it, or of `DYLD_FALLBACK_LIBRARY_PATH`, are the
+   directories of the program and of the library that asks.
+3. On macOS, a name that starts with `@loader_path/` or `@executable_path/` is read beside the source file that declares the
+   type, which stands for the program's directory. An `@rpath/` name is not found: the program has no run path.
+4. A declared name that is a path is read as it is, from the working directory.
+5. A plain name is looked for beside the source file that declares the type and then, for the host's own target alone,
+   where the system looks: on Windows the system directory, the Windows directory, the working directory and `PATH`; on
+   Linux `/lib`, `/usr/lib`, `/usr/local/lib`, `lib64` beside each and the directory of the target's triplet in each; on
+   macOS the working directory, `/usr/lib` and `DYLD_FALLBACK_LIBRARY_PATH`, and not `/usr/local/lib`, which dyld does
+   not search for a program.
+   - On Linux, for the host's own target, the directories of `LD_LIBRARY_PATH` come before the one beside the source
+     file, as glibc takes them, with `$ORIGIN` or `${ORIGIN}` in an entry the program's directory. Nothing behind an
+     entry with another `$` mark (`$LIB`, `$PLATFORM`) is read. A name that more than one of the system's directories has,
+     in different files, is `not checked`: which comes first is for the loader's cache to say. Only a library of another
+     processor or word size is passed over, and any other file that is no library ends the search.
+   - A name is also `not checked` where the system's directories are asked for it and the loader's cache
+     (`/etc/ld.so.cache`) names another file for it, as one of a directory that `/etc/ld.so.conf.d` names, and where a
+     directory of `LD_LIBRARY_PATH` has it below its `glibc-hwcaps`.
+   - On macOS a file beside the source file is taken whatever it is, as the program takes it; a file elsewhere that is no
+     library for the target is passed over. macOS keeps the libraries of `/usr/lib` in a cache, in no file, and the
+     command does not read it: a file that is found after `/usr/lib`, in `DYLD_FALLBACK_LIBRARY_PATH`, is `not checked`,
+     since the system may hold a library of that name, which the program would load. A needed library's file that comes
+     after a run path or a fallback directory of the system is not read for the same reason.
 
-A needed library that no `--library=` names is looked for beside the library that needs it and then, for the host's own target
-alone, in those places of the system; on Linux one of another processor or word size is passed over, as the loader passes it.
-A needed name that is a path, and a Mach-O install name that is an absolute one, are read for the host's own target alone,
-and a Mach-O name that starts with `@loader_path/`, `@rpath/` or `@executable_path/` is read from beside the library that
-needs it. A library's runpath is not read.
+An empty entry of `LD_LIBRARY_PATH` is the working directory; one of `PATH`, `DYLD_LIBRARY_PATH` or
+`DYLD_FALLBACK_LIBRARY_PATH` names none.
+
+A needed library that no `--library=` names is looked for, on Linux, for the host's own target, in the directories of
+`LD_LIBRARY_PATH` and then in those places of the system, by the rules above; glibc does not look beside the library that
+needs it, and neither does the command. None is looked for where a library that leads to it has an `RPATH` or a
+`RUNPATH`, or for another target. A needed name that is a path is read for the host's own target alone.
+
+On macOS, for the host's own target, a needed library is looked for as dyld looks for it, a file that is no library for
+the target passed over: by its last name in `DYLD_LIBRARY_PATH`; then where its name says, which is beside the library
+that needs it for `@loader_path/`, beside the source file for `@executable_path/`, in the run paths (`LC_RPATH`) of the
+libraries that lead to it for `@rpath/`, and in the working directory for a bare name; then by its last name in
+`DYLD_FALLBACK_LIBRARY_PATH`. The directory beside a library that a symbolic link leads to is the directory of the file,
+not of the link. For another target a Mach-O name that starts with `@loader_path/`, `@rpath/` or `@executable_path/` is
+read from beside the library that needs it, and no other is read. The order in which dyld loads, and an install name that
+is loaded already, are not followed: a function found in a needed library is in the file that is named, which may not be
+the one that dyld takes.
+
+**The command does not judge whether the needed libraries load.** A needed library that it cannot place or read is
+listed as not read, and fails nothing by itself: a check can pass for a library that the program cannot load, and its last
+line says how many were not read. It does not judge a signature, so a Mach-O library with none, or with one that does not
+fit its contents, is read like any other. It does not follow `DYLD_IMAGE_SUFFIX` or `DYLD_VERSIONED_LIBRARY_PATH`: for
+the host's own target, where one is set, a declared library that no `--library=` names is not checked, and the same holds
+of a framework's where `DYLD_FRAMEWORK_PATH` or `DYLD_VERSIONED_FRAMEWORK_PATH` is set. It does not read
+`DYLD_FALLBACK_FRAMEWORK_PATH`.
 
 For a Windows target a declared name or path whose last part has no extension is given `.dll`, and one that ends in a dot is
 opened without the dot, as Windows' `LoadLibraryExW` takes them: `C:\v1.2\sqlite3` is read as `C:\v1.2\sqlite3.dll`.
-macOS keeps its system libraries in no file: name the SDK's `.tbd` with `--library=`.
+To check against a system library of macOS, name the SDK's `.tbd` with `--library=`.
 
 The read formats are PE (`.dll`), ELF (`.so`), Mach-O (`.dylib`, universal ones included), `.tbd`, and archives (`.lib`,
 `.a`) for the DLLs that their import members name. A library behind a declared one is named under it in the report, with
@@ -395,30 +450,50 @@ a .NET assembly, an object for link-time optimisation or a thin archive, or is d
 a `.tbd`, which does not tell a variable from a function (a thread's variable aside): there a variable declared as a function
 is `found`.
 
-**The report** has a line for each function that was not found, then one for each library, with the path of the file read:
+**The report** has a line for each function that is not in a declared library's own file, then one for each library, with
+the path of the file read, and then, where a function was not found or a library was not read, a declared one or one behind
+it, a last line that counts them:
 
 ```text
 window.maxon:4:2: total.dll has no 'totals'; it has 'total'
 window.maxon:8:2: 'scale' is not checked: nowhere.dll was not read
 total.dll (C:\app\total.dll): 2 of 3 functions found
 nowhere.dll: not checked: no file of this name is beside the source file or where the system looks; name its file with --library=
+1 missing, 1 not checked; 1 declared library not read
 ```
 
-Beside a missing function stand up to three names that the library does have: the declared name with `A` or `W` added, with a
-leading underscore added or taken off, or with `@<bytes>` after it, and a C++ function of that name (`it has a C++ function
-'total'; declare it extern "C" in the library`). Where there is none of these, the names fewest letters apart are offered,
-no more than a third of the name's length.
+```text
+window.maxon:4:2: 'sqlite3_opn' is not found in libsqlite3.so.0, which has 'sqlite3_open', 'sqlite3Expr', 'sqlite3_log'; it may come from libm.so.6 or libc.so.6 or ld-linux-aarch64.so.1, and which file the loader takes for them is not judged
+libsqlite3.so.0 (/lib/aarch64-linux-gnu/libsqlite3.so.0): 2 of 3 functions found
+  needs libm.so.6 (/lib/aarch64-linux-gnu/libm.so.6)
+  needs libc.so.6 (/lib/aarch64-linux-gnu/libc.so.6)
+  needs ld-linux-aarch64.so.1 (/lib/ld-linux-aarch64.so.1)
+1 not found
+```
 
-`--json` prints one document: `target`, and `types`, each with `name`, `file`, `line`, `col`, `libraries` and `functions`. A
-library has its `name`, the `file` read where one was, the `reason` where none was, and `reexports` and `needs` (each entry a
-`name` with its `file` or `reason`) for the libraries behind it that it or one of them re-exports or needs. A function has
-its `name`, `file`, `line`, `col` and `status`: `found`
-with the `library` that has it, `notChecked` with the `library` that was not read or has one behind it that was not, or `missing`
-with `nearest`, each a `name` and a `kind`, `export` or `c++` (the C++ symbol).
+Where every function was found and a library was not read, the last line says so: `found; 1 declared library not read`,
+`found; 2 needed libraries not read`.
 
-Exit 0 when every declared library was read and every function found. Exit 1 for a function that is missing or `not
-checked`, a declared library that was not read, a `--library=` file that is not read or fits no library asked for, two that
-answer for one library, an error of the program, and a program with no foreign type.
+Beside a function that is missing or not found stand up to three names that the libraries read do have: the declared name
+with `A` or `W` added, with a leading underscore added or taken off, or with `@<bytes>` after it, and a C++ function of that
+name (`it has a C++ function 'total'; declare it extern "C" in the library`). Where there is none of these, the names fewest
+letters apart are offered, no more than a third of the name's length.
+
+`--json` prints one document: `target`, `types`, each with `name`, `file`, `line`, `col`, `libraries` and `functions`, and
+`summary`, the text of the report's last line, where it has one. A library has its `name`, the `file` read where one was,
+the `reason` where none was, and `reexports` and `needs` (each entry a `name` with its `file` or `reason`) for the libraries
+behind it that it or one of them re-exports or needs. A function has its `name`, `file`, `line`, `col` and `status`:
+
+| `status` | With it |
+|---|---|
+| `found` | the `library` that has it, and `neededFile` where a needed or re-exported library of that one does |
+| `missing` | `nearest`, each a `name` and a `kind`, `export` or `c++` (the C++ symbol) |
+| `notFound` | `nearest`, and `mayComeFrom`, the names of the needed libraries that may have it |
+| `notChecked` | the `library` that was not read |
+
+**The exit code** is 0 when every declared library was read and every function found. It is 1 for a function that is
+missing, not found or not checked, a declared library that was not read, a `--library=` file that is not read or fits no
+library asked for, two that answer for one library, an error of the program, and a program with no foreign type.
 
 ### The language server
 

@@ -2,7 +2,7 @@
 // where the program can call it: directly, only from a function value, or only through an interface that it implements. A function that nothing
 // calls is not looked for, so its absence is no failure. The fields of the type are given to the open.
 // with: foreigners
-// unsupported-targets: arm64-macos, wasm32-wasi
+// unsupported-targets: wasm32-wasi
 // native-only: foreignLibrary
 //> no library: named, with the system's reason
 //> a called function: symbolNotFound(mx_called)
@@ -19,11 +19,22 @@
 	// The library that has no function of the second one, which is named second.
 	let namedLibraries = ["kernel32.dll", "ucrtbase.dll"]
 #else
-	let library = "libc.so.6"
+	#if os(macOS)
+		let library = "/usr/lib/libSystem.B.dylib"
+
+		let namedLibraries = ["/usr/lib/libSystem.B.dylib", "/usr/lib/libz.1.dylib"]
+
+		// What dyld says of a library that is nowhere.
+		let notThere = "no such file"
+	#else
+		let library = "libc.so.6"
+
+		let namedLibraries = ["libc.so.6", "libm.so.6"]
+
+		let notThere = "No such file or directory"
+	#endif
 
 	let missingLibrary = "libmx-no-such-library.so"
-
-	let namedLibraries = ["libc.so.6", "libm.so.6"]
 #endif
 
 typealias Taken = int(0 to 100)
@@ -61,6 +72,9 @@ foreign type Named has library namedLibraries
 	export var taken as Taken
 	#if os(Windows)
 		foreign function labs(n CLong) returns CLong
+	#elseif os(macOS)
+		// A function of libz, which libSystem does not need.
+		foreign function compressBound(bytes CUlong) returns CUlong
 	#else
 		// A function of libm, which the C library's own needs not.
 		foreign function lround(x CDouble) returns CLong
@@ -71,6 +85,10 @@ end 'Named'
 function five(mutates c Named) returns CLong
 	#if os(Windows)
 		return try c.labs(-5) otherwise 0
+	#elseif os(macOS)
+		// What deflate needs at most for 2 bytes is 15.
+		let bound = try c.compressBound(2) otherwise 0
+		return try (bound - 10) as CLong otherwise panic("a bound past a long")
 	#else
 		return try c.lround(4.75) otherwise 0
 	#endif
@@ -90,8 +108,8 @@ function missingText(name String, reason String) returns String
 		// ERROR_MOD_NOT_FOUND.
 		let said = reason == "os error 126"
 	#else
-		// glibc and musl word their loaders' texts apart, and both name the file and the system's error.
-		let said = reason.contains(name) and reason.contains("No such file or directory")
+		// glibc, musl and dyld word their texts apart, and each names the file and the system's error.
+		let said = reason.contains(name) and reason.contains(notThere)
 	#endif
 	return "named, with the system's reason" if said and name == missingLibrary else "{name}, {reason}"
 end 'missingText'

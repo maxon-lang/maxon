@@ -3,7 +3,7 @@
 // result nor its own; the call after it says that the worker has ended, and a value opened later works. A next call that has records,
 // arrays and a pointer to give fails alike, and none of its places gets what the first answer left. The function of the test's library
 // writes a reply with the number that it finds in the request, says that the worker sleeps, wakes the program, and returns only once the
-// next request is there: on Windows it sets the event of a reply and takes that of a request, and on Linux it writes to the worker's
+// next request is there: on Windows it sets the event of a reply and takes that of a request, and elsewhere it writes to the worker's
 // socket and reads from it. The program ends the worker of a malformed answer by TerminateProcess or SIGKILL, whose code the failure has.
 // The library gets the words of the section from the runtime's own layout.
 // with: runtime/foreigners
@@ -14,7 +14,10 @@
 // with: recorded_c
 // with: recorded_c
 // with: foreigners
-// unsupported-targets: arm64-macos, wasm32-wasi
+// with: library_code
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: wasm32-wasi
 // model-gap: files
 //> what the library answered by itself: 77
 //> the next call: as due
@@ -23,7 +26,7 @@
 //> a next call with places for C to write: as due
 //> left behind: no
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	#if os(Windows)
 		let earlyName = "mx-early.dll"
 
@@ -33,11 +36,21 @@
 
 		let malformedAnswer = "crashed(3221225534)"
 	#else
-		let earlyName = "mx-early.so"
+		#if os(macOS)
+			let earlyName = "mx-early.dylib"
 
-		let earlyLibraries = [earlyName, "libc.so.6"]
+			let cLibrary = "/usr/lib/libSystem.B.dylib"
 
-		let searchVariable = "LD_LIBRARY_PATH"
+			let searchVariable = "DYLD_LIBRARY_PATH"
+		#else
+			let earlyName = "mx-early.so"
+
+			let cLibrary = "libc.so.6"
+
+			let searchVariable = "LD_LIBRARY_PATH"
+		#endif
+
+		let earlyLibraries = [earlyName, cLibrary]
 
 		let malformedAnswer = "crashed(9)"
 	#endif
@@ -72,6 +85,7 @@
 			// the words of the section that it reads and writes.
 			foreign function which_copy(text String, socket CInt, at Places) returns CInt
 			foreign function mx_worker_number(commandLine String, fromEnd CInt) returns CInt
+			foreign function getpid() returns CInt
 		#endif
 		foreign function abs(n CInt) returns CInt
 		foreign function _strdup(text String) returns Memory
@@ -139,17 +153,39 @@
 			return dllRunning(answersEarly())
 		end 'libraryImage'
 	#else
+		#if os(macOS)
+			let mostDescriptor = 1024 as Count
+
+			// workersSocket is the descriptor of the worker's end of the socket pair, which the system lists among those of its process.
+			function workersSocket(mutates c Early) returns CInt throws ForeignError
+				let pid = try c.getpid()
+				if pid <= 0 then panic("the worker has no id")
+				let socket = socketOf(pid as Count)
+				if socket > mostDescriptor then panic("the worker's socket is past every descriptor")
+				return socket as CInt
+			end 'workersSocket'
+
+			function libraryImage() returns ByteArray
+				return dylibRunning("mx_answers_early")
+			end 'libraryImage'
+		#else
+			// workersSocket is the descriptor of the worker's end of the socket pair, which its command line has.
+			function workersSocket(mutates c Early) returns CInt throws ForeignError
+				return try c.mx_worker_number("/proc/self/cmdline", fromEnd: (foreignTokenCount - 1 - foreignSocketIndex) as CInt)
+			end 'workersSocket'
+
+			function libraryImage() returns ByteArray
+				return soRunning("mx_answers_early")
+			end 'libraryImage'
+		#endif
+
 		// earlyAnswer calls the library's function with the worker's socket and the words of the section, in its order, and what says that the
 		// worker sleeps: the word for the request after number 0, more by one for each number after it.
 		function earlyAnswer(mutates c Early) returns CInt throws ForeignError
-			let socket = try c.mx_worker_number("/proc/self/cmdline", fromEnd: (foreignTokenCount - 1 - foreignSocketIndex) as CInt)
+			let socket = try workersSocket(c)
 			let at = [foreignNumberOffset as CUint64, foreignReplyNumberOffset as CUint64, foreignStatusOffset as CUint64, foreignResultOffset as CUint64, foreignWorkerSleepOffset as CUint64, foreignAsleepFor(1) as CUint64, 1] as Places
 			return try c.which_copy("here", socket: socket, at: at)
 		end 'earlyAnswer'
-
-		function libraryImage() returns ByteArray
-			return soRunning("mx_answers_early")
-		end 'libraryImage'
 	#endif
 
 	function asked(mutates c Early) returns String
@@ -208,7 +244,7 @@
 	end 'harness'
 #else
 	function harness() returns ExitCode
-		panic("a foreign library's worker is Windows's and Linux's alone")
+		panic("this target has no foreign library's worker")
 	end 'harness'
 #endif
 

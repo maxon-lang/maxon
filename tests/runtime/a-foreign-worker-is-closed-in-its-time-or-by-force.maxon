@@ -1,0 +1,94 @@
+// The close of a foreign library's worker on Linux and macOS asks for its end by C's exit, which runs what the library registered for it,
+// and gives it a time. One that the library holds past that time, here by a pause that C's exit runs, is killed and has ended when the close
+// goes on. The steps of the close are called with a short time, and its own is told. A call waits in the system with the program's processor
+// given to others: a green thread ends the call at one processor, which this program is run again with.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> a worker that ends by itself: ended already: true, by exit 0
+//> a worker that never would: ended already: true, by signal 9
+//> the time that a close gives: 5000 ms
+//> a call that a green thread ends at one processor: crashed 9
+
+let functionIndex = 0 as Count
+
+let shortMs = 200 as Count
+
+let longMs = 20000 as Count
+
+let runBoundMs = 15000 as Count
+
+let oneProcessorMode = "one-processor"
+
+function main() returns ExitCode
+	leaveNoCore()
+	if streq(ownArgument(1), right: oneProcessorMode) then return oneProcessor()
+	print("a worker that ends by itself: {endOf(false, ms: longMs)}\n")
+	print("a worker that never would: {endOf(true, ms: shortMs)}\n")
+	print("the time that a close gives: {foreignCloseMillis} ms\n")
+	if not osSetEnvironmentVariable("MAXON_MAX_PROCS", value: "1") then panic("the number of processors was not set")
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: oneProcessorMode)
+	print("a call that a green thread ends at one processor: {runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: runBoundMs)}\n")
+	return 0
+end 'main'
+
+// endOf ends a worker, which may hold its own end, in a time, and says how it ended.
+function endOf(holds bool, ms Count) returns String
+	let worker = clibrary()
+	if holds then heldAtExit(worker)
+	foreignLetEnd(worker, millis: ms)
+	let ended = hasEnded(worker)
+	let status = foreignEndCode(worker)
+	let how = "signal" if foreignEndingOf(status) == foreignCrashed else "exit"
+	foreignClose(worker)
+	return "ended already: {ended}, by {how} {statusCodeOf(status)}"
+end 'endOf'
+
+// hasEnded is whether the program has been told that the worker's process has ended: on Linux the run's wait has its status, and on macOS
+// the queue that the program waited in is closed. macOS tells of an exit a moment before the process is a zombie, so no look at the process
+// itself answers without a wait.
+function hasEnded(worker Count) returns bool
+	#if os(Linux)
+		return isReaped(waitOf(wordAt(worker, offset: foreignRun)))
+	#else
+		return wordAt(worker, offset: foreignQueue) == 0
+	#endif
+end 'hasEnded'
+
+// heldAtExit has C's exit of the worker call pause, which never returns.
+function heldAtExit(worker Count)
+	#if os(Linux)
+		// glibc before 2.34 has dlsym in this library alone, a name that musl takes for itself.
+		done(worker, status: foreignLoad(worker, library: "libdl.so.2"), step: "the load of libdl.so.2")
+		// From a handle of 0 on, RTLD_DEFAULT.
+		let found = pauseOf(worker, handle: 0)
+		let registered = resultOf(worker, name: "on_exit", words: 2, first: found)
+	#else
+		// RTLD_DEFAULT is -2.
+		let found = pauseOf(worker, handle: __Raw.wrappingSub(0, right: 2))
+		let registered = resultOf(worker, name: "atexit", words: 1, first: found)
+	#endif
+	if (registered and lowHalfMask) != 0 then panic("C's exit refused its function")
+end 'heldAtExit'
+
+// pauseOf is the address that dlsym gives the worker's C library for pause.
+function pauseOf(worker Count, handle Count) returns Count
+	known(worker, index: functionIndex, name: "dlsym", words: 2)
+	done(worker, status: foreignBegin(worker, arguments: 2, places: 1), step: "the begin of dlsym")
+	foreignWord(worker, at: argumentAt(0), value: handle)
+	done(worker, status: foreignText(worker, at: argumentAt(1), text: "pause"), step: "the name of pause")
+	done(worker, status: foreignCall(worker, index: functionIndex, givesText: 0), step: "dlsym")
+	return foreignResult(worker)
+end 'pauseOf'
+
+function oneProcessor() returns ExitCode
+	if procCount(schedulerOfThread()) != 1 then panic("the test runs at one processor")
+	let worker = clibrary()
+	print(endingName(worker, status: pauseKilled(worker)))
+	foreignClose(worker)
+	return 0
+end 'oneProcessor'

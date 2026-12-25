@@ -1,19 +1,43 @@
-// Where the library of C that a Linux test writes lies for the worker of a foreign type to find it. A program that names this file names
-// sharedobjects, which writes the library, too.
+// The library of C that a test of Linux or of macOS writes, of the form that the host's loader takes, and where it lies for the worker of a
+// foreign type to find it. A program that names this file names what it names, too.
 // with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
 // with: recorded_c
+// with: library_search
+
+#if os(macOS)
+	// recordedLibraryName is what the clause of a foreign type names the library.
+	export let recordedLibraryName = "libmx-recorded.dylib"
+
+	// imageOfC is a library that exports every function of recordedC.
+	export function imageOfC() returns ByteArray
+		return dylibOfC()
+	end 'imageOfC'
+
+	// imageRunning is imageOfC with a which_copy that is the recorded function of a name.
+	export function imageRunning(name String) returns ByteArray
+		return dylibRunning(name)
+	end 'imageRunning'
+#endif
 
 #if os(Linux)
-	// recordedLibraryName is what the clause of a foreign type names the library.
 	export let recordedLibraryName = "libmx-recorded.so"
 
-	// recordedLibraryPlaced writes libraryOfC into a directory of its own and names that in LD_LIBRARY_PATH, which a worker opened
-	// after this looks in.
+	export function imageOfC() returns ByteArray
+		return libraryOfC()
+	end 'imageOfC'
+
+	export function imageRunning(name String) returns ByteArray
+		return soRunning(name)
+	end 'imageRunning'
+#endif
+
+#if os(Linux) or os(macOS)
+	// recordedLibraryPlaced writes imageOfC into a directory of its own, which a worker opened after this looks in.
 	export function recordedLibraryPlaced() returns FilePath
-		let top = try Directory.createTemporary("mx-recorded-library-*") otherwise panic("no directory for the library of C")
-		try File.writeBinary(top.join(recordedLibraryName), content: libraryOfC()) otherwise panic("the library of C was not written")
-		try Process.setEnvironmentVariable("LD_LIBRARY_PATH", value: top.path) otherwise panic("LD_LIBRARY_PATH was not set")
-		return top
+		return libraryPlaced(recordedLibraryName, image: imageOfC())
 	end 'recordedLibraryPlaced'
 
 	export function recordedLibraryRemoved(top FilePath)
