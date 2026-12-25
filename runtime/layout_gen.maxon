@@ -495,7 +495,7 @@ let contextInterruptHandlerOffset = 168 as Count
 // contextDumpHandlerOffset is where the main thread's context holds the address of rt.dumpHandler, the action of SIGQUIT on Linux and macOS (runtime/dump.maxon), which the entry writes and makeScheduler takes and clears before the scheduler runs: the word of contextIdleNextOffset, which links the main thread on the list of idle threads only once the scheduler runs, so the context needs no word of its own for it.
 let contextDumpHandlerOffset = 160 as Count
 
-// contextSystemRecordOffset is where a thread's context holds the record of where the thread's code called into the system's code it is in (Go's m.libcallsp and m.libcallpc), a system record, which a call of a library function or of code at an address, on Linux rt.hostCall for it, writes before it where the record's sp is 0 and clears after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A call that finds the sp not 0, one made in a callback from the system, a signal's handler among them, writes room of its own frame instead, so it leaves the outer call's record.
+// contextSystemRecordOffset is where a thread's context holds the record of where the thread's code called the system's code that it is in, or left its green thread's stack for the worker's (Go's m.libcallsp and m.libcallpc), a system record, which rt.hostCall and rt.onWorkerStack write before the call where the record's sp is 0 and clear after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A thread whose green thread runs is off that green thread's stack only while the record is held, but for the switch itself. A call that finds the sp not 0, one made in a callback from the system or in a function that runs on the worker's stack, leaves the outer call's record.
 let contextSystemRecordOffset = 192 as Count
 
 // contextLocksOffset is where a thread's context holds the count of the runtime's locks (lock) it holds, Go's m.locks, which a blocking call's entry (enterBlocking) requires to be 0.
@@ -555,14 +555,20 @@ let standardOutputStream = 0 as Count
 // standardErrorStream is the number of standard error, as standardOutputStream.
 let standardErrorStream = 1 as Count
 
-// systemRecordSpOffset is where a system record holds the stack pointer at the call, the record's owner flag: set first, cleared last, and 0 while no call holds the record.
+// systemRecordSpOffset is where a system record holds the stack pointer of the code that made the call, the record's owner flag: set first, cleared last, and 0 while no call holds the record.
 let systemRecordSpOffset = 0 as Count
 
 // systemRecordFpOffset is where a system record holds the frame pointer of the code that made the call.
 let systemRecordFpOffset = 8 as Count
 
-// systemRecordPcOffset is where a system record holds the address the call returns to, the record's validity flag: set last, cleared first, and 0 while the thread is in no call into the system.
+// systemRecordPcOffset is where a system record holds the address the call returns to, the record's validity flag: set last, cleared first, and 0 while the thread is in no such call.
 let systemRecordPcOffset = 16 as Count
+
+// workerFrameBelowX64 is how far below the stack pointer that a worker's switch record holds the frame record lies that rt.hostCall and rt.onWorkerStack run on the worker's stack with on x64: its return address is the word that the switch pushed.
+let workerFrameBelowX64 = 8 as Count
+
+// workerFrameBelowArm64 is workerFrameBelowX64 on arm64, whose record holds a copy of the return address.
+let workerFrameBelowArm64 = 16 as Count
 
 // interruptPendingOffset is where the hub holds the word of signal 0, the first of interruptSignalLimit, each the one of its number.
 let interruptPendingOffset = 0 as Count
