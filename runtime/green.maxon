@@ -18,10 +18,14 @@
 // greenAwait waits for it to finish and gives the word its code gave back, greenPark, greenYield, greenCurrent and
 // greenSleep (timers.maxon).
 
-// A green thread's kind (greenKindOffset).
+// What a green thread's record is, or an awaited cell (greenKindOffset): the cells come last (isCell).
 let greenBehaviour = 0 as Count
 
 let greenAwaited = 1 as Count
+
+let cellOfReply = 2 as Count
+
+let cellOfWatch = 3 as Count
 
 // greenFinished is a green thread's waiter once it has finished: no record's address.
 let greenFinished = 1 as Count
@@ -62,33 +66,15 @@ let stoppedWhole = 1 as Count
 let freeGreensKept = 64 as Count
 
 // newGreen is a green thread of a kind that runs code, not yet runnable: from the processor's free records, the
-// scheduler's, or a new one. It counts among the live ones until it finishes.
+// scheduler's, or a new one. It counts among the live ones until it finishes. It leaves the words of the record's locks, which are free: an
+// unlock of the record's last use may still be at one (unlock2), and a lock's word is only ever a lock's.
 function newGreen(context Count, code Count, kind Count) returns Count
-	let g = carvedRecord(context, code: code, kind: kind, numbered: true)
-	schedTrace(traceGoCreate, subject: g)
-	return g
-end 'newGreen'
-
-// newCell is an awaited cell, a reply's or a stop watch's: a record that runs no code (noGreenCode) and holds no green thread,
-// so it takes no id, and a debugger lists none for it.
-function newCell(context Count) returns Count
-	return carvedRecord(context, code: noGreenCode, kind: greenAwaited, numbered: false)
-end 'newCell'
-
-// isCell is whether a record is an awaited cell that newCell made, and so no coroutine.
-function isCell(record Count) returns bool
-	return __Raw.loadWord(record, offset: greenKindOffset) == greenAwaited and __Raw.loadWord(record, offset: greenCodeOffset) == noGreenCode
-end 'isCell'
-
-// carvedRecord is a green thread's record made anew. It leaves the words of the record's locks, which are free: an unlock of the
-// record's last use may still be at one (unlock2), and a lock's word is only ever a lock's.
-function carvedRecord(context Count, code Count, kind Count, numbered bool) returns Count
 	let scheduler = schedulerOf(context)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	let g = takeFreeGreen(scheduler, proc: proc)
 	// A debugger lists a record by its id and its status: the new id comes first, so the record is never listed as idle under
 	// the id of the green thread that held it before.
-	__Raw.storeRelease(g, offset: greenIdOffset, value: takeGreenId(scheduler, proc: proc) if numbered else noGreenId)
+	__Raw.storeRelease(g, offset: greenIdOffset, value: takeGreenId(scheduler, proc: proc))
 	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenIdle)
 	__Raw.storeWord(g, offset: greenLinkOffset, value: noGreen)
 	__Raw.storeRelease(g, offset: greenStackOffset, value: noStack)
@@ -118,8 +104,27 @@ function carvedRecord(context Count, code Count, kind Count, numbered bool) retu
 	__Raw.storeWord(g, offset: greenSendOnOffset, value: noService)
 	__Raw.storeWord(g, offset: greenSentOffset, value: 0)
 	__Raw.storeWord(g, offset: greenPartOffset, value: noPart)
+	schedTrace(traceGoCreate, subject: g)
 	return g
-end 'carvedRecord'
+end 'newGreen'
+
+// newCell is an awaited cell, a promise that no green thread stands behind: a reply's (cellOfReply), or a stop's watch's (cellOfWatch). held is what
+// it holds beside its service: the body that answers the reply, or no watch yet. It is a box of its own size and not a green thread's record,
+// which is many times as large, so what awaits or drops a promise reads no word of one that a cell lacks before it has asked isCell. The words that
+// its give and its drop write first are not written here.
+function newCell(kind Count, service Count, held Count) returns Count
+	let cell = allocUncountedUnzeroed(cellBytes)
+	__Raw.storeWord(cell, offset: greenKindOffset, value: kind)
+	__Raw.storeWord(cell, offset: greenWaiterOffset, value: noGreen)
+	__Raw.storeWord(cell, offset: cellServiceOffset, value: service)
+	__Raw.storeWord(cell, offset: cellHeldOffset, value: held)
+	return cell
+end 'newCell'
+
+// isCell is whether a promise is an awaited cell, and so no coroutine.
+function isCell(promise Count) returns bool
+	return __Raw.loadWord(promise, offset: greenKindOffset) > greenAwaited
+end 'isCell'
 
 // takeGreenId is the id of a green thread that a thread makes: the next of its processor's batch, a new batch of greenIdBatch
 // taken with one atomic add when that is spent (Go's goidcache), or one id of its own for a thread that holds no processor.
@@ -206,7 +211,7 @@ end 'greenAwait'
 function greenWait(g Count)
 	let context = __Raw.threadContext()
 	let waiter = greenCurrent()
-	if __Raw.loadWord(g, offset: greenKindOffset) != greenAwaited 'kind'
+	if __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour 'kind'
 		panic("a green thread that is not awaited is awaited")
 	end 'kind'
 	if __Raw.compareExchange(g, offset: greenWaiterOffset, expected: noGreen, desired: waiter) == noGreen 'wait'
@@ -277,7 +282,7 @@ function selectPromises(g Count, array Count, promise Count, cancellable bool, r
 		if early then break 'register'
 		let p = awaitedAt(array, promise: promise, index: i)
 		if p == noGreen then continue 'register'
-		if __Raw.loadWord(p, offset: greenKindOffset) != greenAwaited then panic("a green thread that is not awaited is awaited")
+		if __Raw.loadWord(p, offset: greenKindOffset) == greenBehaviour then panic("a green thread that is not awaited is awaited")
 		early = not registerSelector(p, offset: greenWaiterOffset, tagged: tagged, ended: greenFinished)
 	end 'register'
 	if not early or __Raw.compareExchange(selector, offset: selectorDoneOffset, expected: unset, desired: set) != unset 'wait'
@@ -335,9 +340,13 @@ function awaitedAt(array Count, promise Count, index Count) returns Count
 	return __Raw.loadWord(collectionData(array), offset: try index * wordBytes otherwise panic("an array past memory"))
 end 'awaitedAt'
 
-// greenTake gives the word a green thread that greenWait waited for gave back, and frees its record.
+// greenTake gives the word that a green thread or a cell which greenWait waited for gave, and frees its record.
 function greenTake(g Count) returns Count
 	let result = __Raw.loadWord(g, offset: greenResultOffset)
+	if isCell(g) 'cell'
+		freeUncounted(g)
+		return result
+	end 'cell'
 	let context = __Raw.threadContext()
 	putFreeGreen(__Raw.loadWord(context, offset: contextSchedulerOffset), proc: __Raw.loadWord(context, offset: contextProcOffset), g: g)
 	return result
@@ -1079,7 +1088,7 @@ function takeFreeGreen(scheduler Count, proc Count) returns Count
 end 'takeFreeGreen'
 
 // putFreeGreen keeps a green thread's record for reuse on the processor, and sends half of what it keeps to the
-// scheduler's list when it keeps too many. A free record reads greenDead, a reply's cell too, which never ran, so that a
+// scheduler's list when it keeps too many. A free record reads greenDead, so that a
 // debugger lists no free record.
 function putFreeGreen(scheduler Count, proc Count, g Count)
 	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenDead)

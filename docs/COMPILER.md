@@ -9502,7 +9502,7 @@ none else. The subject is the awaited record for `awaits` and `drops`, the selec
 `selectorArrayOffset` word holds the array in its order), the loop's job for `joins`, the mutex, the receiver of a slowed
 send, the strand's root, the turn for `logRecord`, and for `semaphore` the record its caller names, and `noParkSubject` where the reason names nothing. A reply's cell (`rt.reply.new`) holds the
 record of the service its message goes to and the code address of its behaviour (`bodyaddr` of the behaviour's body, which
-for a behaviour body is its thunk, the code its record runs), in `greenReplyServiceOffset` and `greenReplyBodyOffset`.
+for a behaviour body is its thunk, the code its record runs), in `cellServiceOffset` and `cellHeldOffset`.
 The settle routine of a dropped promise waits through `rt.async.dropWait`, which parks for `drops` where an await parks for `awaits`.
 
 The wait-for chain of a deadlock (`runtime/waitchain.maxon`, written by `deadlockFatal` between the fatal error and the stack
@@ -9676,8 +9676,9 @@ so the code at `run` must have released and freed what the behaviour holds by th
   (`greenIdOffset`) is new each time `newGreen` gives it a green thread, stored before its status: ids start at 1
   (`noGreenId`, 0, is a record that has held none), from a batch of `greenIdBatch` (16) that each processor takes with one
   atomic add on the scheduler's counter (Go's `goidcache`), or one at a time by a thread that holds no processor. A finished
-  green thread's record, and every free record, reads `greenDead`. An awaited cell (`newCell`: a reply's, a stop watch's) holds
-  no green thread: it runs no code (`noGreenCode`) and keeps `noGreenId`, so a debugger lists none. A debugger holds a green thread
+  green thread's record, and every free record, reads `greenDead`. An awaited cell (`newCell`: a reply's, a stop watch's) is
+  no green thread and on no list of them: a box of 64 bytes of the heap, with the words by which a promise is awaited and dropped where a
+  coroutine's record has them, and a kind (`greenKindOffset`) that tells it from one (`isCell`). A debugger holds a green thread
   by writing `greenHeld` into its record (`greenHoldOffset`) and counting it in the scheduler's `schedHoldsOffset`, while the
   program is stopped: `execute`, the one place a green thread is switched onto (whatever brought it there: a run queue,
   runnext, a steal, a timer, a wake, a pinned green thread's hand-off), parks a held green thread on the scheduler's list of held
