@@ -32,7 +32,8 @@
 	// How many workers the handles are counted over.
 	let handleRounds = 8 as Count
 
-	let forgedKind = 99 as Count
+	// What no request has as its number.
+	let forgedNumber = 0xFFFFFFFFFFFFFFFF as Count
 
 	let stubRestMs = 60000 as Count
 
@@ -80,11 +81,10 @@
 		return ending
 	end 'filterAsked'
 
-	// forgesReply is a stub that answers in the worker's place with a kind that no reply has, by the lent text of its request, which says where
-	// the section is, and the number of the event of a reply, which the worker's handle has too; it then rests until it is ended.
+	// forgesReply is a stub that answers in the worker's place with a number that no request has, by the lent text of its request, which
+	// says where the section is, and the number of the event of a reply, which the worker's handle has too; it then rests until it is ended.
 	function forgesReply(record Count) returns Count
-		let view = __Raw.wrappingSub(stubArgument(record, index: 0), right: foreignTextsOffset(2))
-		__Raw.storeWord(view, offset: foreignKindOffset, value: forgedKind)
+		__Raw.storeWord(sectionOf(stubArgument(record, index: 0)), offset: foreignReplyNumberOffset, value: forgedNumber)
 		_ = __Raw.callImport1("SetEvent", arg1: stubArgument(record, index: 1))
 		_ = __Raw.callHost1(calledFunction(record), arg1: stubRestMs)
 		return answered(record, result: 0)
@@ -93,9 +93,9 @@
 	function forged() returns String
 		let worker = workerOf("kernel32.dll")
 		done(worker, status: lookUpNamed(worker, index: functionIndex, name: "Sleep", stub: __Raw.codeAddress("forgesReply")), step: "the look up of the forger")
-		done(worker, status: foreignBegin(worker, arguments: 2), step: "the begin of the forger's call")
-		done(worker, status: foreignText(worker, index: 0, text: "here"), step: "the text of the forger's call")
-		foreignWord(worker, index: 1, value: __Raw.loadWord(worker, offset: foreignReplyEvent))
+		done(worker, status: foreignBegin(worker, arguments: 2, places: 1), step: "the begin of the forger's call")
+		done(worker, status: foreignText(worker, at: argumentAt(0), text: "here"), step: "the text of the forger's call")
+		foreignWord(worker, at: argumentAt(1), value: __Raw.loadWord(worker, offset: foreignReplyEvent))
 		let process = processKept(worker)
 		let malformed = endingName(worker, status: foreignCall(worker, index: functionIndex, givesText: 0))
 		let gone = endedAlready(process)
@@ -111,7 +111,7 @@
 		_ = callOfWords(worker, index: functionIndex, words: 1, first: 1)
 		let load = endingName(worker, status: foreignLoad(worker, library: "kernel32.dll"))
 		let lookUp = endingName(worker, status: lookUpNamed(worker, index: 1, name: "strlen", stub: stubOf(1)))
-		let begin = endingName(worker, status: foreignBegin(worker, arguments: 1))
+		let begin = endingName(worker, status: foreignBegin(worker, arguments: 1, places: 0))
 		foreignClose(worker)
 		return "{load}, {lookUp}, {begin}"
 	end 'afterDeath'
@@ -141,7 +141,7 @@
 		let worker = foreignOpen()
 		let first = endingName(worker, status: foreignLoad(worker, library: "ucrtbase.dll"))
 		let reason = " with an error" if foreignDetail(worker) != 0 else " with no error"
-		let later = endingName(worker, status: foreignBegin(worker, arguments: 1))
+		let later = endingName(worker, status: foreignBegin(worker, arguments: 1, places: 0))
 		foreignClose(worker)
 		return "{first}{reason}, then {later}"
 	end 'refusedStart'

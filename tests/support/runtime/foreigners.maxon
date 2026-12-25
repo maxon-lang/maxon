@@ -3,6 +3,9 @@
 
 // Windows alone has the worker: what follows is compiled for it alone, as the runtime's own file is.
 #if os(Windows)
+	// RandomBits are what a test draws from a fixed seed (drawn).
+	export typealias RandomBits = bits(64)
+
 	// JOBOBJECT_BASIC_LIMIT_INFORMATION's ActiveProcessLimit, in the record that jobLimitsSet writes, and the flag that says it is given.
 	let jobActiveProcess = 8 as Count
 
@@ -12,6 +15,9 @@
 	let moduleIndex = 100 as Count
 
 	let addressIndex = 101 as Count
+
+	// What Windows maps a view at a multiple of.
+	let viewGranularity = 0x10000 as Count
 
 	// stubArgument is an argument word of the record that a stub is called with.
 	export function stubArgument(record Count, index Count) returns Count
@@ -61,6 +67,12 @@
 		panic("the test has no stub of {words} words")
 	end 'stubOf'
 
+	// sectionOf is the worker's view of the section, which starts at a multiple of 64 KiB, by the address of what a call lent in its first
+	// 64 KiB.
+	export function sectionOf(lent Count) returns Count
+		return lent and __Raw.wrappingSub(0, right: viewGranularity)
+	end 'sectionOf'
+
 	// done fails the test unless a step gave foreignOk.
 	export function done(worker Count, status Count, step String)
 		if status != foreignOk then panic("{step} gave the status {status} and the detail {foreignDetail(worker)}")
@@ -83,21 +95,26 @@
 		done(worker, status: lookUpNamed(worker, index: index, name: name, stub: stubOf(words)), step: "the look up of {name}")
 	end 'known'
 
+	// argumentAt is where the area of a request has an argument word.
+	export function argumentAt(index Count) returns Count
+		return entriesBytes(index, each: wordBytes)
+	end 'argumentAt'
+
 	// callOfWords calls the function of an index with a number of words, the first two given and the others 0, and gives the status.
 	export function callOfWords(worker Count, index Count, words Count, first Count = 0, second Count = 0) returns Count
-		let begun = foreignBegin(worker, arguments: words)
+		let begun = foreignBegin(worker, arguments: words, places: 0)
 		if begun != foreignOk then return begun
 		for i in 0 upto words 'words'
-			foreignWord(worker, index: i, value: first if i == 0 else second if i == 1 else 0)
+			foreignWord(worker, at: argumentAt(i), value: first if i == 0 else second if i == 1 else 0)
 		end 'words'
 		return foreignCall(worker, index: index, givesText: 0)
 	end 'callOfWords'
 
 	// callOfTexts calls the function of an index for a text, with one text or two lent, and gives the status.
 	export function callOfTexts(worker Count, index Count, first String, second String) returns Count
-		done(worker, status: foreignBegin(worker, arguments: 2), step: "the begin of a call of two texts")
-		done(worker, status: foreignText(worker, index: 0, text: first), step: "the first text")
-		done(worker, status: foreignText(worker, index: 1, text: second), step: "the second text")
+		done(worker, status: foreignBegin(worker, arguments: 2, places: 2), step: "the begin of a call of two texts")
+		done(worker, status: foreignText(worker, at: argumentAt(0), text: first), step: "the first text")
+		done(worker, status: foreignText(worker, at: argumentAt(1), text: second), step: "the second text")
 		return foreignCall(worker, index: index, givesText: 1)
 	end 'callOfTexts'
 
@@ -111,9 +128,9 @@
 	// wordOfText calls the function of an index with a word and a text, or with a text alone where the word is 0, and gives the result word.
 	function wordOfText(worker Count, index Count, word Count, text String) returns Count
 		let words = 1 if word == 0 else 2
-		done(worker, status: foreignBegin(worker, arguments: words), step: "the begin of a call of a text")
-		if word != 0 then foreignWord(worker, index: 0, value: word)
-		done(worker, status: foreignText(worker, index: words - 1, text: text), step: "the text of a call")
+		done(worker, status: foreignBegin(worker, arguments: words, places: 1), step: "the begin of a call of a text")
+		if word != 0 then foreignWord(worker, at: argumentAt(0), value: word)
+		done(worker, status: foreignText(worker, at: argumentAt(words - 1), text: text), step: "the text of a call")
 		done(worker, status: foreignCall(worker, index: index, givesText: 0), step: "the call with {text}")
 		return foreignResult(worker)
 	end 'wordOfText'
@@ -138,6 +155,27 @@
 	export function endedAlready(process Count) returns bool
 		return dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: 0)) == waitObjectSignalled
 	end 'endedAlready'
+
+	// drawn is the number after state in a sequence that a seed other than 0 begins (xorshift64).
+	export function drawn(state RandomBits) returns RandomBits
+		var next = state
+		next = next xor (next shl 13)
+		next = next xor (next shr 7)
+		return next xor (next shl 17)
+	end 'drawn'
+
+	// sectionReserved is a new section of the test's own, all reserved as a worker's is, of which the first step is committed.
+	export function sectionReserved(committed Count) returns Count
+		let view = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: foreignSectionBytes, arg3: memReserve, arg4: pageReadWrite)
+		if view == 0 then panic("the test's section was not reserved")
+		__Raw.storeWord(committed, offset: 0, value: 0)
+		if not foreignRoom(view, committed: committed, until: foreignCommitStep) then panic("the test's section was not committed")
+		return view
+	end 'sectionReserved'
+
+	export function sectionReleased(view Count)
+		if dword(__Raw.callImport3("VirtualFree", arg1: view, arg2: 0, arg3: memRelease)) == 0 then panic("the test's section was not released")
+	end 'sectionReleased'
 
 	// joinJobOfOne puts this process in a job that holds one process, so that the system refuses it every start of another.
 	export function joinJobOfOne()

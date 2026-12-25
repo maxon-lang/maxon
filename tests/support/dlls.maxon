@@ -1,6 +1,6 @@
 // DLLs that a test writes from bytes, since no test has a C compiler: each a PE32+ image for x64 of one section, with one function,
-// `which_copy`, that returns a number of the test's choice, which tells one copy from another, or that is another DLL's. What runs when
-// Windows loads it is the test's choice too.
+// `which_copy`, that returns a number of the test's choice, which tells one copy from another, that is another DLL's, or whose code the
+// test writes. What runs when Windows loads it is the test's choice too.
 
 // DllStart is what the entry point of a DLL does as it is loaded.
 export union DllStart
@@ -94,7 +94,10 @@ let dllNameAt = 0xF0
 
 let functionNameAt = 0x100
 
+// The rest of the section, to the end of the block: the name of another DLL's function, or code of the test's.
 let forwarderAt = 0x140
+
+let longCodeAt = 0x140
 
 let exportDirectoryBytes = 0x28
 
@@ -118,6 +121,15 @@ export function forwardingDllOf(target String) returns ByteArray
 	putText(image, at: fileBlock + forwarderAt, text: target)
 	return image
 end 'forwardingDllOf'
+
+// dllRunning is the image of a DLL whose which_copy is the code given, which has room for what its section has left.
+export function dllRunning(code ByteArray) returns ByteArray
+	var image = imageOf(DllStart.nothing)
+	if code.count() > fileBlock - longCodeAt then panic("the code is longer than the DLL has room for")
+	put(image, at: fileBlock + exportAddressesAt, bytes: 4, value: codeAddress + longCodeAt)
+	putCode(image, at: longCodeAt, code: code)
+	return image
+end 'dllRunning'
 
 // imageOf is the image of a DLL whose which_copy has no code yet.
 function imageOf(start DllStart) returns ByteArray

@@ -154,28 +154,41 @@ end 'workerOfSelf'
 function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
+	let signature = ast.foreignSignature(p, ms: ms, f: fn)
 	let count = countReg(l, value: entry.params.count())
+	let places = countReg(l, value: pointersOf(signature.args))
 	let name = strReg(l, value: entry.name)
-	_ = workerCall(l, p: p, ms: ms, name: "begin", args: argsOf3(worker, b: count, c: name))
+	_ = workerCall(l, p: p, ms: ms, name: "begin", args: argsOf4(worker, b: count, c: places, d: name))
 	for (i, param) in entry.params.enumerated() 'params'
 		let index = i as Count
 		// A receiver comes before the parameters.
 		let v = passedParam(l, p: p, ms: ms, index: table.successor(index), conv: param.conv, byAddress: false, t: param.ty)
-		let place = countReg(l, value: index)
+		let at = countReg(l, value: try index * wordBytes otherwise panic("ir: more arguments than memory"))
 		if ast.parameterCType(p, ms: ms, t: param.ty).unwrap() != ast.CType.pointer 'word'
-			emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignWord, args: argsOf3(worker, b: place, c: v), routine: ast.noFunc)
+			emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignWord, args: argsOf3(worker, b: at, c: v), routine: ast.noFunc)
 			continue 'params'
 		end 'word'
 		let lend = "lendText" if param.ty == p.builtins.stringTy else "lendWide"
-		_ = workerCall(l, p: p, ms: ms, name: lend, args: argsOf4(worker, b: place, c: v, d: name))
+		_ = workerCall(l, p: p, ms: ms, name: lend, args: argsOf4(worker, b: at, c: v, d: name))
 	end 'params'
 	let index = countReg(l, value: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn))
 	let args = argsOf3(worker, b: index, c: name)
-	match consumes ast.foreignSignature(p, ms: ms, f: fn).result.clone() 'result'
+	match consumes signature.result.clone() 'result'
 		some(crossed) then giveForeignResult(l, p: p, ms: ms, entry: entry, crossed: crossed.scalarType(), worker: worker, name: name, args: args)
 		none then giveNothing(l, p: p, ms: ms, args: args)
 	end 'result'
 end 'lowerForeignCall'
+
+// pointersOf is how many pointers C is given in the arguments, however deep in them: as many places as their request can have.
+function pointersOf(args ast.CValues) returns Count
+	var pointers = 0 as Count
+	for value in args 'args'
+		for leaf in value.leaves 'leaves'
+			if leaf.cType == ast.CType.pointer then pointers = table.successor(pointers)
+		end 'leaves'
+	end 'args'
+	return pointers
+end 'pointersOf'
 
 function giveNothing(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, args RegList)
 	_ = workerCall(l, p: p, ms: ms, name: "called", args: args)

@@ -1,0 +1,281 @@
+// The call of a C function whose worker answers with random words gives an error or a value of the function's declared type, and exactly
+// the one that the words say: 2,000 calls of functions with numbers, floats, bools and texts as arguments and as results, one after the other, from
+// a fixed seed. No worker runs: the record of one is made by hand, its section is the test's, its reply is there before each call, and the
+// event of a reply is always set. The section is a reserve of which only what a call needs is committed, so that a read past it faults and
+// ends the test. A reply with the number of another request, or with a status that no call has, fails as a crash, a number outside its declared
+// range as outOfRange, and a text is as long as the reply says or none.
+// Windows alone has the worker.
+// with: runtime/foreigners
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> 2000 calls gave what the replies said: true
+//> each way that a reply can end a call was met: true
+
+#if os(Windows)
+	typealias Score = int(-1 to 1000) implements CInt
+
+	typealias Fraction = float(0.0 to 1.0) implements CFloat
+
+	typealias Words = Array with Count
+
+	// Answers is the foreign type of the calls. Its value here is a box that the test makes: the fields, and then the word of its worker.
+	foreign type Answers has library "none.dll"
+		// Which function is called, the worker's record, and what the reply says: whether it has the number of the call, its status, its
+		// result word, and the length of its text.
+		let which as Count
+		let record as Count
+		let numbered as bool
+		let status as Count
+		let word as Count
+		let length as Count
+		foreign function score(name String, x CDouble, n CInt8) returns Score
+		foreign function small(on bool) returns CInt8
+		foreign function port(wide WideText) returns CUint16
+		foreign function big(n CUint64) returns CUint64
+		foreign function long(x CFloat) returns CInt64
+		foreign function flag(name String, other String) returns bool
+		foreign function fraction() returns Fraction
+		foreign function single(x CFloat) returns CFloat
+		foreign function double(x CDouble, y CDouble) returns CDouble
+		foreign function nothing(n CUint16)
+		foreign function text(name String) returns String
+		foreign function maybe(name String, n CInt) returns Option with String
+	end 'Answers'
+
+	let functions = 12 as Count
+
+	// The index of the first of the functions that give a text, which are the last ones.
+	let firstOfTexts = 10 as Count
+
+	let boxWords = 7 as Count
+
+	let calls = 2000 as Count
+
+	let seed = 0x2545F4914F6CDD1D as RandomBits
+
+	// The bytes of the section that are random before the first call, in which short texts lie, and how long the texts are.
+	let filledBytes = 4096 as Count
+
+	let shortText = 300 as Count
+
+	let longText = 200000 as Count
+
+	let signBit = 0x8000000000000000 as Count
+
+	let infinityWord = 0x7FF0000000000000 as Count
+
+	let float32MostWord = 0x47EFFFFFE0000000 as Count
+
+	let oneWord = 0x3FF0000000000000 as Count
+
+	let minusOne = 0xFFFFFFFFFFFFFFFF as Count
+
+	// WayOut is how a call ended: with another text than the reply calls for, or in one of the ways that there are.
+	enum WayOut
+		wrong
+		value
+		crash
+		outOfRange
+		null
+		tooLarge
+	end 'WayOut'
+
+	// The bit of each way out but wrong.
+	let everyWayOut = 0x3E as Count
+
+	// Due is the text of what a call is to give for a reply, a value's or an error's.
+	type Due
+		let way as WayOut
+		let text as String
+
+		static function of(way WayOut, text String) returns Self
+			return Self{way: way, text: text.clone()}
+		end 'of'
+	end 'Due'
+
+	// asks calls the function that c says and tells how the call ended.
+	function asks(mutates c Answers) returns Count
+		let due = dueOf(c)
+		let given = try givenBy(c) otherwise (e) 'failed'
+			return ended(c, given: callText(e), due: due)
+		end 'failed'
+		return ended(c, given: given, due: due)
+	end 'asks'
+
+	function ended(c Answers, given String, due Due) returns Count
+		if given == due.text then return due.way.rawValue as Count
+		print("the function {c.which} gave {given} for the reply numbered {c.numbered} of the status {c.status}, the word {c.word} and the length {c.length}, and not {due.text}\n")
+		return WayOut.wrong.rawValue as Count
+	end 'ended'
+
+	function givenBy(mutates c Answers) returns String throws ForeignError
+		if c.which == 0 then return "{try c.score("a name", x: 1.5, n: -3)}"
+		if c.which == 1 then return "{try c.small(true)}"
+		if c.which == 2 then return "{try c.port(WideText.from("wide"))}"
+		if c.which == 3 then return itoa((try c.big(7)) as Count, unsigned: false)
+		if c.which == 4 then return "{try c.long(0.25)}"
+		if c.which == 5 then return "{try c.flag("one", other: "two")}"
+		if c.which == 6 then return "{Math.bitsOf((try c.fraction()) as FullRangeFloat)}"
+		if c.which == 7 then return "{Math.bitsOf((try c.single(2.5)) as FullRangeFloat)}"
+		if c.which == 8 then return "{Math.bitsOf((try c.double(2.5, y: -1.0)) as FullRangeFloat)}"
+		if c.which == 9 'nothing'
+			try c.nothing(9)
+			return itoa(c.word, unsigned: false)
+		end 'nothing'
+		let record = c.record
+		if c.which == firstOfTexts then return textShown(record, given: try c.text("a name"))
+		return match consumes try c.maybe("a name", n: 5) 'maybe'
+			some(text) gives textShown(record, given: text)
+			none gives "none"
+		end 'maybe'
+	end 'givenBy'
+
+	// textShown says whether a text is the bytes that lie where the area of the request ends.
+	function textShown(record Count, given String) returns String
+		let length = __Raw.stringLength(given)
+		let bytes = __Raw.stringBytes(given)
+		let source = fieldAt(foreignArea(__Raw.loadWord(record, offset: foreignView)), offset: __Raw.loadWord(record, offset: foreignRequestEnd))
+		for i in 0 upto length 'bytes'
+			if __Raw.loadByte(bytes, offset: i) != __Raw.loadByte(source, offset: i) then return "other bytes at {i}"
+		end 'bytes'
+		return "a text of {length}"
+	end 'textShown'
+
+	function nameOf(which Count) returns String
+		return try (["score", "small", "port", "big", "long", "flag", "fraction", "single", "double", "nothing", "text", "maybe"] as StringArray).get(which).clone() otherwise panic("no such function")
+	end 'nameOf'
+
+	function dueOf(c Answers) returns Due
+		let name = nameOf(c.which)
+		let givesText = c.which >= firstOfTexts
+		if givesText and c.numbered and c.status == foreignTooLarge then return Due.of(WayOut.tooLarge, text: "tooLarge({name})")
+		if not c.numbered or c.status != foreignOk then return crashDue()
+		if givesText 'text'
+			if c.word == 0 then return Due.of(WayOut.null, text: "nullPointer(text)" if c.which == firstOfTexts else "none")
+			if c.length > longText then return crashDue()
+			return Due.of(WayOut.value, text: "a text of {c.length}")
+		end 'text'
+		if not isOfType(c.which, word: c.word) then return Due.of(WayOut.outOfRange, text: "outOfRange({name})")
+		if name == "flag" then return Due.of(WayOut.value, text: "{c.word != 0}")
+		return Due.of(WayOut.value, text: itoa(c.word, unsigned: false))
+	end 'dueOf'
+
+	function crashDue() returns Due
+		return Due.of(WayOut.crash, text: "crashed({foreignReplyMalformed})")
+	end 'crashDue'
+
+	// isOfType is whether a result word is one of the declared result type of a function that gives no text.
+	function isOfType(which Count, word Count) returns bool
+		let magnitude = word and __Raw.wrappingSub(signBit, right: 1)
+		if which == 0 then return word <= 1000 or word == minusOne
+		if which == 1 then return word <= 127 or word >= minus(128)
+		if which == 2 then return word <= 65535
+		if which == 6 then return word <= oneWord or word == signBit
+		if which == 7 then return magnitude <= float32MostWord or magnitude >= infinityWord
+		return true
+	end 'isOfType'
+
+	function minus(n Count) returns Count
+		return __Raw.wrappingSub(0, right: n)
+	end 'minus'
+
+	// drawnWord makes a result word of a random one: itself, a small number, one below 0, or one at the end of a declared range or beside it.
+	function drawnWord(state RandomBits) returns Count
+		let choice = state as Count
+		let rest = choice / 4
+		if choice mod 4 == 0 then return choice
+		if choice mod 4 == 1 then return rest mod 1100
+		if choice mod 4 == 2 then return minus(rest mod 140)
+		let edges = [0, 127, 128, 1000, 1001, 65535, 65536, minus(128), minus(129), signBit, signBit + 1, oneWord, oneWord + 1, float32MostWord, float32MostWord + 1, infinityWord, infinityWord + 1, minusOne] as Words
+		return try edges.get(try rest mod edges.count() otherwise 0) otherwise panic("an edge past the last")
+	end 'drawnWord'
+
+	function drawnLength(state RandomBits) returns Count
+		let choice = state as Count
+		if choice mod 4 == 0 then return choice / 4 mod longText
+		if choice mod 4 == 1 then return foreignSectionBytes + choice / 4 mod longText
+		return choice / 4 mod shortText
+	end 'drawnLength'
+
+	// drawnReply writes a reply to the next request of a worker's record and says in the box of an Answers what it is.
+	function drawnReply(box Count, record Count, first RandomBits) returns RandomBits
+		let view = __Raw.loadWord(record, offset: foreignView)
+		let numbers = drawn(first)
+		let statuses = drawn(numbers)
+		let words = drawn(statuses)
+		let lengths = drawn(words)
+		let next = __Raw.wrappingAdd(__Raw.loadWord(record, offset: foreignRequestNumber), right: 1)
+		let numbered = numbers mod 16 > 1
+		let other = numbers as Count if numbers mod 16 == 0 else __Raw.wrappingSub(next, right: 1)
+		__Raw.storeWord(view, offset: foreignReplyNumberOffset, value: next if numbered else other)
+		let status = (statuses / 8 mod 9) as Count if statuses mod 8 == 0 else foreignOk
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
+		__Raw.storeWord(view, offset: foreignResultOffset, value: drawnWord(words))
+		__Raw.storeWord(view, offset: foreignTextBytesOffset, value: drawnLength(lengths))
+		__Raw.storeWord(view, offset: foreignReplyErrorOffset, value: words as Count)
+		__Raw.storeWord(view, offset: foreignReplyErrnoOffset, value: lengths as Count)
+		// The fields of an Answers from numbered on.
+		__Raw.storeWord(box, offset: wordBytes * 2, value: 1 if numbered else 0)
+		__Raw.storeWord(box, offset: wordBytes * 3, value: status)
+		__Raw.storeWord(box, offset: wordBytes * 4, value: drawnWord(words))
+		__Raw.storeWord(box, offset: wordBytes * 5, value: drawnLength(lengths))
+		return drawn(lengths)
+	end 'drawnReply'
+
+	// recordOfNone is the record of a worker that is none: the event of its reply is set for good and stands for its process too, which its
+	// end by force then finds ended, and it has no event of a request.
+	function recordOfNone() returns Count
+		let record = allocUncounted(foreignWorkerBytes)
+		let always = __Raw.callImport4("CreateEventW", arg1: 0, arg2: 1, arg3: 1, arg4: 0)
+		if always == 0 then panic("the test's event was not made")
+		__Raw.storeWord(record, offset: foreignReplyEvent, value: always)
+		__Raw.storeWord(record, offset: foreignProcess, value: always)
+		__Raw.storeWord(record, offset: foreignView, value: sectionReserved(fieldAt(record, offset: foreignCommitted)))
+		return record
+	end 'recordOfNone'
+
+	function harness() returns ExitCode
+		let record = recordOfNone()
+		let view = __Raw.loadWord(record, offset: foreignView)
+		let box = allocUncounted(wordBytes * boxWords)
+		__Raw.storeWord(box, offset: wordBytes, value: record)
+		__Raw.storeWord(box, offset: wordBytes * (boxWords - 1), value: record)
+		// A value that is passed mutates is passed as the address of the variable that holds its box.
+		var held = box
+		var state = seed
+		for at in 0 upto filledBytes 'fill'
+			state = drawn(state)
+			__Raw.storeByte(view, offset: at, value: (state and 0xFF) as Byte)
+		end 'fill'
+		var right = true
+		var met = 0 as Count
+		for call in 0 upto calls 'calls'
+			__Raw.storeWord(box, offset: 0, value: call mod functions)
+			state = drawnReply(box, record: record, first: state)
+			let way = __Raw.callCode1(__Raw.codeAddress("asks"), arg1: __Raw.addressOf(held))
+			if way == WayOut.wrong.rawValue as Count 'strayed'
+				right = false
+				print("that was the call {call} of the seed {seed}\n")
+			end 'strayed'
+			met = met or ((1 as RandomBits) shl way) as Count
+			// A malformed reply ended the worker, which is none: the next call goes to it all the same.
+			__Raw.storeWord(record, offset: foreignState, value: foreignOk)
+		end 'calls'
+		print("{calls} calls gave what the replies said: {right}\n")
+		print("each way that a reply can end a call was met: {met == everyWayOut}\n")
+		foreignTextLetGo(record)
+		sectionReleased(view)
+		closeHandle(__Raw.loadWord(record, offset: foreignReplyEvent))
+		freeUncounted(record)
+		freeUncounted(box)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

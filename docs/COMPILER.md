@@ -6078,13 +6078,14 @@ No source writes the members of a `foreign type`: `lowerForeignMember` (`maxon-b
 word more, which its layout places (`foreignWorkerOffset`): the worker that `rt.foreign.open` gave. The word map of the box has the word as
 opaque, and the debugger does not name it.
 
-The code asks the worker through static functions of the library's `__ForeignWorker` (`stdlib/foreign/foreignWorker.maxon`), which
-call the `foreign*` rows of `builtins_library.tsv` and make a `ForeignError` or a `ForeignOpenError` of the status that each gives. A C
+The code asks the worker through static functions of the library's `__ForeignWorker` (`stdlib/foreign/foreignWorker.maxon`), which call
+the `foreign*` rows of `builtins_library.tsv` and make a `ForeignError` or a `ForeignOpenError` of the status that each gives. A C
 function is `begin`, one `rt.foreign.word` for each argument that is a scalar and one `lendText` or `lendWide` for each that is a text,
-`called` or, where the result is a text, `text` or `optionalText`, and then the check of the result: the word is in the program's own memory by then, and the range
-of its declared type is asked of it as of any number from outside (`rangeCheck`, `floatInside`), a miss being `outOfRange`. A NaN and an
-infinity pass only where the declared type is all of `CFloat` or `CDouble`. A `bool` is false where its byte is 0. A text is a `String` of the
-bytes C gave, whether or not they are UTF-8.
+each with the offset of the argument's word in the request, `called` or, where the result is a text, `text` or `optionalText`, and then
+the check of the result: the word is in the program's own memory by then, and the range of its declared type is asked of it as of any
+number from outside (`rangeCheck`, `floatInside`), a miss being `outOfRange`. A NaN and an infinity pass only where the declared type
+is all of `CFloat` or `CDouble`. A `bool` is false where its byte is 0. A text is a `String` of the bytes C gave, whether or not they
+are UTF-8.
 
 `open` starts the worker, has it load the libraries of the type's clause in their order, and has it look up the type's C functions
 that the program can reach. Which those are is the link's to say. The code of a C function carries a row, `ForeignFunctionRow`, in
@@ -6118,6 +6119,27 @@ there first. A frame of more than a page touches each of its pages in order.
 The runtime's part is in two files: `runtime/foreign.maxon` has the request, the reading of the reply and the worker's loop, and
 `runtime/windows_foreign.maxon` what Windows does for them: the start and the end of the worker, the wake and the wait on each side, and the
 load of a library and the look up of a function.
+
+A request is a head and an **area**, both in the section that the two processes share (the `foreign` rows of `abi.tsv`, whose
+`foreignLayoutVersion` the worker compares at its start). The program lays the area out as C is to find it, and the worker knows no
+types. First come the argument words, then the **list of places**, then the **blocks**, each at a multiple of 16 bytes and padded to 8:
+what an argument points at. A word that points at a block holds the block's offset in the area, and the list has the offset of each
+such word, which may be an argument or an aligned word within a block. `begin` says how many argument words there are and the most
+places that the call can have, `foreignBlockMade` makes a block of a number of bytes, whose offset `foreignBlock` then gives, and
+`foreignPlace` adds a place to the list; `foreignLent` is these three for a text. The worker takes the counts, the end of the area and
+each place from the section, holds each to the area and ends itself where one is past it, makes an address of each word that a place
+names, and copies the argument words to its own memory before it calls C.
+
+Every request, of a load, a look up, a call or the close, has a **number** that the program counts up for each worker and never uses
+again. The worker keeps it in its own memory before it runs any code of a library, and writes it into the reply last. The program
+accepts a reply with the number that it waits for and no other: a library can signal by itself that the worker has answered while its
+function still runs, and that function's own answer, which then comes during the next call, has the earlier number and ends the worker
+with `crashed`, as any malformed reply does. The worker refuses a wake that brings no new number, so C is never called twice for one
+request.
+
+The reader of a reply (`foreignReplyRead`) reads each word once and looks for nothing at an offset that the reply gives: the text that
+C returned lies where the area ended, which the program has in its own record of the call, and only its length is the reply's, held to
+the section.
 
 The worker is told a library by the name that the clause has and passes it to `LoadLibraryExW` with no flag, so Windows looks where it does
 for any program: the program's directory, the system's directories, the current directory, and `PATH`. The worker is started by the

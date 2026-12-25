@@ -1,0 +1,102 @@
+// A foreign library's worker holds what a request says of itself to the request's area before it writes there: a place that is no aligned
+// word of the area, one whose word is no offset of the area, and a list of places or a count of arguments that the area is too short for
+// end the worker with the code of a start that was refused, and C is not called. So does a wake with no new request, which would have it call C a
+// second time. What a library did may have changed a request after the program wrote it, as each case here does by hand.
+// Windows alone has the worker.
+// with: runtime/foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// expect-stderr: maxon: a foreign library's worker met a request that the program does not make
+//> as the program wrote it: 5
+//> a place that is not aligned: exited 127
+//> a place at the end of the area: exited 127
+//> a place far past the section: exited 127
+//> a place that is named twice: exited 127
+//> a word that points past the end: exited 127
+//> a word that points at the end: 0
+//> more places than the area has words: exited 127
+//> places that wrap the count round: exited 127
+//> more arguments than the area has words: exited 127
+//> an area that is longer than the section: exited 127
+//> a wake after the call that it asked for: exited 127
+
+#if os(Windows)
+	let strlenIndex = 0 as Count
+
+	let absIndex = 0 as Count
+
+	// Where the area of the call has the list of its two places, one of which it uses, and where the area ends, five letters and their end
+	// after the list.
+	let listAt = 8 as Count
+
+	let textAt = 32 as Count
+
+	let endAt = 40 as Count
+
+	let endBoundMs = 20000 as Count
+
+	// Change is what a case changes of the request, after the program wrote it and before the worker reads it.
+	union Change
+		nothing
+		// The program names the place of the argument once more.
+		twice
+		// A word of the area.
+		word(at Count, value Count)
+		// A word of the program's record of the request, from which the head of the request is made.
+		head(at Count, value Count)
+	end 'Change'
+
+	function lengthAfter(change Change) returns String
+		let worker = workerOf("ucrtbase.dll")
+		known(worker, index: strlenIndex, name: "strlen", words: 1)
+		done(worker, status: foreignBegin(worker, arguments: 1, places: 2), step: "the begin of strlen")
+		done(worker, status: foreignText(worker, at: argumentAt(0), text: "maxon"), step: "the text of strlen")
+		if foreignBlock(worker) != textAt or __Raw.loadWord(worker, offset: foreignRequestEnd) != endAt then panic("the area is laid out as the test does not know it")
+		match change 'change'
+			nothing then break 'change'
+			twice then foreignPlace(worker, at: argumentAt(0))
+			word(at, value) then __Raw.storeWord(foreignArea(__Raw.loadWord(worker, offset: foreignView)), offset: at, value: value)
+			head(at, value) then __Raw.storeWord(worker, offset: at, value: value)
+		end 'change'
+		let status = foreignCall(worker, index: strlenIndex, givesText: 0)
+		let given = "{foreignResult(worker)}" if status == foreignOk else endingName(worker, status: status)
+		foreignClose(worker)
+		return given
+	end 'lengthAfter'
+
+	// wokenAgain wakes the worker after a call with no place, which it could do again as it lies there.
+	function wokenAgain() returns String
+		let worker = workerOf("ucrtbase.dll")
+		known(worker, index: absIndex, name: "abs", words: 1)
+		done(worker, status: callOfWords(worker, index: absIndex, words: 1), step: "abs")
+		foreignWoken(worker)
+		if not foreignEndAwaited(worker, millis: endBoundMs) then panic("the worker did the request again")
+		let ending = endingName(worker, status: callOfWords(worker, index: absIndex, words: 1))
+		foreignClose(worker)
+		return ending
+	end 'wokenAgain'
+
+	function harness() returns ExitCode
+		let most = 0xFFFFFFFFFFFFFFFF as Count
+		print("as the program wrote it: {lengthAfter(Change.nothing)}\n")
+		print("a place that is not aligned: {lengthAfter(Change.word(listAt, value: 4))}\n")
+		print("a place at the end of the area: {lengthAfter(Change.word(listAt, value: endAt))}\n")
+		print("a place far past the section: {lengthAfter(Change.word(listAt, value: most - 7))}\n")
+		print("a place that is named twice: {lengthAfter(Change.twice)}\n")
+		print("a word that points past the end: {lengthAfter(Change.word(0, value: endAt + 1))}\n")
+		print("a word that points at the end: {lengthAfter(Change.word(0, value: endAt))}\n")
+		print("more places than the area has words: {lengthAfter(Change.head(foreignRequestPlaces, value: 5))}\n")
+		print("places that wrap the count round: {lengthAfter(Change.head(foreignRequestPlaces, value: most))}\n")
+		print("more arguments than the area has words: {lengthAfter(Change.head(foreignRequestArguments, value: 6))}\n")
+		print("an area that is longer than the section: {lengthAfter(Change.head(foreignRequestEnd, value: most - 7))}\n")
+		print("a wake after the call that it asked for: {wokenAgain()}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'
