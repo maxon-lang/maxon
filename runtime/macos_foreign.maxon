@@ -7,10 +7,8 @@
 // serveForeign once the main thread has its context, on the stack that the process started with (backend/entry_macos.maxon).
 
 #if os(macOS)
-	// The program's kqueue for the worker, plus one, or 0 for none, and whether it has told of the worker's end, which it tells once.
-	let foreignQueue = 24 as Count
-
-	let foreignEndHeard = 32 as Count
+	// The program's kqueue for the worker, plus one, or 0 for none: it is closed once it has told of the worker's end, which it tells once.
+	let foreignQueue = 32 as Count
 
 	// foreignImageReplaced says that the program's file is not the one that it runs, by the path that the file had, and gives the errno.
 	function foreignImageReplaced(worker Count, path Count, length Count) returns Count
@@ -175,7 +173,7 @@
 		if failed(heard) then return foreignStepRefused(worker, call: "kevent", result: heard)
 		let watched = changeExit(queue, pid: wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitChildOffset), flags: macosEvAdd, key: 0)
 		if noSuchProcess(watched) 'ended'
-			__Raw.storeWord(worker, offset: foreignEndHeard, value: set)
+			foreignQueueClosed(worker)
 			return 0
 		end 'ended'
 		return foreignStepRefused(worker, call: "kevent", result: watched) if failed(watched) else 0
@@ -191,7 +189,9 @@
 
 	// foreignQueueClosed gives back the kqueue that a record holds.
 	function foreignQueueClosed(worker Count)
-		if wordAt(worker, offset: foreignQueue) != 0 then closeFd(foreignQueueFd(worker))
+		if wordAt(worker, offset: foreignQueue) == 0 then return
+		closeFd(foreignQueueFd(worker))
+		__Raw.storeWord(worker, offset: foreignQueue, value: 0)
 	end 'foreignQueueClosed'
 
 	// foreignBacked has nothing to give: macOS gives a page of a shared object its storage as it is touched, and refuses none early.
@@ -227,29 +227,29 @@
 	// worker's end of the socket and go on, and a process that C forked may hold that end after the worker. The kqueue is asked before the
 	// socket, so that a byte that the worker sent before it ended is found.
 	function foreignPolled(worker Count, socket Count, deadline Count) returns ForeignWait
-		let queue = foreignQueueFd(worker)
 		let events = __Raw.frameBuffer(foreignEventsBytes)
 		let time = __Raw.frameBuffer(timespecBytes)
-		if socket == noFd then foreignSocketUnheard(queue, socket: wordAt(worker, offset: foreignSocket))
+		if socket == noFd then foreignSocketUnheard(worker, socket: wordAt(worker, offset: foreignSocket))
 		var replies = socket
 		while true 'wait'
-			let seen = wordAt(worker, offset: foreignEndHeard) != unset
-			let bounded = seen or deadline != eventNoDeadline
-			if bounded then foreignTimeLeft(time, deadline: 0 if seen else deadline)
-			enterBlocking()
-			let got = keventTake(queue, events: events, slots: foreignEventSlots, timeout: time if bounded else noTimeout)
-			exitBlocking()
-			if failed(got) and not waitEndedEarly(got) then return ForeignWait.failed
-			if not failed(got) then foreignEventsHeard(worker, events: events, count: got)
+			if wordAt(worker, offset: foreignQueue) != 0 'running'
+				let bounded = deadline != eventNoDeadline
+				if bounded then foreignTimeLeft(time, deadline: deadline)
+				enterBlocking()
+				let got = keventTake(foreignQueueFd(worker), events: events, slots: foreignEventSlots, timeout: time if bounded else noTimeout)
+				exitBlocking()
+				if failed(got) and not waitEndedEarly(got) then return ForeignWait.failed
+				if not failed(got) and foreignEndTold(events, count: got) then foreignQueueClosed(worker)
+			end 'running'
 			if replies != noFd 'woken'
 				let taken = foreignWakesTaken(replies, waits: false)
 				if not failed(taken) and taken != 0 then return ForeignWait.replied
 				if taken == 0 or errnoOf(taken) != eagain 'closed'
-					foreignSocketUnheard(queue, socket: replies)
+					foreignSocketUnheard(worker, socket: replies)
 					replies = noFd
 				end 'closed'
 			end 'woken'
-			if wordAt(worker, offset: foreignEndHeard) != unset then return ForeignWait.ended
+			if wordAt(worker, offset: foreignQueue) == 0 then return ForeignWait.ended
 			if deadline != eventNoDeadline and monotonicNanos() >= deadline then return ForeignWait.failed
 		end 'wait'
 	end 'foreignPolled'
@@ -259,20 +259,28 @@
 
 	let foreignEventsBytes = foreignEventSlots * macosKeventBytes
 
-	// foreignEventsHeard keeps that the worker has ended where one of the events says so.
-	function foreignEventsHeard(worker Count, events Count, count Count)
+	// foreignEndTold is whether one of the events says that the worker has ended.
+	function foreignEndTold(events Count, count Count) returns bool
 		for at in 0 upto count 'events'
 			let event = fieldAt(events, offset: entriesBytes(at, each: macosKeventBytes))
-			if __Raw.loadWord16(event, offset: macosKeventFilterOffset) == macosEvfiltProc then __Raw.storeWord(worker, offset: foreignEndHeard, value: set)
+			if __Raw.loadWord16(event, offset: macosKeventFilterOffset) == macosEvfiltProc then return true
 		end 'events'
-	end 'foreignEventsHeard'
+		return false
+	end 'foreignEndTold'
 
 	// foreignSocketUnheard has the kqueue tell no more of a socket, which would else be readable for good once its other end is closed. The
 	// kqueue may have been told so before.
-	function foreignSocketUnheard(queue Count, socket Count)
-		let result = foreignSocketListened(queue, socket: socket, flags: macosEvDelete)
+	function foreignSocketUnheard(worker Count, socket Count)
+		if wordAt(worker, offset: foreignQueue) == 0 then return
+		let result = foreignSocketListened(foreignQueueFd(worker), socket: socket, flags: macosEvDelete)
 		if failed(result) and errnoOf(result) != macosEnoent then panic("the kqueue of a foreign library's worker did not let its socket go")
 	end 'foreignSocketUnheard'
+
+	// foreignGroup is the group of a run's worker, its anchor's. A library that makes the worker another's leader leaves one that no process
+	// is in once the worker has ended.
+	function foreignGroup(run Count) returns Count
+		return runGroup(run)
+	end 'foreignGroup'
 
 	// foreignKilled kills the worker. Its id is its own while no wait has reaped it.
 	function foreignKilled(wait Count)

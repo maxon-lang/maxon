@@ -1,0 +1,37 @@
+// The terminal goes on naming the group of a run that has ended, whose anchor may not be reaped yet. A signal to a group of processes that have
+// ended alone is refused as one to a group of another user's is: the first is gone, and the terminal may be taken from it, the second is not.
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// deadline-ms: 60000
+// model-gap: files
+//> this program's own: refused false, gone false
+//> one whose only process has ended and is not waited for: refused true, gone true
+//> another user's: refused true, gone false
+
+// Each script asks this program, "$0", of a group.
+let ownScript = "exec \"$0\" $(ps -o pgid= -p $$)"
+
+let endedScript = "exec perl -MPOSIX -e '$p = fork; if (!$p) \{ setpgrp(0, 0); POSIX::_exit(0) \} select(undef, undef, undef, 0.001) until !kill(0, -$p) && $! == EPERM; system($ARGV[0], $p)' \"$0\""
+
+let othersScript = "exec \"$0\" $(ps -axo pgid=,user= | awk '$2 == \"root\" && $1 > 1 \{ print $1; exit \}')"
+
+let askMs = 30000 as Count
+
+function main() returns ExitCode
+	if not streq(ownArgument(1), right: "") then return asked(decimalOf(ownArgument(1)))
+	print("this program's own: {saidOf(ownScript)}")
+	print("one whose only process has ended and is not waited for: {saidOf(endedScript)}")
+	print("another user's: {saidOf(othersScript)}")
+	return 0
+end 'main'
+
+function asked(group Count) returns ExitCode
+	let signalled = signalGroup(group, signal: noSignal)
+	print("refused {failed(signalled) and errnoOf(signalled) == eperm}, gone {groupGone(group)}\n")
+	return 0
+end 'asked'
+
+function saidOf(script String) returns String
+	return runOutput(scriptRun(script, port: "", output: spawnOutputCollect), ms: askMs)
+end 'saidOf'

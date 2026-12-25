@@ -1,0 +1,88 @@
+// A foreign library that puts the worker's own group in front of the terminal, as a shell with jobs does, has it for as long as the worker
+// lives. The program has it back once the worker has ended, by itself in a call or by the close: its next read of the terminal would else
+// stop it. It takes the terminal from no other group that has a process, and takes none that it did not have as it opened the library: a shell may
+// have given it to another job since.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/terminals
+// unsupported-targets: x64-windows, wasm32-wasi
+// deadline-ms: 60000
+// model-gap: files
+//> in front at the open: true
+//> the library's group in front: true, closed: true
+//> the worker ends in a call: exited 3, before the close: true, after it: true
+//> a process that the library leaves takes the terminal again and again: true, and the close ends it and has the terminal back: true
+//> another library's group in front at a close: false, as that one is closed: true
+//> behind at the open: false, and after the close: false
+//> once the one that took it first is closed: true
+
+let atTerminalMode = "at-terminal"
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: atTerminalMode) then return atTerminal()
+	print(terminalOutput(atTerminalMode))
+	return 0
+end 'main'
+
+function atTerminal() returns ExitCode
+	terminalMade()
+	print("in front at the open: {inFront()}\n")
+	let first = tookTerminal(clibrary())
+	print("the library's group in front: {not inFront()}, ")
+	foreignClose(first)
+	print("closed: {inFront()}\n")
+	let ends = tookTerminal(clibrary())
+	let status = calledOf(ends, name: "_exit", words: 1, first: 3)
+	print("the worker ends in a call: {endingName(ends, status: status)}, before the close: {inFront()}, ")
+	foreignClose(ends)
+	print("after it: {inFront()}\n")
+	let leaves = clibrary()
+	if shellOf(leaves, command: "perl -MPOSIX -e '{leavesWorker}{takesAgain}' &") != 0 then panic("the shell of the test failed")
+	let taken = lookedUntil(__Raw.codeAddress("isBehind"), subject: 0, deadline: boundAfter(monotonicNanos(), ms: memberWithinMs), greenThread: true)
+	print("a process that the library leaves takes the terminal again and again: {taken}, ")
+	foreignClose(leaves)
+	print("and the close ends it and has the terminal back: {inFront()}\n")
+	let idle = clibrary()
+	let holds = tookTerminal(clibrary())
+	foreignClose(idle)
+	print("another library's group in front at a close: {inFront()}, ")
+	foreignClose(holds)
+	print("as that one is closed: {inFront()}\n")
+	let took = tookTerminal(clibrary())
+	print("behind at the open: {inFront()}, ")
+	foreignClose(tookTerminal(clibrary()))
+	print("and after the close: {inFront()}\n")
+	foreignClose(took)
+	print("once the one that took it first is closed: {inFront()}\n")
+	return 0
+end 'atTerminal'
+
+// A process that puts its own group in front again and again, for as long as it runs. On Linux it leads that group; on macOS, where the end of a
+// run takes the members of the run's group, it stays in that.
+#if os(Linux)
+	let leavesWorker = "setpgrp(0, 0); "
+#else
+	let leavesWorker = ""
+#endif
+
+let takesAgain = "$SIG\{TTOU\} = \"IGNORE\"; open(T, \"+<\", \"/dev/tty\"); tcsetpgrp(fileno(T), getpgrp()) while 1"
+
+function isBehind(subject Count) returns Count
+	return unset if inFront() else set
+end 'isBehind'
+
+// tookTerminal gives a worker whose library has put the worker's group in front: on Linux one that it makes the worker the leader of, by the
+// terminal that is the worker's input, and on macOS the one of the worker's run, by its output.
+function tookTerminal(worker Count) returns Count
+	#if os(Linux)
+		_ = resultOf(worker, name: "signal", words: 2, first: linuxSigttou, second: signalIgnore)
+		if (resultOf(worker, name: "setpgid", words: 2) and lowHalfMask) != 0 then panic("the worker leads no group")
+		let terminal = inputStream as Count
+	#else
+		let terminal = 1 as Count
+	#endif
+	let group = resultOf(worker, name: "getpgrp", words: 0) and lowHalfMask
+	if (resultOf(worker, name: "tcsetpgrp", words: 2, first: terminal, second: group) and lowHalfMask) != 0 then panic("the library did not put its group in front")
+	return worker
+end 'tookTerminal'

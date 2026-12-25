@@ -1,0 +1,99 @@
+// The terminal of a session on Linux and macOS, and how this process takes it back from a group that it started: the group of a run that was
+// lent it (macos_terminal.maxon), or one that a foreign library put in front (posix_foreign.maxon).
+
+#if os(Linux) or os(macOS)
+	// noHome is the group of a process that has no terminal to have back.
+	let noHome = 0 as Count
+
+	// The terminal is opened without waiting for a carrier, which a terminal whose other side has gone never has.
+	let controllingTerminalFlags = (openReadWrite or openReadOnly or openNonblock) as Count
+
+	function openControllingTerminal() returns Count
+		return openPath(controllingTerminalPath, flags: controllingTerminalFlags, mode: 0)
+	end 'openControllingTerminal'
+
+	// ownGroup is the group of this process.
+	function ownGroup() returns Count
+		#if os(Linux)
+			return __Raw.syscall1(linuxSysGetpgid, arg1: 0)
+		#else
+			var group = noHome
+			return group if groupOf(osProcessId(), groupAddress: __Raw.addressOf(group)) else noHome
+		#endif
+	end 'ownGroup'
+
+	// groupInFront is the group that has a terminal in front, or -errno: a terminal that is not this process's controlling one has none for
+	// it. A 0 is no group: on macOS every process of the last one has gone, and on Linux the group is of a pid namespace above.
+	function groupInFront(terminal Count) returns Count
+		#if os(Linux)
+			var group = 0 as Count
+			let asked = __Raw.syscall3(linuxSysIoctl, arg1: terminal, arg2: linuxTiocgpgrp, arg3: __Raw.addressOf(group))
+			return asked if failed(asked) else group
+		#else
+			return checkedInt(__Raw.callImport1("tcgetpgrp", arg1: terminal))
+		#endif
+	end 'groupInFront'
+
+	// bringToFront puts a group in front of a terminal, and says whether the system did: a group that has no process left is refused, and
+	// one of another session. A caller that is not in front itself ignores SIGTTOU or blocks it, or the system stops its group.
+	function bringToFront(terminal Count, group Count) returns bool
+		#if os(Linux)
+			var front = group
+			return not failed(__Raw.syscall3(linuxSysIoctl, arg1: terminal, arg2: linuxTiocspgrp, arg3: __Raw.addressOf(front)))
+		#else
+			return not failed(checkedInt(__Raw.callImport2("tcsetpgrp", arg1: terminal, arg2: group)))
+		#endif
+	end 'bringToFront'
+
+	// groupGone is whether what groupInFront gave has no process left: the terminal goes on naming a group whose every process has ended.
+	// On Linux one that has ended counts until it is waited for. On macOS it does not, nor does an anchor: kill refuses a group of such
+	// alone with EPERM, as it does one that this user may not signal, so the listing tells the two apart.
+	function groupGone(front Count) returns bool
+		if failed(front) then return false
+		if not isSignalledGroup(front) 'none'
+			#if os(Linux)
+				return false
+			#else
+				return true
+			#endif
+		end 'none'
+		let asked = signalGroup(front, signal: noSignal)
+		#if os(macOS)
+			var live = 0 as Count
+			if failed(asked) and errnoOf(asked) == eperm then return groupLiveOthers(front, except: noneExcepted, countAddress: __Raw.addressOf(live)) and live == 0
+		#endif
+		return noSuchProcess(asked)
+	end 'groupGone'
+
+	// homeInFront is this process's group where it has its terminal in front, or noHome.
+	function homeInFront() returns Count
+		let terminal = openControllingTerminal()
+		if failed(terminal) then return noHome
+		let own = ownGroup()
+		let front = groupInFront(terminal)
+		closeFd(terminal)
+		return own if front == own else noHome
+	end 'homeInFront'
+
+	// terminalTaken puts the home, the group of this process, in front of its terminal where a group left it (tookLeft).
+	function terminalTaken(group Count, home Count)
+		if home == noHome then return
+		let terminal = openControllingTerminal()
+		if failed(terminal) then return
+		tookLeft(terminal, group: group, home: home)
+		closeFd(terminal)
+	end 'terminalTaken'
+
+	// tookLeft puts the home in front of a terminal where a group that has given the terminal up, or has ended, still is, or one that no
+	// process is left of, and leaves it with any other. SIGTTOU is blocked meanwhile, for a process that is not in front, on this
+	// thread alone: ignored by the process, it would be so in a child that another thread starts. The green thread stays on the thread, since
+	// the runtime's own code is never preempted.
+	function tookLeft(terminal Count, group Count, home Count)
+		let front = groupInFront(terminal)
+		if home == noHome or (front != group and not groupGone(front)) then return
+		let mask = signalsBlocked()
+		if not changeSignalMask(signalMaskAdds, set: signalSetBit(writeBehindSignal)) then return
+		_ = bringToFront(terminal, group: home)
+		_ = changeSignalMask(signalMaskBecomes, set: mask)
+	end 'tookLeft'
+#endif

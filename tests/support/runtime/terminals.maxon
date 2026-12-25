@@ -1,0 +1,66 @@
+// A terminal for a test of the runtime on Linux and macOS: this program run again as the leader of the foreground group of a terminal of its
+// own. A test that names this file names runtime/runs and runtime/members too.
+// with: runtime/members
+// with: runtime/runs
+
+#if os(Linux) or os(macOS)
+	let terminalRunMs = 30000 as Count
+
+	// terminalOutput is what this program prints that is run again in a mode, its first argument, in front of a terminal of its own once it has
+	// called terminalMade.
+	export function terminalOutput(mode String) returns String
+		let argv = bytesWithOwnBox()
+		var words = 2 as Count
+		#if os(macOS)
+			for text in ["/usr/bin/script", "-q", "/dev/null"] 'words'
+				token(argv, text: text)
+			end 'words'
+			words = 5
+		#endif
+		token(argv, text: ownPath())
+		token(argv, text: mode)
+		let shown = runOutput(runStarted(argv, argc: words, output: spawnOutputCollect, flags: 0), ms: terminalRunMs)
+		return shown.replace(endOfInputEcho, with: "").replace("\r", with: "")
+	end 'terminalOutput'
+
+	// What the terminal shows of the end of the input that `script` types there, at whatever point it comes: the key and two backspaces.
+	let endOfInputEcho = "^D\x08\x08"
+
+	// inFront is whether this program's group has its terminal, its standard input, in front.
+	export function inFront() returns bool
+		return groupInFront(inputStream as Count) == ownGroup()
+	end 'inFront'
+#endif
+
+#if os(macOS)
+	// The system's `script` has made the terminal.
+	export function terminalMade()
+	end 'terminalMade'
+#endif
+
+#if os(Linux)
+	// The requests of ioctl that unlock the other side of a new terminal (TIOCSPTLCK) and that give its number (TIOCGPTN).
+	let unlockTerminal = 0x40045431 as Count
+
+	let terminalNumber = 0x80045430 as Count
+
+	// terminalMade leads a new session, whose terminal is its standard input: the first that the leader of a session opens is the session's, with
+	// the leader's group in front.
+	export function terminalMade()
+		if failed(__Raw.syscall0(linuxSysSetsid)) then panic("the test leads no session")
+		let master = terminalSide("/dev/ptmx")
+		var word = 0 as Count
+		if failed(__Raw.syscall3(linuxSysIoctl, arg1: master, arg2: unlockTerminal, arg3: __Raw.addressOf(word))) then panic("the test's terminal stays locked")
+		if failed(__Raw.syscall3(linuxSysIoctl, arg1: master, arg2: terminalNumber, arg3: __Raw.addressOf(word))) then panic("the test's terminal has no number")
+		closeFd(inputStream as Count)
+		if terminalSide("/dev/pts/{word}") != (inputStream as Count) then panic("the terminal is not the standard input")
+	end 'terminalMade'
+
+	function terminalSide(path String) returns Count
+		let cPath = cStringOf(path)
+		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: linuxOpenReadWrite, arg4: 0)
+		freeUncounted(cPath)
+		if failed(fd) then panic("{path} was not opened: {errnoOf(fd)}")
+		return fd
+	end 'terminalSide'
+#endif

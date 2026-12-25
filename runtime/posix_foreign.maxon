@@ -4,7 +4,8 @@
 //
 // What is the system's own is in the file of the system (linux_foreign.maxon and macos_foreign.maxon), which defines, besides what
 // foreign.maxon asks of it:
-//   - in the program: foreignImageLost, foreignStartedAs, foreignPolled, foreignKilled and foreignProcessLimits;
+//   - in the program: foreignImageLost, foreignStartedAs, foreignPolled, foreignKilled,
+//     foreignGroup and foreignProcessLimits;
 //   - in the worker: loaderReason and servedSection, and foreignThread for callbacks;
 //   - in both: foreignSized, foreignSectionMapped, foreignByteSent and foreignBytesReceived, and foreignTicks, in nanoseconds, for callbacks.
 
@@ -14,6 +15,9 @@
 	let foreignSocket = 8 as Count
 
 	let foreignRun = 16 as Count
+
+	// The program's group where it had its terminal in front as it started the worker, or noHome.
+	let foreignHome = 24 as Count
 
 	let foreignForcedMillis = 5000 as Count
 
@@ -34,6 +38,7 @@
 	// reason said. The program is started again by the path that its file has now: a file that was replaced since the program started
 	// is another program, and is refused, where Go's os.Executable gives the old path with " (deleted)" cut off.
 	function foreignStarted(worker Count) returns Count
+		__Raw.storeWord(worker, offset: foreignHome, value: homeInFront())
 		let room = allocUncounted(imagePathRoomBytes)
 		let stat = newStat()
 		var length as Count
@@ -213,13 +218,28 @@
 
 	// foreignWakeAwaited waits for a wake of the worker's or its end, the wake first where both have come.
 	function foreignWakeAwaited(worker Count) returns ForeignWait
-		return foreignPolled(worker, socket: wordAt(worker, offset: foreignSocket), deadline: eventNoDeadline)
+		return foreignWaited(worker, socket: wordAt(worker, offset: foreignSocket), deadline: eventNoDeadline)
 	end 'foreignWakeAwaited'
 
 	// foreignEndAwaited waits for the end of the worker for a time, and says whether it has ended.
 	function foreignEndAwaited(worker Count, millis Count) returns bool
-		return foreignPolled(worker, socket: noFd, deadline: boundAfter(monotonicNanos(), ms: millis)) == ForeignWait.ended
+		return foreignWaited(worker, socket: noFd, deadline: boundAfter(monotonicNanos(), ms: millis)) == ForeignWait.ended
 	end 'foreignEndAwaited'
+
+	// foreignWaited is foreignPolled, and has the terminal back from a worker that has ended before the program goes on, whose next read of
+	// it would else stop it.
+	function foreignWaited(worker Count, socket Count, deadline Count) returns ForeignWait
+		let wait = foreignPolled(worker, socket: socket, deadline: deadline)
+		if wait == ForeignWait.ended then foreignTerminalBack(worker)
+		return wait
+	end 'foreignWaited'
+
+	// foreignTerminalBack puts the program in front of its terminal again where a library left the worker's group there, or one that no
+	// process is left of. A program that was not in front as it opened the library takes nothing, and none takes what a shell has put in
+	// front since. The run still holds the worker's id, which no other group has.
+	function foreignTerminalBack(worker Count)
+		terminalTaken(foreignGroup(wordAt(worker, offset: foreignRun)), home: wordAt(worker, offset: foreignHome))
+	end 'foreignTerminalBack'
 
 	// foreignEndedByForce kills the worker and waits until it has ended, as Go's Process.Kill and Wait
 	// do. The wait has a bound, since a system call that the worker is in can hold up its end.
@@ -241,6 +261,8 @@
 			let wait = waitOf(run)
 			_ = endTree(wait, names: false)
 			_ = treeEnded(wait)
+			// A process that the worker left may have been in front.
+			foreignTerminalBack(worker)
 			finishRun(run)
 			freeStreams(run)
 			freeUncounted(run)

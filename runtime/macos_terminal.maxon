@@ -51,13 +51,7 @@
 
 	let noBroker = 0 as Count
 
-	// noHome is the home of a broker whose starter had ended before it looked, which has no terminal then either.
-	let noHome = 0 as Count
-
 	let noStop = 0 as Count
-
-	// The terminal is opened without waiting for a carrier, which a terminal whose other side has gone never has.
-	let controllingTerminalFlags = (openReadWrite or openReadOnly or macosOpenNonblock) as Count
 
 	// The end of a run's channel that its anchor answers on, an answer's one byte, and how many anchors a climb from a group passes at most.
 	let anchorAnswerBytes = 1 as Count
@@ -86,31 +80,6 @@
 		unsettled
 		elsewhere
 	end 'TerminalPlace'
-
-	// groupInFront is the group that has a terminal in front, 0 where every process of the last one has gone, or -errno: a terminal that is
-	// not this process's controlling one has none for it.
-	function groupInFront(terminal Count) returns Count
-		return checkedInt(__Raw.callImport1("tcgetpgrp", arg1: terminal))
-	end 'groupInFront'
-
-	// bringToFront puts a group in front of a terminal, and says whether the system did: a group that has no process left is refused, and
-	// one of another session. A caller that is not in front itself ignores SIGTTOU or blocks it, or the system stops its group.
-	function bringToFront(terminal Count, group Count) returns bool
-		return not failed(checkedInt(__Raw.callImport2("tcsetpgrp", arg1: terminal, arg2: group)))
-	end 'bringToFront'
-
-	function openControllingTerminal() returns Count
-		return openPath(controllingTerminalPath, flags: controllingTerminalFlags, mode: 0)
-	end 'openControllingTerminal'
-
-	// groupGone is whether what groupInFront gave has no live member: the terminal goes on naming a group whose every process has ended
-	// until the last of them is waited for, and names none after.
-	function groupGone(front Count) returns bool
-		if failed(front) then return false
-		if not isSignalledGroup(front) then return true
-		let sent = signalGroup(front, signal: noSignal)
-		return failed(sent) and errnoOf(sent) == macosEsrch
-	end 'groupGone'
 
 	// brokerOpened makes the broker of the anchor of a run whose child has its starter's terminal, and lends the terminal to the run's group
 	// where the starter's has it, before the child is there to read it. The starter waits for this (anchorHeard). A starter that has ended,
@@ -434,36 +403,13 @@
 			let channel = __Raw.wrappingSub(held, right: 1)
 			_ = shutdownWriteCall(channel)
 			anchorHeard(channel, anchor: runGroup(run))
-			terminalTaken(runGroup(run))
+			terminalTaken(runGroup(run), home: ownGroup())
 			lendOver(channel)
 			closeFd(channel)
 			__Raw.storeRelease(run, offset: runTerminalOffset, value: noTerminalLent)
 		end 'lent'
 		mutexUnlock(wait, offset: waitLookLockOffset)
 	end 'terminalReturned'
-
-	// terminalTaken puts this process's group in front of its terminal where a run left it (tookLeft).
-	function terminalTaken(group Count)
-		let terminal = openControllingTerminal()
-		if failed(terminal) then return
-		var own = noHome
-		if groupOf(osProcessId(), groupAddress: __Raw.addressOf(own)) then tookLeft(terminal, group: group, home: own)
-		closeFd(terminal)
-	end 'terminalTaken'
-
-	// tookLeft puts the home in front of a terminal where a run's group, whose anchor has ended or given the terminal up, still is, or one
-	// that no process is left of, and leaves it with any other. SIGTTOU is blocked meanwhile, for a process that is not in front, on this
-	// thread alone: ignored by the process, it would be so in a child that another thread starts. The green thread stays on the thread, since
-	// the runtime's own code is never preempted.
-	function tookLeft(terminal Count, group Count, home Count)
-		let front = groupInFront(terminal)
-		if home == noHome or (front != group and not groupGone(front)) then return
-		var blocked = signalSetBit(macosSigttou)
-		var mask = 0 as Count
-		_ = __Raw.callImport3("pthread_sigmask", arg1: macosSigBlock, arg2: __Raw.addressOf(blocked), arg3: __Raw.addressOf(mask))
-		_ = bringToFront(terminal, group: home)
-		_ = __Raw.callImport3("pthread_sigmask", arg1: macosSigSetMask, arg2: __Raw.addressOf(mask), arg3: noOldMask)
-	end 'tookLeft'
 
 	// A lend is this process's record of a run that has a broker, on a list that only grows. It is made under the trees' lock and read with
 	// none, since the end of the program reads it wherever it stopped the other threads (lendsEnded): the next lend, the run's end of its
@@ -495,8 +441,7 @@
 	// begun, or the end sees its lend, each writing its own word before it reads the other's.
 	function lendNoted(channel Count) returns Count
 		let record = treesRecord()
-		var home = noHome
-		if not groupOf(osProcessId(), groupAddress: __Raw.addressOf(home)) then home = noHome
+		let home = ownGroup()
 		lock(record, offset: treesLockOffset)
 		var lend = lendHolding(record, held: lendFree)
 		if lend == noLend 'grown'
