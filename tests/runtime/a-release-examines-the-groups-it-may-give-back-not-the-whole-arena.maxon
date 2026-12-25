@@ -1,6 +1,6 @@
 // A release examines the groups of pages it may give back, not every group of its arena. On a page heap of its own, ten
-// freed runs of 40 pages, apart by live runs, are the only committed free pages; fifty runs of 60 pages, longer than any of
-// them, each commit pages above them that the heap never held, so each gives back as many freed pages at once, from the
+// freed runs of 42 pages, apart by live runs, are the only committed free pages, and each begins and ends a page into a group
+// that it shares with a live run; fifty runs of 64 pages, longer than any of them, each commit pages above them that the heap never held, so each gives back as many freed pages at once, from the
 // highest down. A walk from the arena's top would examine thousands of groups for each run; the freed runs are 200 groups.
 // Two scavenges then give back the rest: the first none, every freed page being recent, the second all but the pages that
 // share a group with a live run. What each step leaves committed pins which pages the releases chose.
@@ -10,13 +10,21 @@
 //> second scavenge 56
 //> scavenge visits within twice the freed groups true
 
-let testRunPages = 40 as Count
+let testRunPages = 42 as Count
+
+// The pages of a freed run in groups it shares with no live run.
+let testWholePages = 40 as Count
+
+let testLivePages = 38 as Count
 
 let testRuns = 10 as Count
 
-let testGrownPages = 60 as Count
+let testGrownPages = 64 as Count
 
 let testGrownRuns = 50 as Count
+
+// The largest release group, a system page of 64 KB.
+let testLargestGroup = 8 as Count
 
 function testRun(pages Count, count Count) returns Count
 	return pageAlloc(pages, count: count, zeroFrom: 0, zeroTo: 0)
@@ -28,16 +36,19 @@ end 'testVisits'
 
 function main() returns ExitCode
 	let pages = newArena(noArena, count: 1)
+	// Up to the last page of a group, so that each freed run below shares its first page's group and its last's.
+	let header = headerPages(arenaPages)
+	_ = testRun(pages, count: __Raw.wrappingSub(alignedUp(header, unit: testLargestGroup), right: __Raw.wrappingAdd(header, right: 1)))
 	let freed = alloc(testRuns * wordBytes)
 	for i in 0 upto testRuns 'make'
 		__Raw.storeWord(freed, offset: i * wordBytes, value: testRun(pages, count: testRunPages))
-		_ = testRun(pages, count: testRunPages)
+		_ = testRun(pages, count: testLivePages)
 	end 'make'
 	for i in 0 upto testRuns 'free'
 		pageFree(pages, run: __Raw.loadWord(freed, offset: i * wordBytes), count: testRunPages)
 	end 'free'
 	free(freed)
-	let freedGroups = testRuns * testRunPages / releasePages
+	let freedGroups = testRuns * testWholePages / releasePages
 	for i in 0 upto testGrownRuns 'grow'
 		_ = testRun(pages, count: testGrownPages)
 	end 'grow'

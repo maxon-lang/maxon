@@ -6406,12 +6406,15 @@ nothing.
   its written pages are zeroed, as Go's needzero spares memory fresh from the system. Free pages go back to the system
   by a release pass (Go's scavenger in its simplest form), which gives back the free pages that were free at the pass before too, from the highest down,
   until the committed free pages are a tenth of those in use (Go's `retainExtraPercent`), and by a take that commits new pages
-  while the heap keeps more than that, which gives back as many. Either way the pages go a piece at a time, at most 4 MB, marked
-  given out under the lock and handed to the system with the lock let go (Go's `scavengeOne`), one piece away at a time under
-  the release's lock. The monitor's round decides when
-  a pass is due, at most once a second by the clock it reads for its round anyway, and runs it once the trim before it has ended; a program without the scheduler has no
+  while the heap keeps more than that, which gives back as many and no more, but for the rest of a group. Either way the pages
+  go a piece at a time, at most 4 MB, marked given out under the lock and handed to the system with the lock let go (Go's
+  `scavengeOne`), and a hold of the lock examines no more than a piece of groups. A pass's pieces are taken one at a time under
+  the release's lock; a take's release holds the page heap's lock alone, as Go's `allocSpan` scavenges, so no take waits for
+  another release's system call. The monitor's round decides when
+  a pass is due, at most once a second by the clock it reads for its round anyway, and runs it once the trim before it has ended, for a
+  millisecond a round and at least one hold of the lock, leaving the rest to the next round, which is due at once; a program without the scheduler has no
   monitor, and there a pass is due once 8 MB of pages have been freed since the last, so the run freed last stays committed until the program frees more or
-  scavenges. No path of the page heap reads the
+  scavenges. No take or free of pages reads the
   clock, and no thread holds its lock through a system call that gives memory back. A busy program keeps its free pages and faults none in again; an
   idle one gives them back within two seconds, so an idle service holds no more than it did.
 - **Counting allocations.** The runtime knows the heap boxes that are allocated and not freed in every executable, so the
@@ -8861,7 +8864,7 @@ so the code at `run` must have released and freed what the behaviour holds by th
   records of the scheduler's list into a byte array and takes them out of the log, and `__Builtins.schedRunLogGreenId` is the
   id of the running green thread that its records name. Off, each end of a switch reads one word of the scheduler's record.
 - **The monitor** (Go's sysmon) is a thread of its own that holds no processor and allocates nothing. It wakes every 20 µs
-  to 10 ms, the sleep short again only after it took a processor (Go's sysmon) or left a trim of the heaps' central record under way, and on Windows sleeps on a high-resolution
+  to 10 ms, the sleep short again only after it took a processor (Go's sysmon) or left a trim of the heaps' central record or a release pass under way, and on Windows sleeps on a high-resolution
   waitable timer as Go's does, since `Sleep` counts in the system's 15.6 ms ticks. On Windows its thread runs at
   `THREAD_PRIORITY_HIGHEST`, the level of Go's profileLoop, set while the thread is made suspended, before its first run
   (`startRaisedThread`): only the monitor stops a spinner, and a thread of the normal level waits behind threads that spin

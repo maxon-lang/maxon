@@ -1,5 +1,5 @@
 // A run that commits pages while the page heap keeps more committed free pages than a release pass leaves gives back as many,
-// once the take has let the lock go. On a page heap of its own, two runs of 300 pages are freed apart by live pages, and a thread
+// once the take has let the lock go. On a page heap of its own, two runs of 320 pages are freed apart by live pages, and a thread
 // of the test takes a run of 400, longer than either, so it comes from pages never used. Its release for that growth, which
 // testHoldPieceAway holds with its first piece away, leaves as many committed free pages as there were less those it took.
 // with: runtime/calls
@@ -8,16 +8,19 @@
 // with: runtime/threads
 // with: runtime/watches
 //> the lock is free while a release for growth has a piece away true
-//> committed free pages while it is away 300
-//> committed free pages after it 200
+//> committed free pages while it is away 320
+//> committed free pages after it 240
 // unsupported-targets: wasm32-wasi
 
-let testFreedPages = 300 as Count
+let testFreedPages = 320 as Count
 
 let testGrownPages = 400 as Count
 
 // A live run of this many pages keeps two freed runs apart.
-let testApartPages = 2 as Count
+let testApartPages = 8 as Count
+
+// The largest release group, a system page of 64 KB.
+let testLargestGroup = 8 as Count
 
 // The record the thread shares with main: the page heap and the gate it starts at.
 let sharedPagesOffset = 0 as Count
@@ -35,8 +38,9 @@ function main() returns ExitCode
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	_ = schedPin()
 	let pages = newArena(noArena, count: 1)
-	// The arena's header ends at an odd page, which this takes, so that each run below starts a release group.
-	_ = testRun(pages, count: 1)
+	// The pages from the header's end to a group's start, so that each run below starts one.
+	let header = headerPages(arenaPages)
+	_ = testRun(pages, count: __Raw.wrappingSub(alignedUp(header, unit: testLargestGroup), right: header))
 	let low = testRun(pages, count: testFreedPages)
 	_ = testRun(pages, count: testApartPages)
 	let high = testRun(pages, count: testFreedPages)
@@ -51,7 +55,6 @@ function main() returns ExitCode
 	__Raw.storeRelease(shared, offset: sharedGoOffset, value: set)
 	testStateChanged(scheduler)
 	holdUntil(scheduler, hold: testHoldPieceAway, bits: testPieceAwayHeld, value: testPieceAwayHeld)
-	// Nothing is allocated from the program's page heap until the hold ends: a release there would be held too.
 	let lockFree = tryLock(pages, offset: pagesLockOffset)
 	if lockFree then unlock(pages, offset: pagesLockOffset)
 	let during = __Raw.loadAcquire(pages, offset: pagesRetainedOffset)

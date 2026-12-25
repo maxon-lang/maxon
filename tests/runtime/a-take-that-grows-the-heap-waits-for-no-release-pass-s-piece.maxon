@@ -1,0 +1,101 @@
+// A take that commits pages while the page heap keeps more committed free pages than a pass leaves gives some back with the page
+// heap's lock alone, so it waits for no other release's system call. On a page heap of its own, which is marked monitored so
+// that no free makes a pass, a run of 1024 pages is freed. A thread of the test ages it by one scavenge and gives it back by a
+// second, which testHoldPieceAway holds with its first piece away and the release's lock held. Another thread then takes a
+// longer run, from pages never used, and main waits for it for a bounded time.
+// with: runtime/calls
+// with: runtime/centralstacks
+// with: runtime/heapparties
+// with: runtime/threads
+// with: runtime/watches
+//> the take came back while the pass's piece was away true
+//> the release's lock was held then true
+//> pages away then 512
+//> committed free pages then 104
+// unsupported-targets: wasm32-wasi
+
+let testFreedPages = 1024 as Count
+
+let testGrownPages = 1040 as Count
+
+// The largest release group, a system page of 64 KB.
+let testLargestGroup = 8 as Count
+
+// How long main waits for the take before it says it did not come back.
+let testBoundNanos = 5000000000 as Count
+
+// The record the threads share with main: the page heap, the gate each starts at and the note the taker wakes.
+let sharedPagesOffset = 0 as Count
+
+let sharedScavengeOffset = 8 as Count
+
+let sharedTakeOffset = 16 as Count
+
+let sharedTakenOffset = 24 as Count
+
+let sharedBytes = 32 as Count
+
+function testRun(pages Count, count Count) returns Count
+	return pageAlloc(pages, count: count, zeroFrom: 0, zeroTo: 0)
+end 'testRun'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	let pages = newArena(noArena, count: 1)
+	pagesMonitored(pages)
+	// The pages from the header's end to a group's start, so that the run below starts one.
+	let header = headerPages(arenaPages)
+	_ = testRun(pages, count: __Raw.wrappingSub(alignedUp(header, unit: testLargestGroup), right: header))
+	let freed = testRun(pages, count: testFreedPages)
+	pageFree(pages, run: freed, count: testFreedPages)
+	let shared = alloc(sharedBytes)
+	__Raw.storeWord(shared, offset: sharedPagesOffset, value: pages)
+	holdMonitor(scheduler)
+	let scavenging = startTestThread(scheduler, code: __Raw.codeAddress("scavenger"), argument: shared)
+	let taking = startTestThread(scheduler, code: __Raw.codeAddress("taker"), argument: shared)
+	testHoldsChange(scheduler, clear: testPieceAwayHeld, add: testHoldPieceAway)
+	__Raw.storeRelease(shared, offset: sharedScavengeOffset, value: set)
+	testStateChanged(scheduler)
+	holdUntil(scheduler, hold: testHoldPieceAway, bits: testPieceAwayHeld, value: testPieceAwayHeld)
+	__Raw.storeRelease(shared, offset: sharedTakeOffset, value: set)
+	testStateChanged(scheduler)
+	let cameBack = notetsleep(shared, offset: sharedTakenOffset, nanos: testBoundNanos)
+	let locked = not tryLock(pages, offset: pagesReleaseLockOffset)
+	if not locked then unlock(pages, offset: pagesReleaseLockOffset)
+	let away = __Raw.loadAcquire(pages, offset: pagesAwayOffset)
+	let retained = __Raw.loadAcquire(pages, offset: pagesRetainedOffset)
+	testHoldsChange(scheduler, clear: testHoldPieceAway, add: 0)
+	awaitStopped(scavenging)
+	awaitStopped(taking)
+	releaseMonitor(scheduler)
+	free(shared)
+	print("the take came back while the pass's piece was away {cameBack}\n")
+	print("the release's lock was held then {locked}\n")
+	print("pages away then {away}\n")
+	print("committed free pages then {retained}\n")
+	return 0
+end 'main'
+
+function scavenger(context Count) returns Count
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let pages = __Raw.loadWord(shared, offset: sharedPagesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedScavengeOffset))
+	_ = scavengeNow(pages)
+	_ = scavengeNow(pages)
+	endTestThread(context)
+	return 0
+end 'scavenger'
+
+function taker(context Count) returns Count
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let pages = __Raw.loadWord(shared, offset: sharedPagesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedTakeOffset))
+	_ = testRun(pages, count: testGrownPages)
+	notewakeup(shared, offset: sharedTakenOffset)
+	endTestThread(context)
+	return 0
+end 'taker'

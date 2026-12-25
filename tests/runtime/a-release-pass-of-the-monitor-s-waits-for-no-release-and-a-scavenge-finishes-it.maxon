@@ -1,0 +1,73 @@
+// A round of the monitor's that finds the release's lock held gives nothing back and leaves its pass under way, and a later round
+// ends it. A scavenge that comes between two rounds of a pass finishes it, so the next round finds none under way. The test is the
+// monitor, at a clock of its own, on a page heap of its own with a slice of no time, and holds the release's lock itself, as a
+// release with a piece away does. Two runs of three pieces are freed apart by live ones, each aged by a pass before its own.
+// expect-scheduler: none
+//> the round that found the lock held said the pass is under way true
+//> it gave nothing back true
+//> a later round ended the pass down to a tenth of the pages in use true
+//> a pass of the monitor's is under way between two rounds true
+//> the scavenge answered what it took out of the committed free pages true
+//> the next round found no pass under way true
+
+let testStart = 5000000000 as Count
+
+let testFreedPages = 3 * releasePiecePages
+
+let testLivePages = 525 as Count
+
+let testRoundNanos = 20000 as Count
+
+function testRun(pages Count, count Count) returns Count
+	return pageAlloc(pages, count: count, zeroFrom: 0, zeroTo: 0)
+end 'testRun'
+
+function testWord(pages Count, offset Count) returns Count
+	return __Raw.loadWord(pages, offset: offset)
+end 'testWord'
+
+// testRounds runs the monitor's rounds from now to the end of the pass they find or begin, and gives the clock past them.
+function testRounds(pages Count, now Count) returns Count
+	var at = now
+	while pagesTick(pages, now: at) 'rounds'
+		at = __Raw.wrappingAdd(at, right: testRoundNanos)
+	end 'rounds'
+	return __Raw.wrappingAdd(at, right: testRoundNanos)
+end 'testRounds'
+
+function main() returns ExitCode
+	let pages = newPageHeap()
+	pagesMonitored(pages)
+	__Raw.storeWord(pages, offset: pagesRoundSliceOffset, value: 0)
+	let first = testRun(pages, count: testFreedPages)
+	_ = testRun(pages, count: testLivePages)
+	let second = testRun(pages, count: testFreedPages)
+	_ = testRun(pages, count: testLivePages)
+	_ = testRounds(pages, now: testStart)
+	pageFree(pages, run: first, count: testFreedPages)
+	_ = testRounds(pages, now: testStart + scavengePeriodNanos)
+	var now = testStart + 2 * scavengePeriodNanos
+	if not pagesTick(pages, now: now) then panic("the pass that gives back the first run ended in one round")
+	lock(pages, offset: pagesReleaseLockOffset)
+	var pieces = testWord(pages, offset: pagesReleasePiecesOffset)
+	let retained = testWord(pages, offset: pagesRetainedOffset)
+	now = __Raw.wrappingAdd(now, right: testRoundNanos)
+	let busy = pagesTick(pages, now: now)
+	unlock(pages, offset: pagesReleaseLockOffset)
+	print("the round that found the lock held said the pass is under way {busy}\n")
+	print("it gave nothing back {testWord(pages, offset: pagesReleasePiecesOffset) == pieces and testWord(pages, offset: pagesRetainedOffset) == retained}\n")
+	_ = testRounds(pages, now: __Raw.wrappingAdd(now, right: testRoundNanos))
+	print("a later round ended the pass down to a tenth of the pages in use {testWord(pages, offset: pagesPassStateOffset) == passStateIdle and testWord(pages, offset: pagesRetainedOffset) <= retainGoal(pages)}\n")
+	pageFree(pages, run: second, count: testFreedPages)
+	_ = testRounds(pages, now: testStart + 3 * scavengePeriodNanos)
+	now = testStart + 4 * scavengePeriodNanos
+	let under = pagesTick(pages, now: now)
+	print("a pass of the monitor's is under way between two rounds {under and testWord(pages, offset: pagesPassStateOffset) == passStateTimed}\n")
+	let committed = testWord(pages, offset: pagesRetainedOffset)
+	let bytes = scavengeNow(pages)
+	print("the scavenge answered what it took out of the committed free pages {bytes != 0 and bytes == runBytes(__Raw.wrappingSub(committed, right: testWord(pages, offset: pagesRetainedOffset)))}\n")
+	pieces = testWord(pages, offset: pagesReleasePiecesOffset)
+	let more = pagesTick(pages, now: __Raw.wrappingAdd(now, right: testRoundNanos))
+	print("the next round found no pass under way {not more and testWord(pages, offset: pagesReleasePiecesOffset) == pieces and testWord(pages, offset: pagesPassStateOffset) == passStateIdle}\n")
+	return 0
+end 'main'
