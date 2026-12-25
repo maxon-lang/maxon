@@ -25,28 +25,40 @@ function publishedWaits(path String, names ast.StringList) returns String
 	return lines
 end 'publishedWaits'
 
+// libraryWait is the line of publishedWaits for the one function called name of the library's module at path, which the program in the
+// file at program reaches: a method of an extension too, which no declaration of the module names.
+function libraryWait(program String, path String, name String) returns String
+	var p = acceptedProgram(readText(program), named: program)
+	let reader = ast.lendProject(p)
+	let place = modulePlace(p, path: path)
+	var lines = ""
+	for slot in p.typingAt(place).facts.partyWaits.inKeyOrder() 'functions'
+		let f = try p.typingAt(place).facts.partyWaits.keyAt(slot) as ast.FuncID otherwise panic("a key of the facts is no function")
+		if ast.funcEntry(reader.funcs, funcReads: p.funcs, f: f).name == name then lines = "{lines}{waitLine(p, place: place, f: f, name: name)}"
+	end 'functions'
+	return lines
+end 'libraryWait'
+
 // publishedLine is the line of publishedWaits for the function name of the module at place.
 function publishedLine(p ast.Project, reader ast.ModuleState, place Count, name String) returns String
 	let f = ast.functionNamed(p, ms: reader, module: p.moduleAt(place).id, name: name)
 	if f == ast.noFunc then panic("the module declares no function {name}")
+	return waitLine(p, place: place, f: f, name: name)
+end 'publishedLine'
+
+// waitLine is the line of publishedWaits for the function f, called name, of the module at place.
+function waitLine(p ast.Project, place Count, f ast.FuncID, name String) returns String
 	let key = f as Count
 	var slot as Count
-	if not p.typingAt(place).facts.waiting.find(key, slot: slot) then panic("nothing is published of what {name} may wait for")
-	let waits = waitingWord(p.typingAt(place).facts.waiting.valueAt(slot))
+	if not p.typingAt(place).facts.partyWaits.find(key, slot: slot) then panic("nothing is published of what {name} may wait for")
+	let parks = "parked" if p.typingAt(place).parks.has(key) else "never"
+	let waits = "party" if p.typingAt(place).facts.partyWaits.valueAt(slot) else parks
 	let unseen = p.typingAt(place).facts.unseen.has(key)
 	let bounds = p.typingAt(place).facts.boundCalls.getOr(key, fallback: ast.BoundCallList.create(0)).count()
 	let params = p.typingAt(place).facts.paramCalls.getOr(key, fallback: ast.ParamIndexList.create(0)).count()
 	let sends = p.typingAt(place).facts.unpoliced.has(key)
 	return "{name}: {waits}, unseen {unseen}, {bounds} bound calls, {params} parameters called, sends {sends}\n"
-end 'publishedLine'
-
-function waitingWord(w ast.Waiting) returns String
-	return match w 'waiting'
-		waitsNever gives "never"
-		waitsParked gives "parked"
-		waitsOnParty gives "party"
-	end 'waiting'
-end 'waitingWord'
+end 'waitLine'
 
 // expectSameWaits fails unless the programs in the files at first and second, which declare the same functions in other
 // orders, publish expected of each function named in names.
@@ -121,10 +133,11 @@ test 'a call with no row of the built-ins publishes what it waits for'
 	expectWaits(path, names: calm, expected: eachOf(calm, facts: "never, {quiet}"))
 end 'a call with no row of the built-ins publishes what it waits for'
 
-test 'a call of a built-in that asks the system publishes that it parks'
+test 'a call of a built-in that asks the system parks, which its module tells no other'
 	let path = "../../tests/check/a-call-that-asks-the-system-for-the-working-directory-parks.maxon"
 	let quiet = "unseen false, 0 bound calls, 0 parameters called, sends false\n"
-	let parks = ast.StringList from ["asks", "above"]
-	expectWaits(path, names: parks, expected: eachOf(parks, facts: "parked, {quiet}"))
-	expectWaits(path, names: ast.StringList from ["calm"], expected: "calm: never, {quiet}")
-end 'a call of a built-in that asks the system publishes that it parks'
+	let found = libraryWait(path, path: "stdlib.system.directory", name: "currentPath")
+	if found != "currentPath: parked, {quiet}" then panic("the library's module holds\n{found}")
+	let names = ast.StringList from ["asks", "above", "calm"]
+	expectWaits(path, names: names, expected: eachOf(names, facts: "never, {quiet}"))
+end 'a call of a built-in that asks the system parks, which its module tells no other'

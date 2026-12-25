@@ -3451,7 +3451,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   `FuncFacts` (whether it diverges or only throws, whether its receiver keeps its tables and stores no keys, its CPU level,
   whether it takes a count, whether it defers its reply and then the types its senders await), the inferred bits of its
   parameters' flags (`keepsTables`, `storesNoKeys`) and its typing's `CallFacts` (the places its functions lend, which
-  parameters the borrowed result of each may lie in, what they wait on, their bound and parameter calls, the calls the check
+  parameters the borrowed result of each may lie in, which of them may wait on another party (that one only parks its thread is no
+  fact, `ast.Typing.parks`: it refuses nothing), their bound and parameter calls, the calls the check
   cannot see, the kinds they send that have no policy: each found once of a function, at its own type parameters, and read so by the
   calls of its own module too). A digest names a function or a type by its link name, never by its handle,
   which counts the modules: the functions in the byte order of their link names, and each map as its count and its entries

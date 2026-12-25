@@ -197,14 +197,27 @@ end 'judgeTogether'
 // through the bounds of its type parameters.
 function keepWaits(mutates c Checker, root JudgedRoot, waiting ast.Waiting, why ast.PartyWhy, bounds ast.BoundCallList)
 	let key = root.key()
+	keepWaiting(c, root: root, waiting: waiting)
 	if root.isStored() 'stored'
-		if waiting != ast.Waiting.waitsNever then c.typing.facts.storedWaiting.insert(key, value: waiting)
 		keepFound(c.typing.facts.storedBoundCalls, causes: c.storedCauses, unseen: c.typing.facts.storedUnseen, key: key, why: why, bounds: bounds)
 	end 'stored' else 'function'
-		c.typing.facts.waiting.insert(key, value: waiting)
 		keepFound(c.typing.facts.boundCalls, causes: c.typing.partyCauses, unseen: c.typing.facts.unseen, key: key, why: why, bounds: bounds)
 	end 'function'
 end 'keepWaits'
+
+// keepWaiting keeps which wait root's is: a function's always, since one with no entry is one that the module published nothing of
+// (publishedWaiting), and stored code's where it is one.
+function keepWaiting(mutates c Checker, root JudgedRoot, waiting ast.Waiting)
+	let key = root.key()
+	let onParty = waiting == ast.Waiting.waitsOnParty
+	if not root.isStored() then c.typing.facts.partyWaits.insert(key, value: onParty)
+	if root.isStored() and onParty then c.typing.facts.storedPartyWaits.insert(key, value: true)
+	if waiting != ast.Waiting.waitsParked then return
+	match root 'parks'
+		function(_) then c.typing.parks.insert(key, value: true)
+		stored(_) then c.storedParks.insert(key, value: true)
+	end 'parks'
+end 'keepWaiting'
 
 // keepFound keeps in found the calls bounds that what key names makes through bounds, in causes why it waits on another party, where it
 // does, and in unseen whether that is a call the check cannot see.
@@ -265,8 +278,10 @@ end 'allBoundsFound'
 
 // waitingFound is what root was judged to wait for, and causeFound why it waits on another party.
 function waitingFound(c Checker, root JudgedRoot) returns ast.Waiting
-	let never = ast.Waiting.waitsNever
-	return c.typing.facts.storedWaiting.getOr(root.key(), fallback: never) if root.isStored() else c.typing.facts.waiting.getOr(root.key(), fallback: never)
+	return match root 'root'
+		function(fn) gives ownWaiting(c, f: fn)
+		stored(code) gives ownStoredWaiting(c, node: code.node)
+	end 'root'
 end 'waitingFound'
 
 function causeFound(c Checker, root JudgedRoot) returns ast.PartyWhy

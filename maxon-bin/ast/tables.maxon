@@ -826,8 +826,6 @@ export enum Waiting
 	waitsOnParty
 end 'Waiting'
 
-export typealias FuncWaitingMap = table.IntMap with Waiting
-
 // PartyCause is what makes a function wait on another party, as the wait inference found it first: a reply it keeps, a wait
 // for a service's end or for every other green thread, or the start of a service whose factory throws; a call whose target
 // the check cannot see (a function value, an interface that does not require service, a type parameter's method that stays
@@ -1258,20 +1256,22 @@ export type CallFacts
 	// that some return of it may give a place of (check/lentplaces.maxon), by the function (ast.lendsFrom). No entry: every one
 	// that may lend there (check.lendsFor). An empty entry: none.
 	export var lentFrom as FuncLentFromMap
-	// waiting is what each function whose body the module checked may wait for, by its body and every call it makes, which
-	// the check of a module that calls it reads (check/waits.maxon), by the function.
-	export var waiting as FuncWaitingMap
+	// partyWaits is whether each function whose body the module checked may wait on another party, by its body and every call it
+	// makes, which the check of a module that calls it reads (check/waits.maxon), by the function. That one parks its thread and waits
+	// on no other party is no fact of the module (Typing.parks): it refuses nothing, and as a fact it would have a first print in a body
+	// check again every module that reaches the function.
+	export var partyWaits as FuncFlagMap
 	// boundCalls are, for each generic function whose body the module checked, the calls through the bounds of its type
-	// parameters that it makes, by its body and every call it makes, which waiting leaves out: the check of a module that
+	// parameters that it makes, by its body and every call it makes, which partyWaits leaves out: the check of a module that
 	// calls an instance of it judges each at the instance's type arguments (check/waits.maxon), by the function.
 	export var boundCalls as FuncBoundCallsMap
 	// paramCalls are, for each function whose body the module checked that calls a function value it is given as a parameter,
-	// by its body or by passing it to a call that does, those parameters, which waiting leaves out: the check of a module that
+	// by its body or by passing it to a call that does, those parameters, which partyWaits leaves out: the check of a module that
 	// calls it judges each by the argument the call passes there (check/waits.maxon), by the function.
 	export var paramCalls as FuncParamsMap
 	// paramGivens are, by the function, those of its parameters that the method of a type argument calls where it calls its own.
 	export var paramGivens as FuncGivensMap
-	// unseen are the functions whose waiting is a wait on another party because they call what the check cannot see, by
+	// unseen are the functions that may wait on another party because they call what the check cannot see, by
 	// their body or a call they make, rather than because they wait on a reply: a method that meets a requirement of an
 	// interface that requires service is refused for each in its own words (check/requirements.maxon).
 	export var unseen as FuncFlagMap
@@ -1279,10 +1279,10 @@ export type CallFacts
 	// policy, by its body or a call it makes, every such kind, in the order of their declared names, which the check of a module whose
 	// posted kind's handler calls it reads (check/policies.maxon), by the function. A function that sends none has no entry.
 	export var unpoliced as FuncKindsMap
-	// storedWaiting, storedBoundCalls, storedUnseen and storedUnpoliced are waiting, boundCalls, unseen and unpoliced of the
+	// storedPartyWaits, storedBoundCalls, storedUnseen and storedUnpoliced are partyWaits, boundCalls, unseen and unpoliced of the
 	// module's stored code that a reader of another module runs (StoredCode), by the node of its expression: only of stored code
-	// that may wait, calls through a bound or sends such a kind, so a reader takes stored code with no entry to do none of those.
-	export var storedWaiting as StoredWaitingMap
+	// that may wait on another party, calls through a bound or sends such a kind, so a reader takes stored code with no entry to do none of those.
+	export var storedPartyWaits as FuncFlagMap
 	export var storedBoundCalls as StoredBoundCallsMap
 	export var storedUnseen as FuncFlagMap
 	export var storedUnpoliced as StoredKindsMap
@@ -1314,12 +1314,12 @@ export type CallFacts
 	export var judgedDefaults as bool
 
 	export static function none() returns CallFacts
-		return CallFacts{lendsPlace: FuncFlagMap.new(), lentFrom: FuncLentFromMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), paramGivens: FuncGivensMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindsMap.new(), storedWaiting: StoredWaitingMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: FuncFlagMap.new(), storedUnpoliced: StoredKindsMap.new(), readPositions: FuncReadsMap.new(), storedReadPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new(), defaultLends: DefaultLendsMap.new(), defaultKeeps: DefaultKeepsMap.new(), judgedDefaults: false}
+		return CallFacts{lendsPlace: FuncFlagMap.new(), lentFrom: FuncLentFromMap.new(), partyWaits: FuncFlagMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), paramGivens: FuncGivensMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindsMap.new(), storedPartyWaits: FuncFlagMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: FuncFlagMap.new(), storedUnpoliced: StoredKindsMap.new(), readPositions: FuncReadsMap.new(), storedReadPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new(), defaultLends: DefaultLendsMap.new(), defaultKeeps: DefaultKeepsMap.new(), judgedDefaults: false}
 	end 'none'
 end 'CallFacts'
 
 // PastFacts are what a function whose body the module checked, or its stored code, reaches only past a call whose type arguments
-// nest too deep (argsNestTooDeep), which waiting, boundCalls and unpoliced of CallFacts leave out: whether it waits on another party, and
+// nest too deep (argsNestTooDeep), which partyWaits, boundCalls and unpoliced of CallFacts leave out: whether it waits on another party, and
 // whether that is a call the check cannot see (unseen); and unpoliced, the message kinds with no policy that it sends only there. boundCalls
 // are not told from what it reaches short of such a call, since they are kept for their order: where it makes any call through a bound of
 // its type parameters only there, they are all it makes, in the order of its calls (check/boundorder.maxon). The walks of waiting from every held root read them (check/waits.maxon).
@@ -1381,8 +1381,6 @@ function publishedRead(reads FuncReadsMap, key Count, position Count) returns bo
 	if not reads.find(key, slot: slot) then return true
 	return reads.valueAt(slot).contains(position)
 end 'publishedRead'
-
-export typealias StoredWaitingMap = table.IntMap with Waiting
 
 export typealias StoredBoundCallsMap = table.IntMap with BoundCallList
 
@@ -1608,10 +1606,14 @@ export type Typing
 	// there, which the send's failure for a refusal gives.
 	export var mergedBusy as NodeSlotMap
 	export var facts as CallFacts
-	// partyCauses is, for each function whose body the module checked that may wait on another party (facts.waiting), why:
+	// partyCauses is, for each function whose body the module checked that may wait on another party (facts.partyWaits), why:
 	// the cause that the walk which judged it found first. It is no fact another module's check reads, and the build cache
 	// stores none of it.
 	export var partyCauses as PartyCauses
+	// parks are the functions whose body the module checked that may park their thread and wait on no other party, by what the module
+	// itself holds: a call of another module's function counts only where that waits on another party (check.publishedWaiting). No
+	// other module's check may read it, which no key of the build cache would see.
+	export var parks as FuncFlagMap
 	// waitsEntered is how many functions and stored code, each at the type arguments it was reached at, the walks of the wait inference
 	// (check/waits.maxon) entered for the module, each once for each walk: the measure of what that costs.
 	export var waitsEntered as Count
@@ -1678,7 +1680,7 @@ export type Typing
 		let bx = NodeBoxMap.new()
 		let si = NodeTypeMap.new()
 		let rr = NodeTypeMap.new()
-		return Typing{module: module, types: tm, arith: am, returnedNumbers: NodeArithMap.new(), names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, matchSubjects: NodeJumpMap.new(), locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, valueLocals: NodeLocalListMap.new(), funcUses: fum, fieldUses: fdum, consumed: con, copiedConstants: NodeBoolMap.new(), awaitedLends: NodeJumpMap.new(), asyncOwned: NodeOwnedLetsMap.new(), asyncHeld: NodeOwnedLetsMap.new(), asyncLoose: NodeOwnedLetsMap.new(), asyncWide: table.WideArgs.none, startsEnded: NodeJumpMap.new(), sureAwaits: NodeBoolMap.new(), lentTries: lt, fallbackHolds: NodeLocalMap.new(), startedFallbacks: NodeBoolMap.new(), keptValues: NodeLocalMap.new(), keptInDefaults: NodeKeptMap.new(), rebrands: NodeBoolMap.new(), castLiterals: NodeBoolMap.new(), undroppableLocals: LocalStrMap.new(), elementLocals: LocalBoolMap.new(), boxes: bx, staticInstances: si, parallelCrossings: NodeCrossingsMap.new(), startCrossings: NodeStartsMap.new(), genericStores: NodeStoresMap.new(), ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), facts: CallFacts.none(), partyCauses: PartyCauses.new(), waitsEntered: 0, counts: NodeCountMap.new(), operands: NodeOperandMap.new(), discards: DiscardSites.create(0), inertGenerics: InertGenerics.create(0), flowNotes: NodeFlowNotesMap.new(), unsoundBodies: FuncFlagMap.new(), unsoundValues: NodeBoolMap.new(), refusedTypes: TypeFlagMap.new(), rangeSteps: 0 as Count, readings: 0 as Count, declared: false, partReads: NodePartMap.new()}
+		return Typing{module: module, types: tm, arith: am, returnedNumbers: NodeArithMap.new(), names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, matchSubjects: NodeJumpMap.new(), locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, valueLocals: NodeLocalListMap.new(), funcUses: fum, fieldUses: fdum, consumed: con, copiedConstants: NodeBoolMap.new(), awaitedLends: NodeJumpMap.new(), asyncOwned: NodeOwnedLetsMap.new(), asyncHeld: NodeOwnedLetsMap.new(), asyncLoose: NodeOwnedLetsMap.new(), asyncWide: table.WideArgs.none, startsEnded: NodeJumpMap.new(), sureAwaits: NodeBoolMap.new(), lentTries: lt, fallbackHolds: NodeLocalMap.new(), startedFallbacks: NodeBoolMap.new(), keptValues: NodeLocalMap.new(), keptInDefaults: NodeKeptMap.new(), rebrands: NodeBoolMap.new(), castLiterals: NodeBoolMap.new(), undroppableLocals: LocalStrMap.new(), elementLocals: LocalBoolMap.new(), boxes: bx, staticInstances: si, parallelCrossings: NodeCrossingsMap.new(), startCrossings: NodeStartsMap.new(), genericStores: NodeStoresMap.new(), ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), facts: CallFacts.none(), partyCauses: PartyCauses.new(), parks: FuncFlagMap.new(), waitsEntered: 0, counts: NodeCountMap.new(), operands: NodeOperandMap.new(), discards: DiscardSites.create(0), inertGenerics: InertGenerics.create(0), flowNotes: NodeFlowNotesMap.new(), unsoundBodies: FuncFlagMap.new(), unsoundValues: NodeBoolMap.new(), refusedTypes: TypeFlagMap.new(), rangeSteps: 0 as Count, readings: 0 as Count, declared: false, partReads: NodePartMap.new()}
 	end 'new'
 
 	// thawedCall is a copy of the call recorded at node, for a caller that changes it and records it again.

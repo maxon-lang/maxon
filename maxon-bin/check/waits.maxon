@@ -2,7 +2,7 @@
 // function value or an interface, or calls or starts with `async` a function that may; and it may wait on another party
 // when it keeps a reply of a service, starts a service whose factory throws, calls through a function value or an
 // interface, or calls or starts a function that may. A function of another module is judged by what the check of its
-// module published (ast.CallFacts.waiting), which the verify of a module reads of the modules it names; one whose module
+// module published (ast.CallFacts.partyWaits), which the verify of a module reads of the modules it names; one whose module
 // published nothing is an unknown, which may wait on another party. E3221 refuses a holder of a service that may wait on
 // another party, and an unknown makes it refuse what it cannot show sound. A call of a requirement of an interface that requires service
 // is none of the unknowns: it may wait but not on another party, since each method that meets such a requirement is held to a
@@ -1269,9 +1269,7 @@ end 'bodyWaiting'
 // isPublishedFree is whether the publication of the module found that f waits on no other party and makes no call through a bound of a
 // type parameter, which a walk from f finds again otherwise, for its cause.
 function isPublishedFree(c Checker, f ast.FuncID) returns bool
-	var slot as Count
-	if not c.typing.facts.waiting.find(f as Count, slot: slot) then return false
-	return c.typing.facts.waiting.valueAt(slot) != ast.Waiting.waitsOnParty and not c.typing.facts.boundCalls.has(f as Count)
+	return not c.typing.facts.partyWaits.getOr(f as Count, fallback: true) and not c.typing.facts.boundCalls.has(f as Count)
 end 'isPublishedFree'
 
 // reach follows, for the walk's goal, a call of fn at the type arguments args, entered at the node at of the module, and is
@@ -1403,7 +1401,7 @@ end 'noteBuiltIn'
 // party noted at f, or by its cause.
 function notedPublished(c Checker, p ast.Project, module diag.ModuleID, f ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
 	if module == c.modID 'own'
-		let found = c.typing.facts.waiting.getOr(f as Count, fallback: ast.Waiting.waitsNever)
+		let found = ownWaiting(c, f: f)
 		if found == ast.Waiting.waitsOnParty then walk.why.noteFrom(c.typing.partyCauses.expect(f as Count, what: "the cause of a wait on another party"))
 		return found
 	end 'own'
@@ -1533,14 +1531,14 @@ end 'leavesPastStored'
 // the function whose default it is, or for stored code of the module by its cause.
 function noteStoredWait(c Checker, p ast.Project, code ast.StoredCode, mutates walk WaitWalk) returns ast.Waiting
 	let node = code.node as Count
-	let waiting = publishedFacts(c, p: p, module: code.module).storedWaiting.getOr(node, fallback: ast.Waiting.waitsNever)
-	if waiting != ast.Waiting.waitsOnParty then return waiting
 	if code.module == c.modID 'own'
-		walk.why.noteFrom(c.storedCauses.expect(node, what: "the cause of a wait of stored code"))
+		let waiting = ownStoredWaiting(c, node: code.node)
+		if waiting == ast.Waiting.waitsOnParty then walk.why.noteFrom(c.storedCauses.expect(node, what: "the cause of a wait of stored code"))
 		return waiting
 	end 'own'
+	if not typingOf(p, module: code.module).facts.storedPartyWaits.has(node) then return ast.Waiting.waitsNever
 	notePublishedCause(typingOf(p, module: code.module).facts.storedUnseen, key: node, place: code.declaredBy, walk: walk)
-	return waiting
+	return ast.Waiting.waitsOnParty
 end 'noteStoredWait'
 
 // storedHasFacts is whether stored code runs anything a walk follows: facts its check kept, or for stored code of another module
@@ -1548,7 +1546,7 @@ end 'noteStoredWait'
 function storedHasFacts(c Checker, p ast.Project, code ast.StoredCode) returns bool
 	if code.module == c.modID then return c.storedWaits.has(code.node as Count)
 	let node = code.node as Count
-	return typingOf(p, module: code.module).facts.storedWaiting.has(node) or typingOf(p, module: code.module).facts.storedBoundCalls.has(node) or typingOf(p, module: code.module).facts.storedUnpoliced.has(node) or typingOf(p, module: code.module).facts.storedPast.has(node) or typingOf(p, module: code.module).facts.storedMissingEntry.has(node)
+	return typingOf(p, module: code.module).facts.storedPartyWaits.has(node) or typingOf(p, module: code.module).facts.storedBoundCalls.has(node) or typingOf(p, module: code.module).facts.storedUnpoliced.has(node) or typingOf(p, module: code.module).facts.storedPast.has(node) or typingOf(p, module: code.module).facts.storedMissingEntry.has(node)
 end 'storedHasFacts'
 
 // boundReach follows a call through the bound bound of a type parameter among generics, at the type arguments given: the
@@ -1842,11 +1840,26 @@ function mostOf(a ast.Waiting, b ast.Waiting) returns ast.Waiting
 	return ast.Waiting.waitsNever
 end 'mostOf'
 
-// publishedWaiting is what the check of the module that declares f published of it: an unknown, which may wait on another
-// party, where it published nothing, as the standard library, whose functions with a body are the built-ins'.
+// ownWaiting is what the publication of the module found that its function f may wait for, and ownStoredWaiting its stored code at node.
+function ownWaiting(c Checker, f ast.FuncID) returns ast.Waiting
+	return waitingOf(c.typing.facts.partyWaits, parks: c.typing.parks, key: f as Count)
+end 'ownWaiting'
+
+function ownStoredWaiting(c Checker, node ast.NodeID) returns ast.Waiting
+	return waitingOf(c.typing.facts.storedPartyWaits, parks: c.storedParks, key: node as Count)
+end 'ownStoredWaiting'
+
+function waitingOf(partyWaits ast.FuncFlagMap, parks ast.FuncFlagMap, key Count) returns ast.Waiting
+	if partyWaits.getOr(key, fallback: false) then return ast.Waiting.waitsOnParty
+	return ast.Waiting.waitsParked if parks.has(key) else ast.Waiting.waitsNever
+end 'waitingOf'
+
+// publishedWaiting is whether f waits on another party, by what the check of the module that declares it published: an unknown, which
+// may, where it published nothing, as the standard library, whose functions with a body are the built-ins'. That f parks is not
+// published, and is taken for no wait.
 function publishedWaiting(p ast.Project, module diag.ModuleID, f ast.FuncID) returns ast.Waiting
 	if module == diag.stdlibID then return ast.Waiting.waitsOnParty
-	return typingOf(p, module: module).facts.waiting.getOr(f as Count, fallback: ast.Waiting.waitsOnParty)
+	return ast.Waiting.waitsOnParty if typingOf(p, module: module).facts.partyWaits.getOr(f as Count, fallback: true) else ast.Waiting.waitsNever
 end 'publishedWaiting'
 
 // notePublishedCause notes at place why another module published that what key names may wait on another party: a call the check cannot
@@ -1878,8 +1891,7 @@ export function partyWhyOf(p ast.Project, f ast.FuncID) returns ast.PartyWhy
 	let entry = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: origin).clone()
 	let module = entry.module
 	if module == diag.stdlibID or ast.isLibraryModule(p, modID: module) then return ast.PartyWhy.none()
-	let waiting = typingOf(p, module: module).facts.waiting.getOr(origin as Count, fallback: ast.Waiting.waitsNever)
-	if waiting != ast.Waiting.waitsOnParty then return ast.PartyWhy.none()
+	if not typingOf(p, module: module).facts.partyWaits.getOr(origin as Count, fallback: false) then return ast.PartyWhy.none()
 	return typingOf(p, module: module).partyCauses.expect(origin as Count, what: "the cause of a wait on another party").clone()
 end 'partyWhyOf'
 
