@@ -35,7 +35,8 @@ end 'noteDivergeCandidate'
 // and the check of each call confirms and marks it in the tree (checkExprStmt). The calls it reads are the ones named by a
 // function's name, bare or after its module's, the forms whose function is known before the bodies are typed.
 function inferDiverging(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
-	let candidates = exchange(c.divergeCandidates, value: DivergeCandidates.create(0))
+	// The candidates stay: the bodies ask again of those that no rule marks (holdUnknownEnds).
+	let candidates = c.divergeCandidates.clone()
 	var marked = true
 	while marked 'rounds'
 		marked = false
@@ -141,3 +142,98 @@ function builtinStatic(p ast.Project, ms ast.ModuleState, member ast.NodeID) ret
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).intrinsic == ast.Intrinsic.intrNone then return ast.noFunc
 	return fid
 end 'builtinStatic'
+
+// RunOff is the path that a refusal judged: off the end of a body, or off the end of the block of a `try`'s handler.
+export union RunOff
+	offBody(ref diag.U32)
+	offHandler(block ast.NodeID)
+end 'RunOff'
+
+// RunOffRefusal is a refusal for a path that runs off an end: where it stands, its code and the path.
+export type RunOffRefusal
+	export var at as diag.U32
+	export var code as String
+	export var path as RunOff
+
+	export static function make(at diag.U32, consumes code String, consumes path RunOff) returns Self
+		return Self{at: at, code: code, path: path}
+	end 'make'
+end 'RunOffRefusal'
+
+export typealias RunOffRefusals = Array with RunOffRefusal
+
+// noteRunOff keeps the refusal pushed last, which judged path (holdUnknownEnds).
+function noteRunOff(mutates c Checker, errs diag.ErrorList, consumes path RunOff)
+	let pushed = try errs.get(errs.count() - 1) otherwise panic("check: a refusal of a path that was not pushed")
+	c.runOffs.push(RunOffRefusal.make(pushed.site.offset, code: pushed.code.clone(), path: path))
+end 'noteRunOff'
+
+// holdUnknownEnds, once every body of the module is typed, makes a consequence of each refusal that a path runs off an end
+// where that path ends in a call of a function whose end an error leaves unknown, or in a call of such a function. Such a
+// function is one that may never come back (ast.mayDiverge) and ends every path only where a call of one does, or, in a body
+// with an error, a call that the check did not type. The module keeps its own for the bodies of the modules that name it, which
+// are checked after these. A program with no error in a body has none. The calls are marked on a copy of the tree, which the
+// refusals of a path alone are judged on: every other rule takes them to come back.
+function holdUnknownEnds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	var erred = not c.typing.unsoundBodies.isEmpty()
+	for dep in p.resolutionAt(c.modIdx).deps 'named'
+		if dep.module != diag.stdlibID and p.moduleAt(ast.modIndex(dep.module)).bodiesErred then erred = true
+	end 'named'
+	if not erred then return
+	ms.bodiesErred = true
+	var marked = ms.tree().clone()
+	var grew = true
+	while grew 'rounds'
+		grew = false
+		for candidate in c.divergeCandidates 'each'
+			if ms.unknownEnds.contains(candidate.fn) or ast.terminatesBody(marked, ref: candidate.body) then continue 'each'
+			markUnknownCalls(c, p: p, ms: ms, t: marked, first: candidate.first, last: candidate.last, untyped: reachesError(c, p: p, ms: ms, f: candidate.fn))
+			if ast.terminatesBody(marked, ref: candidate.body) 'unknown'
+				ms.unknownEnds.push(candidate.fn)
+				grew = true
+			end 'unknown'
+		end 'each'
+	end 'rounds'
+	let past = try marked.records.count() as ast.NodeID otherwise panic("check: a tree with more records than a node names")
+	markUnknownCalls(c, p: p, ms: ms, t: marked, first: 0 as ast.NodeID, last: past, untyped: false)
+	for refusal in c.runOffs 'refusals'
+		let runsOff = match refusal.path 'path'
+			offBody(ref) gives not ast.terminatesBody(marked, ref: ref)
+			offHandler(block) gives ast.handlerRunsOff(marked, block: block)
+		end 'path'
+		if runsOff then continue 'refusals'
+		for i in 0 upto errs.count() 'errors'
+			if errs.get(i).site.module == c.modID and errs.get(i).site.offset == refusal.at and errs.get(i).code == refusal.code then errs.get(i).consequence = true
+		end 'errors'
+	end 'refusals'
+end 'holdUnknownEnds'
+
+// markUnknownCalls marks in t each call statement from the node first up to last whose function's end is unknown, and, where
+// untyped says, each that the check did not type, as one that never comes back.
+function markUnknownCalls(c Checker, p ast.Project, ms ast.ModuleState, mutates t ast.Tree, first ast.NodeID, last ast.NodeID, untyped bool)
+	for id in (first as Count) upto (last as Count) 'nodes'
+		let s = id as ast.NodeID
+		if t.kindOf(s) != ast.NodeKind.exprStmt then continue 'nodes'
+		var call = ast.exprStmtE(t, id: s)
+		if t.kindOf(call) == ast.NodeKind.tryExpr 'try'
+			if ast.tryFailure(t, e: call).handles() then continue 'nodes'
+			call = ast.tryExprE(t, id: call)
+		end 'try'
+		if t.kindOf(call) != ast.NodeKind.callExpr then continue 'nodes'
+		let info = try c.typing.calls.get(call as Count) otherwise 'untypedCall'
+			if untyped then ast.setExprStmtDiverges(t, id: s)
+			continue 'nodes'
+		end 'untypedCall'
+		if info.kind.runsItsFunction() and endsUnknown(c, p: p, ms: ms, f: info.fn) then ast.setExprStmtDiverges(t, id: s)
+	end 'nodes'
+end 'markUnknownCalls'
+
+// endsUnknown is whether the module of f keeps it among those whose end an error leaves unknown.
+function endsUnknown(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	let origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)
+	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
+	if module == c.modID then return ms.unknownEnds.contains(origin)
+	// A built-in's module is none (below 0), and the standard library's has no error.
+	if module == diag.stdlibID or module < 0 then return false
+	return p.moduleAt(ast.modIndex(module)).unknownEnds.contains(origin)
+end 'endsUnknown'

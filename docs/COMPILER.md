@@ -2526,7 +2526,10 @@ have given any method and any conformance. A conformance is not checked against 
 judged, an operator on built-in
 values, a `not`, the call of a value that is no function and a wrong argument among them. A raw value's call of a name the
 resolve refused is that error alone, and a function whose paths end in a call of a refused name or signature is not judged
-to come back, since whether it does is unknown.
+to come back, since whether it does is unknown. Once a module's bodies are typed, the same is so of a function whose paths
+end in a call that the check did not type in a body with an error, or in a call of such a function; a path that ends in a
+call of one is then not refused for running off its end, in that module or in one that names it, typed after, and every
+other rule takes the call to come back (`check.holdUnknownEnds`).
 
 In an extension a bare name may reach a member of a library extension. If a syntax error left another extension's
 target unread in the same module, the resolve checks its lost member names before that fallback. A matching name
