@@ -192,10 +192,11 @@
 
 	// anchorOf is whether the process of an id is an anchor, of this program or any other: its first argument is the anchor's marker,
 	// read through KERN_PROCARGS2 into a buffer of procArgsBytes (the count, the executable's path, the terminators that pad it, then
-	// each argument). A process whose arguments the system does not give is none.
+	// each argument). A process whose arguments the system does not give whole is none: an anchor's are, since it has no environment
+	// (groupSpawn).
 	function anchorOf(pid Count, buffer Count) returns bool
 		let size = procArgsOf(pid, buffer: buffer)
-		if size <= procArgsCountBytes or __Raw.loadWord32(buffer, offset: 0) <= startMarkerIndex then return false
+		if failed(size) or size <= procArgsCountBytes or __Raw.loadWord32(buffer, offset: 0) <= startMarkerIndex then return false
 		var at = textEnd(buffer, from: procArgsCountBytes, size: size)
 		while at < size and __Raw.loadByte(buffer, offset: at) == terminatorByte 'padding'
 			at = __Raw.wrappingAdd(at, right: 1)
@@ -406,8 +407,9 @@
 	// groupSpawn starts the program at a zero-terminated path with an argument vector into a process group, leadsOwnGroup for one of
 	// its own, with an fd for its standard input and one at anchorStartInput, an anchor's start pipe, one for its standard output, or
 	// the null device where that is noFd, the null device for its standard error, every other fd closed, each signal's default action
-	// and every signal blocked but where hold says otherwise, and gives its id, or -errno. Nothing waits for it: the caller does, or
-	// has the event queue reap it (anchorLetGo).
+	// and every signal blocked but where hold says otherwise, and gives its id, or -errno. It has no environment: the system tells the
+	// arguments of a process whole only where that is not too large, and an anchor is known by them (anchorOf). Nothing waits for it: the
+	// caller does, or has the event queue reap it (anchorLetGo).
 	function groupSpawn(path Count, vector Count, input Count, start Count, group Count, output Count = noFd, hold GroupHold = GroupHold.unheld) returns Count
 		let null = openNullDevice()
 		if failed(null) then return null
@@ -432,9 +434,8 @@
 			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setpgroup", arg1: attributes, arg2: group))
 			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigdefault", arg1: attributes, arg2: __Raw.addressOf(defaults)))
 			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigmask", arg1: attributes, arg2: __Raw.addressOf(blocked)))
-			let envp = environmentSnapshot()
-			if error == 0 then error = spawnProgram(path, actions: actions, attributes: attributes, vector: vector, envp: envp, pidAddress: __Raw.addressOf(pid))
-			freeUncounted(envp)
+			var noVariables = 0 as Count
+			if error == 0 then error = spawnProgram(path, actions: actions, attributes: attributes, vector: vector, envp: __Raw.addressOf(noVariables), pidAddress: __Raw.addressOf(pid))
 			spawnObjectsDestroy(actions, attributes: attributes)
 		end 'made'
 		freeUncounted(actions)

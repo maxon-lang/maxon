@@ -5311,19 +5311,26 @@ end 'endHold'
 
 		let procArgsMibWords = 3 as Count
 
-		// procArgsOf reads the KERN_PROCARGS2 of a process into a buffer of procArgsBytes and gives how many bytes it read, or 0
-		// where the system did not give them.
+		// procArgsOf reads the KERN_PROCARGS2 of a process into a buffer of procArgsBytes and gives how many bytes it read, or -errno:
+		// ENOMEM of one that fills the buffer, since the system takes no larger one, and of a longer text gives the last bytes as if they
+		// were all.
 		function procArgsOf(pid Count, buffer Count) returns Count
+			let size = procArgsRead(pid, buffer: buffer, room: procArgsBytes)
+			return __Raw.wrappingSub(0, right: macosEnomem) if size == procArgsBytes else size
+		end 'procArgsOf'
+
+		// procArgsRead reads what fits a room of a process's KERN_PROCARGS2 into a buffer: the argument count, and as many of the last bytes
+		// after it as there is room for. It gives how many bytes it read, or -errno.
+		function procArgsRead(pid Count, buffer Count, room Count) returns Count
 			let mib = allocUncounted(procArgsMibWords * 4)
 			__Raw.storeWord32(mib, offset: 0, value: ctlKern)
 			__Raw.storeWord32(mib, offset: 4, value: kernProcArgs2)
 			__Raw.storeWord32(mib, offset: 8, value: pid)
-			var size = procArgsBytes
-			let read = intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: procArgsMibWords, arg3: buffer, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) == 0
+			var size = room
+			let read = checkedInt(__Raw.callImport6("sysctl", arg1: mib, arg2: procArgsMibWords, arg3: buffer, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0))
 			freeUncounted(mib)
-			if not read then return 0
-			return size
-		end 'procArgsOf'
+			return read if failed(read) else size
+		end 'procArgsRead'
 
 		let stopLookBytes = shortInfoBytes
 

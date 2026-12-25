@@ -1,0 +1,55 @@
+// A program on macOS whose environment is nearly all that the system takes starts its runs and its foreign libraries' workers. Of a process
+// with such an environment the system tells only the end of its text, without the arguments (procArgsOf). A run's anchor is known by its
+// arguments all the same, since it has no environment: the end of a tree waits for one, and takes an unknown one for a process like others.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// deadline-ms: 60000
+// model-gap: files
+//> a run: ran
+//> the arguments of the worker are told: false
+//> the anchor of the worker's run is known: true
+
+let fullVerb = "full"
+
+let runBoundMs = 20000 as Count
+
+// What a start needs besides the variable and the names of its files: the words of the vectors and the short arguments. It is less than what
+// the system adds to a process's text itself, so that the text is longer than what it tells.
+let spareBytes = 160 as Count
+
+let filler = 0x79 as Byte
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: fullVerb) then return full()
+	let block = bytesWithOwnBox()
+	bytesAppendStr(block, text: "X=")
+	for _ in 0 upto __Raw.wrappingSub(__Raw.wrappingSub(procArgsBytes, right: __Raw.stringLength(ownPath())), right: spareBytes) 'filled'
+		bytesInsert(block, index: bytesLength(block), value: filler)
+	end 'filled'
+	bytesAppendStr(block, text: "\0\0")
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: fullVerb)
+	let run = subprocessSpawn(programOf(argv), argv: argv, argc: 2, cwd: "", env: block, envInherit: spawnEnvironmentBlock, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputCollect, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	dropBytes(argv)
+	dropBytes(block)
+	if run == noHandle then panic("the program did not start again")
+	print(runOutput(run, ms: runBoundMs))
+	return 0
+end 'main'
+
+function full() returns ExitCode
+	let argv = bytesWithOwnBox()
+	token(argv, text: "/bin/echo")
+	token(argv, text: "ran")
+	print("a run: {runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: runBoundMs)}")
+	let worker = clibrary()
+	let arguments = allocUncounted(procArgsBytes)
+	print("the arguments of the worker are told: {not failed(procArgsOf(workerPid(worker), buffer: arguments))}\n")
+	freeUncounted(arguments)
+	print("the anchor of the worker's run is known: {runReaperOf(runGroup(wordAt(worker, offset: foreignRun)))}\n")
+	foreignClose(worker)
+	return 0
+end 'full'
