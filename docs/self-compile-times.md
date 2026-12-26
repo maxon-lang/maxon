@@ -1853,6 +1853,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 22:38:53 | 30e1e171 | A run is refused inside itself while its compiler lives, and what a review of 786 found is fixed | 497243 | 9104 | 8647 | 8422 | 24968164 | 1876.5 | 1968.6 | eric-pc x64-windows | Lint +16.4% since 96e129da | 5010 | 117295 | 3.9 | 1.9 | 1.5 | 24931 | — | 243973832816 (index 96.929963, 94b49c02) |
 | 2026-12-26 22:46:13 | a6d3fff9 | `maxon init` writes an AGENTS.md, and Canra specs are part of planning, review and the guides | 497253 | 9081 | 8187 | 8444 | 24968740 | 1885.9 | 1980.0 | eric-pc x64-windows | Lint +16.1% since 96e129da | 4950 | 117295 | 3.2 | 1.5 | 1.1 | 24853 | — | 243865180595 (index 96.832215, 30e1e171) |
 | 2026-12-26 22:47:02 | dbf9f4ee | A replaced file keeps its owner and group on Linux and macOS | 497315 | 9136 | 8620 | 8370 | 24971556 | 1882.0 | 1973.3 | eric-pc x64-windows | Lint +17.1% since 96e129da | 4918 | 117379 | 1.7 | 1.9 | 0.5 | 25085 | — | 243798273667 (index 96.782655, per 1000 lines) |
+| 2026-12-26 22:57:22 | 334599f7 | The guide to Canra specs shows a session, and says what is sent and what the hash proves | 497315 | 9100 | 8422 | 8421 | 24971556 | 1873.8 | 1967.5 | eric-pc x64-windows | Lint +16.9% since 96e129da | 4989 | 117379 | 3.4 | 0.1 | 1.7 | 25036 | — | 243836664667 (index 96.781121, dbf9f4ee) |
 
 ## Accepted rises
 
@@ -2865,6 +2866,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 22:38:53 | 30e1e171 | eric-pc x64-windows | 6 | 50690609 | 10954.5 | 15218 | 1134.8 | 1.998 | 2.08 | 1.81 | — | 33277210 | 2.000 |
 | 2026-12-26 22:46:13 | a6d3fff9 | eric-pc x64-windows | 6 | 50690609 | 10954.5 | 14921 | 1133.6 | 1.998 | 2.12 | 1.83 | — | 33277210 | 2.000 |
 | 2026-12-26 22:47:02 | dbf9f4ee | eric-pc x64-windows | 6 | 50691682 | 10954.6 | 15515 | 1133.2 | 1.998 | 2.08 | 1.82 | — | 33277244 | 2.000 |
+| 2026-12-26 22:57:22 | 334599f7 | eric-pc x64-windows | 6 | 50691682 | 10954.6 | 14906 | 1136.1 | 1.998 | 1.84 | 1.76 | — | 33277244 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
