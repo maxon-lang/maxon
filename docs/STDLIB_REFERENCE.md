@@ -2846,7 +2846,8 @@ Output:
 
 The text format writes `time=… level=… source=file:line msg=…` and then ` key=value` for each attribute; a value that is
 empty or holds a space, a control byte, a quote, `=` or the delete byte is quoted with `Json.quote`'s escapes. The JSON format
-writes one object per line, and a float that JSON cannot hold as a string.
+writes one object per line, and a float that JSON cannot hold as a string. In a quoted text and in the JSON format, each byte
+that is not UTF-8 is written as U+FFFD.
 
 ### Writing records
 
@@ -7535,10 +7536,10 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `Json.parse(text String)` | `JsonDoc` | `JsonError` | Parse a document; `doc.root` is the top-level value. A number reads as the float nearest its decimal value and keeps its text (`numberText`); one too large for a float is `numberOverflow`, and one too small reads as zero. Arrays and objects nest at most 512 deep, counted together, and one more is `nestedTooDeeply`. A string holds UTF-8 alone. A byte order mark before the document is skipped. |
-| `Json.stringify(doc JsonDoc)` | `String` | — | Compact output of the tree at `doc.root`. NaN and infinities are written as `null`. A number parsed without a fraction or an exponent is written with the digits it had; any other is written from its `numberValue`. |
-| `Json.stringifyPrettyNode(doc JsonDoc, root JsonNodeId)` | `String` | — | Indented output (two spaces per level) of the subtree at `root`. |
-| `Json.quote(text String)` | `String` | — | `text` as one quoted JSON string value, with `"`, `\` and control characters escaped. |
-| `Json.appendQuoted(text String, mutates into ByteArray)` | — | — | `Json.quote(text)` written after the bytes of `into`, with no `String` made. |
+| `Json.stringify(doc JsonDoc)` | `String` | `JsonWriteError` | Compact output of the tree at `doc.root`. A value that JSON cannot hold is refused. What `Json.parse` gave, unchanged, never is. A number parsed without a fraction or an exponent is written with the digits it had; any other is written from its `numberValue`. |
+| `Json.stringifyPrettyNode(doc JsonDoc, root JsonNodeId)` | `String` | `JsonWriteError` | Indented output (two spaces per level) of the subtree at `root`, refused as `stringify` refuses. |
+| `Json.quote(text String)` | `String` | `JsonQuoteError` | `text` as one quoted JSON string value, with `"`, `\` and control characters escaped. A `text` that is not UTF-8 is refused. |
+| `Json.appendQuoted(text String, mutates into ByteArray)` | — | `JsonQuoteError` | `Json.quote(text)` written after the bytes of `into`, with no `String` made. Where it throws, `into` is as it was. |
 
 ### JsonDoc
 
@@ -7555,7 +7556,7 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 | `getString(parent, key:)` | `String` | `JsonAccessError` | A string member; `wrongType` for another kind. |
 | `getInt(parent, key:)` | `int(i64.min to i64.max)` | `JsonAccessError` | A number member, truncated toward zero. It is read from the digits the number was parsed from, so every whole number of the range is exact; one past the range is `outOfRange`. |
 | `getBool(parent, key:)` | `bool` | `JsonAccessError` | A boolean member. |
-| `numberText(id JsonNodeId)` | `String` | `JsonAccessError` | A number node as text: the text it was parsed from, or, for a built node or one given another `numberValue`, what `stringify` writes. `wrongType` for another kind; an id outside the arena panics. Read a whole number past `getInt`'s range from it (`int(0 to u64.max)`'s `fromString`). |
+| `numberText(id JsonNodeId)` | `String` | `JsonAccessError` | A number node as text: the text it was parsed from, or, for a built node or one given another `numberValue`, what `stringify` writes. `outOfRange` for NaN and the infinities, `wrongType` for another kind; an id outside the arena panics. Read a whole number past `getInt`'s range from it (`int(0 to u64.max)`'s `fromString`). |
 | `arrayLength(id JsonNodeId)` | `Count` | `JsonAccessError` | `notArray` for another kind. |
 | `arrayAt(id JsonNodeId, index)` | `JsonNodeId` | `JsonAccessError` | `outOfBounds` past the end. |
 
@@ -7624,6 +7625,33 @@ a number too large for a float, with its text, and `nestedTooDeeply` the array o
 | `line` | 1 and the line feeds before the place |
 | `column` | 1 and the bytes between the last line feed before the place and it |
 
+### JsonWriteError
+
+`JsonWriteError` is what `Json.stringify` and `Json.stringifyPrettyNode` throw: the first value, in document order, that
+JSON cannot hold, and its node.
+
+```maxon
+union JsonWriteError implements Error
+	notFinite(node JsonNodeId)
+	invalidUtf8(node JsonNodeId)
+	nestedTooDeeply(limit Count, node JsonNodeId)
+end 'JsonWriteError'
+```
+
+`notFinite` is a number that is NaN or an infinity, `invalidUtf8` a string that is not UTF-8 or an object with such a key,
+and `nestedTooDeeply` the array or object past 512 levels, the limit that `Json.parse` has.
+
+### JsonQuoteError
+
+`JsonQuoteError` is what `Json.quote` and `Json.appendQuoted` throw for a text that is not UTF-8. `offset` is the place of
+its first byte that starts no well-formed sequence.
+
+```maxon
+union JsonQuoteError implements Error
+	invalidUtf8(offset Count)
+end 'JsonQuoteError'
+```
+
 ### JsonAccessError
 
 `JsonAccessError` is what the typed accessors of `JsonDoc` throw.
@@ -7687,7 +7715,11 @@ function main() returns ExitCode
 	children.push(built.add(JsonNode.numberNode(1.5)))
 	let root = built.add(JsonNode.objectNode(keys, children: children))
 	built.root = root
-	print("{Json.stringify(built)}\n")
+	let written = try Json.stringify(built) otherwise (e) 'unwritable'
+		print("JSON cannot hold the document: {e}\n")
+		return 1
+	end 'unwritable'
+	print("{written}\n")
 	return 0
 end 'main'
 ```
@@ -11499,7 +11531,7 @@ end 'gen_tool'
 | `Build.build(source String, output String = "", debugInfo bool = true, version String = "", defines StringArray = empty, rebuildWithOutput bool = false, inputs StringArray = empty)` | — | Describe one source file or directory compiled to one output. An empty `output` builds `.maxon/<name>`, `<name>` being the project or task file's own name. |
 | `Build.buildWithConfig(config BuildConfig)` | — | Describe one full `BuildConfig`. A build compiles one source root, so a `sources` of more than one path is refused. |
 | `Build.delegate(directory String, target String = "", inputs StringArray = empty)` | — | Describe a build by handing it to `directory`, built as `maxon build <directory>` builds it: a target of its own `.maxproj` file, run with that directory as its working directory, or, where it holds none, the directory as its own root, compiled as one program. `target` names one of its targets as `maxon build` does, each `_` written `-`; empty means its sole one, and one named for a directory with no `.maxproj` file is refused. `inputs` joins the delegated project's own. |
-| `Build.emitBuildConfig(config BuildConfig)` | — | Write one configuration as a JSON object, every string JSON-escaped; `build`, `buildWithConfig` and `delegate` use it. |
+| `Build.emitBuildConfig(config BuildConfig)` | — | Write one configuration as a JSON object, every string JSON-escaped and one that is not UTF-8 a panic; `build`, `buildWithConfig` and `delegate` use it. |
 
 `output` omits the extension; the compiler adds `.exe` on Windows.
 `debugInfo` controls the `<output>.mxdbg` debug sidecar, which is written unless `--no-debug-info` is given on the command line.

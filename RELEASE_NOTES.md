@@ -849,6 +849,20 @@ release's version as its heading when the release is cut.
   where 0.7.0 gave 9007199254740992 and `i64.min`, and 2.9999999999999999999 is 2, where it gave 3.
   Fix: none, unless the float's reading was wanted, which is `trunc(doc.get(id).numberValue)`.
 
+- `Json.stringify` and `Json.stringifyPrettyNode` throw `JsonWriteError` for a value that JSON cannot hold: NaN and the
+  infinities, which 0.7.0 wrote as `null`, a string or a key that is not UTF-8, whose bytes it wrote as they were, and more
+  than 512 levels of nesting. A call without `try` no longer compiles.
+  Fix: write `try` with an `otherwise`: a `panic` where the document is one `Json.parse` read or holds only finite numbers
+  and UTF-8 text. Add `JsonNode.nullNode()` where a NaN or an infinity was meant to be `null`.
+
+- `Json.quote` and `Json.appendQuoted` throw `JsonQuoteError` for a text that is not UTF-8, whose bytes 0.7.0 wrote as they
+  were. A call without `try` no longer compiles.
+  Fix: write `try` with an `otherwise`: a `panic` where the text is known to be UTF-8.
+
+- A logger writes U+FFFD in a quoted text for each byte that is not UTF-8, where 0.7.0 wrote the byte, so a JSON line is
+  always JSON.
+  Fix: none.
+
 - `Json.stringify` and `Json.stringifyPrettyNode` write a parsed number that had no fraction and no exponent with its own
   digits: 18446744073709551615 stays as it is, where 0.7.0 wrote 18446744073709552000.0.
   Fix: expect the digits of the source. To write the float, put `JsonNode.numberNode(node.numberValue)` in the node's

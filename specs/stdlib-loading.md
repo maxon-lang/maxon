@@ -2978,7 +2978,7 @@ function main() returns ExitCode
 	children.push(doc.add(JsonNode.arrayNode(items)))
 	let rootId = doc.add(JsonNode.objectNode(keys, children: children))
 	doc.root = rootId
-	let text = Json.stringify(doc)
+	let text = try Json.stringify(doc) otherwise panic("JSON holds the document")
 	print("{text}\n")
 	let round = try Json.parse(text) otherwise 'reparse'
 		panic("stringify emitted something parse rejects")
@@ -3015,15 +3015,15 @@ function main() returns ExitCode
 	if not Math.hasNegativeSignBit(negativeZero.get(negativeZero.root).numberValue as FullRangeFloat) 'signLost'
 		return 1
 	end 'signLost'
-	print("{Json.stringify(negativeZero)}\n")
+	print("{try Json.stringify(negativeZero) otherwise "refused"}\n")
 	let positiveZero = try Json.parse("0") otherwise 'parsePositiveZero'
 		panic("Json.parse rejected 0")
 	end 'parsePositiveZero'
-	print("{Json.stringify(positiveZero)}\n")
+	print("{try Json.stringify(positiveZero) otherwise "refused"}\n")
 	let negativeHalf = try Json.parse("-0.5") otherwise 'parseNegativeHalf'
 		panic("Json.parse rejected -0.5")
 	end 'parseNegativeHalf'
-	print("{Json.stringify(negativeHalf)}\n")
+	print("{try Json.stringify(negativeHalf) otherwise "refused"}\n")
 	return 0
 end 'main'
 ```

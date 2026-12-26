@@ -89,6 +89,23 @@ public union JsonError implements Error
 	end 'position'
 end 'JsonError'
 
+/// Errors emitted by `Json.stringify` and `Json.stringifyPrettyNode`: the first value, in document order, that JSON
+/// cannot hold, and its node.
+public union JsonWriteError implements Error
+	/// A number that is NaN or an infinity.
+	notFinite(node JsonNodeId)
+	/// A string that is not UTF-8, or an object with such a key.
+	invalidUtf8(node JsonNodeId)
+	/// The array or object past the limit of nesting, which is the one `Json.parse` has.
+	nestedTooDeeply(limit Count, node JsonNodeId)
+end 'JsonWriteError'
+
+/// Errors emitted by `Json.quote` and `Json.appendQuoted`.
+public union JsonQuoteError implements Error
+	/// The text is not UTF-8: its first byte that starts no well-formed sequence is at `offset`.
+	invalidUtf8(offset Count)
+end 'JsonQuoteError'
+
 /// Errors emitted by typed accessors.
 public enum JsonAccessError implements Error
 	notObject
@@ -240,11 +257,13 @@ public type JsonDoc
 	end 'getBool'
 
 	/// A number as text, `wrongType` for another kind of node: the digits it was parsed from, or, for a node built by
-	/// `JsonNode.numberNode` or given another `numberValue`, what `stringify` writes.
+	/// `JsonNode.numberNode` or given another `numberValue`, what `stringify` writes. NaN and the infinities are
+	/// `outOfRange`.
 	public function numberText(id JsonNodeId) returns String throws JsonAccessError
 		let node = get(id)
 		if node.kind != JsonKind.jsonNumber then throw JsonAccessError.wrongType
 		if holdsSourceText(node) then return node.stringValue.clone()
+		if not isFinite(node.numberValue) then throw JsonAccessError.outOfRange
 		var out = ByteArray.create(0)
 		writeNumber(node.numberValue, out: out)
 		return String.from(out)
@@ -293,23 +312,28 @@ public type Json
 	end 'parse'
 
 	/// Serialize a `JsonDoc` rooted at `doc.root` to compact RFC 8259 output.
-	/// Non-finite numbers (NaN, Infinity) are emitted as `null` to stay valid JSON.
-	public static function stringify(doc JsonDoc) returns String
+	/// Throws for a value that JSON cannot hold (`JsonWriteError`).
+	public static function stringify(doc JsonDoc) returns String throws JsonWriteError
 		var out = ByteArray.create(0)
-		writeNode(doc, id: doc.root, layout: JsonLayout.compact, depth: 0, out: out)
+		try writeNode(doc, id: doc.root, layout: JsonLayout.compact, depth: 0, out: out)
 		return String.from(out)
 	end 'stringify'
 
 	/// `text` as one JSON string value: quoted, with `"`, `\` and every control byte escaped — the
 	/// spelling `stringify` gives a string node, for output written without building a `JsonDoc`.
-	public static function quote(text String) returns String
+	/// Throws for a text that is not UTF-8.
+	public static function quote(text String) returns String throws JsonQuoteError
 		var out = ByteArray.create(0)
-		Json.appendQuoted(text, into: out)
+		try Json.appendQuoted(text, into: out)
 		return String.from(out)
 	end 'quote'
 
-	/// `quote(text)` written after the bytes of `into`, with no String made.
-	public static function appendQuoted(text String, mutates into ByteArray)
+	/// `quote(text)` written after the bytes of `into`, with no String made. `into` is as it was where this throws.
+	public static function appendQuoted(text String, mutates into ByteArray) throws JsonQuoteError
+		match utf8FirstIllFormed(text) 'illFormed'
+			some(offset) then throw JsonQuoteError.invalidUtf8(offset)
+			none then break
+		end 'illFormed'
 		writeJsonString(text, out: into)
 	end 'appendQuoted'
 
@@ -318,9 +342,9 @@ public type Json
 	/// framing differs. Pass `doc.root` to pretty-print the whole document, or any
 	/// node id to serialize one value out of a shared arena without first copying
 	/// it into a doc of its own.
-	public static function stringifyPrettyNode(doc JsonDoc, root JsonNodeId) returns String
+	public static function stringifyPrettyNode(doc JsonDoc, root JsonNodeId) returns String throws JsonWriteError
 		var out = ByteArray.create(0)
-		writeNode(doc, id: root, layout: JsonLayout.pretty, depth: 0, out: out)
+		try writeNode(doc, id: root, layout: JsonLayout.pretty, depth: 0, out: out)
 		return String.from(out)
 	end 'stringifyPrettyNode'
 end 'Json'
@@ -814,15 +838,15 @@ enum JsonLayout
 	pretty
 end 'JsonLayout'
 
-function writeNode(doc JsonDoc, id JsonNodeId, layout JsonLayout, depth IndentDepth, mutates out ByteArray)
+function writeNode(doc JsonDoc, id JsonNodeId, layout JsonLayout, depth IndentDepth, mutates out ByteArray) throws JsonWriteError
 	let node = doc.get(id)
 	match node.kind 'k'
 		jsonNull then writeText(out, text: nullLiteral)
 		jsonBool then writeBool(node.boolValue, out: out)
-		jsonNumber then writeNumberNode(node, out: out)
-		jsonString then writeJsonString(node.stringValue, out: out)
+		jsonNumber then try writeNumberNode(node, id: id, out: out)
+		jsonString then try writeUtf8String(node.stringValue, id: id, out: out)
 		jsonArray or
-		jsonObject then writeContainer(doc, node: node, layout: layout, depth: depth, out: out)
+		jsonObject then try writeContainer(doc, id: id, node: node, layout: layout, depth: depth, out: out)
 	end 'k'
 end 'writeNode'
 
@@ -846,7 +870,8 @@ function containerBrackets(kind JsonKind) returns (JsonByte, JsonByte)
 	end 'brackets'
 end 'containerBrackets'
 
-function writeContainer(doc JsonDoc, node JsonNode, layout JsonLayout, depth IndentDepth, mutates out ByteArray)
+function writeContainer(doc JsonDoc, id JsonNodeId, node JsonNode, layout JsonLayout, depth IndentDepth, mutates out ByteArray) throws JsonWriteError
+	if depth as EnclosingContainers == maximumNestingDepth then throw JsonWriteError.nestedTooDeeply(maximumNestingDepth as Count, node: id)
 	let (open, close) = containerBrackets(node.kind)
 	let isObject = node.kind == JsonKind.jsonObject
 	let pretty = layout == JsonLayout.pretty
@@ -857,11 +882,12 @@ function writeContainer(doc JsonDoc, node JsonNode, layout JsonLayout, depth Ind
 		if i > 0 then out.push(JsonByte.comma)
 		if pretty then writeLineStart(inner, out: out)
 		if isObject 'key'
-			writeJsonString(try node.keys.get(i) otherwise panic("writeContainer: keys and children are parallel"), out: out)
+			let key = try node.keys.get(i) otherwise panic("writeContainer: keys and children are parallel")
+			try writeUtf8String(key, id: id, out: out)
 			out.push(JsonByte.colon)
 			if pretty then out.push(JsonByte.space)
 		end 'key'
-		writeNode(doc, id: node.children.get(i), layout: layout, depth: inner, out: out)
+		try writeNode(doc, id: node.children.get(i), layout: layout, depth: inner, out: out)
 	end 'each'
 	if pretty and n > 0 then writeLineStart(depth, out: out)
 	out.push(close)
@@ -874,6 +900,25 @@ function writeLineStart(depth IndentDepth, mutates out ByteArray)
 		out.push(JsonByte.space)
 	end 'level'
 end 'writeLineStart'
+
+// writeUtf8String writes a string or a key of the node `id`.
+function writeUtf8String(text String, id JsonNodeId, mutates out ByteArray) throws JsonWriteError
+	if utf8FirstIllFormed(text).isSome() then throw JsonWriteError.invalidUtf8(id)
+	writeJsonString(text, out: out)
+end 'writeUtf8String'
+
+/// `Json.appendQuoted` with U+FFFD for each byte that starts no well-formed sequence, for a writer that may not fail.
+export function appendQuotedRepaired(text String, mutates into ByteArray)
+	if not utf8FirstIllFormed(text).isSome() 'wellFormed'
+		writeJsonString(text, out: into)
+		return
+	end 'wellFormed'
+	var repaired = ByteArray.create(0)
+	for codepoint in text.codepoints() 'each'
+		utf8AppendCodepoint(codepoint, out: repaired)
+	end 'each'
+	writeJsonString(String.from(repaired), out: into)
+end 'appendQuotedRepaired'
 
 function writeJsonString(s String, mutates out ByteArray)
 	out.push(JsonByte.quote)
@@ -932,8 +977,9 @@ end 'writeUnicodeEscape'
 
 // A whole number that was read is written from its own digits where its float may have lost some; any other number is
 // written from its value.
-function writeNumberNode(node JsonNode, mutates out ByteArray)
+function writeNumberNode(node JsonNode, id JsonNodeId, mutates out ByteArray) throws JsonWriteError
 	let value = node.numberValue
+	if not isFinite(value) then throw JsonWriteError.notFinite(id)
 	if (value >= firstInexactWhole or value <= -firstInexactWhole) and holdsSourceText(node) and isWholeText(node.stringValue) 'digits'
 		writeText(out, text: node.stringValue)
 		return
@@ -946,14 +992,13 @@ function isWholeText(number String) returns bool
 	return not (number.contains(".") or number.contains("e") or number.contains("E"))
 end 'isWholeText'
 
-function writeNumber(n JsonFloat, mutates out ByteArray)
-	// n - n is a NaN, unequal to itself, exactly where n is a NaN or an infinity. RFC 8259 has no encoding for either, so
-	// both are written as `null`.
+// n - n is a NaN, unequal to itself, exactly where n is a NaN or an infinity.
+function isFinite(n JsonFloat) returns bool
 	let diff = n - n
-	if diff != diff 'nonFinite'
-		writeText(out, text: nullLiteral)
-		return
-	end 'nonFinite'
+	return diff == diff
+end 'isFinite'
+
+function writeNumber(n JsonFloat, mutates out ByteArray)
 	if n >= lowestWholeWord and n < pastWholeWords 'intRange'
 		let asInt = trunc(n)
 		let backToFloat = asInt as JsonFloat

@@ -16,8 +16,8 @@ line names the vectors the library has no call for, and why.
 | Function of the spec | Asked of the library | Its answer |
 |---|---|---|
 | `parse` | `Json.parse` of the text, the bytes or the joined parts | the value, or the spec's name of the `JsonError` with the fields the vector states |
-| `serialize` with `indent` 0 | `Json.stringify` | the text |
-| `serialize` with `indent` 2 | `Json.stringifyPrettyNode` | the text |
+| `serialize` with `indent` 0 | `Json.stringify` | the text, or the spec's name of the `JsonWriteError` |
+| `serialize` with `indent` 2 | `Json.stringifyPrettyNode` | the same |
 
 A number is the one a vector expects where both read as the same float, however either is spelled. A Maxon `String` holds
 bytes, so the case answers the vectors that state UTF-8 bytes and leaves out those that state UTF-16 code units.
@@ -208,11 +208,34 @@ function serialized(given SpecValue) returns SpecAnswer throws SpecProblem
 	let root = try nodeOf(try given.at("value"), doc: doc)
 	doc.root = root
 	match try given.integerAt("indent") 'indent'
-		0 then return SpecAnswer.gives(SpecValue.text(Json.stringify(doc)))
-		2 then return SpecAnswer.gives(SpecValue.text(Json.stringifyPrettyNode(doc, root: doc.root)))
+		0 then return compactText(doc)
+		2 then return prettyText(doc)
 		default throws SpecProblem.argument("indent", problem: "is a width that Json does not write")
 	end 'indent'
 end 'serialized'
+
+function compactText(doc JsonDoc) returns SpecAnswer
+	let text = try Json.stringify(doc) otherwise (refusal) 'refused'
+		return unwritten(refusal)
+	end 'refused'
+	return SpecAnswer.gives(SpecValue.text(text))
+end 'compactText'
+
+function prettyText(doc JsonDoc) returns SpecAnswer
+	let text = try Json.stringifyPrettyNode(doc, root: doc.root) otherwise (refusal) 'refused'
+		return unwritten(refusal)
+	end 'refused'
+	return SpecAnswer.gives(SpecValue.text(text))
+end 'prettyText'
+
+// The spec's name of the error, with the limit where it has one.
+function unwritten(refusal JsonWriteError) returns SpecAnswer
+	match refusal 'why'
+		notFinite or
+		invalidUtf8 then return SpecAnswer.refuses("SerializeError")
+		nestedTooDeeply(limit, _) then return SpecAnswer.refusesBeside("DepthLimitExceeded", fields: [SpecField.create("limit", value: SpecValue.number("{limit}"))])
+	end 'why'
+end 'unwritten'
 
 function nodeOf(value SpecValue, mutates doc JsonDoc) returns JsonNodeId throws SpecProblem
 	match value 'value'
@@ -244,7 +267,7 @@ function recordNode(value SpecValue, fields SpecFields, mutates doc JsonDoc) ret
 			"$nested" then return nestedNode(try value.integerAt("$nested"), doc: doc)
 			"$utf8_hex" then return doc.add(JsonNode.stringNode(String.from(try value.bytesAt("$utf8"))))
 			"$utf16_hex" throws SpecProblem.argument("value", problem: "holds UTF-16 code units")
-			"$object" throws SpecProblem.argument("value", problem: "holds members with keys that are no text")
+			"$object" then return try pairsNode(try value.itemsAt("$object"), doc: doc)
 			default then break
 		end 'name'
 		keys.push(field.name.clone())
@@ -252,6 +275,17 @@ function recordNode(value SpecValue, fields SpecFields, mutates doc JsonDoc) ret
 	end 'each'
 	return doc.add(JsonNode.objectNode(keys, children: children))
 end 'recordNode'
+
+// The node of an object given as a list of `[key, value]`, each key the bytes of a `$utf8_hex`.
+function pairsNode(pairs SpecValues, mutates doc JsonDoc) returns JsonNodeId throws SpecProblem
+	var keys = StringArray.create(0)
+	var children = JsonNodeIdArray.create(0)
+	for pair in pairs 'each'
+		keys.push(String.from(try itemAt(pair, index: 0).bytesAt("$utf8")))
+		children.push(try nodeOf(itemAt(pair, index: 1), doc: doc))
+	end 'each'
+	return doc.add(JsonNode.objectNode(keys, children: children))
+end 'pairsNode'
 
 function nonFinite(name String) returns JsonFloat throws SpecProblem
 	let infinity = 1.0e308 * 10.0
@@ -276,9 +310,7 @@ function checkJson() throws TestFailure
 	for width in ["-2", "-1", "1", "4"] 'widths'
 		spec.leaveOut(SpecSet.argument("indent", value: width.clone()), reason: "Json writes compact text or two spaces per level")
 	end 'widths'
-	spec.leaveOut(SpecSet.error("SerializeError"), reason: "Json.stringify refuses nothing: it writes NaN and the infinities as null and a String's bytes as they are")
-	spec.leaveOut(SpecSet.vectors(["ser-host-002", "ser-host-003", "ser-host-004", "ser-host-007"]), reason: "Json.stringify refuses nothing: it writes a document of any depth")
-	spec.leaveOut(SpecSet.vectors(["ser-host-013"]), reason: "a String holds bytes, not UTF-16 code units")
+	spec.leaveOut(SpecSet.vectors(["ser-host-013", "ser-host-014", "ser-host-015", "ser-host-016", "ser-host-017"]), reason: "a String holds bytes, not UTF-16 code units")
 	try spec.check(JsonAnswers.create())
 end 'checkJson'
 

@@ -52,9 +52,11 @@ function carried(levels Level) returns String
 	let doc = try Json.parse(text) otherwise (e) 'refused'
 		return "{e}"
 	end 'refused'
-	let pretty = Json.stringifyPrettyNode(doc, root: doc.root)
+	let pretty = try Json.stringifyPrettyNode(doc, root: doc.root) otherwise return "the pretty writer refused"
+	let written = try Json.stringify(doc) otherwise return "the writer refused"
 	let again = try Json.parse(pretty) otherwise return "the pretty text was refused"
-	return "walked {depthOf(doc, id: doc.root)}, written back {Json.stringify(doc) == text}, from pretty {Json.stringify(again) == text}"
+	let rewritten = try Json.stringify(again) otherwise return "the writer refused the pretty text's document"
+	return "walked {depthOf(doc, id: doc.root)}, written back {written == text}, from pretty {rewritten == text}"
 end 'carried'
 
 function main() returns ExitCode
@@ -106,9 +108,11 @@ function carried(levels Level) returns String
 	let doc = try Json.parse(text) otherwise (e) 'refused'
 		return "{e}"
 	end 'refused'
-	let pretty = Json.stringifyPrettyNode(doc, root: doc.root)
+	let pretty = try Json.stringifyPrettyNode(doc, root: doc.root) otherwise return "the pretty writer refused"
+	let written = try Json.stringify(doc) otherwise return "the writer refused"
 	let again = try Json.parse(pretty) otherwise return "the pretty text was refused"
-	return "walked {depthOf(doc, id: doc.root)}, written back {Json.stringify(doc) == text}, from pretty {Json.stringify(again) == text}"
+	let rewritten = try Json.stringify(again) otherwise return "the writer refused the pretty text's document"
+	return "walked {depthOf(doc, id: doc.root)}, written back {written == text}, from pretty {rewritten == text}"
 end 'carried'
 
 function main() returns ExitCode
@@ -159,9 +163,11 @@ function carried(levels Level) returns String
 	let doc = try Json.parse(text) otherwise (e) 'refused'
 		return "{e}"
 	end 'refused'
-	let pretty = Json.stringifyPrettyNode(doc, root: doc.root)
+	let pretty = try Json.stringifyPrettyNode(doc, root: doc.root) otherwise return "the pretty writer refused"
+	let written = try Json.stringify(doc) otherwise return "the writer refused"
 	let again = try Json.parse(pretty) otherwise return "the pretty text was refused"
-	return "walked {depthOf(doc, id: doc.root)}, written back {Json.stringify(doc) == text}, from pretty {Json.stringify(again) == text}"
+	let rewritten = try Json.stringify(again) otherwise return "the writer refused the pretty text's document"
+	return "walked {depthOf(doc, id: doc.root)}, written back {written == text}, from pretty {rewritten == text}"
 end 'carried'
 
 service Reader has stopPolicy Drain

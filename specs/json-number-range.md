@@ -115,7 +115,8 @@ function show(number String)
 	let doc = try Json.parse("\{\"n\":{number}\}") otherwise panic("a number")
 	let id = try doc.getChild(doc.root, key: "n") otherwise panic("the document has `n`")
 	let text = try doc.numberText(id) otherwise panic("`n` is a number")
-	print("{text} -> {Json.stringify(doc)} ")
+	let written = try Json.stringify(doc) otherwise panic("a document that was read is written")
+	print("{text} -> {written} ")
 	let whole = try doc.getInt(doc.root, key: "n") otherwise (e) 'refused'
 		print("{e}\n")
 		return

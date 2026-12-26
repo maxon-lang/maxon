@@ -203,7 +203,7 @@ export type ObjectBuilder
 
 	export function putNode(mutates self, key String, node JsonNodeId)
 		if self.has(key) then panic("jsonrpc: the object has the member '{key}' twice")
-		self.keys.push(key.clone())
+		self.keys.push(wellFormedText(key))
 		self.children.push(node)
 	end 'putNode'
 
@@ -212,7 +212,7 @@ export type ObjectBuilder
 	end 'put'
 
 	export function putText(mutates self, mutates doc JsonDoc, key String, text String)
-		self.put(doc, key: key, node: JsonNode.stringNode(text.clone()))
+		self.put(doc, key: key, node: textNode(text))
 	end 'putText'
 
 	// putOptionalText puts the member only where there is a text, since the protocol's optional members are left out.
@@ -235,6 +235,32 @@ export type ObjectBuilder
 		return doc.add(JsonNode.objectNode(self.keys.clone(), children: self.children.clone()))
 	end 'finish'
 end 'ObjectBuilder'
+
+export let replacementCharacter = "�"
+
+// textNode is the node of a text that came from outside: a program's output, a source file or a path need not be UTF-8.
+export function textNode(text String) returns JsonNode
+	return JsonNode.stringNode(wellFormedText(text))
+end 'textNode'
+
+// wellFormedText is text with U+FFFD for each byte that starts no well-formed sequence, since JSON holds UTF-8 alone.
+export function wellFormedText(text String) returns String
+	var out = ByteArray.create(0)
+	var at = 0 as Count
+	while at < text.byteLength() 'characters'
+		let width = utf8SequenceWidth(text, pos: at as BytePos) as Count
+		if width == 0 'malformed'
+			out.append(replacementCharacter.toByteArray())
+			at = at + 1
+		end 'malformed' else 'wellFormed'
+			for k in 0 upto width 'bytes'
+				out.push(text.byteAt(at + k))
+			end 'bytes'
+			at = at + width
+		end 'wellFormed'
+	end 'characters'
+	return String.from(out)
+end 'wellFormedText'
 
 export function copyNode(source JsonDoc, node JsonNodeId, mutates into JsonDoc) returns JsonNodeId
 	let original = source.get(node)
@@ -352,12 +378,12 @@ export function notificationText(method String, consumes doc JsonDoc, params Jso
 	envelope.putNode(ParamsMember, node: params)
 	let root = envelope.finish(held)
 	held.root = root
-	return Json.stringify(held)
+	return writtenText(held)
 end 'notificationText'
 
 export function requestText(id RequestId, method String, consumes doc JsonDoc, params JsonNodeId) returns String
 	var held = doc
-	return addressedText(id, members: "{Json.quote(MethodMember)}:{Json.quote(method)},{memberText(held, key: ParamsMember, value: params)}")
+	return addressedText(id, members: "{quotedText(MethodMember)}:{quotedText(method)},{memberText(held, key: ParamsMember, value: params)}")
 end 'requestText'
 
 // addressedText is a message that names an id. The id is spliced in as text, since the writer of a JSON document spells a
@@ -365,13 +391,44 @@ end 'requestText'
 function addressedText(id RequestId, members String) returns String
 	let written = match id 'id'
 		number(written) gives written.clone()
-		text(value) gives Json.quote(value)
+		text(value) gives quotedText(value)
 		unaddressed gives "null"
 	end 'id'
-	return "\{{Json.quote(VersionMember)}:{Json.quote(VersionValue)},{Json.quote(IdMember)}:{written},{members}\}"
+	return "\{{quotedText(VersionMember)}:{quotedText(VersionValue)},{quotedText(IdMember)}:{written},{members}\}"
 end 'addressedText'
+
+// quotedText is a text as one JSON string, repaired as wellFormedText repairs it.
+export function quotedText(text String) returns String
+	#if bootstrap(true)
+		return Json.quote(wellFormedText(text))
+	#else
+		return try Json.quote(wellFormedText(text)) otherwise panic("jsonrpc: a repaired text is not UTF-8")
+	#endif
+end 'quotedText'
+
+// writtenText is the text of a document that `ObjectBuilder` and `textNode` built or `Json.parse` read.
+export function writtenText(doc JsonDoc) returns String
+	#if bootstrap(true)
+		return Json.stringify(doc)
+	#else
+		return try Json.stringify(doc) otherwise (e) 'unwritable'
+			panic("jsonrpc: a document holds what JSON cannot: {e}")
+		end 'unwritable'
+	#endif
+end 'writtenText'
+
+// writtenNode is the indented text of the value at root of such a document.
+export function writtenNode(doc JsonDoc, root JsonNodeId) returns String
+	#if bootstrap(true)
+		return Json.stringifyPrettyNode(doc, root: root)
+	#else
+		return try Json.stringifyPrettyNode(doc, root: root) otherwise (e) 'unwritable'
+			panic("jsonrpc: a document holds what JSON cannot: {e}")
+		end 'unwritable'
+	#endif
+end 'writtenNode'
 
 function memberText(mutates doc JsonDoc, key String, value JsonNodeId) returns String
 	doc.root = value
-	return "{Json.quote(key)}:{Json.stringify(doc)}"
+	return "{quotedText(key)}:{writtenText(doc)}"
 end 'memberText'

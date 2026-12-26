@@ -138,7 +138,7 @@ public type DapClient
 		self.asked.push(command.clone())
 		let seq = self.nextSequenceNumber
 		self.nextSequenceNumber = try seq + 1 otherwise panic("DapClient: the requests' sequence numbers ran out")
-		let body = "\{\"seq\":{seq},\"type\":\"request\",\"command\":{Json.quote(command)},\"arguments\":{argumentsJson}\}"
+		let body = "\{\"seq\":{seq},\"type\":\"request\",\"command\":{harness.quotedText(command)},\"arguments\":{argumentsJson}\}"
 		try harness.writeFramed(self.process, body: body) otherwise (failure) 'unsent'
 			throw DapClientError.failed("sending `{command}` failed: {failure.explained()}")
 		end 'unsent'
@@ -338,9 +338,9 @@ function dapAnswersRequest(doc JsonDoc, seq DapSequenceNumber) returns bool
 end 'dapAnswersRequest'
 
 function dapOutputPieceOf(doc JsonDoc) returns DapOutputPiece throws DapClientError
-	let bodyId = try doc.getChild(doc.root, key: BodyKey) otherwise throw DapClientError.failed("an output event has no body: {Json.stringify(doc)}")
-	let category = try doc.getString(bodyId, key: OutputCategoryKey) otherwise throw DapClientError.failed("an output event has no category: {Json.stringify(doc)}")
-	let text = try doc.getString(bodyId, key: OutputTextKey) otherwise throw DapClientError.failed("an output event has no text: {Json.stringify(doc)}")
+	let bodyId = try doc.getChild(doc.root, key: BodyKey) otherwise throw DapClientError.failed("an output event has no body: {harness.jsonText(doc)}")
+	let category = try doc.getString(bodyId, key: OutputCategoryKey) otherwise throw DapClientError.failed("an output event has no category: {harness.jsonText(doc)}")
+	let text = try doc.getString(bodyId, key: OutputTextKey) otherwise throw DapClientError.failed("an output event has no text: {harness.jsonText(doc)}")
 	return DapOutputPiece.create(category, text: text)
 end 'dapOutputPieceOf'
 
@@ -364,38 +364,38 @@ public function dapOutputOf(pieces DapOutputPieceArray, category String) returns
 end 'dapOutputOf'
 
 public function dapSuccess(doc JsonDoc) returns bool
-	return try doc.getBool(doc.root, key: SuccessKey) otherwise panic("dap tests: a response carries no `{SuccessKey}`: {Json.stringify(doc)}")
+	return try doc.getBool(doc.root, key: SuccessKey) otherwise panic("dap tests: a response carries no `{SuccessKey}`: {harness.jsonText(doc)}")
 end 'dapSuccess'
 
 public function dapRefusal(doc JsonDoc) returns String
-	if dapSuccess(doc) then panic("dap tests: a refusal was read off a response that succeeded: {Json.stringify(doc)}")
-	return try doc.getString(doc.root, key: MessageKey) otherwise panic("dap tests: a refused response carries no `{MessageKey}`: {Json.stringify(doc)}")
+	if dapSuccess(doc) then panic("dap tests: a refusal was read off a response that succeeded: {harness.jsonText(doc)}")
+	return try doc.getString(doc.root, key: MessageKey) otherwise panic("dap tests: a refused response carries no `{MessageKey}`: {harness.jsonText(doc)}")
 end 'dapRefusal'
 
 // dapRefusalText is what a refused response says, or the whole response when it carries no message: a harness's failure
 // names its cause rather than panicking over a shape.
 function dapRefusalText(doc JsonDoc) returns String
-	return try doc.getString(doc.root, key: MessageKey) otherwise Json.stringify(doc)
+	return try doc.getString(doc.root, key: MessageKey) otherwise harness.jsonText(doc)
 end 'dapRefusalText'
 
 public function dapDescribed(doc JsonDoc) returns String
-	return Json.stringify(doc)
+	return harness.jsonText(doc)
 end 'dapDescribed'
 
 function dapBody(doc JsonDoc) returns JsonNodeId
-	return try doc.getChild(doc.root, key: BodyKey) otherwise panic("dap tests: a message carries no `{BodyKey}`: {Json.stringify(doc)}")
+	return try doc.getChild(doc.root, key: BodyKey) otherwise panic("dap tests: a message carries no `{BodyKey}`: {harness.jsonText(doc)}")
 end 'dapBody'
 
 public function dapBodyString(doc JsonDoc, key String) returns String
-	return try doc.getString(dapBody(doc), key: key) otherwise panic("dap tests: a message body carries no `{key}`: {Json.stringify(doc)}")
+	return try doc.getString(dapBody(doc), key: key) otherwise panic("dap tests: a message body carries no `{key}`: {harness.jsonText(doc)}")
 end 'dapBodyString'
 
 public function dapBodyNumber(doc JsonDoc, key String) returns DapNumber
-	return try doc.getInt(dapBody(doc), key: key) otherwise panic("dap tests: a message body carries no `{key}`: {Json.stringify(doc)}")
+	return try doc.getInt(dapBody(doc), key: key) otherwise panic("dap tests: a message body carries no `{key}`: {harness.jsonText(doc)}")
 end 'dapBodyNumber'
 
 public function dapCapability(doc JsonDoc, name String) returns bool
-	return try doc.getBool(dapBody(doc), key: name) otherwise panic("dap tests: the `initialize` capabilities name no `{name}`: {Json.stringify(doc)}")
+	return try doc.getBool(dapBody(doc), key: name) otherwise panic("dap tests: the `initialize` capabilities name no `{name}`: {harness.jsonText(doc)}")
 end 'dapCapability'
 
 // dapCapabilityAbsent is whether the capabilities leave a name out or set it false: the protocol reads both as unsupported.
@@ -445,10 +445,10 @@ let StopReasonKey = "reason"
 
 function dapListNodes(doc JsonDoc, key String) returns JsonNodeIdArray
 	var nodes = JsonNodeIdArray.create(0)
-	let listId = try doc.getChild(dapBody(doc), key: key) otherwise panic("dap tests: a message body carries no `{key}`: {Json.stringify(doc)}")
-	let count = try doc.arrayLength(listId) otherwise panic("dap tests: `{key}` is not an array: {Json.stringify(doc)}")
+	let listId = try doc.getChild(dapBody(doc), key: key) otherwise panic("dap tests: a message body carries no `{key}`: {harness.jsonText(doc)}")
+	let count = try doc.arrayLength(listId) otherwise panic("dap tests: `{key}` is not an array: {harness.jsonText(doc)}")
 	for i in 0 upto count 'eachElement'
-		nodes.push(try doc.arrayAt(listId, index: i) otherwise panic("dap tests: `{key}` lost an element: {Json.stringify(doc)}"))
+		nodes.push(try doc.arrayAt(listId, index: i) otherwise panic("dap tests: `{key}` lost an element: {harness.jsonText(doc)}"))
 	end 'eachElement'
 	return nodes
 end 'dapListNodes'
@@ -456,15 +456,15 @@ end 'dapListNodes'
 public typealias BreakpointIndex = int(0 to 1000)
 
 function dapBreakpointNode(doc JsonDoc, index BreakpointIndex) returns JsonNodeId
-	return try dapListNodes(doc, key: BreakpointsKey).get(index as ElementIndex) otherwise panic("dap tests: `setBreakpoints` answered fewer than {index + 1} breakpoints: {Json.stringify(doc)}")
+	return try dapListNodes(doc, key: BreakpointsKey).get(index as ElementIndex) otherwise panic("dap tests: `setBreakpoints` answered fewer than {index + 1} breakpoints: {harness.jsonText(doc)}")
 end 'dapBreakpointNode'
 
 public function dapBreakpointVerified(doc JsonDoc, index BreakpointIndex) returns bool
-	return try doc.getBool(dapBreakpointNode(doc, index: index), key: VerifiedKey) otherwise panic("dap tests: a breakpoint carries no `{VerifiedKey}`: {Json.stringify(doc)}")
+	return try doc.getBool(dapBreakpointNode(doc, index: index), key: VerifiedKey) otherwise panic("dap tests: a breakpoint carries no `{VerifiedKey}`: {harness.jsonText(doc)}")
 end 'dapBreakpointVerified'
 
 public function dapBreakpointLine(doc JsonDoc, index BreakpointIndex) returns DapNumber
-	return try doc.getInt(dapBreakpointNode(doc, index: index), key: LineKey) otherwise panic("dap tests: a breakpoint carries no `{LineKey}`: {Json.stringify(doc)}")
+	return try doc.getInt(dapBreakpointNode(doc, index: index), key: LineKey) otherwise panic("dap tests: a breakpoint carries no `{LineKey}`: {harness.jsonText(doc)}")
 end 'dapBreakpointLine'
 
 public function dapBreakpointHasMessage(doc JsonDoc, index BreakpointIndex) returns bool
@@ -479,7 +479,7 @@ public typealias FramePosition = int(0 to 1000)
 function dapNumbersOf(doc JsonDoc, key String, field String) returns DapNumberArray
 	var values = DapNumberArray.create(0)
 	for node in dapListNodes(doc, key: key) 'eachElement'
-		values.push((try doc.getInt(node, key: field) otherwise panic("dap tests: an element of `{key}` carries no `{field}`: {Json.stringify(doc)}")) as DapNumber)
+		values.push((try doc.getInt(node, key: field) otherwise panic("dap tests: an element of `{key}` carries no `{field}`: {harness.jsonText(doc)}")) as DapNumber)
 	end 'eachElement'
 	return values
 end 'dapNumbersOf'
@@ -487,7 +487,7 @@ end 'dapNumbersOf'
 function dapStringsOf(doc JsonDoc, key String, field String) returns StringArray
 	var values = StringArray.create(0)
 	for node in dapListNodes(doc, key: key) 'eachElement'
-		values.push(try doc.getString(node, key: field) otherwise panic("dap tests: an element of `{key}` carries no `{field}`: {Json.stringify(doc)}"))
+		values.push(try doc.getString(node, key: field) otherwise panic("dap tests: an element of `{key}` carries no `{field}`: {harness.jsonText(doc)}"))
 	end 'eachElement'
 	return values
 end 'dapStringsOf'
@@ -513,7 +513,7 @@ public function dapStackFrameSources(doc JsonDoc) returns DapFrameSourceArray
 	var sources = DapFrameSourceArray.create(0)
 	for node in dapListNodes(doc, key: StackFramesKey) 'eachFrame'
 		let source = try doc.getChild(node, key: SourceKey) otherwise continue 'eachFrame'
-		let name = try doc.getString(source, key: NameKey) otherwise panic("dap tests: the source of a frame carries no `{NameKey}`: {Json.stringify(doc)}")
+		let name = try doc.getString(source, key: NameKey) otherwise panic("dap tests: the source of a frame carries no `{NameKey}`: {harness.jsonText(doc)}")
 		let path = try doc.getString(source, key: PathKey) otherwise ""
 		sources.push(DapFrameSource.create(name, path: Option.some(path.clone()) if not path.isEmpty() else Option.none))
 	end 'eachFrame'
@@ -578,18 +578,18 @@ end 'dapScopeReference'
 
 public function dapVariableValue(doc JsonDoc, name String) returns String
 	for node in dapListNodes(doc, key: VariablesKey) 'eachVariable'
-		let seen = try doc.getString(node, key: NameKey) otherwise panic("dap tests: a variable carries no `{NameKey}`: {Json.stringify(doc)}")
-		if seen == name then return try doc.getString(node, key: ValueKey) otherwise panic("dap tests: the variable `{name}` carries no `{ValueKey}`: {Json.stringify(doc)}")
+		let seen = try doc.getString(node, key: NameKey) otherwise panic("dap tests: a variable carries no `{NameKey}`: {harness.jsonText(doc)}")
+		if seen == name then return try doc.getString(node, key: ValueKey) otherwise panic("dap tests: the variable `{name}` carries no `{ValueKey}`: {harness.jsonText(doc)}")
 	end 'eachVariable'
-	panic("dap tests: `variables` names no `{name}`: {Json.stringify(doc)}")
+	panic("dap tests: `variables` names no `{name}`: {harness.jsonText(doc)}")
 end 'dapVariableValue'
 
 function dapNumberNamed(doc JsonDoc, key String, name String, field String) returns DapNumber
 	for node in dapListNodes(doc, key: key) 'eachElement'
-		let seen = try doc.getString(node, key: NameKey) otherwise panic("dap tests: an element of `{key}` carries no `{NameKey}`: {Json.stringify(doc)}")
-		if seen == name then return try doc.getInt(node, key: field) otherwise panic("dap tests: `{name}` of `{key}` carries no `{field}`: {Json.stringify(doc)}")
+		let seen = try doc.getString(node, key: NameKey) otherwise panic("dap tests: an element of `{key}` carries no `{NameKey}`: {harness.jsonText(doc)}")
+		if seen == name then return try doc.getInt(node, key: field) otherwise panic("dap tests: `{name}` of `{key}` carries no `{field}`: {harness.jsonText(doc)}")
 	end 'eachElement'
-	panic("dap tests: `{key}` names no `{name}`: {Json.stringify(doc)}")
+	panic("dap tests: `{key}` names no `{name}`: {harness.jsonText(doc)}")
 end 'dapNumberNamed'
 
 public function dapListLength(doc JsonDoc, key String) returns DapNumber
@@ -601,36 +601,36 @@ public function dapInitializeArguments(countsFromOne bool = true) returns String
 end 'dapInitializeArguments'
 
 public function dapLaunchArguments(program FilePath) returns String
-	return "\{\"program\":{Json.quote("{program.path}")}\}"
+	return "\{\"program\":{harness.quotedText("{program.path}")}\}"
 end 'dapLaunchArguments'
 
 public function dapTestLaunchArguments(path FilePath, select String, envJson String = "\{\}") returns String
-	return "\{\"test\":\{\"path\":{Json.quote("{path.path}")},\"select\":{Json.quote(select)}\},\"env\":{envJson}\}"
+	return "\{\"test\":\{\"path\":{harness.quotedText("{path.path}")},\"select\":{harness.quotedText(select)}\},\"env\":{envJson}\}"
 end 'dapTestLaunchArguments'
 
 public function dapLaunchArgumentsWithEnv(program FilePath, envJson String) returns String
-	return "\{\"program\":{Json.quote("{program.path}")},\"env\":{envJson}\}"
+	return "\{\"program\":{harness.quotedText("{program.path}")},\"env\":{envJson}\}"
 end 'dapLaunchArgumentsWithEnv'
 
 // dapGatedLaunchArguments launches a program that comes to the gate of its long call, the port its one argument names.
 public function dapGatedLaunchArguments(program FilePath, gate CallGate, stopTimeoutSeconds DapNumber) returns String
-	return "\{\"program\":{Json.quote("{program.path}")},\"args\":[{Json.quote("{gate.port}")}],\"stopTimeoutSeconds\":{stopTimeoutSeconds}\}"
+	return "\{\"program\":{harness.quotedText("{program.path}")},\"args\":[{harness.quotedText("{gate.port}")}],\"stopTimeoutSeconds\":{stopTimeoutSeconds}\}"
 end 'dapGatedLaunchArguments'
 
 public function dapSetBreakpointsArguments(source FilePath, line SourceLine) returns String
-	return "\{\"source\":\{\"path\":{Json.quote("{source.path}")}\},\"breakpoints\":[\{\"line\":{line}\}]\}"
+	return "\{\"source\":\{\"path\":{harness.quotedText("{source.path}")}\},\"breakpoints\":[\{\"line\":{line}\}]\}"
 end 'dapSetBreakpointsArguments'
 
 public function dapSetConditionalBreakpointArguments(source FilePath, line SourceLine, condition String) returns String
-	return "\{\"source\":\{\"path\":{Json.quote("{source.path}")}\},\"breakpoints\":[\{\"line\":{line},\"condition\":{Json.quote(condition)}\}]\}"
+	return "\{\"source\":\{\"path\":{harness.quotedText("{source.path}")}\},\"breakpoints\":[\{\"line\":{line},\"condition\":{harness.quotedText(condition)}\}]\}"
 end 'dapSetConditionalBreakpointArguments'
 
 public function dapClearBreakpointsArguments(source FilePath) returns String
-	return "\{\"source\":\{\"path\":{Json.quote("{source.path}")}\},\"breakpoints\":[]\}"
+	return "\{\"source\":\{\"path\":{harness.quotedText("{source.path}")}\},\"breakpoints\":[]\}"
 end 'dapClearBreakpointsArguments'
 
 public function dapSetFunctionBreakpointsArguments(name String) returns String
-	return "\{\"breakpoints\":[\{\"name\":{Json.quote(name)}\}]\}"
+	return "\{\"breakpoints\":[\{\"name\":{harness.quotedText(name)}\}]\}"
 end 'dapSetFunctionBreakpointsArguments'
 
 public function dapThreadArguments(threadId DapNumber) returns String
@@ -646,13 +646,13 @@ public function dapVariablesArguments(reference DapReference) returns String
 end 'dapVariablesArguments'
 
 public function dapEvaluateArguments(expression String, context String, frameId DapReference) returns String
-	return "\{\"expression\":{Json.quote(expression)},\"context\":{Json.quote(context)},\"frameId\":{frameId}\}"
+	return "\{\"expression\":{harness.quotedText(expression)},\"context\":{harness.quotedText(context)},\"frameId\":{frameId}\}"
 end 'dapEvaluateArguments'
 
 // dapCompletionsArguments asks for the completions at the end of text, whose column the protocol counts in UTF-16 code units.
 public function dapCompletionsArguments(text String, countsFromOne bool = true) returns String
 	let first = 1 if countsFromOne else 0
-	return "\{\"text\":{Json.quote(text)},\"column\":{text.utf16().count() + first}\}"
+	return "\{\"text\":{harness.quotedText(text)},\"column\":{text.utf16().count() + first}\}"
 end 'dapCompletionsArguments'
 
 public let InitializeCommand = "initialize"

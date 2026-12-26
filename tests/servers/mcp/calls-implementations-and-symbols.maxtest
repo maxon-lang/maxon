@@ -50,12 +50,12 @@ type LspProbe
 		var server = harness.spawnServer(harness.testedCompilerPath(), arguments: [LspCommandWord], environment: Environment.inherit, what: "`maxon lsp`")
 		let output = harness.serverOutput(server, what: "`maxon lsp`")
 		var probe = Self{server: server, replies: harness.FramedReader.over(output), next: LspInitializeId}
-		_ = probe.asked("initialize", params: "\{\"capabilities\":\{\},\"rootUri\":{Json.quote(uriOf(root))}\}")
+		_ = probe.asked("initialize", params: "\{\"capabilities\":\{\},\"rootUri\":{harness.quotedText(uriOf(root))}\}")
 		probe.told("initialized", params: "\{\}")
 		for name in [harness.FirstSiblingFileName, harness.SecondSiblingFileName] 'documents'
 			let file = root.join(name)
 			let text = try File.readText(file) otherwise panic("a staged file cannot be read: {file.path}")
-			probe.told("textDocument/didOpen", params: "\{\"textDocument\":\{\"uri\":{Json.quote(uriOf(file))},\"languageId\":\"maxon\",\"version\":1,\"text\":{Json.quote(text)}\}\}")
+			probe.told("textDocument/didOpen", params: "\{\"textDocument\":\{\"uri\":{harness.quotedText(uriOf(file))},\"languageId\":\"maxon\",\"version\":1,\"text\":{harness.quotedText(text)}\}\}")
 		end 'documents'
 		return probe
 	end 'over'
@@ -116,7 +116,7 @@ function byFileName(text String) returns String
 end 'byFileName'
 
 function textOfNode(doc JsonDoc, node JsonNodeId) returns String
-	return byFileName(Json.stringifyPrettyNode(doc, root: node))
+	return byFileName(harness.prettyJsonText(doc, root: node))
 end 'textOfNode'
 
 function resultText(reply JsonDoc) returns String
@@ -129,19 +129,19 @@ end 'partText'
 
 // placesText is the file and range of each element of the list at node, its range held under rangeKey.
 function placesText(doc JsonDoc, node JsonNodeId, rangeKey String) returns String
-	let count = try doc.arrayLength(node) otherwise panic("not a list: {Json.stringify(doc)}")
+	let count = try doc.arrayLength(node) otherwise panic("not a list: {harness.jsonText(doc)}")
 	var places = StringArray.create(0)
 	for at in 0 upto count 'places'
 		let place = try doc.arrayAt(node, index: at) otherwise panic("a list holds its count")
-		let uri = try doc.getString(place, key: "uri") otherwise panic("a place has no uri: {Json.stringify(doc)}")
-		let range = try doc.getChild(place, key: rangeKey) otherwise panic("a place has no {rangeKey}: {Json.stringify(doc)}")
+		let uri = try doc.getString(place, key: "uri") otherwise panic("a place has no uri: {harness.jsonText(doc)}")
+		let range = try doc.getChild(place, key: rangeKey) otherwise panic("a place has no {rangeKey}: {harness.jsonText(doc)}")
 		places.push("{byFileName("{uri}")} {textOfNode(doc, node: range)}")
 	end 'places'
 	return places.joined(separator: "\n")
 end 'placesText'
 
 function positionParams(file FilePath, line Count, character Count) returns String
-	return "\{\"textDocument\":\{\"uri\":{Json.quote(uriOf(file))}\},\"position\":\{\"line\":{line},\"character\":{character}\}\}"
+	return "\{\"textDocument\":\{\"uri\":{harness.quotedText(uriOf(file))}\},\"position\":\{\"line\":{line},\"character\":{character}\}\}"
 end 'positionParams'
 
 function positionArguments(file FilePath, line Count, character Count) returns String
@@ -165,9 +165,9 @@ function askedCalls(mutates lsp LspProbe, mutates mcp McpSession, id RequestId, 
 	let tool = IncomingCallsTool if incoming else OutgoingCallsTool
 	let answer = mcp.call(id, tool: tool, argumentsJson: positionArguments(file, line: line, character: character))
 	let prepared = lsp.asked("textDocument/prepareCallHierarchy", params: positionParams(file, line: line, character: character))
-	let item = try prepared.arrayAt(resultNode(prepared), index: 0) otherwise panic("the language server prepared nothing: {Json.stringify(prepared)}")
+	let item = try prepared.arrayAt(resultNode(prepared), index: 0) otherwise panic("the language server prepared nothing: {harness.jsonText(prepared)}")
 	let method = "callHierarchy/incomingCalls" if incoming else "callHierarchy/outgoingCalls"
-	let calls = lsp.asked(method, params: "\{\"item\":{Json.stringifyPrettyNode(prepared, root: item)}\}")
+	let calls = lsp.asked(method, params: "\{\"item\":{harness.prettyJsonText(prepared, root: item)}\}")
 	return Asked.make(answer.clone(), toolParts: [partText(answer, key: ItemsKey), partText(answer, key: CallsKey)], lspParts: [resultText(prepared), resultText(calls)])
 end 'askedCalls'
 
@@ -179,8 +179,8 @@ function askedImplementations(mutates lsp LspProbe, mutates mcp McpSession, id R
 end 'askedImplementations'
 
 function askedSymbols(mutates lsp LspProbe, mutates mcp McpSession, id RequestId, file FilePath, query String) returns Asked
-	let answer = mcp.call(id, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), "\"query\":{Json.quote(query)}"]))
-	let found = lsp.asked("workspace/symbol", params: "\{\"query\":{Json.quote(query)}\}")
+	let answer = mcp.call(id, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), "\"query\":{harness.quotedText(query)}"]))
+	let found = lsp.asked("workspace/symbol", params: "\{\"query\":{harness.quotedText(query)}\}")
 	return Asked.make(answer.clone(), toolParts: [partText(answer, key: SymbolsKey)], lspParts: [resultText(found)])
 end 'askedSymbols'
 
@@ -304,7 +304,7 @@ test 'a project that cannot be loaded is answered with the module that hides eve
 	answers.push(mcp.call(3, tool: IncomingCallsTool, argumentsJson: position))
 	answers.push(mcp.call(4, tool: OutgoingCallsTool, argumentsJson: position))
 	answers.push(mcp.call(5, tool: ImplementationsTool, argumentsJson: position))
-	answers.push(mcp.call(6, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), "\"query\":{Json.quote(SizeQuery)}"])))
+	answers.push(mcp.call(6, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), "\"query\":{harness.quotedText(SizeQuery)}"])))
 	_ = mcp.close()
 	harness.removeFile(dangling)
 	harness.discardStagedDir(root)

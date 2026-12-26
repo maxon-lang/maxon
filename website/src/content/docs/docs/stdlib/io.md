@@ -1077,7 +1077,8 @@ Output:
 
 The text format writes `time=… level=… source=file:line msg=…` and then ` key=value` for each attribute; a value that is
 empty or holds a space, a control byte, a quote, `=` or the delete byte is quoted with `Json.quote`'s escapes. The JSON format
-writes one object per line, and a float that JSON cannot hold as a string.
+writes one object per line, and a float that JSON cannot hold as a string. In a quoted text and in the JSON format, each byte
+that is not UTF-8 is written as U+FFFD.
 
 ### Writing records
 

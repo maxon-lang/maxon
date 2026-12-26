@@ -146,8 +146,8 @@ type RestGitHub uses S, T implements GitHub where S implements HttpSender, T imp
 		let slash = try repository.findFirst("/") otherwise throw CiFault.usage("the repository must be owner/name, not '{repository}'")
 		let owner = repository.slice(repository.startIndex(), endIndex: slash).clone()
 		let name = repository.sliceBytes(try slash.bytePos() + 1 otherwise panic("RestGitHub.history: a place in the repository's name"), endPos: repository.byteLength()).clone()
-		let variables = "\{\"owner\":{Json.quote(owner)},\"name\":{Json.quote(name)},\"expression\":{Json.quote(expression)},\"depth\":{historyDepth}\}"
-		let body = "\{\"query\":{Json.quote(historyQueryText())},\"variables\":{variables}\}"
+		let variables = "\{\"owner\":{quotedText(owner)},\"name\":{quotedText(name)},\"expression\":{quotedText(expression)},\"depth\":{historyDepth}\}"
+		let body = "\{\"query\":{quotedText(historyQueryText())},\"variables\":{variables}\}"
 		let url = "{apiRoot}/graphql"
 		let response = try self.read(HttpMethod.post, url: url, body: body)
 		let answer = try parsedAnswer(response.body(), what: "the history query")
@@ -474,7 +474,15 @@ typealias JsonTexts = Array with JsonText
 function jsonObjectOf(members JsonTexts) returns String
 	var written = StringArray.create(0)
 	for member in members 'members'
-		written.push("{Json.quote(member.0)}:{Json.quote(member.1)}")
+		written.push("{quotedText(member.0)}:{quotedText(member.1)}")
 	end 'members'
 	return "\{{written.joined(separator: ",")}\}"
 end 'jsonObjectOf'
+
+function quotedText(text String) returns String
+	#if bootstrap(true)
+		return Json.quote(text)
+	#else
+		return try Json.quote(text) otherwise panic("ci: a text for GitHub is not UTF-8")
+	#endif
+end 'quotedText'

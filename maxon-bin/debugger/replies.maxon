@@ -244,9 +244,9 @@ function eventLine(reply DebugReply, sources SourceFiles) returns String
 		locals(functionName, values) gives "\{\"event\":\"locals\"{functionField(functionName)},\"locals\":{valueArray(values, indices: values.roots)}\}"
 		value(tree) gives "\{\"event\":\"value\",\"value\":{valueObject(tree, index: tree.rootAt(0))}\}"
 		exited(code) gives "\{\"event\":\"exit\",\"code\":{code}\}"
-		crashed(status) gives "\{\"event\":\"crash\",\"status\":{Json.quote(hexWord(status))}\}"
-		timedOut(waitingFor) gives "\{\"event\":\"timeout\",\"waitingFor\":{Json.quote(waitingFor)}\}"
-		failed(message) gives "\{\"event\":\"error\",\"message\":{Json.quote(message)}\}"
+		crashed(status) gives "\{\"event\":\"crash\",\"status\":{jsonrpc.quotedText(hexWord(status))}\}"
+		timedOut(waitingFor) gives "\{\"event\":\"timeout\",\"waitingFor\":{jsonrpc.quotedText(waitingFor)}\}"
+		failed(message) gives "\{\"event\":\"error\",\"message\":{jsonrpc.quotedText(message)}\}"
 		help(commands) gives "\{\"event\":\"help\",\"commands\":{stringArray(commands)}\}"
 		detached gives "\{\"event\":\"detached\"\}"
 		traced(lines, dropped) gives "\{\"event\":\"trace\",\"lines\":{stringArray(lines)},\"dropped\":{dropped}\}"
@@ -256,7 +256,7 @@ end 'eventLine'
 // readyLine closes the answer of a batch session's launch and of each of its commands: a reader of the stream sends its next
 // command after it.
 function readyLine(state ProgramState) returns String
-	return "\{\"event\":\"ready\",\"state\":{Json.quote(stateName(state))}\}"
+	return "\{\"event\":\"ready\",\"state\":{jsonrpc.quotedText(stateName(state))}\}"
 end 'readyLine'
 
 function stateName(state ProgramState) returns String
@@ -282,8 +282,8 @@ let noSourceReason = "no-source-file"
 let noBacktraceReason = "not-walkable"
 
 function breakpointObject(answer BreakAnswer, sources SourceFiles) returns String
-	var out = "\{\"event\":\"breakpoint\",\"action\":{Json.quote(answer.action)}{placeFields(answer.functionName, file: answer.file, line: answer.line, sources: sources)}"
-	if answer.offsets.count() > 0 then out = "{out},\"offset\":{Json.quote(hexWord(answer.offsets.get(0)))}"
+	var out = "\{\"event\":\"breakpoint\",\"action\":{jsonrpc.quotedText(answer.action)}{placeFields(answer.functionName, file: answer.file, line: answer.line, sources: sources)}"
+	if answer.offsets.count() > 0 then out = "{out},\"offset\":{jsonrpc.quotedText(hexWord(answer.offsets.get(0)))}"
 	if answer.offsets.count() > 1 'several'
 		var spelled = StringArray.create(0)
 		for i in 0 upto answer.offsets.count() 'offsets'
@@ -292,20 +292,20 @@ function breakpointObject(answer BreakAnswer, sources SourceFiles) returns Strin
 		out = "{out},\"offsets\":{stringArray(spelled)}"
 	end 'several'
 	if answer.candidates.count() > 0 then out = "{out},\"candidates\":{stringArray(answer.candidates)}"
-	if answer.reason != "" then out = "{out},\"reason\":{Json.quote(answer.reason)}"
-	if answer.condition != "" then out = "{out},\"condition\":{Json.quote(answer.condition)}"
+	if answer.reason != "" then out = "{out},\"reason\":{jsonrpc.quotedText(answer.reason)}"
+	if answer.condition != "" then out = "{out},\"condition\":{jsonrpc.quotedText(answer.condition)}"
 	return match answer.instructionStart 'start'
-		some(at) gives "{out},\"instructionStart\":{Json.quote(hexWord(at))}\}"
+		some(at) gives "{out},\"instructionStart\":{jsonrpc.quotedText(hexWord(at))}\}"
 		none gives "{out}\}"
 	end 'start'
 end 'breakpointObject'
 
 function stopObject(stop StopReport, sources SourceFiles) returns String
-	var out = "\{\"event\":\"stop\",\"reason\":{Json.quote(stop.reason.name)}"
-	if stop.outsideProgram then out = "{out},\"location\":{Json.quote(pausedOutsideProgram)}"
-	if stop.conditionUnreadable(BreakOwner.console) then out = "{out},\"condition\":{Json.quote(conditionUnreadableWord)}"
-	if stop.fault != "" then out = "{out},\"fault\":{Json.quote(stop.fault)}"
-	out = "{out}{placeFields(stop.functionName, file: stop.file, line: stop.line, sources: sources)},\"col\":{stop.column},\"offset\":{Json.quote(hexWord(stop.offset))},\"machine\":{stop.machine}"
+	var out = "\{\"event\":\"stop\",\"reason\":{jsonrpc.quotedText(stop.reason.name)}"
+	if stop.outsideProgram then out = "{out},\"location\":{jsonrpc.quotedText(pausedOutsideProgram)}"
+	if stop.conditionUnreadable(BreakOwner.console) then out = "{out},\"condition\":{jsonrpc.quotedText(conditionUnreadableWord)}"
+	if stop.fault != "" then out = "{out},\"fault\":{jsonrpc.quotedText(stop.fault)}"
+	out = "{out}{placeFields(stop.functionName, file: stop.file, line: stop.line, sources: sources)},\"col\":{stop.column},\"offset\":{jsonrpc.quotedText(hexWord(stop.offset))},\"machine\":{stop.machine}"
 	out = "{out},{listOrAbsence("source", list: sourceArray(stop.source), present: stop.source.count() > 0, reason: noSourceReason)}"
 	out = "{out},{listOrAbsence("backtrace", list: frameArray(stop.frames, sources: sources), present: stop.frames.count() > 0, reason: noBacktraceReason)}"
 	return "{out}\}"
@@ -321,7 +321,7 @@ end 'optionalCount'
 
 // placeFields are a place's function, when it is in one, and its file and line.
 function placeFields(functionName String, file mxdbg.MxdbgIndex, line Count, sources SourceFiles) returns String
-	return "{functionField(functionName)},\"file\":{Json.quote(sources.label(file))},\"line\":{line}"
+	return "{functionField(functionName)},\"file\":{jsonrpc.quotedText(sources.label(file))},\"line\":{line}"
 end 'placeFields'
 
 let runtimeKey = "runtime"
@@ -374,7 +374,7 @@ function threadsObject(view ThreadsView, sources SourceFiles) returns String
 	end 'os'
 	var green = StringArray.create(0)
 	for g in view.green 'green'
-		green.push("\{\"id\":{g.id},\"status\":{Json.quote(g.status)},\"held\":{g.held}{optionalCount("os", value: g.os)}{threadPlaceText(g.stand, sources: sources, rendering: Rendering.events)}\}")
+		green.push("\{\"id\":{g.id},\"status\":{jsonrpc.quotedText(g.status)},\"held\":{g.held}{optionalCount("os", value: g.os)}{threadPlaceText(g.stand, sources: sources, rendering: Rendering.events)}\}")
 	end 'green'
 	return "\{\"event\":\"threads\",\"scheduler\":{view.scheduler},\"os\":{jsonArray(os)},\"green\":{jsonArray(green)},\"truncated\":{view.truncated}\}"
 end 'threadsObject'
@@ -382,9 +382,9 @@ end 'threadsObject'
 // greenObject is the event of a green-thread command, maxon's: `gt` names its result before the thread, the hold's events
 // the thread first.
 function greenObject(answer GreenAnswer) returns String
-	let reason = "" if answer.reason == "" else ",\"reason\":{Json.quote(answer.reason)}"
-	let head = "\{\"event\":{Json.quote(greenEventName(answer.action))}"
-	let result = ",\"result\":{Json.quote(answer.result)}"
+	let reason = "" if answer.reason == "" else ",\"reason\":{jsonrpc.quotedText(answer.reason)}"
+	let head = "\{\"event\":{jsonrpc.quotedText(greenEventName(answer.action))}"
+	let result = ",\"result\":{jsonrpc.quotedText(answer.result)}"
 	return match answer.action 'action'
 		select gives "{head}{result}{optionalCount("id", value: answer.id)}{reason}\}"
 		park or
@@ -393,24 +393,24 @@ function greenObject(answer GreenAnswer) returns String
 end 'greenObject'
 
 function functionField(functionName String) returns String
-	return "" if functionName == "" else ",\"function\":{Json.quote(functionName)}"
+	return "" if functionName == "" else ",\"function\":{jsonrpc.quotedText(functionName)}"
 end 'functionField'
 
 // listOrAbsence is a list under its key, or null beside a `<key>Unavailable` reason, never [].
 function listOrAbsence(key String, list String, present bool, reason String) returns String
 	if present then return "\"{key}\":{list}"
-	return "\"{key}\":null,\"{key}Unavailable\":{Json.quote(reason)}"
+	return "\"{key}\":null,\"{key}Unavailable\":{jsonrpc.quotedText(reason)}"
 end 'listOrAbsence'
 
 // frameFields are a frame's members, which a backtrace's frame and the event of `frame` both hold.
 function frameFields(f Frame, sources SourceFiles) returns String
-	var text = "\"frame\":{f.number},\"function\":{Json.quote(f.functionName)},\"file\":{Json.quote(sources.label(f.file))},\"line\":{f.line},\"col\":{f.column},\"offset\":{Json.quote(hexWord(f.offset))}"
+	var text = "\"frame\":{f.number},\"function\":{jsonrpc.quotedText(f.functionName)},\"file\":{jsonrpc.quotedText(sources.label(f.file))},\"line\":{f.line},\"col\":{f.column},\"offset\":{jsonrpc.quotedText(hexWord(f.offset))}"
 	if f.inlined then text = "{text},\"inlined\":true"
 	return text
 end 'frameFields'
 
 function sourceObject(line SourceLine) returns String
-	return "\{\"line\":{line.line},\"text\":{Json.quote(line.text)},\"current\":{line.current}\}"
+	return "\{\"line\":{line.line},\"text\":{jsonrpc.quotedText(line.text)},\"current\":{line.current}\}"
 end 'sourceObject'
 
 function frameArray(frames FrameList, sources SourceFiles) returns String
@@ -439,8 +439,8 @@ end 'valueArray'
 
 function valueObject(tree ValueTree, index Count) returns String
 	let node = tree.nodeAt(index).clone()
-	var out = "\{\"name\":{Json.quote(node.name)},\"type\":{Json.quote(node.typeName)},\"kind\":{Json.quote(node.kind)},\"display\":{Json.quote(node.display)}"
-	if node.unavailable != "" then out = "{out},\"unavailable\":{Json.quote(node.unavailable)}"
+	var out = "\{\"name\":{jsonrpc.quotedText(node.name)},\"type\":{jsonrpc.quotedText(node.typeName)},\"kind\":{jsonrpc.quotedText(node.kind)},\"display\":{jsonrpc.quotedText(node.display)}"
+	if node.unavailable != "" then out = "{out},\"unavailable\":{jsonrpc.quotedText(node.unavailable)}"
 	if node.children.count() > 0 then out = "{out},\"children\":{valueArray(tree, indices: node.children)}"
 	return "{out}\}"
 end 'valueObject'
@@ -448,7 +448,7 @@ end 'valueObject'
 function stringArray(values StringArray) returns String
 	var items = StringArray.create(0)
 	for i in 0 upto values.count() 'values'
-		items.push(Json.quote(values.get(i)))
+		items.push(jsonrpc.quotedText(values.get(i)))
 	end 'values'
 	return jsonArray(items)
 end 'stringArray'
@@ -461,32 +461,12 @@ let backslashByte = 92 as Byte
 
 // outputEventLine is a line the program wrote as its `output` event.
 function outputEventLine(text String) returns String
-	return "\{\"event\":\"output\",\"text\":{Json.quote(text)}\}"
+	return "\{\"event\":\"output\",\"text\":{jsonrpc.quotedText(text)}\}"
 end 'outputEventLine'
-
-// wellFormedText is a program's text as an answer carries it: a program's bytes need not be UTF-8 and an answer is JSON,
-// so each byte that starts no well-formed sequence is U+FFFD.
-function wellFormedText(text String) returns String
-	var out = ByteArray.create(0)
-	var at = 0 as Count
-	while at < text.byteLength() 'characters'
-		let width = utf8SequenceWidth(text, pos: at as BytePos) as Count
-		if width == 0 'malformed'
-			out.append(replacementCharacter.toByteArray())
-			at = at + 1
-		end 'malformed' else 'wellFormed'
-			for k in 0 upto width 'bytes'
-				out.push(text.byteAt(at + k))
-			end 'bytes'
-			at = at + width
-		end 'wellFormed'
-	end 'characters'
-	return String.from(out)
-end 'wellFormedText'
 
 // displayText is a program's text as the debugger displays it: well-formed UTF-8, quoted and escaped as `{text:q}` writes it.
 function displayText(text String) returns String
-	let clean = wellFormedText(text)
+	let clean = jsonrpc.wellFormedText(text)
 	return "{clean:q}"
 end 'displayText'
 
@@ -496,5 +476,3 @@ function escapedTraceText(text String) returns String
 	if quoted.byteLength() < 2 then return quoted
 	return quoted.sliceBytes(1, endPos: quoted.byteLength() - 1).clone()
 end 'escapedTraceText'
-
-let replacementCharacter = "�"

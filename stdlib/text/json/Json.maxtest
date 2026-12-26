@@ -19,6 +19,18 @@ function wholeRead(doc JsonDoc) returns String
 	return "{value}"
 end 'wholeRead'
 
+function textOf(doc JsonDoc) returns String
+	return try Json.stringify(doc) otherwise (e) 'unwritable'
+		panic("stringify refused: {e}")
+	end 'unwritable'
+end 'textOf'
+
+function prettyText(doc JsonDoc) returns String
+	return try Json.stringifyPrettyNode(doc, root: doc.root) otherwise (e) 'unwritable'
+		panic("stringifyPrettyNode refused: {e}")
+	end 'unwritable'
+end 'prettyText'
+
 function numberTextAt(doc JsonDoc, id JsonNodeId) returns String
 	let text = try doc.numberText(id) otherwise (e) 'refused'
 		return "{e}"
@@ -35,7 +47,7 @@ function expectKept(number String) throws testing.TestFailure
 	let doc = parsedMember(number)
 	try testing.Expect.equal(wholeRead(doc), expected: number, message: "getInt of `{number}`")
 	try testing.Expect.equal(numberTextAt(doc, id: memberOf(doc)), expected: number, message: "numberText of `{number}`")
-	try testing.Expect.equal(Json.stringify(doc), expected: "\{\"n\":{number}\}", message: "stringify of `{number}`")
+	try testing.Expect.equal(textOf(doc), expected: "\{\"n\":{number}\}", message: "stringify of `{number}`")
 end 'expectKept'
 
 test 'getInt, numberText and stringify keep a whole number past the whole numbers a float holds'
@@ -63,7 +75,7 @@ test 'numberText gives u64.max, which reads as an unsigned integer and is writte
 	let unsigned = try UnsignedWord.fromString(named) otherwise panic("Json.maxtest: u64.max is an unsigned word")
 	try testing.Expect.isTrue(unsigned == u64.max)
 	try testing.Expect.equal(wholeRead(doc), expected: "outOfRange")
-	try testing.Expect.equal(Json.stringify(doc), expected: "\{\"n\":{text}\}")
+	try testing.Expect.equal(textOf(doc), expected: "\{\"n\":{text}\}")
 end 'numberText gives u64.max, which reads as an unsigned integer and is written back'
 
 test 'getInt moves the point by the exponent'
@@ -103,11 +115,11 @@ end 'getInt answers by any exponent, however long'
 test 'stringify writes a parsed plain whole number digit for digit and other numbers from their value'
 	let doc = try Json.parse("[18446744073709551615,-9223372036854775809,100000000000000000000000,9007199254740992,-0,1e3,2.5,1.5e1,9007199254740993.000,9007199254740993e0]") otherwise panic("Json.maxtest: the array did not parse")
 	let written = "[18446744073709551615,-9223372036854775809,100000000000000000000000,9007199254740992,-0,1000,2.5,15,9007199254740992,9007199254740992]"
-	try testing.Expect.equal(Json.stringify(doc), expected: written)
-	let again = try Json.parse(Json.stringify(doc)) otherwise panic("Json.maxtest: what stringify wrote did not parse")
-	try testing.Expect.equal(Json.stringify(again), expected: written)
+	try testing.Expect.equal(textOf(doc), expected: written)
+	let again = try Json.parse(textOf(doc)) otherwise panic("Json.maxtest: what stringify wrote did not parse")
+	try testing.Expect.equal(textOf(again), expected: written)
 	let pretty = try Json.parse("\{\"n\":18446744073709551615\}") otherwise panic("Json.maxtest: the object did not parse")
-	try testing.Expect.equal(Json.stringifyPrettyNode(pretty, root: pretty.root), expected: "\{\n  \"n\": 18446744073709551615\n\}")
+	try testing.Expect.equal(prettyText(pretty), expected: "\{\n  \"n\": 18446744073709551615\n\}")
 end 'stringify writes a parsed plain whole number digit for digit and other numbers from their value'
 
 test 'numberText gives the digits a number was parsed from'
@@ -122,7 +134,7 @@ test 'numberText of a built number is what stringify writes'
 		var doc = JsonDoc.create()
 		let id = doc.add(JsonNode.numberNode(value))
 		doc.root = id
-		try testing.Expect.equal(numberTextAt(doc, id: doc.root), expected: Json.stringify(doc))
+		try testing.Expect.equal(numberTextAt(doc, id: doc.root), expected: textOf(doc))
 	end 'values'
 end 'numberText of a built number is what stringify writes'
 
@@ -138,7 +150,7 @@ end 'assigned'
 
 function expectAssigned(number String, value JsonFloat, written String, reads String) throws testing.TestFailure
 	let doc = assigned(number, value: value)
-	try testing.Expect.equal(Json.stringify(doc), expected: "\{\"n\":{written}\}", message: "stringify of `{number}` after an assignment")
+	try testing.Expect.equal(textOf(doc), expected: "\{\"n\":{written}\}", message: "stringify of `{number}` after an assignment")
 	try testing.Expect.equal(numberTextAt(doc, id: memberOf(doc)), expected: written, message: "numberText of `{number}` after an assignment")
 	try testing.Expect.equal(wholeRead(doc), expected: reads, message: "getInt of `{number}` after an assignment")
 end 'expectAssigned'
@@ -161,7 +173,7 @@ test 'a stringValue that is no JSON number is not the text of a number node'
 	node.stringValue = "9_007_199_254_740_992"
 	let id = doc.add(node)
 	doc.root = id
-	try testing.Expect.equal(Json.stringify(doc), expected: "9007199254740992")
+	try testing.Expect.equal(textOf(doc), expected: "9007199254740992")
 	try testing.Expect.equal(numberTextAt(doc, id: id), expected: "9007199254740992")
 end 'a stringValue that is no JSON number is not the text of a number node'
 
@@ -193,7 +205,7 @@ end 'parseVerdict'
 function expectLimit(opens StringArray, closes StringArray) throws testing.TestFailure
 	let deepest = nestedText(512, opens: opens, closes: closes)
 	let doc = try Json.parse(deepest) otherwise panic("Json.maxtest: 512 containers were refused")
-	try testing.Expect.equal(Json.stringify(doc), expected: deepest)
+	try testing.Expect.equal(textOf(doc), expected: deepest)
 	try testing.Expect.equal(parseVerdict(nestedText(513, opens: opens, closes: closes)), expected: "nestedTooDeeply")
 end 'expectLimit'
 
@@ -222,3 +234,66 @@ test 'an empty container counts toward the nesting limit, and siblings do not'
 	end 'count'
 	try testing.Expect.equal(parseVerdict("[{siblings}]"), expected: "parsed jsonArray")
 end 'an empty container counts toward the nesting limit, and siblings do not'
+
+// refusalOf is what the writer refuses doc with, and the node it names.
+function refusalOf(doc JsonDoc) returns String
+	let text = try Json.stringify(doc) otherwise (refusal) 'refused'
+		return match refusal 'why'
+			notFinite(node) gives "notFinite {node}"
+			invalidUtf8(node) gives "invalidUtf8 {node}"
+			nestedTooDeeply(limit, node) gives "nestedTooDeeply {limit} {node}"
+		end 'why'
+	end 'refused'
+	return "wrote {text}"
+end 'refusalOf'
+
+function numberTextOrRefusal(doc JsonDoc, id JsonNodeId) returns String
+	let text = try doc.numberText(id) otherwise (e) 'refused'
+		return "{e}"
+	end 'refused'
+	return text
+end 'numberTextOrRefusal'
+
+test 'the writer names the node of the value it refuses'
+	var doc = JsonDoc.create()
+	let fine = doc.add(JsonNode.stringNode("fine"))
+	let infinite = doc.add(JsonNode.numberNode((1.0e308 * 10.0) as JsonFloat))
+	let array = doc.add(JsonNode.arrayNode([fine, infinite]))
+	doc.root = array
+	try testing.Expect.equal(refusalOf(doc), expected: "notFinite {infinite}")
+	try testing.Expect.equal(numberTextOrRefusal(doc, id: infinite), expected: "outOfRange")
+	let malformed = String.from([0x61 as Byte, 0xFF])
+	let object = doc.add(JsonNode.objectNode([malformed], children: [fine]))
+	doc.root = object
+	try testing.Expect.equal(refusalOf(doc), expected: "invalidUtf8 {object}", message: "a key is of its object")
+end 'the writer names the node of the value it refuses'
+
+test 'a document that holds itself is refused'
+	var doc = JsonDoc.create()
+	let first = doc.add(JsonNode.nullNode())
+	let node = JsonNode.arrayNode([first])
+	try doc.nodes.set(first, value: node) otherwise panic("the node was added")
+	doc.root = first
+	try testing.Expect.equal(refusalOf(doc), expected: "nestedTooDeeply 512 {first}")
+end 'a document that holds itself is refused'
+
+test 'quote refuses a text that is not UTF-8 and leaves the bytes it appends to as they were'
+	let malformed = String.from([0x61 as Byte, 0xC3, 0xA9, 0xE2, 0x82])
+	let quoted = try Json.quote(malformed) otherwise (refusal) 'refused'
+		let offset = match refusal 'why'
+			invalidUtf8(at) gives at
+		end 'why'
+		try testing.Expect.equal(offset, expected: 3)
+		var out = "kept".toByteArray()
+		try Json.appendQuoted(malformed, into: out) otherwise ignore
+		try testing.Expect.equal(String.from(out), expected: "kept")
+		return
+	end 'refused'
+	try testing.Expect.fail("quote wrote {quoted}")
+end 'quote refuses a text that is not UTF-8 and leaves the bytes it appends to as they were'
+
+test 'the writer that may not fail puts U+FFFD for each byte that is no UTF-8'
+	var out = ByteArray.create(0)
+	appendQuotedRepaired(String.from([0x61 as Byte, 0xFF, 0xC3, 0xA9, 0xE2, 0x82]), into: out)
+	try testing.Expect.equal(String.from(out), expected: "\"a\uFFFD\u00E9\uFFFD\uFFFD\"")
+end 'the writer that may not fail puts U+FFFD for each byte that is no UTF-8'
