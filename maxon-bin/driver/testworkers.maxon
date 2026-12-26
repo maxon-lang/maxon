@@ -209,20 +209,25 @@ end 'jobNames'
 function reportCorpusCases(jobs Jobs)
 	var lines = StringArray.create(0)
 	for serial in 0 upto jobs.count() 'cases'
-		let job = corpusJobAt(jobs, index: serial)
-		var fields = FieldWriter.new()
-		fields.text(job.name)
-		fields.text(job.file)
-		var hosts = ast.StringList.create(0)
-		for capability in job.expect.hosts 'hosts'
-			hosts.push("{capability.rawValue}")
-		end 'hosts'
-		fields.texts(hosts)
-		fields.flag(job.expect.reachesNetwork)
-		lines.push(workerLine(WorkerMessage.told(corpusCaseWord.clone(), fields: fields.fields.clone())))
+		lines.push(workerLine(WorkerMessage.told(corpusCaseWord.clone(), fields: corpusCaseFields(corpusJobAt(jobs, index: serial)))))
 	end 'cases'
 	reportListed(lines, cases: jobs.count())
 end 'reportCorpusCases'
+
+// corpusCaseFields are the fields that hold what the run keeps of a case of the corpus, which parsedCorpusCase takes back.
+function corpusCaseFields(job CorpusJob) returns StringArray
+	var fields = FieldWriter.new()
+	fields.text(job.name)
+	fields.text(job.file)
+	var hosts = ast.StringList.create(0)
+	for capability in job.expect.hosts 'hosts'
+		hosts.push("{capability.rawValue}")
+	end 'hosts'
+	fields.texts(hosts)
+	fields.flag(job.expect.reachesNetwork)
+	fields.flag(job.expect.modelled)
+	return fields.fields.clone()
+end 'corpusCaseFields'
 
 // reportListed writes the lines that say what each case of a run is, and then how many they are.
 function reportListed(mutates lines StringArray, cases Count)
@@ -243,6 +248,7 @@ function parsedCorpusCase(mutates fields FieldReader, serial Count) returns Job 
 	var expect = Expectation.new()
 	expect.hosts = hosts
 	expect.reachesNetwork = try fields.flag()
+	expect.modelled = try fields.flag()
 	return Job.corpus(CorpusJob.make(file, name: name, expect: expect, leftOut: false, byHand: false, copying: Copies.single(serial)))
 end 'parsedCorpusCase'
 
@@ -254,6 +260,8 @@ function resultFields(result TestResult) returns StringArray
 	fields.count(result.runNanos)
 	fields.count(result.runs)
 	fields.count(result.interpretedNanos)
+	fields.count(result.modelRuns)
+	fields.count(result.modelNanos)
 	fields.flag(result.startsHostProcess)
 	fields.flag(result.forRunOrHost)
 	fields.flag(result.ranProgram)
@@ -269,6 +277,8 @@ function parsedResult(mutates fields FieldReader) returns TestResult throws Fiel
 	result.runNanos = try fields.count()
 	result.runs = try fields.count()
 	result.interpretedNanos = try fields.count()
+	result.modelRuns = try fields.count()
+	result.modelNanos = try fields.count()
 	result.startsHostProcess = try fields.flag()
 	result.forRunOrHost = try fields.flag()
 	result.ranProgram = try fields.flag()

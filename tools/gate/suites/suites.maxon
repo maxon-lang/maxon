@@ -313,6 +313,12 @@ export type Host
 		return table.crossBuilt.contains(target)
 	end 'crossBuilt'
 
+	// runsAsCIJob is whether the run is as one of CI's jobs, each of which has a part or is --host-only, where a whole run by hand
+	// has neither: a run of a part by hand counts as CI's. The focused gate's host is host-only too, and runs no corpus step.
+	function runsAsCIJob() returns bool
+		return part.isSome() or hostOnly
+	end 'runsAsCIJob'
+
 	// runsLane is whether the host runs the lane at all (its lanes, when it is limited to some).
 	export function runsLane(lane String) returns bool
 		return not limited or lanes.contains(lane)
@@ -333,11 +339,18 @@ function crossBuiltLanes() returns StringArray
 	return [checksLane, serversLane, fuzzLane, libraryLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
 end 'crossBuiltLanes'
 
+// makesModelRuns is whether the corpus step of the host runs the tests of the runtime on the machine model. That run is x64
+// Linux's and the same on every host, so of CI's jobs those of x64 Linux alone make it.
+function makesModelRuns(host Host) returns bool
+	return host.target == x64LinuxTarget or not host.runsAsCIJob()
+end 'makesModelRuns'
+
 // corpusStepArgs are the arguments of the corpus step of the host's own target: the whole corpus, or the shard of the run's part.
 // Source positions are verified only of programs built with debug info, and one job of CI's pays for that: the cross-built compiler's.
 function corpusStepArgs(host Host) returns StringArray
 	var args = words("corpus {compilers.verifyIrFlag}")
 	if host.crossBuilt() then args.push(compilers.debugInfoFlag.clone())
+	if not makesModelRuns(host) then args.push(compilers.noModelFlag.clone())
 	match corpusShard(host.part) 'shard'
 		some(shard) then args.push("{compilers.shardFlag}{shard}")
 		none then break

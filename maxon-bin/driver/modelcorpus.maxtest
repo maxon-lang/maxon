@@ -39,6 +39,16 @@ test 'only a run of the corpus for the host target runs a test of the runtime on
 	process.ended()
 end 'only a run of the corpus for the host target runs a test of the runtime on the machine model'
 
+test 'a run of the corpus that is told to make no run on the machine model makes none'
+	var expect = expectationOfLine("//> one")
+	expect.runtimeTier = true
+	var process = TestProcess.start()
+	var options = CorpusOptions.new(process.options(project.findHome()))
+	options.skipsModel = true
+	if holdsModelRun(expect, options: options) then panic("modelcorpus: a run with {commandline.noModelFlag} holds a run on the model")
+	process.ended()
+end 'a run of the corpus that is told to make no run on the machine model makes none'
+
 test 'a model-gap directive is refused in a program that is no test of the runtime'
 	var expect = expectationOfLine("// model-gap: files")
 	refuseModelDirectives(expect, file: "tests/run/p.maxon")
@@ -113,43 +123,56 @@ end 'a run on the machine model that a signal ends is judged as the native run i
 
 test 'the failed job of a run on the machine model names the command that runs it again on the model'
 	let failed = modelFailure("on the machine model: stdout differs")
-	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
+	// The pins of the run of the corpus, which its job on the model does not run under.
+	let pins = HashPins.pinned("0123456789abcdef", namedTier: ir.hashTierSoftwareName, hostTier: ir.hashTierAesName)
+	let derived = HashPins.ofModelRun(0)
 	let note = hashPinNote("tests/runtime/p.maxon", pins: pins, run: failed.failedRun)
-	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: pins, seed: Option.none, races: model.RaceMode.ends)
-	if not note.contains("rerun: {replay})") then panic("modelcorpus: the rerun of a failed model job is{note}, not the replay {replay}")
-	if replay != "maxon --hash-seed={pins.seed} --hash-tier={pins.tier} --hash-env interp --model=x64-linux tests/runtime/p.maxon" then panic("modelcorpus: the replay of a round robin run is {replay}")
+	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: derived, seed: Option.none, races: model.RaceMode.ends)
+	if note != " ({derived.reportLine()}; rerun: {replay})" then panic("modelcorpus: the note of a failed model job is{note}, not the pins and the replay of its run")
+	if replay != "maxon --hash-seed={derived.seed} --hash-env interp --model=x64-linux tests/runtime/p.maxon" then panic("modelcorpus: the replay of a round robin run is {replay}")
 end 'the failed job of a run on the machine model names the command that runs it again on the model'
 
+test 'a job on the machine model whose worker died is noted with the pins and the replay of its run on the model'
+	let job = modelJobOf("tests/runtime/p.maxon", name: "runtime/p.maxon", expect: Expectation.new(), index: 0)
+	// The job as the run that prints the note reads it from what its first worker lists.
+	var fields = FieldReader.make(corpusCaseFields(job))
+	let listed = try parsedCorpusCase(fields, serial: 0) otherwise panic("modelcorpus: a case that a worker lists is not read back")
+	var tally = CorpusTally.make(1, slowest: 0, copies: 1, pins: HashPins.pinned("0123456789abcdef", namedTier: ir.hashTierSoftwareName, hostTier: ir.hashTierAesName))
+	match listed 'listed'
+		corpus(value) then tally.take(value, result: TestResult.failedIn(FailedRun.compiler, detail: "died"))
+		spec(_) then panic("modelcorpus: a case of the corpus is read back as a spec test")
+	end 'listed'
+	let derived = HashPins.ofModelRun(0)
+	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: derived, seed: Option.none, races: model.RaceMode.ends)
+	let noted = tally.failures.joined(separator: newlineText)
+	if noted != "{job.name} ({derived.reportLine()}; rerun: {replay}): died" then panic("modelcorpus: a model job whose worker died is noted as {noted}")
+end 'a job on the machine model whose worker died is noted with the pins and the replay of its run on the model'
+
 test 'the replay of a searched run on the machine model carries the pins and the seed of its search'
-	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
+	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName).modelled(7)
 	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: pins, seed: Option.some(7 as Count), races: model.RaceMode.ends)
-	if replay != "maxon --hash-seed={pins.seed} --hash-tier={pins.tier} --hash-env interp --model=x64-linux --seed=7 tests/runtime/p.maxon" then panic("modelcorpus: the replay of a searched run is {replay}")
+	if replay != "maxon --hash-seed={pins.seed} --hash-env interp --model=x64-linux --seed=7 tests/runtime/p.maxon" then panic("modelcorpus: the replay of a searched run is {replay}")
 	let lists = modelReplayCommand("tests/runtime/p.maxon", pins: pins, seed: Option.some(7 as Count), races: model.RaceMode.lists)
 	if not lists.contains(" --seed=7 --list-races tests/runtime/p.maxon") then panic("modelcorpus: the replay of a run that lists its races is {lists}")
+	let named = HashPins.pinned("0123456789abcdef", namedTier: ir.hashTierSoftwareName, hostTier: ir.hashTierAesName).modelled(7)
+	let tiered = modelReplayCommand("tests/runtime/p.maxon", pins: named, seed: Option.some(7 as Count), races: model.RaceMode.ends)
+	if not tiered.startsWith("maxon --hash-seed={named.seed} --hash-tier={ir.hashTierSoftwareName} --hash-env ") then panic("modelcorpus: the replay of a run under a named tier is {tiered}")
 end 'the replay of a searched run on the machine model carries the pins and the seed of its search'
 
-// plannedRun is the plan of the run of program, which must have one.
-function plannedRun(program ModelProgram, file String, expect Expectation, pins HashPins, searched bool) returns ModelPlan
-	let planned = ModelPlan.of(program, file: file, expect: expect, pins: pins, searched: searched)
-	if not planned.isSome() then panic("modelcorpus: the environment of the test's process cannot be read")
-	return planned.unwrap()
-end 'plannedRun'
-
-test 'the plan of a run on the machine model gives the program the file as its argument, the text of its stdin directive and the environment of the pins'
+test 'the plan of a run on the machine model gives the program the name of its file, the text of its stdin directive and the pins alone'
 	let file = runtimeTestFile(schedulerFreeTest)
 	var expect = expectationOfLine("//> one")
 	expect.stdin = "typed"
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
 	let program = modelProgramAt(file)
-	let plan = plannedRun(program, file: file, expect: expect, pins: pins, searched: false)
-	if plan.args.count() != 1 or plan.args.get(0) != file then panic("modelcorpus: the program's arguments are not the file alone")
-	if plan.stdin != "typed" then panic("modelcorpus: the program's standard input is {plan.stdin}, not its directive's text")
-	if plan.steps != model.stepBound then panic("modelcorpus: the steps of a test that no harness of the lane runs are {plan.steps}, not the flat bound")
-	if not plan.env.contains("{ir.hashSeedVariable}={pins.seed}") or not plan.env.contains("{ir.hashTierVariable}={pins.tier}") then panic("modelcorpus: the program's environment does not hold the pins")
-	let searched = plannedRun(program, file: file, expect: expect, pins: pins, searched: true)
-	if searched.args.count() != 1 or searched.args.get(0) != schedulerFreeTest then panic("modelcorpus: the argument of a searched run is {searched.args.joined(separator: " ")}, which another checkout would change")
-	if searched.env.count() != 2 or not searched.env.contains("{ir.hashSeedVariable}={pins.seed}") or not searched.env.contains("{ir.hashTierVariable}={pins.tier}") then panic("modelcorpus: the environment of a searched run is not its pins alone: {searched.env.joined(separator: " ")}")
-end 'the plan of a run on the machine model gives the program the file as its argument, the text of its stdin directive and the environment of the pins'
+	for searched in [false, true] 'both'
+		let plan = ModelPlan.of(program, file: file, expect: expect, pins: pins, searched: searched)
+		if plan.args.count() != 1 or plan.args.get(0) != schedulerFreeTest then panic("modelcorpus: the program's arguments are {plan.args.joined(separator: " ")}, which another checkout would change")
+		if plan.env.count() != 2 or not plan.env.contains("{ir.hashSeedVariable}={pins.seed}") or not plan.env.contains("{ir.hashTierVariable}={pins.tier}") then panic("modelcorpus: the program's environment is not its pins alone: {plan.env.joined(separator: " ")}")
+		if plan.stdin != "typed" then panic("modelcorpus: the program's standard input is {plan.stdin}, not its directive's text")
+		if plan.steps != model.stepBound then panic("modelcorpus: the steps of a test that no harness of the lane runs are {plan.steps}, not the flat bound")
+	end 'both'
+end 'the plan of a run on the machine model gives the program the name of its file, the text of its stdin directive and the pins alone'
 
 test 'the plan of a run on the machine model takes its step limit and its processors from the model-harness directive'
 	let file = runtimeTestFile(schedulerFreeTest)
@@ -157,7 +180,7 @@ test 'the plan of a run on the machine model takes its step limit and its proces
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
 	let program = modelProgramAt(file)
 	for searched in [false, true] 'both'
-		let plan = plannedRun(program, file: file, expect: expect, pins: pins, searched: searched)
+		let plan = ModelPlan.of(program, file: file, expect: expect, pins: pins, searched: searched)
 		if plan.steps != 500000 * livelockMultiple then panic("modelcorpus: the steps of a run of a harness are {plan.steps}")
 		if searched 'search'
 			for seed in 0 upto 32 'seeds'
@@ -167,40 +190,6 @@ test 'the plan of a run on the machine model takes its step limit and its proces
 		end 'search'
 	end 'both'
 end 'the plan of a run on the machine model takes its step limit and its processors from the model-harness directive'
-
-test 'the environment of a run on the machine model is the process own with the run pins set, as a native run gives it'
-	let inherited = ["PATH=/bin", "MAXON_HASH_SEED=old", "HOME=/h"]
-	var overrides = EnvMap.create()
-	overrides.upsert("MAXON_HASH_TIER", value: "aes")
-	overrides.upsert("MAXON_HASH_SEED", value: "new")
-	let entries = environmentOver(inherited, overrides: overrides)
-	let wanted = ["PATH=/bin", "MAXON_HASH_SEED=new", "HOME=/h", "MAXON_HASH_TIER=aes"]
-	if entries.count() != wanted.count() then panic("modelcorpus: the environment holds {entries.count()} entries")
-	for i in 0 upto wanted.count() 'each'
-		if entries.get(i) != wanted.get(i) then panic("modelcorpus: entry {i} of the environment is {entries.get(i)}")
-	end 'each'
-	let live = modelEnvironment(HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName))
-	if not live.isSome() then panic("modelcorpus: the environment of the test's process cannot be read")
-	let hostPath = try Process.environmentVariable("PATH") otherwise ""
-	let read = linuxEntries(["PATH={hostPath}"], host: ast.Target.host().system)
-	if hostPath != "" and not live.unwrap().contains(read.get(0)) then panic("modelcorpus: the model's program has not the process's PATH as a Linux program reads it")
-end 'the environment of a run on the machine model is the process own with the run pins set, as a native run gives it'
-
-test 'a Linux program on the machine model reads a Windows host search path under PATH with each directory as WSL spells it'
-	let host = ["=C:=C:\\work", "Path=C:\\Windows\\system32;;\\\\server\\share\\tools;D:\\a\\maxon\\bin\\;tools\\here", "HOME=x"]
-	let windows = linuxEntries(host, host: ast.TargetSystem.windows)
-	let wanted = ["=C:=C:\\work", "PATH=/mnt/c/Windows/system32:/mnt/d/a/maxon/bin/", "HOME=x"]
-	if windows.count() != wanted.count() then panic("modelcorpus: a Windows host's environment reads as {windows.count()} entries")
-	for i in 0 upto wanted.count() 'each'
-		if windows.get(i) != wanted.get(i) then panic("modelcorpus: entry {i} of a Windows host's environment reads as {windows.get(i)}")
-	end 'each'
-	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'posix'
-		let posix = linuxEntries(host, host: system)
-		for i in 0 upto host.count() 'same'
-			if posix.get(i) != host.get(i) then panic("modelcorpus: entry {i} of a POSIX host's environment reads as {posix.get(i)}")
-		end 'same'
-	end 'posix'
-end 'a Linux program on the machine model reads a Windows host search path under PATH with each directory as WSL spells it'
 
 test 'the judge of a run on the machine model tells a gap that no directive excuses from any other disagreement'
 	let expect = expectationOfLine("//> one")
@@ -240,3 +229,174 @@ test 'the judge of a run on the machine model, asked that no directive excuse a 
 	if judgedModelRun(modelExitOutcome(0, out: "one\n"), expect: plain, file: "p.maxon", excuse: GapExcuse.never).kind != ModelVerdictKind.passed then panic("modelcorpus: the lane fails a run that is no gap")
 	if judgedModelRun(modelExitOutcome(0, out: "two\n"), expect: plain, file: "p.maxon", excuse: GapExcuse.never).kind != ModelVerdictKind.failed then panic("modelcorpus: the lane does not fail a run that wrote other bytes")
 end 'the judge of a run on the machine model, asked that no directive excuse a gap, counts the gap that a directive names as a gap'
+
+// threadedTest is a test of the runtime that switches between threads and runs on the model to its end.
+let threadedTest = "green-events.maxon"
+
+let otherHostVariable = "MAXON_TEST_MODEL_HOST"
+
+// ModelHost is the variables of this process's environment that a test of the runs on the machine model changes: the two hash
+// pins and one the compiler never reads. apply gives the process them.
+type ModelHost
+	var seed as Option with String
+	var tier as Option with String
+	var other as Option with String
+
+	static function make(consumes seed Option with String, consumes tier Option with String, consumes other Option with String) returns ModelHost
+		return ModelHost{seed: seed, tier: tier, other: other}
+	end 'make'
+
+	static function current() returns ModelHost
+		return ModelHost.make(variableNow(ir.hashSeedVariable), tier: variableNow(ir.hashTierVariable), other: variableNow(otherHostVariable))
+	end 'current'
+
+	function apply()
+		putVariable(ir.hashSeedVariable, value: seed)
+		putVariable(ir.hashTierVariable, value: tier)
+		putVariable(otherHostVariable, value: other)
+	end 'apply'
+end 'ModelHost'
+
+function variableNow(name String) returns Option with String
+	let value = try Process.environmentVariable(name) otherwise return Option.none
+	return Option.some(value)
+end 'variableNow'
+
+function putVariable(name String, value Option with String)
+	match value 'value'
+		some(text) then try Process.setEnvironmentVariable(name, value: text) otherwise panic("modelcorpus: {name} cannot be set")
+		none then try Process.removeEnvironmentVariable(name) otherwise panic("modelcorpus: {name} cannot be removed")
+	end 'value'
+end 'putVariable'
+
+// CopiedRun is one run of a copy of a test of the runtime: the image it was compiled to, its plan and its outcome.
+type CopiedRun
+	var image as String
+	var plan as ModelPlan
+	var outcome as model.ModelOutcome
+
+	static function make(consumes image String, consumes plan ModelPlan, consumes outcome model.ModelOutcome) returns CopiedRun
+		return CopiedRun{image: image, plan: plan, outcome: outcome}
+	end 'make'
+end 'CopiedRun'
+
+// imageText names every byte that the run maps, so that two programs of one image have one text.
+function imageText(program ModelProgram) returns String
+	var parts = ast.StringList.create(0)
+	for segment in program.image.linked.segments() 'segments'
+		parts.push("{segment.address:x}+{segment.size}:{table.digestOfBytes(segment.bytes).hex()}")
+	end 'segments'
+	return parts.joined(separator: " ")
+end 'imageText'
+
+// ranCopy plans a copy of a test of the runtime and runs it, in turn as the corpus does or under the search of searched's seed,
+// while the process has the variables of host.
+function ranCopy(copy ModelTest, host ModelHost, searched Option with Count) returns CopiedRun
+	let before = ModelHost.current()
+	host.apply()
+	var seed = 0 as Count
+	var plan as ModelPlan
+	if searched.isSome() 'search'
+		seed = searched.clone().unwrap()
+		plan = copy.planned(HashPins.forRun(), runSeed: seed, searched: true)
+	end 'search' else 'turn'
+		plan = ModelPlan.ofCorpus(copy.program, file: copy.file, expect: copy.expect)
+	end 'turn'
+	let outcome = plan.run(copy.program, seed: seed, races: model.RaceMode.ends)
+	before.apply()
+	return CopiedRun.make(imageText(copy.program), plan: plan, outcome: outcome)
+end 'ranCopy'
+
+function entriesOnlyIn(entries ast.StringList, other ast.StringList) returns String
+	var only = ast.StringList.create(0)
+	for entry in entries 'entries'
+		if not other.contains(entry) then only.push(entry.clone())
+	end 'entries'
+	return only.joined(separator: " ")
+end 'entriesOnlyIn'
+
+// requireSameRun holds two runs of one program to one run, and says first whether their images already differed: where they
+// did, the difference is the compile's and not the run's.
+function requireSameRun(first CopiedRun, second CopiedRun, what String)
+	let a = first.outcome.clone()
+	let b = second.outcome.clone()
+	if first.image == second.image and a.scheduleDigest.equals(b.scheduleDigest) and a.steps == b.steps and a.switchPoints == b.switchPoints and String.from(a.out) == String.from(b.out) and String.from(a.err) == String.from(b.err) then return
+	let image = "the same" if first.image == second.image else "ALREADY different"
+	panic("modelcorpus: {what} of one program differs between two copies of it. The image bytes of the two were {image}. Arguments: {first.plan.args.joined(separator: " ")} and {second.plan.args.joined(separator: " ")}. Environment entries of the first alone: {entriesOnlyIn(first.plan.env, other: second.plan.env)}; of the second alone: {entriesOnlyIn(second.plan.env, other: first.plan.env)}. Schedule digests {a.scheduleDigest.hex()} and {b.scheduleDigest.hex()}; steps {a.steps} and {b.steps}; switch points {a.switchPoints} and {b.switchPoints}; output {String.from(a.out)} and {String.from(b.out)}; errors {String.from(a.err)} and {String.from(b.err)}")
+end 'requireSameRun'
+
+// loadedModelTest is the test of the runtime at file as `interp --model` and the scheduler lane load it, which must load.
+function loadedModelTest(file String) returns ModelTest
+	let process = TestProcess.start()
+	var errs = diag.ErrorList.create(0)
+	var loaded = ModelTest.load(file, given: process.options(project.findHome(), cache: TestCache.cold), errs: errs)
+	process.ended()
+	return match consumes loaded 'loaded'
+		loaded(test) gives test
+		broken gives panic("modelcorpus: {file} does not load: {joinErrors(errs)}")
+		refused(reason) gives panic("modelcorpus: {file} is refused: {reason}")
+	end 'loaded'
+end 'loadedModelTest'
+
+// copiedInto is the copy of the test of the runtime called name, under its own name, in made.
+function copiedInto(made TestDirectory, name String) returns String
+	let file = FilePath.joinedSpelling(made.path, name: name)
+	writeTestFile(file, text: readText(runtimeTestFile(name)))
+	return file
+end 'copiedInto'
+
+test 'a run on the machine model is the same from a directory of another name and under other variables of the host'
+	let short = TestDirectory.make("model-plan", of: "short")
+	let long = TestDirectory.make("model-plan", of: "a-directory-of-a-much-longer-name")
+	let firstPath = copiedInto(short, name: threadedTest)
+	let secondPath = copiedInto(long, name: threadedTest)
+	if firstPath.byteLength() == secondPath.byteLength() then panic("modelcorpus: the two copies have paths of one length")
+	let first = loadedModelTest(firstPath)
+	let second = loadedModelTest(secondPath)
+	let named = ModelHost.make(Option.some("1111111111111111"), tier: Option.some(ir.hashTierSoftwareName.clone()), other: Option.none)
+	let renamed = ModelHost.make(Option.some("2222222222222222"), tier: Option.some(ir.hashTierAesName.clone()), other: Option.some("a-value-that-is-a-good-deal-longer-than-the-first"))
+	let inTurn = ranCopy(first, host: named, searched: Option.none)
+	if inTurn.outcome.ending.text() != "exited with 0" then panic("modelcorpus: {threadedTest} did not run to its end: {inTurn.outcome.text()}")
+	if inTurn.outcome.scheduleDigest.equals(modelExitOutcome(0, out: "").scheduleDigest) then panic("modelcorpus: {threadedTest} switched between no threads")
+	requireSameRun(inTurn, second: ranCopy(second, host: renamed, searched: Option.none), what: "the run in turn")
+	// A search keeps a pin that the environment names, so it is compared where none is named.
+	let unnamed = ModelHost.make(Option.none, tier: Option.none, other: Option.none)
+	let other = ModelHost.make(Option.none, tier: Option.none, other: Option.some("a-value-that-is-a-good-deal-longer-than-the-first"))
+	requireSameRun(ranCopy(first, host: unnamed, searched: Option.some(7 as Count)), second: ranCopy(second, host: other, searched: Option.some(7 as Count)), what: "the searched run of one seed")
+	short.ended()
+	long.ended()
+end 'a run on the machine model is the same from a directory of another name and under other variables of the host'
+
+test 'the pins of a run on the machine model are derived from its own seed where none is named, and only a corpus job drops a named one'
+	let aesHost = HashPins.pinned("1111111111111111", namedTier: "", hostTier: ir.hashTierAesName, seedNamed: false)
+	let softwareHost = HashPins.pinned("2222222222222222", namedTier: "", hostTier: ir.hashTierSoftwareName, seedNamed: false)
+	var seeds = ast.StringList.create(0)
+	for runSeed in [0, 1, 7] as project.CountList 'seeds'
+		let first = aesHost.modelled(runSeed)
+		let second = softwareHost.modelled(runSeed)
+		if first.reportLine() != second.reportLine() then panic("modelcorpus: two hosts give the run of seed {runSeed} the pins {first.reportLine()} and {second.reportLine()}")
+		if first.tier != ir.hashTierAesName then panic("modelcorpus: a run that names no tier has the {first.tier} tier")
+		if not isHashSeed(first.seed) then panic("modelcorpus: the derived seed {first.seed} is no hash seed")
+		if seeds.contains(first.seed) then panic("modelcorpus: two seeds of runs derive the hash seed {first.seed}")
+		seeds.push(first.seed.clone())
+	end 'seeds'
+	let pinnedSeed = "0123456789abcdef"
+	let named = HashPins.pinned(pinnedSeed, namedTier: ir.hashTierSoftwareName, hostTier: ir.hashTierAesName).modelled(7)
+	if named.seed != pinnedSeed or named.tier != ir.hashTierSoftwareName then panic("modelcorpus: named pins become {named.reportLine()}")
+	let assigned = aesHost.under(["{ir.hashSeedVariable}={pinnedSeed}"]).modelled(7)
+	if assigned.seed != pinnedSeed then panic("modelcorpus: a seed that an assignment names becomes {assigned.seed}")
+	let test = loadedModelTest(runtimeTestFile(schedulerFreeTest))
+	for searched in [false, true] 'both'
+		let onAes = test.planned(aesHost, runSeed: 7, searched: searched).env.joined(separator: " ")
+		let onSoftware = test.planned(softwareHost, runSeed: 7, searched: searched).env.joined(separator: " ")
+		if onAes != onSoftware then panic("modelcorpus: the drawn pins of two hosts plan the environments {onAes} and {onSoftware}")
+	end 'both'
+	let before = ModelHost.current()
+	ModelHost.make(Option.some(pinnedSeed.clone()), tier: Option.some(ir.hashTierSoftwareName.clone()), other: Option.none).apply()
+	let corpus = ModelPlan.ofCorpus(test.program, file: test.file, expect: test.expect)
+	let searched = test.planned(HashPins.forRun(), runSeed: 3, searched: true)
+	before.apply()
+	let derived = HashPins.ofModelRun(0)
+	if not corpus.env.contains("{ir.hashSeedVariable}={derived.seed}") or not corpus.env.contains("{ir.hashTierVariable}={ir.hashTierAesName}") then panic("modelcorpus: a corpus job under named pins has the environment {corpus.env.joined(separator: " ")}")
+	if not searched.env.contains("{ir.hashSeedVariable}={pinnedSeed}") or not searched.env.contains("{ir.hashTierVariable}={ir.hashTierSoftwareName}") then panic("modelcorpus: a search under named pins has the environment {searched.env.joined(separator: " ")}")
+end 'the pins of a run on the machine model are derived from its own seed where none is named, and only a corpus job drops a named one'

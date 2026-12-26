@@ -14,10 +14,11 @@ function refuseModelDirective(mutates expect Expectation, prefix String, file St
 end 'refuseModelDirective'
 
 // holdsModelRun is whether a test of the runtime is run on the machine model by a job of its own: one that expects to run, on a
-// target list that has x64 Linux, in a run for the host's target that runs programs and not only their behaviours. The model runs
-// the program for x64 Linux whatever the run's target is, so a run for another target would only repeat the host's run of it.
+// target list that has x64 Linux, in a run for the host's target that runs programs and not only their behaviours, and is not
+// told to make no run on the model. The model runs the program for x64 Linux whatever the run's target is, so a run for another
+// target would only repeat the host's run of it.
 function holdsModelRun(expect Expectation, options CorpusOptions) returns bool
-	if not expect.runtimeTier or options.compilesOnly or options.behavioursOnly then return false
+	if not expect.runtimeTier or options.skipsModel or options.compilesOnly or options.behavioursOnly then return false
 	if options.target.name() != hostTarget().name() then return false
 	if expect.errors.count() > 0 or expect.refusals.count() > 0 or expect.buildCase then return false
 	return not listsTarget(expect.unsupportedTargets, target: commandline.modelTargetName)
@@ -31,6 +32,16 @@ function modelJobOf(file String, name String, expect Expectation, index Count) r
 	return CorpusJob.make(file.clone(), name: "{name}{modelJobSuffix}", expect: modelled, leftOut: false, byHand: false, copying: Copies.single(index))
 end 'modelJobOf'
 
+// corpusModelSeed is the seed of every run that the corpus makes on the machine model.
+let corpusModelSeed = 0 as Count
+
+// corpusModelPins are the hash pins of every run that the corpus makes on the machine model, which its failures name. Neither the
+// pins of the corpus's run nor the environment's reach them: the gate draws a seed for every command of the compiler, and a
+// run on the model is to be the same on every host and every day.
+function corpusModelPins() returns HashPins
+	return HashPins.ofModelRun(corpusModelSeed)
+end 'corpusModelPins'
+
 // stageModelRun compiles the test of the runtime of job for x64 Linux and runs it on the machine model as the plan of ModelPlan
 // gives, which the rerun line of its failure replays. The model's compile is its own, since the native build does not keep what
 // the model runs: it links to a file, from modules the build cache may restore without their lowered code, where the model's
@@ -42,10 +53,14 @@ function stageModelRun(shared SharedRuntime, job CorpusJob, options CorpusOption
 	let compiled = compileForModel(job.file, given: given, errs: errs)
 	if errs.count() > 0 or not compiled.isSome() then return Staged.done(modelFailure(joinErrors(errs)))
 	let program = compiled.unwrap()
-	let plan = ModelPlan.of(program, file: job.file, expect: job.expect, pins: options.pins, searched: false)
-	if not plan.isSome() then return Staged.done(modelFailure("the environment of the run cannot be read"))
-	let outcome = plan.unwrap().run(program, seed: 0, races: model.RaceMode.ends)
-	return Staged.done(modelRunResult(outcome, expect: job.expect, file: job.file))
+	let plan = ModelPlan.ofCorpus(program, file: job.file, expect: job.expect)
+	let started = Clock.nowNanos() as Count
+	let outcome = plan.run(program, seed: corpusModelSeed, races: model.RaceMode.ends)
+	let nanos = elapsedSince(started)
+	var result = modelRunResult(outcome, expect: job.expect, file: job.file)
+	result.modelRuns = 1
+	result.modelNanos = nanos
+	return Staged.done(result)
 end 'stageModelRun'
 
 // modelFailure is the failure of the run of a program on the machine model, which the line of the failed job names the command

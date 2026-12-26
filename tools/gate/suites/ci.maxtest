@@ -132,29 +132,38 @@ function laneShards(target String) returns StringArray
 	return shards
 end 'laneShards'
 
-test 'the jobs of every gate lane run the corpus once, whole or as all its shards'
-	let lanes = try ciLanes(repositoryRoot) otherwise (error) 'unread'
-		panic("{error.text()}")
-	end 'unread'
+// requireWholeCorpus fails unless the jobs of CI's gate on the target run the corpus whole, or as all its shards, each once.
+function requireWholeCorpus(target String)
 	var cut = StringArray.create(0)
 	for i in 1 to corpusParts().count() 'shards'
 		cut.push("{i}/{corpusParts().count()}")
 	end 'shards'
+	let shards = laneShards(target)
+	if shards != [""] and shards != cut then panic("{target}'s jobs run the shards {shards.joined(separator: ",")} of the corpus, want the whole or {cut.joined(separator: ",")}")
+end 'requireWholeCorpus'
+
+test 'the jobs of every gate lane run the corpus once, whole or as all its shards'
+	let lanes = try ciLanes(repositoryRoot) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
 	for lane in lanes 'lanes'
-		let shards = laneShards(lane.target)
-		if shards != [""] and shards != cut then panic("{lane.target}'s jobs run the shards {shards.joined(separator: ",")} of the corpus, want the whole or {cut.joined(separator: ",")}")
+		requireWholeCorpus(lane.target)
 	end 'lanes'
 end 'the jobs of every gate lane run the corpus once, whole or as all its shards'
 
+test 'the corpus step makes the runs on the machine model on every job of x64-linux and no other, over the whole corpus'
+	for suite in suitesReaching(nativeLane) 'suites'
+		let makes = not corpusStepArgs(suite.host).contains(compilers.noModelFlag)
+		if makes != (suite.host.target == x64LinuxTarget) then panic("a job of {suite.host.target} runs \"{corpusStepArgs(suite.host).joined(separator: " ")}\", and {x64LinuxTarget}'s jobs alone make the runs on the model")
+	end 'suites'
+	requireWholeCorpus(x64LinuxTarget)
+end 'the corpus step makes the runs on the machine model on every job of x64-linux and no other, over the whole corpus'
+
 test 'the corpus step verifies source positions on one lane of CI gate, on the whole corpus'
 	var verifying = StringArray.create(0)
-	for job in try suites.ciJobs(repositoryRoot, table: hosts.fixtureTargets()) otherwise (error) 'unread'
-		panic("{error.text()}")
-	end 'unread' 'jobs'
-		let suite = Suite.make(repositoryRoot, host: job.host.clone(), compiler: "")
-		if not reached(suite).contains(laneOf(suite, name: "corpus")) then continue 'jobs'
-		if corpusStepArgs(job.host).contains(compilers.debugInfoFlag) then verifying.push(job.host.target.clone())
-	end 'jobs'
+	for suite in suitesReaching(nativeLane) 'suites'
+		if corpusStepArgs(suite.host).contains(compilers.debugInfoFlag) then verifying.push(suite.host.target.clone())
+	end 'suites'
 	if verifying.count() != 1 then panic("the corpus step of {verifying.count()} jobs verifies source positions: {verifying.joined(separator: ",")}")
 	let shards = laneShards(verifying.first().clone())
 	if shards != [""] then panic("the lane that verifies source positions runs the shards {shards.joined(separator: ",")} of the corpus")

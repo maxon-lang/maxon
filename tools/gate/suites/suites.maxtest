@@ -527,10 +527,24 @@ test 'the corpus step verifies source positions on a cross-built host alone'
 	for h in hostsOf(table) 'hosts'
 		var want = "corpus {compilers.verifyIrFlag}"
 		if h.crossBuilt() then want = "{want} {compilers.debugInfoFlag}"
+		if h.hostOnly and h.target != x64LinuxTarget then want = "{want} {compilers.noModelFlag}"
 		let args = corpusStepArgs(h).joined(separator: " ")
 		if args != want then panic("{h.target}: the corpus step runs \"{args}\", want \"{want}\"")
 	end 'hosts'
 end 'the corpus step verifies source positions on a cross-built host alone'
+
+test 'a whole gate by hand makes the runs on the machine model on every host, and a run as CI gate runs it on x64-linux alone'
+	let table = hosts.fixtureTargets()
+	for t in table.all 'targets'
+		let byHand = Host.of(t, table: table, hostOnly: false, part: Option.none)
+		if corpusStepArgs(byHand).contains(compilers.noModelFlag) then panic("{t}: a whole gate by hand makes no run on the model")
+		let part = Host.of(t, table: table, hostOnly: false, part: Option.some(partRunFirst))
+		let hostOnly = Host.of(t, table: table, hostOnly: true, part: Option.none)
+		for h in [part, hostOnly] 'asCI'
+			if corpusStepArgs(h).contains(compilers.noModelFlag) == (t == x64LinuxTarget) then panic("{t}: part {h.part.isSome()}, host-only {h.hostOnly}: the corpus step runs \"{corpusStepArgs(h).joined(separator: " ")}\"")
+		end 'asCI'
+	end 'targets'
+end 'a whole gate by hand makes the runs on the machine model on every host, and a run as CI gate runs it on x64-linux alone'
 
 // pinsSeen is the hash seed and tier that a program the suite starts sees.
 function pinsSeen(suite Suite) returns String

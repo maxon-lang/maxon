@@ -4,7 +4,8 @@
 // carry the model-harness directive (ModelHarness), and each seed runs the one that it draws (drawnHarness). A harness is built
 // once for the run, and its calibration run, which the search draws its change points over, made once, as `interp --model` makes
 // it, when a seed first draws it; a seed then runs it as the ModelPlan that `interp --model --seed=N` makes runs it, under the
-// run's hash pins, which the line of a failing seed (modelReplayCommand) sets, so that line replays the run exactly. A run that is
+// pins that the run was given or, where it was given none, those of its first seed (HashPins.modelled), which the line of a
+// failing seed (modelReplayCommand) sets, so that line replays the run exactly. A run that is
 // not over after its harness's steps ends as a livelock, a finding of the search (ModelEnd.found) that fails the seed as a hang
 // does.
 
@@ -115,12 +116,9 @@ type BuiltHarness
 			broken then return unrunnable(file, why: joinErrors(errs))
 			refused(reason) then return unrunnable(file, why: reason)
 		end 'loaded'
-		let plan = test.planned(options.pins, searched: true)
-		if not plan.isSome() 'unplanned'
-			printError("fuzz: the environment of {file} cannot be read\n")
-			return Option.none
-		end 'unplanned'
-		return Option.some(BuiltHarness{test: test, plan: plan.unwrap(), races: raceModeOf(options.listsRaces)})
+		// The calibration run is one for every seed of the harness, so the pins are those of the run and not of each seed.
+		let plan = test.planned(options.pins, runSeed: options.first, searched: true)
+		return Option.some(BuiltHarness{test: test, plan: plan, races: raceModeOf(options.listsRaces)})
 	end 'of'
 
 	function run(seed Count) returns SeedRun
@@ -134,8 +132,8 @@ type BuiltHarness
 	end 'run'
 
 	// replay is the command that runs a seed of the harness again.
-	function replay(seed Count, pins HashPins) returns String
-		return modelReplayCommand(test.file, pins: pins, seed: Option.some(seed), races: races)
+	function replay(seed Count) returns String
+		return modelReplayCommand(test.file, pins: plan.pins, seed: Option.some(seed), races: races)
 	end 'replay'
 end 'BuiltHarness'
 
@@ -161,17 +159,17 @@ type SchedulerHarness
 	end 'run'
 
 	// failureLine is the line of the seed whose run was run, with the replay command at its end.
-	function failureLine(seed Count, run SeedRun, pins HashPins, runtimeNote String) returns String
+	function failureLine(seed Count, run SeedRun, runtimeNote String) returns String
 		return match built 'built'
-			some(ready) gives schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: ready.plan.schedule.text(interp.seedOf(seed)), replay: ready.replay(seed, pins: pins), runtimeNote: runtimeNote)
+			some(ready) gives schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: ready.plan.schedule.text(interp.seedOf(seed)), replay: ready.replay(seed), runtimeNote: runtimeNote)
 			none gives panic("fuzz: {name} failed a seed before it was built")
 		end 'built'
 	end 'failureLine'
 
 	// lists puts the races that the run of a seed met in listed.
-	function lists(seed Count, run SeedRun, pins HashPins, mutates listed RaceList)
+	function lists(seed Count, run SeedRun, mutates listed RaceList)
 		match built 'built'
-			some(ready) then listed.add(run.races, run: seed, harness: name, replay: ready.replay(seed, pins: pins))
+			some(ready) then listed.add(run.races, run: seed, harness: name, replay: ready.replay(seed))
 			none then panic("fuzz: {name} listed the races of a seed before it was built")
 		end 'built'
 	end 'lists'
@@ -295,8 +293,8 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 		for (i, run) in runs.enumerated() 'runs'
 			let seed = try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number")
 			let harness = try harnesses.get(table.itemAt(drawn, at: i as Count)) otherwise panic("fuzz: a seed drew a harness past the set")
-			if options.listsRaces then harness.lists(seed, run: run, pins: options.pins, listed: listed)
-			if run.kind != ModelVerdictKind.passed then print("{harness.failureLine(seed, run: run, pins: options.pins, runtimeNote: runtimeNote)}\n")
+			if options.listsRaces then harness.lists(seed, run: run, listed: listed)
+			if run.kind != ModelVerdictKind.passed then print("{harness.failureLine(seed, run: run, runtimeNote: runtimeNote)}\n")
 		end 'runs'
 		var tallied = 0 as Count
 		for mutates harness in harnesses 'tallies'

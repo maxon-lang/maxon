@@ -142,8 +142,28 @@ export union ModelEnd
 	end 'text'
 end 'ModelEnd'
 
+// ScheduleFold folds the switches of a run: each thread the processor was given to and the step it was given at. Two runs of
+// one digest ran their threads in one order, switched at the same steps.
+type ScheduleFold
+	var hasher as table.Hasher
+
+	static function new() returns ScheduleFold
+		return ScheduleFold{hasher: table.Hasher.new()}
+	end 'new'
+
+	function switched(mutates self, to ThreadIndex, step Count)
+		hasher.addCount(to as Count)
+		hasher.addCount(step)
+	end 'switched'
+
+	function digest() returns table.Digest
+		return hasher.digest()
+	end 'digest'
+end 'ScheduleFold'
+
 // ModelOutcome is how a run of the model ended and what the process had written to its standard output and its standard error
-// by then, how many switch points the run met (Search.calibrated reads it), how many steps it took, what the probes of the
+// by then, how many switch points the run met (Search.calibrated reads it), how many steps it took, the digest of its schedule
+// (ScheduleFold; that of no switch in one made with no run), what the probes of the
 // runtime's state came to and what the oracle stopOwed held to a stop (none of either in one made with no run), and the races it met,
 // each of which a run that lists them goes on past (RaceMode). Where an oracle ended the run, all of it is as of the finding.
 export type ModelOutcome
@@ -152,12 +172,13 @@ export type ModelOutcome
 	export var err as ByteArray
 	export var switchPoints as Count
 	export var steps as Count
+	export var scheduleDigest as table.Digest
 	export var probes as ProbeTally
 	export var stops as StopTally
 	export var races as RaceReports
 
 	export static function make(consumes ending ModelEnd, consumes out ByteArray, consumes err ByteArray, switchPoints Count, steps Count) returns ModelOutcome
-		return ModelOutcome{ending: ending, out: out, err: err, switchPoints: switchPoints, steps: steps, probes: ProbeTally.none(), stops: StopTally.none(), races: RaceReports.create(0)}
+		return ModelOutcome{ending: ending, out: out, err: err, switchPoints: switchPoints, steps: steps, scheduleDigest: ScheduleFold.new().digest(), probes: ProbeTally.none(), stops: StopTally.none(), races: RaceReports.create(0)}
 	end 'make'
 
 	export function text() returns String

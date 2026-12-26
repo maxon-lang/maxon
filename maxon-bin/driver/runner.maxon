@@ -417,9 +417,13 @@ type CorpusTally
 	// compilerRerun is the corpus command and flags that repeat a case under the same harness.
 	var compilerRerun as StringArray
 	var runsForeignTarget as bool
+	// modelRuns are the runs on the machine model that the results report, and modelNanos their summed time, which workers that
+	// run beside each other make more than the time the run takes.
+	var modelRuns as Count
+	var modelNanos as Count
 
 	static function make(tests Count, slowest Count, copies Count, consumes pins HashPins) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: [commandline.corpusCommandName], runsForeignTarget: false}
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: [commandline.corpusCommandName], runsForeignTarget: false, modelRuns: 0, modelNanos: 0}
 	end 'make'
 
 	// take counts the result of the test of job and prints its line, unless the run left it out.
@@ -435,7 +439,10 @@ type CorpusTally
 		var status = "PASS"
 		if result.outcome == TestOutcome.testFailed 'failed'
 			status = "FAIL"
-			failures.push("{job.name}{hashPinNote(job.file, pins: pins, run: result.failedRun, compilerRerun: compilerRerun, runsForeignTarget: runsForeignTarget)}: {result.detail}")
+			// A job on the model whose worker died fails as the compiler's run, which counts the death; what runs it again is the
+			// run on the model all the same.
+			let noted = FailedRun.modelled if job.expect.modelled else result.failedRun
+			failures.push("{job.name}{hashPinNote(job.file, pins: pins, run: noted, compilerRerun: compilerRerun, runsForeignTarget: runsForeignTarget)}: {result.detail}")
 		end 'failed' else if result.outcome == TestOutcome.testUnsupported 'unsupported'
 			status = "SKIP"
 			if result.forRunOrHost 'named'
@@ -446,6 +453,8 @@ type CorpusTally
 		end 'unsupported'
 		print("{status}  {job.name}\n")
 		slowest.note(job.name, result: result)
+		modelRuns = offsetBy(modelRuns, by: result.modelRuns)
+		modelNanos = offsetBy(modelNanos, by: result.modelNanos)
 	end 'take'
 
 	// expecting is the tally of a run of that many tests.
@@ -473,6 +482,7 @@ type CorpusTally
 		if forRunOrHost.count() > 0 then skipped = ", {forRunOrHost.count()} skipped for this run or host"
 		print("{passed} passed, {failures.count()} failed, {unsupported} unsupported on this target{skipped}{manual}{deaths.summary()}\n")
 		if copies > 1 then print("{copies} runs of each, {failures.count()} failed runs\n")
+		if modelRuns > 0 then print("{counted(modelRuns, one: "run", many: "runs")} on the machine model, {millisText(modelNanos)} ms summed\n")
 		slowest.report()
 		if failures.count() == 0 and not deaths.happened() then return 0
 		return diagnosticsExitCode
@@ -481,9 +491,17 @@ end 'CorpusTally'
 
 // hashPinNote names the pins and the command for a failed case. The corpus repeats a native case's input, working
 // directory and verdict. Direct execute and interp commands run on the host, so foreign targets need corpus too,
-// except for the machine model, whose command names its own target.
+// except for the machine model, whose command names its own target. A run on the model has pins of its own and not the
+// run's (corpusModelPins).
 function hashPinNote(file String, pins HashPins, run FailedRun, compilerRerun StringArray = [commandline.corpusCommandName], runsForeignTarget bool = false) returns String
-	let pinned = pins.interpreted() if run == FailedRun.interpreted else pins.clone()
+	let pinned = match run 'pins'
+		interpreted gives pins.interpreted()
+		modelled gives corpusModelPins()
+		sanitized or
+		native or
+		buildCase or
+		compiler gives pins.clone()
+	end 'pins'
 	var command = match run 'command'
 		sanitized gives [commandline.hashEnvironmentFlag, commandline.sanitizeFlag, commandline.executeCommandName]
 		interpreted gives [commandline.hashEnvironmentFlag, commandline.interpCommandName]
@@ -495,7 +513,7 @@ function hashPinNote(file String, pins HashPins, run FailedRun, compilerRerun St
 	if runsForeignTarget and run != FailedRun.modelled then command = compilerRerun.clone()
 	command.push(file.clone())
 	// A corpus rerun checks the interpreter too. An automatic native AES tier would refuse that run.
-	return pinned.rerunNote(command, autoTier: command.contains(commandline.corpusCommandName))
+	return pinned.rerunNote(command, autoTier: run == FailedRun.modelled or command.contains(commandline.corpusCommandName))
 end 'hashPinNote'
 
 let overTwoSeconds = 2000000000 as Count

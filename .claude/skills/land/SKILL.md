@@ -242,7 +242,7 @@ one `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those 
 `// unsupported-targets:` is left to `other targets`, which runs it, as `corpus cases` runs the host's, on each other target whose
 executables the host runs (`x64-linux` under WSL on Windows: a Windows machine without WSL fails the step); a host that runs no other
 target's executables names it as CI's. A test of the runtime among them whose targets include x64-linux is a case of
-`corpus cases` too, whose run alone makes its run on the machine model. `wasm cases` runs every program, project and fix case that a changed path names, the host's
+`corpus cases` too, whose run alone makes its run on the machine model, on every host (of CI's jobs, those of `x64-linux` alone make that run). `wasm cases` runs every program, project and fix case that a changed path names, the host's
 and the one it skips alike, on `wasm32-wasi`
 (`corpus <cases> --target=wasm32-wasi --verify-ir`, by the vendored `wasmtime`, which the step fetches and without which it fails;
 the runner leaves out a case that lists `wasm32-wasi` among its unsupported targets, so one that fails there is a defect of the

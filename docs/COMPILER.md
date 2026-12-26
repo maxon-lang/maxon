@@ -123,7 +123,9 @@ The runners, `corpus`, `spec-test`, `test`, `selftest` and `fuzz`, and `tools/be
 differs from Maxon"), and a run that finds neither set draws a seed and takes the host's best tier, and hands the pair to every program
 it starts (`HashPins.forRun`), the tier being what the program's own target runs where that is not the host's best: a WebAssembly
 component, which has no AES rounds, gets `software` (`HashPins.runningOn`). An interpreted program runs under the same pins (`HashPins.interpreted`): the run's seed, and
-the tier named, or `software`, the interpreter's one tier, where the run took the host's best. A program of the corpus that fails
+the tier named, or `software`, the interpreter's one tier, where the run took the host's best. A run on the machine model is no run of
+the host, and takes pins of its own (see "The machine model", "The program's inputs"): the corpus's model job none of these, and
+`interp --model` and `fuzz --scheduler` those that are named. A program of the corpus that fails
 is listed with the two variables it ran under, and the command that runs it again under them: `(MAXON_HASH_SEED=… MAXON_HASH_TIER=…;
 rerun: maxon --hash-seed=… corpus <the run's flags> <file>)`. The command adds `--hash-tier=…` only for an explicit tier,
 so the interpreter can still use software on an AES host. The corpus repeats the case's input, working
@@ -237,6 +239,9 @@ The parts, and the lanes of the suites that each holds (`laneParts` in `tools/ga
 and a case keeps its shard while others come and go. A run of one of the two parts takes its shard (`corpusShard` in `tools/gate/suites`) and keeps no executables for the behaviours step; a run of both, `--part=run1+run2` or no `--part=`, runs the corpus whole in one step. `corpus --list --shard=K/N [--target=<t>]` prints the cases of a shard, and
 tests hold that the shards of the repository's own corpus are complete, disjoint and of about one size, and that the jobs of each lane run it once.
 
+**One lane runs the tests of the runtime on the machine model.** The corpus's run of a test of the runtime on the model ("The machine model") is x64 Linux's, the same on every host, so of CI's jobs those of `x64-linux` alone make it, its `run1` and `run2` over the whole corpus. The corpus step of any other job passes `corpus --no-model`. The gate takes a run that has a `--part=` or is `--host-only` for one of CI's, and passes the flag in such a run on any host but x64 Linux (`makesModelRuns` in `tools/gate/suites`), so a run of a part by hand there makes no run on the model either; a whole `gate check` by hand, a plain `maxon corpus` and the changed cases of `gate land` make it on every host. A test of `tools/gate/suites` holds CI's jobs to this.
+A run on the model that fails replays on any host by its `rerun:` line. In CI, x64 Linux code that another host's compiler emits differently is met only where `cross digests` compares it, which is between `arm64-macos` and `x64-linux`, over `maxon-bin` and its sample of programs; the model as another host's compiler builds it is held by the module tests of `maxon-bin/model` and `maxon-bin/driver`, which `selftest` runs in every lane.
+
 The job `gate-main` runs `gate check --part=` with the lane's `gate-main` cell, `main` on `x64-windows` and `x64-linux` and `main+fuzz` on the others (`./tools/gate.sh`, or `.\tools\gate.ps1` on Windows). The job `gate-parts` runs `gate check --part=<item>` for each item of each lane's `gate-parts` cell, one job each:
 `x64-linux` (`servers,fuzz,cross1,cross2,specs,run1,run2,wasm`) has eight, `servers`, `fuzz`, `cross1`, `cross2`, `specs`, `run1`, `run2` and `wasm`; `x64-windows` (`servers,fuzz,cross1,cross2,specs,run1,run2`) has seven, the same but `wasm`; `arm64-macos` (`servers,specs,cross1+cross2,run1+run2`) has four, `servers`, `specs`, `cross1+cross2` and `run1+run2`, the whole corpus. A run without the part `main` leaves out the steps before the suites (the generators and the library's
 regeneration), names each step it leaves out, and builds the compiler through C1. In `servers` the behaviours begin when the other lanes of the job's parts have ended, as in the whole gate.
@@ -282,7 +287,7 @@ it does not wait for the gate, since the workflow fails if the gate does. The jo
 `./tools/gate.sh suites bin/maxon --part=<part> --cap-minutes=<n>`, which builds `tools/gate/` with the staged arm64 Linux seed.
 `suites` runs the downloaded compiler through `crossBuiltLanes` (`checks`, `servers`, `fuzz`, `library` (the steps `stdlib compiles for <target>`: `check stdlib --tests --codegen` for every target), `debug-info`, `specs`, `native` and `native-behaviours`: the compiler's own suites and fuzz, the debug info, every spec test
 (`spec-test specs --require-passed`, held to the unscoped rows of `specs/passed.txt`, as a host that does not record is; see "Tests"), and the corpus and the
-behaviours reruns for `arm64-linux` with `--verify-ir`, the corpus with `--debug-info` too, which holds its source positions as no other job of the gate does), each step the same as on every other host but for that flag, and the `debug-info` lane, the one that runs the fault line of an `arm64-linux` program.
+behaviours reruns for `arm64-linux` with `--verify-ir`, the corpus with `--debug-info` too, which holds its source positions as no other job of the gate does, and with `--no-model`), each step the same as on every other host but for the flags of the corpus step, and the `debug-info` lane, the one that runs the fault line of an `arm64-linux` program.
 The cross-built compiler is a native `arm64-linux` program there, so every lane that runs what it builds is that job's; it leaves out only what is compiled and not run (the lanes `builds` and `cross`), the
 cross-building host's work. No host uses an emulator. The
 compiler finds `runtime/` and `stdlib/` by walking up from its executable, which sits in `bin/` of that job's checkout.
@@ -469,7 +474,7 @@ input, every program compiled with the selection and the allocation of its funct
 executables that the corpus step kept and compiles none, `--scheduled-dir=`; `behaviourWorkers` in `tools/gate/suites` names the counts), the same corpus and the same reruns for the `x64-linux` target (`corpus --target=x64-linux --verify-ir`, the
 executables run under WSL, to which `MAXON_MAX_PROCS` is passed by `WSLENV`; a machine with no WSL or no distribution fails these
 steps with what it lacks, and never skips them), and, on an arm64 Linux host alone, the corpus of `arm64-linux` (`corpus --verify-ir --debug-info`, every program compiled with arm64's selection and allocation
-held to their invariants and with its source positions, the same as CI's native job runs; an x64 host only compiles it), every program of `tests/bench/` compiled, and none run, with `--verify-ir` for each of the four native targets (`corpus tests/bench --target=<target> --verify-ir --compile-only`), every program of `examples/`, `bench/` and `website/src/snippets/` carried through code generation, and none run, for each of the four native targets (`examples and benchmarks`, `check <program> --codegen --verify-ir --target=<target>`: a directory that holds a `main.maxon` is one program, a benchmark compared with Go is compiled with `bench/common/BenchProgram.maxon` beside it in a directory of their own, as benchrun's harnesses stage them, and a directory with a `.maxonignore` is left out), every program of `tools/stress/` built, and none run, by the compiler of the run (`stress programs`: `bin/probes compile build --compiler=<the compiler of the run>`, where `tools/probes/`, built by that compiler, holds which files are programs and which preludes each is compiled with; the step `lint tools/stress` runs the same with `lint`, each program staged as it is built), the compiler's own source
+held to their invariants and with its source positions, the same as CI's native job runs but for its `--no-model`; an x64 host only compiles it), every program of `tests/bench/` compiled, and none run, with `--verify-ir` for each of the four native targets (`corpus tests/bench --target=<target> --verify-ir --compile-only`), every program of `examples/`, `bench/` and `website/src/snippets/` carried through code generation, and none run, for each of the four native targets (`examples and benchmarks`, `check <program> --codegen --verify-ir --target=<target>`: a directory that holds a `main.maxon` is one program, a benchmark compared with Go is compiled with `bench/common/BenchProgram.maxon` beside it in a directory of their own, as benchrun's harnesses stage them, and a directory with a `.maxonignore` is left out), every program of `tools/stress/` built, and none run, by the compiler of the run (`stress programs`: `bin/probes compile build --compiler=<the compiler of the run>`, where `tools/probes/`, built by that compiler, holds which files are programs and which preludes each is compiled with; the step `lint tools/stress` runs the same with `lint`, each program staged as it is built), the compiler's own source
 built, and not run, for `arm64-linux` and `arm64-macos` (`build maxon-bin --target=<target> --verify-ir` with `MAXON_RUN_CACHE_ROOT=off`), the corpus and every unit of the table of every target (below) but the library compiled, and none run, for each target whose executables the host does not run (`compiles for <target>`: `arm64-linux` and `arm64-macos` on Windows and x64 Linux, `x64-windows` on x64 Linux and the Mac, `x64-linux` on the Mac and in a `--host-only` run; `corpus --compile-only --target=<target> --verify-ir`: a compiler panic fails it), every function of the standard library and of its files of tests, and every instance of a generic that they make, carried through code generation for every target, whether or not a program calls it, as maxon's `check-stdlib` does (`stdlib compiles for <target>`, `check stdlib --tests --codegen --verify-ir --target=<target>`, under a second a target: a program compiles only what it reaches, and the library's tests run only on their host, so a library function that none reaches, or a branch of the library or of its tests that only another target compiles, would otherwise never meet the back end), and every spec test compiled, and none run, for the one foreign target that `specsCompiledFor` in `tools/gate/suites` names for the host (`x64-windows` on x64 Linux, whose register set and calling convention no lane but Windows's sees, and none on the other hosts; `spec-test specs --compile-only --target=<target>`: a spec test must compile as its blocks say wherever the host's compile of it does), the build cache (a project whose main inlines a leaf of the module it names, built cold, warm and after
 an edit of that leaf and after one of a constant that another of its leaves reads, which has the compile done again, on every worker and on one, each executable held to the uncached build of the same
 source, and `--verify-cache`), the debug info (programs built for each target and `maxon-bin` for x64 Windows with and without `--no-debug-info`, each executable the same and every span verified, and a stack overflow's `rip=` and `diag_base=` symbolized to its line on x64 Windows, x64 and arm64 Linux, and arm64 macOS; see "Debug info"), every spec test (`spec-test specs --sanitize --require-passed`, which fails when a test that `specs/passed.txt` lists does not pass,
@@ -1325,7 +1330,7 @@ unasked (`resolve.unaskedCore`), neither has: a payload-free enum of a test of t
 `hash()`, `equals` or conformance to `Hashable` and `Equatable`, so a case of it may be named `hash` or `equals`, whatever
 else the test writes. The corpus, `maxon check <file>`, `maxon build <file>` and the language
 server's check of the open document all ask that one predicate and load it the same way (`project.discoverSingleFile`), so no
-command reports a call there as `E3152` that the corpus compiles. It is run natively, since the interpreter does not run the runtime's source, and, in a run for the host's own target and when its targets include x64-linux, a second time on the machine model by a job of its own (`name [model]`; see "The machine model"). It may
+command reports a call there as `E3152` that the corpus compiles. It is run natively, since the interpreter does not run the runtime's source, and, in a run for the host's own target without `--no-model` and when its targets include x64-linux, a second time on the machine model by a job of its own (`name [model]`; see "The machine model"). It may
 carry `// expect-ir:` directives as well, which are held, before it runs, to the host's IR of the compile, its own functions' and
 the runtime's (so a claim may be about code only the runtime can write, such as a vector's); a run for another target runs it
 without them. A project of `tests/modules/` carries them too, in any of its files, and its compile is held to them before the
@@ -7920,9 +7925,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     `Schedule.searched` of that count, the seed being the search's and `getrandom`'s and the processors one of the harness's list.
     Seeds run on every processor of the process, 256 at a time, and the line of each that failed is printed in the order of the
     seeds.
-  - **A searched run's inputs** are the same everywhere: the program's one argument is its file's name alone, its environment the
-    two hash pins alone and its standard input its `// stdin:` directives. A program copies its argument and its environment, so each
-    byte of them would move its schedule; as it is, a seed with the same pins gives the same run in any shell, checkout and host.
+  - **A searched run's inputs** are the same everywhere, as those of every run on the model are (see "The machine model", "The
+    program's inputs"): a seed with the same pins gives the same run in any shell, checkout and host. The run's pins are those that
+    its environment names (the gate and each shard of the nightly name a seed of their own, which gives the search its variety) and,
+    where none is named, those derived from the first seed, `--seed`, one for the whole run, since a harness's calibration run is
+    made once for every seed it runs.
   - **The verdict** is the corpus's own judge's (`judgedModelRun`, `maxon-bin/driver/modeljudge.maxon`): the program's
     `// expect-exit:` and `//>` directives hold the run as they hold its native run. A run that ends in a gap (a
     `ModelVerdictKind.gapped`), whatever the directives say (`GapExcuse.never`: the corpus lets a `// model-gap:` directive excuse
@@ -7932,8 +7939,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     4,000,000,000 steps of the flat bound.
   - **A failed seed** prints the seed, the harness, whether it was a failure or a gap and how the run ended (for what an oracle
     found, the whole report: see "The machine model", the oracles), the search the seed drew (its strategy, `pct d=N` or
-    `random p=1/N`, its processors and the knobs it turns on) and the replay line, `maxon --hash-seed=<seed> --hash-tier=<tier>
-    --hash-env interp --model=x64-linux --seed=N <harness>` (`modelReplayCommand`, which also writes the `rerun:` line of a
+    `random p=1/N`, its processors and the knobs it turns on) and the replay line, `maxon --hash-seed=<seed> --hash-env interp
+    --model=x64-linux --seed=N <harness>`, with `--hash-tier=<tier>` after the seed where the run was named a tier
+    (`modelReplayCommand`, which also writes the `rerun:` line of a
     failed corpus job, without the seed): that run has the same pins, which the line sets, and, all from one `ModelPlan`, the same
     arguments, standard input, calibration, processors and step limit, so the same schedule and the same end, to the step.
     `fuzz --scheduler --seed=N --count=1` runs the same harness under the same search, with the pins of its own run. Where
@@ -8065,14 +8073,17 @@ same routines and the same image.
   each other and beside its executables, so a run with no bound could take the host's memory and end the host's whole run, a
   CI runner's with no line of output. `unmodelled` is a call or a feature that the model has no meaning for yet and that no
   directive excuses.
-- **In the corpus.** In a run for the host's own target, each test of the runtime whose targets include x64 Linux gets a second
+- **In the corpus.** In a run for the host's own target without `--no-model` (of CI's jobs, those of `x64-linux` alone, "Continuous integration"), each test of the runtime whose targets include x64 Linux gets a second
   job, `<name> [model]` (a run for another target makes none, since the job's program is the same whatever the run's target is),
-  which compiles it for x64 Linux (on any host), runs it on the model with its `// stdin:` text and the seed 0, and judges its standard output,
+  which compiles it for x64 Linux (on any host), runs it on the model with its `// stdin:` text, the seed 0 and the pins of that
+  seed (see "The program's inputs"), and judges its standard output,
   its standard error and its exit code, or the signal that ended it, by the directives that the native run is judged by, or,
   for a test with `// model-gap:`, requires the run to end in exactly that gap. That is one function, `judgedModelRun`
   (`maxon-bin/driver/modeljudge.maxon`), whose verdict is a pass, a gap that no directive excuses, or any other disagreement
   (`ModelVerdictKind`): the corpus fails its job for either of the last two, and `fuzz --scheduler` (see "Tests") counts them
-  apart and fails for either; neither decides a verdict itself.
+  apart and fails for either; neither decides a verdict itself. A corpus run that made a run on the model ends with a line of how
+  many it made and their summed time, `N runs on the machine model, <ms> ms summed`, which workers that run beside each other make
+  more than the time the run took.
 - **The oracles.** What the model's threads can get wrong ends the run as `ModelEnd.found` with an `interp.OracleFailure` of the
   interpreter's `Oracle` (`maxon-bin/interp/oracles.maxon`, one set for the interpreter and the model). Each judges by state, never
   by the clock or the monitor's deadline: a thread kept from its processor is late and has lost nothing. Two of them need no
@@ -8181,20 +8192,19 @@ same routines and the same image.
   digest being that of the names and the text of the `.maxon` files of `runtime/` in the order of their names (one decision,
   `runtimeNoteSuffix` in `maxon-bin/driver/runtimenote.maxon`, for all of them), and with `; runtime/ cannot be compared with
   HEAD (<why>; runtime digest ...)` where git cannot say; it says nothing where `runtime/` is HEAD's.
-- **The program's inputs.** The corpus's job, `interp --model` and the scheduler lane of fuzz take one `ModelPlan`
-  (`maxon-bin/driver/modelrun.maxon`), and the standard input of every run is the text of the program's `// stdin:` directives. A run
-  in turn (the corpus's job, and `interp --model` without `--seed`) has as the program's one argument its source path as the command
-  names it (not the path of an executable, which no replay could name), and as its environment (`modelEnvironment`) the one a
-  native run gives its program: the command's own, in its order, with `MAXON_HASH_SEED` and `MAXON_HASH_TIER` set to the run's pins
-  (what `MAXON_HASH_SEED`, `MAXON_HASH_TIER` and `--hash-env` pin, or a seed drawn for the run), so a program that starts a process
-  finds `PATH` as it does natively. The program is a Linux one, so it reads the command's entries as a Linux program does
-  (`linuxEntries`): on Linux and macOS as they are, and on Windows with the search path, which Windows spells `Path` in any case
-  and apart by `;`, as `PATH` apart by `:`, each directory as WSL spells it (`Wsl.path`, `C:\dir` as `/mnt/c/dir`) and one with no
-  drive (empty, relative or UNC) left out, since WSL mounts drives alone. The `rerun:` line of a failed job sets the pins and names
-  the same path, so that run starts from the same stack and the same bytes of environment, and replays in a shell of the same
-  environment to the same step. A searched run (a seed of the lane, and `interp --model --seed=N`) takes the file's name alone and
-  the pins alone (see "Tests", `fuzz --scheduler`), so its replay line replays it in any shell.
-- **From the command line.** `maxon interp --model=x64-linux` runs the threads in turn, as the corpus does, and with `--seed=N`
+- **The program's inputs.** A run is a function of the program, the seed and the plan. The corpus's model jobs take nothing
+  of their host; `interp --model` and the scheduler lane of fuzz take of it only `MAXON_HASH_SEED` and `MAXON_HASH_TIER` where
+  they are named, as part of the plan. All three take one `ModelPlan` (`maxon-bin/driver/modelrun.maxon`): the
+  program's one argument is its file's name alone, its environment `MAXON_HASH_SEED` and `MAXON_HASH_TIER` alone and its standard
+  input the text of its `// stdin:` directives. A program copies its argument and its environment, so each byte of them would move
+  its schedule. A tier that nobody named is `aes`, which the model's processor has whatever the host's has, and a hash seed that
+  nobody named is derived from the run's seed (`HashPins.ofModelRun`), 0 for a run in turn, so that two seeds give two. The
+  corpus's job always runs under these derived pins, since the gate names a seed of its own for every command of the compiler;
+  `interp --model` and the scheduler lane keep a named seed and tier (`HashPins.modelled`), which is how a replay line sets the
+  pins of the run it replays. The `rerun:` line of a failed job therefore replays it in any shell and checkout to the same step. A
+  run on the model is compiled with no runtime switch of the command's (`--fast-preemption` among them), which a replay is not given.
+- **From the command line.** `maxon interp --model=x64-linux` runs the threads in turn, as the corpus does where no pin is
+  named, and with `--seed=N`
   under the search of that seed, so that the command a failing seed of `fuzz --scheduler` prints replays its run, and with
   `--list-races` goes on past each race and prints them last, exiting 4 where there is one; it prints what
   the program wrote and exits with its code, or 128
