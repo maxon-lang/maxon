@@ -1823,6 +1823,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 19:17:30 | 29660fce | The timer's watch tells a rise that an earlier, partly mended one hid | 493650 | 9129 | 8556 | 8271 | 24746788 | 1859.9 | 1955.8 | eric-pc x64-windows | Lint +105.6% since d386001d | 4914 | 116747 | 5.4 | 2.0 | 0.4 | 43737 | — | 242042961862 (index 97.759833, e86aba6d) |
 | 2026-12-26 19:23:12 | 3d354473 | What the hand run of `safeffi generate` over real headers found is fixed | 493669 | 8989 | 8643 | 8294 | 24747940 | 1860.1 | 1955.3 | eric-pc x64-windows | Lint +106.3% since d386001d | 4954 | 116747 | 1.5 | 1.3 | 2.3 | 43879 | — | 242599321370 (index 97.636328, 29660fce) |
 | 2026-12-26 19:34:33 | 24b73375 | A CPU profile on macOS tells as lost what a program computes while its ticker leaves ticks out | 493670 | 8997 | 8452 | 8240 | 24747940 | 1860.4 | 1954.7 | eric-pc x64-windows | Lint +105.8% since d386001d | 4941 | 116814 | 1.0 | 1.1 | 0.3 | 43773 | — | 242022968223 (index 97.402280, 3d354473) |
+| 2026-12-26 19:40:27 | dc4f35fa | Restore compiler lint speed and enforce per-target remade bounds in the gate | 493735 | 9089 | 9041 | 8306 | 24753956 | 1867.2 | 1957.4 | eric-pc x64-windows | Lint +17.7% since d386001d | 4986 | 116814 | 1.4 | 1.7 | 0.8 | 25030 | — | 242182086407 (index 97.371433, 24b73375) |
 
 ## Accepted rises
 
@@ -2805,6 +2806,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 19:17:30 | 29660fce | eric-pc x64-windows | 6 | 50667585 | 10951.8 | 14609 | 1133.8 | 1.998 | 2.21 | 1.82 | — | 33276266 | 2.000 |
 | 2026-12-26 19:23:12 | 3d354473 | eric-pc x64-windows | 6 | 50667585 | 10951.8 | 15015 | 1132.8 | 1.998 | 2.30 | 1.85 | — | 33276266 | 2.000 |
 | 2026-12-26 19:34:33 | 24b73375 | eric-pc x64-windows | 6 | 50668012 | 10951.9 | 14828 | 1120.3 | 1.998 | 2.22 | 1.81 | — | 33276266 | 2.000 |
+| 2026-12-26 19:40:27 | dc4f35fa | eric-pc x64-windows | 6 | 50668012 | 10951.9 | 14828 | 1129.8 | 1.998 | 2.32 | 1.81 | — | 33276266 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
