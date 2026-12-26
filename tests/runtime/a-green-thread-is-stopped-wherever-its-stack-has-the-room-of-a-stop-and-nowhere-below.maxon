@@ -1,0 +1,101 @@
+// A stop saves the registers of the stopped code on its own stack and does the rest on the worker's, so a green thread is stopped wherever
+// it has the 800 bytes above the low end of its stack that Go keeps below a goroutine's stack guard (stackGuard - stackSmall). One recurses until its
+// frame lies a little further above that end, and spins there while a thread of the test's asks it to stop, until it has taken stops.
+// Nearer that end than a stop takes (asyncPreemptStackBytes) each ask is refused, since the frame of the stop would go past it. No code
+// that the link lets through stands there, so a second green thread has the limit of its stack lowered to its low end to get there.
+// with: runtime/frames
+// with: runtime/returns
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> stopped again and again, and went on
+//> refused again and again, and never stopped
+
+// How far above the stack's low end the deepest frame's record lies: more than what is kept there and the frame of the function that
+// spins, and less than two frames further. Where stops are refused, the frame of a stop would reach past the low end from it.
+let testLeast = 900 as Count
+
+let testMost = 1100 as Count
+
+let testRefusedLeast = 300 as Count
+
+let testRefusedMost = asyncPreemptStackBytes
+
+let testStops = 20 as Count
+
+// testRefusals is how many stops that were refused for want of room say that none will be taken.
+let testRefusals = 2000 as Count
+
+// What a worker is given: the counts, whether its limit is lowered, and between what its deepest frame lies.
+let testCounts = 0 as Count
+
+let testLowered = 1 as Count
+
+let testLeastRoom = 2 as Count
+
+let testMostRoom = 3 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		// The room of the system's dispatch of an exception lies under the limit, and no frame of the program's gets as low.
+		let lowered = set
+	#else
+		let lowered = unset
+	#endif
+	if not testStopped(lowered, least: testLeast, most: testMost) then panic("a green thread {testLeast} to {testMost} bytes above the end of its stack was asked to stop {testRefusals} times and never stopped")
+	print("stopped again and again, and went on\n")
+	// With MAXON_MOVE_STACKS each check sets the limit anew, so none lets the green thread get there.
+	if stackMoves(schedulerOfThread()) == 0 and testStopped(set, least: testRefusedLeast, most: testRefusedMost) then panic("a green thread was stopped where its stack had no room for a stop")
+	print("refused again and again, and never stopped\n")
+	return 0
+end 'main'
+
+// testStopped is whether a green thread that spins with its deepest frame between two distances from the low end of its stack, while it is asked
+// to stop, takes its stops there.
+function testStopped(lowered Count, least Count, most Count) returns bool
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let counts = countsKept()
+	let deep = greenSpawn(__Raw.codeAddress("testWorker"))
+	greenSetArgument(deep, index: testCounts, value: counts)
+	greenSetArgument(deep, index: testLowered, value: lowered)
+	greenSetArgument(deep, index: testLeastRoom, value: least)
+	greenSetArgument(deep, index: testMostRoom, value: most)
+	let asks = asksBegun(deep)
+	greenReady(deep)
+	let stops = greenAwait(deep)
+	asksEnded(asks)
+	countsLeft()
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return stops >= testStops
+end 'testStopped'
+
+function testWorker(g Count) returns Count
+	if greenArgument(g, index: testLowered) == set then limitStack(greenArea(g), limit: spanLow(switchedStackSpan(g)))
+	return descend(greenArgument(g, index: testLeastRoom), most: greenArgument(g, index: testMostRoom), counts: greenArgument(g, index: testCounts))
+end 'testWorker'
+
+// descend is how many stops the deepest frame has taken, its record between two distances above the low end of the stack.
+function descend(least Count, most Count, counts Count) returns Count
+	let room = __Raw.wrappingSub(callersFrame(), right: greenStackFloor())
+	if room > most 'deeper'
+		let stops = descend(least, most: most, counts: counts)
+		if __Raw.wrappingSub(callersFrame(), right: greenStackFloor()) != room then panic("a frame is not back where it was")
+		return stops
+	end 'deeper'
+	if room < least then panic("the deepest frame lies {room} bytes above the end of the stack")
+	return testSpun(counts)
+end 'descend'
+
+// testSpun spins until it has taken its stops or been refused them, and is how many were taken meanwhile: its own, and on a loaded machine
+// one or two of main's, which the monitor stops too.
+function testSpun(counts Count) returns Count
+	let before = __Raw.loadAcquire(counts, offset: preemptCountTakenOffset)
+	let refused = __Raw.wrappingAdd(__Raw.loadAcquire(counts, offset: preemptCountUnsafeOffset), right: testRefusals)
+	var taken = 0 as Count
+	while taken < testStops and __Raw.loadAcquire(counts, offset: preemptCountUnsafeOffset) < refused 'spin'
+		__Raw.spinPause()
+		taken = __Raw.wrappingSub(__Raw.loadAcquire(counts, offset: preemptCountTakenOffset), right: before)
+	end 'spin'
+	return taken
+end 'testSpun'
