@@ -1478,7 +1478,7 @@ the two share too.
 `tools/scripts/instructions/` gives the user-mode instructions that a program and its threads retire, to tell a change of the
 code a program runs that its wall time cannot show:
 
-```
+```text
 instructions --runs=<n> [--against=<other program>] <program> [args...]
 ```
 

@@ -65,8 +65,8 @@ type LibraryMacros
 	// not where one of them is sure to have given it, plainly those that a program changes by another definition of it, or none, where they
 	// are read first, and some those it changes where they are read again.
 	var changes as LibraryRows
-	// heeded is, by the place of a row in switches, whether a header was read with a name of it defined: what the header read then is not
-	// read again for the next, which lacks as much, whatever became of the name.
+	// heeded is, by the place of a row in switches, whether any header was read with a name of it defined, one that says the same either way
+	// too: a library may settle for good in the first header what every later one says, whatever became of the name.
 	var heeded as Flags
 	var families as LibraryFamilies
 	// sorted is how many of the reader's spellings were looked at for those of the families, whose rows then hold them.
@@ -340,7 +340,10 @@ end 'answerOfRow'
 function libraryWhy(r Reader, name SpellingId) returns String
 	let row = r.macrosOfLibrary.rowHolding(name, spellings: r.spellings)
 	let isMacro = libraryAnswer(r, name: name) == LibraryAnswer.yes
-	let header = r.macrosOfLibrary.headerIn(r.macrosOfLibrary.defining(row) if isMacro else r.macrosOfLibrary.reaching(row))
+	let reaching = r.macrosOfLibrary.reaching(row)
+	// A name that the program took away is in doubt too where the headers read define it only for a switch that it did not define.
+	let doubting = reaching if reaching != 0 else r.macrosOfLibrary.touching(row)
+	let header = r.macrosOfLibrary.headerIn(r.macrosOfLibrary.defining(row) if isMacro else doubting)
 	let defines = "defines" if isMacro else "may define"
 	return "the header asks for '{r.spellings.textOf(name)}', which the C library's own {header} {defines}, {libraryAdvice(r, name: name, kind: row.kind)}"
 end 'libraryWhy'
@@ -397,8 +400,10 @@ function isOwnMacro(r Reader, name SpellingId) returns bool
 end 'isOwnMacro'
 
 // heedSwitches notes what the library's header lacks, the first time that it is read, and what it may have for the switches that the
-// program defined before it. It runs before Maxon's own is read, which may take a switch away as the library's does. Maxon's stands in
-// for no header that asks for a name of the compiler's which the program changed: its declarations may then be others too.
+// program defined before it or before any header read earlier. A name that hangs on a switch which changed between two headers so has no
+// answer: which of the two states the library goes by is not told apart. It runs before Maxon's own is read, which may take a switch
+// away as the library's does. Maxon's stands in for no header that asks for a name of the compiler's which the program changed: its
+// declarations may then be others too.
 function heedSwitches(mutates r Reader, source Count, place Place) throws Stop
 	let isFirst = r.macrosOfLibrary.headers.isEmpty()
 	let set = replacedBy(r, source: source)
@@ -407,15 +412,16 @@ function heedSwitches(mutates r Reader, source Count, place Place) throws Stop
 	try refuseAltered(r, set: set, place: place)
 	for at in 0 upto r.macrosOfLibrary.switches.count() 'switches'
 		let row = r.macrosOfLibrary.switches.get(at)
+		if isHome(r, row: row) then continue 'switches'
+		let given = givenName(r, row: row)
+		if given.isSome() then table.setItemAt(r.macrosOfLibrary.heeded, at: at, value: true)
+		let isHeeded = given.isSome() if row.kind == LibraryKind.compiler else table.itemAt(r.macrosOfLibrary.heeded, at: at)
 		let fresh = set and not r.macrosOfLibrary.read
 		let disturbed = row.always and fresh
 		let narrowed = row.usually and fresh
 		let widened = row.some and set
 		let taken = row.plainly and fresh
-		if (disturbed or narrowed or widened or taken) == 0 or isHome(r, row: row) then continue 'switches'
-		let given = givenName(r, row: row)
-		if not given.isSome() and not table.itemAt(r.macrosOfLibrary.heeded, at: at) then continue 'switches'
-		table.setItemAt(r.macrosOfLibrary.heeded, at: at, value: true)
+		if (disturbed or narrowed or widened or taken) == 0 or not isHeeded then continue 'switches'
 		if row.kind == LibraryKind.compiler then throw Stop.at(place, why: "the header changes '{r.spellings.textOf(given.unwrap())}', which the compiler defines itself and the C library's own {r.macrosOfLibrary.headerIn(widened)} asks for, {libraryFolder}")
 		r.macrosOfLibrary.disturbed = r.macrosOfLibrary.disturbed or disturbed
 		r.macrosOfLibrary.narrowed = r.macrosOfLibrary.narrowed or narrowed

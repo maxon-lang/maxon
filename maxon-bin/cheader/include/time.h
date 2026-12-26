@@ -26,6 +26,9 @@ struct tm {
 #if defined(__APPLE__)
   long tm_gmtoff;
   char *tm_zone;
+#elif defined(__maxon_reserved_zone)
+  long __tm_gmtoff;
+  const char *__tm_zone;
 #elif !defined(_WIN32)
   long tm_gmtoff;
   const char *tm_zone;

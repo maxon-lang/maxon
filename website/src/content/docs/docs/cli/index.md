@@ -597,8 +597,10 @@ each of those libraries defines it, and known not to be where none does; otherwi
 alike, as a number, one name or nothing, has that value. A name that grows with a library's versions has no answer whatever they
 do (`__MAC_26_0`, `__MAC_OS_X_VERSION_MAX_ALLOWED`, `_VCRT_COMPILER_PREPROCESSOR`), nor has one that MSVC's own headers alone
 define, unless the program reads those. Nor has a macro that Maxon's own header defines, where a header of yours defined one before
-it that takes the macro from the library's (its guard, `#define _INC_FCNTL`). A header that depends on another value, or on whether
-a macro is defined that has no answer, is refused at that place:
+it that takes the macro from the library's (its guard, `#define _INC_FCNTL`). Nor has one that hangs on a feature macro
+(`_POSIX_C_SOURCE`, `_XOPEN_SOURCE`) which a header of yours changes between two standard headers, whether it defines it only then or
+takes it away: a library may settle in the first of its headers what all of them define. A header that depends on another value, or
+on whether a macro is defined that has no answer, is refused at that place:
 
 ```text
 api.h:3:5: the header asks for '__GLIBC__', which the C library's own <stdio.h> may define, where the reader has Maxon's: give the directory of the library's headers with --include=, or its value there with --safeffi-define=__GLIBC__=<value>

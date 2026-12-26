@@ -152,6 +152,49 @@ test 'the headers lack what a feature macro takes from those of the library'
 	expectLast(macos, before: "{including("errno.h")}#define _POSIX_C_SOURCE 199506L\n", last: including("fcntl.h"), want: changedAt("3:10", name: "_POSIX_C_SOURCE", giving: "errno.h", asking: "fcntl.h"))
 end 'the headers lack what a feature macro takes from those of the library'
 
+test 'a switch that stood when a header was read keeps its names from an answer after the program takes it away'
+	let advice = "which the C library's own <ctype.h> may define, {libraryFolder}"
+	for name in ["_POSIX_SOURCE", "_POSIX_C_SOURCE", "__STRICT_ANSI__"] 'names'
+		let define = "#define {name} 200809L\n"
+		let changes = ["{define}{including("errno.h")}#undef {name}\n", "{define}{including("iso646.h")}{including("errno.h")}#undef {name}\n{including("stdint.h")}", "{including("stddef.h")}#ifdef _SIZE_T\n{define}#endif\n{including("errno.h")}#undef {name}\n", "{including("errno.h")}{define}"]
+		for change in changes 'changes'
+			let before = "{change}{including("ctype.h")}"
+			expectLast(linux, before: before, last: asking("_tolower"), want: "refused: main.c:{before.split("\n").count()}:8: the header asks for '_tolower', {advice}")
+		end 'changes'
+		for target in linux 'command'
+			let text = "{including("errno.h")}#undef {name}\n{including("ctype.h")}{asking("_tolower")}"
+			let given = outcome(readWith(target, defines: define, directories: ast.StringList.create(0), files: ["main.c", text]))
+			if given != "refused: main.c:4:8: the header asks for '_tolower', {advice}" then panic("{target.rawValue}, {name}: {given}")
+		end 'command'
+	end 'names'
+	expectLast(windows, before: "#define _CRT_DECLARE_NONSTDC_NAMES 0\n{including("stdio.h")}#undef _CRT_DECLARE_NONSTDC_NAMES\n{including("fcntl.h")}", last: asking("O_APPEND"), want: "refused: main.c:5:8: the header asks for 'O_APPEND', which the C library's own <fcntl.h> may define, {libraryFolder}, or its value there with --safeffi-define=O_APPEND=_O_APPEND")
+end 'a switch that stood when a header was read keeps its names from an answer after the program takes it away'
+
+test 'a macro that the program gave and took away has no answer where a header read defines it for another switch alone'
+	expectLast(linux, before: "#define offsetof 0\n{including("wchar.h")}#undef offsetof\n{including("stddef.h")}", last: asking("offsetof"), want: "refused: main.c:5:8: the header asks for 'offsetof', which the C library's own <wchar.h> may define, {libraryFolder}")
+end 'a macro that the program gave and took away has no answer where a header read defines it for another switch alone'
+
+test 'a switch that no header saw, or on which a name does not hang, takes no answer away'
+	expectLast(linux, before: "#define _POSIX_SOURCE\n#undef _POSIX_SOURCE\n{including("errno.h")}{including("ctype.h")}", last: asking("_tolower"), want: "x")
+	expectLast(linux, before: "#define _GNU_SOURCE\n{including("errno.h")}{including("ctype.h")}", last: asking("_tolower"), want: "x")
+	expectLast(linux, before: "#define _POSIX_SOURCE\n{including("errno.h")}#undef _POSIX_SOURCE\n{including("stdint.h")}", last: "INT32_MAX", want: "2147483647")
+	expectLast(linux, before: "#define _XOPEN_SOURCE 700\n{including("errno.h")}#undef _XOPEN_SOURCE\n{including("ctype.h")}", last: asking("_tolower"), want: "x")
+	expectLast(windows, before: "#define _CRT_DECLARE_NONSTDC_NAMES 0\n{including("stdio.h")}#undef _CRT_DECLARE_NONSTDC_NAMES\n{including("fcntl.h")}", last: asking("_O_APPEND"), want: "x")
+end 'a switch that no header saw, or on which a name does not hang, takes no answer away'
+
+test 'the members of struct tm for the zone have the names that the feature macros of the first header give them'
+	let define = "#define _XOPEN_SOURCE 700\n"
+	let time = including("time.h")
+	let programs = ["{define}{time}", "{define}{including("errno.h")}#undef _XOPEN_SOURCE\n{time}", time.clone(), "{including("errno.h")}{define}{time}", "#define _GNU_SOURCE\n{define}{time}"]
+	for target in linux 'targets'
+		for (at, program) in programs.enumerated() 'programs'
+			let given = outcome(readFiles(target, files: ["main.c", program.clone()]))
+			let want = "long __tm_gmtoff ; const char * __tm_zone ;" if at < 2 else "long tm_gmtoff ; const char * tm_zone ;"
+			if not given.contains(want) then panic("{target.rawValue}: {program}\nexpected: {want}\ngot:      {given}")
+		end 'programs'
+	end 'targets'
+end 'the members of struct tm for the zone have the names that the feature macros of the first header give them'
+
 test 'a macro that only a feature macro switches on is none without it and has no answer with it'
 	let doubted = "which the C library's own <stdio.h> may define, {libraryFolder}, or its value there with"
 	expectLast(linux, before: including("stdio.h"), last: asking("__USE_GNU"), want: "y")
