@@ -800,6 +800,58 @@ destination exists false
 0
 ```
 
+<!-- test: rename-new-of-a-directory-below-itself-is-failed -->
+<!-- unsupported-targets: wasm32-wasi -->
+`File.renameNew` of a directory below itself answers what `File.rename` answers for the same move, which is `failed` on Linux
+and macOS, with and without a separator after the new name, and the directory stays as it was. The case prints only what differs
+from that.
+```maxon
+function renamed(from FilePath, to FilePath) returns String
+	try File.rename(from, to: to) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "done"
+end 'renamed'
+
+function renamedNew(from FilePath, to FilePath) returns String
+	try File.renameNew(from, to: to) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "done"
+end 'renamedNew'
+
+function judge(directory FilePath, inside String)
+	let below = try FilePath.from(inside) otherwise panic("{inside} is no path")
+	let wanted = renamed(directory, to: below)
+	let answer = renamedNew(directory, to: below)
+	if answer != wanted then print("to {below.filename()}: File.renameNew answered {answer}, File.rename {wanted}\n")
+	#if not os(Windows)
+		if wanted != "failed" then print("to {below.filename()}: File.rename answered {wanted}\n")
+	#endif
+end 'judge'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("rename-below-itself-*") otherwise return 1
+	let directory = base.join("d")
+	try Directory.createAll(directory.join("sub")) otherwise return 2
+	try File.writeText(directory.join("inner"), content: "kept") otherwise return 3
+	judge(directory, inside: "{directory.path}/new")
+	judge(directory, inside: "{directory.path}/new/")
+	judge(directory, inside: "{directory.path}/sub/new")
+	let text = try File.readText(directory.join("inner")) otherwise "(gone)"
+	if text != "kept" then print("d/inner holds {text}\n")
+	let entries = try Directory.list(directory) otherwise return 4
+	if entries.count() != 2 then print("d holds {entries.count()} entries\n")
+	if not Directory.removeTree(base).isEmpty() then return 5
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
 <!-- test: a-path-holding-a-nul-names-no-file-not-its-prefix -->
 A path holding a NUL names no file on any lane — never the file named by the bytes before the NUL. Every
 `File` operation on one answers as it would for a file that is not there, and the file the prefix names
@@ -961,6 +1013,91 @@ succeeded true
 0
 ```
 
+<!-- test: delete-removes-a-file-that-grants-nothing -->
+<!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi -->
+On Windows the right to remove a child of a directory deletes a file whatever the file's own access list gives, so
+`File.delete` removes one that grants nothing, as Go's `os.Root` does.
+```maxon
+let accessToolDeadlineMs = 30000 as WaitDeadlineMs
+
+function accessTool(arguments StringArray)
+	let ran = try Subprocess.run(Executable.name("icacls"), arguments: arguments, deadline: accessToolDeadlineMs) otherwise panic("icacls could not be run")
+	if not ran.succeeded() then panic("icacls failed: {ran.stderr}")
+end 'accessTool'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("delete-granting-nothing-*") otherwise return 1
+	let file = base.join("file")
+	try File.writeText(file, content: "x") otherwise return 2
+	accessTool([file.path.clone(), "/inheritance:r"])
+	let read = try File.readText(file) otherwise "(refused)"
+	print("read {read}\n")
+	var answer = "done"
+	try File.delete(file) otherwise (e) 'refused'
+		answer = e.name.clone()
+	end 'refused'
+	let there = File.exists(file)
+	print("delete {answer}, there {there}\n")
+	if there then accessTool([file.path.clone(), "/reset"])
+	if not Directory.removeTree(base).isEmpty() then return 3
+	return 0
+end 'main'
+```
+```stdout
+read (refused)
+delete done, there false
+```
+```exitcode
+0
+```
+
+<!-- test: delete-removes-a-file-that-grants-nothing-from-a-directory-that-is-not-listed -->
+<!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi -->
+A directory that lets a child go and does not let its entries be listed gives no right to read the file's attributes, and
+`File.delete` removes the file all the same.
+```maxon
+let accessToolDeadlineMs = 30000 as WaitDeadlineMs
+
+function accessTool(arguments StringArray)
+	let ran = try Subprocess.run(Executable.name("icacls"), arguments: arguments, deadline: accessToolDeadlineMs) otherwise panic("icacls could not be run")
+	if not ran.succeeded() then panic("icacls failed: {ran.stderr}")
+end 'accessTool'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("delete-unlisted-*") otherwise return 1
+	let unlisted = base.join("unlisted")
+	try Directory.createAll(unlisted) otherwise return 2
+	let file = unlisted.join("file")
+	try File.writeText(file, content: "x") otherwise return 3
+	accessTool([file.path.clone(), "/inheritance:r"])
+	accessTool([unlisted.path.clone(), "/inheritance:r", "/grant:r", "*S-1-1-0:(DC,X,RA,WD,AD)"])
+	var listing = "listed"
+	if let entries = try Directory.list(unlisted) 'listed'
+		listing = "listed {entries.count()} entries"
+	end 'listed' else (e) 'unlistable'
+		listing = e.name
+	end 'unlistable'
+	print("list {listing}\n")
+	var answer = "done"
+	try File.delete(file) otherwise (e) 'refused'
+		answer = e.name.clone()
+	end 'refused'
+	accessTool([unlisted.path.clone(), "/grant", "*S-1-1-0:(F)"])
+	let there = File.exists(file)
+	print("delete {answer}, there {there}\n")
+	if there then accessTool([file.path.clone(), "/reset"])
+	if not Directory.removeTree(base).isEmpty() then return 4
+	return 0
+end 'main'
+```
+```stdout
+list accessDenied
+delete done, there false
+```
+```exitcode
+0
+```
+
 <!-- test: write-text-of-shorter-content-leaves-nothing-of-the-longer -->
 A write over a file with less than it held leaves nothing of the old text after the new.
 ```maxon
@@ -1077,6 +1214,241 @@ end 'main'
 42
 ```
 ```stdout
+```
+
+<!-- test: delete-removes-a-link-of-any-kind-and-not-what-it-names -->
+<!-- unsupported-targets: wasm32-wasi -->
+`File.delete` removes a link as one entry, whether it names a file, a directory or nothing, and what it names stays as it was. On
+Windows a junction is such a link too; a symbolic link there takes an elevated or a developer's process, and the case says on
+standard error where it could make none. A file, or a link to one, spelled with a separator at its end is `notFound`, and
+stays. The case prints only what differs from that.
+```maxon
+let linkToolDeadlineMs = 30000 as WaitDeadlineMs
+
+function ranTool(tool String, arguments StringArray) returns bool
+	let ran = try Subprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: linkToolDeadlineMs) otherwise return false
+	return ran.succeeded()
+end 'ranTool'
+
+function symbolicLink(link FilePath, target FilePath, toDirectory bool) returns bool
+	#if os(Windows)
+		var arguments = ["/c", "mklink", link.path.clone(), target.path.clone()]
+		if toDirectory then arguments = ["/c", "mklink", "/D", link.path.clone(), target.path.clone()]
+		return ranTool("cmd", arguments: arguments)
+	#else
+		return ranTool("ln", arguments: ["-s", target.path.clone(), link.path.clone()])
+	#endif
+end 'symbolicLink'
+
+#if os(Windows)
+	function junction(link FilePath, target FilePath)
+		if not ranTool("cmd", arguments: ["/c", "mklink", "/J", link.path.clone(), target.path.clone()]) then panic("no junction {link.path}")
+	end 'junction'
+
+	function plantJunctions(base FilePath, mutates links FilePathArray)
+		links.push(base.join("junction"))
+		junction(base.join("junction"), target: base.join("directory"))
+		let gone = base.join("gone")
+		try Directory.createAll(gone) otherwise panic("cannot make {gone.path}")
+		links.push(base.join("dangling-junction"))
+		junction(base.join("dangling-junction"), target: gone)
+		try Directory.delete(gone) otherwise panic("cannot remove {gone.path}")
+	end 'plantJunctions'
+#endif
+
+function plantSymbolicLinks(base FilePath, mutates links FilePathArray)
+	if not symbolicLink(base.join("file-link"), target: base.join("file"), toDirectory: false) 'unmade'
+		#if os(Windows)
+			printError("no symbolic link was made: the process is neither elevated nor a developer's\n")
+			return
+		#else
+			panic("no symbolic link")
+		#endif
+	end 'unmade'
+	links.push(base.join("file-link"))
+	if not symbolicLink(base.join("directory-link"), target: base.join("directory"), toDirectory: true) then panic("no directory link")
+	links.push(base.join("directory-link"))
+	if not symbolicLink(base.join("dangling-file-link"), target: base.join("nowhere"), toDirectory: false) then panic("no dangling link")
+	links.push(base.join("dangling-file-link"))
+	if not symbolicLink(base.join("dangling-directory-link"), target: base.join("nowhere"), toDirectory: true) then panic("no dangling link")
+	links.push(base.join("dangling-directory-link"))
+end 'plantSymbolicLinks'
+
+function entryThere(path FilePath) returns bool
+	_ = try File.linkMode(path) otherwise return false
+	return true
+end 'entryThere'
+
+function judge(link FilePath)
+	var answer = "done"
+	try File.delete(link) otherwise (e) 'refused'
+		answer = e.name.clone()
+	end 'refused'
+	let there = entryThere(link)
+	if answer != "done" or there then print("{link.filename()}: File.delete answered {answer}, the link there {there}\n")
+end 'judge'
+
+// A separator at the end asks for a directory, which a file and a link to one are not.
+function judgeSeparated(entry FilePath)
+	let closed = try FilePath.from("{entry.path}/") otherwise panic("{entry.path}/ is no path")
+	var answer = "done"
+	try File.delete(closed) otherwise (e) 'refused'
+		answer = e.name.clone()
+	end 'refused'
+	let there = entryThere(entry)
+	if answer != "notFound" or not there then print("{entry.filename()}/: File.delete answered {answer}, the entry there {there}\n")
+end 'judgeSeparated'
+
+function expectKept(path FilePath)
+	let text = try File.readText(path) otherwise "(unread)"
+	if text != "kept" then print("{path.filename()} holds '{text}'\n")
+end 'expectKept'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("delete-link-*") otherwise return 1
+	let directory = base.join("directory")
+	try File.writeText(base.join("file"), content: "kept") otherwise return 2
+	try Directory.createAll(directory) otherwise return 3
+	try File.writeText(directory.join("inner"), content: "kept") otherwise return 4
+	var links = FilePathArray.create(0)
+	#if os(Windows)
+		plantJunctions(base, links: links)
+	#endif
+	plantSymbolicLinks(base, links: links)
+	judgeSeparated(base.join("file"))
+	if entryThere(base.join("file-link")) then judgeSeparated(base.join("file-link"))
+	for link in links 'each'
+		judge(link)
+	end 'each'
+	expectKept(base.join("file"))
+	expectKept(directory.join("inner"))
+	if entryThere(base.join("nowhere")) or entryThere(base.join("gone")) then print("a dangling link's target was made\n")
+	if not Directory.removeTree(base).isEmpty() then return 5
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: delete-of-a-path-that-ends-in-a-separator-deletes-nothing -->
+<!-- unsupported-targets: wasm32-wasi -->
+A path that ends in a separator names the directory it leads to, never the link or the file before the separator, and
+`File.delete` of one deletes nothing: a directory there, through a link or a junction too, is `accessDenied`, and after a
+file, a link to one or a link whose target is gone nothing is there (`notFound`). The case prints only what differs from that.
+```maxon
+#if os(Windows)
+	let linkToolDeadlineMs = 30000 as WaitDeadlineMs
+
+	function junction(link FilePath, target FilePath)
+		var arguments = ["/c", "mklink", "/J", link.path.clone(), target.path.clone()]
+		let ran = try Subprocess.run(Executable.name("cmd"), arguments: arguments, deadline: linkToolDeadlineMs) otherwise panic("cmd did not run")
+		if not ran.succeeded() then panic("no junction {link.path}")
+	end 'junction'
+#endif
+
+// Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
+// is held to notPermitted and the lack is said on standard error.
+function mayLink() returns bool
+	#if os(Windows)
+		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
+		var made = true
+		try File.createLink(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != FileCreateLinkError.notPermitted then print("File.createLink is refused as {e.name}\n")
+			printError("no symbolic link was made: the process is neither elevated nor in Developer Mode\n")
+			made = false
+		end 'refused'
+		_ = Directory.removeTree(probe)
+		return made
+	#else
+		return true
+	#endif
+end 'mayLink'
+
+function linked(link FilePath, target String)
+	try File.createLink(link, target: target) otherwise (e) 'refused'
+		panic("no link {link.path}: {e.name}")
+	end 'refused'
+end 'linked'
+
+function spelled(entry FilePath, separators String) returns FilePath
+	return try FilePath.from("{entry.path}{separators}") otherwise panic("{entry.path}{separators} is no path")
+end 'spelled'
+
+function entryThere(path FilePath) returns bool
+	_ = try File.linkMode(path) otherwise return false
+	return true
+end 'entryThere'
+
+function planted(directory FilePath)
+	try Directory.createAll(directory) otherwise panic("no directory {directory.path}")
+end 'planted'
+
+function filled(directory FilePath)
+	planted(directory)
+	try File.writeText(directory.join("inner"), content: "kept") otherwise panic("no file in {directory.path}")
+end 'filled'
+
+function expectKept(path FilePath)
+	let text = try File.readText(path) otherwise "(unread)"
+	if text != "kept" then print("{path.path} holds '{text}'\n")
+end 'expectKept'
+
+// The entry is deleted by its path with one separator and with two after it, and stays both times.
+function judge(entry FilePath, wanted String)
+	for separators in ["/", "//"] 'spellings'
+		var answer = "done"
+		try File.delete(spelled(entry, separators: separators)) otherwise (e) 'refused'
+			answer = e.name.clone()
+		end 'refused'
+		let there = entryThere(entry)
+		if answer != wanted or not there then print("{entry.filename()}{separators}: File.delete answered {answer}, the entry there {there}\n")
+	end 'spellings'
+end 'judge'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("delete-separated-*") otherwise return 1
+	let file = base.join("file")
+	try File.writeText(file, content: "kept") otherwise return 2
+	planted(base.join("empty"))
+	filled(base.join("filled"))
+	judge(base.join("empty"), wanted: "accessDenied")
+	judge(base.join("filled"), wanted: "accessDenied")
+	judge(file, wanted: "notFound")
+	#if os(Windows)
+		junction(base.join("junction-to-empty"), target: base.join("empty"))
+		junction(base.join("junction-to-filled"), target: base.join("filled"))
+		planted(base.join("gone"))
+		junction(base.join("dangling-junction"), target: base.join("gone"))
+		try Directory.delete(base.join("gone")) otherwise return 3
+		judge(base.join("junction-to-empty"), wanted: "accessDenied")
+		judge(base.join("junction-to-filled"), wanted: "accessDenied")
+		judge(base.join("dangling-junction"), wanted: "notFound")
+	#endif
+	if mayLink() 'links'
+		linked(base.join("link-to-empty"), target: "empty")
+		linked(base.join("link-to-filled"), target: "filled")
+		linked(base.join("file-link"), target: "file")
+		linked(base.join("dangling-link"), target: "nowhere")
+		judge(base.join("link-to-empty"), wanted: "accessDenied")
+		judge(base.join("link-to-filled"), wanted: "accessDenied")
+		judge(base.join("file-link"), wanted: "notFound")
+		judge(base.join("dangling-link"), wanted: "notFound")
+	end 'links'
+	if not Directory.isDirectory(base.join("empty")) then print("the empty directory is gone\n")
+	expectKept(base.join("filled").join("inner"))
+	expectKept(file)
+	if entryThere(base.join("nowhere")) or entryThere(base.join("gone")) then print("a dangling link's target was made\n")
+	if not Directory.removeTree(base).isEmpty() then return 4
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
 ```
 
 <!-- test: create-link-is-read-back-and-read-through -->
@@ -1241,6 +1613,48 @@ file as parent: notFound, notFound
 empty target: invalidTarget, failed
 NUL in target: invalidTarget, failed
 entries 1
+```
+```exitcode
+0
+```
+
+<!-- test: create-link-in-an-immutable-directory-is-not-permitted -->
+<!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
+`File.createLink` in a directory that is immutable is `notPermitted`, not `unsupported`: Linux answers the link call alike for
+such a directory and for a file system without symbolic links. Where the process may set no immutable flag, the case says so on
+standard error. It prints only what differs from that.
+```maxon
+let flagToolDeadlineMs = 30000 as WaitDeadlineMs
+
+function flagged(directory FilePath, word String) returns bool
+	let ran = try Subprocess.run(Executable.name("chattr"), arguments: [word.clone(), directory.path.clone()], deadline: flagToolDeadlineMs) otherwise return false
+	return ran.succeeded()
+end 'flagged'
+
+function answered(link FilePath) returns String
+	try File.createLink(link, target: "nowhere") otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "made"
+end 'answered'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("immutable-link-*") otherwise return 1
+	let held = base.join("held")
+	try Directory.createAll(held) otherwise return 2
+	if not flagged(held, word: "+i") 'unflagged'
+		printError("no immutable flag was set: the process may set none here\n")
+		if not Directory.removeTree(base).isEmpty() then return 3
+		return 0
+	end 'unflagged'
+	let answer = answered(held.join("link"))
+	if not flagged(held, word: "-i") then return 4
+	if answer != "notPermitted" then print("File.createLink answered {answer}\n")
+	if not Directory.removeTree(base).isEmpty() then return 5
+	return 0
+end 'main'
+```
+```stdout
 ```
 ```exitcode
 0

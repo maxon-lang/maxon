@@ -597,6 +597,85 @@
 		endWithError(errorAddress, osError: osErrorOf(result), table: fileAccessFailures())
 	end 'osSetTimes'
 
+	// A path that ends in a separator names the directory it leads to, never the link or the file before the separator.
+	function endsInSeparator(path String) returns bool
+		let length = __Raw.stringLength(path)
+		return length != 0 and isPathSeparator(__Raw.loadByte(__Raw.stringBytes(path), offset: __Raw.wrappingSub(length, right: 1)) as Count)
+	end 'endsInSeparator'
+
+	// lengthWithoutRun is the length of the bytes of a path at an address less the run at their end of separators, or, where
+	// separators is false, of bytes that are none, at least keeping bytes staying.
+	function lengthWithoutRun(bytes Count, length Count, separators bool, keeping Count) returns Count
+		var kept = length
+		while kept > keeping and isPathSeparator(__Raw.loadByte(bytes, offset: __Raw.wrappingSub(kept, right: 1)) as Count) == separators 'run'
+			kept = __Raw.wrappingSub(kept, right: 1)
+		end 'run'
+		return kept
+	end 'lengthWithoutRun'
+
+	// unlinkedPath is unlinkedAt of the first length bytes of a path.
+	function unlinkedPath(path String, length Count, flags Count) returns Count
+		let cPath = cPathOfBytes(__Raw.stringBytes(path), length: length)
+		let result = unlinkedAt(atCwd(), cPath: cPath, flags: flags)
+		freeUncounted(cPath)
+		return result
+	end 'unlinkedPath'
+
+	// osDelete deletes a file or a link, which a directory is not: unlinkat with no flags refuses it. A path that ends in a
+	// separator makes no delete call, only a look with every link followed: a directory there is accessDenied, anything else
+	// not found.
+	function osDelete(path String, errorAddress Count)
+		if endsInSeparator(path) 'separated'
+			let stat = newStat()
+			let looked = statPath(path, stat: stat, followLinks: true)
+			let directory = not failed(looked) and statIsDirectory(stat)
+			freeUncounted(stat)
+			if failed(looked) 'unread'
+				endWithError(errorAddress, osError: errnoOf(looked), table: fileAccessFailures())
+				return
+			end 'unread'
+			failWith(errorAddress, errorCase: fileAccessDenied if directory else fileAccessNotFound)
+			return
+		end 'separated'
+		endWithError(errorAddress, osError: osErrorOf(unlinkedPath(path, length: __Raw.stringLength(path), flags: noFlags)), table: fileAccessFailures())
+	end 'osDelete'
+
+	// osDeleteDirectory removes an empty directory, which a link to one is not. The separators that end the path are cut before
+	// the call, so that no system follows a link there. rmdir answers ENOTDIR both for an entry that is no directory and for a
+	// path that passes through a file, so a look at the path as it is spelled tells them apart: with something there it is
+	// deleteFailed, and with nothing notFound.
+	function osDeleteDirectory(path String, errorAddress Count)
+		// A root's separator is kept.
+		let named = lengthWithoutRun(__Raw.stringBytes(path), length: __Raw.stringLength(path), separators: true, keeping: 1)
+		let osError = osErrorOf(unlinkedPath(path, length: named, flags: atRemoveDirectory))
+		if osError == enotdir 'noDirectory'
+			failWith(errorAddress, errorCase: directoryDeleteFailed if osEntryExists(path) else directoryDeleteNotFound)
+			return
+		end 'noDirectory'
+		endWithError(errorAddress, osError: osError, table: directoryDeleteFailures())
+	end 'osDeleteDirectory'
+
+	// linkThenUnlink is a rename to a name that is not taken where the system has no exclusive one, as maxon's runtime and Go's
+	// make it: a link of the source at the destination, which fails EEXIST where it is there, then the unlink of the source,
+	// and, where that fails, of the link again, so a failure leaves the source where it was. A file that another program puts
+	// at the source between the two is the one the unlink removes. A directory takes no second name, so a refused link of one
+	// answers refusal, the rename's own -errno, except where the destination is taken: a look says so, since macOS refuses the
+	// directory before it looks at the destination. It gives 0 or -errno.
+	function linkThenUnlink(oldPath Count, newPath Count, refusal Count) returns Count
+		enterBlocking()
+		let linked = hardLink(oldPath, newPath: newPath)
+		exitBlocking()
+		if failed(linked) 'unlinked'
+			var kind as ModeKind
+			if not entryAt(oldPath, followLinks: false, kind: kind) or kind != modeKindDirectory then return linked
+			var takenKind as ModeKind
+			return __Raw.wrappingSub(0, right: eexist) if entryAt(newPath, followLinks: false, kind: takenKind) else refusal
+		end 'unlinked'
+		let removed = unlinkedAt(atCwd(), cPath: oldPath, flags: noFlags)
+		if failed(removed) then _ = unlinkedAt(atCwd(), cPath: newPath, flags: noFlags)
+		return removed
+	end 'linkThenUnlink'
+
 	// osReadLink is the text a symbolic link holds: EINVAL, a path that is no link, is notALink.
 	function osReadLink(path String, errorAddress Count) returns String
 		let cPath = cPathOf(path)
@@ -777,8 +856,8 @@
 	end 'deleteDirectoryFailureOf'
 
 	// The refusals of a rename that a kernel or a file system without the flag gives, and EXDEV, another file system, across
-	// which no system moves in one step. No link-and-unlink or plain rename stands in: nothing has moved. Linux gives EINVAL
-	// for a directory moved below itself too.
+	// which no system moves in one step. No link-and-unlink or plain rename stands in: nothing has moved. Linux and macOS give
+	// EINVAL for a directory moved below itself too.
 	function renameFailureOf(errno Count) returns Count
 		if errno == enosys or errno == einval or errno == enotsup or errno == eopnotsupp or errno == exdev then return heldUnsupported
 		return heldFailureOf(errno)
@@ -862,7 +941,12 @@
 		exitBlocking()
 		freeUncounted(cTarget)
 		freeUncounted(cPath)
-		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: createLinkFailureOf(osErrorOf(result)))
+		var errorCase = createLinkFailureOf(osErrorOf(result))
+		#if os(Linux)
+			// symlinkat answers EPERM both for a file system with no symbolic links and for an immutable directory.
+			if osErrorOf(result) == eperm and holderRefusesWrites(base, path: path) then errorCase = heldNotPermitted
+		#endif
+		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: errorCase)
 	end 'atCreateLink'
 
 	function atMode(directory Count, name String, errorAddress Count) returns Count

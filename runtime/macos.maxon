@@ -476,6 +476,10 @@
 		return checkedInt(__Raw.callImport3("mkdirat", arg1: directory, arg2: cPath, arg3: mode))
 	end 'makeDirectoryAt'
 
+	function hardLink(oldPath Count, newPath Count) returns Count
+		return checkedInt(__Raw.callImport2("link", arg1: oldPath, arg2: newPath))
+	end 'hardLink'
+
 	function makeLinkAt(cTarget Count, directory Count, cPath Count) returns Count
 		return checkedInt(__Raw.callImport3("symlinkat", arg1: cTarget, arg2: directory, arg3: cPath))
 	end 'makeLinkAt'
@@ -847,32 +851,19 @@
 
 	// osRenameNew moves a file to a destination that must not be there, which the system itself checks, as maxon's runtime
 	// does: renamex_np with RENAME_EXCL, the check and the move one step, which fails EEXIST where it is there and moves a
-	// directory too, and, where the file system refuses the flag (ENOTSUP or EINVAL, maxon's renameNoReplaceFallbackErrnos), a
-	// link and an unlink instead. A file that another program puts at the source between the two is the one the unlink removes.
+	// directory too, and, where the file system refuses the flag (ENOTSUP or EINVAL, maxon's renameNoReplaceFallbackErrnos),
+	// linkThenUnlink instead. EINVAL is also the refusal of a directory moved below itself.
 	function osRenameNew(source String, destination String, errorAddress Count)
 		let oldPath = cPathOf(source)
 		let newPath = cPathOf(destination)
 		enterBlocking()
 		var result = checkedInt(__Raw.callImport3("renamex_np", arg1: oldPath, arg2: newPath, arg3: macosRenameExclusive))
-		if failed(result) and (errnoOf(result) == macosEnotsup or errnoOf(result) == macosEinval) 'unexclusive'
-			result = linkThenUnlink(oldPath, newPath: newPath)
-		end 'unexclusive'
 		exitBlocking()
+		if failed(result) and (errnoOf(result) == macosEnotsup or errnoOf(result) == macosEinval) then result = linkThenUnlink(oldPath, newPath: newPath, refusal: result)
 		freeUncounted(oldPath)
 		freeUncounted(newPath)
 		endWithError(errorAddress, osError: osErrorOf(result), table: renameFailures())
 	end 'osRenameNew'
-
-	// linkThenUnlink moves a file by a second name and the removal of the first, as maxon's runtime does where a file system
-	// refuses RENAME_EXCL, taking the second name away again where the first cannot be removed: 0 or -errno.
-	function linkThenUnlink(oldPath Count, newPath Count) returns Count
-		var result = checkedInt(__Raw.callImport2("link", arg1: oldPath, arg2: newPath))
-		if not failed(result) 'linked'
-			result = checkedInt(__Raw.callImport1("unlink", arg1: oldPath))
-			if failed(result) then _ = __Raw.callImport1("unlink", arg1: newPath)
-		end 'linked'
-		return result
-	end 'linkThenUnlink'
 
 	// directoryResolve is the physical path of the file that the bytes of a byte array name, as a new byte array: every link
 	// along the path followed, as getattrlist's ATTR_CMN_FULLPATH answers. It opens nothing, so it waits for no writer of a
@@ -917,26 +908,6 @@
 		succeed(errorAddress)
 		return bytes
 	end 'directoryResolve'
-
-	// osDelete deletes a file, which a directory is not: unlink refuses it.
-	function osDelete(path String, errorAddress Count)
-		let cPath = cPathOf(path)
-		enterBlocking()
-		let result = checkedInt(__Raw.callImport1("unlink", arg1: cPath))
-		exitBlocking()
-		freeUncounted(cPath)
-		endWithError(errorAddress, osError: osErrorOf(result), table: fileAccessFailures())
-	end 'osDelete'
-
-	// osDeleteDirectory removes an empty directory.
-	function osDeleteDirectory(path String, errorAddress Count)
-		let cPath = cPathOf(path)
-		enterBlocking()
-		let result = checkedInt(__Raw.callImport1("rmdir", arg1: cPath))
-		exitBlocking()
-		freeUncounted(cPath)
-		endDirectoryDelete(errorAddress, osError: osErrorOf(result), notDirectory: macosEnotdir, path: path)
-	end 'osDeleteDirectory'
 
 	// osList is the path joined to the name of each entry of a directory whose name ends in suffix, `.` and `..` left out, in
 	// the order libSystem gives. readdir gives no entry at the end and on a failure alike, which errno, cleared before it, tells

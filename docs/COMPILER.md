@@ -7202,18 +7202,19 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   open: a rename or delete of it is `busy`, and a rename of one above it `accessDenied`. A POSIX machine removes no directory by a
   last name `.` (`deleteFailed`) or `..` (`notEmpty`) and renames none by either (`busy`), as `rmdir` and `rename` refuse them.
   A POSIX machine follows the symbolic links of a path as the system does, a relative target from the link's directory, up to 40
-  links on a path on Linux and 32 on macOS, past which the call fails as at the system's `ELOOP`. A delete, a rename, a directory or
+  links on a path on Linux and 32 on macOS, past which the call fails as at the system's `ELOOP`. A name of more than 255 bytes,
+  and a path or a link's target of 4096 bytes or more on Linux and of 1024 or more on macOS, is refused as at the system's
+  `ENAMETOOLONG`; a Windows machine refuses neither for its length. A delete, a rename, a directory or
   a link made, an exclusive open, `File.linkMode` and `File.readLink` take a link that ends the path as itself. The run stops where the
   machine does not hold what a system answers: at a link on a Windows machine, and on macOS at a separator after a name that a call
-  deletes, renames or makes a file or a directory at, where that name is a link or, for a file to make, is not there.
+  renames or makes a file or a directory at, where that name is a link or, for a file to make, is not there.
   The machine's paths follow the host's `FilePath` rules, so a run whose target's system is of the other family (a Linux target
   interpreted on Windows) stops at its first path, naming both systems, and the corpus runs such a program natively alone.
   A held directory (`__HeldDirectory`, `maxon-bin/interp/heldnames.maxon`) names its node, whatever becomes of the paths that led
   there, and each of its calls looks one name up in that node, following no link; the run stops where a name is not there in a
   directory whose names the machine does not all hold. A Windows machine does not follow links, since Windows follows a
-  directory link and a file link by rules of their own, and its links are of those two kinds, decided as each is made:
-  `File.delete` refuses a directory link and `Directory.delete` removes one. `createLink` there stores `\` for each `/` of a
-  target, and stops the run at a drive-relative or prefixed target and at a link on the way to what a target names. There
+  directory link and a file link by rules of their own. `createLink` there stores `\` for each `/` of a
+  target, and stops the run at a drive-relative or prefixed target. There
   `exchange` is `unsupported`, and `moveNew` of a directory below which the process holds a file or a directory open, as
   `File.rename` of one, is `accessDenied`.
   What it holds open is one table of descriptors (`maxon-bin/interp/descriptors.maxon`), shared by its files, its held

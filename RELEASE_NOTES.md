@@ -857,6 +857,24 @@ release's version as its heading when the release is cut.
 - On Windows `File.createText` and `FileWriter.openNew` at a symbolic link whose target is gone throw `alreadyExists`, as they
   do on Linux and macOS, where 0.7.0 made the file that the link names.
   Fix: delete the link first, or create the file at the path that it names (`File.readLink`).
+- On Windows `File.delete` removes a link to a directory, a symbolic link or a junction, as it removes every link on Linux and
+  macOS, where 0.7.0 threw `accessDenied`, and `Directory.delete` of one throws `deleteFailed` and leaves it, where 0.7.0 removed
+  it.
+  Fix: remove a link with `File.delete`, and keep `Directory.delete` for a directory.
+- `File.delete` and `Directory.delete` of a path that ends in a separator (`a/`, on Windows also `a\`) answer for the directory
+  it leads to, never for the file or the link before the separator, on every system. `File.delete` deletes nothing: a directory
+  there, through a link or a junction too, is `accessDenied`, and anything else is `notFound`. `Directory.delete` removes an
+  empty directory, throws `deleteFailed` for a link to a directory and removes neither, and throws `notFound` after a file, a
+  link to one or a link whose target is gone. So `Directory.removeTree` of a link to a directory so spelled answers it and
+  removes nothing. On Windows 0.7.0 threw `failed` from `File.delete` and `deleteFailed` from `Directory.delete` for `file\`,
+  and for `link\` or `junction\` to a directory threw `accessDenied` from `File.delete` and removed the link with
+  `Directory.delete`. On Linux 0.7.0 `File.delete` of `link/` threw `notFound`, and `removeTree` of it answered that nothing was
+  left.
+  Fix: take the separator off to delete the entry itself, and match `accessDenied` where `File.delete` is given a directory.
+- On Linux and macOS `File.renameNew` of a directory below itself (`d` to `d/new`) throws `failed`, as `File.rename` does, where
+  0.7.0 threw `accessDenied` (`notFound` on Linux for `d/new/`), and so does one of a directory on a file system that has no
+  exclusive rename.
+  Fix: match `failed` there.
 - On Windows `File.info` and `File.mode` report a reparse point that is no link as itself, `irregular` where it is a file: an app
   execution alias under `WindowsApps` threw `failed`. The page file, which threw `busy`, has its size, its times and the kind
   `regular`. A path on a server that is not there is `notFound`, where it was `failed`.

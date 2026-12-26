@@ -7,8 +7,8 @@
 // exactly the names it lists there (the program's directory) or lacks that name (the system's trust roots,
 // trust.maxon): a miss there is not found. A path is resolved by the host's FilePath rules, which are the target's only where
 // both systems are of one family (hostHoldsPathRules): a run of the other family halts at its first path row. A symbolic link is
-// a node that holds its text, which a walk follows as a POSIX kernel does, and the run of a Windows machine halts at one. There
-// a link is a directory link or a file link, as it was made, which tells the deletes apart. No row makes a FIFO or a device.
+// a node that holds its text, which a walk follows as a POSIX kernel does, and the run of a Windows machine halts at one. No
+// row makes a FIFO or a device.
 
 // The names of the image, as each family's machine spells them: its root, the temporary and the working directories in it, and
 // the closed directory that holds the program's executable.
@@ -126,6 +126,14 @@ let macosLinksMost = 32 as Count
 
 let linuxResolveLinksMost = 255 as Count
 
+// NAME_MAX, the longest name of an entry, of Linux's <linux/limits.h> and of macOS's <sys/syslimits.h>.
+let posixNameMostBytes = 255 as Count
+
+// PATH_MAX of each, the terminator among them: a path or a link's target of as many bytes is refused.
+let linuxPathMostBytes = 4096 as Count
+
+let macosPathMostBytes = 1024 as Count
+
 enum NodeKind
 	file
 	directory
@@ -143,8 +151,7 @@ type FileTime
 	end 'make'
 end 'FileTime'
 
-// A MachineNode is a file, a directory or a symbolic link: a file's bytes, a link's target and, on a Windows machine,
-// whether it is a directory link, its permission bits, and a
+// A MachineNode is a file, a directory or a symbolic link: a file's bytes, a link's target, its permission bits, and a
 // directory's names and the nodes they name, in the order they were made. parent is the directory that holds it, 0 for the root and for a node no name holds any longer, which an
 // open file may still write and a process may still work in; removedFrom is then the directory that held it, which `..` leads to.
 // A directory is open where the program may change it. A closed directory is exact where the machine holds the names it lists
@@ -153,7 +160,6 @@ type MachineNode
 	var kind as NodeKind
 	var bytes as ByteArray
 	var target as String
-	var toDirectory as bool
 	var permissions as Count
 	var open as bool
 	var exact as bool
@@ -167,7 +173,7 @@ type MachineNode
 	var created as FileTime
 
 	static function make(kind NodeKind, permissions Count, open bool, at FileTime) returns MachineNode
-		return MachineNode{kind: kind, bytes: ByteArray.create(0), target: "", toDirectory: false, permissions: permissions, open: open, exact: false, lacks: ast.StringList.create(0), parent: 0, removedFrom: 0, names: ast.StringList.create(0), entries: project.CountList.create(0), accessed: at.clone(), modified: at.clone(), created: at.clone()}
+		return MachineNode{kind: kind, bytes: ByteArray.create(0), target: "", permissions: permissions, open: open, exact: false, lacks: ast.StringList.create(0), parent: 0, removedFrom: 0, names: ast.StringList.create(0), entries: project.CountList.create(0), accessed: at.clone(), modified: at.clone(), created: at.clone()}
 	end 'make'
 end 'MachineNode'
 
@@ -219,6 +225,26 @@ type MachineFiles
 	function linuxMachine() returns bool
 		return system == ast.TargetSystem.linux
 	end 'linuxMachine'
+
+	// nameTooLong and textTooLong are whether the system refuses a name, or the text of a path or of a link's target, for its
+	// length. A Windows machine and a WASI one hold any.
+	function nameTooLong(name String) returns bool
+		return match system 'system'
+			linux or
+			macos gives name.byteLength() > posixNameMostBytes
+			windows or
+			wasi gives false
+		end 'system'
+	end 'nameTooLong'
+
+	function textTooLong(text String) returns bool
+		return match system 'system'
+			linux gives text.byteLength() >= linuxPathMostBytes
+			macos gives text.byteLength() >= macosPathMostBytes
+			windows or
+			wasi gives false
+		end 'system'
+	end 'textTooLong'
 
 	function nodeAt(n Count) returns borrowed MachineNode
 		return try nodes.get(n) otherwise panic("interp: no node {n} of the machine's files")
@@ -366,19 +392,13 @@ type MachineFiles
 		return n
 	end 'make'
 
-	// madeLink makes a link to a target under a name of a directory that does not hold it, which the caller has judged, at a time,
-	// a directory link of a Windows machine where toDirectory.
-	function madeLink(mutates self, directory Count, name String, target String, toDirectory bool, at FileTime) returns Count
+	// madeLink makes a link to a target under a name of a directory that does not hold it, which the caller has judged, at a time.
+	function madeLink(mutates self, directory Count, name String, target String, at FileTime) returns Count
 		if target == "" then panic("interp: a link to no text, which symlinkat refuses")
 		let n = self.make(directory, name: name, kind: NodeKind.symbolicLink, executable: false, at: at)
 		self.nodeAt(n).target = target.clone()
-		self.nodeAt(n).toDirectory = toDirectory
 		return n
 	end 'madeLink'
-
-	function isDirectoryLink(n Count) returns bool
-		return self.nodeAt(n).toDirectory
-	end 'isDirectoryLink'
 
 	function isLink(n Count) returns bool
 		return self.nodeAt(n).kind == NodeKind.symbolicLink
@@ -498,7 +518,8 @@ end 'Failure'
 // not make, a name taken, a directory that holds names, one in use, an entry of another kind than the call takes (a directory
 // delete of a file, a link read of what is no link, a directory moved into itself), a Windows name the system refuses, a
 // working directory whose length no start on Windows takes, the working directory that Windows's CreateProcessW refuses as
-// invalid (directoryFailure), and more links along a path than a walk follows.
+// invalid (directoryFailure), more links along a path than a walk follows, and a name, a path or a link's target past the
+// system's longest.
 enum Refusal
 	noEntry
 	notDirectory
@@ -512,6 +533,7 @@ enum Refusal
 	directoryTooLong
 	invalidDirectory
 	tooManyLinks
+	nameTooLong
 
 	function failure() returns Failure
 		return match self 'refusal'
@@ -526,7 +548,8 @@ enum Refusal
 			invalidName or
 			directoryTooLong or
 			invalidDirectory or
-			tooManyLinks gives Failure.other
+			tooManyLinks or
+			nameTooLong gives Failure.other
 		end 'refusal'
 	end 'failure'
 end 'Refusal'
@@ -674,6 +697,14 @@ function shownPath(vm Vm, text String) returns String
 	return text.clone()
 end 'shownPath'
 
+// textRefusal is the system's refusal of the text of a path or of a link's target as it reads it, before it looks any name up:
+// the empty one, which the runtime also hands it for one that holds a NUL, and, where bounded, one past the longest.
+function textRefusal(files MachineFiles, text String, bounded bool) returns Option with Refusal
+	if text == "" or text.contains("\0") then return Option.some(Refusal.noEntry)
+	if bounded and files.textTooLong(text) then return Option.some(Refusal.nameTooLong)
+	return Option.none
+end 'textRefusal'
+
 // located is what a path names, resolved from the working directory. A name that a directory along the path does not hold is not
 // found in an open directory and halts the run in a closed one with the reason outside, the last name aside, whose absence each row
 // answers. A path that holds a NUL is the empty path, as the runtime gives the system (pathExtentOf), which names nothing. POSIX
@@ -681,7 +712,10 @@ end 'shownPath'
 // link's place; Windows makes the path whole and folds `.` and `..` from the text first, as GetFullPathNameW does.
 function located(mutates vm Vm, row String, text String, outside HaltReason = HaltReason.outsideMachine, last LastLink = LastLink.followed, walker Walker = Walker.kernel) returns Place throws Halt
 	try requireHostRules(vm, row: row)
-	if text == "" or text.contains("\0") then return Place.refused(Refusal.noEntry)
+	// Linux's directoryResolve walks the text itself, and hands the system only the paths it has reached.
+	let handedWhole = walker == Walker.kernel or not vm.machine.files.linuxMachine()
+	let unread = textRefusal(vm.machine.files, text: text, bounded: handedWhole)
+	if unread.isSome() then return Place.refused(unread.clone().unwrap())
 	let windows = vm.machine.files.windowsMachine()
 	let path = shownPath(vm, text: text) if windows else text.clone()
 	let rootLength = FilePath.rootLengthOf(path) as Count
@@ -710,6 +744,7 @@ function located(mutates vm Vm, row String, text String, outside HaltReason = Ha
 		var step = LastStep.follow
 		if ends then step = last.step(separated)
 		if step == LastStep.makeSeparated then return try separatedCreation(vm, row: row, text: text, directory: at, name: name)
+		if vm.machine.files.nameTooLong(name) then return Place.refused(Refusal.nameTooLong)
 		let found = vm.machine.files.entryOf(at, name: name)
 		if not found.isSome() 'missing'
 			if ends then return Place.absent(at, name: name.clone(), separated: separated)
@@ -990,6 +1025,8 @@ end 'dotMoveRefusal'
 
 // parentRefusal is the refusal of what leads to the last name of a path, or none. The name itself is not looked up.
 function parentRefusal(mutates vm Vm, row String, text String) returns Option with Refusal throws Halt
+	let unread = textRefusal(vm.machine.files, text: text, bounded: true)
+	if unread.isSome() then return unread
 	let parent = text.sliceBytes(0, endPos: finalNameStart(text)).clone()
 	if parent == "" then return Option.none
 	match consumes try reached(vm, row: row, text: parent) 'reached'
@@ -1037,6 +1074,8 @@ function movedOnto(mutates vm Vm, row String, s Count, d Count, separated bool, 
 	if not replace then return Option.some(Refusal.exists)
 	if separated and not vm.machine.files.isDirectory(s) and (vm.machine.files.linuxMachine() or not vm.machine.files.isDirectory(d)) then return Option.some(Refusal.notDirectory)
 	if d == s then return Option.none
+	let nested = nestedRefusal(vm.machine.files, source: s, dest: d)
+	if nested.isSome() then return nested
 	let held = try changeRefusal(vm, row: row, n: d, fileOnly: false)
 	if held.isSome() then return held
 	let refusal = replacing(vm.machine.files, source: s, dest: d)
@@ -1046,6 +1085,15 @@ function movedOnto(mutates vm Vm, row String, s Count, d Count, separated bool, 
 	let name = (try vm.machine.files.nodeAt(into).names.get(place) otherwise panic("interp: no name {place} of a directory")).clone()
 	return movedInto(vm, source: s, directory: into, name: name, replaced: Option.some(d))
 end 'movedOnto'
+
+// nestedRefusal is Linux's refusal of a move between a node and one above it, which it gives before it asks what kind each is
+// and whether the caller may: a destination below the source is EINVAL, and one that holds the source ENOTEMPTY.
+function nestedRefusal(files MachineFiles, source Count, dest Count) returns Option with Refusal
+	if not files.linuxMachine() then return Option.none
+	if files.within(dest, directory: source) then return Option.some(Refusal.wrongKind)
+	if files.within(source, directory: dest) then return Option.some(Refusal.notEmpty)
+	return Option.none
+end 'nestedRefusal'
 
 // movedInto moves a node under a name of a directory, taking out the node it replaces first: the directory must be open and, for a
 // directory moved, not inside it.
@@ -1072,19 +1120,34 @@ function replacing(files MachineFiles, source Count, dest Count) returns Option 
 	return Option.none
 end 'replacing'
 
-// deletedFile deletes the file at a path, which a directory is not (unlinkat with no flags, DeleteFileW, which refuses a
-// directory link).
+function endsWithSeparator(text String) returns bool
+	return text.byteLength() > 0 and FilePath.isSeparator(text.byteAt(table.predecessor(text.byteLength())))
+end 'endsWithSeparator'
+
+// separatedLook is the directory that a path that ends in a separator names, every link followed, or the refusal: anything else
+// there is notDirectory. A Windows machine's walk drops the separator, so the kind is judged here.
+function separatedLook(mutates vm Vm, row String, text String) returns Reach throws Halt
+	match consumes try reached(vm, row: row, text: text) 'reached'
+		node(n) then return directoryIfSeparated(vm.machine.files, n: n, separated: true)
+		refused(refusal) then return Reach.refused(refusal)
+	end 'reached'
+end 'separatedLook'
+
+// deletedFile deletes the file or the link at a path, which a directory is not (unlinkat with no flags, the runtime's
+// osDelete on Windows). A path that ends in a separator names the directory it leads to, never the entry before the separator,
+// so nothing is deleted: a directory there is refused as one.
 function deletedFile(mutates vm Vm, row String, text String) returns Option with Refusal throws Halt
+	if endsWithSeparator(text) 'separated'
+		match consumes try separatedLook(vm, row: row, text: text) 'look'
+			node(_) then return Option.some(Refusal.isDirectory)
+			refused(refusal) then return Option.some(refusal)
+		end 'look'
+	end 'separated'
 	match consumes try changeableAt(vm, row: row, text: text, fileOnly: true, last: LastLink.entry) 'file'
-		node(n) then return deletedUnlessDirectoryLink(vm, n: n)
+		node(n) then return deletedNode(vm, n: n)
 		refused(refusal) then return Option.some(refusal)
 	end 'file'
 end 'deletedFile'
-
-function deletedUnlessDirectoryLink(mutates vm Vm, n Count) returns Option with Refusal
-	if vm.machine.files.isDirectoryLink(n) then return Option.some(Refusal.denied)
-	return deletedNode(vm, n: n)
-end 'deletedUnlessDirectoryLink'
 
 // deletedNode takes a node out of its directory, which is written as it is.
 function deletedNode(mutates vm Vm, n Count) returns Option with Refusal
@@ -1093,18 +1156,19 @@ function deletedNode(mutates vm Vm, n Count) returns Option with Refusal
 	return Option.none
 end 'deletedNode'
 
-// deletedDirectory removes the empty directory at a path: a file there is wrongKind, which the runtime's endDirectoryDelete
+// deletedDirectory removes the empty directory at a path: a file there is wrongKind, which the runtime's osDeleteDirectory
 // answers deleteFailed, as POSIX's refusal of a last name `.` is, its `..` is notEmpty, the root is busy, and on Windows so is
-// a directory that a process works in.
+// a directory that a process works in. The separators that end the path are cut first, never a root's, so that a link there is
+// not followed.
 function deletedDirectory(mutates vm Vm, row String, text String) returns Option with Refusal throws Halt
 	var n = 0 as Count
-	match consumes try located(vm, row: row, text: text, last: LastLink.entry) 'place'
+	let cut = withoutTrailingSeparators(text, keeping: FilePath.rootLengthOf(text) as Count)
+	match consumes try located(vm, row: row, text: cut, last: LastLink.entry) 'place'
 		found(at, _) then n = at
 		absent(directory, name, _) then return Option.some(try absentRefusal(vm, row: row, text: text, directory: directory, name: name, outside: HaltReason.outsideMachine))
 		refused(refusal) then return Option.some(refusal)
 	end 'place'
-	// RemoveDirectoryW removes a directory link, and not what it names.
-	if not vm.machine.files.isDirectory(n) and not vm.machine.files.isDirectoryLink(n) then return Option.some(try noDirectoryRefusal(vm, row: row, text: text))
+	if not vm.machine.files.isDirectory(n) then return Option.some(try noDirectoryRefusal(vm, row: row, text: text))
 	if not vm.machine.files.windowsMachine() 'posix'
 		let last = finalName(text)
 		if last == currentName then return Option.some(Refusal.wrongKind)
@@ -1123,14 +1187,20 @@ function removedDirectory(mutates vm Vm, n Count) returns Option with Refusal
 end 'removedDirectory'
 
 // noDirectoryRefusal is deleteDirectory's answer to an entry that is no directory, a link among them: rmdir says ENOTDIR, and the
-// runtime then asks whether anything is at the path (endDirectoryDelete's lstat), which something makes deleteFailed and
-// nothing notFound.
+// runtime then asks whether anything is at the path as it is spelled (lstat, which follows a link that a separator ends),
+// which something makes deleteFailed and nothing notFound.
 function noDirectoryRefusal(mutates vm Vm, row String, text String) returns Refusal throws Halt
-	match consumes try reached(vm, row: row, text: text, last: LastLink.kept) 'reached'
+	match consumes try spelledLook(vm, row: row, text: text) 'look'
 		node(_) then return Refusal.wrongKind
 		refused(_) then return Refusal.noEntry
-	end 'reached'
+	end 'look'
 end 'noDirectoryRefusal'
+
+// spelledLook is lstat of a path.
+function spelledLook(mutates vm Vm, row String, text String) returns Reach throws Halt
+	if endsWithSeparator(text) then return try separatedLook(vm, row: row, text: text)
+	return try reached(vm, row: row, text: text, last: LastLink.kept)
+end 'spelledLook'
 
 // madeDirectory makes the one directory a path names and says whether this call made it: a name taken, a parent that is not
 // there or a closed one is false, as mkdir's refusal is.
@@ -1182,7 +1252,7 @@ end 'listed'
 // listedPath is the runtime's pushEntryPath: a path joined to a name, a separator between them unless the path is empty or ends
 // with one.
 function listedPath(path String, name String) returns String
-	if path == "" or FilePath.isSeparator(path.byteAt(table.predecessor(path.byteLength()))) then return "{path}{name}"
+	if path == "" or endsWithSeparator(path) then return "{path}{name}"
 	return "{path}{FilePath.separator()}{name}"
 end 'listedPath'
 

@@ -48,7 +48,8 @@ let ntStatusCannotDelete = 0xC0000121 as Count
 let ntStatusFileDeleted = 0xC0000123 as Count
 
 // heldStatusFailureOf is the case of __HeldDirectoryError that an NTSTATUS of a call of a held directory is, where the call
-// gives it no meaning of its own. An entry that is being deleted, and a directory removed while it is held, are not there.
+// gives it no meaning of its own. To an open or a delete an entry that is being deleted, and a directory removed while it is
+// held, are not there.
 function heldStatusFailureOf(status Count) returns Count
 	if status == ntStatusObjectNameNotFound or status == ntStatusObjectPathNotFound or status == ntStatusNoSuchFile or status == ntStatusBadNetworkPath then return heldNotFound
 	if status == ntStatusDeletePending or status == ntStatusFileDeleted then return heldNotFound
@@ -63,10 +64,17 @@ function heldStatusFailureOf(status Count) returns Count
 	return heldFailed
 end 'heldStatusFailureOf'
 
+// takingStatusFailureOf is heldStatusFailureOf of a call that asks for a free name: an entry that is being deleted holds its
+// name until its last handle closes.
+function takingStatusFailureOf(status Count) returns Count
+	if status == ntStatusDeletePending then return heldBusy
+	return heldStatusFailureOf(status)
+end 'takingStatusFailureOf'
+
 // An entry of either kind holds the name that a create asks for.
 function createStatusFailureOf(status Count) returns Count
 	if status == ntStatusFileIsADirectory or status == ntStatusNotADirectory then return heldAlreadyExists
-	return heldStatusFailureOf(status)
+	return takingStatusFailureOf(status)
 end 'createStatusFailureOf'
 
 // A file among the directories that a path of File.createLink passes through is a path that is not there, and a file system
@@ -80,7 +88,7 @@ end 'createLinkStatusFailureOf'
 // The refusals of a move that the system or the file system cannot make in one step, and nothing has moved.
 function renameStatusFailureOf(status Count) returns Count
 	if status == ntStatusNotSameDevice or status == ntStatusInvalidParameter or status == ntStatusNotSupported or status == ntStatusInvalidDeviceRequest then return heldUnsupported
-	return heldStatusFailureOf(status)
+	return takingStatusFailureOf(status)
 end 'renameStatusFailureOf'
 
 // dispositionFallsBack is whether a refusal of FileDispositionInformationEx says that the system or the file system does not
@@ -88,6 +96,13 @@ end 'renameStatusFailureOf'
 function dispositionFallsBack(status Count) returns bool
 	return status == ntStatusInvalidInfoClass or status == ntStatusInvalidParameter or status == ntStatusNotSupported
 end 'dispositionFallsBack'
+
+// deleteRefusedAsImage is whether the refused disposition of a file, opened for deletion, says that a process maps it as its
+// image, one that runs or one that has ended a moment ago: STATUS_CANNOT_DELETE, or access denied where a file system says no
+// more, which of a read-only file is the refusal to take its attribute away.
+function deleteRefusedAsImage(status Count, readOnly bool) returns bool
+	return status == ntStatusCannotDelete or (status == ntStatusAccessDenied and not readOnly)
+end 'deleteRefusedAsImage'
 
 // The UTF-16 units that the forms of a path turn on.
 let slashUnit = 0x2F as Count
@@ -269,10 +284,11 @@ function storeSymlinkReparse(into Count, substitute Count, substituteUnits Count
 end 'storeSymlinkReparse'
 
 // volumeUnitsOf is the units of the drive (`C:`) or of the share (`\\server\share`) that a path of a drive or of a share
-// starts with, which a rooted target of a link in it is taken from.
+// starts with, which a rooted target of a link in it is taken from, or those of either behind a device prefix.
 function volumeUnitsOf(path Count, units Count) returns Count
 	if units >= drivePrefixUnits and isDrivePrefix(unitAt(path, index: 0), colon: unitAt(path, index: 1)) then return drivePrefixUnits
 	var at = 2 as Count
+	if linkFormOf(path, units: units) == linkDevice and namesShare(path, units: units) then at = sharePrefixedUnits
 	var names = 0 as Count
 	while at < units 'share'
 		if unitAt(path, index: at) == backslashByte 'ends'
@@ -283,6 +299,24 @@ function volumeUnitsOf(path Count, units Count) returns Count
 	end 'share'
 	return at
 end 'volumeUnitsOf'
+
+// unitsBeforeLastSeparators is how many units of a path of units units whose separators are `\` are left once those that end
+// it are cut, never its root's: `\`, `C:\`, `\\server\share\`, `\\?\C:\` and `\\?\UNC\server\share\` keep theirs.
+function unitsBeforeLastSeparators(path Count, units Count) returns Count
+	let form = linkFormOf(path, units: units)
+	var root = 0 as Count
+	if form == linkRooted then root = 1
+	if form == linkDriveRelative then root = drivePrefixUnits
+	if form == linkDrive or form == linkShare or form == linkDevice 'onVolume'
+		root = volumeUnitsOf(path, units: units)
+		if root < units and unitAt(path, index: root) == backslashByte then root = __Raw.wrappingAdd(root, right: 1)
+	end 'onVolume'
+	var kept = units
+	while kept > root and unitAt(path, index: kept - 1) == backslashByte 'separators'
+		kept = kept - 1
+	end 'separators'
+	return kept
+end 'unitsBeforeLastSeparators'
 
 // storeLookPath writes the path that Win32 takes for what a target of a form names, taken from the directory base of the
 // link's own, at a buffer with room for linkFormGrowthUnits units past the two, and gives its units.

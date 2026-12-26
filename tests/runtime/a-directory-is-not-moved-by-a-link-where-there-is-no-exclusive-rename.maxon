@@ -1,0 +1,46 @@
+// Where a file system has no exclusive rename, renameNew is linkThenUnlink: a file takes a second name and loses its first, and
+// a directory, which takes none, answers what the refused rename did. The refusal here is the one such a file system gives.
+// model-gap: files
+// unsupported-targets: x64-windows, wasm32-wasi
+//> a file moves: yes
+//> a directory answers the rename's refusal: yes
+//> and so does one moved to a name with a separator: yes
+//> a directory onto a taken name answers that the name is taken: yes
+//> a source that is not there is not found: yes
+//> the directory stays: yes
+
+// claimed writes a line that says whether the claim holds.
+function claimed(label String, held bool)
+	let verdict = "yes" if held else "no"
+	write(standardOutputStream, text: "{label}: {verdict}\n")
+end 'claimed'
+
+// movedByLink is the errno of linkThenUnlink after a rename that was refused with EINVAL, or 0.
+function movedByLink(source String, destination String) returns Count
+	let from = cPathOf(source)
+	let to = cPathOf(destination)
+	let result = linkThenUnlink(from, newPath: to, refusal: __Raw.wrappingSub(0, right: einval))
+	freeUncounted(from)
+	freeUncounted(to)
+	return osErrorOf(result)
+end 'movedByLink'
+
+function main() returns ExitCode
+	var unset = 0 as Count
+	let base = "{osTemporaryPath(__Raw.addressOf(unset))}/maxon-link-then-unlink-{itoa(osProcessId(), unsigned: true)}"
+	let directory = "{base}/directory"
+	let file = "{base}/file"
+	let moved = "{base}/moved"
+	if not osCreateDirectory(base) or not osCreateDirectory(directory) then return 1
+	if writeFile(file, data: __Raw.stringBytes("x"), length: 1, executable: false) != 0 then return 2
+	claimed("a file moves", held: movedByLink(file, destination: moved) == 0 and osExists(moved) and not osExists(file))
+	claimed("a directory answers the rename's refusal", held: movedByLink(directory, destination: "{base}/new") == einval)
+	claimed("and so does one moved to a name with a separator", held: movedByLink(directory, destination: "{base}/new/") == einval)
+	claimed("a directory onto a taken name answers that the name is taken", held: movedByLink(directory, destination: moved) == eexist)
+	claimed("a source that is not there is not found", held: movedByLink(file, destination: "{base}/new") == enoent)
+	claimed("the directory stays", held: osIsDirectory(directory) and not osExists("{base}/new"))
+	osDelete(moved, errorAddress: __Raw.addressOf(unset))
+	osDeleteDirectory(directory, errorAddress: __Raw.addressOf(unset))
+	osDeleteDirectory(base, errorAddress: __Raw.addressOf(unset))
+	return 0
+end 'main'

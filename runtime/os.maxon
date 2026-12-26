@@ -12,7 +12,7 @@ let osArrayLimit = 0x100000000
 
 	let genericWrite = 0x40000000
 
-	// deleteAccess is DELETE, the right DeleteFileW opens a file with.
+	// deleteAccess is DELETE, the right to delete or move the entry of a handle.
 	let deleteAccess = 0x10000
 
 	let noSharing = 0
@@ -39,8 +39,6 @@ let osArrayLimit = 0x100000000
 	let fileAttributeDirectory = 0x10
 
 	let invalidHandle = 0xFFFFFFFFFFFFFFFF as Count
-
-	let invalidFileAttributes = 0xFFFFFFFF
 
 	let moveFileReplaceExisting = 1
 
@@ -93,6 +91,9 @@ let osArrayLimit = 0x100000000
 	let win32FileExists = 80
 
 	let win32DirNotEmpty = 145
+
+	// win32NotADirectory is ERROR_DIRECTORY, RemoveDirectoryW's refusal of what is no directory.
+	let win32NotADirectory = 267
 
 	// win32AlreadyExists is ERROR_ALREADY_EXISTS, which MoveFileExW without MOVEFILE_REPLACE_EXISTING fails with where the
 	// destination is there, and which CreateFileW leaves as the last error of an OPEN_ALWAYS that opened a file that was there.
@@ -571,25 +572,6 @@ end 'listFailures'
 function directoryDeleteFailures() returns Count
 	return failureCases(directoryDeleteNotFound, accessDenied: directoryDeleteFailed, busy: directoryDeleteBusy, alreadyExists: directoryDeleteNotEmpty, other: directoryDeleteFailed)
 end 'directoryDeleteFailures'
-
-#if os(Windows) or os(Linux) or os(macOS)
-	// endDirectoryDelete ends osDeleteDirectory on a system whose rmdir answers ENOTDIR both for a path that is a file or a link
-	// and for one that passes through a file: Directory.delete says deleteFailed for the first and notFound for the second, as
-	// RemoveDirectoryW tells them apart, so a path that has a status is the first.
-	function endDirectoryDelete(errorAddress Count, osError Count, notDirectory Count, path String)
-		// An entry that is no directory, a symbolic link whose target is gone among them, is refused, and only where nothing is
-		// at the path is it not found.
-		if osError == notDirectory and osEntryExists(path) 'file'
-			failWith(errorAddress, errorCase: directoryDeleteFailed)
-			return
-		end 'file'
-		if osError == notDirectory 'throughFile'
-			failWith(errorAddress, errorCase: directoryDeleteNotFound)
-			return
-		end 'throughFile'
-		endWithError(errorAddress, osError: osError, table: directoryDeleteFailures())
-	end 'endDirectoryDelete'
-#endif
 
 // urlSchemeEnd is where the '://' of the text of a FilePath starts, or length where it holds none and is a path itself.
 function urlSchemeEnd(source Count, length Count) returns Count
@@ -1958,63 +1940,104 @@ end 'osPathFrom'
 		return named != 0 and named < longPathUnits
 	end 'handlePath'
 
-	// removeEntry deletes the file, or with directory the empty directory, that a wide path names, and gives the Win32 error or 0.
-	// DeleteFileW and RemoveDirectoryW refuse an entry with FILE_ATTRIBUTE_READONLY as ERROR_ACCESS_DENIED; Go's os.Remove
-	// (file_windows.go, Remove) clears the attribute with SetFileAttributes and deletes again, once, and so does this: the
-	// refusal of that second delete is the answer, and the attribute is not put back. Every deleter of this runtime goes through
-	// it. Go tries DeleteFile and then RemoveDirectory on a path whose kind it does not know; a caller here knows it.
-	function removeEntry(widePath Count, directory bool) returns Count
-		let refused = removeOnce(widePath, directory: directory)
-		if refused != win32AccessDenied then return refused
-		let attributes = dword(__Raw.callImport1("GetFileAttributesW", arg1: widePath))
-		if attributes == invalidFileAttributes or (attributes and fileAttributeReadOnly) == 0 then return refused
-		var cleared = __Raw.wrappingSub(attributes, right: fileAttributeReadOnly)
-		if cleared == 0 then cleared = fileAttributeNormal
-		if dword(__Raw.callImport2("SetFileAttributesW", arg1: widePath, arg2: cleared)) == 0 then return refused
-		return removeOnce(widePath, directory: directory)
-	end 'removeEntry'
-
-	function removeOnce(widePath Count, directory bool) returns Count
-		if directory then return win32ErrorUnless(__Raw.callImport1("RemoveDirectoryW", arg1: widePath))
-		return win32ErrorUnless(__Raw.callImport1("DeleteFileW", arg1: widePath))
-	end 'removeOnce'
-
-	// osDelete deletes a file, which a directory is not: DeleteFileW refuses it. A file that a process maps as its image is
-	// refused as busy (imageMapped).
+	// osDelete deletes what a path names where that is no directory: a file, or as one entry a link of any kind. A path that a
+	// separator ends names the directory it leads to, which is no file: it is looked at and nothing is deleted.
 	function osDelete(path String, errorAddress Count)
 		let widePath = widePathOf(path)
-		enterBlocking()
-		var win32 = removeEntry(widePath, directory: false)
-		if win32 == win32AccessDenied and imageMapped(widePath) then win32 = win32SharingViolation
-		exitBlocking()
+		var win32 as Count
+		if cutLastSeparators(widePath) 'separated'
+			win32 = ledDirectoryError(widePath)
+			if win32 == 0 then win32 = win32AccessDenied
+		end 'separated' else 'entry'
+			win32 = deletedEntry(widePath, takesDirectory: false)
+		end 'entry'
 		freeUncounted(widePath)
 		endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 	end 'osDelete'
 
-	// imageMapped is whether the refusal of a delete of the file at a wide path as ERROR_ACCESS_DENIED was a process's mapping of
-	// it as its image, one that runs or one that has ended a moment ago: the refusal is the same for a read-only file, a directory
-	// and a file the process may not delete, and the file is none of them where its attributes say neither and it opens for
-	// deletion. Neither question asks whether the image is mapped still, which it may stop being at any moment, so the answer is
-	// the delete's own. The caller reads the delete's error before this, which replaces it. An open for deletion that a sharing
-	// violation refuses is of a file in use too: a process that is starting from the image holds it so while the loader maps it.
-	function imageMapped(widePath Count) returns bool
-		let attributes = dword(__Raw.callImport1("GetFileAttributesW", arg1: widePath))
-		if attributes == invalidFileAttributes or (attributes and (fileAttributeReadOnly or fileAttributeDirectory)) != 0 then return false
-		let file = __Raw.callImport7("CreateFileW", arg1: widePath, arg2: deleteAccess, arg3: fileShareAll, arg4: noSecurity, arg5: openExisting, arg6: fileFlagOpenReparsePoint, arg7: noTemplate)
-		if file == invalidHandle then return dword(win32Error()) == win32SharingViolation
-		closeHandle(file)
-		return true
-	end 'imageMapped'
-
-	// osDeleteDirectory removes an empty directory: RemoveDirectoryW refuses one that holds an entry, and a file or a link.
+	// osDeleteDirectory removes an empty directory, which a link to one is not. The separators that end a path are cut before
+	// the open, since Windows follows a link before one; a refusal of such a path is then notFound where it names no directory.
 	function osDeleteDirectory(path String, errorAddress Count)
 		let widePath = widePathOf(path)
-		enterBlocking()
-		let win32 = removeEntry(widePath, directory: true)
-		exitBlocking()
+		let separated = cutLastSeparators(widePath)
+		var win32 = deletedEntry(widePath, takesDirectory: true)
+		if win32 != 0 and separated and saysNotThere(ledDirectoryError(widePath)) then win32 = win32PathNotFound
 		freeUncounted(widePath)
 		endWithError(errorAddress, osError: win32, table: directoryDeleteFailures())
 	end 'osDeleteDirectory'
+
+	// cutLastSeparators cuts the separators that end a wide path, never its root's, and is whether it ended in one.
+	function cutLastSeparators(widePath Count) returns bool
+		let units = wideLength(widePath)
+		if units == 0 or not isPathSeparator(unitAt(widePath, index: units - 1)) then return false
+		let spelled = allocUncounted(unitOffset(units))
+		_ = storeUnitsFrom(spelled, at: 0, path: widePath, from: 0, units: units)
+		backslashed(spelled, units: units)
+		storeUnit(widePath, index: unitsBeforeLastSeparators(spelled, units: units), value: 0)
+		freeUncounted(spelled)
+		return true
+	end 'cutLastSeparators'
+
+	// ledDirectoryError looks at a wide path that a separator ended, cut, through every link: 0 where it leads to a directory,
+	// win32PathNotFound where it names anything else, and otherwise the error of the look.
+	function ledDirectoryError(widePath Count) returns Count
+		let record = __Raw.frameBuffer(statRecordBytes)
+		let win32 = statAt(widePath, followSurrogates: true, record: record)
+		if win32 != 0 then return win32
+		return 0 if recordKind(record) == modeKindDirectory else win32PathNotFound
+	end 'ledDirectoryError'
+
+	// deletedEntry deletes the entry that a wide path names, itself and never what a link names, and gives the Win32 error or
+	// 0. It opens the entry as a held directory's delete does (openedForDelete), judges that handle and disposes through it, so
+	// the kind judged is the kind deleted. The open is NtCreateFile's: CreateFileW asks SYNCHRONIZE besides, which a file that
+	// its directory lets the caller delete may refuse.
+	function deletedEntry(widePath Count, takesDirectory bool) returns Count
+		var name as Count
+		var units as Count
+		if not ntPathOf(widePath, name: name, units: units) then return win32PathNotFound
+		let record = __Raw.frameBuffer(statRecordBytes)
+		var handle as Count
+		var win32 as Count
+		let status = openedForDelete(0, name: name, units: units, record: record, handle: handle, win32: win32)
+		freeUncounted(name)
+		if not ntSuccess(status) then return refusedDeleteError(widePath, takesDirectory: takesDirectory, win32: win32ErrorOfStatus(status))
+		if win32 != 0 then return win32
+		win32 = disposedEntry(handle, record: record, takesDirectory: takesDirectory)
+		_ = closeFileHandle(handle, writes: false)
+		return win32
+	end 'deletedEntry'
+
+	// refusedDeleteError is the Win32 error of a delete whose open for deletion of a wide path was refused with win32. An entry
+	// that another process holds refuses such an open as a sharing violation whichever its kind, which a look tells.
+	function refusedDeleteError(widePath Count, takesDirectory bool, win32 Count) returns Count
+		if win32 != win32SharingViolation then return win32
+		var kind as ModeKind
+		let there = entryAt(widePath, followLinks: false, kind: kind)
+		if there and not takenByDelete(kind, takesDirectory: takesDirectory) then return wrongKindError(takesDirectory)
+		return win32
+	end 'refusedDeleteError'
+
+	// disposedEntry has the entry of a handle, whose stat record is record, deleted where its kind is the one asked for, and
+	// gives 0 or the Win32 error of the refusal.
+	function disposedEntry(handle Count, record Count, takesDirectory bool) returns Count
+		if not takenByDelete(recordKind(record), takesDirectory: takesDirectory) then return wrongKindError(takesDirectory)
+		let status = removedThrough(handle, record: record)
+		if ntSuccess(status) then return 0
+		// An image is no directory, and no link to one.
+		let attributes = __Raw.loadWord(record, offset: statRecordAttributesOffset)
+		if (attributes and fileAttributeDirectory) == 0 and deleteRefusedAsImage(status, readOnly: (attributes and fileAttributeReadOnly) != 0) then return win32SharingViolation
+		return win32ErrorOfStatus(status)
+	end 'disposedEntry'
+
+	// win32ErrorOfStatus is the Win32 error of an NTSTATUS, as Go's NTStatus.Errno makes it.
+	function win32ErrorOfStatus(status Count) returns Count
+		return dword(__Raw.callHost1(ntdllFunction("RtlNtStatusToDosError"), arg1: status))
+	end 'win32ErrorOfStatus'
+
+	// wrongKindError refuses an entry of the other kind, as DeleteFileW refuses a directory and RemoveDirectoryW anything else.
+	function wrongKindError(takesDirectory bool) returns Count
+		return win32NotADirectory if takesDirectory else win32AccessDenied
+	end 'wrongKindError'
 
 	// secondsFrom1601To1970 is how many seconds a FILETIME's 1601 is before the Unix epoch.
 	let secondsFrom1601To1970 = 11644473600
@@ -2246,6 +2269,12 @@ end 'osPathFrom'
 	function recordModeWord(record Count) returns Count
 		return ((recordKind(record) as Count) shl modeKindShift) or modeNoPermissionsFlag
 	end 'recordModeWord'
+
+	// takenByDelete is whether a delete takes an entry of a kind: a directory's delete a directory, and a file's everything
+	// else. A link of any kind is no directory (recordKind), a directory link and a junction among them.
+	function takenByDelete(kind ModeKind, takesDirectory bool) returns bool
+		return (kind == modeKindDirectory) == takesDirectory
+	end 'takenByDelete'
 
 	// recordKind is the kind of a stat record, Go's fileStat.mode (os/types_windows.go) as the one kind that a FileMode has: a cloud
 	// file's directory, which Go says is a directory and irregular, is a directory, so that a walk goes into it.

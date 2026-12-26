@@ -411,7 +411,7 @@ end 'expectNoDirectoryMade'
 function linked(mutates vm Vm, directory String, name String, target String)
 	let into = nodeOf(vm, path: directory)
 	let at = calendarReading(vm)
-	_ = vm.machine.files.madeLink(into, name: name, target: target, toDirectory: false, at: at)
+	_ = vm.machine.files.madeLink(into, name: name, target: target, at: at)
 end 'linked'
 
 // runOverLinks runs main on the machine of the project's target, whose working directory holds the file `file` of "one" and a
@@ -709,14 +709,22 @@ test 'a separator after a name asks for a directory, as each Linux call answers 
 	linked(vm, directory: ".", name: "loop", target: "loop")
 	expectReach(lookedAt(vm, path: "link/"), wanted: Refusal.notDirectory, what: "a look at a link to a file with a separator")
 	expectReach(lookedAt(vm, path: "dangling/"), wanted: Refusal.noEntry, what: "a look at a dangling link with a separator")
-	for path in ["file/", "link/", "d/", "dangling/", "loop/"] 'files'
+	for path in ["file/", "file//", "link/", "link//"] 'files'
 		expectRefused(fileDeleted(vm, path: path), wanted: Refusal.notDirectory, what: "a delete of {path}")
 	end 'files'
-	expectRefused(fileDeleted(vm, path: "dir/"), wanted: Refusal.isDirectory, what: "a delete of dir/")
-	for path in ["file", "link", "empty", "empty/", "d/", "dangling", "loop"] 'kinds'
+	for path in ["dir/", "dir//", "d/", "d//"] 'directories'
+		expectRefused(fileDeleted(vm, path: path), wanted: Refusal.isDirectory, what: "a delete of {path}")
+	end 'directories'
+	for path in ["dangling/", "dangling//"] 'dangling'
+		expectRefused(fileDeleted(vm, path: path), wanted: Refusal.noEntry, what: "a delete of {path}")
+	end 'dangling'
+	expectRefused(fileDeleted(vm, path: "loop/"), wanted: Refusal.tooManyLinks, what: "a delete of loop/")
+	expectSameNode(vm, path: "d", wanted: "dir")
+	expectText(vm, path: "dir/inner", wanted: "two")
+	for path in ["file", "link", "empty", "empty/", "empty//", "d/", "d//", "dangling", "loop"] 'kinds'
 		expectRefused(directoryDeleted(vm, path: path), wanted: Refusal.wrongKind, what: "a directory delete of {path}")
 	end 'kinds'
-	for path in ["file/", "link/", "dangling/", "loop/"] 'missing'
+	for path in ["file/", "file//", "link/", "dangling/", "dangling//", "loop/"] 'missing'
 		expectRefused(directoryDeleted(vm, path: path), wanted: Refusal.noEntry, what: "a directory delete of {path}")
 	end 'missing'
 	for pair in [["d/", "x"], ["link/", "x"], ["link", "x/"], ["file", "new/"], ["file", "dir/"], ["dir", "link/"]] 'renames'
@@ -735,10 +743,13 @@ test 'a separator after a name asks for a directory, as each Linux call answers 
 	expectNoDirectoryMade(vm, path: "dangling/")
 	madeAt(vm, path: "fresh/")
 	expectDone(movedTo(vm, source: "fresh", dest: "again/"), what: "a rename of a directory to a name with a separator")
+	expectDone(directoryDeleted(vm, path: "again//"), what: "a directory delete of again//")
+	expectReach(lookedAt(vm, path: "again"), wanted: Refusal.noEntry, what: "the directory deleted by again//")
 end 'a separator after a name asks for a directory, as each Linux call answers it'
 
-// A look follows a link that a separator ends on every POSIX system; what a macOS machine answers a call that acts on such a name,
-// or that makes a file at a name a separator ends where no entry is, the model does not hold.
+// A look follows a link that a separator ends on every POSIX system, and a delete of such a path is a look alone; what a macOS
+// machine answers a move that acts on such a name, or that makes a file at a name a separator ends where no entry is, the model
+// does not hold.
 test 'a macOS machine halts where it does not hold what a separator after a name means'
 	if not hostHoldsPathRules(ast.TargetSystem.macos) then return
 	var vm = linkTreeVm(ast.TargetSystem.macos)
@@ -747,18 +758,20 @@ test 'a macOS machine halts where it does not hold what a separator after a name
 	expectReach(opening(vm, path: "file/", existing: ExistingFile.emptied), wanted: Refusal.notDirectory, what: "a creating open of file/")
 	expectReach(opening(vm, path: "dir/", existing: ExistingFile.emptied), wanted: Refusal.isDirectory, what: "a creating open of dir/")
 	expectRefused(movedTo(vm, source: "file", dest: "new/"), wanted: Refusal.notDirectory, what: "a rename to new/")
-	expectDeleteHalts(vm, path: "d/", fragment: "a separator after the symbolic link")
+	expectRefused(fileDeleted(vm, path: "d/"), wanted: Refusal.isDirectory, what: "a delete of d/")
+	expectRefused(directoryDeleted(vm, path: "d/"), wanted: Refusal.wrongKind, what: "a directory delete of d/")
+	expectMoveHalts(vm, source: "d/", fragment: "a separator after the symbolic link")
 	var other = linkTreeVm(ast.TargetSystem.macos)
 	expectCreateHalts(other, path: "new/", fragment: "a separator after a name to make")
 end 'a macOS machine halts where it does not hold what a separator after a name means'
 
-function expectDeleteHalts(mutates vm Vm, path String, fragment String)
-	_ = try deletedFile(vm, row: testRow, text: path) otherwise 'halted'
+function expectMoveHalts(mutates vm Vm, source String, fragment String)
+	_ = try moved(vm, row: testRow, source: source, dest: "moved", replace: true) otherwise 'halted'
 		expectHaltedOutside(vm, fragment: fragment)
 		return
 	end 'halted'
-	panic("a delete of {path} did not halt")
-end 'expectDeleteHalts'
+	panic("a move of {source} did not halt")
+end 'expectMoveHalts'
 
 function expectCreateHalts(mutates vm Vm, path String, fragment String)
 	_ = try madeFile(vm, row: testRow, text: path, existing: ExistingFile.emptied, executable: false) otherwise 'halted'
@@ -767,6 +780,136 @@ function expectCreateHalts(mutates vm Vm, path String, fragment String)
 	end 'halted'
 	panic("a creating open of {path} did not halt")
 end 'expectCreateHalts'
+
+// A Windows machine's walk drops a separator at a path's end, which a delete still reads.
+test 'a Windows machine deletes nothing by a path that ends in a separator'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var vm = posixVm(ast.TargetSystem.windows)
+	written(vm, path: "file", content: "one")
+	madeAt(vm, path: "dir")
+	for path in ["file\\", "file/", "file\\\\"] 'files'
+		expectRefused(fileDeleted(vm, path: path), wanted: Refusal.notDirectory, what: "a delete of {path}")
+		expectRefused(directoryDeleted(vm, path: path), wanted: Refusal.noEntry, what: "a directory delete of {path}")
+	end 'files'
+	expectRefused(fileDeleted(vm, path: "dir\\"), wanted: Refusal.isDirectory, what: "a delete of dir\\")
+	expectText(vm, path: "file", wanted: "one")
+	expectDone(directoryDeleted(vm, path: "dir\\"), what: "a directory delete of dir\\")
+end 'a Windows machine deletes nothing by a path that ends in a separator'
+
+// Linux judges a move between a node and one above it before the kinds of the two and whether the caller may make it.
+test 'a move onto a node below the source or above it is refused as Linux refuses it'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linkTreeVm()
+	linked(vm, directory: ".", name: "d", target: "dir")
+	for dest in ["dir/inner", "dir/inner/", "d/inner", "dir/sub", "dir/new"] 'below'
+		expectRefused(movedTo(vm, source: "dir", dest: dest), wanted: Refusal.wrongKind, what: "a rename of dir to {dest}")
+	end 'below'
+	for source in ["dir/inner", "d/inner", "dir/sub"] 'above'
+		expectRefused(movedTo(vm, source: source, dest: "dir"), wanted: Refusal.notEmpty, what: "a rename of {source} onto dir")
+	end 'above'
+	expectRefused(movedTo(vm, source: "dir", dest: "dir/inner", replace: false), wanted: Refusal.exists, what: "an exclusive rename of dir onto dir/inner")
+	expectText(vm, path: "dir/inner", wanted: "two")
+end 'a move onto a node below the source or above it is refused as Linux refuses it'
+
+// longPath is a path of so many bytes that names the file `file` of the working directory.
+function longPath(bytes Count) returns String
+	var path = "file"
+	while path.byteLength() + 1 < bytes 'steps'
+		path = "./{path}"
+	end 'steps'
+	if path.byteLength() < bytes then path = ".//{path.sliceBytes(2, endPos: path.byteLength())}"
+	return path
+end 'longPath'
+
+function longName(bytes Count) returns String
+	var name = ""
+	for _ in 0 upto bytes 'bytes'
+		name = "{name}n"
+	end 'bytes'
+	return name
+end 'longName'
+
+function expectFailure(consumes reach Reach, wanted Failure, what String)
+	match consumes reach 'reach'
+		node(_) then panic("{what} was not refused")
+		refused(refusal) then expectFailed(Option.some(refusal), wanted: wanted, what: what)
+	end 'reach'
+end 'expectFailure'
+
+function nodeReached(consumes reach Reach, what String) returns Count
+	match consumes reach 'reach'
+		node(n) then return n
+		refused(refusal) then panic("{what} was refused: {refusal.name}")
+	end 'reach'
+end 'nodeReached'
+
+function expectFailed(refused Option with Refusal, wanted Failure, what String)
+	if not refused.isSome() then panic("{what} was not refused")
+	let failure = refused.clone().unwrap().failure()
+	if failure != wanted then panic("{what} failed as {failure.name}")
+end 'expectFailed'
+
+function expectHeldInvalid(refused Option with Refusal, what String)
+	if not refused.isSome() then panic("{what} was not refused")
+	if heldCaseOf(refused.clone().unwrap()) != ast.errorHeldInvalidName then panic("{what} is no invalid name")
+end 'expectHeldInvalid'
+
+// NAME_MAX is 255 bytes on Linux and macOS, and PATH_MAX, the terminator among it, 4096 bytes and 1024.
+test 'a name past 255 bytes is refused by each call, as a name under a directory alone'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linkTreeVm()
+	written(vm, path: longName(255), content: "")
+	let past = longName(256)
+	expectFailure(lookedAt(vm, path: past), wanted: Failure.other, what: "a look")
+	expectFailure(opening(vm, path: past, existing: ExistingFile.emptied), wanted: Failure.other, what: "a creating open")
+	expectFailed(fileDeleted(vm, path: past), wanted: Failure.other, what: "a delete")
+	expectFailed(directoryDeleted(vm, path: past), wanted: Failure.other, what: "a directory delete")
+	expectFailed(movedTo(vm, source: "file", dest: past), wanted: Failure.other, what: "a rename to it")
+	expectFailed(movedTo(vm, source: past, dest: "moved"), wanted: Failure.other, what: "a rename of it")
+	expectNoDirectoryMade(vm, path: past)
+	expectFailure(lookedAt(vm, path: "file/{past}"), wanted: Failure.notFound, what: "a look under a file")
+	expectFailure(lookedAt(vm, path: "gone/{past}"), wanted: Failure.notFound, what: "a look under nothing")
+	let work = vm.working
+	match consumes try namedEntry(vm, row: testRow, directory: work, name: past) otherwise panic("a held look halted") 'held'
+		node(_) then panic("a held look found it")
+		refused(refusal) then expectHeldInvalid(Option.some(refusal), what: "a held look")
+	end 'held'
+	expectHeldInvalid(makingRefusal(vm, directory: work, name: past), what: "a held create")
+	match consumes try movedNew(vm, move: Move.make(work, name: "file", other: work, otherName: past)) otherwise panic("a held move halted") 'move'
+		refused(refusal) then expectHeldInvalid(Option.some(refusal), what: "a held move")
+		done or
+		unsupported then panic("a held move to it was not refused")
+	end 'move'
+	expectText(vm, path: "file", wanted: "one")
+end 'a name past 255 bytes is refused by each call, as a name under a directory alone'
+
+test 'a path past the system s longest is refused, and Linux s resolve walks it all the same'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var linux = linkTreeVm()
+	expectSameNode(linux, path: longPath(4095), wanted: "file")
+	expectFailure(lookedAt(linux, path: longPath(4096)), wanted: Failure.other, what: "a path of 4096 bytes on Linux")
+	let resolved = try reached(linux, row: testRow, text: longPath(4096), walker: Walker.directoryResolve) otherwise panic("a resolve halted")
+	let found = nodeReached(resolved, what: "a resolve of 4096 bytes")
+	if found != nodeOf(linux, path: "file") then panic("the resolve reached another node")
+	var mac = linkTreeVm(ast.TargetSystem.macos)
+	expectSameNode(mac, path: longPath(1023), wanted: "file")
+	expectFailure(lookedAt(mac, path: longPath(1024)), wanted: Failure.other, what: "a path of 1024 bytes on macOS")
+end 'a path past the system s longest is refused, and Linux s resolve walks it all the same'
+
+test 'a link s target of the longest path s length is refused'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var p = ir.irProject(target: ast.Target.make(ast.Target.host().arch, system: ast.TargetSystem.linux))
+	var net = Net.over(Fn.main(p))
+	for (name, bytes) in [("fits", 4095 as Count), ("past", 4096 as Count)] 'targets'
+		let at = net.b.text(name)
+		let target = net.b.text(longName(bytes))
+		var args = regs3(net.b.konst(0), b: at, c: target)
+		args.push(net.b.konst(1))
+		_ = net.entry(ir.Rt.rtAtCreateLink, args: args, kind: ir.IrKind.kindScalar)
+		net.reportError()
+	end 'targets'
+	expectOutput("links", out: runMain(p, main: net.b.idle()), wanted: "0 {ast.errorHeldInvalidName + 1} ")
+end 'a link s target of the longest path s length is refused'
 
 // The stored form is the runtime's own, which a program reads back with readLink.
 test 'a Windows machine s link holds its target with a backslash for each slash'

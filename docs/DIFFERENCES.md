@@ -3374,6 +3374,13 @@
   record serves only a system paging file, which refuses even a read of its attributes. A reparse point that is no link is
   reported as itself, as Go's `os.Stat` reports it. `File.exists`, `Directory.exists` and `Directory.isDirectory` read the same, so
   a link whose target is gone is not there, where maxon's `GetFileAttributesW` answers for the link.
+- **On Windows `File.delete` removes a link of any kind and `Directory.delete` removes none, as on Linux and macOS.** maxon's
+  call `DeleteFileW` and `RemoveDirectoryW`, to which a link to a directory and a junction are directories to remove. Here
+  both deletes open the entry itself, judge that handle and dispose through it, so the kind judged is the kind deleted. A
+  read-only entry is still deleted, and a running executable is `busy`.
+- **A delete of a path that ends in a separator answers for the directory the path leads to,** on every system. maxon gives the
+  system's delete the path as spelled, so what it does to a link or a file so spelled is the system's own. Here `File.delete` of
+  such a path deletes nothing, and `Directory.delete` cuts the separators before its call, so neither acts through a link.
 - **`URL.resolve` gives the URL that its text parses to,** where maxon's could give a path of two slashes with no authority, whose
   text names a host: such a path is written after a dot segment, `/.//a`. RFC 3986 §3.3 forbids the first form and does not say
   what to write for it; the second is a valid path. A test holds

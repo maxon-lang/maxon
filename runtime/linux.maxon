@@ -197,14 +197,30 @@
 		return result
 	end 'statCString'
 
-	// executeAccess asks faccessat2 whether the effective ids may execute the file at a zero-terminated path, in the blocking
-	// bracket.
-	function executeAccess(cPath Count) returns Count
+	// accessAt asks faccessat2 whether the effective ids may reach what a zero-terminated path relative to the directory of an
+	// fd names, as the mode asks, in the blocking bracket.
+	function accessAt(directory Count, cPath Count, mode Count) returns Count
 		enterBlocking()
-		let result = __Raw.syscall4(linuxSysFaccessat2, arg1: atCwd(), arg2: cPath, arg3: linuxAccessExecute, arg4: linuxAtEaccess)
+		let result = __Raw.syscall4(linuxSysFaccessat2, arg1: directory, arg2: cPath, arg3: mode, arg4: linuxAtEaccess)
 		exitBlocking()
 		return result
+	end 'accessAt'
+
+	// executeAccess asks whether the effective ids may execute the file at a zero-terminated path.
+	function executeAccess(cPath Count) returns Count
+		return accessAt(atCwd(), cPath: cPath, mode: linuxAccessExecute)
 	end 'executeAccess'
+
+	// holderRefusesWrites is whether the kernel answers EPERM to a write check of the directory that holds the last name of a
+	// path, relative to the directory of an fd, which it does of an immutable one alone.
+	function holderRefusesWrites(directory Count, path String) returns bool
+		let bytes = __Raw.stringBytes(path)
+		let length = lengthWithoutRun(bytes, length: __Raw.stringLength(path), separators: false, keeping: 0)
+		let holder = cPathOf(".") if length == 0 else cPathOfBytes(bytes, length: length)
+		let result = accessAt(directory, cPath: holder, mode: linuxAccessWrite)
+		freeUncounted(holder)
+		return failed(result) and errnoOf(result) == linuxEperm
+	end 'holderRefusesWrites'
 
 	function setTimesCall(cPath Count, times Count) returns Count
 		return __Raw.syscall4(linuxSysUtimensat, arg1: atCwd(), arg2: cPath, arg3: times, arg4: noFlags)
@@ -826,6 +842,10 @@
 		return __Raw.syscall3(linuxSysMkdirat, arg1: directory, arg2: cPath, arg3: mode)
 	end 'makeDirectoryAt'
 
+	function hardLink(oldPath Count, newPath Count) returns Count
+		return __Raw.syscall5(linuxSysLinkat, arg1: atCwd(), arg2: oldPath, arg3: atCwd(), arg4: newPath, arg5: noFlags)
+	end 'hardLink'
+
 	function makeLinkAt(cTarget Count, directory Count, cPath Count) returns Count
 		return __Raw.syscall3(linuxSysSymlinkat, arg1: cTarget, arg2: directory, arg3: cPath)
 	end 'makeLinkAt'
@@ -835,25 +855,17 @@
 	end 'renameAtCall'
 
 	// osRenameNew moves a file or a directory to a destination that must not be there, which the system itself checks:
-	// renameat2 with RENAME_NOREPLACE, the check and the move one step, fails EEXIST where it is there. A file system that has no RENAME_NOREPLACE
-	// (EINVAL), or a kernel that has no renameat2 (ENOSYS), moves it as maxon's runtime and Go's do there: a link of the source
-	// at the destination, which fails EEXIST where it is there, then the unlink of the source, and, where that fails, the
-	// unlink of the link again, so a failure leaves the source where it was. A file that another program puts at the source
-	// between the two is the one the unlink removes.
+	// renameat2 with RENAME_NOREPLACE, the check and the move one step, fails EEXIST where it is there. A file system that has
+	// no RENAME_NOREPLACE (EINVAL), or a kernel that has no renameat2 (ENOSYS), moves a file by linkThenUnlink. EINVAL is also
+	// the refusal of a directory moved below itself.
 	function osRenameNew(source String, destination String, errorAddress Count)
 		let oldPath = cPathOf(source)
 		let newPath = cPathOf(destination)
 		enterBlocking()
 		var result = renameAtCall(atCwd(), oldPath: oldPath, newDirectory: atCwd(), newPath: newPath, flags: linuxRenameNoReplace)
-		let refusal = osErrorOf(result)
-		if refusal == linuxEinval or refusal == linuxEnosys 'noExclusiveRename'
-			result = __Raw.syscall5(linuxSysLinkat, arg1: atCwd(), arg2: oldPath, arg3: atCwd(), arg4: newPath, arg5: noFlags)
-			if not failed(result) 'linked'
-				result = unlinkPath(oldPath, flags: noFlags)
-				if failed(result) then _ = unlinkPath(newPath, flags: noFlags)
-			end 'linked'
-		end 'noExclusiveRename'
 		exitBlocking()
+		let refusal = osErrorOf(result)
+		if refusal == linuxEinval or refusal == linuxEnosys then result = linkThenUnlink(oldPath, newPath: newPath, refusal: result)
 		freeUncounted(oldPath)
 		freeUncounted(newPath)
 		endWithError(errorAddress, osError: osErrorOf(result), table: renameFailures())
@@ -1012,27 +1024,6 @@
 		endWithError(errorAddress, osError: errno, table: resolveFailures())
 		return bytes
 	end 'directoryResolve'
-
-	// osDelete deletes a file, which a directory is not: unlinkat with no flags refuses it.
-	function osDelete(path String, errorAddress Count)
-		endWithError(errorAddress, osError: osErrorOf(unlinkedPath(path, flags: noFlags)), table: fileAccessFailures())
-	end 'osDelete'
-
-	// osDeleteDirectory removes an empty directory.
-	function osDeleteDirectory(path String, errorAddress Count)
-		let result = unlinkedPath(path, flags: linuxAtRemoveDirectory)
-		endDirectoryDelete(errorAddress, osError: osErrorOf(result), notDirectory: linuxEnotdir, path: path)
-	end 'osDeleteDirectory'
-
-	// unlinkedPath is unlinkPath of a path, in the blocking bracket.
-	function unlinkedPath(path String, flags Count) returns Count
-		let cPath = cPathOf(path)
-		enterBlocking()
-		let result = unlinkPath(cPath, flags: flags)
-		exitBlocking()
-		freeUncounted(cPath)
-		return result
-	end 'unlinkedPath'
 
 	// storeCreatedTime stores at created and createdNanos the time when the file at cPath was made, whole seconds and the nanoseconds
 	// past them, and gives 0, or stores 0 and 0 and gives infoNotReportedFlag when the system does not report it: a file system that
