@@ -1,4 +1,5 @@
 #pragma once
+#include <__maxon/features.h>
 #include <__maxon/vcruntime.h>
 #include <__maxon/size_t.h>
 #include <__maxon/null.h>
@@ -37,10 +38,7 @@ typedef __maxon_unknown fpos_t;
 #define L_tmpnam 1024
 #define TMP_MAX 308915776
 #else
-#define BUFSIZ 8192
-#define FOPEN_MAX 16
 #define FILENAME_MAX 4096
 #define L_tmpnam 20
-#define TMP_MAX 238328
 #endif
 #endif

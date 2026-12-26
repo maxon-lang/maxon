@@ -1,8 +1,11 @@
 #pragma once
+#include <__maxon/features.h>
 #include <__maxon/vcruntime.h>
 
 #define FLT_RADIX 2
+#if defined(_WIN32)
 #define FLT_ROUNDS 1
+#endif
 #define FLT_EVAL_METHOD 0
 
 #define FLT_MANT_DIG 24

@@ -22,6 +22,20 @@ function hangEnding(exe FilePath) returns String throws Failure
 	end 'ended'
 end 'hangEnding'
 
+// cutEnding is what becomes of a child whose output is longer than what is collected of it.
+function cutEnding(exe FilePath) returns String throws Failure
+	var launch = Launch.make(Executable.path(exe.clone()), arguments: StringArray.create(0), deadline: childDeadlineMs)
+	launch.processors = Processors.unset
+	launch.standardOutput = OutputDestination.collect(4)
+	let ended = try launch.run() otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return match ended 'ended'
+		finished(output) gives "finished with {output.stdout}"
+		unfinished(reason, _, _) gives reason.clone()
+	end 'ended'
+end 'cutEnding'
+
 // toldWhileFollowed is what a child that is followed while it runs was told.
 function toldWhileFollowed(exe FilePath, processors Processors) returns String throws Failure
 	var launch = Launch.make(Executable.path(exe.clone()), arguments: StringArray.create(0), deadline: childDeadlineMs)
@@ -70,6 +84,8 @@ function checkChildren(dir FilePath) throws Failure
 		try Process.setEnvironmentVariable(processorsVariable, value: outer) otherwise throw fail("cannot set {processorsVariable}")
 	end 'reset'
 	if inherited != "5" or unset != "nothing" or clamped != "3" or followed != "nothing" then throw fail("the child was told {inherited}, {unset}, {clamped} and, followed, {followed}")
+	let cut = try cutEnding(exe)
+	if not cut.endsWith("{exe.path}: printed the 4 bytes that are collected of a stream, or more") then throw fail("a child that printed more than is collected ended as: {cut}")
 	let hung = try hangEnding(exe)
 	if hung != "did not finish within {hangDeadlineMs} ms" then throw fail("a hanging child ended as: {hung}")
 end 'checkChildren'

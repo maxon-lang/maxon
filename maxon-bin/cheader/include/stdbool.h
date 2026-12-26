@@ -1,4 +1,5 @@
 #pragma once
+#include <__maxon/features.h>
 
 #define bool _Bool
 #define true 1

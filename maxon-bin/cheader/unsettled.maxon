@@ -19,30 +19,49 @@ end 'Unanswered'
 
 typealias MaybeUnanswered = Option with Unanswered
 
+// UnsettledBy is what leaves a name in doubt: a conditional with no answer, or one of Maxon's headers in the place of one of the C
+// library's that may define the name anew.
+enum UnsettledBy
+	conditional
+	header
+end 'UnsettledBy'
+
 // Unsettled is a name that is defined where a condition with no answer says so.
 type Unsettled implements Cloneable
 	var unanswered as Unanswered
-	// place is the conditional's.
+	// place is the conditional's, or that of the definition before the header.
 	var place as Place
+	var cause as UnsettledBy
 	// isDefined is whether the name is a macro in either case, whose body alone is not known: `#ifndef X` over `#define X 1`.
 	var isDefined as bool
+	// isCall is whether every definition that may stand has parameters: without a `(` after it the name is then no macro's.
+	var isCall as bool
 
-	static function make(consumes unanswered Unanswered, place Place, isDefined bool) returns Unsettled
-		return Unsettled{unanswered: unanswered, place: place, isDefined: isDefined}
+	static function make(consumes unanswered Unanswered, place Place, cause UnsettledBy, isDefined bool, isCall bool) returns Unsettled
+		return Unsettled{unanswered: unanswered, place: place, cause: cause, isDefined: isDefined, isCall: isCall}
 	end 'make'
 end 'Unsettled'
 
+// unsettledAt is what is held of a name that is unsettled.
+function unsettledAt(r Reader, name SpellingId) returns Unsettled
+	return (try r.unsettled.get(name as Count) otherwise panic("cheader: a name that is held is not found")).clone()
+end 'unsettledAt'
+
 // unansweredOf is why it is not known what a name stands for.
 function unansweredOf(r Reader, name SpellingId) returns Unanswered
+	let held = (try r.unsettled.get(name as Count) otherwise return Unanswered.of(libraryWhy(r, name: name))).clone()
+	if held.cause == UnsettledBy.header then return held.unanswered.clone()
 	let text = r.spellings.textOf(name)
-	let held = (try r.unsettled.get(name as Count) otherwise return Unanswered.of("the header asks for '{text}', which belongs to a C library that the reader does not have: give it with --safeffi-define={text}=")).clone()
 	return held.unanswered.through("the header asks for '{text}', which the conditional at {r.sources.position(held.place).text()} may define")
 end 'unansweredOf'
 
-// checkSettled refuses a name in the text that a macro may stand for.
-function checkSettled(r Reader, name CToken) throws Stop
-	if r.unsettled.has(name.text as Count) then throw Stop.at(name.place, why: unansweredOf(r, name: name.text).why.clone())
-end 'checkSettled'
+// isCallBefore is whether what a name stands for before a conditional, where it stands for anything, has parameters.
+function isCallBefore(r Reader, name SpellingId) returns bool
+	let handle = r.macros.named(name)
+	if handle > 0 then return r.macros.at(handle).form == MacroForm.function
+	if r.unsettled.has(name as Count) then return unsettledAt(r, name: name).isCall
+	return libraryAnswer(r, name: name) == LibraryAnswer.no or r.macrosOfLibrary.rowHolding(name, spellings: r.spellings).kind == LibraryKind.function
+end 'isCallBefore'
 
 // liveOf is the answer of a directive that asks, or none for one with no answer whose conditional is read to its #endif.
 function liveOf(mutates r Reader, directive DirectiveName, place Place) returns Option with bool throws Stop
@@ -70,6 +89,7 @@ end 'undefinedAsked'
 function unsettle(mutates r Reader, undefined Option with SpellingId, place Place, stop Stop) throws Stop
 	let why = r.unanswered.clone().unwrap()
 	var names = CTokens.create(0)
+	var objects = Words32.create(0)
 	var isDefined = false
 	var isLost = false
 	var isFirstPart = true
@@ -86,6 +106,9 @@ function unsettle(mutates r Reader, undefined Option with SpellingId, place Plac
 			if name.kind != CTokenKind.name then throw stop.clone()
 			try checkNameIsFree(r, name: name) otherwise throw stop.clone()
 			names.push(name.clone())
+			let isCall = tokenAt(r.line, at: 1, past: place).kind == CTokenKind.leftParen and not tokenAt(r.line, at: 1, past: place).spaceBefore
+			if directive == DirectiveName.define and not isCall then objects.push(name.text as Word32)
+			if directive == DirectiveName.undefine and r.removalOf(name.text) == Removal.never then r.removals.insert(name.text as Count, value: Removal.perhaps)
 			if directive == DirectiveName.undefine then isLost = isLost or undefined.holds(name.text)
 			if directive == DirectiveName.define and isFirstPart and depth == 0 then isDefined = isDefined or undefined.holds(name.text)
 			continue 'lines'
@@ -99,9 +122,13 @@ function unsettle(mutates r Reader, undefined Option with SpellingId, place Plac
 		if directive == DirectiveName.endIf then depth = table.predecessor(depth)
 		if directive != DirectiveName.endIf and depth == 0 then isFirstPart = false
 	end 'lines'
+	for name in names 'before'
+		if not isCallBefore(r, name: name.text) then objects.push(name.text as Word32)
+	end 'before'
 	for name in names 'names'
 		let isMacro = isDefined and not isLost and undefined.holds(name.text)
 		r.macros.setNamed(name.text, handle: 0)
-		r.unsettled.insert(name.text as Count, value: Unsettled.make(why.clone(), place: place, isDefined: isMacro))
+		r.unsettled.insert(name.text as Count, value: Unsettled.make(why.clone(), place: place, cause: UnsettledBy.conditional, isDefined: isMacro, isCall: not objects.contains(name.text as Word32)))
+		noteAltered(r, name: name.text)
 	end 'names'
 end 'unsettle'

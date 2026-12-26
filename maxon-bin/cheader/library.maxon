@@ -1,0 +1,569 @@
+// Where one of Maxon's own headers has been read in place of the C library's, a macro that the library's defines there, and Maxon's
+// does not, is one that the reader cannot answer for. The tables of libraryMacros name every such macro by header.
+
+// LibraryAnswer is whether a name that no text defined is a macro of the C library's headers at the place that is read.
+enum LibraryAnswer
+	no
+	perhaps
+	yes
+end 'LibraryAnswer'
+
+// HeaderSet is a set of the headers of a table, the bit of each by its place in the table's first line.
+typealias HeaderSet = int(0 to u64.max)
+
+typealias HeaderBit = int(0 to 63)
+
+// LibraryRow is macros of one kind that the same headers define, or switches that the same headers heed.
+type LibraryRow
+	var kind as LibraryKind
+	// always is the headers that define the names in every library whatever feature macros a program sets, usually those that do where it
+	// sets none that narrows them, plainly those that do in one library where it sets none at all, some those that do in one with any,
+	// and undefinedBy those that may undefine them. For a switch, always and usually are the headers that lose a name of that kind by
+	// it, and some those that define more, and for a name of the compiler's some are those that ask for it.
+	var always as HeaderSet
+	var usually as HeaderSet
+	var plainly as HeaderSet
+	var some as HeaderSet
+	var undefinedBy as HeaderSet
+	// home is the compiler's one header that defines the names, which a program can read itself, or nothing.
+	var home as String
+	var names as Words32
+
+	// of is a row with no name yet, from the cells of its line.
+	static function of(cells StringArray) returns LibraryRow
+		let kind = try LibraryKind.fromName(cellAt(cells, at: 0)) otherwise panic("cheader: a macro of no kind")
+		let home = cellAt(cells, at: 6)
+		return LibraryRow{kind: kind, always: setOf(cellAt(cells, at: 1)), usually: setOf(cellAt(cells, at: 2)), plainly: setOf(cellAt(cells, at: 3)), some: setOf(cellAt(cells, at: 4)), undefinedBy: setOf(cellAt(cells, at: 5)), home: "" if home == emptyCell else home.clone(), names: Words32.create(0)}
+	end 'of'
+end 'LibraryRow'
+
+typealias LibraryRows = Array with LibraryRow
+
+// LibraryFamily is the names of a row that are told by how they start and end.
+type LibraryFamily
+	var row as Count
+	var start as ByteArray
+	var ending as ByteArray
+
+	static function of(pattern String, row Count) returns LibraryFamily
+		let parts = pattern.split("*")
+		return LibraryFamily{row: row, start: cellAt(parts, at: 0).toByteArray(), ending: cellAt(parts, at: 1).toByteArray()}
+	end 'of'
+end 'LibraryFamily'
+
+typealias LibraryFamilies = Array with LibraryFamily
+
+typealias Flags = Array with bool
+
+// LibraryMacros is the table of a target and the headers of Maxon's that have been read in place of the library's.
+type LibraryMacros
+	// headers are the names of the headers in angle brackets, as the reader's sources have them.
+	var headers as ast.StringList
+	var rows as LibraryRows
+	var switches as LibraryRows
+	// changes are the names that the library's headers define and ask for: always are the headers that ask for one, usually those that do
+	// not where one of them is sure to have given it, plainly those that a program changes by another definition of it, or none, where they
+	// are read first, and some those it changes where they are read again.
+	var changes as LibraryRows
+	// heeded is, by the place of a row in switches, whether a header was read with a name of it defined: what the header read then is not
+	// read again for the next, which lacks as much, whatever became of the name.
+	var heeded as Flags
+	var families as LibraryFamilies
+	// sorted is how many of the reader's spellings were looked at for those of the families, whose rows then hold them.
+	var sorted as Count
+	// altered are the names that the program defined anew or took away once a header may have given them, each with whether one had.
+	var altered as table.IntMap with bool
+	// homes are the names, in small letters, of the files of the compiler's own directory that the program has read.
+	var homes as ast.StringList
+	// rowOf is 1 past the row of each spelling, or 0, and values 1 past the spelling of what every library makes it, or 0.
+	var rowOf as Words32
+	var values as Words32
+	// made is the macro made of the value of each spelling that was asked for, or 0. No name of the macro table stands for it: whether a
+	// header defines the name is asked anew at each place.
+	var made as Words32
+	var read as HeaderSet
+	// disturbed is the headers of read before which the program defined a switch that takes away some of what they always define, and
+	// narrowed those before which it defined one for what they usually do. Which of their names are left is not told apart. widened is
+	// those before which it defined one that adds to them.
+	var disturbed as HeaderSet
+	var narrowed as HeaderSet
+	var widened as HeaderSet
+	// taken is those before which it defined a switch that takes or changes a name of theirs and not of Maxon's.
+	var taken as HeaderSet
+
+	// empty is the table of a reading in which no header of Maxon's has been read.
+	static function empty() returns LibraryMacros
+		return LibraryMacros{headers: ast.StringList.create(0), rows: LibraryRows.create(0), switches: LibraryRows.create(0), changes: LibraryRows.create(0), heeded: Flags.create(0), families: LibraryFamilies.create(0), sorted: 0, altered: table.IntMap.new(), homes: ast.StringList.create(0), rowOf: Words32.create(0), values: Words32.create(0), made: Words32.create(0), read: 0, disturbed: 0, narrowed: 0, widened: 0, taken: 0}
+	end 'empty'
+
+	static function of(text String, mutates spellings Spellings) returns LibraryMacros
+		var library = LibraryMacros.empty()
+		for (at, line) in text.lines().enumerated() 'lines'
+			let cells = line.split(" ")
+			if at > 0 'row'
+				library.addRow(cells, spellings: spellings)
+				continue 'lines'
+			end 'row'
+			for name in cells 'headers'
+				library.headers.push("<{name}>")
+			end 'headers'
+		end 'lines'
+		return library
+	end 'of'
+
+	function addRow(mutates self, cells StringArray, mutates spellings Spellings)
+		var row = LibraryRow.of(cells)
+		let number = wordOf(target.sum(rows.count(), b: 1))
+		let isAsked = isAskedKind(row.kind)
+		var last = ""
+		for at in firstNameCell upto cells.count() 'names'
+			let packed = cellAt(cells, at: at)
+			let shared = try (packed.byteAt(0) - firstShared) as Count otherwise panic("cheader: a packed name with no mark")
+			last = "{last.sliceBytes(0, endPos: shared)}{packed.sliceBytes(1, endPos: packed.byteLength())}"
+			if row.kind == LibraryKind.family 'family'
+				families.push(LibraryFamily.of(last, row: rows.count()))
+				continue 'names'
+			end 'family'
+			let parts = last.split("=")
+			let name = spellings.internText(cellAt(parts, at: 0))
+			row.names.push(name as Word32)
+			if isAsked then continue 'names'
+			setWord(rowOf, at: name as Count, value: number)
+			if parts.count() > 1 then setWord(values, at: name as Count, value: wordOf(target.sum(spellings.internText(cellAt(parts, at: 1)) as Count, b: 1)))
+		end 'names'
+		if row.kind == LibraryKind.changed 'changed'
+			changes.push(row)
+		end 'changed' else if isAsked 'asked'
+			switches.push(row)
+			heeded.push(false)
+		end 'asked' else 'macros'
+			rows.push(row)
+		end 'macros'
+	end 'addRow'
+
+	// sortFamilies gives the rows of the families each spelling of theirs that the reader has met.
+	function sortFamilies(mutates self, spellings Spellings)
+		for id in sorted upto spellings.count() 'spellings'
+			let name = try id as SpellingId otherwise panic("cheader: a spelling past its range")
+			if (try rowOf.get(id) otherwise 0) != 0 then continue 'spellings'
+			match self.rowNamed(name, spellings: spellings) 'row'
+				some(at) then self.addToFamily(at, name: name)
+				none then break 'row'
+			end 'row'
+		end 'spellings'
+		sorted = spellings.count()
+	end 'sortFamilies'
+
+	function addToFamily(mutates self, row Count, name SpellingId)
+		var held = try rows.get(row).clone() otherwise panic("cheader: a row past the table")
+		held.names.push(name as Word32)
+		try rows.set(row, value: held) otherwise panic("cheader: a row past the table")
+		setWord(rowOf, at: name as Count, value: wordOf(table.successor(row)))
+	end 'addToFamily'
+
+	// rowNamed is the row that holds name, by itself or as one of a family, or none.
+	function rowNamed(name SpellingId, spellings Spellings) returns Option with Count
+		let held = try rowOf.get(name as Count) otherwise 0
+		if held > 0 then return Option.some(table.predecessor(held as Count))
+		if name as Count < sorted then return Option.none
+		for family in families 'families'
+			if spellings.isWithin(name, start: family.start, ending: family.ending) then return Option.some(family.row)
+		end 'families'
+		return Option.none
+	end 'rowNamed'
+
+	// rowHolding is the row of a name that has one.
+	function rowHolding(name SpellingId, spellings Spellings) returns borrowed LibraryRow
+		let row = match self.rowNamed(name, spellings: spellings) 'row'
+			some(at) gives at
+			none gives panic("cheader: a name that no header of the library defines")
+		end 'row'
+		return self.rowAt(row)
+	end 'rowHolding'
+
+	function rowAt(row Count) returns borrowed LibraryRow
+		return try rows.get(row) otherwise panic("cheader: a row past the table")
+	end 'rowAt'
+
+	// defining is the headers read that define the names of a row for certain.
+	function defining(row LibraryRow) returns HeaderSet
+		return read and ((row.always and not disturbed) or (row.usually and not narrowed))
+	end 'defining'
+
+	// reaching is the headers read that may define the names of a row.
+	function reaching(row LibraryRow) returns HeaderSet
+		return read and (row.plainly or (row.some and widened))
+	end 'reaching'
+
+	// touching is the headers read that may define the names of a row, or undefine them, in some program.
+	function touching(row LibraryRow) returns HeaderSet
+		return read and (row.plainly or row.some or row.undefinedBy)
+	end 'touching'
+
+	// isCertain is whether the headers read define the names of a row whatever took one away before.
+	function isCertain(row LibraryRow) returns bool
+		let defined = self.defining(row)
+		let undefining = row.undefinedBy and read
+		return defined != 0 and (undefining and defined) == undefining
+	end 'isCertain'
+
+	// isTaken is whether the library may lack or change the names of a row, or some of them, which Maxon's headers define.
+	function isTaken(row LibraryRow) returns bool
+		return (read and row.plainly and taken) != 0 and (read and row.plainly and not taken) == 0
+	end 'isTaken'
+
+	// valueOf is the spelling of what every library makes of name, a number, a name or nothing, or none where they differ.
+	function valueOf(name SpellingId) returns Option with SpellingId
+		let held = try values.get(name as Count) otherwise 0
+		return Option.none if held == 0 else Option.some(try table.predecessor(held as Count) as SpellingId otherwise panic("cheader: a spelling past its range"))
+	end 'valueOf'
+
+	// setNamed is the set of the header that Maxon brings at path, none for one that is Maxon's alone.
+	function setNamed(path String) returns HeaderSet
+		for (at, header) in headers.enumerated() 'headers'
+			if header == path then return headerSet(at as Count)
+		end 'headers'
+		return 0
+	end 'setNamed'
+
+	function isHomeName(name String) returns bool
+		for row in rows 'rows'
+			if row.home == name then return true
+		end 'rows'
+		return false
+	end 'isHomeName'
+
+	// headerIn is the first header of a set that is not empty.
+	function headerIn(set HeaderSet) returns borrowed String
+		for (at, header) in headers.enumerated() 'headers'
+			if (set and headerSet(at as Count)) != 0 then return header
+		end 'headers'
+		panic("cheader: a set with no header")
+	end 'headerIn'
+end 'LibraryMacros'
+
+// isAskedKind is whether the names of a kind are those that the headers ask for, and not what they define.
+function isAskedKind(kind LibraryKind) returns bool
+	return match kind 'kind'
+		switch or
+		changed or
+		compiler gives true
+		object or
+		itself or
+		function or
+		undefined or
+		family gives false
+	end 'kind'
+end 'isAskedKind'
+
+// emptyCell is the cell of a set with no header, or of names with no home.
+let emptyCell = "-"
+
+let firstNameCell = 7 as Count
+
+// headerSet is the set of the one header at a place of the table's first line.
+function headerSet(at Count) returns HeaderSet
+	return (1 as HeaderSet) shl (try at as HeaderBit otherwise panic("cheader: a header past the set"))
+end 'headerSet'
+
+function cellAt(cells StringArray, at Count) returns borrowed String
+	return try cells.get(at) otherwise panic("cheader: a row of the library's macros that is cut short")
+end 'cellAt'
+
+// setOf is the set that a cell writes in base 16, or `-` for none.
+function setOf(cell String) returns HeaderSet
+	var set = 0 as HeaderSet
+	if cell == emptyCell then return set
+	for at in 0 upto cell.byteLength() 'digits'
+		let above = try set shl 4 otherwise panic("cheader: a set of more headers than it has bits")
+		set = above or (hexValueOf(cell.byteAt(at)) as HeaderSet)
+	end 'digits'
+	return set
+end 'setOf'
+
+function hexValueOf(digit Byte) returns HexDigit
+	if isDigit(digit) then return try (digit - '0') as HexDigit otherwise panic("cheader: a digit past 9")
+	return try (digit - 'a' + 10) as HexDigit otherwise panic("cheader: a set of the library's macros that is no number")
+end 'hexValueOf'
+
+typealias HexDigit = int(0 to 15)
+
+// isHome is whether the program has read the header that the row's names are at home in, whose own text then answers for them.
+function isHome(r Reader, row LibraryRow) returns bool
+	return not row.home.isEmpty() and r.macrosOfLibrary.homes.contains(row.home)
+end 'isHome'
+
+// msvcHeaders and familyHeaders are headers that stand beside each of those that the names of a table are at home in: in the directory of
+// MSVC's own tools, and in the one of the Windows SDK that holds what the C library takes from it.
+let msvcHeaders = ["concurrencysal.h", "sal.h", "vadefs.h", "vcruntime.h"]
+
+let familyHeaders = ["sdkddkver.h", "winapifamily.h", "winpackagefamily.h"]
+
+// noteHome notes a file of the program's that is the compiler's own: one of its name in a directory that holds the others too. A project's
+// own file of the name says nothing of what the library's headers read.
+function noteHome(mutates r Reader, source Count, place Place) throws Stop
+	if r.sources.sourceAt(source).origin != SourceOrigin.file or r.macrosOfLibrary.headers.isEmpty() then return
+	let path = r.sources.pathOf(source).clone()
+	let name = fileNameOf(path).toLower()
+	if r.macrosOfLibrary.homes.contains(name) or not r.macrosOfLibrary.isHomeName(name) then return
+	let beside = familyHeaders.clone() if familyHeaders.contains(name) else msvcHeaders.clone()
+	for other in beside 'beside'
+		if other != name and not isThere(try sourceAt(r, path: headerPath(directoryOf(path), name: other), place: place)) then return
+	end 'beside'
+	r.macrosOfLibrary.homes.push(name)
+end 'noteHome'
+
+// noteHomes notes those of the files that were read before the table was.
+function noteHomes(mutates r Reader, place Place) throws Stop
+	for source in 0 upto r.sources.files.count() 'files'
+		if table.itemAt(r.sources.entered, at: source) > 0 then try noteHome(r, source: source, place: place)
+	end 'files'
+end 'noteHomes'
+
+// libraryAnswer is what is known of a name that no text defines at this place. In Maxon's own headers it is no macro: they ask only
+// for what the program defines.
+function libraryAnswer(r Reader, name SpellingId) returns LibraryAnswer
+	return match r.macrosOfLibrary.rowNamed(name, spellings: r.spellings) 'row'
+		some(at) gives answerOfRow(r, name: name, row: r.macrosOfLibrary.rowAt(at))
+		none gives LibraryAnswer.no
+	end 'row'
+end 'libraryAnswer'
+
+function answerOfRow(r Reader, name SpellingId, row LibraryRow) returns LibraryAnswer
+	if r.macrosOfLibrary.reaching(row) == 0 or r.isInOwnHeader() or isHome(r, row: row) then return LibraryAnswer.no
+	let removal = r.removalOf(name)
+	if removal == Removal.byText or removal == Removal.byUser then return LibraryAnswer.no
+	return LibraryAnswer.yes if removal == Removal.never and r.macrosOfLibrary.isCertain(row) else LibraryAnswer.perhaps
+end 'answerOfRow'
+
+// libraryWhy is why the reader does not know what a name stands for that the C library's headers define, or may.
+function libraryWhy(r Reader, name SpellingId) returns String
+	let row = r.macrosOfLibrary.rowHolding(name, spellings: r.spellings)
+	let isMacro = libraryAnswer(r, name: name) == LibraryAnswer.yes
+	let header = r.macrosOfLibrary.headerIn(r.macrosOfLibrary.defining(row) if isMacro else r.macrosOfLibrary.reaching(row))
+	let defines = "defines" if isMacro else "may define"
+	return "the header asks for '{r.spellings.textOf(name)}', which the C library's own {header} {defines}, {libraryAdvice(r, name: name, kind: row.kind)}"
+end 'libraryWhy'
+
+// libraryFolder is what a person can give for anything that is the C library's own to say.
+let libraryFolder = "where the reader has Maxon's: give the directory of the library's headers with --include="
+
+// libraryAdvice is what a person can give for a macro that the reader has no answer for. `--safeffi-define=` gives no macro with parameters.
+function libraryAdvice(r Reader, name SpellingId, kind LibraryKind) returns String
+	if kind == LibraryKind.function then return libraryFolder
+	let value = match r.macrosOfLibrary.valueOf(name) 'value'
+		some(held) gives r.spellings.textOf(held)
+		none gives "<value>"
+	end 'value'
+	return "{libraryFolder}, or its value there with --safeffi-define={r.spellings.textOf(name)}={value}"
+end 'libraryAdvice'
+
+// replacedBy is the set of the header of the library's that a source stands in the place of, for a program that asks for it: none for a
+// file, for a header that one of Maxon's own asks for, and where --include= gives the library.
+function replacedBy(mutates r Reader, source Count) returns HeaderSet
+	if r.sources.sourceAt(source).origin != SourceOrigin.own or r.isInOwnHeader() or not r.library.isOwn() then return 0
+	if r.macrosOfLibrary.headers.isEmpty() then r.macrosOfLibrary = LibraryMacros.of(libraryMacros(r.cTarget), spellings: r.spellings)
+	return r.macrosOfLibrary.setNamed(r.sources.pathOf(source))
+end 'replacedBy'
+
+// readOwnHeader notes that a header of Maxon's was read in the place of the library's. What the program defined or undefined before it,
+// the library's may define again, and what Maxon's defines the library's may lack for a switch that the program defined: the table then
+// answers for the name, as for one that Maxon's lacks.
+function readOwnHeader(mutates r Reader, source Count)
+	let set = replacedBy(r, source: source)
+	if set == 0 then return
+	let path = r.sources.pathOf(source).clone()
+	r.macrosOfLibrary.sortFamilies(r.spellings)
+	r.macrosOfLibrary.read = r.macrosOfLibrary.read or set
+	for row in 0 upto r.macrosOfLibrary.rows.count() 'rows'
+		let held = r.macrosOfLibrary.rowAt(row)
+		let isDefined = (r.macrosOfLibrary.reaching(held) and set) != 0
+		if not isDefined and (held.undefinedBy and set) == 0 or isHome(r, row: held) then continue 'rows'
+		let isKept = (held.undefinedBy and set) == 0 or (r.macrosOfLibrary.defining(held) and set) != 0
+		let isTaken = r.macrosOfLibrary.isTaken(held)
+		let kind = held.kind
+		for word in held.names.clone() 'names'
+			let name = word as SpellingId
+			if isDefined and r.removalOf(name) == Removal.byText then r.removals.insert(name as Count, value: Removal.perhaps)
+			if isDefined and isTaken and isOwnMacro(r, name: name) then r.macros.setNamed(name, handle: 0)
+			doubtMacro(r, name: name, path: path, kind: kind, isKept: isKept)
+		end 'names'
+	end 'rows'
+end 'readOwnHeader'
+
+function isOwnMacro(r Reader, name SpellingId) returns bool
+	let handle = r.macros.named(name)
+	return handle > 0 and r.macros.at(handle).origin == SourceOrigin.own
+end 'isOwnMacro'
+
+// heedSwitches notes what the library's header lacks, the first time that it is read, and what it may have for the switches that the
+// program defined before it. It runs before Maxon's own is read, which may take a switch away as the library's does. Maxon's stands in
+// for no header that asks for a name of the compiler's which the program changed: its declarations may then be others too.
+function heedSwitches(mutates r Reader, source Count, place Place) throws Stop
+	let isFirst = r.macrosOfLibrary.headers.isEmpty()
+	let set = replacedBy(r, source: source)
+	if isFirst then try noteHomes(r, place: place)
+	if set == 0 then return
+	try refuseAltered(r, set: set, place: place)
+	for at in 0 upto r.macrosOfLibrary.switches.count() 'switches'
+		let row = r.macrosOfLibrary.switches.get(at)
+		let fresh = set and not r.macrosOfLibrary.read
+		let disturbed = row.always and fresh
+		let narrowed = row.usually and fresh
+		let widened = row.some and set
+		let taken = row.plainly and fresh
+		if (disturbed or narrowed or widened or taken) == 0 or isHome(r, row: row) then continue 'switches'
+		let given = givenName(r, row: row)
+		if not given.isSome() and not table.itemAt(r.macrosOfLibrary.heeded, at: at) then continue 'switches'
+		table.setItemAt(r.macrosOfLibrary.heeded, at: at, value: true)
+		if row.kind == LibraryKind.compiler then throw Stop.at(place, why: "the header changes '{r.spellings.textOf(given.unwrap())}', which the compiler defines itself and the C library's own {r.macrosOfLibrary.headerIn(widened)} asks for, {libraryFolder}")
+		r.macrosOfLibrary.disturbed = r.macrosOfLibrary.disturbed or disturbed
+		r.macrosOfLibrary.narrowed = r.macrosOfLibrary.narrowed or narrowed
+		r.macrosOfLibrary.widened = r.macrosOfLibrary.widened or widened
+		r.macrosOfLibrary.taken = r.macrosOfLibrary.taken or taken
+	end 'switches'
+end 'heedSwitches'
+
+// refuseAltered ends the reading before a header of the library's that says something else for a name which a header gave the program and it
+// changed since: what Maxon's own defines and declares may then be another thing too.
+function refuseAltered(r Reader, set HeaderSet, place Place) throws Stop
+	if r.macrosOfLibrary.altered.isEmpty() then return
+	var asked = 0 as Count
+	for row in r.macrosOfLibrary.changes 'changes'
+		let isAsked = (row.always and set) != 0
+		if not isAsked and (row.usually and set) == 0 then continue 'changes'
+		let isReached = ((row.plainly and set and not r.macrosOfLibrary.read) or (row.some and set and r.macrosOfLibrary.read)) != 0
+		for word in row.names 'names'
+			let name = word as SpellingId
+			let isGiven = try r.macrosOfLibrary.altered.get(name as Count) otherwise continue 'names'
+			if isGiven and not isAsked then continue 'names'
+			asked = table.successor(asked)
+			// Each change was measured by itself: two that change nothing alone may do so together.
+			if isAsked and not isReached and asked == 1 then continue 'names'
+			let giving = r.macrosOfLibrary.headerIn(r.macrosOfLibrary.touching(r.macrosOfLibrary.rowHolding(name, spellings: r.spellings)))
+			throw Stop.at(place, why: "the header changes '{r.spellings.textOf(name)}', which the C library's own {giving} may define and its own {r.macrosOfLibrary.headerIn(set)} asks for, {libraryFolder}")
+		end 'names'
+	end 'changes'
+end 'refuseAltered'
+
+// noteAltered notes that the program defined, or took away, a name that a header of the library's may have given it, but not where it
+// says what every library does. The compiler's own header does so in the library's stead.
+function noteAltered(mutates r Reader, name SpellingId)
+	if r.macrosOfLibrary.read == 0 or r.origin() != SourceOrigin.file then return
+	var row = 0 as Count
+	match r.macrosOfLibrary.rowNamed(name, spellings: r.spellings) 'row'
+		some(at) then row = at
+		none then return
+	end 'row'
+	let held = r.macrosOfLibrary.rowAt(row)
+	if r.macrosOfLibrary.touching(held) == 0 or (isHome(r, row: held) and fileNameOf(r.sources.pathOf(r.file.source)).toLower() == held.home) then return
+	let handle = r.macros.named(name)
+	let isSame = handle > 0 and hasLibraryValue(r, macro: r.macros.at(handle)) and r.macrosOfLibrary.isCertain(held)
+	if isSame 'same'
+		_ = r.macrosOfLibrary.altered.remove(name as Count)
+	end 'same' else 'other'
+		r.macrosOfLibrary.altered.insert(name as Count, value: r.macrosOfLibrary.defining(held) != 0 or isHome(r, row: held))
+	end 'other'
+end 'noteAltered'
+
+// isUndefined is whether name is certainly no macro here, so that an `#undef` of it does nothing.
+function isUndefined(r Reader, name SpellingId) returns bool
+	return r.macros.named(name) == 0 and not r.unsettled.has(name as Count) and libraryAnswer(r, name: name) == LibraryAnswer.no
+end 'isUndefined'
+
+// givenName is a name of a row that the program or its command line defines, or may, or that it undefined where it is the compiler's.
+function givenName(r Reader, row LibraryRow) returns Option with SpellingId
+	for word in row.names 'names'
+		let name = word as SpellingId
+		let handle = r.macros.named(name)
+		if handle == 0 'none'
+			if r.unsettled.has(name as Count) or row.kind == LibraryKind.compiler and r.removalOf(name) != Removal.never then return Option.some(name)
+			continue 'names'
+		end 'none'
+		let origin = r.macros.at(handle).origin
+		if origin == SourceOrigin.file or origin == SourceOrigin.commandLine then return Option.some(name)
+	end 'names'
+	return Option.none
+end 'givenName'
+
+// doubtMacro takes the value from a macro that the program defined before the header at path, and with isKept false whether it is one.
+function doubtMacro(mutates r Reader, name SpellingId, path String, kind LibraryKind, isKept bool)
+	let handle = r.macros.named(name)
+	if handle == 0 'none'
+		if isKept or not r.unsettled.has(name as Count) then return
+		var held = unsettledAt(r, name: name)
+		held.isDefined = false
+		r.unsettled.insert(name as Count, value: held)
+		return
+	end 'none'
+	let macro = r.macros.at(handle).clone()
+	if macro.origin != SourceOrigin.file or isKept and hasLibraryValue(r, macro: macro) then return
+	let place = macro.place
+	let why = "the header asks for '{r.spellings.textOf(name)}', which {r.sources.position(place).text()} defines and the C library's own {path} may define anew, {libraryAdvice(r, name: name, kind: kind)}"
+	r.macros.setNamed(name, handle: 0)
+	r.unsettled.insert(name as Count, value: Unsettled.make(Unanswered.of(why), place: place, cause: UnsettledBy.header, isDefined: isKept, isCall: macro.form == MacroForm.function and kind == LibraryKind.function))
+end 'doubtMacro'
+
+// hasLibraryValue is whether a macro of the program's stands for the one word, or the nothing, that every library makes of its name:
+// another definition of it then changes nothing.
+function hasLibraryValue(r Reader, macro Macro) returns bool
+	let count = macro.itemCount()
+	if macro.form != MacroForm.object or count > 1 then return false
+	return match r.macrosOfLibrary.valueOf(macro.name) 'value'
+		some(held) gives r.spellings.textOf(held).isEmpty() if count == 0 else table.itemAt(r.macros.items, at: macro.bodyStart as Count).text == held
+		none gives false
+	end 'value'
+end 'hasLibraryValue'
+
+// macroAt is the macro that a name stands for here: what a text defined, or what every library does where all define it.
+function macroAt(mutates r Reader, name SpellingId) returns MacroHandle
+	let held = r.macros.named(name)
+	if held > 0 or r.unsettled.has(name as Count) or libraryAnswer(r, name: name) != LibraryAnswer.yes then return held
+	let made = try r.macrosOfLibrary.made.get(name as Count) otherwise 0
+	if made > 0 then return made
+	return match r.macrosOfLibrary.valueOf(name) 'value'
+		some(value) gives makeMacro(r, name: name, value: r.spellings.textOf(value))
+		none gives 0
+	end 'value'
+end 'macroAt'
+
+// makeMacro is a macro of the table's, whose text is a source of its own.
+function makeMacro(mutates r Reader, name SpellingId, value String) returns MacroHandle
+	let source = addText(r, name: "<C library>", text: value, origin: SourceOrigin.own)
+	var lexed = Lexed.at(r.sources.enter(source, includer: noPlace) as Count)
+	let text = value.toByteArray()
+	var macro = Macro.bare(name, place: lexed.place(), form: MacroForm.object, builtIn: BuiltIn.none)
+	macro.origin = SourceOrigin.own
+	macro.bodyStart = wordOf(r.macros.items.count())
+	while true 'tokens'
+		try lexed.next(text, withinLine: true) otherwise panic("cheader: a value of the library's macros that is no token of C")
+		if lexed.kind == CTokenKind.end then break 'tokens'
+		let spelling = r.spellings.intern(text, start: lexed.start, finish: lexed.finish)
+		r.macros.items.push(BodyItem.plain(CToken.make(lexed.kind, spaceBefore: false, text: spelling, place: lexed.place(), use: 0)))
+	end 'tokens'
+	macro.bodyEnd = wordOf(r.macros.items.count())
+	let handle = r.macros.keep(macro)
+	setWord(r.macrosOfLibrary.made, at: name as Count, value: handle as Word32)
+	return handle
+end 'makeMacro'
+
+// checkSettled refuses a name that a macro may stand for which the reader does not know.
+function checkSettled(r Reader, name CToken) throws Stop
+	if r.unsettled.has(name.text as Count) or libraryAnswer(r, name: name.text) != LibraryAnswer.no then throw Stop.at(name.place, why: unansweredOf(r, name: name.text).why.clone())
+end 'checkSettled'
+
+// checkSettledInText is checkSettled for a name that a macro would replace where it stands: one that is its own value does nothing
+// there, nor one with parameters where no `(` follows.
+function checkSettledInText(mutates r Reader, name CToken) throws Stop
+	var isCall = false
+	if r.unsettled.has(name.text as Count) 'unsettled'
+		isCall = unsettledAt(r, name: name.text).isCall
+	end 'unsettled' else 'library'
+		if libraryAnswer(r, name: name.text) == LibraryAnswer.no then return
+		let kind = r.macrosOfLibrary.rowHolding(name.text, spellings: r.spellings).kind
+		if kind == LibraryKind.itself then return
+		isCall = kind == LibraryKind.function
+	end 'library'
+	if isCall and not (try takeOpening(r)) then return
+	try checkSettled(r, name: name)
+end 'checkSettledInText'

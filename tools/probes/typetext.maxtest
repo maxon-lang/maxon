@@ -1,0 +1,69 @@
+// Which statements of a header may make a type.
+
+function expectStatements(text String, want StringArray)
+	let got = typeStatements(text)
+	var trimmed = StringArray.create(0)
+	for statement in got 'statements'
+		trimmed.push(statement.text.trim().clone())
+	end 'statements'
+	expectText(trimmed.joined(separator: "|"), want: want.joined(separator: "|"))
+end 'expectStatements'
+
+function wordsOf(used Used) returns String
+	var names = NameSet.create()
+	for statement in used.types 'statements'
+		for word in statement.words 'words'
+			names.insert(word.clone())
+		end 'words'
+	end 'statements'
+	return sortedNames(names).joined(separator: " ")
+end 'wordsOf'
+
+test 'a function is no statement that makes a type, declared or defined'
+	expectStatements("int f(void); extern struct s *g(struct s *a, int b[(2)]) __attribute__((pure));", want: StringArray.create(0))
+	expectStatements("static __inline int f(int a) \{ if (a) \{ return ';'; \} return 2; \} int h(void);", want: StringArray.create(0))
+	expectStatements("WHEN(a == 0, GIVES(0)) CHECKED int __cdecl f(IN int c); OVERLOAD(int, f)\nOVERLOAD(int, g)\nCHECKED int f(void);", want: StringArray.create(0))
+	expectStatements("static struct tm *__cdecl local(const time_t *a) \{ return \"\}\\\"\"; \}", want: StringArray.create(0))
+end 'a function is no statement that makes a type, declared or defined'
+
+test 'a statement that may make a type or lay one out is one'
+	for statement in ["typedef int (*f)(void);", "MAKE(a) MAKE(b);", "struct s \{ int a; int b[(2)]; \};", "struct __attribute__((packed)) s \{ int a; \} v;", "typedef struct __declspec(align(8)) \{ int a; \} s;", "enum \{ A = (1), B \};", "struct s;", "__STD_TYPE __DEV_T_TYPE dev;", "MAKE_HANDLE(window);", "__pragma(pack(push, 8)) int f(void);", "extern int count;"] 'statements'
+		expectStatements("int f(void);\n{statement}\nint g(void) \{ return 1; \}\n", want: [statement.clone()])
+	end 'statements'
+end 'a statement that may make a type or lay one out is one'
+
+test 'a text whose braces do not match is one statement'
+	for text in ["int f(void); \}", "struct s \{ int f(void);", "int f(void); ')"] 'texts'
+		expectStatements(text, want: [text.clone()])
+	end 'texts'
+end 'a text whose braces do not match is one statement'
+
+test 'the names that a text uses are those of its types, and apart those that stand alone among its functions'
+	let text = "/* one\n two */ extern int f(int a) CALL; // three\n#define BODY four\ntypedef /* five */ int g ATTR \\\n  NEXT;\nBEGIN\nint h(void)\n  THROW;\nPACKED(1) MORE(2)\nTHEN (3)\nint i(int THEN);\n"
+	let used = usedIn(text)
+	expectText(wordsOf(used), want: "ATTR NEXT g int typedef")
+	expectText(used.alone.joined(separator: " "), want: "BEGIN PACKED THEN")
+end 'the names that a text uses are those of its types, and apart those that stand alone among its functions'
+
+test 'what C++ alone reads is no part of a text'
+	let opened = "#ifdef __cplusplus\nextern \"C\" \{\n#endif\n"
+	let closed = "#if defined(__cplusplus)\n\}\n#endif\n"
+	expectStatements("extern \"C++\"\n\{ typedef int (*f)(IN int); OUT int g(void); \}\n", want: StringArray.create(0))
+	let text = "{opened}int f(int a) CALL;\ntypedef TYPE t;\n#ifndef __cplusplus\ntypedef WIDE w;\n#else\ntypedef NARROW n;\n#endif\n{closed}"
+	expectText(wordsOf(usedIn(text)), want: "NARROW TYPE WIDE n t typedef w")
+end 'what C++ alone reads is no part of a text'
+
+test 'the statements that reach a type are those that name it, what those are made of, and what lays out or may be anything'
+	let text = "typedef BASE base;\ntypedef struct \{ int a; \} apart;\ntypedef base mid;\nextern int count;\n#define X\n__pragma(pack(push, 8)) int f(void);\nMAKE(b);\ntypedef mid time_t;\nstruct apart2 \{ NOTE(1) int c; \};\n"
+	var types = NameSet.create()
+	types.insert("time_t")
+	var reached = StringArray.create(0)
+	for statement in reaching(usedIn(text).types, types: types) 'statements'
+		reached.push(statement.text.trim().clone())
+	end 'statements'
+	expectText(reached.joined(separator: "|"), want: "__pragma(pack(push, 8)) int f(void);|MAKE(b);|typedef mid time_t;|typedef base mid;|typedef BASE base;")
+end 'the statements that reach a type are those that name it, what those are made of, and what lays out or may be anything'
+
+test 'the names of the types of a text are those of its statements that no type is made by alone'
+	expectText(sortedNames(typeNames("int f(TIME a); typedef unsigned long size_t; struct tm \{ int tm_sec; \};")).joined(separator: " "), want: "size_t tm tm_sec")
+end 'the names of the types of a text are those of its statements that no type is made by alone'

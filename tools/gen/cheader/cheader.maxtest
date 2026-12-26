@@ -22,12 +22,24 @@ function expectListsRefused(table String, want String)
 end 'expectListsRefused'
 
 function expectNamesRefused(table String, want String)
-	let taken = try namesOf(table, path: libraryTable) otherwise (error) 'refused'
+	let taken = try namesOf(table, path: builtinTable) otherwise (error) 'refused'
 		expectRefusal(error, want: want)
 		return
 	end 'refused'
 	panic("{taken.count()} names were taken from {output.quoted(table)}")
 end 'expectNamesRefused'
+
+let someTable = "library.tsv"
+
+let someHeaders = "headers\ta.h sys/b.h\nmeasured\tone and two\n"
+
+function expectLibraryRefused(table String, want String)
+	let packed = try packedLibrary(table, path: someTable, headers: ["a.h", "sys/b.h"]) otherwise (error) 'refused'
+		expectRefusal(error, want: want)
+		return
+	end 'refused'
+	panic("the table was taken as {output.quoted(packed.text)}")
+end 'expectLibraryRefused'
 
 let fourLists = "x64-windows\tcl\t1\tcl\t-\nx64-linux\tgcc\t1\tgcc\t-\narm64-linux\tclang\t1\tclang\tgcc\narm64-macos\tclang\t1\tclang\t-\n"
 
@@ -58,8 +70,8 @@ test 'the lists have one row for each target'
 end 'the lists have one row for each target'
 
 test 'a name is once, and of targets the reader reads for'
-	expectNamesRefused("A\tx64-linux,x86-linux\n", want: "maxon-bin/cheader/predefined/librarynames.tsv:1: \"x86-linux\" is no target")
-	expectNamesRefused("A\tx64-linux\nA\tx64-linux\n", want: "maxon-bin/cheader/predefined/librarynames.tsv:2: A has a row already")
+	expectNamesRefused("A\tx64-linux,x86-linux\n", want: "maxon-bin/cheader/predefined/builtinnames.tsv:1: \"x86-linux\" is no target")
+	expectNamesRefused("A\tx64-linux\nA\tx64-linux\n", want: "maxon-bin/cheader/predefined/builtinnames.tsv:2: A has a row already")
 end 'a name is once, and of targets the reader reads for'
 
 test 'a name that a target of its row predefines is refused'
@@ -80,10 +92,38 @@ end 'a list defines the names of its lines, a function-like one without its para
 test 'the tables are functions of the name asked for and of the target'
 	let headers = try headersOf("a.h\tall\nb.h\tposix\n") otherwise panic("the rows are refused")
 	let builtins = try namesOf("Z\tx64-windows,x64-linux,arm64-linux,arm64-macos\nY\tx64-linux,arm64-linux,arm64-macos\n", path: builtinTable) otherwise panic("the rows are refused")
-	let libraries = try namesOf("B\tarm64-macos\nA\tx64-linux,arm64-linux\n", path: libraryTable) otherwise panic("the rows are refused")
 	let compilers = try compilersOf("x64-linux\tgcc\t13.5.0\tgcc\t-\nx64-windows\tcl\t19.52\tcl\t-\narm64-linux\tclang\t21.1.5\tclang\tgcc\narm64-macos\tApple clang\t21.0.0 (clang-2100), arm64\tclang\t-\n") otherwise panic("the rows are refused")
-	let code = emit(headers, texts: ["int a;\n", "\"b\"\n"], lists: ["w", "l", "a", "m"], compilers: compilers, builtins: builtins, libraries: libraries)
-	for part in ["\t\t\"a.h\" gives Option.some(\"int a;\\n\")\n\t\t\"b.h\" gives Option.none if target == CTarget.x64Windows else Option.some(\"\\\"b\\\"\\n\")\n\t\tdefault gives Option.none\n", "\t\tx64Windows gives \"w\"\n\t\tx64Linux gives \"l\"\n\t\tarm64Linux gives \"a\"\n\t\tarm64Macos gives \"m\"\n", "\t\tx64Windows gives \"cl 19.52\"\n\t\tx64Linux gives \"gcc 13.5.0\"\n\t\tarm64Linux gives \"clang 21.1.5, which stands in for gcc\"\n\t\tarm64Macos gives \"Apple clang 21.0.0\"\n", "\t\t\"Y\" gives target != CTarget.x64Windows\n\t\t\"Z\" gives true\n\t\tdefault gives false\n", "\t\t\"B\" gives target == CTarget.arm64Macos\n\t\t\"A\" gives target == CTarget.x64Linux or target == CTarget.arm64Linux\n"] 'parts'
+	let code = emit(headers, texts: ["int a;\n", "\"b\"\n"], lists: ["w", "l", "a", "m"], compilers: compilers, builtins: builtins, libraries: ["win", "lin", "mac"], measured: ["one win", "two lin", "ten mac"])
+	for part in ["\t\t\"a.h\" gives Option.some(\"int a;\\n\")\n\t\t\"b.h\" gives Option.none if target == CTarget.x64Windows else Option.some(\"\\\"b\\\"\\n\")\n\t\tdefault gives Option.none\n", "\t\tx64Windows gives \"w\"\n\t\tx64Linux gives \"l\"\n\t\tarm64Linux gives \"a\"\n\t\tarm64Macos gives \"m\"\n", "\t\tx64Windows gives \"cl 19.52\"\n\t\tx64Linux gives \"gcc 13.5.0\"\n\t\tarm64Linux gives \"clang 21.1.5, which stands in for gcc\"\n\t\tarm64Macos gives \"Apple clang 21.0.0\"\n", "\t\t\"Y\" gives target != CTarget.x64Windows\n\t\t\"Z\" gives true\n\t\tdefault gives false\n", "\t\tx64Windows gives \"win\"\n\t\tx64Linux or\n\t\tarm64Linux gives \"lin\"\n\t\tarm64Macos gives \"mac\"\n", "\t\tx64Windows gives \"one win\"\n\t\tx64Linux or\n\t\tarm64Linux gives \"two lin\"\n\t\tarm64Macos gives \"ten mac\"\n"] 'parts'
 		if not code.contains(part) then panic("no {output.quoted(part)} in:\n{code}")
 	end 'parts'
 end 'the tables are functions of the name asked for and of the target'
+
+test 'the headers of a C library that Maxon stands in for are the public ones of its system'
+	let headers = "# c\n__maxon/n.h\tall\na.h\tall\nsys/b.h\tposix\n"
+	let posix = output.joined(broughtHeaders(headers, isPosix: true), separator: " ")
+	let windows = output.joined(broughtHeaders(headers, isPosix: false), separator: " ")
+	if posix != "a.h sys/b.h" or windows != "a.h" then panic("posix: {posix}, Windows: {windows}")
+end 'the headers of a C library that Maxon stands in for are the public ones of its system'
+
+test 'a name of a library is packed as what it shares with the one before it and the rest'
+	let packed = try packedLibrary("# c\n{someHeaders}object\t1\t1\t1\t3\t-\t-\tABLE=1 ABLY ABLY_NOT= Z\nfunction\t-\t-\t2\t2\t1\tvadefs.h\tA\nfamily\t-\t-\t3\t3\t-\t-\tB_* C_*_X\nswitch\t-\t2\t-\t1\t-\t-\tA B\nchanged\t3\t-\t2\t1\t-\t-\tA\ncompiler\t-\t-\t-\t1\t-\t-\tA\n", path: someTable, headers: ["a.h", "sys/b.h"]) otherwise panic("the table is refused")
+	if packed.measured != "one and two" then panic("measured: {output.quoted(packed.measured)}")
+	if packed.text != "a.h sys/b.h\nobject 1 1 1 3 - - !ABLE=1 $Y %_NOT= !Z\nfunction - - 2 2 1 vadefs.h !A\nfamily - - 3 3 - - !B_* !C_*_X\nswitch - 2 - 1 - - !A !B\nchanged 3 - 2 1 - - !A\ncompiler - - - 1 - - !A\n" then panic("packed: {output.quoted(packed.text)}")
+end 'a name of a library is packed as what it shares with the one before it and the rest'
+
+test 'a table of a library that does not fit the headers or holds a name twice is refused'
+	let write = "library.tsv is not of the headers that maxon-bin/cheader/headers.tsv names in their order: write it with `probes macros --write`"
+	expectLibraryRefused("", want: write)
+	expectLibraryRefused("object\t1\t1\t1\t1\t-\t-\tA\n", want: write)
+	expectLibraryRefused("headers\tsys/b.h a.h\nmeasured\tone\n", want: write)
+	expectLibraryRefused("headers\ta.h sys/b.h\n", want: write)
+	expectLibraryRefused("headers\ta.h sys/b.h\nobject\t1\t1\t1\t1\t-\t-\tA\n", want: write)
+	expectLibraryRefused("headers\ta.h sys/b.h\nmeasured\n", want: "library.tsv:2: a measured row has 2 tab-separated columns, found 1")
+	expectLibraryRefused("{someHeaders}changed\t1\t-\t1\t-\t-\t-\tA A\n", want: "library.tsv:3: ~A has a row already")
+	expectLibraryRefused("{someHeaders}macro\t1\t1\t1\t1\t-\t-\tA\n", want: "library.tsv:3: \"macro\" is no kind of macro")
+	expectLibraryRefused("{someHeaders}object\t1\t1\t1\tx\t-\t-\tA\n", want: "library.tsv:3: \"x\" is no set of the headers")
+	expectLibraryRefused("{someHeaders}object\t1\t1\t1\t1\t-\t-\tA B\nfunction\t1\t1\t1\t1\t-\t-\tB\n", want: "library.tsv:4: B has a row already")
+	expectLibraryRefused("{someHeaders}switch\t1\t1\t-\t-\t-\t-\tA A\n", want: "library.tsv:3: #A has a row already")
+	expectLibraryRefused("{someHeaders}object\t1\n", want: "library.tsv:3: an object row has 8 tab-separated columns, found 2")
+end 'a table of a library that does not fit the headers or holds a name twice is refused'

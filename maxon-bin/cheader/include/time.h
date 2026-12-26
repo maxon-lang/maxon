@@ -1,4 +1,5 @@
 #pragma once
+#include <__maxon/features.h>
 #include <__maxon/vcruntime.h>
 #include <__maxon/size_t.h>
 #include <__maxon/null.h>
@@ -40,6 +41,6 @@ struct timespec {
 
 #if defined(_WIN32)
 #define CLOCKS_PER_SEC ((clock_t)1000)
-#else
+#elif !defined(__APPLE__)
 #define CLOCKS_PER_SEC ((clock_t)1000000)
 #endif

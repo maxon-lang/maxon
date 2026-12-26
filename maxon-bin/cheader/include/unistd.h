@@ -1,4 +1,5 @@
 #pragma once
+#include <__maxon/features.h>
 #include <__maxon/size_t.h>
 #include <__maxon/ssize_t.h>
 #include <__maxon/null.h>
@@ -10,9 +11,6 @@
 #include <__maxon/intptr_t.h>
 #include <__maxon/useconds_t.h>
 #include <__maxon/access_modes.h>
-#if defined(__APPLE__)
-#include <__maxon/path_limits.h>
-#endif
 
 #if !defined(__APPLE__)
 typedef unsigned int socklen_t;
@@ -28,5 +26,11 @@ typedef unsigned int socklen_t;
 #else
 #define _POSIX_THREADS 200809L
 #define _POSIX_THREAD_SAFE_FUNCTIONS 200809L
+#define _POSIX_JOB_CONTROL 1
+#define _POSIX_NO_TRUNC 1
+#define _POSIX_REGEXP 1
+#define _POSIX_SAVED_IDS 1
+#define _POSIX_SHELL 1
 #define _XOPEN_UNIX 1
+#define _XOPEN_ENH_I18N 1
 #endif

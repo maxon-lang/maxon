@@ -133,12 +133,17 @@ function readUndefine(mutates r Reader, place Place) throws Stop
 	try readRest(r)
 	let name = try soleName(r, directive: "undef", place: place)
 	try checkNameIsFree(r, name: name)
+	if r.origin() == SourceOrigin.file and isUndefined(r, name: name.text) then return
 	let handle = r.macros.named(name.text)
 	_ = r.unsettled.remove(name.text as Count)
-	setWord(r.undefined, at: name.text as Count, value: 1)
-	if handle == 0 then return
-	if r.cTarget.isCl() and r.macros.at(handle).predefined then throw Stop.at(name.place, why: "an #undef of '{r.spellings.textOf(name.text)}', which cl defines itself")
+	r.removals.insert(name.text as Count, value: Removal.byUser if r.origin() == SourceOrigin.commandLine else Removal.byText)
+	if handle == 0 'none'
+		noteAltered(r, name: name.text)
+		return
+	end 'none'
+	if r.cTarget.isCl() and r.macros.at(handle).origin == SourceOrigin.compiler then throw Stop.at(name.place, why: "an #undef of '{r.spellings.textOf(name.text)}', which cl defines itself")
 	r.macros.setNamed(name.text, handle: 0)
+	noteAltered(r, name: name.text)
 end 'readUndefine'
 
 // soleName is the name that is the whole of the reader's line.
@@ -237,18 +242,18 @@ function isDefinedName(mutates r Reader, name CToken) returns bool throws Stop
 	throw Stop.at(name.place, why: unanswered.why.clone())
 end 'isDefinedName'
 
-// definedAnswer is whether name is a macro here, or none for one of the target's C library, which the reader does not have.
+// definedAnswer is whether name is a macro here, or none where the reader does not know.
 function definedAnswer(r Reader, name SpellingId) returns Option with bool
 	let handle = r.macros.named(name)
 	if handle > 0 'held'
 		let macro = r.macros.at(handle)
 		return Option.some(macro.form != MacroForm.builtIn or macro.builtIn.isDefinedIn(r.cTarget))
 	end 'held'
-	if r.unsettled.has(name as Count) then return Option.some(true) if (try r.unsettled.get(name as Count) otherwise panic("cheader: a name that is held is not found")).isDefined else Option.none
-	let text = r.spellings.textOf(name)
-	if builtinName(text, target: r.cTarget) then return Option.some(true)
-	if r.library.isOwn() and libraryName(text, target: r.cTarget) and not r.isUndefined(name) then return Option.none
-	return Option.some(false)
+	if builtinName(r.spellings.textOf(name), target: r.cTarget) then return Option.some(true)
+	let answer = libraryAnswer(r, name: name)
+	if answer == LibraryAnswer.yes then return Option.some(true)
+	if r.unsettled.has(name as Count) then return Option.some(true) if unsettledAt(r, name: name).isDefined else Option.none
+	return Option.some(false) if answer == LibraryAnswer.no else Option.none
 end 'definedAnswer'
 
 // endPart reads the directive that ends a part of a conditional that was read.

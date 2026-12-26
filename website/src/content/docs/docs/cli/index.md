@@ -515,7 +515,7 @@ that answer for one library; a header that is not there, cannot be read to its e
 ```text
 $ maxon safeffi check window.maxon --header=windows.h --include=C:/sdk/um --include=C:/sdk/shared --include=C:/msvc/include
 user32.dll (C:\Windows\System32\user32.dll): 3 of 3 functions found
-headers read as cl 19.52.37032 for x64-windows with no macros; the C library's headers: Maxon's own
+headers read as cl 19.52.37032 for x64-windows with no macros; the C library's headers: Maxon's own, measured on the UCRT 10.0.22621.0 and 10.0.26100.0; MSVC 14.52.37025
 window.maxon:7:2: 'SetWindowLongPtrW' agrees if parameter 3 'value' is an address: ForeignPointer here, LONG_PTR there (C:/sdk/um/winuser.h:10031)
 window.maxon:9:2: 'GetDpiForWindow' differs from C:/sdk/um/winuser.h:14612: the result is CInt here and UINT (unsigned int) there
 2 agree, 1 of them on a condition; 1 differs
@@ -527,7 +527,7 @@ order. The headers are read in the order given, as one file of C that includes e
 directories. Each target's headers are read as its usual compiler reads them: cl for Windows, gcc for x64 Linux, clang for
 arm64 Linux (which stands in for gcc) and Apple clang for macOS, each with the macros that compiler predefines. A header
 that is nowhere is an error that says so, and so is a question about the C library that they do not answer, unless all that
-depends on it is macros that the headers never use; the error names the `--safeffi-define=` that answers it. A header is a regular file of at
+depends on it is macros that the headers never use; the error names what answers it. A header is a regular file of at
 most 16 MiB: a directory, a named pipe and a device (`CON`, `NUL` and the other device names on Windows) are refused unopened.
 A `#pragma once` closes a file however a path spells it; two hard links to one file are two files to it. On Windows a drive with
 no separator after it is the drive's current directory, as cl takes it: the headers beside `--header=C:a.h`, and those of
@@ -540,6 +540,27 @@ it for a header that needs more than C's standard headers (`curl/curl.h`, `opens
 systems made from it `--include=/usr/include/x86_64-linux-gnu --include=/usr/include` (`aarch64-linux-gnu` on arm64), on other Linux
 systems `--include=/usr/include`, and on Windows the UCRT with the `include` directory of MSVC's tools. Two different C libraries, and
 one for another processor, are refused.
+
+Maxon's headers define the standard's macros and the usual ones of the system, not the library's others: its guards, its version
+(`__GLIBC__`), its own helpers (`__THROW`, `_CRTIMP`). What the reader says of those rests on the C libraries that Maxon's headers
+were measured on, which the line that starts `headers read as` names after `measured on`. Once one of Maxon's headers is read, a
+macro that the library's own header of that name would have defined there, with all that it includes, is known to be defined where
+each of those libraries defines it, and known not to be where none does; otherwise it has no answer. A macro that they all define
+alike, as a number, one name or nothing, has that value. A name that grows with a library's versions has no answer whatever they
+do (`__MAC_26_0`, `__MAC_OS_X_VERSION_MAX_ALLOWED`, `_VCRT_COMPILER_PREPROCESSOR`), nor has one that MSVC's own headers alone
+define, unless the program reads those. Nor has a macro that Maxon's own header defines, where a header of yours defined one before
+it that takes the macro from the library's (its guard, `#define _INC_FCNTL`). A header that depends on another value, or on whether
+a macro is defined that has no answer, is refused at that place:
+
+```text
+api.h:3:5: the header asks for '__GLIBC__', which the C library's own <stdio.h> may define, where the reader has Maxon's: give the directory of the library's headers with --include=, or its value there with --safeffi-define=__GLIBC__=<value>
+```
+
+Where the libraries measured give the macro one value, the message shows it. The value that a `--safeffi-define=` gives is then your
+word, and stands in the line that starts `headers read as`. A standard header that comes after a header of yours has changed a
+macro of the compiler's own (`#undef __GNUC__`) is refused where the library's asks for that macro, and so is one that comes after a
+header of yours has defined anew, or taken away, a macro that a standard header gave it (`#undef __USE_MISC`), where the library's
+defines another macro for that, or makes another type of one that Maxon's declares.
 
 On Linux a library may be built by gcc or by clang and no header says by which: what the two lay out or type differently, as an
 `aligned` after the `*` of a member, is not decided. A function that the headers declare more than once, itself or as two
@@ -582,7 +603,7 @@ With `--header=`, `--json` adds, for each type, `compared`; for each function of
 (`agrees`, `differs`, `notDecided` or `inNoHeader`), the `header` and `headerLine` of C's declaration, `differences`,
 `undecided`, `conditions`, `notes` and `absent`, each a list of findings, and `parameters`, the `name` here and `cName` there
 of each; and a top-level `headers` object with the `compiler`, the `macros` of `--safeffi-define=`, the `cLibrary` (its `name`,
-and the `directories` that hold it, none for Maxon's own; absent where the reading ended before it was chosen), the `files` read, and `unused` headers and
+the `directories` that hold it, none for Maxon's own, and the libraries that those were `measured` on; absent where the reading ended before it was chosen), the `files` read, and `unused` headers and
 `summary`, or the `refusal` (`file`, `line`, `col`, `message`) of a header that could not be read. A finding has a `text`, and
 where it has them a `kind` (a condition's: `writesNothing`, `isAddress`, `isNoAddress`, `functionType` or `flexibleTail`), a
 `subject` (the record of a note, as `name`, `file`, `line`, `col`), a `parameter`, a `field`, and the `header` and `line` it

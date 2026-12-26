@@ -1,0 +1,339 @@
+// How `macros` reads what a preprocessor printed and what it makes of the runs of a system's libraries.
+
+// sectionText is a section as a line: its number, its macros in order and its files.
+function sectionText(section Section) returns String
+	var words = StringArray.create(0)
+	for (name, value) in section.macros 'macros'
+		words.push("{name}:{value}")
+	end 'macros'
+	words.sort()
+	return "{section.number} [{words.joined(separator: ", ")}] {section.files.joined(separator: " ")}"
+end 'sectionText'
+
+function sectionsText(text String, compiler CompilerKind) returns String
+	var shown = StringArray.create(0)
+	for section in sectionsOf(text, compiler: compiler) 'sections'
+		shown.push(sectionText(section))
+	end 'sections'
+	return shown.joined(separator: "\n").trimEnd().clone()
+end 'sectionsText'
+
+function expectText(got String, want String)
+	if got != want then panic("expected:\n{want}\ngot:\n{got}")
+end 'expectText'
+
+// preprocessed is what clang prints for no header, with the macros own, and then for each header, whose macros are the texts of given.
+function preprocessed(own StringArray, given StringArray) returns SectionList
+	var before = ""
+	for line in own 'own'
+		before = "{before}#define {line}\n"
+	end 'own'
+	var text = "{before}{headerMark} 0\n{endMark}\n"
+	for (at, macros) in given.enumerated() 'headers'
+		text = "{text}{before}{headerMark} {next(at as Count)}\n"
+		for macro in macros.split(";") 'macros'
+			if macro != "" then text = "{text}#define {macro}\n"
+		end 'macros'
+		text = "{text}{endMark}\n"
+	end 'headers'
+	return sectionsOf(text, compiler: CompilerKind.clang)
+end 'preprocessed'
+
+let noDefines = StringArray.create(0)
+
+// take adds a run of a library whose files are not read.
+function take(mutates reading MacroReading, sections SectionList, plain SectionList, library Count, reach Reach, defines StringArray)
+	let variant = Variant.make(reach, defines: defines.clone(), words: StringArray.create(0))
+	try reading.add(sections, plain: plain, library: library, variant: variant, isHere: false) otherwise panic("a run with no file is refused")
+end 'take'
+
+// startedWith is the reading of one library that gives plain where nothing is defined.
+function startedWith(plain SectionList, headers StringArray) returns MacroReading
+	var reading = MacroReading.create(headers.clone(), families: ["__VERSION_*_H", "__MAC_*"])
+	take(reading, sections: plain, plain: plain, library: 0, reach: Reach.usual, defines: noDefines)
+	return reading
+end 'startedWith'
+
+// rowsText are the rows of the reading, each with a `|` for a tab.
+function rowsText(reading MacroReading, libraryCount Count) returns String
+	return reading.rows(libraryCount).joined(separator: "\n").replace("\t", with: "|")
+end 'rowsText'
+
+test 'the macros of a header are those that stand at its end, and its files those that the compiler names'
+	let text = "# 0 \"h0.c\"\n# 0 \"<built-in>\"\n#define __GNUC__ 4\n# 0 \"<command-line>\"\n#define GIVEN 1\nmaxon_probe_header 0\nmaxon_probe_end\n#define __GNUC__ 4\nmaxon_probe_header 1\n# 1 \"/usr/include/a.h\" 1 3\n#define A 1\n#define B(x) x\n#define C\n#undef A\n# 9 \"/usr/include/a.h\"\nmaxon_probe_end\n#define AFTER 1\n"
+	expectText(sectionsText(text, compiler: CompilerKind.gcc), want: "0 [__GNUC__: 4] \n1 [B:(x) x, C:] /usr/include/a.h")
+end 'the macros of a header are those that stand at its end, and its files those that the compiler names'
+
+test 'a header that the preprocessor stops in has no macros of the next file'
+	let text = "maxon_probe_header 0\nmaxon_probe_end\nmaxon_probe_header 1\n#define A 1\n# 1 \"h2.c\"\n# 1 \"<built-in>\" 1\n#define __GNUC__ 4\nmaxon_probe_header 2\n#define B 1\nmaxon_probe_end\n"
+	let sections = sectionsOf(text, compiler: CompilerKind.clang)
+	expectText(sectionText(try sections.get(1) otherwise panic("one section")), want: "1 [A: 1] h2.c")
+	if sectionNumbered(sections, header: 0).isSome() then panic("a header that is cut short is told")
+	expectText(sectionText(sectionNumbered(sections, header: 1).unwrap()), want: "2 [B: 1] ")
+end 'a header that the preprocessor stops in has no macros of the next file'
+
+test 'cl prints the macros of a file after its text, those that it defines itself among them'
+	let text = "#line 1 \"h0.c\"\nmaxon_probe_header 0\nmaxon_probe_end\n#define _WIN32 1\n#line 1 \"h1.c\"\nmaxon_probe_header 1\n#line 1 \"C:\\\\k\\\\a.h\"\nmaxon_probe_end\n#define _WIN32 1\n#define A 1\n"
+	expectText(sectionsText(text, compiler: CompilerKind.cl), want: "0 [_WIN32: 1] h1.c\n1 [A: 1, _WIN32: 1] C:\\k\\a.h")
+end 'cl prints the macros of a file after its text, those that it defines itself among them'
+
+test 'the names of the conditionals and the directives of a text are found over joined lines'
+	let text = "#ifndef _A_H\n# if defined(B) || \\\r\n  C > 0x10\n#elif D2\n#define E 1\n#  undef F\n#undef F\n#undefined G\n#endif\n"
+	expectText(askedIn(text).names.joined(separator: " "), want: "_A_H defined B C D2")
+	expectText(askedIn(text).valued.joined(separator: " "), want: "defined C D2")
+	expectText((try askedIn(text).numbers.get("C") otherwise panic("no numbers of C")).joined(separator: " "), want: "0x10")
+	expectText(directiveNames(text, directive: "undef").joined(separator: " "), want: "F")
+	expectText(directiveNames(text, directive: "define").joined(separator: " "), want: "E")
+end 'the names of the conditionals and the directives of a text are found over joined lines'
+
+test 'a name is of the headers that define it in every run, in the usual ones, in the plain ones and in any'
+	let plain = preprocessed(["__GNUC__ 4"], given: ["ALL 1;USUAL 2;WORD WORD;__inline inline", "CALL(x) x"])
+	var reading = startedWith(plain, headers: ["a.h", "b.h"])
+	let narrowed = preprocessed(["__GNUC__ 4"], given: ["ALL 1", "CALL(x) x"])
+	take(reading, sections: narrowed, plain: plain, library: 0, reach: Reach.narrowed, defines: ["_ANSI_SOURCE"])
+	let beyond = preprocessed(["__GNUC__ 4"], given: ["ALL 1;WIDE 3", ""])
+	take(reading, sections: beyond, plain: plain, library: 0, reach: Reach.beyond, defines: ["__STDC_WANT_LIB_EXT1__=1"])
+	reading.addNarrowings()
+	expectText(rowsText(reading, libraryCount: 1), want: "function|2|2|2|2|-|-|CALL\nitself|-|1|1|1|-|-|WORD __inline\nobject|-|-|-|1|-|-|WIDE=3\nobject|-|1|1|1|-|-|USUAL=2\nobject|1|1|1|1|-|-|ALL=1\nswitch|-|-|-|1|-|-|__STDC_WANT_LIB_EXT1__\nswitch|-|1|-|-|-|-|_ANSI_SOURCE")
+end 'a name is of the headers that define it in every run, in the usual ones, in the plain ones and in any'
+
+test 'a value stands where every library gives the one number or name'
+	let first = preprocessed(noDefines, given: ["SAME (-1);NOTHING;OTHER 1;ALONE 5;TEXT x + 1;WORD y"])
+	let second = preprocessed(noDefines, given: ["SAME (-1);NOTHING;OTHER 2;TEXT x + 1;WORD y"])
+	var reading = startedWith(first, headers: ["a.h"])
+	take(reading, sections: second, plain: second, library: 1, reach: Reach.usual, defines: noDefines)
+	expectText(rowsText(reading, libraryCount: 2), want: "object|-|-|1|1|-|-|ALONE\nobject|1|1|1|1|-|-|NOTHING= OTHER SAME=(-1) TEXT WORD=y")
+end 'a value stands where every library gives the one number or name'
+
+test 'a name that takes away or adds macros of a header where it is defined is a switch'
+	let plain = preprocessed(noDefines, given: ["_A_H;A 1", "B 1"])
+	var reading = startedWith(plain, headers: ["a.h", "b.h"])
+	reading.addSwitch("_A_H", sections: preprocessed(noDefines, given: ["_A_H 1"]), plain: plain, asking: 1, library: 0)
+	reading.addSwitch("MORE", sections: preprocessed(noDefines, given: ["_A_H;A 1", "B 1;MORE 1;NEW 1"]), plain: plain, asking: 3, library: 0)
+	reading.addSwitch("NONE", sections: preprocessed(noDefines, given: ["_A_H;A 1;NONE 1", "B 1"]), plain: plain, asking: 3, library: 0)
+	reading.addSwitch("__i386__", sections: preprocessed(noDefines, given: ["_A_H;A 1;OLD 1", "B 1"]), plain: plain, asking: 3, library: 0)
+	expectText(rowsText(reading, libraryCount: 1), want: "object|-|-|-|2|-|-|NEW=1\nobject|1|1|1|1|-|-|A=1 _A_H=\nobject|2|2|2|2|-|-|B=1\nswitch|-|-|-|2|-|-|MORE\nswitch|1|1|-|-|-|-|_A_H")
+end 'a name that takes away or adds macros of a header where it is defined is a switch'
+
+test 'a switch takes from the library what a header of Maxon keeps as it was for it'
+	let plain = preprocessed(noDefines, given: ["A 1;B 1;C 1"])
+	let own = preprocessed(noDefines, given: ["A 1;B 1"])
+	var reading = startedWith(plain, headers: ["a.h"])
+	for (define, given) in [("LOST=1", "LOST 1;B 1;C 1"), ("HEEDED=1", "HEEDED 1;A 1;C 1"), ("OTHER=0", "OTHER 0;A 1;B 2;C 1"), ("UNKNOWN=1", "UNKNOWN 1;A 1;B 1")] 'defines'
+		reading.addSwitch(define, sections: preprocessed(noDefines, given: [given.clone()]), plain: plain, asking: 1, library: 0)
+	end 'defines'
+	for taking in reading.takings.clone() 'takings'
+		let given = preprocessed(noDefines, given: ["A 1" if taking.defines.contains("HEEDED=1") else "A 1;B 1"])
+		if isOfMaxon(taking, ownPlain: sectionFor(own, header: 0)) == taking.defines.contains("UNKNOWN=1") then panic("Maxon's headers are asked for {taking.defines.joined(separator: " ")}")
+		reading.addTaken(taking, own: sectionFor(given, header: 0), ownPlain: sectionFor(own, header: 0))
+	end 'takings'
+	expectText(rowsText(reading, libraryCount: 1), want: "object|1|1|1|1|-|-|A=1 B C=1\nswitch|-|-|1|-|-|-|OTHER\nswitch|1|1|-|-|-|-|HEEDED UNKNOWN\nswitch|1|1|1|-|-|-|LOST")
+end 'a switch takes from the library what a header of Maxon keeps as it was for it'
+
+test 'a name that a header leaves defined only after another is one that it may define'
+	let plain = preprocessed(noDefines, given: ["A 1", "B 1"])
+	var reading = startedWith(plain, headers: ["a.h", "b.h"])
+	reading.addPairs(preprocessed(noDefines, given: ["", "A 1;B 1;__need_a"]), plain: plain, after: 0, library: 0)
+	expectText(rowsText(reading, libraryCount: 1), want: "object|-|-|2|2|-|-|__need_a=\nobject|1|1|1|1|-|-|A=1\nobject|2|2|2|2|-|-|B=1")
+end 'a name that a header leaves defined only after another is one that it may define'
+
+test 'a name of the compiler that a header asks for has a row of its own'
+	let plain = preprocessed(["__GNUC__ 4"], given: ["A 1"])
+	var reading = startedWith(plain, headers: ["a.h"])
+	reading.ofCompiler.upsert("__GNUC__", value: 1)
+	expectText(rowsText(reading, libraryCount: 1), want: "compiler|-|-|-|1|-|-|__GNUC__\nobject|1|1|1|1|-|-|A=1")
+end 'a name of the compiler that a header asks for has a row of its own'
+
+test 'the names of a family share a row that says nothing for certain'
+	let plain = preprocessed(noDefines, given: ["__MAC_13_0 130000;A 1", "__MAC_14_0 140000;__VERSION_STDIO_H 5"])
+	var reading = startedWith(plain, headers: ["a.h", "b.h"])
+	expectText(rowsText(reading, libraryCount: 1), want: "family|-|-|2|2|-|-|__VERSION_*_H\nfamily|-|-|3|3|-|-|__MAC_*\nobject|1|1|1|1|-|-|A=1")
+	reading.homes.upsert("__MAC_13_0", value: "one.h")
+	expectText(rowsText(reading, libraryCount: 1), want: "family|-|-|2|2|-|-|__VERSION_*_H\nfamily|-|-|3|3|-|-|__MAC_*\nobject|-|-|1|1|-|one.h|__MAC_13_0\nobject|1|1|1|1|-|-|A=1")
+	reading.homes.upsert("__MAC_14_0", value: "one.h")
+	expectText(rowsText(reading, libraryCount: 1), want: "family|-|-|2|2|-|-|__VERSION_*_H\nfamily|-|-|3|3|-|one.h|__MAC_*\nobject|-|-|1|1|-|one.h|__MAC_13_0\nobject|-|-|2|2|-|one.h|__MAC_14_0\nobject|1|1|1|1|-|-|A=1")
+	for name in ["__MAC", "__VERSION_H", "X__MAC_1"] 'others'
+		if familyOf(name, families: reading.families).isSome() then panic("{name} is of a family")
+	end 'others'
+end 'the names of a family share a row that says nothing for certain'
+
+test 'a name of headers of which one version was measured is sure nowhere'
+	let plain = preprocessed(noDefines, given: ["A 1;_INC_VADEFS 1"])
+	var reading = startedWith(plain, headers: ["a.h"])
+	reading.unshown.insert("_INC_VADEFS")
+	expectText(rowsText(reading, libraryCount: 1), want: "object|-|-|1|1|-|-|_INC_VADEFS\nobject|1|1|1|1|-|-|A=1")
+end 'a name of headers of which one version was measured is sure nowhere'
+
+test 'the libraries are named with each of their versions once and in order'
+	expectText(measuredText(["glibc 2.41", "glibc 2.5", "musl 1.2.6", "glibc 2.36, gcc's", "musl 1.2.6, before the compiler's own", "glibc 2.5"]), want: "glibc 2.5, 2.36 and 2.41; musl 1.2.6")
+	expectText(measuredText(["the macOS SDK 11.1", "the macOS SDK 27.0", "the macOS SDK 27.0, for macOS 13.0"]), want: "the macOS SDK 11.1 and 27.0")
+end 'the libraries are named with each of their versions once and in order'
+
+// librariesRefused is why a table of libraries is refused, whose headers are in dir.
+function librariesRefused(table String, dir FilePath) returns String
+	let libraries = try librariesOf(table, system: MacroSystem.linux, base: dir) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return "{libraries.count()} libraries"
+end 'librariesRefused'
+
+test 'a library is one of the table whose directories are all there'
+	let dir = try Directory.createTemporary("maxon-probes-test-*") otherwise panic("no directory")
+	let row = "linux\tx64-linux\tx86_64-linux-gnu\tglibc 2.17\tsomewhere\ta;b\n"
+	try Directory.createAll(dir.join("a")) otherwise panic("no directory a")
+	let lacking = librariesRefused("# c\n{row}", dir: dir)
+	try Directory.createAll(dir.join("b")) otherwise panic("no directory b")
+	let held = librariesRefused("# c\nmacos\tarm64-macos\tt\tn 1\ts\tc\n{row}", dir: dir)
+	let short = librariesRefused("linux\ta\n", dir: dir)
+	let none = librariesRefused("macos\tarm64-macos\tt\tn 1\ts\tc\n", dir: dir)
+	removeTree(dir)
+	expectText(lacking, want: "{dir.join("b").path} is no directory: tools/probes/README.md says what --libraries holds")
+	expectText(held, want: "1 libraries")
+	expectText(short, want: "tools/probes/libraries.tsv: a row has 2 columns, not 6: linux\ta")
+	expectText(none, want: "tools/probes/libraries.tsv names no library of linux")
+end 'a library is one of the table whose directories are all there'
+
+test 'the text of a header is the same but for the directives of the name that was changed'
+	let head = "maxon_probe_header 0\nmaxon_probe_end\nmaxon_probe_header 1\n"
+	let given = "#define A 1\nint f(void);\n\n# 3 \"a.h\"\n#undef B\nmaxon_probe_end\n"
+	let same = sectionNumbered(sectionsOf("{head}#undef A\n#define A 7\nint f(void);\n#undef B\nmaxon_probe_end\n", compiler: CompilerKind.clang), header: 0).unwrap()
+	let other = sectionNumbered(sectionsOf("{head}int f(long);\n#undef B\nmaxon_probe_end\n", compiler: CompilerKind.clang), header: 0).unwrap()
+	let first = sectionNumbered(sectionsOf("{head}{given}", compiler: CompilerKind.clang), header: 0).unwrap()
+	var types = NameSet.create()
+	types.insert("f")
+	if not saysTheSame(first, b: same, name: "A", types: types) or not saysTheSame(same, b: first, name: "A", types: types) then panic("the change of A alone is another text")
+	if saysTheSame(first, b: same, name: "B", types: types) or not saysTheSame(first, b: other, name: "A", types: types) then panic("a directive is not compared, or a function is")
+	let wide = sectionNumbered(sectionsOf("{head}{given.replace("int f(void)", with: "typedef int f(void)")}", compiler: CompilerKind.clang), header: 0).unwrap()
+	if saysTheSame(first, b: wide, name: "A", types: types) then panic("another type is the same")
+end 'the text of a header is the same but for the directives of the name that was changed'
+
+test 'a name that a program changes after a header reaches the headers that it was seen to change, that have it in their text, and where no run changed it all that ask'
+	let plain = preprocessed(noDefines, given: ["LEVEL 1;CALL(x) x INNER;INNER 1", "LEVEL 1;DEEP 2;BEGIN __pragma(pack(push, WIDTH));WIDTH 8"])
+	var reading = startedWith(plain, headers: ["a.h", "b.h"])
+	let wide = preprocessed(noDefines, given: ["LEVEL 1;CALL(x) x INNER;INNER 1;WIDE 1", "LEVEL 1;DEEP 2;BEGIN __pragma(pack(push, WIDTH));WIDTH 8"])
+	take(reading, sections: wide, plain: plain, library: 0, reach: Reach.beyond, defines: ["_GNU_SOURCE"])
+	reading.asked.upsert("WIDE", value: 3)
+	reading.asked.upsert("LEVEL", value: 3)
+	reading.used.upsert("CALL", value: 2)
+	reading.alone.upsert("DEEP", value: 2)
+	reading.alone.upsert("BEGIN", value: 2)
+	reading.used.upsert("unnamed", value: 3)
+	reading.addChange("LEVEL", fresh: 1, again: 0)
+	reading.addChange("LEVEL", fresh: 2, again: 1)
+	reading.addChange("DEEP", fresh: 0, again: 0)
+	reading.refuseUnchanged()
+	reading.addUses()
+	let rows = rowsText(reading, libraryCount: 1).split("\n").clone()
+	var changed = StringArray.create(0)
+	for row in rows 'rows'
+		if row.startsWith("changed") then changed.push(row.clone())
+	end 'rows'
+	expectText(changed.joined(separator: "\n"), want: "changed|2|-|2|-|-|-|BEGIN CALL INNER WIDTH\nchanged|3|-|3|1|-|-|LEVEL\nchanged|3|-|3|3|-|-|WIDE")
+end 'a name that a program changes after a header reaches the headers that it was seen to change, that have it in their text, and where no run changed it all that ask'
+
+test 'a file that is read once asks no more for a name that it alone gives'
+	let plain = preprocessed(noDefines, given: ["ALONE 1;BOTH 1;LATER 1;APART 1;TYPED 1;HOLDS TYPED;PACKS __pragma(pack(1));OTHER __pragma(pack(2))", "ALONE 1;BOTH 1;LATER 1;APART 1;TYPED 1"])
+	var reading = startedWith(plain, headers: ["a.h", "b.h"])
+	reading.onceOnly.insert("once.h")
+	reading.filesOf.upsert("a.h", value: ["once.h"])
+	reading.filesOf.upsert("b.h", value: ["once.h", "b.h"])
+	reading.filesOfLibrary.upsert("0", value: ["once.h", "b.h"])
+	reading.filesOfLibrary.upsert("1", value: ["other.h"])
+	for name in ["ALONE", "LATER", "TYPED"] 'alone'
+		reading.definers.upsert(name.clone(), value: ["once.h"])
+	end 'alone'
+	reading.definers.upsert("BOTH", value: ["once.h", "b.h"])
+	reading.definers.upsert("APART", value: ["other.h", "once.h"])
+	reading.conditions.upsert("once.h", value: askedIn("#if ALONE || BOTH || LATER || APART || TYPED\n#endif\n"))
+	reading.conditions.upsert("b.h", value: askedIn("#ifdef LATER\n#endif\n"))
+	for name in ["ALONE", "BOTH", "LATER", "APART", "TYPED"] 'asked'
+		reading.asked.upsert(name.clone(), value: 3)
+	end 'asked'
+	reading.madeOf.upsert("HOLDS", value: ["TYPED"])
+	reading.usedBy.upsert("HOLDS", value: ["b.h"])
+	reading.definers.upsert("PACKS", value: ["once.h"])
+	reading.definers.upsert("OTHER", value: ["once.h"])
+	reading.asked.upsert("PACKS", value: 3)
+	reading.asked.upsert("OTHER", value: 3)
+	reading.aloneBy.upsert("PACKS", value: ["once.h"])
+	reading.aloneBy.upsert("OTHER", value: ["once.h", "b.h"])
+	var changed = StringArray.create(0)
+	for row in rowsText(reading, libraryCount: 1).split("\n") 'rows'
+		if row.startsWith("changed") then changed.push(row.clone())
+	end 'rows'
+	expectText(changed.joined(separator: "\n"), want: "changed|-|3|-|-|-|-|ALONE APART PACKS\nchanged|2|1|-|-|-|-|LATER OTHER TYPED\nchanged|3|-|-|-|-|-|BOTH")
+	expectText("{isReadOnce("/* x */\n # pragma  once\n#if A\n")} {isReadOnce("#if A\n#pragma once\n#endif\n")} {isReadOnce("int a;\n")}", want: "true false false")
+end 'a file that is read once asks no more for a name that it alone gives'
+
+test 'a condition asks for the names in the text of those whose value it takes'
+	let plain = preprocessed(noDefines, given: ["USE(x) x;MADE LEVEL;PASTE __FEATURE_ ## x;__FEATURE_A 1;LEVEL 1", ""])
+	var reading = startedWith(plain, headers: ["a.h", "b.h"])
+	reading.valued.upsert("MADE", value: 2)
+	reading.asked.upsert("MADE", value: 2)
+	reading.valued.upsert("PASTE", value: 1)
+	reading.spreadAsked()
+	expectText("{try reading.asked.get("LEVEL") otherwise 0} {try reading.asked.get("__FEATURE_A") otherwise 0} {try reading.asked.get("USE") otherwise 0}", want: "2 1 0")
+	expectText(reading.changesOf("LEVEL", plain: plain).joined(separator: "|").replace("\n", with: ";"), want: "#undef LEVEL;|#undef LEVEL;#define LEVEL;|#undef LEVEL;#define LEVEL 1;|#undef LEVEL;#define LEVEL 0;|#undef LEVEL;#define LEVEL 999999999;")
+	expectText(reading.changesOf("USE", plain: plain).joined(separator: "|").replace("\n", with: ";"), want: "#undef USE;")
+end 'a condition asks for the names in the text of those whose value it takes'
+
+// expectGiving holds the headers that are asked for a change of A after each of the first two to want.
+function expectGiving(reading MacroReading, plain SectionList, want String)
+	let given = reading.givingFor("A", asking: 7, plain: plain)
+	expectText("{try given.get(0) otherwise panic("no first header")} {try given.get(1) otherwise panic("no second header")}", want: want)
+end 'expectGiving'
+
+test 'a header is asked for a changed name after the one that has read the fewest of the files that ask for it'
+	var text = "maxon_probe_header 0\nmaxon_probe_end\n"
+	for (at, given) in ["# 1 \"/k/inner.h\"\n#define A 1\n", "# 1 \"/k/other.h\"\n#define A 1\nint a;\nint b;\n", "# 1 \"/k/inner.h\"\n"].enumerated() 'headers'
+		text = "{text}maxon_probe_header {next(at as Count)}\n{given}maxon_probe_end\n"
+	end 'headers'
+	let plain = sectionsOf(text, compiler: CompilerKind.clang)
+	var reading = startedWith(plain, headers: ["a.h", "b.h", "c.h"])
+	expectGiving(reading, plain: plain, want: "6 1")
+	reading.conditions.upsert("/k/inner.h", value: askedIn("#if A\n#endif\n"))
+	expectGiving(reading, plain: plain, want: "2 5")
+	reading.conditions.upsert("/k/inner.h", value: askedIn("#if MADE\n#endif\n"))
+	reading.leadsTo.upsert("MADE", value: ["A"])
+	expectGiving(reading, plain: plain, want: "2 5")
+end 'a header is asked for a changed name after the one that has read the fewest of the files that ask for it'
+
+test 'a run that does not print every header to its end is refused, but for one that an #error ends'
+	let whole = "maxon_probe_header 0\nmaxon_probe_end\nmaxon_probe_header 1\nint a;\nmaxon_probe_end\n"
+	let cut = sectionsOf("{whole}maxon_probe_header 2\nint b;\n", compiler: CompilerKind.clang)
+	try requireEvery(sectionsOf(whole, compiler: CompilerKind.clang), headers: 1, command: "clang") otherwise panic("a whole text is refused")
+	expectText(refusedSections(cut, headers: 2), want: "clang: file 2 is not printed to its end")
+	expectText(refusedSections(cut, headers: 3), want: "clang: 3 of 4 files are printed")
+	let missing = "In file included from h2.c:4:\na.h:3:10: fatal error: 'b.h' file not found\n"
+	let refusing = "a.h:4:2: error: \"not here\"\n    4 | #error \"not here\"\n"
+	for (errors, asking, want) in [("", 3, Lacking.unexplained), ("", 1, Lacking.nothing), (missing.clone(), 3, Lacking.failed), (refusing.clone(), 3, Lacking.refused), ("a.h(4): fatal error C1189: #error:  not here\n", 3, Lacking.refused), ("{refusing}{missing}", 3, Lacking.failed)] 'runs'
+		let got = lackingOf(errors, sections: cut, asking: asking as HeaderSet)
+		if got != want then panic("a run with the errors {errors} is {got.name}, not {want.name}")
+	end 'runs'
+	var filled = cut.clone()
+	addEmpty(filled, asking: 3)
+	expectText(sectionText(sectionNumbered(filled, header: 1).unwrap()), want: "2 [] ")
+end 'a run that does not print every header to its end is refused, but for one that an #error ends'
+
+function refusedSections(sections SectionList, headers Count) returns String
+	try requireEvery(sections, headers: headers, command: "clang") otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return "taken"
+end 'refusedSections'
+
+test 'what Maxon defines and the library does not is named with its header'
+	let library = preprocessed(noDefines, given: ["A 1", "B 1"])
+	let own = preprocessed(noDefines, given: ["A 1;MINE 1;__maxon_x 1", "A 1;B 1"])
+	expectText(extras(own, library: library, headers: ["a.h", "b.h"]).joined(separator: ", "), want: "A of <b.h>, MINE of <a.h>")
+end 'what Maxon defines and the library does not is named with its header'
+
+test 'a system asks for the programs that it needs, and there is no other system'
+	let table = "# rows\nfcntl.h\tposix\nstdio.h\tall\n__maxon/null.h\tall\n"
+	expectText(broughtHeaders(table, isPosix: false).joined(separator: " "), want: "stdio.h")
+	expectText(broughtHeaders(table, isPosix: true).joined(separator: " "), want: "fcntl.h stdio.h")
+	for words in [["--system=plan9"], ["--system=windows"], ["more"]] 'refused'
+		let exit = exitOf(Verb.macros, words: words)
+		if exit != exitUsage then panic("{words.joined(separator: " ")} exits {exit}")
+	end 'refused'
+end 'a system asks for the programs that it needs, and there is no other system'

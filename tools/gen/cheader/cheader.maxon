@@ -1,6 +1,6 @@
 // The generator of what the header reader brings (maxon-bin/cheader/tables_gen.maxon): the standard headers under
 // maxon-bin/cheader/include/ with headers.tsv saying where each is, and under predefined/ the predefined macros that each
-// target's compiler prints and the names it holds or its C library defines beyond them.
+// target's compiler prints, the names it holds beyond them and the macros that its C library's headers define.
 
 let cheaderDirectory = "maxon-bin/cheader"
 
@@ -12,7 +12,10 @@ let listsTable = "maxon-bin/cheader/predefined/lists.tsv"
 
 let builtinTable = "maxon-bin/cheader/predefined/builtinnames.tsv"
 
-let libraryTable = "maxon-bin/cheader/predefined/librarynames.tsv"
+// kindsSource and broughtSource are the files that this generator and the probe that writes the tables of the C libraries hold copies of.
+let kindsSource = "maxon-bin/cheader/librarykinds.maxon"
+
+let broughtSource = "tools/probes/brought.maxon"
 
 let tablesOutput = "maxon-bin/cheader/tables_gen.maxon"
 
@@ -47,6 +50,40 @@ let versionSeparator = " "
 
 let nameShape = tsv.Shape.of(2)
 
+let libraryShape = tsv.Shape.of(8)
+
+// The columns of a row of such a table: the kind, then the sets, the home and the names.
+let homeColumn = 6
+
+let namesColumn = 7
+
+// headersWord starts the row of a table of a C library's macros that names its headers, and measuredWord the one that names the
+// libraries that it was written from.
+let headersWord = "headers"
+
+let measuredWord = "measured"
+
+// measuredRow is the place of the second of the two, after which the rows of the macros follow.
+let measuredRow = 1
+
+let wordSeparator = " "
+
+let emptySet = "-"
+
+// switchMark, changedMark and compilerMark keep the names that a program's macros are asked for apart from the library's own, where no
+// name is to be twice.
+let switchMark = "#"
+
+let changedMark = "~"
+
+let compilerMark = "="
+
+// firstShared is the byte that stands before a name of a packed list that shares nothing with the one before it: the bytes after it
+// count the shared ones, up to mostShared.
+let firstShared = 33 as Count
+
+let mostShared = 90 as Count
+
 // TargetWord is a target of the tables, by the word a row names it with and its member of cheader's CTarget.
 type TargetWord
 	var word as String
@@ -64,6 +101,43 @@ function targetWords() returns TargetWords
 	return [TargetWord.make("x64-windows", member: "x64Windows"), TargetWord.make("x64-linux", member: "x64Linux"), TargetWord.make("arm64-linux", member: "arm64Linux"), TargetWord.make("arm64-macos", member: "arm64Macos")]
 end 'targetWords'
 
+// LibrarySystem is a system whose targets share a table of the macros of its C libraries.
+type LibrarySystem
+	var word as String
+	// members are its targets, as members of cheader's CTarget.
+	var members as StringArray
+	var isPosix as bool
+
+	static function make(consumes word String, consumes members StringArray, isPosix bool) returns LibrarySystem
+		return LibrarySystem{word: word, members: members, isPosix: isPosix}
+	end 'make'
+
+	function table() returns String
+		return "maxon-bin/cheader/predefined/library.{word}.tsv"
+	end 'table'
+end 'LibrarySystem'
+
+typealias LibrarySystems = Array with LibrarySystem
+
+function librarySystems() returns LibrarySystems
+	return [LibrarySystem.make("windows", members: ["x64Windows"], isPosix: false), LibrarySystem.make("linux", members: ["x64Linux", "arm64Linux"], isPosix: true), LibrarySystem.make("macos", members: ["arm64Macos"], isPosix: true)]
+end 'librarySystems'
+
+// keyOf is the key of a name in a row of a kind, one of which a table holds: a switch, a name that a program may change or a compiler's may
+// be a macro of the library too, which has its own row.
+function keyOf(kind LibraryKind, word String) returns String
+	return match kind 'kind'
+		object or
+		itself or
+		function or
+		undefined or
+		family gives macroName(word)
+		switch gives "{switchMark}{word}"
+		changed gives "{changedMark}{word}"
+		compiler gives "{compilerMark}{word}"
+	end 'kind'
+end 'keyOf'
+
 // Place says on which targets a header is, by the word of its row.
 enum Place
 	all
@@ -78,6 +152,8 @@ export union CHeaderError implements Error
 	predefined(path String, name String, target String)
 	unlisted(path String)
 	noList(target String)
+	otherHeaders(path String)
+	set(path String, line Count, word String)
 	file(error output.FileError)
 	outside(error output.OutsideError)
 
@@ -89,6 +165,8 @@ export union CHeaderError implements Error
 			predefined(path, name, target) gives "{path}: {name} is in the list of predefined macros of {target}, which its row names"
 			unlisted(path) gives "{path} has no row in {headersTable}"
 			noList(target) gives "{listsTable} has no row for {target}"
+			otherHeaders(path) gives "{path} is not of the headers that {headersTable} names in their order: write it with `probes macros --write`"
+			set(path, line, word) gives "{path}:{line}: {output.quoted(word)} is no set of the headers"
 			file(error) gives error.text()
 			outside(error) gives error.text()
 		end 'error'
@@ -123,7 +201,8 @@ typealias NamedList = Array with Named
 
 // run is the tables of the repository at root.
 export function run(root String) returns output.Outputs throws CHeaderError
-	let headers = try headersOf(try inputText(root, path: headersTable))
+	let brought = try inputText(root, path: headersTable)
+	let headers = try headersOf(brought)
 	try refuseUnlisted(try headerFiles(root, directory: includeDirectory), headers: headers)
 	var texts = StringArray.create(0)
 	for header in headers 'headers'
@@ -138,14 +217,28 @@ export function run(root String) returns output.Outputs throws CHeaderError
 	end 'targets'
 	let builtins = try namesOf(try inputText(root, path: builtinTable), path: builtinTable)
 	try refusePredefined(builtins, lists: lists, path: builtinTable)
-	let libraries = try namesOf(try inputText(root, path: libraryTable), path: libraryTable)
-	try refusePredefined(libraries, lists: lists, path: libraryTable)
+	var libraries = StringArray.create(0)
+	var measured = StringArray.create(0)
+	for system in librarySystems() 'systems'
+		let table = try inputText(root, path: system.table())
+		let packed = try packedLibrary(table, path: system.table(), headers: broughtHeaders(brought, isPosix: system.isPosix))
+		libraries.push(packed.text.clone())
+		measured.push(packed.measured.clone())
+	end 'systems'
 	var outs = output.Outputs.create(0)
-	outs.push(output.Output.make(tablesOutput.clone(), code: emit(headers, texts: texts, lists: lists, compilers: compilers, builtins: builtins, libraries: libraries)))
+	outs.push(output.Output.make(tablesOutput.clone(), code: emit(headers, texts: texts, lists: lists, compilers: compilers, builtins: builtins, libraries: libraries, measured: measured)))
+	outs.append(try copies(root, source: kindsSource, destinations: ["tools/probes/librarykinds_gen.maxon", "tools/gen/cheader/librarykinds_gen.maxon"]))
+	outs.append(try copies(root, source: broughtSource, destinations: ["tools/gen/cheader/brought_gen.maxon"]))
 	return try output.withOutside(root, generator: generatorName, outputs: outs) otherwise (error) 'outside'
 		throw CHeaderError.outside(error)
 	end 'outside'
 end 'run'
+
+function copies(root String, source String, destinations StringArray) returns output.Outputs throws CHeaderError
+	return try output.unmarkedCopiesOf(root, generator: generatorName, source: source, destinations: destinations) otherwise (error) 'uncopied'
+		throw CHeaderError.file(error)
+	end 'uncopied'
+end 'copies'
 
 function inputText(root String, path String) returns String throws CHeaderError
 	let text = try output.readText(root, path: path) otherwise (error) 'unread'
@@ -161,12 +254,16 @@ end 'headerPath'
 function shapedRows(text String, path String, shape tsv.Shape) returns tsv.Rows throws CHeaderError
 	let rows = tsv.rows(text)
 	for row in rows 'rows'
-		try row.shaped(shape) otherwise (error) 'shape'
-			throw CHeaderError.cell(path.clone(), error: error)
-		end 'shape'
+		try requireShape(row, path: path, shape: shape)
 	end 'rows'
 	return rows
 end 'shapedRows'
+
+function requireShape(row tsv.Row, path String, shape tsv.Shape) throws CHeaderError
+	try row.shaped(shape) otherwise (error) 'shape'
+		throw CHeaderError.cell(path.clone(), error: error)
+	end 'shape'
+end 'requireShape'
 
 function headersOf(table String) returns Headers throws CHeaderError
 	var headers = Headers.create(0)
@@ -304,21 +401,105 @@ function definedNames(list String) returns StringArray
 	return names
 end 'definedNames'
 
-// macroName is the name a definition starts with: it ends where its parameters or its value begin.
-function macroName(definition String) returns String
-	var n = 0 as Count
-	while n < definition.byteLength() and output.isNameByte(definition.byteAt(n)) 'name'
-		n = n + 1
-	end 'name'
-	return definition.sliceBytes(0, endPos: n).clone()
-end 'macroName'
-
-function emit(headers Headers, texts StringArray, lists StringArray, compilers StringArray, builtins NamedList, libraries NamedList) returns String
+function emit(headers Headers, texts StringArray, lists StringArray, compilers StringArray, builtins NamedList, libraries StringArray, measured StringArray) returns String
 	let header = "// Code generated by tools/gen/cheader from {headersTable}, {includeDirectory}/ and the files of {cheaderDirectory}/predefined/; DO NOT EDIT."
 	let builtinNames = emitNames("builtinName", what: "a name that target's compiler holds as defined and does not print with its predefined macros", names: builtins)
-	let libraryNames = emitNames("libraryName", what: "a name that target's C library headers define and the headers Maxon brings do not", names: libraries)
-	return "{header}\n\n{emitHeaders(headers, texts: texts)}\n{emitLists(lists)}\n{emitCompilers(compilers)}\n{builtinNames}\n{libraryNames}"
+	return "{header}\n\n{emitHeaders(headers, texts: texts)}\n{emitLists(lists)}\n{emitCompilers(compilers)}\n{builtinNames}\n{emitLibraries(libraries)}\n{emitMeasured(measured)}"
 end 'emit'
+
+// PackedLibrary is a table of a C library's macros as tables_gen.maxon holds it: its text and the names of the libraries that it was
+// written from.
+type PackedLibrary
+	var text as String
+	var measured as String
+
+	static function make(consumes text String, consumes measured String) returns PackedLibrary
+		return PackedLibrary{text: text, measured: measured}
+	end 'make'
+end 'PackedLibrary'
+
+// measuredIn is what the rows of a table say of the libraries that it was written from.
+function measuredIn(rows tsv.Rows, path String) returns String throws CHeaderError
+	let row = try rows.get(measuredRow) otherwise throw CHeaderError.otherHeaders(path.clone())
+	if row.column(0) != measuredWord then throw CHeaderError.otherHeaders(path.clone())
+	try requireShape(row, path: path, shape: nameShape)
+	return row.column(1).clone()
+end 'measuredIn'
+
+// packedLibrary is a table of a C library's macros as the reader takes it: a line of its headers and one for each row, whose names
+// are each a byte that counts what it shares with the name before it and the rest.
+function packedLibrary(table String, path String, headers StringArray) returns PackedLibrary throws CHeaderError
+	let rows = tsv.rows(table)
+	let first = try rows.get(0) otherwise throw CHeaderError.otherHeaders(path.clone())
+	if first.column(0) != headersWord then throw CHeaderError.otherHeaders(path.clone())
+	try requireShape(first, path: path, shape: nameShape)
+	if headers.count() > mostHeaders or first.column(1) != headers.joined(separator: wordSeparator) then throw CHeaderError.otherHeaders(path.clone())
+	let measured = try measuredIn(rows, path: path)
+	var lines = [first.column(1).clone()]
+	var seen = NameSet.create()
+	for (at, row) in rows.enumerated() 'rows'
+		if at <= measuredRow then continue 'rows'
+		try requireShape(row, path: path, shape: libraryShape)
+		let kind = row.column(0)
+		let known = try LibraryKind.fromName(kind) otherwise throw CHeaderError.word(path.clone(), line: row.line, what: "kind of macro", word: kind.clone())
+		var cells = [kind.clone()]
+		for cell in 1 upto homeColumn 'sets'
+			let word = row.column(cell)
+			if word != emptySet and not isSet(word) then throw CHeaderError.set(path.clone(), line: row.line, word: word.clone())
+			cells.push(word.clone())
+		end 'sets'
+		cells.push(row.column(homeColumn).clone())
+		var last = ""
+		for word in row.column(namesColumn).split(wordSeparator) 'names'
+			let name = keyOf(known, word: word)
+			if seen.contains(name) then throw CHeaderError.twice(path.clone(), line: row.line, name: name)
+			seen.insert(name)
+			cells.push(packedName(word, after: last))
+			last = word.clone()
+		end 'names'
+		lines.push(cells.joined(separator: wordSeparator))
+	end 'rows'
+	return PackedLibrary.make("{lines.joined(separator: lineFeed)}{lineFeed}", measured: measured)
+end 'packedLibrary'
+
+typealias NameSet = Set with String
+
+// isSet is whether word is a number of up to sixteen digits of base 16.
+function isSet(word String) returns bool
+	for at in 0 upto word.byteLength() 'digits'
+		let b = word.byteAt(at)
+		if not ((b >= '0' and b <= '9') or (b >= 'a' and b <= 'f')) then return false
+	end 'digits'
+	return word.byteLength() > 0 and word.byteLength() <= 16
+end 'isSet'
+
+function packedName(word String, after String) returns String
+	var shared = 0 as Count
+	while shared < mostShared and shared < word.byteLength() and shared < after.byteLength() and word.byteAt(shared) == after.byteAt(shared) 'shared'
+		shared = shared + 1
+	end 'shared'
+	let mark = (firstShared + shared) as Byte
+	return "{String.from([mark])}{word.sliceBytes(shared, endPos: word.byteLength())}"
+end 'packedName'
+
+function emitLibraries(libraries StringArray) returns String
+	var arms = StringArray.create(0)
+	for (i, system) in librarySystems().enumerated() 'systems'
+		let text = try libraries.get(i) otherwise panic("gen cheader: a system with no table")
+		arms.push("\t\t{output.joined(system.members, separator: " or\n\t\t")} gives {output.literal(text)}\n")
+	end 'systems'
+	let shared = "// firstShared is the mark of a name that shares no byte with the one before it.\nlet firstShared = {firstShared} as Byte\n"
+	return "{shared}\n// libraryMacros are the macros that the headers of target's C libraries define, as `LibraryMacros.of` reads them.\nfunction libraryMacros(target CTarget) returns String\n\treturn match target 'target'\n{output.joined(arms, separator: "")}\tend 'target'\nend 'libraryMacros'\n"
+end 'emitLibraries'
+
+function emitMeasured(measured StringArray) returns String
+	var arms = StringArray.create(0)
+	for (i, system) in librarySystems().enumerated() 'systems'
+		let text = try measured.get(i) otherwise panic("gen cheader: a system with no table")
+		arms.push("\t\t{output.joined(system.members, separator: " or\n\t\t")} gives {output.literal(text)}\n")
+	end 'systems'
+	return "// measuredLibraries names the libraries that libraryMacros was written from.\nfunction measuredLibraries(target CTarget) returns String\n\treturn match target 'target'\n{output.joined(arms, separator: "")}\tend 'target'\nend 'measuredLibraries'\n"
+end 'emitMeasured'
 
 function emitHeaders(headers Headers, texts StringArray) returns String
 	var arms = StringArray.create(0)

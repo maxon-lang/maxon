@@ -38,6 +38,19 @@ compare with; it finds `runtime/` and `stdlib/` above its own path.
   clang for Linux on x64, and clang for the two arm64 targets; no program of a target is run. `--write` writes the tables, and
   `--target=` asks one. Where two compilers answer a query differently, both answers stand in the table.
 
+- **`macros`**: the macros that each system's C libraries define in the headers that `maxon-bin/cheader/include/` brings in their place
+  are those of the tables `maxon-bin/cheader/predefined/library.<system>.tsv`, and each library defines every macro that Maxon's header of
+  the name does. It asks the libraries of `libraries.tsv` with `clang`, gcc's own glibc, and the UCRT of each `--ucrt=` with `cl`: with the
+  widest and the narrowest feature macros, with each name defined that a conditional of the headers asks for, and with each name
+  changed after a header that defines it, many thousand runs of a preprocessor in some hours. A name is sure only where every
+  library says the same, so a row of `libraries.tsv` is the oldest, the newest or a turning point of a library. A table names each library,
+  compiler and command. `--write` writes the tables, which `gate generate` then packs, and `--system=` asks one.
+
+  `--libraries=` is a directory of headers alone, one folder for each source that `libraries.tsv` names: of a container image, its
+  `/usr/include` as `include` and the compiler's own headers as `compiler` (and `compiler-fixed`), copied out of a container of
+  it, or of the packages that the row names, unpacked inside one, with each link followed; of a zig archive, its `lib/include` and `lib/libc/include`. A
+  row whose directory is not there ends the probe.
+
 ## Reading a verdict
 
 An `async` call starts a coroutine on the caller's strand, which no other machine takes: a program of coroutines alone asks for no

@@ -1,4 +1,5 @@
 #pragma once
+#include <__maxon/features.h>
 #include <__maxon/vcruntime.h>
 #include <__maxon/intptr_t.h>
 
@@ -52,11 +53,11 @@ typedef long int64_t;
 typedef unsigned long uint64_t;
 typedef long int_least64_t;
 typedef unsigned long uint_least64_t;
-typedef long int_fast16_t;
-typedef long int_fast32_t;
+typedef __maxon_unknown int_fast16_t;
+typedef __maxon_unknown int_fast32_t;
 typedef long int_fast64_t;
-typedef unsigned long uint_fast16_t;
-typedef unsigned long uint_fast32_t;
+typedef __maxon_unknown uint_fast16_t;
+typedef __maxon_unknown uint_fast32_t;
 typedef unsigned long uint_fast64_t;
 typedef unsigned long uintptr_t;
 typedef long intmax_t;
@@ -113,13 +114,6 @@ typedef unsigned long uintmax_t;
 #define INT_FAST32_MIN INT32_MIN
 #define INT_FAST32_MAX INT32_MAX
 #define UINT_FAST32_MAX UINT32_MAX
-#else
-#define INT_FAST16_MIN INT64_MIN
-#define INT_FAST16_MAX INT64_MAX
-#define UINT_FAST16_MAX UINT64_MAX
-#define INT_FAST32_MIN INT64_MIN
-#define INT_FAST32_MAX INT64_MAX
-#define UINT_FAST32_MAX UINT64_MAX
 #endif
 #define INT_FAST64_MIN INT64_MIN
 #define INT_FAST64_MAX INT64_MAX
@@ -165,7 +159,6 @@ typedef unsigned long uintmax_t;
 #define WCHAR_MIN (-2147483647 - 1)
 #define WCHAR_MAX 2147483647
 #endif
-#define WINT_MIN 0U
 #define WINT_MAX 4294967295U
 #endif
 

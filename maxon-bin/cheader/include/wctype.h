@@ -1,4 +1,5 @@
 #pragma once
+#include <__maxon/features.h>
 #include <__maxon/vcruntime.h>
 #include <__maxon/wint_t.h>
 #include <__maxon/weof.h>

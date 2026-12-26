@@ -66,8 +66,8 @@ type Macro
 	var usesOption as bool
 	// disabled is whether an expansion of the macro is being rescanned.
 	var disabled as bool
-	// predefined is whether the compiler's own list defines the macro.
-	var predefined as bool
+	// origin is where the text stands that defines the macro.
+	var origin as SourceOrigin
 	// The body is the items from bodyStart until bodyEnd, and the parameters the spellings from parameterStart on. A variadic
 	// macro's last parameter is the variadic one.
 	var bodyStart as Word32
@@ -76,7 +76,7 @@ type Macro
 	var parameterCount as Word32
 
 	static function bare(name SpellingId, place Place, form MacroForm, builtIn BuiltIn) returns Macro
-		return Macro{name: name, place: place, form: form, builtIn: builtIn, variadic: Variadic.none, usesOption: false, disabled: false, predefined: false, bodyStart: 0, bodyEnd: 0, parameterStart: 0, parameterCount: 0}
+		return Macro{name: name, place: place, form: form, builtIn: builtIn, variadic: Variadic.none, usesOption: false, disabled: false, origin: SourceOrigin.compiler, bodyStart: 0, bodyEnd: 0, parameterStart: 0, parameterCount: 0}
 	end 'bare'
 
 	// isWritten is whether a `#define` made the macro.
@@ -141,9 +141,14 @@ type MacroTable
 	// add makes macro what its name stands for.
 	function add(mutates self, consumes macro Macro)
 		let name = macro.name
-		macros.push(macro)
-		self.setNamed(name, handle: try macros.count() as MacroHandle otherwise panic("cheader: more macros than bytes"))
+		self.setNamed(name, handle: self.keep(macro))
 	end 'add'
+
+	// keep holds a macro that no name stands for yet.
+	function keep(mutates self, consumes macro Macro) returns MacroHandle
+		macros.push(macro)
+		return try macros.count() as MacroHandle otherwise panic("cheader: more macros than bytes")
+	end 'keep'
 
 	function setDisabled(mutates self, handle MacroHandle, disabled bool)
 		let place = table.predecessor(handle as Count)
@@ -151,6 +156,13 @@ type MacroTable
 		macro.disabled = disabled
 		table.setItemAt(macros, at: place, value: macro)
 	end 'setDisabled'
+
+	function setOwn(mutates self, handle MacroHandle)
+		let place = table.predecessor(handle as Count)
+		var macro = table.itemAt(macros, at: place).clone()
+		macro.origin = SourceOrigin.own
+		table.setItemAt(macros, at: place, value: macro)
+	end 'setOwn'
 
 	function push(mutates self, name SpellingId)
 		pushed.push(PushedMacro.make(self.named(name), below: try lastPushed.get(name as Count) otherwise 0))
@@ -203,7 +215,7 @@ function defineMacro(mutates r Reader, line CTokens, place Place) throws Stop
 	if head.kind != CTokenKind.name then throw Stop.at(head.place, why: "a #define with no name of a macro")
 	try checkNameIsFree(r, name: head)
 	var macro = Macro.bare(head.text, place: head.place, form: MacroForm.object, builtIn: BuiltIn.none)
-	macro.predefined = r.isPredefining
+	macro.origin = r.origin()
 	macro.parameterStart = wordOf(r.macros.parameters.count())
 	macro.bodyStart = wordOf(r.macros.items.count())
 	let open = tokenAt(line, at: 1, past: place)
@@ -225,22 +237,37 @@ function defineMacro(mutates r Reader, line CTokens, place Place) throws Stop
 		if r.macros.same(r.macros.at(held), b: macro) 'same'
 			r.macros.items.truncate(macro.bodyStart as Count)
 			r.macros.parameters.truncate(macro.parameterStart as Count)
+			// What one of Maxon's headers defines, the library's does too: the program's own definition of it no longer counts.
+			if macro.origin == SourceOrigin.own then r.macros.setOwn(held)
 			return
 		end 'same'
 		try checkReplaced(r, held: r.macros.at(held).clone(), name: head)
 	end 'redefined'
+	if macro.origin == SourceOrigin.own and r.unsettled.has(head.text as Count) 'unsettled'
+		// The library's own header may ask first whether the macro is defined, and leave what stands there, or what the program took away.
+		var doubted = unsettledAt(r, name: head.text)
+		doubted.isDefined = doubted.isDefined or not r.macrosOfLibrary.altered.has(head.text as Count)
+		doubted.isCall = doubted.isCall and macro.form == MacroForm.function
+		r.unsettled.insert(head.text as Count, value: doubted)
+		return
+	end 'unsettled'
+	if macro.origin == SourceOrigin.own and r.macrosOfLibrary.altered.has(head.text as Count) 'again'
+		// The program took it away since the library gave it, whose own header, read before, may not give it again.
+		r.unsettled.insert(head.text as Count, value: Unsettled.make(Unanswered.of(libraryWhy(r, name: head.text)), place: head.place, cause: UnsettledBy.header, isDefined: false, isCall: macro.form == MacroForm.function))
+		return
+	end 'again'
 	r.macros.add(macro)
 	_ = r.unsettled.remove(head.text as Count)
+	noteAltered(r, name: head.text)
 end 'defineMacro'
 
 // checkReplaced refuses a second definition of a macro, one of another text, where the compilers do not all take the later one, as
 // they do with a warning anywhere else: cl passes over it for some of the macros that it defines itself, and a header that Maxon
 // brings may ask first whether the macro is defined where the compiler's own header does not.
 function checkReplaced(r Reader, held Macro, name CToken) throws Stop
-	let path = r.sources.pathOf(r.file.source)
-	let isBrought = r.isInFile and path.startsWith("<") and r.found.has(path)
-	if not isBrought and not (held.predefined and r.cTarget.isCl()) then return
-	let first = "by the compiler" if held.predefined else "at {r.sources.position(held.place).text()}"
+	let isPredefined = held.origin == SourceOrigin.compiler
+	if not r.isInOwnHeader() and not (isPredefined and r.cTarget.isCl()) then return
+	let first = "by the compiler" if isPredefined else "at {r.sources.position(held.place).text()}"
 	throw Stop.at(name.place, why: "'{r.spellings.textOf(name.text)}' is defined {first}, and otherwise here")
 end 'checkReplaced'
 

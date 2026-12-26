@@ -1,0 +1,2109 @@
+// `macros`: the macros that the C libraries of each system define in the headers that Maxon brings in their place, held to the
+// tables checked in under maxon-bin/cheader/predefined/. The preprocessors of the system's compilers give them, over the headers of
+// several versions and with the feature macros that a header or a command line may set.
+
+let ucrtFlag = "ucrt"
+
+let librariesFlag = "libraries"
+
+let librariesTable = "tools/probes/libraries.tsv"
+
+let systemFlag = "system"
+
+let cheaderDirectory = "maxon-bin/cheader"
+
+let broughtHeadersTable = "headers.tsv"
+
+let broughtDirectory = "include"
+
+let predefinedDirectory = "predefined"
+
+// ownMacroPrefix starts the names of the macros that are Maxon's alone.
+let ownMacroPrefix = "__maxon_"
+
+// headerMark, with a number, and endMark stand around the header of a file in what a preprocessor prints.
+let headerMark = "maxon_probe_header"
+
+let endMark = "maxon_probe_end"
+
+let headerSuffix = ".h"
+
+let defineDirective = "#define "
+
+let undefDirective = "#undef "
+
+let macrosTablePrefix = "library."
+
+let macrosTableSuffix = ".tsv"
+
+let noSet = "-"
+
+let noHome = "-"
+
+// MacroSystem is a system whose targets share a table.
+enum MacroSystem
+	linux = "linux"
+	macos = "macos"
+	windows = "windows"
+
+	function tableName() returns String
+		return "{macrosTablePrefix}{self.rawValue}{macrosTableSuffix}"
+	end 'tableName'
+
+	function variants() returns Variants
+		return match self 'system'
+			linux or
+			macos gives posixVariants()
+			windows gives windowsVariants()
+		end 'system'
+	end 'variants'
+
+	// needs are the flags that the system's libraries are asked with, but gcc's, which is a program or an image.
+	function needs() returns StringArray
+		return match self 'system'
+			linux or
+			macos gives [clangFlag, librariesFlag]
+			windows gives [clangFlag, clFlag, ucrtFlag]
+		end 'system'
+	end 'needs'
+
+	// families are the patterns of the names that the system's next version adds or gives another value, by what those measured did from
+	// one to the next: the versions of the system, of its interfaces and of the language, and what a declaration says of them.
+	function families() returns StringArray
+		return match self 'system'
+			linux gives ["_ISOC*_SOURCE", "__GLIBC_USE_*", "__STDC_VERSION_*_H__", "__USE_ISOC*", "__USE_POSIX*", "__USE_XOPEN*"]
+			macos gives ["MAC_OS_*", "__API_*", "__AVAILABILITY_*", "__BRIDGEOS_*", "__DARWIN_ALIAS_STARTING_*", "__DRIVERKIT_*", "__IOS_*", "__IPHONE_*", "__MAC_*", "__OSX_*", "__STDC_VERSION_*_H__", "__TVOS_*", "__VISIONOS_*", "__WATCHOS_*", "__XROS_*"]
+			windows gives ["NTDDI_*", "WINAPI_FAMILY_*", "WINAPI_PARTITION_*", "_SAL_*", "_VCRT*", "_VCRUNTIME*", "_WIN32_WINNT_*", "__SAL_*"]
+		end 'system'
+	end 'families'
+end 'MacroSystem'
+
+typealias MacroSystems = Array with MacroSystem
+
+// Reach is what a variant says of a program that the header reader reads.
+enum Reach
+	// usual is one that leaves the library's own choice of what to declare as it is, or widens it.
+	usual = "usual"
+	// narrowed is one whose feature macros take some of it away.
+	narrowed = "narrowed"
+	// beyond is one in a mode of the language that the reader does not read headers in, or with a macro of a header's own that no
+	// program sets: what it adds is in the table, and what it lacks says nothing.
+	beyond = "beyond"
+end 'Reach'
+
+// Variant is a set of macros of the command line, and words of the compiler beside them, that a library is asked with.
+type Variant
+	var reach as Reach
+	var defines as StringArray
+	var words as StringArray
+
+	static function make(reach Reach, consumes defines StringArray, consumes words StringArray) returns Self
+		return Self{reach: reach, defines: defines, words: words}
+	end 'make'
+
+	// text is the variant's words as a table names them.
+	function text() returns String
+		var shown = words.clone()
+		for define in defines 'defines'
+			shown.push("-D{define}")
+		end 'defines'
+		return shown.joined(separator: " ")
+	end 'text'
+end 'Variant'
+
+typealias Variants = Array with Variant
+
+let readLanguage = "-std=gnu17"
+
+let widestLanguage = "-std=gnu2x"
+
+function posixVariant(reach Reach, defines String) returns Variant
+	let given = defines.splitOn()
+	return Variant.make(reach, defines: given, words: [readLanguage.clone()])
+end 'posixVariant'
+
+function posixVariants() returns Variants
+	var variants = Variants.create(0)
+	for defines in ["", "_GNU_SOURCE _LARGEFILE64_SOURCE _FILE_OFFSET_BITS=64 _TIME_BITS=64 _REENTRANT", "NDEBUG", "_DARWIN_C_SOURCE"] 'usual'
+		variants.push(posixVariant(Reach.usual, defines: defines))
+	end 'usual'
+	variants.push(Variant.make(Reach.usual, defines: StringArray.create(0), words: [readLanguage.clone(), "-O2"]))
+	variants.push(Variant.make(Reach.usual, defines: ["_GNU_SOURCE", "_FORTIFY_SOURCE=3"], words: [readLanguage.clone(), "-O2"]))
+	for defines in ["__STRICT_ANSI__", "__STRICT_ANSI__ _ANSI_SOURCE", "_ANSI_SOURCE", "_ISOC99_SOURCE", "_ISOC11_SOURCE", "_POSIX_SOURCE", "_POSIX_C_SOURCE=1", "_POSIX_C_SOURCE=199506L", "_POSIX_C_SOURCE=200112L", "_POSIX_C_SOURCE=200809L", "__STRICT_ANSI__ _POSIX_C_SOURCE=200809L", "_XOPEN_SOURCE=500 _XOPEN_SOURCE_EXTENDED", "_XOPEN_SOURCE=700", "_BSD_SOURCE _SVID_SOURCE _DEFAULT_SOURCE"] 'narrowed'
+		variants.push(posixVariant(Reach.narrowed, defines: defines))
+	end 'narrowed'
+	let wanted = ["_GNU_SOURCE", "__STDC_WANT_IEC_60559_EXT__", "__STDC_WANT_IEC_60559_TYPES_EXT__", "__STDC_WANT_IEC_60559_FUNCS_EXT__", "__STDC_WANT_IEC_60559_BFP_EXT__", "__STDC_WANT_LIB_EXT1__=1", "__STDC_WANT_LIB_EXT2__=1", "__STDC_WANT_DEC_FP__"]
+	variants.push(Variant.make(Reach.beyond, defines: wanted.clone(), words: [readLanguage.clone()]))
+	variants.push(Variant.make(Reach.beyond, defines: wanted, words: [widestLanguage.clone()]))
+	return variants
+end 'posixVariants'
+
+let readLanguageOfCl = "/std:c17"
+
+function windowsVariants() returns Variants
+	var variants = Variants.create(0)
+	let plain = readLanguageOfCl
+	variants.push(Variant.make(Reach.usual, defines: StringArray.create(0), words: [plain.clone()]))
+	for words in ["/MD", "/MDd", "/O2 /arch:AVX2"] 'words'
+		var given = [plain.clone()]
+		given.append(words.splitOn())
+		variants.push(Variant.make(Reach.usual, defines: StringArray.create(0), words: given))
+	end 'words'
+	variants.push(Variant.make(Reach.usual, defines: ["UNICODE", "_UNICODE", "_USE_MATH_DEFINES", "_CRT_RAND_S"], words: [plain.clone(), "/MD"]))
+	variants.push(Variant.make(Reach.usual, defines: ["_DEBUG", "_CRTDBG_MAP_ALLOC"], words: [plain.clone(), "/MDd"]))
+	variants.push(Variant.make(Reach.usual, defines: ["_MBCS", "_CRT_SECURE_NO_WARNINGS", "_CRT_NONSTDC_NO_DEPRECATE"], words: [plain.clone()]))
+	variants.push(Variant.make(Reach.usual, defines: ["_CRT_DECLARE_NONSTDC_NAMES=1", "NDEBUG"], words: [plain.clone(), "/O2", "/arch:AVX2"]))
+	variants.push(Variant.make(Reach.usual, defines: ["_PREFAST_", "_CRT_FUNCTIONS_REQUIRED=0"], words: [plain.clone()]))
+	for family in ["2", "3", "4", "5", "6"] 'families'
+		variants.push(Variant.make(Reach.usual, defines: ["WINAPI_FAMILY={family}"], words: [plain.clone()]))
+	end 'families'
+	variants.push(Variant.make(Reach.narrowed, defines: ["_CRT_DECLARE_NONSTDC_NAMES=0"], words: [plain.clone()]))
+	variants.push(Variant.make(Reach.narrowed, defines: ["__STDC__=1"], words: [plain.clone(), "/Zc:__STDC__"]))
+	variants.push(Variant.make(Reach.beyond, defines: StringArray.create(0), words: ["/Za"]))
+	variants.push(Variant.make(Reach.beyond, defines: StringArray.create(0), words: ["/std:clatest"]))
+	return variants
+end 'windowsVariants'
+
+// Library is one C library as one compiler finds it.
+type Library
+	// name is the library and its version, and machine the word of the target's list of predefined macros.
+	var name as String
+	var machine as String
+	var compiler as CompilerKind
+	// words are the compiler's own, before those of a variant.
+	var words as StringArray
+
+	static function make(consumes name String, machine String, compiler CompilerKind, consumes words StringArray) returns Self
+		return Self{name: name, machine: machine.clone(), compiler: compiler, words: words}
+	end 'make'
+end 'Library'
+
+typealias Libraries = Array with Library
+
+function macrosUsage() returns StringArray
+	return ["  probes macros [--{writeFlag}] [--{systemFlag}=<linux|macos|windows>]... --{clangFlag}=<file> --{librariesFlag}=<directory> --{gccFlag}=<file>|--{gccImageFlag}=<image> --{clFlag}=<file> --{ucrtFlag}=<directory>...", "      Ask the preprocessors of each system for the macros that its C libraries define in the headers of {cheaderDirectory}/{broughtDirectory},", "      and hold them to the tables under {cheaderDirectory}/{predefinedDirectory}, or write those with --{writeFlag}. The libraries of Linux and", "      macOS are those of {librariesTable}, whose headers --{librariesFlag} holds, and gcc's own; --{ucrtFlag} is the include", "      directory of one version of the Windows SDK's C library."]
+end 'macrosUsage'
+
+// includeWords are the words that make directories below base the only ones of a compiler, in order.
+function includeWords(base FilePath, directories StringArray) returns StringArray
+	var words = ["-nostdinc"]
+	for directory in directories 'directories'
+		words.push("-isystem")
+		words.push(base.join(directory).path.clone())
+	end 'directories'
+	return words
+end 'includeWords'
+
+// The columns of librariesTable.
+let systemColumn = 0
+
+let machineColumn = 1
+
+let tripleColumn = 2
+
+let nameColumn = 3
+
+let directoriesColumn = 5
+
+let libraryColumns = 6
+
+let directorySeparator = ";"
+
+// librariesOf are the libraries of a system in librariesTable, each as clang finds it with the headers below base.
+function librariesOf(table String, system MacroSystem, base FilePath) returns Libraries throws Failure
+	var libraries = Libraries.create(0)
+	for line in table.lines() 'rows'
+		if line.startsWith("#") or line.trim().isEmpty() then continue 'rows'
+		let cells = line.split("\t")
+		if cells.count() != libraryColumns then throw fail("{librariesTable}: a row has {cells.count()} columns, not {libraryColumns}: {line}")
+		if cells.get(systemColumn) != system.rawValue then continue 'rows'
+		let directories = cells.get(directoriesColumn).split(directorySeparator)
+		for directory in directories 'directories'
+			if not Directory.exists(base.join(directory)) then throw fail("{base.join(directory).path} is no directory: tools/probes/README.md says what --{librariesFlag} holds")
+		end 'directories'
+		var words = ["--target={cells.get(tripleColumn)}"]
+		words.append(includeWords(base, directories: directories))
+		libraries.push(Library.make(cells.get(nameColumn).clone(), machine: cells.get(machineColumn), compiler: CompilerKind.clang, words: words))
+	end 'rows'
+	if libraries.isEmpty() then throw fail("{librariesTable} names no library of {system.rawValue}")
+	return libraries
+end 'librariesOf'
+
+// glibcVersion is the version that glibc's own macros give, or nothing for another library.
+function glibcVersion(section Section) returns String
+	let major = try section.macros.get("__GLIBC__") otherwise return ""
+	let minor = try section.macros.get("__GLIBC_MINOR__") otherwise return ""
+	return "{major.trim()}.{minor.trim()}"
+end 'glibcVersion'
+
+// nameSeparator ends the name and the version of a library, before what sets one row of it apart from another.
+let nameSeparator = ","
+
+// measuredText names the libraries with every version of each, in order: "glibc 2.17 and 2.44, musl 1.2.6".
+function measuredText(names StringArray) returns String
+	var kinds = StringArray.create(0)
+	var versions = NameLists.create()
+	for name in names 'names'
+		let words = (try name.split(nameSeparator).get(0) otherwise panic("macros: a library with no name")).split(" ")
+		var ahead = words.clone()
+		let version = try ahead.pop() otherwise panic("macros: a library with no version")
+		let kind = ahead.joined(separator: " ")
+		if not kinds.contains(kind) then kinds.push(kind.clone())
+		var held = try versions.get(kind).clone() otherwise StringArray.create(0)
+		if held.contains(version) then continue 'names'
+		held.insert(versionPlace(version, versions: held), value: version)
+		versions.upsert(kind, value: held)
+	end 'names'
+	var parts = StringArray.create(0)
+	for kind in kinds 'kinds'
+		var held = try versions.get(kind).clone() otherwise panic("macros: a library with no version")
+		let last = try held.pop() otherwise panic("macros: a library with no version")
+		let before = held.joined(separator: ", ")
+		parts.push("{kind} {last}" if before.isEmpty() else "{kind} {before} and {last}")
+	end 'kinds'
+	return parts.joined(separator: "; ")
+end 'measuredText'
+
+// versionPlace is where a version goes in a list that is in order, each part of it compared as a number.
+function versionPlace(version String, versions StringArray) returns Count
+	for (at, held) in versions.enumerated() 'versions'
+		if isBefore(version, b: held) then return at as Count
+	end 'versions'
+	return versions.count()
+end 'versionPlace'
+
+function isBefore(a String, b String) returns bool
+	let left = a.split(".")
+	let right = b.split(".")
+	for (at, part) in left.enumerated() 'parts'
+		let other = try right.get(at) otherwise return false
+		if part == other then continue 'parts'
+		return part.byteLength() < other.byteLength() or (part.byteLength() == other.byteLength() and part < other)
+	end 'parts'
+	return left.count() < right.count()
+end 'isBefore'
+
+// compilerDirectory is the folder of cl's own headers, beside the one that holds the program.
+function compilerDirectory(cl FilePath) returns FilePath
+	return cl.resolve(cl).join("../../../../include")
+end 'compilerDirectory'
+
+// sharedDirectory holds the headers that the UCRT takes from the Windows API, for a program that names its WINAPI_FAMILY.
+let sharedDirectory = "shared"
+
+let familyHeaders = ["winapifamily.h", "winpackagefamily.h"]
+
+// windowsLibraries are the C libraries of the versions of the Windows SDK that the command line names, with cl's own headers.
+function windowsLibraries(flags Flags, own FilePath) returns Libraries throws Failure
+	var libraries = Libraries.create(0)
+	for word in flags.all(ucrtFlag) 'versions'
+		let directory = (try absolute(word)).normalize()
+		let version = try directory.parent() otherwise throw refuse("--{ucrtFlag} takes the include directory of a version, not {word}")
+		libraries.push(Library.make("the UCRT {version.filename()}", machine: "x64-windows", compiler: CompilerKind.cl, words: ["/X", "/I{own.path}", "/I{directory.path}", "/I{version.join(sharedDirectory).path}"]))
+	end 'versions'
+	return libraries
+end 'windowsLibraries'
+
+// Definitions are the macros that stand at one point of a text, by name, each as what its line holds after the name.
+typealias Definitions = Map with String, String
+
+typealias SectionList = Array with Section
+
+typealias SectionLists = Map with String, SectionList
+
+typealias SectionTable = Array with SectionList
+
+// Section is what a preprocessor printed for one header: the macros that stand at its end and the files that it read.
+type Section
+	// number is that of the mark before it: 0 for no header, and for a header 1 past its place.
+	var number as Count
+	// isWhole is whether the preprocessor came to the header's end, which an error it stops at prevents.
+	var isWhole as bool
+	var macros as Definitions
+	var files as StringArray
+	// lines are what stands between the marks, without the blank lines and the markers of files, in the order that it is printed: with cl,
+	// whose macros follow the text, those in the order of their names.
+	var lines as StringArray
+
+	static function create(number Count) returns Self
+		return Self{number: number, isWhole: false, macros: Definitions.create(), files: StringArray.create(0), lines: StringArray.create(0)}
+	end 'create'
+
+	function isDefined(name String) returns bool
+		return macros.contains(name)
+	end 'isDefined'
+
+	function addLine(mutates self, line String)
+		let text = line.trim()
+		if text.isEmpty() or text.startsWith("# ") or text.startsWith("#line ") or text.startsWith(endMark) then return
+		lines.push(text.clone())
+	end 'addLine'
+
+	// takeMacros adds the lines of the macros that cl prints past the text, and leaves none.
+	function takeMacros(mutates self, mutates defined StringArray)
+		var given = exchange(defined, value: StringArray.create(0))
+		given.sort()
+		lines.append(given)
+	end 'takeMacros'
+end 'Section'
+
+// isOfName is whether a line is a directive that defines or undefines name.
+function isOfName(line String, name String) returns bool
+	for directive in [defineDirective, undefDirective] 'directives'
+		if let rest = try line.cutPrefix(directive).clone() 'named'
+			return macroName(rest) == name
+		end 'named'
+	end 'directives'
+	return false
+end 'isOfName'
+
+// markedFile is the file that a line marker of a preprocessor names, `# 1 "file"` or cl's `#line 1 "file"`.
+function markedFile(line String) returns Option with String
+	if not line.startsWith("# ") and not line.startsWith("#line ") then return Option.none
+	let parts = line.split("\"")
+	let named = try parts.get(1) otherwise return Option.none
+	return Option.some(named.replace("\\\\", with: "\\"))
+end 'markedFile'
+
+// addFile adds a file that is not there yet and is none that the compiler makes up, `<built-in>`.
+function addFile(mutates files StringArray, file String)
+	if not file.startsWith("<") and not files.contains(file) then files.push(file.clone())
+end 'addFile'
+
+// commandLine starts the name that gcc and clang give the words of their command line, which they print past their own macros.
+let commandLine = "\"<command"
+
+// sectionsOf reads what a preprocessor printed for files one after the other, each with its mark. cl prints the macros of a file after its text,
+// and the others where they stand, those that the compiler defines itself before the mark: only what stands between the two marks is a
+// header's there, and what stands before the first mark is the compiler's own, up to the words of the command line.
+function sectionsOf(text String, compiler CompilerKind) returns SectionList
+	var sections = SectionList.create(0)
+	var section = Section.create(0)
+	var isMarked = false
+	var isOpen = compiler != CompilerKind.cl
+	var macros = StringArray.create(0)
+	for line in text.lines() 'lines'
+		if let marked = try line.cutPrefix(headerMark).clone() 'opened'
+			let number = match parsedCount(marked.trim().clone()) 'number'
+				some(n) gives n
+				none gives panic("macros: a mark with no number")
+			end 'number'
+			var left = exchange(section, value: Section.create(number))
+			left.takeMacros(macros)
+			if isMarked 'next'
+				sections.push(left)
+			end 'next' else 'first'
+				section.macros = left.macros.clone()
+			end 'first'
+			isMarked = true
+			isOpen = true
+			continue 'lines'
+		end 'opened'
+		if line.startsWith(endMark) 'ended'
+			section.isWhole = true
+			if compiler != CompilerKind.cl then isOpen = false
+		end 'ended'
+		// The next file starts, whose macros the compiler prints before its mark.
+		if line.startsWith("# ") and (line.contains(commandLine) or isMarked and line.contains("\"<built-in>\"")) then isOpen = false
+		if not isOpen then continue 'lines'
+		if isMarked and not section.isWhole then section.addLine(line)
+		if isMarked and section.isWhole and line.startsWith(defineDirective) then macros.push(line.clone())
+		if let definition = try line.cutPrefix(defineDirective).clone() 'defined'
+			let ending = nameEnd(definition)
+			section.macros.upsert(definition.sliceBytes(0, endPos: ending).clone(), value: definition.sliceBytes(ending, endPos: definition.byteLength()).trimEnd().clone())
+			continue 'lines'
+		end 'defined'
+		if let name = try line.cutPrefix(undefDirective).clone() 'undefined'
+			_ = section.macros.remove(name.trim().clone())
+			continue 'lines'
+		end 'undefined'
+		match markedFile(line) 'file'
+			some(file) then addFile(section.files, file: file)
+			none then break
+		end 'file'
+	end 'lines'
+	section.takeMacros(macros)
+	if isMarked then sections.push(section)
+	return sections
+end 'sectionsOf'
+
+// HeaderSet is a set of the headers of a table, the bit of each by its place in the table's first row.
+typealias HeaderSet = int(0 to u64.max)
+
+typealias SetPlace = int(0 to 63)
+
+function setOf(header Count) returns HeaderSet
+	let place = try header as SetPlace otherwise panic("macros: a header past its set")
+	return (1 as HeaderSet) shl place
+end 'setOf'
+
+// everyOf is the set of the first count of a list.
+function everyOf(count Count) returns HeaderSet
+	var set = 0 as HeaderSet
+	for at in 0 upto count 'places'
+		set = set or setOf(at)
+	end 'places'
+	return set
+end 'everyOf'
+
+function setText(set HeaderSet) returns String
+	return noSet if set == 0 else "{set:x}"
+end 'setText'
+
+// isOfFamily is whether name is one that pattern stands for, whose one `*` stands for any bytes.
+function isOfFamily(name String, pattern String) returns bool
+	let parts = pattern.split(familyMark)
+	let start = try parts.get(0) otherwise panic("macros: a pattern with no start")
+	let ending = try parts.get(1) otherwise panic("macros: a pattern with no `*`")
+	return name.byteLength() + 1 >= pattern.byteLength() and name.startsWith(start) and name.endsWith(ending)
+end 'isOfFamily'
+
+let familyMark = "*"
+
+// familyOf is the first of the patterns that stands for name.
+function familyOf(name String, families StringArray) returns Option with String
+	for pattern in families 'families'
+		if isOfFamily(name, pattern: pattern) then return Option.some(pattern.clone())
+	end 'families'
+	return Option.none
+end 'familyOf'
+
+// MacroFacts is what the runs say of one name.
+type MacroFacts
+	var some as HeaderSet
+	// plainly is the headers that define the name in one library for a program that defines nothing before them.
+	var plainly as HeaderSet
+	var undefinedBy as HeaderSet
+	// held is how many of the runs that the reader's language allows define the name in each header, and heldUsually how many of
+	// those that take nothing away.
+	var held as Counts
+	var heldUsually as Counts
+	// definition is what the first line that defines the name holds after it, and others what some other line does.
+	var definition as String
+	var others as StringArray
+	var isAlike as bool
+	var isFunction as bool
+	var isItself as bool
+	// libraries is the set of the libraries that define the name, by their places.
+	var libraries as HeaderSet
+
+	static function create(headers Count) returns Self
+		return Self{some: 0, plainly: 0, undefinedBy: 0, held: zeros(headers), heldUsually: zeros(headers), definition: "", others: StringArray.create(0), isAlike: true, isFunction: true, isItself: true, libraries: 0}
+	end 'create'
+
+	function add(mutates self, name String, header Count, value String, library Count, reach Reach, isPlain bool)
+		if libraries == 0 then definition = value.clone()
+		if definition != value and not others.contains(value) then others.push(value.clone())
+		isAlike = others.isEmpty()
+		isFunction = isFunction and value.startsWith("(")
+		isItself = isItself and isSameWord(name, value: value.trim())
+		some = some or setOf(header)
+		if isPlain then plainly = plainly or setOf(header)
+		libraries = libraries or setOf(library)
+		if reach != Reach.beyond then countOne(held, at: header)
+		if reach == Reach.usual then countOne(heldUsually, at: header)
+	end 'add'
+
+	// join adds the headers of another name of one family.
+	function join(mutates self, other MacroFacts)
+		some = some or other.some
+		plainly = plainly or other.plainly
+		undefinedBy = undefinedBy or other.undefinedBy
+	end 'join'
+
+	function kind() returns LibraryKind
+		if some == 0 then return LibraryKind.undefined
+		if isFunction then return LibraryKind.function
+		return LibraryKind.itself if isItself else LibraryKind.object
+	end 'kind'
+
+	// always is the set of the headers that define the name in every one of the runs that the reader's language allows, and usually of
+	// those that do in every one that takes nothing away.
+	function always(runs Count) returns HeaderSet
+		return fullOf(held, runs: runs)
+	end 'always'
+
+	function usually(runs Count) returns HeaderSet
+		return fullOf(heldUsually, runs: runs)
+	end 'usually'
+
+	// value is the number, the one name or the nothing that the name stands for wherever one of the libraries defines it.
+	function value(libraryCount Count) returns Option with String
+		let isEverywhere = libraries == everyOf(libraryCount)
+		let text = definition.trim().clone()
+		if not isEverywhere or not isAlike or self.kind() != LibraryKind.object or not isPlainValue(text) then return Option.none
+		return Option.some(text)
+	end 'value'
+end 'MacroFacts'
+
+typealias Counts = Array with Count
+
+function zeros(count Count) returns Counts
+	var counts = Counts.create(0)
+	for _ in 0 upto count 'counts'
+		counts.push(0)
+	end 'counts'
+	return counts
+end 'zeros'
+
+function countOne(mutates counts Counts, at Count)
+	try counts.set(at, value: next(try counts.get(at) otherwise panic("macros: a header with no count"))) otherwise panic("macros: a header past the counts")
+end 'countOne'
+
+// fullOf is the set of the headers whose count is that of every run.
+function fullOf(counts Counts, runs Count) returns HeaderSet
+	var set = 0 as HeaderSet
+	for (at, count) in counts.enumerated() 'headers'
+		if count == runs then set = set or setOf(at as Count)
+	end 'headers'
+	return set
+end 'fullOf'
+
+// next is the count after n.
+function next(n Count) returns Count
+	return try n + 1 otherwise panic("macros: more runs than a count holds")
+end 'next'
+
+typealias FactMap = Map with String, MacroFacts
+
+// keywords are those of C that a library's macro may stand for under the compilers' own spelling of them, `__inline`.
+let keywords = ["inline", "restrict"]
+
+let underscores = "__"
+
+// isSameWord is whether a macro stands for its own name, or for the keyword that its name is another spelling of.
+function isSameWord(name String, value String) returns bool
+	return value == name or keywords.contains(value) and name.replace(underscores, with: "") == value
+end 'isSameWord'
+
+// isPlainValue is whether text is nothing, or one number or name of C with a sign or parentheses around it.
+function isPlainValue(text String) returns bool
+	if text.isEmpty() then return true
+	var inner = text.clone()
+	if text.startsWith("(") and text.endsWith(")") then inner = text.sliceBytes(1, endPos: text.byteLength() - 1).clone()
+	if inner.startsWith("-") or inner.startsWith("+") then inner = inner.sliceBytes(1, endPos: inner.byteLength()).clone()
+	return not inner.isEmpty() and nameEnd(inner) == inner.byteLength()
+end 'isPlainValue'
+
+// isSameText is whether two definitions differ in no more than their spaces.
+function isSameText(a String, b String) returns bool
+	return a == b or a.replace(" ", with: "") == b.replace(" ", with: "")
+end 'isSameText'
+
+// ownSection is what a compiler defines itself, the first section of a run, and sectionFor what it printed for a header, after it.
+function ownSection(sections SectionList) returns borrowed Section
+	return try sections.get(0) otherwise panic("macros: a run with no section")
+end 'ownSection'
+
+function sectionFor(sections SectionList, header Count) returns borrowed Section
+	return try sections.get(next(header)) otherwise panic("macros: a header with no section")
+end 'sectionFor'
+
+// sectionNumbered is what a run printed for a header, or none where the header has an error that the preprocessor stops at: there is
+// no such program.
+function sectionNumbered(sections SectionList, header Count) returns Option with Section
+	for section in sections 'sections'
+		if section.number == next(header) and section.isWhole then return Option.some(section.clone())
+	end 'sections'
+	return Option.none
+end 'sectionNumbered'
+
+// changed are the names that a header's section defines otherwise than the compiler does itself, whose section is base.
+function changed(section Section, base Section) returns StringArray
+	var names = StringArray.create(0)
+	for (name, definition) in section.macros 'macros'
+		let own = try base.macros.get(name).clone() otherwise ""
+		if base.isDefined(name) and isSameText(own, b: definition) then continue 'macros'
+		names.push(name.clone())
+	end 'macros'
+	return names
+end 'changed'
+
+// directiveNames are the names that the directives of the kind asked for name in a header's text, whatever conditional they stand in.
+function directiveNames(text String, directive String) returns StringArray
+	var names = StringArray.create(0)
+	for line in text.lines() 'lines'
+		let hashed = try line.trim().cutPrefix("#") otherwise continue 'lines'
+		let rest = try hashed.trimStart().cutPrefix(directive) otherwise continue 'lines'
+		if rest.isEmpty() or isMacroByte(rest.byteAt(0)) then continue 'lines'
+		let operand = rest.trimStart()
+		let name = operand.sliceBytes(0, endPos: nameEnd(operand)).clone()
+		if not name.isEmpty() and not names.contains(name) then names.push(name)
+	end 'lines'
+	return names
+end 'directiveNames'
+
+// Asked is the names in the conditionals of a header's text: what a program defines before the header may change it by them. valued are
+// those whose value a condition takes, for which 0 is no less an answer than 1.
+type Asked
+	var names as StringArray
+	var valued as StringArray
+	// numbers are those of the conditions that take the value of each of valued.
+	var numbers as NameLists
+
+	static function create() returns Self
+		return Self{names: StringArray.create(0), valued: StringArray.create(0), numbers: NameLists.create()}
+	end 'create'
+
+	function addNumbers(mutates self, name String, found StringArray)
+		addAll(numbers, name: name, words: found)
+	end 'addNumbers'
+end 'Asked'
+
+// addSet adds headers to those of a name.
+function addSet(mutates sets SetMap, name String, set HeaderSet)
+	sets.upsert(name.clone(), value: (try sets.get(name) otherwise 0) or set)
+end 'addSet'
+
+// addAll adds words to those of a name that it does not have.
+function addAll(mutates lists NameLists, name String, words StringArray)
+	var held = try lists.get(name).clone() otherwise StringArray.create(0)
+	for word in words 'words'
+		if not held.contains(word) then held.push(word.clone())
+	end 'words'
+	lists.upsert(name.clone(), value: held)
+end 'addAll'
+
+let definedOperator = "defined"
+
+function askedIn(text String) returns Asked
+	var asked = Asked.create()
+	let joined = text.replace("\r", with: "").replace("\\\n", with: " ")
+	for line in joined.lines() 'lines'
+		let hashed = try line.trim().cutPrefix("#") otherwise continue 'lines'
+		let directive = hashed.trimStart()
+		if not directive.startsWith("if") and not directive.startsWith("elif") then continue 'lines'
+		let ending = nameEnd(directive)
+		let word = directive.sliceBytes(0, endPos: ending)
+		let takesValue = word == "if" or word == "elif"
+		var before = ""
+		let condition = directive.sliceBytes(ending, endPos: directive.byteLength()).clone()
+		let numbers = numbersIn(condition)
+		for name in wordsIn(condition) 'words'
+			if takesValue and before != definedOperator 'valued'
+				if not asked.valued.contains(name) then asked.valued.push(name.clone())
+				asked.addNumbers(name, found: numbers)
+			end 'valued'
+			if not asked.names.contains(name) then asked.names.push(name.clone())
+			before = name.clone()
+		end 'words'
+	end 'lines'
+	return asked
+end 'askedIn'
+
+let commentStart = "/*"
+
+let commentEnd = "*/"
+
+let lineComment = "//"
+
+// withoutComments is a text with its comments left out, but for the ends of their lines.
+function withoutComments(text String) returns String
+	var parts = StringArray.create(0)
+	for (at, piece) in text.split(commentStart).enumerated() 'pieces'
+		if at == 0 'first'
+			parts.push(piece.clone())
+			continue 'pieces'
+		end 'first'
+		var isEnded = false
+		for (after, rest) in piece.split(commentEnd).enumerated() 'rests'
+			if after == 0 'comment'
+				parts.push("\n".repeated(try piece.split("\n").count() - 1 otherwise 0))
+				continue 'rests'
+			end 'comment'
+			if isEnded then parts.push(commentEnd)
+			parts.push(rest.clone())
+			isEnded = true
+		end 'rests'
+	end 'pieces'
+	var lines = StringArray.create(0)
+	for line in parts.joined(separator: " ").lines() 'lines'
+		lines.push((try line.split(lineComment).get(0) otherwise panic("macros: a line with no part")).clone())
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'withoutComments'
+
+// wordsIn are the names in a line, without the numbers.
+function wordsIn(line String) returns StringArray
+	return tokensIn(line, isNumber: false)
+end 'wordsIn'
+
+function numbersIn(line String) returns StringArray
+	return tokensIn(line, isNumber: true)
+end 'numbersIn'
+
+// tokensIn are the names of a line, or its numbers.
+function tokensIn(line String, isNumber bool) returns StringArray
+	var words = StringArray.create(0)
+	var at = 0 as Count
+	while at < line.byteLength() 'bytes'
+		let ending = try at + nameEnd(line.sliceBytes(at, endPos: line.byteLength()).clone()) otherwise panic("macros: a name past its line")
+		if ending == at 'other'
+			at = at + 1
+			continue 'bytes'
+		end 'other'
+		let first = line.byteAt(at)
+		if (first >= '0' and first <= '9') == isNumber then words.push(line.sliceBytes(at, endPos: ending).clone())
+		at = ending
+	end 'bytes'
+	return words
+end 'tokensIn'
+
+// Loss is what the headers no longer define where the program defined a name before them: the sets of the headers that lack a name of
+// those that they always define, and of those that they usually do.
+type Loss
+	var always as HeaderSet
+	var usually as HeaderSet
+	// more is the headers that define something else for it.
+	var more as HeaderSet
+	// taken is the headers that lose or change a name for it which Maxon's keep as it was.
+	var taken as HeaderSet
+
+	static function make(always HeaderSet, usually HeaderSet, more HeaderSet, taken HeaderSet) returns Self
+		return Self{always: always, usually: usually, more: more, taken: taken}
+	end 'make'
+
+	function joined(other Loss) returns Loss
+		return Loss.make(always or other.always, usually: usually or other.usually, more: more or other.more, taken: taken or other.taken)
+	end 'joined'
+end 'Loss'
+
+typealias Losses = Map with String, Loss
+
+typealias SetMap = Map with String, HeaderSet
+
+typealias NameSet = Set with String
+
+typealias NameLists = Map with String, StringArray
+
+typealias UsedMap = Map with String, Used
+
+typealias SetList = Array with HeaderSet
+
+typealias FileLists = Array with StringArray
+
+// weightOfFile is more than the lines of any header, for each file that asks for a name and is read before.
+let weightOfFile = 1000000 as Count
+
+typealias AskedMap = Map with String, Asked
+
+// Change is the headers that say something else where a program changes a name after another gave it: those that it reaches the first time
+// that they are read, and those it reaches again.
+type Change
+	var fresh as HeaderSet
+	var again as HeaderSet
+
+	static function make(fresh HeaderSet, again HeaderSet) returns Self
+		return Self{fresh: fresh, again: again}
+	end 'make'
+end 'Change'
+
+typealias Changes = Map with String, Change
+
+// Narrowing is what a header lacks in a run whose defines take something away.
+type Narrowing
+	var defines as StringArray
+	var header as Count
+	var lost as StringArray
+
+	static function make(defines StringArray, header Count, consumes lost StringArray) returns Self
+		return Self{defines: defines.clone(), header: header, lost: lost}
+	end 'make'
+end 'Narrowing'
+
+typealias Narrowings = Array with Narrowing
+
+// nameOfDefine is the name of a define of the command line.
+function nameOfDefine(define String) returns String
+	return define.sliceBytes(0, endPos: nameEnd(define)).clone()
+end 'nameOfDefine'
+
+// lostFrom are the names that a header defines in the plain run and lacks in another.
+function lostFrom(plain Section, base Section, section Section) returns StringArray
+	var lost = StringArray.create(0)
+	for name in changed(plain, base: base) 'macros'
+		if not section.isDefined(name) then lost.push(name.clone())
+	end 'macros'
+	return lost
+end 'lostFrom'
+
+// unlike are the names that a header defines in the plain run and lacks, or defines otherwise, in another.
+function unlike(plain Section, base Section, section Section) returns StringArray
+	var names = StringArray.create(0)
+	for name in changed(plain, base: base) 'macros'
+		if not isKept(name, plain: plain, section: section) then names.push(name.clone())
+	end 'macros'
+	return names
+end 'unlike'
+
+// isKept is whether a name that is defined in plain is so in section, by the same text.
+function isKept(name String, plain Section, section Section) returns bool
+	let was = try plain.macros.get(name) otherwise return false
+	let stands = try section.macros.get(name) otherwise return false
+	return isSameText(was, b: stands)
+end 'isKept'
+
+// leadingTo are name and those of a list whose words come to it in the end.
+function leadingTo(name String, by NameLists) returns NameSet
+	var leading = NameSet.create()
+	leading.insert(name.clone())
+	var isMore = true
+	while isMore 'more'
+		isMore = false
+		for (other, words) in by 'names'
+			if leading.contains(other) then continue 'names'
+			for word in words 'words'
+				if not leading.contains(word) then continue 'words'
+				leading.insert(other.clone())
+				isMore = true
+				break 'words'
+			end 'words'
+		end 'names'
+	end 'more'
+	return leading
+end 'leadingTo'
+
+// isReadOnce is whether the first directive of a text is `#pragma once`, which nothing before it then leaves out.
+function isReadOnce(text String) returns bool
+	for line in withoutComments(text).lines() 'lines'
+		let directive = try line.trim().cutPrefix("#") otherwise continue 'lines'
+		return wordsIn(directive) == ["pragma", "once"]
+	end 'lines'
+	return false
+end 'isReadOnce'
+
+typealias HomeMap = Map with String, String
+
+let numberPastAll = "999999999"
+
+// leastPasted is the length from which the text before a `##` says which names it makes: a shorter one is a parameter's.
+let leastPasted = 5
+
+// pastedStarts are the names that stand before a `##` in a macro's text.
+function pastedStarts(text String) returns StringArray
+	let parts = text.split("##")
+	var starts = StringArray.create(0)
+	for (at, part) in parts.enumerated() 'parts'
+		if next(at as Count) == parts.count() then break 'parts'
+		let start = try wordsIn(part).last().clone() otherwise continue 'parts'
+		if part.trimEnd().endsWith(start) and start.byteLength() >= leastPasted then starts.push(start)
+	end 'parts'
+	return starts
+end 'pastedStarts'
+
+// Reading is what the runs of a system's libraries gave.
+type MacroReading
+	var headers as StringArray
+	var facts as FactMap
+	// runs is how many of them the reader's language allows, and usualRuns how many of those take nothing away.
+	var runs as Count
+	var usualRuns as Count
+	var undefines as NameLists
+	var conditions as AskedMap
+	// asked is the headers with a conditional that asks for each name, and losses what they lose where the program defines it.
+	var asked as SetMap
+	// valued is those of asked that have a condition which takes the value of each name.
+	var valued as SetMap
+	// ofCompiler is asked for the names that a library's compiler defines itself.
+	var ofCompiler as SetMap
+	var narrowings as Narrowings
+	// takings are what a library lacks or defines otherwise for each switch, until Maxon's headers are asked with the same.
+	var takings as Narrowings
+	var losses as Losses
+	var homes as HomeMap
+	// numbers are those that the conditions with a name hold, by the name.
+	var numbers as NameLists
+	// changes are the headers that each name of a library's own reaches where a program changes it after a header gave it.
+	var changes as Changes
+	// used is the headers whose types have each name in their text, alone those that have it on a line of its own among their functions, and
+	// speaking those that say something of a type where every header was read before.
+	var used as SetMap
+	var alone as SetMap
+	var speaking as HeaderSet
+	// usedInFile is what the text of each file uses, and filesOf the files that each header reads.
+	var usedInFile as UsedMap
+	var filesOf as NameLists
+	// onceOnly are the files that say to be read once, definers those that define each name, and filesOfLibrary those of each library, by
+	// its place.
+	var onceOnly as NameSet
+	var definers as NameLists
+	var filesOfLibrary as NameLists
+	// usedBy are the files whose types have each name in their text, aloneBy those of alone, and madeOf the names in the text that the libraries give each of them.
+	var usedBy as NameLists
+	var aloneBy as NameLists
+	var madeOf as NameLists
+	// types are the names in the types that Maxon's headers declare.
+	var types as NameSet
+	// leadsTo are the names in the text that the libraries give each name of a condition.
+	var leadsTo as NameLists
+	var families as StringArray
+	// unshown are the names that come from headers of which one version alone was measured: which programs define them is not told.
+	var unshown as NameSet
+
+	static function create(consumes headers StringArray, consumes families StringArray) returns Self
+		return Self{headers: headers, facts: FactMap.create(), runs: 0, usualRuns: 0, undefines: NameLists.create(), conditions: AskedMap.create(), asked: SetMap.create(), valued: SetMap.create(), numbers: NameLists.create(), changes: Changes.create(), used: SetMap.create(), alone: SetMap.create(), speaking: 0, usedInFile: UsedMap.create(), filesOf: NameLists.create(), onceOnly: NameSet.create(), definers: NameLists.create(), filesOfLibrary: NameLists.create(), usedBy: NameLists.create(), aloneBy: NameLists.create(), madeOf: NameLists.create(), types: NameSet.create(), leadsTo: NameLists.create(), families: families, unshown: NameSet.create(), ofCompiler: SetMap.create(), narrowings: Narrowings.create(0), takings: Narrowings.create(0), losses: Losses.create(), homes: HomeMap.create()}
+	end 'create'
+
+	// add takes one run of every header in: the sections of no header and then of each. isHere is whether the library's files are on this
+	// machine, and plain what the library gives where nothing is defined.
+	function add(mutates self, sections SectionList, plain SectionList, library Count, variant Variant, isHere bool) throws Failure
+		let reach = variant.reach
+		let isPlain = variant.defines.isEmpty() and reach != Reach.beyond
+		if reach != Reach.beyond then runs = next(runs)
+		if reach == Reach.usual then usualRuns = next(usualRuns)
+		for header in 0 upto headers.count() 'headers'
+			let section = sectionFor(sections, header: header)
+			self.addSection(section, own: ownSection(sections), header: header, library: library, reach: reach, isPlain: isPlain)
+			if hasMore(section, own: ownSection(sections), plain: sectionFor(plain, header: header)) then self.addLosses(variant.defines, loss: Loss.make(0, usually: 0, more: setOf(header), taken: 0))
+			if reach == Reach.narrowed then narrowings.push(Narrowing.make(variant.defines, header: header, lost: lostFrom(sectionFor(plain, header: header), base: ownSection(plain), section: section)))
+			if not isHere then continue 'headers'
+			for file in section.files 'files'
+				if not file.endsWith(headerSuffix) then continue 'files'
+				try self.addFileOf(header, file: file)
+				addAll(filesOfLibrary, name: "{library}", words: [file.clone()])
+			end 'files'
+		end 'headers'
+	end 'add'
+
+	// addLosses gives each of a run's defines what the run loses or adds.
+	function addLosses(mutates self, defines StringArray, loss Loss)
+		for define in defines 'defines'
+			self.addLoss(nameOfDefine(define), loss: loss)
+		end 'defines'
+	end 'addLosses'
+
+	// lossOf is what the lack of names in a header takes from it, once every run of a variant is in.
+	function lossOf(header Count, lost StringArray) returns Loss
+		var always = 0 as HeaderSet
+		var usually = 0 as HeaderSet
+		for name in lost 'lost'
+			let known = try facts.get(name) otherwise panic("macros: a name with no facts")
+			always = always or (known.always(runs) and setOf(header))
+			usually = usually or (known.usually(usualRuns) and setOf(header))
+		end 'lost'
+		return Loss.make(always, usually: usually, more: 0, taken: 0)
+	end 'lossOf'
+
+	function addNarrowings(mutates self)
+		for narrowing in narrowings.clone() 'narrowings'
+			let loss = self.lossOf(narrowing.header, lost: narrowing.lost)
+			self.addLosses(narrowing.defines, loss: loss)
+		end 'narrowings'
+	end 'addNarrowings'
+
+	function addLoss(mutates self, name String, loss Loss)
+		let held = try losses.get(name).clone() otherwise Loss.make(0, usually: 0, more: 0, taken: 0)
+		losses.upsert(name.clone(), value: held.joined(loss))
+	end 'addLoss'
+
+	function addSection(mutates self, section Section, own Section, header Count, library Count, reach Reach, isPlain bool)
+		for name in changed(section, base: own) 'macros'
+			self.know(name)
+			var known = (try facts.get(name) otherwise panic("macros: a name with no facts")).clone()
+			known.add(name, header: header, value: (try section.macros.get(name) otherwise panic("macros: a name with no definition")).clone(), library: library, reach: reach, isPlain: isPlain)
+			facts.upsert(name.clone(), value: known)
+		end 'macros'
+	end 'addSection'
+
+	function addFileOf(mutates self, header Count, file String) throws Failure
+		if not undefines.contains(file) 'unread'
+			let text = try readText(try absolute(file))
+			undefines.upsert(file.clone(), value: directiveNames(text, directive: "undef"))
+			conditions.upsert(file.clone(), value: askedIn(text))
+			usedInFile.upsert(file.clone(), value: usedIn(text))
+			if isReadOnce(text) then onceOnly.insert(file.clone())
+			for name in directiveNames(text, directive: "define") 'defined'
+				addAll(definers, name: name, words: [file.clone()])
+			end 'defined'
+		end 'unread'
+		for name in (try undefines.get(file) otherwise panic("macros: a file with no names")).clone() 'undefined'
+			self.know(name)
+			var known = (try facts.get(name) otherwise panic("macros: a name with no facts")).clone()
+			known.undefinedBy = known.undefinedBy or setOf(header)
+			facts.upsert(name.clone(), value: known)
+		end 'undefined'
+		let using = try usedInFile.get(file) otherwise panic("macros: a file with no names")
+		addAll(filesOf, name: try headers.get(header) otherwise panic("macros: a header past the list"), words: [file.clone()])
+		for name in using.alone 'alone'
+			addSet(alone, name: name, set: setOf(header))
+			addAll(aloneBy, name: name, words: [file.clone()])
+		end 'alone'
+		let found = (try conditions.get(file) otherwise panic("macros: a file with no names")).clone()
+		for name in found.names 'asked'
+			addSet(asked, name: name, set: setOf(header))
+		end 'asked'
+		for (name, numbersOf) in found.numbers 'numbers'
+			addAll(numbers, name: name, words: numbersOf)
+		end 'numbers'
+		for name in found.valued 'valued'
+			addSet(valued, name: name, set: setOf(header))
+		end 'valued'
+	end 'addFileOf'
+
+	// addPairs takes in what each header defines after another that neither defines alone: one may leave a name defined that asks for a
+	// part of a header which it has read before.
+	function addPairs(mutates self, sections SectionList, plain SectionList, after Count, library Count)
+		for header in 0 upto headers.count() 'headers'
+			var section = sectionFor(sections, header: header).clone()
+			for name in changed(section, base: ownSection(sections)) 'names'
+				if sectionFor(plain, header: header).isDefined(name) or sectionFor(plain, header: after).isDefined(name) then _ = section.macros.remove(name)
+			end 'names'
+			self.addSection(section, own: ownSection(sections), header: header, library: library, reach: Reach.beyond, isPlain: true)
+		end 'headers'
+	end 'addPairs'
+
+	// addSwitch takes in what the headers of a run define for a define of the program's: what is new, and what is lost of plain, the
+	// sections of the same library with nothing defined.
+	function addSwitch(mutates self, define String, sections SectionList, plain SectionList, asking HeaderSet, library Count)
+		let name = nameOfDefine(define)
+		for header in 0 upto headers.count() 'headers'
+			if (asking and setOf(header)) == 0 then continue 'headers'
+			let printed = sectionNumbered(sections, header: header)
+			if not printed.isSome() then continue 'headers'
+			var section = printed.unwrap()
+			self.addLoss(name, loss: self.lossOf(header, lost: lostFrom(sectionFor(plain, header: header), base: ownSection(plain), section: section)))
+			let others = unlike(sectionFor(plain, header: header), base: ownSection(plain), section: section)
+			if not others.isEmpty() then takings.push(Narrowing.make([define.clone()], header: header, lost: others))
+			_ = section.macros.remove(name)
+			if isIdentity(name) then continue 'headers'
+			if hasMore(section, own: ownSection(plain), plain: sectionFor(plain, header: header)) then self.addLoss(name, loss: Loss.make(0, usually: 0, more: setOf(header), taken: 0))
+			self.addSection(section, own: ownSection(plain), header: header, library: library, reach: Reach.beyond, isPlain: false)
+		end 'headers'
+	end 'addSwitch'
+
+	// addTaken takes in the one of takings whose names Maxon's header keeps: own is what it gives for the define, and ownPlain for none.
+	function addTaken(mutates self, taking Narrowing, own Section, ownPlain Section)
+		for define in taking.defines 'defines'
+			let name = nameOfDefine(define)
+			for other in taking.lost 'lost'
+				if other == name or not isKept(other, plain: ownPlain, section: own) then continue 'lost'
+				self.addLoss(name, loss: Loss.make(0, usually: 0, more: 0, taken: setOf(taking.header)))
+				break 'lost'
+			end 'lost'
+		end 'defines'
+	end 'addTaken'
+
+	function addChange(mutates self, name String, fresh HeaderSet, again HeaderSet)
+		let held = try changes.get(name).clone() otherwise Change.make(0, again: 0)
+		changes.upsert(name.clone(), value: Change.make(held.fresh or fresh, again: held.again or again))
+	end 'addChange'
+
+	// spreadAsked gives what a condition asks for by its value to the names in the text of that, whose own then changes the condition too,
+	// and to those that `##` may make there.
+	function spreadAsked(mutates self)
+		valued = self.spread(valued.clone(), isAsked: true)
+		for (name, asking) in valued 'valued'
+			addSet(asked, name: name, set: asking)
+		end 'valued'
+	end 'spreadAsked'
+
+	// spread is a map with the headers of each name given to the macros in its definitions too, and to those in theirs, noting which names
+	// lead to which. isAsked goes no further than a name of a family, whose value no answer rests on.
+	function spread(mutates self, consumes from SetMap, isAsked bool) returns SetMap
+		var reached = from
+		var left = StringArray.create(0)
+		for (name, _) in reached 'from'
+			left.push(name.clone())
+		end 'from'
+		left.sort()
+		while left.count() > 0 'left'
+			let name = left.pop()
+			if not facts.contains(name) or (isAsked and familyOf(name, families: families).isSome()) then continue 'left'
+			let asking = try reached.get(name) otherwise panic("macros: a name that no header reaches")
+			for word in self.wordsOf(name) 'words'
+				let held = try reached.get(word) otherwise 0
+				if isAsked 'asked'
+					addAll(leadsTo, name: name, words: [word.clone()])
+				end 'asked' else 'used'
+					addAll(madeOf, name: name, words: [word.clone()])
+				end 'used'
+				if word == name or (held or asking) == held then continue 'words'
+				reached.upsert(word.clone(), value: held or asking)
+				left.push(word.clone())
+			end 'words'
+		end 'left'
+		return reached
+	end 'spread'
+
+	// withinOf are name and the macros that its definitions come to.
+	function withinOf(name String) returns StringArray
+		var within = [name.clone()]
+		var at = 0 as Count
+		while at < within.count() 'names'
+			let next = within.get(at).clone()
+			at = at + 1
+			if not facts.contains(next) then continue 'names'
+			for word in self.wordsOf(next) 'words'
+				if not within.contains(word) then within.push(word.clone())
+			end 'words'
+		end 'names'
+		return within
+	end 'withinOf'
+
+	// isLayout is whether a library defines name as what lays out a record or makes a type, by itself or by another macro.
+	function isLayout(name String) returns bool
+		for word in self.withinOf(name) 'names'
+			let known = try facts.get(word) otherwise continue 'names'
+			if laysOut(known.definition) then return true
+			for text in known.others 'others'
+				if laysOut(text) then return true
+			end 'others'
+		end 'names'
+		return false
+	end 'isLayout'
+
+	// wordsOf are the macros of the libraries in what they define name as.
+	function wordsOf(name String) returns StringArray
+		let known = try facts.get(name) otherwise panic("macros: a name with no facts")
+		var texts = known.others.clone()
+		texts.push(known.definition.clone())
+		var words = StringArray.create(0)
+		for text in texts 'texts'
+			for word in wordsIn(text) 'words'
+				if facts.contains(word) and not words.contains(word) then words.push(word.clone())
+			end 'words'
+			for start in pastedStarts(text) 'starts'
+				for (other, _) in facts 'facts'
+					if other.startsWith(start) and not words.contains(other) then words.push(other.clone())
+				end 'facts'
+			end 'starts'
+		end 'texts'
+		words.sort()
+		return words
+	end 'wordsOf'
+
+	// valuesOf are the numbers that a name is defined as: one, and where a condition takes its value none, one past every version and those
+	// of the conditions that ask for it.
+	function valuesOf(name String) returns StringArray
+		var values = ["1"]
+		if not valued.contains(name) then return values
+		values.push("0")
+		values.push(numberPastAll.clone())
+		for number in try numbers.get(name).clone() otherwise StringArray.create(0) 'numbers'
+			if not values.contains(number) then values.push(number.clone())
+		end 'numbers'
+		return values
+	end 'valuesOf'
+
+	// changesOf are the texts that change a name, each another way: none, the numbers that decide a condition and those that the conditions
+	// hold.
+	function changesOf(name String, plain SectionList) returns StringArray
+		let gone = "{undefDirective}{name}\n"
+		var texts = [gone.clone()]
+		let given = givingIn(plain, name: name).unwrap()
+		if given.startsWith("(") then return texts
+		texts.push("{gone}{defineDirective}{name}\n")
+		if not valued.contains(name) then return texts
+		for value in self.valuesOf(name) 'values'
+			texts.push("{gone}{defineDirective}{name} {value}\n")
+		end 'values'
+		return texts
+	end 'changesOf'
+
+	// askingFiles are the files with a conditional that a change of name may change.
+	function askingFiles(name String) returns NameSet
+		var files = NameSet.create()
+		let leading = leadingTo(name, by: leadsTo)
+		for (file, found) in conditions 'files'
+			for asker in found.names 'names'
+				if not leading.contains(asker) then continue 'names'
+				files.insert(file.clone())
+				break 'names'
+			end 'names'
+		end 'files'
+		return files
+	end 'askingFiles'
+
+	// givingFor is, by the place of each header, the headers of asking that are to be read after that one has given name: for each the one
+	// that has read the fewest of the files that ask for the name in it, since a file that is read once asks no more, and of those the
+	// one with the shortest text.
+	function givingFor(name String, asking HeaderSet, plain SectionList) returns SetList
+		var given = SetList.create(0)
+		var files = FileLists.create(0)
+		let every = self.askingFiles(name)
+		for header in 0 upto headers.count() 'headers'
+			var of = StringArray.create(0)
+			for file in sectionFor(plain, header: header).files 'files'
+				if every.contains(file) then of.push(file.clone())
+			end 'files'
+			files.push(of)
+			given.push(0)
+		end 'headers'
+		for header in 0 upto headers.count() 'asking'
+			if (asking and setOf(header)) == 0 then continue 'asking'
+			var best = Option.none as Option with Count
+			var least = 0 as Count
+			for giving in 0 upto headers.count() 'givings'
+				if giving == header or not sectionFor(plain, header: giving).isDefined(name) then continue 'givings'
+				let held = try files.get(giving) otherwise panic("macros: a header with no files")
+				var weight = sectionFor(plain, header: giving).lines.count()
+				for file in try files.get(header) otherwise panic("macros: a header with no files") 'files'
+					if held.contains(file) then weight = try weight + weightOfFile otherwise panic("macros: more files than a header has")
+				end 'files'
+				if best.isSome() and weight >= least then continue 'givings'
+				best = Option.some(giving)
+				least = weight
+			end 'givings'
+			match best 'best'
+				some(giving) then try given.set(giving, value: (try given.get(giving) otherwise 0) or setOf(header)) otherwise panic("macros: a header past the list")
+				none then break 'best'
+			end 'best'
+		end 'asking'
+		return given
+	end 'givingFor'
+
+	// askingFor is the headers whose text a change of name may change, by itself or with that of another.
+	function askingFor(name String) returns HeaderSet
+		return (try asked.get(name) otherwise 0) or (try used.get(name) otherwise 0)
+	end 'askingFor'
+
+	// readBefore are the files that a header which gave name has read and that none reads again: one that is read once, where no other
+	// file of its libraries defines the name.
+	function readBefore(name String) returns NameSet
+		var before = NameSet.create()
+		let defining = try definers.get(name).clone() otherwise return before
+		for file in defining 'files'
+			if not onceOnly.contains(file) then continue 'files'
+			for (_, files) in filesOfLibrary 'libraries'
+				if not files.contains(file) then continue 'libraries'
+				for other in defining 'others'
+					if other != file and files.contains(other) then continue 'files'
+				end 'others'
+			end 'libraries'
+			before.insert(file.clone())
+		end 'files'
+		return before
+	end 'readBefore'
+
+	// stillAsking is the headers of askingFor with a file that a change of name may change once one of the library's has given it.
+	function stillAsking(name String) returns HeaderSet
+		let before = self.readBefore(name)
+		if before.count() == 0 then return self.askingFor(name)
+		var files = self.askingFiles(name)
+		for word in leadingTo(name, by: madeOf) 'words'
+			for file in try usedBy.get(word).clone() otherwise StringArray.create(0) 'using'
+				files.insert(file.clone())
+			end 'using'
+			if not aloneBy.contains(word) or not self.isLayout(word) then continue 'words'
+			for file in try aloneBy.get(word).clone() otherwise StringArray.create(0) 'alone'
+				files.insert(file.clone())
+			end 'alone'
+		end 'words'
+		var asking = 0 as HeaderSet
+		for (at, header) in headers.enumerated() 'headers'
+			for file in try filesOf.get(header) otherwise StringArray.create(0) 'files'
+				if files.contains(file) and not before.contains(file) then asking = asking or setOf(at as Count)
+			end 'files'
+		end 'headers'
+		return asking
+	end 'stillAsking'
+
+	// isChangeable is whether a program can change what the library's headers made of name for a header that asks for it.
+	function isChangeable(name String) returns bool
+		let known = try facts.get(name) otherwise return false
+		return (known.some or known.undefinedBy) != 0 and self.askingFor(name) != 0 and isSwitch(name) and not ofCompiler.contains(name)
+	end 'isChangeable'
+
+	// addUses gives each of the libraries' macros the headers whose types have its name in their text, by itself or in that of another macro:
+	// another definition of it makes that text another, and one that takes it away does. A macro that stands alone counts where it lays out
+	// what follows.
+	function addUses(mutates self)
+		for (name, headersOf) in alone 'alone'
+			if self.isLayout(name) then addSet(used, name: name, set: headersOf)
+		end 'alone'
+		for (at, header) in headers.enumerated() 'headers'
+			let files = try filesOf.get(header).clone() otherwise StringArray.create(0)
+			var statements = Statements.create(0)
+			for file in files 'files'
+				statements.append(self.typesOf(file).clone())
+			end 'files'
+			var texts = NameSet.create()
+			for statement in reaching(statements, types: types) 'statements'
+				texts.insert(statement.text.clone())
+			end 'statements'
+			for file in files 'uses'
+				for statement in self.typesOf(file).clone() 'statements'
+					if not texts.contains(statement.text) then continue 'statements'
+					for name in statement.words 'words'
+						addSet(used, name: name, set: setOf(at as Count))
+						addAll(usedBy, name: name, words: [file.clone()])
+					end 'words'
+				end 'statements'
+			end 'uses'
+		end 'headers'
+		used = self.spread(used.clone(), isAsked: false)
+		var names = StringArray.create(0)
+		for (name, known) in facts 'facts'
+			if known.some != 0 and used.contains(name) and isSwitch(name) and not ofCompiler.contains(name) then names.push(name.clone())
+		end 'facts'
+		for name in names 'names'
+			let using = (try used.get(name) otherwise panic("macros: a name that no text has")) and self.stillAsking(name)
+			self.addChange(name, fresh: using, again: using and speaking)
+		end 'names'
+	end 'addUses'
+
+	function typesOf(file String) returns borrowed Statements
+		return (try usedInFile.get(file) otherwise panic("macros: a file with no names")).types
+	end 'typesOf'
+
+	// addTypes takes in the types that Maxon's headers declare.
+	function addTypes(mutates self, sections SectionList)
+		for section in sections 'headers'
+			for name in typeNames(textOf(section)) 'names'
+				types.insert(name.clone())
+			end 'names'
+		end 'headers'
+	end 'addTypes'
+
+	// addSpeaking takes in which headers say something in a run that had read every header before.
+	function addSpeaking(mutates self, sections SectionList)
+		for header in 0 upto headers.count() 'headers'
+			if not reaching(typeStatements(textOf(sectionFor(sections, header: header))), types: types).isEmpty() then speaking = speaking or setOf(header)
+		end 'headers'
+	end 'addSpeaking'
+
+	// refuseUnchanged gives every header that asks for a name to one which no library defines in a program that defines nothing: no run
+	// changed it.
+	function refuseUnchanged(mutates self)
+		var names = StringArray.create(0)
+		for (name, known) in facts 'facts'
+			if (known.some or known.undefinedBy) != 0 and known.plainly == 0 and asked.contains(name) and isSwitch(name) and not ofCompiler.contains(name) then names.push(name.clone())
+		end 'facts'
+		for name in names 'names'
+			let asking = try asked.get(name) otherwise panic("macros: a name that no header asks for")
+			self.addChange(name, fresh: asking, again: asking)
+		end 'names'
+	end 'refuseUnchanged'
+
+	function know(mutates self, name String)
+		if not facts.contains(name) then facts.upsert(name.clone(), value: MacroFacts.create(headers.count()))
+	end 'know'
+
+	// askedNames are the names of a kind that no header defines by it, in order: the switches, those that a program may change or the
+	// compiler's own.
+	function askedNames(kind LibraryKind) returns StringArray
+		var names = StringArray.create(0)
+		if kind == LibraryKind.compiler 'compilers'
+			for (name, _) in ofCompiler 'names'
+				names.push(name.clone())
+			end 'names'
+		end 'compilers' else if kind == LibraryKind.changed 'changes'
+			for (name, _) in facts 'names'
+				if self.isChangeable(name) then names.push(name.clone())
+			end 'names'
+		end 'changes' else 'switches'
+			for (name, loss) in losses 'losses'
+				if (loss.usually or loss.more or loss.taken) != 0 then names.push(name.clone())
+			end 'losses'
+		end 'switches'
+		names.sort()
+		return names
+	end 'askedNames'
+
+	// askedHead is what the row of one of askedNames starts with.
+	function askedHead(kind LibraryKind, name String) returns String
+		if kind == LibraryKind.compiler 'compilers'
+			let asking = try ofCompiler.get(name) otherwise panic("macros: a name of the compiler that no header asks for")
+			return "{kind.name}\t{noSet}\t{noSet}\t{noSet}\t{setText(asking)}\t{noSet}\t{noHome}"
+		end 'compilers'
+		if kind == LibraryKind.changed 'changes'
+			let change = try changes.get(name).clone() otherwise Change.make(0, again: 0)
+			let asking = self.stillAsking(name) or change.fresh or change.again
+			return "{kind.name}\t{setText(asking)}\t{setText(self.askingFor(name) and not asking)}\t{setText(change.fresh)}\t{setText(change.again)}\t{noSet}\t{noHome}"
+		end 'changes'
+		let loss = try losses.get(name) otherwise panic("macros: a switch with no loss")
+		return "{kind.name}\t{setText(loss.always)}\t{setText(loss.usually)}\t{setText(loss.taken)}\t{setText(loss.more)}\t{noSet}\t{try homes.get(name).clone() otherwise noHome.clone()}"
+	end 'askedHead'
+
+	// rows are the rows of the table: names of one kind, of the same headers and at home in one file share one. A name of a family that is
+	// at home somewhere has a row of its own beside the family's, as sure of nothing.
+	function rows(libraryCount Count) returns StringArray
+		var names = StringArray.create(0)
+		for (name, _) in facts 'facts'
+			names.push(name.clone())
+		end 'facts'
+		names.sort()
+		var heads = StringArray.create(0)
+		var grouped = NameLists.create()
+		var ofFamily = FactMap.create()
+		var familyHomes = NameLists.create()
+		for name in names 'names'
+			let known = try facts.get(name) otherwise panic("macros: a name with no facts")
+			let home = try homes.get(name).clone() otherwise noHome.clone()
+			let family = familyOf(name, families: families)
+			let isShown = not family.isSome() and not unshown.contains(name)
+			if family.isSome() 'family'
+				let pattern = family.unwrap()
+				var joined = try ofFamily.get(pattern).clone() otherwise MacroFacts.create(headers.count())
+				joined.join(known)
+				ofFamily.upsert(pattern.clone(), value: joined)
+				addAll(familyHomes, name: pattern, words: [home.clone()])
+				if home == noHome then continue 'names'
+			end 'family'
+			let sure = "{setText(known.always(runs))}\t{setText(known.usually(usualRuns))}" if isShown else "{noSet}\t{noSet}"
+			let head = "{known.kind().name}\t{sure}\t{setText(known.plainly)}\t{setText(known.some)}\t{setText(known.undefinedBy)}\t{home}"
+			let shown = match known.value(libraryCount) 'value'
+				some(value) gives "{name}={value}" if isShown else name.clone()
+				none gives name.clone()
+			end 'value'
+			addMember(grouped, heads: heads, head: head, member: shown)
+		end 'names'
+		for pattern in families 'families'
+			let known = try ofFamily.get(pattern) otherwise continue 'families'
+			let homesOfAll = try familyHomes.get(pattern) otherwise panic("macros: a family with no home")
+			let home = try homesOfAll.get(0).clone() otherwise panic("macros: a family with no home")
+			addMember(grouped, heads: heads, head: "{LibraryKind.family.name}\t{noSet}\t{noSet}\t{setText(known.plainly)}\t{setText(known.some)}\t{setText(known.undefinedBy)}\t{home if homesOfAll.count() == 1 else noHome}", member: pattern)
+		end 'families'
+		for kind in [LibraryKind.switch, LibraryKind.changed, LibraryKind.compiler] 'asked'
+			for name in self.askedNames(kind) 'names'
+				addMember(grouped, heads: heads, head: self.askedHead(kind, name: name), member: name)
+			end 'names'
+		end 'asked'
+		heads.sort()
+		var rows = StringArray.create(0)
+		for head in heads 'heads'
+			rows.push("{head}\t{(try grouped.get(head) otherwise panic("macros: a row with no names")).joined(separator: " ")}")
+		end 'heads'
+		return rows
+	end 'rows'
+end 'MacroReading'
+
+// hasMore is whether a header defines something in a run that it does not in the plain one.
+function hasMore(section Section, own Section, plain Section) returns bool
+	for name in changed(section, base: own) 'macros'
+		if not plain.isDefined(name) then return true
+	end 'macros'
+	return false
+end 'hasMore'
+
+// addMember puts a name into the row that starts with head.
+function addMember(mutates grouped NameLists, mutates heads StringArray, head String, member String)
+	var members = try grouped.get(head).clone() otherwise StringArray.create(0)
+	if members.isEmpty() then heads.push(head.clone())
+	members.push(member.clone())
+	grouped.upsert(head.clone(), value: members)
+end 'addMember'
+
+// homesOf are the names that the headers of one name alone define, of those that are not the C library's, each with that name: one that
+// Maxon does not bring, and that a program may read itself.
+function homesOf(others FilePathArray, libraries FilePathArray, brought StringArray) returns HomeMap throws Failure
+	var homes = HomeMap.create()
+	for file in others 'others'
+		let isBrought = brought.contains(file.filename())
+		for name in directiveNames(try readText(file), directive: "define") 'names'
+			let held = try homes.get(name).clone() otherwise file.filename()
+			homes.upsert(name.clone(), value: noHome.clone() if held != file.filename() or isBrought else held)
+		end 'names'
+	end 'others'
+	for directory in libraries 'libraries'
+		for file in try headersIn(directory) 'files'
+			for name in directiveNames(try readText(file), directive: "define") 'names'
+				_ = homes.remove(name)
+			end 'names'
+		end 'files'
+	end 'libraries'
+	return homes
+end 'homesOf'
+
+// namesOnlyIn are the names that others define and no file of libraries does.
+function namesOnlyIn(others FilePathArray, libraries FilePathArray) returns NameSet throws Failure
+	var names = NameSet.create()
+	for file in others 'others'
+		for name in directiveNames(try readText(file), directive: "define") 'names'
+			names.insert(name.clone())
+		end 'names'
+	end 'others'
+	for directory in libraries 'libraries'
+		for file in try headersIn(directory) 'files'
+			for name in directiveNames(try readText(file), directive: "define") 'names'
+				_ = names.remove(name)
+			end 'names'
+		end 'files'
+	end 'libraries'
+	return names
+end 'namesOnlyIn'
+
+function headersIn(directory FilePath) returns FilePathArray throws Failure
+	return try Directory.list(directory, endingIn: headerSuffix) otherwise throw fail("cannot list {directory.path}")
+end 'headersIn'
+
+// includeLine is the line that reads a header, or nothing for none.
+function includeLine(header String) returns String
+	return "" if header == "" else "#include <{header}>\n"
+end 'includeLine'
+
+// probeSource is the text of the file that reads a header, or none, between the marks, and another before them.
+function probeSource(number Count, header String, after String) returns String
+	return "{includeLine(after)}{headerMark} {number}\n{includeLine(header)}{endMark}\n"
+end 'probeSource'
+
+// noHeader is the number of no header, before the first.
+let noHeader = 0 as Count
+
+// probeName is the name of the file of a header by its number, read after another or none.
+function probeName(number Count, after Count) returns String
+	return "h{number}after{after}.c"
+end 'probeName'
+
+// preprocessWords are the words with which a compiler prints its macros and the headers' for a variant, before the files.
+function preprocessWords(compiler CompilerKind, own StringArray, variant Variant) returns StringArray
+	var words = match compiler 'compiler'
+		cl gives ["/nologo", "/Zc:preprocessor", "/w", "/PD", "/E"]
+		gcc or
+		clang gives ["-w", "-E", "-dD"]
+	end 'compiler'
+	words.append(own.clone())
+	words.append(variant.words.clone())
+	for define in variant.defines 'defines'
+		words.push("{"/D" if compiler == CompilerKind.cl else "-D"}{define}")
+	end 'defines'
+	return words
+end 'preprocessWords'
+
+// Asker runs the compilers over the files of a system's headers.
+type Asker
+	var flags as Flags
+	var directory as FilePath
+	var headers as StringArray
+
+	static function make(flags Flags, directory FilePath, headers StringArray) returns Self
+		return Self{flags: flags.clone(), directory: directory.clone(), headers: headers.clone()}
+	end 'make'
+
+	function writeSources() throws Failure
+		var befores = [""]
+		befores.append(headers.clone())
+		try writeText(directory.join(probeName(noHeader, after: noHeader)), text: probeSource(noHeader, header: "", after: ""))
+		for (after, before) in befores.enumerated() 'befores'
+			for (at, header) in headers.enumerated() 'headers'
+				try writeText(directory.join(probeName(next(at as Count), after: after as Count)), text: probeSource(next(at as Count), header: header, after: before))
+			end 'headers'
+		end 'befores'
+	end 'writeSources'
+
+	// sections are what a compiler prints for no header and then for each, read after another or none.
+	function sections(compiler CompilerKind, own StringArray, variant Variant, after Count) returns SectionList throws Failure
+		let every = everyOf(headers.count())
+		let launch = try self.launch(compiler, own: own, variant: variant, asking: every, after: after)
+		let sections = sectionsOf((try ran(launch)).stdout, compiler: compiler)
+		try requireEvery(sections, headers: headers.count(), command: launch.commandText())
+		return sections
+	end 'sections'
+
+	// launch is the run over no header and then those of a set, each after another or none.
+	// before are files that the compiler reads ahead of each, the headers by the names that a program asks for them by.
+	function launch(compiler CompilerKind, own StringArray, variant Variant, asking HeaderSet, after Count, before StringArray = StringArray.create(0)) returns Launch throws Failure
+		let command = try compilerCommand(flags, compiler: compiler, sources: directory, outputs: directory)
+		var words = preprocessWords(compiler, own: own, variant: variant)
+		for file in before 'before'
+			let path = command.sourcePath(directory.join(file)) if file.startsWith(changePrefix) else file.clone()
+			if compiler == CompilerKind.cl 'cl'
+				words.push("/FI{path}")
+			end 'cl' else 'include'
+				words.push("-include")
+				words.push(path)
+			end 'include'
+		end 'before'
+		words.push(command.sourcePath(directory.join(probeName(noHeader, after: noHeader))))
+		for at in 0 upto headers.count() 'files'
+			if (asking and setOf(at)) != 0 then words.push(command.sourcePath(directory.join(probeName(next(at), after: after))))
+		end 'files'
+		var launch = command.launch(words, directory: directory)
+		launch.standardOutput = OutputDestination.collect(wholeStream)
+		return launch
+	end 'launch'
+
+	function versionOf(compiler CompilerKind) returns String throws Failure
+		let command = try compilerCommand(flags, compiler: compiler, sources: directory, outputs: directory)
+		return match versionLine(compiler, output: try ran(command.launch(versionWords(compiler), directory: directory))) 'version'
+			some(line) gives line.clone()
+			none throws fail("{compiler.rawValue} names no version")
+		end 'version'
+	end 'versionOf'
+end 'Asker'
+
+// requireEvery refuses what a compiler printed unless it holds the text of no header and that of each to its end.
+function requireEvery(sections SectionList, headers Count, command String) throws Failure
+	if sections.count() != next(headers) then throw fail("{command}: {sections.count()} of {next(headers)} files are printed")
+	for section in sections 'whole'
+		if not section.isWhole then throw fail("{command}: file {section.number} is not printed to its end")
+	end 'whole'
+end 'requireEvery'
+
+// SwitchReport is what the run of a switch gave.
+union SwitchReport
+	failed(why String)
+	// refused is an error of a header that cl ends at, for a name that a variant gives its true values.
+	refused
+	done(define String, asking HeaderSet, sections SectionList)
+end 'SwitchReport'
+
+// errorDirective is what the compilers print of an `#error` that ends a header.
+let errorDirective = "#error"
+
+// Lacking is what the lack of a header's text says of the header.
+enum Lacking
+	nothing
+	// refused is an `#error` of a header: a compiler gives such a program no answer.
+	refused
+	// failed is another error of the compiler: with what it lacked, the header may say anything.
+	failed
+	// unexplained is an end that no error names.
+	unexplained
+end 'Lacking'
+
+let errorMarks = [": error: ", "fatal error", ": error C"]
+
+// lackingOf is why a run printed no whole text for a header of a set.
+function lackingOf(errors String, sections SectionList, asking HeaderSet) returns Lacking
+	var isLacking = false
+	for header in 0 upto mostHeaders 'headers'
+		isLacking = isLacking or ((asking and setOf(header)) != 0 and not sectionNumbered(sections, header: header).isSome())
+	end 'headers'
+	if not isLacking then return Lacking.nothing
+	var told = 0 as Count
+	var refusals = 0 as Count
+	for line in errors.lines() 'lines'
+		if isErrorLine(line) then told = next(told)
+		if line.contains(errorDirective) then refusals = next(refusals)
+	end 'lines'
+	if refusals == 0 and told == 0 then return Lacking.unexplained
+	return Lacking.refused if refusals >= told else Lacking.failed
+end 'lackingOf'
+
+function isErrorLine(line String) returns bool
+	for mark in errorMarks 'marks'
+		if line.contains(mark) then return true
+	end 'marks'
+	return false
+end 'isErrorLine'
+
+function switchRun(consumes launch Launch, consumes define String, asking HeaderSet, compiler CompilerKind, isVariant bool) returns SwitchReport
+	let printed = try endedOutput(launch) otherwise (error) 'failed'
+		return SwitchReport.failed(error.text())
+	end 'failed'
+	if isVariant and compiler == CompilerKind.cl and not printed.succeeded() then return SwitchReport.refused
+	var sections = sectionsOf(printed.stdout, compiler: compiler)
+	match lackingOf(printed.stderr, sections: sections, asking: asking) 'lacking'
+		nothing or
+		refused then break 'lacking'
+		failed then addEmpty(sections, asking: asking)
+		unexplained then return SwitchReport.failed(unexplainedText(launch, printed: printed))
+	end 'lacking'
+	return SwitchReport.done(define, asking: asking, sections: sections)
+end 'switchRun'
+
+// addEmpty adds a text with no macro for each header of asking that has none.
+function addEmpty(mutates sections SectionList, asking HeaderSet)
+	for header in 0 upto mostHeaders 'headers'
+		if (asking and setOf(header)) == 0 or sectionNumbered(sections, header: header).isSome() then continue 'headers'
+		var empty = Section.create(next(header))
+		empty.isWhole = true
+		sections.push(empty)
+	end 'headers'
+end 'addEmpty'
+
+function unexplainedText(launch Launch, printed MxCollectedOutput) returns String
+	return "{launch.commandText()}: a header is not printed to its end: {endingOf(printed.status)}\n{printed.stderr}"
+end 'unexplainedText'
+
+typealias SwitchRuns = Array with Promise with SwitchReport
+
+// switchWorkers is how many preprocessors run at a time for the switches, a few thousand short runs for each library.
+let switchWorkers = 16 as Count
+
+// isSwitch is whether a program can define a name that a header asks for, where it is none of the compiler's own: not an operator of a
+// condition.
+function isSwitch(name String) returns bool
+	return name != definedOperator and name != "__cplusplus" and not name.startsWith("__has_")
+end 'isSwitch'
+
+// identities are the names by which other compilers and processors are told, which no program defines, as those of cl that start with
+// clIdentityPrefix.
+let identities = ["__aarch64__", "__arm__", "__i386__", "__x86_64__", "__MVS__"]
+
+let clIdentityPrefix = "_M_"
+
+function isIdentity(name String) returns bool
+	return identities.contains(name) or name.startsWith(clIdentityPrefix)
+end 'isIdentity'
+
+// isSet is whether one of the variants defines name.
+function isSet(name String, variants Variants) returns bool
+	for variant in variants 'variants'
+		for define in variant.defines 'defines'
+			if define == name or define.startsWith("{name}=") then return true
+		end 'defines'
+	end 'variants'
+	return false
+end 'isSet'
+
+// broughtWords make clang read Maxon's headers as the reader does, with the predefined macros of the target alone.
+function broughtWords(directory FilePath, machine String) returns StringArray
+	return ["-undef", "-nostdinc", "-isystem", directory.join(broughtDirectory).path.clone(), "-include", directory.join(predefinedDirectory).join("{machine}.txt").path.clone()]
+end 'broughtWords'
+
+// extras are the macros that Maxon's headers define and the library's of the same names do not, each with its header.
+function extras(brought SectionList, library SectionList, headers StringArray) returns StringArray
+	var found = StringArray.create(0)
+	for (at, header) in headers.enumerated() 'headers'
+		for name in changed(sectionFor(brought, header: at as Count), base: ownSection(brought)) 'macros'
+			if not name.startsWith(ownMacroPrefix) and not sectionFor(library, header: at as Count).isDefined(name) then found.push("{name} of <{header}>")
+		end 'macros'
+	end 'headers'
+	found.sort()
+	return found
+end 'extras'
+
+function systemsOf(flags Flags) returns MacroSystems throws Failure
+	var chosen = MacroSystems.create(0)
+	for word in flags.all(systemFlag) 'words'
+		chosen.push(try MacroSystem.fromRawValue(word) otherwise throw refuse("there is no system {word}"))
+	end 'words'
+	if chosen.isEmpty() then return MacroSystem.allCases
+	return chosen
+end 'systemsOf'
+
+// macrosTable is the text of a system's table.
+function macrosTable(system MacroSystem, comments StringArray, reading MacroReading, names StringArray, libraryCount Count) returns String
+	var lines = ["# The macros that the C libraries of {system.rawValue} define in the headers that Maxon brings in their place, beyond the compiler's own: written", "# by `probes macros --{writeFlag}`, which asks each library below with each set of words. The sets are of the headers, by the bit of each in", "# the first row: always those that define a name in every run but the ones marked beyond, usually in every one marked usual, plainly in", "# one without a -D, some in any, and undef those that hold an #undef of it. A switch is a name that changes a header where the program", "# defines it before: always and usually are then the headers that lose a name of theirs, plainly those that lose or change one that", "# Maxon's keep as it was, and some those that define more. A changed name is one of the library's that a program changes after a header", "# gave it: always are the headers that ask for it in a condition or in a type, usually those that do in no file but one that the giving", "# header had read and that is read once, plainly those that then define another macro or type where they are read first, and some those", "# that do where they are read again.", "# A compiler name is one that the compiler defines itself, and some the headers that ask for it. A family is a pattern of the names that grow", "# with the versions, which have no row of their own, by the headers that define one. home is", "# the compiler's one header that defines a name of no header of the C library's own. A name has its value where every library gives it", "# that one number, that one name, or nothing. measured names the libraries."]
+	lines.append(comments.clone())
+	lines.push("# kind\talways\tusually\tplainly\tsome\tundef\thome\tnames")
+	lines.push("headers\t{reading.headers.joined(separator: " ")}")
+	lines.push("measured\t{measuredText(names)}")
+	lines.append(reading.rows(libraryCount))
+	return "{lines.joined(separator: "\n")}\n"
+end 'macrosTable'
+
+type MacroAsking implements Probing
+	var systems as MacroSystems
+	var flags as Flags
+	var root as FilePath
+	var directory as FilePath
+	var write as bool
+
+	static function make(consumes systems MacroSystems, consumes flags Flags, consumes root FilePath, write bool) returns Self
+		return Self{systems: systems, flags: flags, root: root.clone(), directory: root.join(cheaderDirectory), write: write}
+	end 'make'
+
+	function required(flag String) returns FilePath throws Failure
+		return match flags.given(flag) 'flag'
+			some(file) gives (try absolute(file)).normalize()
+			none gives panic("macros: a flag that no system needs")
+		end 'flag'
+	end 'required'
+
+	function probe(mutates self, mutates work Work) throws Failure
+		let rows = try readText(directory.join(broughtHeadersTable))
+		for system in systems 'systems'
+			let headers = broughtHeaders(rows, isPosix: system != MacroSystem.windows)
+			if headers.isEmpty() or headers.count() > mostHeaders then throw fail("{broughtHeadersTable} names {headers.count()} headers of the C library")
+			let asker = Asker.make(flags, directory: work.directory, headers: headers)
+			try asker.writeSources()
+			let found = try self.read(system, asker: asker, report: work.report)
+			let table = directory.join(predefinedDirectory).join(system.tableName())
+			if write 'writes'
+				try writeText(table, text: found)
+				work.report.pass("{system.rawValue}: {table.path} is written")
+				continue 'systems'
+			end 'writes'
+			match firstDifference(try readText(table), found: found) 'difference'
+				some(difference) then work.report.fail("{system.rawValue}: {difference}")
+				none then work.report.pass("{system.rawValue}: the libraries define what {system.tableName()} says")
+			end 'difference'
+		end 'systems'
+	end 'probe'
+
+	// read asks every library of the system with every variant, holds Maxon's headers to them, and gives the table.
+	function read(system MacroSystem, asker Asker, mutates report Report) returns String throws Failure
+		var reading = MacroReading.create(asker.headers.clone(), families: system.families())
+		var base = FilePath.empty()
+		var libraries = Libraries.create(0)
+		if system == MacroSystem.windows 'windows'
+			base = compilerDirectory(try self.required(clFlag))
+			libraries = try windowsLibraries(flags, own: base)
+			var folders = FilePathArray.create(0)
+			var others = try headersIn(base)
+			for word in flags.all(ucrtFlag) 'folders'
+				for name in familyHeaders 'family'
+					others.push((try absolute(word)).join("..").join(sharedDirectory).join(name).normalize())
+				end 'family'
+				folders.push((try absolute(word)).normalize())
+				folders.push((try absolute(word)).join("sys").normalize())
+			end 'folders'
+			reading.homes = try homesOf(others, libraries: folders, brought: asker.headers)
+			reading.unshown = try namesOnlyIn(others, libraries: folders)
+		end 'windows' else 'folders'
+			base = try self.required(librariesFlag)
+			libraries = try librariesOf(try readText(root.join(librariesTable)), system: system, base: base)
+			if system == MacroSystem.linux then libraries.push(Library.make(gccLibrary.clone(), machine: "x64-linux", compiler: CompilerKind.gcc, words: StringArray.create(0)))
+		end 'folders'
+		var names = StringArray.create(0)
+		var comments = StringArray.create(0)
+		var ofMaxon = SectionLists.create()
+		// plains is what each library gives with no word, the first variant.
+		var plains = SectionTable.create(0)
+		for (at, library) in libraries.enumerated() 'libraries'
+			var isHeld = true
+			let isHere = library.compiler != CompilerKind.gcc or flags.has(gccFlag)
+			for (number, variant) in system.variants().enumerated() 'variants'
+				let sections = try asker.sections(library.compiler, own: library.words, variant: variant, after: noHeader)
+				if number == 0 then plains.push(sections.clone())
+				try reading.add(sections, plain: try plains.get(at) otherwise panic("macros: a library with no plain run"), library: at as Count, variant: variant, isHere: isHere)
+				if variant.reach == Reach.beyond then continue 'variants'
+				let asked = "{library.machine} {variant.defines.joined(separator: " ")}"
+				if not ofMaxon.contains(asked) 'unasked'
+					let same = Variant.make(variant.reach, defines: variant.defines.clone(), words: [readLanguage.clone()])
+					let given = try asker.sections(CompilerKind.clang, own: broughtWords(directory, machine: library.machine), variant: same, after: noHeader)
+					reading.addTypes(given)
+					ofMaxon.upsert(asked.clone(), value: given)
+				end 'unasked'
+				let more = extras(try ofMaxon.get(asked) otherwise panic("macros: Maxon's headers were not asked"), library: sections, headers: asker.headers)
+				if more.isEmpty() then continue 'variants'
+				isHeld = false
+				report.fail("{library.name} ({library.machine}) with {variant.text()} does not define what Maxon's headers do: {more.joined(separator: ", ")}")
+			end 'variants'
+			if isHeld then report.pass("{library.name} ({library.machine}) defines every macro of Maxon's headers")
+			names.push("glibc {glibcVersion(glibcSection(try plains.get(at) otherwise panic("macros: a library with no plain run"), headers: asker.headers))}{nameSeparator} gcc's" if library.name == gccLibrary else library.name.clone())
+			let words = library.words.joined(separator: " ").replace(base.path, with: "<base>").replace("\\", with: "/")
+			comments.push("# {library.name}, {library.machine}: {try asker.versionOf(library.compiler)}: {words}")
+		end 'libraries'
+		reading.addNarrowings()
+		for (at, library) in libraries.enumerated() 'pairs'
+			let plain = try plains.get(at) otherwise panic("macros: a library with no plain run")
+			let variant = try system.variants().get(0).clone() otherwise panic("macros: a system with no variant")
+			for after in 0 upto asker.headers.count() 'befores'
+				reading.addPairs(try asker.sections(library.compiler, own: library.words, variant: variant, after: next(after)), plain: plain, after: after, library: at as Count)
+			end 'befores'
+		end 'pairs'
+		for (at, library) in libraries.enumerated() 'switches'
+			try self.askSwitches(library, number: at as Count, variants: system.variants(), plain: try plains.get(at) otherwise panic("macros: a library with no plain run"), asker: asker, reading: reading)
+		end 'switches'
+		reading.spreadAsked()
+		for (at, library) in libraries.enumerated() 'changes'
+			try self.askChanges(library, plain: try plains.get(at) otherwise panic("macros: a library with no plain run"), asker: asker, reading: reading)
+		end 'changes'
+		reading.refuseUnchanged()
+		reading.addUses()
+		for variant in system.variants() 'words'
+			comments.push("# with {variant.text()} ({variant.reach.rawValue})")
+		end 'words'
+		comments.push("# and, with the first of those, each header after each other")
+		comments.push("# and, with the first of those, each name that a conditional of the headers asks for, defined as 1, and as 0 where one takes its value (beyond)")
+		comments.push("# and, with the first of those, each of the names that the headers define themselves and ask for, changed after another header and after all")
+		if system == MacroSystem.windows then names.push("MSVC {base.join("..").normalize().filename()}")
+		return macrosTable(system, comments: comments, reading: reading, names: names, libraryCount: libraries.count())
+	end 'read'
+
+	// askChanges asks a library with each name changed that its headers define and ask for, after another header has given it and after all of
+	// them have, for the headers that no library has shown yet to say something else.
+	function askChanges(library Library, plain SectionList, asker Asker, mutates reading MacroReading) throws Failure
+		var names = StringArray.create(0)
+		for (name, _) in reading.asked 'asked'
+			if isSwitch(name) and givingIn(plain, name: name).isSome() then names.push(name.clone())
+		end 'asked'
+		names.sort()
+		var befores = SectionLists.create()
+		let everyHeader = asker.headers.clone()
+		let variant = Variant.make(Reach.usual, defines: StringArray.create(0), words: [readLanguageOfCl.clone() if library.compiler == CompilerKind.cl else readLanguage.clone()])
+		let afterEvery = sectionsOf((try ran(try asker.launch(library.compiler, own: library.words, variant: variant, asking: everyOf(everyHeader.count()), after: noHeader, before: everyHeader))).stdout, compiler: library.compiler)
+		reading.addSpeaking(afterEvery)
+		befores.upsert(everyHeader.joined(separator: " "), value: afterEvery)
+		var turn = 0 as Count
+		var isLeft = true
+		while isLeft 'turns'
+			isLeft = false
+			var pending = ChangeRuns.create(0)
+			for name in names 'names'
+				let change = try reading.changesOf(name, plain: plain).get(turn).clone() otherwise continue 'names'
+				isLeft = true
+				let known = try reading.changes.get(name).clone() otherwise Change.make(0, again: 0)
+				let asked = try reading.asked.get(name) otherwise panic("macros: a name that no header asks for")
+				let file = "{changePrefix}{turn}{name}{headerSuffix}"
+				try writeText(asker.directory.join(file), text: change)
+				var askings = ChangeAskings.create(0)
+				for (giving, firsts) in reading.givingFor(name, asking: asked and not known.fresh, plain: plain).enumerated() 'givings'
+					if firsts == 0 then continue 'givings'
+					let header = try asker.headers.get(giving as Count) otherwise panic("macros: a header past the list")
+					askings.push(ChangeAsking.make([header.clone()], asking: firsts, isAgain: false))
+				end 'givings'
+				askings.push(ChangeAsking.make(asker.headers.clone(), asking: asked and not known.again, isAgain: true))
+				for one in askings 'askings'
+					if one.asking == 0 then continue 'askings'
+					let key = one.before.joined(separator: " ")
+					if not befores.contains(key) then befores.upsert(key.clone(), value: sectionsOf((try ran(try asker.launch(library.compiler, own: library.words, variant: variant, asking: everyOf(asker.headers.count()), after: noHeader, before: one.before))).stdout, compiler: library.compiler))
+					var changed = one.before.clone()
+					changed.push(file.clone())
+					let launch = try asker.launch(library.compiler, own: library.words, variant: variant, asking: one.asking, after: noHeader, before: changed)
+					pending.push(async changeRun(launch, name: name.clone(), asking: one.asking, isAgain: one.isAgain, compiler: library.compiler, types: reading.types.clone(), same: (try befores.get(key) otherwise panic("macros: a run with none to hold it to")).clone()))
+					if pending.count() == switchWorkers then try finishChanges(pending, reading: reading)
+				end 'askings'
+			end 'names'
+			try finishChanges(pending, reading: reading)
+			turn = next(turn)
+		end 'turns'
+	end 'askChanges'
+
+	// askSwitches asks a library with each name defined that its headers ask for, but those of its compiler's own, which it notes. cl lets
+	// no program change its own.
+	function askSwitches(library Library, number Count, variants Variants, plain SectionList, asker Asker, mutates reading MacroReading) throws Failure
+		let variant = try variants.get(0) otherwise panic("macros: a system with no variant")
+		var names = StringArray.create(0)
+		for (name, _) in reading.asked 'asked'
+			let isCompilers = ownSection(plain).isDefined(name)
+			if isCompilers and library.compiler != CompilerKind.cl then addSet(reading.ofCompiler, name: name, set: try reading.asked.get(name) otherwise 0)
+			if isSwitch(name) and not isCompilers then names.push(name.clone())
+		end 'asked'
+		names.sort()
+		var pending = SwitchRuns.create(0)
+		for name in names 'names'
+			let asking = try reading.asked.get(name) otherwise panic("macros: a name that no header asks for")
+			for value in reading.valuesOf(name) 'values'
+				let launch = try asker.launch(library.compiler, own: library.words, variant: Variant.make(Reach.beyond, defines: ["{name}={value}"], words: variant.words.clone()), asking: asking, after: noHeader)
+				pending.push(async switchRun(launch, define: "{name}={value}", asking: asking, compiler: library.compiler, isVariant: isSet(name, variants: variants)))
+				if pending.count() == switchWorkers then try finishSwitches(pending, reading: reading, plain: plain, library: number)
+			end 'values'
+		end 'names'
+		try finishSwitches(pending, reading: reading, plain: plain, library: number)
+		try askMaxon(broughtWords(directory, machine: library.machine), variant: variant, asker: asker, reading: reading)
+	end 'askSwitches'
+end 'MacroAsking'
+
+// changePrefix starts the name of a file that changes one name.
+let changePrefix = "change-"
+
+// gccLibrary stands for the library of the gcc that the command line names, whose version its own macros say.
+let gccLibrary = "gcc"
+
+// glibcSection is what a run printed for the first header that names glibc's version.
+function glibcSection(sections SectionList, headers StringArray) returns borrowed Section
+	for header in 0 upto headers.count() 'headers'
+		if not glibcVersion(sectionFor(sections, header: header)).isEmpty() then return sectionFor(sections, header: header)
+	end 'headers'
+	panic("macros: gcc's library is no glibc")
+end 'glibcSection'
+
+// ChangeAsking is the headers asked after some others and a change, for the first time or again.
+type ChangeAsking
+	var before as StringArray
+	var asking as HeaderSet
+	var isAgain as bool
+
+	static function make(consumes before StringArray, asking HeaderSet, isAgain bool) returns Self
+		return Self{before: before, asking: asking, isAgain: isAgain}
+	end 'make'
+end 'ChangeAsking'
+
+typealias ChangeAskings = Array with ChangeAsking
+
+// ChangeReport is the headers that said something else after a change of a name.
+union ChangeReport
+	failed(why String)
+	done(name String, reached HeaderSet, isAgain bool)
+end 'ChangeReport'
+
+typealias ChangeRuns = Array with Promise with ChangeReport
+
+// changeRun is the headers of asking that do not print what they do in same, the run without the change: one that is not printed to its end is
+// changed too.
+function changeRun(consumes launch Launch, consumes name String, asking HeaderSet, isAgain bool, compiler CompilerKind, consumes types NameSet, consumes same SectionList) returns ChangeReport
+	let printed = try endedOutput(launch) otherwise (error) 'failed'
+		return ChangeReport.failed(error.text())
+	end 'failed'
+	let sections = sectionsOf(printed.stdout, compiler: compiler)
+	if lackingOf(printed.stderr, sections: sections, asking: asking) == Lacking.unexplained then return ChangeReport.failed(unexplainedText(launch, printed: printed))
+	var reached = 0 as HeaderSet
+	for header in 0 upto mostHeaders 'headers'
+		if (asking and setOf(header)) == 0 then continue 'headers'
+		let isSame = match sectionNumbered(sections, header: header) 'section'
+			some(section) gives saysTheSame(sectionFor(same, header: header), b: section, name: name, types: types)
+			none gives false
+		end 'section'
+		if not isSame then reached = reached or setOf(header)
+	end 'headers'
+	return ChangeReport.done(name, reached: reached, isAgain: isAgain)
+end 'changeRun'
+
+function finishChanges(mutates pending ChangeRuns, mutates reading MacroReading) throws Failure
+	while pending.count() > 0 'runs'
+		let run = pending.pop()
+		let report = await run
+		match consumes report 'report'
+			failed(why) then throw fail(why)
+			done(name, reached, isAgain) then reading.addChange(name, fresh: 0 if isAgain else reached, again: reached if isAgain else 0)
+		end 'report'
+	end 'runs'
+end 'finishChanges'
+
+// givingIn is what the first of the headers that define name by themselves makes of it, but for a name of the compiler's own.
+function givingIn(plain SectionList, name String) returns Option with String
+	if ownSection(plain).isDefined(name) then return Option.none
+	for section in plain 'headers'
+		if let value = try section.macros.get(name).clone() 'given'
+			return Option.some(value)
+		end 'given'
+	end 'headers'
+	return Option.none
+end 'givingIn'
+
+// isOfMaxon is whether a taking has a name that Maxon's header defines, beside those of its defines.
+function isOfMaxon(taking Narrowing, ownPlain Section) returns bool
+	var given = StringArray.create(0)
+	for define in taking.defines 'defines'
+		given.push(nameOfDefine(define))
+	end 'defines'
+	for other in taking.lost 'lost'
+		if ownPlain.isDefined(other) and not given.contains(other) then return true
+	end 'lost'
+	return false
+end 'isOfMaxon'
+
+// askMaxon asks Maxon's headers with each define for which the library's lost or changed a name of theirs.
+function askMaxon(own StringArray, variant Variant, asker Asker, mutates reading MacroReading) throws Failure
+	let plain = try asker.sections(CompilerKind.clang, own: own, variant: Variant.make(Reach.usual, defines: StringArray.create(0), words: [readLanguage.clone()]), after: noHeader)
+	var given = SectionLists.create()
+	for taking in exchange(reading.takings, value: Narrowings.create(0)) 'takings'
+		if not isOfMaxon(taking, ownPlain: sectionFor(plain, header: taking.header)) then continue 'takings'
+		let key = taking.defines.joined(separator: " ")
+		if not given.contains(key) 'unasked'
+			let launch = try asker.launch(CompilerKind.clang, own: own, variant: Variant.make(variant.reach, defines: taking.defines.clone(), words: [readLanguage.clone()]), asking: everyOf(asker.headers.count()), after: noHeader)
+			let printed = try endedOutput(launch)
+			let sections = sectionsOf(printed.stdout, compiler: CompilerKind.clang)
+			let lacking = lackingOf(printed.stderr, sections: sections, asking: everyOf(asker.headers.count()))
+			if lacking == Lacking.failed or lacking == Lacking.unexplained then throw fail(unexplainedText(launch, printed: printed))
+			given.upsert(key.clone(), value: sections)
+		end 'unasked'
+		match sectionNumbered(try given.get(key) otherwise panic("macros: Maxon's headers were not asked"), header: taking.header) 'header'
+			some(section) then reading.addTaken(taking, own: section, ownPlain: sectionFor(plain, header: taking.header))
+			none then break
+		end 'header'
+	end 'takings'
+end 'askMaxon'
+
+function finishSwitches(mutates pending SwitchRuns, mutates reading MacroReading, plain SectionList, library Count) throws Failure
+	while pending.count() > 0 'runs'
+		let run = pending.pop()
+		let report = await run
+		match consumes report 'report'
+			failed(why) then throw fail(why)
+			refused then break 'report'
+			done(define, asking, sections) then reading.addSwitch(define, sections: sections, plain: plain, asking: asking, library: library)
+		end 'report'
+	end 'runs'
+end 'finishSwitches'
+
+function macrosCommand(words StringArray) returns ExitCode throws Failure
+	let flags = try parseFlags(words, switches: [writeFlag])
+	try flags.requireOnly([rootFlag, clFlag, gccFlag, gccImageFlag, clangFlag, librariesFlag, ucrtFlag, systemFlag, writeFlag])
+	try flags.requireNoArguments()
+	let systems = try systemsOf(flags)
+	for system in systems 'systems'
+		for flag in system.needs() 'needs'
+			if not flags.has(flag) then throw refuse("the macros of {system.rawValue} need --{flag}=")
+		end 'needs'
+		if system == MacroSystem.linux and not flags.has(gccFlag) and not flags.has(gccImageFlag) then throw refuse("the macros of {system.rawValue} need --{gccFlag}= or --{gccImageFlag}=")
+	end 'systems'
+	let root = try absolute(flags.value(rootFlag, fallback: defaultRoot))
+	var asking = MacroAsking.make(systems, flags: flags.clone(), root: root, write: flags.has(writeFlag))
+	return try probed(asking)
+end 'macrosCommand'

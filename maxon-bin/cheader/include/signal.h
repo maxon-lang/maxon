@@ -1,9 +1,6 @@
 #pragma once
-
+#include <__maxon/features.h>
 #include <__maxon/vcruntime.h>
-#if defined(__linux__) && defined(__aarch64__)
-#include <__maxon/null.h>
-#endif
 
 typedef int sig_atomic_t;
 
@@ -36,7 +33,6 @@ typedef __maxon_unknown sigset_t;
 #define SIGALRM 14
 #define SIGTTIN 21
 #define SIGTTOU 22
-#define SIGWINCH 28
 #if defined(__APPLE__)
 #define SIGBUS 10
 #define SIGSTOP 17
@@ -45,13 +41,26 @@ typedef __maxon_unknown sigset_t;
 #define SIGCHLD 20
 #define SIGUSR1 30
 #define SIGUSR2 31
+#if !defined(__maxon_narrowed)
+#define SIGWINCH 28
+#endif
 #else
 #define SIGBUS 7
 #define SIGUSR1 10
 #define SIGUSR2 12
+#define SIGSTKFLT 16
 #define SIGCHLD 17
 #define SIGCONT 18
 #define SIGSTOP 19
 #define SIGTSTP 20
+#define SIGURG 23
+#define SIGXCPU 24
+#define SIGXFSZ 25
+#define SIGVTALRM 26
+#define SIGPROF 27
+#define SIGWINCH 28
+#define SIGPOLL 29
+#define SIGPWR 30
+#define SIGSYS 31
 #endif
 #endif

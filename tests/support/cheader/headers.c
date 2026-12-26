@@ -135,11 +135,11 @@ TYPE(int64_t, long);
 TYPE(uint64_t, unsigned long);
 TYPE(int_least64_t, long);
 TYPE(uint_least64_t, unsigned long);
-TYPE(int_fast16_t, long);
-TYPE(int_fast32_t, long);
+EXISTS(int_fast16_t);
+EXISTS(int_fast32_t);
 TYPE(int_fast64_t, long);
-TYPE(uint_fast16_t, unsigned long);
-TYPE(uint_fast32_t, unsigned long);
+EXISTS(uint_fast16_t);
+EXISTS(uint_fast32_t);
 TYPE(uint_fast64_t, unsigned long);
 TYPE(intptr_t, long);
 TYPE(uintptr_t, unsigned long);
@@ -188,13 +188,6 @@ EQUAL(UINT_FAST16_MAX, 65535);
 EQUAL(INT_FAST32_MIN, -2147483647 - 1);
 VALUE(INT_FAST32_MAX, 2147483647);
 VALUE(UINT_FAST32_MAX, 4294967295U);
-#else
-VALUE(INT_FAST16_MIN, -9223372036854775807L - 1);
-VALUE(INT_FAST16_MAX, 9223372036854775807L);
-VALUE(UINT_FAST16_MAX, 18446744073709551615UL);
-VALUE(INT_FAST32_MIN, -9223372036854775807L - 1);
-VALUE(INT_FAST32_MAX, 9223372036854775807L);
-VALUE(UINT_FAST32_MAX, 18446744073709551615UL);
 #endif
 VALUE(INT_FAST64_MIN, (int_fast64_t)(-9223372036854775807LL - 1));
 VALUE(INT_FAST64_MAX, (int_fast64_t)9223372036854775807LL);
@@ -228,7 +221,6 @@ VALUE(WCHAR_MAX, 4294967295U);
 VALUE(WCHAR_MIN, -2147483647 - 1);
 VALUE(WCHAR_MAX, 2147483647);
 #endif
-VALUE(WINT_MIN, 0U);
 VALUE(WINT_MAX, 4294967295U);
 #endif
 VALUE(INT8_C(5), 5);
@@ -283,7 +275,7 @@ VALUE(ULONG_MAX, 18446744073709551615UL);
 VALUE(SSIZE_MAX, 9223372036854775807L);
 EQUAL(NAME_MAX, 255);
 APPLE(EQUAL(MB_LEN_MAX, 6); EQUAL(PATH_MAX, 1024); EQUAL(PIPE_BUF, 512);)
-LINUX(EQUAL(MB_LEN_MAX, 16); EQUAL(PATH_MAX, 4096); EQUAL(PIPE_BUF, 4096);)
+LINUX(EQUAL(PATH_MAX, 4096); EQUAL(PIPE_BUF, 4096);)
 #endif
 
 /* float */
@@ -382,7 +374,7 @@ EQUAL(_IOLBF, 1);
 EQUAL(_IONBF, 2);
 EQUAL(RAND_MAX, 2147483647);
 APPLE(EQUAL(BUFSIZ, 1024); EQUAL(FOPEN_MAX, 20); EQUAL(FILENAME_MAX, 1024); EQUAL(L_tmpnam, 1024); EQUAL(TMP_MAX, 308915776);)
-LINUX(EQUAL(BUFSIZ, 8192); EQUAL(FOPEN_MAX, 16); EQUAL(FILENAME_MAX, 4096); EQUAL(L_tmpnam, 20); EQUAL(TMP_MAX, 238328);)
+LINUX(EQUAL(FILENAME_MAX, 4096); EQUAL(L_tmpnam, 20);)
 #endif
 EQUAL(EXIT_SUCCESS, 0);
 EQUAL(EXIT_FAILURE, 1);
@@ -434,7 +426,9 @@ SIZE(struct timespec, 16);
 MEMBER(struct timespec, tv_sec, time_t);
 MEMBER(struct timespec, tv_nsec, long);
 EQUAL(TIME_UTC, 1);
+#if !defined(__APPLE__)
 _Static_assert(sizeof(CLOCKS_PER_SEC) == sizeof(clock_t), "CLOCKS_PER_SEC");
+#endif
 
 /* wchar, wctype */
 WINDOWS(TYPE(wint_t, unsigned short);)
@@ -478,6 +472,8 @@ APPLE(EQUAL(SIGBUS, 10); EQUAL(SIGSTOP, 17); EQUAL(SIGTSTP, 18); EQUAL(SIGCONT, 
       EQUAL(SIGUSR2, 31);)
 LINUX(EQUAL(SIGBUS, 7); EQUAL(SIGUSR1, 10); EQUAL(SIGUSR2, 12); EQUAL(SIGCHLD, 17); EQUAL(SIGCONT, 18); EQUAL(SIGSTOP, 19);
       EQUAL(SIGTSTP, 20);)
+LINUX(EQUAL(SIGPOLL, 29); EQUAL(SIGPROF, 27); EQUAL(SIGPWR, 30); EQUAL(SIGSTKFLT, 16); EQUAL(SIGSYS, 31);
+      EQUAL(SIGURG, 23); EQUAL(SIGVTALRM, 26); EQUAL(SIGXCPU, 24); EQUAL(SIGXFSZ, 25);)
 #endif
 EXISTS(jmp_buf);
 
@@ -555,8 +551,7 @@ EQUAL(O_EXCL, 1024);
 EQUAL(O_TEXT, 16384);
 EQUAL(O_BINARY, 32768);
 #else
-EQUAL(O_ACCMODE, 3);
-APPLE(EQUAL(O_NONBLOCK, 4); EQUAL(O_APPEND, 8); EQUAL(O_SYNC, 128); EQUAL(O_NOFOLLOW, 256); EQUAL(O_CREAT, 512);
+APPLE(EQUAL(O_ACCMODE, 3); EQUAL(O_NONBLOCK, 4); EQUAL(O_APPEND, 8); EQUAL(O_SYNC, 128); EQUAL(O_NOFOLLOW, 256); EQUAL(O_CREAT, 512);
       EQUAL(O_TRUNC, 1024); EQUAL(O_EXCL, 2048); EQUAL(O_NOCTTY, 131072); EQUAL(O_DIRECTORY, 1048576);
       EQUAL(O_CLOEXEC, 16777216);)
 LINUX(EQUAL(O_CREAT, 64); EQUAL(O_EXCL, 128); EQUAL(O_NOCTTY, 256); EQUAL(O_TRUNC, 512); EQUAL(O_APPEND, 1024);
@@ -567,6 +562,10 @@ EQUAL(O_DIRECTORY, 65536);
 EQUAL(O_NOFOLLOW, 131072);
 #endif
 #endif
+
+/* math */
+LINUX(EQUAL(FP_INFINITE, 1); EQUAL(FP_NAN, 0); EQUAL(FP_NORMAL, 4); EQUAL(FP_SUBNORMAL, 3); EQUAL(FP_ZERO, 2);
+      EQUAL(MATH_ERREXCEPT, 2); EQUAL(MATH_ERRNO, 1);)
 
 /* errno */
 #include "errno_values.h"
@@ -610,6 +609,7 @@ _Static_assert(offsetof(struct tm, tm_min) == 4, "offsetof");
 #endif
 #define MAXIMAL(macro, conversion) _Static_assert(__builtin_strcmp(macro, MAXIMAL_MODIFIER conversion) == 0, "format " #macro)
 
+#if !defined(__linux__)
 PRINT(PRId8, int8_t, "d");
 PRINT(PRIi8, int8_t, "i");
 PRINT(PRIo8, uint8_t, "o");
@@ -622,6 +622,7 @@ PRINT(PRIo16, uint16_t, "o");
 PRINT(PRIu16, uint16_t, "u");
 PRINT(PRIx16, uint16_t, "x");
 PRINT(PRIX16, uint16_t, "X");
+#endif
 PRINT(PRId32, int32_t, "d");
 PRINT(PRIi32, int32_t, "i");
 PRINT(PRIo32, uint32_t, "o");
@@ -634,6 +635,7 @@ PRINT(PRIo64, uint64_t, "o");
 PRINT(PRIu64, uint64_t, "u");
 PRINT(PRIx64, uint64_t, "x");
 PRINT(PRIX64, uint64_t, "X");
+#if !defined(__linux__)
 PRINT(PRIdLEAST8, int_least8_t, "d");
 PRINT(PRIiLEAST8, int_least8_t, "i");
 PRINT(PRIoLEAST8, uint_least8_t, "o");
@@ -646,6 +648,7 @@ PRINT(PRIoLEAST16, uint_least16_t, "o");
 PRINT(PRIuLEAST16, uint_least16_t, "u");
 PRINT(PRIxLEAST16, uint_least16_t, "x");
 PRINT(PRIXLEAST16, uint_least16_t, "X");
+#endif
 PRINT(PRIdLEAST32, int_least32_t, "d");
 PRINT(PRIiLEAST32, int_least32_t, "i");
 PRINT(PRIoLEAST32, uint_least32_t, "o");
@@ -658,12 +661,15 @@ PRINT(PRIoLEAST64, uint_least64_t, "o");
 PRINT(PRIuLEAST64, uint_least64_t, "u");
 PRINT(PRIxLEAST64, uint_least64_t, "x");
 PRINT(PRIXLEAST64, uint_least64_t, "X");
+#if !defined(__linux__)
 PRINT(PRIdFAST8, int_fast8_t, "d");
 PRINT(PRIiFAST8, int_fast8_t, "i");
 PRINT(PRIoFAST8, uint_fast8_t, "o");
 PRINT(PRIuFAST8, uint_fast8_t, "u");
 PRINT(PRIxFAST8, uint_fast8_t, "x");
 PRINT(PRIXFAST8, uint_fast8_t, "X");
+#endif
+#if !defined(__linux__)
 PRINT(PRIdFAST16, int_fast16_t, "d");
 PRINT(PRIiFAST16, int_fast16_t, "i");
 PRINT(PRIoFAST16, uint_fast16_t, "o");
@@ -676,6 +682,7 @@ PRINT(PRIoFAST32, uint_fast32_t, "o");
 PRINT(PRIuFAST32, uint_fast32_t, "u");
 PRINT(PRIxFAST32, uint_fast32_t, "x");
 PRINT(PRIXFAST32, uint_fast32_t, "X");
+#endif
 PRINT(PRIdFAST64, int_fast64_t, "d");
 PRINT(PRIiFAST64, int_fast64_t, "i");
 PRINT(PRIoFAST64, uint_fast64_t, "o");
@@ -739,6 +746,7 @@ SCAN(SCNiFAST8, int_fast8_t, "i");
 SCAN(SCNoFAST8, uint_fast8_t, "o");
 SCAN(SCNuFAST8, uint_fast8_t, "u");
 SCAN(SCNxFAST8, uint_fast8_t, "x");
+#if !defined(__linux__)
 SCAN(SCNdFAST16, int_fast16_t, "d");
 SCAN(SCNiFAST16, int_fast16_t, "i");
 SCAN(SCNoFAST16, uint_fast16_t, "o");
@@ -749,6 +757,7 @@ SCAN(SCNiFAST32, int_fast32_t, "i");
 SCAN(SCNoFAST32, uint_fast32_t, "o");
 SCAN(SCNuFAST32, uint_fast32_t, "u");
 SCAN(SCNxFAST32, uint_fast32_t, "x");
+#endif
 SCAN(SCNdFAST64, int_fast64_t, "d");
 SCAN(SCNiFAST64, int_fast64_t, "i");
 SCAN(SCNoFAST64, uint_fast64_t, "o");
@@ -778,6 +787,8 @@ EQUAL(__alignof_is_defined, 1);
 VALUE(_POSIX_THREADS, APPLE(200112L) LINUX(200809L));
 VALUE(_POSIX_THREAD_SAFE_FUNCTIONS, APPLE(200112L) LINUX(200809L));
 LINUX(VALUE(_XOPEN_UNIX, 1);)
+LINUX(VALUE(_POSIX_JOB_CONTROL, 1); VALUE(_POSIX_NO_TRUNC, 1); VALUE(_POSIX_REGEXP, 1); VALUE(_POSIX_SAVED_IDS, 1);
+      VALUE(_POSIX_SHELL, 1); VALUE(_XOPEN_ENH_I18N, 1);)
 #endif
 #if defined(__APPLE__) && (!defined(_STDIO_H_) || !defined(_STDLIB_H_) || !defined(stdin))
 #error a name of the C library is not defined

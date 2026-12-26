@@ -87,9 +87,12 @@ end 'a question about a given library has the answer that its headers give'
 
 test 'a name of the C library that a given library does not have is declared nowhere'
 	let text = "enum e \{ first = __GLIBC__ \};"
-	for (files, why) in [(withMain(text, others: glibcFiles), "'__GLIBC__' is declared nowhere before it"), (withMain(text, others: ["c/time.h", ""]), "'__GLIBC__' belongs to a C library that the reader does not have")] 'given'
+	let nowhere = "main.c:1:18: '__GLIBC__' is declared nowhere before it"
+	let ours = "main.c:2:18: the header asks for '__GLIBC__', which the C library's own <errno.h> may define, where the reader has Maxon's: give the directory of the library's headers with --include=, or its value there with --safeffi-define=__GLIBC__=<value>"
+	let afterErrno = "#include <errno.h>\n{text}"
+	for (files, why) in [(withMain(text, others: glibcFiles), nowhere.clone()), (withMain(text, others: ["c/time.h", ""]), nowhere), (withMain(afterErrno, others: ["c/time.h", ""]), ours)] 'given'
 		match HeaderDeclarations.of(readIn(CTarget.x64Linux, from: ["c"], files: files)).refusal 'refusal'
-			some(refusal) then Expect.equal(refusal.describe(), expected: "main.c:1:18: {why}")
+			some(refusal) then Expect.equal(refusal.describe(), expected: why)
 			none then panic("nothing ends the reading of {text}")
 		end 'refusal'
 	end 'given'
@@ -166,6 +169,23 @@ test 'a library asks stddef.h and stdarg.h for one name at a time'
 	expectIn(CTarget.arm64Macos, from: ["c"], files: withMain(theirs, others: ["c/crt_externs.h", ""]), gives: "{types} typedef __maxon_unknown max_align_t ; ( ( void * ) 0 ) __builtin_offsetof ( a , b )")
 	expectIn(CTarget.x64Windows, from: ast.StringList.create(0), files: ["main.c", "#define __need_NULL\n#include <stddef.h>\n#ifdef offsetof\nall\n#endif"], gives: "typedef unsigned long long size_t ; typedef long long ptrdiff_t ; typedef unsigned short wchar_t ; all")
 end 'a library asks stddef.h and stdarg.h for one name at a time'
+
+test 'a macro of a library that is given is what its own headers say'
+	let asks = "#include <stdio.h>\n#include <stddef.h>\n#ifdef __GLIBC__\nglibc\n#endif\n#ifdef _SIZE_T\nsize\n#endif\n#ifdef __USE_MISC\nmisc\n#endif\nend"
+	var given = glibcFiles.clone()
+	given.append(["c/stdio.h", "#define __USE_MISC 1"])
+	let types = "typedef unsigned long size_t ; typedef long ptrdiff_t ; typedef int wchar_t ; typedef __maxon_unknown max_align_t ;"
+	expectIn(CTarget.x64Linux, from: ["c"], files: withMain(asks, others: given), gives: "{types} misc end")
+	let unread = outcome(readIn(CTarget.x64Linux, from: ["other"], files: withMain(asks, others: given)))
+	if not unread.startsWith("refused: main.c:3:8: the header asks for '__GLIBC__', which the C library's own <stdio.h> may define") then panic("{unread}")
+end 'a macro of a library that is given is what its own headers say'
+
+test 'the macro that tells that __gnuc_va_list is declared is of the stdarg.h of the compiler'
+	let asks = "#include <stdarg.h>\n#ifdef __GNUC_VA_LIST\nx\n#endif"
+	expectOnLinux(withMain(asks, others: glibcFiles), gives: "typedef __builtin_va_list __gnuc_va_list ; typedef __gnuc_va_list va_list ; x")
+	let unread = outcome(readIn(CTarget.x64Linux, from: ast.StringList.create(0), files: ["main.c", asks]))
+	if not unread.startsWith("refused: main.c:2:8: the header asks for '__GNUC_VA_LIST', which the C library's own <stdarg.h> may define") then panic("{unread}")
+end 'the macro that tells that __gnuc_va_list is declared is of the stdarg.h of the compiler'
 
 test 'whether a header is there is not known where the system may have it'
 	let asks = "#if __has_include(<pthread.h>)\nyes\n#else\nno\n#endif"

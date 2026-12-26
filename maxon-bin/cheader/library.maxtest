@@ -1,0 +1,289 @@
+// What the reader answers for a macro of the target's C library, where Maxon's own header is read in place of the library's.
+
+typealias CTargets = Array with CTarget
+
+let linux = [CTarget.x64Linux, CTarget.arm64Linux]
+
+let posix = [CTarget.x64Linux, CTarget.arm64Linux, CTarget.arm64Macos]
+
+let macos = [CTarget.arm64Macos]
+
+let windows = [CTarget.x64Windows]
+
+let everyTarget = [CTarget.x64Windows, CTarget.x64Linux, CTarget.arm64Linux, CTarget.arm64Macos]
+
+// expectLast holds that the text of before and last gives want on each target: a refusal, or its last token.
+function expectLast(targets CTargets, before String, last String, want String)
+	for target in targets 'targets'
+		let given = outcome(readFiles(target, files: ["main.c", "{before}{last}"]))
+		let got = given if given.startsWith("refused: ") else (try given.split(" ").last() otherwise panic("a text of no word")).clone()
+		if got != want then panic("{target.rawValue}: {before}{last}\nexpected: {want}\ngot:      {got}")
+	end 'targets'
+end 'expectLast'
+
+function asking(name String) returns String
+	return "#ifdef {name}\nx\n#else\ny\n#endif"
+end 'asking'
+
+function including(header String) returns String
+	return "#include <{header}>\n"
+end 'including'
+
+// expectDefined holds that each name is no macro before header and is one after it.
+function expectDefined(targets CTargets, header String, names StringArray)
+	for name in names 'names'
+		expectLast(targets, before: "", last: asking(name), want: "y")
+		expectLast(targets, before: including(header), last: asking(name), want: "x")
+	end 'names'
+end 'expectDefined'
+
+// expectDoubted holds that the reader does not know whether each name is a macro after header, and says so with advice.
+function expectDoubted(targets CTargets, header String, names StringArray, advice String)
+	for name in names 'names'
+		expectLast(targets, before: "", last: asking(name), want: "y")
+		expectLast(targets, before: including(header), last: asking(name), want: "refused: main.c:2:8: the header asks for '{name}', which the C library's own <{header}> may define, {libraryFolder}{advice.replace("NAME", with: name)}")
+	end 'names'
+end 'expectDoubted'
+
+let anyValue = ", or its value there with --safeffi-define=NAME=<value>"
+
+test 'a macro that every library defines in a header is one once that header is read'
+	expectDefined(linux, header: "stdint.h", names: ["_STDINT_H"])
+	expectDefined(linux, header: "time.h", names: ["_TIME_H"])
+	expectDefined(posix, header: "fcntl.h", names: ["F_GETFD"])
+	expectDefined(macos, header: "stdint.h", names: ["_STDINT_H_"])
+	expectDefined(macos, header: "stddef.h", names: ["_SIZE_T"])
+	expectDefined(macos, header: "stdio.h", names: ["__DARWIN_UNIX03"])
+	expectDefined(posix, header: "time.h", names: ["CLOCK_MONOTONIC"])
+	expectDefined(posix, header: "signal.h", names: ["SIG_BLOCK"])
+	expectDefined(windows, header: "errno.h", names: ["_INC_ERRNO"])
+	expectDefined(windows, header: "stdio.h", names: ["_INC_STDIO", "_ACRTIMP"])
+	expectDefined(everyTarget, header: "math.h", names: ["NAN"])
+end 'a macro that every library defines in a header is one once that header is read'
+
+test 'a macro that a library may define in a header has no answer once that header is read'
+	expectDoubted(linux, header: "stdint.h", names: ["__WORDSIZE", "__GLIBC__", "__USE_MISC"], advice: anyValue)
+	expectDoubted(linux, header: "stdio.h", names: ["__THROW"], advice: anyValue)
+	expectDoubted(linux, header: "stddef.h", names: ["_SIZE_T"], advice: anyValue)
+	expectLast(linux, before: including("stdint.h"), last: "#if __WORDSIZE == 64\nx\n#endif", want: "refused: main.c:2:5: the header asks for '__WORDSIZE', which the C library's own <stdint.h> may define, {libraryFolder}, or its value there with --safeffi-define=__WORDSIZE=<value>")
+end 'a macro that a library may define in a header has no answer once that header is read'
+
+test 'a macro that every library defines alike has that value once its header is read'
+	expectLast(linux, before: including("signal.h"), last: "#if SIG_BLOCK == 0\nx\n#endif", want: "x")
+	expectLast(macos, before: including("signal.h"), last: "SIG_BLOCK", want: "1")
+	expectLast(windows, before: including("stdio.h"), last: "0 _INC_STDIO", want: "0")
+	expectLast(windows, before: including("ctype.h"), last: "__GOT_SECURE_LIB__", want: "200411L")
+	expectLast(windows, before: including("ctype.h"), last: "#if __GOT_SECURE_LIB__ >= 200402L\nx\n#endif", want: "x")
+	expectLast(windows, before: "{including("ctype.h")}__GOT_SECURE_LIB__\n#undef __GOT_SECURE_LIB__\n", last: "__GOT_SECURE_LIB__", want: "__GOT_SECURE_LIB__")
+	expectLast(windows, before: "{including("ctype.h")}__GOT_SECURE_LIB__\n#define __GOT_SECURE_LIB__ 7\n", last: "__GOT_SECURE_LIB__", want: "7")
+	expectLast(linux, before: "#define CALL(a) a a\n{including("signal.h")}", last: "CALL(SIG_BLOCK)", want: "0")
+	expectLast(windows, before: including("ctype.h"), last: "enum e \{ first = __GOT_SECURE_LIB__ + 1 \} ;", want: ";")
+end 'a macro that every library defines alike has that value once its header is read'
+
+test 'the message shows the value that a library may give the macro'
+	expectLast(linux, before: "#define _POSIX_C_SOURCE 199506L\n{including("time.h")}", last: asking("CLOCK_MONOTONIC"), want: "refused: main.c:3:8: the header asks for 'CLOCK_MONOTONIC', which the C library's own <time.h> may define, {libraryFolder}, or its value there with --safeffi-define=CLOCK_MONOTONIC=1")
+	expectLast(linux, before: including("stdio.h"), last: "__THROW", want: "refused: main.c:2:1: the header asks for '__THROW', which the C library's own <stdio.h> may define, {libraryFolder}, or its value there with --safeffi-define=__THROW=<value>")
+end 'the message shows the value that a library may give the macro'
+
+test 'an #undef before the header does not outlive it'
+	for name in ["__USE_MISC", "_DEFAULT_SOURCE", "__USE_POSIX", "__GLIBC__"] 'names'
+		let refused = "refused: main.c:3:8: the header asks for '{name}', which the C library's own <stdint.h> may define, {libraryFolder}, or its value there with --safeffi-define={name}=<value>"
+		expectLast(linux, before: "#undef {name}\n{including("stdint.h")}", last: asking(name), want: refused)
+		expectLast(linux, before: "{including("stdint.h")}#undef {name}\n", last: asking(name), want: "y")
+	end 'names'
+end 'an #undef before the header does not outlive it'
+
+test 'a #define before the header leaves the macro with no value that is known'
+	let refused = "refused: main.c:3:5: the header asks for '__GLIBC__', which main.c:1 defines and the C library's own <stdint.h> may define anew, {libraryFolder}, or its value there with --safeffi-define=__GLIBC__=<value>"
+	expectLast(linux, before: "#define __GLIBC__ 1\n{including("stdint.h")}", last: "#if __GLIBC__ > 1\nx\n#else\ny\n#endif", want: refused)
+	expectLast(linux, before: "#define __GLIBC__ 1\n{including("stdint.h")}", last: asking("__GLIBC__"), want: "x")
+	expectLast(linux, before: "{including("stdint.h")}#define __GLIBC__ 1\n", last: "#if __GLIBC__ > 1\nx\n#else\ny\n#endif", want: "y")
+end 'a #define before the header leaves the macro with no value that is known'
+
+test 'a #define before the header that says what every library does stands'
+	expectLast(windows, before: "#define _CONST_RETURN\n#define _WConst_return _CONST_RETURN\n{including("stdarg.h")}", last: "0 _WConst_return", want: "0")
+	expectLast(windows, before: "#define _WConst_return const\n{including("stdarg.h")}", last: "_WConst_return", want: "refused: main.c:3:1: the header asks for '_WConst_return', which main.c:1 defines and the C library's own <stdarg.h> may define anew, {libraryFolder}, or its value there with --safeffi-define=_WConst_return=_CONST_RETURN")
+end 'a #define before the header that says what every library does stands'
+
+test 'a name in the text that a header of the library may make something else ends the reading'
+	let refused = "refused: main.c:2:1: the header asks for '__THROW', which the C library's own <stdio.h> may define, {libraryFolder}, or its value there with --safeffi-define=__THROW=<value>"
+	expectLast(linux, before: "", last: "__THROW", want: "__THROW")
+	expectLast(linux, before: including("stdio.h"), last: "__THROW", want: refused)
+	expectLast(linux, before: "{including("stdio.h")}#define F(x) x\n#define UNUSED __THROW\n", last: "y", want: "y")
+	expectLast(linux, before: including("stdio.h"), last: "#undef __THROW\n__THROW", want: "__THROW")
+	expectLast(linux, before: including("stdio.h"), last: "#define __THROW 3\n__THROW", want: "3")
+end 'a name in the text that a header of the library may make something else ends the reading'
+
+test 'a macro with parameters is in doubt only before a parenthesis, and one that is its own name in a condition alone'
+	let refused = "refused: main.c:2:1: the header asks for 'WEXITSTATUS', which the C library's own <stdlib.h> defines, {libraryFolder}"
+	expectLast(linux, before: including("stdlib.h"), last: "WEXITSTATUS(1, 2)", want: refused)
+	expectLast(linux, before: including("stdlib.h"), last: "WEXITSTATUS", want: "WEXITSTATUS")
+	expectLast(linux, before: including("stdlib.h"), last: "WEXITSTATUS;", want: ";")
+	expectLast(linux, before: including("signal.h"), last: "FPE_CONDTRAP", want: "FPE_CONDTRAP")
+	expectLast(linux, before: including("signal.h"), last: asking("FPE_CONDTRAP"), want: "refused: main.c:2:8: the header asks for 'FPE_CONDTRAP', which the C library's own <signal.h> may define, {libraryFolder}, or its value there with --safeffi-define=FPE_CONDTRAP=<value>")
+end 'a macro with parameters is in doubt only before a parenthesis, and one that is its own name in a condition alone'
+
+test 'what the user says of a macro of the library is the answer'
+	let none = ast.StringList.create(0)
+	for target in linux 'targets'
+		let text = "{including("stdio.h")}#if __GLIBC__ > 1\nx\n#else\ny\n#endif"
+		let given = outcome(readWith(target, defines: "#define __GLIBC__ 2\n", directories: none, files: ["main.c", text.clone()]))
+		let taken = outcome(readWith(target, defines: "#undef __GLIBC__\n", directories: none, files: ["main.c", text.clone()]))
+		if not given.endsWith(" x") or not taken.endsWith(" y") then panic("{target.rawValue}: {given}\n{taken}")
+	end 'targets'
+end 'what the user says of a macro of the library is the answer'
+
+test 'a header that is read again, or after a part of it was asked for, defines nothing for certain'
+	expectLast(linux, before: "{including("stdint.h")}#undef _STDINT_H\n", last: including("stdint.h"), want: changedAt("3:10", name: "_STDINT_H", giving: "stdint.h", asking: "stdint.h"))
+	expectLast(linux, before: "#define __need_size_t\n{including("stddef.h")}\n", last: asking("offsetof"), want: "refused: main.c:4:8: the header asks for 'offsetof', which the C library's own <stddef.h> may define, {libraryFolder}")
+	expectLast(windows, before: "#define _INC_STDIO\n\n{including("stdio.h")}", last: asking("_CRTIMP"), want: "refused: main.c:4:8: the header asks for '_CRTIMP', which the C library's own <stdio.h> may define, {libraryFolder}, or its value there with --safeffi-define=_CRTIMP=<value>")
+	expectLast(linux, before: "{including("stdint.h")}#ifdef __GLIBC__\n#undef _STDINT_H\n#endif\n", last: asking("_STDINT_H"), want: "refused: main.c:5:8: the header asks for '_STDINT_H', which the conditional at main.c:2 may define: the header asks for '__GLIBC__', which the C library's own <stdint.h> may define, {libraryFolder}, or its value there with --safeffi-define=__GLIBC__=<value>")
+end 'a header that is read again, or after a part of it was asked for, defines nothing for certain'
+
+test 'the headers lack what a feature macro takes from those of the library'
+	expectLast(posix, before: including("fcntl.h"), last: asking("O_CLOEXEC"), want: "x")
+	expectLast(posix, before: "#define _POSIX_C_SOURCE 199506L\n{including("fcntl.h")}", last: "O_RDONLY", want: "0")
+	for target in posix 'targets'
+		let given = outcome(readFiles(target, files: ["main.c", "#define _POSIX_C_SOURCE 199506L\n{including("fcntl.h")}O_CLOEXEC"]))
+		if not given.startsWith("refused: main.c:3:1: the header asks for 'O_CLOEXEC', which the C library's own <fcntl.h> may define, ") then panic("{target.rawValue}: {given}")
+	end 'targets'
+	expectLast(linux, before: "#define _GNU_SOURCE\n#define _POSIX_C_SOURCE 199506L\n{including("fcntl.h")}", last: asking("O_CLOEXEC"), want: "x")
+	expectLast(macos, before: "#define _POSIX_C_SOURCE 199506L\n{including("errno.h")}{including("fcntl.h")}", last: "O_RDONLY", want: "0")
+	expectLast(macos, before: "{including("errno.h")}#define _POSIX_C_SOURCE 199506L\n", last: including("fcntl.h"), want: changedAt("3:10", name: "_POSIX_C_SOURCE", giving: "errno.h", asking: "fcntl.h"))
+end 'the headers lack what a feature macro takes from those of the library'
+
+test 'a macro that only a feature macro switches on is none without it and has no answer with it'
+	let doubted = "which the C library's own <stdio.h> may define, {libraryFolder}, or its value there with"
+	expectLast(linux, before: including("stdio.h"), last: asking("__USE_GNU"), want: "y")
+	expectLast(linux, before: "#define _GNU_SOURCE\n{including("stdio.h")}", last: asking("__USE_GNU"), want: "refused: main.c:3:8: the header asks for '__USE_GNU', {doubted} --safeffi-define=__USE_GNU=<value>")
+	expectLast(windows, before: including("math.h"), last: asking("_MATH_DEFINES_DEFINED"), want: "y")
+	expectLast(windows, before: "#define _USE_MATH_DEFINES\n{including("math.h")}", last: asking("_MATH_DEFINES_DEFINED"), want: "refused: main.c:3:8: the header asks for '_MATH_DEFINES_DEFINED', which the C library's own <math.h> may define, {libraryFolder}, or its value there with --safeffi-define=_MATH_DEFINES_DEFINED=")
+end 'a macro that only a feature macro switches on is none without it and has no answer with it'
+
+test 'what a header of Maxon defines has no answer either where the program defined what takes it from the library'
+	expectLast(windows, before: "#define _INC_FCNTL 1\n{including("fcntl.h")}", last: asking("O_APPEND"), want: "refused: main.c:3:8: the header asks for 'O_APPEND', which the C library's own <fcntl.h> may define, {libraryFolder}, or its value there with --safeffi-define=O_APPEND=_O_APPEND")
+	expectLast(macos, before: "#define _SEEK_SET_H_ 3\n{including("unistd.h")}", last: "SEEK_END", want: "refused: main.c:3:1: the header asks for 'SEEK_END', which the C library's own <unistd.h> may define, {libraryFolder}, or its value there with --safeffi-define=SEEK_END=2")
+	expectLast(linux, before: "#define _STDINT_H 1\n{including("stdint.h")}{including("limits.h")}", last: "INT_MAX", want: "2147483647")
+	expectLast(linux, before: "#define __need_size_t\n{including("stddef.h")}{including("stdio.h")}", last: asking("NULL"), want: "x")
+	expectLast(linux, before: "{including("stdarg.h")}{including("stdio.h")}", last: asking("__need___va_list"), want: "refused: main.c:3:8: the header asks for '__need___va_list', which the C library's own <stdio.h> may define, {libraryFolder}, or its value there with --safeffi-define=__need___va_list=<value>")
+end 'what a header of Maxon defines has no answer either where the program defined what takes it from the library'
+
+test 'a program that changes a name of the compiler before a header that asks for it ends the reading there'
+	for change in ["#undef __GNUC__", "#define __GNUC__ 3", "#if 0\n#endif\n#undef __GNUC__\n#define __GNUC__ 3"] 'changes'
+		let line = change.split("\n").count() + 1
+		expectLast(linux, before: "{change}\n", last: including("fcntl.h"), want: "refused: main.c:{line}:10: the header changes '__GNUC__', which the compiler defines itself and the C library's own <fcntl.h> asks for, {libraryFolder}")
+	end 'changes'
+	expectLast(macos, before: "#define __STDC_VERSION__ 199409L\n", last: including("limits.h"), want: "refused: main.c:2:10: the header changes '__STDC_VERSION__', which the compiler defines itself and the C library's own <limits.h> asks for, {libraryFolder}")
+	expectLast(posix, before: "#define __STDC_VERSION__ 201710L\n{including("limits.h")}", last: "__restrict", want: "__restrict")
+	expectLast(linux, before: "#undef unix\n{including("fcntl.h")}", last: asking("O_CLOEXEC"), want: "x")
+	expectLast(linux, before: "{including("fcntl.h")}#undef __GNUC__\n", last: asking("O_CLOEXEC"), want: "x")
+end 'a program that changes a name of the compiler before a header that asks for it ends the reading there'
+
+test 'a macro that the program and a header of Maxon define otherwise ends the reading there'
+	for target in everyTarget 'targets'
+		let given = outcome(readFiles(target, files: ["main.c", "#define EOF 5\n{including("stdio.h")}x"]))
+		if not given.startsWith("refused: <stdio.h>:") or not given.endsWith(": 'EOF' is defined at main.c:1, and otherwise here") then panic("{target.rawValue}: {given}")
+	end 'targets'
+	expectLast(everyTarget, before: "#define EOF (-1)\n{including("stdio.h")}", last: "#if EOF == -1\nx\n#endif", want: "x")
+	expectLast(linux, before: "{including("stdint.h")}#ifdef __GLIBC__\n#define _IOFBF 5\n#endif\n{including("stdio.h")}", last: asking("_IOFBF"), want: "x")
+	for name in ["_IOFBF", "EOF"] 'names'
+		let doubted = "refused: main.c:6:1: the header asks for '{name}', which the conditional at main.c:2 may define: the header asks for '__GLIBC__', which the C library's own <stdint.h> may define, {libraryFolder}, or its value there with --safeffi-define=__GLIBC__=<value>"
+		expectLast(linux, before: "{including("stdint.h")}#ifdef __GLIBC__\n#define {name} 5\n#endif\n{including("stdio.h")}", last: name, want: doubted)
+	end 'names'
+end 'a macro that the program and a header of Maxon define otherwise ends the reading there'
+
+// changedAt is the refusal of a header at place that asks for a name which giving gave the program before it changed the name.
+function changedAt(place String, name String, giving String, asking String) returns String
+	return "refused: main.c:{place}: the header changes '{name}', which the C library's own <{giving}> may define and its own <{asking}> asks for, {libraryFolder}"
+end 'changedAt'
+
+test 'a macro that one of the libraries measured lacks has no answer'
+	expectDoubted(linux, header: "stdio.h", names: ["__USE_BSD", "_IO_STDIO_H"], advice: anyValue)
+	expectDoubted(linux, header: "time.h", names: ["CLOCK_TAI"], advice: anyValue)
+	expectDoubted(linux, header: "signal.h", names: ["SEGV_BNDERR", "SEGV_MTEAERR"], advice: anyValue)
+end 'a macro that one of the libraries measured lacks has no answer'
+
+test 'a macro that grows with the versions of a library, or that MSVC alone defines, has no answer, one of a version to come neither'
+	expectDoubted(macos, header: "stdio.h", names: ["__MAC_OS_X_VERSION_MAX_ALLOWED", "__MAC_26_0", "__MAC_99_1", "__IPHONE_99_1"], advice: anyValue)
+	expectDoubted(windows, header: "stdio.h", names: ["_VCRT_COMPILER_PREPROCESSOR", "_VCRT_NAME_TO_COME", "_SAL_VERSION", "_SIZE_T_DEFINED", "_CRTIMP"], advice: anyValue)
+	expectDoubted(windows, header: "stdint.h", names: ["_STDINT"], advice: anyValue)
+	expectDoubted(linux, header: "stdio.h", names: ["__GLIBC_MINOR__", "__GLIBC_USE_NAME_TO_COME"], advice: anyValue)
+	expectLast(macos, before: including("stdio.h"), last: "__MAC", want: "__MAC")
+	expectLast(macos, before: "{including("stdio.h")}#define __MAC_99_1 990100\n", last: asking("__MAC_99_1"), want: "x")
+end 'a macro that grows with the versions of a library, or that MSVC alone defines, has no answer, one of a version to come neither'
+
+test 'a header ends the reading that says something else for a name which the program changed after another header gave it'
+	for change in ["#undef __USE_MISC\n", "#define __USE_MISC 0\n", "#ifdef __GLIBC__\n#define __USE_MISC 0\n#endif\n"] 'changes'
+		let line = change.split("\n").count() + 1
+		for header in ["stdlib.h", "math.h", "sys/stat.h"] 'headers'
+			expectLast(linux, before: "{including("stdio.h")}{change}", last: including(header), want: changedAt("{line}:10", name: "__USE_MISC", giving: "stdio.h", asking: header))
+		end 'headers'
+	end 'changes'
+	expectLast(linux, before: "{including("stdio.h")}#undef __USE_XOPEN2K8\n", last: including("fcntl.h"), want: changedAt("3:10", name: "__USE_XOPEN2K8", giving: "stdio.h", asking: "fcntl.h"))
+	expectLast(linux, before: "{including("stdio.h")}#undef __USE_POSIX\n", last: including("limits.h"), want: changedAt("3:10", name: "__USE_POSIX", giving: "stdio.h", asking: "limits.h"))
+	expectLast(macos, before: "{including("stdio.h")}#undef __DARWIN_C_LEVEL\n#define __DARWIN_C_LEVEL 199506L\n", last: including("fcntl.h"), want: changedAt("4:10", name: "__DARWIN_C_LEVEL", giving: "stdio.h", asking: "fcntl.h"))
+	expectLast(windows, before: "{including("stdio.h")}#undef _CRT_INTERNAL_NONSTDC_NAMES\n#define _CRT_INTERNAL_NONSTDC_NAMES 0\n", last: including("sys/stat.h"), want: changedAt("4:10", name: "_CRT_INTERNAL_NONSTDC_NAMES", giving: "stdio.h", asking: "sys/stat.h"))
+end 'a header ends the reading that says something else for a name which the program changed after another header gave it'
+
+test 'what the command line says of a macro of the library is no change of the program'
+	let none = ast.StringList.create(0)
+	for target in linux 'targets'
+		let given = outcome(readWith(target, defines: "#define __GLIBC__ 2\n", directories: none, files: ["main.c", "{including("stdio.h")}{including("stdlib.h")}x"]))
+		if not given.endsWith(" x") then panic("{target.rawValue}: {given}")
+	end 'targets'
+end 'what the command line says of a macro of the library is no change of the program'
+
+test 'a change that no later header asks for, that is taken back or that takes nothing away ends no reading'
+	expectLast(linux, before: "{including("stdio.h")}#undef SEEK_SET\n{including("stdint.h")}", last: "INT32_MAX", want: "2147483647")
+	expectLast(windows, before: "{including("stdio.h")}#undef _CRT_INT_MAX\n{including("stddef.h")}#define _CRT_INT_MAX 0x7fffffff\n{including("stdlib.h")}", last: "x", want: "x")
+	expectLast(linux, before: "{including("stdio.h")}#undef __USE_GNU\n{including("fcntl.h")}", last: asking("O_CLOEXEC"), want: "x")
+	expectLast(linux, before: "{including("stdio.h")}{including("stdlib.h")}#undef __USE_MISC\n", last: asking("NULL"), want: "x")
+	expectLast(windows, before: "{including("stdio.h")}#undef _INC_STDIO\n#undef _CRT_ALIGN\n{including("wchar.h")}", last: asking("_INC_WCHAR"), want: "x")
+end 'a change that no later header asks for, that is taken back or that takes nothing away ends no reading'
+
+// compilersOwn are the headers of MSVC's own directory that its C library reads, as parts of a program in directory: vadefs.h with the
+// text given and the others empty.
+function compilersOwn(directory String, vadefs String) returns StringArray
+	return ["{directory}VADEFS.H", vadefs.clone(), "{directory}concurrencysal.h", "", "{directory}sal.h", "", "{directory}vcruntime.h", ""]
+end 'compilersOwn'
+
+test 'a header of the compiler that the program has answers for what it defines'
+	let before = "{including("stdio.h")}#include \"VADEFS.H\"\n"
+	expectLast(windows, before: including("stdio.h"), last: asking("_ADDRESSOF"), want: "refused: main.c:2:8: the header asks for '_ADDRESSOF', which the C library's own <stdio.h> may define, {libraryFolder}")
+	var files = ["main.c", "{before}{asking("_ADDRESSOF")}"]
+	files.append(compilersOwn("", vadefs: "#define _OTHER 1\n"))
+	let given = outcome(readFiles(CTarget.x64Windows, files: files))
+	if not given.endsWith(" y") then panic("the library answers for its own header: {given}")
+	files = ["main.c", "#include \"VADEFS.H\"\n{including("stdio.h")}{asking("_ADDRESSOF")}"]
+	files.append(compilersOwn("", vadefs: "#define _OTHER 1\n"))
+	let first = outcome(readFiles(CTarget.x64Windows, files: files))
+	if not first.endsWith(" y") then panic("the library answers for its own header that is read first: {first}")
+end 'a header of the compiler that the program has answers for what it defines'
+
+test 'a header that has the name of one of the compiler, and not its place, answers for nothing'
+	let main = "#include \"x/sal.h\"\n{including("stdio.h")}{asking("_SAL_VERSION")}"
+	let refused = "refused: main.c:3:8: the header asks for '_SAL_VERSION', which the C library's own <stdio.h> may define, {libraryFolder}, or its value there with --safeffi-define=_SAL_VERSION=<value>"
+	let given = outcome(readFiles(CTarget.x64Windows, files: ["main.c", main.clone(), "x/sal.h", ""]))
+	if given != refused then panic("expected: {refused}\ngot:      {given}")
+	let beside = outcome(readFiles(CTarget.x64Windows, files: ["main.c", main.clone(), "x/sal.h", "", "x/vadefs.h", "", "x/vcruntime.h", ""]))
+	if beside != refused then panic("expected: {refused}\ngot:      {beside}")
+end 'a header that has the name of one of the compiler, and not its place, answers for nothing'
+
+test 'a macro that the program took away and one of the headers of Maxon gives again has no answer'
+	let refused = "the header asks for 'NULL', which the C library's own <stdio.h> may define, {libraryFolder}, or its value there with --safeffi-define=NULL="
+	for target in [CTarget.x64Windows, CTarget.x64Linux, CTarget.arm64Macos] 'targets'
+		for header in ["stddef.h", "stdlib.h", "time.h"] 'headers'
+			let given = outcome(readFiles(target, files: ["main.c", "{including("stdio.h")}#undef NULL\n{including(header)}{asking("NULL")}"]))
+			if not given.startsWith("refused: main.c:4:8: {refused}") then panic("{target.rawValue}, {header}: {given}")
+		end 'headers'
+	end 'targets'
+end 'a macro that the program took away and one of the headers of Maxon gives again has no answer'
+
+test 'a file that the library reads once asks no more for what it gave, where it is sure to have been read'
+	let main = "{including("stdio.h")}#undef __fallthrough\n#undef _Analysis_assume_\n#define _Analysis_assume_(a) a\n{including("ctype.h")}{asking("_INC_CTYPE")}"
+	let unsure = outcome(readFiles(CTarget.x64Windows, files: ["main.c", main.clone()]))
+	let refused = changedAt("5:10", name: "_Analysis_assume_", giving: "stdio.h", asking: "ctype.h")
+	if unsure != refused then panic("expected: {refused}\ngot:      {unsure}")
+	let read = outcome(readFiles(CTarget.x64Windows, files: ["main.c", "#include \"sal.h\"\n{main}", "sal.h", "", "concurrencysal.h", "", "vadefs.h", "", "vcruntime.h", ""]))
+	if not read.endsWith(" x") then panic("a header asks for what the compiler's own gave: {read}")
+end 'a file that the library reads once asks no more for what it gave, where it is sure to have been read'

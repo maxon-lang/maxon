@@ -1,4 +1,5 @@
 #pragma once
+#include <__maxon/features.h>
 #include <__maxon/size_t.h>
 #include <__maxon/wchar_t.h>
 #include <__maxon/null.h>
@@ -7,8 +8,10 @@
 #include <stddef.h>
 #define _INC_STDLIB
 #elif defined(__APPLE__)
+#if !defined(__maxon_narrowed)
 #include <signal.h>
 #include <stdint.h>
+#endif
 #define _STDLIB_H_
 #endif
 

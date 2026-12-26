@@ -158,6 +158,16 @@ typealias PlaceList = Array with Count
 
 typealias FoundSources = table.StringMap with (Option with Count)
 
+// Removal is whether an `#undef` took a name away.
+enum Removal
+	never
+	byText
+	// byUser is an `#undef` of the command line, which no header of the C library undoes.
+	byUser
+	// perhaps is one that may not have been read, or after which a header of the C library may have defined the name again.
+	perhaps
+end 'Removal'
+
 typealias SeenIdentities = table.StringMap with bool
 
 // Reader is the state of the preprocessor. It is the machine of C11's 6.10.3.4 as gcc and clang build it, which cl shares: a stack
@@ -170,8 +180,8 @@ type Reader
 	var files as HeaderFiles
 	var spellings as Spellings
 	var macros as MacroTable
-	// undefined is 1 for each spelling that an `#undef` named.
-	var undefined as Words32
+	// removals holds, by its spelling, each name that an `#undef` named.
+	var removals as table.IntMap with Removal
 	// parameterOf is 1 past the number of the parameter that each spelling names in the definition that is read, or 0.
 	var parameterOf as Words32
 	var sources as Sources
@@ -218,14 +228,15 @@ type Reader
 	var includes as Count
 	var bytesRead as Count
 	var counter as Count
-	var isPredefining as bool
+	// library is the macros of the C library whose headers Maxon's stand in place of.
+	var macrosOfLibrary as LibraryMacros
 	var output as CTokens
 	var packs as PackActions
 	var answers as AnswerTable
 
 	static function new(consumes settings HeaderSettings, consumes files HeaderFiles) returns Reader
 		let cTarget = settings.cTarget
-		var r = Reader{cTarget: cTarget, settings: settings, library: GivenLibrary.ownHeaders(false), files: files, spellings: Spellings.new(), macros: MacroTable.new(), undefined: Words32.create(0), parameterOf: Words32.create(0), sources: Sources.new(), found: FoundSources.new(), once: SeenIdentities.new(), onceSources: SourceNumbers.new(), file: OpenFile.make(0, base: 0, firstGroup: 0, directory: 0), below: OpenFiles.create(0), isInFile: false, presumedFile: "", presumedBelow: ast.StringList.create(0), groups: Groups.create(0), line: CTokens.create(0), expanded: CTokens.create(0), isInDirective: false, isInCondition: false, condition: CTokens.create(0), unknowns: table.IntMap.new(), unanswered: Option.none, unsettled: table.IntMap.new(), directivePlace: noPlace, lastPlace: noPlace, pool: CTokens.create(0), top: Context.none(), contexts: Contexts.create(0), pendingSpace: false, arguments: Arguments.create(0), argumentTokens: CTokens.create(0), effort: Effort.none(), macroUses: MacroUses.create(0), usePlace: noPlace, tokensOfUse: 0, tokensMade: 0, tokensInAll: 0, includes: 0, bytesRead: 0, counter: 0, isPredefining: false, output: CTokens.create(0), packs: PackActions.create(0), answers: AnswerTable.new()}
+		var r = Reader{cTarget: cTarget, settings: settings, library: GivenLibrary.ownHeaders(false, cTarget: cTarget), files: files, spellings: Spellings.new(), macros: MacroTable.new(), removals: table.IntMap.new(), parameterOf: Words32.create(0), sources: Sources.new(), found: FoundSources.new(), once: SeenIdentities.new(), onceSources: SourceNumbers.new(), file: OpenFile.make(0, base: 0, firstGroup: 0, directory: 0), below: OpenFiles.create(0), isInFile: false, presumedFile: "", presumedBelow: ast.StringList.create(0), groups: Groups.create(0), line: CTokens.create(0), expanded: CTokens.create(0), isInDirective: false, isInCondition: false, condition: CTokens.create(0), unknowns: table.IntMap.new(), unanswered: Option.none, unsettled: table.IntMap.new(), directivePlace: noPlace, lastPlace: noPlace, pool: CTokens.create(0), top: Context.none(), contexts: Contexts.create(0), pendingSpace: false, arguments: Arguments.create(0), argumentTokens: CTokens.create(0), effort: Effort.none(), macroUses: MacroUses.create(0), usePlace: noPlace, tokensOfUse: 0, tokensMade: 0, tokensInAll: 0, includes: 0, bytesRead: 0, counter: 0, macrosOfLibrary: LibraryMacros.empty(), output: CTokens.create(0), packs: PackActions.create(0), answers: AnswerTable.new()}
 		for builtIn in BuiltIn.allCases 'builtIns'
 			if not builtIn.isKnownIn(cTarget) then continue 'builtIns'
 			let name = r.spellings.internText(builtIn.rawValue)
@@ -240,9 +251,18 @@ type Reader
 		return value
 	end 'nextCounter'
 
-	function isUndefined(name SpellingId) returns bool
-		return (try undefined.get(name as Count) otherwise 0) > 0
-	end 'isUndefined'
+	function removalOf(name SpellingId) returns Removal
+		return try removals.get(name as Count) otherwise Removal.never
+	end 'removalOf'
+
+	// origin is whose the text is that is read.
+	function origin() returns SourceOrigin
+		return sources.sourceAt(file.source).origin
+	end 'origin'
+
+	function isInOwnHeader() returns bool
+		return isInFile and self.origin() == SourceOrigin.own
+	end 'isInOwnHeader'
 
 	function useAt(use UseId) returns borrowed MacroUse
 		return try macroUses.get(table.predecessor(use as Count)) otherwise panic("cheader: a use past the unit's")
@@ -289,6 +309,7 @@ function readHeaders(consumes settings HeaderSettings, headers ast.StringList, c
 	try 'reading'
 		readTexts(r)
 		let library = findLibrary(r)
+		if not library.isOwn() then try readTextNamed(r, name: "<library>", text: givenLibraryText, origin: SourceOrigin.compiler)
 		r.library = library
 		for header in headers 'headers'
 			readHeader(r, path: header)
@@ -306,18 +327,22 @@ end 'readHeaders'
 
 // readTexts reads the macros of the compiler and those of the command line.
 function readTexts(mutates r Reader) throws Stop
-	let predefined = addText(r, name: "<predefined>", text: r.settings.predefined.clone())
-	r.isPredefining = true
-	try enterSource(r, source: predefined, directory: 0)
-	try readOpenFile(r)
-	r.isPredefining = false
-	let defines = addText(r, name: "<command line>", text: r.settings.defines.clone())
-	try enterSource(r, source: defines, directory: 0)
-	try readOpenFile(r)
+	try readTextNamed(r, name: "<predefined>", text: r.settings.predefined.clone(), origin: SourceOrigin.compiler)
+	try readTextNamed(r, name: "<command line>", text: r.settings.defines.clone(), origin: SourceOrigin.commandLine)
 end 'readTexts'
 
-function addText(mutates r Reader, name String, text String) returns Count
-	return r.sources.add(Source.make(name.clone(), identity: name.clone(), clean: CleanText.of(text.toByteArray()), size: text.byteLength()))
+// givenLibraryText tells the headers that Maxon brings that they are the compiler's beside a C library, which not every one has what
+// theirs define.
+let givenLibraryText = "#define __maxon_given_library 1\n"
+
+function readTextNamed(mutates r Reader, name String, text String, origin SourceOrigin) throws Stop
+	let source = addText(r, name: name, text: text, origin: origin)
+	try enterSource(r, source: source, directory: 0)
+	try readOpenFile(r)
+end 'readTextNamed'
+
+function addText(mutates r Reader, name String, text String, origin SourceOrigin) returns Count
+	return r.sources.add(Source.make(name.clone(), identity: name.clone(), clean: CleanText.of(text.toByteArray()), size: text.byteLength(), origin: origin))
 end 'addText'
 
 function readHeader(mutates r Reader, path String) throws Stop
@@ -332,7 +357,7 @@ end 'readHeader'
 
 // refuseHeader refuses a header of the command line, which no place of a file names, at its own start.
 function refuseHeader(mutates r Reader, path String, why String) throws Stop
-	let empty = addText(r, name: path, text: "")
+	let empty = addText(r, name: path, text: "", origin: SourceOrigin.file)
 	throw Stop.at(r.sources.enter(empty, includer: noPlace), why: why.clone())
 end 'refuseHeader'
 

@@ -76,7 +76,7 @@ function standardSource(mutates r Reader, name String) returns Option with Count
 	end 'known'
 	var source as Option with Count
 	match standardHeader(name, target: r.cTarget) 'text'
-		some(text) then source = Option.some(addText(r, name: path, text: text))
+		some(text) then source = Option.some(addText(r, name: path, text: text, origin: SourceOrigin.own))
 		none then source = Option.none
 	end 'text'
 	r.found.insert(path, value: source.clone())
@@ -106,7 +106,7 @@ end 'sourceAt'
 function readSource(mutates r Reader, path String, bytes ByteArray, consumes identity String, place Place) returns SourceAnswer throws Stop
 	if bytes.count() > mostFileBytes then return SourceAnswer.refused("the file has more than {mostFileBytes} bytes")
 	try countBytes(r, n: bytes.count(), place: place)
-	let source = r.sources.add(Source.make(path.clone(), identity: identity, clean: CleanText.of(bytes), size: bytes.count()))
+	let source = r.sources.add(Source.make(path.clone(), identity: identity, clean: CleanText.of(bytes), size: bytes.count(), origin: SourceOrigin.file))
 	r.found.insert(path.clone(), value: Option.some(source))
 	return SourceAnswer.found(source)
 end 'readSource'
@@ -115,6 +115,12 @@ function countBytes(mutates r Reader, n Count, place Place) throws Stop
 	r.bytesRead = target.sum(r.bytesRead, b: n)
 	if r.bytesRead > mostBytes then throw Stop.at(place, why: "more than {mostBytes} bytes of headers in all")
 end 'countBytes'
+
+// fileNameOf is the end of a path that names no directory.
+function fileNameOf(path String) returns String
+	let directory = directoryOf(path)
+	return path.clone() if directory.isEmpty() else path.sliceBytes(target.sum(directory.byteLength(), b: 1), endPos: path.byteLength()).clone()
+end 'fileNameOf'
 
 // directoryOf is a path without the name of its file: a root with its separator, which `/a.h` is in, and any other without.
 // `C:a.h` on Windows is in `C:`, the current directory of the drive.
@@ -139,7 +145,12 @@ function includeSource(mutates r Reader, source Count, directory Count, place Pl
 	end 'file' else 'given'
 		r.sources.given.push(wordOf(source))
 	end 'given'
-	if r.once.has(r.sources.sourceAt(source).identity) then return
+	try heedSwitches(r, source: source, place: place)
+	try noteHome(r, source: source, place: place)
+	if r.once.has(r.sources.sourceAt(source).identity) 'closed'
+		readOwnHeader(r, source: source)
+		return
+	end 'closed'
 	if r.cTarget.isGcc() or r.cTarget == CTarget.arm64Linux 'content'
 		let size = r.sources.sourceAt(source).size
 		for other in try (r.onceSources.get(size)).clone() otherwise table.Places.create(0) 'others'
@@ -179,7 +190,8 @@ function leaveFile(mutates r Reader) returns bool throws Stop
 		r.isInFile = false
 		return false
 	end 'last'
-	r.file = r.below.pop()
+	let left = exchange(r.file, value: r.below.pop())
 	r.presumedFile = try r.presumedBelow.pop() otherwise panic("cheader: a file is left that was not entered")
+	readOwnHeader(r, source: left.source)
 	return true
 end 'leaveFile'

@@ -1,0 +1,302 @@
+// What the text of a C header says of the types that Maxon's header of its name declares. Maxon's headers declare no function and few
+// types, so that of a header which they stand in for only its macros and those types are the reader's word: a macro of a library that only
+// its functions and its other types have in their text changes nothing of that.
+
+let typeWord = "typedef"
+
+// packWord is in each pragma that lays out the records after it.
+let packWord = "pack"
+
+let tagWords = ["struct", "union", "enum"]
+
+// commonWords are words that no type is named by: a statement that has one says nothing of another that does. One that is not here binds
+// more statements together than need be.
+let commonWords = ["_Alignas", "_Atomic", "_Bool", "__alignof__", "__attribute__", "__cdecl", "__const", "__declspec", "__extension__", "__inline", "__inline__", "__int64", "__restrict", "__signed", "__unaligned", "__volatile__", "auto", "char", "const", "double", "enum", "extern", "float", "inline", "int", "long", "pragma", "register", "restrict", "short", "signed", "sizeof", "static", "struct", "typedef", "union", "unsigned", "void", "volatile"]
+
+// Statement is one of a text that may make a type.
+type Statement
+	var text as String
+	var words as StringArray
+	// isBound is whether it counts whatever it names: one that lays out what follows, or a macro alone, which may make any type.
+	var isBound as bool
+
+	static function make(consumes text String, isBound bool) returns Statement
+		let words = wordsIn(text)
+		return Statement{text: text, words: words, isBound: isBound}
+	end 'make'
+end 'Statement'
+
+typealias Statements = Array with Statement
+
+// typeStatements are the statements of a text without directives that may make a type, lay one out or are not known to do neither: all but
+// the functions that it declares or defines. A text whose braces do not match is one statement.
+function typeStatements(text String) returns Statements
+	let cut = statementsOf(text)
+	if not cut.isSome() then return [Statement.make(text.clone(), isBound: true)]
+	var statements = Statements.create(0)
+	for statement in cut.unwrap() 'statements'
+		if mayMakeType(statement) then statements.push(Statement.make(statement.clone(), isBound: isCall(statement) or wordsIn(statement).contains(packWord)))
+	end 'statements'
+	return statements
+end 'typeStatements'
+
+// reaching are those of the statements that types are made by: each that is bound, that has a name of types, or that has one of a
+// statement that reaches them.
+function reaching(statements Statements, types NameSet) returns Statements
+	var common = NameSet.create()
+	for word in commonWords 'common'
+		common.insert(word.clone())
+	end 'common'
+	var names = types.clone()
+	var taken = Statements.create(0)
+	var left = statements.clone()
+	var isMore = true
+	while isMore 'more'
+		isMore = false
+		var apart = Statements.create(0)
+		for statement in left 'statements'
+			var isReached = statement.isBound
+			for word in statement.words 'words'
+				isReached = isReached or names.contains(word)
+			end 'words'
+			if not isReached 'apart'
+				apart.push(statement.clone())
+				continue 'statements'
+			end 'apart'
+			taken.push(statement.clone())
+			isMore = true
+			if statement.isBound then continue 'statements'
+			for word in statement.words 'names'
+				if not common.contains(word) then names.insert(word.clone())
+			end 'names'
+		end 'statements'
+		left = apart
+	end 'more'
+	return taken
+end 'reaching'
+
+// typeNames are the names that the statements of a text make types of.
+function typeNames(text String) returns NameSet
+	var names = NameSet.create()
+	for statement in typeStatements(text) 'statements'
+		for word in statement.words 'words'
+			if not commonWords.contains(word) then names.insert(word.clone())
+		end 'words'
+	end 'statements'
+	return names
+end 'typeNames'
+
+// statementsOf cuts a text at each `;` that no brace or parenthesis holds, and after the body of each function: none where one of these
+// is not matched.
+function statementsOf(text String) returns Option with StringArray
+	var statements = StringArray.create(0)
+	var start = 0 as Count
+	var depth = 0 as Count
+	var isQuoted = false
+	var quote = 0 as Byte
+	var isEscaped = false
+	for at in 0 upto text.byteLength() 'bytes'
+		let b = text.byteAt(at)
+		if isQuoted 'quoted'
+			isQuoted = isEscaped or b != quote
+			isEscaped = b == '\\' and not isEscaped
+			continue 'bytes'
+		end 'quoted'
+		if b == '"' or b == '\'' 'opens'
+			isQuoted = true
+			quote = b
+		end 'opens'
+		if b == '{' or b == '(' then depth = next(depth)
+		if b != '}' and b != ')' and b != ';' then continue 'bytes'
+		if b != ';' then depth = try depth - 1 otherwise return Option.none
+		if depth > 0 or b == ')' then continue 'bytes'
+		let statement = text.sliceBytes(start, endPos: next(at)).clone()
+		if b == '}' and startsType(statement) then continue 'bytes'
+		statements.push(statement)
+		start = next(at)
+	end 'bytes'
+	if depth > 0 or isQuoted then return Option.none
+	statements.push(text.sliceBytes(start, endPos: text.byteLength()).clone())
+	return Option.some(statements)
+end 'statementsOf'
+
+// linkageOfCPlusPlus is in what no C program can have, whatever the conditional around it asks for.
+let linkageOfCPlusPlus = "extern \"C++\""
+
+// mayMakeType is whether a statement is not known to be a function's, or C++'s: one with no parenthesis is no function's.
+function mayMakeType(statement String) returns bool
+	let trimmed = statement.trim()
+	if trimmed.contains(linkageOfCPlusPlus) then return false
+	if not trimmed.contains("(") then return not trimmed.isEmpty() and trimmed != ";"
+	let words = wordsIn(statement)
+	if words.contains(typeWord) or words.contains(packWord) or startsType(statement) then return true
+	return isCall(trimmed)
+end 'mayMakeType'
+
+// startsType is whether what stands before the first brace of a statement ends in a struct, union or enum with its tag. What stands there of
+// a function ends in its parameters.
+function startsType(statement String) returns bool
+	let parts = statement.split("\{")
+	if parts.count() < 2 then return false
+	let head = withoutCalls(parts.get(0))
+	if wordsIn(head).contains(typeWord) then return true
+	var tag = ""
+	for word in wordsIn(head) 'words'
+		if tagWords.contains(word) then tag = word.clone()
+	end 'words'
+	if tag.isEmpty() then return false
+	return not (try head.split(tag).last() otherwise panic("macros: a word that is not there")).contains("*")
+end 'startsType'
+
+// withoutCalls is a text without what its parentheses hold and the names before them.
+function withoutCalls(text String) returns String
+	var left = ""
+	var start = 0 as Count
+	var depth = 0 as Count
+	for at in 0 upto text.byteLength() 'bytes'
+		let b = text.byteAt(at)
+		if b == '(' 'opens'
+			if depth == 0 then left = withoutLastName("{left} {text.sliceBytes(start, endPos: at)}")
+			depth = next(depth)
+		end 'opens' else if b == ')' 'closes'
+			depth = try depth - 1 otherwise return left
+			start = next(at)
+		end 'closes'
+	end 'bytes'
+	return "{left} {text.sliceBytes(start, endPos: text.byteLength())}"
+end 'withoutCalls'
+
+function withoutLastName(text String) returns String
+	let trimmed = text.trimEnd()
+	for back in 0 upto trimmed.byteLength() 'bytes'
+		let ending = trimmed.byteLength() - back
+		if not isMacroByte(trimmed.byteAt(ending - 1)) then return trimmed.sliceBytes(0, endPos: ending).clone()
+	end 'bytes'
+	return ""
+end 'withoutLastName'
+
+// isCall is whether a statement is one macro with its arguments, which may be anything.
+function isCall(statement String) returns bool
+	let trimmed = statement.trim()
+	return startsWithCall(trimmed) and withoutCalls(trimmed).replace(";", with: "").trim().isEmpty()
+end 'isCall'
+
+// startsWithCall is whether a text starts with a name and its arguments.
+function startsWithCall(text String) returns bool
+	let name = nameEnd(text)
+	return name > 0 and text.sliceBytes(name, endPos: text.byteLength()).trimStart().startsWith("(")
+end 'startsWithCall'
+
+typealias PartSkips = Array with bool
+
+// CPlusPlus is where a line stands to the conditionals that ask for C++ alone, whose text no C program has.
+type CPlusPlus
+	// skips is, for each conditional that is open, whether the part of it that is read is C++'s.
+	var skips as PartSkips
+
+	static function new() returns Self
+		return Self{skips: PartSkips.create(0)}
+	end 'new'
+
+	function take(mutates self, directive String)
+		let words = wordsIn(directive)
+		let first = try words.get(0) otherwise return
+		if first.startsWith("if") 'opens'
+			let most = 3 if words.contains("defined") else 2
+			skips.push(first != "ifndef" and words.contains(cPlusPlusMacro) and words.count() == most and not directive.contains("!"))
+		end 'opens' else if first == "endif" 'closes'
+			_ = try skips.pop() otherwise return
+		end 'closes' else if first.startsWith("el") 'turns'
+			_ = try skips.pop() otherwise return
+			skips.push(false)
+		end 'turns'
+	end 'take'
+
+	function isSkipped() returns bool
+		return skips.contains(true)
+	end 'isSkipped'
+end 'CPlusPlus'
+
+let cPlusPlusMacro = "__cplusplus"
+
+// Used are the names that a text has outside of its directives and its comments.
+type Used
+	// types are the statements that may make a type.
+	var types as Statements
+	// alone are the names in the other statements that have a line to themselves or start one with their arguments: one may belong to no
+	// function, and lay out the records after it.
+	var alone as StringArray
+
+	static function make(consumes types Statements, consumes alone StringArray) returns Used
+		return Used{types: types, alone: alone}
+	end 'make'
+end 'Used'
+
+function usedIn(text String) returns Used
+	var lines = StringArray.create(0)
+	var plusPlus = CPlusPlus.new()
+	for line in withoutComments(text.replace("\r", with: "").replace("\\\n", with: " ")).lines() 'lines'
+		if line.trimStart().startsWith("#") 'directive'
+			plusPlus.take(line)
+			continue 'lines'
+		end 'directive'
+		if not plusPlus.isSkipped() then lines.push(line.clone())
+	end 'lines'
+	let said = lines.joined(separator: "\n")
+	var alone = NameSet.create()
+	for statement in cutOrNone(said) 'statements'
+		if mayMakeType(statement) then continue 'statements'
+		for line in statement.lines() 'lines'
+			let word = line.trim()
+			if startsWithCall(word) or not word.isEmpty() and nameEnd(word) == word.byteLength() then alone.insert(macroName(word))
+		end 'lines'
+	end 'statements'
+	return Used.make(typeStatements(said), alone: sortedNames(alone))
+end 'usedIn'
+
+function cutOrNone(text String) returns StringArray
+	let cut = statementsOf(text)
+	if not cut.isSome() then return StringArray.create(0)
+	return cut.unwrap()
+end 'cutOrNone'
+
+function sortedNames(names NameSet) returns StringArray
+	var sorted = StringArray.create(0)
+	for name in names 'names'
+		sorted.push(name.clone())
+	end 'names'
+	sorted.sort()
+	return sorted
+end 'sortedNames'
+
+// laysOut is whether the definition of a macro has what makes a type, or lays one out, in it.
+function laysOut(definition String) returns bool
+	let words = wordsIn(definition)
+	return definition.contains("\{") or definition.contains(";") or words.contains(typeWord) or words.contains(packWord)
+end 'laysOut'
+
+// saysTheSame is whether two runs printed the same types, of those that types names, and the same macros for a header, but for the
+// directives of name itself.
+function saysTheSame(a Section, b Section, name String, types NameSet) returns bool
+	return saidOf(a, name: name, types: types) == saidOf(b, name: name, types: types)
+end 'saysTheSame'
+
+function saidOf(section Section, name String, types NameSet) returns String
+	var directives = StringArray.create(0)
+	for line in section.lines 'lines'
+		if line.startsWith("#") and not isOfName(line, name: name) then directives.push(line.clone())
+	end 'lines'
+	for statement in reaching(typeStatements(textOf(section)), types: types) 'types'
+		directives.push(statement.text.clone())
+	end 'types'
+	return directives.joined(separator: "\n")
+end 'saidOf'
+
+// textOf is what a header says beside its directives.
+function textOf(section Section) returns String
+	var lines = StringArray.create(0)
+	for line in section.lines 'lines'
+		if not line.startsWith("#") then lines.push(line.clone())
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'textOf'

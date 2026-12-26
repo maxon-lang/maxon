@@ -102,12 +102,28 @@ type Launch
 		let output = try config.run() otherwise (e) 'unfinished'
 			return unfinishedBy(e, deadline: deadline)
 		end 'unfinished'
+		try self.requireWhole(output.stdout, destination: standardOutput)
+		try self.requireWhole(output.stderr, destination: standardError)
 		return ChildEnd.finished(output)
 	end 'run'
+
+	// requireWhole refuses a stream that came to the most that is collected of it: what is past that is lost, and no verdict may rest on it.
+	function requireWhole(text String, destination OutputDestination) throws Failure
+		let most = match destination 'destination'
+			collect(limit) gives limit
+			file(_) gives wholeStream
+			discard or
+			inherit gives wholeStream
+		end 'destination'
+		if most != wholeStream and text.byteLength() as ByteLimit >= most then throw fail("{self.commandText()}: printed the {most} bytes that are collected of a stream, or more")
+	end 'requireWhole'
 end 'Launch'
 
 // captureLimit is the most of one stream of a child that is collected.
 let captureLimit = 16 * 1024 * 1024
+
+// wholeStream is the limit of a collected stream that has none.
+let wholeStream = 0
 
 function unfinishedBy(error MxSubprocessError, deadline WaitDeadlineMs) returns ChildEnd
 	let reason = "did not finish within {deadline} ms" if error.deadlineFired() else error.displayReason()
