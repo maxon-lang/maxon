@@ -1,0 +1,36 @@
+let EscapedControlCaseDirName = "cli-debug-string-escapes-control-characters"
+
+let EscapedControlProgramSource = "typealias TextMap = Map with (String, String)\n\nfunction show(text String, extra String, ch Character, table TextMap)\n\tprint(\"\{text.byteLength()\} \{extra.byteLength()\} \{ch.byteLength()\} \{table.count()\}\\n\")\nend 'show'\n\nfunction main() returns ExitCode\n\tlet hostile = \"before\\u001B[31mred\\u0007after\"\n\tlet extra = \"\\\"\\\\\\n\\u009B\\\{\"\n\tlet ch = Character.fromCodepoint(0x1B)\n\tvar table = TextMap.create()\n\ttable.upsert(\"k\\u001B\", value: \"v\\u0007\")\n\tshow(hostile, extra: extra, ch: ch, table: table)\n\treturn 0\nend 'main'\n"
+
+let HostileDisplay = "\"before\\u001B[31mred\\u0007after\" (len=20)"
+
+let ExtraDisplay = "\"\\\"\\\\\\n\\u009B\\\{\" (len=6)"
+
+let CharDisplay = "\"\\u001B\" (len=1)"
+
+function expectNoRawControls(text String, whereLabel String) throws TestFailure
+	try Expect.isFalse(text.contains("\u001B"), message: "{whereLabel} must not emit raw ESC (0x1B). output: {text}")
+	try Expect.isFalse(text.contains("\u0007"), message: "{whereLabel} must not emit raw BEL (0x07). output: {text}")
+	try Expect.isFalse(text.contains("\u009B"), message: "{whereLabel} must not emit raw CSI (U+009B). output: {text}")
+end 'expectNoRawControls'
+
+test 'maxon debug escapes control characters in conversation and batch modes'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(EscapedControlCaseDirName, source: EscapedControlProgramSource)
+	let caseDir = harness.testScratchDir().join(EscapedControlCaseDirName)
+	let conversation = harness.spawnCompiler([harness.DebugCommandName, executable.path.clone()], staged: caseDir, standardInput: InputSource.bytes("break show\nrun\nlocals\nquit\n"))
+	let batch = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=break show;run;locals;quit", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let convSaid = "stdout: {conversation.stdout}\nstderr: {conversation.stderr}"
+	try Expect.isTrue(conversation.succeeded(), message: "conversation session {conversation.status.description()}. {convSaid}")
+	try Expect.contains(conversation.stdout, needle: HostileDisplay, message: "conversation locals must escape control characters in text. {convSaid}")
+	try Expect.contains(conversation.stdout, needle: ExtraDisplay, message: "conversation locals must escape quotes, backslash, newline, CSI and brace in extra. {convSaid}")
+	try Expect.contains(conversation.stdout, needle: CharDisplay, message: "conversation locals must escape control characters in Character. {convSaid}")
+	try expectNoRawControls(conversation.stdout, whereLabel: "conversation stdout")
+	let batchSaid = "stdout: {batch.stdout}\nstderr: {batch.stderr}"
+	try Expect.isTrue(batch.succeeded(), message: "batch session {batch.status.description()}. {batchSaid}")
+	try Expect.contains(batch.stdout, needle: "\"display\":{Json.quote(HostileDisplay)}", message: "batch JSON must layer JSON escaping over :q escaping for text. {batchSaid}")
+	try Expect.contains(batch.stdout, needle: "\"display\":{Json.quote(ExtraDisplay)}", message: "batch JSON must layer JSON escaping over :q escaping for extra. {batchSaid}")
+	try Expect.contains(batch.stdout, needle: "\"display\":{Json.quote(CharDisplay)}", message: "batch JSON must layer JSON escaping over :q escaping for Character. {batchSaid}")
+	try expectNoRawControls(batch.stdout, whereLabel: "batch stdout")
+end 'maxon debug escapes control characters in conversation and batch modes'

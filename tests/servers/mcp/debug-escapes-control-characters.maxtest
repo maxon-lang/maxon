@@ -1,0 +1,31 @@
+let EscapedControlMcpProgram = "function show(text String)\n\tprint(\"\{text\}\\n\")\nend 'show'\n\nfunction main() returns ExitCode\n\tlet hostile = \"before\\u001B[31mred\\u0007after\\\"\\\\\\n\\u009B\\\{\"\n\tshow(hostile)\n\treturn 0\nend 'main'\n"
+
+let EscapedControlMcpDisplay = "\"before\\u001B[31mred\\u0007after\\\"\\\\\\n\\u009B\\\{\" (len=26)"
+
+test 'mcp debug tools escape control characters in Strings'
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([sourceMember(EscapedControlMcpProgram), stopTimeoutMember(LongestStopWaitSeconds)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: FilePaths.create(0))) then return
+	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument("show"))
+	let stopped = session.call(4, tool: DebugContinueTool)
+	let locals = session.call(5, tool: DebugLocalsTool)
+	let evaluated = session.call(6, tool: DebugEvalTool, argumentsJson: expressionArgument("text"))
+	let ended = session.call(7, tool: DebugStopTool)
+	let code = session.close()
+	try Expect.isFalse(toolCallIsError(started), message: "`{DebugStartTool}` refused inline source: {toolCallText(started)}")
+	try Expect.isFalse(toolCallIsError(armed), message: "`{DebugBreakTool}` refused `show`: {toolCallText(armed)}")
+	try Expect.equal(debugState(stopped), expected: StoppedState, message: "`{DebugContinueTool}` must stop at `show`: {toolCallText(stopped)}")
+	try Expect.isFalse(toolCallIsError(locals), message: "`{DebugLocalsTool}` failed: {toolCallText(locals)}")
+	try Expect.isFalse(toolCallIsError(evaluated), message: "`{DebugEvalTool}` failed: {toolCallText(evaluated)}")
+	let localsText = toolCallText(locals)
+	let evalText = toolCallText(evaluated)
+	try Expect.contains(localsText, needle: "\"display\": {Json.quote(EscapedControlMcpDisplay)}", message: "MCP `{DebugLocalsTool}` must escape control characters: {localsText}")
+	try Expect.contains(evalText, needle: "\"display\": {Json.quote(EscapedControlMcpDisplay)}", message: "MCP `{DebugEvalTool}` must escape control characters: {evalText}")
+	try Expect.isFalse(localsText.contains("\u001B"), message: "MCP `{DebugLocalsTool}` must not contain raw ESC")
+	try Expect.isFalse(localsText.contains("\u0007"), message: "MCP `{DebugLocalsTool}` must not contain raw BEL")
+	try Expect.isFalse(localsText.contains("\u009B"), message: "MCP `{DebugLocalsTool}` must not contain raw CSI")
+	try Expect.isFalse(evalText.contains("\u001B"), message: "MCP `{DebugEvalTool}` must not contain raw ESC")
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` failed: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'mcp debug tools escape control characters in Strings'

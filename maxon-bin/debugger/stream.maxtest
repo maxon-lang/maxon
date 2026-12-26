@@ -31,7 +31,7 @@ typealias LogTextBytes = int(0 to 65535)
 
 // putLogText writes a log_text entry at the start of the ring whose fields give its text length bytes, and moves the write cursor
 // past it.
-function putLogText(mutates segment SharedSegment, length LogTextBytes, committed bool)
+function putLogText(mutates segment SharedSegment, length LogTextBytes, committed bool, word SegmentWord = textWord)
 	var header = textEntryBytes * entrySizeShift + traceLogText
 	if committed then header = header + traceCommittedBit
 	let fields = 1 + 2 * fieldLevelShift + length as Count * fieldLengthShift
@@ -39,7 +39,7 @@ function putLogText(mutates segment SharedSegment, length LogTextBytes, committe
 	putSegmentWord(segment, at: traceHeaderBytes + traceLogOffGt, value: traceGt)
 	putSegmentWord(segment, at: traceHeaderBytes + traceLogOffPid, value: tracePid)
 	putSegmentWord(segment, at: traceHeaderBytes + traceLogOffFields, value: fields as SegmentWord)
-	putSegmentWord(segment, at: traceHeaderBytes + traceLogOffArg0, value: textWord)
+	putSegmentWord(segment, at: traceHeaderBytes + traceLogOffArg0, value: word)
 	putSegmentWord(segment, at: traceOffWriteCursor, value: textEntryBytes as SegmentWord)
 end 'putLogText'
 
@@ -90,6 +90,17 @@ test 'the stream drains a committed log text and gives the read cursor back'
 	let want = "[+0000.000] log_text cat=1 lvl=2 gt=0x2a P3 unit=0 hi"
 	if drain.lines.get(0) != want then panic("stream test: the log text drains as\n{drain.lines.get(0)}\nwhen it should as\n{want}")
 end 'the stream drains a committed log text and gives the read cursor back'
+
+// controlTextWord is "a\u001B\u0007\u009Bb\n" (7 bytes, little-endian).
+let controlTextWord = 0x000A629BC2071B61
+
+test 'the stream escapes control characters in log text'
+	var segment = ring(12)
+	putLogText(segment, length: 7, committed: true, word: controlTextWord)
+	let drain = drained(segment, ended: false, lines: 1, abandoned: 0, cursor: textEntryBytes as SegmentWord)
+	let want = "[+0000.000] log_text cat=1 lvl=2 gt=0x2a P3 unit=0 a\\u001B\\u0007\\u009Bb"
+	if drain.lines.get(0) != want then panic("stream test: the control log text drains as\n{drain.lines.get(0)}\nwhen it should as\n{want}")
+end 'the stream escapes control characters in log text'
 
 test 'the stream waits for an uncommitted entry while the program runs and steps over it once it ended'
 	var segment = ring(2)

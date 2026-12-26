@@ -4686,11 +4686,11 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   - **Values** are read by the sidecar's locals and types (`maxon-bin/debugger/values.maxon`): a local in a register of the stopped thread (an xmm register for a
     double), a frame slot or a constant of the sidecar (what a constant address names from the constant data), one of a name with no record at the stop `not-live-here` and an optimized-out one
     `optimized-out`; a String from its two words, as `"text" (len=N)`, the text the whole characters of its first 256
-    bytes; a record's box, or its words held in place, with its fields as children, an enum's case, a union's case with its
+    bytes, escaped as `{text:q}` writes it; a record's box, or its words held in place, with its fields as children, an enum's case, a union's case with its
     payload (the values of a case that holds several as the fields of one child, each under its name), an array's count
     with its first 32 elements each at the array's stride, a double from its bits; a `byRef` parameter from the address its
     location holds, or as far past it as its record says. A program's bytes need not be UTF-8: in a String's text, a line of its output and a line of its debug
-    stream, a byte that starts no well-formed sequence is U+FFFD. Values are opened 8
+    stream, a byte that starts no well-formed sequence is U+FFFD, and control characters in a String's text and in `log_text` lines of the debug stream are escaped as `{text:q}` writes them. Values are opened 8
     deep (`mostDepth`, as Delve's `MaxVariableRecurse` bounds a load): a value 8 values below the one asked for that has
     parts (a record with fields, a union's case with a payload, an array with elements) is `unavailable` (`too-deep`) and
     its parts are not read, so a chain of any length gives a bounded tree, and `print` of the path to it shows it from

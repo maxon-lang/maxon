@@ -1,0 +1,48 @@
+let EscapedControlDapCaseLabel = "evaluate-escapes-control-characters"
+
+let EscapedControlDapProgram = "function show(text String)\n\tprint(\"\{text\}\\n\") // anchor: show\nend 'show'\n\nfunction main() returns ExitCode\n\tlet hostile = \"before\\u001B[31mred\\u0007after\\\"\\\\\\n\\u009B\\\{\"\n\tshow(hostile)\n\treturn 0\nend 'main'\n"
+
+let EscapedControlDapExpected = "\"before\\u001B[31mred\\u0007after\\\"\\\\\\n\\u009B\\\{\" (len=26)"
+
+type EscapedControlDapSession implements DapSession
+	let executable as FilePath
+	let source as FilePath
+	let anchored as SourceLine
+	export var variableValue as String
+	export var hoveredValue as String
+
+	static function create(executable FilePath, source FilePath, anchored SourceLine) returns EscapedControlDapSession
+		return Self{executable: executable.clone(), source: source.clone(), anchored: anchored, variableValue: "", hoveredValue: ""}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.anchored))
+		_ = try client.request(ConfigurationDoneCommand)
+		let threadId = dapBodyNumber(try client.awaitEvent(StoppedEvent), key: ThreadIdKey)
+		let frames = try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId))
+		let frameId = dapFrameIdAt(frames, frame: 0)
+		let scopes = try client.request(ScopesCommand, argumentsJson: dapScopesArguments(frameId))
+		let variables = try client.request(VariablesCommand, argumentsJson: dapVariablesArguments(dapScopeReference(scopes, name: LocalsScopeName)))
+		self.variableValue = dapVariableValue(variables, name: "text")
+		self.hoveredValue = dapBodyString(try client.request(EvaluateCommand, argumentsJson: dapEvaluateArguments("text", context: HoverContext, frameId: frameId)), key: "result")
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'EscapedControlDapSession'
+
+test 'dap variables and evaluate escape control characters in Strings'
+	if not (try harness.sessionsRun()) then return
+	let program = harness.stagedProgram(EscapedControlDapCaseLabel, source: EscapedControlDapProgram)
+	let caseDir = try program.parent() otherwise panic("a staged program sits in a directory: {program.path}")
+	let executable = harness.buildStagedSource(program, staged: caseDir)
+	var session = EscapedControlDapSession.create(executable, source: program, anchored: anchorLine(program, anchor: "show"))
+	try dapRunSession(session, completing: "complete")
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(session.variableValue, expected: EscapedControlDapExpected, message: "DAP variables must escape control characters as :q does; got {session.variableValue}")
+	try Expect.equal(session.hoveredValue, expected: EscapedControlDapExpected, message: "DAP evaluate must escape control characters as :q does; got {session.hoveredValue}")
+	try Expect.isFalse(session.variableValue.contains("\u001B"), message: "DAP variables must not contain raw ESC")
+	try Expect.isFalse(session.hoveredValue.contains("\u0007"), message: "DAP evaluate must not contain raw BEL")
+	try Expect.isFalse(session.hoveredValue.contains("\u009B"), message: "DAP evaluate must not contain raw CSI")
+end 'dap variables and evaluate escape control characters in Strings'

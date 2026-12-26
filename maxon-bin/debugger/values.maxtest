@@ -163,9 +163,9 @@ function addConstantWords(mutates w mxdbg.MxdbgWriter, words project.CountList) 
 	return first
 end 'addConstantWords'
 
-// addConstantText adds the bytes of a text to the constant data, in whole words, and is where they are.
-function addConstantText(mutates w mxdbg.MxdbgWriter, text String) returns mxdbg.MxdbgIndex
-	var bytes = text.toByteArray()
+// addConstantBytes adds bytes to the constant data, in whole words, and is where they are.
+function addConstantBytes(mutates w mxdbg.MxdbgWriter, raw ByteArray) returns mxdbg.MxdbgIndex
+	var bytes = raw.clone()
 	while bytes.count() mod wordBytes != 0 'pad'
 		bytes.push(0)
 	end 'pad'
@@ -176,6 +176,11 @@ function addConstantText(mutates w mxdbg.MxdbgWriter, text String) returns mxdbg
 		at = at + wordBytes
 	end 'words'
 	return addConstantWords(w, words: words)
+end 'addConstantBytes'
+
+// addConstantText adds the bytes of a text to the constant data, in whole words, and is where they are.
+function addConstantText(mutates w mxdbg.MxdbgWriter, text String) returns mxdbg.MxdbgIndex
+	return addConstantBytes(w, raw: text.toByteArray())
 end 'addConstantText'
 
 // readSidecar is the sidecar a writer builds for a target, read back.
@@ -800,3 +805,40 @@ test 'a path, a parameter by reference and a condition read a held element'
 	expectSplitPaths(heldMemory(), reader: reader, reading: reading, paths: ["a.[1]", "a.[0]", "p"], wanted: ["99|", "10|", "99|"])
 	if splitVerdict(heldMemory(), reader: reader, reading: reading, spelled: "p == 99") != ConditionVerdict.holds then panic("a condition on a held element reads memory")
 end 'a path, a parameter by reference and a condition read a held element'
+
+// addConstantStringLocal adds a constant-backed String local of the given raw bytes over main.
+function addConstantStringLocal(mutates w mxdbg.MxdbgWriter, name String, raw ByteArray, typeId mxdbg.MxdbgIndex)
+	let at = addConstantBytes(w, raw: raw)
+	addAddressOverMain(w, name: name, offset: at, typeId: typeId, flags: 0)
+	let second = try raw.count() shl textLengthShift otherwise panic("a text past a word")
+	addOverMain(w, name: name, kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(second), typeId: typeId, flags: mxdbg.MxdbgLocalFlagSecondWord)
+end 'addConstantStringLocal'
+
+test 'renderString escapes control characters and punctuation as :q does, handles invalid UTF-8, and truncates before escaping'
+	var w = mainSidecarWriter()
+	w.addType("String", kind: mxdbg.MxdbgTypeKindString, size: 16, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	let escapedRaw = ByteArray from [0x22, 0x5C, 0x0A, 0x1B, 0x07, 0xC2, 0x9B, 0x7B]
+	let mixedRaw = ByteArray from [0x61, 0xFF, 0x1B, 0x62, 0xC3]
+	var straddling = ByteArray.filled(255, value: 0x61)
+	straddling.push(0xC2)
+	straddling.push(0x9B)
+	straddling.push(0x7A)
+	var ending = ByteArray.filled(254, value: 0x61)
+	ending.push(0xC2)
+	ending.push(0x9B)
+	ending.push(0x7A)
+	addConstantStringLocal(w, name: "escaped", raw: escapedRaw, typeId: 1)
+	addConstantStringLocal(w, name: "mixed", raw: mixedRaw, typeId: 1)
+	addConstantStringLocal(w, name: "straddling", raw: straddling, typeId: 1)
+	addConstantStringLocal(w, name: "ending", raw: ending, typeId: 1)
+	let reader = readSidecar(w)
+	var tree = ValueTree.new()
+	let escapedNode = renderedNamed(tree, reader: reader, name: "escaped")
+	expectNode(tree, index: escapedNode, display: "\"\\\"\\\\\\n\\u001B\\u0007\\u009B\\\{\" (len=8)", unavailable: "")
+	let mixedNode = renderedNamed(tree, reader: reader, name: "mixed")
+	expectNode(tree, index: mixedNode, display: "\"a{replacementCharacter}\\u001Bb{replacementCharacter}\" (len=5)", unavailable: "")
+	let straddlingNode = renderedNamed(tree, reader: reader, name: "straddling")
+	expectNode(tree, index: straddlingNode, display: "\"{String.from(ByteArray.filled(255, value: 0x61))}\" (len=258)", unavailable: "")
+	let endingNode = renderedNamed(tree, reader: reader, name: "ending")
+	expectNode(tree, index: endingNode, display: "\"{String.from(ByteArray.filled(254, value: 0x61))}\\u009B\" (len=257)", unavailable: "")
+end 'renderString escapes control characters and punctuation as :q does, handles invalid UTF-8, and truncates before escaping'
