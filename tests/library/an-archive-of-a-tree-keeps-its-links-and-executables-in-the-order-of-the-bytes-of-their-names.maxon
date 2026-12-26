@@ -1,0 +1,116 @@
+// `addTree` of a directory with files, directories, links and an executable. The entries are in the order of the bytes of
+// their names, so `B` is before `a` and `d-e` between `d` and what `d` holds. A link is a link, to a directory too, and
+// has `/` between the names of its text on every host. The archive's own file, spelled through a link to the tree, is left
+// out. The same tree gives the same bytes again.
+// with: tar_listing
+
+// Windows has no executable bit, so what is executable elsewhere is a plain file there.
+#if os(Windows)
+	let RunMode = "644"
+#else
+	let RunMode = "755"
+#endif
+
+function plant(tree FilePath) throws FileWriteError
+	try Directory.createAll(tree.join("d")) otherwise panic("cannot make d")
+	try Directory.createAll(tree.join("empty")) otherwise panic("cannot make empty")
+	try File.writeText(tree.join("a"), content: "a\n")
+	try File.writeText(tree.join("B"), content: "B\n")
+	try File.writeText(tree.join("d-e"), content: "d-e\n")
+	try File.writeText(tree.join("d").join("inner"), content: "inner\n")
+	try File.writeText(tree.join("run"), content: "go\n", mode: FilePermission.executable)
+	try File.writeText(tree.join("né"), content: "")
+end 'plant'
+
+function link(tree FilePath) throws FileCreateLinkError
+	try File.createLink(tree.join("to-file"), target: "d/inner")
+	try File.createLink(tree.join("to-directory"), target: "d")
+	try File.createLink(tree.join("outward"), target: "../nothing/there")
+end 'link'
+
+function pack(path FilePath, tree FilePath) throws ArchiveError
+	var writer = try Archive.create(path, format: ArchiveFormat.tarGzip)
+	writer.addTree(tree, at: ArchivePath from "top/tree")
+	try writer.finish()
+end 'pack'
+
+function showEntries(mutates archive ArchiveFile) throws ArchiveError
+	while true 'entries'
+		let given = try archive.next()
+		match consumes given 'given'
+			some(entry) then try showEntry(archive, entry: entry)
+			none then break 'entries'
+		end 'given'
+	end 'entries'
+end 'showEntries'
+
+function show(path FilePath) throws ArchiveError
+	var archive = try Archive.open(path)
+	try showEntries(archive) otherwise (e) 'faulted'
+		archive.close()
+		throw e
+	end 'faulted'
+	archive.close()
+end 'show'
+
+function showEntry(mutates archive ArchiveFile, entry ArchiveEntry) throws ArchiveError
+	let content = String.from(try entryContent(archive))
+	var line = describedEntry(entry)
+	if entry.path.text == "top/tree/run" 'run'
+		line = line.replace(" {RunMode} ", with: " as-the-host-says ")
+	end 'run'
+	if content.isEmpty() 'none'
+		print("{line}\n")
+	end 'none' else 'some'
+		print("{line}: {content:q}\n")
+	end 'some'
+end 'showEntry'
+
+function run(root FilePath) returns ExitCode
+	let tree = root.join("tree")
+	try plant(tree) otherwise return 1
+	try link(tree) otherwise (e) 'unlinked'
+		print("no link: {e.name}\n")
+		return 2
+	end 'unlinked'
+	// A way into the tree through a link beside it, under which the archive's own file is spelled.
+	try File.createLink(root.join("way"), target: "tree") otherwise return 2
+	let own = root.join("way").join("out.tar.gz")
+	try pack(own, tree: root.join("way")) otherwise (e) 'unpacked'
+		print("{e.displayReason()}\n")
+		return 3
+	end 'unpacked'
+	try show(own) otherwise (e) 'unread'
+		print("{e.displayReason()}\n")
+		return 4
+	end 'unread'
+	let first = try File.readBinary(own) otherwise return 5
+	try File.delete(own) otherwise return 6
+	try pack(own, tree: tree) otherwise return 3
+	let second = try File.readBinary(own) otherwise return 5
+	print("the same bytes again {first == second}\n")
+	return 0
+end 'run'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("maxon-archive-tree-*") otherwise return 9
+	let code = run(root)
+	if not Directory.removeTree(root).isEmpty() then return 10
+	return code
+end 'main'
+
+//> directory top/tree 755 315532800.000000000
+//> file[2] top/tree/B 644 315532800.000000000: "B\n"
+//> file[2] top/tree/a 644 315532800.000000000: "a\n"
+//> directory top/tree/d 755 315532800.000000000
+//> file[4] top/tree/d-e 644 315532800.000000000: "d-e\n"
+//> file[6] top/tree/d/inner 644 315532800.000000000: "inner\n"
+//> directory top/tree/empty 755 315532800.000000000
+//> file[0] top/tree/né 644 315532800.000000000
+//> symlink top/tree/outward -> ../nothing/there 644 315532800.000000000
+//> file[3] top/tree/run as-the-host-says 315532800.000000000: "go\n"
+//> symlink top/tree/to-directory -> d 644 315532800.000000000
+//> symlink top/tree/to-file -> d/inner 644 315532800.000000000
+//> the same bytes again true
+
+// unsupported-targets: wasm32-wasi

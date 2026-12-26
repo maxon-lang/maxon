@@ -1,0 +1,121 @@
+// What `list` throws of a file that is no whole archive, of either format, and of a name that leaves. `open` gives the
+// entries before a fault, and goes on past an unsafe name.
+// with: tar_blocks
+// with: tar_listing
+
+function sound() returns ByteArray
+	return tarArchive([tarBlocks("first", flag: "0", content: b"one\n", link: ""), tarBlocks("second", flag: "0", content: b"two\n", link: "")])
+end 'sound'
+
+// The first `length` bytes of `bytes`.
+function first(length Count, bytes ByteArray) returns ByteArray
+	var out = bytes.clone()
+	out.resize(length as ElementIndex)
+	return out
+end 'first'
+
+// `bytes` with the last byte of the checksum of the gzip trailer changed.
+function withWrongSum(bytes ByteArray) returns ByteArray
+	var out = bytes.clone()
+	let at = try bytes.count() - 5 otherwise panic("withWrongSum: a gzip file has a trailer")
+	let byte = try out.get(at) otherwise panic("withWrongSum: inside the file")
+	try out.set(at, value: byte xor 1) otherwise panic("withWrongSum: inside the file")
+	return out
+end 'withWrongSum'
+
+function listed(path FilePath, what String)
+	let entries = try Archive.list(path) otherwise (e) 'refused'
+		print("{what}: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("{what}: {entries.count()} entries\n")
+end 'listed'
+
+// As `listed`, of a path whose fault names it: the message of `unread` holds the path, which differs between runs.
+function unreadable(path FilePath, what String)
+	let entries = try Archive.list(path) otherwise (e) 'refused'
+		let fault = match e 'fault'
+			unread gives "unread"
+			unwritten or
+			malformed or
+			cutOff or
+			endMissing or
+			checksum or
+			unsupported or
+			unsafePath or
+			sizeDiffers gives e.displayReason()
+		end 'fault'
+		print("{what}: {fault}\n")
+		return
+	end 'refused'
+	print("{what}: {entries.count()} entries\n")
+end 'unreadable'
+
+function listedOf(root FilePath, content ByteArray, what String) throws FileWriteError
+	let path = root.join("archive")
+	try File.writeBinary(path, content: content)
+	listed(path, what: what)
+end 'listedOf'
+
+function damaged(root FilePath) returns ExitCode throws FileWriteError
+	let tar = sound()
+	let packed = Gzip.compress(tar)
+	let shortened = try packed.count() - 9 otherwise return 1
+	try listedOf(root, content: ByteArray.create(0), what: "nothing")
+	try listedOf(root, content: b"\x1F", what: "one byte of gzip's two")
+	try listedOf(root, content: b"\x1F\x8B", what: "gzip's two bytes alone")
+	try listedOf(root, content: b"not an archive at all\n", what: "text")
+	try listedOf(root, content: first(514, bytes: tar), what: "tar cut in a content")
+	try listedOf(root, content: first(2048, bytes: tar), what: "tar with no end mark")
+	try listedOf(root, content: packed.clone(), what: "tar.gz")
+	try listedOf(root, content: first(shortened, bytes: packed), what: "tar.gz cut")
+	try listedOf(root, content: withWrongSum(packed), what: "tar.gz of a wrong checksum")
+	try listedOf(root, content: Gzip.compress(first(2048, bytes: tar)), what: "tar.gz of a tar with no end mark")
+	try listedOf(root, content: Gzip.compress(ByteArray.create(0)), what: "tar.gz of nothing")
+	var zip = b"PK\x03\x04"
+	zip.growFilled(600, value: 0x20)
+	try listedOf(root, content: zip, what: "the beginning of a zip file")
+	return 0
+end 'damaged'
+
+function run(root FilePath) returns ExitCode
+	let code = try damaged(root) otherwise return 1
+	if code != 0 then return code
+	let unsafe = root.join("unsafe.tar")
+	try File.writeBinary(unsafe, content: tarArchive([tarBlocks("../out", flag: "0", content: b"x", link: ""), tarBlocks("in", flag: "0", content: b"y", link: "")])) otherwise return 2
+	listed(unsafe, what: "a name that leaves")
+	var archive = try Archive.open(unsafe) otherwise return 3
+	printEntries(archive)
+	archive.close()
+	unreadable(root.join("gone"), what: "a file that is not there")
+	unreadable(root, what: "a directory")
+	return 0
+end 'run'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("maxon-archive-damaged-*") otherwise return 9
+	let code = run(root)
+	if not Directory.removeTree(root).isEmpty() then return 10
+	return code
+end 'main'
+
+//> nothing: the archive has no end mark
+//> one byte of gzip's two: the archive is cut off
+//> gzip's two bytes alone: the archive could not be read: the compressed data is cut off
+//> text: the archive is cut off
+//> tar cut in a content: the archive is cut off
+//> tar with no end mark: the archive has no end mark
+//> tar.gz: 2 entries
+//> tar.gz cut: the archive could not be read: the compressed data is cut off
+//> tar.gz of a wrong checksum: the archive could not be read: a checksum that the compressed data names does not match
+//> tar.gz of a tar with no end mark: the archive has no end mark
+//> tar.gz of nothing: the archive has no end mark
+//> the beginning of a zip file: the archive is malformed: the tar header at byte 0 does not have the checksum it states
+//> a name that leaves: "../out" is not a safe name
+//> "../out" is not a safe name
+//> file[1] in 644 0.000000000: "y"
+//> end
+//> a file that is not there: unread
+//> a directory: unread
+
+// unsupported-targets: wasm32-wasi

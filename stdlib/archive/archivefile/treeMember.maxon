@@ -1,0 +1,39 @@
+// The entries of a tree on the disk, found before any of them is written, so that they are written in one order.
+
+// Between the names of an entry's path, on every host.
+let MemberSeparator = "/"
+
+type TreeMember
+	let source as filepath.FilePath
+	// Below the tree's directory, with `/` between the names.
+	let below as String
+	// Of the entry itself, a link's own.
+	let mode as file.FileMode
+
+	// Add every entry below `directory`, but for the file `leftOut`, to `members`. `below` is the path of `directory`
+	// below the tree's directory, empty for that one. No link is followed.
+	static function collect(directory filepath.FilePath, below String, leftOut filepath.FilePath, mutates members TreeMembers) throws archiveentry.ArchiveError
+		let listed = try Directory.list(directory) otherwise (e) 'unlisted'
+			throw unreadFile("listing", path: directory, cause: e.name)
+		end 'unlisted'
+		for source in listed 'entries'
+			if source.equals(leftOut) then continue
+			let mode = try File.linkMode(source) otherwise (e) 'unseen'
+				throw unreadFile("reading", path: source, cause: e.name)
+			end 'unseen'
+			let name = source.filename()
+			let path = name.clone() if below.isEmpty() else "{below}{MemberSeparator}{name}"
+			let holdsEntries = mode.kind == file.FileKind.directory
+			members.push(TreeMember{source: source.clone(), below: path.clone(), mode: mode})
+			if holdsEntries then try TreeMember.collect(source, below: path, leftOut: leftOut, members: members)
+		end 'entries'
+	end 'collect'
+
+	// The name of the member's entry in an archive that holds the tree's directory at `root`.
+	function pathUnder(root archiveentry.ArchivePath) returns archiveentry.ArchivePath throws archiveentry.ArchiveError
+		let text = "{root.text}{MemberSeparator}{below}"
+		return try archiveentry.ArchivePath.from(text) otherwise throw archiveentry.ArchiveError.unsafePath(text.clone())
+	end 'pathUnder'
+end 'TreeMember'
+
+typealias TreeMembers = Array with TreeMember

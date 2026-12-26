@@ -1,0 +1,68 @@
+// A tar.gz with links to directories, one of them to a link that comes later, extracted twice with `replace` into a directory
+// that is reached through a link: the same tree each time, whose links are followed. Then the same archive with a wrong CRC at
+// the very end, over ten files that it would replace: all ten are the old ones.
+// with: tar_blocks
+// with: library/extractions
+// unsupported-targets: wasm32-wasi
+// native-only: outsideMachine on windows
+//> done: copy=new 1 current->v1 inside/ latest->current stays=stays v1/ v1/10=new 10 v1/1=new 1 v1/2=new 2 v1/3=new 3 v1/4=new 4 v1/5=new 5 v1/6=new 6 v1/7=new 7 v1/8=new 8 v1/9=new 9 v1/lib/ v1/lib/up->../../current
+//> followed: new 1, new 10
+//> done: copy=new 1 current->v1 inside/ latest->current stays=stays v1/ v1/10=new 10 v1/1=new 1 v1/2=new 2 v1/3=new 3 v1/4=new 4 v1/5=new 5 v1/6=new 6 v1/7=new 7 v1/8=new 8 v1/9=new 9 v1/lib/ v1/lib/up->../../current
+//> followed: new 1, new 10
+//> archive (the archive could not be read: a checksum that the compressed data names does not match)
+//> every file is the old one: true
+
+let usualLimits = ArchiveLimits.create(100_000)
+
+let fileCount = 10
+
+function release() returns ByteArray
+	let nothing = ByteArray.create(0)
+	var parts = [tarBlocks("latest", flag: "2", content: nothing, link: "current"), tarBlocks("current", flag: "2", content: nothing, link: "v1"), tarBlocks("v1/", flag: "5", content: nothing, link: "")]
+	for number in 1 to fileCount 'files'
+		parts.push(tarBlocks("v1/{number}", flag: "0", content: "new {number}".toByteArray(), link: ""))
+	end 'files'
+	parts.push(tarBlocks("v1/lib/up", flag: "2", content: nothing, link: "../../current"))
+	parts.push(tarBlocks("copy", flag: "1", content: nothing, link: "v1/1"))
+	return Gzip.compress(tarArchive(parts))
+end 'release'
+
+function extracted(archive ByteArray, into FilePath) returns String
+	var reader = TarOfGzip.over(GzipBytes.over(BytesSource.over(archive.clone())))
+	return extractionOf(reader, into: into, limits: usualLimits, existing: ExistingFiles.replace)
+end 'extracted'
+
+function twice()
+	let place = newPlace()
+	let into = place.join("way")
+	newLink(into, target: "into")
+	let archive = release()
+	for _ in 1 to 2 'times'
+		print("{extracted(archive, into: into)}: {pictureOf(place.join("into"))}\n")
+		print("followed: {textOf(into.join("latest/1"))}, {textOf(into.join("v1/lib/up/10"))}\n")
+	end 'times'
+	_ = Directory.removeTree(place)
+end 'twice'
+
+function damaged()
+	let place = newPlace()
+	newDirectory(place.join("into/v1"))
+	for number in 1 to fileCount 'files'
+		newFile(place.join("into/v1/{number}"), text: "old {number}")
+	end 'files'
+	let before = pictureOf(place)
+	var archive = release()
+	// The four bytes of the CRC stand before the four of the size, at the end.
+	let at = (try archive.count() - 5 otherwise panic("a gzip file has a trailer")) as ElementIndex
+	let last = try archive.get(at) otherwise panic("inside the archive")
+	try archive.set(at, value: last xor 1) otherwise panic("inside the archive")
+	print("{extracted(archive, into: place.join("into"))}\n")
+	print("every file is the old one: {pictureOf(place) == before}\n")
+	_ = Directory.removeTree(place)
+end 'damaged'
+
+function main() returns ExitCode
+	twice()
+	damaged()
+	return 0
+end 'main'

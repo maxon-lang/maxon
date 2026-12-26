@@ -1,0 +1,46 @@
+// An extraction that replaces the executable of a running process puts the new file in place, and the process runs on. Windows
+// lets the old one be moved and not deleted, so there the extraction ends as `leftover`, whose directory holds the old one.
+// with: tar_blocks
+// with: library/extractions
+// native-only: executable
+// unsupported-targets: wasm32-wasi
+//> the new file: new
+//> everything else: true
+//> the process ran on: true
+
+let WaitVerb = "wait"
+
+let ForAWhileMs = 60_000
+
+function isWindows() returns bool
+	return FilePath.separator() == "\\"
+end 'isWindows'
+
+function replacedWhileRunning(place FilePath)
+	let into = place.join("into")
+	let running = into.join("running.exe")
+	let own = try Process.executablePath() otherwise panic("this program's path is unknown")
+	let image = try File.readBinary(own) otherwise panic("cannot read this program")
+	try File.writeBinary(running, content: image, mode: FilePermission.executable) otherwise panic("cannot copy this program")
+	var child = try StreamingSubprocess.spawn(Executable.path(running.clone()), arguments: [WaitVerb]) otherwise panic("the copy does not start")
+	var reader = TarOfBytes.over(BytesSource.over(tarArchive([tarBlocks("running.exe", flag: "0", content: b"new", link: "")])))
+	let answer = extractionOf(reader, into: into, limits: ArchiveLimits.create(1000), existing: ExistingFiles.replace)
+	print("the new file: {textOf(running)}\n")
+	print("everything else: {answer == ("leftover" if isWindows() else "done") and textOf(into.join("stays")) == "stays"}\n")
+	let ended = try child.hasEnded() otherwise panic("the copy cannot be asked")
+	print("the process ran on: {not ended}\n")
+	try child.kill() otherwise panic("the copy cannot be killed")
+	_ = try child.wait(WaitDeadline.within(30_000)) otherwise panic("the copy did not end")
+	child.release()
+end 'replacedWhileRunning'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'child'
+		sleep(ForAWhileMs)
+		return 1
+	end 'child'
+	let place = newPlace()
+	replacedWhileRunning(place)
+	if not Directory.removeTree(place, waitForBusy: Directory.afterRunWait).isEmpty() then return 2
+	return 0
+end 'main'

@@ -1,0 +1,249 @@
+// The second and the third step of an extraction: the look at every name in the directory, and the move into place.
+
+// How often one name is tried where other programs put files there and take them away meanwhile.
+let PlaceTries = 16
+
+typealias MaybeKind = core.Option with file.FileKind
+
+typealias MoveArray = Array with Move
+
+// How an entry took its name.
+union MoveKind
+	// It moved to the free name.
+	placed
+	// It changed places with what was there, which is at its name in the private directory.
+	exchanged
+	// Nothing took it yet: what was there is among the old files, under this number.
+	setAside(number Count)
+end 'MoveKind'
+
+// A move that has been made, as it is undone.
+type Move
+	let node as NodeIndex
+	let kind as MoveKind
+
+	static function make(node NodeIndex, consumes kind MoveKind) returns Move
+		return Move{node: node, kind: kind}
+	end 'make'
+end 'Move'
+
+// Why an entry does not take its name. The path is told only once it is an error, since a path is as long as the tree is deep.
+union NameRefusal implements Error
+	refused(cause __HeldDirectoryError)
+	inTheWay(kind file.FileKind)
+
+	function at(path filepath.FilePath) returns ExtractError
+		return match self 'e'
+			refused(cause) gives ExtractError.uncreated(path.clone(), failure: cause.failure())
+			inTheWay(kind) gives ExtractError.inTheWay(path.clone(), kind: kind)
+		end 'e'
+	end 'at'
+end 'NameRefusal'
+
+// The kind of what a name of the directory `held` holds itself, or `none`.
+function kindThere(held directory.__HeldDirectory, name String) returns MaybeKind throws NameRefusal
+	let mode = try held.mode(name) otherwise (e) 'unread'
+		if e == __HeldDirectoryError.notFound then return MaybeKind.none
+		throw NameRefusal.refused(e)
+	end 'unread'
+	return MaybeKind.some(mode.kind)
+end 'kindThere'
+
+// Whether something is at the name `name` of `held`, where the archive has a directory or something else, and does not stop the
+// extraction. A directory of the archive goes into one that is there alone, and never through a link.
+function isThere(held directory.__HeldDirectory, name String, isDirectory bool, existing ExistingFiles) returns bool throws NameRefusal
+	match try kindThere(held, name: name) 'there'
+		some(kind) then try requireNotInTheWay(kind, isDirectory: isDirectory, existing: existing)
+		none then return false
+	end 'there'
+	return true
+end 'isThere'
+
+function requireNotInTheWay(kind file.FileKind, isDirectory bool, existing ExistingFiles) throws NameRefusal
+	let isAlike = (kind == file.FileKind.directory) == isDirectory
+	if not isAlike or (not isDirectory and existing == ExistingFiles.refuse) then throw NameRefusal.inTheWay(kind)
+end 'requireNotInTheWay'
+
+// Go to the directory of the extraction that holds `node`. What has become no directory meanwhile, a link among them, is in the
+// way: the open is the check.
+function goAboveThere(mutates into DirectoryCursor, nodes EntryNodes, node NodeIndex, base filepath.FilePath) throws ExtractError
+	try into.goTo(nodes, target: nodes.at(node).parent) otherwise (e) 'unopened'
+		match e 'why'
+			unopened(at, cause) then throw unopenedThere(into.here(), name: nodes.at(at).name, cause: cause).at(nodes.diskPath(base, node: at))
+		end 'why'
+	end 'unopened'
+end 'goAboveThere'
+
+function unopenedThere(held directory.__HeldDirectory, name String, cause __HeldDirectoryError) returns NameRefusal
+	if cause != __HeldDirectoryError.otherKind then return NameRefusal.refused(cause)
+	let kind = try kindThere(held, name: name) otherwise (e) 'unread'
+		return e
+	end 'unread'
+	return match kind 'there'
+		some(found) gives NameRefusal.inTheWay(found)
+		none gives NameRefusal.refused(cause)
+	end 'there'
+end 'unopenedThere'
+
+// The second step: refuse the extraction where a name is taken by what stays. Nothing is asked below a name that is not there.
+function look(mutates into DirectoryCursor, nodes EntryNodes, mutates steps S, existing ExistingFiles, base filepath.FilePath) uses S throws ExtractError where S implements ExtractionSteps
+	var absent = NodeMarks.create(0)
+	absent.push(false)
+	for node in 1 upto nodes.count() 'nodes'
+		let entry = nodes.at(node)
+		if isMarked(absent, node: entry.parent) 'below'
+			absent.push(true)
+			continue 'nodes'
+		end 'below'
+		try goAboveThere(into, nodes: nodes, node: node, base: base)
+		let isFound = try isThereAtLook(into.here(), steps: steps, entry: entry, existing: existing) otherwise (e) 'refused'
+			throw e.at(nodes.diskPath(base, node: node))
+		end 'refused'
+		absent.push(not isFound)
+	end 'nodes'
+end 'look'
+
+function isThereAtLook(held directory.__HeldDirectory, mutates steps S, entry EntryNode, existing ExistingFiles) uses S returns bool throws NameRefusal where S implements ExtractionSteps
+	try steps.before(ExtractionStep.look, name: entry.name) otherwise (e) 'refused'
+		throw NameRefusal.refused(e)
+	end 'refused'
+	return try isThere(held, name: entry.name, isDirectory: entry.isDirectory(), existing: existing)
+end 'isThereAtLook'
+
+// The third step, and what undoes it.
+type Placer
+	let base as filepath.FilePath
+	let existing as ExistingFiles
+	// Every move so far, in its order.
+	var moves as MoveArray
+	// How many old files have been set aside: the number of the next.
+	var asides as Count
+	// Whether the file system may have the exchange: until it has refused one.
+	var exchanges as bool
+
+	static function make(base filepath.FilePath, existing ExistingFiles) returns Placer
+		return Placer{base: base.clone(), existing: existing, moves: MoveArray.create(0), asides: 0, exchanges: true}
+	end 'make'
+
+	// Move everything into place. The look before it is not relied on: each move takes a free name alone, and what is at a taken
+	// one is judged then.
+	function place(mutates self, mutates stage Stage, nodes EntryNodes, mutates steps S) uses S throws ExtractError where S implements ExtractionSteps
+		var settled = NodeMarks.create(0)
+		settled.push(false)
+		for node in 1 upto nodes.count() 'nodes'
+			let parent = nodes.at(node).parent
+			if isMarked(settled, node: parent) 'whole'
+				settled.push(true)
+				continue 'nodes'
+			end 'whole'
+			try goAboveThere(stage.into, nodes: nodes, node: node, base: self.base)
+			try stage.goAbove(nodes, node: node)
+			let isSettled = try self.placeEntry(stage, steps: steps, node: node, entry: nodes.at(node)) otherwise (e) 'refused'
+				throw e.at(nodes.diskPath(self.base, node: node))
+			end 'refused'
+			settled.push(isSettled)
+		end 'nodes'
+	end 'place'
+
+	// Move one entry into place, and give whether it and all below it are settled: a directory that was there is not.
+	function placeEntry(mutates self, stage Stage, mutates steps S, node NodeIndex, entry EntryNode) uses S returns bool throws NameRefusal where S implements ExtractionSteps
+		let isDirectory = entry.isDirectory()
+		for _ in 0 upto PlaceTries 'tries'
+			let isPlaced = try self.took(stage, steps: steps, step: ExtractionStep.place, node: node, entry: entry)
+			if isPlaced then return true
+			let isTaken = try isThere(stage.into.here(), name: entry.name, isDirectory: isDirectory, existing: self.existing)
+			if not isTaken then continue 'tries'
+			if isDirectory then return false
+			if self.existing == ExistingFiles.keep then return true
+			let isReplaced = try self.replaced(stage, steps: steps, node: node, entry: entry)
+			if isReplaced then return true
+		end 'tries'
+		throw NameRefusal.refused(__HeldDirectoryError.alreadyExists)
+	end 'placeEntry'
+
+	// Take the place of what is there, or, without an exchange, set it aside so that the name is free, and give whether the
+	// entry has its name.
+	function replaced(mutates self, stage Stage, mutates steps S, node NodeIndex, entry EntryNode) uses S returns bool throws NameRefusal where S implements ExtractionSteps
+		if not self.exchanges 'aside'
+			try self.setAside(stage, steps: steps, node: node, name: entry.name)
+			return false
+		end 'aside'
+		let isExchanged = try self.took(stage, steps: steps, step: ExtractionStep.exchange, node: node, entry: entry)
+		if isExchanged then try requireNoDirectory(stage.tree.here(), name: entry.name)
+		return isExchanged
+	end 'replaced'
+
+	// Whether the entry took its name by the move `step`: the plain one where the name was free, and the exchange where
+	// something was there still and the file system has one.
+	function took(mutates self, stage Stage, mutates steps S, step ExtractionStep, node NodeIndex, entry EntryNode) uses S returns bool throws NameRefusal where S implements ExtractionSteps
+		try moved(steps, step: step, from: stage.tree.here(), name: entry.name, to: stage.into.here(), as: entry.name, isDirectory: entry.isDirectory()) otherwise (e) 'refused'
+			if not step.exchanges() and e == __HeldDirectoryError.alreadyExists then return false
+			if step.exchanges() and e == __HeldDirectoryError.unsupported then self.exchanges = false
+			if step.exchanges() and (e == __HeldDirectoryError.notFound or not self.exchanges) then return false
+			throw NameRefusal.refused(e)
+		end 'refused'
+		self.moves.push(Move.make(node, kind: MoveKind.exchanged if step.exchanges() else MoveKind.placed))
+		return true
+	end 'took'
+
+	// Move what is there among the old files. Nothing is done where it has gone.
+	function setAside(mutates self, stage Stage, mutates steps S, node NodeIndex, name String) uses S throws NameRefusal where S implements ExtractionSteps
+		let number = self.asides
+		try moved(steps, step: ExtractionStep.setAside, from: stage.into.here(), name: name, to: stage.old, as: "{number}", isDirectory: false) otherwise (e) 'refused'
+			if e == __HeldDirectoryError.notFound then return
+			throw NameRefusal.refused(e)
+		end 'refused'
+		self.asides = try number + 1 otherwise panic("Placer.setAside: fewer old files than nodes and tries")
+		self.moves.push(Move.make(node, kind: MoveKind.setAside(number)))
+		try requireNoDirectory(stage.old, name: "{number}")
+	end 'setAside'
+
+	// Undo every move, the last first, and give the paths of what could not be put back. One that fails does not stop the rest.
+	function undo(mutates self, mutates stage Stage, nodes EntryNodes, mutates steps S) uses S returns StringArray where S implements ExtractionSteps
+		var stuck = StringArray.create(0)
+		while not self.moves.isEmpty() 'moves'
+			let move = self.moves.pop()
+			try self.undoMove(stage, nodes: nodes, steps: steps, move: move) otherwise 'stuck'
+				stuck.push(nodes.diskPath(self.base, node: move.node).path.clone())
+			end 'stuck'
+		end 'moves'
+		return stuck
+	end 'undo'
+
+	function undoMove(mutates stage Stage, nodes EntryNodes, mutates steps S, move Move) uses S throws ExtractError where S implements ExtractionSteps
+		try goAboveThere(stage.into, nodes: nodes, node: move.node, base: self.base)
+		try stage.goAbove(nodes, node: move.node)
+		try self.movedBack(stage, steps: steps, kind: move.kind, entry: nodes.at(move.node)) otherwise (e) 'refused'
+			throw ExtractError.uncreated(nodes.diskPath(self.base, node: move.node), failure: e.failure())
+		end 'refused'
+	end 'undoMove'
+
+	function movedBack(stage Stage, mutates steps S, kind MoveKind, entry EntryNode) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+		match kind 'kind'
+			placed then try self.takenAway(stage, steps: steps, name: entry.name, isDirectory: entry.isDirectory())
+			exchanged then try self.exchangedBack(stage, steps: steps, name: entry.name)
+			setAside(number) then try moved(steps, step: ExtractionStep.putBack, from: stage.old, name: "{number}", to: stage.into.here(), as: entry.name, isDirectory: false)
+		end 'kind'
+	end 'movedBack'
+
+	// An entry that is no longer at its name needs no taking away.
+	function takenAway(stage Stage, mutates steps S, name String, isDirectory bool) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+		try moved(steps, step: ExtractionStep.unplace, from: stage.into.here(), name: name, to: stage.tree.here(), as: name, isDirectory: isDirectory) otherwise (e) 'refused'
+			if e != __HeldDirectoryError.notFound then throw e
+		end 'refused'
+	end 'takenAway'
+
+	// The old file goes back also where the new one is no longer at its name.
+	function exchangedBack(stage Stage, mutates steps S, name String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+		try moved(steps, step: ExtractionStep.exchangeBack, from: stage.tree.here(), name: name, to: stage.into.here(), as: name, isDirectory: false) otherwise (e) 'refused'
+			if e != __HeldDirectoryError.notFound then throw e
+			try moved(steps, step: ExtractionStep.putBack, from: stage.tree.here(), name: name, to: stage.into.here(), as: name, isDirectory: false)
+		end 'refused'
+	end 'exchangedBack'
+end 'Placer'
+
+// Refuse what came out of a taken name where it is a directory: one that was put there after the look is in the way as one that
+// was there before, and goes back.
+function requireNoDirectory(held directory.__HeldDirectory, name String) throws NameRefusal
+	_ = try isThere(held, name: name, isDirectory: false, existing: ExistingFiles.replace)
+end 'requireNoDirectory'

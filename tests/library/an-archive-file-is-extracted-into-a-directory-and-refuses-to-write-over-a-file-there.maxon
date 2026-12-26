@@ -1,0 +1,43 @@
+// Archive.extract over files, as a program uses it: into a directory that is not there, again over the files that the first
+// time made, with and without leave to replace them, and from a file that is not there.
+// unsupported-targets: wasm32-wasi
+
+function extracted(path FilePath, into FilePath, bytes FileSize) returns String
+	try Archive.extract(path, into: into, limits: ArchiveLimits.create(bytes)) otherwise (e) 'refused'
+		match e 'why'
+			archive then return "archive"
+			inTheWay(at, _) then return "in the way: {at.filename()}"
+			tooLarge then return "too large"
+			default panic("extracted: {e.displayReason()}")
+		end 'why'
+	end 'refused'
+	return "extracted"
+end 'extracted'
+
+function main() returns ExitCode
+	let place = try Directory.createTemporary("maxon-extract-") otherwise return 1
+	let path = place.join("a.tar.gz")
+	let into = place.join("out")
+	var writer = try Archive.create(path, format: ArchiveFormat.tarGzip) otherwise return 2
+	writer.addBytes(b"first", at: ArchivePath from "d/f")
+	writer.addLink(ArchivePath from "d/l", target: "f")
+	try writer.finish() otherwise return 3
+	print("no such file: {extracted(place.join("none.tar"), into: into, bytes: 100)}\n")
+	print("too small a limit: {extracted(path, into: into, bytes: 4)}\n")
+	print("made nothing: {not Directory.exists(into)}\n")
+	print("first time: {extracted(path, into: into, bytes: 100)}\n")
+	print("d/l leads to: {try File.readText(into.join("d/l")) otherwise "nothing"}\n")
+	print("again: {extracted(path, into: into, bytes: 100)}\n")
+	try Archive.extract(path, into: into, limits: ArchiveLimits.create(100), existing: ExistingFiles.replace) otherwise return 4
+	print("replaced\n")
+	if not Directory.removeTree(place).isEmpty() then return 5
+	return 0
+end 'main'
+
+//> no such file: archive
+//> too small a limit: too large
+//> made nothing: true
+//> first time: extracted
+//> d/l leads to: first
+//> again: in the way: f
+//> replaced

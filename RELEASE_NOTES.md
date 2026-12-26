@@ -1024,6 +1024,13 @@ release's version as its heading when the release is cut.
 - `TarReader with Source` reads a tar archive from any `ByteSource`, a `.tar.gz` file through a `GzipReader`, and
   `TarWriter with Sink` writes one to any `ByteSink`. Their entries are `ArchiveEntry` values whose names are
   `ArchivePath`s, and their faults `ArchiveError`.
+- `Archive` handles the tar and tar.gz files on the disk: `Archive.open(path)` reads one, its format told by its first
+  bytes, `Archive.list(path)` gives its entries, and `Archive.create(path, format: ArchiveFormat.tarGzip)` writes a new
+  one from files, bytes and the tree of a directory, the same input giving the same bytes on every host.
+- `Archive.extract(path, into: directory, limits: ArchiveLimits.create(bytes))` unpacks an archive file, and
+  `Archive.extractFrom(reader, ...)` any `ArchiveReader`. The whole archive is read and judged before the directory
+  changes, nothing is written through a link or outside the directory, and `existing:` says what becomes of a file that
+  is there: `ExistingFiles.refuse` (the default), `replace` or `keep`. A failure is an `ExtractError`.
 - `SeededRandom` gives numbers that a seed decides, the same on every target and in every release, for simulations, tests
   and games, never for keys: `SeededRandom.create(seed)`, or `SeededRandom.fromState(high, low: low)`. Its `split()`
   gives a `RandomStreams` whose `at(i)` is the generator of index `i`, so a parallel loop gets the same results on any

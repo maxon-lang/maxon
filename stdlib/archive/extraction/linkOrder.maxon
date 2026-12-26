@@ -1,0 +1,89 @@
+// The order in which an archive's symbolic links are made. On Windows a link is one to a directory or one to a file, by what
+// its target is when it is made, so a link is made after those that its target leads through.
+
+// Where a link of the archive leads: `looking` while it is followed, `directory` to one of the archive, and `elsewhere` to a
+// file, to nothing of the archive or round in a circle, none of which decides the kind of another link.
+union LinkLead
+	looking
+	directory(node NodeIndex)
+	elsewhere
+end 'LinkLead'
+
+typealias LinkLeads = map.Map with NodeIndex, LinkLead
+
+typealias LinkWalks = Array with LinkWalk
+
+// What a walk of a link's target came to: its end, or a link that must be followed first.
+union LinkStep
+	ends(lead LinkLead)
+	needs(link NodeIndex)
+end 'LinkStep'
+
+// A link whose target is being followed, name by name.
+type LinkWalk
+	let link as NodeIndex
+	var names as PathNames
+	// Where the names taken so far lead: a link among them until it is known where that one leads.
+	var reached as NodeIndex
+
+	static function of(nodes EntryNodes, link NodeIndex) returns LinkWalk
+		return LinkWalk{link: link, names: PathNames.over(nodes.linkTarget(link)), reached: nodes.at(link).parent}
+	end 'of'
+
+	// Follow the target as far as `leads` allows. linkStays judged it, so no `..` climbs above the top.
+	function follow(mutates self, nodes EntryNodes, leads LinkLeads) returns LinkStep
+		while true 'names'
+			let lead = try leadOf(self.reached, nodes: nodes, leads: leads) otherwise return LinkStep.needs(self.reached)
+			match lead 'lead'
+				directory(node) then self.reached = node
+				looking or
+				elsewhere then return LinkStep.ends(LinkLead.elsewhere)
+			end 'lead'
+			let name = try self.names.take() otherwise return LinkStep.ends(LinkLead.directory(self.reached))
+			if name == ParentName 'climbs'
+				self.reached = nodes.at(self.reached).parent
+			end 'climbs' else 'enters'
+				self.reached = try nodes.find(self.reached, name: name) otherwise return LinkStep.ends(LinkLead.elsewhere)
+			end 'enters'
+		end 'names'
+		panic("LinkWalk.follow: the loop returns")
+	end 'follow'
+end 'LinkWalk'
+
+// Where a node leads, itself where it is a directory. It throws keyNotFound for a link that has not been followed.
+function leadOf(node NodeIndex, nodes EntryNodes, leads LinkLeads) returns LinkLead throws map.MapError
+	return match nodes.at(node).kind 'kind'
+		directory gives LinkLead.directory(node)
+		file gives LinkLead.elsewhere
+		link gives (try leads.get(node)).clone()
+	end 'kind'
+end 'leadOf'
+
+function startWalk(mutates walks LinkWalks, nodes EntryNodes, mutates leads LinkLeads, link NodeIndex)
+	walks.push(LinkWalk.of(nodes, link: link))
+	leads.upsert(link, value: LinkLead.looking)
+end 'startWalk'
+
+function endWalk(mutates walks LinkWalks, mutates leads LinkLeads, lead LinkLead, mutates ordered NodeIndexArray)
+	let ended = try walks.pop() otherwise panic("endWalk: no walk was followed")
+	leads.upsert(ended.link, value: lead.clone())
+	ordered.push(ended.link)
+end 'endWalk'
+
+// `links`, each after the links of the archive that its target leads through.
+function linksInOrder(nodes EntryNodes, links NodeIndexArray) returns NodeIndexArray
+	var ordered = NodeIndexArray.create(0)
+	var leads = LinkLeads.create()
+	for first in links 'links'
+		if leads.contains(first) then continue
+		var walks = LinkWalks.create(0)
+		startWalk(walks, nodes: nodes, leads: leads, link: first)
+		while not walks.isEmpty() 'walks'
+			match walks.last().follow(nodes, leads: leads) 'step'
+				needs(link) then startWalk(walks, nodes: nodes, leads: leads, link: link)
+				ends(lead) then endWalk(walks, leads: leads, lead: lead, ordered: ordered)
+			end 'step'
+		end 'walks'
+	end 'links'
+	return ordered
+end 'linksInOrder'

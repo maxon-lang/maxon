@@ -1,0 +1,134 @@
+// An archive written to a file from a file, from bytes, and as a directory and a link, read back with `open` and `list`.
+// Each file is named as the other format would be, so the format is told by the bytes alone. The same input written
+// again gives the same file, and another time of the writer is the time of every entry.
+// with: tar_listing
+
+// Past the pieces that a file is read in and that the compressor holds back.
+let LongContent = 200_000
+
+/// Each entry with the size of its content, and the content where it is short.
+function printContents(mutates reader R) uses R throws ArchiveError where R implements ArchiveReader
+	while true 'entries'
+		let given = try reader.next()
+		match consumes given 'given'
+			some(entry) then try printContent(reader, entry: entry)
+			none then break 'entries'
+		end 'given'
+	end 'entries'
+end 'printContents'
+
+function printContent(mutates reader R, entry ArchiveEntry) uses R throws ArchiveError where R implements ArchiveReader
+	let content = try entryContent(reader)
+	if content.isEmpty() 'none'
+		print("{describedEntry(entry)}\n")
+	end 'none' else if content.count() < 100 'short'
+		print("{describedEntry(entry)}: {String.from(content):q}\n")
+	end 'short' else 'long'
+		print("{describedEntry(entry)}: {content.count()} bytes\n")
+	end 'long'
+end 'printContent'
+
+function write(path FilePath, format ArchiveFormat, root FilePath, modifiedTime Timestamp) throws ArchiveError
+	var writer = try Archive.create(path, format: format, modifiedTime: modifiedTime)
+	writer.addFile(root.join("source"), at: ArchivePath from "top/from-file", permission: FilePermission.executable)
+	writer.addFile(root.join("long"), at: ArchivePath from "top/long")
+	writer.addBytes(b"from bytes\n", at: ArchivePath from "top/from-bytes")
+	writer.addBytes(b"", at: ArchivePath from "top/nothing", permission: FilePermission.executable)
+	writer.addDirectory(ArchivePath from "top/empty")
+	writer.addLink(ArchivePath from "top/link", target: "from-bytes")
+	try writer.finish()
+end 'write'
+
+function read(path FilePath) throws ArchiveError
+	var archive = try Archive.open(path)
+	try printContents(archive) otherwise (e) 'faulted'
+		archive.close()
+		throw e
+	end 'faulted'
+	archive.close()
+end 'read'
+
+// Whether the file begins with the two bytes of a gzip file.
+function beginsAsGzip(path FilePath) returns bool throws FileAccessError
+	return try File.readRange(path, offset: 0, length: 2) == b"\x1F\x8B"
+end 'beginsAsGzip'
+
+function roundTrip(root FilePath, name String, format ArchiveFormat) returns ExitCode
+	let path = root.join(name)
+	let fixedTime = Timestamp.fromUnixSeconds(315_532_800)
+	try write(path, format: format, root: root, modifiedTime: fixedTime) otherwise (e) 'unwritten'
+		print("{e.displayReason()}\n")
+		return 2
+	end 'unwritten'
+	let compressed = try beginsAsGzip(path) otherwise return 3
+	print("{name}: begins as gzip {compressed}\n")
+	try read(path) otherwise (e) 'unread'
+		print("{e.displayReason()}\n")
+		return 4
+	end 'unread'
+	let listed = try Archive.list(path) otherwise return 5
+	print("listed {listed.count()}\n")
+	let again = root.join("again")
+	try write(again, format: format, root: root, modifiedTime: fixedTime) otherwise return 6
+	let first = try File.readBinary(path) otherwise return 7
+	let second = try File.readBinary(again) otherwise return 7
+	print("the same bytes again {first == second}\n")
+	try File.delete(again) otherwise return 8
+	try write(again, format: format, root: root, modifiedTime: Timestamp.create(1_000_000_000, nanos: 500_000_000)) otherwise return 6
+	let later = try Archive.list(again) otherwise return 5
+	for entry in later 'entries'
+		print("{entry.path.text} {entry.modifiedTime}\n")
+	end 'entries'
+	try File.delete(again) otherwise return 8
+	return 0
+end 'roundTrip'
+
+function run(root FilePath) returns ExitCode
+	try File.writeText(root.join("source"), content: "from a file\n") otherwise return 1
+	var long = ByteArray.create(0)
+	long.growFilled(LongContent, value: 0x61)
+	try File.writeBinary(root.join("long"), content: long) otherwise return 1
+	let tar = roundTrip(root, name: "plain.tar.gz", format: ArchiveFormat.tar)
+	if tar != 0 then return tar
+	return roundTrip(root, name: "packed.tar", format: ArchiveFormat.tarGzip)
+end 'run'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("maxon-archive-round-*") otherwise return 9
+	let code = run(root)
+	if not Directory.removeTree(root).isEmpty() then return 10
+	return code
+end 'main'
+
+//> plain.tar.gz: begins as gzip false
+//> file[12] top/from-file 755 315532800.000000000: "from a file\n"
+//> file[200000] top/long 644 315532800.000000000: 200000 bytes
+//> file[11] top/from-bytes 644 315532800.000000000: "from bytes\n"
+//> file[0] top/nothing 755 315532800.000000000
+//> directory top/empty 755 315532800.000000000
+//> symlink top/link -> from-bytes 644 315532800.000000000
+//> listed 6
+//> the same bytes again true
+//> top/from-file 1000000000.500000000
+//> top/long 1000000000.500000000
+//> top/from-bytes 1000000000.500000000
+//> top/nothing 1000000000.500000000
+//> top/empty 1000000000.500000000
+//> top/link 1000000000.500000000
+//> packed.tar: begins as gzip true
+//> file[12] top/from-file 755 315532800.000000000: "from a file\n"
+//> file[200000] top/long 644 315532800.000000000: 200000 bytes
+//> file[11] top/from-bytes 644 315532800.000000000: "from bytes\n"
+//> file[0] top/nothing 755 315532800.000000000
+//> directory top/empty 755 315532800.000000000
+//> symlink top/link -> from-bytes 644 315532800.000000000
+//> listed 6
+//> the same bytes again true
+//> top/from-file 1000000000.500000000
+//> top/long 1000000000.500000000
+//> top/from-bytes 1000000000.500000000
+//> top/nothing 1000000000.500000000
+//> top/empty 1000000000.500000000
+//> top/link 1000000000.500000000
+
+// unsupported-targets: wasm32-wasi

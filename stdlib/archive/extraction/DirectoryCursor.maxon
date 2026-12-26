@@ -1,0 +1,74 @@
+// A place in a tree of directories that is reached one name at a time from its root, through no link.
+
+typealias HeldDirectories = Array with directory.__HeldDirectory
+
+// The directory of `node` could not be opened in the directory that holds it, where the cursor stands then.
+union CursorError implements Error
+	unopened(node NodeIndex, cause __HeldDirectoryError)
+end 'CursorError'
+
+// Two handles are open at most, however deep the tree: the root's, and that of the directory where the cursor stands. No
+// other handle is open below a directory that the cursor's directory holds, which on Windows would keep it from being moved.
+type DirectoryCursor
+	// The root, and above it the directory where the cursor stands, unless that is the root.
+	var handles as HeldDirectories
+	// The node of that directory.
+	var stand as NodeIndex
+
+	static function over(consumes root directory.__HeldDirectory) returns DirectoryCursor
+		var handles = HeldDirectories.create(0)
+		handles.push(root)
+		return DirectoryCursor{handles: handles, stand: RootNode}
+	end 'over'
+
+	function root() returns borrowed directory.__HeldDirectory
+		return try self.handles.first() otherwise panic("DirectoryCursor: the root is held until the end")
+	end 'root'
+
+	// The directory where the cursor stands.
+	function here() returns borrowed directory.__HeldDirectory
+		return try self.handles.last() otherwise panic("DirectoryCursor: the root is held until the end")
+	end 'here'
+
+	// Go to the root.
+	function rewind(mutates self)
+		if self.handles.count() > 1 'below'
+			let left = self.handles.pop()
+			try left.close() otherwise ignore
+		end 'below'
+		self.stand = RootNode
+	end 'rewind'
+
+	// Go to the directory `name`, which is that of `node`, of the one where the cursor stands.
+	function enter(mutates self, name String, node NodeIndex) throws CursorError
+		let entered = try self.here().openDirectory(name) otherwise (e) 'unopened'
+			throw CursorError.unopened(node, cause: e)
+		end 'unopened'
+		self.rewind()
+		self.handles.push(entered)
+		self.stand = node
+	end 'enter'
+
+	// Go to the directory of `target`, down from where the cursor stands if it lies below, and from the root otherwise: so a
+	// walk of the nodes in their order opens no more directories than the names of the archive's entries spell.
+	function goTo(mutates self, nodes EntryNodes, target NodeIndex) throws CursorError
+		var path = NodeIndexArray.create(0)
+		var at = target
+		while at != self.stand and at != RootNode 'upward'
+			path.push(at)
+			at = nodes.at(at).parent
+		end 'upward'
+		if at != self.stand then self.rewind()
+		while not path.isEmpty() 'downward'
+			let next = path.pop()
+			try self.enter(nodes.at(next).name, node: next)
+		end 'downward'
+	end 'goTo'
+
+	// Close the handles.
+	function end(destructs self)
+		for held in self.handles.drain() 'handles'
+			try held.close() otherwise ignore
+		end 'handles'
+	end 'end'
+end 'DirectoryCursor'

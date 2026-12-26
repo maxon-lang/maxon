@@ -1,0 +1,114 @@
+// `Archive.create` makes a file that is not there, and leaves alone what is: a file, a directory, a link that names
+// nothing. A writer keeps its first failure and `finish` throws it, the file deleted, whatever was added before or after;
+// `abandon` deletes the file too.
+
+function faultOf(fault ArchiveError) returns String
+	return match fault 'fault'
+		unread gives "unread"
+		unwritten gives "unwritten"
+		malformed gives "malformed"
+		cutOff gives "cutOff"
+		endMissing gives "endMissing"
+		checksum gives "checksum"
+		unsupported gives "unsupported"
+		unsafePath gives "unsafePath"
+		sizeDiffers gives "sizeDiffers"
+	end 'fault'
+end 'faultOf'
+
+function createOver(path FilePath, what String)
+	var writer = try Archive.create(path, format: ArchiveFormat.tar) otherwise (e) 'refused'
+		print("{what}: {faultOf(e)}\n")
+		return
+	end 'refused'
+	writer.abandon()
+	print("{what}: made\n")
+end 'createOver'
+
+// What `finish` says of a writer and whether the file it made is still there.
+function finished(consumes writer ArchiveFileWriter, path FilePath, what String)
+	try writer.finish() otherwise (e) 'refused'
+		print("{what}: {faultOf(e)}, a file is left {File.exists(path)}\n")
+		return
+	end 'refused'
+	print("{what}: finished\n")
+end 'finished'
+
+// A writer at `path` with one entry in it.
+function started(path FilePath) returns ArchiveFileWriter throws ArchiveError
+	var writer = try Archive.create(path, format: ArchiveFormat.tarGzip)
+	writer.addBytes(b"first\n", at: ArchivePath from "first")
+	return writer
+end 'started'
+
+function failures(root FilePath) returns ExitCode throws ArchiveError
+	let out = root.join("out")
+	let missing = root.join("missing")
+	var unread = try started(out)
+	unread.addFile(missing, at: ArchivePath from "missing")
+	unread.addBytes(b"after\n", at: ArchivePath from "after")
+	unread.addLink(ArchivePath from "empty", target: "")
+	finished(unread, path: out, what: "a file that is not there, then more")
+	var ofDirectory = try started(out)
+	ofDirectory.addFile(root, at: ArchivePath from "directory")
+	finished(ofDirectory, path: out, what: "a directory added as a file")
+	var noTree = try started(out)
+	noTree.addTree(missing, at: ArchivePath from "tree")
+	finished(noTree, path: out, what: "a tree that is not there")
+	var fileTree = try started(out)
+	fileTree.addTree(root.join("kept"), at: ArchivePath from "tree")
+	finished(fileTree, path: out, what: "a tree that is a file")
+	var emptyTarget = try started(out)
+	emptyTarget.addLink(ArchivePath from "empty", target: "")
+	finished(emptyTarget, path: out, what: "a link with no text")
+	let abandoned = try started(out)
+	let madeBefore = File.exists(out)
+	abandoned.abandon()
+	print("abandoned: a file was there {madeBefore}, a file is left {File.exists(out)}\n")
+	finished(try started(out), path: out, what: "sound")
+	return 0
+end 'failures'
+
+function takenNames(root FilePath) returns ExitCode
+	let kept = root.join("kept")
+	createOver(kept, what: "over a file")
+	let text = try File.readText(kept) otherwise return 3
+	print("the file holds {text:q}\n")
+	createOver(root, what: "over a directory")
+	let dangling = root.join("dangling")
+	try File.createLink(dangling, target: "nowhere") otherwise return 4
+	createOver(dangling, what: "over a link that names nothing")
+	print("the link's target is made {File.exists(root.join("nowhere"))}\n")
+	createOver(root.join("absent").join("out"), what: "in a directory that is not there")
+	return 0
+end 'takenNames'
+
+function run(root FilePath) returns ExitCode
+	try File.writeText(root.join("kept"), content: "kept\n") otherwise return 1
+	let taken = takenNames(root)
+	if taken != 0 then return taken
+	return try failures(root) otherwise 2
+end 'run'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("maxon-archive-writer-*") otherwise return 9
+	let code = run(root)
+	if not Directory.removeTree(root).isEmpty() then return 10
+	return code
+end 'main'
+
+//> over a file: unwritten
+//> the file holds "kept\n"
+//> over a directory: unwritten
+//> over a link that names nothing: unwritten
+//> the link's target is made false
+//> in a directory that is not there: unwritten
+//> a file that is not there, then more: unread, a file is left false
+//> a directory added as a file: unsupported, a file is left false
+//> a tree that is not there: unread, a file is left false
+//> a tree that is a file: unread, a file is left false
+//> a link with no text: unsafePath, a file is left false
+//> abandoned: a file was there true, a file is left false
+//> sound: finished
+
+// unsupported-targets: wasm32-wasi

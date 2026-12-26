@@ -1,0 +1,73 @@
+// The names that a path of an archive or a target of a link is of, and what the target of an archive's symbolic link may be.
+
+let NameSeparator = "/"
+
+let NameSeparatorByte = 47 as Byte
+
+let CurrentName = "."
+
+let ParentName = ".."
+
+// The letters of a drive in lower case, which CaseBit makes of an upper one.
+let DriveLetterFirst = 0x61
+
+let DriveLetterLast = 0x7A
+
+let CaseBit = 0x20
+
+let DriveColon = 58 as Byte
+
+// The names of a path one after another, those that are empty or `.` passed over. Only the one asked for is made, so that a
+// long target costs no more memory than its text.
+type PathNames
+	let text as String
+	var next as Count
+
+	static function over(text String) returns PathNames
+		return PathNames{text: text.clone(), next: 0}
+	end 'over'
+
+	// The next name. It throws exhausted after the last.
+	function take(mutates self) returns String throws IterationError
+		let length = self.text.byteLength()
+		while self.next < length 'names'
+			let start = self.next
+			var until = start
+			while until < length and self.text.byteAtOrPanic(until) != NameSeparatorByte 'name'
+				until = until + 1
+			end 'name'
+			self.next = until + 1
+			let name = self.text.sliceBytes(start, endPos: until)
+			if not name.isEmpty() and name != CurrentName then return name.clone()
+		end 'names'
+		throw IterationError.exhausted
+	end 'take'
+end 'PathNames'
+
+// Whether a symbolic link of an archive that lies `depth` directories deep and holds `target` leads to a place below the
+// directory of the extraction. The directories that the link lies in are real ones, so each `..` at the front climbs one of
+// them; a `..` behind a name would climb from wherever that name leads. A drive is refused on every host, and what Windows
+// alone reads otherwise by its rules.
+function linkStays(target String, depth Count, rules filepath.PathRules) returns bool
+	if not archiveentry.isLinkText(target) or target.startsWith(NameSeparator) or beginsWithDrive(target) then return false
+	var names = PathNames.over(target)
+	var climbed = 0 as Count
+	var named = false
+	while true 'names'
+		let name = try names.take() otherwise return climbed <= depth
+		if name == ParentName 'climbs'
+			if named then return false
+			climbed = try climbed + 1 otherwise return false
+			continue
+		end 'climbs'
+		if rules == filepath.PathRules.windows and not directory.isEntryName(name, rules: rules) then return false
+		named = true
+	end 'names'
+	panic("linkStays: the loop returns")
+end 'linkStays'
+
+function beginsWithDrive(target String) returns bool
+	if target.byteLength() < 2 or target.byteAtOrPanic(1) != DriveColon then return false
+	let letter = (target.byteAtOrPanic(0) as Count) or CaseBit
+	return letter >= DriveLetterFirst and letter <= DriveLetterLast
+end 'beginsWithDrive'

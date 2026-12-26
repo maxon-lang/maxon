@@ -1,0 +1,109 @@
+// The removal of a private directory. The names in it are known, so it is not listed: what another program put there stays, and
+// the private directory with it.
+
+type Sweep
+	// One wait for the whole removal, however many entries of it are busy.
+	var wait as directory.BusyWait
+
+	static function make() returns Sweep
+		return Sweep{wait: directory.BusyWait.momentary()}
+	end 'make'
+
+	// Remove the entry `name` of `held`, which need not be there, and give whether it is not there now. One that stays keeps
+	// the directory that holds it from being removed, so the answer for the private directory itself stands for all.
+	function delete(mutates self, mutates steps S, held directory.__HeldDirectory, name String, isDirectory bool) uses S returns bool where S implements ExtractionSteps
+		while true 'asking'
+			try deletedOnce(steps, held: held, name: name, isDirectory: isDirectory) otherwise (e) 'refused'
+				if self.asksAgain(steps, cause: e, isDirectory: isDirectory) then continue 'asking'
+				// Nothing has a name that the system refuses.
+				return e == __HeldDirectoryError.notFound or e == __HeldDirectoryError.invalidName
+			end 'refused'
+			return true
+		end 'asking'
+		panic("Sweep.delete: the loop returns")
+	end 'delete'
+
+	// Whether a refused call is made again.
+	function asksAgain(mutates self, mutates steps S, cause __HeldDirectoryError, isDirectory bool) uses S returns bool where S implements ExtractionSteps
+		return passes(cause, isDirectory: isDirectory) and self.wait.paused(steps.pauser())
+	end 'asksAgain'
+
+	// Remove what is left of `nodes` from their tree in `stage`. Each directory is moved out of the one that holds it before
+	// it is emptied, so that a tree of any depth takes one open for each directory, and none is removed from below.
+	function deleteTree(mutates self, mutates steps S, stage directory.__HeldDirectory, nodes EntryNodes) uses S where S implements ExtractionSteps
+		let held = try stage.openDirectory(GatherName) otherwise return
+		var gathered = DirectoryCursor.over(held)
+		var present = NodeMarks.create(0)
+		present.push(self.gather(steps, from: stage, name: TreeName, to: gathered.root(), node: RootNode))
+		for node in 1 upto nodes.count() 'nodes'
+			let entry = nodes.at(node)
+			if not isMarked(present, node: entry.parent) or not enteredGathered(gathered, node: entry.parent) 'gone'
+				present.push(false)
+				continue 'nodes'
+			end 'gone'
+			if entry.isDirectory() 'directory'
+				present.push(self.gather(steps, from: gathered.here(), name: entry.name, to: gathered.root(), node: node))
+			end 'directory' else 'file'
+				_ = self.delete(steps, held: gathered.here(), name: entry.name, isDirectory: false)
+				present.push(false)
+			end 'file'
+		end 'nodes'
+		gathered.rewind()
+		for (node, isPresent) in present.enumerated() 'directories'
+			if isPresent then _ = self.delete(steps, held: gathered.root(), name: "{node}", isDirectory: true)
+		end 'directories'
+		gathered.end()
+	end 'deleteTree'
+
+	// Move the directory `name` of `from` to the number of its node in `to`, and give whether it is there now.
+	function gather(mutates self, mutates steps S, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, node NodeIndex) uses S returns bool where S implements ExtractionSteps
+		while true 'asking'
+			try movedOnce(steps, step: ExtractionStep.gather, from: from, name: name, to: to, as: "{node}") otherwise (e) 'refused'
+				if self.asksAgain(steps, cause: e, isDirectory: true) then continue 'asking'
+				return false
+			end 'refused'
+			return true
+		end 'asking'
+		panic("Sweep.gather: the loop returns")
+	end 'gather'
+end 'Sweep'
+
+// Go to the directory of `node` among those that are gathered, and give whether that was possible.
+function enteredGathered(mutates gathered DirectoryCursor, node NodeIndex) returns bool
+	if gathered.stand == node and node != RootNode then return true
+	gathered.rewind()
+	try gathered.enter("{node}", node: node) otherwise return false
+	return true
+end 'enteredGathered'
+
+function deletedOnce(mutates steps S, held directory.__HeldDirectory, name String, isDirectory bool) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+	if isDirectory 'directory'
+		try steps.before(ExtractionStep.deleteDirectory, name: name)
+		try held.deleteDirectory(name)
+	end 'directory' else 'file'
+		try steps.before(ExtractionStep.deleteFile, name: name)
+		try held.deleteFile(name)
+	end 'file'
+end 'deletedOnce'
+
+// Remove the private directory `name` of `within`, held as `held`, and give whether it is gone.
+function clearPrivate(mutates steps S, within directory.__HeldDirectory, consumes held directory.__HeldDirectory, name String, nodes EntryNodes, asides Count) uses S returns bool where S implements ExtractionSteps
+	var sweep = Sweep.make()
+	sweep.deleteTree(steps, stage: held, nodes: nodes)
+	deleteOld(sweep, steps: steps, stage: held, asides: asides)
+	for made in [TreeName, TriedName, OldName, GatherName] 'names'
+		_ = sweep.delete(steps, held: held, name: made, isDirectory: true)
+	end 'names'
+	// Windows removes no directory that is open.
+	try held.close() otherwise ignore
+	return sweep.delete(steps, held: within, name: name, isDirectory: true)
+end 'clearPrivate'
+
+function deleteOld(mutates sweep Sweep, mutates steps S, stage directory.__HeldDirectory, asides Count) uses S where S implements ExtractionSteps
+	if asides == 0 then return
+	let old = try stage.openDirectory(OldName) otherwise return
+	for number in 0 upto asides 'files'
+		_ = sweep.delete(steps, held: old, name: "{number}", isDirectory: false)
+	end 'files'
+	try old.close() otherwise ignore
+end 'deleteOld'

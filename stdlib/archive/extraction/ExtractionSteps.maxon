@@ -1,0 +1,116 @@
+// The calls of the system that an extraction makes and that change something or decide what changes, each announced before it
+// is made. The tests script them, so that each can be refused, and another process can act before each.
+
+enum ExtractionStep
+	// Step 1: into the private directory.
+	makePrivate
+	tryMove
+	makeDirectory
+	makeFile
+	writeFile
+	closeFile
+	makeLink
+	// Step 2.
+	look
+	// Step 3: into place.
+	place
+	exchange
+	setAside
+	// What undoes them.
+	unplace
+	exchangeBack
+	putBack
+	// The removal of the private directory.
+	gather
+	deleteFile
+	deleteDirectory
+
+	// Whether the step has two entries change places. The other moves take a name that must be free.
+	function exchanges() returns bool
+		return match self 'step'
+			exchange or
+			exchangeBack gives true
+			makePrivate or
+			tryMove or
+			makeDirectory or
+			makeFile or
+			writeFile or
+			closeFile or
+			makeLink or
+			look or
+			place or
+			setAside or
+			unplace or
+			putBack or
+			gather or
+			deleteFile or
+			deleteDirectory gives false
+		end 'step'
+	end 'exchanges'
+end 'ExtractionStep'
+
+interface ExtractionSteps
+	/// Called before the call of the system that is the step `step` of the entry `name`. What it throws is taken as the
+	/// system's refusal of that call, which is not made then.
+	function before(mutates self, step ExtractionStep, name String) throws __HeldDirectoryError
+	/// What passes a pause before a call that was refused as busy is made again.
+	function pauser() returns directory.BusyPauser
+end 'ExtractionSteps'
+
+type NativeExtractionSteps implements ExtractionSteps
+	static function make() returns NativeExtractionSteps
+		return NativeExtractionSteps{}
+	end 'make'
+
+	function before(mutates self, step ExtractionStep, name String) throws __HeldDirectoryError
+	end 'before'
+
+	function pauser() returns directory.BusyPauser
+		return directory.sleepsFor
+	end 'pauser'
+end 'NativeExtractionSteps'
+
+function madeDirectory(mutates steps S, step ExtractionStep, held directory.__HeldDirectory, name String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+	try steps.before(step, name: name)
+	try held.createDirectory(name, ownerOnly: step == ExtractionStep.makePrivate)
+end 'madeDirectory'
+
+function madeFile(mutates steps S, held directory.__HeldDirectory, name String, executable bool) uses S returns file.__ManagedFile throws __HeldDirectoryError where S implements ExtractionSteps
+	try steps.before(ExtractionStep.makeFile, name: name)
+	return try held.createFile(name, executable: executable)
+end 'madeFile'
+
+function madeLink(mutates steps S, held directory.__HeldDirectory, name String, target String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+	try steps.before(ExtractionStep.makeLink, name: name)
+	try held.createLink(name, target: target)
+end 'madeLink'
+
+// Make the move that is the step `step`, of the entry `name` of `from` and the name `as` of `to`, and ask again for a while
+// where it is refused for what may pass in a moment.
+function moved(mutates steps S, step ExtractionStep, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, as String, isDirectory bool) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+	var wait = directory.BusyWait.momentary()
+	while true 'asking'
+		try movedOnce(steps, step: step, from: from, name: name, to: to, as: as) otherwise (e) 'refused'
+			if not passes(e, isDirectory: isDirectory) or not wait.paused(steps.pauser()) then throw e
+			continue 'asking'
+		end 'refused'
+		return
+	end 'asking'
+	panic("moved: the loop returns")
+end 'moved'
+
+function movedOnce(mutates steps S, step ExtractionStep, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, as String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+	try steps.before(step, name: name)
+	if step.exchanges() 'exchanged'
+		try from.exchange(name, with: to, as: as)
+	end 'exchanged' else 'moved'
+		try from.moveNew(name, to: to, as: as)
+	end 'moved'
+end 'movedOnce'
+
+// Whether a refusal of a move or a removal may pass by itself: a file that another program holds, and on Windows a directory
+// that it has a file open below, as a virus scanner has one that was just written.
+function passes(cause __HeldDirectoryError, isDirectory bool) returns bool
+	if cause == __HeldDirectoryError.busy then return true
+	return isDirectory and cause == __HeldDirectoryError.accessDenied and filepath.hostPathRules() == filepath.PathRules.windows
+end 'passes'

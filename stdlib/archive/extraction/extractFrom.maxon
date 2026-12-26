@@ -1,0 +1,33 @@
+// An extraction from its beginning to its end.
+
+/// Extract every entry of `reader`, which stands before its first one, into the directory `into`, which is made with its
+/// parents where it is not there. The whole archive is unpacked into a private directory and judged before anything in
+/// `into` changes. The caller ends `reader`, however this ends.
+export function extractFrom(mutates reader R, into filepath.FilePath, limits ArchiveLimits, existing ExistingFiles) uses R throws ExtractError where R implements archiveentry.ArchiveReader
+	var steps = NativeExtractionSteps.make()
+	try extractWith(reader, steps: steps, into: into, limits: limits, existing: existing)
+end 'extractFrom'
+
+function extractWith(mutates reader R, mutates steps S, into filepath.FilePath, limits ArchiveLimits, existing ExistingFiles) uses R, S throws ExtractError where R implements archiveentry.ArchiveReader, S implements ExtractionSteps
+	let found = try BaseDirectory.open(into)
+	let base = found.path.clone()
+	let missing = found.missing.clone()
+	var stage = try Stage.begin(found.held, base: base, steps: steps)
+	var unpacker = Unpacker.make(base, limits: limits)
+	try unpacker.unpack(reader, steps: steps, tree: stage.tree, missing: missing) otherwise (e) 'faulted'
+		throw stage.abandon(steps, nodes: unpacker.nodes, asides: 0, cause: e)
+	end 'faulted'
+	try look(stage.into, nodes: unpacker.nodes, steps: steps, existing: existing, base: base) otherwise (e) 'taken'
+		throw stage.abandon(steps, nodes: unpacker.nodes, asides: 0, cause: e)
+	end 'taken'
+	var placer = Placer.make(base, existing: existing)
+	try placer.place(stage, nodes: unpacker.nodes, steps: steps) otherwise (e) 'unplaced'
+		let stuck = placer.undo(stage, nodes: unpacker.nodes, steps: steps)
+		if stuck.isEmpty() then throw stage.abandon(steps, nodes: unpacker.nodes, asides: placer.asides, cause: e)
+		let left = stage.path.clone()
+		stage.leave()
+		throw ExtractError.unrestored(left, reason: "{e.displayReason()}, and not put back: {stuck.joined(", ")}")
+	end 'unplaced'
+	let path = stage.path.clone()
+	if not stage.clear(steps, nodes: unpacker.nodes, asides: placer.asides) then throw ExtractError.leftover(path)
+end 'extractWith'

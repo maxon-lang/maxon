@@ -1,0 +1,91 @@
+// What the tests of an extraction share: a place with files beside and in the directory that is extracted into, a picture of
+// everything in it, and an extraction whose answer is a word.
+
+export typealias TarOfBytes = TarReader with BytesSource
+
+export typealias GzipBytes = GzipReader with BytesSource
+
+export typealias TarOfGzip = TarReader with GzipBytes
+
+export typealias Answers = Array with ExistingFiles
+
+export let everyAnswer = [ExistingFiles.refuse, ExistingFiles.replace, ExistingFiles.keep]
+
+/// A new place: `into` with a file `stays` and a directory `inside`, and beside it a file `marker` and a directory `outside`
+/// with a file `kept`.
+export function newPlace() returns FilePath
+	let place = try Directory.createTemporary("extracted-*") otherwise panic("no temporary directory")
+	newDirectory(place.join("into/inside"))
+	newDirectory(place.join("outside"))
+	newFile(place.join("into/stays"), text: "stays")
+	newFile(place.join("marker"), text: "marker")
+	newFile(place.join("outside/kept"), text: "kept")
+	return place
+end 'newPlace'
+
+export function newDirectory(path FilePath)
+	try Directory.createAll(path) otherwise panic("cannot make {path.path}")
+end 'newDirectory'
+
+export function newFile(path FilePath, text String)
+	try File.writeText(path, content: text) otherwise panic("cannot write {path.path}")
+end 'newFile'
+
+export function newLink(path FilePath, target String)
+	try File.createLink(path, target: target) otherwise (e) 'refused'
+		panic("cannot link {path.path}: {e.name}")
+	end 'refused'
+end 'newLink'
+
+/// The text of the file at `path`, through links, or `nothing`.
+export function textOf(path FilePath) returns String
+	return try File.readText(path) otherwise "nothing"
+end 'textOf'
+
+/// Every entry below `path`, none of them followed, as `d/`, `f=text` and `l->target`, in the order of their paths.
+export function pictureOf(path FilePath) returns String
+	var entries = StringArray.create(0)
+	addEntries(path, prefix: "", entries: entries)
+	entries.sort()
+	return entries.joined(" ")
+end 'pictureOf'
+
+function addEntries(path FilePath, prefix String, mutates entries StringArray)
+	for entry in try Directory.list(path) otherwise panic("cannot list {path.path}") 'entries'
+		let shown = "{prefix}{entry.filename()}"
+		let mode = try File.linkMode(entry) otherwise panic("no mode of {entry.path}")
+		if mode.kind == FileKind.symbolicLink 'link'
+			let target = try File.readLink(entry) otherwise panic("cannot read the link {entry.path}")
+			entries.push("{shown}->{target.replace("\\", with: "/")}")
+		end 'link' else 'other'
+			entries.push("{shown}/" if mode.kind == FileKind.directory else "{shown}={textOf(entry)}")
+			if mode.kind == FileKind.directory then addEntries(entry, prefix: "{shown}/", entries: entries)
+		end 'other'
+	end 'entries'
+end 'addEntries'
+
+/// Extract the entries of `reader` and give `done`, or the case of the error with what it names, as it lies below `into`.
+export function extractionOf(mutates reader R, into FilePath, limits ArchiveLimits, existing ExistingFiles) uses R returns String where R implements ArchiveReader
+	try Archive.extractFrom(reader, into: into, limits: limits, existing: existing) otherwise (e) 'refused'
+		return wordOf(e).replace("{into.path}{FilePath.separator()}", with: "").replace("\\", with: "/")
+	end 'refused'
+	return "done"
+end 'extractionOf'
+
+function wordOf(e ExtractError) returns String
+	return match e 'e'
+		archive(error) gives "archive ({error.displayReason()})"
+		inTheWay(path, kind) gives "inTheWay {path.path} {kind.name}"
+		nameRefused(path) gives "nameRefused {path.text}"
+		duplicate(path) gives "duplicate {path.text}"
+		behindLink(path, link) gives "behindLink {path.text} {link.text}"
+		linkLeaves(path, target) gives "linkLeaves {path.text} {target}"
+		targetMissing(path, target) gives "targetMissing {path.text} {target.text}"
+		uncreated(path, failure) gives "uncreated {path.path} {failure.name}"
+		tooLarge gives "tooLarge"
+		tooManyEntries gives "tooManyEntries"
+		unrestored(_, reason) gives "unrestored {reason}"
+		leftover gives "leftover"
+		uncleared(_, reason) gives "uncleared {reason}"
+	end 'e'
+end 'wordOf'

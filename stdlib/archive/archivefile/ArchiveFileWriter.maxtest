@@ -1,0 +1,60 @@
+// What a writer refuses that only some hosts can make: a special file, and a file whose content is not of the size that
+// the system gives for it. Each leaves no archive.
+#if os(Linux) or os(macOS)
+	let toolDeadlineMs = 30000 as WaitDeadlineMs
+
+	function temporary() returns filepath.FilePath
+		return try Directory.createTemporary("archive-writer-*") otherwise panic("no temporary directory")
+	end 'temporary'
+
+	function written(path filepath.FilePath) returns ArchiveFileWriter
+		return try ArchiveFileWriter.create(path, format: archiveentry.ArchiveFormat.tar, effort: deflate.DeflateEffort.normal, modifiedTime: Timestamp.fromUnixSeconds(0)) otherwise panic("cannot make {path.path}")
+	end 'written'
+
+	// What `finish` throws, and whether the archive's file is left.
+	function outcomeOf(consumes writer ArchiveFileWriter, path filepath.FilePath) returns String
+		try writer.finish() otherwise (e) 'refused'
+			return "{e.displayReason()}, left {File.exists(path)}"
+		end 'refused'
+		return "finished"
+	end 'outcomeOf'
+
+	function makeFifo(path filepath.FilePath)
+		let made = try subprocess.MxSubprocess.run(subprocess.Executable.name("mkfifo"), arguments: [path.path.clone()], deadline: toolDeadlineMs) otherwise panic("cannot run mkfifo")
+		if not made.succeeded() then panic("mkfifo failed: {made.stderr}")
+	end 'makeFifo'
+
+	// What a writer says of a tree that holds a FIFO beside a file, and of the FIFO added as a file.
+	test 'a special file is refused in a tree and as a file'
+		let root = temporary()
+		let tree = root.join("tree")
+		try Directory.createAll(tree) otherwise panic("cannot make the tree")
+		try File.writeText(tree.join("a"), content: "a") otherwise panic("cannot write a")
+		let fifo = tree.join("pipe")
+		makeFifo(fifo)
+		let physical = try fifo.resolvedPhysically() otherwise panic("cannot resolve the FIFO")
+		let out = root.join("out.tar")
+		var ofTree = written(out)
+		ofTree.addTree(tree, at: archiveentry.ArchivePath from "tree")
+		try testing.Expect.equal(outcomeOf(ofTree, path: out), expected: "not supported: adding {physical.path:q}, which is a special file, left false")
+		var ofFile = written(out)
+		ofFile.addFile(fifo, at: archiveentry.ArchivePath from "pipe")
+		try testing.Expect.equal(outcomeOf(ofFile, path: out), expected: "not supported: adding {fifo.path:q}, which is no regular file, left false")
+		_ = Directory.removeTree(root)
+	end 'a special file is refused in a tree and as a file'
+#endif
+
+#if os(Linux)
+	// Linux states 0 for a file that it makes up as it is read, and a page for one of /sys, whatever each holds.
+	test 'a file that holds more or less than its size says is sizeDiffers'
+		let root = temporary()
+		let out = root.join("out.tar")
+		for source in ["/proc/version", "/sys/devices/system/cpu/online"] 'sources'
+			var writer = written(out)
+			writer.addFile(filepath.FilePath.init(source.clone()), at: archiveentry.ArchivePath from "file")
+			writer.addBytes(b"after", at: archiveentry.ArchivePath from "after")
+			try testing.Expect.equal(outcomeOf(writer, path: out), expected: "the content of \"file\" is not of the size of its entry, left false")
+		end 'sources'
+		_ = Directory.removeTree(root)
+	end 'a file that holds more or less than its size says is sizeDiffers'
+#endif

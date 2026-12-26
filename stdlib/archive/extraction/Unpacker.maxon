@@ -1,0 +1,260 @@
+// The first step of an extraction: the whole archive, unpacked into the private directory. No name of the archive is looked up
+// anywhere else, and every fault of the archive, of its source behind its last entry too, is found here.
+
+let ContentChunkBytes = 65536 as stream.ReadCapacity
+
+// The execute bit of a file's owner, the one bit of an entry's permissions that a file gets.
+let OwnerExecuteBit = 0o100
+
+type Unpacker
+	// Where the root of the nodes lies on the disk, for the errors.
+	let base as filepath.FilePath
+	var nodes as EntryNodes
+	var links as NodeIndexArray
+	var bytesLeft as FileSize
+	var entriesLeft as Count
+
+	static function make(base filepath.FilePath, limits ArchiveLimits) returns Unpacker
+		return Unpacker{base: base.clone(), nodes: EntryNodes.make(), links: NodeIndexArray.create(0), bytesLeft: limits.bytes, entriesLeft: limits.entries}
+	end 'make'
+
+	// Unpack everything that `reader` gives below `tree`, after the directories `missing`, each in the one before it.
+	function unpack(mutates self, mutates reader R, mutates steps S, mutates tree DirectoryCursor, missing StringArray) uses R, S throws ExtractError where R implements archiveentry.ArchiveReader, S implements ExtractionSteps
+		for name in missing 'missing'
+			let added = self.nodes.add(self.nodes.top, name: name, kind: EntryNodeKind.directory)
+			self.nodes.top = added
+			try self.goAbove(tree, node: self.nodes.top)
+			try madeDirectory(steps, step: ExtractionStep.makeDirectory, held: tree.here(), name: name) otherwise (e) 'unmade'
+				throw self.uncreated(self.nodes.top, failure: e.failure())
+			end 'unmade'
+		end 'missing'
+		while true 'entries'
+			let given = try reader.next() otherwise (e) 'unread'
+				throw ExtractError.archive(e)
+			end 'unread'
+			match given 'given'
+				some(entry) then try self.unpackEntry(reader, steps: steps, tree: tree, entry: entry)
+				none then break 'entries'
+			end 'given'
+		end 'entries'
+		for link in linksInOrder(self.nodes, links: self.links) 'links'
+			try self.makeLink(steps, tree: tree, link: link)
+		end 'links'
+	end 'unpack'
+
+	function unpackEntry(mutates self, mutates reader R, mutates steps S, mutates tree DirectoryCursor, entry archiveentry.ArchiveEntry) uses R, S throws ExtractError where R implements archiveentry.ArchiveReader, S implements ExtractionSteps
+		try self.countEntry()
+		var names = PathNames.over(entry.path.text)
+		var parent = self.nodes.top
+		var name = try names.take() otherwise panic("Unpacker: an ArchivePath has a name")
+		while true 'directories'
+			let below = try names.take() otherwise break
+			parent = try self.directoryOf(steps, tree: tree, parent: parent, name: name, path: entry.path, isNamed: false)
+			name = below
+		end 'directories'
+		match entry.kind 'kind'
+			directory then _ = try self.directoryOf(steps, tree: tree, parent: parent, name: name, path: entry.path, isNamed: true)
+			file then try self.unpackFile(reader, steps: steps, tree: tree, parent: parent, name: name, entry: entry)
+			symbolicLink(target) then try self.noteLink(parent, name: name, path: entry.path, target: target)
+			hardLink(target) then try self.unpackHardLink(steps, tree: tree, parent: parent, name: name, path: entry.path, target: target)
+			special then throw ExtractError.archive(archiveentry.ArchiveError.unsupported("a device or a FIFO, {entry.path.text:q}"))
+		end 'kind'
+	end 'unpackEntry'
+
+	function countEntry(mutates self) throws ExtractError
+		self.entriesLeft = try self.entriesLeft - 1 otherwise throw ExtractError.tooManyEntries
+	end 'countEntry'
+
+	function countBytes(mutates self, count Count) throws ExtractError
+		self.bytesLeft = try self.bytesLeft - (count as FileSize) otherwise throw ExtractError.tooLarge
+	end 'countBytes'
+
+	// The node of the directory `name` of `parent`, made where the archive has not named it. `isNamed` is whether `path` is its
+	// own entry, which has been counted, and not one below it.
+	function directoryOf(mutates self, mutates steps S, mutates tree DirectoryCursor, parent NodeIndex, name String, path archiveentry.ArchivePath, isNamed bool) uses S returns NodeIndex throws ExtractError where S implements ExtractionSteps
+		let known = try self.nodes.find(parent, name: name) otherwise 'new'
+			if not isNamed then try self.countEntry()
+			let made = try self.addNode(parent, name: name, path: path, kind: EntryNodeKind.directory)
+			try self.makeDirectory(steps, tree: tree, node: made)
+			return made
+		end 'new'
+		return try self.requireDirectory(known, path: path)
+	end 'directoryOf'
+
+	function requireDirectory(node NodeIndex, path archiveentry.ArchivePath) returns NodeIndex throws ExtractError
+		if not self.nodes.at(node).isDirectory() then throw self.takenBy(node, path: path)
+		return node
+	end 'requireDirectory'
+
+	function requireFree(parent NodeIndex, name String, path archiveentry.ArchivePath) throws ExtractError
+		let node = try self.nodes.find(parent, name: name) otherwise return
+		throw self.takenBy(node, path: path)
+	end 'requireFree'
+
+	// What is thrown of the entry `path`, whose name or the name of a directory of it is that of `node`.
+	function takenBy(node NodeIndex, path archiveentry.ArchivePath) returns ExtractError
+		return match self.nodes.at(node).kind 'kind'
+			link gives ExtractError.behindLink(path.clone(), link: self.nodes.archivePath(node))
+			directory or
+			file gives ExtractError.duplicate(self.nodes.archivePath(node))
+		end 'kind'
+	end 'takenBy'
+
+	// A node for a name that the archive has not named before.
+	function addNode(mutates self, parent NodeIndex, name String, path archiveentry.ArchivePath, consumes kind EntryNodeKind) returns NodeIndex throws ExtractError
+		try self.requireFree(parent, name: name, path: path)
+		if not directory.isEntryName(name, rules: filepath.hostPathRules()) then throw ExtractError.nameRefused(path.clone())
+		try self.countBytes(name.byteLength())
+		return self.nodes.add(parent, name: name, kind: kind)
+	end 'addNode'
+
+	// What is thrown where the system refuses to make the entry of `node`. The archive names it once, so a name that is taken is
+	// one that the file system takes for another.
+	function refusalOf(cause __HeldDirectoryError, node NodeIndex) returns ExtractError
+		return match cause 'cause'
+			alreadyExists gives ExtractError.duplicate(self.nodes.archivePath(node))
+			invalidName gives ExtractError.nameRefused(self.nodes.archivePath(node))
+			notFound or
+			accessDenied or
+			notEmpty or
+			busy or
+			otherKind or
+			unsupported or
+			notPermitted or
+			failed gives self.uncreated(node, failure: cause.failure())
+		end 'cause'
+	end 'refusalOf'
+
+	function uncreated(node NodeIndex, failure file.FileFailure) returns ExtractError
+		return ExtractError.uncreated(self.nodes.diskPath(self.base, node: node), failure: failure)
+	end 'uncreated'
+
+	// Go to the directory that holds `node`.
+	function goAbove(mutates tree DirectoryCursor, node NodeIndex) throws ExtractError
+		try tree.goTo(self.nodes, target: self.nodes.at(node).parent) otherwise (e) 'unopened'
+			match e 'why'
+				unopened(at, cause) then throw self.uncreated(at, failure: cause.failure())
+			end 'why'
+		end 'unopened'
+	end 'goAbove'
+
+	// Make the directory of `node`, a name of the archive.
+	function makeDirectory(mutates steps S, mutates tree DirectoryCursor, node NodeIndex) uses S throws ExtractError where S implements ExtractionSteps
+		try self.goAbove(tree, node: node)
+		try madeDirectory(steps, step: ExtractionStep.makeDirectory, held: tree.here(), name: self.nodes.at(node).name) otherwise (e) 'unmade'
+			throw self.refusalOf(e, node: node)
+		end 'unmade'
+	end 'makeDirectory'
+
+	function unpackFile(mutates self, mutates reader R, mutates steps S, mutates tree DirectoryCursor, parent NodeIndex, name String, entry archiveentry.ArchiveEntry) uses R, S throws ExtractError where R implements archiveentry.ArchiveReader, S implements ExtractionSteps
+		let executable = match entry.permissions 'permissions'
+			bits(value) gives (value and OwnerExecuteBit) != 0
+			notReported gives false
+		end 'permissions'
+		let node = try self.addNode(parent, name: name, path: entry.path, kind: EntryNodeKind.file(executable))
+		var made = try self.makeFile(steps, tree: tree, node: node, executable: executable)
+		try self.fillFromArchive(reader, steps: steps, made: made, node: node) otherwise (e) 'unfilled'
+			try made.close() otherwise ignore
+			throw e
+		end 'unfilled'
+		try self.closeFile(steps, made: made, node: node)
+	end 'unpackFile'
+
+	function fillFromArchive(mutates self, mutates reader R, mutates steps S, mutates made file.__ManagedFile, node NodeIndex) uses R, S throws ExtractError where R implements archiveentry.ArchiveReader, S implements ExtractionSteps
+		while true 'chunks'
+			let chunk = try reader.readContent(ContentChunkBytes) otherwise (e) 'unread'
+				throw ExtractError.archive(e)
+			end 'unread'
+			if chunk.isEmpty() then return
+			try self.write(steps, made: made, node: node, chunk: chunk)
+		end 'chunks'
+	end 'fillFromArchive'
+
+	// A hard link is a copy of the file, or a second link, that the archive has at its target before it. What is in the
+	// directory that is extracted into is not looked at.
+	function unpackHardLink(mutates self, mutates steps S, mutates tree DirectoryCursor, parent NodeIndex, name String, path archiveentry.ArchivePath, target archiveentry.ArchivePath) uses S throws ExtractError where S implements ExtractionSteps
+		var names = PathNames.over(target.text)
+		var source = self.nodes.top
+		while true 'names'
+			let component = try names.take() otherwise break
+			source = try self.nodes.find(source, name: component) otherwise throw ExtractError.targetMissing(path.clone(), target: target.clone())
+		end 'names'
+		match self.nodes.at(source).kind.clone() 'kind'
+			directory then throw ExtractError.targetMissing(path.clone(), target: target.clone())
+			link(text) then try self.noteLink(parent, name: name, path: path, target: text)
+			file(executable) then try self.copyFile(steps, tree: tree, source: source, node: try self.addNode(parent, name: name, path: path, kind: EntryNodeKind.file(executable)), executable: executable)
+		end 'kind'
+	end 'unpackHardLink'
+
+	function copyFile(mutates self, mutates steps S, mutates tree DirectoryCursor, source NodeIndex, node NodeIndex, executable bool) uses S throws ExtractError where S implements ExtractionSteps
+		try self.goAbove(tree, node: source)
+		let opened = try tree.here().openFile(self.nodes.at(source).name) otherwise (e) 'unopened'
+			throw self.uncreated(source, failure: e.failure())
+		end 'unopened'
+		var content = file.FileSource.adopting(opened)
+		var made = try self.makeFile(steps, tree: tree, node: node, executable: executable) otherwise (e) 'unmade'
+			try content.close() otherwise ignore
+			throw e
+		end 'unmade'
+		try self.fillFromFile(content, steps: steps, made: made, node: node) otherwise (e) 'unfilled'
+			try content.close() otherwise ignore
+			try made.close() otherwise ignore
+			throw e
+		end 'unfilled'
+		try content.close() otherwise ignore
+		try self.closeFile(steps, made: made, node: node)
+	end 'copyFile'
+
+	function fillFromFile(mutates self, mutates content file.FileSource, mutates steps S, mutates made file.__ManagedFile, node NodeIndex) uses S throws ExtractError where S implements ExtractionSteps
+		while true 'chunks'
+			let chunk = try content.readSome(ContentChunkBytes) otherwise throw self.uncreated(node, failure: file.FileFailure.failed)
+			if chunk.isEmpty() then return
+			try self.write(steps, made: made, node: node, chunk: chunk)
+		end 'chunks'
+	end 'fillFromFile'
+
+	function makeFile(mutates steps S, mutates tree DirectoryCursor, node NodeIndex, executable bool) uses S returns file.__ManagedFile throws ExtractError where S implements ExtractionSteps
+		try self.goAbove(tree, node: node)
+		return try madeFile(steps, held: tree.here(), name: self.nodes.at(node).name, executable: executable) otherwise (e) 'unmade'
+			throw self.refusalOf(e, node: node)
+		end 'unmade'
+	end 'makeFile'
+
+	// Write a piece of a file's content once it has been counted.
+	function write(mutates self, mutates steps S, mutates made file.__ManagedFile, node NodeIndex, chunk ByteArray) uses S throws ExtractError where S implements ExtractionSteps
+		try self.countBytes(chunk.count())
+		try steps.before(ExtractionStep.writeFile, name: self.nodes.at(node).name) otherwise (e) 'refused'
+			throw self.uncreated(node, failure: e.failure())
+		end 'refused'
+		_ = try made.write(chunk.managed) otherwise throw self.uncreated(node, failure: file.FileFailure.failed)
+	end 'write'
+
+	// Close a file whose content is written: a system may refuse only here what it could not store.
+	function closeFile(mutates steps S, consumes made file.__ManagedFile, node NodeIndex) uses S throws ExtractError where S implements ExtractionSteps
+		var refused = false
+		try steps.before(ExtractionStep.closeFile, name: self.nodes.at(node).name) otherwise 'scripted'
+			refused = true
+		end 'scripted'
+		try made.close() otherwise 'unclosed'
+			refused = true
+		end 'unclosed'
+		if refused then throw self.uncreated(node, failure: file.FileFailure.failed)
+	end 'closeFile'
+
+	// Note a symbolic link, which is made once every file is there. Its directory is a real one until then and after.
+	function noteLink(mutates self, parent NodeIndex, name String, path archiveentry.ArchivePath, target String) throws ExtractError
+		let node = try self.addNode(parent, name: name, path: path, kind: EntryNodeKind.link(target.clone()))
+		if not linkStays(target, depth: self.nodes.depth(node), rules: filepath.hostPathRules()) then throw ExtractError.linkLeaves(path.clone(), target: target.clone())
+		try self.countBytes(target.byteLength())
+		self.links.push(node)
+	end 'noteLink'
+
+	function makeLink(mutates steps S, mutates tree DirectoryCursor, link NodeIndex) uses S throws ExtractError where S implements ExtractionSteps
+		try self.goAbove(tree, node: link)
+		try madeLink(steps, held: tree.here(), name: self.nodes.at(link).name, target: self.nodes.linkTarget(link)) otherwise (e) 'unmade'
+			// The name was judged when the link was noted: what the system calls invalid may be the target too.
+			if e == __HeldDirectoryError.invalidName then throw self.uncreated(link, failure: e.failure())
+			throw self.refusalOf(e, node: link)
+		end 'unmade'
+	end 'makeLink'
+end 'Unpacker'

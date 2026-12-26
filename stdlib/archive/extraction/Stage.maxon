@@ -1,0 +1,136 @@
+// The private directory of an extraction, and the handles that the extraction holds.
+
+let StagePrefix = ".maxon-extract-"
+
+let StageNameBytes = 16
+
+// The directories in it: the archive's files as they are to lie in the base, the files that were moved aside for them, and
+// where the removal gathers what is left.
+let TreeName = "tree"
+
+let OldName = "old"
+
+let GatherName = "gone"
+
+// The name that the tree is made with, and moved from, to find out whether the file system can move without replacing.
+let TriedName = "tried"
+
+type Stage
+	let path as filepath.FilePath
+	let name as String
+	// The base, in which the private directory lies, and below it the place of the extraction in the directory.
+	var into as DirectoryCursor
+	let held as directory.__HeldDirectory
+	var tree as DirectoryCursor
+	let old as directory.__HeldDirectory
+
+	// Make a private directory in `held`, whose path is `base`. A refusal leaves nothing.
+	static function begin(consumes held directory.__HeldDirectory, base filepath.FilePath, mutates steps S) uses S returns Stage throws ExtractError where S implements ExtractionSteps
+		var source = random.Random.create()
+		let name = "{StagePrefix}{hex.Hex.encode(source.bytes(StageNameBytes))}"
+		let path = base.join(name)
+		let made = try madePrivate(steps, within: held, name: name) otherwise (e) 'unmade'
+			try held.close() otherwise ignore
+			throw e.of(path)
+		end 'unmade'
+		return Stage{path: path, name: name, into: DirectoryCursor.over(held), held: made.held, tree: DirectoryCursor.over(made.parts.tree), old: made.parts.old}
+	end 'begin'
+
+	// Go to the directory of the tree that holds `node`.
+	function goAbove(mutates self, nodes EntryNodes, node NodeIndex) throws ExtractError
+		try self.tree.goTo(nodes, target: nodes.at(node).parent) otherwise (e) 'unopened'
+			match e 'why'
+				unopened(at, cause) then throw ExtractError.uncreated(nodes.diskPath(self.path.join(TreeName), node: at), failure: cause.failure())
+			end 'why'
+		end 'unopened'
+	end 'goAbove'
+
+	// Remove the private directory with all that is left in it of `nodes` and of the old files below the number `asides`, and
+	// give whether it is gone.
+	function clear(destructs self, mutates steps S, nodes EntryNodes, asides Count) uses S returns bool where S implements ExtractionSteps
+		self.tree.end()
+		try self.old.close() otherwise ignore
+		let cleared = clearPrivate(steps, within: self.into.root(), held: self.held, name: self.name, nodes: nodes, asides: asides)
+		self.into.end()
+		return cleared
+	end 'clear'
+
+	// End an extraction that failed for `cause`, with nothing changed but the private directory, and give what is thrown.
+	function abandon(destructs self, mutates steps S, nodes EntryNodes, asides Count, consumes cause ExtractError) uses S returns ExtractError where S implements ExtractionSteps
+		let left = self.path.clone()
+		if self.clear(steps, nodes: nodes, asides: asides) then return cause
+		return ExtractError.uncleared(left, reason: cause.displayReason())
+	end 'abandon'
+
+	// Close the handles and leave the private directory where it is, for the old files in it.
+	function leave(destructs self)
+		self.tree.end()
+		try self.old.close() otherwise ignore
+		try self.held.close() otherwise ignore
+		self.into.end()
+	end 'leave'
+end 'Stage'
+
+// The handles of the tree and of the old files in a private directory that has been made.
+type StageParts
+	let tree as directory.__HeldDirectory
+	let old as directory.__HeldDirectory
+
+	static function make(consumes tree directory.__HeldDirectory, consumes old directory.__HeldDirectory) returns StageParts
+		return StageParts{tree: tree, old: old}
+	end 'make'
+end 'StageParts'
+
+// The handles of a private directory.
+type PrivateDirectory
+	let held as directory.__HeldDirectory
+	let parts as StageParts
+
+	static function make(consumes held directory.__HeldDirectory, consumes parts StageParts) returns PrivateDirectory
+		return PrivateDirectory{held: held, parts: parts}
+	end 'make'
+end 'PrivateDirectory'
+
+// Why no private directory was made, and whether a part of one is left.
+union StageError implements Error
+	refused(cause __HeldDirectoryError)
+	partLeft(cause __HeldDirectoryError)
+
+	// What an extraction throws for it, where the private directory was to be at `path`.
+	function of(path filepath.FilePath) returns ExtractError
+		return match self 'e'
+			refused(cause) gives ExtractError.uncreated(path.clone(), failure: cause.failure())
+			partLeft(cause) gives ExtractError.uncleared(path.clone(), reason: ExtractError.uncreated(path.clone(), failure: cause.failure()).displayReason())
+		end 'e'
+	end 'of'
+end 'StageError'
+
+function madePrivate(mutates steps S, within directory.__HeldDirectory, name String) uses S returns PrivateDirectory throws StageError where S implements ExtractionSteps
+	try madeDirectory(steps, step: ExtractionStep.makePrivate, held: within, name: name) otherwise (e) 'unmade'
+		throw StageError.refused(e)
+	end 'unmade'
+	let held = try within.openDirectory(name) otherwise (e) 'unopened'
+		try within.deleteDirectory(name) otherwise throw StageError.partLeft(e)
+		throw StageError.refused(e)
+	end 'unopened'
+	let parts = try furnished(steps, held: held) otherwise (e) 'unfurnished'
+		if clearPrivate(steps, within: within, held: held, name: name, nodes: EntryNodes.make(), asides: 0) then throw StageError.refused(e)
+		throw StageError.partLeft(e)
+	end 'unfurnished'
+	return PrivateDirectory.make(held, parts: parts)
+end 'madePrivate'
+
+// The directories in a private directory. A file system that has no move to a free name alone refuses the tree's here, before
+// the archive is read.
+function furnished(mutates steps S, held directory.__HeldDirectory) uses S returns StageParts throws __HeldDirectoryError where S implements ExtractionSteps
+	for name in [GatherName, OldName, TriedName] 'names'
+		try madeDirectory(steps, step: ExtractionStep.makePrivate, held: held, name: name)
+	end 'names'
+	try movedOnce(steps, step: ExtractionStep.tryMove, from: held, name: TriedName, to: held, as: TreeName)
+	let old = try held.openDirectory(OldName)
+	let tree = try held.openDirectory(TreeName) otherwise (e) 'unopened'
+		try old.close() otherwise ignore
+		throw e
+	end 'unopened'
+	return StageParts.make(tree, old: old)
+end 'furnished'

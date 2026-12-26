@@ -1,0 +1,48 @@
+/// Archives in files on the disk.
+/// @category Archive
+
+/// The archives in files on the disk: tar and `.tar.gz`.
+public type Archive
+	/// The archive in the file at `path`, whose format is told by its first bytes: a file that begins as a gzip file does
+	/// is read as `.tar.gz`, and any other as tar, so a file that is neither fails at its first `next`. A file that cannot
+	/// be read is `unread`. The result is linear: end it with `close`.
+	public static function open(path filepath.FilePath) returns archivefile.ArchiveFile throws archiveentry.ArchiveError
+		return try archivefile.ArchiveFile.open(path)
+	end 'open'
+
+	/// Every entry of the archive in the file at `path`, without the content of its files. The whole archive is read, and
+	/// the first fault of it is thrown, an unsafe name (`unsafePath`) and a missing end mark (`endMissing`) among them.
+	/// The entries are held at once, however many: read an archive from a stranger with `open`, to stop where you choose.
+	public static function list(path filepath.FilePath) returns archivefile.ArchiveEntries throws archiveentry.ArchiveError
+		return try archivefile.ArchiveFile.list(path)
+	end 'list'
+
+	/// A writer of a new archive file at `path`, where nothing may be: what is there stays, and the call throws
+	/// `unwritten`. `effort` is what gzip spends on a `tarGzip` file, and nothing for `tar`. `modifiedTime` is the time of
+	/// every entry, and left out it is 1980-01-01T00:00:00Z, whenever the program runs, so that the same input gives the
+	/// same bytes. The writer is linear: end it with `finish` or `abandon`.
+	public static function create(path filepath.FilePath, format archiveentry.ArchiveFormat, effort deflate.DeflateEffort = deflate.DeflateEffort.normal, modifiedTime Timestamp = Timestamp.fromUnixSeconds(archiveentry.DefaultModifiedSecond)) returns archivefile.ArchiveFileWriter throws archiveentry.ArchiveError
+		return try archivefile.ArchiveFileWriter.create(path, format: format, effort: effort, modifiedTime: modifiedTime.clone())
+	end 'create'
+
+	/// Extract every entry of the archive in the file at `path` into the directory `into`, which is made with its parents
+	/// where it is not there. No directory of the archive's own name is made. The whole archive is read and judged before
+	/// anything in `into` changes, and no name or link of it reaches outside. `limits` bounds what it may unpack to, and
+	/// `existing` says what becomes of a file that is already there.
+	public static function extract(path filepath.FilePath, into filepath.FilePath, limits extraction.ArchiveLimits, existing extraction.ExistingFiles = extraction.ExistingFiles.refuse) throws extraction.ExtractError
+		var opened = try archivefile.ArchiveFile.open(path) otherwise (e) 'unopened'
+			throw extraction.ExtractError.archive(e)
+		end 'unopened'
+		try extraction.extractFrom(opened, into: into, limits: limits, existing: existing) otherwise (e) 'refused'
+			opened.close()
+			throw e
+		end 'refused'
+		opened.close()
+	end 'extract'
+
+	/// `extract` from any reader that stands before its first entry, one over a socket for example. The caller ends the
+	/// reader, however this ends.
+	public static function extractFrom(mutates reader R, into filepath.FilePath, limits extraction.ArchiveLimits, existing extraction.ExistingFiles = extraction.ExistingFiles.refuse) uses R throws extraction.ExtractError where R implements archiveentry.ArchiveReader
+		try extraction.extractFrom(reader, into: into, limits: limits, existing: existing)
+	end 'extractFrom'
+end 'Archive'

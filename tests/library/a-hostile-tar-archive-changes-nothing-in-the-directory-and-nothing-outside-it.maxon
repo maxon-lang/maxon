@@ -1,0 +1,154 @@
+// Archives that would write outside the directory they are extracted into, twice to one file, through a link or without an end:
+// each is refused with an error of its own, over a directory that is missing and over one that holds files and a link outside,
+// for each answer of ExistingFiles, and changes neither the directory, nor the marker beside it, nor the one behind the link.
+// A name that Windows alone would read as something else is a file of that very name elsewhere, and two names that differ in
+// case are one on the file systems that fold it.
+// with: tar_blocks
+// with: library/extractions
+// unsupported-targets: wasm32-wasi
+// native-only: outsideMachine on windows
+//> above: archive ("../x" is not a safe name)
+//> above, further on: archive ("a/../../x" is not a safe name)
+//> absolute: archive ("/x" is not a safe name)
+//> twice: duplicate x
+//> a file and below it: duplicate x
+//> through a link outside: linkLeaves l ../outside
+//> through a link inside: behindLink l/x l
+//> in the place of a link: behindLink l l
+//> through the link that is there: behindLink out/kept out
+//> up and down again: linkLeaves m a/b/c/l/../x
+//> a link up: linkLeaves a/l ../../outside
+//> an absolute link: linkLeaves l /etc
+//> a link of a drive: linkLeaves l C:x
+//> a hard link up: archive ("../marker" is not a safe name)
+//> a hard link to what is there: targetMissing h stays
+//> a hard link to a link, higher: linkLeaves h ../../x
+//> a device: archive (not supported: a device or a FIFO, "null")
+//> into: zeros tooLarge, empty files tooManyEntries after 200
+//> missing: zeros tooLarge, empty files tooManyEntries after 200
+
+let usualLimits = ArchiveLimits.create(100_000, entries: 200)
+
+function tarFile(name String) returns ByteArray
+	return tarBlocks(name, flag: "0", content: b"hostile", link: "")
+end 'tarFile'
+
+function tarLink(name String, target String) returns ByteArray
+	return tarBlocks(name, flag: "2", content: ByteArray.create(0), link: target)
+end 'tarLink'
+
+function tarDirectory(name String) returns ByteArray
+	return tarBlocks(name, flag: "5", content: ByteArray.create(0), link: "")
+end 'tarDirectory'
+
+// The place with a link in the directory that leads outside.
+function hostilePlace() returns FilePath
+	let place = newPlace()
+	newLink(place.join("into/out"), target: "../outside")
+	return place
+end 'hostilePlace'
+
+// Extract a new reader's archive everywhere, and give the one answer that it has, `done` where it was not refused.
+function answerOf(name String, parts ByteArrays) returns String
+	var only = ""
+	for into in ["into", "missing/deeper"] 'places'
+		for existing in everyAnswer 'answers'
+			let place = hostilePlace()
+			let before = pictureOf(place)
+			var reader = TarOfBytes.over(BytesSource.over(tarArchive(parts)))
+			let answer = extractionOf(reader, into: place.join(into), limits: usualLimits, existing: existing)
+			if answer != "done" and pictureOf(place) != before then panic("{name}: {answer}, and something changed: {pictureOf(place)}")
+			if pictureOf(place.join("outside")) != "kept=kept" or textOf(place.join("marker")) != "marker" then panic("{name}: something outside was touched")
+			if only.isEmpty() then only = answer.clone()
+			if answer != only then panic("{name}: {answer} and {only}")
+			_ = Directory.removeTree(place)
+		end 'answers'
+	end 'places'
+	return only
+end 'answerOf'
+
+function refused(name String, parts ByteArrays)
+	print("{name}: {answerOf(name, parts: parts)}\n")
+end 'refused'
+
+// A name that Windows reads as something else is refused there, and is a file or a directory of that name elsewhere.
+function refusedByWindows(name String)
+	let expected = "nameRefused {name}".replace("\\", with: "/") if FilePath.separator() == "\\" else "done"
+	let answer = answerOf(name, parts: [tarFile("before"), tarFile(name)])
+	if answer != expected then panic("{name}: {answer} where {expected} was expected")
+end 'refusedByWindows'
+
+function foldsCase() returns bool
+	let place = newPlace()
+	newFile(place.join("Probe"), text: "x")
+	let folds = textOf(place.join("probe")) == "x"
+	_ = Directory.removeTree(place)
+	return folds
+end 'foldsCase'
+
+// Empty files without an end.
+type EmptyFiles implements ArchiveReader
+	var given as Count
+
+	function next(mutates self) returns MaybeArchiveEntry throws ArchiveError
+		self.given = try self.given + 1 otherwise panic("the limit comes before")
+		return MaybeArchiveEntry.some(ArchiveEntry.create(try ArchivePath.from("d/{self.given}") otherwise panic("a sound name"), kind: ArchiveEntryKind.file(0)))
+	end 'next'
+
+	function readContent(mutates self, most ReadCapacity) returns ByteArray throws ArchiveError
+		return ByteArray.create(0)
+	end 'readContent'
+
+	static function create() returns EmptyFiles
+		return EmptyFiles{given: 0}
+	end 'create'
+end 'EmptyFiles'
+
+// Three times as many zero bytes as the limit allows, in an archive that is far below it.
+function bomb() returns ByteArray
+	var content = ByteArray.create(0)
+	content.growFilled(300_000, value: 0 as Byte)
+	return Gzip.compress(tarArchive([tarFile("before"), tarBlocks("zeros", flag: "0", content: content, link: "")]))
+end 'bomb'
+
+function endless()
+	let compressed = bomb()
+	for into in ["into", "missing"] 'places'
+		let place = hostilePlace()
+		let before = pictureOf(place)
+		var unpacking = TarOfGzip.over(GzipBytes.over(BytesSource.over(compressed.clone())))
+		let bytes = extractionOf(unpacking, into: place.join(into), limits: usualLimits, existing: ExistingFiles.replace)
+		var files = EmptyFiles.create()
+		let entries = extractionOf(files, into: place.join(into), limits: usualLimits, existing: ExistingFiles.replace)
+		if pictureOf(place) != before then panic("something changed")
+		print("{into}: zeros {bytes}, empty files {entries} after {files.given}\n")
+		_ = Directory.removeTree(place)
+	end 'places'
+end 'endless'
+
+function main() returns ExitCode
+	refused("above", parts: [tarFile("before"), tarFile("../x")])
+	refused("above, further on", parts: [tarFile("a/../../x")])
+	refused("absolute", parts: [tarFile("/x")])
+	refused("twice", parts: [tarFile("x"), tarFile("./x")])
+	refused("a file and below it", parts: [tarFile("x"), tarFile("x/y")])
+	refused("through a link outside", parts: [tarLink("l", target: "../outside"), tarFile("l/kept")])
+	refused("through a link inside", parts: [tarDirectory("d"), tarLink("l", target: "d"), tarFile("l/x")])
+	refused("in the place of a link", parts: [tarLink("l", target: "d"), tarFile("l")])
+	refused("through the link that is there", parts: [tarFile("before"), tarLink("out", target: "."), tarFile("out/kept")])
+	refused("up and down again", parts: [tarLink("a/b/c/l", target: "../../.."), tarLink("m", target: "a/b/c/l/../x")])
+	refused("a link up", parts: [tarLink("a/l", target: "../../outside")])
+	refused("an absolute link", parts: [tarLink("l", target: "/etc")])
+	refused("a link of a drive", parts: [tarLink("l", target: "C:x")])
+	refused("a hard link up", parts: [tarBlocks("h", flag: "1", content: ByteArray.create(0), link: "../marker")])
+	refused("a hard link to what is there", parts: [tarBlocks("h", flag: "1", content: ByteArray.create(0), link: "stays")])
+	refused("a hard link to a link, higher", parts: [tarLink("a/b/l", target: "../../x"), tarBlocks("h", flag: "1", content: ByteArray.create(0), link: "a/b/l")])
+	refused("a device", parts: [tarBlocks("null", flag: "3", content: ByteArray.create(0), link: "")])
+	for name in ["C:x", "NUL", "a.", "a ", "d/com1.txt", "x\\y"] 'windowsNames'
+		refusedByWindows(name)
+	end 'windowsNames'
+	let twoCases = answerOf("two cases", parts: [tarFile("A"), tarFile("a")])
+	if twoCases != ("duplicate a" if foldsCase() else "done") then panic("two cases: {twoCases}")
+	endless()
+	return 0
+end 'main'

@@ -1,0 +1,62 @@
+// The file that an archive is written to, compressed on the way or not.
+
+typealias GzipToFile = gzip.GzipWriter with file.FileSink
+
+// How the bytes of the tar archive go into the file.
+union ArchiveFileOutput
+	plain(sink file.FileSink)
+	compressed(writer GzipToFile)
+end 'ArchiveFileOutput'
+
+type ArchiveFileSink implements stream.ByteSink
+	var output as ArchiveFileOutput
+	// The file written, for the message of a failure.
+	let path as filepath.FilePath
+
+	// A sink to `made`, an empty file at `path`.
+	static function over(consumes made file.FileWriter, path filepath.FilePath, format archiveentry.ArchiveFormat, effort deflate.DeflateEffort) returns Self
+		let sink = file.FileSink.over(made)
+		let output = match format 'format'
+			tar gives ArchiveFileOutput.plain(sink)
+			tarGzip gives ArchiveFileOutput.compressed(GzipToFile.over(sink, effort: effort))
+		end 'format'
+		return Self{output: output, path: path.clone()}
+	end 'over'
+
+	function writeBytes(mutates self, content ArrayView with Byte) throws stream.StreamError
+		match self.output 'output'
+			plain(mutates sink) then try sink.writeBytes(content)
+			compressed(mutates writer) then try writer.writeBytes(content)
+		end 'output'
+	end 'writeBytes'
+
+	// Write what the compressor holds back, and close the file. It is closed where this throws too.
+	function close(destructs self) throws archiveentry.ArchiveError
+		var held = self.output
+		match consumes held 'output'
+			plain(sink) then try closeSink(sink, path: self.path)
+			compressed(writer) then try closeCompressed(writer, path: self.path)
+		end 'output'
+	end 'close'
+
+	function abandon(destructs self)
+		var held = self.output
+		match consumes held 'output'
+			plain(sink) then sink.abandon()
+			compressed(writer) then writer.abandon()
+		end 'output'
+	end 'abandon'
+end 'ArchiveFileSink'
+
+function closeSink(consumes sink file.FileSink, path filepath.FilePath) throws archiveentry.ArchiveError
+	try sink.finish().close() otherwise (e) 'unclosed'
+		throw unwrittenFile("closing", path: path, cause: e.name)
+	end 'unclosed'
+end 'closeSink'
+
+function closeCompressed(consumes writer GzipToFile, path filepath.FilePath) throws archiveentry.ArchiveError
+	let sink = try writer.finish() otherwise (e) 'unended'
+		throw archiveentry.ArchiveError.unwritten(e)
+	end 'unended'
+	try closeSink(sink, path: path)
+end 'closeCompressed'
