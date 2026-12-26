@@ -428,6 +428,17 @@ NO_READER = {     # why a vector stays although fewer than two readers agree wit
     "label-after-long-name": "As label-after-pax.",
     "label-after-long-link": "As label-after-pax, except that libarchive carries the target over to the next entry, and BusyBox does so after a label with a magic value.",
     "type-d": "Refused by name: the content is a list of names. GNU tar and libarchive make it a directory, the others a file.",
+    "symlink-size-record-over-bad-field": "POSIX, as pax-replaces-size: an overridden field is ignored. libarchive agrees; Python, Go, GNU tar and BusyBox still refuse the field, and 7-Zip skips the next header.",
+    "label-keeps-global": "A label is no entry, so a global record still applies after it. GNU tar agrees; libarchive ignores all global records, and Python, Go and 7-Zip return the label as a file.",
+    "volume-continued": "Chosen: refused by name. All six return the rest of a continued file as a whole file when they read this volume alone.",
+    "volume-size": "As volume-continued: all six ignore the record.",
+    "type-a": "Refused by name: the content is the access control list of the file the header names. libarchive takes it as data of the next entry, BusyBox refuses, the others return a file.",
+    "type-e": "Refused by name: the content is attributes of a file. Only BusyBox refuses; the others return a file.",
+    "dup-k": TWO_LONG,
+    "k-global-linkpath": TWO_LONG,
+    "global-bad-value": "A global record is judged like any record. GNU tar agrees; the others ignore the record or all global records.",
+    "global-sparse": "A sparse record is refused in a global header too. No reader does.",
+    "n-ff-alone": LENGTH,
     "type-n": "Refused by name: the content is a list of renamings. The others return a file.",
     "sparse-version-1": "The archive is a small, sound sparse file. Four readers rebuild it, 7-Zip and BusyBox return the map as content.",
     "n-no-bytes": "The rule for blank fields, for a field without bytes. Python's function needs one byte.",
@@ -522,6 +533,8 @@ Written by `readers_tar.py`: the text before the counts is by hand, the rest is 
 **Readers.** Python 3.12.3 `tarfile`; Go 1.27.5 `archive/tar` (`readtar/main.go`); GNU tar 1.35; libarchive 3.7.2, Ubuntu's unchanged library; BusyBox 1.36.1; 7-Zip 23.01.
 No two share code.
 
+**Work directory.** The script takes the environment variable `S`, a directory outside the tree. Before a run it must hold `sources/plain-libarchive`: a plain, unchanged build of libarchive, unpacked so that the library is `x/usr/lib/x86_64-linux-gnu/libarchive.so.13` below it. The script calls that library, and `bsdtar` run by hand uses it through `LD_LIBRARY_PATH`. The script writes its builds and temporary files to `tar-work` under `S`.
+
 - Python is driven one header at a time, through `TarInfo.fromtarfile`. `TarFile.next` hides an error after the first entry.
 - libarchive is called as a library (`archive_read_next_header`, `archive_read_data`), so all fields and contents are seen. It is what `bsdtar` uses. A warning is not a refusal.
 - GNU tar and BusyBox are listed, and their contents go to a pipe (`-xO`). GNU tar's listing is wrong for a fraction of a time before 1970, so that is not compared.
@@ -542,6 +555,9 @@ No two share code.
 6. **A size on a symbolic link, device or fifo** in the header is ignored: POSIX says that no data records follow, and five of six readers find the next header (`size-ignored`). `BadSize` is kept for a PAX size there, where three readers skip data and three do not, for a hard link, and for a directory by its trailing slash.
 7. **A GNU volume label** (`V`) was to be `Unsupported`. It is no entry and says nothing about one, and `tar --format=gnu --label` writes it in ordinary archives. It is skipped. In such an archive made by GNU tar 1.35 the header has no magic: libarchive and GNU tar pass over it, Python, Go and 7-Zip return an empty file, BusyBox refuses. `tar --format=posix --label` writes a global record `GNU.volume.label` instead, which all six ignore. `label`, `label-global-keyword`.
 8. **Extension headers before a label** do not carry over past it, so they are `BadExtendedHeader`. All six readers give an `x` or `L` header to the label; libarchive and BusyBox carry a `K` header over to the next entry. `label-after-pax`, `label-after-long-name`, `label-after-long-link`.
+9. **Continued volumes in the pax format** were not named. GNU tar 1.35 (`--format=posix -M`) begins volume 2 with a `g` header of `GNU.volume.filename`, `size` and `offset`, then a File with the rest of the content, which read as a sound file. The `GNU.volume.` records other than `label` are `Unsupported`. `volume-continued`, `volume-size`.
+10. **Types `A` and `E`** (Solaris access control lists and attributes) were unknown types, so File. Their content is not that of the file they name. `Unsupported`, like `X`. `type-a`, `type-e`. Other unknown types stay File.
+11. **A writer** refused a name ending in `/` for a File only. It refuses it for every kind but Directory, and writes no `g` header. `t-symlink-slash`.
 
 ## Rules that were to be measured
 

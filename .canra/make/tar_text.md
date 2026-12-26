@@ -37,15 +37,15 @@ A tar archive is a sequence of 512-byte blocks. Each file has one header block, 
 
 **Names are bytes.** tar does not state an encoding for names in a header. `read` returns names, link targets and owner names as the bytes the archive holds, and never changes them. It returns unsafe names too, such as `../x`: a program that extracts to disk needs `check_names` or a check of its own.
 
-**Out of scope:** sparse files, continued volumes and the incremental types of GNU tar, which `read` refuses by name as `Unsupported`; Solaris extended headers (type `X`), refused likewise; compression around the archive; cpio; extended attributes, access control lists, and access and change times, whose PAX records `read` ignores; extracting to a file system.
+**Out of scope:** sparse files, continued volumes and the incremental types of GNU tar, which `read` refuses by name as `Unsupported`; the extended headers, access control lists and extended attributes of Solaris (types `X`, `A`, `E`), refused likewise; compression around the archive; cpio; the PAX records for extended attributes, access control lists, and access and change times, which `read` ignores; extracting to a file system.
 
 ## Types
 
 ### JSON forms
 
 - `Bytes` is a string of lower-case hex digits, two for each byte, and the field that holds it has the suffix `_hex`. So the field `name` of a type is `name_hex` in a vector, and the argument `archive` is `archive_hex`. No bytes is the empty string `""`.
-- `Int` is a JSON integer. It can need the whole signed 64-bit range, so the JSON parser must not round it to a floating-point number.
-- `Bytes?` and `Int?` are optional. A value that is absent is `null`. Every field of an object is always present.
+- `Int` is a JSON integer. It can need the whole signed 64-bit range, so the JSON parser must not round it to a floating-point number. An argument of `round_trip` may lie outside that range, to be refused.
+- `Bytes?` and `Int?` are optional. A value that is absent is `null`. Every field of an object is always present, except in NameEntry, where `link_target_hex` may be left out.
 - Kinds, ends and errors are their names as strings.
 
 ### TarArchive
@@ -103,7 +103,7 @@ type TarError =
   | LoneZeroBlock        // one zero block, then a block that is not zero
   | BadChecksum          // the checksum field is not a number or not the header's sum
   | BadNumber            // a number field that is not a number, or a negative size
-  | BadExtendedHeader    // a malformed, contradictory or useless PAX or GNU extension
+  | BadExtendedHeader    // a PAX or GNU extension that is malformed, contradictory or without an entry
   | BadSize              // content is stated for an entry or a volume label that cannot have any
   | Unsupported          // a type or a sparse format this spec does not read
 
@@ -169,10 +169,10 @@ The format decides only which fields count. PAX and GNU extensions apply to entr
 | `L` | GNU: the content is the name of the next entry |
 | `K` | GNU: the content is the link target of the next entry |
 | `V` | GNU volume label: a name for the archive; not an entry |
-| `S`, `M`, `D`, `N`, `X` | `Unsupported` |
+| `S`, `M`, `D`, `N`, `X`, `A`, `E` | `Unsupported` |
 | any other byte | File, as POSIX requires for a type that a reader does not know |
 
-The types in the row of `S` are extensions whose content is not that of a file: sparse file, continued volume, directory listing, old long names, Solaris extended header.
+The types in the row of `S` are extensions whose content is not that of a file: sparse file, continued volume, directory listing, old long names, and the extended header, access control list and extended attributes of Solaris.
 
 {{names types}}
 
@@ -232,9 +232,9 @@ length " " key "=" value LF
 
 Read the records in order. For each one, the first rule that fails gives the error:
 
-1. `length` is one or more ASCII digits, followed by one space. Leading zeros are allowed. Its value is the number of bytes of the whole record, from the first digit to the LF (0x0A) inclusive. The record must fit in the rest of the content, its last byte must be LF, and that byte must come after the space. Otherwise `BadExtendedHeader`.
+1. `length` is one or more ASCII digits, followed by one space. Leading zeros are allowed. Its value is the number of bytes of the whole record, from the first digit to the LF (0x0A) inclusive. The record must fit in the rest of the content, and its last byte must be LF. Otherwise `BadExtendedHeader`.
 2. The bytes between the space and the LF must hold a `=`, and the first `=` must not be the first byte. `key` is what comes before the first `=`; `value` is all the rest, which may hold `=`, LF and NUL. Otherwise `BadExtendedHeader`.
-3. If `key` begins with `GNU.sparse.`, `Unsupported`.
+3. If `key` begins with `GNU.sparse.`, or begins with `GNU.volume.` and is not `GNU.volume.label`, `Unsupported`.
 4. The value of these keys must have this form, otherwise `BadExtendedHeader`:
 
 | Key | Form of the value | Range |
@@ -245,7 +245,7 @@ Read the records in order. For each one, the first rule that fails gives the err
 
 An empty value of these four keys is therefore an error. The number of digits is not limited, and the digits of `mtime` are all kept. Every record is judged, also one that a later record replaces.
 
-The keys `path`, `linkpath`, `uname` and `gname` take any bytes. Every other key is ignored, whatever its value: `comment`, `atime`, `ctime`, `charset`, `hdrcharset` and those of vendors. Keys are compared byte for byte.
+The keys `path`, `linkpath`, `uname` and `gname` take any bytes. Every other key that rule 3 does not refuse is ignored, whatever its value: `GNU.volume.label`, `comment`, `atime`, `ctime`, `charset`, `hdrcharset` and those of vendors. Keys are compared byte for byte.
 
 When a key occurs more than once in one header, the last record counts.
 
@@ -254,7 +254,7 @@ When a key occurs more than once in one header, the last record counts.
 A record is **in effect** for a key when `local` has the key, or else when `global` has it. `local` wins.
 
 1. **Two names.** If `long_name` is pending and a `path` record is in effect, `BadExtendedHeader`. If `long_link` is pending and a `linkpath` record is in effect, `BadExtendedHeader`.
-2. **Numbers.** Read `mode`, `uid`, `gid`, `size`, `mtime`, in this order, then, for the types `3` and `4` in the ustar and GNU formats, `devmajor` and `devminor`. The first one that `parse_number` refuses, or a `size` below zero, is `BadNumber`. A field for which a record of the same name is in effect is not read: the value of the record is used.
+2. **Numbers.** Read `mode`, `uid`, `gid`, `size`, `mtime`, in this order, then, for the types `3` and `4` in the ustar and GNU formats, `devmajor` and `devminor`. The first one that `parse_number` refuses, or a `size` below zero, is `BadNumber`. The field `uid`, `gid`, `size` or `mtime` is not read when a record of that name is in effect: the value of the record is used. `mode`, `devmajor` and `devminor` are always read from the header.
 3. **Name and kind.** Find the name, the link target and the kind, below.
 4. **Size.** Find the size of the content, below (`BadSize`).
 5. **Content.** Take the content (`Truncated`).
@@ -266,7 +266,7 @@ A record is **in effect** for a key when `local` has the key, or else when `glob
 3. in the ustar format, when `prefix` is not empty: `prefix`, `/`, `name`;
 4. `name`.
 
-An empty value counts as present: the name is then empty. The link target is, likewise, the `linkpath` record in effect, `long_link`, or `linkname`. It is returned for a HardLink and a Symlink only. `uname` and `gname` are the record in effect, or the field.
+An empty value counts as present: the name is then empty. The link target is, likewise, the `linkpath` record in effect, `long_link`, or `linkname`. It is returned for a HardLink and a Symlink only. A `long_link` or a `linkpath` record before an entry that is not a link is ignored; the conflict of step 1 is judged all the same. `uname` and `gname` are the record in effect, or the field.
 
 The kind follows from the table of type flags, with one exception: for the types `0` and NUL, when the name found above ends in `/`, the kind is Directory.
 
@@ -277,7 +277,7 @@ The kind follows from the table of type flags, with one exception: for the types
 | Entry | Size of its content |
 |---|---|
 | File | the `size` record in effect, or the field `size` |
-| Directory by the type `5`, Symlink, CharDevice, BlockDevice, Fifo | 0; a `size` record in effect that is not 0 is `BadSize`; the field `size` is ignored |
+| Directory by the type `5`, Symlink, CharDevice, BlockDevice, Fifo | 0; a `size` record in effect that is not 0 is `BadSize`; the value of the field `size` is ignored |
 | HardLink; Directory by a name that ends in `/` | 0; a `size` record in effect that is not 0, or without a record a field that is not 0, is `BadSize` |
 
 ### parse_number
@@ -362,7 +362,7 @@ The bytes of the archive are not compared, because correct writers differ in pad
 
 1. `name` is empty.
 2. `name`, `link_target`, `uname` or `gname` holds a NUL.
-3. `kind` is File and `name` ends in `/`.
+3. `kind` is not Directory and `name` ends in `/`.
 4. `link_target` is null or empty for a HardLink or a Symlink, or not null for another kind.
 5. `content` is null for a File, or not null for another kind.
 6. `dev_major` or `dev_minor` is null for a CharDevice or a BlockDevice, or not null for another kind.
@@ -384,7 +384,7 @@ The bytes of the archive are not compared, because correct writers differ in pad
 | `uid`, `gid` | it is from 0 to 2097151 | `uid`, `gid` |
 | `size` | it is at most 8589934591 | `size` |
 | `mtime` | it is a whole number from 0 to 8589934591 | `mtime` |
-| `dev_major`, `dev_minor` | it is at most 2097151 | base-256 in the field; there is no PAX record |
+| `dev_major`, `dev_minor` | it is at most 2097151 | base-256 in the field; POSIX has no PAX record |
 
 A header field whose value stands in a record is still written, with a valid value: a number as zeros, a text cut to the length of the field.
 
@@ -401,7 +401,7 @@ A header field whose value stands in a record is still written, with a valid val
 3. MUST accept a header whose checksum field equals the unsigned or the signed sum.
 4. MUST return the first error in the order of the algorithm, and MUST NOT return entries together with an error.
 5. MUST use the size in effect both for the content and for the place of the next header. A `size` record that replaces the content's length but not the position, or the reverse, makes a reader see entries that are not there.
-6. MUST ignore the field `size` of a Symlink, a CharDevice, a BlockDevice, a Fifo and a Directory of type `5`, and look for the next header in the next block.
+6. MUST ignore the value of the field `size` of a Symlink, a CharDevice, a BlockDevice, a Fifo and a Directory of type `5`, and look for the next header in the next block. The field must still be a number that is not negative, unless a `size` record is in effect.
 7. MUST read an entry of an unknown type as a File.
 8. MUST apply a global record to every later entry, and MUST NOT apply it to an extension header or a volume label.
 9. MUST return names, link targets and owner names as the bytes of the archive, without decoding, normalising, joining or removing anything. The trailing `/` of a directory stays.
@@ -448,7 +448,8 @@ A header field whose value stands in a record is still written, with a valid val
 4. A writer MUST NOT use the GNU type `L` or `K` and a `path` or `linkpath` record for the same value.
 5. A writer MUST NOT let a record for one entry reach another entry.
 6. A writer MUST NOT add a `/` to the name of a Directory, or change a name in any other way.
-7. A writer SHOULD write PAX records rather than base-256 numbers and GNU types where a record exists.
+7. A writer MUST NOT write a `g` header.
+8. A writer SHOULD write PAX records rather than base-256 numbers and GNU types where a record exists.
 
 {{names contracts}}
 
@@ -462,7 +463,7 @@ A header field whose value stands in a record is still written, with a valid val
 - A name can fill all 100 bytes, a prefix all 155 and an owner name all 32, without a NUL ([[full-fields]]).
 - A prefix that ends in `/` gives a name with `//` ([[prefix-slash]]).
 - An entry can have an empty name, from an empty field ([[empty-name]]), an empty `path` record ([[pax-empty-values]]) or an empty `L` ([[long-empty]]). `check_names` flags it.
-- The types `A` and `E` (Solaris access control lists and attributes) and `I` (star) are unknown types here, so they give a File ([[unknown-types]] shows the rule).
+- The type `I` of star is an unknown type here, so it gives a File ([[unknown-types]] shows the rule).
 - The kind Directory follows from the final name: a `path` record can add or remove the `/` that decides it ([[slash-final-name]]).
 - A PAX record can hold a line feed, a `=` or what looks like another record ([[pax-value]]).
 - `13  path=abc` with two spaces is a sound record whose key is ` path`, which is unknown. An `x` header with no records is sound too, and changes nothing ([[pax-no-records]]).
@@ -494,7 +495,8 @@ A header field whose value stands in a record is still written, with a valid val
 - **Rounding a time.** POSIX requires that a time with more digits than the file system holds is rounded down, towards the past. That is a step of extraction, after `read`.
 - **Owner names.** POSIX prefers `uname` and `gname` to the numbers when the system knows the names. `read` returns both and does not choose.
 - **Long records.** Numbers in a record can have any number of leading zeros and digits. Check the range without overflow.
-- **Other readers of your archives.** Many readers stop at a NUL in a name, take a name that ends in `/` as a directory whatever its type, or ignore global headers. The rules for writers avoid all three. A name that is cut to fill the header field, because a record holds the whole name, SHOULD not end in `/` either.
+- **Other readers of your archives.** Many readers stop at a NUL in a name, take a name that ends in `/` as a directory whatever its type, or ignore global headers. The rules for writers avoid all three: a writer refuses a NUL in a name and a name ending in `/` on anything but a Directory, and writes no global header. A name that is cut to fill the header field, because a record holds the whole name, SHOULD not end in `/` either.
+- **Cost.** The value of a global record comes back with every later entry. One long `uname` in a `g` header, followed by many small entries, gives entries far larger than the archive. A library SHOULD share the bytes of a global value among the entries, not copy them. In `check_names`, keep the names in a tree of components: the work is then linear in the total length of the names.
 - **Character sets.** POSIX states UTF-8 for PAX values unless `hdrcharset` is `BINARY`. A writer that puts names that are not UTF-8 in records SHOULD add a `hdrcharset=BINARY` record. `read` returns the same bytes either way.
 - **Name of an extension header.** A reader that does not know the type `x` extracts its records as a file, so a writer SHOULD give that header a name that cannot do harm, for example `PaxHeaders/` followed by the last part of the entry's name.
 
@@ -528,8 +530,12 @@ A header field whose value stands in a record is still written, with a valid val
   - A File of type `0` or NUL whose name ends in `/` is a Directory, the convention of archives from before the type `5`. GNU tar, libarchive and 7-Zip agree; Python and Go do so for NUL only. It decides by the final name. For the type `7`, only libarchive does it when it lists the archive. Vectors: [[slash-0]], [[slash-nul]], [[slash-7]], [[slash-final-name]].
   - Such a Directory with a size is `BadSize`: readers disagree on whether its content follows. Vectors: [[slash-content]], [[slash-nul-content]].
   - A HardLink with a size is `BadSize`. The ustar format says that no content follows, the pax format allows content, and some old writers state a size without content. The archive does not say which holds. Most readers assume no content. Vectors: [[hard-link-content]], [[hard-link-size]].
+  - A field whose value is ignored must still be a number that is not negative: the `size` of a Symlink, a device, a Fifo or a Directory. Vectors: [[number-directory-size]], [[symlink-negative-field-size]], [[symlink-size-record-over-bad-field]].
+  - A record replaces the fields `uid`, `gid`, `size` and `mtime` only. A record with the key `mode`, `devmajor` or `devminor` is an unknown key. Vector: [[mode-record-ignored]].
   - A `size` record other than 0 on an entry without content is `BadSize`. GNU tar, libarchive and 7-Zip then skip that many bytes; Python, Go and BusyBox do not. Vectors: [[pax-size-symlink]], [[pax-size-directory]], [[pax-size-fifo]].
-  - The types `S`, `M`, `D`, `N` and `X`, and the `GNU.sparse.` records, are refused, although POSIX would have an unknown type read as a file. They are known, and as files they would give wrong content. Vectors: [[type-s]], [[type-m]], [[type-d]], [[type-n]], [[type-x]], [[sparse-map]], [[sparse-version-1]].
+  - The types `S`, `M`, `D`, `N`, `X`, `A` and `E`, and the `GNU.sparse.` records, are refused, although POSIX would have an unknown type read as a file. They are known, and as files they would give wrong content: an `A` or `E` header of Solaris has the name of the real file, and its content is that file's access control list or attributes. Vectors: [[type-s]], [[type-m]], [[type-d]], [[type-n]], [[type-x]], [[type-a]], [[type-e]], [[sparse-map]], [[sparse-version-1]].
+  - The `GNU.volume.` records other than `GNU.volume.label` are refused. In the pax format GNU tar begins a later volume of a split archive with a global header that holds `GNU.volume.filename`, `GNU.volume.size` and `GNU.volume.offset`; the entry after it is only the rest of a file. Vectors: [[volume-continued]], [[volume-size]].
+  - The pax format of `bsdtar` writes `GNU.sparse.` records for a sparse file without being asked, so one sparse file makes `read` refuse the whole archive.
   - A volume label (`V`) is skipped, although POSIX would have an unknown type read as a file. It names the archive and says nothing about any file, so nothing is lost. libarchive skips it, GNU tar lists it as a volume header, and Python, Go and 7-Zip return an empty file. BusyBox skips one with a magic value, but refuses the one GNU tar writes, which has none. Vectors: [[label]], [[label-alone]], [[label-fields]].
   - No PAX record applies to a volume label, since it is no entry. GNU tar applies a global `size` record to it. Vector: [[label-global-size]].
   - A volume label with a size other than 0 is `BadSize`: libarchive does not skip content there, other readers do. Vector: [[label-size]].
@@ -547,8 +553,9 @@ A header field whose value stands in a record is still written, with a valid val
   - `x`, `L` or `K` with no entry after it is an error, because a part of the archive is missing. Go and GNU tar ignore it. `g` is accepted there, since Git writes it; Python refuses that. Vectors: [[pax-then-end]], [[long-name-then-end]], [[long-link-then-nothing]], [[global-only]].
   - An empty `L` or `K` gives an empty name or target, like an empty `path` record. Go keeps the header's. Vector: [[long-empty]].
   - A writer refuses a NUL in a name. `read` returns one from a record, as POSIX says, but GNU tar and libarchive cut the name there and Go refuses the archive. Vectors: [[t-nul-in-name]], [[pax-nul]].
-  - A writer refuses an empty name or link target and a File whose name ends in `/`: `read` gives back something else for the last, and other readers replace or refuse an empty name. Vectors: [[t-empty-name]], [[t-empty-target]], [[t-file-slash]].
-  - Device numbers end at 2^56 - 1, the largest that base-256 holds in eight bytes. POSIX has no PAX record for them. Vectors: [[t-device-limits]], [[t-device-overflow]].
+  - A writer refuses an empty name or link target, and a name ending in `/` on anything but a Directory: `read` gives a File of such a name back as a Directory, many readers take any such entry for a directory, and other readers replace or refuse an empty name. Vectors: [[t-empty-name]], [[t-empty-target]], [[t-file-slash]], [[t-symlink-slash]].
+  - A writer writes no `g` header, since widely used readers ignore its records.
+  - Device numbers end at 2^56 - 1, the largest that base-256 holds in eight bytes. POSIX has no PAX record for them. Records that other tools write for device numbers, such as `SCHILY.devmajor` and `SCHILY.devminor`, are ignored, and the field counts. Vectors: [[t-device-limits]], [[t-device-overflow]].
 {{names choices}}
 
 ## References

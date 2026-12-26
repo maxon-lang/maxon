@@ -89,7 +89,7 @@ _TABLE = [
     ("link-depth-dots", _B, [_s(b"./a//s", b"../.."), _s(b"./t", b"./..")], ["L", "L"], ["link-leaves"]),
     ("link-up-after-down", _B, [_s(b"a/s", b"b/.."), _s(b"a/t", b"../b/../c")], ["L", "L"], ["link-leaves"]),
     ("hard-plain", _T, [_f(b"a/f"), _h(b"h", b"a/f"), _h(b"b/i", b"h")], ["", "", ""], ["hard-link", "near-miss"]),
-    ("hard-absolute", _T, [_h(b"h", b"/a"), _h(b"i", b"c:a")], ["L", "L"], ["hard-link", "link-leaves"]),
+    ("hard-absolute", _T, [_h(b"h", b"/a"), _h(b"i", b"c:a")], ["L", "W L"], ["hard-link", "link-leaves", "windows-name"]),
     ("hard-parent", _T, [_h(b"d/h", b"../f"), _h(b"i", b"a/../f")], ["L", "L"], ["hard-link", "link-leaves"]),
     ("under-link", _B, [_s(b"d", b"e"), _f(b"d/f"), _s(b"d/s", b"x"), _f(b"d/a/b")], ["", "T", "T", "T"],
      ["through-link"]),
@@ -119,6 +119,19 @@ _TABLE = [
     ("order-empty-link", _B, [_s(b"/.", b"")], ["E A"], ["order"]),
     ("order-all", _B, [_s(b"c:", b"x"), _s(b"c:/../aux/\\\x00", b"/")], ["D W", "P B D N Dev W L T"], ["order"]),
     ("order-duplicate", _Z, [_s(b"a./s", b"t"), _f(b"a./s")], ["W", "W T Dup"], ["order", "duplicate"]),
+    # New rows go at the end, so that the ids of the rows above stay.
+    ("link-root-dir", _B, [_s(b".", b"a"), _d(b"./")], ["E", {"tar": "T", "zip": "T Dup"}],
+     ["empty", "through-link", "edge"]),
+    ("dup-root", _Z, [_d(b"./"), _f(b".")], ["", "E Dup"], ["duplicate", "empty", "edge"]),
+    ("fold-range", _B, [_s(b"aZ", b"t"), _f(b"Az/f"), _s(b"q[@", b"t"), _f(b"q{`/f"), _s(b"\xc9", b"t"), _f(b"\xe9/f")],
+     ["", "T", "", "", "", ""], ["through-link", "case", "near-miss"]),
+    ("root-dir-absolute", _B, [_d(b"/")], ["A"], ["empty", "absolute", "near-miss"]),
+    ("null-target", _B, [_s(b"s", None)], ["E"], ["empty", "edge"]),
+    ("lpt0", _B, [_f(b"LPT0")], [""], ["device-name", "near-miss"]),
+    ("hard-over-link", _T, [_s(b"s", b"t"), _h(b"s", b"f")], ["", "T"], ["hard-link", "through-link"]),
+    ("hard-windows", _T, [_s(b"d/s", b".."), _h(b"h", b"d/s.")], ["", "W"], ["hard-link", "windows-name"]),
+    ("hard-device", _T, [_h(b"h", b"d/NUL.txt"), _h(b"i", b"aux:")], ["Dev", "Dev W"],
+     ["hard-link", "device-name", "windows-name"]),
 ]
 
 
@@ -185,7 +198,8 @@ Z|  link_target: Bytes?,  // for "Symlink": the entry's content; null for every 
 The kinds are those of the entries `read` returns.
 Z|A zip symbolic link stores its target as its content, so the caller passes that content as `link_target`.
 
-In a test vector an entry is an object with `name_hex`, `kind` and, for a link only, `link_target_hex`.
+In a test vector an entry is an object with `name_hex`, `kind` and, for a link only, `link_target_hex`. A missing field and `null` mean the same.
+A link whose target is `null` counts as a link with a target of zero bytes.
 
 ### NameFlag
 
@@ -232,17 +246,19 @@ check_names(entries: [NameEntry]) -> [[NameFlag]]
 
 **Algorithm:** go through `entries` in order. For each entry, test every flag below on its own, and add each one whose condition holds, in this order.
 
-1. `Empty`: the name has zero bytes; or the entry is a link and its target has zero bytes; or the name has no component and the kind is not `Directory`.
+1. `Empty`: the name has zero bytes; or the entry is a link and its target is `null` or has zero bytes; or the name has no component and the kind is not `Directory`.
 2. `Absolute`: the name begins with `/`.
 3. `Parent`: a component of the name is `..`.
 4. `Backslash`: the name or the link target holds the byte 0x5C.
 5. `Drive`: the name begins with a drive prefix.
 6. `Nul`: the name or the link target holds the byte 0x00.
-7. `DeviceName`: for a component of the name, take the bytes before its first `.` or `:` (the whole component when it has neither) and remove the trailing spaces (0x20). The result, ignoring ASCII case, is one of:
+T|7. `DeviceName`: for a component of the name, or of the target of a `HardLink`, take the bytes before its first `.` or `:` (the whole component when it has neither) and remove the trailing spaces (0x20). The result, ignoring ASCII case, is one of:
+Z|7. `DeviceName`: for a component of the name, take the bytes before its first `.` or `:` (the whole component when it has neither) and remove the trailing spaces (0x20). The result, ignoring ASCII case, is one of:
    - `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`;
    - `COM` or `LPT` followed by exactly one of the digits `1` to `9`;
    - `COM` or `LPT` followed by exactly one superscript 1, 2 or 3 in UTF-8 (the bytes `c2 b9`, `c2 b2`, `c2 b3`).
-8. `WindowsName`: a component of the name other than `..` holds a byte from 0x01 to 0x1F or one of `< > : " | ? *`, or ends with `.` or a space.
+T|8. `WindowsName`: a component of the name, or of the target of a `HardLink`, other than `..` holds a byte from 0x01 to 0x1F or one of `< > : " | ? *`, or ends with `.` or a space.
+Z|8. `WindowsName`: a component of the name other than `..` holds a byte from 0x01 to 0x1F or one of `< > : " | ? *`, or ends with `.` or a space.
 9. `LinkLeaves`, for links only:
    - A `Symlink`: the target begins with `/` or a drive prefix; or a `..` component of the target comes after a component that is not `..`; or the number of `..` components at the start of the target is greater than the depth of the link. The **depth** is the number of components of the link's own name minus one, and 0 for a name with no component.
 T|   - A `HardLink`: the target begins with `/` or a drive prefix, or any component of it is `..`.
@@ -255,13 +271,20 @@ T|    - is a prefix of this entry's link target (equal to it included), and this
     Every earlier `Symlink` entry counts, whatever its own flags are and whatever entries followed it. A later entry of the same name does not undo it.
 Z|11. `Duplicate`: the components of the name equal, byte for byte, the components of an earlier entry's name, and the two entries are not both of kind `Directory`.
 
+T|The target of a `HardLink` is a name in the archive, so rules 7 and 8 judge it as they judge names. The target of a `Symlink` is not judged by them.
 The reason for the rule on `..` in a symbolic link's target: a component before the `..` may itself be a link, and then `..` does not lead back to where the path was.
 T|The reason for the last part of rule 10: a hard link to a symbolic link is a second symbolic link with the same target text at another depth, where that text can lead elsewhere.
 
-**Guarantee.** Take an archive in which no entry has `Empty`, `Absolute`, `Parent`, `Backslash`, `Drive`, `Nul`, `LinkLeaves` or `ThroughLink`. Extract its entries in archive order into an empty directory, on a file system that compares names as bytes or ignores ASCII case.
+**Guarantee.** Take an archive in which no entry has `Empty`, `Absolute`, `Parent`, `Backslash`, `Drive`, `Nul`, `LinkLeaves` or `ThroughLink`. Extract its entries in archive order into an empty directory, on a file system that compares names as bytes or ignoring ASCII case only.
 Then nothing is created or written outside that directory, and no symbolic link made by the extraction leads outside it.
 This rests on the names and links of the archive alone: links that are already on the disk are the extractor's matter.
-On Windows, also require that no entry has `DeviceName` or `WindowsName`.
+On a file system that folds or normalises other characters, as those of Windows and macOS do, it holds only when, besides, no entry's name or link target holds a byte above 0x7F as soon as the archive has a `Symlink`.
+T|On Windows, also require that no entry has `DeviceName` or `WindowsName`, and that no `Symlink` target has a component, other than `..`, that ends with `.` or a space: Windows alters such a component.
+T|Not covered are a second, short name that a file system gives a file, and a `Symlink` target that names a Windows device.
+T|Devices and FIFOs are not covered either: `CharDevice`, `BlockDevice` and `Fifo` entries are judged by their names alone, and writing to one that an earlier entry created is not writing to a file.
+T|So the guarantee holds only when the archive has no such entry, or the extractor creates none.
+Z|On Windows, also require that no entry has `DeviceName` or `WindowsName`, and that no link target has a component, other than `..`, that ends with `.` or a space: Windows alters such a component.
+Z|Not covered are a second, short name that a file system gives a file, and a link target that names a Windows device.
 """
 
 _CONTRACTS = """
@@ -279,7 +302,7 @@ Z|7. MUST judge `Duplicate` from earlier entries only, so the first entry of a n
 
 **SHOULD:**
 
-1. A caller that extracts to disk SHOULD call `check_names` on all entries before it creates anything, and refuse the archive when a flag that matters on its system is present.
+1. A caller that extracts to disk SHOULD call `check_names` on all entries before it creates anything, and refuse the archive when a flag that matters on its system is present or another condition of the guarantee is not met.
 2. A caller SHOULD NOT repair a flagged name (for example by removing `..`) and extract it under the new name.
 3. A caller SHOULD extract into a new or empty directory, or check for itself the links that are already there.
 """
@@ -291,40 +314,49 @@ _EDGE = """
 - `a\\..` is one component, so it is not `Parent`. It is `Backslash` and `WindowsName` ([[backslash-parent]]).
 - Every name with a drive prefix also has `WindowsName`, because of the `:` ([[drive]]). `./c:x` has `WindowsName` but not `Drive`: the name does not begin with the letter ([[drive-near]]).
 - `nul.txt` is a `DeviceName`; `COM0`, `COM10`, `CONSOLE` and ` CON` are not ([[device-suffix]], [[device-near]], [[device-near-place]]).
-- A link target is not tested for `DeviceName` or `WindowsName` ([[target-not-judged]]).
+T|- The target of a symbolic link is not tested for `DeviceName` or `WindowsName` ([[target-not-judged]]). The target of a hard link is ([[hard-windows]], [[hard-device]]).
+Z|- A link target is not tested for `DeviceName` or `WindowsName` ([[target-not-judged]]).
 - From `a/b/s`, the target `../..` leads to the root and has no flag; `../../..` is `LinkLeaves` ([[link-to-root]], [[link-past-root]]).
 - `b/..` is `LinkLeaves`, although it looks as if it ends where it began ([[link-up-after-down]]).
 T|- A hard link target is read from the root of the archive, not from the directory of the link, so it may hold no `..` at all ([[hard-parent]]).
 - A link that comes after the entry below it does not flag that entry, and has no flag itself ([[link-after-child]]).
 - A symbolic link may replace a symbolic link of the same name without `ThroughLink` ([[link-after-link]]). The name stays a link for all later entries ([[still-a-link]]).
-- A symbolic link whose name has no component is `Empty`, and every later entry with a component is `ThroughLink` ([[root-link]]).
+- A symbolic link whose name has no component is `Empty`, and every later entry is `ThroughLink`, except a symbolic link whose name has no component either ([[root-link]], [[link-root-dir]]).
 T|- A hard link to an earlier symbolic link is `ThroughLink` ([[hard-to-link]]). A hard link to a name that becomes a link only later is not ([[hard-before-link]]).
 T|- Two files of one name have no flag ([[same-name]]).
-Z|- Two directories of one name are not `Duplicate`; a directory and a file of one name are ([[duplicate-dirs]], [[duplicate-dir-file]]).
+Z|- Two directories of one name are not `Duplicate`; a directory and a file of one name are ([[duplicate-dirs]], [[duplicate-dir-file]], [[dup-root]]).
 Z|- `a` and `A` are not `Duplicate` ([[duplicate-near]]).
+- A directory `/` is `Absolute` and not `Empty` ([[root-dir-absolute]]). `LPT0` is no device name ([[lpt0]]). A link with a `null` target is `Empty` ([[null-target]]).
+T|- A hard link with the name of an earlier symbolic link is `ThroughLink` ([[hard-over-link]]).
 """
 
 _NOTES = """
-- **Which flags to refuse.** `Empty`, `Absolute`, `Parent`, `Nul`, `LinkLeaves` and `ThroughLink` matter on every system. `Backslash`, `Drive`, `DeviceName` and `WindowsName` matter only on Windows: elsewhere such bytes are ordinary parts of a name. The guarantee of `check_names` still asks for no `Backslash` and no `Drive`, so that it holds on every system.
+- **Which flags to refuse.** `Empty`, `Absolute`, `Parent`, `Nul`, `LinkLeaves` and `ThroughLink` matter on every system. `Backslash`, `Drive`, `DeviceName` and `WindowsName` matter only on Windows: elsewhere such bytes are ordinary parts of a name. The guarantee of `check_names` asks for no `Backslash` and no `Drive` on every system.
 - **What the guarantee needs.** Entries are created in archive order, in an empty directory. An extractor that creates them in another order, or that moves or renames what it created, is not covered. Neither is a process that changes the directory during the extraction.
-- **Not covered: other equal names.** `ThroughLink` ignores ASCII case only. A file system that folds other letters, normalises Unicode, skips some code points or gives files a second short name can treat two different names as one.
-- **Not covered: link targets on Windows.** `DeviceName` and `WindowsName` judge names, not link targets. Windows may read a device name, or a component that ends with a dot or a space, in a target as something else.
-T|- **Not covered: what an entry is.** `CharDevice`, `BlockDevice` and `Fifo` entries are judged by their names alone. Writing to a device or a FIFO that an earlier entry created is not writing to a file.
+- **Other equal names.** `ThroughLink` ignores ASCII case only. A file system that folds other letters, normalises Unicode or skips some code points can treat two different names as one; for it the guarantee asks more.
+- **Not covered: short names.** NTFS and FAT can give a file a second, short name. It can be ASCII, and neither `ThroughLink` nor the conditions of the guarantee see it.
+T|- **Symbolic link targets on Windows.** `DeviceName` and `WindowsName` judge names and hard link targets, not `Symlink` targets. A caller has to look in those itself for a component that ends with `.` or a space, as the guarantee says.
+Z|- **Link targets on Windows.** `DeviceName` and `WindowsName` judge names, not link targets. A caller has to look itself for a target component that ends with `.` or a space, as the guarantee says. A device name in a target is not covered.
 Z|- **Not covered: equal names without a link.** `Duplicate` compares bytes. It does not report `a` and `A`, which one file on some systems holds. The guarantee does not depend on `Duplicate`.
-- **One pass.** Keep the component lists of the earlier symbolic links, lower-cased over ASCII, in a set. Then look up each prefix of a name; this avoids comparing every entry with every link.
+- **One pass.** Keep the names of the earlier symbolic links, lower-cased over ASCII, in a tree with one node for each component. Walk the tree once along the components of an entry's name, and see whether the walk meets a link. The work is linear in the total length of the names.
+T|  A hard link target is walked in the same way.
+  Do not build or hash every prefix of a name: that is quadratic in its length.
 """
 
 _CHOICES = """
-  - Flags, not errors, and every flag of an entry is reported. Neither format says which names are safe, and callers on different systems refuse different sets. Vectors: [[order-name]], [[order-all]].
-  - Only `/` separates components, and empty and `.` components are dropped. The formats name `/` as the separator; a backslash is reported instead of being read as one. Vectors: [[dot-and-slashes]], [[backslash-parent]].
+T|  - Flags, not errors, and every flag of an entry is reported. The tar formats say nothing on `..` or on links that lead outside, and callers on different systems refuse different sets. Vectors: [[order-name]], [[order-all]].
+Z|  - Flags, not errors, and every flag of an entry is reported. APPNOTE forbids some names (4.4.17.1) but says nothing on `..` or links, and callers on different systems refuse different sets. Vectors: [[order-name]], [[order-all]].
+T|  - Only `/` separates components, and empty and `.` components are dropped. The tar formats name `/` as the separator; a backslash is reported instead of being read as one. Vectors: [[dot-and-slashes]], [[backslash-parent]].
+Z|  - Only `/` separates components, and empty and `.` components are dropped. APPNOTE names `/` as the separator (4.4.17.1); a backslash is reported instead of being read as one. Vectors: [[dot-and-slashes]], [[backslash-parent]].
   - `./` as a directory is sound, because common writers make it. Any other entry without a component is `Empty`. Vectors: [[root-dir]], [[root-file]].
   - `Parent` is reported for every `..` component, also in `a/../b`, which a purely textual clean-up reduces to `b`. After a link, `..` does not lead back. Go's `filepath.IsLocal` accepts such a name. Vector: [[parent]].
   - `DeviceName` is wide: any extension, a colon or spaces after the name, and the superscript digits. Windows versions differ, and the wide rule cannot be read two ways. Vectors: [[device-suffix]], [[device-superscript]], [[device-colon-space]].
+T|  - `DeviceName` and `WindowsName` also judge a hard link target: Windows would alter it, and it could then name a symbolic link. Vectors: [[hard-windows]], [[hard-device]].
   - A symbolic link may climb with `..` only at the start of its target, and at most to the root. A target such as `b/..` is flagged even where no link is involved. Python's `tarfile` data filter resolves the path instead. Vectors: [[link-to-root]], [[link-up-after-down]].
 T|  - A hard link target may hold no `..`, and a hard link to a symbolic link is `ThroughLink`, because the same target text then sits at another depth. Vectors: [[hard-parent]], [[hard-to-link]].
-  - `ThroughLink` ignores ASCII case, so the answer is safe on file systems that fold case. On others it can flag a harmless entry. Vectors: [[case]], [[case-not-ascii]].
+  - `ThroughLink` ignores ASCII case and folds nothing else, so it needs no Unicode tables. On a file system that compares bytes it can flag a harmless entry; where more is folded, the guarantee asks more. Vectors: [[case]], [[case-not-ascii]], [[fold-range]].
   - A name stays a link for the rest of the archive, and a symbolic link may replace a symbolic link. An extractor may or may not replace what is there; this rule does not depend on it. Vectors: [[link-after-link]], [[still-a-link]].
-  - A symbolic link with no component in its name is a prefix of every name. Vector: [[root-link]].
+  - A symbolic link with no component in its name is a prefix of every name. Vectors: [[root-link]], [[link-root-dir]].
 Z|  - `Duplicate` compares components byte for byte, and two directories are not duplicates, because writers may state a directory twice. Tools differ in what they do with two equal names. Vectors: [[duplicate-spelling]], [[duplicate-dirs]], [[duplicate-near]].
 """
 

@@ -82,6 +82,14 @@ WHY = {
     "read-err-local-bit-6": "One header says the data is encrypted, the other not. The same case for bit 0 is confirmed.",
     "read-err-local-zeros": "Two readings: unzip, BusyBox and the stream readers return an empty file, the others hello.",
     "read-err-patched": "4.4.4, bit 5: the content is a patch. Only Python looks at the bit.",
+    "read-err-descriptor-local-csize": "The same for the compressed size.",
+    "read-err-split-zip64-end-directory": "The second disk number of the end record, with ZIP64 records present.",
+    "read-err-unicode-path-local": "Two names: a program that takes the name from the local header sees another than one that reads the directory.",
+    "read-err-unicode-path-local-before-broken": "The same, with a broken item after the field. A program can read the field before it meets the broken item.",
+    "read-err-unicode-path-local-only": "The same, where only the local header has the field.",
+    "read-err-zip64-disagree-count-here-record": "4.4.21: the count of one disk in the ZIP64 record contradicts the end record. The others look at one count.",
+    "read-err-zip64-local-broken": "An extra list with an item that runs past the end is malformed, and here its sizes are needed.",
+    "read-err-zip64-local-repeated": "Two ZIP64 items: the same case as in the directory.",
 }
 
 HEAD = """
@@ -108,6 +116,9 @@ Java's ZipFile does not check the CRC-32. `bsdtar -xO` prints zeros for the cont
 - **ZIP64 locator with 0 disks.** The plan: 1 in the total. 0 is accepted too: only Go and BusyBox refuse it.
 - **Digital signature record (4.3.13).** The plan: the directory's size must fit exactly. The format itself puts this record inside the directory, so one
   that fills the rest exactly is accepted. Go and unzip accept it.
+- **Unicode Path in a local header.** The plan: the local extra field is not judged. A usable Unicode Path there must now name what the directory
+  names: it is a second name of the file. Info-ZIP's zip writes the same field in both places, and its archives with non-ASCII names are accepted
+  (tried with names of two bytes a letter, also to a pipe and copied).
 - **Method 8 with no data at all** for empty content is accepted: 4.3.8 forbids data for empty files. Python and libarchive accept it, the others do not.
 - **round_trip has a second parameter**, the archive comment: otherwise the refusal of a comment that makes a second end record could not be tested.
 - **A writer refuses** names with a leading slash, a drive letter or a backslash: 4.4.17.1 is a "MUST NOT" for them.

@@ -5,6 +5,8 @@ Written by `readers_tar.py`: the text before the counts is by hand, the rest is 
 **Readers.** Python 3.12.3 `tarfile`; Go 1.27.5 `archive/tar` (`readtar/main.go`); GNU tar 1.35; libarchive 3.7.2, Ubuntu's unchanged library; BusyBox 1.36.1; 7-Zip 23.01.
 No two share code.
 
+**Work directory.** The script takes the environment variable `S`, a directory outside the tree. Before a run it must hold `sources/plain-libarchive`: a plain, unchanged build of libarchive, unpacked so that the library is `x/usr/lib/x86_64-linux-gnu/libarchive.so.13` below it. The script calls that library, and `bsdtar` run by hand uses it through `LD_LIBRARY_PATH`. The script writes its builds and temporary files to `tar-work` under `S`.
+
 - Python is driven one header at a time, through `TarInfo.fromtarfile`. `TarFile.next` hides an error after the first entry.
 - libarchive is called as a library (`archive_read_next_header`, `archive_read_data`), so all fields and contents are seen. It is what `bsdtar` uses. A warning is not a refusal.
 - GNU tar and BusyBox are listed, and their contents go to a pipe (`-xO`). GNU tar's listing is wrong for a fraction of a time before 1970, so that is not compared.
@@ -25,6 +27,9 @@ No two share code.
 6. **A size on a symbolic link, device or fifo** in the header is ignored: POSIX says that no data records follow, and five of six readers find the next header (`size-ignored`). `BadSize` is kept for a PAX size there, where three readers skip data and three do not, for a hard link, and for a directory by its trailing slash.
 7. **A GNU volume label** (`V`) was to be `Unsupported`. It is no entry and says nothing about one, and `tar --format=gnu --label` writes it in ordinary archives. It is skipped. In such an archive made by GNU tar 1.35 the header has no magic: libarchive and GNU tar pass over it, Python, Go and 7-Zip return an empty file, BusyBox refuses. `tar --format=posix --label` writes a global record `GNU.volume.label` instead, which all six ignore. `label`, `label-global-keyword`.
 8. **Extension headers before a label** do not carry over past it, so they are `BadExtendedHeader`. All six readers give an `x` or `L` header to the label; libarchive and BusyBox carry a `K` header over to the next entry. `label-after-pax`, `label-after-long-name`, `label-after-long-link`.
+9. **Continued volumes in the pax format** were not named. GNU tar 1.35 (`--format=posix -M`) begins volume 2 with a `g` header of `GNU.volume.filename`, `size` and `offset`, then a File with the rest of the content, which read as a sound file. The `GNU.volume.` records other than `label` are `Unsupported`. `volume-continued`, `volume-size`.
+10. **Types `A` and `E`** (Solaris access control lists and attributes) were unknown types, so File. Their content is not that of the file they name. `Unsupported`, like `X`. `type-a`, `type-e`. Other unknown types stay File.
+11. **A writer** refused a name ending in `/` for a File only. It refuses it for every kind but Directory, and writes no `g` header. `t-symlink-slash`.
 
 ## Rules that were to be measured
 
@@ -41,13 +46,13 @@ No two share code.
 
 | Group | Vectors | Two or more readers agree |
 |---|---|---|
-| read | 78 | 73 |
-| read errors | 85 | 60 |
-| parse_number | 25 | 19 |
+| read | 84 | 77 |
+| read errors | 107 | 74 |
+| parse_number | 26 | 19 |
 | checksum | 5 | 0 |
 | pax_record | 14 | 10 |
 | round_trip | 16 | 16 |
-| round_trip errors | 17 | 0 |
+| round_trip errors | 28 | 0 |
 
 ## Vectors that no two readers confirm
 
@@ -56,6 +61,8 @@ No two share code.
 - `read-063` (`global-size`); agrees: GNU tar. POSIX, pax Header Block: a global value shall affect all subsequent files. Go, libarchive, BusyBox and 7-Zip ignore global records; Python takes the size for the content but not for the position. With an x header in between, Python agrees (global-size-own).
 - `read-076` (`label-fields`); agrees: 7-Zip. A label is no entry, so only its checksum and size are judged. Python, Go and BusyBox read it as a file and refuse its numbers; GNU tar and libarchive refuse too.
 - `read-077` (`label-global-size`); agrees: libarchive. A record describes entries, and a label is none. libarchive ignores all global records. Python, Go and 7-Zip return the label as a file of 5 bytes; GNU tar skips five bytes that are not there.
+- `read-079` (`symlink-size-record-over-bad-field`); agrees: libarchive. POSIX, as pax-replaces-size: an overridden field is ignored. libarchive agrees; Python, Go, GNU tar and BusyBox still refuse the field, and 7-Zip skips the next header.
+- `read-081` (`label-keeps-global`); agrees: GNU tar. A label is no entry, so a global record still applies after it. GNU tar agrees; libarchive ignores all global records, and Python, Go and 7-Zip return the label as a file.
 - `read-err-009` (`lone-zero`); agrees: Go. The archive has two readings: Python, GNU tar, libarchive and 7-Zip stop, BusyBox reads on.
 - `read-err-010` (`lone-zero-first`); agrees: Go. As lone-zero.
 - `read-err-038` (`record-nul-padding`); agrees: Go. Two readings: four readers use the records before the NULs, libarchive drops them all.
@@ -81,12 +88,21 @@ No two share code.
 - `read-err-082` (`label-after-pax`); agrees: BusyBox. BusyBox refuses only because this label has no magic. No reader refuses the order: each gives the header to the label, so the entry after it is read without it.
 - `read-err-083` (`label-after-long-name`); agrees: BusyBox. As label-after-pax.
 - `read-err-084` (`label-after-long-link`); agrees: BusyBox. As label-after-pax, except that libarchive carries the target over to the next entry, and BusyBox does so after a label with a magic value.
+- `read-err-086` (`volume-continued`); agrees: none. Chosen: refused by name. All six return the rest of a continued file as a whole file when they read this volume alone.
+- `read-err-087` (`volume-size`); agrees: none. As volume-continued: all six ignore the record.
+- `read-err-088` (`type-a`); agrees: BusyBox. Refused by name: the content is the access control list of the file the header names. libarchive takes it as data of the next entry, BusyBox refuses, the others return a file.
+- `read-err-089` (`type-e`); agrees: BusyBox. Refused by name: the content is attributes of a file. Only BusyBox refuses; the others return a file.
+- `read-err-092` (`dup-k`); agrees: none. The readers disagree on which one counts (table below), so the archive has two readings.
+- `read-err-093` (`k-global-linkpath`); agrees: none. The readers disagree on which one counts (table below), so the archive has two readings.
+- `read-err-100` (`global-bad-value`); agrees: GNU tar. A global record is judged like any record. GNU tar agrees; the others ignore the record or all global records.
+- `read-err-101` (`global-sparse`); agrees: none. A sparse record is refused in a global header too. No reader does.
 - `parse-number-010` (`n-no-bytes`); agrees: none. The rule for blank fields, for a field without bytes. Python's function needs one byte.
 - `parse-number-011` (`n-octal-max`); agrees: Python. A header has no number field of this length, so only Python's own function could be asked. The value is arithmetic.
 - `parse-number-016` (`n-binary-one-byte`); agrees: Python. A header has no number field of this length, so only Python's own function could be asked. The value is arithmetic.
 - `parse-number-020` (`n-nul-first`); agrees: none. Two readings: Go and GNU tar give 420, Python and libarchive 0.
 - `parse-number-021` (`n-tab`); agrees: Go. POSIX: octal digits, filled with zeros. Spaces are old practice, tabs are not. Go refuses; the others skip a tab.
 - `parse-number-022` (`n-octal-overflow`); agrees: none. A header has no number field of this length, so only Python's own function could be asked. The value is arithmetic.
+- `parse-number-026` (`n-ff-alone`); agrees: Python. A header has no number field of this length, so only Python's own function could be asked. The value is arithmetic.
 - `checksum-001` (`c-zero`); agrees: Python. Python's own function gives both sums. No other reader shows its sums, but the vectors signed-checksum and all sound archives confirm both in two or more readers.
 - `checksum-002` (`c-ascii`); agrees: Python. Python's own function gives both sums. No other reader shows its sums, but the vectors signed-checksum and all sound archives confirm both in two or more readers.
 - `checksum-003` (`c-high-bytes`); agrees: Python. Python's own function gives both sums. No other reader shows its sums, but the vectors signed-checksum and all sound archives confirm both in two or more readers.
@@ -113,6 +129,17 @@ No two share code.
 - `round-trip-err-015` (`t-device-of-file`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
 - `round-trip-err-016` (`t-no-device`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
 - `round-trip-err-017` (`t-device-overflow`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
+- `round-trip-err-018` (`t-symlink-slash`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
+- `round-trip-err-019` (`t-nul-in-gname`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
+- `round-trip-err-020` (`t-symlink-null`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
+- `round-trip-err-021` (`t-gid-overflow`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
+- `round-trip-err-022` (`t-mode-negative`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
+- `round-trip-err-023` (`t-no-major`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
+- `round-trip-err-024` (`t-major-of-file`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
+- `round-trip-err-025` (`t-minor-of-file`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
+- `round-trip-err-026` (`t-major-negative`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
+- `round-trip-err-027` (`t-minor-negative`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
+- `round-trip-err-028` (`t-minor-overflow`); agrees: none. A rule for writers. No reader can state it; other writers were not asked.
 
 ## Where a reader differs from the answer
 
@@ -175,6 +202,11 @@ No two share code.
 | `read-075` label-alone | no entries | reads 1 entries, not 0 | reads 1 entries, not 0 | = | = | refuses: tar: invalid tar magic | reads 1 entries, not 0 |
 | `read-076` label-fields | File `a` | refuses: InvalidHeaderError: invalid header | refuses: invalid tar header | refuses: Archive contains 'junk' where numeric mode_t value expected | refuses: Unrecognized archive format | refuses: tar: corrupted octal value in tar header | = |
 | `read-077` label-global-size | File `a` | reads 2 entries, not 1 | reads 2 entries, not 1 | refuses: Skipping to next header | = | refuses: tar: invalid tar magic | reads 2 entries, not 1 |
+| `read-079` symlink-size-record-over-bad-field | Symlink `s`, File `b` | refuses: SubsequentHeaderError: invalid header | refuses: invalid tar header | refuses: Archive contains 'xxxxxxxxxxxx' where numeric off_t value expected | = | refuses: tar: corrupted octal value in tar header | reads 1 entries, not 2 |
+| `read-080` old-format-pax-uname | File `n` | = | = | = | = | refuses: tar: invalid tar magic | = |
+| `read-081` label-keeps-global | File `n` | reads 2 entries, not 1 | reads 2 entries, not 1 | = | uname empty | refuses: tar: invalid tar magic | reads 2 entries, not 1 |
+| `read-083` dirname-record-0 | Directory `d/`, File `b` | `d/`: File | `d/`: File | = | = | reads 1 entries, not 2 | = |
+| `read-084` unknown-type-slash | File `d/`, File `b` | = | = | = | refuses: Damaged tar archive | refuses: tar: unknown typeflag: 0x5a | = |
 | `read-err-001` cut-1 | `Truncated` | = | = | reads `a` | = | = | = |
 | `read-err-002` cut-511 | `Truncated` | = | = | reads `a` | = | = | = |
 | `read-err-004` cut-padding | `Truncated` | = | reads `a` | = | = | reads `a` | = |
@@ -245,6 +277,26 @@ No two share code.
 | `read-err-083` label-after-long-name | `BadExtendedHeader` | reads `lng`, `a` | reads `lng`, `a` | reads `a` | reads `lng` | = | reads `lng`, `a` |
 | `read-err-084` label-after-long-link | `BadExtendedHeader` | reads `VOL`, `s` | reads `VOL`, `s` | reads `s` | reads `s` | = | reads `VOL`, `s` |
 | `read-err-085` label-after-pax-sized | `BadExtendedHeader` | = | = | = | reads `p` | = | = |
+| `read-err-086` volume-continued | `Unsupported` | reads `src/GNUFileParts/big.2` | reads `src/GNUFileParts/big.2` | reads `src/GNUFileParts/big.2` | reads `src/GNUFileParts/big.2` | reads `src/GNUFileParts/big.2` | reads `src/GNUFileParts/big.2` |
+| `read-err-087` volume-size | `Unsupported` | reads `a` | reads `a` | reads `a` | reads `a` | reads `a` | reads `a` |
+| `read-err-088` type-a | `Unsupported` | reads `n`, `a` | reads `n`, `a` | reads `n`, `a` | reads `a` | = | reads `n`, `a` |
+| `read-err-089` type-e | `Unsupported` | reads `n`, `a` | reads `n`, `a` | reads `n`, `a` | reads `n`, `a` | = | reads `n`, `a` |
+| `read-err-090` symlink-negative-field-size | `BadNumber` | reads `s` | reads `s` | = | = | reads `s` | = |
+| `read-err-091` mode-record-ignored | `BadNumber` | = | = | = | reads `n` | = | = |
+| `read-err-092` dup-k | `BadExtendedHeader` | reads `s` | reads `s` | reads `s` | reads `s` | reads `s` | reads `s` |
+| `read-err-093` k-global-linkpath | `BadExtendedHeader` | reads `s` | reads `s` | reads `s` | reads `s` | reads `s` | reads `s` |
+| `read-err-094` empty-x-then-end | `BadExtendedHeader` | = | reads no entries | reads no entries | = | reads no entries | = |
+| `read-err-095` length-0 | `BadExtendedHeader` | = | = | = | reads `a` | reads `a` | reads `a` |
+| `read-err-096` length-only-digits | `BadExtendedHeader` | = | = | = | reads `a` | reads `a` | reads `a` |
+| `read-err-097` mtime-low | `BadExtendedHeader` | reads `a` | = | = | reads `a` | reads `a` | reads `a` |
+| `read-err-098` mtime-two-points | `BadExtendedHeader` | reads `a` | = | = | reads `a` | reads `a` | reads `a` |
+| `read-err-099` mtime-letter | `BadExtendedHeader` | reads `a` | = | = | reads `a` | reads `a` | reads `a` |
+| `read-err-100` global-bad-value | `BadExtendedHeader` | reads `a` | reads `a` | = | reads `a` | reads `a` | reads `a` |
+| `read-err-101` global-sparse | `Unsupported` | reads `a` | reads `a` | reads `a` | reads `a` | reads `a` | reads `a` |
+| `read-err-102` label-size-bad | `BadNumber` | = | = | = | = | = | reads `a` |
+| `read-err-105` hardlink-size-record | `BadSize` | = | = | reads `h` | reads `h` | = | reads `h` |
+| `read-err-106` dirname-size-record | `BadSize` | reads `d/` | reads `d/` | reads `d/` | = | = | reads `d` |
+| `read-err-107` char-size-record | `BadSize` | = | = | reads `c` | reads `c` | = | reads `c` |
 | `parse-number-007` n-all-spaces | File `a`, File `n` | = | = | refuses: Blanks in header where numeric uid_t value expected | = | - | - |
 | `parse-number-010` n-no-bytes | a value | refuses: index out of range | - | - | - | - | - |
 | `parse-number-013` n-binary-negative | File `a`, File `n` | = | = | refuses: Archive value -2 is out of uid_t range 0..4294967295 | = | - | - |
