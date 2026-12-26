@@ -9170,7 +9170,7 @@ are a `Count`:
 | `__Raw.calledByCAddress()` | on macOS, the address of `rt.calledByC`, the stub's routine by which a function of the system's calls one of the runtime's (see "The record of the running stack"); on any other system E3104 |
 | `__Raw.preemptHandlerAddress()`, `signalReturnAddress()` | on Linux and macOS, the address of the stub's handler of the preemption signal, `rt.preemptHandler`, and of the restorer it returns through, `rt.sigreturn`; on Windows E3104 |
 | `__Raw.profileHandlerAddress()` | on Linux and macOS, the address of `rt.profileHandler`, the stub's handler of SIGPROF, which calls `profileSignalled` with the signal's context (see "A CPU profile"); on Windows E3104 |
-| `__Raw.codeMapAddress()` | the address of the link's map of the code, `g.codeMap`, which says where a green thread may be stopped and where a function's return lies (see "Green threads") |
+| `__Raw.codeMapAddress()` | the address of the link's map of the code, `g.codeMap`, which says where a green thread may be stopped and where a function's return lies, for the monitor, a CPU profile and a stack trace (see "Green threads") |
 | `__Raw.waitNamesAddress()` | the address of the link's table of the names of the green threads by the code they start in, `g.waitNames` (see "Green threads") |
 | `__Raw.calleeStackDepth()` | the most that the calls of the function it is written in may have taken once they have come back, of the stack below its stack pointer in the low half of the word and of the stack's area above its room in the high half (`CodeSection.areaBytes`): a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a routine's by its steps, a stub's own) through the sections its symbol fixups name but for those of its entry check, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link, naming the cycle and the function whose depth was asked for. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them. The inliner copies nothing into a function that reads it, neither a leaf nor a body, so what a callee held stays below that function's frame, where the wipe reaches it. A function that reads it asks for its whole depth at its entry (see "Entry checks") |
 | `__Raw.askWholeStack()` | nothing but that: the function it is written in asks for its whole depth at its entry, as one that reads `calleeStackDepth` does, so that nothing it calls grows the stack or links a block of its area. It reads the word and drops the value |
@@ -9735,7 +9735,7 @@ nothing.
   check and the growth before it, at `push rbp`, `mov rbp, rsp` and `ret`, and at a jump that a routine makes on to another
   with its frame given back. A routine that the compiler writes with no frame record has a `codeFramedLeaf` row, where the
   answer is x30 or the word at the stack pointer, as of any leaf. To the stops that change a return it is framed code, which
-  find the return one further out.
+  find the return one further out. Two ask it, each for the first frame of a list alone: a sample of a CPU profile and the stack trace.
 - **Finding the return to change.** `stopAtReturn` takes less of that: at a `ret`, above a leaf's pushes or in x30, and else
   the chain of frame records; on x64 the two instructions that make a record are read from the code. A thread that has a system record, in a DLL's or
   libSystem's code or in a function on the worker's stack, is judged and followed by the record alone (`stopFinding`), so an ask that lands in
@@ -10394,11 +10394,22 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   is written as the one it had: every read of one off a stack goes through `returnHeld`. A thread that a signal stops in
   `rt.returnPreempt`, or SIGQUIT in `rt.asyncPreempt` before it has made its frame record or after it has given it up, is listed at the address it goes on at
   (`stoppedPlace`). More than 100 calls are written as the innermost 50,
-  `...N left out...` and the outermost 50. An address outside the code is `outside`. A function with no frame of its own leaves
-  its caller out of the chain: where there are registers (a fault, and the green thread a SIGQUIT stopped), the likely caller
-  is written with `?`, on x64 the first code address in the few words at the stack pointer and on arm64 the link register.
+  `...N left out...` and the outermost 50. An address outside the code is `outside`.
+- **The caller of a function with no frame record** is not in the chain. Where there are registers (a fault, the green thread a SIGQUIT
+  stopped, and a green thread that the monitor stopped, whose registers the frame of `rt.asyncPreempt` holds), a program with the
+  scheduler asks the map of the code (`traceCaller`, `ownReturn`; "Green threads", "Where a stopped function's return lies"). Its answer
+  is as certain as a frame record's, so the caller has no mark. A word that it answers is read only where it lies in the stack
+  (`returnReadable`). A program without the scheduler has no map (`traceLikely`, which the link puts in the place of `traceCaller`), and in one
+  that has it the map says nothing of the entry stub's routines and of the system's code: there the likely caller is written with `?`, on x64 the
+  first code address in the few words at the stack pointer and on arm64 the link register.
   By name it is left out where the stopped function has its frame record, which `nameFramed` reads from the sidecar and the
   code at the place. A routine that gives its frame back before it jumps to another counts as having it until the jump.
+- **A caller that nothing tells** is said to be missing, `...a caller may be missing...`: behind the likely caller of a routine of the
+  entry stub's, which may be a guess or none, where the word of the return is not in the stack, and where the frame of a stop is lost.
+- **A stack that holds still.** A thread that the freeze missed may take a green thread off its queue while its stack is read. The list first
+  sets a bit in the status of each green thread that runs on no thread (`greenListed`, `heldForList`, Go's `_Gscan`). A thread that comes to run
+  one stops for good where it finds the bit (`execute`, `leaveListed`), before it is on the stack, and a ready changes nothing. A green thread
+  whose status has no bit has no list: it runs on another thread, or is `changing threads`.
 - **One end.** `endFatally` (`runtime/output.maxon`), which a panic, a fatal error, an abort, a fault and the sanitizer all
   pass, sets `g.fatalBegun`. A failure that finds it set writes its line and exits, with no second trace and no exit hook run
   again. The scheduler's word of the dump (`schedDumpOffset`) names what froze the world: the fatal door's context, or the
@@ -10484,7 +10495,7 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   such a pthread.
 - **The last signal of a ticker.** A stop does not wait for the ticker, so a signal of its may come once the next profile has given the thread its
   mark. Each signal carries the time at which the ticker looked at the thread, and one from before the profile began is no sample (`tickCounts`).
-- **The walk** (`sampleStack`). The place, then the stopped function's own return where no frame record holds it (`ownReturn`), then
+- **The walk** (`sampleStack`). The place, then the stopped function's own return where no frame record holds it (`stoppedReturn`, as a stack trace asks), then
   the return of each frame record, 64 addresses at most. Returns are written as they lie on the stack, a changed one as the one it had. A thread
   in the system's code or on its own stack for a green thread is sampled by its system record, at the call. A stop in `rt.asyncPreempt` or
   `rt.returnPreempt` is of the code that they stopped. Where the thread's words do not say which stack the code stands on, in `rt.stackSwitch`,

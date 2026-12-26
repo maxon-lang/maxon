@@ -1,0 +1,50 @@
+// A green thread that the monitor's ask stops in a function that calls nothing and keeps no frame record, called by one that has a record, and
+// kept off every thread there by a debugger's hold.
+// with: runtime/returns
+// with: runtime/threads
+// with: runtime/watches
+
+// wasm32-wasi stops no green thread: what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// What the test shares with the green thread: 1 once it turns in its loop, the word that ends it, and how many turns it has made.
+	let leafTurnsHereOffset = 0 as Count
+
+	let leafEndOffset = 8 as Count
+
+	export let leafTurnsOffset = 16 as Count
+
+	export let leafWordsBytes = 24 as Count
+
+	// leafStopped is a green thread that stands stopped in leafTurns, which leafCaller called, with words of leafWordsBytes to share. The hold
+	// on it is the scheduler's one hold (holdGreen).
+	export function leafStopped(scheduler Count, words Count) returns Count
+		fillWords(words, bytes: leafWordsBytes, word: 0)
+		let g = greenSpawn(__Raw.codeAddress("leafStarts"))
+		greenSetArgument(g, index: 0, value: words)
+		let asks = asksBegun(g)
+		greenReady(g)
+		awaitCount(words, offset: leafTurnsHereOffset, count: 1)
+		holdGreen(scheduler, g: g, held: true)
+		awaitGreenHeld(g)
+		asksEnded(asks)
+		return g
+	end 'leafStopped'
+
+	function leafStarts(g Count) returns Count
+		return __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress("leafCaller"), arg1: greenArgument(g, index: 0)), right: 1)
+	end 'leafStarts'
+
+	function leafCaller(words Count) returns Count
+		return __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress("leafTurns"), arg1: words), right: 1)
+	end 'leafCaller'
+
+	function leafTurns(words Count) returns Count
+		__Raw.storeRelease(words, offset: leafTurnsHereOffset, value: 1)
+		var turns = 0 as Count
+		while __Raw.loadAcquire(words, offset: leafEndOffset) == unset 'turns'
+			turns = __Raw.wrappingAdd(turns, right: 1)
+			__Raw.storeRelease(words, offset: leafTurnsOffset, value: turns)
+		end 'turns'
+		return turns
+	end 'leafTurns'
+#endif

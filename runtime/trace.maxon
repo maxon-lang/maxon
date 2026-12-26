@@ -67,6 +67,16 @@ let noFailingStack = 1 as Count
 // starts at that function, as after the fault that a full stack of a thread's own ends in.
 let fullStack = 2 as Count
 
+// savedRegisters stands for the registers of code that an ask stopped in rt.asyncPreempt, whose frame keeps them right below the stack
+// pointer that the code had, the lowest address of its list (dumpGreenStack).
+let savedRegisters = 3 as Count
+
+// noSavedLink is where a stop keeps the link register of the code it stopped on x64, which has none.
+let noSavedLink = 0 as Count
+
+// missingText is the item of a list after whose call another may have been that nothing tells.
+let missingText = " ...a caller may be missing..."
+
 // dumpLineBytes is the room a line is made in, past the longest line the dump writes; the list of a trace may be longer,
 // and is then written in pieces, each once it is traceLineMost long, which leaves room for any item.
 let dumpLineBytes = 496 as Count
@@ -275,7 +285,7 @@ let notPreempted = 0 as Count
 function preemptedFrom(registers Count) returns Count
 	#if os(Linux) or os(macOS)
 		let stopped = stoppedRegister(registers, register: SignalRegister.pc)
-		if not inStub(stopped, start: traceFactsPreemptStartOffset, past: traceFactsPreemptEndOffset) then return notPreempted
+		if not inPreemptStub(stopped) then return notPreempted
 		let facts = __Raw.traceFactsAddress()
 		let below = __Raw.wrappingSub(facts, right: stopped)
 		let at = __Raw.wrappingSub(__Raw.loadWord(facts, offset: traceFactsPreemptStartOffset), right: below)
@@ -294,6 +304,22 @@ function preemptedFrom(registers Count) returns Count
 	#endif
 	return notPreempted
 end 'preemptedFrom'
+
+// inPreemptStub is whether an address is in rt.asyncPreempt.
+function inPreemptStub(address Count) returns bool
+	return inStub(address, start: traceFactsPreemptStartOffset, past: traceFactsPreemptEndOffset)
+end 'inPreemptStub'
+
+// stoppedLink is the address of the word that keeps the link register of the code that registers are of, where rt.asyncPreempt keeps it
+// (savedRegisters) below the stack pointer that the code had, or in the frame of a signal. x64 has none.
+function stoppedLink(registers Count, stackPointer Count) returns Count
+	#if arch(arm64)
+		if registers == savedRegisters then return __Raw.wrappingSub(stackPointer, right: frameRecordBytes + asyncPreemptArm64LinkBelowRecordBytes)
+		return signalLinkAddress(registers)
+	#else
+		return noSavedLink
+	#endif
+end 'stoppedLink'
 
 // stoppedStackPointer is the stack pointer of the code at stoppedPlace.
 function stoppedStackPointer(registers Count) returns Count
@@ -377,8 +403,8 @@ function isStubStart(address Count, start Count) returns bool
 	return __Raw.wrappingSub(facts, right: address) == __Raw.loadWord(facts, offset: start)
 end 'isStubStart'
 
-// traceFrames ends the line begun up to at with the calls of the stack of a green thread, or of a thread's own for noGreen: the one at first, then, where registers say where a fault or a
-// signal stopped the code there, the likely caller of a leaf, marked and not counted, then the call of each frame record from fp up,
+// traceFrames ends the line begun up to at with the calls of the stack of a green thread, or of a thread's own for noGreen: the one at first, then, where registers say how the
+// code there was stopped, the caller of a function without a frame record, not counted (traceCaller), then the call of each frame record from fp up,
 // while each record lies between low and high and above the one before. The chain is walked once to count it and again to write it,
 // so that a deep stack keeps both its ends: the outer half shows how a recursion began. By name, a call may give no line or several,
 // and the cut stays that of the offsets. Where no call has shown in the whole list, all of them are written, as Go's traceback1 does
@@ -413,7 +439,7 @@ function traceFrames(line Count, at Count, g Count, first Count, registers Count
 			end 'full'
 			if pastHead >= leftOut 'kept'
 				past = traceCall(line, at: past, place: place)
-				if pastHead == __Raw.wrappingSub(0, right: traceEndCalls) then past = traceLikely(line, at: past, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
+				if pastHead == __Raw.wrappingSub(0, right: traceEndCalls) then past = traceCaller(line, at: past, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
 			end 'kept' else if pastHead == 0 'cut'
 				past = traceItem(line, at: past)
 				__Raw.storeWord32(line, offset: past, value: leftOutStart)
@@ -431,6 +457,47 @@ function traceFrames(line Count, at Count, g Count, first Count, registers Count
 	end 'walks'
 	if __Raw.loadWord(line, offset: traceSeenOffset) != unset or past != at then dumpLine(line, length: past)
 end 'traceFrames'
+
+// traceCaller puts in a line the caller of the function that was stopped at first, where registers say how it was stopped, and gives the
+// place that the line goes on at. Its frame record holds that caller where it has one, and the list then has it from there. Else the map
+// of the code tells where the return lies (stoppedReturn), as for a sample of a CPU profile, and the caller is as certain as
+// the others. The map says nothing of the entry stub's code and of the system's, so there a caller is only likely (traceLikely), and
+// where none is found, or the stub's code may have been called by one that has no record, the list says that one may be missing.
+//
+// The link puts traceLikely in its place in a program without the scheduler, which has no map.
+function traceCaller(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
+	#if os(Windows) or os(Linux) or os(macOS)
+		if registers == noRegisters then return at
+		let saved = registers == savedRegisters
+		let row = codeRowAt(first)
+		let kind = rowKind(mapRowFields(__Raw.codeMapAddress(), row: row))
+		var past = at
+		if kind != codeOutside and kind != codeOpaque and high != noStackTop 'mapped'
+			let link = stoppedLink(registers, stackPointer: low)
+			let slot = stoppedReturn(row, instruction: first, stackPointer: low, link: link)
+			if slot == noReturnSlot then return at
+			if returnReadable(slot, link: link, low: low, high: high) and (saved or stoppedAsCalled(registers, low: low)) then return traceCall(line, at: at, place: placeOfCall(returnHeld(g, slot: slot), callee: noCallee))
+		end 'mapped' else if not saved 'likely'
+			past = traceLikely(line, at: at, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
+			if kind == codeOutside and high != noStackTop then return past
+		end 'likely'
+		// A line whose last call has a long name is written out first (dumpLineBytes).
+		if past >= traceLineMost then past = traceText(line, at: past, text: "")
+		return dumpText(line, at: traceItem(line, at: past), text: missingText)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
+end 'traceCaller'
+
+// stoppedAsCalled is whether registers hold the stack pointer and the link of the code at stoppedPlace: rt.returnPreempt has changed them,
+// and a stack pointer that failingStart did not take, for low, is broken.
+function stoppedAsCalled(registers Count, low Count) returns bool
+	#if os(Windows)
+		if stoppedRegister(registers, register: SignalRegister.sp) != low then return false
+	#endif
+	return not inStub(stoppedRegister(registers, register: SignalRegister.pc), start: traceFactsReturnStartOffset, past: traceFactsReturnEndOffset)
+end 'stoppedAsCalled'
 
 // traceLikely puts in a line, marked, where a leaf that has made no frame returns to, which no record of its chain holds, as far as
 // the registers of the stopped code tell, and gives the place that the line goes on at. That is on arm64 the link register,
@@ -494,7 +561,7 @@ end 'traceStored'
 // resume in rt.asyncPreempt, which callee then lies in, and the one to rt.greenStart that a stack starts with (giveStack), before which
 // lies another function. Every return address that is listed goes through here.
 function placeOfCall(returned Count, callee Count) returns Count
-	if inStub(callee, start: traceFactsPreemptStartOffset, past: traceFactsPreemptEndOffset) or isStubStart(returned, start: traceFactsGreenStartOffset) then return returned
+	if inPreemptStub(callee) or isStubStart(returned, start: traceFactsGreenStartOffset) then return returned
 	return __Raw.wrappingSub(returned, right: 1)
 end 'placeOfCall'
 
@@ -616,8 +683,7 @@ end 'frameWordsBytes'
 // frame pointer what it likes: Go's unwinder, which goes from systemstack to the M's curg.
 function nextFrameRecord(g Count, mutates frame Count, mutates low Count, mutates high Count, mutates slot Count) returns bool
 	let record = frame
-	let past = __Raw.wrappingAdd(record, right: frameRecordBytes)
-	if record < low or record >= high or (record and wordAlignMask) != 0 or past > high 'ended'
+	if not isRecord(record, low: low, high: high) 'ended'
 		slot = 0
 		let context = __Raw.threadContext()
 		if g == noGreen or context == noThread or not leftGreenStack(context, g: g) or high != workerFrame(context) then return false
@@ -630,9 +696,15 @@ function nextFrameRecord(g Count, mutates frame Count, mutates low Count, mutate
 	end 'ended'
 	slot = __Raw.wrappingAdd(record, right: frameReturnOffset)
 	frame = __Raw.loadWord(record, offset: 0)
-	low = past
+	low = __Raw.wrappingAdd(record, right: frameRecordBytes)
 	return true
 end 'nextFrameRecord'
+
+// isRecord is whether a frame record can lie at an address, whole inside the stack between low and high and word-aligned.
+function isRecord(record Count, low Count, high Count) returns bool
+	if record < low or record >= high or (record and wordAlignMask) != 0 then return false
+	return __Raw.wrappingAdd(record, right: frameRecordBytes) <= high
+end 'isRecord'
 
 // runningFrames writes the return address of each record of the chain from fp, a frame record of the running thread's code,
 // innermost first, to the words from into, at most most of them, and gives how many records the chain holds, counting at most

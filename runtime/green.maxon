@@ -406,7 +406,7 @@ function markReady(g Count) returns bool
 			if __Raw.compareExchange(g, offset: greenStatusOffset, expected: status, desired: greenNotified) == status 'notified'
 				return false
 			end 'notified'
-		end 'unparked' else if status == greenNotified 'already'
+		end 'unparked' else if status == greenNotified or status >= greenListed 'already'
 			return false
 		end 'already' else 'dead'
 			panic("a green thread that finished is readied")
@@ -617,10 +617,12 @@ function execute(context Count, entry Count, inherit bool)
 		runLogOpen(scheduler, proc: proc, g: g)
 		__Raw.storeRelease(g, offset: greenPreemptOffset, value: set if inherits and sliceAsked(proc) else unset)
 		__Raw.storeRelease(thread, offset: contextGreenOffset, value: g)
-		if __Raw.atomicExchange(g, offset: greenStatusOffset, value: greenRunning) == greenNotified 'permit'
+		let was = __Raw.atomicExchange(g, offset: greenStatusOffset, value: greenRunning)
+		if was >= greenNotified 'marked'
+			if was >= greenListed then leaveListed(thread, g: g, status: was)
 			// A ready that came while the green thread ran or waited on a queue is still its permit (markReady, leaveGreen).
 			_ = __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenNotified)
-		end 'permit'
+		end 'marked'
 		var intent = intentAsked
 		while true 'onStack'
 			switchStacks(thread, from: threadSwitch(thread), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
@@ -677,6 +679,15 @@ function execute(context Count, entry Count, inherit bool)
 		return
 	end 'runs'
 end 'execute'
+
+// leaveListed is the stop of a thread that has come to run a green thread whose stack a frozen world's listing reads (greenListed): the
+// status is as it was again, for the names that are listed after the offsets, and nothing has touched the stack yet. Go's casgstatus waits
+// there for the scan's end, and here the process ends first.
+function leaveListed(context Count, g Count, status Count)
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: noGreen)
+	__Raw.storeRelease(g, offset: greenStatusOffset, value: status)
+	freezeStop(context)
+end 'leaveListed'
 
 // keepStopped takes over from a thread what it holds of a green thread that it was made to stop anywhere in its code (rt.asyncPreempt),
 // once the thread names it no longer, and resumeStopped gives that to the thread that the green thread goes on on, before the thread names
@@ -1577,9 +1588,6 @@ end 'resumeAt'
 		let arm64CallMask = 0xFC000000 as Count
 	#endif
 
-	// noSavedLink is where a stop keeps the link register of the code it stopped on x64, which has none.
-	let noSavedLink = 0 as Count
-
 	// stopAtReturn has a green thread that the monitor asked to stop, and that was found in code where it may not (stopFinding), stop as
 	// the runtime returns to the program: it changes the nearest return into the program's code to go to rt.returnPreempt, which takes the
 	// ask there, and says whether it did. The stopped code is given by its instruction, its stack pointer, its frame pointer and where its
@@ -1678,6 +1686,20 @@ end 'resumeAt'
 		#endif
 	end 'ownReturn'
 
+	// stoppedReturn is the address of the word that holds the return of a function that was stopped, by ownReturn, or noReturnSlot where its
+	// frame record does. link is the address of the word that keeps arm64's link register of the stopped code. It is asked for the first frame
+	// of a list alone, and the word may lie outside of the stack (returnReadable).
+	function stoppedReturn(row Count, instruction Count, stackPointer Count, link Count) returns Count
+		let own = ownReturn(row, instruction: instruction, stackPointer: stackPointer)
+		return link if own == returnSlotLink else own
+	end 'stoppedReturn'
+
+	// returnReadable is whether a word that stoppedReturn answers may be read: it keeps the link register, or lies in the stack between low
+	// and high.
+	function returnReadable(slot Count, link Count, low Count, high Count) returns bool
+		return slot == link or (slot >= low and __Raw.wrappingAdd(slot, right: wordBytes) <= high)
+	end 'returnReadable'
+
 	// changeableReturn is ownReturn at the stops whose function's own return stopAtReturn changes: in a function of the runtime's that
 	// keeps no frame record, at a return, and on x64 about the two instructions that make a record. To these stops a leaf of the
 	// program's is program code and one that the compiler writes is framed code. Elsewhere it gives noReturnSlot, and the chain of
@@ -1718,12 +1740,14 @@ end 'resumeAt'
 
 		let arm64InstructionBytes = 4 as Count
 
+		let arm64InstructionShift = 2 as Count
+
 		// arm64ReturnAt is ownReturn for a row of the byte fields that starts at start, in code that ends at codeEnd.
 		function arm64ReturnAt(fields Count, start Count, codeEnd Count, instruction Count, stackPointer Count) returns Count
 			if keepsNoRecord(rowKind(fields)) then return returnSlotLink
 			let place = changeableReturn(fields, start: start, instruction: instruction, stackPointer: stackPointer)
 			if place != noReturnSlot then return place
-			if arm64RecordGivenBack(start, instruction: instruction) or arm64RecordAhead(start, codeEnd: codeEnd, instruction: instruction) then return returnSlotLink
+			if arm64RecordGivenBack(start, instruction: instruction) or arm64RecordAhead(codeEnd, instruction: instruction) then return returnSlotLink
 			return noReturnSlot
 		end 'arm64ReturnAt'
 
@@ -1742,13 +1766,12 @@ end 'resumeAt'
 
 		// arm64RecordAhead is whether the function has yet to point x29 at its record: in the growth of its stack, or where the instructions
 		// from this one on reach the one that does before any that leaves them. A check's branch goes back, to the growth, and every other
-		// branch, call, return and trap ends the look, which so stays in one function: each ends in one of them.
-		function arm64RecordAhead(start Count, codeEnd Count, instruction Count) returns bool
-			let word = __Raw.loadWord32(instruction, offset: 0)
-			if word == arm64LinkToScratch then return true
-			let past = __Raw.wrappingSub(instruction, right: start)
-			if past >= arm64InstructionBytes and __Raw.loadWord32(__Raw.wrappingSub(instruction, right: arm64InstructionBytes), offset: 0) == arm64LinkToScratch then return true
-			if (word and arm64CallMask) == arm64Branch and past >= arm64InstructionBytes * 2 and __Raw.loadWord32(__Raw.wrappingSub(instruction, right: arm64InstructionBytes * 2), offset: 0) == arm64LinkToScratch then return true
+		// branch, call, return and trap ends the look, which so stays in one function: each ends in one of them. The growth is three
+		// instructions, the first of them mov x9, x30, and the entry stub, which starts the code, is before any.
+		function arm64RecordAhead(codeEnd Count, instruction Count) returns bool
+			for back in 0 upto 3 'growth'
+				if __Raw.loadWord32(__Raw.wrappingSub(instruction, right: shiftedUp(back, bits: arm64InstructionShift)), offset: 0) == arm64LinkToScratch then return true
+			end 'growth'
 			var at = instruction
 			while at < codeEnd 'ahead'
 				let next = __Raw.loadWord32(at, offset: 0)
@@ -1801,8 +1824,13 @@ end 'resumeAt'
 
 		let x64GivenBackBytes = 4 as Count
 
-		// x64CheckEndBytes is what is read from a check's branch back on: it, push rbp, and four bytes from mov rbp, rsp.
-		let x64CheckEndBytes = 7 as Count
+		// x64Prologue is push rbp and mov rbp, rsp, and x64CheckMostBytes the most that a check with its growth takes before them, whose
+		// branch back is a short one.
+		let x64Prologue = 0xE5894855 as Count
+
+		let x64PrologueBytes = 4 as Count
+
+		let x64CheckMostBytes = 128 as Count
 
 		// x64SignBit is the sign's bit of a byte.
 		let x64SignBit = 0x80 as Count
@@ -1837,7 +1865,7 @@ end 'resumeAt'
 			let place = x64OwnReturn(fields, start: start, instruction: instruction, stackPointer: stackPointer, leaf: keepsNoRecord(rowKind(fields)))
 			if place != noReturnSlot then return place
 			if rowKind(fields) == codeFramed and x64JumpsOn(start, instruction: instruction) then return stackPointer
-			if x64InCheck(start, codeEnd: codeEnd, instruction: instruction) then return stackPointer
+			if x64InCheck(codeEnd, instruction: instruction) then return stackPointer
 			return noReturnSlot
 		end 'x64ReturnAt'
 
@@ -1848,53 +1876,22 @@ end 'resumeAt'
 			return __Raw.loadWord32(__Raw.wrappingSub(instruction, right: x64GivenBackBytes), offset: 0) == x64FrameGivenBack
 		end 'x64JumpsOn'
 
-		// x64InCheck is whether the instruction is of an entry check, the growth of the stack before it among them: whether the instructions
-		// from it on are a check's alone up to its branch back, followed by the prologue's push rbp and mov rbp, rsp, which no body has, and
-		// the branch goes to a call and a short jmp at or before the instruction. A body before the next function's check is before its call.
-		function x64InCheck(start Count, codeEnd Count, instruction Count) returns bool
-			var at = instruction
-			while __Raw.wrappingAdd(at, right: x64CheckEndBytes) <= codeEnd 'check'
-				if __Raw.loadByte(at, offset: 0) == x64BranchNotAbove and __Raw.loadByte(__Raw.wrappingAdd(at, right: 2), offset: 0) == x64PushFrame and (__Raw.loadWord32(__Raw.wrappingAdd(at, right: 3), offset: 0) and x64PointFrameMask) == x64PointFrame 'end'
-					let offset = __Raw.loadByte(__Raw.wrappingAdd(at, right: 1), offset: 0) as Count
-					if offset < x64SignBit then return false
-					let grow = __Raw.wrappingSub(__Raw.wrappingAdd(at, right: 2), right: __Raw.wrappingSub(x64SignBit * 2, right: offset))
-					if grow < start or grow > instruction then return false
-					return __Raw.loadByte(grow, offset: 0) == x64Call and __Raw.loadByte(__Raw.wrappingAdd(grow, right: x64CallBytes), offset: 0) == x64ShortJump
-				end 'end'
-				if not x64PastCheckInstruction(at) then return false
-			end 'check'
+		// x64InCheck is whether the instruction is of an entry check, the growth of the stack before it among them (backend/stackcheck.maxon):
+		// whether the first prologue from it on, push rbp and mov rbp, rsp, follows a check's branch back, which goes to a call at or before
+		// the instruction with a short jmp behind it. A body before the next function's check is before its call.
+		function x64InCheck(codeEnd Count, instruction Count) returns bool
+			var body = instruction
+			while __Raw.wrappingAdd(body, right: x64PrologueBytes) <= codeEnd and __Raw.wrappingSub(body, right: instruction) <= x64CheckMostBytes 'seek'
+				if __Raw.loadWord32(body, offset: 0) == x64Prologue 'prologue'
+					let back = __Raw.wrappingSub(x64SignBit * 2, right: __Raw.loadByte(__Raw.wrappingSub(body, right: 1), offset: 0) as Count)
+					let grow = __Raw.wrappingSub(body, right: back)
+					if __Raw.loadByte(__Raw.wrappingSub(body, right: 2), offset: 0) != x64BranchNotAbove or back > x64SignBit or grow > instruction or __Raw.loadByte(grow, offset: 0) != x64Call then return false
+					return __Raw.loadByte(__Raw.wrappingAdd(grow, right: x64CallBytes), offset: 0) == x64ShortJump
+				end 'prologue'
+				body = __Raw.wrappingAdd(body, right: 1)
+			end 'seek'
 			return false
 		end 'x64InCheck'
-
-		// x64PastCheckInstruction moves an address past the instruction there where it is one that an entry check has before its branch
-		// back (backend/stackcheck.maxon), and says whether it is: told by its first bytes, with its length.
-		function x64PastCheckInstruction(mutates at Count) returns bool
-			let first = __Raw.loadByte(at, offset: 0)
-			let second = __Raw.loadByte(__Raw.wrappingAdd(at, right: 1), offset: 0)
-			var length = 0 as Count
-			// call, jmp and jb.
-			if first == x64Call then length = x64CallBytes
-			if first == x64ShortJump or first == 0x72 then length = 2
-			// cmp with the limit, a word of fs or of gs, and mov r11d, [r11] and sub r10, r11.
-			if first == 0x64 then length = 9
-			if first == 0x65 then length = 4
-			if first == 0x45 or first == 0x4D then length = 3
-			// mov r10, rsp, and add r11, n or sub r10, n with an immediate of four bytes or of one.
-			if first == 0x49 and second == 0x89 then length = 3
-			if first == 0x49 and second == 0x81 then length = 7
-			if first == 0x49 and second == 0x83 then length = 4
-			// mov r11, [rip + d], lea r11, [rip + d], and lea r10, [rsp - d] with a displacement of one byte or of four.
-			if first == 0x4C and second == 0x8B then length = 7
-			if first == 0x4C and second == 0x8D 'lea'
-				let addressed = __Raw.loadByte(__Raw.wrappingAdd(at, right: 2), offset: 0)
-				if addressed == 0x1D then length = 7
-				if addressed == 0x54 then length = 5
-				if addressed == 0x94 then length = 8
-			end 'lea'
-			if length == 0 then return false
-			at = __Raw.wrappingAdd(at, right: length)
-			return true
-		end 'x64PastCheckInstruction'
 
 		// x64StackMovesFrom is how many pushes, or pops, by the first one's opcode, stand one after the other from an instruction on.
 		function x64StackMovesFrom(instruction Count, first Count) returns Count

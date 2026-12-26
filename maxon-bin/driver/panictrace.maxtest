@@ -90,6 +90,7 @@ function stoppedFrameOf(reader mxdbg.MxdbgReader, traces CallTraces, stderr Stri
 	let offset = match first 'first'
 		call(at, _) gives at
 		outside or
+		missing or
 		leftOut gives panic("panic trace: {what} starts with no call: {stderr}")
 	end 'first'
 	let f = reader.functionAt(offset)
@@ -200,6 +201,7 @@ type CallsBeside
 			match item 'item'
 				call then beside.after = table.successor(beside.after)
 				outside then panic("panic trace: a list holds an address outside the program")
+				missing then panic("panic trace: a list holds a caller that may be missing")
 				leftOut(calls) then beside = CallsBeside{before: beside.after, after: 0, leftOut: calls}
 			end 'item'
 		end 'items'
@@ -328,10 +330,13 @@ test 'a fault while the calls are listed ends the program with one list'
 end 'a fault while the calls are listed ends the program with one list'
 
 // faultingSource is a test of the runtime in which main calls caller and caller calls faulting, each through its address, so
-// that neither is inlined.
-function faultingSource(faulting String) returns String
-	return "function main() returns ExitCode\n\treturn 0 if __Raw.callCode1(__Raw.codeAddress(\"caller\"), arg1: 0) == 0 else 1\nend 'main'\n\nfunction caller(nowhere Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress(\"faulting\"), arg1: nowhere), right: 1)\nend 'caller'\n\n{faulting}"
+// that neither is inlined. main does starts first.
+function faultingSource(faulting String, starts String) returns String
+	return "function main() returns ExitCode\n{starts}\treturn 0 if __Raw.callCode1(__Raw.codeAddress(\"caller\"), arg1: 0) == 0 else 1\nend 'main'\n\nfunction caller(nowhere Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress(\"faulting\"), arg1: nowhere), right: 1)\nend 'caller'\n\n{faulting}"
 end 'faultingSource'
+
+// schedules puts the scheduler in a program, and with it the map of the code.
+let schedules = "\tsleepMs(0)\n"
 
 let leafFaults = "function faulting(nowhere Count) returns Count\n\treturn __Raw.loadWord(nowhere, offset: 0)\nend 'faulting'\n"
 
@@ -342,6 +347,7 @@ function isLikely(item TraceItem) returns bool
 	return match item 'item'
 		call(_, likely) gives likely
 		outside or
+		missing or
 		leftOut gives false
 	end 'item'
 end 'isLikely'
@@ -357,26 +363,30 @@ end 'likelyPlaces'
 
 // expectFault holds the fault of faulting, placed as faultingSource places it, to a function that has a frame where framed says, to
 // named calls in the order of parts and to the calls marked likely at the places likely.
-function expectFault(name String, faulting String, framed bool, parts StringArray, likely String)
-	let run = runtimeTraced(name, source: faultingSource(faulting))
+function expectFault(name String, faulting String, starts String, framed bool, parts StringArray, likely String)
+	let run = runtimeTraced(name, source: faultingSource(faulting, starts: starts))
 	if (run.stoppedFrame > 0) != framed then panic("panic trace: {name} faults in a function with a frame of {run.stoppedFrame} bytes: {run.named}")
 	requireInOrder(run.named, parts: parts, what: name)
 	table.assertEqStr(likelyPlaces(run.failing(name)), expected: likely, label: "the calls of {name} marked as likely")
 end 'expectFault'
 
 test 'a fault in a leaf without a frame marks its caller'
-	expectFault("leaf-fault", faulting: leafFaults, framed: false, parts: ["faulting)\n", "?  ", "caller)\n", "main)\n"], likely: "1")
+	expectFault("leaf-fault", faulting: leafFaults, starts: "", framed: false, parts: ["faulting)\n", "?  ", "caller)\n", "main)\n"], likely: "1")
 end 'a fault in a leaf without a frame marks its caller'
 
+test 'a fault in a leaf of a program that has the map of its code lists its caller unmarked'
+	expectFault("mapped-leaf-fault", faulting: leafFaults, starts: schedules, framed: false, parts: ["faulting)\n", "caller)\n", "main)\n"], likely: "")
+end 'a fault in a leaf of a program that has the map of its code lists its caller unmarked'
+
 test 'a fault in a function with a frame lists its caller unmarked'
-	expectFault("framed-fault", faulting: framedFaults, framed: true, parts: ["faulting)\n", "caller)\n", "main)\n"], likely: "")
+	expectFault("framed-fault", faulting: framedFaults, starts: "", framed: true, parts: ["faulting)\n", "caller)\n", "main)\n"], likely: "")
 end 'a fault in a function with a frame lists its caller unmarked'
 
 // A top of the stack below the stack pointer puts that pointer in neither stack.
 let strayFaults = "function faulting(nowhere Count) returns Count\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextStackRootOffset, value: 16)\n\treturn __Raw.loadWord(nowhere, offset: 0)\nend 'faulting'\n"
 
 test 'a fault with its stack pointer in neither stack lists the pc alone'
-	let run = runtimeTraced("stray-fault", source: faultingSource(strayFaults))
+	let run = runtimeTraced("stray-fault", source: faultingSource(strayFaults, starts: ""))
 	if run.failing("stray-fault").count() != 1 then panic("panic trace: a fault with its stack pointer in neither stack lists more than the pc: {run.named}")
 	requireInOrder(run.named, parts: ["faulting)\n"], what: "stray-fault")
 end 'a fault with its stack pointer in neither stack lists the pc alone'

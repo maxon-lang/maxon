@@ -615,7 +615,11 @@ release's version as its heading when the release is cut.
   `maxon execute` and `maxon test`, and in the program of a task or of a project file, the names, files and lines of the
   calls follow the offsets. The dump of the runtime's state and the stacks of a `sanitizer:` report list calls as offsets
   too, without their `diag_base=`. `maxon debug --symbolize <exe> "<the text>"` names the calls of a quoted text.
-  Fix: compare the panic's first line only.
+  The dump lists the caller of a function that keeps no frame record, or that was stopped before it had made it, which
+  0.7.0 left out, and says `...a caller may be missing...` where nothing tells that caller.
+  Fix: compare the panic's first line only. A program that reads the calls of a trace or a dump takes, beside the offsets,
+  an offset with a `?` behind it, `outside`, `...<N> left out...` and `...a caller may be missing...`. Nothing else is to be
+  done.
 - On Linux and macOS a program without the scheduler that writes to a broken pipe or socket other than its standard output
   or error gets the failure (`EPIPE`), where it died of `SIGPIPE`, and a `SIGPIPE` sent to it from outside is ignored,
   where it ended the program. A program with the scheduler did both in 0.7.0.

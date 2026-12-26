@@ -1832,9 +1832,14 @@ plain code offset, which `--symbolize` takes. The list begins with the runtime's
 hold:
 
 - `outside`: an address that is not in the program's code, such as a fault inside a system library.
-- a number marked `?`, such as `0x2c40?`: a likely caller. A function that has made no frame is not in the chain of frames,
-  so on a fault, and for the green thread that SIGQUIT stopped, the program also writes the caller it finds in a register or
-  at the top of the stack. It can be wrong.
+- a number marked `?`, such as `0x2c40?`: a likely caller. A function that has made no frame does not have its caller in the chain of
+  frames. A program with the scheduler (see "Threads" below) holds a map of its code, which says where such a function returns to: its
+  caller is listed as any other, for a fault, for the green thread that SIGQUIT stopped and for each green thread that the scheduler
+  stopped in the middle of its code. In a program without the scheduler, and where the code that was stopped is a routine of the runtime's
+  own that the map says nothing of, the program writes the caller that it finds in a register or at the top of the stack. It can be wrong.
+- `...a caller may be missing...`: the function before it may have been called by another than the next number, and nothing tells which:
+  the code stopped in such a routine of the runtime's, or the word that would hold its return is not to be read. A likely caller
+  may stand before it.
 - `...212 left out...`: a list of more than 100 calls shows the innermost 50, the number left out and the outermost 50.
 
 Calls that were inlined share one offset; each has a [line of names](#names) of its own.
@@ -1886,7 +1891,7 @@ then a line for each call, innermost first:
 - **The runtime's functions and those the compiler makes** are hidden, and the standard library's show. What `maxon test`
   writes around the tests of a file is among the hidden ones and has no place, so the calls of a test end at the test. Where
   none of a thread's calls would show, all of them are written.
-- `outside` is a line of its own, and a likely caller's line ends in `?`. Where the
+- `outside` and `...a caller may be missing...` are lines of their own, and a likely caller's line ends in `?`. Where the
   stopped function has its frame, the likely caller is left out, since the frame gives the true one. The sidecar and the
   code at the place say whether it has: not before the frame is made, not once it is given back at the function's end, and
   never in a function that keeps none.
@@ -1939,7 +1944,7 @@ maxon debug --symbolize app.mxdbg "$(cat stderr.txt)"
 A line lists calls only where it is a thread's line that follows the `stack trace, build` line or another thread's, or a
 sanitizer report's `freed at:`, `allocated at:` or leak line. The command prints the text as it is, indented or not, and under
 each list a line for each number, as for an offset argument, such as `0x5b1c  main.maxon:11:11  (in export::main)`, with each
-inlined call on a line of its own below it. A `?` stays behind its number, and `outside` and `...212 left out...` get no
+inlined call on a line of its own below it. A `?` stays behind its number, and `outside`, `...a caller may be missing...` and `...212 left out...` get no
 line. Any other line, such as a panic's message or the program's own output, is only repeated, whatever it ends in. A fault
 line's `rip=` is only repeated too: its place is the first number of the list.
 

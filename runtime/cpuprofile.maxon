@@ -471,45 +471,31 @@
 		var place = stoppedPlace(g, registers: registers)
 		var stackPointer = stoppedStackPointer(registers)
 		var frame = stoppedRegister(registers, register: SignalRegister.fp)
-		#if arch(arm64)
-			var link = signalLinkAddress(registers)
-		#endif
-		if place == stopped and g != noGreen and inStub(stopped, start: traceFactsPreemptStartOffset, past: traceFactsPreemptEndOffset) 'saved'
+		var link = stoppedLink(registers, stackPointer: stackPointer)
+		var low as Count
+		var high as Count
+		if place == stopped and g != noGreen and inPreemptStub(stopped) 'saved'
 			// rt.asyncPreempt has its frame record, which leads to the code that it stopped (emitAsyncPreempt).
-			let record = frame
-			if record < stackPointer or not onStackOf(g, address: __Raw.wrappingAdd(record, right: frameRecordBytes)) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into, count: count)
-			place = __Raw.loadWord(record, offset: frameReturnOffset)
-			stackPointer = __Raw.wrappingAdd(record, right: frameRecordBytes)
-			frame = __Raw.loadWord(record, offset: 0)
-			#if arch(arm64)
-				link = __Raw.wrappingSub(record, right: asyncPreemptArm64LinkBelowRecordBytes)
-			#endif
+			if not greenStackHolds(g, live: stackPointer, low: low, high: high) or not isRecord(frame, low: low, high: high) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into, count: count)
+			place = __Raw.loadWord(frame, offset: frameReturnOffset)
+			stackPointer = __Raw.wrappingAdd(frame, right: frameRecordBytes)
+			frame = __Raw.loadWord(frame, offset: 0)
+			link = stoppedLink(savedRegisters, stackPointer: stackPointer)
 		end 'saved'
 		let map = __Raw.codeMapAddress()
 		let row = mapRowOf(map, address: place)
 		let kind = rowKind(mapRowFields(map, row: row))
 		if kind == codeOutside then return placeAlone(place, flag: mxcpuSampleExternal, into: into, count: count)
 		if kind == codeOpaque then return placeAlone(place, flag: mxcpuSampleSystem, into: into, count: count)
-		var low as Count
-		var high as Count
 		if not stackHolds(g, live: stackPointer, low: low, high: high) then return placeAlone(place, flag: mxcpuSampleSystem, into: into, count: count)
 		__Raw.storeWord(into, offset: 0, value: place)
 		count = 1
 		// A return that was changed goes to code that has made the call it returns from, and so has its frame.
 		var own = noReturnSlot
-		if not inStub(stopped, start: traceFactsReturnStartOffset, past: traceFactsReturnEndOffset) then own = ownReturn(row, instruction: place, stackPointer: stackPointer)
+		if not inStub(stopped, start: traceFactsReturnStartOffset, past: traceFactsReturnEndOffset) then own = stoppedReturn(row, instruction: place, stackPointer: stackPointer, link: link)
 		if own != noReturnSlot 'own'
-			if own == returnSlotLink 'linked'
-				#if arch(arm64)
-					own = link
-				#else
-					panic("a return in a link register on an architecture that has none")
-				#endif
-			end 'linked' else 'stacked'
-				let past = __Raw.wrappingAdd(own, right: wordBytes)
-				if own < low or past > high then return 0
-				low = past
-			end 'stacked'
+			if not returnReadable(own, link: link, low: low, high: high) then return 0
+			if own != link then low = __Raw.wrappingAdd(own, right: wordBytes)
 			let returned = returnHeld(g, slot: own)
 			if isStubStart(returned, start: traceFactsGreenStartOffset) then return 0
 			__Raw.storeWord(into, offset: wordBytes, value: returned)

@@ -114,6 +114,7 @@ function blockLines(reader mxdbg.MxdbgReader, items TraceItems, hidden bool, set
 		match item 'item'
 			call(offset, likely) then shows = pushCall(lines, called: namedCallLines(reader, offset: offset, hidden: hidden), likely: likely, framed: framed) or shows
 			outside then lines.push("  {outsideItem}")
+			missing then lines.push("{namedCallIndent}{missingItem}")
 			leftOut(calls) then lines.push("{namedCallIndent}{leftOutLead}{calls} {leftOutMiddle} {leftOutEnd}")
 		end 'item'
 	end 'items'
@@ -125,6 +126,7 @@ function stoppedInFrame(reader mxdbg.MxdbgReader, first TraceItem) returns bool
 	return match first 'first'
 		call(offset, _) gives framedAt(reader, offset: offset)
 		outside or
+		missing or
 		leftOut gives false
 	end 'first'
 end 'stoppedInFrame'
@@ -192,6 +194,14 @@ function requireCallsNamed(program NamingProgram, stderr String, what String, re
 	return named.blocks.clone()
 end 'requireCallsNamed'
 
+// runtimeNames runs a test of the runtime that fails, to its end, and gives the names of its calls (requireCallsNamed).
+function runtimeNames(name String, source String, what String, rest String = "") returns String
+	let program = NamingProgram.ofRuntime(name, source: source)
+	let names = requireCallsNamed(program, stderr: program.stderr(what), what: what, rest: rest)
+	program.ended()
+	return names
+end 'runtimeNames'
+
 let plainSource = "typealias Integer = int(i64.min to i64.max)\n\nfunction processValue(n Integer) returns Integer\n\tif n < 0 then panic(\"processValue: negative input, got \{n\}\")\n\tif n > 1000 then return processValue(n - 1000)\n\treturn n\nend 'processValue'\n\nfunction descend(n Integer) returns Integer\n\tif n <= 0 then return processValue(0 - 3)\n\treturn try 1 + descend(n - 1) otherwise panic(\"out of range\")\nend 'descend'\n\nfunction main() returns ExitCode\n\treturn 0 if descend(0) == 0 else 1\nend 'main'\n"
 
 test 'a panic names its calls, an inlined one on its own line'
@@ -248,9 +258,7 @@ end 'a panic of a method or a closure that an async call starts names what it ca
 test 'a dump names the calls of the thread its signal stopped before its footer'
 	// On Windows the monitor writes the dump, and no signal stops the thread that asks.
 	if hostTarget().system == ast.TargetSystem.windows then return
-	let program = NamingProgram.ofRuntime("dump", source: dumpedSource)
-	_ = requireCallsNamed(program, stderr: program.stderr("a dump"), what: "a dump", rest: dumpEnding)
-	program.ended()
+	_ = runtimeNames("dump", source: dumpedSource, what: "a dump", rest: dumpEnding)
 end 'a dump names the calls of the thread its signal stopped before its footer'
 
 // parkedDumpSource is a test of the runtime whose dump is asked for once main has parked, by a green thread that then runs on: a
@@ -258,9 +266,7 @@ end 'a dump names the calls of the thread its signal stopped before its footer'
 let parkedDumpSource = "function main() returns ExitCode\n\tsleepMs(0)\n\tlet asker = greenSpawn(__Raw.codeAddress(\"asks\"))\n\tgreenSetArgument(asker, index: 0, value: __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset))\n\tgreenReady(asker)\n\tsleepMs(3600000)\n\treturn 1\nend 'main'\n\nfunction asks(g Count) returns Count\n\tlet waits = greenArgument(g, index: 0)\n\twhile __Raw.loadAcquire(waits, offset: greenStatusOffset) != greenWaiting 'parks'\n\t\tsleepMs(1)\n\tend 'parks'\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 0\nend 'asks'\n"
 
 test 'a dump names its threads before its footer'
-	let program = NamingProgram.ofRuntime("parked", source: parkedDumpSource)
-	let names = requireCallsNamed(program, stderr: program.stderr("a dump of a parked thread"), what: "a dump of a parked thread", rest: dumpEnding)
-	program.ended()
+	let names = runtimeNames("parked", source: parkedDumpSource, what: "a dump of a parked thread", rest: dumpEnding)
 	requireInOrder(names, parts: [" ns ago or less:\n", "::main at ", "parked.maxon:6:2\n"], what: "the names of a parked thread")
 end 'a dump names its threads before its footer'
 
@@ -269,10 +275,11 @@ end 'a dump names its threads before its footer'
 let framedReturn = "function main() returns ExitCode\n\treturn 0 if __Raw.callCode1(__Raw.codeAddress(\"caller\"), arg1: 0) == 0 else 1\nend 'main'\n\nfunction caller(nowhere Count) returns Count\n\tlet place = __Raw.frameBuffer(8)\n\t__Raw.storeWord(place, offset: 0, value: __Raw.wrappingAdd(__Raw.codeAddress(\"unreached\"), right: 2))\n\tlet held = __Raw.loadAcquire(place, offset: 0)\n\tlet read = __Raw.callCode1(__Raw.codeAddress(\"faulting\"), arg1: nowhere)\n\treturn __Raw.wrappingAdd(read, right: held)\nend 'caller'\n\nfunction faulting(nowhere Count) returns Count\n\tlet read = __Raw.loadWord(nowhere, offset: 0)\n\treturn __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress(\"unreached\"), arg1: read), right: read)\nend 'faulting'\n\nfunction unreached(read Count) returns Count\n\treturn __Raw.wrappingAdd(read, right: 1)\nend 'unreached'\n"
 
 test 'a fault in a leaf names its likely caller, and one in a function with a frame does not'
-	let leaf = NamingProgram.ofRuntime("leaf", source: faultingSource(leafFaults))
-	let marked = requireCallsNamed(leaf, stderr: leaf.stderr("a fault in a leaf"), what: "a fault in a leaf")
-	leaf.ended()
+	let marked = runtimeNames("leaf", source: faultingSource(leafFaults, starts: ""), what: "a fault in a leaf")
 	requireInOrder(marked, parts: ["::faulting at ", "::caller at ", "?\n", "::main at "], what: "the names of a fault in a leaf")
+	let certain = runtimeNames("mapped", source: faultingSource(leafFaults, starts: schedules), what: "a fault in a leaf of a program with a map")
+	requireInOrder(certain, parts: ["::faulting at ", "::caller at ", "::main at "], what: "the names of a fault in a leaf of a program with a map")
+	if certain.contains("?") then panic("trace names: a fault in a leaf of a program with a map names a likely caller: {certain}")
 	let framed = NamingProgram.ofRuntime("framed", source: framedReturn)
 	let stderr = framed.stderr("a fault in a function with a frame")
 	let unmarked = requireCallsNamed(framed, stderr: stderr, what: "a fault in a function with a frame")
@@ -308,7 +315,7 @@ end 'code stopped where its frame is given back already names its likely caller'
 let savingLeaf = "function faulting(nowhere Count) returns Count\n\tlet p = __Raw.codeAddress(\"main\")\n\tlet a = __Raw.loadAcquire(p, offset: 0)\n\tlet b = __Raw.loadAcquire(p, offset: 0)\n\tlet c = __Raw.loadAcquire(p, offset: 0)\n\tlet d = __Raw.loadAcquire(p, offset: 0)\n\tlet e = __Raw.loadAcquire(p, offset: 0)\n\tlet f = __Raw.loadAcquire(p, offset: 0)\n\tlet g = __Raw.loadAcquire(p, offset: 0)\n\tlet h = __Raw.loadAcquire(p, offset: 0)\n\tlet i = __Raw.loadAcquire(p, offset: 0)\n\tlet j = __Raw.loadAcquire(p, offset: 0)\n\tlet k = __Raw.loadAcquire(p, offset: 0)\n\tlet read = __Raw.loadAcquire(nowhere, offset: 0)\n\treturn a xor (b shr 1) xor (c shr 2) xor (d shr 3) xor (e shr 4) xor (f shr 5) xor (g shr 6) xor (h shr 7) xor (i shr 8) xor (j shr 9) xor (k shr 10) xor read\nend 'faulting'\n"
 
 test 'a fault in a leaf that saves registers names its likely caller'
-	let program = NamingProgram.ofRuntime("saving", source: faultingSource(savingLeaf))
+	let program = NamingProgram.ofRuntime("saving", source: faultingSource(savingLeaf, starts: ""))
 	let stderr = program.stderr("a fault in a leaf that saves registers")
 	program.ended()
 	requireInOrder(stderr, parts: ["?", "main thread:\n", "::faulting at ", "::caller at ", "?\n", "::main at "], what: "a fault in a leaf that saves registers")
@@ -345,9 +352,7 @@ test 'a likely caller keeps its mark where its line is as long as what was writt
 end 'a likely caller keeps its mark where its line is as long as what was written out before it'
 
 test 'a thread with none but the runtime s calls names them all'
-	let program = NamingProgram.ofRuntime("runtime", source: failsOnThreadSource)
-	let names = requireCallsNamed(program, stderr: program.stderr("a failure on a thread of the scheduler"), what: "a failure on a thread of the scheduler")
-	program.ended()
+	let names = runtimeNames("runtime", source: failsOnThreadSource, what: "a failure on a thread of the scheduler")
 	requireInOrder(names, parts: ["runtime stack:\n", "::failsAtOnce at ", "  in rt.", "green thread 0x"], what: "the names of a runtime stack")
 	// The program's own functions show, and the runtime's that called them do not.
 	let own = NamingProgram.ofSource("own", source: plainSource)
@@ -360,9 +365,7 @@ end 'a thread with none but the runtime s calls names them all'
 let leavesSource = "function main() returns ExitCode\n\treturn 0 if __Raw.callCode1(4096, arg1: 0) == 0 else 1\nend 'main'\n"
 
 test 'a call of code outside the program gives a line outside'
-	let program = NamingProgram.ofRuntime("outside", source: leavesSource)
-	let names = requireCallsNamed(program, stderr: program.stderr("a call outside the program"), what: "a call outside the program")
-	program.ended()
+	let names = runtimeNames("outside", source: leavesSource, what: "a call outside the program")
 	requireInOrder(names, parts: ["main thread:\n  outside\n", "::main at "], what: "the names of a call outside the program")
 end 'a call of code outside the program gives a line outside'
 

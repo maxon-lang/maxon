@@ -1,0 +1,97 @@
+// A dump holds a green thread that no thread runs by its status before it reads the stack (heldForList). A thread that the freeze has
+// missed and that takes the green thread off its queue stops for good where it finds the status held, before it is on that stack, so the
+// words that the list was made from stand as they were: the calls are listed the same again, by name as by offset. A ready that comes
+// changes nothing.
+//
+// The green thread is one that an ask stopped in a function without a frame record, whose caller the list takes from the words of the
+// stop's frame, which a run of the green thread gives back. The test lists it, and has a green thread on another processor go to run it as
+// a thread of the scheduler does (execute), on the thread's own stack. The end of that thread's walk is known by its park's note, which it
+// clears as it stops (freezeStop). A run that is not refused shows by the turns of the function's loop.
+// with: runtime/leafstops
+// with: runtime/returns
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> a green thread that a dump has listed is not run, and is listed the same again
+
+// The words shared with the green thread that goes to run the listed one: its thread's context, whether it may begin, and the listed one.
+let testContextOffset = 0 as Count
+
+let testBeginOffset = 8 as Count
+
+let testListedOffset = 16 as Count
+
+let testRecordBytes = 24 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) >= 2 then testListedStands(scheduler)
+	writeText(standardSlot(standardOutputStream), text: "a green thread that a dump has listed is not run, and is listed the same again\n")
+	// The other thread holds its processor for good.
+	__Raw.exitProcess(0)
+end 'main'
+
+function testListedStands(scheduler Count)
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let words = alloc(leafWordsBytes)
+	let g = leafStopped(scheduler, words: words)
+	// The monitor would ready the green thread as its hold ends.
+	holdMonitor(scheduler)
+	holdGreen(scheduler, g: g, held: false)
+	let shared = alloc(testRecordBytes)
+	fillWords(shared, bytes: testRecordBytes, word: 0)
+	__Raw.storeWord(shared, offset: testListedOffset, value: g)
+	let runner = greenSpawn(__Raw.codeAddress("testRunner"))
+	greenSetArgument(runner, index: 0, value: shared)
+	greenReady(runner)
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	while __Raw.loadAcquire(shared, offset: testContextOffset) == noThread 'starts'
+		__Raw.spinPause()
+	end 'starts'
+	let status = __Raw.loadAcquire(g, offset: greenStatusOffset)
+	let turns = __Raw.loadWord(words, offset: leafTurnsOffset)
+	let wanted = testListed(scheduler, g: g)
+	if __Raw.loadAcquire(g, offset: greenStatusOffset) != (status or greenListed) then testFail("a listed green thread is not held\n")
+	let block = semaBlock(__Raw.loadAcquire(shared, offset: testContextOffset))
+	notewakeup(block, offset: threadBlockParkOffset)
+	__Raw.storeRelease(shared, offset: testBeginOffset, value: set)
+	while __Raw.loadAcquire(block, offset: threadBlockParkOffset) == noteWoken 'stops'
+		if __Raw.loadAcquire(words, offset: leafTurnsOffset) != turns then testFail("a green thread ran as a dump read its stack\n")
+		__Raw.spinPause()
+	end 'stops'
+	if markReady(g) then testFail("a listed green thread is to be queued\n")
+	if __Raw.loadAcquire(g, offset: greenStatusOffset) != (status or greenListed) then testFail("the status of a listed green thread has changed\n")
+	if not bytesEqual(testListed(scheduler, g: g), other: wanted, count: dumpLineBytes) then testFail("a listed green thread is listed otherwise\n")
+	if __Raw.loadAcquire(words, offset: leafTurnsOffset) != turns then testFail("a listed green thread ran\n")
+end 'testListedStands'
+
+// testFail ends the program by itself: the fatal door would stop at the thread that never answers the freeze.
+function testFail(text String)
+	writeText(standardSlot(standardOutputStream), text: text)
+	__Raw.exitProcess(1)
+end 'testFail'
+
+// testListed is a copy of the line that the dump lists the green thread in, whose rest is zeroes.
+function testListed(scheduler Count, g Count) returns Count
+	let room = alloc(traceListBytes)
+	fillWords(room, bytes: traceListBytes, word: 0)
+	let line = traceLine(room)
+	dumpGreenStack(line, scheduler: scheduler, g: g, switched: false, now: 0)
+	return line
+end 'testListed'
+
+function testRunner(g Count) returns Count
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testRuns"), arg1: greenArgument(g, index: 0))
+	return 0
+end 'testRunner'
+
+// testRuns waits on the thread's own stack, where no ask stops it.
+function testRuns(shared Count) returns Count
+	let context = __Raw.threadContext()
+	__Raw.storeRelease(shared, offset: testContextOffset, value: context)
+	while __Raw.loadAcquire(shared, offset: testBeginOffset) == unset 'waits'
+		__Raw.spinPause()
+	end 'waits'
+	execute(context, entry: __Raw.loadWord(shared, offset: testListedOffset), inherit: false)
+	return 0
+end 'testRuns'
