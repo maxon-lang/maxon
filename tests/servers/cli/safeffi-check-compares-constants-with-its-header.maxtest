@@ -1,0 +1,120 @@
+let ConstantsCaseDirName = "cli-safeffi-check-compares-constants-with-its-header"
+
+let ConstantsFound = "total.dll (../total.dll): 1 of 1 function found\n"
+
+let ConstantsAsCl = "headers read as cl 19.52.37032 for x64-windows with no macros; the C library's headers: Maxon's own, measured on the UCRT 10.0.22621.0 and 10.0.26100.0; MSVC 14.52.37025\n"
+
+let TotalType = ["foreign type Totals has library \"total.dll\"", "\tforeign function total(n CInt) returns CInt", "end 'Totals'", ""]
+
+// constantsProgram is a program of the declarations over total.dll's `total`.
+function constantsProgram(declarations StringArray) returns String
+	var lines = declarations.clone()
+	lines.push("")
+	lines.append(TotalType.clone())
+	return safeffiProgram(lines)
+end 'constantsProgram'
+
+function constantsCase(name String, program String, files harness.TreeFileArray) returns SafeffiCase
+	return SafeffiCase.staged("{ConstantsCaseDirName}-{name}", program: program, libraries: ["total.dll"], headers: files)
+end 'constantsCase'
+
+// expectConstants runs the check of the declarations against one header of `text`, to which `total` is added at its end.
+function expectConstants(name String, declarations StringArray, text String, exitCode Count, said String)
+	let checking = constantsCase(name, program: constantsProgram(declarations), files: [harness.TreeFile.make("total.h", content: "{text}int total(int n);\n")])
+	checking.expect(checking.run(["--library=../total.dll", "--header=total.h"]), exitCode: exitCode, stdout: "{ConstantsFound}{ConstantsAsCl}{said}", stderr: "", what: "`maxon safeffi check` of {name}")
+	checking.discard()
+end 'expectConstants'
+
+test 'safeffi check names a constant whose value the header has changed'
+	let declared = ["let LIMIT = 7 as CInt", "let OTHER = 1 as CInt"]
+	expectConstants("unchanged", declarations: declared, text: "#define LIMIT 7\n#define OTHER 1\n", exitCode: 0, said: "1 agrees; 2 constants agree\n")
+	let said = "window.maxon:1:1: 'LIMIT' differs from total.h:1: it is 7 here and 9 there\n1 agrees; 1 constant agrees; 1 constant differs\n"
+	expectConstants("changed", declarations: declared, text: "#define LIMIT 9\n#define OTHER 1\n", exitCode: 1, said: said)
+end 'safeffi check names a constant whose value the header has changed'
+
+test 'safeffi check compares a constant by its value, whatever the width or the sign that it is written with'
+	let declared = ["let WIDE = 5 as CInt64", "let ON = true", "let HALF = 0.5 as CFloat", "let TENTH = 0.1 as CFloat", "let NAME = \"a\\tb\"", "let LEAST = -2147483648 as CInt"]
+	let header = "#define WIDE 5\n#define ON 1\n#define HALF 0.5\n#define TENTH 0.1f\n#define NAME \"a\\tb\"\n#define LEAST (-2147483647 - 1)\n"
+	expectConstants("same", declarations: declared, text: header, exitCode: 0, said: "1 agrees; 6 constants agree\n")
+end 'safeffi check compares a constant by its value, whatever the width or the sign that it is written with'
+
+test 'safeffi check names a float of other bits, another text, a negative number written as unsigned and a value of another kind'
+	let declared = ["let TENTH = 0.1 as CFloat", "let ZERO = 0.0 as CDouble", "let NAME = \"totals\"", "let ALL = 4294967295 as CUint", "let LETTER = 'a'", "let ONE = 1 as CInt"]
+	let header = "#define TENTH 0.1\n#define ZERO -0.0\n#define NAME \"total\"\n#define ALL -1\n#define LETTER 'a'\n#define ONE 1.0\n"
+	let said = "window.maxon:1:1: 'TENTH' differs from total.h:1: it is 0.10000000149011612 here and 0.1 there\nwindow.maxon:2:1: 'ZERO' differs from total.h:2: it is 0.0 here and -0.0 there\nwindow.maxon:3:1: 'NAME' differs from total.h:3: it is \"totals\" here and \"total\" there\nwindow.maxon:4:1: 'ALL' differs from total.h:4: it is 4294967295 here and -1 there\nwindow.maxon:5:1: 'LETTER' differs from total.h:5: it is 'a' here and 97 there\nwindow.maxon:6:1: 'ONE' differs from total.h:6: it is 1 here and 1.0 there\n1 agrees; 6 constants differ\n"
+	expectConstants("other-values", declarations: declared, text: header, exitCode: 1, said: said)
+end 'safeffi check names a float of other bits, another text, a negative number written as unsigned and a value of another kind'
+
+test 'safeffi check says that it did not compare a constant that the header gives no value'
+	let declared = ["let HERE = (1.5 as CDouble) + 1.5", "let THERE = 1 as CInt"]
+	let header = "#define HERE 3.0\n#define THERE ((void *)1)\n"
+	let said = "window.maxon:1:1: 'HERE' is not decided: its value is not known before the program runs (total.h:1)\nwindow.maxon:2:1: 'THERE' is not decided: the macro is a pointer (total.h:2)\n1 agrees; 2 constants not decided\n"
+	expectConstants("no-value", declarations: declared, text: header, exitCode: 1, said: said)
+end 'safeffi check says that it did not compare a constant that the header gives no value'
+
+test 'safeffi check compares an enum constant, and holds its number type to the whole range of C'
+	let declared = ["typealias color = int(0 to 5) implements CInt", "let RED = 1 as color", "let GREEN = 5 as color"]
+	let said = "window.maxon:1:1: 'color' differs from total.h:1: it holds 0 to 5 here, and C's enum holds each number from -2147483648 to 2147483647\nwindow.maxon:2:1: 'RED' differs from total.h:1: it is 1 here and 0 there\n1 agrees; 1 constant agrees; 1 constant differs; 1 enum type differs\n"
+	expectConstants("enum-differs", declarations: declared, text: "enum color \{ RED, GREEN = 5 \};\n", exitCode: 1, said: said)
+	let whole = ["typealias color = int(i32.min to i32.max) implements CInt", "let RED = 0 as color"]
+	expectConstants("enum-agrees", declarations: whole, text: "enum color \{ RED, GREEN = 5 \};\n", exitCode: 0, said: "1 agrees; 1 constant agrees; 1 enum type agrees\n")
+end 'safeffi check compares an enum constant, and holds its number type to the whole range of C'
+
+test 'safeffi check says nothing of a constant that is renamed or that the header does not have, and counts none'
+	expectConstants("renamed", declarations: ["let MyLimit = 7 as CInt"], text: "#define LIMIT 9\n", exitCode: 0, said: "1 agrees\n")
+end 'safeffi check says nothing of a constant that is renamed or that the header does not have, and counts none'
+
+test 'safeffi check compares the constants of the directory that declares the foreign type, and no other'
+	let elsewhere = harness.TreeFile.make("other/other.maxon", content: "export let LIMIT = 100 as CInt\n")
+	let beside = harness.TreeFile.make("constants.maxon", content: "let OTHER = 2 as CInt\n")
+	let header = harness.TreeFile.make("total.h", content: "#define LIMIT 7\n#define OTHER 3\nint total(int n);\n")
+	let program = harness.TreeFile.make(SafeffiProgramName, content: constantsProgram(["function sum() returns ExitCode", "\treturn other.LIMIT", "end 'sum'"]))
+	let checking = SafeffiCase.stagedAlone("{ConstantsCaseDirName}-directories", files: [program, beside, elsewhere, header], libraries: ["total.dll"])
+	let ran = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, ".", X64WindowsFlag, "--library=../total.dll", "--header=total.h"], staged: checking.treeCase.tree)
+	let said = "{ConstantsFound}{ConstantsAsCl}./constants.maxon:1:1: 'OTHER' differs from total.h:2: it is 2 here and 3 there\n1 agrees; 1 constant differs\n"
+	checking.expect(ran, exitCode: 1, stdout: said, stderr: "", what: "`maxon safeffi check` of constants of two directories")
+	checking.discard()
+end 'safeffi check compares the constants of the directory that declares the foreign type, and no other'
+
+test 'safeffi check compares no constant of a header that is not one of the library\'s own, and a header of constants alone is used'
+	let away = harness.TreeFile.make("far/away.h", content: "#define AWAY 1\n")
+	let constants = harness.TreeFile.make("own/limits.h", content: "#define LIMIT 7\n")
+	let header = harness.TreeFile.make("own/total.h", content: "#include <away.h>\nint total(int n);\n")
+	let checking = constantsCase("away", program: constantsProgram(["let AWAY = 2 as CInt", "let LIMIT = 7 as CInt"]), files: [away, constants, header])
+	let said = "{ConstantsFound}{ConstantsAsCl}1 agrees; 1 constant agrees\n"
+	checking.expect(checking.run(["--library=../total.dll", "--header=own/total.h", "--header=own/limits.h", "--include=far"]), exitCode: 0, stdout: said, stderr: "", what: "`maxon safeffi check` of a header found elsewhere")
+	checking.discard()
+end 'safeffi check compares no constant of a header that is not one of the library\'s own, and a header of constants alone is used'
+
+test 'safeffi check compares a constant that two headers define differently with the later definition, as C has it'
+	let first = harness.TreeFile.make("first.h", content: "#define LIMIT 7\nint total(int n);\n")
+	let second = harness.TreeFile.make("second.h", content: "#define LIMIT 9\n")
+	let checking = constantsCase("two-headers", program: constantsProgram(["let LIMIT = 7 as CInt"]), files: [first, second])
+	let said = "{ConstantsFound}{ConstantsAsCl}window.maxon:1:1: 'LIMIT' differs from second.h:1: it is 7 here and 9 there\n1 agrees; 1 constant differs\n"
+	checking.expect(checking.run(["--library=../total.dll", "--header=first.h", "--header=second.h"]), exitCode: 1, stdout: said, stderr: "", what: "`maxon safeffi check` of two definitions")
+	checking.discard()
+end 'safeffi check compares a constant that two headers define differently with the later definition, as C has it'
+
+test 'safeffi check says that it did not compare the constants of an enum that the reader does not decide'
+	let declared = ["typealias mode = int(i32.min to i32.max) implements CInt", "let A = 1 as CInt", "let B = 4 as CInt", "let C = 5 as CInt"]
+	let header = "enum mode \{ A = 1, B = sizeof(struct absent), C \};\n"
+	let why = "is not decided: "
+	let checking = constantsCase("unread-enum", program: constantsProgram(declared), files: [harness.TreeFile.make("total.h", content: "{header}int total(int n);\n")])
+	let ran = checking.run(["--library=../total.dll", "--header=total.h"])
+	let said = harness.withoutCarriageReturns(ran.stdout)
+	try Expect.isTrue(ran.status.exitCode().holds(1), message: "`maxon safeffi check` {ran.status.description()}: {ran.stderr}")
+	for name in ["mode", "A", "B", "C"] 'names'
+		try Expect.isTrue(said.contains("'{name}' {why}"), message: "`maxon safeffi check` does not say that '{name}' is not decided: {said}")
+	end 'names'
+	try Expect.isTrue(said.endsWith("\n1 agrees; 3 constants not decided; 1 enum type not decided\n"), message: "`maxon safeffi check` counts other than the constants and the enum: {said}")
+	checking.discard()
+end 'safeffi check says that it did not compare the constants of an enum that the reader does not decide'
+
+test 'safeffi check --json says each constant that it compares'
+	let checking = constantsCase("json", program: constantsProgram(["let LIMIT = 7 as CInt"]), files: [harness.TreeFile.make("total.h", content: "#define LIMIT 9\nint total(int n);\n")])
+	let ran = checking.run([JsonOutputFlag, "--library=../total.dll", "--header=total.h"])
+	let constants = "\"constants\":[\{\"name\":\"LIMIT\",\"file\":\"window.maxon\",\"line\":1,\"col\":1,\"kind\":\"constant\",\"headerStatus\":\"differs\",\"header\":\"total.h\",\"headerLine\":1,\"differences\":[\{\"text\":\"differs from total.h:1: it is 7 here and 9 there\",\"header\":\"total.h\",\"line\":1\}]\}],\"summary\":\"1 agrees; 1 constant differs\"\}\}\n"
+	try Expect.isTrue(ran.status.exitCode().holds(1), message: "`maxon safeffi check --json` {ran.status.description()}: {ran.stderr}")
+	try Expect.isTrue(harness.withoutCarriageReturns(ran.stdout).endsWith(constants), message: "`maxon safeffi check --json` does not end with `{constants}`: {ran.stdout}")
+	checking.discard()
+end 'safeffi check --json says each constant that it compares'

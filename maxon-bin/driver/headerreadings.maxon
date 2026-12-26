@@ -82,6 +82,16 @@ end 'HeaderFinding'
 
 typealias HeaderFindings = Array with HeaderFinding
 
+// differenceText says of a declaration of the program that it is not C's, which stands at at.
+function differenceText(at cheader.HeaderPosition, text String) returns String
+	return "differs from {at.text()}: {text}"
+end 'differenceText'
+
+// notDecidedText says of one that it is not known whether it is C's, for what stands at at.
+function notDecidedText(at cheader.HeaderPosition, why String) returns String
+	return "is not decided: {why} ({at.text()})"
+end 'notDecidedText'
+
 // ParameterNames are the names of one parameter: the program's, and C's, which is empty where the header writes none.
 type ParameterNames
 	var here as String
@@ -137,12 +147,23 @@ typealias HeaderTypeAnswers = Array with HeaderTypeAnswer
 type HeaderAnswers
 	// types are the answers for the foreign types that were asked for, one for each, in their order.
 	var types as HeaderTypeAnswers
-	// unusedHeaders are the given headers that declare no function of the program's, as they were given.
+	// constants are the answers for the program's constants and enum number types, in the order of their declarations.
+	var constants as ConstantAnswers
+	// unusedHeaders are the given headers that declare nothing that is compared, as they were given.
 	var unusedHeaders as StringArray
 
 	static function new() returns HeaderAnswers
-		return HeaderAnswers{types: HeaderTypeAnswers.create(0), unusedHeaders: StringArray.create(0)}
+		return HeaderAnswers{types: HeaderTypeAnswers.create(0), constants: ConstantAnswers.create(0), unusedHeaders: StringArray.create(0)}
 	end 'new'
+
+	// countOf is how many constants or enum types have the status.
+	function countOf(kind ConstantKind, status HeaderStatus) returns Count
+		var total = 0 as Count
+		for held in constants 'constants'
+			if held.kind == kind and held.answer.status == status then total = table.successor(total)
+		end 'constants'
+		return total
+	end 'countOf'
 
 	// count is how many functions have the status.
 	function count(status HeaderStatus) returns Count
@@ -166,9 +187,12 @@ type HeaderAnswers
 		return total
 	end 'conditional'
 
-	// complete is whether the headers were compared with nothing left to put right: every compared function agrees, and every header
-	// declares one of the program's.
+	// complete is whether the headers were compared with nothing left to put right: every compared function, constant and enum type
+	// agrees, and every header declares one of them.
 	function complete() returns bool
+		for held in constants 'constants'
+			if held.answer.status != HeaderStatus.agrees then return false
+		end 'constants'
 		return unusedHeaders.isEmpty() and self.count(HeaderStatus.differs) == 0 and self.count(HeaderStatus.notDecided) == 0 and self.count(HeaderStatus.inNoHeader) == 0
 	end 'complete'
 end 'HeaderAnswers'
@@ -254,10 +278,11 @@ function foreignFunctionsOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, d c
 	return list
 end 'foreignFunctionsOf'
 
-// headerAnswers compares each `foreign function` of the foreign types, in their order, which is that of their declarations, with
-// what the headers declare. p compiled with no error, for the target of the declarations, and headers are the ones that were read, as
-// they were given.
-function headerAnswers(p ast.Project, types ast.TypeIDList, declarations cheader.HeaderDeclarations, headers StringArray) returns HeaderAnswers
+// headerAnswers compares each `foreign function` of the foreign types, in their order, which is that of their declarations, and each
+// constant beside them with what the headers declare. p compiled with no error, for the target of the headers' reading, headers are
+// the ones that were read, as they were given, and bare is a program that declares nothing.
+function headerAnswers(p ast.Project, types ast.TypeIDList, consumes listing cheader.HeaderWithMacros, headers StringArray, bare ast.Project) returns HeaderAnswers
+	let declarations = listing.declarations.clone()
 	let ms = ast.ModuleState.ofProject()
 	let functions = functionsBySymbol(declarations)
 	var reads = ast.TargetReads.none()
@@ -277,8 +302,23 @@ function headerAnswers(p ast.Project, types ast.TypeIDList, declarations cheader
 		if answer.isCompared then answer.functions = functionAnswers(asked, p: p, ms: ms, library: t, run: run, d: declarations)
 		answers.types.push(answer)
 	end 'types'
+	var typeNames = ast.StringList.create(0)
+	for held in answers.types 'named'
+		typeNames.push(held.declared.name.clone())
+	end 'named'
+	let constants = safeffigen.headerConstants(listing, typeNames: typeNames, bare: bare)
+	answers.constants = constantAnswers(p, types: types, constants: constants, d: declarations)
+	var places = cheader.CPlaces.create(0)
+	for id in met 'met'
+		places.push(declarations.functionAt(id).place)
+	end 'met'
+	for held in answers.constants 'constants'
+		places.push(held.place)
+	end 'constants'
 	for (i, header) in headers.enumerated() 'headers'
-		if not declaresOne(declarations, functions: met, given: i as Count) then answers.unusedHeaders.push(header.clone())
+		if not declaresOne(declarations, places: places, given: i as Count) 'unused'
+			answers.unusedHeaders.push(header.clone())
+		end 'unused'
 	end 'headers'
 	return answers
 end 'headerAnswers'
@@ -323,10 +363,10 @@ function absentAnswer(asked ForeignFunction, d cheader.HeaderDeclarations, consu
 	return answer
 end 'absentAnswer'
 
-// declaresOne is whether the given header of a number, the first being 0, declares one of the functions.
-function declaresOne(d cheader.HeaderDeclarations, functions CFunctionIds, given Count) returns bool
-	for id in functions 'functions'
-		if d.isIn(d.functionAt(id).place, given: given) then return true
-	end 'functions'
+// declaresOne is whether the given header of a number, the first being 0, declares what stands at one of the places.
+function declaresOne(d cheader.HeaderDeclarations, places cheader.CPlaces, given Count) returns bool
+	for place in places 'places'
+		if d.isIn(place, given: given) then return true
+	end 'places'
 	return false
 end 'declaresOne'

@@ -1,0 +1,129 @@
+// What a header has that is no function and that its declarations hold: each constant and each C enum, by the name that the
+// declarations write it with.
+
+// HeaderValue is what C has by such a name.
+export union HeaderValue
+	number(value ast.I128)
+	// floating is by the bits of a double, a float's rounded to it.
+	floating(bits Count)
+	text(bytes String)
+	// enumType is the values that a number of the enum holds: those of its type, and where the header leaves the sign open those of
+	// the type of the other sign.
+	enumType(range ast.IntBounds, otherSign Option with ast.IntBounds)
+	// unread is a name that the reader has no value or no type for, with why.
+	unread(why String)
+end 'HeaderValue'
+
+export type HeaderConstant
+	export var name as String
+	// isType is whether the declarations have a number type by the name, where they have a constant otherwise.
+	export var isType as bool
+	export var value as HeaderValue
+	export var place as cheader.Place
+
+	static function make(consumes name String, isType bool, consumes value HeaderValue, place cheader.Place) returns HeaderConstant
+		return HeaderConstant{name: name, isType: isType, value: value, place: place}
+	end 'make'
+end 'HeaderConstant'
+
+export typealias HeaderConstants = Array with HeaderConstant
+
+// headerConstants are the constants and the enums that declarations written of listing would hold. typeNames are the foreign types
+// that declare the functions, whose names no constant of those declarations has, and bare is a program that declares nothing.
+export function headerConstants(consumes listing cheader.HeaderWithMacros, typeNames ast.StringList, bare ast.Project) returns HeaderConstants
+	// Every function, so that the enums that any of them names are among what the declarations hold.
+	var symbols = ast.StringList.create(0)
+	for f in listing.declarations.functions 'functions'
+		symbols.push(f.symbol.clone())
+	end 'functions'
+	var found = FoundLibrary.new()
+	found.take(symbols, from: 0)
+	var writer = Writer.of(listing, request: GenerationRequest.make("", libraryFile: "", typeName: ""), found: found)
+	writer.find()
+	return writer.constants(typeNames, bare: bare)
+end 'headerConstants'
+
+// unwrittenName is the name that scope gives what no declaration is written of, which C calls cName.
+function unwrittenName(mutates scope ScopeNames, cName String, place syntax.NamedPlace, takes NameTest) returns String
+	return table.itemAt(scope.give([WantedName.ofC(cName, fallback: unnamedText, place: place)], takes: takes), at: 0).clone()
+end 'unwrittenName'
+
+extension Writer
+	function constants(mutates self, typeNames ast.StringList, bare ast.Project) returns HeaderConstants
+		var scope = self.giveNames(bare, taken: typeNames)
+		var held = HeaderConstants.create(0)
+		for at in order 'items'
+			let item = table.itemAt(reach.items, at: at).clone()
+			match item.key.kind 'kind'
+				enumeration then held.push(HeaderConstant.make(shapes.nameOf(item.key), isType: true, value: self.enumValues(enumIdOf(item.key)), place: item.place))
+				enumerator then held.push(HeaderConstant.make(shapes.nameOf(item.key), isType: false, value: HeaderValue.number(table.itemAt(shapes.d.types.enumAt(enumIdOf(item.key)).enumerators, at: item.key.at).value.clone()), place: item.place))
+				macro then self.addMacro(held, at: item.key.number, name: shapes.nameOf(item.key))
+				foreignPointer or
+				alias or
+				record or
+				arrayRecord or
+				callback or
+				callbackOf then continue 'items'
+			end 'kind'
+		end 'items'
+		let takes = function(place syntax.NamedPlace, name String) gives takesTopName(bare, place: place, name: name)
+		for at in leftMacros 'left'
+			let macro = table.itemAt(shapes.macros, at: at)
+			self.addMacro(held, at: at, name: unwrittenName(scope, cName: macro.name, place: syntax.NamedPlace.constant, takes: takes))
+		end 'left'
+		for id in shapes.d.ownEnums() 'enums'
+			self.addUnread(held, id: id, scope: scope, takes: takes)
+		end 'enums'
+		return held
+	end 'constants'
+
+	// addMacro adds the constant of a macro, which a macro with parameters is not.
+	function addMacro(mutates held HeaderConstants, at Count, consumes name String)
+		let macro = table.itemAt(shapes.macros, at: at)
+		var value as HeaderValue
+		match macro.value 'value'
+			integer(number, _, _) then value = HeaderValue.number(number.clone())
+			floating(bits, _) then value = HeaderValue.floating(bits)
+			text(bytes) then value = HeaderValue.text(bytes.clone())
+			refused(why) then value = HeaderValue.unread("the macro {why}")
+			hasParameters then return
+		end 'value'
+		held.push(HeaderConstant.make(name, isType: false, value: value, place: macro.place))
+	end 'addMacro'
+
+	// addUnread adds the names of an enum of a given header that no declarations are written of, since the reader does not decide it.
+	function addUnread(mutates held HeaderConstants, id cheader.CEnumId, mutates scope ScopeNames, takes NameTest)
+		let declared = shapes.d.types.enumAt(id)
+		if not shapes.d.isByGiven(declared.place) or not declared.undecided.isSome() then return
+		let why = cheader.undecidedText(shapes.d.types.undecidedAt(declared.undecided.clone().unwrap()))
+		// Each by C's name, in the order that the names are given.
+		var unread = HeaderConstants.create(0)
+		let typeName = shapes.enumName(id)
+		if not typeName.isEmpty() 'typed'
+			unread.push(HeaderConstant.make(typeName, isType: true, value: HeaderValue.unread(why.clone()), place: declared.place))
+		end 'typed'
+		for enumerator in declared.enumerators 'known'
+			unread.push(HeaderConstant.make(enumerator.name.clone(), isType: false, value: HeaderValue.unread(why.clone()), place: enumerator.place))
+		end 'known'
+		for enumerator in declared.unsure 'unsure'
+			let doubt = cheader.undecidedText(shapes.d.types.undecidedAt(enumerator.why))
+			unread.push(HeaderConstant.make(enumerator.name.clone(), isType: false, value: HeaderValue.unread(doubt), place: enumerator.place))
+		end 'unsure'
+		for constant in unread 'unnamed'
+			var named = constant.clone()
+			named.name = unwrittenName(scope, cName: constant.name, place: syntax.NamedPlace.typeName if constant.isType else syntax.NamedPlace.constant, takes: takes)
+			held.push(named)
+		end 'unnamed'
+	end 'addUnread'
+
+	function enumValues(id cheader.CEnumId) returns HeaderValue
+		let declared = shapes.d.types.enumAt(id)
+		let isSigned = declared.integer.isSigned(shapes.d.cTarget)
+		let range = declared.integer.range(shapes.d.cTarget, isSigned: isSigned)
+		var otherSign = Option.none as Option with ast.IntBounds
+		if declared.fitsBothSigns 'open'
+			otherSign = Option.some(declared.integer.range(shapes.d.cTarget, isSigned: not isSigned))
+		end 'open'
+		return HeaderValue.enumType(range, otherSign: otherSign)
+	end 'enumValues'
+end 'Writer'

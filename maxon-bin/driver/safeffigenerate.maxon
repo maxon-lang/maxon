@@ -60,13 +60,12 @@ function safeffiGenerate(paths StringArray, flags StringArray, output String, op
 	var request = safeffigen.GenerationRequest.make(headerName.clone(), libraryFile: fileNameOf(line.library, system: system), typeName: line.typeName.clone())
 	request.defines = line.headers.defines.clone()
 	request.only = line.only.clone()
-	let wanted = wantedFunctions(listing.declarations, request: request)
 	var written as safeffigen.ForeignFile
 	match consumes safeffigen.generate(listing, library: library, request: request, bare: bareProgramAt(options, path: line.output)) 'generated'
 		written(file) then written = file
 		refused(why) then return refusedGeneration(why)
 	end 'generated'
-	if File.exists(outputPath) then return checkedInstead(line, header: headerName, wanted: wanted, options: options)
+	if File.exists(outputPath) then return checkedInstead(line, header: headerName, written: written, options: options)
 	var files = [NewFile.make(outputPath, text: written.text.clone())]
 	var tests = ""
 	if options.checksTests then tests = try addTestFiles(files, file: written, line: line)
@@ -128,15 +127,6 @@ function refusedGenerationLine(reason String) returns GenerationAsked
 	return GenerationAsked.refused(refusedSafeffiLine(commandline.safeffiGenerateVerb, reason: reason))
 end 'refusedGenerationLine'
 
-// wantedFunctions are the C functions that the headers of d declare and `--only=` names, each once.
-function wantedFunctions(d cheader.HeaderDeclarations, request safeffigen.GenerationRequest) returns StringArray
-	var wanted = StringArray.create(0)
-	for f in d.functions 'functions'
-		if d.isOwn(f.place) and request.wants(f.name) and not wanted.contains(f.symbol) then wanted.push(f.symbol.clone())
-	end 'functions'
-	return wanted
-end 'wantedFunctions'
-
 // programOfText is a program that is the one file text at path, parsed and not checked.
 function programOfText(options Options, path String, text String, mutates errs diag.ErrorList) returns ast.Project
 	var p = projectFor(options)
@@ -154,20 +144,47 @@ function bareProgramAt(options Options, path String) returns ast.Project
 	return p
 end 'bareProgramAt'
 
-// checkedInstead checks the directory of the file that is there as `safeffi check` does, with the header, and then names the wanted
-// functions that its foreign type does not declare. The file is read a second time without its check, which a mark fails.
-function checkedInstead(line GenerationLine, header String, wanted StringArray, options Options) returns ExitCode
+// checkedInstead checks the directory of the file that is there as `safeffi check` does, with the header, and then names the
+// functions of written that its foreign type does not declare. It exits 0 where the check does and none of those that written has is
+// one of them. The file is read a second time without its check, which a mark fails.
+function checkedInstead(line GenerationLine, header String, written safeffigen.ForeignFile, options Options) returns ExitCode
+	var checked as ExitCode
 	match consumes programOfPath(project.parentDir(line.output), options: options) 'program'
-		placed(place, subject) then _ = checkedForeignFunctions(place, subject: subject, named: [line.library.clone()], headers: line.headers, json: false, options: options)
+		placed(place, subject) then checked = checkedForeignFunctions(place, subject: subject, named: [line.library.clone()], headers: line.headers, json: false, options: options)
 		refused(code) then return code
 	end 'program'
+	var declared as StringArray
 	match consumes declaredFunctionsAt(line.output, typeName: line.typeName, options: options) 'declared'
-		functions(names) then print(missingReport(line, header: header, wanted: wanted, declared: names))
+		functions(names) then declared = names
 		noType then return refusedGeneration("{line.output} declares no foreign type '{line.typeName}'")
 		unread then return refusedGeneration("{line.output} cannot be read as Maxon, so what '{line.typeName}' declares is not known")
 	end 'declared'
-	return diagnosticsExitCode
+	var missing = StringArray.create(0)
+	for f in written.functions 'writable'
+		if not declared.contains(f.name) then missing.push(cheader.shownName(f.name))
+	end 'writable'
+	print(declaredReport(line, header: header, missing: missing, written: written, declared: declared))
+	return checked if missing.isEmpty() else diagnosticsExitCode
 end 'checkedInstead'
+
+// declaredReport says which functions of the header the foreign type does not declare: those in missing, which the declarations of
+// the header would, and apart from them those that no declaration can be written of, by reason.
+function declaredReport(line GenerationLine, header String, missing StringArray, written safeffigen.ForeignFile, declared StringArray) returns String
+	var undeclarable = safeffigen.NoteGroups.new()
+	for left in written.leftFunctions 'left'
+		if not declared.contains(left.symbol) then undeclarable.add(left.why, member: left.name)
+	end 'left'
+	let undeclared = headedLines(undeclarable)
+	if not missing.isEmpty() 'missing'
+		let counted = counted(missing.count(), one: "function", many: "functions")
+		let apart = "" if undeclared.isEmpty() else "and these cannot be declared:\n{undeclared}"
+		return "`{line.typeName}` does not declare {counted} of {header}:\n{memberLines(missing)}{apart}"
+	end 'missing'
+	let chosen = "" if line.only.isEmpty() else " that {commandline.onlyFlag} gives"
+	let all = "`{line.typeName}` declares each function of {header}{chosen}"
+	if undeclared.isEmpty() then return "{all}\n"
+	return "{all} but those that cannot be declared:\n{undeclared}"
+end 'declaredReport'
 
 // DeclaredFunctionsAt is what a file's foreign type of a name declares, by the parser alone.
 union DeclaredFunctionsAt
@@ -202,18 +219,6 @@ function libraryFunctionsOf(td ast.TypeDecl, typeName String) returns Option wit
 	end 'methods'
 	return Option.some(names)
 end 'libraryFunctionsOf'
-
-function missingReport(line GenerationLine, header String, wanted StringArray, declared StringArray) returns String
-	var missing = StringArray.create(0)
-	for name in wanted 'wanted'
-		if not declared.contains(name) then missing.push(cheader.shownName(name))
-	end 'wanted'
-	if missing.isEmpty() 'none'
-		let chosen = "" if line.only.isEmpty() else " that {commandline.onlyFlag} gives"
-		return "`{line.typeName}` declares each function of {header}{chosen}\n"
-	end 'none'
-	return "`{line.typeName}` does not declare {counted(missing.count(), one: "function", many: "functions")} of {header}:\n{memberLines(missing)}"
-end 'missingReport'
 
 // subjectOf is what a note is of, which each note of a declaration has.
 function subjectOf(note safeffigen.ForeignNote) returns String

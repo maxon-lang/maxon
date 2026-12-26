@@ -39,6 +39,15 @@ end 'CPlacedItem'
 
 typealias CPlacedItems = Array with CPlacedItem
 
+// SourceOwner is whose a file of the reading is: the user's, one of those also of the library that the reading is of, or neither.
+enum SourceOwner
+	other
+	user
+	library
+end 'SourceOwner'
+
+typealias SourceOwners = Array with SourceOwner
+
 extension Sources
 	// noteQuoted is told of each #include with quotes. A library writes so of its own headers beside it and below it, which are its
 	// own then in a directory that holds the C library too. A name that C gives a header is C's however it is written.
@@ -47,33 +56,43 @@ extension Sources
 		self.quote(asker, source: source)
 	end 'noteQuoted'
 
-	// isUsers is whether a place is in a header of the user's. A header that the reading was given is one wherever it stands, and so
-	// is one that quotes reach from it. Another is one unless it stands in a directory that holds the C library, and then only below
-	// the directory of a given header that is itself below that one.
-	function isUsers(place Place, library GivenLibrary) returns bool
-		if place == noPlace then return false
-		let at = self.sourceOf(place)
+	// decideOwners decides whose each file is, once the reading has ended: what follows asks of many places of one file.
+	function decideOwners(mutates self, library GivenLibrary)
+		for at in 0 upto files.count() 'files'
+			owners.push(self.ownerOf(at, library: library))
+		end 'files'
+	end 'decideOwners'
+
+	// ownerOf decides of one file. A header that the reading was given is the user's wherever it stands, and so is one that quotes
+	// reach from it. Another is unless it stands in a directory that holds the C library, and then only below the directory of a
+	// given header that is itself below that one. Of the user's, those are of the library that are given, that quotes reach from a
+	// given one, or that stand beside or below a given one.
+	function ownerOf(at Count, library GivenLibrary) returns SourceOwner
 		let source = self.sourceAt(at)
-		if source.origin != SourceOrigin.file then return false
-		if self.isQuotedFromGiven(at) then return true
+		if source.origin != SourceOrigin.file then return SourceOwner.other
+		if self.isQuotedFromGiven(at) then return SourceOwner.library
 		for directory in library.directories 'directories'
-			if isBelow(source.path, directory: directory) and not self.isByGivenBelow(at, above: directory) then return false
+			if isBelow(source.path, directory: directory) and not self.isByGivenBelow(at, above: directory) then return SourceOwner.other
 		end 'directories'
-		return true
+		for word in given 'given'
+			if isBesideOrBelow(source, header: self.sourceAt(word as Count)) then return SourceOwner.library
+		end 'given'
+		return SourceOwner.user
+	end 'ownerOf'
+
+	// isUsers is whether a place is in a header of the user's.
+	function isUsers(place Place) returns bool
+		return place != noPlace and self.ownerAt(place) != SourceOwner.other
 	end 'isUsers'
 
-	// isByGiven is whether a place is in a header of the user's that was given, that quotes reach from a given one, or that stands
-	// beside or below a given one.
-	function isByGiven(place Place, library GivenLibrary) returns bool
-		if not self.isUsers(place, library: library) then return false
-		let at = self.sourceOf(place)
-		if self.isQuotedFromGiven(at) then return true
-		let source = self.sourceAt(at)
-		for word in given 'given'
-			if isBesideOrBelow(source, header: self.sourceAt(word as Count)) then return true
-		end 'given'
-		return false
+	// isByGiven is whether a place is in a header of the user's that is of the library that the reading is of.
+	function isByGiven(place Place) returns bool
+		return place != noPlace and self.ownerAt(place) == SourceOwner.library
 	end 'isByGiven'
+
+	function ownerAt(place Place) returns SourceOwner
+		return try owners.get(self.sourceOf(place)) otherwise panic("cheader: a file whose owner the reading has not decided")
+	end 'ownerAt'
 
 	// isByGivenBelow is whether a source stands below the directory of a given header which is itself below the directory above.
 	function isByGivenBelow(source Count, above String) returns bool
@@ -100,10 +119,10 @@ extension Sources
 	end 'chainOf'
 
 	// usersInOrder are the numbers of the places that are in the user's headers, in the order of the reading.
-	function usersInOrder(places CPlaces, library GivenLibrary) returns Tallies
+	function usersInOrder(places CPlaces) returns Tallies
 		var numbers = Tallies.create(0)
 		for at in self.inOrder(places) 'places'
-			if self.isUsers(table.itemAt(places, at: at), library: library) then numbers.push(at)
+			if self.isUsers(table.itemAt(places, at: at)) then numbers.push(at)
 		end 'places'
 		return numbers
 	end 'usersInOrder'

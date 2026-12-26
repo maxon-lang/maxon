@@ -2,6 +2,8 @@
 
 typealias FunctionIds = Array with Count
 
+typealias MacroIds = Array with Count
+
 typealias ItemOrder = Array with Count
 
 typealias EnumeratorValues = table.StringMap with String
@@ -15,6 +17,8 @@ type Writer
 	let found as FoundLibrary
 	var reach as Reach
 	var functionIds as FunctionIds
+	// leftMacros are the macros that could not be written.
+	var leftMacros as MacroIds
 	// order is the items in the order of the file.
 	var order as ItemOrder
 	var libraryName as String
@@ -23,7 +27,7 @@ type Writer
 	static function of(consumes listing cheader.HeaderWithMacros, request GenerationRequest, consumes found FoundLibrary) returns Writer
 		var read = listing
 		let macros = exchange(read.macros, value: cheader.COwnMacros.create(0))
-		return Writer{shapes: Shapes.of(read.declarations, macros: macros, request: request), request: request.clone(), found: found, reach: Reach.new(), functionIds: FunctionIds.create(0), order: ItemOrder.create(0), libraryName: "", file: ForeignFile.empty()}
+		return Writer{shapes: Shapes.of(read.declarations, macros: macros, request: request), request: request.clone(), found: found, reach: Reach.new(), functionIds: FunctionIds.create(0), leftMacros: MacroIds.create(0), order: ItemOrder.create(0), libraryName: "", file: ForeignFile.empty()}
 	end 'of'
 
 	// find finds the functions, the constants and every declaration that they need, in turn.
@@ -40,7 +44,6 @@ type Writer
 		// After the items, which hold every enum that the file has: a macro may repeat an enumerator of any of them.
 		self.findMacros(values)
 		_ = self.expandItems(expanded, values: values)
-		if request.only.isEmpty() then self.findUnwritten()
 	end 'find'
 
 	// expandItems asks for what each item from first on names, the enumerators of an enum among them, and gives the number of items
@@ -79,10 +82,16 @@ type Writer
 		end 'shape' otherwise (left) 'left'
 			reach.backTo(ReachMark.make(0, typedefs: 0))
 			match left 'why'
-				because(why) then self.leaveOut(table.itemAt(shapes.d.functions, at: id).name.clone(), why: why.clone())
+				because(why) then self.leaveFunction(id, why: why.clone())
 			end 'why'
 		end 'left'
 	end 'findFunction'
+
+	function leaveFunction(mutates self, id Count, why String)
+		let f = table.itemAt(shapes.d.functions, at: id).clone()
+		self.leaveOut(f.name.clone(), why: why.clone())
+		file.leftFunctions.push(LeftFunction.make(f.symbol.clone(), name: cheader.shownName(f.name), why: why.clone()))
+	end 'leaveFunction'
 
 	function leaveOut(mutates self, name String, consumes why String)
 		file.leftOuts.push(ForeignNote.of(cheader.shownName(name), text: why))
@@ -100,6 +109,7 @@ type Writer
 				reach.keep()
 			end 'constant' otherwise (left) 'left'
 				reach.backTo(ReachMark.make(0, typedefs: 0))
+				leftMacros.push(at)
 				match left 'why'
 					because(why) then self.leaveOut(macro.name, why: why.clone())
 				end 'why'
@@ -157,6 +167,20 @@ type Writer
 	// nameItems puts the items in the order of the file and gives each its name there. It is false where C has the name of the
 	// foreign type.
 	function nameItems(mutates self, bare ast.Project) returns bool
+		for item in reach.items 'own'
+			if item.name == request.typeName then return false
+		end 'own'
+		var scope = self.giveNames(bare, taken: [request.typeName.clone()])
+		let takes = function(place syntax.NamedPlace, name String) gives takesTopName(bare, place: place, name: name)
+		let first = request.typeName.sliceBytes(0, endPos: 1).clone().toLower()
+		let constant = "{first}{request.typeName.sliceBytes(1, endPos: request.typeName.byteLength())}Library"
+		libraryName = table.itemAt(scope.give([WantedName.made(constant, place: syntax.NamedPlace.constant)], takes: takes), at: 0).clone()
+		return true
+	end 'nameItems'
+
+	// giveNames puts the items in the order of the file and gives each its name there, none of them one of taken. It returns the
+	// scope of those names.
+	function giveNames(mutates self, bare ast.Project, taken ast.StringList) returns ScopeNames
 		var places = cheader.CPlaces.create(0)
 		for item in reach.items 'places'
 			places.push(item.place)
@@ -168,15 +192,16 @@ type Writer
 			end 'items'
 		end 'groups'
 		var scope = ScopeNames.new()
-		scope.take(request.typeName)
+		for name in taken 'taken'
+			scope.take(name)
+		end 'taken'
 		let takes = function(place syntax.NamedPlace, name String) gives takesTopName(bare, place: place, name: name)
 		var ofC = WantedNames.create(0)
 		var named = ItemOrder.create(0)
 		for at in order 'own'
 			let item = table.itemAt(reach.items, at: at)
 			if item.name.isEmpty() then continue 'own'
-			if item.name == request.typeName then return false
-			ofC.push(WantedName.ofC(item.name, fallback: "unnamed", place: item.key.kind.place()))
+			ofC.push(WantedName.ofC(item.name, fallback: unnamedText, place: item.key.kind.place()))
 			named.push(at)
 		end 'own'
 		for (i, name) in scope.give(ofC, takes: takes).enumerated() 'given'
@@ -188,11 +213,8 @@ type Writer
 			let wanted = [WantedName.made(shapes.madeText(item.made), place: item.key.kind.place())]
 			shapes.name(item.key, written: table.itemAt(scope.give(wanted, takes: takes), at: 0))
 		end 'made'
-		let first = request.typeName.sliceBytes(0, endPos: 1).clone().toLower()
-		let constant = "{first}{request.typeName.sliceBytes(1, endPos: request.typeName.byteLength())}Library"
-		libraryName = table.itemAt(scope.give([WantedName.made(constant, place: syntax.NamedPlace.constant)], takes: takes), at: 0).clone()
-		return true
-	end 'nameItems'
+		return scope
+	end 'giveNames'
 
 	// write makes the text and the notes, with every name given.
 	function write(mutates self)

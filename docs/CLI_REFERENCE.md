@@ -739,9 +739,10 @@ behind it that it or one of them re-exports or needs. A function has its `name`,
 | `notChecked` | the `library` that was not read |
 
 **The exit code** is 0 when every declared library was read, every function found and, with `--header=`, every compared
-function agrees. It is 1 for a function that is missing, not found or not checked, that differs, is not decided or is in no
-given header; a declared library that was not read; a `--library=` file that is not read or fits no library asked for, or two
-that answer for one library; a header that is not there, cannot be read to its end or declares nothing the program uses;
+function, constant and enum type agrees. It is 1 for a function that is missing, not found or not checked, that differs, is
+not decided or is in no given header; a constant or an enum type that differs or is not decided; a declared library that was
+not read; a `--library=` file that is not read or fits no library asked for, or two that answer for one library; a header
+that is not there, cannot be read to its end or declares nothing that is compared;
 `--include=` or `--safeffi-define=` without `--header=`; an error of the program; and a program with no foreign type.
 
 #### Comparing with C Headers
@@ -839,16 +840,37 @@ answer: a swap could hide there.
 them, what a `void *` points at, whether a text ends in a zero, whether a pointer may be null, who frees it or how long C keeps
 it, and whether the library was built from this header.
 
+**Constants** are compared too. A top-level `let` or `typealias` in a directory that declares a foreign type is compared where
+its name is one that [`maxon safeffi generate`](#writing-foreign-declarations) gives a constant or a C enum of the headers: a
+macro or an enum constant of the given headers and of those beside or below them that are not the C library's, and the
+constants of an enum that their functions name. A constant under another name is the program's own, and so is one of a
+directory that declares no foreign type: neither is compared. A macro with parameters is no constant, and where two headers
+define one name the later definition is the one that C has.
+
+| Here | Agrees where |
+|---|---|
+| a number or a `bool` | C's number is the same, whatever type either is written with. A negative number of C is not the unsigned number of its bits |
+| a float | the bits are the same, a `float` of C and a `CFloat` each rounded to the nearest `float` |
+| a `String` | the bytes are the same |
+| a number `typealias` with an enum's name | it holds every number of C's enum type, of either sign where the header leaves that open |
+
+A `Character` is no number of C's, whose `'a'` is 97. A constant differs by a line like a function's,
+`window.maxon:1:1: 'LIMIT' differs from total.h:1: it is 7 here and 9 there`, and is not decided where the reader has no
+value for the macro or does not decide its enum, or where the value here is not known before the program runs.
+
 A foreign type of which no function is in the given headers is another library's: it gets the line `not compared: no given
-header declares any function of <type>`, and is no failure. A given header that declares nothing the program uses is named
-and fails. After the findings, a summary counts the compared functions by their answer.
+header declares any function of <type>`, and is no failure. A given header that declares nothing that is compared is named
+and fails. After the findings, a summary counts the compared functions by their answer, and then the compared constants and
+enum types, as `272 agree; 504 constants agree`: a summary with no count of constants compared none.
 
 With `--header=`, `--json` adds, for each type, `compared`; for each function of a compared type, `headerStatus`
 (`agrees`, `differs`, `notDecided` or `inNoHeader`), the `header` and `headerLine` of C's declaration, `differences`,
 `undecided`, `conditions`, `notes` and `absent`, each a list of findings, and `parameters`, the `name` here and `cName` there
 of each; and a top-level `headers` object with the `compiler`, the `macros` of `--safeffi-define=`, the `cLibrary` (its `name`,
 the `directories` that hold it, none for Maxon's own, and the libraries that those were `measured` on; absent where the reading ended before it was chosen), the `files` read, and `unused` headers and
-`summary`, or the `refusal` (`file`, `line`, `col`, `message`) of a header that could not be read. A finding has a `text`, and
+`summary`, or the `refusal` (`file`, `line`, `col`, `message`) of a header that could not be read. `headers` holds
+`constants` too, each with its `name`, `file`, `line`, `col`, `kind` (`constant` or `enumType`), `headerStatus` (`agrees`,
+`differs` or `notDecided`), `header`, `headerLine` and, where it does not agree, `differences` or `undecided`. A finding has a `text`, and
 where it has them a `kind` (a condition's: `writesNothing`, `isAddress`, `isNoAddress`, `functionType`, `flexibleTail` or `isText`), a
 `subject` (the record of a note, as `name`, `file`, `line`, `col`), a `parameter`, a `field`, and the `header` and `line` it
 names. Each function that a condition is about has it in its `conditions`; where the text says it under another function,
@@ -985,9 +1007,12 @@ each such place.
 **A file at `--output=` is never rewritten.** The directory that holds it is checked with the header as `safeffi check`
 checks it: its report is printed, or the errors of the program where it does not compile, as with marks that still stand.
 Then each function of the header that the foreign type called `--type=` in that file does not declare is named, those that
-`--only=` gives where it is given, and the command exits 1. No file of tests is written then.
+`--only=` gives where it is given. The functions that no declaration can be written of, as a variadic one, are named apart,
+under each reason. No file is written then. The command exits 0 where the check does and the foreign type declares each
+function that the declarations would, and 1 otherwise.
 
-Exit 0 the files were written, whatever they leave to decide. Exit 1 the file was there, or the command wrote nothing: the
+Exit 0 the files were written, whatever they leave to decide, or the file at `--output=` was there and nothing is to be put
+right. Exit 1 something is, as above, or the command wrote nothing: the
 header is not there or cannot be read to its end, the library is not read or is static, a pattern of `--only=` gives no
 function of the header, `--type=` is no name a type may have, `--output=` is a directory or the header itself, a file of
 tests that `--tests` would write is there, or a file cannot be written; or the command line lacks `--library=`, `--type=` or

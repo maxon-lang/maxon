@@ -17,11 +17,11 @@ function existingCase(name String, output String) returns SafeffiCase
 	return SafeffiCase.staged("{ExistingCaseDirName}-{name}", program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll"], headers: headers)
 end 'existingCase'
 
-// expectReported holds a second run to exit 1, standard output that ends with the lines it adds after what the check printed,
+// expectReported holds a second run to an exit code, standard output that ends with the lines it adds after what the check printed,
 // and no file changed.
-function expectReported(generating SafeffiCase, ran MxCollectedOutput, after String) throws TestFailure
+function expectReported(generating SafeffiCase, ran MxCollectedOutput, exitCode ExitInt, after String) throws TestFailure
 	let stdout = harness.withoutCarriageReturns(ran.stdout)
-	try Expect.isTrue(ran.status.exitCode().holds(1), message: "a second run {ran.status.description()}: {ran.stderr}")
+	try Expect.isTrue(ran.status.exitCode().holds(exitCode), message: "a second run {ran.status.description()}: {ran.stderr}")
 	try Expect.isTrue(stdout.endsWith(after), message: "a second run's standard output does not end with `{after}`: {ran.stdout}")
 	harness.expectTree(generating.treeCase.tree, tree: generating.files, what: "a second run of `maxon safeffi generate`")
 end 'expectReported'
@@ -29,24 +29,58 @@ end 'expectReported'
 test 'safeffi generate over an output that exists prints the check of it, and names each function it does not declare'
 	let generating = existingCase("missing", output: DeclaresOneTotal)
 	let ran = generating.generate("total.h", flags: ExistingFlags)
-	expectReported(generating, ran: ran, after: "\n1 agrees\n{MissingOfEveryRow}")
+	expectReported(generating, ran: ran, exitCode: 1, after: "\n1 agrees\n{MissingOfEveryRow}")
 	try Expect.isTrue(harness.withoutCarriageReturns(ran.stdout).startsWith("total.dll (../total.dll): 1 of 1 function found\n"), message: "a second run did not print the check of the file: {ran.stdout}")
 	generating.discard()
 end 'safeffi generate over an output that exists prints the check of it, and names each function it does not declare'
 
 test 'safeffi generate over an output that declares each function says so'
 	let generating = existingCase("complete", output: DeclaresBothTotals)
-	expectReported(generating, ran: generating.generate("total.h", flags: ExistingFlags), after: "\n2 agree\n`Total` declares each function of total.h\n")
+	expectReported(generating, ran: generating.generate("total.h", flags: ExistingFlags), exitCode: 0, after: "\n2 agree\n`Total` declares each function of total.h\n")
 	var only = ExistingFlags.clone()
 	only.push("--only=*_row")
-	expectReported(generating, ran: generating.generate("total.h", flags: only), after: "\n2 agree\n`Total` declares each function of total.h that --only= gives\n")
+	expectReported(generating, ran: generating.generate("total.h", flags: only), exitCode: 0, after: "\n2 agree\n`Total` declares each function of total.h that --only= gives\n")
 	generating.discard()
 end 'safeffi generate over an output that declares each function says so'
+
+// NoneInTheLibrary is a function that total.dll does not have.
+let NoneInTheLibrary = "int total_of_none(int a);\n"
+
+function leftOutCase(name String, header String, output String) returns SafeffiCase
+	let headers = [harness.TreeFile.make("total.h", content: header), harness.TreeFile.make("decls.maxon", content: output)]
+	return SafeffiCase.staged("{ExistingCaseDirName}-{name}", program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll"], headers: headers)
+end 'leftOutCase'
+
+test 'safeffi generate over an output that declares each function that can be declared names apart those that cannot, and exits 0'
+	let header = "int total(int a, int b);\nint total_of_every_row(int a, ...);\n{NoneInTheLibrary}"
+	let generating = leftOutCase("left-out", header: header, output: DeclaresOneTotal)
+	let ran = generating.generate("total.h", flags: ExistingFlags)
+	let after = "\n1 agrees\n`Total` declares each function of total.h but those that cannot be declared:\n- is variadic\n    total_of_every_row\n- is not in total.dll\n    total_of_none\n"
+	expectReported(generating, ran: ran, exitCode: 0, after: after)
+	generating.discard()
+end 'safeffi generate over an output that declares each function that can be declared names apart those that cannot, and exits 0'
+
+test 'safeffi generate over an output that lacks a function exits 1 and names apart those that cannot be declared'
+	let generating = leftOutCase("left-out-and-missing", header: "{ExistingHeader}{NoneInTheLibrary}", output: DeclaresOneTotal)
+	let ran = generating.generate("total.h", flags: ExistingFlags)
+	let after = "\n1 agrees\n{MissingOfEveryRow}and these cannot be declared:\n- is not in total.dll\n    total_of_none\n"
+	expectReported(generating, ran: ran, exitCode: 1, after: after)
+	generating.discard()
+end 'safeffi generate over an output that lacks a function exits 1 and names apart those that cannot be declared'
+
+test 'safeffi generate over an output that declares each function and differs from the header exits 1'
+	let headers = [harness.TreeFile.make("total.h", content: "#define LIMIT 9\nint total(int a, int b);\nint total_of_every_row(long long a);\n"), harness.TreeFile.make("decls.maxon", content: "let LIMIT = 7 as CInt\n\n{DeclaresBothTotals}")]
+	let generating = SafeffiCase.staged("{ExistingCaseDirName}-differs", program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll"], headers: headers)
+	let ran = generating.generate("total.h", flags: ExistingFlags)
+	expectReported(generating, ran: ran, exitCode: 1, after: "\n1 agrees; 1 differs; 1 constant differs\n`Total` declares each function of total.h\n")
+	try Expect.isTrue(ran.stdout.contains("'LIMIT' differs from total.h:1: it is 7 here and 9 there"), message: "a second run did not name the constant that differs: {ran.stdout}")
+	generating.discard()
+end 'safeffi generate over an output that declares each function and differs from the header exits 1'
 
 test 'safeffi generate over an output with a mark prints the errors of its compile, and still names what it does not declare'
 	let generating = existingCase("marked", output: MarkedTotal)
 	let ran = generating.generate("total.h", flags: ExistingFlags)
-	expectReported(generating, ran: ran, after: MissingOfEveryRow)
+	expectReported(generating, ran: ran, exitCode: 1, after: MissingOfEveryRow)
 	try Expect.isTrue(ran.stderr.contains("DecidePointer"), message: "a second run did not print the error of the mark: {ran.stderr}")
 	generating.discard()
 end 'safeffi generate over an output with a mark prints the errors of its compile, and still names what it does not declare'
@@ -87,7 +121,7 @@ end 'safeffi check of declarations with no main reports them, as a file and as a
 test 'safeffi generate over declarations with no main reports what agrees and what is not declared'
 	let generating = declarationsCase("alone", declarations: DeclaresOneTotal)
 	let ran = generating.generate("total.h", flags: ExistingFlags)
-	expectReported(generating, ran: ran, after: "\n1 agrees\n{MissingOfEveryRow}")
+	expectReported(generating, ran: ran, exitCode: 1, after: "\n1 agrees\n{MissingOfEveryRow}")
 	try Expect.equal(harness.withoutCarriageReturns(ran.stderr), expected: "", message: "a second run over declarations alone wrote on standard error")
 	generating.discard()
 end 'safeffi generate over declarations with no main reports what agrees and what is not declared'
@@ -97,7 +131,7 @@ test 'safeffi generate takes --define= into the check of an output that exists'
 	var flags = ExistingFlags.clone()
 	flags.push("--define=totalLibrary=total.dll")
 	let ran = generating.generate("total.h", flags: flags)
-	expectReported(generating, ran: ran, after: "\n1 agrees\n{MissingOfEveryRow}")
+	expectReported(generating, ran: ran, exitCode: 1, after: "\n1 agrees\n{MissingOfEveryRow}")
 	try Expect.isTrue(harness.withoutCarriageReturns(ran.stdout).startsWith("total.dll (../total.dll): 1 of 1 function found\n"), message: "the check did not read the library that --define= names: {ran.stdout}{ran.stderr}")
 	generating.discard()
 end 'safeffi generate takes --define= into the check of an output that exists'

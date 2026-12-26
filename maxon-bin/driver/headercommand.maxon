@@ -236,8 +236,9 @@ function headerSettings(request HeaderRequest, cTarget cheader.CTarget) returns 
 	return settings
 end 'headerSettings'
 
-// headerReport reads the headers of request for target and compares the foreign functions of types, which p declares, with them.
-function headerReport(p ast.Project, types ast.TypeIDList, request HeaderRequest, target ast.Target) returns HeaderReport
+// headerReport reads the headers of request for target and compares the foreign functions of types, which p declares, and the
+// constants beside them with them. path is that of a file that declares one of the types.
+function headerReport(p ast.Project, types ast.TypeIDList, request HeaderRequest, target ast.Target, options Options, path String) returns HeaderReport
 	if request.headers.isEmpty() then return HeaderReport.notAsked(target.clone())
 	var files = StringArray.create(0)
 	var headers = ast.StringList.create(0)
@@ -249,14 +250,15 @@ function headerReport(p ast.Project, types ast.TypeIDList, request HeaderRequest
 		end 'named'
 	end 'headers'
 	if not errors.isEmpty() then return HeaderReport.make(target.clone(), defines: request.defines.clone(), files: files, reading: HeaderReading.unfound(errors))
-	let declarations = cheader.readDeclarations(headerSettings(request, cTarget: cheader.cTargetOf(target)), headers: headers, files: DiskHeaders.make())
+	let listing = cheader.readWithMacros(headerSettings(request, cTarget: cheader.cTargetOf(target)), headers: headers, files: DiskHeaders.make())
+	let library = listing.declarations.library()
 	var reading as HeaderReading
-	match declarations.refusal 'refusal'
+	match listing.declarations.refusal 'refusal'
 		some(refusal) then reading = HeaderReading.unread(refusal.clone())
-		none then reading = HeaderReading.compared(headerAnswers(p, types: types, declarations: declarations, headers: files))
+		none then reading = HeaderReading.compared(headerAnswers(p, types: types, listing: listing, headers: files, bare: bareProgramAt(options, path: path)))
 	end 'refusal'
 	var report = HeaderReport.make(target.clone(), defines: request.defines.clone(), files: files, reading: reading)
-	report.library = declarations.library()
+	report.library = library
 	return report
 end 'headerReport'
 
@@ -272,8 +274,8 @@ function pushHeader(mutates headers ast.StringList, mutates files StringArray, p
 	files.push(path.clone())
 end 'pushHeader'
 
-// answerLines are a line for each finding, for each type that is not compared and for each header that declares nothing the
-// program uses.
+// answerLines are a line for each finding, those of the functions before those of the constants, for each type that is not compared
+// and for each header that declares nothing the program uses.
 function answerLines(answers HeaderAnswers) returns String
 	var lines = StringArray.create(0)
 	for held in answers.types 'types'
@@ -284,6 +286,11 @@ function answerLines(answers HeaderAnswers) returns String
 			end 'findings'
 		end 'functions'
 	end 'types'
+	for held in answers.constants 'constants'
+		for finding in held.answer.findings 'findings'
+			lines.push(findingLine(finding, function_: held.answer.declared))
+		end 'findings'
+	end 'constants'
 	for header in answers.unusedHeaders 'headers'
 		lines.push("{header} declares nothing that the program uses\n")
 	end 'headers'
@@ -294,7 +301,8 @@ function findingLine(finding HeaderFinding, function_ PlacedName) returns String
 	return "{placePrefix(finding.subjectOr(function_).at)}{finding.sentence(function_)}\n"
 end 'findingLine'
 
-// headerSummary counts the compared functions by their answer.
+// headerSummary counts the compared functions, then the constants and then the enum types by their answer. A count of constants
+// says that those many were compared, and no others.
 function headerSummary(answers HeaderAnswers) returns String
 	var counts = StringArray.create(0)
 	let agreeing = answers.count(HeaderStatus.agrees)
@@ -310,9 +318,24 @@ function headerSummary(answers HeaderAnswers) returns String
 	if undecided > 0 then counts.push("{undecided} not decided")
 	let absent = answers.count(HeaderStatus.inNoHeader)
 	if absent > 0 then counts.push("{absent} in no given header")
-	if counts.isEmpty() then return "no function is compared with the headers"
+	if counts.isEmpty() then counts.push("no function is compared with the headers")
+	addConstantCounts(counts, answers: answers, kind: ConstantKind.constant, one: "constant", many: "constants")
+	addConstantCounts(counts, answers: answers, kind: ConstantKind.enumType, one: "enum type", many: "enum types")
 	return counts.joined(separator: "; ")
 end 'headerSummary'
+
+function addConstantCounts(mutates counts StringArray, answers HeaderAnswers, kind ConstantKind, one String, many String)
+	let agreeing = answers.countOf(kind, status: HeaderStatus.agrees)
+	if agreeing > 0 'agreeing'
+		counts.push("{counted(agreeing, one: one, many: many)} {"agrees" if agreeing == 1 else "agree"}")
+	end 'agreeing'
+	let differing = answers.countOf(kind, status: HeaderStatus.differs)
+	if differing > 0 'differing'
+		counts.push("{counted(differing, one: one, many: many)} {"differs" if differing == 1 else "differ"}")
+	end 'differing'
+	let undecided = answers.countOf(kind, status: HeaderStatus.notDecided)
+	if undecided > 0 then counts.push("{counted(undecided, one: one, many: many)} not decided")
+end 'addConstantCounts'
 
 // addHeaderAnswer adds what the headers say of one function to its object.
 function addHeaderAnswer(mutates fields JsonFields, mutates doc JsonDoc, answer HeaderAnswer)
@@ -417,6 +440,16 @@ end 'addTexts'
 
 function addComparedReading(mutates fields JsonFields, mutates doc JsonDoc, answers HeaderAnswers)
 	addTexts(fields, doc: doc, key: "unused", texts: answers.unusedHeaders)
+	var constants = JsonNodeIdArray.create(0)
+	for held in answers.constants 'constants'
+		var member = JsonFields.new()
+		member.text(doc, key: "name", value: held.answer.declared.name)
+		addPlace(member, doc: doc, at: held.answer.declared.at)
+		member.text(doc, key: "kind", value: held.kind.name)
+		addHeaderAnswer(member, doc: doc, answer: held.answer)
+		constants.push(member.object(doc))
+	end 'constants'
+	fields.array(doc, key: "constants", items: constants)
 	fields.text(doc, key: "summary", value: headerSummary(answers))
 end 'addComparedReading'
 

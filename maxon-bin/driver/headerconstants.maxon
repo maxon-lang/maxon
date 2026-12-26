@@ -1,0 +1,277 @@
+// What `maxon safeffi check --header=` says of the program's constants: each top-level `let` and `typealias` of a directory that
+// declares one of the foreign types, where declarations written of the headers would have a constant or an enum by its name. A name
+// that no header constant has is the program's own.
+
+enum ConstantKind
+	constant
+	enumType
+end 'ConstantKind'
+
+// ConstantAnswer is what the headers say of one of them, which C has at place.
+type ConstantAnswer
+	var kind as ConstantKind
+	var answer as HeaderAnswer
+	var place as cheader.Place
+
+	static function make(kind ConstantKind, consumes answer HeaderAnswer, place cheader.Place) returns ConstantAnswer
+		return ConstantAnswer{kind: kind, answer: answer, place: place}
+	end 'make'
+end 'ConstantAnswer'
+
+typealias ConstantAnswers = Array with ConstantAnswer
+
+// ProgramName is a top-level declaration of the program that a constant or an enum of C may have the name of.
+type ProgramName
+	var name as String
+	var node as ast.NodeID
+	var kind as ConstantKind
+
+	static function make(consumes name String, node ast.NodeID, kind ConstantKind) returns ProgramName
+		return ProgramName{name: name, node: node, kind: kind}
+	end 'make'
+end 'ProgramName'
+
+// ProgramValue is the value of a constant of the program.
+union ProgramValue
+	number(value ast.I128)
+	boolean(value bool)
+	floating(bits Count)
+	text(bytes String)
+	character(text String)
+	// unknown is a value that the check does not know before the program runs.
+	unknown
+
+	function shown() returns String
+		return match self 'value'
+			number(value) gives value.toString()
+			boolean(value) gives "{value}"
+			floating(bits) gives ast.floatText(bits)
+			text(bytes) gives "{bytes:q}"
+			character(text) gives "'{text}'"
+			unknown gives panic("driver: a value that is not known is shown")
+		end 'value'
+	end 'shown'
+end 'ProgramValue'
+
+union ConstantVerdict
+	agrees
+	differs(text String)
+	undecided(why String)
+end 'ConstantVerdict'
+
+typealias ConstantPlaces = table.StringMap with Count
+
+function constantAnswers(p ast.Project, types ast.TypeIDList, constants safeffigen.HeaderConstants, d cheader.HeaderDeclarations) returns ConstantAnswers
+	var named = ConstantPlaces.new()
+	for (i, constant) in constants.enumerated() 'constants'
+		named.insert(constant.name.clone(), value: i as Count)
+	end 'constants'
+	let ms = ast.ModuleState.ofProject()
+	var answers = ConstantAnswers.create(0)
+	for module in declaringModules(p, ms: ms, types: types) 'modules'
+		let m = ast.modIndex(module)
+		for (i, declaration) in p.moduleAt(m).decls.enumerated() 'declarations'
+			let found = programName(declaration)
+			if not found.isSome() then continue 'declarations'
+			let declared = found.unwrap()
+			if not named.has(declared.name) then continue 'declarations'
+			let there = table.itemAt(constants, at: named.getOr(declared.name, fallback: 0))
+			if there.isType != (declared.kind == ConstantKind.enumType) then continue 'declarations'
+			let ref = ast.DeclRef.make(module, ordinal: try i as ast.DeclOrdinal otherwise panic("a declaration past its range"))
+			var verdict as ConstantVerdict
+			if there.isType 'type'
+				verdict = enumVerdict(p, ms: ms, ref: ref, there: there.value)
+			end 'type' else 'value'
+				verdict = valueVerdict(programValue(p, ms: ms, ref: ref), there: there.value)
+			end 'value'
+			let placed = PlacedName.make(declared.name.clone(), at: declaredAt(p, m: m, node: declared.node))
+			answers.push(ConstantAnswer.make(declared.kind, answer: constantAnswer(placed, at: d.positionOf(there.place), verdict: verdict), place: there.place))
+		end 'declarations'
+	end 'modules'
+	return answers
+end 'constantAnswers'
+
+function programName(declaration ast.Decl) returns Option with ProgramName
+	return match declaration 'declaration'
+		constDecl(c) gives Option.some(ProgramName.make(c.name.clone(), node: c.id, kind: ConstantKind.constant))
+		aliasDecl(a) gives Option.some(ProgramName.make(a.name.clone(), node: a.id, kind: ConstantKind.enumType))
+		funcDecl or
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		interfaceDecl or
+		extensionDecl gives Option.none
+	end 'declaration'
+end 'programName'
+
+typealias DeclaringModules = Array with diag.ModuleID
+
+// declaringModules are the modules that declare one of the types, each once.
+function declaringModules(p ast.Project, ms ast.ModuleState, types ast.TypeIDList) returns DeclaringModules
+	var modules = DeclaringModules.create(0)
+	for t in types 'types'
+		let module = ast.originDecl(p, ms: ms, t: t).unwrap().module
+		if not modules.contains(module) then modules.push(module)
+	end 'types'
+	return modules
+end 'declaringModules'
+
+function programValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ProgramValue
+	let value = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise panic("driver: a constant of a checked program with no value")
+	let number = oneNumber(value.number)
+	if number.isSome() then return ProgramValue.number(number.unwrap())
+	// A bool has no number, and only a literal's value is known.
+	if ast.typeKind(ms.types, reads: p.types, t: value.ty) == ast.TypeKind.primBool 'bool'
+		let node = ast.constantValueNode(p, ref: ref)
+		if p.moduleAt(ast.modIndex(ref.module)).tree.kindOf(node) != ast.NodeKind.boolLit 'computed'
+			return ProgramValue.unknown
+		end 'computed'
+		return ProgramValue.boolean(ast.boolLitValue(p.moduleAt(ast.modIndex(ref.module)).tree, id: node))
+	end 'bool'
+	if ast.isFloatType(ms.types, reads: p.types, t: value.ty) 'float'
+		var bits = writtenFloat(p.moduleAt(ast.modIndex(ref.module)).tree, e: ast.constantValueNode(p, ref: ref))
+		if value.hasFolded then bits = Option.some(value.folded.value.lo)
+		if not bits.isSome() then return ProgramValue.unknown
+		return ProgramValue.floating(crossingBits(p, ms: ms, t: value.ty, bits: bits.unwrap()))
+	end 'float'
+	if not value.hasFolded then return ProgramValue.unknown
+	return match value.folded.kind 'folded'
+		integer gives ProgramValue.number(value.folded.value.clone())
+		string gives ProgramValue.text(value.folded.text.clone())
+		character gives ProgramValue.character(value.folded.text.clone())
+		float or
+		value gives ProgramValue.unknown
+	end 'folded'
+end 'programValue'
+
+// writtenFloat is the float that a literal writes under casts and signs, which is how the declarations written of a header hold
+// one, or none for any other expression.
+function writtenFloat(tree ast.Tree, e ast.NodeID) returns Option with Count
+	let kind = tree.kindOf(e)
+	if kind == ast.NodeKind.floatLit then return Option.some(ast.floatLitBits(tree, id: e))
+	if kind == ast.NodeKind.castExpr then return writtenFloat(tree, e: ast.castExprE(tree, id: e))
+	if kind != ast.NodeKind.unaryExpr or ast.unaryExprOp(tree, id: e) != "-" then return Option.none
+	let negated = writtenFloat(tree, e: ast.unaryExprE(tree, id: e))
+	if not negated.isSome() then return Option.none
+	return Option.some(ast.floatNegate(negated.unwrap()))
+end 'writtenFloat'
+
+// oneNumber is the integer that the check knows a constant to be, or none where it knows a range or nothing.
+function oneNumber(number ast.ConstNumber) returns Option with ast.I128
+	return match number 'number'
+		between(low, high) gives Option.some(low.clone()) if low.eq(high) else Option.none
+		noNumber or
+		rawsRefused gives Option.none
+	end 'number'
+end 'oneNumber'
+
+// crossingBits are the bits of a float constant as C gets it, which a `CFloat` rounds.
+function crossingBits(p ast.Project, ms ast.ModuleState, t ast.TypeID, bits Count) returns Count
+	let scalar = ast.foreignScalarName(p, ms: ms, t: t)
+	if scalar.isSome() and scalar.unwrap() == ast.ForeignScalar.CFloat.name then return ast.floatSingleNearest(bits)
+	return bits
+end 'crossingBits'
+
+// valueVerdict is whether a constant of the program has the value that C has by its name, whatever the types of the two.
+function valueVerdict(here ProgramValue, there safeffigen.HeaderValue) returns ConstantVerdict
+	match there 'there'
+		unread(why) then return ConstantVerdict.undecided(why.clone())
+		number or
+		floating or
+		text or
+		enumType then break
+	end 'there'
+	match here 'known'
+		unknown then return ConstantVerdict.undecided("its value is not known before the program runs")
+		number or
+		boolean or
+		floating or
+		text or
+		character then break
+	end 'known'
+	if isSameValue(here, there: there) then return ConstantVerdict.agrees
+	return ConstantVerdict.differs("it is {here.shown()} here and {shownThere(there)} there")
+end 'valueVerdict'
+
+function isSameValue(here ProgramValue, there safeffigen.HeaderValue) returns bool
+	return match there 'there'
+		number(value) gives match here 'here'
+			number(held) gives held.eq(value)
+			boolean(held) gives value.eq(ast.I128.one() if held else ast.I128.zero())
+			floating or
+			text or
+			character or
+			unknown gives false
+		end 'here'
+		floating(bits) gives match here 'here'
+			floating(held) gives held == bits
+			number or
+			boolean or
+			text or
+			character or
+			unknown gives false
+		end 'here'
+		text(bytes) gives match here 'here'
+			text(held) gives held == bytes
+			number or
+			boolean or
+			floating or
+			character or
+			unknown gives false
+		end 'here'
+		enumType or
+		unread gives panic("driver: what C has is no value of a constant")
+	end 'there'
+end 'isSameValue'
+
+function shownThere(there safeffigen.HeaderValue) returns String
+	return match there 'there'
+		number(value) gives value.toString()
+		floating(bits) gives ast.floatText(bits)
+		text(bytes) gives "{bytes:q}"
+		enumType or
+		unread gives panic("driver: what C has is no value of a constant")
+	end 'there'
+end 'shownThere'
+
+// enumVerdict is whether the number type of the program holds every value that C's enum may give.
+function enumVerdict(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, there safeffigen.HeaderValue) returns ConstantVerdict
+	return match there 'there'
+		unread(why) gives ConstantVerdict.undecided(why.clone())
+		enumType(range, otherSign) gives rangeVerdict(p, ms: ms, ref: ref, range: range, otherSign: otherSign)
+		number or
+		floating or
+		text gives panic("driver: a constant of C is compared as an enum")
+	end 'there'
+end 'enumVerdict'
+
+function rangeVerdict(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, range ast.IntBounds, otherSign Option with ast.IntBounds) returns ConstantVerdict
+	let t = ast.declType(p, ms: ms, ref: ref).unwrap()
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.intRange 'other'
+		return ConstantVerdict.differs("it is no integer type here, and an enum there")
+	end 'other'
+	var reads = ast.TargetReads.none()
+	let here = ast.rangeOf(ast.typeEntry(ms.types, reads: p.types, t: t), targetReads: reads)
+	if holdsAll(here, values: range) then return ConstantVerdict.agrees
+	if otherSign.isSome() and holdsAll(here, values: otherSign.clone().unwrap()) then return ConstantVerdict.agrees
+	return ConstantVerdict.differs("it holds {here.lo.toString()} to {here.hi.toString()} here, and C's enum holds each number from {range.lo.toString()} to {range.hi.toString()}")
+end 'rangeVerdict'
+
+function holdsAll(range ast.IntBounds, values ast.IntBounds) returns bool
+	return range.lo.le(values.lo) and range.hi.ge(values.hi)
+end 'holdsAll'
+
+function constantAnswer(consumes declared PlacedName, at cheader.HeaderPosition, verdict ConstantVerdict) returns HeaderAnswer
+	let status = match verdict 'status'
+		agrees gives HeaderStatus.agrees
+		differs gives HeaderStatus.differs
+		undecided gives HeaderStatus.notDecided
+	end 'status'
+	var answer = HeaderAnswer.make(declared, status: status, header: Option.some(at.clone()))
+	match verdict 'finding'
+		agrees then break
+		differs(text) then answer.findings.push(HeaderFinding.make(HeaderFindingKind.difference, text: differenceText(at, text: text), place: Option.some(at.clone())))
+		undecided(why) then answer.findings.push(HeaderFinding.make(HeaderFindingKind.undecided, text: notDecidedText(at, why: why), place: Option.some(at.clone())))
+	end 'finding'
+	return answer
+end 'constantAnswer'
