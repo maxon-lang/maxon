@@ -539,6 +539,38 @@ function firstCallOut(f ir.IrFunction) returns InlineVerdict
 	panic("opt: {ir.panicName(f)} calls no code of the program on its hot path")
 end 'firstCallOut'
 
+// InstrShape is what an instruction is to the size of a function (measure).
+enum InstrShape
+	// ownFrame means the frame of the function it is in: the depth of the stack its calls take, or its frame record, read by
+	// the function itself or handed by rt.onWorkerStack to the function that it runs, which a copy would make its caller's.
+	ownFrame
+	// free adds nothing to a copy: a parameter's read, which becomes the call's argument, a counter (ir.isCounter), or what
+	// makes an array its own (ir.makesOwned), which the push after it does where it has no room.
+	free
+	// callsProgram calls code of the program, which a copy would call from each caller, an allocation among it: a factory is
+	// copied only where its caller makes slots of its box (unboxesResult).
+	callsProgram
+	// plain is any other: a call of the runtime stays one call in the copy, as it was one in the leaf, and so does the drop
+	// or the copy of a value.
+	plain
+end 'InstrShape'
+
+// shapeOf is the shape of an instruction.
+function shapeOf(x ir.Instr) returns InstrShape
+	let effects = ir.opEffects(x.op)
+	if (effects and ir.effectCalls) != 0 'calls'
+		if x.op == ir.Opcode.opCallRuntime 'runtime'
+			return InstrShape.ownFrame if ir.callRuntimeSymbol(x) == ir.Rt.rtOnWorkerStack else InstrShape.plain
+		end 'runtime'
+		if ir.makesOwned(x) then return InstrShape.free
+		if x.op == ir.Opcode.opDrop or x.op == ir.Opcode.opDropAt or x.op == ir.Opcode.opCopy then return InstrShape.plain
+		return InstrShape.callsProgram
+	end 'calls'
+	if x.op == ir.Opcode.opCalleeStackDepth or x.op == ir.Opcode.opFramePointer then return InstrShape.ownFrame
+	if x.op == ir.Opcode.opLoadParam or ir.addsToCounter(effects) then return InstrShape.free
+	return InstrShape.plain
+end 'shapeOf'
+
 // measure sets hot and cold to the size of f's hot path and of its cold blocks, each block's instructions and terminator as
 // instrOps counts them, and calls to whether it has a call of code of the program on the hot path; it gives false where f has
 // a shape no copy may have or is bigger than a body.
@@ -552,10 +584,10 @@ function measure(f ir.IrFunction, sets hot Count, sets cold Count, sets calls bo
 		let inCold = isColdBlock(f, b: b)
 		var ops = 1 as Count
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-			let x = f.instrAt(k)
-			if meansOwnFrame(x) then return false
-			if not inCold and callsOut(x) then calls = true
-			ops = sum(ops, b: instrOps(x, inCold: inCold))
+			let shape = shapeOf(f.instrAt(k))
+			if shape == InstrShape.ownFrame then return false
+			if not inCold and shape == InstrShape.callsProgram then calls = true
+			ops = sum(ops, b: instrOps(shape, inCold: inCold))
 		end 'instrs'
 		if inCold 'cold'
 			cold = sum(cold, b: ops)
@@ -586,20 +618,11 @@ function lendsBuffer(f ir.IrFunction) returns bool
 	return false
 end 'lendsBuffer'
 
-// meansOwnFrame is whether an instruction's meaning is the frame of the function it is in: the depth of the stack its calls
-// take, or its frame record, read by the function itself or handed by rt.onWorkerStack to the function that it runs, which a
-// copy would make its caller's.
-function meansOwnFrame(x ir.Instr) returns bool
-	if x.op == ir.Opcode.opCallRuntime then return ir.callRuntimeSymbol(x) == ir.Rt.rtOnWorkerStack
-	return x.op == ir.Opcode.opCalleeStackDepth or x.op == ir.Opcode.opFramePointer
-end 'meansOwnFrame'
-
-// instrOps is what an instruction adds to the size of its block, cold where inCold says so: nothing for a parameter's read,
-// which becomes the call's argument, for a counter (ir.isCounter), or for what makes an array its own (ir.makesOwned), which the
-// push after it does where it has no room; 1 for any other, and callOps more for a call of code of the program on the hot path.
-function instrOps(x ir.Instr, inCold bool) returns Count
-	if x.op == ir.Opcode.opLoadParam or ir.isCounter(x) or ir.makesOwned(x) then return 0
-	if not inCold and callsOut(x) then return table.successor(callOps)
+// instrOps is what an instruction of a shape adds to the size of its block, cold where inCold says so: nothing for a free
+// one, 1 for any other, and callOps more for a call of code of the program on the hot path.
+function instrOps(shape InstrShape, inCold bool) returns Count
+	if shape == InstrShape.free then return 0
+	if not inCold and shape == InstrShape.callsProgram then return table.successor(callOps)
 	return 1
 end 'instrOps'
 
@@ -661,13 +684,9 @@ function isEmptyBody(f ir.IrFunction) returns bool
 	return true
 end 'isEmptyBody'
 
-// callsOut is whether an instruction calls code of the program, which a copy would call from each caller: a call of the
-// runtime stays one call in the copy, as it was one in the leaf, and so does the drop or the copy of a value. An
-// allocation does not: a factory is copied only where its caller makes slots of its box (unboxesResult).
+// callsOut is whether an instruction calls code of the program (InstrShape.callsProgram).
 function callsOut(x ir.Instr) returns bool
-	if (ir.opEffects(x.op) and ir.effectCalls) == 0 then return false
-	if x.op == ir.Opcode.opDrop or x.op == ir.Opcode.opDropAt or x.op == ir.Opcode.opCopy or ir.makesOwned(x) then return false
-	return x.op != ir.Opcode.opCallRuntime
+	return shapeOf(x) == InstrShape.callsProgram
 end 'callsOut'
 
 // callsNoCode is whether an instruction calls no code of the program, an allocation aside (findPlanFacts lets one pass).
@@ -1386,8 +1405,9 @@ function prunedWalk(mutates plan InlinePlan, callee ir.IrFunction) returns Count
 				let outcome = truth(ir.evalCmp(ir.cmpOp(callee.instrAt(k)), a: plan.valueAt(ir.regIndex(ir.cmpLeft(callee.instrAt(k)))), b: plan.valueAt(ir.regIndex(ir.cmpRight(callee.instrAt(k)))), unsigned: ir.cmpUnsigned(callee.instrAt(k))))
 				plan.walked.learn(ir.regIndex(callee.instrAt(k).dst), value: outcome)
 			end 'decided'
-			if not inCold and callsOut(callee.instrAt(k)) then plan.prunedCalls = true
-			ops = sum(ops, b: instrOps(callee.instrAt(k), inCold: inCold))
+			let shape = shapeOf(callee.instrAt(k))
+			if not inCold and shape == InstrShape.callsProgram then plan.prunedCalls = true
+			ops = sum(ops, b: instrOps(shape, inCold: inCold))
 			let fail = ir.failTarget(callee.instrAt(k))
 			if fail != ir.noBlock then reachBlock(plan, b: ir.blockIndex(fail))
 		end 'instrs'

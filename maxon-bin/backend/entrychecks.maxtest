@@ -947,14 +947,46 @@ function chanceCaller(arch ast.TargetArch) returns MirFunction
 	return fn
 end 'chanceCaller'
 
+// passingCaller is chanceCaller's counterpart for what passes a block: a check ahead of a counter passes none, being no
+// branch that ends its block, and a return passes every block laid out after it.
+function passingCaller(arch ast.TargetArch) returns MirFunction
+	var fn = newTestMir("app::passer", arch: arch)
+	let none = MRegList.create(0)
+	let value = mirConst(fn, value: 3)
+	mirBranchOnZero(fn, value: value, cond: MCond.equal, target: 2)
+	let counted = fn.addSymbol("counter usual", addend: 0)
+	fn.emit(newCounter(counted))
+	mirJump(fn, target: 1, args: none)
+	_ = fn.startBlock()
+	emitCallTo(fn, symbol: "checked past usual")
+	mirJump(fn, target: 2, args: none)
+	_ = fn.startBlock()
+	emitCallTo(fn, symbol: "joined usual")
+	compareAndSplit(fn, target: 3, other: 4)
+	emitCallTo(fn, symbol: "early sometimes")
+	let seven = mirConst(fn, value: 7)
+	// The longer of the two ways out, so that the other is laid out after it.
+	let eight = mirAddImm(fn, left: seven, imm: 1)
+	mirReturn(fn, value: eight)
+	_ = fn.startBlock()
+	emitCallTo(fn, symbol: "returned past sometimes")
+	let nine = mirConst(fn, value: 9)
+	mirReturn(fn, value: nine)
+	fn.endBlock()
+	return fn
+end 'passingCaller'
+
 test 'a unit says how often its calls run for each time that their function does, and a kept unit keeps it'
 	for arch in checkArchs 'archs'
 		var fn = chanceCaller(arch)
 		_ = layoutPlanned(fn)
+		var passing = passingCaller(arch)
+		table.assertEqStr(layoutOrder(layoutPlanned(passing)), expected: "0 1 2 3 4 ", label: "{arch.name}: the blocks of what passes")
 		var u = CodeUnit.new()
 		// Another function before and after, whose calls are its own.
 		writeFunction(u, fn: registerCaller(arch))
 		writeFunction(u, fn: fn)
+		writeFunction(u, fn: passing)
 		writeFunction(u, fn: registerCaller(arch))
 		let kept = keptUnit(u)
 		for (way, unit) in ["a unit made now": u.asm.callRuns.clone(), "a kept unit": kept.asm.callRuns.clone()] 'ways'
