@@ -489,6 +489,9 @@ type FuzzOptions
 	// sanitizes builds the executables of --native with the sanitizer's checks (--sanitize), and fails a program whose
 	// executable reports before its output is compared.
 	var sanitizes as bool
+	// stackMoves is what MAXON_MOVE_STACKS is set to for the executables of the seeds that run with stacks that move
+	// (--move-stacks), 0 for a run that moves none.
+	var stackMoves as Count
 	var lane as FuzzLane
 	// listsRaces has the runs of the scheduler lane go past the races of raw memory and list them (--list-races).
 	var listsRaces as bool
@@ -503,7 +506,7 @@ type FuzzOptions
 	var base as Options
 
 	static function new(consumes base Options) returns FuzzOptions
-		return FuzzOptions{base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, branchedEvery: 1, keep: "", dump: false, native: false, sanitizes: false, lane: FuzzLane.standard, listsRaces: false, record: "", pins: HashPins.forRun()}
+		return FuzzOptions{base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, branchedEvery: 1, keep: "", dump: false, native: false, sanitizes: false, stackMoves: 0, lane: FuzzLane.standard, listsRaces: false, record: "", pins: HashPins.forRun()}
 	end 'new'
 
 	// refusal is why the flags of a run do not go together, or none.
@@ -515,11 +518,36 @@ type FuzzOptions
 		if listsRaces and lane != FuzzLane.scheduler then return Option.some("{commandline.listRacesFlag} applies to {commandline.fuzzSchedulerFlag} alone, whose runs are the machine model's")
 		if sanitizes and lane == FuzzLane.scheduler then return Option.some("{commandline.sanitizeFlag} does not apply to {commandline.fuzzSchedulerFlag}, whose runs are the machine model's, which build no executable: run it without {commandline.sanitizeFlag}")
 		if sanitizes and not native and not lane.runsNatively() then return Option.some("{commandline.sanitizeFlag} builds the executables of {commandline.fuzzNativeFlag}: give it too")
+		if stackMoves > 0 and lane != FuzzLane.concurrent and lane != FuzzLane.stacks then return Option.some("{commandline.moveStacksFlag}<n> applies to {commandline.fuzzConcurrentFlag} and {commandline.fuzzStacksFlag} alone, whose programs grow their stacks")
+		if stackMoves > 0 and lane == FuzzLane.concurrent and not native then return Option.some("{commandline.moveStacksFlag}<n> moves the stacks of the executables of {commandline.fuzzNativeFlag}: give it too")
 		if dump and lane == FuzzLane.services then return Option.some("{commandline.fuzzDumpFlag} does not apply to {commandline.fuzzServicesFlag}, whose send graphs are not written by a seed")
 		if dump and lane == FuzzLane.scheduler then return Option.some("{commandline.fuzzDumpFlag} does not apply to {commandline.fuzzSchedulerFlag}, whose programs are the tests of the runtime, not written by a seed")
 		return Option.none
 	end 'refusal'
+
+	// movesOf is what MAXON_MOVE_STACKS is for the executables of a seed, 0 where its stacks move only to grow: every seed that
+	// movedSeedEvery divides runs with stacks that move, so that its number alone says how it ran.
+	function movesOf(seed Count) returns Count
+		return stackMoves if seed mod movedSeedEvery == 0 else 0
+	end 'movesOf'
 end 'FuzzOptions'
+
+let movedSeedEvery = 4 as Count
+
+// movedStacksAssignments are what the environment of an executable holds for moves of its stacks, nothing where moves is 0.
+function movedStacksAssignments(moves Count) returns StringArray
+	var assignments = StringArray.create(0)
+	if moves > 0 then assignments.push("{ir.moveStacksVariable}={moves}")
+	return assignments
+end 'movedStacksAssignments'
+
+// keptForMoves is options as the build of an executable whose stacks move takes them, which keeps the entry check of every
+// function (--keep-entry-checks).
+function keptForMoves(consumes options Options, moves Count) returns Options
+	var kept = options
+	if moves > 0 then kept.runtimeSwitches.keepsEntryChecks = true
+	return kept
+end 'keptForMoves'
 
 // readFuzzOptions reads the flags after the command, or says why it cannot.
 function readFuzzOptions(args StringArray, given Options) returns Option with FuzzOptions throws ast.OutputRefusal
@@ -539,6 +567,7 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 		let branched = fuzzFlagValue(args.get(i), prefix: commandline.fuzzBranchedFlag)
 		let keep = fuzzFlagValue(args.get(i), prefix: commandline.fuzzKeepFlag)
 		let worker = fuzzFlagValue(args.get(i), prefix: commandline.fuzzWorkerFlag)
+		let moves = fuzzFlagValue(args.get(i), prefix: commandline.moveStacksFlag)
 		if seed.isSome() 'seed'
 			let number = fuzzNumber(seed.unwrap(), flag: "--seed")
 			if not number.isSome() then return Option.none
@@ -561,7 +590,11 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 			let every = try divisorFlag(branched.unwrap(), flag: "--branched")
 			if not every.isSome() then return Option.none
 			options.branchedEvery = every.unwrap()
-		end 'branched' else if keep.isSome() 'keep'
+		end 'branched' else if moves.isSome() 'moves'
+			let number = fuzzNumber(moves.unwrap(), flag: "--move-stacks")
+			if not number.isSome() then return Option.none
+			options.stackMoves = number.unwrap()
+		end 'moves' else if keep.isSome() 'keep'
 			options.keep = keep.unwrap()
 		end 'keep' else if args.get(i) == commandline.fuzzDumpFlag 'dump'
 			options.dump = true
@@ -858,11 +891,11 @@ end 'builtTemporarily'
 // executable. A program that schedules behaviours runs several times, and a run that ends in a trap may have printed more or
 // less of main's output first than the interpreter did, since a behaviour runs beside main: one output must be the start
 // of the other.
-function compareNative(shared SharedRuntime, program fuzz.GeneratedProgram, lane FuzzLane, outcome GeneratedRun, pins HashPins, mutates tally FuzzTally, cache Option with String = Option.none) returns NativeCheck throws ast.OutputRefusal
-	var options = nativeOptions(shared, lane: lane)
+function compareNative(shared SharedRuntime, program fuzz.GeneratedProgram, lane FuzzLane, outcome GeneratedRun, pins HashPins, mutates tally FuzzTally, cache Option with String = Option.none, moves Count = 0) returns NativeCheck throws ast.OutputRefusal
+	var options = keptForMoves(nativeOptions(shared, lane: lane), moves: moves)
 	if cache.isSome() then takeCache(options, dir: cache.clone().unwrap(), compiler: compilerIdentity())
 	let built = try builtTemporarily(shared, program: program, options: options)
-	let check = NativeCheck.differs("the program did not compile: {built.failure.clone().unwrap()}", ran: false) if built.failure.isSome() else nativeRuns(built.exe, outcome: outcome, pins: pins, tally: tally)
+	let check = NativeCheck.differs("the program did not compile: {built.failure.clone().unwrap()}", ran: false) if built.failure.isSome() else nativeRuns(built.exe, outcome: outcome, pins: pins, moves: moves, tally: tally)
 	built.remove()
 	return check
 end 'compareNative'
@@ -872,14 +905,15 @@ let executableReportSubject = "executable"
 
 // nativeRuns runs the executable of a generated program as many times as its outcome asks, and is how the first run that
 // differs from the interpreter's outcome differs, or the agreement of them all.
-function nativeRuns(exe String, outcome GeneratedRun, pins HashPins, mutates tally FuzzTally) returns NativeCheck
+function nativeRuns(exe String, outcome GeneratedRun, pins HashPins, moves Count, mutates tally FuzzTally) returns NativeCheck
 	var runs = 1 as Count
 	if outcome.behaviours > 0 or outcome.everySchedule then runs = nativeBehaviourRuns
 	for run in 0 upto runs 'runs'
-		let check = compareExecutable(exe, outcome: outcome, pins: pins, serial: run, tally: tally)
+		let check = compareExecutable(exe, outcome: outcome, pins: pins, serial: run, moves: moves, tally: tally)
 		if check.mismatch != "" 'mismatch'
-			if runs == 1 then return check
-			return NativeCheck.differs("run {run + 1} of {runs}, {workerCountText()}: {check.mismatch}", ran: check.ran)
+			if runs == 1 and moves == 0 then return check
+			let moved = ", {ir.moveStacksVariable}={moves}" if moves > 0 else ""
+			return NativeCheck.differs("run {run + 1} of {runs}, {workerCountText()}{moved}: {check.mismatch}", ran: check.ran)
 		end 'mismatch'
 		if not check.ran then return check
 	end 'runs'
@@ -914,8 +948,8 @@ end 'generatedExecution'
 
 // compareExecutable runs the executable of a generated program (executedGenerated) and compares it with the interpreter's
 // outcome.
-function compareExecutable(exe String, outcome GeneratedRun, pins HashPins, serial Count, mutates tally FuzzTally) returns NativeCheck
-	return match consumes executedGenerated(exe, pins: pins, serial: serial, environment: StringArray.create(0), tally: tally) 'run'
+function compareExecutable(exe String, outcome GeneratedRun, pins HashPins, serial Count, moves Count, mutates tally FuzzTally) returns NativeCheck
+	return match consumes executedGenerated(exe, pins: pins, serial: serial, environment: movedStacksAssignments(moves), tally: tally) 'run'
 		ran(out) gives compareRun(out, outcome: outcome)
 		noOutput(why, started) gives NativeCheck.differs(why, ran: started)
 		overran gives NativeCheck.overran()
@@ -928,6 +962,8 @@ function runDefect(out ProgramOutput) returns Option with String
 	let report = sanitizerReportOf(out)
 	if report.isSome() then return Option.some("the executable's sanitizer reports {report.unwrap()}")
 	if findText(out.stderr, needle: leakMessage).isSome() then return Option.some("the executable ended with live heap boxes: {out.stderr}")
+	let fault = "{target.Fault.accessViolation.opening()}{target.Fault.accessViolation.words()}"
+	if findText(out.stderr, needle: fault).isSome() then return Option.some("the executable reached an address that it may not, which a stack that a move left is: {out.stderr}")
 	return Option.none
 end 'runDefect'
 
@@ -1389,7 +1425,7 @@ function judgeGeneratedProgram(options FuzzOptions, seed Count, consumes program
 		tally.countClean(outcome)
 		if options.lane == FuzzLane.proofs then tally.countAccesses(fuzz.proofAccessTally(judged.program.onlyText()))
 		if options.native 'native'
-			let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, tally: tally)
+			let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, tally: tally, moves: options.movesOf(seed))
 			if check.mismatch != "" 'mismatch'
 				fail(tally, options: options, seed: seed, message: "the executable and the interpreter differ: {check.mismatch}")
 			end 'mismatch' else if check.ran 'ran'
@@ -1406,7 +1442,7 @@ function judgeEmptied(options FuzzOptions, seed Count, consumes program fuzz.Gen
 	let outcome = judged.outcome
 	var fault = cleanRunFault(outcome, judged: outcome.oracleFailures, claims: false, program: CleanProgram.emptied)
 	if not fault.isSome() and options.native 'native'
-		let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, tally: tally)
+		let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, tally: tally, moves: options.movesOf(seed))
 		if check.mismatch != "" then fault = Option.some("the executable and the interpreter differ: {check.mismatch}")
 	end 'native'
 	if fault.isSome() then fail(tally, options: options, seed: seed, message: "the program of empty arrays: {fault.unwrap()}")
@@ -1476,6 +1512,7 @@ function seedArguments(options FuzzOptions, first Count, count Count) returns St
 	if options.awaitedEvery != 1 then args.push("{commandline.fuzzAwaitedFlag}{options.awaitedEvery}")
 	if options.branchedEvery != 1 then args.push("{commandline.fuzzBranchedFlag}{options.branchedEvery}")
 	if options.native then args.push(commandline.fuzzNativeFlag)
+	if options.stackMoves > 0 then args.push("{commandline.moveStacksFlag}{options.stackMoves}")
 	if options.sanitizes then args.push(commandline.sanitizeFlag)
 	let laneFlag = options.lane.flag()
 	if laneFlag.isSome() then args.push(laneFlag.unwrap())
