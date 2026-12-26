@@ -76,7 +76,11 @@ end 'takesLocal'
 // testFilesOf are the files of tests of file, whose foreign type typeName stands in the file declarations.
 export function testFilesOf(file ForeignFile, typeName String, declarations String) returns ForeignTests
 	let names = TestNames.of(file.topNames)
-	return ForeignTests.of(formattedTests(completeText(names, typeName: typeName, declarations: declarations)), calls: formattedTests(callsText(file, names: names, typeName: typeName, declarations: declarations)))
+	var calls = StringArray.create(0)
+	for written in file.functions 'functions'
+		calls.push(callTest(written, file: file, names: names, typeName: typeName))
+	end 'functions'
+	return ForeignTests.of(formattedTests(completeText(names, typeName: typeName, declarations: declarations)), calls: formattedTests(callsText(calls, typeName: typeName, declarations: declarations)))
 end 'testFilesOf'
 
 function formattedTests(text String) returns String
@@ -106,16 +110,41 @@ function completeText(names TestNames, typeName String, declarations String) ret
 	return "{head.joined(separator: "\n")}\n\n{testBlock("the library has every function that {typeName} declares", lines: lines)}"
 end 'completeText'
 
-function callsText(file ForeignFile, names TestNames, typeName String, declarations String) returns String
+// AddedCallTests are the tests of the added functions that the directory has no test of, alone and as a whole file.
+export type AddedCallTests
+	export let tests as String
+	export let whole as String
+	export let count as Count
+
+	static function of(consumes tests String, consumes whole String, count Count) returns AddedCallTests
+		return AddedCallTests{tests: tests, whole: whole, count: count}
+	end 'of'
+end 'AddedCallTests'
+
+export function addedCallTests(additions ForeignAdditions, present PresentDeclarations, typeName String, declarations String) returns Option with AddedCallTests
+	let names = TestNames.of(additions.asked.topNames)
+	var blocks = StringArray.create(0)
+	for written in additions.added 'functions'
+		if present.hasTest(ast.testSymbol(callTestTitle(written.name))) then continue 'functions'
+		blocks.push(callTest(written, file: additions.asked, names: names, typeName: typeName))
+	end 'functions'
+	if blocks.isEmpty() then return Option.none
+	let whole = formattedTests(callsText(blocks, typeName: typeName, declarations: declarations))
+	return Option.some(AddedCallTests.of(formattedTests(blocks.joined(separator: "\n")), whole: whole, count: blocks.count()))
+end 'addedCallTests'
+
+function callsText(tests StringArray, typeName String, declarations String) returns String
 	var head = [commentLine("A test of each function of `{typeName}` in {declarations}, written by `maxon safeffi generate` for you to finish. Nothing declares")]
 	head.push(commentLine("a name that starts with `{unknownPrefix}`: declare each before the line that names it, so that each test asks for what the function's"))
 	head.push(commentLine("documentation answers. End a foreign pointer that a call gives you by `abandon()` or by the function that consumes it."))
 	var blocks = ["{head.joined(separator: "\n")}\n"]
-	for written in file.functions 'functions'
-		blocks.push(callTest(written, file: file, names: names, typeName: typeName))
-	end 'functions'
+	blocks.append(tests.clone())
 	return blocks.joined(separator: "\n")
 end 'callsText'
+
+function callTestTitle(functionName String) returns String
+	return "{functionName} gives what its documentation says"
+end 'callTestTitle'
 
 // callTest calls the function written with an unknown name for each argument, and holds its result, where it can be compared,
 // or what it did, to another.
@@ -135,7 +164,7 @@ function callTest(written ForeignFunction, file ForeignFile, names TestNames, ty
 	end 'compared' else 'done'
 		lines.push("\tif not {names.done} then panic(\"{written.name} did not do what its documentation says\")\n")
 	end 'done'
-	return testBlock("{written.name} gives what its documentation says", lines: lines)
+	return testBlock(callTestTitle(written.name), lines: lines)
 end 'callTest'
 
 // isCompared is whether `!=` and an interpolation take a value of the part's type, which the declarations say: a mark names no

@@ -23,55 +23,40 @@ type Writer
 	var order as ItemOrder
 	var libraryName as String
 	var file as ForeignFile
+	// present is what the declarations that are added to declare, and gained the items that they are to gain; isAdding is false
+	// for a new file, which gets every item.
+	var present as PresentDeclarations
+	var gained as Reach
+	var isAdding as bool
 
-	static function of(consumes listing cheader.HeaderWithMacros, request GenerationRequest, consumes found FoundLibrary) returns Writer
+	static function of(consumes listing cheader.HeaderWithMacros, request GenerationRequest, consumes found FoundLibrary, consumes present PresentDeclarations, isAdding bool) returns Writer
 		var read = listing
 		let macros = exchange(read.macros, value: cheader.COwnMacros.create(0))
-		return Writer{shapes: Shapes.of(read.declarations, macros: macros, request: request), request: request.clone(), found: found, reach: Reach.new(), functionIds: FunctionIds.create(0), leftMacros: MacroIds.create(0), order: ItemOrder.create(0), libraryName: "", file: ForeignFile.empty()}
+		let shapes = Shapes.of(read.declarations, macros: macros, request: request, present: present)
+		return Writer{shapes: shapes, request: request.clone(), found: found, reach: Reach.new(), functionIds: FunctionIds.create(0), leftMacros: MacroIds.create(0), order: ItemOrder.create(0), libraryName: "", file: ForeignFile.empty(), present: present, gained: Reach.new(), isAdding: isAdding}
 	end 'of'
 
-	// find finds the functions, the constants and every declaration that they need, in turn.
+	// find finds the functions, the constants and every declaration that they need, in turn. The functions that the
+	// declarations have already are found too: the names of what they use are the ones that the declarations hold.
 	function find(mutates self)
 		for id in 0 upto shapes.d.functions.count() 'functions'
 			let f = table.itemAt(shapes.d.functions, at: id)
-			if shapes.d.isOwn(f.place) and request.wants(f.name) then self.findFunction(id)
+			if not shapes.d.isOwn(f.place) then continue 'functions'
+			let isDeclared = present.declaresFunction(f.symbol)
+			if not isDeclared and not request.wants(f.name) then continue 'functions'
+			let isTaken = not isDeclared and present.hasMember(f.symbol)
+			if isTaken then self.leaveFunction(id, why: "`{request.typeName}` has a member of that name already")
+			if not isTaken then self.findFunction(id)
 		end 'functions'
 		var values = EnumeratorValues.new()
 		for id in shapes.d.ownEnums() 'enums'
-			if shapes.d.isByGiven(shapes.d.types.enumAt(id).place) then self.addEnum(id, values: values)
+			if shapes.d.isByGiven(shapes.d.types.enumAt(id).place) then addEnum(shapes, id: id, reach: reach, values: values)
 		end 'enums'
-		let expanded = self.expandItems(0, values: values)
+		let expanded = expandItems(shapes, reach: reach, first: 0, present: present, values: values)
 		// After the items, which hold every enum that the file has: a macro may repeat an enumerator of any of them.
 		self.findMacros(values)
-		_ = self.expandItems(expanded, values: values)
+		_ = expandItems(shapes, reach: reach, first: expanded, present: present, values: values)
 	end 'find'
-
-	// expandItems asks for what each item from first on names, the enumerators of an enum among them, and gives the number of items
-	// that there are then.
-	function expandItems(mutates self, first Count, mutates values EnumeratorValues) returns Count
-		var next = first
-		var unnamed = ForeignFile.empty()
-		while next < reach.items.count() 'items'
-			let item = table.itemAt(reach.items, at: next).clone()
-			next = table.successor(next)
-			if item.key.kind == ItemKind.enumeration then self.addEnum(enumIdOf(item.key), values: values)
-			_ = shapes.itemText(item, name: "", reach: reach, notes: unnamed)
-			reach.keep()
-		end 'items'
-		return next
-	end 'expandItems'
-
-	// addEnum makes items of an enum, by its name where it has one, and of its enumerators.
-	function addEnum(mutates self, id cheader.CEnumId, mutates values EnumeratorValues)
-		let held = shapes.d.types.enumAt(id)
-		if not held.isDefined or held.undecided.isSome() then return
-		let name = shapes.enumName(id)
-		if not name.isEmpty() then reach.add(Item.make(ItemKey.of(ItemKind.enumeration, number: id as Count), name: name, made: MadeName.inFunction(name, part: ""), place: held.place))
-		for (at, enumerator) in held.enumerators.enumerated() 'enumerators'
-			reach.add(Item.make(ItemKey.of(ItemKind.enumerator, number: id as Count, at: at as Count), name: enumerator.name, made: MadeName.inFunction(enumerator.name, part: ""), place: enumerator.place))
-			values.insert(enumerator.name.clone(), value: enumerator.value.toString())
-		end 'enumerators'
-	end 'addEnum'
 
 	function findFunction(mutates self, id Count)
 		try 'shape'
@@ -172,7 +157,8 @@ type Writer
 			if item.name == request.typeName then return false
 		end 'own'
 		var scope = self.giveNames(bare, taken: [request.typeName.clone()])
-		let takes = function(place syntax.NamedPlace, name String) gives takesTopName(bare, place: place, name: name)
+		let declared = present.clone()
+		let takes = function(place syntax.NamedPlace, name String) gives takesBeside(bare, present: declared, place: place, name: name)
 		let first = request.typeName.sliceBytes(0, endPos: 1).clone().toLower()
 		let constant = "{first}{request.typeName.sliceBytes(1, endPos: request.typeName.byteLength())}Library"
 		libraryName = table.itemAt(scope.give([WantedName.made(constant, place: syntax.NamedPlace.constant)], takes: takes), at: 0).clone()
@@ -196,7 +182,8 @@ type Writer
 		for name in taken 'taken'
 			scope.take(name)
 		end 'taken'
-		let takes = function(place syntax.NamedPlace, name String) gives takesTopName(bare, place: place, name: name)
+		let declared = present.clone()
+		let takes = function(place syntax.NamedPlace, name String) gives takesBeside(bare, present: declared, place: place, name: name)
 		var ofC = WantedNames.create(0)
 		var named = ItemOrder.create(0)
 		for at in order 'own'
@@ -217,32 +204,15 @@ type Writer
 		return scope
 	end 'giveNames'
 
-	// write makes the text and the notes, with every name given.
+	// write makes the text and the notes of a new file, with every name given.
 	function write(mutates self)
 		var blocks = StringArray.create(0)
-		var hasEnum = false
-		var hasRange = false
-		if found.assumption.isSome() then file.assumptions.push(ForeignNote.of(libraryName, text: found.assumption.clone().unwrap()))
-		blocks.push("let {libraryName} = {self.libraryText()}\n")
-		for at in order 'items'
-			let item = table.itemAt(reach.items, at: at).clone()
-			let name = shapes.nameOf(item.key)
-			file.topNames.push(name.clone())
-			if item.key.kind == ItemKind.alias or item.key.kind == ItemKind.enumeration then file.numberTypes.push(name.clone())
-			hasEnum = hasEnum or item.key.kind == ItemKind.enumeration
-			hasRange = hasRange or item.key.kind == ItemKind.alias
-			blocks.push(shapes.itemText(item, name: name, reach: reach, notes: file))
-		end 'items'
+		blocks.push(self.libraryBlock())
+		blocks.append(self.itemBlocks())
 		file.topNames.push(libraryName.clone())
 		file.topNames.push(request.typeName.clone())
 		blocks.push(self.foreignTypeText())
-		for other in shapes.otherPointers 'pointers'
-			let key = ItemKey.of(ItemKind.foreignPointer, number: other.record as Count)
-			if reach.has(key) then file.assumptions.push(ForeignNote.of(shapes.nameOf(key), text: "`{cheader.shownName(other.name)}` points at the same type of C, and one type is one `foreign pointer`"))
-		end 'pointers'
-		if hasEnum then file.assumptions.push(ForeignNote.ofFile("the alias of a C enum holds every number of its type, since C may give one that no member names"))
-		if hasRange then file.assumptions.push(ForeignNote.ofFile("the alias of a typedef has the whole range of its C type: narrow it to what the library's documentation allows"))
-		file.assumptions.push(ForeignNote.ofFile("for another target, run `maxon safeffi check <dir> --header={cheader.shownName(request.header)} --target=<arch>-<os>`"))
+		self.assumeOfKinds()
 		let text = "{self.headText()}\n{blocks.joined(separator: "\n")}"
 		match syntax.formatSource("generated.maxon", text: text) 'formatted'
 			formatted(written) then file.text = written.clone()
@@ -250,43 +220,133 @@ type Writer
 		end 'formatted'
 	end 'write'
 
-	// headText says what the file is of, how to settle it, and what it lacks. It is no generated file of a build's, which nobody changes:
-	// it does not start as one does.
+	// writeAdditions makes what the declarations lack of a new file, with every name given.
+	function writeAdditions(mutates self) returns ForeignAdditions
+		self.findGained()
+		var blocks = StringArray.create(0)
+		var declarations = StringArray.create(0)
+		if present.writesLibrary(libraryName) and not present.declares(libraryName) 'library'
+			blocks.push(self.libraryBlock())
+			declarations.push(libraryName.clone())
+		end 'library'
+		for at in order 'items'
+			let key = table.itemAt(reach.items, at: at).key.clone()
+			if self.isWritten(key) then declarations.push(shapes.nameOf(key))
+		end 'items'
+		blocks.append(self.itemBlocks())
+		file.topNames.push(libraryName.clone())
+		file.topNames.push(request.typeName.clone())
+		file.topNames.append(present.names())
+		var members = StringArray.create(0)
+		var added = ForeignFunctions.create(0)
+		for id in functionIds.clone() 'functions'
+			let symbol = table.itemAt(shapes.d.functions, at: id).symbol.clone()
+			if present.declaresFunction(symbol) 'declared'
+				file.functions.push(try shapes.functionShape(id, reach: reach) otherwise panic("safeffigen: a function that was found is not"))
+				continue 'functions'
+			end 'declared'
+			members.push(self.functionText(id))
+			added.push(table.itemAt(file.functions, at: table.predecessor(file.functions.count())).clone())
+			self.assumeNamed(symbol)
+		end 'functions'
+		self.assumeOfKinds()
+		return ForeignAdditions.of(exchange(file, value: ForeignFile.empty()), added: added, members: members, blocks: blocks, declarationNames: declarations, head: self.originLines())
+	end 'writeAdditions'
+
+	// findGained finds the items that the declarations are to gain: those that an added function uses, the constants of the
+	// given headers, those that a declaration names by their name, and what each of these uses that is not declared.
+	function findGained(mutates self)
+		for id in functionIds.clone() 'functions'
+			if present.declaresFunction(table.itemAt(shapes.d.functions, at: id).symbol) then continue 'functions'
+			_ = try shapes.functionShape(id, reach: gained) otherwise panic("safeffigen: a function that was found is not")
+			gained.keep()
+		end 'functions'
+		for item in reach.items 'items'
+			let isConstant = item.key.kind.isConstant() and shapes.d.isByGiven(item.place)
+			if isConstant or present.writesType(shapes.nameOf(item.key)) then gained.add(item)
+		end 'items'
+		var values = EnumeratorValues.new()
+		_ = expandItems(shapes, reach: gained, first: 0, present: present, values: values)
+	end 'findGained'
+
+	// isWritten is whether the item of key is one that this run writes.
+	function isWritten(key ItemKey) returns bool
+		if not isAdding then return true
+		return gained.has(key) and not present.declares(shapes.nameOf(key))
+	end 'isWritten'
+
+	function libraryBlock(mutates self) returns String
+		if found.assumption.isSome() then file.assumptions.push(ForeignNote.of(libraryName, text: found.assumption.clone().unwrap()))
+		return "let {libraryName} = {self.libraryText()}\n"
+	end 'libraryBlock'
+
+	// itemBlocks are the declarations of the items that are written, in the order of the file. The names of every item go to
+	// the file's lists.
+	function itemBlocks(mutates self) returns StringArray
+		var blocks = StringArray.create(0)
+		for at in order 'items'
+			let item = table.itemAt(reach.items, at: at).clone()
+			let name = shapes.nameOf(item.key)
+			file.topNames.push(name.clone())
+			if item.key.kind == ItemKind.alias or item.key.kind == ItemKind.enumeration then file.numberTypes.push(name.clone())
+			if self.isWritten(item.key) then blocks.push(shapes.itemText(item, name: name, reach: reach, notes: file))
+		end 'items'
+		return blocks
+	end 'itemBlocks'
+
+	// assumeOfKinds says what the header does not settle about the kinds of the items that are written.
+	function assumeOfKinds(mutates self)
+		for other in shapes.otherPointers 'pointers'
+			let key = ItemKey.of(ItemKind.foreignPointer, number: other.record as Count)
+			if reach.has(key) and self.isWritten(key) then file.assumptions.push(ForeignNote.of(shapes.nameOf(key), text: "`{cheader.shownName(other.name)}` points at the same type of C, and one type is one `foreign pointer`"))
+		end 'pointers'
+		var hasEnum = false
+		var hasRange = false
+		for at in order 'items'
+			let key = table.itemAt(reach.items, at: at).key.clone()
+			if not self.isWritten(key) then continue 'items'
+			hasEnum = hasEnum or key.kind == ItemKind.enumeration
+			hasRange = hasRange or key.kind == ItemKind.alias
+		end 'items'
+		if hasEnum then file.assumptions.push(ForeignNote.ofFile("the alias of a C enum holds every number of its type, since C may give one that no member names"))
+		if hasRange then file.assumptions.push(ForeignNote.ofFile("the alias of a typedef has the whole range of its C type: narrow it to what the library's documentation allows"))
+		file.assumptions.push(ForeignNote.ofFile("for another target, run `maxon safeffi check <dir> --header={cheader.shownName(request.header)} --target=<arch>-<os>`"))
+	end 'assumeOfKinds'
+
+	// assumeNamed says where an added function is of one of several libraries that no string of the declarations names.
+	function assumeNamed(mutates self, symbol String)
+		if found.names.count() < 2 then return
+		let from = found.exported.getOr(symbol, fallback: 0)
+		let library = table.itemAt(found.names, at: from).clone()
+		if not present.namesString(library) then file.assumptions.push(ForeignNote.of(symbol, text: "is of {library}, which no string of the declarations names: see that `has library` of `{request.typeName}` names it"))
+	end 'assumeNamed'
+
+	// originLines say what the declarations are read from, one line each.
+	function originLines() returns StringArray
+		var lines = ["{request.header} as {request.libraryFile} gives it on {shapes.d.cTarget.rawValue}, {writtenByText}"]
+		for define in request.defines 'each'
+			lines.push("{readWithText}{define}`.")
+		end 'each'
+		return lines
+	end 'originLines'
+
+	// headText says what the file is of and how to settle it: nothing that a later addition makes false. It is no generated file
+	// of a build's, which nobody changes: it does not start as one does.
 	function headText() returns String
 		var lines = StringArray.create(0)
-		lines.push(commentLine("{request.header} as {request.libraryFile} gives it on {shapes.d.cTarget.rawValue}, written by `maxon safeffi generate`."))
-		if not request.defines.isEmpty() 'defines'
-			lines.push("//")
-			for define in request.defines 'each'
-				lines.push(commentLine("Read with `--safeffi-define={define}`."))
-			end 'each'
-		end 'defines'
+		for (at, line) in self.originLines().enumerated() 'origin'
+			if at == 1 then lines.push("//")
+			lines.push(commentLine(line))
+		end 'origin'
 		if not file.marks.isEmpty() 'marks'
+			var functions = file.functions.clone()
+			functions.append(file.callbacks.clone())
 			lines.push("//")
-			lines.push(commentLine("DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that its line in"))
-			lines.push(commentLine("the comment above it gives, which `|` separates. The file does not compile before."))
+			lines.append(markStepLines())
+			lines.append(meaningLines(meanings(functions)))
 			lines.push("//")
-			lines.push(commentLine("What a choice means, where `T` stands for a type:"))
-			for meaning in meanings(file) 'meanings'
-				lines.push(commentLine("- {meaning}"))
-			end 'meanings'
-			lines.push("//")
-			lines.push(commentLine("Every choice of a parameter but `ForeignPointer` and a foreign pointer gives C a copy, at an address that is good for the"))
-			lines.push(commentLine("call alone. Where C keeps that address after the call, compares it with one that it was given before, or reads past what"))
-			lines.push(commentLine("the type holds, choose `ForeignPointer` and give it memory of C's."))
+			lines.append(copyLines())
 		end 'marks'
-		let left = file.leftNotes(true)
-		if not left.isEmpty() 'leftOuts'
-			lines.push("//")
-			lines.push(commentLine("Left out:"))
-			var reasons = NoteGroups.new()
-			for note in left 'leftOut'
-				reasons.add(note.text, member: note.subject.clone().unwrap())
-			end 'leftOut'
-			for reason in reasons.groups 'reasons'
-				lines.append(listLines(reason.heading, names: reason.members))
-			end 'reasons'
-		end 'leftOuts'
 		return "{lines.joined(separator: "\n")}\n"
 	end 'headText'
 
@@ -294,7 +354,7 @@ type Writer
 	// the order in which the functions first need them.
 	function libraryText() returns String
 		var needed = StringArray.create(0)
-		for id in functionIds 'functions'
+		for id in functionIds.clone() 'functions'
 			let from = found.exported.getOr(table.itemAt(shapes.d.functions, at: id).symbol, fallback: 0)
 			let name = literalText(table.itemAt(found.names, at: from))
 			if not needed.contains(name) then needed.push(name)
@@ -305,23 +365,87 @@ type Writer
 
 	function foreignTypeText(mutates self) returns String
 		var functions = StringArray.create(0)
-		for id in functionIds 'functions'
-			let written = try shapes.functionShape(id, reach: reach) otherwise panic("safeffigen: a function that was written is not")
-			let prototype = shapes.d.prototypeText(table.itemAt(shapes.d.functions, at: id))
-			var comment = [commentLine("{prototype};")]
-			comment.append(noteParts(written, tabs: 1, notes: file))
-			functions.push("\t{comment.joined(separator: "\n\t")}\n\tforeign function {signatureText(written)}\n")
-			file.functions.push(written)
+		for id in functionIds.clone() 'functions'
+			functions.push(self.functionText(id))
 		end 'functions'
 		return "foreign type {request.typeName} has library {libraryName}\n{functions.joined(separator: "\n")}end '{request.typeName}'\n"
 	end 'foreignTypeText'
+
+	// functionText is the declaration of a function as it stands in the foreign type, which the file's lists take in.
+	function functionText(mutates self, id Count) returns String
+		let written = try shapes.functionShape(id, reach: reach) otherwise panic("safeffigen: a function that was found is not")
+		let prototype = shapes.d.prototypeText(table.itemAt(shapes.d.functions, at: id))
+		var comment = [commentLine("{prototype};")]
+		comment.append(noteParts(written, tabs: 1, notes: file))
+		let text = "\t{comment.joined(separator: "\n\t")}\n\tforeign function {signatureText(written)}\n"
+		file.functions.push(written)
+		return text
+	end 'functionText'
 end 'Writer'
+
+// addEnum makes items of an enum, by its name where it has one, and of its enumerators.
+function addEnum(shapes Shapes, id cheader.CEnumId, mutates reach Reach, mutates values EnumeratorValues)
+	let held = shapes.d.types.enumAt(id)
+	if not held.isDefined or held.undecided.isSome() then return
+	let name = shapes.enumName(id)
+	if not name.isEmpty() then reach.add(Item.make(ItemKey.of(ItemKind.enumeration, number: id as Count), name: name, made: MadeName.inFunction(name, part: ""), place: held.place))
+	for (at, enumerator) in held.enumerators.enumerated() 'enumerators'
+		reach.add(Item.make(ItemKey.of(ItemKind.enumerator, number: id as Count, at: at as Count), name: enumerator.name, made: MadeName.inFunction(enumerator.name, part: ""), place: enumerator.place))
+		values.insert(enumerator.name.clone(), value: enumerator.value.toString())
+	end 'enumerators'
+end 'addEnum'
+
+// expandItems asks for what each item of reach from first on names, the enumerators of an enum among them, and gives the number
+// of items that there are then. An item that is declared already asks for nothing: what it names is its writer's affair.
+function expandItems(shapes Shapes, mutates reach Reach, first Count, present PresentDeclarations, mutates values EnumeratorValues) returns Count
+	var next = first
+	var unnamed = ForeignFile.empty()
+	while next < reach.items.count() 'items'
+		let item = table.itemAt(reach.items, at: next).clone()
+		next = table.successor(next)
+		if present.declares(shapes.nameOf(item.key)) then continue 'items'
+		if item.key.kind == ItemKind.enumeration then addEnum(shapes, id: enumIdOf(item.key), reach: reach, values: values)
+		_ = shapes.itemText(item, name: "", reach: reach, notes: unnamed)
+		reach.keep()
+	end 'items'
+	return next
+end 'expandItems'
+
+// takesBeside is takesTopName where the directory declares names of its own: one of another kind is not to be had.
+function takesBeside(bare ast.Project, present PresentDeclarations, place syntax.NamedPlace, name String) returns bool
+	return takesTopName(bare, place: place, name: name) and not present.clashes(place, name: name)
+end 'takesBeside'
+
+// markStepsText and copyText are the first lines of what a comment says of marks, by which it is known to be there.
+let markStepsText = "DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that its line in"
+
+let copyText = "Every choice of a parameter but `ForeignPointer` and a foreign pointer gives C a copy, at an address that is good for the"
+
+// writtenByText ends the first line of a file that the generator wrote, and readWithText starts that of a define it read with.
+let writtenByText = "written by `maxon safeffi generate`."
+
+let readWithText = "Read with `--safeffi-define="
 
 let unreachedText = "no written function needs it"
 
 let variableText = "is a variable"
 
 extension ItemKind
+	// isConstant is whether the item is a constant, or the type of a C enum's constants.
+	function isConstant() returns bool
+		return match self 'kind'
+			enumeration or
+			enumerator or
+			macro gives true
+			foreignPointer or
+			alias or
+			record or
+			arrayRecord or
+			callback or
+			callbackOf gives false
+		end 'kind'
+	end 'isConstant'
+
 	// place is where the item's declaration takes its name.
 	function place() returns syntax.NamedPlace
 		return match self 'kind'
@@ -361,12 +485,29 @@ end 'partsOf'
 
 typealias UsedForms = table.StringMap with bool
 
-// meanings are what the head says of the forms that the file's choices use, each once, in the order of ChoiceForm and then of
-// OwnForm.
-function meanings(file ForeignFile) returns StringArray
+// markStepLines say what a mark is and what is done with it.
+function markStepLines() returns StringArray
+	return [commentLine(markStepsText), commentLine("the comment above it gives, which `|` separates. The file does not compile before."), "//"]
+end 'markStepLines'
+
+// meaningLines say what the choices of those meanings are.
+function meaningLines(said StringArray) returns StringArray
+	var lines = [commentLine("What a choice means, where `T` stands for a type:")]
+	for meaning in said 'meanings'
+		lines.push(commentLine("- {meaning}"))
+	end 'meanings'
+	return lines
+end 'meaningLines'
+
+// copyLines say when the address as it is is to be chosen.
+function copyLines() returns StringArray
+	return [commentLine(copyText), commentLine("call alone. Where C keeps that address after the call, compares it with one that it was given before, or reads past what"), commentLine("the type holds, choose `ForeignPointer` and give it memory of C's.")]
+end 'copyLines'
+
+// meanings are what a comment says of the forms that the choices of functions use, each once, in the order of ChoiceForm and
+// then of OwnForm.
+function meanings(functions ForeignFunctions) returns StringArray
 	var used = UsedForms.new()
-	var functions = file.functions.clone()
-	functions.append(file.callbacks.clone())
 	for written in functions 'functions'
 		for part in partsOf(written) 'parts'
 			for choice in part.choices 'choices'

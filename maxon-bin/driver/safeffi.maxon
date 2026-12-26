@@ -66,9 +66,76 @@ function refusedSafeffiLine(verb String, reason String) returns ExitCode
 	return refusedSafeffi(verb, reason: reason, code: commandline.refusedExitCodeOf(commandline.safeffiCommandName))
 end 'refusedSafeffiLine'
 
+// CheckedDirectory is what the check of a program's declarations finds.
+union CheckedDirectory
+	compared(findings LibraryFindings, headers HeaderReport)
+	// uncompiled is a program with errors, of which no library is read.
+	uncompiled(errors diag.ErrorList)
+	noForeignType
+
+	// isComplete is whether the declarations were compared and leave nothing to put right.
+	function isComplete() returns bool
+		return match self 'directory'
+			compared(findings, headers) gives findings.complete() and headers.complete()
+			uncompiled or
+			noForeignType gives false
+		end 'directory'
+	end 'isComplete'
+
+	// differs is whether a line that was compared disagrees with the library or the headers. What was not compared at all is
+	// not that: it keeps the check from being complete alone.
+	function differs() returns bool
+		return match self 'directory'
+			compared(findings, headers) gives findings.lacksFunction() or headers.disagrees()
+			uncompiled or
+			noForeignType gives false
+		end 'directory'
+	end 'differs'
+
+	function isCompared() returns bool
+		return match self 'directory'
+			compared(_, _) gives true
+			uncompiled or
+			noForeignType gives false
+		end 'directory'
+	end 'isCompared'
+end 'CheckedDirectory'
+
 // checkedForeignFunctions compiles the program at place and looks its C functions up, reading no library where the program has
 // an error.
 function checkedForeignFunctions(place ProgramPlace, subject String, named StringArray, headers HeaderRequest, json bool, options Options) returns ExitCode
+	let checked = checkedDirectory(place, files: project.SourceFiles.disk(), named: named, headers: headers, options: options)
+	return printedCheck(checked, subject: subject, json: json)
+end 'checkedForeignFunctions'
+
+// printedCheck prints what the check of the declarations of subject found, and gives the code that it exits with.
+function printedCheck(checked CheckedDirectory, subject String, json bool) returns ExitCode
+	return match checked 'checked'
+		compared(findings, headers) gives printedComparison(findings, headers: headers, json: json)
+		uncompiled(errors) gives printedErrorList(errors.clone())
+		noForeignType gives refusedSafeffi(commandline.safeffiCheckVerb, reason: "'{subject}' declares no foreign type", code: diagnosticsExitCode)
+	end 'checked'
+end 'printedCheck'
+
+function printedComparison(findings LibraryFindings, headers HeaderReport, json bool) returns ExitCode
+	if json 'json'
+		print(findings.json(headers))
+	end 'json' else 'text'
+		print("{findings.text()}{headers.text()}")
+	end 'text'
+	printRefusals(findings.optionErrors)
+	printRefusals(headers.errors())
+	if findings.complete() and headers.complete() then return 0
+	return diagnosticsExitCode
+end 'printedComparison'
+
+function printedErrorList(consumes errors diag.ErrorList) returns ExitCode
+	var errs = errors
+	return report(errs)
+end 'printedErrorList'
+
+// checkedDirectory is checkedForeignFunctions of the program that files gives, as data.
+function checkedDirectory(place ProgramPlace, consumes files project.SourceFiles, named StringArray, headers HeaderRequest, options Options) returns CheckedDirectory
 	var checked = checkedOptionsOf(place, options: options)
 	// Declarations are what is looked up, which a directory may hold with no program: the check asks for no `main`, and reads
 	// no file of tests, which `safeffi generate --tests` writes to be finished.
@@ -78,13 +145,13 @@ function checkedForeignFunctions(place ProgramPlace, subject String, named Strin
 	var errs = diag.ErrorList.create(0)
 	var walk = project.Walk.new()
 	var testsBesideSources as bool
-	match consumes discoverChecked(p, rootPath: place.path, files: project.SourceFiles.disk(), goal: goalOf("", options: checked), options: checked, walk: walk, errs: errs, testsBesideSources: testsBesideSources) 'found'
+	match consumes discoverChecked(p, rootPath: place.path, files: files, goal: goalOf("", options: checked), options: checked, walk: walk, errs: errs, testsBesideSources: testsBesideSources) 'found'
 		some(memory) then _ = compileDiscovered(p, memory: memory, first: 0, ready: Ready.none(), output: "", options: checked, errs: errs)
 		none then break
 	end 'found'
-	if errs.count() > 0 then return report(errs)
+	if errs.count() > 0 then return CheckedDirectory.uncompiled(errs)
 	let types = declaredLibraryTypes(p)
-	if types.isEmpty() then return refusedSafeffi(commandline.safeffiCheckVerb, reason: "'{subject}' declares no foreign type", code: diagnosticsExitCode)
+	if types.isEmpty() then return CheckedDirectory.noForeignType
 	let host = hostTarget()
 	let findings = checkDeclarations(types, named: named, target: checked.target, host: host, places: hostPlaces(host), overrides: hostOverrides(host), moving: hostMovingVariables(host), cache: hostLoaderCache(host))
 	var declared = ast.TypeIDList.create(0)
@@ -92,30 +159,14 @@ function checkedForeignFunctions(place ProgramPlace, subject String, named Strin
 		declared.push(declaredType.declared)
 	end 'declared'
 	let headersReport = headerReport(p, types: declared, request: headers, target: checked.target, options: options, path: types.get(0).at.file)
-	if json 'json'
-		print(findings.json(headersReport))
-	end 'json' else 'text'
-		print("{findings.text()}{headersReport.text()}")
-	end 'text'
-	printRefusals(findings.optionErrors)
-	printRefusals(headersReport.errors())
-	if findings.complete() and headersReport.complete() then return 0
-	return diagnosticsExitCode
-end 'checkedForeignFunctions'
+	return CheckedDirectory.compared(findings, headers: headersReport)
+end 'checkedDirectory'
 
 function printRefusals(refusals StringArray)
 	for refusal in refusals 'refusals'
 		_ = printedRefusal(refusal, code: diagnosticsExitCode)
 	end 'refusals'
 end 'printRefusals'
-
-// isForeignFunction is whether the method f of a foreign type is a `foreign function`, which names a C function.
-function isForeignFunction(f ast.FuncDecl) returns bool
-	return match ast.bodyOf(f) 'body'
-		foreign(_) gives true
-		written(_) gives false
-	end 'body'
-end 'isForeignFunction'
 
 // DeclaredFunction is a `foreign function` of the program and where it stands.
 type DeclaredFunction
@@ -179,7 +230,7 @@ function addLibraryType(mutates types DeclaredLibraryTypes, p ast.Project, m Cou
 	end 'libraries'
 	var functions = DeclaredFunctions.create(0)
 	for f in td.methods 'methods'
-		if isForeignFunction(f) then functions.push(DeclaredFunction.make(f.name.clone(), at: declaredAt(p, m: m, node: f.id)))
+		if safeffigen.isForeignFunction(f) then functions.push(DeclaredFunction.make(f.name.clone(), at: declaredAt(p, m: m, node: f.id)))
 	end 'methods'
 	let declared = ast.declType(p, ms: ast.ModuleState.ofProject(), ref: ast.DeclRef.make(p.moduleAt(m).id, ordinal: ordinal))
 	if not declared.isSome() then panic("driver: a foreign type of a program with no error has no type")
@@ -1571,6 +1622,22 @@ type LibraryFindings
 		end 'reports'
 		return self.unfoundCounts().isEmpty()
 	end 'complete'
+
+	// lacksFunction is whether a library that was read does not have a declared function.
+	function lacksFunction() returns bool
+		for declaredType in types 'types'
+			for finding in declaredType.functions 'functions'
+				match finding.verdict 'verdict'
+					found or
+					foundNeeded or
+					notChecked then continue 'functions'
+					missing or
+					notFound then return true
+				end 'verdict'
+			end 'functions'
+		end 'types'
+		return false
+	end 'lacksFunction'
 
 	// unfoundCounts says how many functions were not found, by what was said of them, and nothing where all were.
 	function unfoundCounts() returns StringArray

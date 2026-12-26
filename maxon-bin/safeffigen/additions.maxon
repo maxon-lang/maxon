@@ -1,0 +1,134 @@
+// What a run over declarations that are there adds to them, and the texts that hold it. No line that is there changes: new
+// functions stand before the `end` of their foreign type, and everything else after the last line.
+
+// ForeignAdditions is what the declarations lack of what a new file would hold.
+export type ForeignAdditions
+	// asked is what a new file says of the functions asked for: every one that can be declared (functions), declared already
+	// or not, and every one that cannot (leftFunctions). Its marks, assumptions and callbacks are those of what is added.
+	export var asked as ForeignFile
+	// added are the functions that the foreign type lacks, and members their texts.
+	export var added as ForeignFunctions
+	var members as StringArray
+	// blocks are the other declarations that the directory lacks, and declarationNames their names.
+	var blocks as StringArray
+	export var declarationNames as StringArray
+	// head is what the first comment of a new file says it was read from, one line each.
+	var head as StringArray
+
+	static function of(consumes asked ForeignFile, consumes added ForeignFunctions, consumes members StringArray, consumes blocks StringArray, consumes declarationNames StringArray, consumes head StringArray) returns ForeignAdditions
+		return ForeignAdditions{asked: asked, added: added, members: members, blocks: blocks, declarationNames: declarationNames, head: head}
+	end 'of'
+
+	export function isEmpty() returns bool
+		return members.isEmpty() and blocks.isEmpty()
+	end 'isEmpty'
+
+	// declarationsWith is the text of the declarations, which present was read from, with what is added.
+	export function declarationsWith(declarations String, present PresentDeclarations) returns String
+		var preface = self.originLines(declarations)
+		preface.append(self.guideLines(present))
+		var held = declarations.clone()
+		if not members.isEmpty() 'members'
+			let inside = formattedMembers(preface, members: members)
+			preface = StringArray.create(0)
+			let ahead = held.sliceBytes(0, endPos: present.endsAt)
+			let after = held.sliceBytes(present.endsAt, endPos: held.byteLength())
+			let eol = lineEndOf(held)
+			let broken = eol.clone() if present.isInLine else ""
+			held = "{ahead}{broken}{inside.replace("\n", with: eol)}{after}"
+		end 'members'
+		if blocks.isEmpty() then return held
+		var written = preface.clone()
+		written.append(blocks.clone())
+		return appendedText(held, added: formattedDeclarations("{written.joined(separator: "\n")}\n"))
+	end 'declarationsWith'
+
+	// originLines say where the added declarations were read from, where the first comment of the file says another source.
+	function originLines(declarations String) returns StringArray
+		var said = StringArray.create(0)
+		var defines = StringArray.create(0)
+		var isGenerated = false
+		for (at, written) in declarations.split("\n").enumerated() 'lines'
+			let line = written.trim().clone()
+			if not line.startsWith("//") then break
+			if at == 0 then isGenerated = line.endsWith(writtenByText)
+			if at == 0 then said.push(line.clone())
+			if line.startsWith(commentLine(readWithText)) then defines.push(line.clone())
+		end 'lines'
+		if not isGenerated then return StringArray.create(0)
+		var own = StringArray.create(0)
+		for line in head 'head'
+			own.push(commentLine(line))
+		end 'head'
+		said.append(defines)
+		if said.joined("\n") == own.joined("\n") then return StringArray.create(0)
+		var note = [commentLine("Added from {table.itemAt(head, at: 0)}")]
+		for line in own 'defines'
+			if line.startsWith(commentLine(readWithText)) then note.push(line.clone())
+		end 'defines'
+		note.push("//")
+		return note
+	end 'originLines'
+
+	// guideLines say what the choices of the added marks mean, as far as no comment of the directory says it.
+	function guideLines(present PresentDeclarations) returns StringArray
+		if asked.marks.isEmpty() then return StringArray.create(0)
+		var functions = added.clone()
+		functions.append(asked.callbacks.clone())
+		var unsaid = StringArray.create(0)
+		for meaning in meanings(functions) 'meanings'
+			if not present.holdsComment("- {meaning}") then unsaid.push(meaning.clone())
+		end 'meanings'
+		var lines = StringArray.create(0)
+		if not present.holdsComment(markStepsText) then lines.append(markStepLines())
+		if not unsaid.isEmpty() 'unsaid'
+			lines.append(meaningLines(unsaid))
+			lines.push("//")
+		end 'unsaid'
+		if not present.holdsComment(copyText) 'copies'
+			lines.append(copyLines())
+			lines.push("//")
+		end 'copies'
+		return lines
+	end 'guideLines'
+end 'ForeignAdditions'
+
+function lineEndOf(text String) returns String
+	return "\r\n" if text.contains("\r\n") else "\n"
+end 'lineEndOf'
+
+// appendedText is text with the lines of added after it, a blank line between, in the ends of lines that text has.
+export function appendedText(text String, added String) returns String
+	let eol = lineEndOf(text)
+	var gap = "{eol}{eol}"
+	if text.isEmpty() or text.endsWith("\n\n") or text.endsWith("\n\r\n") then gap = ""
+	if not gap.isEmpty() and text.endsWith("\n") then gap = eol.clone()
+	return "{text}{gap}{added.replace("\n", with: eol)}"
+end 'appendedText'
+
+// wrapperName is the name of a foreign type that is written around members to lay them out.
+let wrapperName = "Wrapper"
+
+// formattedMembers are the members with preface before the first of them, laid out as inside a foreign type.
+function formattedMembers(preface StringArray, members StringArray) returns String
+	var lines = StringArray.create(0)
+	for line in preface 'preface'
+		lines.push("\t{line}\n")
+	end 'preface'
+	lines.append(members.clone())
+	let whole = formattedDeclarations("foreign type {wrapperName} has library \"{wrapperName}\"\n{lines.joined()}end '{wrapperName}'\n")
+	let laid = whole.split("\n")
+	// The text ends with a newline, so the last part is empty and the one before it the `end`.
+	var inside = StringArray.create(0)
+	for at in 1 upto table.predecessor(table.predecessor(laid.count())) 'members'
+		inside.push("{table.itemAt(laid, at: at)}\n")
+	end 'members'
+	return inside.joined()
+end 'formattedMembers'
+
+function formattedDeclarations(text String) returns String
+	return match syntax.formatSource("generated.maxon", text: text) 'formatted'
+		formatted(written) gives written.clone()
+		refused(errors) gives panic("safeffigen: the declarations do not format: {table.itemAt(errors, at: 0).message}\n{text}")
+	end 'formatted'
+end 'formattedDeclarations'

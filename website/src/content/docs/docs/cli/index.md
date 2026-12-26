@@ -918,10 +918,6 @@ The header here declares `int total(char *names);`, the variadic `int total_of_e
 // Every choice of a parameter but `ForeignPointer` and a foreign pointer gives C a copy, at an address that is good for the
 // call alone. Where C keeps that address after the call, compares it with one that it was given before, or reads past what
 // the type holds, choose `ForeignPointer` and give it memory of C's.
-//
-// Left out:
-// - is variadic: total_of_every_row
-// - is not in total.dll: absent
 
 let totalLibrary = "total.dll"
 
@@ -943,7 +939,7 @@ function such as zlib's `deflateInit_` takes where the header's macro that passe
 |---|---|
 | `--library=<file>` | the library whose exports decide which functions are declared, and which the declarations name (required, one) |
 | `--type=<Name>` | the name of the foreign type (required) |
-| `--output=<file.maxon>` | the file that is written (required) |
+| `--output=<file.maxon>` | the file that is written, or added to where it is there (required) |
 | `--tests` | also write two files of tests of the declarations beside `--output=` |
 | `--only=<pattern>` | write only the functions whose C name a pattern gives, where `*` is any run of characters (repeatable) |
 | `--include=<dir>` | look in this directory for the header and for what it includes (repeatable, in order) |
@@ -957,7 +953,7 @@ that is not the C library's. The constants, the enumerations that no function na
 and types are those of the header and of the headers in its directory or below it that are not the C library's; a header
 found elsewhere, through `--include=`, gives only the types that the functions use. Of the functions that are left out,
 standard output says one where its header is one that constants are taken from, or where the library exports it; the
-file's first comment says every one. The library is read by its file: a
+file lists none. The library is read by its file: a
 DLL, an import library, which names the DLL it stands for, an ELF shared object or a Mach-O dynamic library or `.tbd`; a
 static library is refused, since `has library` cannot name one yet (E3931). The declarations are of one target, which
 the file's first comment names, and they are the same whatever host writes them.
@@ -975,7 +971,7 @@ then one line for each parameter or result that has a mark, `names: String | mut
 and the file's first comment says what each form means. Bytes that C gives a sign, `signed char` and `unsigned char`,
 may be text: where the header does not settle them, `String` is among the choices, and `safeffi check` answers `agrees
 if the bytes are text in UTF-8` for it. A reading that the header does not settle and that fails safely is taken and
-said as an **assumption**. What cannot be written is **left out**, with its reason, in the file's first comment and in
+said as an **assumption**. What cannot be written is **left out**, and said with its reason in
 the report; a function that takes a `va_list` is one, since only C makes one, and so is every variable, since Maxon
 calls functions alone. Standard output says what was written, each place to decide by its function and parameter, each
 assumption and each reason once with what it is of, and last the notes on the whole file, such as that the aliases of
@@ -996,8 +992,8 @@ since Maxon cannot write one.
 
 **With `--tests`**, two files of [tests](/docs/language/testing/) are written beside the declarations, named after them, and all three
 files are written or none: for `total.maxon`, `total.maxtest` and `total_calls.maxtest`. Both compile only once every mark
-of the declarations is settled. A file of one of those names that is there already refuses the command, and nothing is
-written.
+of the declarations is settled. Where the declarations are a new file, a file of one of those names that is there already
+refuses the command, and nothing is written.
 
 - `total.maxtest` needs nothing written. It opens the library and fails, naming them, where the library lacks a function that
   the foreign type declares. `maxon test total.maxtest` runs it alone. No test holds the layout of a record: Maxon reads no
@@ -1035,19 +1031,35 @@ A pointer to a record of the C library's, as `struct tm *`, is a `foreign pointe
 must make one, replace the `foreign pointer` by a `type` of the record's fields, which `safeffi check` compares with the
 header.
 
-**A file at `--output=` is never rewritten.** The directory that holds it is checked with the header as `safeffi check`
-checks it: its report is printed, or the errors of the program where it does not compile, as with marks that still stand.
-Then each function of the header that the foreign type called `--type=` in that file does not declare is named, those that
-`--only=` gives where it is given. The functions that no declaration can be written of, as a variadic one, are named apart,
-under each reason. No file is written then. The command exits 0 where the check does and the foreign type declares each
-function that the declarations would, and 1 otherwise.
+**A file at `--output=` that is there is added to, and no line of it changes.** The command adds each function of the
+header that the library exports and that a declaration can be written of, those that `--only=` gives where it is given,
+that the foreign type called `--type=` in that file does not declare. With them go the declarations that they use, the
+header's constants, and any type that a file of the directory names, where no file of the directory declares it. A
+function is known by its C name and any other declaration by its name: what the directory declares stands as it is, in
+whichever of its files it is, and a function that you delete is added again by the next run that asks for it, a
+constant by the next run. The functions go at the end of the foreign type, each with its marks, and the other declarations at
+the end of the file. A comment explains the choices of the new marks where no comment there does, and another says what
+the additions were read from where the first comment of the file names another target, library or
+`--safeffi-define=`.
 
-Exit 0 the files were written, whatever they leave to decide, or the file at `--output=` was there and nothing is to be put
-right. Exit 1 something is, as above, or the command wrote nothing: the
-header is not there or cannot be read to its end, the library is not read or is static, a pattern of `--only=` gives no
-function of the header, `--type=` is no name a type may have, `--output=` is a directory or the header itself, a file of
-tests that `--tests` would write is there, or a file cannot be written; or the command line lacks `--library=`, `--type=` or
-`--output=`, or gives an option that only `check` takes.
+The directory is compared with the header as `safeffi check` compares it, as it is and as it would be with the
+additions, and that report is printed. Where a line differs from what C says, or the program would not compile, nothing
+is written, and what would be added is named: correct the line that the report names, or delete the declaration, and run
+again. Where a mark stands, in what is there or in what is added, the program does not compile and so is not compared:
+the additions are written, each place to decide is listed by its declaration, file and line, and a later run compares.
+A run that has nothing to add does not write the file. A function that no declaration can be written of, as a variadic
+one, is named apart, under each reason.
+
+With `--tests`, the tests of the added functions that you finish go at the end of `total_calls.maxtest`, which is made
+where there is none, and `total.maxtest` is left as it is.
+
+Exit 0 new files were written, whatever they leave to decide, or the declarations that were there now agree with the
+header and nothing in them is left to decide. Exit 1 something differs or is left to decide, as above, or the command
+wrote nothing: the header is not there or cannot be read to its end, the library is not read or is static, a pattern of
+`--only=` gives no function of the header, `--type=` is no name a type may have, `--output=` is a directory or the header
+itself, the file there does not parse, declares no foreign type `--type=` or changed while the command ran, a file of
+tests that `--tests` would write beside a new file is there, or a file cannot be written; or the command line lacks
+`--library=`, `--type=` or `--output=`, or gives an option that only `check` takes.
 
 ## The language server
 

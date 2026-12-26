@@ -1,0 +1,103 @@
+// The engine of `safeffi generate`, called as a build calls it, without the command.
+
+let engineHeader = "int total(int a, int b);\nint total_of_every_row(int a);\n"
+
+let oneTotalDeclared = "foreign type Total has library \"total.dll\"\n\tforeign function total(a CInt, b CInt) returns CInt\nend 'Total'\n"
+
+let bothTotalsDeclared = "foreign type Total has library \"total.dll\"\n\tforeign function total(a CInt, b CInt) returns CInt\n\t// int total_of_every_row(int a);\n\tforeign function total_of_every_row(a CInt) returns CInt\nend 'Total'\n"
+
+// engineDirectory is a directory of the temporary files, for the test called test, with the header of the two totals.
+function engineDirectory(test String) returns FilePath
+	let dir = newFilesDirectory("engine-{test}")
+	writeIn(dir, name: "total.h", content: engineHeader)
+	return dir
+end 'engineDirectory'
+
+// declaredDirectory is engineDirectory with declarations of one of the two.
+function declaredDirectory(test String) returns FilePath
+	let dir = engineDirectory(test)
+	writeIn(dir, name: "decls.maxon", content: oneTotalDeclared)
+	return dir
+end 'declaredDirectory'
+
+function writeIn(dir FilePath, name String, content String)
+	try File.writeText(dir.join(name), content: content) otherwise panic("{name} cannot be written")
+end 'writeIn'
+
+function engineLine(dir FilePath, tests bool) returns GenerationLine
+	return GenerationLine.make(dir.join("total.h").path.clone(), library: "{checkedLibraries}/total.dll", typeName: "Total", output: dir.join("decls.maxon").path.clone(), only: StringArray.create(0), headers: HeaderRequest.new(), cTarget: cheader.CTarget.x64Windows, tests: tests)
+end 'engineLine'
+
+// plannedBy is the plan of line, which the engine has written where writes.
+function plannedBy(line GenerationLine, writes bool, mutates errs diag.ErrorList) returns PlannedGeneration
+	var process = TestProcess.start()
+	var options = process.options(checkoutHome())
+	options.target = foreignTargetOf(line.cTarget)
+	var planned as PlannedGeneration
+	if writes 'written'
+		planned = try generatedDeclarations(line, options: options, errs: errs) otherwise panic("the engine could not write")
+	end 'written' else 'unwritten'
+		planned = try plannedGeneration(line, options: options) otherwise panic("the engine could not plan")
+	end 'unwritten'
+	process.ended()
+	return planned
+end 'plannedBy'
+
+function planIn(consumes planned PlannedGeneration) returns GenerationPlan
+	return match consumes planned 'planned'
+		planned(plan) gives plan
+		refused(why) panic("refused: {why}")
+		unparsed(path, _) panic("unparsed: {path}")
+		refusedProgram(_) panic("the directory is refused")
+	end 'planned'
+end 'planIn'
+
+test 'the engine gives what it added to declarations as data, and writes them'
+	let dir = declaredDirectory("added")
+	var errs = diag.ErrorList.create(0)
+	let plan = planIn(plannedBy(engineLine(dir, tests: false), writes: true, errs: errs))
+	if errs.count() > 0 or plan.isNew or not plan.writes() or not plan.isSettled() then panic("the plan is not one of settled additions")
+	if plan.added != ["total_of_every_row"] or not plan.declared.isEmpty() then panic("the plan added {plan.added.joined(separator: ", ")}")
+	if textIn(dir, name: "decls.maxon") != bothTotalsDeclared then panic("the declarations hold:\n{textIn(dir, name: "decls.maxon")}")
+	let again = planIn(plannedBy(engineLine(dir, tests: false), writes: true, errs: errs))
+	if again.writes() or not again.added.isEmpty() or not again.isSettled() then panic("a second plan has something to write")
+	_ = Directory.removeTree(dir)
+end 'the engine gives what it added to declarations as data, and writes them'
+
+test 'the engine writes a new file of declarations, which is compared with nothing'
+	let dir = engineDirectory("new")
+	var errs = diag.ErrorList.create(0)
+	let plan = planIn(plannedBy(engineLine(dir, tests: false), writes: true, errs: errs))
+	if errs.count() > 0 or not plan.isNew or not plan.writes() or not plan.isSettled() then panic("the plan is not one of a new file")
+	if textIn(dir, name: "decls.maxon") != plan.generated.text then panic("the file is not what the plan holds")
+	_ = Directory.removeTree(dir)
+end 'the engine writes a new file of declarations, which is compared with nothing'
+
+test 'a file that changes between the plan and the write stops the whole write'
+	let dir = declaredDirectory("changed")
+	var errs = diag.ErrorList.create(0)
+	let plan = planIn(plannedBy(engineLine(dir, tests: true), writes: false, errs: errs))
+	if not plan.writes() then panic("the plan writes nothing")
+	let changed = "// Theirs.\n{oneTotalDeclared}"
+	writeIn(dir, name: "decls.maxon", content: changed)
+	try writeGeneration(plan, errs: errs) otherwise panic("the write was refused by the system")
+	if errs.count() != 1 then panic("the write named {errs.count()} files")
+	if textIn(dir, name: "decls.maxon") != changed then panic("the changed file was written over")
+	if File.exists(dir.join("decls_calls.maxtest")) then panic("a file of tests was made beside a file that was not written")
+	_ = Directory.removeTree(dir)
+end 'a file that changes between the plan and the write stops the whole write'
+
+test 'the engine gives why it writes nothing as data'
+	let dir = engineDirectory("refused")
+	writeIn(dir, name: "decls.maxon", content: "let totalLibrary = \"total.dll\"\n")
+	var errs = diag.ErrorList.create(0)
+	let line = engineLine(dir, tests: false)
+	let why = match consumes plannedBy(line, writes: true, errs: errs) 'planned'
+		refused(said) gives said
+		planned(_) panic("a plan where the file has no foreign type")
+		unparsed(path, _) panic("unparsed: {path}")
+		refusedProgram(_) panic("the directory is refused")
+	end 'planned'
+	if why != "{line.output} declares no foreign type 'Total'" then panic("the engine said: {why}")
+	_ = Directory.removeTree(dir)
+end 'the engine gives why it writes nothing as data'

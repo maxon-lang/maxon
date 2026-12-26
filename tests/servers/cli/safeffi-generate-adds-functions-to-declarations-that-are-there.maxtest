@@ -1,0 +1,98 @@
+let AddCaseDirName = "cli-safeffi-generate-adds-functions"
+
+let LinuxFlag = "--target=x64-linux"
+
+let RowsHeader = "#define LIMIT 10\ntypedef struct counter counter;\nstruct pair \{ int left; int right; \};\ntypedef enum \{ LOW = 1, HIGH = 2 \} level;\ntypedef void (*seen_fn)(char *name);\nint total(int *sum);\nint total_of_every_row(struct pair *rows, level how, seen_fn seen);\ncounter *total_weak(struct pair seed);\n"
+
+let RowsFlags = ["--library=../libtotal-elf-x64.so", "--type=Total", "--output=decls.maxon", "--tests"]
+
+let ByteOrderMark = "\uFEFF"
+
+// The file that `generate --only=total` wrote, as a person has it now: the mark settled, `HIGH` taken out, the record changed
+// and a method, a comment and a function of their own. Its lines end with a carriage return and the last one with nothing.
+let EditedToTheEnd = ["// rows.h as libtotal-elf-x64.so gives it on x64-linux, written by `maxon safeffi generate`.", "//", "// DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that its line in", "// the comment above it gives, which `|` separates. The file does not compile before.", "//", "// What a choice means, where `T` stands for a type:", "// - `mutates T`: one that C reads and writes", "// - `sets T`: one that C writes", "// - `Array with T`: many that C reads", "// - `mutates Array with T`: many that C writes, of the size that C may write", "", "let totalLibrary = \"libtotal-elf-x64.so\"", "", "let LIMIT = 10 as CInt", "typealias level = int(0 to u32.max) implements CUint", "let LOW = 1 as level", "", "type pair", "\tvar low as CInt", "\tvar high as CInt", "", "\tstatic function create() returns Self", "\t\treturn Self\{low: 0, high: 0\}", "\tend 'create'", "end 'pair'", "", "foreign type Total has library totalLibrary", "\t// int total(int *sum);", "\t// Adds up what sum holds. Not the end 'Total' of the type.", "\tforeign function total(sets sum CInt) returns CInt", "", "\tfunction closing() returns String", "\t\treturn \"end 'Total'\"", "\tend 'closing'", ""]
+
+let EditedFromTheEnd = ["end 'Total' // end 'Total' of the library", "", "function doubled(value CInt) returns CInt", "\treturn value", "end 'doubled'"]
+
+// The added members: a comment for the choices that no comment of the file explains, and each function with its marks.
+let AddedMembers = ["\t// What a choice means, where `T` stands for a type:", "\t// - `T`: one, lent for the call", "\t// - `Option with T`: the same, or null", "\t// - `String`: a text up to its zero, lent for the call", "\t// - a result that is a `foreign pointer`: yours to end", "\t// - a result `Option with` a `foreign pointer`: yours to end, or null", "\t// - `ForeignPointer`: the address as it is, which C may keep, and no more; nothing ends it for you", "\t// - a function type of this file: C calls it during this call only", "\t// - `ForeignPointer` for a function: C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`", "\t// - `<foreign pointer>`: a `foreign pointer` of yours, the address that C made; `consumes` it where C ends it", "\t//", "\t// Every choice of a parameter but `ForeignPointer` and a foreign pointer gives C a copy, at an address that is good for the", "\t// call alone. Where C keeps that address after the call, compares it with one that it was given before, or reads past what", "\t// the type holds, choose `ForeignPointer` and give it memory of C's.", "\t//", "\t// int total_of_every_row(struct pair *rows, level how, seen_fn seen);", "\t// rows: mutates pair | sets pair | pair | Option with pair | mutates Array with pair | Array with pair | <foreign pointer> |", "\t//   ForeignPointer", "\t// seen: seen_fn | ForeignPointer", "\tforeign function total_of_every_row(rows DecidePointer, how level, seen DecideCallback) returns CInt", "\t// counter *total_weak(struct pair seed);", "\t// the result: counter | Option with counter | ForeignPointer", "\tforeign function total_weak(consumes seed pair) returns DecideOwner", ""]
+
+let AddedDeclarations = ["foreign pointer counter", "", "let HIGH = 2 as level", "", "// void (*seen_fn)(char *name)", "// name: String | Option with String | ForeignPointer", "typealias seen_fn = function(mutates Total, DecidePointer)", ""]
+
+let FinishedTest = ["// The tests of `Total`, as a person finished the first of them.", "", "test 'total gives what its documentation says'", "\tvar lib = try Total.open() otherwise panic(\"the library does not open\")", "\tvar decideSum as CInt", "\tlet result = try lib.total(decideSum) otherwise (failure) 'failed'", "\t\tpanic(\"total failed: \{failure\}\")", "\tend 'failed'", "\tlib.close()", "\tif result != 0 then panic(\"total gave \{result\}\")", "end 'total gives what its documentation says'"]
+
+let AddedTests = ["test 'total_of_every_row gives what its documentation says'", "\tvar lib = try Total.open() otherwise panic(\"the library does not open\")", "\tlet result = try lib.total_of_every_row(decideRows, how: decideHow, seen: decideSeen) otherwise (failure) 'failed'", "\t\tpanic(\"total_of_every_row failed: \{failure\}\")", "\tend 'failed'", "\tlib.close()", "\tif result != decideResult then panic(\"total_of_every_row gave \{result\}\")", "end 'total_of_every_row gives what its documentation says'", "", "test 'total_weak gives what its documentation says'", "\tvar lib = try Total.open() otherwise panic(\"the library does not open\")", "\tlet result = try lib.total_weak(decideSeed) otherwise (failure) 'failed'", "\t\tpanic(\"total_weak failed: \{failure\}\")", "\tend 'failed'", "\tlib.close()", "\tif not decideDone then panic(\"total_weak did not do what its documentation says\")", "end 'total_weak gives what its documentation says'", ""]
+
+let OpenPlaces = "4 places to decide, marked with their choices; the declarations are compared with the header once they are settled:\n- total_of_every_row (decls.maxon:54): rows, seen\n- total_weak (decls.maxon:57): the result\n- seen_fn (decls.maxon:70): parameter 2\n"
+
+let RowsElsewhere = "for another target, run `maxon safeffi check <dir> --header=rows.h --target=<arch>-<os>`\n"
+
+// Each mark of the added declarations, and what a person puts in its place.
+let SettledMarks = ["rows DecidePointer", "seen DecideCallback", "returns DecideOwner", "typealias seen_fn = function(mutates Total, DecidePointer)"]
+
+let Settled = ["rows pair", "seen ForeignPointer", "returns ForeignPointer", "typealias seen_fn = function(mutates Total, String)"]
+
+function addedSaid() returns String
+	return "added 2 functions of rows.h to `Total` in decls.maxon, for x64-linux:\n    total_of_every_row, total_weak\nand these declarations that were not there:\n    counter, HIGH, seen_fn\nadded to decls_calls.maxtest a test of each added function for you to finish, where each `decide` name stands\n{OpenPlaces}{RowsElsewhere}"
+end 'addedSaid'
+
+function crlfLines(lines StringArray) returns String
+	return lines.joined("\r\n")
+end 'crlfLines'
+
+function editedDeclarations() returns String
+	return "{ByteOrderMark}{crlfLines(EditedToTheEnd)}{crlfLines(EditedFromTheEnd)}"
+end 'editedDeclarations'
+
+function addedDeclarations() returns String
+	return "{ByteOrderMark}{crlfLines(EditedToTheEnd)}{crlfLines(AddedMembers)}{crlfLines(EditedFromTheEnd)}\r\n\r\n{crlfLines(AddedDeclarations)}"
+end 'addedDeclarations'
+
+function settledDeclarations() returns String
+	var settled = addedDeclarations()
+	for (at, mark) in SettledMarks.enumerated() 'marks'
+		settled = settled.replace(mark, with: try Settled.get(at as ElementIndex) otherwise panic("a mark with no settlement"))
+	end 'marks'
+	return settled
+end 'settledDeclarations'
+
+function rowsCase(name String, files harness.TreeFileArray) returns SafeffiCase
+	var staged = [harness.TreeFile.make("rows.h", content: RowsHeader)]
+	staged.append(files.clone())
+	return SafeffiCase.stagedAlone("{AddCaseDirName}-{name}", files: staged, libraries: ["libtotal-elf-x64.so"])
+end 'rowsCase'
+
+function rowsTree(declarations String, calls String) returns harness.TreeFileArray
+	return [harness.TreeFile.make("rows.h", content: RowsHeader), harness.TreeFile.make("decls.maxon", content: declarations), harness.TreeFile.make("decls_calls.maxtest", content: calls)]
+end 'rowsTree'
+
+test 'safeffi generate over edited declarations adds functions, their types and their tests, and changes no line that was there'
+	let generating = rowsCase("edited", files: [harness.TreeFile.make("decls.maxon", content: editedDeclarations()), harness.TreeFile.make("decls_calls.maxtest", content: crlfLines(FinishedTest))])
+	var flags = RowsFlags.clone()
+	flags.append(["--only=total_of_every_row", "--only=total_w*"])
+	let ran = generating.generate("rows.h", flags: flags, target: LinuxFlag)
+	let calls = "{crlfLines(FinishedTest)}\r\n\r\n{crlfLines(AddedTests)}"
+	let added = rowsTree(addedDeclarations(), calls: calls)
+	harness.expectRun(ran, staged: generating.treeCase.tree, exitCode: 1, stdout: addedSaid(), stderr: "", tree: added, what: "`maxon safeffi generate` over edited declarations")
+	generating.age("decls.maxon")
+	generating.age("decls_calls.maxtest")
+	let again = generating.generate("rows.h", flags: flags, target: LinuxFlag)
+	harness.expectRun(again, staged: generating.treeCase.tree, exitCode: 1, stdout: "`Total` declares each function of rows.h that --only= gives\n{OpenPlaces}", stderr: "", tree: added, what: "a second run that has nothing to add")
+	generating.expectAged("decls.maxon")
+	generating.expectAged("decls_calls.maxtest")
+	generating.discard()
+end 'safeffi generate over edited declarations adds functions, their types and their tests, and changes no line that was there'
+
+test 'safeffi generate over declarations whose marks are settled compares them and writes nothing'
+	let calls = "{crlfLines(FinishedTest)}\r\n\r\n{crlfLines(AddedTests)}"
+	let generating = rowsCase("settled", files: [harness.TreeFile.make("decls.maxon", content: settledDeclarations()), harness.TreeFile.make("decls_calls.maxtest", content: calls)])
+	generating.age("decls.maxon")
+	generating.age("decls_calls.maxtest")
+	let ran = generating.generate("rows.h", flags: RowsFlags, target: LinuxFlag)
+	try Expect.isTrue(ran.status.exitCode().holds(0), message: "a run over settled declarations {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(harness.withoutCarriageReturns(ran.stdout).endsWith("\n3 agree, 1 of them on a condition; 3 constants agree; 1 enum type agrees\n`Total` declares each function of rows.h\n"), message: "a run over settled declarations said: {ran.stdout}")
+	harness.expectTree(generating.treeCase.tree, tree: rowsTree(settledDeclarations(), calls: calls), what: "a run over settled declarations")
+	generating.expectAged("decls.maxon")
+	generating.expectAged("decls_calls.maxtest")
+	generating.discard()
+end 'safeffi generate over declarations whose marks are settled compares them and writes nothing'

@@ -1,0 +1,402 @@
+// What the files of the declarations' directory declare, name and leave to decide, by the parser alone, and where the foreign type
+// that is added to ends.
+
+// DirectorySource is one file of the directory, with its text as it was read.
+export type DirectorySource implements Cloneable
+	export let path as String
+	export let text as String
+
+	export static function make(path String, consumes text String) returns DirectorySource
+		return DirectorySource{path: path.clone(), text: text}
+	end 'make'
+end 'DirectorySource'
+
+export typealias DirectorySources = Array with DirectorySource
+
+// OpenMark is a place where a mark still stands: in the declaration holder, at its parameter or its result.
+export type OpenMark implements Cloneable
+	export let path as String
+	export let line as Count
+	export let holder as String
+	export let part as String
+
+	static function make(path String, line Count, consumes holder String, consumes part String) returns OpenMark
+		return OpenMark{path: path.clone(), line: line, holder: holder, part: part}
+	end 'make'
+end 'OpenMark'
+
+export typealias OpenMarks = Array with OpenMark
+
+// Declared is what a name at the top of the directory is to the declarations: a file of tests declares nothing that they may name.
+enum Declared
+	typeName
+	constant
+	other
+end 'Declared'
+
+typealias DeclaredByName = table.StringMap with Declared
+
+typealias FieldsByName = table.StringMap with StringArray
+
+typealias NameSet = table.StringMap with bool
+
+export type PresentDeclarations implements Cloneable
+	var tops as DeclaredByName
+	// fields are those of each `type` of the directory.
+	var fields as FieldsByName
+	// functions are the foreign functions of the foreign type, and members every other name that it declares or an extension adds
+	// to it.
+	var functions as NameSet
+	var members as NameSet
+	// tests are the symbols of the tests of the directory.
+	var tests as NameSet
+	// typeNames are the names that a file of sources writes where a type stands, and libraryNames those that the foreign type's
+	// `has library` writes.
+	var typeNames as NameSet
+	var libraryNames as NameSet
+	// sources are the texts of the files of sources, the declarations first.
+	var sources as StringArray
+	// marks are those of the files beside the declarations, and declarationMarks those of the declarations.
+	var marks as OpenMarks
+	var declarationMarks as OpenMarks
+	// endsAt is where members are added to the declarations: the start of the line of the foreign type's `end`, or where isInLine
+	// the `end` itself, which something stands before on its line.
+	export var endsAt as Count
+	export var isInLine as bool
+
+	// none is what a new file is written beside.
+	export static function none() returns PresentDeclarations
+		return PresentDeclarations{tops: DeclaredByName.new(), fields: FieldsByName.new(), functions: NameSet.new(), members: NameSet.new(), tests: NameSet.new(), typeNames: NameSet.new(), libraryNames: NameSet.new(), sources: StringArray.create(0), marks: OpenMarks.create(0), declarationMarks: OpenMarks.create(0), endsAt: 0, isInLine: false}
+	end 'none'
+
+	function declares(name String) returns bool
+		return tops.has(name)
+	end 'declares'
+
+	// clashes is whether the directory declares name as something that a declaration of the place is not.
+	function clashes(place syntax.NamedPlace, name String) returns bool
+		if not tops.has(name) then return false
+		let wanted = Declared.constant if place == syntax.NamedPlace.constant else Declared.typeName
+		return tops.getOr(name, fallback: Declared.other) != wanted
+	end 'clashes'
+
+	function writesType(name String) returns bool
+		return typeNames.has(name)
+	end 'writesType'
+
+	function writesLibrary(name String) returns bool
+		return libraryNames.has(name)
+	end 'writesLibrary'
+
+	export function declaresFunction(symbol String) returns bool
+		return functions.has(symbol)
+	end 'declaresFunction'
+
+	function hasMember(name String) returns bool
+		return members.has(name)
+	end 'hasMember'
+
+	function hasTest(symbol String) returns bool
+		return tests.has(symbol)
+	end 'hasTest'
+
+	function fieldsOf(name String) returns Option with StringArray
+		if not fields.has(name) then return Option.none
+		return Option.some(fields.getOr(name, fallback: StringArray.create(0)).clone())
+	end 'fieldsOf'
+
+	// names are those that the top of the directory declares.
+	function names() returns StringArray
+		var all = StringArray.create(0)
+		for at in 0 upto tops.count() 'tops'
+			all.push(tops.keyAt(at).clone())
+		end 'tops'
+		return all
+	end 'names'
+
+	// namesString is whether a source writes text as a string.
+	function namesString(text String) returns bool
+		for source in sources 'sources'
+			if source.contains(literalText(text)) then return true
+		end 'sources'
+		return false
+	end 'namesString'
+
+	// holdsComment is whether a source has a comment that says text on one line.
+	function holdsComment(text String) returns bool
+		let line = commentLine(text)
+		for source in sources 'sources'
+			if source.contains(line) then return true
+		end 'sources'
+		return false
+	end 'holdsComment'
+
+	// openMarks are the marks that stand in the files as they were read.
+	export function openMarks() returns OpenMarks
+		var all = declarationMarks.clone()
+		all.append(marks.clone())
+		return all
+	end 'openMarks'
+
+	// marksBeside are those of the files beside the declarations.
+	export function marksBeside() returns OpenMarks
+		return marks.clone()
+	end 'marksBeside'
+
+	// declare keeps the first kind that a source gives a name: one that a file of sources declares is no `other`.
+	function declare(mutates self, name String, kind Declared)
+		if tops.has(name) and kind == Declared.other then return
+		tops.insert(name.clone(), value: kind)
+	end 'declare'
+
+	// take keeps what the module m, of one file, declares; typeName's members are its foreign type's, and those of its
+	// extensions.
+	function take(mutates self, m ast.ParsedModule, typeName String, isTests bool)
+		for d in m.decls 'decls'
+			match d 'd'
+				funcDecl(f) then self.takeFunction(f)
+				constDecl(c) then self.declare(c.name, kind: Declared.other if isTests else Declared.constant)
+				typeDecl(td) then self.takeType(m.tree, td: td, typeName: typeName, isTests: isTests)
+				enumDecl(e) then self.declare(e.name, kind: Declared.other if isTests else Declared.typeName)
+				unionDecl(u) then self.declare(u.name, kind: Declared.other if isTests else Declared.typeName)
+				aliasDecl(a) then self.declare(a.name, kind: Declared.other if isTests else Declared.typeName)
+				interfaceDecl(i) then self.declare(i.name, kind: Declared.other if isTests else Declared.typeName)
+				extensionDecl(x) then self.takeExtension(m.tree, x: x, typeName: typeName)
+			end 'd'
+		end 'decls'
+		if not isTests then self.takeTypeNames(m.tree)
+	end 'take'
+
+	// takeTypeNames keeps every name that the file of tree writes where a type stands.
+	function takeTypeNames(mutates self, tree ast.Tree)
+		for at in 1 upto tree.records.count() 'nodes'
+			let node = ast.nodeOf(at)
+			if tree.holds(node) and tree.kindOf(node) == ast.NodeKind.typeRef then typeNames.insert(ast.typeRefName(tree, id: node).clone(), value: true)
+		end 'nodes'
+	end 'takeTypeNames'
+
+	function takeFunction(mutates self, f ast.FuncDecl)
+		if f.testName == "" then self.declare(f.name, kind: Declared.other)
+		if f.testName != "" then tests.insert(f.name.clone(), value: true)
+	end 'takeFunction'
+
+	function takeType(mutates self, tree ast.Tree, td ast.TypeDecl, typeName String, isTests bool)
+		self.declare(td.name, kind: Declared.other if isTests else Declared.typeName)
+		if td.name == typeName and ast.declaredForeignKind(td) == ast.ForeignKind.library 'library'
+			self.takeLibraryNames(tree, clause: td.library)
+			self.takeMembers(td)
+		end 'library' else if ast.declaredForeignKind(td) == ast.ForeignKind.ordinary 'record'
+			var written = StringArray.create(0)
+			for field in td.fields 'fields'
+				written.push(field.name.clone())
+			end 'fields'
+			fields.insert(td.name.clone(), value: written)
+		end 'record'
+	end 'takeType'
+
+	function takeLibraryNames(mutates self, tree ast.Tree, clause ast.NodeID)
+		var nodes = ast.NodeIDList.create(0)
+		ast.subtreeNodes(tree, root: clause, out: nodes)
+		for node in nodes 'nodes'
+			if tree.kindOf(node) == ast.NodeKind.nameExpr then libraryNames.insert(ast.nameExprName(tree, id: node).clone(), value: true)
+		end 'nodes'
+	end 'takeLibraryNames'
+
+	function takeMembers(mutates self, td ast.TypeDecl)
+		for method in td.methods 'methods'
+			if isForeignFunction(method) then functions.insert(method.name.clone(), value: true)
+			if not isForeignFunction(method) then members.insert(method.name.clone(), value: true)
+		end 'methods'
+		for field in td.fields 'fields'
+			members.insert(field.name.clone(), value: true)
+		end 'fields'
+		for held in td.statics 'statics'
+			members.insert(held.name.clone(), value: true)
+		end 'statics'
+		for alias in td.aliases 'aliases'
+			members.insert(alias.name.clone(), value: true)
+		end 'aliases'
+	end 'takeMembers'
+
+	function takeExtension(mutates self, tree ast.Tree, x ast.ExtensionDecl, typeName String)
+		if x.isInt or ast.typeRefName(tree, id: x.target) != typeName then return
+		for method in x.methods 'methods'
+			members.insert(method.name.clone(), value: true)
+		end 'methods'
+		for held in x.statics 'statics'
+			members.insert(held.name.clone(), value: true)
+		end 'statics'
+		for alias in x.aliases 'aliases'
+			members.insert(alias.name.clone(), value: true)
+		end 'aliases'
+	end 'takeExtension'
+
+	// marksOf are the marks that stand in the module m of source. A name that the directory declares is no mark.
+	function marksOf(m ast.ParsedModule, source DirectorySource) returns OpenMarks
+		var found = MarkPlaces.of(source, declared: self.names())
+		for d in m.decls 'decls'
+			match d 'd'
+				typeDecl(td) then found.takeMethods(m.tree, td: td)
+				aliasDecl(a) then found.takeAlias(m.tree, a: a)
+				funcDecl or
+				constDecl or
+				enumDecl or
+				unionDecl or
+				interfaceDecl or
+				extensionDecl then continue 'decls'
+			end 'd'
+		end 'decls'
+		return found.marks.clone()
+	end 'marksOf'
+end 'PresentDeclarations'
+
+// MarkPlaces gathers the marks of one file.
+type MarkPlaces
+	let source as DirectorySource
+	// declared are the names that the directory declares.
+	let declared as StringArray
+	export var marks as OpenMarks
+
+	static function of(source DirectorySource, consumes declared StringArray) returns MarkPlaces
+		return MarkPlaces{source: source.clone(), declared: declared, marks: OpenMarks.create(0)}
+	end 'of'
+
+	function takeMethods(mutates self, tree ast.Tree, td ast.TypeDecl)
+		for f in td.methods 'methods'
+			for param in f.params 'params'
+				self.takeAt(tree, typeRef: param.typeRef, holder: f.name, part: param.name)
+			end 'params'
+			self.takeAt(tree, typeRef: f.returnsRef, holder: f.name, part: resultWords)
+		end 'methods'
+	end 'takeMethods'
+
+	function takeAlias(mutates self, tree ast.Tree, a ast.AliasDecl)
+		if a.fn == 0 as ast.NodeID then return
+		let paramsRef = ast.funcTypeParamsRef(tree, id: a.fn)
+		for i in 0 upto tree.listLen(paramsRef) 'params'
+			let typeRef = ast.funcTypeParamType(tree, id: tree.listAt(paramsRef, index: i) as ast.NodeID)
+			self.takeAt(tree, typeRef: typeRef, holder: a.name, part: "parameter {table.successor(i)}")
+		end 'params'
+		self.takeAt(tree, typeRef: ast.funcTypeReturns(tree, id: a.fn), holder: a.name, part: resultWords)
+	end 'takeAlias'
+
+	// takeAt keeps the mark that the type at typeRef is, where one stands there.
+	function takeAt(mutates self, tree ast.Tree, typeRef ast.NodeID, holder String, part String)
+		if typeRef == 0 as ast.NodeID or tree.kindOf(typeRef) != ast.NodeKind.typeRef then return
+		let name = ast.typeRefName(tree, id: typeRef)
+		if declared.contains(name) then return
+		for mark in ForeignMark.allCases 'marks'
+			if mark.rawValue != name then continue 'marks'
+			let ahead = source.text.sliceBytes(0, endPos: tree.startOf(typeRef) as Count)
+			marks.push(OpenMark.make(source.path, line: ahead.split("\n").count(), holder: holder.clone(), part: part.clone()))
+			return
+		end 'marks'
+	end 'takeAt'
+end 'MarkPlaces'
+
+export union ReadPresent
+	read(present PresentDeclarations)
+	// unparsed is a file that does not parse, with what the parser refuses of it.
+	unparsed(path String, errors diag.ErrorList)
+	// noType is declarations with no foreign type of the name.
+	noType
+end 'ReadPresent'
+
+union ParsedSource
+	parsed(module ast.ParsedModule)
+	refused(errors diag.ErrorList)
+end 'ParsedSource'
+
+function parsedSource(source DirectorySource, target ast.Target) returns ParsedSource
+	let conditions = syntax.BuildConditions.make(target, debugStream: false, bootstrap: false)
+	return match consumes syntax.parseModuleFiles(0 as diag.ModuleID, path: source.path.clone(), filePaths: [source.path.clone()], fileTexts: [source.text.clone()], conditions: conditions, order: ast.SourceOrder.forward, libraryTier: false, recovers: false, minted: ast.StringList.create(0)) 'parsed'
+		ok(m) gives ParsedSource.parsed(m)
+		err(_, errors) gives ParsedSource.refused(errors)
+		recovered(_, errors) gives ParsedSource.refused(errors)
+	end 'parsed'
+end 'parsedSource'
+
+typealias ParsedModules = Array with ast.ParsedModule
+
+// presentDeclarations reads the declarations, whose foreign type is called typeName, and the other files of their directory,
+// for target.
+export function presentDeclarations(declarations DirectorySource, others DirectorySources, typeName String, target ast.Target) returns ReadPresent
+	var present = PresentDeclarations.none()
+	var sources = [declarations.clone()]
+	sources.append(others.clone())
+	var modules = ParsedModules.create(0)
+	for source in sources 'sources'
+		let isTests = source.path.endsWith(ast.testFileExtension)
+		match consumes parsedSource(source, target: target) 'source'
+			parsed(m) then present.takeModule(m, modules: modules, typeName: typeName, isTests: isTests)
+			refused(errors) then return ReadPresent.unparsed(source.path.clone(), errors: errors)
+		end 'source'
+		if not isTests then present.sources.push(source.text.clone())
+	end 'sources'
+	let own = try modules.get(0) otherwise panic("safeffigen: the declarations are not parsed")
+	let closer = endOfForeignType(own, typeName: typeName)
+	if not closer.isSome() then return ReadPresent.noType
+	present.placeEnd(declarations.text, closer: closer.unwrap())
+	// After every file is taken: a name that one of them declares is no mark in another.
+	for (at, m) in modules.enumerated() 'marks'
+		let found = present.marksOf(m, source: try sources.get(at as ElementIndex) otherwise panic("safeffigen: a module with no source"))
+		present.takeMarks(found, isDeclarations: at == 0)
+	end 'marks'
+	return ReadPresent.read(present)
+end 'presentDeclarations'
+
+// MarkedText is the marks of a text of the declarations that is not read from a file.
+export union MarkedText
+	marked(marks OpenMarks)
+	unparsed(errors diag.ErrorList)
+end 'MarkedText'
+
+// marksOfDeclarations are the marks of the declarations as source has them, beside what present was read from.
+export function marksOfDeclarations(source DirectorySource, present PresentDeclarations, target ast.Target) returns MarkedText
+	return match consumes parsedSource(source, target: target) 'source'
+		parsed(m) gives MarkedText.marked(present.marksOf(m, source: source))
+		refused(errors) gives MarkedText.unparsed(errors)
+	end 'source'
+end 'marksOfDeclarations'
+
+// endOfForeignType is where the `end` of the library's foreign type called typeName stands in m, or none.
+function endOfForeignType(m ast.ParsedModule, typeName String) returns Option with Count
+	for d in m.decls 'decls'
+		let held = d.record()
+		if not held.isSome() then continue 'decls'
+		let td = held.unwrap()
+		if td.name == typeName and ast.declaredForeignKind(td) == ast.ForeignKind.library then return Option.some(m.tree.startOf(td.closer) as Count)
+	end 'decls'
+	return Option.none
+end 'endOfForeignType'
+
+extension PresentDeclarations
+	// takeModule is take of m, which is kept for its marks.
+	function takeModule(mutates self, consumes m ast.ParsedModule, mutates modules ParsedModules, typeName String, isTests bool)
+		self.take(m, typeName: typeName, isTests: isTests)
+		modules.push(m)
+	end 'takeModule'
+
+	function takeMarks(mutates self, consumes found OpenMarks, isDeclarations bool)
+		if isDeclarations then declarationMarks = found.clone()
+		if not isDeclarations then marks.append(found)
+	end 'takeMarks'
+
+	// placeEnd finds where members are added before the `end` at closer in text.
+	function placeEnd(mutates self, text String, closer Count)
+		var start = closer
+		while start > 0 and text.byteAt(table.predecessor(start)) != '\n' 'line'
+			start = table.predecessor(start)
+		end 'line'
+		isInLine = not text.sliceBytes(start, endPos: closer).trim().isEmpty()
+		endsAt = closer if isInLine else start
+	end 'placeEnd'
+end 'PresentDeclarations'
+
+// isForeignFunction is whether the method f of a foreign type is a `foreign function`, which names a C function.
+export function isForeignFunction(f ast.FuncDecl) returns bool
+	return match ast.bodyOf(f) 'body'
+		foreign(_) gives true
+		written(_) gives false
+	end 'body'
+end 'isForeignFunction'

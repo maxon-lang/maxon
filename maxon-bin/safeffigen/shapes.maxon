@@ -176,9 +176,11 @@ type Shapes
 	var macros as cheader.COwnMacros
 	let typeName as String
 	let libraryFile as String
+	// present is what is declared already: a record of it is built by its own factory.
+	let present as PresentDeclarations
 
-	static function of(consumes d cheader.HeaderDeclarations, consumes macros cheader.COwnMacros, request GenerationRequest) returns Shapes
-		var shapes = Shapes{d: d, recordNames: NamesById.new(), enumNames: NamesById.new(), pointerNames: NamesById.new(), otherPointers: OtherPointers.create(0), fileNames: WrittenNames.new(), macros: macros, typeName: request.typeName.clone(), libraryFile: request.libraryFile.clone()}
+	static function of(consumes d cheader.HeaderDeclarations, consumes macros cheader.COwnMacros, request GenerationRequest, present PresentDeclarations) returns Shapes
+		var shapes = Shapes{d: d, recordNames: NamesById.new(), enumNames: NamesById.new(), pointerNames: NamesById.new(), otherPointers: OtherPointers.create(0), fileNames: WrittenNames.new(), macros: macros, typeName: request.typeName.clone(), libraryFile: request.libraryFile.clone(), present: present.clone()}
 		shapes.nameByTypedefs()
 		return shapes
 	end 'of'
@@ -580,7 +582,7 @@ extension Shapes
 			floating gives "0.0"
 			boolean gives "false"
 			address gives "{pointerText}.none"
-			record(id, written) gives "{written}.{self.factoryOf(id)}()"
+			record(id, written) gives "{written}.{self.factoryOf(id, written: written)}()"
 			array(_, element) gives self.arrayZeroText(element)
 		end 'form'
 	end 'zeroText'
@@ -597,9 +599,11 @@ extension Shapes
 		end 'form'
 	end 'arrayZeroText'
 
-	// factoryOf is the name of the factory of the file's record of C's.
-	function factoryOf(id cheader.CRecordId) returns String
-		let names = memberNames(wantedFields(d.types.recordAt(id)))
+	// factoryOf is the name of the factory of the record of C's that is called written: the one that the fields give, those of
+	// the declaration where it is there already.
+	function factoryOf(id cheader.CRecordId, written String) returns String
+		let declared = present.fieldsOf(written)
+		let names = memberNames(declaredFields(declared.clone().unwrap()) if declared.isSome() else wantedFields(d.types.recordAt(id)))
 		return table.itemAt(names, at: table.predecessor(names.count())).clone()
 	end 'factoryOf'
 
@@ -649,6 +653,15 @@ function wantedFields(held cheader.CRecord) returns WantedNames
 	end 'fields'
 	return wanted
 end 'wantedFields'
+
+// declaredFields are the fields of a record that is declared, whose names stand.
+function declaredFields(names StringArray) returns WantedNames
+	var wanted = WantedNames.create(0)
+	for name in names 'fields'
+		wanted.push(WantedName.ofC(name, fallback: name.clone(), place: syntax.NamedPlace.field))
+	end 'fields'
+	return wanted
+end 'declaredFields'
 
 // memberNames are the names in the file of the fields that a record wants, and last that of its factory.
 function memberNames(consumes fields WantedNames) returns StringArray

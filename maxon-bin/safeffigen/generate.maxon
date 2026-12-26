@@ -54,26 +54,58 @@ function matchesPattern(name String, pattern String) returns bool
 	return next == pattern.byteLength()
 end 'matchesPattern'
 
+// PreparedWriter is a writer that has found and named what a run is of, or why nothing is written.
+union PreparedWriter
+	ready(writer Writer)
+	refused(why String)
+end 'PreparedWriter'
+
+// preparedWriter finds what the headers of listing declare and the library exports, and names it beside what present declares.
+function preparedWriter(consumes listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, bare ast.Project, consumes present PresentDeclarations, isAdding bool) returns PreparedWriter
+	if listing.declarations.refusal.isSome() then return PreparedWriter.refused(listing.declarations.refusal.clone().unwrap().describe())
+	if not takesTopName(bare, place: syntax.NamedPlace.typeName, name: request.typeName) then return PreparedWriter.refused("'{request.typeName}' cannot be the name of the foreign type: it is no name of a type, or it is one that every program sees")
+	let found = try libraryFor(library, fileName: request.libraryFile, target: listing.declarations.cTarget.rawValue) otherwise (none) 'noLibrary'
+		return match none 'why'
+			because(why) gives PreparedWriter.refused(why.clone())
+		end 'why'
+	end 'noLibrary'
+	let unmatched = unmatchedPattern(listing.declarations, request: request)
+	if unmatched.isSome() then return PreparedWriter.refused("'{unmatched.unwrap()}' matches no function that the library's own headers declare")
+	var writer = Writer.of(listing, request: request, found: found, present: present, isAdding: isAdding)
+	writer.find()
+	if request.only.isEmpty() and not isAdding then writer.findUnwritten()
+	if not writer.nameItems(bare) then return PreparedWriter.refused("the header has a type or a constant '{request.typeName}' of its own: give the foreign type another name")
+	return PreparedWriter.ready(writer)
+end 'preparedWriter'
+
 // generate writes the declarations of what the headers of listing declare and the library exports. bare is a program that declares
 // nothing, for the target, parsed with the library and its names indexed: no name of the file may take the place of one that such a
 // program sees.
 export function generate(consumes listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, bare ast.Project) returns GeneratedDeclarations
-	if listing.declarations.refusal.isSome() then return GeneratedDeclarations.refused(listing.declarations.refusal.clone().unwrap().describe())
-	if not takesTopName(bare, place: syntax.NamedPlace.typeName, name: request.typeName) then return GeneratedDeclarations.refused("'{request.typeName}' cannot be the name of the foreign type: it is no name of a type, or it is one that every program sees")
-	let found = try libraryFor(library, fileName: request.libraryFile, target: listing.declarations.cTarget.rawValue) otherwise (none) 'noLibrary'
-		return match none 'why'
-			because(why) gives GeneratedDeclarations.refused(why.clone())
-		end 'why'
-	end 'noLibrary'
-	let unmatched = unmatchedPattern(listing.declarations, request: request)
-	if unmatched.isSome() then return GeneratedDeclarations.refused("'{unmatched.unwrap()}' matches no function that the library's own headers declare")
-	var writer = Writer.of(listing, request: request, found: found)
-	writer.find()
-	if request.only.isEmpty() then writer.findUnwritten()
-	if not writer.nameItems(bare) then return GeneratedDeclarations.refused("the header has a type or a constant '{request.typeName}' of its own: give the foreign type another name")
-	writer.write()
-	return GeneratedDeclarations.written(exchange(writer.file, value: ForeignFile.empty()))
+	return match consumes preparedWriter(listing, library: library, request: request, bare: bare, present: PresentDeclarations.none(), isAdding: false) 'prepared'
+		ready(writer) gives GeneratedDeclarations.written(newFileOf(writer))
+		refused(why) gives GeneratedDeclarations.refused(why)
+	end 'prepared'
 end 'generate'
+
+function newFileOf(consumes prepared Writer) returns ForeignFile
+	var writer = prepared
+	writer.write()
+	return exchange(writer.file, value: ForeignFile.empty())
+end 'newFileOf'
+
+// generateAdditions is generate for declarations that are there, which present was read from: what they lack of a new file.
+export function generateAdditions(consumes listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, bare ast.Project, consumes present PresentDeclarations) returns GeneratedAdditions
+	return match consumes preparedWriter(listing, library: library, request: request, bare: bare, present: present, isAdding: true) 'prepared'
+		ready(writer) gives GeneratedAdditions.added(additionsOf(writer))
+		refused(why) gives GeneratedAdditions.refused(why)
+	end 'prepared'
+end 'generateAdditions'
+
+function additionsOf(consumes prepared Writer) returns ForeignAdditions
+	var writer = prepared
+	return writer.writeAdditions()
+end 'additionsOf'
 
 function unmatchedPattern(d cheader.HeaderDeclarations, request GenerationRequest) returns Option with String
 	for pattern in request.only 'patterns'
