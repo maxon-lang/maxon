@@ -968,6 +968,8 @@ release's version as its heading when the release is cut.
   what it does not use as the green thread waits, where 0.7.0 reserved 256 MiB of address space and a guard page for each.
   With Linux's default limits hundreds of thousands of coroutines can wait at once, where 0.7.0 ended near 32,000
   (`cannot guard a green thread's stack`); ones that wait after deep calls hold far less memory; and starting many is faster.
+  In return a build takes about 5% longer, and a coroutine that calls some 50 KiB deep at once and then ends takes about 14 µs, where it
+  took 7.5.
   Nothing is to be set. A green thread that outgrows its stack ends the program with `panic: stack overflow`, with no
   `at rip=0x… diag_base=0x…` after it. On a Windows processor that saves more at a fault than a small stack has room for,
   as one with AMX tile registers may, a fault there ends the program with
