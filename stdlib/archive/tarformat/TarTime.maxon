@@ -1,0 +1,116 @@
+// An entry's time, kept exact: PAX states a decimal number of seconds with any number of digits after the point.
+
+/// The part of a second past its start.
+export typealias TarNanoseconds = int(0 to 999999999)
+
+let tarNanosecondDigits = 9
+
+let tarNanosecondsInSecond = 1000000000
+
+let tarPointByte = 0x2E as Byte
+
+/// An instant, counted in seconds since 1970-01-01T00:00:00Z with a fraction of any number of digits.
+export type TarTime
+	/// The whole seconds at or before the instant: the time cut down toward minus infinity.
+	export let seconds as TarNumber
+	// The decimal digits of how far the instant lies past `seconds`, with no zero at their end.
+	var fraction as ByteArray
+
+	/// The instant `seconds` after 1970, or before it where negative.
+	export static function ofSeconds(seconds TarNumber) returns Self
+		return Self{seconds: seconds, fraction: ByteArray.create(0)}
+	end 'ofSeconds'
+
+	/// The instant `nanoseconds` after the second `seconds`.
+	export static function create(seconds TarNumber, nanoseconds TarNanoseconds) returns Self
+		// The second above the nanoseconds keeps their leading zeros in the text.
+		let text = "{tarNanosecondsInSecond + nanoseconds}".toByteArray()
+		let places = try text.slice(1, endIndex: text.count()) otherwise panic("TarTime.create: a digit before nine others")
+		let digits = try fractionDigits(places) otherwise panic("TarTime.create: the text of a number")
+		return Self{seconds: seconds, fraction: digits}
+	end 'create'
+
+	/// The instant that the decimal text of a PAX `mtime` record states: an optional `-`, digits, and then optionally a
+	/// point and any number of digits. The value is at least -2^63 and less than 2^63.
+	static function fromDecimal(text ArrayView with Byte) returns Self throws TarNumberError
+		let negative = tarHoldsByteAt(text, at: 0, byte: tarMinusByte)
+		let start = 1 as ElementIndex if negative else 0 as ElementIndex
+		let unsigned = try text.slice(start, endIndex: text.count()) otherwise panic("TarTime.fromDecimal: past the sign")
+		let point = try unsigned.findFirst(tarPointByte) otherwise unsigned.count() as ElementIndex
+		let wholeDigits = try unsigned.slice(0, endIndex: point) otherwise panic("TarTime.fromDecimal: up to the point")
+		let negated = try parseNegated(wholeDigits)
+		var digits = ByteArray.create(0)
+		if point < unsigned.count() 'fractional'
+			let after = try unsigned.slice(point + 1, endIndex: unsigned.count()) otherwise panic("TarTime.fromDecimal: past the point")
+			digits = try fractionDigits(after)
+		end 'fractional'
+		if not negative 'positive'
+			if negated == i64.min then throw TarNumberError.badNumber
+			return Self{seconds: -negated, fraction: digits}
+		end 'positive'
+		if digits.isEmpty() then return Self{seconds: negated as TarNumber, fraction: digits}
+		// -w.f is the second -w - 1 and the rest of it, 1 - f.
+		if negated == i64.min then throw TarNumberError.badNumber
+		let below = ((negated as TarNumber) - 1) as TarNumber
+		return Self{seconds: below, fraction: complemented(digits)}
+	end 'fromDecimal'
+
+	/// The part of the second past `seconds`, cut down to whole nanoseconds.
+	export function nanoseconds() returns TarNanoseconds
+		var value = 0 as TarNanoseconds
+		for i in 0 upto tarNanosecondDigits 'eachDigit'
+			var digit = tarZeroDigit
+			if i < self.fraction.count() then digit = self.fraction.get(i)
+			value = try (value * 10 + tarDigitValue(digit)) as TarNanoseconds otherwise panic("TarTime.nanoseconds: nine digits")
+		end 'eachDigit'
+		return value
+	end 'nanoseconds'
+
+	/// Whether the instant is a whole number of seconds.
+	export function isWhole() returns bool
+		return self.fraction.isEmpty()
+	end 'isWhole'
+
+	/// The canonical decimal text: the exact value, with `-` below zero, no leading zeros and no zeros at the end of a
+	/// fraction.
+	function text() returns ByteArray
+		if self.fraction.isEmpty() then return "{self.seconds}".toByteArray()
+		var out = ByteArray.create(0)
+		if self.seconds < 0 'negative'
+			let whole = -(self.seconds + 1) as TarSize
+			out = "-{whole}.".toByteArray()
+			out.append(complemented(self.fraction))
+		end 'negative' else 'positive'
+			out = "{self.seconds}.".toByteArray()
+			out.append(self.fraction.clone())
+		end 'positive'
+		return out
+	end 'text'
+end 'TarTime'
+
+// What a decimal digit's byte stands for, which is its low half.
+function tarDigitValue(digit Byte) returns Byte
+	return digit and 0x0F
+end 'tarDigitValue'
+
+// The digits after a point, without the zeros at their end.
+function fractionDigits(text ArrayView with Byte) returns ByteArray throws TarNumberError
+	var significant = 0 as ElementIndex
+	for (i, byte) in text.enumerated() 'eachDigit'
+		if byte < tarZeroDigit or byte > tarLastDecimalDigit then throw TarNumberError.badNumber
+		if byte != tarZeroDigit then significant = try (i + 1) as ElementIndex otherwise panic("fractionDigits: inside the text")
+	end 'eachDigit'
+	let digits = try text.slice(0, endIndex: significant) otherwise panic("fractionDigits: inside the text")
+	return digits.toArray()
+end 'fractionDigits'
+
+// The digits of 1 - 0.`digits`, where `digits` is not empty and ends in no zero; the result ends in none either.
+function complemented(digits ByteArray) returns ByteArray
+	var out = ByteArray.create(0)
+	let last = try (digits.count() - 1) as ElementIndex otherwise panic("complemented: there is a digit")
+	for (i, byte) in digits.enumerated() 'eachDigit'
+		let from = 10 if i == last else 9
+		out.push(try (tarZeroDigit + from - tarDigitValue(byte)) as Byte otherwise panic("complemented: a digit"))
+	end 'eachDigit'
+	return out
+end 'complemented'

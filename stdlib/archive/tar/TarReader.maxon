@@ -1,0 +1,199 @@
+/// A reader of a tar archive.
+/// @category Archive
+
+// What one read of the source may give behind the end of an archive, where it is dropped.
+let DroppedChunkBytes = 65536 as stream.ReadCapacity
+
+/// The entries of a tar archive read from `source`, one after another, each with its content. The ustar and pax formats of
+/// POSIX are read, GNU tar's long names and large numbers, and the older format; a `GzipReader` over a compressed source
+/// reads a `.tar.gz` file. Of the content only the piece asked for is held, and of the headers only what has arrived.
+///
+/// Every name, and every hard link's target, is an `ArchivePath`; an entry `./`, which is the directory itself, is passed
+/// over. A symbolic link's target is given as the archive holds it. A device or a FIFO is `ArchiveEntryKind.special`. Of
+/// an entry's mode the nine bits of read, write and execute are kept, and its time is cut down to whole nanoseconds.
+///
+/// `ArchiveError.unsafePath` refuses one entry, for its name or its link's target: the next call of `next` goes on with
+/// the entry after it, so that a program can tell what else the archive holds. Every other fault of the archive stays,
+/// and each later call throws it again: `cutOff` where the archive stops inside a header or a content; `endMissing`,
+/// from the `next` after the last entry of an archive with no end mark; `malformed` where it breaks the rules of the
+/// format; and `unsupported` for a sparse file, a volume of a split archive, an incremental listing, another of the
+/// extensions that are not read, an extended header over 1 MiB, or a name or target that is not UTF-8. An error of the
+/// source is `unread` and loses nothing, so that a call after a `timedOut` goes on from there.
+///
+/// Behind the end mark the source is read to its end, and what it gives dropped, before `next` gives `none`: a fault that
+/// the source finds there, a wrong checksum of a gzip file among them, is thrown first.
+///
+/// A reader over a linear source is ended by ending the field, `reader.source.close()`.
+public type TarReader uses Source implements archiveentry.ArchiveReader where Source implements stream.ByteSource
+	public var source as Source
+	var decoder as tarformat.TarDecoder
+	// Whether `next` has given an entry and has not been called since.
+	var holdsEntry as bool
+	// Whether the source has been read to its end behind the end mark.
+	var drained as bool
+	var failure as KeptFailure
+
+	/// A reader of the archive that `source` gives.
+	public static function over(consumes source Source) returns Self
+		return Self{source: source, decoder: tarformat.TarDecoder.create(), holdsEntry: false, drained: false, failure: KeptFailure.none()}
+	end 'over'
+
+	/// The next entry, or `none` after the last and by every later call. Content of the entry before that `readContent` has
+	/// not given is passed over.
+	public function next(mutates self) returns archiveentry.MaybeArchiveEntry throws archiveentry.ArchiveError
+		try self.failure.requireSound()
+		self.holdsEntry = false
+		while true 'stepping'
+			let step = try self.decoder.next() otherwise (e) 'faulted'
+				throw self.failure.keep(archiveFaultOf(e))
+			end 'faulted'
+			var given = archiveentry.MaybeArchiveEntry.none
+			match consumes step 'step'
+				needsInput then try self.feed()
+				ended(how) then return try self.endAt(how)
+				entry then given = try self.takeEntry()
+			end 'step'
+			if given.isSome() then return given
+		end 'stepping'
+		panic("TarReader.next: the loop returns")
+	end 'next'
+
+	/// The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array once all
+	/// of it has been given. An entry that is no file has no content, and after a `next` that gave no entry there is none.
+	public function readContent(mutates self, most stream.ReadCapacity) returns ByteArray throws archiveentry.ArchiveError
+		try self.failure.requireSound()
+		if not self.holdsEntry then return ByteArray.create(0)
+		while true 'reading'
+			let step = try self.decoder.content(most) otherwise (e) 'faulted'
+				throw self.failure.keep(archiveFaultOf(e))
+			end 'faulted'
+			match consumes step 'step'
+				content(bytes) then return bytes
+				ended then return ByteArray.create(0)
+				needsInput then try self.feed()
+			end 'step'
+		end 'reading'
+		panic("TarReader.readContent: the loop returns")
+	end 'readContent'
+
+	// The entry that the decoder has just given, or `none` for one that is passed over. A refusal of one entry's name or
+	// target is not kept, so that the next call goes on.
+	function takeEntry(mutates self) returns archiveentry.MaybeArchiveEntry throws archiveentry.ArchiveError
+		let given = try publicEntryOf(self.decoder.entry()) otherwise (e) 'refused'
+			match e 'refusal'
+				unsafe(name) then throw archiveentry.ArchiveError.unsafePath(name.clone())
+				notUtf8(text) then throw self.failure.keep(text.notUtf8())
+			end 'refusal'
+		end 'refused'
+		self.holdsEntry = given.isSome()
+		return given
+	end 'takeEntry'
+
+	function feed(mutates self) throws archiveentry.ArchiveError
+		try stream.feedFrom(self.source, decoder: self.decoder) otherwise (e) 'unread'
+			throw archiveentry.ArchiveError.unread(e)
+		end 'unread'
+	end 'feed'
+
+	// What `next` gives at an end of the kind `how`. An end of two zero blocks may have more of the source behind it; any
+	// other is where the source ended.
+	function endAt(mutates self, how tarformat.TarEnd) returns archiveentry.MaybeArchiveEntry throws archiveentry.ArchiveError
+		match how 'end'
+			twoZeroBlocks then try self.drain()
+			oneZeroBlock then break
+			noZeroBlock then throw self.failure.keep(archiveentry.ArchiveError.endMissing)
+		end 'end'
+		return archiveentry.MaybeArchiveEntry.none
+	end 'endAt'
+
+	// A source that has ended is not asked again, since a read of a live one may wait for what never comes.
+	function drain(mutates self) throws archiveentry.ArchiveError
+		while not self.drained 'dropping'
+			let chunk = try self.source.readSome(DroppedChunkBytes) otherwise (e) 'unread'
+				throw archiveentry.ArchiveError.unread(e)
+			end 'unread'
+			self.drained = chunk.isEmpty()
+		end 'dropping'
+	end 'drain'
+end 'TarReader'
+
+// Why the public reader does not give an entry that the archive holds.
+union TarRefusal implements Error
+	/// A name or a target that no public entry holds.
+	unsafe(name String)
+	/// The bytes of a text of this kind are no UTF-8.
+	notUtf8(text EntryText)
+end 'TarRefusal'
+
+function archiveFaultOf(fault tarformat.TarFault) returns archiveentry.ArchiveError
+	return match fault 'fault'
+		truncated gives archiveentry.ArchiveError.cutOff
+		loneZeroBlock or
+		badChecksum or
+		badNumber or
+		badExtendedHeader or
+		badSize gives archiveentry.ArchiveError.malformed(fault.displayReason())
+		unsupported or
+		extensionTooLarge gives archiveentry.ArchiveError.unsupported(fault.displayReason())
+	end 'fault'
+end 'archiveFaultOf'
+
+// The entry of the public types that `entry` is, or `none` for the directory `./`.
+function publicEntryOf(entry tarformat.TarEntry) returns archiveentry.MaybeArchiveEntry throws TarRefusal
+	let name = try textOf(entry.name, kind: EntryText.name)
+	let path = try archiveentry.ArchivePath.from(name) otherwise (e) 'noPath'
+		let namesItself = match e 'why'
+			empty gives isDirectory(entry.kind) and not name.isEmpty()
+			absolute or
+			climbs or
+			holdsNul or
+			refusedByHost gives false
+		end 'why'
+		if namesItself then return archiveentry.MaybeArchiveEntry.none
+		throw TarRefusal.unsafe(name.clone())
+	end 'noPath'
+	let kind = try publicKindOf(entry.kind)
+	let permissions = file.FilePermissions.bits(entry.mode as file.PermissionBits)
+	let modified = Timestamp.create(entry.modified.seconds as UnixSeconds, nanos: entry.modified.nanoseconds() as NanosOfSecond)
+	return archiveentry.MaybeArchiveEntry.some(archiveentry.ArchiveEntry.create(path, kind: kind, permissions: permissions, modifiedTime: modified))
+end 'publicEntryOf'
+
+function textOf(bytes ByteArray, kind EntryText) returns String throws TarRefusal
+	if not json.utf8IsWellFormed(bytes) then throw TarRefusal.notUtf8(kind)
+	return String.from(bytes.clone())
+end 'textOf'
+
+function isDirectory(kind tarformat.TarKind) returns bool
+	return match kind 'kind'
+		directory gives true
+		file or
+		hardLink or
+		symlink or
+		charDevice or
+		blockDevice or
+		fifo gives false
+	end 'kind'
+end 'isDirectory'
+
+function publicKindOf(kind tarformat.TarKind) returns archiveentry.ArchiveEntryKind throws TarRefusal
+	match kind 'kind'
+		file(size) then return archiveentry.ArchiveEntryKind.file(size as FileSize)
+		directory then return archiveentry.ArchiveEntryKind.directory
+		symlink(target) then return archiveentry.ArchiveEntryKind.symbolicLink(try symbolicTargetOf(target))
+		hardLink(target) then return archiveentry.ArchiveEntryKind.hardLink(try hardTargetOf(target))
+		charDevice or
+		blockDevice or
+		fifo then return archiveentry.ArchiveEntryKind.special
+	end 'kind'
+end 'publicKindOf'
+
+function symbolicTargetOf(target ByteArray) returns String throws TarRefusal
+	let text = try textOf(target, kind: EntryText.symbolicTarget)
+	if not archiveentry.isLinkText(text) then throw TarRefusal.unsafe(text.clone())
+	return text
+end 'symbolicTargetOf'
+
+function hardTargetOf(target ByteArray) returns archiveentry.ArchivePath throws TarRefusal
+	let text = try textOf(target, kind: EntryText.hardTarget)
+	return try archiveentry.ArchivePath.from(text) otherwise throw TarRefusal.unsafe(text.clone())
+end 'hardTargetOf'

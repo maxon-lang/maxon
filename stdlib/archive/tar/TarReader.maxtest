@@ -1,0 +1,85 @@
+// What a TarReader asks of its source behind the end of an archive, which no entry shows.
+
+typealias Asks = int(0 to 1000) implements Count
+
+// A source that gives its content `piece` bytes at a time, fails one of its reads, and counts them.
+type Counted implements stream.ByteSource
+	var content as stream.BytesSource
+	var piece as stream.ReadCapacity
+	var failsAt as Asks
+	export var asks as Asks
+
+	static function over(consumes content ByteArray, piece stream.ReadCapacity, failsAt Asks) returns Self
+		return Self{content: stream.BytesSource.over(content), piece: piece, failsAt: failsAt, asks: 0}
+	end 'over'
+
+	function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
+		self.asks = try (self.asks + 1) as Asks otherwise panic("Counted.readSome: read over and over")
+		if self.asks == self.failsAt then throw stream.StreamError.timedOut
+		return try self.content.readSome(self.piece if most > self.piece else most)
+	end 'readSome'
+end 'Counted'
+
+typealias TarOfCounted = TarReader with Counted
+
+// An archive of no entry and more behind its end mark, so that the source has reads of it left when the end is found.
+function archiveAndMore() returns ByteArray
+	var bytes = ByteArray.create(0)
+	bytes.resize(1024 + 5000)
+	return bytes
+end 'archiveAndMore'
+
+// The error of the next call of `reader`, or that it gave none.
+function nextOutcome(mutates reader TarOfCounted) returns String
+	let given = try reader.next() otherwise (e) 'faulted'
+		return e.displayReason()
+	end 'faulted'
+	return "an entry" if given.isSome() else "none"
+end 'nextOutcome'
+
+function requireOutcome(mutates reader TarOfCounted, wanted String, asks Asks)
+	let outcome = nextOutcome(reader)
+	if outcome != wanted then panic("'{outcome}', not '{wanted}'")
+	if reader.source.asks != asks then panic("the source was asked {reader.source.asks} times, not {asks}")
+end 'requireOutcome'
+
+test 'behind two zero blocks the source is read to its end, and then asked no more'
+	// Two reads bring the end mark, five the rest of the content and one its end.
+	var reader = TarOfCounted.over(Counted.over(archiveAndMore(), piece: 1024, failsAt: 0))
+	requireOutcome(reader, wanted: "none", asks: 7)
+	requireOutcome(reader, wanted: "none", asks: 7)
+end 'behind two zero blocks the source is read to its end, and then asked no more'
+
+test 'a source that fails behind the end mark is unread, and the next call goes on'
+	var reader = TarOfCounted.over(Counted.over(archiveAndMore(), piece: 1024, failsAt: 4))
+	requireOutcome(reader, wanted: "the archive could not be read: the stream timed out", asks: 4)
+	requireOutcome(reader, wanted: "none", asks: 8)
+	requireOutcome(reader, wanted: "none", asks: 8)
+end 'a source that fails behind the end mark is unread, and the next call goes on'
+
+test 'a source that has ended before the end mark is whole is not asked again'
+	// One zero block: the read that finds the end of the source is the last.
+	var bytes = ByteArray.create(0)
+	bytes.resize(512)
+	var reader = TarOfCounted.over(Counted.over(bytes, piece: 1024, failsAt: 0))
+	requireOutcome(reader, wanted: "none", asks: 2)
+	requireOutcome(reader, wanted: "none", asks: 2)
+end 'a source that has ended before the end mark is whole is not asked again'
+
+test 'after a read of the source that failed while an entry was passed over, no entry is current'
+	var header = ByteArray.create(0)
+	var encoder = tarformat.TarEncoder.create()
+	let entry = tarformat.TarEntry.create(b"a", kind: tarformat.TarKind.file(600), mode: 0, modified: tarformat.TarTime.ofSeconds(0))
+	header = try encoder.begin(entry) otherwise panic("a sound entry")
+	var content = ByteArray.create(0)
+	content.resize(600)
+	try encoder.countContent(600) otherwise panic("the size of the entry")
+	header.append(content)
+	header.append(try encoder.finish() otherwise panic("a complete entry"))
+	var reader = TarOfCounted.over(Counted.over(header, piece: 512, failsAt: 3))
+	requireOutcome(reader, wanted: "an entry", asks: 1)
+	requireOutcome(reader, wanted: "the archive could not be read: the stream timed out", asks: 3)
+	let after = try reader.readContent(100) otherwise panic("readContent after an unread")
+	if not after.isEmpty() then panic("readContent gave {after.count()} bytes of an entry passed over")
+	requireOutcome(reader, wanted: "none", asks: 7)
+end 'after a read of the source that failed while an entry was passed over, no entry is current'

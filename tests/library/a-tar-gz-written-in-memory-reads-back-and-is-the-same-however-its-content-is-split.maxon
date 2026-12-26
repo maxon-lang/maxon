@@ -1,0 +1,97 @@
+// A TarWriter into a GzipWriter into memory, and into memory with no compression, gives the same bytes for the same
+// entries however their content is split, and a TarReader gives the entries back: directories, files with their content,
+// links, a long name and one that is not ASCII, the permission bits 0755 for what may be executed and 0644 for the rest,
+// and times before 1970 and with nanoseconds.
+// with: tar_listing
+
+typealias TarGzipWriter = GzipWriter with BytesSink
+
+typealias TarToGzip = TarWriter with TarGzipWriter
+
+typealias TarToBytes = TarWriter with BytesSink
+
+let longName = "a-name-of-more-than-a-hundred-bytes/which-the-name-field-of-a-header-cannot-hold-and-which-no-slash-can-split-at-the-right-place-for-it"
+
+function path(text String) returns ArchivePath
+	return try ArchivePath.from(text) otherwise panic("'{text}' is no name")
+end 'path'
+
+function fileEntry(name String, content String, bits PermissionBits, modified Timestamp) returns ArchiveEntry
+	return ArchiveEntry.create(path(name), kind: ArchiveEntryKind.file(content.byteLength() as FileSize), permissions: FilePermissions.bits(bits), modifiedTime: modified.clone())
+end 'fileEntry'
+
+/// Begin `entry` and write `content` in pieces of `piece` bytes.
+function add(mutates writer TarWriter with Sink, entry ArchiveEntry, content String, piece Count) uses Sink throws ArchiveError where Sink implements ByteSink
+	try writer.begin(entry)
+	let bytes = content.toByteArray()
+	var at = 0 as Count
+	while at < bytes.count() 'pieces'
+		let left = (bytes.count() - at) as Count
+		let past = (at + (left if left < piece else piece)) as Count
+		try writer.writeContent(try bytes.slice(at, endIndex: past) otherwise panic("a piece of the content"))
+		at = past
+	end 'pieces'
+end 'add'
+
+function addAll(mutates writer TarWriter with Sink, piece Count) uses Sink throws ArchiveError where Sink implements ByteSink
+	let stamp = Timestamp.create(1_000_000_000, nanos: 0)
+	try add(writer, entry: ArchiveEntry.create(path("d"), kind: ArchiveEntryKind.directory), content: "", piece: piece)
+	try add(writer, entry: fileEntry("d/plain", content: "some content of a file", bits: 0o600, modified: stamp), content: "some content of a file", piece: piece)
+	try add(writer, entry: fileEntry("d/run", content: "#!/bin/sh\n", bits: 0o700, modified: stamp), content: "#!/bin/sh\n", piece: piece)
+	try add(writer, entry: fileEntry("d/others", content: "", bits: 0o001, modified: stamp), content: "", piece: piece)
+	try add(writer, entry: ArchiveEntry.create(path("d/link"), kind: ArchiveEntryKind.symbolicLink("../d/plain")), content: "", piece: piece)
+	try add(writer, entry: ArchiveEntry.create(path("d/again"), kind: ArchiveEntryKind.hardLink(path("d/plain"))), content: "", piece: piece)
+	try add(writer, entry: fileEntry(longName, content: "long", bits: 0o644, modified: stamp), content: "long", piece: piece)
+	try add(writer, entry: fileEntry("héllo-日本.txt", content: "u", bits: 0o755, modified: Timestamp.create(-2, nanos: 500_000_000)), content: "u", piece: piece)
+	try add(writer, entry: fileEntry("late", content: "x", bits: 0o644, modified: Timestamp.create(10_000_000_000, nanos: 123_456_789)), content: "x", piece: piece)
+end 'addAll'
+
+function plainArchive(piece Count) returns ByteArray throws ArchiveError
+	var writer = TarToBytes.over(BytesSink.create())
+	try addAll(writer, piece: piece) otherwise (e) 'refused'
+		writer.abandon()
+		throw e
+	end 'refused'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'plainArchive'
+
+function compressedArchive(piece Count) returns ByteArray throws ArchiveError
+	var writer = TarToGzip.over(TarGzipWriter.over(BytesSink.create(), effort: DeflateEffort.normal))
+	try addAll(writer, piece: piece) otherwise (e) 'refused'
+		writer.abandon()
+		throw e
+	end 'refused'
+	let compressor = try writer.finish()
+	let sink = try compressor.finish() otherwise (e) 'unwritten'
+		throw ArchiveError.unwritten(e)
+	end 'unwritten'
+	return sink.finish()
+end 'compressedArchive'
+
+function main() returns ExitCode
+	let whole = try plainArchive(1000) otherwise return 1
+	let compressed = try compressedArchive(1000) otherwise return 2
+	for piece in [1, 7] 'splits'
+		let split = try plainArchive(piece) otherwise return 3
+		if not split.equals(whole) then print("in pieces of {piece} the bytes differ\n")
+		let packed = try compressedArchive(piece) otherwise return 4
+		if not packed.equals(compressed) then print("in pieces of {piece} the compressed bytes differ\n")
+	end 'splits'
+	let unpacked = try Gzip.decompress(compressed, most: 100000) otherwise return 5
+	if not unpacked.equals(whole) then print("the compressed archive holds other bytes\n")
+	var reader = TarReaderOfGzip.over(GzipOfBytes.over(BytesSource.over(compressed)))
+	printEntries(reader)
+	return 0
+end 'main'
+
+//> directory d 755 315532800.000000000
+//> file[22] d/plain 644 1000000000.000000000: "some content of a file"
+//> file[10] d/run 755 1000000000.000000000: "#!/bin/sh\n"
+//> file[0] d/others 755 1000000000.000000000
+//> symlink d/link -> ../d/plain 644 315532800.000000000
+//> hardlink d/again -> d/plain 644 315532800.000000000
+//> file[4] a-name-of-more-than-a-hundred-bytes/which-the-name-field-of-a-header-cannot-hold-and-which-no-slash-can-split-at-the-right-place-for-it 644 1000000000.000000000: "long"
+//> file[1] héllo-日本.txt 755 -1.500000000: "u"
+//> file[1] late 644 10000000000.123456789: "x"
+//> end

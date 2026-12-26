@@ -1,0 +1,84 @@
+// Tar archives put together block by block, for the headers that no writer of the library makes.
+
+let tarBlockLength = 512
+
+let tarEntryNameWidth = 100
+
+let tarChecksumStart = 148
+
+let tarChecksumWidth = 8
+
+let tarSpace = 32 as Byte
+
+let tarZeroByte = 0 as Byte
+
+/// The header block of an entry of the type that the first byte of `flag` names, of mode 0644, owner 0 and time 0, that states `size` bytes of
+/// content.
+export function tarHeader(name ByteArray, flag String, size Count, link ByteArray) returns ByteArray
+	var block = name.clone()
+	block.resize(tarEntryNameWidth)
+	block.append("0000644\x000000000\x000000000\x00{size:011o}\x0000000000000\x00".toByteArray())
+	block.resize(tarChecksumStart + tarChecksumWidth)
+	block.push(flag.byteAt(0))
+	block.append(link.clone())
+	block.resize(257)
+	block.append(b"ustar\x0000")
+	block.resize(tarBlockLength)
+	return tarResummed(block)
+end 'tarHeader'
+
+/// The header block `header` with the checksum of what it holds.
+export function tarResummed(header ByteArray) returns ByteArray
+	var block = header.clone()
+	for i in tarChecksumStart upto tarChecksumStart + tarChecksumWidth 'field'
+		try block.set(i as ElementIndex, value: tarSpace) otherwise panic("tarResummed: a header block holds its checksum field")
+	end 'field'
+	var sum = 0 as Count
+	for byte in block 'eachByte'
+		sum = try sum + byte as Count otherwise panic("tarResummed: a block of bytes")
+	end 'eachByte'
+	for (i, byte) in "{sum:06o}\x00 ".toByteArray().enumerated() 'eachDigit'
+		try block.set(try (tarChecksumStart + i) as ElementIndex otherwise panic("tarResummed: inside the block"), value: byte) otherwise panic("tarResummed: inside the block")
+	end 'eachDigit'
+	return block
+end 'tarResummed'
+
+/// A header and its content, padded to a whole number of blocks.
+export function tarBlocks(name String, flag String, content ByteArray, link String) returns ByteArray
+	var out = tarHeader(name.toByteArray(), flag: flag, size: content.count(), link: link.toByteArray())
+	out.append(content.clone())
+	out.resize(((out.count() + tarBlockLength - 1) / tarBlockLength * tarBlockLength) as ElementIndex)
+	return out
+end 'tarBlocks'
+
+/// The record that gives `key` the value `value` in a pax extended header. The length that it states counts itself.
+export function tarRecord(key String, value ByteArray) returns ByteArray
+	var rest = "{key}=".toByteArray()
+	rest.append(value.clone())
+	rest.push('\n')
+	var length = rest.count() + 2
+	while "{length} ".byteLength() + rest.count() != length 'widening'
+		length = try length + 1 otherwise panic("tarRecord: a short record")
+	end 'widening'
+	var record = "{length} ".toByteArray()
+	record.append(rest)
+	return record
+end 'tarRecord'
+
+/// The blocks of `parts` in their order, with no end mark.
+export function tarJoined(parts ByteArrays) returns ByteArray
+	var out = ByteArray.create(0)
+	for part in parts 'eachPart'
+		out.append(part.clone())
+	end 'eachPart'
+	return out
+end 'tarJoined'
+
+/// `parts` and the two zero blocks that end an archive.
+export function tarArchive(parts ByteArrays) returns ByteArray
+	var out = tarJoined(parts)
+	var mark = ByteArray.create(0)
+	mark.growFilled(2 * tarBlockLength, value: tarZeroByte)
+	out.append(mark)
+	return out
+end 'tarArchive'

@@ -1,0 +1,31 @@
+// A TarReader over a GzipReader over an open file, which is linear: it is read through generic code that takes any
+// ArchiveReader, and ended by ending the file, two fields deep.
+// with: deflate_streams
+// with: tar_listing
+// with: tar_fixtures
+
+typealias GzipOfFile = GzipReader with FileSource
+
+typealias TarOfFile = TarReader with GzipOfFile
+
+function read(path FilePath) returns ExitCode
+	let opened = try File.openRead(path) otherwise return 3
+	var reader = TarOfFile.over(GzipOfFile.over(opened.source))
+	printEntries(reader)
+	try reader.source.source.close() otherwise return 4
+	return 0
+end 'read'
+
+function main() returns ExitCode
+	let path = try FilePath.from("maxon_tar_over_a_file_{Process.id()}.tar.gz") otherwise return 1
+	try File.writeBinary(path, content: fromHex(gnuToolTarGz)) otherwise return 2
+	let code = read(path)
+	try File.delete(path) otherwise return 5
+	return code
+end 'main'
+
+//> directory tool 755 1000000000.000000000
+//> file[18] tool/notes 644 1000000000.000000000: "line one\nline two\n"
+//> end
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,202 @@
+// What a TarReader says of archives that are cut, damaged, refused or unsafe. A refused name or link target concerns its
+// entry alone and the reader goes on; every other fault is given again by every later call. `./` is passed over and a
+// device or a FIFO is `special`. Behind the end mark the source is read to its end, so that a wrong checksum of a gzip
+// file is thrown before the end of the archive is given, and before `endMissing`.
+// with: deflate_streams
+// with: tar_blocks
+// with: tar_listing
+
+function show(title String, archive ByteArray)
+	print("-- {title}\n")
+	var reader = TarReaderOfBytes.over(BytesSource.over(archive.clone()))
+	printEntries(reader)
+end 'show'
+
+/// The first entry, then the same fault from `next`, `next` and `readContent`.
+function showKept(title String, archive ByteArray)
+	print("-- {title}\n")
+	var reader = TarReaderOfBytes.over(BytesSource.over(archive.clone()))
+	printEntries(reader)
+	printEntries(reader)
+	_ = try reader.readContent(9) otherwise (e) 'kept'
+		print("readContent: {e.displayReason()}\n")
+		return
+	end 'kept'
+	print("readContent gave no fault\n")
+end 'showKept'
+
+function file(name String, content String) returns ByteArray
+	return tarBlocks(name, flag: "0", content: content.toByteArray(), link: "")
+end 'file'
+
+function typed(name String, flag String) returns ByteArray
+	return tarBlocks(name, flag: flag, content: ByteArray.create(0), link: "")
+end 'typed'
+
+function linked(name String, flag String, target String) returns ByteArray
+	return tarBlocks(name, flag: flag, content: ByteArray.create(0), link: target)
+end 'linked'
+
+function pax(records ByteArray) returns ByteArray
+	return tarBlocks("PaxHeaders/x", flag: "x", content: records, link: "")
+end 'pax'
+
+function cutAt(archive ByteArray, length ElementIndex) returns ByteArray
+	var cut = archive.clone()
+	cut.resize(length)
+	return cut
+end 'cutAt'
+
+function flipped(archive ByteArray, at ElementIndex) returns ByteArray
+	var out = archive.clone()
+	let byte = try out.get(at) otherwise panic("flipped: inside the archive")
+	try out.set(at, value: byte xor 1) otherwise panic("flipped: inside the archive")
+	return out
+end 'flipped'
+
+/// A gzip file of `content` whose trailer states a wrong CRC-32.
+function gzipWithWrongCrc(content ByteArray) returns ByteArray
+	let file = Gzip.compress(content)
+	return flipped(file, at: try (file.count() - 8) as ElementIndex otherwise panic("a gzip file has a trailer"))
+end 'gzipWithWrongCrc'
+
+function showGzip(title String, file ByteArray)
+	print("-- {title}\n")
+	var reader = TarReaderOfGzip.over(GzipOfBytes.over(BytesSource.over(file.clone())))
+	printEntries(reader)
+	printEntries(reader)
+end 'showGzip'
+
+/// An archive whose one entry has a name that is not UTF-8.
+function unnamed() returns ByteArray
+	var header = tarHeader(ByteArray from [0x61, 0xFF], flag: "0", size: 0, link: ByteArray.create(0))
+	return tarArchive([header.clone()])
+end 'unnamed'
+
+function targetBytes(flag String) returns ByteArray
+	let header = tarHeader(b"l", flag: flag, size: 0, link: ByteArray from [0x61, 0xFF])
+	return tarArchive([header.clone()])
+end 'targetBytes'
+
+/// A header whose time is no octal number.
+function badTime() returns ByteArray
+	var header = tarHeader(b"t", flag: "0", size: 0, link: ByteArray.create(0))
+	try header.set(136, value: 0x38) otherwise panic("badTime: a header holds its time")
+	return tarArchive([tarResummed(header)])
+end 'badTime'
+
+function refusedEntries() returns ByteArray
+	var holdsNul = b"a"
+	holdsNul.push(0)
+	var records = tarRecord("linkpath", value: holdsNul)
+	return tarArchive([file("../x", content: "climbs"), file("a", content: "1"), file("/abs", content: "absolute"), typed(".", flag: "1"), file("b", content: "2"), typed("", flag: "5"), linked("h", flag: "1", target: "a/../b"), linked("h", flag: "1", target: ""), linked("s", flag: "2", target: ""), pax(records), linked("s", flag: "2", target: "a"), linked("./", flag: "2", target: "a"), typed("./", flag: "3"), linked("s", flag: "2", target: "../../anywhere"), file("c", content: "3")])
+end 'refusedEntries'
+
+function main() returns ExitCode
+	let one = tarArchive([file("a", content: "alpha")])
+	let longContent = tarArchive([file("a", content: "0123456789012345678901234567890123456789")])
+	show("cut in a header", archive: cutAt(one, length: 100))
+	showKept("cut in a content", archive: cutAt(longContent, length: 530))
+	showKept("no end mark", archive: tarJoined([file("a", content: "alpha")]))
+	show("an empty archive", archive: ByteArray.create(0))
+	show("one zero block", archive: cutAt(one, length: 1536))
+	show("two zero blocks and more", archive: tarJoined([one.clone(), b"anything"]))
+	show("a lone zero block", archive: tarJoined([cutAt(one, length: 1536), file("b", content: "beta")]))
+	showKept("a checksum that does not match", archive: flipped(one, at: 0))
+	show("a number that is none", archive: badTime())
+	show("a record that is none", archive: tarArchive([pax(b"not a record\n"), file("a", content: "alpha")]))
+	show("a hard link with content", archive: tarArchive([tarBlocks("h", flag: "1", content: b"12345", link: "a")]))
+	show("a volume of a split archive", archive: tarArchive([typed("part", flag: "M")]))
+	show("an extended header over 1 MiB", archive: tarHeader(b"x", flag: "x", size: 2_000_000, link: ByteArray.create(0)))
+	showKept("a name that is not UTF-8", archive: unnamed())
+	show("a symbolic link's target that is not UTF-8", archive: targetBytes("2"))
+	show("a hard link's target that is not UTF-8", archive: targetBytes("1"))
+	show("names and targets that are refused", archive: refusedEntries())
+	show("the directory itself", archive: tarArchive([typed("./", flag: "5"), typed(".", flag: "5"), typed(".//.", flag: "5"), typed("./", flag: "0"), typed("./d/", flag: "5")]))
+	show("devices and a FIFO", archive: tarArchive([typed("c", flag: "3"), typed("b", flag: "4"), typed("p", flag: "6")]))
+	showGzip("a wrong CRC of a gzip file behind the end mark", file: gzipWithWrongCrc(one))
+	showGzip("a wrong CRC of a gzip file with no end mark", file: gzipWithWrongCrc(tarJoined([file("a", content: "alpha")])))
+	showGzip("a gzip file with no end mark", file: Gzip.compress(tarJoined([file("a", content: "alpha")])))
+	return 0
+end 'main'
+
+//> -- cut in a header
+//> the archive is cut off
+//> -- cut in a content
+//> file[40] a 644 0.000000000: the archive is cut off
+//> the archive is cut off
+//> readContent: the archive is cut off
+//> -- no end mark
+//> file[5] a 644 0.000000000: "alpha"
+//> the archive has no end mark
+//> the archive has no end mark
+//> readContent: the archive has no end mark
+//> -- an empty archive
+//> the archive has no end mark
+//> -- one zero block
+//> file[5] a 644 0.000000000: "alpha"
+//> end
+//> -- two zero blocks and more
+//> file[5] a 644 0.000000000: "alpha"
+//> end
+//> -- a lone zero block
+//> file[5] a 644 0.000000000: "alpha"
+//> the archive is malformed: a block that is not zero follows a zero block, at byte 1536
+//> -- a checksum that does not match
+//> the archive is malformed: the tar header at byte 0 does not have the checksum it states
+//> the archive is malformed: the tar header at byte 0 does not have the checksum it states
+//> readContent: the archive is malformed: the tar header at byte 0 does not have the checksum it states
+//> -- a number that is none
+//> the archive is malformed: the field 'mtime' of the tar header at byte 0 is not a number it can hold
+//> -- a record that is none
+//> the archive is malformed: a record of an extended header does not have the form 'length key=value', at byte 0
+//> -- a hard link with content
+//> the archive is malformed: 'h' states content that it cannot have, at byte 0
+//> -- a volume of a split archive
+//> not supported: 'part', at byte 0, belongs to an archive split into volumes, which is not read
+//> -- an extended header over 1 MiB
+//> not supported: the extended header at byte 0 states 2000000 bytes, more than the 1048576 that are read
+//> -- a name that is not UTF-8
+//> not supported: an entry's name that is not UTF-8
+//> not supported: an entry's name that is not UTF-8
+//> readContent: not supported: an entry's name that is not UTF-8
+//> -- a symbolic link's target that is not UTF-8
+//> not supported: a symbolic link's target that is not UTF-8
+//> -- a hard link's target that is not UTF-8
+//> not supported: a hard link's target that is not UTF-8
+//> -- names and targets that are refused
+//> "../x" is not a safe name
+//> file[1] a 644 0.000000000: "1"
+//> "/abs" is not a safe name
+//> "." is not a safe name
+//> file[1] b 644 0.000000000: "2"
+//> "" is not a safe name
+//> "a/../b" is not a safe name
+//> "" is not a safe name
+//> "" is not a safe name
+//> "a\u0000" is not a safe name
+//> "./" is not a safe name
+//> "./" is not a safe name
+//> symlink s -> ../../anywhere 644 0.000000000
+//> file[1] c 644 0.000000000: "3"
+//> end
+//> -- the directory itself
+//> directory d 644 0.000000000
+//> end
+//> -- devices and a FIFO
+//> special c 644 0.000000000
+//> special b 644 0.000000000
+//> special p 644 0.000000000
+//> end
+//> -- a wrong CRC of a gzip file behind the end mark
+//> file[5] a 644 0.000000000: "alpha"
+//> the archive could not be read: a checksum that the compressed data names does not match
+//> the archive could not be read: a checksum that the compressed data names does not match
+//> -- a wrong CRC of a gzip file with no end mark
+//> file[5] a 644 0.000000000: "alpha"
+//> the archive could not be read: a checksum that the compressed data names does not match
+//> the archive could not be read: a checksum that the compressed data names does not match
+//> -- a gzip file with no end mark
+//> file[5] a 644 0.000000000: "alpha"
+//> the archive has no end mark
+//> the archive has no end mark

@@ -1,0 +1,84 @@
+// A TarWriter over a sink that fails at its first, second or third write: the call that meets it throws `unwritten`,
+// every later one throws it again without writing, and `finish` abandons the sink once. `abandon` abandons the sink.
+// with: failing_sink
+
+typealias TarOfFailing = TarWriter with FailingSink
+
+function entry() returns ArchiveEntry
+	return ArchiveEntry.create(ArchivePath from "a", kind: ArchiveEntryKind.file(5))
+end 'entry'
+
+function begun(mutates writer TarOfFailing)
+	try writer.begin(entry()) otherwise (e) 'refused'
+		print("begin: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("begin: written\n")
+end 'begun'
+
+function given(mutates writer TarOfFailing)
+	try writer.writeContent(b"alpha") otherwise (e) 'refused'
+		print("content: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("content: written\n")
+end 'given'
+
+function failingAt(write WriteNumber)
+	print("-- write {write} fails\n")
+	var writer = TarOfFailing.over(FailingSink.failingAt(write))
+	begun(writer)
+	given(writer)
+	begun(writer)
+	given(writer)
+	let sink = try writer.finish() otherwise (e) 'refused'
+		print("finish: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("finished after {sink.writes} writes\n")
+	sink.abandon()
+end 'failingAt'
+
+function main() returns ExitCode
+	failingAt(1)
+	failingAt(2)
+	failingAt(5)
+	failingAt(100)
+	print("-- abandoned\n")
+	var writer = TarOfFailing.over(FailingSink.failingAt(100))
+	begun(writer)
+	writer.abandon()
+	return 0
+end 'main'
+
+//> -- write 1 fails
+//> begin: the archive could not be written: the stream failed: write 1
+//> content: the archive could not be written: the stream failed: write 1
+//> begin: the archive could not be written: the stream failed: write 1
+//> content: the archive could not be written: the stream failed: write 1
+//> abandoned after 1 writes
+//> finish: the archive could not be written: the stream failed: write 1
+//> -- write 2 fails
+//> begin: written
+//> content: the archive could not be written: the stream failed: write 2
+//> begin: the archive could not be written: the stream failed: write 2
+//> content: the archive could not be written: the stream failed: write 2
+//> abandoned after 2 writes
+//> finish: the archive could not be written: the stream failed: write 2
+//> -- write 5 fails
+//> begin: written
+//> content: written
+//> begin: written
+//> content: written
+//> abandoned after 5 writes
+//> finish: the archive could not be written: the stream failed: write 5
+//> -- write 100 fails
+//> begin: written
+//> content: written
+//> begin: written
+//> content: written
+//> finished after 5 writes
+//> abandoned after 5 writes
+//> -- abandoned
+//> begin: written
+//> abandoned after 1 writes

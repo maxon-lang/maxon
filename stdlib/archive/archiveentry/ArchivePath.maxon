@@ -1,0 +1,84 @@
+/// The name of an entry of an archive, checked, and the file below a directory that it stands for.
+/// @category Archive
+
+let EntrySeparator = "/"
+
+let CurrentEntryComponent = "."
+
+let ParentEntryComponent = ".."
+
+/// Why a text is no `ArchivePath`, or why `ArchivePath.under` gives no file for one.
+public enum ArchivePathError implements Error
+	/// Nothing is left of the name: it is empty, or all its components are empty or `.`.
+	empty
+	/// The text begins with `/`.
+	absolute
+	/// A component of the name is `..`.
+	climbs
+	/// The name holds a zero byte.
+	holdsNul
+	/// Windows would refuse a component of the name, or read it as something else. Only `under` throws it, on Windows.
+	refusedByHost
+end 'ArchivePathError'
+
+/// A relative name of an entry of an archive, with no `..` component and no zero byte. `/` separates its components on
+/// every host. Two names are equal where their `text` is the same bytes, so `A` and `a` differ.
+public type ArchivePath implements InitableFromStringLiteral, core.Equatable, core.Hashable
+	/// The name's components joined by `/`. A `\` is a byte of a component.
+	public let text as String
+
+	/// The name that `text` spells: components that are empty or `.` are dropped, and a last `/` with them. Throws
+	/// `absolute`, `climbs`, `holdsNul` or `empty`, the first of them that applies.
+	public static function from(text String) returns ArchivePath throws ArchivePathError
+		if text.startsWith(EntrySeparator) then throw ArchivePathError.absolute
+		var components = StringArray.create(0)
+		for component in text.split(EntrySeparator) 'components'
+			if component.isEmpty() or component == CurrentEntryComponent then continue
+			if component == ParentEntryComponent then throw ArchivePathError.climbs
+			components.push(component.clone())
+		end 'components'
+		if text.contains("\0") then throw ArchivePathError.holdsNul
+		if components.isEmpty() then throw ArchivePathError.empty
+		return ArchivePath{text: components.joined(EntrySeparator)}
+	end 'from'
+
+	/// `ArchivePath from "text"`: `from`, which stops the program where it would throw.
+	public static function init(value String) returns ArchivePath
+		return try from(value) otherwise panic("ArchivePath: invalid name")
+	end 'init'
+
+	/// The file of this name below `directory`, spelled with the host's separator. The file system is not asked, so a link
+	/// below `directory` may still lead elsewhere. On Windows the name throws `refusedByHost` where a component holds `\`,
+	/// `:`, `<`, `>`, `"`, `|`, `?`, `*` or a control character, ends in `.` or a space, or is a device's name, such as
+	/// `NUL` or `com1.txt`.
+	public function under(directory filepath.FilePath) returns filepath.FilePath throws ArchivePathError
+		if filepath.hostPathRules() == filepath.PathRules.windows and not windowsKeepsNames(text.split(EntrySeparator)) 'altered'
+			throw ArchivePathError.refusedByHost
+		end 'altered'
+		return directory.join(text)
+	end 'under'
+
+	/// Whether the two names are the same bytes.
+	public function equals(other ArchivePath) returns bool
+		return text == other.text
+	end 'equals'
+
+	/// A hash of the name's bytes.
+	public function hash() returns core.HashValue
+		return text.hash()
+	end 'hash'
+end 'ArchivePath'
+
+// Whether Windows, asked for each of these names, makes the entry of that very name. A drive prefix falls under the `:`.
+function windowsKeepsNames(names StringArray) returns bool
+	for name in names 'names'
+		if not directory.isEntryName(name, rules: filepath.PathRules.windows) then return false
+	end 'names'
+	return true
+end 'windowsKeepsNames'
+
+function stringAnchor(anchored string.GraphemeIndex)
+end 'stringAnchor'
+
+function arrayAnchor(anchored array.ArraySearchError)
+end 'arrayAnchor'

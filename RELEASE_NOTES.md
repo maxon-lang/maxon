@@ -1021,6 +1021,9 @@ release's version as its heading when the release is cut.
   `alreadyExists` in its `FileCreateLinkError`, and a file system without links `unsupported`. On Windows each `/` of the
   target is written `\`, the link is a directory link where the target names a directory as it is made, and making one
   needs an elevated process or Developer Mode (`notPermitted`). On `wasm32-wasi` a call of it is `E3104`.
+- `TarReader with Source` reads a tar archive from any `ByteSource`, a `.tar.gz` file through a `GzipReader`, and
+  `TarWriter with Sink` writes one to any `ByteSink`. Their entries are `ArchiveEntry` values whose names are
+  `ArchivePath`s, and their faults `ArchiveError`.
 - `SeededRandom` gives numbers that a seed decides, the same on every target and in every release, for simulations, tests
   and games, never for keys: `SeededRandom.create(seed)`, or `SeededRandom.fromState(high, low: low)`. Its `split()`
   gives a `RandomStreams` whose `at(i)` is the generator of index `i`, so a parallel loop gets the same results on any

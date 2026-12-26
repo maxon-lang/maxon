@@ -1,0 +1,197 @@
+// The records of a PAX extended header, `length key=value` and a line feed each, and the values that count of them.
+
+// Why a record cannot be written.
+enum PaxRecordError implements Error
+	invalidKey
+end 'PaxRecordError'
+
+// Why the content of an extended header cannot be read.
+union PaxFault implements Error
+	badRecord
+	badValue(key ByteArray)
+	unsupported(feature TarUnsupported)
+end 'PaxFault'
+
+let paxEqualsByte = 0x3D as Byte
+
+let paxLineFeedByte = 0x0A as Byte
+
+let paxPathKey = b"path"
+
+let paxLinkPathKey = b"linkpath"
+
+let paxUserNameKey = b"uname"
+
+let paxGroupNameKey = b"gname"
+
+let paxSizeKey = b"size"
+
+let paxUserIdKey = b"uid"
+
+let paxGroupIdKey = b"gid"
+
+let paxModifiedKey = b"mtime"
+
+let paxCharsetKey = b"hdrcharset"
+
+let paxBinaryCharset = b"BINARY"
+
+let paxSparsePrefix = b"GNU.sparse."
+
+let paxSparseNameKey = b"GNU.sparse.name"
+
+let paxVolumePrefix = b"GNU.volume."
+
+let paxVolumeLabelKey = b"GNU.volume.label"
+
+// The bytes of a record besides its length, key and value: the space, the `=` and the line feed.
+let paxRecordPunctuation = 3
+
+/// The record that gives `key` the value `value`. Its length counts itself, and is the smallest number that does.
+function paxRecord(key ArrayView with Byte, value ArrayView with Byte) returns ByteArray throws PaxRecordError
+	if key.isEmpty() or key.contains(paxEqualsByte) then throw PaxRecordError.invalidKey
+	let rest = key.count() + value.count() + paxRecordPunctuation
+	var digits = 1 as Count
+	var length = rest + digits
+	while "{length}".byteLength() != digits 'widening'
+		digits = try (digits + 1) as Count otherwise panic("paxRecord: a length has 20 digits at the most")
+		length = try (rest + digits) as Count otherwise panic("paxRecord: a record in memory is counted")
+	end 'widening'
+	var record = "{length} ".toByteArray()
+	record.append(key.toArray())
+	record.push(paxEqualsByte)
+	record.append(value.toArray())
+	record.push(paxLineFeedByte)
+	return record
+end 'paxRecord'
+
+// Where the parts of one record lie in the content of its header: the key, then a `=`, then the value up to the line feed.
+type PaxSpan
+	let keyStart as ElementIndex
+	let keyEnd as ElementIndex
+	let valueEnd as ElementIndex
+
+	static function create(keyStart ElementIndex, keyEnd ElementIndex, valueEnd ElementIndex) returns Self
+		return Self{keyStart: keyStart, keyEnd: keyEnd, valueEnd: valueEnd}
+	end 'create'
+
+	function key(content ArrayView with Byte) returns ArrayView with Byte
+		return try content.slice(self.keyStart, endIndex: self.keyEnd) otherwise panic("PaxSpan.key: inside the content")
+	end 'key'
+
+	function value(content ArrayView with Byte) returns ArrayView with Byte
+		let start = try (self.keyEnd + 1) as ElementIndex otherwise panic("PaxSpan.value: inside the content")
+		return try content.slice(start, endIndex: self.valueEnd) otherwise panic("PaxSpan.value: inside the content")
+	end 'value'
+
+	function past() returns ElementIndex
+		return try (self.valueEnd + 1) as ElementIndex otherwise panic("PaxSpan.past: inside the content")
+	end 'past'
+end 'PaxSpan'
+
+function paxSpanAt(content ArrayView with Byte, start ElementIndex) returns PaxSpan throws PaxFault
+	var at = start
+	var length = 0 as Count
+	while at < content.count() 'digits'
+		let byte = content.get(at)
+		if byte < tarZeroDigit or byte > tarLastDecimalDigit then break
+		length = try (length * 10 + (byte - tarZeroDigit)) as Count otherwise panic("paxSpanAt: the length is at most the content's")
+		if length > content.count() then throw PaxFault.badRecord
+		at = at + 1
+	end 'digits'
+	if at == start or not tarHoldsByteAt(content, at: at, byte: tarSpaceByte) then throw PaxFault.badRecord
+	let past = try (start + length) as ElementIndex otherwise panic("paxSpanAt: two lengths within the content")
+	// The record holds at the least its digits, the space and the line feed.
+	let keyStart = try (at + 1) as ElementIndex otherwise panic("paxSpanAt: inside the content")
+	if past > content.count() or past <= keyStart then throw PaxFault.badRecord
+	let valueEnd = (past - 1) as ElementIndex
+	if not tarHoldsByteAt(content, at: valueEnd, byte: paxLineFeedByte) then throw PaxFault.badRecord
+	let body = try content.slice(keyStart, endIndex: valueEnd) otherwise panic("paxSpanAt: inside the record")
+	let equals = try body.findFirst(paxEqualsByte) otherwise throw PaxFault.badRecord
+	if equals == 0 then throw PaxFault.badRecord
+	let keyEnd = try (keyStart + equals) as ElementIndex otherwise panic("paxSpanAt: inside the record")
+	return PaxSpan.create(keyStart, keyEnd: keyEnd, valueEnd: valueEnd)
+end 'paxSpanAt'
+
+typealias PaxBytes = core.Option with ByteArray
+
+typealias PaxNumber = core.Option with TarNumber
+
+typealias PaxTime = core.Option with TarTime
+
+// The values that the records of a header give, of the keys that count; every other key is let go.
+type PaxValues
+	var path as PaxBytes
+	var linkPath as PaxBytes
+	var userName as PaxBytes
+	var groupName as PaxBytes
+	var size as PaxNumber
+	var userId as PaxNumber
+	var groupId as PaxNumber
+	var modified as PaxTime
+
+	static function create() returns Self
+		return Self{path: PaxBytes.none, linkPath: PaxBytes.none, userName: PaxBytes.none, groupName: PaxBytes.none, size: PaxNumber.none, userId: PaxNumber.none, groupId: PaxNumber.none, modified: PaxTime.none}
+	end 'create'
+
+	// Judge every record of `content` in order and keep its value, the last of a key winning.
+	function read(mutates self, content ArrayView with Byte) throws PaxFault
+		var at = 0 as ElementIndex
+		while at < content.count() 'eachRecord'
+			let span = try paxSpanAt(content, start: at)
+			let key = span.key(content)
+			if paxHasPrefix(key, prefix: paxSparsePrefix) then throw PaxFault.unsupported(TarUnsupported.sparseFile)
+			if paxHasPrefix(key, prefix: paxVolumePrefix) and not key.equals(paxVolumeLabelKey) then throw PaxFault.unsupported(TarUnsupported.continuedVolume)
+			try self.keep(key, value: span.value(content))
+			at = span.past()
+		end 'eachRecord'
+	end 'read'
+
+	function keep(mutates self, key ArrayView with Byte, value ArrayView with Byte) throws PaxFault
+		if key.equals(paxPathKey) 'path'
+			self.path = PaxBytes.some(value.toArray())
+		end 'path' else if key.equals(paxLinkPathKey) 'linkPath'
+			self.linkPath = PaxBytes.some(value.toArray())
+		end 'linkPath' else if key.equals(paxUserNameKey) 'userName'
+			self.userName = PaxBytes.some(value.toArray())
+		end 'userName' else if key.equals(paxGroupNameKey) 'groupName'
+			self.groupName = PaxBytes.some(value.toArray())
+		end 'groupName' else if key.equals(paxSizeKey) 'size'
+			// A size has no sign, so `-0` is refused too.
+			if tarHoldsByteAt(value, at: 0, byte: tarMinusByte) then throw PaxFault.badValue(paxSizeKey.clone())
+			self.size = PaxNumber.some(try paxNumberOf(paxSizeKey, value: value))
+		end 'size' else if key.equals(paxUserIdKey) 'userId'
+			self.userId = PaxNumber.some(try paxNumberOf(paxUserIdKey, value: value))
+		end 'userId' else if key.equals(paxGroupIdKey) 'groupId'
+			self.groupId = PaxNumber.some(try paxNumberOf(paxGroupIdKey, value: value))
+		end 'groupId' else if key.equals(paxModifiedKey) 'modified'
+			let time = try TarTime.fromDecimal(value) otherwise throw PaxFault.badValue(paxModifiedKey.clone())
+			self.modified = PaxTime.some(time)
+		end 'modified'
+	end 'keep'
+end 'PaxValues'
+
+function paxNumberOf(key ByteArray, value ArrayView with Byte) returns TarNumber throws PaxFault
+	return try parseDecimal(value) otherwise throw PaxFault.badValue(key.clone())
+end 'paxNumberOf'
+
+function paxHasPrefix(key ArrayView with Byte, prefix ByteArray) returns bool
+	if key.count() < prefix.count() then return false
+	let start = try key.slice(0, endIndex: prefix.count()) otherwise panic("paxHasPrefix: the key is as long as the prefix")
+	return start.equals(prefix)
+end 'paxHasPrefix'
+
+// The name of the file that the records of a header speak of, for a message about them: what GNU tar states of a sparse
+// file, else the `path`. It reads up to the first record that is none.
+function paxNameHint(content ArrayView with Byte) returns PaxBytes
+	var hint = PaxBytes.none
+	var at = 0 as ElementIndex
+	while at < content.count() 'eachRecord'
+		let span = try paxSpanAt(content, start: at) otherwise return hint
+		let key = span.key(content)
+		if key.equals(paxSparseNameKey) then return PaxBytes.some(span.value(content).toArray())
+		if key.equals(paxPathKey) then hint = PaxBytes.some(span.value(content).toArray())
+		at = span.past()
+	end 'eachRecord'
+	return hint
+end 'paxNameHint'

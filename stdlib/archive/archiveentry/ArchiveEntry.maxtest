@@ -1,0 +1,49 @@
+// What `ArchiveEntry.create` gives an entry whose maker leaves its permissions or its time out, and what it keeps of those
+// it is given.
+
+function bitsOf(entry ArchiveEntry) returns file.PermissionBits
+	return match entry.permissions 'permissions'
+		bits(value) gives value
+		notReported panic("the entry was made with no permission bits")
+	end 'permissions'
+end 'bitsOf'
+
+test 'an entry made with a name and a kind has the usual bits and the first moment of 1980'
+	let entry = ArchiveEntry.create(ArchivePath from "a", kind: ArchiveEntryKind.file(3))
+	if bitsOf(entry) != 0o644 then panic("a file got the bits {bitsOf(entry)}")
+	if not entry.modifiedTime.equals(Timestamp.fromUnixSeconds(315_532_800)) then panic("the time is {entry.modifiedTime}")
+	if entry.path.text != "a" then panic("the name is '{entry.path.text}'")
+	let size = match entry.kind 'kind'
+		file(held) gives held
+		directory or
+		symbolicLink or
+		hardLink or
+		special panic("the entry is no file")
+	end 'kind'
+	if size != 3 then panic("the size is {size}")
+end 'an entry made with a name and a kind has the usual bits and the first moment of 1980'
+
+test 'a directory alone gets the bits that let it be entered'
+	let directoryEntry = ArchiveEntry.create(ArchivePath from "d", kind: ArchiveEntryKind.directory)
+	if bitsOf(directoryEntry) != 0o755 then panic("a directory got the bits {bitsOf(directoryEntry)}")
+	let symbolic = ArchiveEntry.create(ArchivePath from "s", kind: ArchiveEntryKind.symbolicLink("a"))
+	let hard = ArchiveEntry.create(ArchivePath from "h", kind: ArchiveEntryKind.hardLink(ArchivePath from "a"))
+	let device = ArchiveEntry.create(ArchivePath from "f", kind: ArchiveEntryKind.special)
+	if bitsOf(symbolic) != 0o644 or bitsOf(hard) != 0o644 or bitsOf(device) != 0o644 then panic("a link or a device got a directory's bits")
+end 'a directory alone gets the bits that let it be entered'
+
+test 'the nine access bits that are given are kept, and no other'
+	let kind = ArchiveEntryKind.directory
+	let privileged = ArchiveEntry.create(ArchivePath from "a", kind: kind.clone(), permissions: file.FilePermissions.bits(0o7751))
+	if bitsOf(privileged) != 0o751 then panic("bits past the access bits were kept: {bitsOf(privileged)}")
+	let closed = ArchiveEntry.create(ArchivePath from "a", kind: kind.clone(), permissions: file.FilePermissions.bits(0))
+	if bitsOf(closed) != 0 then panic("given bits of none became {bitsOf(closed)}")
+	let unreported = ArchiveEntry.create(ArchivePath from "a", kind: kind.clone(), permissions: file.FilePermissions.notReported)
+	if bitsOf(unreported) != 0o755 then panic("permissions not reported became {bitsOf(unreported)}")
+end 'the nine access bits that are given are kept, and no other'
+
+test 'a given time is kept'
+	let moment = Timestamp.create(1_600_000_000, nanos: 500)
+	let entry = ArchiveEntry.create(ArchivePath from "a", kind: ArchiveEntryKind.file(0), modifiedTime: moment.clone())
+	if not entry.modifiedTime.equals(moment) then panic("the time is {entry.modifiedTime}")
+end 'a given time is kept'

@@ -1,0 +1,609 @@
+// The reading side: a decoder that has no source. It is given the archive in chunks and gives the entries, then each
+// entry's content in pieces. It buffers no content, and of an extended header only the bytes that have arrived.
+
+/// How an archive ends.
+export enum TarEnd
+	/// Two zero blocks, as POSIX requires.
+	twoZeroBlocks
+	/// One zero block, then no more bytes.
+	oneZeroBlock
+	/// The bytes stop where a header could begin.
+	noZeroBlock
+end 'TarEnd'
+
+/// What `next` gave.
+export union TarStep
+	/// The next step needs input that the decoder does not hold.
+	needsInput
+	/// The next entry, which `entry` lends.
+	entry
+	/// The archive has ended.
+	ended(end TarEnd)
+end 'TarStep'
+
+/// What `content` gave.
+export union TarContentStep
+	/// The next step needs input that the decoder does not hold.
+	needsInput
+	/// The next bytes of the entry's content, one at least.
+	content(bytes ByteArray)
+	/// All of the entry's content has been given.
+	ended
+end 'TarContentStep'
+
+// What gathering a block came to: the block is whole, or more input may bring it, or the input ended before its first byte.
+enum TarGathered
+	whole
+	awaited
+	exhausted
+end 'TarGathered'
+
+enum TarPhase
+	header
+	afterZeroBlock
+	extension
+	content
+	ended
+	failed
+end 'TarPhase'
+
+// The headers whose content speaks of what follows.
+enum TarExtension
+	pax
+	paxGlobal
+	longName
+	longLink
+end 'TarExtension'
+
+// The type flags of entries. A `plainFile` whose name ends in `/` is a directory, which an `otherFile` is not.
+enum TarEntryFlag
+	plainFile
+	otherFile
+	hardLink
+	symlink
+	charDevice
+	blockDevice
+	directory
+	fifo
+end 'TarEntryFlag'
+
+union TarFlagClass
+	entry(flag TarEntryFlag)
+	extension(kind TarExtension)
+	volumeLabel
+	unsupported(feature TarUnsupported)
+end 'TarFlagClass'
+
+function tarFlagClassOf(flag Byte) returns TarFlagClass
+	if flag == tarFileFlag or flag == tarNulFlag then return TarFlagClass.entry(TarEntryFlag.plainFile)
+	if flag == tarHardLinkFlag then return TarFlagClass.entry(TarEntryFlag.hardLink)
+	if flag == tarSymlinkFlag then return TarFlagClass.entry(TarEntryFlag.symlink)
+	if flag == tarCharDeviceFlag then return TarFlagClass.entry(TarEntryFlag.charDevice)
+	if flag == tarBlockDeviceFlag then return TarFlagClass.entry(TarEntryFlag.blockDevice)
+	if flag == tarDirectoryFlag then return TarFlagClass.entry(TarEntryFlag.directory)
+	if flag == tarFifoFlag then return TarFlagClass.entry(TarEntryFlag.fifo)
+	if flag == tarPaxFlag then return TarFlagClass.extension(TarExtension.pax)
+	if flag == tarPaxGlobalFlag then return TarFlagClass.extension(TarExtension.paxGlobal)
+	if flag == tarLongNameFlag then return TarFlagClass.extension(TarExtension.longName)
+	if flag == tarLongLinkFlag then return TarFlagClass.extension(TarExtension.longLink)
+	if flag == tarVolumeLabelFlag then return TarFlagClass.volumeLabel
+	if flag == tarSparseFlag then return TarFlagClass.unsupported(TarUnsupported.sparseFile)
+	if flag == tarContinuedFlag then return TarFlagClass.unsupported(TarUnsupported.continuedVolume)
+	if flag == tarDirectoryListingFlag then return TarFlagClass.unsupported(TarUnsupported.directoryListing)
+	if flag == tarOldLongNamesFlag then return TarFlagClass.unsupported(TarUnsupported.oldLongNames)
+	if flag == tarSolarisHeaderFlag or flag == tarSolarisAccessListFlag or flag == tarSolarisAttributeFlag then return TarFlagClass.unsupported(TarUnsupported.solarisExtension)
+	// POSIX reads a type that a reader does not know as a file.
+	return TarFlagClass.entry(TarEntryFlag.otherFile)
+end 'tarFlagClassOf'
+
+// Which values of the current entry are a global record's. Each is moved into the entry and back, never copied, since one
+// long global value comes with every later entry.
+type TarLoans
+	var name as bool
+	var linkTarget as bool
+	var userName as bool
+	var groupName as bool
+	var modified as bool
+
+	static function create() returns Self
+		return Self{name: false, linkTarget: false, userName: false, groupName: false, modified: false}
+	end 'create'
+end 'TarLoans'
+
+typealias MaybeTarStep = core.Option with TarStep
+
+/// A decoder of one archive. It is fed where a step says `needsInput`, and `endInput` says that nothing follows. After a
+/// fault every later call gives that fault again.
+export type TarDecoder implements stream.ChunkFed
+	var phase as TarPhase
+	var chunk as ByteArray
+	var position as ElementIndex
+	var inputEnded as bool
+	// Where in the archive the next byte lies, and where the header being judged does.
+	var offset as TarOffset
+	var headerOffset as TarOffset
+	var gathered as ByteArray
+	// Of the content or extended header being read: the bytes yet to come, and those of its padding.
+	var remaining as TarSize
+	var padding as Count
+	var extensionKind as TarExtension
+	var extensionName as ByteArray
+	var extended as ByteArray
+	// What waits for the next entry, and what holds for all later ones.
+	var records as PaxValues
+	var hasRecords as bool
+	var longName as PaxBytes
+	var longLink as PaxBytes
+	var globals as PaxValues
+	var current as TarEntry
+	var loans as TarLoans
+	var ending as TarEnd
+	var fault as TarFault
+
+	/// A decoder before the first byte of an archive.
+	export static function create() returns Self
+		return Self{phase: TarPhase.header, chunk: ByteArray.create(0), position: 0, inputEnded: false, offset: 0, headerOffset: 0, gathered: ByteArray.create(0), remaining: 0, padding: 0, extensionKind: TarExtension.pax, extensionName: ByteArray.create(0), extended: ByteArray.create(0), records: PaxValues.create(), hasRecords: false, longName: PaxBytes.none, longLink: PaxBytes.none, globals: PaxValues.create(), current: TarEntry.create(ByteArray.create(0), kind: TarKind.directory, mode: 0, modified: TarTime.ofSeconds(0)), loans: TarLoans.create(), ending: TarEnd.noZeroBlock, fault: TarFault.truncated(0)}
+	end 'create'
+
+	/// The next chunk of the archive, given when a step has asked for it.
+	export function feed(mutates self, consumes arrived ByteArray)
+		if self.position < self.chunk.count() then panic("TarDecoder.feed: the chunk before is not used up")
+		self.chunk = arrived
+		self.position = 0
+	end 'feed'
+
+	/// Say that no input follows.
+	export function endInput(mutates self)
+		self.inputEnded = true
+	end 'endInput'
+
+	/// The next entry, or the end of the archive. What `content` has not given of the entry before is passed over.
+	export function next(mutates self) returns TarStep throws TarFault
+		if self.phase == TarPhase.failed then throw self.fault.clone()
+		return try self.advance() otherwise (e) 'faulted'
+			throw self.fail(e)
+		end 'faulted'
+	end 'next'
+
+	/// The entry of the last `next` that gave `entry`, until `next` is called again.
+	export function entry() returns borrowed TarEntry
+		return self.current
+	end 'entry'
+
+	/// Up to `most` bytes of the content of the last entry that `next` gave.
+	export function content(mutates self, most stream.ReadCapacity) returns TarContentStep throws TarFault
+		if self.phase == TarPhase.failed then throw self.fault.clone()
+		if self.phase != TarPhase.content or self.remaining == 0 then return TarContentStep.ended
+		let held = self.available()
+		if held == 0 'short'
+			if not self.inputEnded then return TarContentStep.needsInput
+			throw self.fail(TarFault.truncated(self.offset))
+		end 'short'
+		var count = held
+		if count > self.remaining then count = self.remaining as Count
+		if count > most as Count then count = most as Count
+		let bytes = self.take(count)
+		self.spend(count)
+		return TarContentStep.content(bytes)
+	end 'content'
+
+	function fail(mutates self, consumes cause TarFault) returns TarFault
+		self.fault = cause.clone()
+		self.phase = TarPhase.failed
+		return cause
+	end 'fail'
+
+	function advance(mutates self) returns TarStep throws TarFault
+		self.returnLoans()
+		// What is left of the entry's content is passed over before the next header.
+		if self.phase == TarPhase.content then self.phase = TarPhase.header
+		while true 'stepping'
+			var given = MaybeTarStep.none
+			match self.phase 'phase'
+				header then given = try self.readHeader()
+				afterZeroBlock then given = try self.readSecondZeroBlock()
+				extension then given = try self.readExtension()
+				ended then return TarStep.ended(self.ending)
+				content panic("TarDecoder.advance: the content of an entry is passed over")
+				failed panic("TarDecoder.advance: a failed decoder takes no step")
+			end 'phase'
+			match consumes given 'given'
+				some(step) then return step
+				none then continue
+			end 'given'
+		end 'stepping'
+		panic("TarDecoder.advance: the loop returns")
+	end 'advance'
+
+	function available() returns Count
+		return try (self.chunk.count() - self.position) as Count otherwise panic("TarDecoder.available: inside the chunk")
+	end 'available'
+
+	// Pass over the next `count` bytes of the chunk.
+	function skip(mutates self, count Count)
+		self.position = try (self.position + count) as ElementIndex otherwise panic("TarDecoder.skip: inside the chunk")
+		self.offset = try (self.offset + count) as TarOffset otherwise panic("TarDecoder.skip: an archive's bytes are counted")
+	end 'skip'
+
+	// The next `count` bytes of the chunk, the chunk itself where they are all of it.
+	function take(mutates self, count Count) returns ByteArray
+		if self.position == 0 and count == self.chunk.count() 'whole'
+			self.offset = try (self.offset + count) as TarOffset otherwise panic("TarDecoder.take: an archive's bytes are counted")
+			return exchange(self.chunk, value: ByteArray.create(0))
+		end 'whole'
+		let past = try (self.position + count) as ElementIndex otherwise panic("TarDecoder.take: inside the chunk")
+		let bytes = (try self.chunk.slice(self.position, endIndex: past) otherwise panic("TarDecoder.take: inside the chunk")).toArray()
+		self.skip(count)
+		return bytes
+	end 'take'
+
+	// Count `count` bytes of the content as read.
+	function spend(mutates self, count Count)
+		self.remaining = try (self.remaining - count) as TarSize otherwise panic("TarDecoder.spend: no more than is left")
+	end 'spend'
+
+	// Pass over what is left of a content and its padding, or give false with the chunk used up.
+	function drain(mutates self) returns bool
+		while self.remaining > 0 or self.padding > 0 'passing'
+			let held = self.available()
+			if held == 0 then return false
+			if self.remaining > 0 'content'
+				let count = self.remaining as Count if held > self.remaining else held
+				self.skip(count)
+				self.spend(count)
+			end 'content' else 'fill'
+				let count = self.padding if held > self.padding else held
+				self.skip(count)
+				self.padding = try self.padding - count otherwise panic("TarDecoder.drain: no more than is left")
+			end 'fill'
+		end 'passing'
+		return true
+	end 'drain'
+
+	// Take what the chunk has of the block. An input that ends inside a block is truncated.
+	function gatherBlock(mutates self) returns TarGathered throws TarFault
+		var count = try (tarBlockBytes - self.gathered.count()) as Count otherwise panic("TarDecoder.gatherBlock: a block at the most")
+		let held = self.available()
+		if count > held then count = held
+		if count > 0 'some'
+			let piece = self.take(count)
+			self.gathered.append(piece)
+		end 'some'
+		if self.gathered.count() == tarBlockBytes then return TarGathered.whole
+		if not self.inputEnded then return TarGathered.awaited
+		if not self.gathered.isEmpty() then throw TarFault.truncated(self.offset)
+		return TarGathered.exhausted
+	end 'gatherBlock'
+
+	// What a step that ran out of input gives.
+	function awaitInput() returns MaybeTarStep throws TarFault
+		if self.inputEnded then throw TarFault.truncated(self.offset)
+		return MaybeTarStep.some(TarStep.needsInput)
+	end 'awaitInput'
+
+	function finish(mutates self, how TarEnd) returns MaybeTarStep
+		self.ending = how
+		self.phase = TarPhase.ended
+		return MaybeTarStep.some(TarStep.ended(how))
+	end 'finish'
+
+	function holdsPending() returns bool
+		return self.hasRecords or self.longName.isSome() or self.longLink.isSome()
+	end 'holdsPending'
+
+	function requireNonePending(problem String) throws TarFault
+		if self.holdsPending() then throw TarFault.badExtendedHeader(self.headerOffset, problem: problem.clone())
+	end 'requireNonePending'
+
+	function readHeader(mutates self) returns MaybeTarStep throws TarFault
+		if not self.drain() then return try self.awaitInput()
+		match try self.gatherBlock() 'gathered'
+			awaited then return MaybeTarStep.some(TarStep.needsInput)
+			exhausted then return try self.endAtBoundary()
+			whole then break
+		end 'gathered'
+		self.headerOffset = try (self.offset - tarBlockBytes) as TarOffset otherwise panic("TarDecoder.readHeader: the block has been read")
+		var block = exchange(self.gathered, value: ByteArray.create(0))
+		let step = try self.judgeHeader(block)
+		block.clear()
+		self.gathered = block
+		return step
+	end 'readHeader'
+
+	// The bytes stop where a header could begin.
+	function endAtBoundary(mutates self) returns MaybeTarStep throws TarFault
+		self.headerOffset = self.offset
+		try self.requireNonePending("the archive ends before the entry of an extended header")
+		return self.finish(TarEnd.noZeroBlock)
+	end 'endAtBoundary'
+
+	function readSecondZeroBlock(mutates self) returns MaybeTarStep throws TarFault
+		match try self.gatherBlock() 'gathered'
+			awaited then return MaybeTarStep.some(TarStep.needsInput)
+			exhausted then return self.finish(TarEnd.oneZeroBlock)
+			whole then break
+		end 'gathered'
+		if not isZeroBlock(self.gathered) 'lone'
+			throw TarFault.loneZeroBlock(try (self.offset - tarBlockBytes) as TarOffset otherwise panic("TarDecoder.readSecondZeroBlock: the block has been read"))
+		end 'lone'
+		return self.finish(TarEnd.twoZeroBlocks)
+	end 'readSecondZeroBlock'
+
+	// Judge the header `block`; only an entry gives a step.
+	function judgeHeader(mutates self, block ByteArray) returns MaybeTarStep throws TarFault
+		if isZeroBlock(block) 'zero'
+			try self.requireNonePending("a zero block follows an extended header")
+			self.phase = TarPhase.afterZeroBlock
+			return MaybeTarStep.none
+		end 'zero'
+		try requireChecksum(block, offset: self.headerOffset)
+		let flag = try TarField.typeFlag.within(block).get(0) otherwise panic("TarDecoder.judgeHeader: the field holds a byte")
+		match tarFlagClassOf(flag) 'class'
+			unsupported(feature) then throw TarFault.unsupported(self.headerOffset, feature: feature, name: self.nameInEffect(block))
+			volumeLabel then try self.passVolumeLabel(block)
+			extension(kind) then try self.openExtension(kind, block: block)
+			entry(entryFlag) then return try self.giveEntry(block, flag: entryFlag)
+		end 'class'
+		return MaybeTarStep.none
+	end 'judgeHeader'
+
+	function giveEntry(mutates self, block ByteArray, flag TarEntryFlag) returns MaybeTarStep throws TarFault
+		try self.readEntry(block, flag: flag)
+		return MaybeTarStep.some(TarStep.entry)
+	end 'giveEntry'
+
+	// The name that the header's entry has, for a message about a type that is not read.
+	function nameInEffect(block ByteArray) returns ByteArray
+		match self.records.path 'record'
+			some(name) then return name.clone()
+			none then break
+		end 'record'
+		match self.globals.path 'global'
+			some(name) then return name.clone()
+			none then break
+		end 'global'
+		match self.longName 'long'
+			some(name) then return name.clone()
+			none then return tarHeaderName(block, format: tarFormatOf(block))
+		end 'long'
+	end 'nameInEffect'
+
+	// A volume label names the archive and is no entry.
+	function passVolumeLabel(block ByteArray) throws TarFault
+		try self.requireNonePending("an extended header stands before a volume label")
+		let size = try tarSizeField(block, offset: self.headerOffset)
+		if size != 0 then throw TarFault.badSize(self.headerOffset, name: tarTextOf(TarField.name.within(block)))
+	end 'passVolumeLabel'
+
+	function openExtension(mutates self, kind TarExtension, block ByteArray) throws TarFault
+		let repeated = match kind 'kind'
+			pax gives self.hasRecords
+			paxGlobal gives false
+			longName gives self.longName.isSome()
+			longLink gives self.longLink.isSome()
+		end 'kind'
+		if repeated then throw TarFault.badExtendedHeader(self.headerOffset, problem: "an entry has two extended headers of one type")
+		let size = try tarSizeField(block, offset: self.headerOffset)
+		if size > tarExtensionLimit then throw TarFault.extensionTooLarge(self.headerOffset, size: size)
+		self.extensionKind = kind
+		self.extensionName = tarTextOf(TarField.name.within(block))
+		self.remaining = size
+		self.padding = tarPadding(size)
+		self.phase = TarPhase.extension
+	end 'openExtension'
+
+	// The content of an extended header is read once all of it and its padding are there.
+	function readExtension(mutates self) returns MaybeTarStep throws TarFault
+		while self.remaining > 0 'gathering'
+			var count = self.available()
+			if count == 0 then return try self.awaitInput()
+			if count > self.remaining then count = self.remaining as Count
+			let piece = self.take(count)
+			self.extended.append(piece)
+			self.spend(count)
+		end 'gathering'
+		if not self.drain() then return try self.awaitInput()
+		let content = exchange(self.extended, value: ByteArray.create(0))
+		match self.extensionKind 'kind'
+			pax then try self.readLocalRecords(content)
+			paxGlobal then try readRecords(self.globals, content: content, offset: self.headerOffset, headerName: self.extensionName)
+			longName then self.longName = PaxBytes.some(tarTextOf(content))
+			longLink then self.longLink = PaxBytes.some(tarTextOf(content))
+		end 'kind'
+		self.phase = TarPhase.header
+		return MaybeTarStep.none
+	end 'readExtension'
+
+	function readLocalRecords(mutates self, content ByteArray) throws TarFault
+		try readRecords(self.records, content: content, offset: self.headerOffset, headerName: self.extensionName)
+		self.hasRecords = true
+	end 'readLocalRecords'
+
+	// Make the entry of the header `block` and of what waits for it.
+	function readEntry(mutates self, block ByteArray, flag TarEntryFlag) throws TarFault
+		let format = tarFormatOf(block)
+		let at = self.headerOffset
+		if self.longName.isSome() and (self.records.path.isSome() or self.globals.path.isSome()) 'twoNames'
+			throw TarFault.badExtendedHeader(at, problem: "an entry has both a GNU long name and a 'path' record")
+		end 'twoNames'
+		if self.longLink.isSome() and (self.records.linkPath.isSome() or self.globals.linkPath.isSome()) 'twoTargets'
+			throw TarFault.badExtendedHeader(at, problem: "an entry has both a GNU long link target and a 'linkpath' record")
+		end 'twoTargets'
+		let mode = try tarNumberField(block, field: TarField.mode, offset: at)
+		let userId = try numberInEffect(self.records.userId, global: self.globals.userId, block: block, field: TarField.userId, offset: at)
+		let groupId = try numberInEffect(self.records.groupId, global: self.globals.groupId, block: block, field: TarField.groupId, offset: at)
+		let sizeRecorded = self.records.size.isSome() or self.globals.size.isSome()
+		let statedSize = try numberInEffect(self.records.size, global: self.globals.size, block: block, field: TarField.size, offset: at)
+		let size = try tarSizeOf(statedSize, offset: at)
+		var modified = takeInEffect(self.records.modified, global: self.globals.modified, lent: self.loans.modified)
+		if not modified.isSome() then modified = PaxTime.some(TarTime.ofSeconds(try tarNumberField(block, field: TarField.modified, offset: at)))
+		var major = 0 as TarNumber
+		var minor = 0 as TarNumber
+		if (flag == TarEntryFlag.charDevice or flag == TarEntryFlag.blockDevice) and format != TarFormatKind.old 'device'
+			major = try tarNumberField(block, field: TarField.deviceMajor, offset: at)
+			minor = try tarNumberField(block, field: TarField.deviceMinor, offset: at)
+		end 'device'
+		var name = takeInEffect(self.records.path, global: self.globals.path, lent: self.loans.name)
+		if not name.isSome() then name = exchange(self.longName, value: PaxBytes.none)
+		if not name.isSome() then name = PaxBytes.some(tarHeaderName(block, format: format))
+		self.current.name = name.unwrap()
+		let byName = flag == TarEntryFlag.plainFile and tarEndsWithSlash(self.current.name)
+		let takesNone = flag != TarEntryFlag.plainFile and flag != TarEntryFlag.otherFile
+		// A size that would be content, on a link whose target is another entry or on a directory by its name, is not
+		// passed over: readers disagree on whether the content follows.
+		let refused = size != 0 and (flag == TarEntryFlag.hardLink or byName or (takesNone and sizeRecorded))
+		if refused then throw TarFault.badSize(at, name: self.current.name.clone())
+		let contentSize = 0 as TarSize if byName or takesNone else size
+		var target = ByteArray.create(0)
+		if flag == TarEntryFlag.hardLink or flag == TarEntryFlag.symlink then target = self.takeLinkTarget(block)
+		self.current.kind = match flag 'flag'
+			plainFile gives TarKind.directory if byName else TarKind.file(contentSize)
+			otherFile gives TarKind.file(contentSize)
+			hardLink gives TarKind.hardLink(target)
+			symlink gives TarKind.symlink(target)
+			charDevice gives TarKind.charDevice(TarDevice.create(major, minor: minor))
+			blockDevice gives TarKind.blockDevice(TarDevice.create(major, minor: minor))
+			directory gives TarKind.directory
+			fifo gives TarKind.fifo
+		end 'flag'
+		self.current.mode = ((mode as Word64) and tarPermissionBits) as TarMode
+		self.current.userId = userId
+		self.current.groupId = groupId
+		var userName = takeInEffect(self.records.userName, global: self.globals.userName, lent: self.loans.userName)
+		if not userName.isSome() then userName = PaxBytes.some(tarOwnerName(block, format: format, field: TarField.userName))
+		self.current.userName = userName.unwrap()
+		var groupName = takeInEffect(self.records.groupName, global: self.globals.groupName, lent: self.loans.groupName)
+		if not groupName.isSome() then groupName = PaxBytes.some(tarOwnerName(block, format: format, field: TarField.groupName))
+		self.current.groupName = groupName.unwrap()
+		self.current.modified = modified.unwrap()
+		self.records = PaxValues.create()
+		self.hasRecords = false
+		self.longName = PaxBytes.none
+		self.longLink = PaxBytes.none
+		self.remaining = contentSize
+		self.padding = tarPadding(contentSize)
+		self.phase = TarPhase.content
+	end 'readEntry'
+
+	function takeLinkTarget(mutates self, block ByteArray) returns ByteArray
+		var target = takeInEffect(self.records.linkPath, global: self.globals.linkPath, lent: self.loans.linkTarget)
+		if not target.isSome() then target = exchange(self.longLink, value: PaxBytes.none)
+		if not target.isSome() then target = PaxBytes.some(tarTextOf(TarField.linkName.within(block)))
+		return target.unwrap()
+	end 'takeLinkTarget'
+
+	// Give the global values that the current entry holds back to `globals`.
+	function returnLoans(mutates self)
+		if self.loans.name then self.globals.path = PaxBytes.some(exchange(self.current.name, value: ByteArray.create(0)))
+		if self.loans.userName then self.globals.userName = PaxBytes.some(exchange(self.current.userName, value: ByteArray.create(0)))
+		if self.loans.groupName then self.globals.groupName = PaxBytes.some(exchange(self.current.groupName, value: ByteArray.create(0)))
+		if self.loans.modified then self.globals.modified = PaxTime.some(exchange(self.current.modified, value: TarTime.ofSeconds(0)))
+		if self.loans.linkTarget 'target'
+			match consumes exchange(self.current.kind, value: TarKind.directory) 'kind'
+				hardLink(target) then self.globals.linkPath = PaxBytes.some(target)
+				symlink(target) then self.globals.linkPath = PaxBytes.some(target)
+				file or
+				charDevice or
+				blockDevice or
+				directory or
+				fifo panic("TarDecoder.returnLoans: only a link borrows a target")
+			end 'kind'
+		end 'target'
+		self.loans = TarLoans.create()
+	end 'returnLoans'
+end 'TarDecoder'
+
+// The value in effect for a key, taken: that of the entry's extended header, else the global one, which `lent` then says
+// is to be given back.
+function takeInEffect(mutates local core.Option with T, mutates global core.Option with T, mutates lent bool) uses T returns core.Option with T
+	var taken as core.Option with T
+	taken = core.Option.none
+	let mine = exchange(local, value: taken)
+	lent = false
+	match consumes mine 'mine'
+		some(value) then return core.Option.some(value)
+		none then break
+	end 'mine'
+	var none as core.Option with T
+	none = core.Option.none
+	let shared = exchange(global, value: none)
+	lent = shared.isSome()
+	return shared
+end 'takeInEffect'
+
+function isZeroBlock(block ByteArray) returns bool
+	for byte in block 'eachByte'
+		if byte != tarNulByte then return false
+	end 'eachByte'
+	return true
+end 'isZeroBlock'
+
+function requireChecksum(block ByteArray, offset TarOffset) throws TarFault
+	let field = TarField.checksum.within(block)
+	let first = try field.get(0) otherwise panic("requireChecksum: the field holds a byte")
+	// The checksum is octal alone.
+	if first == tarBase256Positive or first == tarBase256Negative then throw TarFault.badChecksum(offset)
+	let stated = try parseNumber(field) otherwise throw TarFault.badChecksum(offset)
+	let sums = checksums(block)
+	if stated != sums.unsigned as TarNumber and stated != sums.signed as TarNumber then throw TarFault.badChecksum(offset)
+end 'requireChecksum'
+
+function tarNumberField(block ByteArray, field TarField, offset TarOffset) returns TarNumber throws TarFault
+	return try parseNumber(field.within(block)) otherwise throw TarFault.badNumber(offset, field: field)
+end 'tarNumberField'
+
+function tarSizeField(block ByteArray, offset TarOffset) returns TarSize throws TarFault
+	let number = try tarNumberField(block, field: TarField.size, offset: offset)
+	return try tarSizeOf(number, offset: offset)
+end 'tarSizeField'
+
+// A size below zero is no size. A record states none.
+function tarSizeOf(number TarNumber, offset TarOffset) returns TarSize throws TarFault
+	return try number as TarSize otherwise throw TarFault.badNumber(offset, field: TarField.size)
+end 'tarSizeOf'
+
+// The number of the record in effect, else of the field, which is then not judged.
+function numberInEffect(mine PaxNumber, global PaxNumber, block ByteArray, field TarField, offset TarOffset) returns TarNumber throws TarFault
+	match mine 'mine'
+		some(value) then return value
+		none then break
+	end 'mine'
+	match global 'global'
+		some(value) then return value
+		none then return try tarNumberField(block, field: field, offset: offset)
+	end 'global'
+end 'numberInEffect'
+
+// The name that the header itself states.
+function tarHeaderName(block ByteArray, format TarFormatKind) returns ByteArray
+	let name = tarTextOf(TarField.name.within(block))
+	if format != TarFormatKind.ustar then return name
+	var whole = tarTextOf(TarField.prefix.within(block))
+	if whole.isEmpty() then return name
+	whole.push(tarSlashByte)
+	whole.append(name)
+	return whole
+end 'tarHeaderName'
+
+// The old format has no owner names.
+function tarOwnerName(block ByteArray, format TarFormatKind, field TarField) returns ByteArray
+	if format == TarFormatKind.old then return ByteArray.create(0)
+	return tarTextOf(field.within(block))
+end 'tarOwnerName'
+
+// Judge the records of an extended header into `values`.
+function readRecords(mutates values PaxValues, content ByteArray, offset TarOffset, headerName ByteArray) throws TarFault
+	try values.read(content) otherwise (e) 'refused'
+		match e 'fault'
+			badRecord then throw TarFault.badExtendedHeader(offset, problem: "a record of an extended header does not have the form 'length key=value'")
+			badValue(key) then throw TarFault.badExtendedHeader(offset, problem: "the record '{String.from(key.clone())}' of an extended header does not hold a number of its form")
+			unsupported(feature) then throw refusedRecords(content, offset: offset, feature: feature, headerName: headerName)
+		end 'fault'
+	end 'refused'
+end 'readRecords'
+
+function refusedRecords(content ByteArray, offset TarOffset, feature TarUnsupported, headerName ByteArray) returns TarFault
+	var name = paxNameHint(content)
+	if not name.isSome() then name = PaxBytes.some(headerName.clone())
+	return TarFault.unsupported(offset, feature: feature, name: name.unwrap())
+end 'refusedRecords'

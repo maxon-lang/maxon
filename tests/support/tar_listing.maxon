@@ -1,0 +1,81 @@
+// What a reader of an archive gives, printed, for the tests of tar.
+
+export typealias TarReaderOfBytes = TarReader with BytesSource
+
+export typealias GzipOfBytes = GzipReader with BytesSource
+
+export typealias TarReaderOfGzip = TarReader with GzipOfBytes
+
+/// One line of what `entry` says.
+export function describedEntry(entry ArchiveEntry) returns String
+	let kind = match entry.kind 'kind'
+		file(size) gives "file[{size}] {entry.path.text}"
+		directory gives "directory {entry.path.text}"
+		symbolicLink(target) gives "symlink {entry.path.text} -> {target}"
+		hardLink(target) gives "hardlink {entry.path.text} -> {target.text}"
+		special gives "special {entry.path.text}"
+	end 'kind'
+	let mode = match entry.permissions 'permissions'
+		bits(value) gives "{value:o}"
+		notReported gives "-"
+	end 'permissions'
+	return "{kind} {mode} {entry.modifiedTime}"
+end 'describedEntry'
+
+/// The whole content of the reader's entry, read three bytes at a time.
+export function entryContent(mutates reader R) uses R returns ByteArray throws ArchiveError where R implements ArchiveReader
+	var content = ByteArray.create(0)
+	while true 'reading'
+		let chunk = try reader.readContent(3)
+		if chunk.isEmpty() then break
+		content.append(chunk)
+	end 'reading'
+	return content
+end 'entryContent'
+
+// Print `entry` with its content, or with the fault of it, and then give false.
+function printEntry(mutates reader R, entry ArchiveEntry) uses R returns bool where R implements ArchiveReader
+	let content = try entryContent(reader) otherwise (e) 'unread'
+		print("{describedEntry(entry)}: {e.displayReason()}\n")
+		return false
+	end 'unread'
+	if content.isEmpty() 'bare'
+		print("{describedEntry(entry)}\n")
+	end 'bare' else 'whole'
+		print("{describedEntry(entry)}: {String.from(content):q}\n")
+	end 'whole'
+	return true
+end 'printEntry'
+
+// Whether a reader goes on after `fault`.
+function refusesOneEntry(fault ArchiveError) returns bool
+	return match fault 'fault'
+		unsafePath gives true
+		unread or
+		unwritten or
+		malformed or
+		cutOff or
+		endMissing or
+		checksum or
+		unsupported or
+		sizeDiffers gives false
+	end 'fault'
+end 'refusesOneEntry'
+
+/// Print every entry that `reader` gives, each with its content, and every fault, up to the end of the archive or the
+/// first fault that stays.
+export function printEntries(mutates reader R) uses R where R implements ArchiveReader
+	var listed = true
+	while listed 'entries'
+		let given = try reader.next() otherwise (e) 'faulted'
+			print("{e.displayReason()}\n")
+			if refusesOneEntry(e) then continue
+			return
+		end 'faulted'
+		match consumes given 'given'
+			some(entry) then listed = printEntry(reader, entry: entry)
+			none then break 'entries'
+		end 'given'
+	end 'entries'
+	if listed then print("end\n")
+end 'printEntries'

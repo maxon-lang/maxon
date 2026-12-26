@@ -1,0 +1,368 @@
+// A header block of the writer's own form, for the headers that no writer makes.
+function headerOf(name String, flag Byte, size TarSize) returns ByteArray
+	var out = ByteArray.create(0)
+	appendHeader(out, header: TarHeader.blank(name.toByteArray(), flag: flag, size: size))
+	return out
+end 'headerOf'
+
+// A header with `content` and its padding.
+function block(name String, flag Byte, content ByteArray) returns ByteArray
+	var out = headerOf(name, flag: flag, size: content.count() as TarSize)
+	out.append(content.clone())
+	appendZeros(out, count: tarPadding(content.count() as TarSize))
+	return out
+end 'block'
+
+function records(key String, value String) returns ByteArray
+	return try paxRecord(key.toByteArray(), value: value.toByteArray()) otherwise panic("a sound key")
+end 'records'
+
+function zeros(count Count) returns ByteArray
+	var out = ByteArray.create(0)
+	appendZeros(out, count: count)
+	return out
+end 'zeros'
+
+function joined(parts ByteArrays) returns ByteArray
+	var out = ByteArray.create(0)
+	for part in parts 'eachPart'
+		out.append(part.clone())
+	end 'eachPart'
+	return out
+end 'joined'
+
+function fileEntry(name String, content String) returns ByteArray
+	return block(name, flag: tarFileFlag, content: content.toByteArray())
+end 'fileEntry'
+
+function entryLine(entry TarEntry) returns String
+	let target = match entry.kind 'kind'
+		hardLink(held) gives " to {String.from(held.clone())}"
+		symlink(held) gives " to {String.from(held.clone())}"
+		file or
+		charDevice or
+		blockDevice or
+		directory or
+		fifo gives ""
+	end 'kind'
+	return "{String.from(entry.name.clone())}{target} {entry.size()} '{String.from(entry.userName.clone())}' {String.from(entry.modified.text())}"
+end 'entryLine'
+
+function requireText(bytes ByteArray, wanted String)
+	let held = String.from(bytes)
+	if held != wanted then panic("'{held}', not '{wanted}'")
+end 'requireText'
+
+// What the next entry of `decoder` faults with, or that it does not.
+function nextFault(mutates decoder TarDecoder) returns String
+	_ = try decoder.next() otherwise (e) 'faulted'
+		return e.displayReason()
+	end 'faulted'
+	return "no fault"
+end 'nextFault'
+
+// What the content of `decoder` faults with, or that it does not.
+function contentFault(mutates decoder TarDecoder) returns String
+	_ = try decoder.content(9) otherwise (e) 'faulted'
+		return e.displayReason()
+	end 'faulted'
+	return "no fault"
+end 'contentFault'
+
+// A decoder over `chunks`, each fed when a step asks for input.
+type Feeding
+	var decoder as TarDecoder
+	var chunks as ByteArrays
+	var fed as ElementIndex
+
+	static function over(consumes chunks ByteArrays) returns Self
+		return Self{decoder: TarDecoder.create(), chunks: chunks, fed: 0}
+	end 'over'
+
+	function feed(mutates self)
+		if self.fed >= self.chunks.count() 'over'
+			self.decoder.endInput()
+			return
+		end 'over'
+		self.decoder.feed(self.chunks.get(self.fed).clone())
+		self.fed = self.fed + 1
+	end 'feed'
+
+	// The next step that needs no input.
+	function next(mutates self) returns TarStep throws TarFault
+		while true 'feeding'
+			let step = try self.decoder.next()
+			match consumes step 'step'
+				needsInput then self.feed()
+				entry then return TarStep.entry
+				ended(how) then return TarStep.ended(how)
+			end 'step'
+		end 'feeding'
+		panic("Feeding.next: the loop returns")
+	end 'next'
+
+	// Up to `most` bytes of the current entry's content; empty once it has all been given.
+	function content(mutates self, most Count) returns ByteArray throws TarFault
+		while true 'feeding'
+			let step = try self.decoder.content(try most as stream.ReadCapacity otherwise panic("Feeding.content: some bytes are asked for"))
+			match consumes step 'step'
+				needsInput then self.feed()
+				content(bytes) then return bytes
+				ended then return ByteArray.create(0)
+			end 'step'
+		end 'feeding'
+		panic("Feeding.content: the loop returns")
+	end 'content'
+
+	function wholeContent(mutates self) returns String throws TarFault
+		var out = ByteArray.create(0)
+		while true 'reading'
+			let piece = try self.content(100)
+			if piece.isEmpty() then break
+			out.append(piece)
+		end 'reading'
+		return String.from(out)
+	end 'wholeContent'
+
+	// The next entry as one line with its content, or how the archive ends.
+	function line(mutates self) returns String throws TarFault
+		let step = try self.next()
+		match step 'step'
+			needsInput panic("Feeding.line: input has been fed")
+			ended(how) then return "end {endNameOf(how)}"
+			entry then break
+		end 'step'
+		let header = entryLine(self.decoder.entry())
+		return "{header} [{try self.wholeContent()}]"
+	end 'line'
+
+	// Every step of the archive, or what it gives up to its fault and the fault.
+	function trace(mutates self) returns String
+		var out = ""
+		var over = false
+		while not over 'entries'
+			let line = try self.line() otherwise (e) 'faulted'
+				return "{out}fault: {e.displayReason()}"
+			end 'faulted'
+			over = line.startsWith("end ")
+			out = "{out}{line}\n"
+		end 'entries'
+		return out
+	end 'trace'
+end 'Feeding'
+
+function endNameOf(how TarEnd) returns String
+	return match how 'how'
+		twoZeroBlocks gives "with two zero blocks"
+		oneZeroBlock gives "with one zero block"
+		noZeroBlock gives "with no zero block"
+	end 'how'
+end 'endNameOf'
+
+function traceOf(archive ByteArray) returns String
+	var feeding = Feeding.over(ByteArrays from [archive.clone()])
+	return feeding.trace()
+end 'traceOf'
+
+function piece(archive ByteArray, from Count, past Count) returns ByteArray
+	return (try archive.slice(from, endIndex: past) otherwise panic("piece: inside the archive")).toArray()
+end 'piece'
+
+// An archive with every kind of header that is read in pieces: an entry, a global record, an extended header, GNU's long
+// names and an end.
+function mixedArchive() returns ByteArray
+	return joined(ByteArrays from [fileEntry("a", content: "alpha"), block("g", flag: tarPaxGlobalFlag, content: records("uname", value: "ann")), block("x", flag: tarPaxFlag, content: records("path", value: "renamed")), fileEntry("b", content: "beta"), block("L", flag: tarLongNameFlag, content: b"long\x00"), block("K", flag: tarLongLinkFlag, content: b"there\x00"), headerOf("link", flag: tarSymlinkFlag, size: 0), zeros(1024)])
+end 'mixedArchive'
+
+let mixedTrace = "a 5 '' 0 [alpha]\nrenamed 4 'ann' 0 [beta]\nlong to there 0 'ann' 0 []\nend with two zero blocks\n"
+
+test 'an archive that is split in two at any byte gives the same steps'
+	let archive = mixedArchive()
+	for border in 0 upto archive.count() + 1 'borders'
+		var feeding = Feeding.over(ByteArrays from [piece(archive, from: 0, past: border), piece(archive, from: border, past: archive.count())])
+		let trace = feeding.trace()
+		if trace != mixedTrace then panic("split at {border}: {trace}")
+	end 'borders'
+end 'an archive that is split in two at any byte gives the same steps'
+
+test 'an archive fed a byte at a time gives the same steps'
+	let archive = mixedArchive()
+	var chunks = ByteArrays.create(0)
+	for at in 0 upto archive.count() 'bytes'
+		chunks.push(piece(archive, from: at, past: at + 1))
+	end 'bytes'
+	var feeding = Feeding.over(chunks)
+	let trace = feeding.trace()
+	if trace != mixedTrace then panic("{trace}")
+end 'an archive fed a byte at a time gives the same steps'
+
+test 'a cut at any byte is a truncation, except where a header can begin'
+	let archive = joined(ByteArrays from [fileEntry("a", content: "alpha"), headerOf("d", flag: tarDirectoryFlag, size: 0), zeros(1024)])
+	for cut in 0 upto archive.count() 'cuts'
+		let trace = traceOf(piece(archive, from: 0, past: cut))
+		var wanted = "fault: the tar archive is cut off at byte {cut}"
+		if cut == 0 or cut == 1024 or cut == 1536 then wanted = "end with no zero block\n"
+		if cut == 2048 then wanted = "end with one zero block\n"
+		if not trace.endsWith(wanted) then panic("cut at {cut}: {trace}")
+	end 'cuts'
+end 'a cut at any byte is a truncation, except where a header can begin'
+
+test 'a cut after an extended header and before its entry is a fault of the header'
+	let archive = block("x", flag: tarPaxFlag, content: records("path", value: "p"))
+	let trace = traceOf(archive)
+	if trace != "fault: the archive ends before the entry of an extended header, at byte 1024" then panic("{trace}")
+end 'a cut after an extended header and before its entry is a fault of the header'
+
+test 'content that is not read is passed over by the next entry'
+	var feeding = Feeding.over(ByteArrays from [joined(ByteArrays from [fileEntry("a", content: "alpha"), fileEntry("b", content: "beta")])])
+	_ = try feeding.next() otherwise panic("a")
+	let first = try feeding.content(2) otherwise panic("a's content")
+	if String.from(first) != "al" then panic("not the first bytes")
+	let second = try feeding.line() otherwise panic("b")
+	if second != "b 4 '' 0 [beta]" then panic("{second}")
+end 'content that is not read is passed over by the next entry'
+
+test 'content comes in pieces no longer than asked for and ends with the entry'
+	var feeding = Feeding.over(ByteArrays from [fileEntry("a", content: "alphabet")])
+	_ = try feeding.next() otherwise panic("a")
+	var pieces = ""
+	while true 'reading'
+		let part = try feeding.content(3) otherwise panic("content")
+		if part.isEmpty() then break
+		pieces = "{pieces}{String.from(part)}|"
+	end 'reading'
+	if pieces != "alp|hab|et|" then panic("{pieces}")
+end 'content comes in pieces no longer than asked for and ends with the entry'
+
+test 'a chunk that is all content is given as it is'
+	var decoder = TarDecoder.create()
+	decoder.feed(headerOf("a", flag: tarFileFlag, size: 4))
+	_ = try decoder.next() otherwise panic("a")
+	decoder.feed(b"abcd")
+	let step = try decoder.content(100) otherwise panic("content")
+	match consumes step 'step'
+		content(bytes) then requireText(bytes, wanted: "abcd")
+		needsInput panic("the content has been fed")
+		ended panic("the content has not been given")
+	end 'step'
+end 'a chunk that is all content is given as it is'
+
+test 'a fault is given again by every later call'
+	var feeding = Feeding.over(ByteArrays from [headerOf("a", flag: tarFileFlag, size: 4)])
+	_ = try feeding.next() otherwise panic("a")
+	feeding.decoder.endInput()
+	let first = contentFault(feeding.decoder)
+	feeding.decoder.feed(fileEntry("b", content: "beta"))
+	let second = nextFault(feeding.decoder)
+	let third = contentFault(feeding.decoder)
+	let faults = "{first};{second};{third}"
+	let cut = "the tar archive is cut off at byte 512"
+	if faults != "{cut};{cut};{cut}" then panic("{faults}")
+end 'a fault is given again by every later call'
+
+test 'the end is given again by every later call'
+	var decoder = TarDecoder.create()
+	decoder.feed(zeros(1024))
+	var ends = ""
+	for _ in 0 upto 2 'calls'
+		let step = try decoder.next() otherwise panic("two zero blocks")
+		match consumes step 'step'
+			ended(how) then ends = "{ends}{endNameOf(how)};"
+			needsInput panic("the end has been fed")
+			entry panic("no entry")
+		end 'step'
+	end 'calls'
+	if ends != "with two zero blocks;with two zero blocks;" then panic("{ends}")
+end 'the end is given again by every later call'
+
+// A record whose value fills the header up to `length` bytes.
+function commentOfLength(length Count) returns ByteArray
+	var value = ByteArray.create(0)
+	// The record's length has seven digits, and `comment=` with the space and the line feed takes ten bytes.
+	value.growFilled(try (length - 17) as Count otherwise panic("commentOfLength: a long record"), value: 0x61)
+	let record = try paxRecord(b"comment", value: value) otherwise panic("a sound key")
+	if record.count() != length then panic("commentOfLength: {record.count()} bytes")
+	return record
+end 'commentOfLength'
+
+test 'an extended header of 1 MiB is read'
+	let archive = joined(ByteArrays from [block("x", flag: tarPaxFlag, content: commentOfLength(1048576)), fileEntry("a", content: "alpha")])
+	let trace = traceOf(archive)
+	if trace != "a 5 '' 0 [alpha]\nend with no zero block\n" then panic("{trace}")
+end 'an extended header of 1 MiB is read'
+
+test 'an extended header of any type that states more than 1 MiB is refused before its content'
+	for flag in [tarPaxFlag, tarPaxGlobalFlag, tarLongNameFlag, tarLongLinkFlag] 'types'
+		var decoder = TarDecoder.create()
+		decoder.feed(headerOf("e", flag: flag, size: 1048577))
+		let refused = nextFault(decoder)
+		if refused != "the extended header at byte 0 states 1048577 bytes, more than the 1048576 that are read" then panic("type {flag}: {refused}")
+	end 'types'
+end 'an extended header of any type that states more than 1 MiB is refused before its content'
+
+test 'a size of 2^63 - 1 allocates nothing and ends in a truncation'
+	var feeding = Feeding.over(ByteArrays from [headerOf("a", flag: tarFileFlag, size: i64.max), b"abc"])
+	_ = try feeding.next() otherwise panic("a")
+	let first = try feeding.content(1000000) otherwise panic("the bytes there are")
+	if String.from(first) != "abc" then panic("not the bytes there are")
+	feeding.decoder.endInput()
+	let fault = nextFault(feeding.decoder)
+	if fault != "the tar archive is cut off at byte 515" then panic("{fault}")
+end 'a size of 2^63 - 1 allocates nothing and ends in a truncation'
+
+test 'a global value comes with every entry, and an extended header replaces it for one'
+	let global = joined(ByteArrays from [records("uname", value: "ann"), records("mtime", value: "7.5")])
+	let own = joined(ByteArrays from [records("uname", value: "bob"), records("mtime", value: "9")])
+	let archive = joined(ByteArrays from [block("g", flag: tarPaxGlobalFlag, content: global), fileEntry("a", content: ""), fileEntry("b", content: ""), block("x", flag: tarPaxFlag, content: own), fileEntry("c", content: ""), fileEntry("d", content: "")])
+	let trace = traceOf(archive)
+	if trace != "a 0 'ann' 7.5 []\nb 0 'ann' 7.5 []\nc 0 'bob' 9 []\nd 0 'ann' 7.5 []\nend with no zero block\n" then panic("{trace}")
+end 'a global value comes with every entry, and an extended header replaces it for one'
+
+test 'a later global record replaces the value of its key alone'
+	let first = joined(ByteArrays from [records("path", value: "p"), records("linkpath", value: "t")])
+	let archive = joined(ByteArrays from [block("g", flag: tarPaxGlobalFlag, content: first), headerOf("s", flag: tarSymlinkFlag, size: 0), block("g", flag: tarPaxGlobalFlag, content: records("path", value: "q")), headerOf("h", flag: tarHardLinkFlag, size: 0)])
+	let trace = traceOf(archive)
+	if trace != "p to t 0 '' 0 []\nq to t 0 '' 0 []\nend with no zero block\n" then panic("{trace}")
+end 'a later global record replaces the value of its key alone'
+
+test 'a global link target waits out an entry that is no link'
+	let archive = joined(ByteArrays from [block("g", flag: tarPaxGlobalFlag, content: records("linkpath", value: "t")), fileEntry("a", content: ""), headerOf("s", flag: tarSymlinkFlag, size: 0)])
+	let trace = traceOf(archive)
+	if trace != "a 0 '' 0 []\ns to t 0 '' 0 []\nend with no zero block\n" then panic("{trace}")
+end 'a global link target waits out an entry that is no link'
+
+test 'a sparse file is refused by the name that its records give'
+	let sparse = joined(ByteArrays from [records("GNU.sparse.major", value: "1"), records("GNU.sparse.name", value: "disk.img")])
+	let trace = traceOf(block("./PaxHeaders/disk.img", flag: tarPaxFlag, content: sparse))
+	if trace != "fault: 'disk.img', at byte 0, is a sparse file, which is not read" then panic("{trace}")
+end 'a sparse file is refused by the name that its records give'
+
+test 'a sparse file of GNU tar\'s own format is refused by its name'
+	let archive = joined(ByteArrays from [fileEntry("a", content: ""), headerOf("disk.img", flag: tarSparseFlag, size: 0)])
+	let trace = traceOf(archive)
+	if trace != "a 0 '' 0 []\nfault: 'disk.img', at byte 512, is a sparse file, which is not read" then panic("{trace}")
+end 'a sparse file of GNU tar\'s own format is refused by its name'
+
+test 'a size below zero is a fault of its field'
+	var header = headerOf("a", flag: tarFileFlag, size: 0)
+	// Base-256, all ones: -1. The checksum is written anew over it.
+	for at in 124 upto 136 'field'
+		try header.set(at, value: 0xFF) otherwise panic("inside the header")
+	end 'field'
+	writeChecksum(header)
+	let trace = traceOf(header)
+	if trace != "fault: the field 'size' of the tar header at byte 0 is not a number it can hold" then panic("{trace}")
+end 'a size below zero is a fault of its field'
+
+test 'an instant before 1970 is cut down toward minus infinity'
+	let time = try TarTime.fromDecimal(b"-1.0000000005") otherwise panic("a time")
+	if time.seconds != -2 or time.nanoseconds() != 999999999 then panic("{time.seconds} {time.nanoseconds()}")
+	if String.from(time.text()) != "-1.0000000005" then panic("{String.from(time.text())}")
+end 'an instant before 1970 is cut down toward minus infinity'
+
+test 'seconds and nanoseconds give the canonical decimal text'
+	let before = TarTime.create(-2, nanoseconds: 500000000)
+	let after = TarTime.create(3, nanoseconds: 5)
+	if String.from(before.text()) != "-1.5" then panic("{String.from(before.text())}")
+	if String.from(after.text()) != "3.000000005" or after.nanoseconds() != 5 then panic("{String.from(after.text())}")
+end 'seconds and nanoseconds give the canonical decimal text'

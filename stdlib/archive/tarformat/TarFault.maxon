@@ -1,0 +1,58 @@
+// Why an archive cannot be read.
+
+/// An extension of tar whose entries are refused, since read as files they would give wrong content.
+export enum TarUnsupported
+	/// GNU tar's sparse files, of its own format and of PAX.
+	sparseFile
+	/// A volume of an archive that is split.
+	continuedVolume
+	/// GNU tar's listings of directories, which incremental archives hold.
+	directoryListing
+	/// GNU tar's old extension for long names.
+	oldLongNames
+	/// Solaris's extended headers, access control lists and extended attributes.
+	solarisExtension
+end 'TarUnsupported'
+
+/// The first fault of an archive. Each case says the place of what it met.
+export union TarFault implements Error
+	/// The archive stops inside a block, a content or its padding.
+	truncated(offset TarOffset)
+	/// One zero block, then a block that is not zero.
+	loneZeroBlock(offset TarOffset)
+	/// The checksum field of the header at `offset` is no number or not a sum of the header.
+	badChecksum(offset TarOffset)
+	/// A number field of the header at `offset` is no number, or a size below zero.
+	badNumber(offset TarOffset, field TarField)
+	/// A PAX or GNU extension that is malformed, contradictory or without an entry.
+	badExtendedHeader(offset TarOffset, problem String)
+	/// Content is stated for the entry or volume label `name`, which cannot have any.
+	badSize(offset TarOffset, name ByteArray)
+	/// The header at `offset` is of an extension that is not read; `name` is the entry it speaks of, as far as it is known.
+	unsupported(offset TarOffset, feature TarUnsupported, name ByteArray)
+	/// An extended header states a content longer than `tarExtensionLimit`.
+	extensionTooLarge(offset TarOffset, size TarSize)
+
+	public function displayReason() returns String
+		return match self 'fault'
+			truncated(offset) gives "the tar archive is cut off at byte {offset}"
+			loneZeroBlock(offset) gives "a block that is not zero follows a zero block, at byte {offset}"
+			badChecksum(offset) gives "the tar header at byte {offset} does not have the checksum it states"
+			badNumber(offset, field) gives "the field '{field.label()}' of the tar header at byte {offset} is not a number it can hold"
+			badExtendedHeader(offset, problem) gives "{problem}, at byte {offset}"
+			badSize(offset, name) gives "'{String.from(name.clone())}' states content that it cannot have, at byte {offset}"
+			unsupported(offset, feature, name) gives "'{String.from(name.clone())}', at byte {offset}, {describedFeature(feature)}"
+			extensionTooLarge(offset, size) gives "the extended header at byte {offset} states {size} bytes, more than the {tarExtensionLimit} that are read"
+		end 'fault'
+	end 'displayReason'
+end 'TarFault'
+
+function describedFeature(feature TarUnsupported) returns String
+	return match feature 'feature'
+		sparseFile gives "is a sparse file, which is not read"
+		continuedVolume gives "belongs to an archive split into volumes, which is not read"
+		directoryListing gives "is a directory listing of an incremental archive, which is not read"
+		oldLongNames gives "is GNU tar's old form of long names, which is not read"
+		solarisExtension gives "is an extension of Solaris's tar, which is not read"
+	end 'feature'
+end 'describedFeature'

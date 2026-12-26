@@ -1,0 +1,129 @@
+// The names that an archive gives are judged here on every host: what `ArchivePath.from` takes, and what Windows' rules,
+// which `under` asks on Windows alone, take of it. The names that sit just past and just short of a rule are those of the
+// tar rules' `check_names` vectors, but `COM0` and `LPT0`, which the library takes for devices.
+
+function requireText(text String, normal String)
+	let name = try ArchivePath.from(text) otherwise (e) 'refused'
+		panic("'{text}' was refused as {e.name}")
+	end 'refused'
+	if name.text != normal then panic("'{text}' is written '{name.text}', not '{normal}'")
+end 'requireText'
+
+function requireRefused(text String, reason ArchivePathError)
+	let name = try ArchivePath.from(text) otherwise (e) 'refused'
+		if e != reason then panic("'{text}' was refused as {e.name}, not {reason.name}")
+		return
+	end 'refused'
+	panic("'{text}' was taken as '{name.text}'")
+end 'requireRefused'
+
+function windowsTakes(text String) returns bool
+	let name = try ArchivePath.from(text) otherwise panic("'{text}' is no ArchivePath")
+	return windowsKeepsNames(name.text.split("/"))
+end 'windowsTakes'
+
+function requireWindowsRefuses(texts StringArray)
+	for text in texts 'texts'
+		if windowsTakes(text) then panic("Windows' rules took '{text}'")
+	end 'texts'
+end 'requireWindowsRefuses'
+
+function requireWindowsTakes(texts StringArray)
+	for text in texts 'texts'
+		if not windowsTakes(text) then panic("Windows' rules refused '{text}'")
+	end 'texts'
+end 'requireWindowsTakes'
+
+test 'a name is written with its empty and dot components dropped'
+	for text in ["a", "a/", "./a", "a/.", ".//a//./"] 'spellings'
+		requireText(text, normal: "a")
+	end 'spellings'
+	requireText("a/./b", normal: "a/b")
+	requireText("c//d", normal: "c/d")
+	requireText("./e/", normal: "e")
+	requireText("./c:x", normal: "c:x")
+end 'a name is written with its empty and dot components dropped'
+
+test 'a name with no component left is empty, and one component is enough'
+	for text in ["", ".", "./", ".//."] 'nothing'
+		requireRefused(text, reason: ArchivePathError.empty)
+	end 'nothing'
+	requireText("./x/.", normal: "x")
+	requireText(" ", normal: " ")
+end 'a name with no component left is empty, and one component is enough'
+
+test 'a name that begins with a slash is absolute, whatever follows'
+	for text in ["/", "//", "/.", "/..", "/etc/x", "/\u0301a", "/../a\\b/nul/?\0"] 'rooted'
+		requireRefused(text, reason: ArchivePathError.absolute)
+	end 'rooted'
+	requireText("a/", normal: "a")
+	requireText("\\a", normal: "\\a")
+end 'a name that begins with a slash is absolute, whatever follows'
+
+test 'a component that is two dots climbs, and one that only holds them does not'
+	for text in ["..", "../x", "a/..", "./..", "a/../b", "../\u0301", "a/../\u0301b", "c:/../aux/\\\0"] 'climbing'
+		requireRefused(text, reason: ArchivePathError.climbs)
+	end 'climbing'
+	for text in ["..a", "a..", "...", ".. ", "b/..c/d", "..\u0301", "a\\.."] 'holding'
+		requireText(text, normal: text)
+	end 'holding'
+end 'a component that is two dots climbs, and one that only holds them does not'
+
+test 'a zero byte is refused wherever it stands'
+	for text in ["\0", "a\0b", "a/\0", "a\0/b"] 'holding'
+		requireRefused(text, reason: ArchivePathError.holdsNul)
+	end 'holding'
+	requireText("a0\\0", normal: "a0\\0")
+end 'a zero byte is refused wherever it stands'
+
+test 'a literal is the name that from makes of it'
+	let name = ArchivePath from "./a//b/"
+	if name.text != "a/b" then panic("the literal is written '{name.text}'")
+end 'a literal is the name that from makes of it'
+
+test 'two names are equal where their bytes are'
+	let name = ArchivePath from "a/b"
+	let spelledOtherwise = ArchivePath from "./a//b/"
+	if not name.equals(spelledOtherwise) then panic("'a/b' differs from './a//b/'")
+	if name.hash() != spelledOtherwise.hash() then panic("equal names hash apart")
+	if (ArchivePath from "a").equals(ArchivePath from "A") then panic("case was folded")
+	if (ArchivePath from "\u00e9").equals(ArchivePath from "e\u0301") then panic("two encodings of one letter are one name")
+end 'two names are equal where their bytes are'
+
+test 'Windows refuses a component with a backslash, a colon or another mark it cannot hold'
+	requireWindowsRefuses(["a\\b", "a\\..", "C:x", "z:/y", "1:x", "cc:x", "./c:x", "b:c/d", "ab:", "c:"])
+	requireWindowsRefuses(["a<", "a>", "\"", "a|b", "a?", "*", "a\x01", "d\x1f/f"])
+end 'Windows refuses a component with a backslash, a colon or another mark it cannot hold'
+
+test 'Windows refuses a component that ends in a dot or a space'
+	requireWindowsRefuses(["a..", "...", "a.", "a ", "d./f"])
+	// The last holds bytes that are no UTF-8.
+	requireWindowsTakes([".a", " a", "a b", "a\x7f", "..a", "b/..c/d", String.from(b"\xff\xfe")])
+end 'Windows refuses a component that ends in a dot or a space'
+
+test 'Windows refuses a device name, and no name that only looks like one'
+	requireWindowsRefuses(["CON", "d/aux/f", "Prn/", "CONIN$", "conout$", "nul.txt", "Com1 .log", "lpt9.tar.gz"])
+	requireWindowsRefuses(["COM¹", "lpt².x", "Lpt³", "d/con:x", "aux ", "d/NUL.txt", "aux:", "COM0", "lpt0.txt"])
+	// The last ends in the second byte of a superscript one, without the first.
+	requireWindowsTakes(["COM10", "LPT10", "CONSOLE", "COM", " CON", "a.con", "xNUL", String.from(b"COM\xb9")])
+end 'Windows refuses a device name, and no name that only looks like one'
+
+test 'under spells a name below a directory with the host separator'
+	let base = filepath.FilePath from "base"
+	let file = try (ArchivePath from "a/b.txt").under(base) otherwise panic("an ordinary name was refused")
+	let joined = base.join("a").join("b.txt")
+	if file.path != joined.path then panic("under gave '{file.path}', not '{joined.path}'")
+end 'under spells a name below a directory with the host separator'
+
+test 'under refuses what Windows reads otherwise on Windows alone'
+	let onWindows = filepath.hostPathRules() == filepath.PathRules.windows
+	let file = try (ArchivePath from "d/nul.txt").under(filepath.FilePath from "base") otherwise (e) 'refusedName'
+		if e != ArchivePathError.refusedByHost then panic("under threw {e.name}")
+		if not onWindows then panic("a name was refused on a host that reads it as written")
+		return
+	end 'refusedName'
+	if onWindows then panic("under gave '{file.path}' for a device name")
+end 'under refuses what Windows reads otherwise on Windows alone'
+
+function stringInArchivePathAnchor(anchored string.GraphemeIndex)
+end 'stringInArchivePathAnchor'

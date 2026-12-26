@@ -1,0 +1,46 @@
+// What the headers that a TarWriter writes hold, of which a TarReader gives only a part.
+
+typealias TarToBytes = TarWriter with stream.BytesSink
+
+function archiveOf(entry archiveentry.ArchiveEntry) returns ByteArray
+	var writer = TarToBytes.over(stream.BytesSink.create())
+	try writer.begin(entry) otherwise (e) 'refused'
+		panic("refused: {e.displayReason()}")
+	end 'refused'
+	let sink = try writer.finish() otherwise (e) 'unfinished'
+		panic("unfinished: {e.displayReason()}")
+	end 'unfinished'
+	return sink.finish()
+end 'archiveOf'
+
+// The one entry of `entry`'s archive, as its header holds it.
+function headerLine(entry archiveentry.ArchiveEntry) returns String
+	var decoder = tarformat.TarDecoder.create()
+	decoder.feed(archiveOf(entry))
+	decoder.endInput()
+	_ = try decoder.next() otherwise (e) 'faulted'
+		panic("faulted: {e.displayReason()}")
+	end 'faulted'
+	let held = decoder.entry()
+	return "{String.from(held.name.clone())} {held.mode:o} {held.userId} {held.groupId} '{String.from(held.userName.clone())}' '{String.from(held.groupName.clone())}' {held.size()}"
+end 'headerLine'
+
+function requireHeader(kind archiveentry.ArchiveEntryKind, bits file.PermissionBits, wanted String)
+	let entry = archiveentry.ArchiveEntry.create(archiveentry.ArchivePath from "d/e", kind: kind.clone(), permissions: file.FilePermissions.bits(bits))
+	let line = headerLine(entry)
+	if line != wanted then panic("\"{line}\", not \"{wanted}\"")
+end 'requireHeader'
+
+test 'the owner is 0 with no names, and only a directory\'s name ends in a slash'
+	requireHeader(archiveentry.ArchiveEntryKind.directory, bits: 0o700, wanted: "d/e/ 755 0 0 '' '' 0")
+	requireHeader(archiveentry.ArchiveEntryKind.file(0), bits: 0o600, wanted: "d/e 644 0 0 '' '' 0")
+	requireHeader(archiveentry.ArchiveEntryKind.symbolicLink("t"), bits: 0o666, wanted: "d/e 644 0 0 '' '' 0")
+	requireHeader(archiveentry.ArchiveEntryKind.hardLink(archiveentry.ArchivePath from "t"), bits: 0o444, wanted: "d/e 644 0 0 '' '' 0")
+end 'the owner is 0 with no names, and only a directory\'s name ends in a slash'
+
+test 'what anyone may execute is written 0755'
+	for bits in [0o100, 0o010, 0o001] 'eachExecute'
+		requireHeader(archiveentry.ArchiveEntryKind.file(0), bits: bits, wanted: "d/e 755 0 0 '' '' 0")
+	end 'eachExecute'
+	requireHeader(archiveentry.ArchiveEntryKind.symbolicLink("t"), bits: 0o777, wanted: "d/e 755 0 0 '' '' 0")
+end 'what anyone may execute is written 0755'

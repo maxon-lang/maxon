@@ -1,0 +1,122 @@
+/// A writer of a tar archive.
+/// @category Archive
+
+typealias WrittenPath = core.Option with archiveentry.ArchivePath
+
+/// Writes entries as a tar archive to its sink: a ustar header for each, and before it a pax extended header where the
+/// ustar header cannot hold a value. A `GzipWriter` as the sink makes a `.tar.gz` file. The same entries with the same
+/// content give the same bytes on every host, however the content is split: the owner is 0 with no names, the permission
+/// bits are 0755 for a directory and for what anyone may execute and 0644 for every other entry, and a directory's name
+/// ends in `/`.
+///
+/// Each entry is given by `begin`, a file's content after it by `writeContent`. The writer is linear: `finish` ends the
+/// archive and gives the sink back, and `abandon` abandons the sink.
+///
+/// After a write that the sink refuses, `unwritten`, and after content that is not of its entry's size, `sizeDiffers`,
+/// the archive is unusable: the sink is written to no more, and every later call throws that first failure. An entry that
+/// `begin` refuses, `unsupported` or `unsafePath`, writes nothing and leaves the writer as it was.
+public type TarWriter uses Sink where Sink implements stream.ByteSink
+	var sink as Sink
+	var encoder as tarformat.TarEncoder
+	// The entry last begun, whose content the encoder counts.
+	var path as WrittenPath
+	var failure as KeptFailure
+
+	/// A writer to `sink`.
+	public static function over(consumes sink Sink) returns Self
+		return Self{sink: sink, encoder: tarformat.TarEncoder.create(), path: WrittenPath.none, failure: KeptFailure.none()}
+	end 'over'
+
+	/// Write what stands before the content of `entry`. Throws `sizeDiffers` where the entry before has less content than
+	/// its size; `unsupported` for a `special` entry, a name or target that is not UTF-8, a file or a name too large for
+	/// the format; and `unsafePath` for a symbolic link's target that is empty or holds a zero byte.
+	public function begin(mutates self, entry archiveentry.ArchiveEntry) throws archiveentry.ArchiveError
+		try self.failure.requireSound()
+		try self.requireContent()
+		let written = try tarEntryOf(entry)
+		let headers = try self.encoder.begin(written) otherwise (e) 'refused'
+			match e 'refusal'
+				invalidEntry(problem) then throw archiveentry.ArchiveError.unsupported(problem.clone())
+				sizeDiffers panic("TarWriter.begin: the content before has been required")
+			end 'refusal'
+		end 'refused'
+		self.path = WrittenPath.some(entry.path.clone())
+		try self.send(headers)
+	end 'begin'
+
+	/// Write `content`, the next bytes of the content of the entry that `begin` was last given. Where it would pass the
+	/// entry's size, none of it is written and `sizeDiffers` thrown. Content before the first entry is `unsupported`.
+	public function writeContent(mutates self, content ArrayView with Byte) throws archiveentry.ArchiveError
+		try self.failure.requireSound()
+		try self.encoder.countContent(content.count()) otherwise throw self.wrongSize()
+		try self.send(content)
+	end 'writeContent'
+
+	/// End the archive with its end mark and give the sink back. Where the last entry has less content than its size, where
+	/// this write fails, or where the archive is unusable already, the sink is abandoned and the failure thrown.
+	public function finish(destructs self) returns Sink throws archiveentry.ArchiveError
+		try self.writeEnd() otherwise (e) 'failed'
+			self.sink.abandon()
+			throw e
+		end 'failed'
+		return self.sink
+	end 'finish'
+
+	/// Abandon the sink, leaving the archive without its end.
+	public function abandon(destructs self)
+		self.sink.abandon()
+	end 'abandon'
+
+	function writeEnd(mutates self) throws archiveentry.ArchiveError
+		try self.failure.requireSound()
+		try self.requireContent()
+		let tail = try self.encoder.finish() otherwise panic("TarWriter.writeEnd: the content has been required")
+		try self.send(tail)
+	end 'writeEnd'
+
+	// Refuse to go past an entry that lacks content.
+	function requireContent(mutates self) throws archiveentry.ArchiveError
+		try self.encoder.requireComplete() otherwise throw self.wrongSize()
+	end 'requireContent'
+
+	// What is thrown of content that is not of the size of the entry begun last, which stays. Before the first entry there
+	// is no size, and the content alone is refused.
+	function wrongSize(mutates self) returns archiveentry.ArchiveError
+		match self.path.clone() 'entry'
+			some(begun) then return self.failure.keep(archiveentry.ArchiveError.sizeDiffers(begun.clone()))
+			none then return archiveentry.ArchiveError.unsupported("content before the first entry")
+		end 'entry'
+	end 'wrongSize'
+
+	function send(mutates self, bytes ArrayView with Byte) throws archiveentry.ArchiveError
+		try self.sink.writeBytes(bytes) otherwise (e) 'unwritten'
+			throw self.failure.keep(archiveentry.ArchiveError.unwritten(e))
+		end 'unwritten'
+	end 'send'
+end 'TarWriter'
+
+// `entry` as the format holds it. What a `TarReader` would refuse is refused here.
+function tarEntryOf(entry archiveentry.ArchiveEntry) returns tarformat.TarEntry throws archiveentry.ArchiveError
+	var name = try textBytes(entry.path.text, kind: EntryText.name)
+	var kind = tarformat.TarKind.directory
+	match entry.kind 'kind'
+		file(size) then kind = tarformat.TarKind.file(try size as tarformat.TarSize otherwise throw archiveentry.ArchiveError.unsupported("a file of {size} bytes"))
+		directory then name.append(b"/")
+		symbolicLink(target) then kind = tarformat.TarKind.symlink(try symbolicTargetBytes(target))
+		hardLink(target) then kind = tarformat.TarKind.hardLink(try textBytes(target.text, kind: EntryText.hardTarget))
+		special then throw archiveentry.ArchiveError.unsupported("writing a device or a FIFO")
+	end 'kind'
+	let time = tarformat.TarTime.create(entry.modifiedTime.seconds as tarformat.TarNumber, nanoseconds: entry.modifiedTime.nanos as tarformat.TarNanoseconds)
+	return tarformat.TarEntry.create(name, kind: kind, mode: entry.writtenPermissions() as tarformat.TarMode, modified: time)
+end 'tarEntryOf'
+
+function symbolicTargetBytes(target String) returns ByteArray throws archiveentry.ArchiveError
+	if not archiveentry.isLinkText(target) then throw archiveentry.ArchiveError.unsafePath(target.clone())
+	return try textBytes(target, kind: EntryText.symbolicTarget)
+end 'symbolicTargetBytes'
+
+function textBytes(text String, kind EntryText) returns ByteArray throws archiveentry.ArchiveError
+	let bytes = text.toByteArray()
+	if not json.utf8IsWellFormed(bytes) then throw kind.notUtf8()
+	return bytes
+end 'textBytes'

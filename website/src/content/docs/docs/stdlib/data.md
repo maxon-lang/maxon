@@ -547,6 +547,363 @@ end 'main'
 written in two pieces
 ```
 
+## Archives
+
+Archives in the tar format, and tar.gz: the names and entries of an archive, why reading or writing one
+fails, the interface that a reader of an archive implements, and the reader and writer of tar, over any
+[`ByteSource`](/docs/stdlib/io/#bytesource) or [`ByteSink`](/docs/stdlib/io/#bytesink).
+
+### ArchivePath
+
+`ArchivePath` is the name of an entry of an archive that is safe to use: relative, with no `..` component
+and no zero byte. It decides which file below a directory the name means. It implements `Equatable`,
+`Hashable` and `InitableFromStringLiteral`. Its text is the field `text`, joined by `/` on every host: it has
+no `toString` and is not interpolated, so `"{name.text}"` writes it. Two names are equal where their text is
+the same bytes, so `A` and `a` differ on every host.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `ArchivePath from "a/b.txt"` | `ArchivePath` | From a literal; a text that `from` refuses panics. |
+| `ArchivePath.init(value String)` | `ArchivePath` | The literal initializer that `ArchivePath from "a/b.txt"` calls: `from`, which panics where it would throw. |
+| `ArchivePath.from(text String)` | `ArchivePath` | The name that `text` spells: components that are empty or `.` are dropped, and a last `/` with them, so `./a//b/` is `a/b`. A `\` is a byte of a component. Throws `ArchivePathError`: `absolute`, `climbs`, `holdsNul` or `empty`, the first of them that applies. |
+| `text` | field, `String` | The components joined by `/`. |
+| `under(directory FilePath)` | `FilePath` | The file of this name below `directory`, spelled with the host's separator. The file system is not asked, so a link below `directory` may lead elsewhere. On Windows throws `ArchivePathError.refusedByHost` where a component holds `\`, `:`, `<`, `>`, `"`, `\|`, `?`, `*` or a control character, ends in `.` or a space, or is a device's name (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` to `COM9` and `LPT0` to `LPT9`, superscript `¹`, `²` and `³` included, in any case and with or without an extension). |
+| `equals(other ArchivePath)` | `bool` | Whether the two names are the same bytes. |
+| `hash()` | `HashValue` | A hash of the name's bytes. |
+
+```maxon
+function show(text String)
+	let name = try ArchivePath.from(text) otherwise (e) 'refused'
+		print("refused: {e.name}\n")
+		return
+	end 'refused'
+	print("{name.text}\n")
+end 'show'
+
+function main() returns ExitCode
+	show("./tool-1.0//bin/tool")
+	show("../outside")
+	show("/etc/passwd")
+	show("./")
+	return 0
+end 'main'
+```
+
+```stdout
+tool-1.0/bin/tool
+refused: climbs
+refused: absolute
+refused: empty
+```
+
+### ArchivePathError
+
+```maxon
+enum ArchivePathError implements Error
+	empty
+	absolute
+	climbs
+	holdsNul
+	refusedByHost
+end 'ArchivePathError'
+```
+
+| `ArchivePathError` case | When |
+|-------------------------|------|
+| `empty` | Nothing is left of the name: it is empty, or all its components are empty or `.` |
+| `absolute` | The text begins with `/` |
+| `climbs` | A component of the name is `..` |
+| `holdsNul` | The name holds a zero byte |
+| `refusedByHost` | Windows would refuse a component of the name, or read it as something else. Only `under` throws it, on Windows |
+
+### ArchiveEntry
+
+`ArchiveEntry` is what an archive says of one entry. A file's content is not part of it: it passes through
+a reader or a writer apart from the entry.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `ArchiveEntry.create(path ArchivePath, kind ArchiveEntryKind, permissions FilePermissions, modifiedTime Timestamp)` | `ArchiveEntry` | An entry of a name and a kind. `permissions` and `modifiedTime` may be left out. `permissions` left out, or `notReported`, is `0o644`, and `0o755` for a directory; of given bits the nine of read, write and execute are kept. `modifiedTime` left out is 1980-01-01T00:00:00Z, whenever the program runs. |
+| `path` | field, `ArchivePath` | The entry's name. |
+| `kind` | field, `ArchiveEntryKind` | What the entry is. |
+| `permissions` | field, `FilePermissions` | Read, write and execute for the owner, the group and others, or `notReported` where the archive keeps none. |
+| `modifiedTime` | field, `Timestamp` | When the entry's content was last changed, as the archive says. |
+
+| Type | Definition |
+|------|------------|
+| `MaybeArchiveEntry` | `Option with ArchiveEntry`: an entry, or `none` |
+
+```maxon
+function main() returns ExitCode
+	let entry = ArchiveEntry.create(ArchivePath from "bin/tool", kind: ArchiveEntryKind.file(5), permissions: FilePermissions.bits(0o755))
+	match entry.permissions 'permissions'
+		bits(value) then print("{entry.path.text} {value:o}\n")
+		notReported then print("{entry.path.text}\n")
+	end 'permissions'
+	return 0
+end 'main'
+```
+
+```stdout
+bin/tool 755
+```
+
+### ArchiveEntryKind
+
+```maxon
+union ArchiveEntryKind
+	file(size FileSize)
+	directory
+	symbolicLink(target String)
+	hardLink(target ArchivePath)
+	special
+end 'ArchiveEntryKind'
+```
+
+| `ArchiveEntryKind` case | The entry |
+|-------------------------|-----------|
+| `file(size)` | A file whose content is `size` bytes long |
+| `directory` | A directory |
+| `symbolicLink(target)` | A symbolic link whose text is `target`, as the archive holds it: it is read from the link's own directory and may lead anywhere, so it is no `ArchivePath` |
+| `hardLink(target)` | Another name of the file at `target`, an entry of the same archive |
+| `special` | A device or a FIFO, which has no content |
+
+### ArchiveReader
+
+A reader of an archive gives its entries one after another. A reader over an open file must be ended, so no
+interface value holds it: code that takes any reader is generic, `uses R where R implements ArchiveReader`.
+
+```maxon
+interface ArchiveReader
+	function next(mutates self) returns MaybeArchiveEntry throws ArchiveError
+	function readContent(mutates self, most ReadCapacity) returns ByteArray throws ArchiveError
+end 'ArchiveReader'
+```
+
+| Requirement | Returns | Throws | Description |
+|-------------|---------|--------|-------------|
+| `next(mutates self)` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last. Content of the entry before that `readContent` has not given is passed over. |
+| `readContent(mutates self, most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array only once all of it has been given. An entry that is no file has no content. |
+
+### ArchiveError
+
+Why an archive could not be read or written.
+
+```maxon
+union ArchiveError implements Error
+	unread(error StreamError)
+	unwritten(error StreamError)
+	malformed(reason String)
+	cutOff
+	endMissing
+	checksum(path String)
+	unsupported(feature String)
+	unsafePath(name String)
+	sizeDiffers(path ArchivePath)
+end 'ArchiveError'
+```
+
+| `ArchiveError` case | When | What a program does |
+|---------------------|------|---------------------|
+| `unread(error)` | The archive's source refused a read | `StreamError.compressed` is damaged compressed data, which reading again does not mend. Any other case is a fault of the file or the connection, after which the whole read may be tried again |
+| `unwritten(error)` | The archive's sink refused a write, so what it holds is no archive | Abandon it, and write it again once the cause is gone |
+| `malformed(reason)` | The archive breaks the rules of its format; `reason` says which | Refuse it, and fetch it again where it came over a connection |
+| `cutOff` | The archive ends inside a header or a content | Fetch it whole: the entries read so far are not all of it |
+| `endMissing` | The archive stops after an entry with no end mark, and `next` has given every entry that it holds | A program that takes such an archive matches this case and keeps them. Any other refuses it, since entries may be missing |
+| `checksum(path)` | What the archive holds of the entry `path`, its header among it, does not have the checksum that the archive states. `path` is the name as the archive holds it, unjudged | Fetch the archive again |
+| `unsupported(feature)` | The archive, or what was to be written to it, needs `feature`, which is not provided | Make the archive without it |
+| `unsafePath(name)` | An entry's name, or a hard link's target, is no `ArchivePath`, or a symbolic link's target is empty or holds a zero byte. `name` is what the archive holds, or what was to be written to it | Refuse the archive: a reader goes on past the entry only so that a program can tell what else it holds. `name` is for a message alone: never join it to a path |
+| `sizeDiffers(path)` | The content written for the entry `path` is not of the size that the entry states | Abandon the archive, which is unusable, and give each entry the size of its content |
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | Renders any case as one line. |
+
+### ArchiveFormat
+
+```maxon
+enum ArchiveFormat
+	tar
+	tarGzip
+end 'ArchiveFormat'
+```
+
+| `ArchiveFormat` case | Format |
+|----------------------|--------|
+| `tar` | A tar archive, not compressed |
+| `tarGzip` | A tar archive compressed with gzip, a `.tar.gz` file |
+
+### TarReader
+
+`TarReader with Source` is the [`ArchiveReader`](#archivereader) of a tar archive that it reads from a
+[`ByteSource`](/docs/stdlib/io/#bytesource). For a `.tar.gz` file the source is a [`GzipReader`](#gzipreader) over the
+compressed source. The ustar and pax formats of POSIX are read, GNU tar's long names and large numbers, and
+the older format.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `TarReader.over(consumes source)` | `TarReader` | — | A reader of the archive that `source` gives. |
+| `next()` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last and by every later call. Content of the entry before that `readContent` has not given is passed over. |
+| `readContent(most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array once all of it has been given. An entry that is no file has no content, and after a `next` that gave no entry there is none. |
+| `source` | field, `Source` | — | The source the reader reads. |
+
+What an entry holds:
+
+- Its name is an [`ArchivePath`](#archivepath), and so is a hard link's target. An entry `./`, which is the
+  directory itself, is passed over.
+- A symbolic link's target is given as the archive holds it, and can lead anywhere.
+- A device or a FIFO is `ArchiveEntryKind.special`.
+- Of the mode, the nine bits of read, write and execute. The time is cut down to whole nanoseconds.
+- The owner of an entry is not given.
+
+What fails:
+
+- `unsafePath` refuses one entry, for its name or its link's target. The next call of `next` goes on with the
+  entry after it, so that a program can tell what else the archive holds.
+- Every other fault of the archive stays, and each later call throws it again. `cutOff`: the archive stops
+  inside a header or a content. `endMissing`: from the `next` after the last entry of an archive with no end
+  mark, which is two blocks of zeros or one at the end of the source. `malformed`: the archive breaks the
+  rules of the format, a checksum of a header among them.
+- `unsupported`: a sparse file (the reason says `sparse file` and names it), a volume of a split archive, an
+  incremental listing, an extension of Solaris's tar, GNU tar's old form of long names, an extended header
+  over 1 MiB, or a name or link target that is not UTF-8.
+- An error of the source is `unread` and loses nothing: after a `timedOut`, a later call goes on from where it
+  was.
+- Behind the end mark the source is read to its end, and what it gives is dropped, before `next` gives `none`,
+  so that a fault that the source finds there, a wrong checksum of a gzip file among them, is thrown first.
+
+The reader holds what one call asks of the content, the chunk of the source it is in, and of the headers only
+what has arrived. A reader over a linear source, as a [`FileSource`](/docs/stdlib/io/#filesource), is linear too: it is ended
+by ending the field, `reader.source.close()`.
+
+Sparse files are stored by some programs as their data and a map of their holes, which is not read. GNU tar
+does so only when asked, with `--sparse`. bsdtar does so for any file with holes: give it `--no-read-sparse`.
+
+```maxon
+typealias Writer = TarWriter with BytesSink
+
+typealias Reader = TarReader with BytesSource
+
+function sample() returns ByteArray throws ArchiveError
+	var writer = Writer.over(BytesSink.create())
+	try writer.begin(ArchiveEntry.create(ArchivePath from "notes.txt", kind: ArchiveEntryKind.file(6))) otherwise (e) 'refused'
+		writer.abandon()
+		throw e
+	end 'refused'
+	try writer.writeContent(b"hello\n") otherwise (e) 'unwritten'
+		writer.abandon()
+		throw e
+	end 'unwritten'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'sample'
+
+function list(mutates reader Reader) throws ArchiveError
+	while true 'entries'
+		let given = try reader.next()
+		match consumes given 'given'
+			some(entry) then print("{entry.path.text}\n")
+			none then break 'entries'
+		end 'given'
+		while true 'content'
+			let chunk = try reader.readContent(4096)
+			if chunk.isEmpty() then break
+			print(String.from(chunk))
+		end 'content'
+	end 'entries'
+end 'list'
+
+function main() returns ExitCode
+	let archive = try sample() otherwise return 1
+	var reader = Reader.over(BytesSource.over(archive.clone()))
+	try list(reader) otherwise (e) 'unread'
+		print("{e.displayReason()}\n")
+		return 2
+	end 'unread'
+	return 0
+end 'main'
+```
+
+```stdout
+notes.txt
+hello
+```
+
+### TarWriter
+
+`TarWriter with Sink` writes a tar archive to a [`ByteSink`](/docs/stdlib/io/#bytesink): a ustar header for each entry, and
+before it a pax extended header where the ustar header cannot hold a value. A
+[`GzipWriter`](#gzipwriter) as the sink makes a `.tar.gz` file, and a [`FileSink`](/docs/stdlib/io/#filesink) puts either
+into a file.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `TarWriter.over(consumes sink)` | `TarWriter` | — | A writer to `sink`. |
+| `begin(entry ArchiveEntry)` | — | `ArchiveError` | Write what stands before the content of `entry`. |
+| `writeContent(content ArrayView with Byte)` | — | `ArchiveError` | Write the next bytes of the content of the entry that `begin` was last given. |
+| `finish()` | `Sink` | `ArchiveError` | End the archive with its end mark and give the sink back. Where this fails, or the archive is unusable already, the sink is abandoned and the failure thrown. |
+| `abandon()` | — | — | Abandon the sink, leaving the archive without its end. |
+
+- The writer is linear: it ends with `finish` or `abandon`.
+- The same entries with the same content give the same bytes on every host, however the content is split. The
+  owner is 0 with no names. The permission bits are 0755 for a directory and for what anyone may execute, and
+  0644 for every other entry. A directory's name ends in `/`.
+- A file's size is given first, in its entry. Content that would pass it is `sizeDiffers` at once, and content
+  that falls short of it is `sizeDiffers` from the next `begin`, or from `finish`.
+- After `sizeDiffers`, or a write that the sink refuses, `unwritten`, the archive is unusable: the sink is
+  written to no more, and every later call throws that first failure.
+- `begin` refuses, writing nothing and leaving the writer as it was: a `special` entry, a name or link target
+  that is not UTF-8, and a file or a name too large for the format (`unsupported`); and a symbolic link's
+  target that is empty or holds a zero byte (`unsafePath`). Content before the first entry is `unsupported`.
+
+```maxon
+typealias Compressor = GzipWriter with BytesSink
+
+typealias Packer = TarWriter with Compressor
+
+typealias Unpacked = GzipReader with BytesSource
+
+typealias Unpacker = TarReader with Unpacked
+
+function pack(mutates writer Packer) throws ArchiveError
+	let script = "#!/bin/sh\necho hello\n".toByteArray()
+	try writer.begin(ArchiveEntry.create(ArchivePath from "tool", kind: ArchiveEntryKind.directory))
+	let run = ArchiveEntry.create(ArchivePath from "tool/run", kind: ArchiveEntryKind.file(script.count() as FileSize), permissions: FilePermissions.bits(0o755))
+	try writer.begin(run)
+	try writer.writeContent(script)
+end 'pack'
+
+function show(mutates reader Unpacker) throws ArchiveError
+	while true 'entries'
+		let given = try reader.next()
+		match consumes given 'given'
+			some(entry) then print("{entry.path.text}\n")
+			none then break 'entries'
+		end 'given'
+	end 'entries'
+end 'show'
+
+function main() returns ExitCode
+	var writer = Packer.over(Compressor.over(BytesSink.create(), effort: DeflateEffort.smallest))
+	try pack(writer) otherwise (e) 'refused'
+		print("{e.displayReason()}\n")
+		writer.abandon()
+		return 1
+	end 'refused'
+	let compressor = try writer.finish() otherwise return 2
+	let sink = try compressor.finish() otherwise return 3
+	let archive = sink.finish()
+	var reader = Unpacker.over(Unpacked.over(BytesSource.over(archive.clone())))
+	try show(reader) otherwise return 4
+	return 0
+end 'main'
+```
+
+```stdout
+tool
+tool/run
+```
+
 ## Pem
 
 `Pem` reads and writes PEM text (RFC 7468): the `-----BEGIN CERTIFICATE-----` blocks that carry

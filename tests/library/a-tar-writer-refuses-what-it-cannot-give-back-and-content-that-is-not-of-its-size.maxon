@@ -1,0 +1,142 @@
+// What a TarWriter refuses. An entry that it refuses writes nothing and leaves it sound. Content that is not of its
+// entry's size, too much at once or too little at the next `begin` or at `finish`, makes the archive unusable: that
+// failure is given again, and `finish` abandons the sink.
+// with: failing_sink
+
+typealias TarOfCounted = TarWriter with FailingSink
+
+typealias TarOfBytes = TarWriter with BytesSink
+
+let neverFails = 1000 as WriteNumber
+
+function fileOf(name ArchivePath, size FileSize) returns ArchiveEntry
+	return ArchiveEntry.create(name.clone(), kind: ArchiveEntryKind.file(size))
+end 'fileOf'
+
+function symlinkTo(target String) returns ArchiveEntry
+	return ArchiveEntry.create(ArchivePath from "s", kind: ArchiveEntryKind.symbolicLink(target.clone()))
+end 'symlinkTo'
+
+function begin(mutates writer TarOfCounted, entry ArchiveEntry)
+	try writer.begin(entry) otherwise (e) 'refused'
+		print("begin: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("begin: {entry.path.text.byteLength()} bytes of name\n")
+end 'begin'
+
+function content(mutates writer TarOfCounted, bytes ByteArray)
+	try writer.writeContent(bytes) otherwise (e) 'refused'
+		print("content: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("content: {bytes.count()} bytes\n")
+end 'content'
+
+function ended(consumes writer TarOfCounted)
+	let sink = try writer.finish() otherwise (e) 'refused'
+		print("finish: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("finished after {sink.writes} writes\n")
+	sink.abandon()
+end 'ended'
+
+function short()
+	print("-- less content than the size, met by the next entry\n")
+	var writer = TarOfCounted.over(FailingSink.failingAt(neverFails))
+	begin(writer, entry: fileOf(ArchivePath from "a", size: 3))
+	content(writer, bytes: b"ab")
+	begin(writer, entry: fileOf(ArchivePath from "b", size: 0))
+	content(writer, bytes: b"c")
+	ended(writer)
+end 'short'
+
+function shortAtTheEnd()
+	print("-- less content than the size, met by the end\n")
+	var writer = TarOfCounted.over(FailingSink.failingAt(neverFails))
+	begin(writer, entry: fileOf(ArchivePath from "a", size: 3))
+	ended(writer)
+end 'shortAtTheEnd'
+
+function long()
+	print("-- more content than the size\n")
+	var writer = TarOfCounted.over(FailingSink.failingAt(neverFails))
+	begin(writer, entry: fileOf(ArchivePath from "a", size: 3))
+	content(writer, bytes: b"abcd")
+	content(writer, bytes: b"abc")
+	ended(writer)
+end 'long'
+
+function contentOfADirectory()
+	print("-- content of a directory\n")
+	var writer = TarOfCounted.over(FailingSink.failingAt(neverFails))
+	begin(writer, entry: ArchiveEntry.create(ArchivePath from "d", kind: ArchiveEntryKind.directory))
+	content(writer, bytes: b"a")
+	ended(writer)
+end 'contentOfADirectory'
+
+function refusals()
+	print("-- refused entries\n")
+	var writer = TarOfCounted.over(FailingSink.failingAt(neverFails))
+	content(writer, bytes: b"early")
+	begin(writer, entry: ArchiveEntry.create(ArchivePath from "device", kind: ArchiveEntryKind.special))
+	begin(writer, entry: symlinkTo(""))
+	var holdsNul = b"a"
+	holdsNul.push(0)
+	begin(writer, entry: symlinkTo(String.from(holdsNul)))
+	begin(writer, entry: symlinkTo(String.from(b"a\xff")))
+	let unnamed = try ArchivePath.from(String.from(b"a\xff")) otherwise panic("bytes that are no text are a name")
+	begin(writer, entry: fileOf(unnamed, size: 0))
+	begin(writer, entry: fileOf(ArchivePath from "huge", size: 9_223_372_036_854_775_808))
+	var longName = ByteArray.create(0)
+	longName.growFilled(1_048_576, value: 0x6E)
+	let long = try ArchivePath.from(String.from(longName)) otherwise panic("a long name is a name")
+	begin(writer, entry: fileOf(long, size: 0))
+	begin(writer, entry: symlinkTo("t"))
+	ended(writer)
+end 'refusals'
+
+function main() returns ExitCode
+	short()
+	shortAtTheEnd()
+	long()
+	contentOfADirectory()
+	refusals()
+	return 0
+end 'main'
+
+//> -- less content than the size, met by the next entry
+//> begin: 1 bytes of name
+//> content: 2 bytes
+//> begin: the content of "a" is not of the size of its entry
+//> content: the content of "a" is not of the size of its entry
+//> abandoned after 2 writes
+//> finish: the content of "a" is not of the size of its entry
+//> -- less content than the size, met by the end
+//> begin: 1 bytes of name
+//> abandoned after 1 writes
+//> finish: the content of "a" is not of the size of its entry
+//> -- more content than the size
+//> begin: 1 bytes of name
+//> content: the content of "a" is not of the size of its entry
+//> content: the content of "a" is not of the size of its entry
+//> abandoned after 1 writes
+//> finish: the content of "a" is not of the size of its entry
+//> -- content of a directory
+//> begin: 1 bytes of name
+//> content: the content of "d" is not of the size of its entry
+//> abandoned after 1 writes
+//> finish: the content of "d" is not of the size of its entry
+//> -- refused entries
+//> content: not supported: content before the first entry
+//> begin: not supported: writing a device or a FIFO
+//> begin: "" is not a safe name
+//> begin: "a\u0000" is not a safe name
+//> begin: not supported: a symbolic link's target that is not UTF-8
+//> begin: not supported: an entry's name that is not UTF-8
+//> begin: not supported: a file of 9223372036854775808 bytes
+//> begin: not supported: its extended header would be longer than 1048576 bytes
+//> begin: 1 bytes of name
+//> finished after 2 writes
+//> abandoned after 2 writes

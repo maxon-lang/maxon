@@ -1,0 +1,386 @@
+// The writing side: the bytes that stand around each entry's content, ustar headers and, before one that cannot hold a
+// value of its entry, a PAX extended header. The content itself is the caller's to write, so none of it is copied here.
+// The same entries give the same bytes.
+
+/// Why an archive cannot be written as asked. Nothing of a refused entry is given.
+export union TarWriteError implements Error
+	/// The entry has a value that tar cannot hold or that would not be read back; `problem` says which.
+	invalidEntry(problem String)
+	/// The content of the entry `name` is not as long as its size says.
+	sizeDiffers(name ByteArray)
+
+	public function displayReason() returns String
+		return match self 'error'
+			invalidEntry(problem) gives "the entry cannot be written to a tar archive: {problem}"
+			sizeDiffers(name) gives "the content of '{String.from(name.clone())}' is not as long as its size says"
+		end 'error'
+	end 'displayReason'
+end 'TarWriteError'
+
+let tarLargestDeviceNumber = 72057594037927935
+
+let tarPaxHeaderDirectory = b"PaxHeaders/"
+
+let tarPaxHeaderMode = 420
+
+let tarZeroBlocksAtEnd = 2
+
+/// An encoder of one archive. For each entry it takes `begin`, then `countContent` for each piece of the content, and
+/// `finish` after the last entry. The bytes it gives and the content counted, in order, are the archive.
+export type TarEncoder
+	// The bytes of the current entry's content yet to be counted, and the padding that follows them.
+	var remaining as TarSize
+	var padding as Count
+	var name as ByteArray
+
+	/// An encoder before its first entry.
+	export static function create() returns Self
+		return Self{remaining: 0, padding: 0, name: ByteArray.create(0)}
+	end 'create'
+
+	/// What stands before the content of `entry`: the padding of the entry before, and the headers of this one. A file's
+	/// content is as long as its size.
+	export function begin(mutates self, entry TarEntry) returns ByteArray throws TarWriteError
+		try self.requireComplete()
+		try requireWritable(entry)
+		let records = tarRecordsOf(entry)
+		if records.count() > tarExtensionLimit then throw TarWriteError.invalidEntry("its extended header would be longer than {tarExtensionLimit} bytes")
+		var out = self.takePadding()
+		if not records.isEmpty() 'extended'
+			appendHeader(out, header: TarHeader.ofRecords(entry.name, size: records.count() as TarSize))
+			let fill = tarPadding(records.count() as TarSize)
+			out.append(records)
+			appendZeros(out, count: fill)
+		end 'extended'
+		appendHeader(out, header: TarHeader.of(entry))
+		self.remaining = entry.size()
+		self.padding = tarPadding(self.remaining)
+		self.name = entry.name.clone()
+		return out
+	end 'begin'
+
+	/// Count `count` bytes of the current entry's content, which the caller writes after what it has been given. More
+	/// than the entry's size is refused.
+	export function countContent(mutates self, count Count) throws TarWriteError
+		if count > self.remaining then throw TarWriteError.sizeDiffers(self.name.clone())
+		self.remaining = (self.remaining - count) as TarSize
+	end 'countContent'
+
+	/// What ends the archive after the last entry's content: its padding and two zero blocks.
+	export function finish(mutates self) returns ByteArray throws TarWriteError
+		try self.requireComplete()
+		var out = self.takePadding()
+		appendZeros(out, count: tarZeroBlocksAtEnd * tarBlockBytes)
+		return out
+	end 'finish'
+
+	/// Throw `sizeDiffers` where content of the current entry is yet to be counted.
+	export function requireComplete() throws TarWriteError
+		if self.remaining > 0 then throw TarWriteError.sizeDiffers(self.name.clone())
+	end 'requireComplete'
+
+	function takePadding(mutates self) returns ByteArray
+		var out = ByteArray.create(0)
+		appendZeros(out, count: self.padding)
+		self.padding = 0
+		return out
+	end 'takePadding'
+end 'TarEncoder'
+
+function appendZeros(mutates out ByteArray, count Count)
+	out.resize(try (out.count() + count) as ElementIndex otherwise panic("appendZeros: headers are short"))
+end 'appendZeros'
+
+// Refuse what tar cannot hold, and what a reader would give back otherwise than it was written.
+function requireWritable(entry TarEntry) throws TarWriteError
+	if entry.name.isEmpty() then throw TarWriteError.invalidEntry("its name is empty")
+	try requireNoNul(entry.name, of: "name")
+	try requireNoNul(entry.userName, of: "owner's name")
+	try requireNoNul(entry.groupName, of: "group's name")
+	match entry.kind 'kind'
+		directory then return
+		hardLink(target) then try requireTarget(target)
+		symlink(target) then try requireTarget(target)
+		charDevice(numbers) then try requireDevice(numbers)
+		blockDevice(numbers) then try requireDevice(numbers)
+		file or
+		fifo then break
+	end 'kind'
+	if tarEndsWithSlash(entry.name) then throw TarWriteError.invalidEntry("its name ends in '/' and it is no directory")
+end 'requireWritable'
+
+function requireNoNul(text ByteArray, of String) throws TarWriteError
+	if text.contains(tarNulByte) then throw TarWriteError.invalidEntry("its {of} holds a NUL")
+end 'requireNoNul'
+
+function requireTarget(target ByteArray) throws TarWriteError
+	if target.isEmpty() then throw TarWriteError.invalidEntry("its link target is empty")
+	try requireNoNul(target, of: "link target")
+end 'requireTarget'
+
+function requireDevice(numbers TarDevice) throws TarWriteError
+	let fits = numbers.major >= 0 and numbers.major <= tarLargestDeviceNumber and numbers.minor >= 0 and numbers.minor <= tarLargestDeviceNumber
+	if not fits then throw TarWriteError.invalidEntry("a device number is not from 0 to {tarLargestDeviceNumber}")
+end 'requireDevice'
+
+typealias TarNameSplit = core.Option with ElementIndex
+
+// Where a name that the name field cannot hold splits into the prefix and the name of a header: the last `/` that leaves a
+// prefix of 1 to 155 bytes and a name of 1 to 100 bytes.
+function tarNameSplit(name ByteArray) returns TarNameSplit
+	let nameWidth = TarField.name.width() as Count
+	let prefixWidth = TarField.prefix.width() as Count
+	let length = name.count()
+	var at = try (length - 2) as Count otherwise return TarNameSplit.none
+	if at > prefixWidth then at = prefixWidth
+	// Below this a slash leaves a name too long for its field.
+	var least = 1 as Count
+	if length > nameWidth + 1 then least = (length - nameWidth - 1) as Count
+	while at >= least 'slashes'
+		if (try name.get(at) otherwise panic("tarNameSplit: inside the name")) == tarSlashByte then return TarNameSplit.some(at)
+		at = (at - 1) as Count
+	end 'slashes'
+	return TarNameSplit.none
+end 'tarNameSplit'
+
+// The records for the values of `entry` that its ustar header cannot hold, empty where it holds them all.
+function tarRecordsOf(entry TarEntry) returns ByteArray
+	var records = ByteArray.create(0)
+	var path = PaxBytes.none
+	if entry.name.count() > TarField.name.width() 'longName'
+		match tarNameSplit(entry.name) 'split'
+			some then break
+			none then path = PaxBytes.some(entry.name.clone())
+		end 'split'
+	end 'longName'
+	var linkPath = PaxBytes.none
+	match entry.kind 'kind'
+		hardLink(target) then linkPath = tarTextRecord(target, fits: target.count() <= TarField.linkName.width())
+		symlink(target) then linkPath = tarTextRecord(target, fits: target.count() <= TarField.linkName.width())
+		file or
+		charDevice or
+		blockDevice or
+		directory or
+		fifo then break
+	end 'kind'
+	let userName = tarTextRecord(entry.userName, fits: entry.userName.count() < TarField.userName.width())
+	let groupName = tarTextRecord(entry.groupName, fits: entry.groupName.count() < TarField.groupName.width())
+	let binary = isNotUtf8(path) or isNotUtf8(linkPath) or isNotUtf8(userName) or isNotUtf8(groupName)
+	if binary then appendRecord(records, key: paxCharsetKey, value: paxBinaryCharset)
+	appendOptionalRecord(records, key: paxPathKey, value: path)
+	appendOptionalRecord(records, key: paxLinkPathKey, value: linkPath)
+	appendOptionalRecord(records, key: paxUserNameKey, value: userName)
+	appendOptionalRecord(records, key: paxGroupNameKey, value: groupName)
+	if not fitsOctal(entry.userId, field: TarField.userId) then appendRecord(records, key: paxUserIdKey, value: "{entry.userId}".toByteArray())
+	if not fitsOctal(entry.groupId, field: TarField.groupId) then appendRecord(records, key: paxGroupIdKey, value: "{entry.groupId}".toByteArray())
+	let size = entry.size()
+	if not fitsOctal(size as TarNumber, field: TarField.size) then appendRecord(records, key: paxSizeKey, value: "{size}".toByteArray())
+	if not entry.modified.isWhole() or not fitsOctal(entry.modified.seconds, field: TarField.modified) 'time'
+		appendRecord(records, key: paxModifiedKey, value: entry.modified.text())
+	end 'time'
+	return records
+end 'tarRecordsOf'
+
+function tarTextRecord(value ByteArray, fits bool) returns PaxBytes
+	if fits then return PaxBytes.none
+	return PaxBytes.some(value.clone())
+end 'tarTextRecord'
+
+function isNotUtf8(value PaxBytes) returns bool
+	return match value 'value'
+		some(bytes) gives not json.utf8IsWellFormed(bytes)
+		none gives false
+	end 'value'
+end 'isNotUtf8'
+
+function appendRecord(mutates records ByteArray, key ByteArray, value ByteArray)
+	let record = try paxRecord(key, value: value) otherwise panic("appendRecord: the keys of the format are sound")
+	records.append(record)
+end 'appendRecord'
+
+function appendOptionalRecord(mutates records ByteArray, key ByteArray, value PaxBytes)
+	match value 'value'
+		some(bytes) then appendRecord(records, key: key, value: bytes)
+		none then return
+	end 'value'
+end 'appendOptionalRecord'
+
+function fitsOctal(value TarNumber, field TarField) returns bool
+	return value >= 0 and value <= tarOctalLimit(field.width()) as TarNumber
+end 'fitsOctal'
+
+// A field's number, 0 where the field cannot hold the value and a record states it.
+function tarOctalOrZero(value TarNumber, field TarField) returns TarSize
+	if not fitsOctal(value, field: field) then return 0
+	return try value as TarSize otherwise panic("tarOctalOrZero: a value that fits is not below zero")
+end 'tarOctalOrZero'
+
+// The values of one ustar header block, each number one that its field can hold.
+type TarHeader
+	var name as ByteArray
+	var prefix as ByteArray
+	var mode as TarMode
+	var userId as TarSize
+	var groupId as TarSize
+	var size as TarSize
+	var modified as TarSize
+	var flag as Byte
+	var linkName as ByteArray
+	var userName as ByteArray
+	var groupName as ByteArray
+	var deviceMajor as TarSize
+	var deviceMinor as TarSize
+
+	// The header of `name`, its values but the name and the size zero and empty.
+	static function blank(consumes name ByteArray, flag Byte, size TarSize) returns Self
+		return Self{name: name, prefix: ByteArray.create(0), mode: 0, userId: 0, groupId: 0, size: size, modified: 0, flag: flag, linkName: ByteArray.create(0), userName: ByteArray.create(0), groupName: ByteArray.create(0), deviceMajor: 0, deviceMinor: 0}
+	end 'blank'
+
+	static function of(entry TarEntry) returns Self
+		let flag = match entry.kind 'kind'
+			file gives tarFileFlag
+			hardLink gives tarHardLinkFlag
+			symlink gives tarSymlinkFlag
+			charDevice gives tarCharDeviceFlag
+			blockDevice gives tarBlockDeviceFlag
+			directory gives tarDirectoryFlag
+			fifo gives tarFifoFlag
+		end 'kind'
+		var header = Self.blank(ByteArray.create(0), flag: flag, size: tarOctalOrZero(entry.size() as TarNumber, field: TarField.size))
+		header.setName(entry.name)
+		header.mode = entry.mode
+		header.userId = tarOctalOrZero(entry.userId, field: TarField.userId)
+		header.groupId = tarOctalOrZero(entry.groupId, field: TarField.groupId)
+		header.modified = tarOctalOrZero(entry.modified.seconds, field: TarField.modified) if entry.modified.isWhole() else 0
+		header.userName = tarCut(entry.userName, most: TarField.userName.width() - 1)
+		header.groupName = tarCut(entry.groupName, most: TarField.groupName.width() - 1)
+		match entry.kind 'target'
+			hardLink(target) then header.linkName = tarCut(target, most: TarField.linkName.width())
+			symlink(target) then header.linkName = tarCut(target, most: TarField.linkName.width())
+			charDevice(numbers) then header.setDevice(numbers)
+			blockDevice(numbers) then header.setDevice(numbers)
+			file or
+			directory or
+			fifo then break
+		end 'target'
+		return header
+	end 'of'
+
+	// The header of the extended header of the entry `name`, whose records take `size` bytes. Its name keeps a reader
+	// that does not know the type from writing over the entry's file.
+	static function ofRecords(entryName ByteArray, size TarSize) returns Self
+		var whole = tarPaxHeaderDirectory.clone()
+		whole.append(tarLastComponent(entryName))
+		var header = Self.blank(tarCutName(whole), flag: tarPaxFlag, size: size)
+		header.mode = tarPaxHeaderMode
+		return header
+	end 'ofRecords'
+
+	// A name that splits goes into the prefix and the name; one that does not is cut, its whole in a record.
+	function setName(mutates self, entryName ByteArray)
+		if entryName.count() <= TarField.name.width() 'short'
+			self.name = entryName.clone()
+			return
+		end 'short'
+		match tarNameSplit(entryName) 'split'
+			some(slash) then self.setSplitName(entryName, slash: slash)
+			none then self.name = tarCutName(entryName)
+		end 'split'
+	end 'setName'
+
+	function setSplitName(mutates self, entryName ByteArray, slash ElementIndex)
+		let past = try (slash + 1) as ElementIndex otherwise panic("TarHeader.setSplitName: inside the name")
+		let front = try entryName.slice(0, endIndex: slash) otherwise panic("TarHeader.setSplitName: inside the name")
+		let rest = try entryName.slice(past, endIndex: entryName.count()) otherwise panic("TarHeader.setSplitName: inside the name")
+		self.prefix = front.toArray()
+		self.name = rest.toArray()
+	end 'setSplitName'
+
+	function setDevice(mutates self, numbers TarDevice)
+		self.deviceMajor = try numbers.major as TarSize otherwise panic("TarHeader.setDevice: judged by requireDevice")
+		self.deviceMinor = try numbers.minor as TarSize otherwise panic("TarHeader.setDevice: judged by requireDevice")
+	end 'setDevice'
+end 'TarHeader'
+
+function tarCut(text ByteArray, most Count) returns ByteArray
+	if text.count() <= most then return text.clone()
+	let cut = text.slice(0, endIndex: most)
+	return cut.toArray()
+end 'tarCut'
+
+// A name cut to the name field. It ends in no `/`, which would make a reader of the field alone see a directory.
+function tarCutName(name ByteArray) returns ByteArray
+	var cut = tarCut(name, most: TarField.name.width())
+	trimSlashes(cut)
+	return cut
+end 'tarCutName'
+
+// What follows the last `/` of `name`, those at its end not counted.
+function tarLastComponent(name ByteArray) returns ByteArray
+	var trimmed = name.clone()
+	trimSlashes(trimmed)
+	var from = trimmed.count()
+	while from > 0 and not tarHoldsByteAt(trimmed, at: (from - 1) as ElementIndex, byte: tarSlashByte) 'component'
+		from = (from - 1) as Count
+	end 'component'
+	return (try trimmed.slice(from, endIndex: trimmed.count()) otherwise panic("tarLastComponent: inside the name")).toArray()
+end 'tarLastComponent'
+
+function trimSlashes(mutates name ByteArray)
+	while tarEndsWithSlash(name) 'trailing'
+		_ = try name.pop() otherwise panic("trimSlashes: the name has a byte")
+	end 'trailing'
+end 'trimSlashes'
+
+// `text`, which its field can hold, and zeros up to the field's width.
+function appendText(mutates out ByteArray, text ByteArray, field TarField)
+	let past = (out.count() + field.width()) as ElementIndex
+	out.append(text.clone())
+	out.resize(past)
+end 'appendText'
+
+// A number that fits its octal field, and a device number beyond that in base-256.
+function appendNumber(mutates out ByteArray, value TarSize, field TarField)
+	if value <= tarOctalLimit(field.width()) 'octal'
+		appendOctal(out, value: value, width: field.width())
+	end 'octal' else 'large'
+		appendBase256(out, value: value, width: field.width())
+	end 'large'
+end 'appendNumber'
+
+// The block of `header`, its fields in their order, with its unsigned checksum.
+function appendHeader(mutates out ByteArray, header TarHeader)
+	var block = ByteArray.create(0)
+	appendText(block, text: header.name, field: TarField.name)
+	appendNumber(block, value: header.mode as TarSize, field: TarField.mode)
+	appendNumber(block, value: header.userId, field: TarField.userId)
+	appendNumber(block, value: header.groupId, field: TarField.groupId)
+	appendNumber(block, value: header.size, field: TarField.size)
+	appendNumber(block, value: header.modified, field: TarField.modified)
+	// The checksum is summed with its own field as spaces.
+	block.growFilled(TarField.typeFlag.start(), value: tarSpaceByte)
+	block.push(header.flag)
+	appendText(block, text: header.linkName, field: TarField.linkName)
+	block.append(tarUstarMagic.clone())
+	block.append(tarUstarVersion.clone())
+	appendText(block, text: header.userName, field: TarField.userName)
+	appendText(block, text: header.groupName, field: TarField.groupName)
+	appendNumber(block, value: header.deviceMajor, field: TarField.deviceMajor)
+	appendNumber(block, value: header.deviceMinor, field: TarField.deviceMinor)
+	appendText(block, text: header.prefix, field: TarField.prefix)
+	appendZeros(block, count: try (tarBlockBytes - block.count()) as Count otherwise panic("appendHeader: the fields fit a block"))
+	writeChecksum(block)
+	out.append(block)
+end 'appendHeader'
+
+// Six octal digits, a NUL and a space, as the field is commonly written.
+function writeChecksum(mutates block ByteArray)
+	var field = ByteArray.create(0)
+	appendOctal(field, value: try checksums(block).unsigned as TarSize otherwise panic("writeChecksum: a sum of bytes is not below zero"), width: 7)
+	field.push(tarSpaceByte)
+	let start = TarField.checksum.start() as Count
+	for (i, byte) in field.enumerated() 'eachByte'
+		let at = try (start + i) as ElementIndex otherwise panic("writeChecksum: inside the block")
+		try block.set(at, value: byte) otherwise panic("writeChecksum: inside the block")
+	end 'eachByte'
+end 'writeChecksum'

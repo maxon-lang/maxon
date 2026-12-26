@@ -1,0 +1,47 @@
+/// Why an archive could not be read or written.
+/// @category Archive
+
+/// Why an archive could not be read or written.
+public union ArchiveError implements Error
+	/// The archive's source refused a read. `StreamError.compressed` is damaged compressed data, which reading again does
+	/// not mend; any other case is a fault of the file or the connection, after which the whole read may be tried again.
+	unread(error stream.StreamError)
+	/// The archive's sink refused a write, so what it holds is no archive. Abandon it, and write it again once the cause
+	/// is gone.
+	unwritten(error stream.StreamError)
+	/// The archive breaks the rules of its format; `reason` says which. Refuse it, and fetch it again where it came over a
+	/// connection.
+	malformed(reason String)
+	/// The archive ends inside a header or a content. Fetch it whole: the entries read so far are not all of it.
+	cutOff
+	/// The archive stops after an entry with no end mark, and `next` has given every entry that it holds. A program that
+	/// takes such an archive matches this case and keeps them. Any other refuses it, since entries may be missing.
+	endMissing
+	/// What the archive holds of the entry `path`, its header among it, does not have the checksum that the archive states.
+	/// Fetch the archive again. `path` is the name as the archive holds it, unjudged.
+	checksum(path String)
+	/// The archive, or what was to be written to it, needs `feature`, which is not provided. Make the archive without it.
+	unsupported(feature String)
+	/// An entry's name, or a hard link's target, is no `ArchivePath`, or a symbolic link's target is empty or holds a zero
+	/// byte. Refuse the archive: a reader goes on past the entry only so that a program can tell what else it holds. `name`
+	/// is what the archive holds, or what was to be written to it, for a message alone: never join it to a path.
+	unsafePath(name String)
+	/// The content written for the entry `path` is not of the size that the entry states. The archive is unusable: abandon
+	/// it, and give each entry the size of its content.
+	sizeDiffers(path ArchivePath)
+
+	/// Renders any case as one line.
+	public function displayReason() returns String
+		return match self 'e'
+			unread(error) gives "the archive could not be read: {error.displayReason()}"
+			unwritten(error) gives "the archive could not be written: {error.displayReason()}"
+			malformed(reason) gives "the archive is malformed: {reason}"
+			cutOff gives "the archive is cut off"
+			endMissing gives "the archive has no end mark"
+			checksum(path) gives "the checksum of {path:q} does not match"
+			unsupported(feature) gives "not supported: {feature}"
+			unsafePath(name) gives "{name:q} is not a safe name"
+			sizeDiffers(path) gives "the content of {path.text:q} is not of the size of its entry"
+		end 'e'
+	end 'displayReason'
+end 'ArchiveError'

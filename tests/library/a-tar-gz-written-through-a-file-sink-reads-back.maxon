@@ -1,0 +1,76 @@
+// A TarWriter into a GzipWriter into a FileSink: each is linear and gives the one below back when it is finished, the
+// file last. What is in the file is read back.
+// with: tar_listing
+
+typealias GzipToFile = GzipWriter with FileSink
+
+typealias TarToFile = TarWriter with GzipToFile
+
+typealias GzipOfFile = GzipReader with FileSource
+
+typealias TarOfFile = TarReader with GzipOfFile
+
+function entries(mutates writer TarToFile) throws ArchiveError
+	try writer.begin(ArchiveEntry.create(ArchivePath from "tool", kind: ArchiveEntryKind.directory))
+	try writer.begin(ArchiveEntry.create(ArchivePath from "tool/run", kind: ArchiveEntryKind.file(4), permissions: FilePermissions.bits(0o755)))
+	try writer.writeContent(b"go")
+	try writer.writeContent(b"!\n")
+	// Content larger than what the compressor holds back, so that the file is written before the end.
+	try writer.begin(ArchiveEntry.create(ArchivePath from "tool/data", kind: ArchiveEntryKind.file(200_000)))
+	var line = ByteArray.create(0)
+	line.growFilled(1000, value: 0x61)
+	for _ in 0 upto 200 'lines'
+		try writer.writeContent(line)
+	end 'lines'
+end 'entries'
+
+function write(path FilePath) returns ExitCode
+	let file = FileSink.over(try FileWriter.open(path) otherwise return 2)
+	var writer = TarToFile.over(GzipToFile.over(file, effort: DeflateEffort.normal))
+	try entries(writer) otherwise (e) 'refused'
+		print("{e.displayReason()}\n")
+		writer.abandon()
+		return 3
+	end 'refused'
+	let compressor = try writer.finish() otherwise return 4
+	let sink = try compressor.finish() otherwise return 5
+	try sink.finish().close() otherwise return 6
+	return 0
+end 'write'
+
+/// Each entry with the size of its content.
+function sizes(mutates reader R) uses R throws ArchiveError where R implements ArchiveReader
+	while true 'entries'
+		let given = try reader.next()
+		match consumes given 'given'
+			some(entry) then print("{describedEntry(entry)}: {(try entryContent(reader)).count()} bytes\n")
+			none then break 'entries'
+		end 'given'
+	end 'entries'
+end 'sizes'
+
+function read(path FilePath) returns ExitCode
+	let opened = try File.openRead(path) otherwise return 7
+	var reader = TarOfFile.over(GzipOfFile.over(opened.source))
+	var code = 0 as ExitCode
+	try sizes(reader) otherwise (e) 'unread'
+		print("{e.displayReason()}\n")
+		code = 8
+	end 'unread'
+	try reader.source.source.close() otherwise return 9
+	return code
+end 'read'
+
+function main() returns ExitCode
+	let path = try FilePath.from("maxon_tar_through_a_sink_{Process.id()}.tar.gz") otherwise return 1
+	var code = write(path)
+	if code == 0 then code = read(path)
+	try File.delete(path) otherwise return 10
+	return code
+end 'main'
+
+//> directory tool 755 315532800.000000000: 0 bytes
+//> file[4] tool/run 755 315532800.000000000: 4 bytes
+//> file[200000] tool/data 644 315532800.000000000: 200000 bytes
+
+// unsupported-targets: wasm32-wasi

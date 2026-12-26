@@ -1,0 +1,207 @@
+// The layout of a tar archive (POSIX.1 ustar and pax, and GNU tar's long names and base-256 numbers), which the decoder
+// and the encoder share: blocks of 512 bytes, the fields of a header block and its type flags.
+
+/// The number of bytes of an entry's content.
+export typealias TarSize = int(0 to i64.max) implements Count
+
+/// A place in an archive, counted in bytes from its start.
+export typealias TarOffset = int(0 to i64.max) implements Count
+
+/// A number that a header or a record states.
+export typealias TarNumber = int(i64.min to i64.max)
+
+/// The twelve permission bits of an entry.
+export typealias TarMode = int(0 to 4095)
+
+typealias TarBlockOffset = int(0 to 511) implements ElementIndex
+
+typealias TarFieldWidth = int(1 to 512) implements Count
+
+let tarBlockBytes = 512
+
+/// The longest content of an extended header (`x`, `g`, `L` or `K`) that is read or written.
+let tarExtensionLimit = 1048576
+
+let tarPermissionBits = 0xFFF
+
+let tarNulByte = 0 as Byte
+
+let tarSpaceByte = 0x20 as Byte
+
+let tarSlashByte = 0x2F as Byte
+
+let tarUstarMagic = b"ustar\x00"
+
+let tarUstarVersion = b"00"
+
+// GNU's magic runs on through the two bytes where ustar has its version.
+let tarGnuMagic = b"ustar  \x00"
+
+let tarNulFlag = tarNulByte
+
+let tarFileFlag = 0x30 as Byte
+
+let tarHardLinkFlag = 0x31 as Byte
+
+let tarSymlinkFlag = 0x32 as Byte
+
+let tarCharDeviceFlag = 0x33 as Byte
+
+let tarBlockDeviceFlag = 0x34 as Byte
+
+let tarDirectoryFlag = 0x35 as Byte
+
+let tarFifoFlag = 0x36 as Byte
+
+let tarPaxFlag = 0x78 as Byte
+
+let tarPaxGlobalFlag = 0x67 as Byte
+
+let tarLongNameFlag = 0x4C as Byte
+
+let tarLongLinkFlag = 0x4B as Byte
+
+let tarVolumeLabelFlag = 0x56 as Byte
+
+let tarSparseFlag = 0x53 as Byte
+
+let tarContinuedFlag = 0x4D as Byte
+
+let tarDirectoryListingFlag = 0x44 as Byte
+
+let tarOldLongNamesFlag = 0x4E as Byte
+
+let tarSolarisHeaderFlag = 0x58 as Byte
+
+let tarSolarisAccessListFlag = 0x41 as Byte
+
+let tarSolarisAttributeFlag = 0x45 as Byte
+
+/// A field of a header block.
+export enum TarField
+	name
+	mode
+	userId
+	groupId
+	size
+	modified
+	checksum
+	typeFlag
+	linkName
+	magic
+	userName
+	groupName
+	deviceMajor
+	deviceMinor
+	prefix
+
+	function start() returns TarBlockOffset
+		return match self 'field'
+			name gives 0
+			mode gives 100
+			userId gives 108
+			groupId gives 116
+			size gives 124
+			modified gives 136
+			checksum gives 148
+			typeFlag gives 156
+			linkName gives 157
+			magic gives 257
+			userName gives 265
+			groupName gives 297
+			deviceMajor gives 329
+			deviceMinor gives 337
+			prefix gives 345
+		end 'field'
+	end 'start'
+
+	// The magic's width takes in the version that follows it.
+	function width() returns TarFieldWidth
+		return match self 'field'
+			name gives 100
+			mode gives 8
+			userId gives 8
+			groupId gives 8
+			size gives 12
+			modified gives 12
+			checksum gives 8
+			typeFlag gives 1
+			linkName gives 100
+			magic gives 8
+			userName gives 32
+			groupName gives 32
+			deviceMajor gives 8
+			deviceMinor gives 8
+			prefix gives 155
+		end 'field'
+	end 'width'
+
+	/// The name that the formats give the field.
+	function label() returns String
+		return match self 'field'
+			name gives "name"
+			mode gives "mode"
+			userId gives "uid"
+			groupId gives "gid"
+			size gives "size"
+			modified gives "mtime"
+			checksum gives "chksum"
+			typeFlag gives "typeflag"
+			linkName gives "linkname"
+			magic gives "magic"
+			userName gives "uname"
+			groupName gives "gname"
+			deviceMajor gives "devmajor"
+			deviceMinor gives "devminor"
+			prefix gives "prefix"
+		end 'field'
+	end 'label'
+
+	/// The bytes of the field in `block`.
+	function within(block ArrayView with Byte) returns ArrayView with Byte
+		let start = self.start() as ElementIndex
+		return try block.slice(start, endIndex: start + self.width() as ElementIndex) otherwise panic("TarField.within: a header block is 512 bytes")
+	end 'within'
+end 'TarField'
+
+// What of a header block counts is decided by its magic.
+enum TarFormatKind
+	ustar
+	gnu
+	old
+end 'TarFormatKind'
+
+function tarFormatOf(block ArrayView with Byte) returns TarFormatKind
+	let magic = TarField.magic.within(block)
+	if magic.equals(tarGnuMagic) then return TarFormatKind.gnu
+	let ustar = try magic.slice(0, endIndex: tarUstarMagic.count()) otherwise panic("tarFormatOf: the magic field holds eight bytes")
+	if ustar.equals(tarUstarMagic) then return TarFormatKind.ustar
+	return TarFormatKind.old
+end 'tarFormatOf'
+
+// The bytes of a text field, or of a long name: those before the first NUL.
+function tarTextOf(field ArrayView with Byte) returns ByteArray
+	let past = try field.findFirst(tarNulByte) otherwise field.count() as ElementIndex
+	let text = try field.slice(0, endIndex: past) otherwise panic("tarTextOf: a NUL lies inside the field")
+	return text.toArray()
+end 'tarTextOf'
+
+// The bytes that fill the last block of a content of `size` bytes.
+function tarPadding(size TarSize) returns Count
+	return ((tarBlockBytes - size mod tarBlockBytes) mod tarBlockBytes) as Count
+end 'tarPadding'
+
+function tarHoldsByteAt(bytes ArrayView with Byte, at ElementIndex, byte Byte) returns bool
+	let held = try bytes.get(at) otherwise return false
+	return held == byte
+end 'tarHoldsByteAt'
+
+function tarEndsWithSlash(bytes ByteArray) returns bool
+	if bytes.isEmpty() then return false
+	let last = (bytes.count() - 1) as ElementIndex
+	return tarHoldsByteAt(bytes, at: last, byte: tarSlashByte)
+end 'tarEndsWithSlash'
+
+// What names the module of an array's `findFirst`, so that the module sees it.
+function arrayAnchor(anchored array.ArraySearchError)
+end 'arrayAnchor'

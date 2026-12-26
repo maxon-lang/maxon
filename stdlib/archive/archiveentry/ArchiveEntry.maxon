@@ -1,0 +1,85 @@
+/// What an archive says of one of its entries.
+/// @category Archive
+
+// 1980-01-01T00:00:00Z, the earliest time a zip file holds, so that one default serves every format.
+let DefaultModifiedSecond = 315_532_800
+
+let PlainPermissionBits = 0o644
+
+// Of a directory, and of what may be executed.
+let RunnablePermissionBits = 0o755
+
+// Read, write and execute for the owner, the group and others.
+let AccessBits = 0o777
+
+// Execute for the owner, the group and others.
+let ExecuteBits = 0o111
+
+/// What an entry of an archive is.
+public union ArchiveEntryKind
+	/// A file whose content is `size` bytes long.
+	file(size FileSize)
+	/// A directory.
+	directory
+	/// A symbolic link whose text is `target`, as the archive holds it: it is read from the link's own directory and may
+	/// lead anywhere, so it is no `ArchivePath`.
+	symbolicLink(target String)
+	/// Another name of the file at `target`, an entry of the same archive.
+	hardLink(target ArchivePath)
+	/// A device or a FIFO, which has no content.
+	special
+end 'ArchiveEntryKind'
+
+/// An entry of an archive, without the content of a file, which passes through a reader or a writer apart from it.
+public type ArchiveEntry
+	/// The entry's name.
+	public let path as ArchivePath
+	/// What the entry is.
+	public let kind as ArchiveEntryKind
+	/// Read, write and execute for the owner, the group and others, or `notReported` where the archive keeps none.
+	public let permissions as file.FilePermissions
+	/// When the entry's content was last changed, as the archive says.
+	public let modifiedTime as Timestamp
+
+	/// An entry of a name and a kind. `permissions` left out, or `notReported`, is 0644, and 0755 for a directory; of given
+	/// bits the nine of read, write and execute are kept. `modifiedTime` left out is 1980-01-01T00:00:00Z, whenever the
+	/// program runs.
+	public static function create(consumes path ArchivePath, consumes kind ArchiveEntryKind, consumes permissions file.FilePermissions = file.FilePermissions.notReported, consumes modifiedTime Timestamp = Timestamp.fromUnixSeconds(DefaultModifiedSecond)) returns ArchiveEntry
+		let bits = match permissions 'permissions'
+			bits(given) gives given and AccessBits
+			notReported gives usualBits(kind)
+		end 'permissions'
+		return ArchiveEntry{path: path, kind: kind, permissions: file.FilePermissions.bits(bits), modifiedTime: modifiedTime}
+	end 'create'
+
+	/// The permission bits that a writer of an archive states for the entry: 0755 for a directory and for an entry that
+	/// anyone may execute, and 0644 for every other, so that the same program writes the same bytes on every host.
+	export function writtenPermissions() returns file.PermissionBits
+		let executable = match self.permissions 'permissions'
+			bits(value) gives (value and ExecuteBits) != 0
+			notReported gives false
+		end 'permissions'
+		if executable then return RunnablePermissionBits
+		return usualBits(self.kind)
+	end 'writtenPermissions'
+end 'ArchiveEntry'
+
+// The permission bits of an entry whose maker names none.
+function usualBits(kind ArchiveEntryKind) returns file.PermissionBits
+	return match kind 'kind'
+		directory gives RunnablePermissionBits
+		file or
+		symbolicLink or
+		hardLink or
+		special gives PlainPermissionBits
+	end 'kind'
+end 'usualBits'
+
+/// Whether `target` can be the text of a symbolic link: it is not empty and holds no zero byte. No other target is read
+/// from an archive or written to one.
+export function isLinkText(target String) returns bool
+	return not target.isEmpty() and not target.contains("\0")
+end 'isLinkText'
+
+/// An entry, or `none`: what `ArchiveReader.next` gives, `none` after the last entry.
+public typealias MaybeArchiveEntry = core.Option with ArchiveEntry

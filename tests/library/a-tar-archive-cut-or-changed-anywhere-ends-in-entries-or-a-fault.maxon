@@ -1,0 +1,86 @@
+// A TarReader over an archive cut at every length, and with every byte of it changed, gives entries and content or a
+// fault, and stops. A header that is changed is also given the checksum of what it then holds, so that its fields are
+// read and judged.
+// with: tar_blocks
+// with: tar_listing
+// native-only: steps
+
+typealias Readings = int(0 to 1000000) implements Count
+
+let blockLength = 512 as Count
+
+/// An archive of entries behind a global header, a pax header and GNU's long name and link target, with contents.
+function sample() returns ByteArray
+	var records = tarRecord("path", value: b"d/pax-name")
+	records.append(tarRecord("mtime", value: b"-1.5"))
+	records.append(tarRecord("size", value: b"700"))
+	var content = ByteArray.create(0)
+	content.growFilled(700, value: 0x61)
+	let paxHeader = tarBlocks("PaxHeaders/x", flag: "x", content: records, link: "")
+	let global = tarBlocks("PaxHeaders/g", flag: "g", content: tarRecord("comment", value: b"c"), link: "")
+	let longName = tarBlocks("L", flag: "L", content: b"a/long/name\x00", link: "")
+	let longLink = tarBlocks("K", flag: "K", content: b"a/long/target\x00", link: "")
+	let paxFile = tarBlocks("cut", flag: "0", content: content, link: "")
+	let linked = tarBlocks("short", flag: "2", content: ByteArray.create(0), link: "short")
+	let file = tarBlocks("./f", flag: "0", content: b"content", link: "")
+	return tarArchive([global.clone(), paxHeader.clone(), paxFile.clone(), longName.clone(), longLink.clone(), linked.clone(), file.clone()])
+end 'sample'
+
+/// How many calls the reading of `archive` took up to its end or its first fault that stays.
+function calls(consumes archive ByteArray) returns Readings
+	var reader = TarReaderOfBytes.over(BytesSource.over(archive))
+	var count = 0 as Readings
+	while true 'entries'
+		count = try (count + 1) as Readings otherwise panic("calls: a reader that does not stop")
+		let given = try reader.next() otherwise (e) 'faulted'
+			if e.displayReason().endsWith("is not a safe name") then continue
+			return count
+		end 'faulted'
+		if not given.isSome() then return count
+		let content = try entryContent(reader) otherwise return count
+		if content.count() > 10000 then panic("calls: more content than the archive holds")
+	end 'entries'
+	panic("calls: the loop returns")
+end 'calls'
+
+function changed(archive ByteArray, at ElementIndex, mask Byte) returns ByteArray
+	var out = archive.clone()
+	let byte = try out.get(at) otherwise panic("changed: inside the archive")
+	try out.set(at, value: byte xor mask) otherwise panic("changed: inside the archive")
+	return out
+end 'changed'
+
+/// `archive` with the checksum of the block that holds `at` made to match.
+function resummed(archive ByteArray, at ElementIndex) returns ByteArray
+	let start = (at / blockLength * blockLength) as ElementIndex
+	let past = try (start + blockLength) as ElementIndex otherwise panic("resummed: inside the archive")
+	var out = (try archive.slice(0, endIndex: start) otherwise panic("resummed: inside the archive")).toArray()
+	out.append(tarResummed((try archive.slice(start, endIndex: past) otherwise panic("resummed: a whole block")).toArray()))
+	out.append((try archive.slice(past, endIndex: archive.count()) otherwise panic("resummed: inside the archive")).toArray())
+	return out
+end 'resummed'
+
+function main() returns ExitCode
+	let archive = sample()
+	print("whole: {calls(archive.clone())} calls\n")
+	var read = 0 as Count
+	for length in 0 upto archive.count() 'cuts'
+		_ = calls(archive.slice(0, endIndex: length).toArray())
+		read = try read + 1 otherwise panic("fewer readings than a Count holds")
+	end 'cuts'
+	// The end mark is zeros that nothing is read from once one byte of it is not.
+	let entries = try (archive.count() - 2 * blockLength) as Count otherwise panic("sample: an end mark of two blocks")
+	for at in 0 upto entries 'bytes'
+		for mask in [0x01, 0x10, 0x80] 'masks'
+			let other = changed(archive, at: at as ElementIndex, mask: mask as Byte)
+			_ = calls(resummed(other, at: at as ElementIndex))
+			_ = calls(other.clone())
+			read = try read + 2 otherwise panic("fewer readings than a Count holds")
+		end 'masks'
+	end 'bytes'
+	print("{read} readings ended\n")
+	return 0
+end 'main'
+
+//> whole: 4 calls
+//> 51200 readings ended

@@ -1,0 +1,166 @@
+// The numbers of an archive: the octal and base-256 fields of a header block, the decimal values of PAX records and the
+// two checksums of a header.
+
+// Why bytes are no number.
+enum TarNumberError implements Error
+	/// The bytes break the form of the number, or its value is outside what a `TarNumber` holds.
+	badNumber
+end 'TarNumberError'
+
+typealias TarNegated = int(i64.min to 0)
+
+typealias TarShift = int(0 to 63)
+
+typealias TarChecksum = int(-130560 to 130560)
+
+typealias TarBlockByteCount = int(0 to 512)
+
+// GNU tar's two first bytes of a base-256 field, of a number that is not negative and of one below zero.
+let tarBase256Positive = 0x80 as Byte
+
+let tarBase256Negative = 0xFF as Byte
+
+let tarMinusByte = 0x2D as Byte
+
+let tarZeroDigit = 0x30 as Byte
+
+let tarLastOctalDigit = 0x37 as Byte
+
+let tarLastDecimalDigit = 0x39 as Byte
+
+let tarOctalBits = 3
+
+/// The number of a whole field of a header, octal or base-256.
+function parseNumber(field ArrayView with Byte) returns TarNumber throws TarNumberError
+	if field.isEmpty() then return 0
+	let first = field.get(0)
+	if first == tarBase256Positive then return try parseBase256(field, fill: 0)
+	if first == tarBase256Negative then return try parseBase256(field, fill: u64.max)
+	return try parseOctal(field)
+end 'parseNumber'
+
+// The bytes after the first, big-endian, extended to the left by `fill`, the sign that the first byte states.
+function parseBase256(field ArrayView with Byte, fill Word64) returns TarNumber throws TarNumberError
+	let filler = (fill and 0xFF) as Byte
+	var word = fill
+	for i in 1 upto field.count() 'eachByte'
+		let byte = field.get(i)
+		if i + 8 < field.count() 'aboveTheWord'
+			if byte != filler then throw TarNumberError.badNumber
+			continue
+		end 'aboveTheWord'
+		word = (word shl 8) or (byte as Word64)
+	end 'eachByte'
+	// A word that eight bytes fill has its sign bit from them, which must be the one the first byte states.
+	if field.count() > 8 and (word shr 63) != (fill shr 63) then throw TarNumberError.badNumber
+	return word as TarNumber
+end 'parseBase256'
+
+// Spaces, octal digits and spaces, up to a NUL or the field's end. A field with no digit holds only spaces and NULs.
+function parseOctal(field ArrayView with Byte) returns TarSize throws TarNumberError
+	let used = try field.findFirst(tarNulByte) otherwise field.count() as ElementIndex
+	var at = 0 as ElementIndex
+	var digits = false
+	var value = 0 as TarSize
+	while at < used and tarHoldsByteAt(field, at: at, byte: tarSpaceByte) 'leading'
+		at = at + 1
+	end 'leading'
+	while at < used 'digits'
+		let byte = try field.get(at) otherwise panic("parseOctal: inside the field")
+		if byte < tarZeroDigit or byte > tarLastOctalDigit then break
+		if value > i64.max shr tarOctalBits then throw TarNumberError.badNumber
+		value = ((value shl tarOctalBits) + (byte - tarZeroDigit)) as TarSize
+		digits = true
+		at = at + 1
+	end 'digits'
+	while at < used and tarHoldsByteAt(field, at: at, byte: tarSpaceByte) 'trailing'
+		at = at + 1
+	end 'trailing'
+	if at != used then throw TarNumberError.badNumber
+	if digits then return value
+	for i in used upto field.count() 'eachAfter'
+		let byte = field.get(i)
+		if byte != tarNulByte and byte != tarSpaceByte then throw TarNumberError.badNumber
+	end 'eachAfter'
+	return 0
+end 'parseOctal'
+
+// The value of one or more decimal digits, negated, so that it reaches 2^63.
+function parseNegated(digits ArrayView with Byte) returns TarNegated throws TarNumberError
+	if digits.isEmpty() then throw TarNumberError.badNumber
+	var negated = 0 as TarNegated
+	for byte in digits 'eachDigit'
+		if byte < tarZeroDigit or byte > tarLastDecimalDigit then throw TarNumberError.badNumber
+		let digit = byte - tarZeroDigit
+		if negated < i64.min / 10 or (negated == i64.min / 10 and digit > 8) then throw TarNumberError.badNumber
+		negated = try (negated * 10 - digit) as TarNegated otherwise panic("parseNegated: the value has room for a digit")
+	end 'eachDigit'
+	return negated
+end 'parseNegated'
+
+// The value of an optional `-` and one or more decimal digits.
+function parseDecimal(text ArrayView with Byte) returns TarNumber throws TarNumberError
+	if tarHoldsByteAt(text, at: 0, byte: tarMinusByte) 'negative'
+		let digits = try text.slice(1, endIndex: text.count()) otherwise panic("parseDecimal: past the sign")
+		return try parseNegated(digits)
+	end 'negative'
+	let negated = try parseNegated(text)
+	if negated == i64.min then throw TarNumberError.badNumber
+	return -negated
+end 'parseDecimal'
+
+/// The two sums of a header block, its checksum field counted as spaces.
+type TarChecksums
+	// Of the bytes from 0 to 255, which POSIX defines.
+	let unsigned as TarChecksum
+	// Of the bytes as signed characters, which some old writers summed.
+	let signed as TarChecksum
+
+	static function create(unsigned TarChecksum, signed TarChecksum) returns Self
+		return Self{unsigned: unsigned, signed: signed}
+	end 'create'
+end 'TarChecksums'
+
+/// Both checksums of `header`, a block of 512 bytes.
+function checksums(header ArrayView with Byte) returns TarChecksums
+	if header.count() != tarBlockBytes then panic("checksums: a header block is 512 bytes")
+	let from = TarField.checksum.start()
+	let past = from + TarField.checksum.width()
+	var sum = 0 as TarChecksum
+	var high = 0 as TarBlockByteCount
+	for i in 0 upto header.count() 'eachByte'
+		var byte = header.get(i)
+		if i >= from and i < past then byte = tarSpaceByte
+		sum = try (sum + byte as TarChecksum) as TarChecksum otherwise panic("checksums: 512 bytes of 255 at the most")
+		high = try (high + (byte shr 7) as TarBlockByteCount) as TarBlockByteCount otherwise panic("checksums: a byte at the most")
+	end 'eachByte'
+	// A signed byte of 128 or more is 256 below its unsigned value.
+	let signed = try (sum - 256 * high) as TarChecksum otherwise panic("checksums: 512 bytes of -128 at the least")
+	return TarChecksums.create(sum, signed: signed)
+end 'checksums'
+
+// The greatest number that an octal field of `width` bytes holds before its NUL.
+function tarOctalLimit(width TarFieldWidth) returns TarSize
+	return try ((1 shl ((width - 1) * tarOctalBits)) - 1) as TarSize otherwise panic("tarOctalLimit: a header's numbers have 12 bytes at the most")
+end 'tarOctalLimit'
+
+// `value`, which `tarOctalLimit` allows, as octal digits with leading zeros that fill a field up to its NUL.
+function appendOctal(mutates out ByteArray, value TarSize, width TarFieldWidth)
+	for i in 1 upto width 'eachDigit'
+		let shift = try ((width - 1 - i) * tarOctalBits) as TarShift otherwise panic("appendOctal: a header's numbers have 12 bytes at the most")
+		out.push(tarZeroDigit + (((value as Word64) shr shift) and 7) as Byte)
+	end 'eachDigit'
+	out.push(tarNulByte)
+end 'appendOctal'
+
+// `value` as GNU tar's base-256 field of `width` bytes, for a number too large for octal.
+function appendBase256(mutates out ByteArray, value TarSize, width TarFieldWidth)
+	out.push(tarBase256Positive)
+	for i in 1 upto width 'eachByte'
+		let places = width - 1 - i
+		var byte = 0 as Byte
+		// The bytes above the eighth of a number that is not negative are zero.
+		if places < 8 then byte = (((value as Word64) shr (try (places * 8) as TarShift otherwise panic("appendBase256: under eight places"))) and 0xFF) as Byte
+		out.push(byte)
+	end 'eachByte'
+end 'appendBase256'

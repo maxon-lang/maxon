@@ -1,0 +1,138 @@
+function named(name ByteArray, content Count) returns TarEntry
+	return TarEntry.create(name.clone(), kind: TarKind.file(try content as TarSize otherwise panic("named: a small size")), mode: 420, modified: TarTime.ofSeconds(0))
+end 'named'
+
+// The bytes that `encoder` gives for `entry` with the content `content`.
+function written(mutates encoder TarEncoder, entry TarEntry, content ByteArray) returns ByteArray
+	var out = try encoder.begin(entry) otherwise (e) 'refused'
+		panic("written: {e.displayReason()}")
+	end 'refused'
+	try encoder.countContent(content.count()) otherwise panic("written: the content has its size")
+	out.append(content.clone())
+	return out
+end 'written'
+
+// The headers that a new encoder gives for a file of `name` with no content.
+function headersOf(name ByteArray) returns ByteArray
+	var encoder = TarEncoder.create()
+	return written(encoder, entry: named(name, content: 0), content: ByteArray.create(0))
+end 'headersOf'
+
+// Why `encoder` refuses `entry`, or that it does not.
+function refusalOf(mutates encoder TarEncoder, entry TarEntry) returns String
+	_ = try encoder.begin(entry) otherwise (e) 'refused'
+		return e.displayReason()
+	end 'refused'
+	return "written"
+end 'refusalOf'
+
+// Why `encoder` does not end its archive, or that it does.
+function finishFault(mutates encoder TarEncoder) returns String
+	_ = try encoder.finish() otherwise (e) 'refused'
+		return e.displayReason()
+	end 'refused'
+	return "ended"
+end 'finishFault'
+
+function sample() returns ByteArray
+	var encoder = TarEncoder.create()
+	var long = ByteArray.create(0)
+	long.growFilled(150, value: 0x6E)
+	var out = written(encoder, entry: named(long, content: 5), content: b"alpha")
+	var link = TarEntry.create("link".toByteArray(), kind: TarKind.symlink(long.clone()), mode: 511, modified: TarTime.create(5, nanoseconds: 1))
+	link.userId = 3000000
+	link.userName = "ann".toByteArray()
+	out.append(written(encoder, entry: link, content: ByteArray.create(0)))
+	out.append(try encoder.finish() otherwise panic("sample: every content is complete"))
+	return out
+end 'sample'
+
+test 'the same entries give the same bytes, which read back as they were'
+	let first = sample()
+	if not first.equals(sample()) then panic("the second archive differs")
+	let trace = traceOf(first)
+	var long = ByteArray.create(0)
+	long.growFilled(150, value: 0x6E)
+	let name = String.from(long)
+	let wanted = "{name} 5 '' 0 [alpha]\nlink to {name} 0 'ann' 5.000000001 []\nend with two zero blocks\n"
+	if trace != wanted then panic("{trace}")
+end 'the same entries give the same bytes, which read back as they were'
+
+test 'a name that splits at a slash needs no extended header'
+	var name = ByteArray.create(0)
+	name.growFilled(100, value: 0x64)
+	name.push(tarSlashByte)
+	name.growFilled(201, value: 0x66)
+	let header = headersOf(name)
+	if header.count() != 512 then panic("{header.count()} bytes")
+	var feeding = Feeding.over(ByteArrays from [header])
+	_ = try feeding.next() otherwise panic("the entry")
+	if not feeding.decoder.entry().name.equals(name) then panic("another name")
+end 'a name that splits at a slash needs no extended header'
+
+test 'a record of a name that is not UTF-8 is marked as binary'
+	var name = ByteArray.create(0)
+	name.growFilled(101, value: 0xFF)
+	let out = headersOf(name)
+	let marked = try out.slice(512, endIndex: 533) otherwise panic("the records follow their header")
+	if not marked.equals(b"21 hdrcharset=BINARY\n") then panic("{String.from(marked.toArray())}")
+end 'a record of a name that is not UTF-8 is marked as binary'
+
+test 'a refused entry writes nothing and leaves the archive as it was'
+	var encoder = TarEncoder.create()
+	var out = written(encoder, entry: named(b"a", content: 3), content: b"abc")
+	let empty = refusalOf(encoder, entry: named(ByteArray.create(0), content: 0))
+	if empty != "the entry cannot be written to a tar archive: its name is empty" then panic("{empty}")
+	out.append(written(encoder, entry: named(b"b", content: 0), content: ByteArray.create(0)))
+	var clean = TarEncoder.create()
+	var wanted = written(clean, entry: named(b"a", content: 3), content: b"abc")
+	wanted.append(written(clean, entry: named(b"b", content: 0), content: ByteArray.create(0)))
+	if not out.equals(wanted) then panic("the refusal left a trace")
+end 'a refused entry writes nothing and leaves the archive as it was'
+
+test 'a name that ends in a slash is a directory\'s alone'
+	var encoder = TarEncoder.create()
+	let file = refusalOf(encoder, entry: named(b"d/", content: 0))
+	if file != "the entry cannot be written to a tar archive: its name ends in '/' and it is no directory" then panic("{file}")
+	let directory = refusalOf(encoder, entry: TarEntry.create("d/".toByteArray(), kind: TarKind.directory, mode: 493, modified: TarTime.ofSeconds(0)))
+	if directory != "written" then panic("{directory}")
+end 'a name that ends in a slash is a directory\'s alone'
+
+test 'a device number that the field cannot hold is refused'
+	var encoder = TarEncoder.create()
+	let above = TarEntry.create("c".toByteArray(), kind: TarKind.charDevice(TarDevice.create(72057594037927936, minor: 0)), mode: 420, modified: TarTime.ofSeconds(0))
+	let below = TarEntry.create("b".toByteArray(), kind: TarKind.blockDevice(TarDevice.create(0, minor: -1)), mode: 420, modified: TarTime.ofSeconds(0))
+	let wanted = "the entry cannot be written to a tar archive: a device number is not from 0 to 72057594037927935"
+	let first = refusalOf(encoder, entry: above)
+	let second = refusalOf(encoder, entry: below)
+	if first != wanted or second != wanted then panic("{first}; {second}")
+end 'a device number that the field cannot hold is refused'
+
+test 'an entry whose extended header would pass 1 MiB is refused'
+	var name = ByteArray.create(0)
+	name.growFilled(1048576, value: 0x6E)
+	var encoder = TarEncoder.create()
+	let refused = refusalOf(encoder, entry: named(name, content: 0))
+	if refused != "the entry cannot be written to a tar archive: its extended header would be longer than 1048576 bytes" then panic("{refused}")
+end 'an entry whose extended header would pass 1 MiB is refused'
+
+test 'more content than the size is refused before it is counted'
+	var encoder = TarEncoder.create()
+	_ = try encoder.begin(named(b"a", content: 3)) otherwise panic("a")
+	var fault = ""
+	try encoder.countContent(4) otherwise (e) 'long'
+		fault = e.displayReason()
+	end 'long'
+	if fault != "the content of 'a' is not as long as its size says" then panic("{fault}")
+	try encoder.countContent(3) otherwise panic("the size is still to come")
+end 'more content than the size is refused before it is counted'
+
+test 'less content than the size is refused by the next entry and by the end'
+	var encoder = TarEncoder.create()
+	_ = try encoder.begin(named(b"a", content: 3)) otherwise panic("a")
+	try encoder.countContent(2) otherwise panic("two bytes of three")
+	let next = refusalOf(encoder, entry: named(b"b", content: 0))
+	let last = finishFault(encoder)
+	let wanted = "the content of 'a' is not as long as its size says"
+	if next != wanted or last != wanted then panic("{next}; {last}")
+end 'less content than the size is refused by the next entry and by the end'

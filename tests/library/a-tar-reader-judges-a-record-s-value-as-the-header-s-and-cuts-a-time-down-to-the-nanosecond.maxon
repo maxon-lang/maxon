@@ -1,0 +1,68 @@
+// A TarReader over what records state: a time is cut down to the nanosecond, also before 1970; of a mode the nine bits of
+// read, write and execute are given; and a global `linkpath` or `path` is judged as a name or target of the header is.
+// with: tar_blocks
+// with: tar_listing
+
+function show(title String, archive ByteArray)
+	print("-- {title}\n")
+	var reader = TarReaderOfBytes.over(BytesSource.over(archive.clone()))
+	printEntries(reader)
+end 'show'
+
+function pax(flag String, key String, value String) returns ByteArray
+	return tarBlocks("PaxHeaders/x", flag: flag, content: tarRecord(key, value: value.toByteArray()), link: "")
+end 'pax'
+
+function typed(name String, flag String, link String) returns ByteArray
+	return tarBlocks(name, flag: flag, content: ByteArray.create(0), link: link)
+end 'typed'
+
+function timed(name String, time String) returns ByteArray
+	var out = pax("x", key: "mtime", value: time)
+	out.append(typed(name, flag: "0", link: ""))
+	return out
+end 'timed'
+
+/// A header whose mode field also holds the bits of a file's type, the set-user-id bit and the sticky bit.
+function everyModeBit() returns ByteArray
+	var header = tarHeader(b"m", flag: "0", size: 0, link: ByteArray.create(0))
+	for (i, byte) in b"0105755".enumerated() 'eachDigit'
+		try header.set(try (100 + i) as ElementIndex otherwise panic("inside the mode field"), value: byte) otherwise panic("a header holds its mode")
+	end 'eachDigit'
+	return tarResummed(header)
+end 'everyModeBit'
+
+function main() returns ExitCode
+	show("times", archive: tarArchive([timed("long", time: "1.123456789012"), timed("before", time: "-1.5"), timed("just-before", time: "-0.0000000001"), timed("far", time: "8589934592.999999999999")]))
+	show("modes", archive: tarArchive([everyModeBit()]))
+	show("a global link target that climbs", archive: tarArchive([pax("g", key: "linkpath", value: "../x"), typed("hard", flag: "1", link: "a"), typed("symbolic", flag: "2", link: "a"), typed("plain", flag: "0", link: "")]))
+	show("a global link target that is empty", archive: tarArchive([pax("g", key: "linkpath", value: ""), typed("hard", flag: "1", link: "a"), typed("symbolic", flag: "2", link: "a")]))
+	show("a global name that is absolute", archive: tarArchive([pax("g", key: "path", value: "/etc/x"), typed("a", flag: "0", link: ""), typed("b", flag: "0", link: "")]))
+	show("a global name that is the directory itself", archive: tarArchive([pax("g", key: "path", value: "./"), typed("a", flag: "0", link: ""), typed("b", flag: "5", link: "")]))
+	return 0
+end 'main'
+
+//> -- times
+//> file[0] long 644 1.123456789
+//> file[0] before 644 -1.500000000
+//> file[0] just-before 644 -0.000000001
+//> file[0] far 644 8589934592.999999999
+//> end
+//> -- modes
+//> file[0] m 755 0.000000000
+//> end
+//> -- a global link target that climbs
+//> "../x" is not a safe name
+//> symlink symbolic -> ../x 644 0.000000000
+//> file[0] plain 644 0.000000000
+//> end
+//> -- a global link target that is empty
+//> "" is not a safe name
+//> "" is not a safe name
+//> end
+//> -- a global name that is absolute
+//> "/etc/x" is not a safe name
+//> "/etc/x" is not a safe name
+//> end
+//> -- a global name that is the directory itself
+//> end
