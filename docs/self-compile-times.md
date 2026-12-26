@@ -1817,6 +1817,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 18:19:50 | e0bf0aff | A header that a given one quotes is the library's own inside a directory of the C library | 493316 | 9272 | 8686 | 8633 | 24720740 | 1865.9 | 1960.0 | eric-pc x64-windows | Lint +105.5% since 2ae42ed1 | 4996 | 116689 | 4.4 | 0.1 | 0.6 | 43672 | — | 242278359689 (index 97.940599, 1083ce76) |
 | 2026-12-26 18:29:25 | 9cc7cde2 | `safeffi generate --tests` writes two files of tests, and every record it writes has a zeroed `create()` | 493583 | 8994 | 8136 | 8393 | 24744100 | 1865.7 | 1957.8 | eric-pc x64-windows | Lint +106.0% since 2ae42ed1 | 4928 | 116689 | 3.4 | 0.9 | 1.4 | 43812 | — | 242162773943 (index 97.678915, e0bf0aff) |
 | 2026-12-26 18:38:32 | a879773c | The heap field table of the interpreter's test says what MachineNode.leads holds | 493583 | 8995 | 8391 | 8492 | 24744100 | 1860.0 | 1957.9 | eric-pc x64-windows | Lint +106.8% since 2ae42ed1 | 4932 | 116689 | 4.1 | 1.0 | 0.3 | 43969 | — | 241992101823 (index 97.667990, 9cc7cde2) |
+| 2026-12-26 18:49:18 | 50cbd078 | Archive reads, writes and extracts zip files | 493583 | 10615 | 9146 | 8497 | 24744100 | 1872.1 | 1966.5 | eric-pc x64-windows | Lint +112.9% since 2ae42ed1 | 5043 | 116689 | 3.7 | 3.2 | 1.7 | 45277 | — | 242018506344 (index 97.662140, a879773c) |
 
 ## Accepted rises
 
@@ -2793,6 +2794,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 18:19:50 | e0bf0aff | eric-pc x64-windows | 6 | 50666297 | 10951.5 | 15000 | 1125.7 | 1.998 | 2.29 | 1.87 | — | 33274989 | 2.000 |
 | 2026-12-26 18:29:25 | 9cc7cde2 | eric-pc x64-windows | 6 | 50666332 | 10951.5 | 14562 | 1131.5 | 1.998 | 2.35 | 1.82 | — | 33275009 | 2.000 |
 | 2026-12-26 18:38:32 | a879773c | eric-pc x64-windows | 6 | 50666332 | 10951.5 | 15171 | 1129.2 | 1.998 | 2.26 | 1.86 | — | 33275009 | 2.000 |
+| 2026-12-26 18:49:18 | 50cbd078 | eric-pc x64-windows | 6 | 50667568 | 10951.6 | 15000 | 1131.3 | 1.998 | 1.96 | 1.78 | — | 33276245 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
