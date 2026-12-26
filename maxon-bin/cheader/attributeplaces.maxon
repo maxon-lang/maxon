@@ -1,0 +1,190 @@
+// To what a compiler gives an attribute that changes a layout or a type (`packed`, `aligned`, `mode`, `align`, `_Alignas`), by the
+// place that it stands at. Each table below is what the compilers do, and a place that is not in it for one of them has no owner.
+
+// CAttributePlace is where in a declaration an attribute stands.
+enum CAttributePlace
+	// start is before each word of the declaration.
+	start
+	// beforeType is after a word and before those of the type.
+	beforeType
+	afterType
+	// afterKeyword is between `struct` and the tag or the brace. Where no braces follow, the compilers pass over what stands there.
+	afterKeyword
+	afterBraces
+	// inDeclarator is after a `*` and at the start of a declarator, in parentheses or after a comma.
+	inDeclarator
+	// afterName is right after the name that is declared, and afterSuffix after the `[3]` or the `(int)` of a declarator.
+	afterName
+	afterSuffix
+	// afterDeclarator is after all of a declarator.
+	afterDeclarator
+
+	// isBesideTag is whether the place is one of a record's or an enum's own.
+	function isBesideTag() returns bool
+		return match self 'place'
+			afterKeyword or
+			afterBraces gives true
+			start or
+			beforeType or
+			afterType or
+			inDeclarator or
+			afterName or
+			afterSuffix or
+			afterDeclarator gives false
+		end 'place'
+	end 'isBesideTag'
+end 'CAttributePlace'
+
+// CAttributeSpelling is how an attribute is written.
+enum CAttributeSpelling
+	// words is `__attribute__`.
+	words
+	// brackets is `[[...]]`.
+	brackets
+	declspec
+	alignas
+end 'CAttributeSpelling'
+
+// CAttributeOwner is what a compiler gives an attribute to.
+enum CAttributeOwner
+	// declared is what the declaration declares, each declarator of it where the attribute is not in one.
+	declared
+	// tagged is the record or the enum whose keyword or braces stand beside the attribute.
+	tagged
+	// pointed is the type of the pointer beside the attribute.
+	pointed
+	// passedOver is nothing, with a warning at most.
+	passedOver
+	// refused is an error, or an owner of its own for each kind of type.
+	refused
+end 'CAttributeOwner'
+
+// CCompiler is a compiler that a library of a target is built by.
+enum CCompiler
+	cl
+	gcc
+	clang
+end 'CCompiler'
+
+typealias CCompilers = Array with CCompiler
+
+// compilersOf are the compilers whose answers have to be one for a target: on Linux a header does not say which built its library.
+function compilersOf(cTarget CTarget) returns CCompilers
+	return match cTarget 'cTarget'
+		x64Windows gives CCompilers from [CCompiler.cl]
+		x64Linux or
+		arm64Linux gives CCompilers from [CCompiler.gcc, CCompiler.clang]
+		arm64Macos gives CCompilers from [CCompiler.clang]
+	end 'cTarget'
+end 'compilersOf'
+
+// hasGcc is whether gcc is one of a target's compilers, and isClangAlone whether clang is the only one.
+function hasGcc(cTarget CTarget) returns bool
+	return compilersOf(cTarget).contains(CCompiler.gcc)
+end 'hasGcc'
+
+function isClangAlone(cTarget CTarget) returns bool
+	return not cTarget.isCl() and not hasGcc(cTarget)
+end 'isClangAlone'
+
+// attributeOwner is what the compilers of the target give an attribute to, or refused where they do not all give it to the same.
+function attributeOwner(place CAttributePlace, spelling CAttributeSpelling, cTarget CTarget) returns CAttributeOwner
+	let compilers = compilersOf(cTarget)
+	let owner = ownerTo(table.itemAt(compilers, at: 0), place: place, spelling: spelling)
+	for compiler in compilers 'compilers'
+		if ownerTo(compiler, place: place, spelling: spelling) != owner then return CAttributeOwner.refused
+	end 'compilers'
+	return owner
+end 'attributeOwner'
+
+function ownerTo(compiler CCompiler, place CAttributePlace, spelling CAttributeSpelling) returns CAttributeOwner
+	if compiler == CCompiler.cl 'cl'
+		return match spelling 'spelling'
+			declspec gives declspecOwner(place)
+			alignas gives alignasOwner(place, compiler: compiler)
+			words or
+			brackets gives CAttributeOwner.refused
+		end 'spelling'
+	end 'cl'
+	return match spelling 'spelling'
+		words gives wordsOwner(place, compiler: compiler)
+		brackets gives bracketsOwner(place, compiler: compiler)
+		alignas gives alignasOwner(place, compiler: compiler)
+		declspec gives CAttributeOwner.refused
+	end 'spelling'
+end 'ownerTo'
+
+// declspecOwner is cl's. Before a type whose braces follow, cl gives an `align` to the record too (CAttributes.ofBody).
+function declspecOwner(place CAttributePlace) returns CAttributeOwner
+	return match place 'place'
+		start or
+		beforeType or
+		afterType or
+		afterBraces gives CAttributeOwner.declared
+		afterKeyword gives CAttributeOwner.tagged
+		inDeclarator or
+		afterName or
+		afterSuffix or
+		afterDeclarator gives CAttributeOwner.refused
+	end 'place'
+end 'declspecOwner'
+
+function wordsOwner(place CAttributePlace, compiler CCompiler) returns CAttributeOwner
+	return match place 'place'
+		start or
+		beforeType or
+		afterType or
+		afterDeclarator gives CAttributeOwner.declared
+		afterKeyword or
+		afterBraces gives CAttributeOwner.tagged
+		inDeclarator gives CAttributeOwner.pointed if compiler == CCompiler.gcc else CAttributeOwner.declared
+		afterName or
+		afterSuffix gives CAttributeOwner.refused
+	end 'place'
+end 'wordsOwner'
+
+function bracketsOwner(place CAttributePlace, compiler CCompiler) returns CAttributeOwner
+	return match place 'place'
+		start or
+		afterName gives CAttributeOwner.declared
+		afterKeyword gives CAttributeOwner.tagged
+		inDeclarator gives CAttributeOwner.pointed if compiler == CCompiler.gcc else CAttributeOwner.passedOver
+		afterSuffix gives CAttributeOwner.refused if compiler == CCompiler.gcc else CAttributeOwner.passedOver
+		beforeType or
+		afterType or
+		afterBraces or
+		afterDeclarator gives CAttributeOwner.refused
+	end 'place'
+end 'bracketsOwner'
+
+function alignasOwner(place CAttributePlace, compiler CCompiler) returns CAttributeOwner
+	return match place 'place'
+		start or
+		beforeType or
+		afterType gives CAttributeOwner.declared
+		afterBraces gives CAttributeOwner.refused if compiler == CCompiler.clang else CAttributeOwner.declared
+		afterKeyword or
+		inDeclarator or
+		afterName or
+		afterSuffix or
+		afterDeclarator gives CAttributeOwner.refused
+	end 'place'
+end 'alignasOwner'
+
+// isLostBeforeBraces is whether an attribute that is given to what is declared is not where the braces of a type follow: cl passes over
+// an `_Alignas` between a `const` and such a type.
+function isLostBeforeBraces(place CAttributePlace, spelling CAttributeSpelling, cTarget CTarget) returns bool
+	return cTarget.isCl() and spelling == CAttributeSpelling.alignas and place == CAttributePlace.beforeType
+end 'isLostBeforeBraces'
+
+// countsAlone is whether an attribute that is given to what is declared counts where a record in another has no name: cl and clang take
+// one that stands before the `struct`, and gcc passes over it but for `_Alignas`.
+function countsAlone(place CAttributePlace, spelling CAttributeSpelling, cTarget CTarget) returns bool
+	if place != CAttributePlace.start and place != CAttributePlace.beforeType then return false
+	return match spelling 'spelling'
+		alignas gives true
+		declspec gives cTarget.isCl()
+		words gives isClangAlone(cTarget)
+		brackets gives false
+	end 'spelling'
+end 'countsAlone'

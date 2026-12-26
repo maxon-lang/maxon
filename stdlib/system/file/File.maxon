@@ -122,7 +122,29 @@ end 'modeAt'
 
 let FileReadFailedReason = "reading the file failed"
 
-public type FileSource implements stream.ByteSource
+// What one read is given room for, so that a count a caller passes, however large, is never allocated whole.
+let FileReadMostBytes = (16 * 1024 * 1024) as Count
+
+// No file is this long, and the system refuses a read further on as a bad argument where it should answer that it is past
+// the end.
+let FileLastReadOffset = (i64.max - FileReadMostBytes) as Count
+
+function readRoom(most Count) returns Count
+	return most if most < FileReadMostBytes else FileReadMostBytes
+end 'readRoom'
+
+// The bytes one read of the file gives from offset, leaving its position as it was.
+function readChunkAt(mutates file __ManagedFile, offset Count, most Count) returns ByteArray throws __ManagedFileError
+	if offset > FileLastReadOffset then return ByteArray.create(0)
+	let room = readRoom(most)
+	var managed = try ByteMemory.create(room as ElementIndex, 1) otherwise panic("readChunkAt: a block of {room} bytes")
+	_ = try file.readAppendingAt(managed, most: room, offset: offset)
+	return ByteArray.init(managed)
+end 'readChunkAt'
+
+/// A file open for reading: `readSome` reads it in order from where it stands, and `readAt` reads it at any offset. One
+/// read gives at most 16 MiB, whatever it is asked for.
+public type FileSource implements stream.ByteSource, stream.ByteStore
 	export var file as __ManagedFile
 
 	export static function open(path String) returns FileSource throws FileAccessError
@@ -133,15 +155,28 @@ public type FileSource implements stream.ByteSource
 	end 'open'
 
 	public function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
-		let managedBlock = try ByteMemory.create(most as ElementIndex, 1) otherwise 'createErr'
-			panic("FileSource.readSome: create — most >= 1 guaranteed")
-		end 'createErr'
-		var managed = managedBlock
-		_ = try file.readAppending(managed, most: most as Count) otherwise 'readFailed'
+		let room = readRoom(most as Count)
+		var managed = try ByteMemory.create(room as ElementIndex, 1) otherwise panic("FileSource.readSome: a block of {room} bytes")
+		_ = try file.readAppending(managed, most: room) otherwise 'readFailed'
 			throw stream.StreamError.failed(FileReadFailedReason)
 		end 'readFailed'
 		return ByteArray.init(managed)
 	end 'readSome'
+
+	/// The size that the system gives for the file, which is 0 for one that it makes up as it is read (Linux's /proc).
+	public function size() returns FileSize throws stream.StreamError
+		return try file.size() otherwise (e) 'unsized'
+			throw stream.StreamError.failed("reading the size of the file failed: {e.name}")
+		end 'unsized'
+	end 'size'
+
+	/// Up to `most` bytes from `offset`, leaving what `readSome` gives next as it was. A file that has no offsets, a pipe
+	/// or a socket, is `StreamError.failed`.
+	public function readAt(mutates self, offset Count, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
+		return try readChunkAt(self.file, offset: offset, most: most as Count) otherwise 'readFailed'
+			throw stream.StreamError.failed(FileReadFailedReason)
+		end 'readFailed'
+	end 'readAt'
 
 	// atEnd is whether the file has no byte at its position, by a read there, since the size that the system gives of a file it
 	// makes up as it is read (Linux's /proc) is 0. It is false where nothing says so: a FIFO has no position.
@@ -185,24 +220,24 @@ extension File
 		var file = try __ManagedFile.openRead(path.path.addressableBytes()) otherwise (e) 'unopened'
 			throw accessFailureOf(e)
 		end 'unopened'
-		var managed = try ByteMemory.create(length as ElementIndex, 1) otherwise 'unmade'
+		var content = try readChunkAt(file, offset: offset, most: length) otherwise (e) 'failed'
 			try file.close() otherwise ignore
-			throw FileAccessError.failed
-		end 'unmade'
-		var read = 0 as Count
-		while read < length 'reads'
-			let at = try offset + read otherwise panic("File.readRange: an offset past the largest file")
-			let got = try file.readAppendingAt(managed, most: length - read, offset: at) otherwise (e) 'failed'
+			throw accessFailureOf(e)
+		end 'failed'
+		var arrived = content.count()
+		while arrived > 0 and content.count() < length 'reads'
+			let at = try offset + content.count() otherwise panic("File.readRange: an offset past the largest file")
+			let more = try readChunkAt(file, offset: at, most: length - content.count()) otherwise (e) 'failedLater'
 				try file.close() otherwise ignore
 				throw accessFailureOf(e)
-			end 'failed'
-			if got == 0 then break 'reads'
-			read = try read + (got as Count) otherwise panic("File.readRange: more bytes read than asked for")
+			end 'failedLater'
+			arrived = more.count()
+			content.append(more)
 		end 'reads'
 		try file.close() otherwise (e) 'unclosed'
 			throw accessFailureOf(e)
 		end 'unclosed'
-		return ByteArray.init(managed)
+		return content
 	end 'readRange'
 
 	/// Create or truncate the file, then write `content`.

@@ -1,0 +1,255 @@
+// The rule that reads a redirect (redirect.maxon), asked about heads as a peer's bytes make them.
+
+let RuleLimit = 3
+
+// The fields a request of these cases sets, beside those each case is about.
+let SentBody = "b"
+
+let ContentFieldsSent = 4
+
+function requestOf(method HttpMethod, url String) returns HttpRequest
+	return try HttpRequest.create(method, url: url) otherwise panic("a request for {url}")
+end 'requestOf'
+
+function chainUnder(request HttpRequest, redirects HttpRedirects) returns HttpRedirectChain
+	return try HttpRedirectChain.from(request, tls: tls.TlsClientOptions.create(), redirects: redirects) otherwise panic("a chain")
+end 'chainUnder'
+
+function chainOf(request HttpRequest) returns HttpRedirectChain
+	return chainUnder(request, redirects: HttpRedirects.followed(RuleLimit))
+end 'chainOf'
+
+// held puts a value in a head as the reader of a peer's bytes does, so one that no `set` takes is held too.
+function held(mutates headers HttpHeaders, consumes name HttpFieldName, text String)
+	let bytes = text.toByteArray()
+	headers.hold(name, value: valueAt(bytes, start: 0, upTo: bytes.count()))
+end 'held'
+
+function headWith(status HttpStatusNumber, headers HttpHeaders) returns HttpResponse
+	return HttpResponse.create(statusCodeOf(status), reasonPhrase: "", responseHeaders: headers, responseBody: "")
+end 'headWith'
+
+function headOf(status HttpStatusNumber, location String) returns HttpResponse
+	var headers = HttpHeaders.create()
+	held(headers, name: HttpFieldName.location, text: location)
+	return headWith(status, headers: headers)
+end 'headOf'
+
+// stepText is a step in words: the next request's method and URL, and `away` where it leaves the first origin.
+function stepText(chain HttpRedirectChain, head HttpResponse) returns String
+	match consumes httpRedirectStepOf(chain, head: head) 'step'
+		stop then return "stop"
+		follow(next, leavesOrigin) then return "{next.httpMethod.name} {next.requestUrl.toString()}{" away" if leavesOrigin else ""}"
+		refuse(reason, location) then return "{reason.name} [{location}]"
+	end 'step'
+end 'stepText'
+
+function followedFrom(url String, location String) returns String
+	return stepText(chainOf(requestOf(HttpMethod.get, url: url)), head: headOf(302, location: location))
+end 'followedFrom'
+
+// keptBy is the method the next request has, whether it has the body and how many of the four content fields.
+function keptBy(status HttpStatusNumber, method HttpMethod) returns String
+	var request = requestOf(method, url: "http://a.test/")
+	request.setBody(SentBody)
+	try request.setHeader("Content-Type", value: "text/plain") otherwise panic("a field")
+	try request.setHeader("Content-Encoding", value: "identity") otherwise panic("a field")
+	try request.setHeader("Content-Language", value: "en") otherwise panic("a field")
+	try request.setHeader("Content-Location", value: "/a") otherwise panic("a field")
+	match consumes httpRedirectStepOf(chainOf(request), head: headOf(status, location: "/next")) 'step'
+		follow(next, _) then return "{next.httpMethod.name}({next.requestBody},{next.requestHeaders.names().count()})"
+		stop then return "stop"
+		refuse(reason, _) then return reason.name
+	end 'step'
+end 'keptBy'
+
+function methodsAt(status HttpStatusNumber) returns String
+	var kept = StringArray.create(0)
+	for method in HttpMethod.allCases 'eachMethod'
+		kept.push(keptBy(status, method: method))
+	end 'eachMethod'
+	return "{status}: {kept.joined(" ")}"
+end 'methodsAt'
+
+function expectText(got String, want String)
+	if got != want then panic("got [{got}], want [{want}]")
+end 'expectText'
+
+test 'Each status makes of each method the request RFC 9110 asks for'
+	let kept = "({SentBody},{ContentFieldsSent})"
+	let dropped = "(,0)"
+	let postAlone = "get{kept} get{dropped} put{kept} delete{kept} head{kept} patch{kept} options{kept}"
+	let all = "get{kept} post{kept} put{kept} delete{kept} head{kept} patch{kept} options{kept}"
+	expectText(methodsAt(301), want: "301: {postAlone}")
+	expectText(methodsAt(302), want: "302: {postAlone}")
+	expectText(methodsAt(303), want: "303: get{dropped} get{dropped} get{dropped} get{dropped} head{dropped} get{dropped} get{dropped}")
+	expectText(methodsAt(307), want: "307: {all}")
+	expectText(methodsAt(308), want: "308: {all}")
+end 'Each status makes of each method the request RFC 9110 asks for'
+
+test 'Any other status, no Location, an empty one and `returned` are the response'
+	let chain = chainOf(requestOf(HttpMethod.get, url: "http://a.test/"))
+	for status in [200, 300, 304, 305, 306, 309, 399, 404] 'eachStatus'
+		expectText("{status} {stepText(chain, head: headOf(status, location: "/b"))}", want: "{status} stop")
+	end 'eachStatus'
+	expectText(stepText(chain, head: headWith(302, headers: HttpHeaders.create())), want: "stop")
+	expectText(stepText(chain, head: headOf(302, location: "")), want: "stop")
+	let returning = chainUnder(requestOf(HttpMethod.get, url: "http://a.test/"), redirects: HttpRedirects.returned)
+	expectText(stepText(returning, head: headOf(302, location: "/b")), want: "stop")
+	expectText(stepText(returning, head: headOf(302, location: "ftp:")), want: "stop")
+end 'Any other status, no Location, an empty one and `returned` are the response'
+
+function sameOrigin(one String, other String) returns String
+	let first = try httpConnectTargetOf(requestOf(HttpMethod.get, url: one).requestUrl) otherwise panic("a target")
+	let second = try httpConnectTargetOf(requestOf(HttpMethod.get, url: other).requestUrl) otherwise panic("a target")
+	let same = HttpOrigin.of(first).equals(HttpOrigin.of(second))
+	if same != HttpOrigin.of(second).equals(HttpOrigin.of(first)) then panic("{one} and {other} compare one way alone")
+	return "{one} {other} {same}"
+end 'sameOrigin'
+
+function expectOrigin(one String, other String, same bool)
+	expectText(sameOrigin(one, other: other), want: "{one} {other} {same}")
+end 'expectOrigin'
+
+test 'Two URLs are of one origin by their scheme, their host in any case and their port'
+	expectOrigin("http://a.test/", other: "HTTP://A.TEST/x", same: true)
+	expectOrigin("http://a.test/", other: "http://a.test:80/", same: true)
+	expectOrigin("https://a.test/", other: "https://a.test:443/", same: true)
+	expectOrigin("http://a.test/", other: "http://u:p@a.test/", same: true)
+	expectOrigin("http://a.test/", other: "https://a.test/", same: false)
+	expectOrigin("http://a.test/", other: "https://a.test:80/", same: false)
+	expectOrigin("http://a.test/", other: "http://a.test:81/", same: false)
+	expectOrigin("http://a.test/", other: "http://b.test/", same: false)
+	expectOrigin("http://a.test/", other: "http://www.a.test/", same: false)
+	expectOrigin("http://www.a.test/", other: "http://a.test/", same: false)
+	// A dot at the end makes another host.
+	expectOrigin("http://a.test/", other: "http://a.test./", same: false)
+	expectOrigin("http://127.0.0.1/", other: "http://127.1/", same: false)
+	expectOrigin("http://[::1]/", other: "http://[0:0:0:0:0:0:0:1]/", same: true)
+	expectOrigin("http://[2001:db8::a]/", other: "http://[2001:0DB8:0:0:0:0:0:000A]/", same: true)
+	expectOrigin("http://[::ffff:127.0.0.1]/", other: "http://[::ffff:7f00:1]/", same: true)
+	expectOrigin("http://[::1]/", other: "http://[::2]/", same: false)
+	expectOrigin("http://[::ffff:127.0.0.1]/", other: "http://127.0.0.1/", same: false)
+	expectOrigin("http://[v1.fe]/", other: "http://[V1.FE]/", same: true)
+	expectOrigin("http://[v1.fe]/", other: "http://[v1.ff]/", same: false)
+end 'Two URLs are of one origin by their scheme, their host in any case and their port'
+
+// A request with each field a redirect may drop, and two it never does.
+function laden() returns HttpRequest
+	var request = requestOf(HttpMethod.get, url: "http://a.test/a")
+	for name in ["Authorization", "Cookie", "Cookie2", "Proxy-Authorization", "WWW-Authenticate", "Proxy-Authenticate", "Host", "Referer", "X-Demo"] 'eachName'
+		try request.setHeader(name, value: "a.test") otherwise panic("a field")
+	end 'eachName'
+	return request
+end 'laden'
+
+function namesAfter(chain HttpRedirectChain, location String) returns String
+	match consumes httpRedirectStepOf(chain, head: headOf(307, location: location)) 'step'
+		follow(next, _) then return "{location} {next.requestHeaders.names().joined(" ")}"
+		stop then return "stop"
+		refuse(reason, _) then return reason.name
+	end 'step'
+end 'namesAfter'
+
+let AllNames = "authorization cookie cookie2 host proxy-authenticate proxy-authorization referer www-authenticate x-demo"
+
+// What is left where `Location` names an authority of the same origin, and where it leads away.
+let NamesWithoutHost = "authorization cookie cookie2 proxy-authenticate proxy-authorization referer www-authenticate x-demo"
+
+let NamesAway = "referer x-demo"
+
+function expectNames(location String, names String)
+	expectText(namesAfter(chainOf(laden()), location: location), want: "{location} {names}")
+end 'expectNames'
+
+test 'The credentials go to the first origin alone, and a set Host to no authority a Location names'
+	for location in ["/b", "b", "?q", "#f", "/\\/b.test/"] 'eachRelative'
+		expectNames(location, names: AllNames)
+	end 'eachRelative'
+	for location in ["http://a.test/b", "//a.test/b", "HTTP://A.TEST:80/b"] 'eachSameOrigin'
+		expectNames(location, names: NamesWithoutHost)
+	end 'eachSameOrigin'
+	for location in ["http://b.test/", "//b.test/", "https://a.test/", "http://a.test:81/", "http://sub.a.test/", "http://a.test./", "http://a.test@b.test/", "http://a%2etest/", "http://%61.test/", "//a.test\\@b.test/", "http://a.test%00.b.test/"] 'eachAway'
+		expectNames(location, names: NamesAway)
+	end 'eachAway'
+end 'The credentials go to the first origin alone, and a set Host to no authority a Location names'
+
+// advanceTo takes the chain over a redirect to `location`, which it must follow.
+function advanceTo(mutates chain HttpRedirectChain, location String)
+	match consumes httpRedirectStepOf(chain, head: headOf(302, location: location)) 'step'
+		follow(next, leavesOrigin) then chain.advance(next, leavesOrigin: leavesOrigin)
+		stop or
+		refuse panic("a redirect to {location} is followed")
+	end 'step'
+end 'advanceTo'
+
+test 'What a redirect dropped stays dropped back at the first origin'
+	var chain = chainOf(laden())
+	advanceTo(chain, location: "http://b.test/")
+	expectText(namesAfter(chain, location: "http://a.test/a"), want: "http://a.test/a {NamesAway}")
+	expectText(namesAfter(chain, location: "/c"), want: "/c {NamesAway}")
+end 'What a redirect dropped stays dropped back at the first origin'
+
+let Base = "http://u:p@a.test/dir/page?x=1#top"
+
+function expectFollowed(location String, next String)
+	expectText("{location} -> {followedFrom(Base, location: location)}", want: "{location} -> {next}")
+end 'expectFollowed'
+
+function expectRefused(location String, reason HttpRedirectRefusal)
+	expectText("{location} -> {followedFrom(Base, location: location)}", want: "{location} -> {reason.name} [{location}]")
+end 'expectRefused'
+
+test 'A Location is encoded in its path and query, resolved, and takes the fragment over'
+	expectFollowed("b", next: "get http://u:p@a.test/dir/b#top")
+	expectFollowed("../b", next: "get http://u:p@a.test/b#top")
+	expectFollowed("?q", next: "get http://u:p@a.test/dir/page?q#top")
+	expectFollowed("#f", next: "get http://u:p@a.test/dir/page?x=1#f")
+	expectFollowed("/b c", next: "get http://u:p@a.test/b%20c#top")
+	expectFollowed("/\u00E9", next: "get http://u:p@a.test/%C3%A9#top")
+	expectFollowed("\u00E9/x", next: "get http://u:p@a.test/dir/%C3%A9/x#top")
+	expectFollowed("/a%20b%2F", next: "get http://u:p@a.test/a%20b%2F#top")
+	expectFollowed("/b?q=\u00E9 x", next: "get http://u:p@a.test/b?q=%C3%A9%20x#top")
+	expectFollowed("/b# \u00E9", next: "get http://u:p@a.test/b# \u00E9")
+	expectFollowed("//b.test/z", next: "get http://b.test/z#top away")
+	expectFollowed("http://b.test", next: "get http://b.test#top away")
+	expectFollowed("http://n:s@b.test/", next: "get http://n:s@b.test/#top away")
+	expectFollowed("http://a.test/z", next: "get http://a.test/z#top")
+	// A backslash is a byte of a path, never a slash, and of an authority what RFC 3986 reads it as.
+	expectFollowed("/\\b.test/x", next: "get http://u:p@a.test/\\b.test/x#top")
+	expectFollowed("\\\\b.test", next: "get http://u:p@a.test/dir/\\\\b.test#top")
+	expectFollowed("http://good\\@b.test/", next: "get http://good\\@b.test/#top away")
+	expectFollowed("http://b.test\\@a.test/", next: "get http://b.test\\@a.test/#top")
+end 'A Location is encoded in its path and query, resolved, and takes the fragment over'
+
+test 'A Location that is no URL of http or https is refused, with its text as it came'
+	for location in ["/%zz", "/a%", "#%zz", "/a\rb", "/a\nb", "/a\r\nX: y", "/a\tb", "/a\0b", "/a\x7Fb", "http://\u00E9.test/", "http://b.test\u00A0/", "\u00A0http://b.test/", "http://b .test/", "http://b.test /", "ht tp://b.test/", "http:", "http:/x", "http:x", "//", "///x", "http://", "http://b.test:99999/", "http://a.test@b.test@c.test/", "http://b.test\\x/", "http://[::1/"] 'eachNoUrl'
+		expectRefused(location, reason: HttpRedirectRefusal.invalidLocation)
+	end 'eachNoUrl'
+	for location in ["ftp:", "ftp://b.test/", "mailto:x@b.test", "data:text/plain,a"] 'eachScheme'
+		expectRefused(location, reason: HttpRedirectRefusal.unsupportedScheme)
+	end 'eachScheme'
+	var headers = HttpHeaders.create()
+	held(headers, name: HttpFieldName.location, text: "/a")
+	held(headers, name: HttpFieldName.location, text: "/b")
+	let chain = chainOf(requestOf(HttpMethod.get, url: Base))
+	expectText(stepText(chain, head: headWith(302, headers: headers)), want: "invalidLocation [/a, /b]")
+end 'A Location that is no URL of http or https is refused, with its text as it came'
+
+test 'From https to http is refused, at any place in a chain'
+	expectText(followedFrom("https://a.test/", location: "http://a.test/"), want: "insecure [http://a.test/]")
+	expectText(followedFrom("https://a.test/", location: "/b"), want: "get https://a.test/b")
+	var chain = chainOf(requestOf(HttpMethod.get, url: "http://a.test/"))
+	advanceTo(chain, location: "https://a.test/")
+	expectText(stepText(chain, head: headOf(302, location: "http://a.test/")), want: "insecure [http://a.test/]")
+end 'From https to http is refused, at any place in a chain'
+
+test 'The limit is the number of redirects followed'
+	var chain = chainOf(requestOf(HttpMethod.get, url: "http://a.test/"))
+	for _ in 0 upto RuleLimit 'eachFollowed'
+		advanceTo(chain, location: "/b")
+	end 'eachFollowed'
+	expectText(stepText(chain, head: headOf(302, location: "/b")), want: "tooMany [/b]")
+	// A redirect that could not be followed says why, at the limit too.
+	expectText(stepText(chain, head: headOf(302, location: "ftp:")), want: "unsupportedScheme [ftp:]")
+end 'The limit is the number of redirects followed'

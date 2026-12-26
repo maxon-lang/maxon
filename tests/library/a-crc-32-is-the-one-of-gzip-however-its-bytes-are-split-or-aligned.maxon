@@ -1,0 +1,112 @@
+// A Crc32 is the CRC-32 of gzip and zip: zlib's value for each vector, the value of a sum made bit by bit at every length
+// from every start, and one value however the input is split between updates. value() is read between updates without
+// ending the sum, and a clone goes on by itself.
+//> empty 00000000 a e8b7be43 digits cbf43926 fox 414fa339
+//> zeros 190a55ad ones ff6cab0b every byte 29058c73 thousand 8902161e
+//> every length from every start: true
+//> every split of 42 bytes: true
+//> midway 88c17578 again 88c17578 whole b2781743
+//> clone 88c17578 original b2781743
+typealias Position = int(0 to 4096) implements Count
+
+let reflectedPolynomial = 0xEDB88320 as Word32
+
+function crcOf(data ArrayView with Byte) returns Word32
+	var crc = Crc32.create()
+	crc.update(data)
+	return crc.value()
+end 'crcOf'
+
+function bitByBit(data ArrayView with Byte) returns Word32
+	var remainder = not (0 as Word32)
+	for byte in data 'bytes'
+		remainder = remainder xor (byte as Word32)
+		for _ in 0 upto 8 'bits'
+			let carried = remainder and 1
+			remainder = remainder shr 1
+			if carried == 1 then remainder = remainder xor reflectedPolynomial
+		end 'bits'
+	end 'bytes'
+	return not remainder
+end 'bitByBit'
+
+function patterned(count Position) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for i in 0 upto count 'fill'
+		bytes.push(((i * 31 + 7) mod 256) as Byte)
+	end 'fill'
+	return bytes
+end 'patterned'
+
+function filled(count Position, value Byte) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto count 'fill'
+		bytes.push(value)
+	end 'fill'
+	return bytes
+end 'filled'
+
+function everyByte() returns ByteArray
+	var bytes = ByteArray.create(0)
+	for i in 0 upto 256 'fill'
+		bytes.push(i as Byte)
+	end 'fill'
+	return bytes
+end 'everyByte'
+
+function vectors()
+	print("empty {crcOf(ByteArray.create(0)):08x} a {crcOf("a".toByteArray()):08x}")
+	print(" digits {crcOf("123456789".toByteArray()):08x} fox {crcOf("The quick brown fox jumps over the lazy dog".toByteArray()):08x}\n")
+	print("zeros {crcOf(filled(32, value: 0)):08x} ones {crcOf(filled(32, value: 255)):08x}")
+	print(" every byte {crcOf(everyByte()):08x} thousand {crcOf(patterned(1000)):08x}\n")
+end 'vectors'
+
+function lengthsAndStarts() returns bool
+	let bytes = patterned(96)
+	var agree = true
+	for start in 0 as Position upto 9 'starts'
+		for length in 0 as Position upto 80 'lengths'
+			let view = try bytes.slice(start, endIndex: start + length) otherwise panic("a run inside the pattern")
+			if crcOf(view) != bitByBit(view) then agree = false
+		end 'lengths'
+	end 'starts'
+	return agree
+end 'lengthsAndStarts'
+
+function splits(data ByteArray) returns bool
+	let whole = crcOf(data)
+	var agree = true
+	for first in 0 to data.count() 'firstCut'
+		for second in first to data.count() 'secondCut'
+			var crc = Crc32.create()
+			crc.update(data.slice(0, endIndex: first))
+			crc.update(data.slice(first, endIndex: second))
+			crc.update(data.slice(second, endIndex: data.count()))
+			if crc.value() != whole then agree = false
+		end 'secondCut'
+	end 'firstCut'
+	return agree
+end 'splits'
+
+function midway(data ByteArray)
+	let head = try data.slice(0, endIndex: 17) otherwise panic("the input has 17 bytes")
+	let tail = try data.slice(17, endIndex: data.count()) otherwise panic("the input has 17 bytes")
+	var crc = Crc32.create()
+	crc.update(head)
+	print("midway {crc.value():08x} again {crc.value():08x}")
+	var fork = crc.clone()
+	crc.update(tail)
+	print(" whole {crc.value():08x}\n")
+	print("clone {fork.value():08x}")
+	fork.update(tail)
+	print(" original {fork.value():08x}\n")
+end 'midway'
+
+function main() returns ExitCode
+	let data = "slicing by eight reads a word of bytes, 41".toByteArray()
+	vectors()
+	print("every length from every start: {lengthsAndStarts()}\n")
+	print("every split of {data.count()} bytes: {splits(data)}\n")
+	midway(data)
+	return 0
+end 'main'

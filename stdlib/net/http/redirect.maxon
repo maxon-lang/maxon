@@ -1,0 +1,246 @@
+// What `HttpClient.send` does with the head of an answer: whether it is the response, asks for another request or is
+// refused, and what of the request before goes with the next one.
+
+/// The most redirects one request may follow.
+public typealias HttpRedirectLimit = int(1 to 100)
+
+let DefaultRedirectLimit = 10
+
+/// What `HttpClient.send` does with a redirect, which is a 301, 302, 303, 307 or 308 with a `Location` that is not empty.
+public union HttpRedirects
+	/// The redirect is the response.
+	returned
+	/// Follow it, and the redirects that answer it, up to `atMost` of them.
+	followed(atMost HttpRedirectLimit)
+end 'HttpRedirects'
+
+/// Why `HttpClient.send` did not follow a redirect.
+public enum HttpRedirectRefusal
+	/// The limit's number of redirects was followed already: a longer chain, or a loop.
+	tooMany
+	/// It leads from `https` to `http`.
+	insecure
+	/// Its `Location` came on two lines, or is no URL that a request can be made for.
+	invalidLocation
+	/// Its `Location` has a scheme that is neither `http` nor `https`.
+	unsupportedScheme
+end 'HttpRedirectRefusal'
+
+// The fields that say who sends a request, which go to the origin of its first URL alone.
+let HttpCredentialFields = StringArray from ["Authorization", "Cookie", "Cookie2", "Proxy-Authorization", "WWW-Authenticate", "Proxy-Authenticate"]
+
+// The fields that describe a body, which go where their body goes.
+let HttpContentFields = StringArray from ["Content-Type", "Content-Encoding", "Content-Language", "Content-Location"]
+
+let FragmentMark = 35 as Byte
+
+// Ahead of the address of an IPv6 literal in an origin's host: no registered name holds it (RFC 3986 §3.2.2).
+let Ipv6OriginMark = "["
+
+// The scheme, host and port that two URLs share, or do not, and so what may be carried from one to the other: `equals` is
+// the one comparison.
+type HttpOrigin
+	let scheme as HttpUrlScheme
+	let host as ByteArray
+	let port as NetworkPort
+
+	static function of(target HttpConnectTarget) returns HttpOrigin
+		return HttpOrigin{scheme: target.scheme, host: originHostOf(target.host), port: target.port}
+	end 'of'
+
+	function equals(other HttpOrigin) returns bool
+		return scheme == other.scheme and port == other.port and host == other.host
+	end 'equals'
+end 'HttpOrigin'
+
+// originHostOf is a name in lower case, and an IPv6 literal, which has many spellings, as its address.
+function originHostOf(host String) returns ByteArray
+	let name = host.toLower().toByteArray()
+	// A name holds no colon, so a host that does is an IP literal; one of a later version than 6 stays its text.
+	if not host.contains(":") then return name
+	let address = try net.ipv6Literal(host.addressableBytes()) otherwise return name
+	var marked = Ipv6OriginMark.toByteArray()
+	marked.append(address)
+	return marked
+end 'originHostOf'
+
+// What one send carries from a request of its chain to the next.
+type HttpRedirectChain
+	var request as HttpRequest
+	var tls as tls.TlsClientOptions
+	let firstOrigin as HttpOrigin
+	let redirects as HttpRedirects
+	var followed as Count
+
+	static function from(request HttpRequest, tls tls.TlsClientOptions, redirects HttpRedirects) returns HttpRedirectChain throws HttpError
+		let first = HttpOrigin.of(try httpConnectTargetOf(request.requestUrl))
+		return HttpRedirectChain{request: request.clone(), tls: tls.clone(), firstOrigin: first, redirects: redirects.clone(), followed: 0}
+	end 'from'
+
+	// What another origin does not get stays gone for the rest of the chain, back at the first one too: the next request is
+	// made of the one before, and the options are never taken again from the caller's.
+	function advance(mutates self, consumes next HttpRequest, leavesOrigin bool)
+		if leavesOrigin then self.tls = self.tls.forAnotherOrigin()
+		self.request = next
+		self.followed = try self.followed + 1 otherwise panic("HttpRedirectChain.advance: a chain is bounded by its limit")
+	end 'advance'
+end 'HttpRedirectChain'
+
+union HttpRedirectStep
+	// The answer is the response.
+	stop
+	follow(next HttpRequest, leavesOrigin bool)
+	// `location` is the answer's `Location` as it came, never the URL it resolves to, which may hold the request's user
+	// name and password.
+	refuse(reason HttpRedirectRefusal, location String)
+end 'HttpRedirectStep'
+
+// httpRedirectStepOf is what the chain does with the head of the answer to its request.
+function httpRedirectStepOf(chain HttpRedirectChain, head HttpResponse) returns HttpRedirectStep
+	match chain.redirects 'policy'
+		returned then return HttpRedirectStep.stop
+		followed(atMost) then return followStepOf(chain, head: head, limit: atMost)
+	end 'policy'
+end 'httpRedirectStepOf'
+
+// What a status asks of the request that follows it (RFC 9110 §15.4).
+enum HttpRedirectKind
+	notFollowed
+	// 303: a GET without a body, a HEAD staying one.
+	seeOther
+	// 301 and 302: a POST may become a GET without its body, and RFC 9110 allows no other change.
+	movedOrFound
+	// 307 and 308: the method and the body are kept.
+	repeated
+end 'HttpRedirectKind'
+
+function redirectKindOf(code StatusCode) returns HttpRedirectKind
+	return match code 'which'
+		movedPermanently or
+		found gives HttpRedirectKind.movedOrFound
+		seeOther gives HttpRedirectKind.seeOther
+		temporaryRedirect or
+		permanentRedirect gives HttpRedirectKind.repeated
+		ok or
+		created or
+		accepted or
+		noContent or
+		notModified or
+		badRequest or
+		unauthorized or
+		forbidden or
+		notFound or
+		methodNotAllowed or
+		requestTimeout or
+		conflict or
+		gone or
+		lengthRequired or
+		payloadTooLarge or
+		tooManyRequests or
+		headerFieldsTooLarge or
+		internalServerError or
+		notImplemented or
+		badGateway or
+		serviceUnavailable or
+		httpVersionNotSupported or
+		other gives HttpRedirectKind.notFollowed
+	end 'which'
+end 'redirectKindOf'
+
+function followStepOf(chain HttpRedirectChain, head HttpResponse, limit HttpRedirectLimit) returns HttpRedirectStep
+	let kind = redirectKindOf(head.code)
+	if kind == HttpRedirectKind.notFollowed then return HttpRedirectStep.stop
+	let name = HttpFieldName.location.name()
+	let first = firstOf(head.responseHeaders.fields, text: name)
+	let past = pastOf(head.responseHeaders.fields, text: name)
+	if first == past then return HttpRedirectStep.stop
+	let location = try head.header(name) otherwise panic("followStepOf: a field that the head holds")
+	// Two lines read as one text joined, which may well read as a URL.
+	if past > (try first + 1 otherwise panic("followStepOf: a line past the first")) then return HttpRedirectStep.refuse(HttpRedirectRefusal.invalidLocation, location: location)
+	if location.isEmpty() then return HttpRedirectStep.stop
+	let (address, namesAuthority) = try redirectAddressOf(chain.request.requestUrl, location: location) otherwise return HttpRedirectStep.refuse(HttpRedirectRefusal.invalidLocation, location: location)
+	let scheme = try httpUrlSchemeOf(address.scheme) otherwise return HttpRedirectStep.refuse(HttpRedirectRefusal.unsupportedScheme, location: location)
+	let target = try httpConnectTargetOf(address) otherwise return HttpRedirectStep.refuse(HttpRedirectRefusal.invalidLocation, location: location)
+	if target.host.isEmpty() then return HttpRedirectStep.refuse(HttpRedirectRefusal.invalidLocation, location: location)
+	if scheme == HttpUrlScheme.http and chain.request.requestUrl.scheme == HttpsScheme then return HttpRedirectStep.refuse(HttpRedirectRefusal.insecure, location: location)
+	if chain.followed >= limit as Count then return HttpRedirectStep.refuse(HttpRedirectRefusal.tooMany, location: location)
+	let dropsBody = kind == HttpRedirectKind.seeOther or (kind == HttpRedirectKind.movedOrFound and chain.request.httpMethod == HttpMethod.post)
+	var method = chain.request.httpMethod
+	if dropsBody and method != HttpMethod.head then method = HttpMethod.get
+	let leavesOrigin = not HttpOrigin.of(target).equals(chain.firstOrigin)
+	var headers = chain.request.requestHeaders.clone()
+	if leavesOrigin then removeFields(headers, names: HttpCredentialFields)
+	// A `Host` the caller set names the server of the URL before, which a Location that names an authority replaces.
+	if namesAuthority then _ = headers.remove(HttpFieldName.host.name())
+	if dropsBody then removeFields(headers, names: HttpContentFields)
+	var body = ""
+	if not dropsBody then body = chain.request.requestBody.clone()
+	let next = try HttpRequest.addressed(method, address: address, headers: headers, body: body) otherwise return HttpRedirectStep.refuse(HttpRedirectRefusal.invalidLocation, location: location)
+	return HttpRedirectStep.follow(next, leavesOrigin: leavesOrigin)
+end 'followStepOf'
+
+function removeFields(mutates headers HttpHeaders, names StringArray)
+	for name in names 'eachName'
+		_ = headers.remove(name)
+	end 'eachName'
+end 'removeFields'
+
+// redirectAddressOf is the URL that `location`, which is not empty, names from `base`, and whether it names an authority of
+// its own. A fragment it lacks is the base's (RFC 9110 §10.2.2).
+function redirectAddressOf(base url.URL, location String) returns (url.URL, bool) throws url.URLError
+	var reference = try redirectReferenceOf(location)
+	let parsed = try url.URL.parse(reference)
+	var namesAuthority = false
+	if let host = try parsed.authorityHost() 'named'
+		namesAuthority = not host.isEmpty()
+	end 'named'
+	if not reference.contains("#") 'inherits'
+		if let fragment = try base.fragment() 'held'
+			reference = "{reference}#{fragment}"
+		end 'held'
+	end 'inherits'
+	return (try url.URL.resolve(base, reference: reference), namesAuthority)
+end 'redirectAddressOf'
+
+// redirectReferenceOf is the reference a `Location` spells: each byte of its path and query that is a space or not ASCII
+// percent-encoded, and its fragment, which no request sends, as it came. A control byte is refused anywhere, and a space or
+// a byte that is not ASCII ahead of the path, so that no host is one that `URL.parse`'s trim or an encoding made.
+function redirectReferenceOf(location String) returns String throws url.URLError
+	let bytes = location.toByteArray()
+	let pathStart = referencePathStart(bytes)
+	var reference = ByteArray.create(0)
+	var inFragment = false
+	for (at, b) in bytes.enumerated() 'eachByte'
+		if b < Space or b == DeleteByte then throw url.URLError.invalidEncoding
+		if b == FragmentMark then inFragment = true
+		if inFragment or (b > Space and b < DeleteByte) 'asItIs'
+			reference.push(b)
+			continue 'eachByte'
+		end 'asItIs'
+		if at < pathStart then throw url.URLError.invalidHost
+		reference.append("%{b:02X}".toByteArray())
+	end 'eachByte'
+	return String.from(reference)
+end 'redirectReferenceOf'
+
+// referencePathStart is where a reference's path starts: after its scheme and its authority, where it has them (RFC 3986 §4.2).
+function referencePathStart(bytes ByteArray) returns Count
+	let count = bytes.count()
+	var at = 0 as Count
+	// A scheme's colon comes before the first '/', '?' or '#'.
+	for (i, b) in bytes.enumerated() 'scheme'
+		if urlsyntax.urlByteIsOneOf(b, bytes: urlsyntax.AuthorityEndBytes) then break 'scheme'
+		if b == Colon 'colon'
+			at = try i + 1 otherwise panic("referencePathStart: within the bytes")
+			break 'scheme'
+		end 'colon'
+	end 'scheme'
+	let second = try at + 1 otherwise panic("referencePathStart: within the bytes")
+	if (try bytes.get(at) otherwise return at) != Slash or (try bytes.get(second) otherwise return at) != Slash then return at
+	at = try second + 1 otherwise panic("referencePathStart: within the bytes")
+	while at < count 'authority'
+		if urlsyntax.urlByteIsOneOf(bytes.get(at), bytes: urlsyntax.AuthorityEndBytes) then return at
+		at = at + 1
+	end 'authority'
+	return at
+end 'referencePathStart'

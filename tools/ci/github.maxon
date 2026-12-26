@@ -30,8 +30,13 @@ type LiveHttp implements HttpSender
 		return LiveHttp{}
 	end 'make'
 
+	// A redirect is the answer: a `POST` that was followed would be sent again as a `GET`, whose success is not the `POST`'s.
 	function send(mutates self, request HttpRequest) returns HttpResponse throws HttpError
-		return try HttpClient.send(request)
+		#if bootstrap(true)
+			return try HttpClient.send(request)
+		#else
+			return try HttpClient.send(request, redirects: HttpRedirects.returned)
+		#endif
 	end 'send'
 end 'LiveHttp'
 
@@ -289,6 +294,9 @@ function isTransient(error HttpError) returns bool
 		timedOut gives true
 		invalidUrl or
 		unsupportedScheme or
+		#if bootstrap(false)
+			redirectRefused or
+		#endif
 		bodyTooLarge gives false
 		tlsFailed(cause) gives isTransientTls(cause)
 	end 'error'
@@ -335,6 +343,9 @@ function httpErrorText(error HttpError) returns String
 		unsupportedScheme gives "the URL's scheme is not supported"
 		timedOut gives "the request timed out"
 		bodyTooLarge gives "the answer is too large"
+		#if bootstrap(false)
+			redirectRefused(reason, _) gives "a redirect was not followed: {reason.name}"
+		#endif
 		tlsFailed(cause) gives "the TLS connection broke" if isTransientTls(cause) else "the TLS session was refused"
 	end 'error'
 end 'httpErrorText'

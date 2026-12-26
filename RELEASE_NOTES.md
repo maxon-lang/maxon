@@ -756,6 +756,18 @@ release's version as its heading when the release is cut.
   `bitsFromText` answers `malformed`, where 0.7.0 read each of them as a number.
   Fix: write a digit on each side of the point and after the `e`, with no `_` in the exponent: `0.5`, `5.0`, `1.0e10`.
 
+#### Streams
+
+- `StreamError` has a case `compressed(error)`, for compressed data that cannot be decompressed, and since it is thrown by
+  writes too, its `displayReason()` says `the stream timed out` and `the stream failed: <reason>` where it said `the read
+  timed out` and `the read failed: <reason>`. A `match` that names every case of a `StreamError` is `E2026`.
+  Fix: add a `compressed(error)` arm, or `compressed` to an arm that shares its action, and expect the new texts where a
+  program's output or a comparison holds the old ones.
+
+- `StreamReader` is a `ByteSource`, with a public `readSome(most)`, so a program's extension that declares a member of
+  that name on a `StreamReader` is `E3006`.
+  Fix: give the extension's member another name, or remove it and call the reader's `readSome`.
+
 #### Files
 
 - `writeNewFile` creates its path exclusively. If the path already exists, the call leaves it intact and reports
@@ -845,6 +857,15 @@ release's version as its heading when the release is cut.
 - `HttpClient` throws `HttpError.invalidResponse` for a head or a trailer section of more than 100 field lines, and for interim
   responses and a head of more than 64 KiB together.
   Fix: have the server send fewer or shorter headers.
+- `HttpClient` follows a redirect, a 301, 302, 303, 307 or 308 with a `Location`, where it returned the 3xx: `send`, `get`,
+  `post`, `put` and `delete` give the answer of the request that the redirect asks for, and throw
+  `HttpError.redirectRefused` for one that leads from `https` to `http`, one whose `Location` is no `http` or `https` URL,
+  and one past 10 redirects.
+  Fix: where the 3xx itself is wanted, make an `HttpRequest` and pass `redirects: HttpRedirects.returned` to
+  `HttpClient.send`.
+- `HttpError` has the case `redirectRefused(reason, location)`, and `StatusCode` the cases `seeOther`, `temporaryRedirect`
+  and `permanentRedirect`, so 303, 307 and 308 are no longer `other`.
+  Fix: add the cases to a `match` that names every one (E2026), and match those three statuses by name.
 - `HttpServer` answers 414 where a request line is longer than `ServerConfig.maxRequestLineBytes`, which was a 431, and 501 for a
   method of more than 34 bytes and for a transfer coding it does not know before a last `chunked`, which were each a 400.
   `parseRequestHead` refuses with the same statuses.
@@ -877,6 +898,9 @@ release's version as its heading when the release is cut.
 - A `TlsStream` whose write deadline has passed when its peer asks for new keys (a TLS 1.3 KeyUpdate) does not send the reply,
   and the read goes on: every later `send` throws `timedOut`, as in Go. 0.7.0 sent the reply where the connection had room.
   Fix: `setWriteDeadline(0)` once the sends that a deadline bounds are done.
+- `TcpClient.connect` and `TcpListener.bind` throw `resolveFailed` for an IPv6 literal that writes `::` after all eight of
+  its groups, as `1:2:3:4:5:6:7:8::`, which is no address. 0.7.0 read the eight groups and left the `::` out.
+  Fix: write the address without the `::`.
 
 #### Threads
 

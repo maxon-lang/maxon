@@ -97,6 +97,8 @@ type CAttributes implements Cloneable
 	var packed as MaybeFault
 	var aligned as MaybeFault
 	var alignment as MaybeCount
+	// ofBody is the alignment that cl gives the record too whose braces follow the attribute.
+	var ofBody as MaybeCount
 	// isByWord is whether the alignment comes from `_Alignas`, which no typedef and no function takes.
 	var isByWord as bool
 	var mode as MaybeFault
@@ -109,14 +111,15 @@ type CAttributes implements Cloneable
 	var fault as MaybeFault
 
 	static function none() returns CAttributes
-		return CAttributes{packed: Option.none, aligned: Option.none, alignment: Option.none, isByWord: false, mode: Option.none, width: Option.none, transparent: Option.none, otherCall: Option.none, convention: "", isInline: false, fault: Option.none}
+		return CAttributes{packed: Option.none, aligned: Option.none, alignment: Option.none, ofBody: Option.none, isByWord: false, mode: Option.none, width: Option.none, transparent: Option.none, otherCall: Option.none, convention: "", isInline: false, fault: Option.none}
 	end 'none'
 
 	// join takes up what another place says.
 	function join(mutates self, other CAttributes)
 		packed = eitherOf(packed, other: other.packed)
 		aligned = eitherOf(aligned, other: other.aligned)
-		if other.alignment.isSome() then self.raise(other.alignment.clone().unwrap())
+		alignment = higher(alignment, b: other.alignment)
+		ofBody = higher(ofBody, b: other.ofBody)
 		isByWord = isByWord or other.isByWord
 		if other.width.isSome() then width = other.width.clone()
 		mode = eitherOf(mode, other: other.mode)
@@ -128,11 +131,7 @@ type CAttributes implements Cloneable
 	end 'join'
 
 	function raise(mutates self, n Count)
-		let held = match alignment 'alignment'
-			some(before) gives before
-			none gives 0
-		end 'alignment'
-		alignment = Option.some(max(held, n))
+		alignment = higher(alignment, b: Option.some(n))
 	end 'raise'
 
 	function call(mutates self, word String, place Place)
@@ -144,12 +143,29 @@ type CAttributes implements Cloneable
 	// misplaced is why a declaration is not decided whose attributes stand where the compilers pass over what they say of a type, or
 	// none where they say nothing of one.
 	function misplaced() returns MaybeFault
-		var found = eitherOf(fault, other: otherCall)
-		found = eitherOf(found, other: ignoredFault("packed", at: packed))
-		found = eitherOf(found, other: ignoredFault("aligned", at: aligned))
-		found = eitherOf(found, other: ignoredFault("mode", at: mode))
+		let found = eitherOf(eitherOf(fault, other: otherCall), other: self.placedFault(passedOverText))
 		return eitherOf(found, other: ignoredFault("transparent_union", at: transparent))
 	end 'misplaced'
+
+	// placedFault says of the first word that changes a layout or a type what is wrong with its place, or is none where there is none.
+	function placedFault(why String) returns MaybeFault
+		var found = wordFault("packed", at: packed, why: why)
+		found = eitherOf(found, other: wordFault("aligned", at: aligned, why: why))
+		return eitherOf(found, other: wordFault("mode", at: mode, why: why))
+	end 'placedFault'
+
+	// unplaced is the attributes without the words that change a layout or a type.
+	function unplaced() returns CAttributes
+		var rest = self.clone()
+		rest.packed = Option.none
+		rest.aligned = Option.none
+		rest.alignment = Option.none
+		rest.ofBody = Option.none
+		rest.isByWord = false
+		rest.mode = Option.none
+		rest.width = Option.none
+		return rest
+	end 'unplaced'
 
 	// transparentFault is why a union is not decided that the attribute is on.
 	function transparentFault() returns MaybeFault
@@ -159,6 +175,44 @@ type CAttributes implements Cloneable
 		end 'transparent'
 	end 'transparentFault'
 end 'CAttributes'
+
+// CPlacedAttributes are the attributes that stand at one place, by what the target's compilers give them to.
+type CPlacedAttributes
+	var declared as CAttributes
+	// tagged are those of the record or the enum beside them.
+	var tagged as CAttributes
+
+	static function none() returns CPlacedAttributes
+		return CPlacedAttributes{declared: CAttributes.none(), tagged: CAttributes.none()}
+	end 'none'
+
+	// take adds one attribute, read at place.
+	function take(mutates self, read CAttributes, place CAttributePlace, spelling CAttributeSpelling, cTarget CTarget)
+		let owner = attributeOwner(place, spelling: spelling, cTarget: cTarget)
+		var given = read.clone()
+		if spelling == CAttributeSpelling.declspec and countsAlone(place, spelling: spelling, cTarget: cTarget) then given.ofBody = read.alignment.clone()
+		let why = match owner 'owner'
+			declared or
+			tagged gives Option.none as MaybeFault
+			passedOver gives read.placedFault(passedOverText)
+			pointed or
+			refused gives read.placedFault(unsharedText)
+		end 'owner'
+		if why.isSome() 'unowned'
+			given = read.unplaced()
+			given.fault = eitherOf(given.fault, other: why)
+		end 'unowned'
+		if not place.isBesideTag() 'elsewhere'
+			declared.join(given)
+			return
+		end 'elsewhere'
+		if owner == CAttributeOwner.declared 'declared'
+			declared.join(given)
+			given = read.unplaced()
+		end 'declared'
+		tagged.join(given)
+	end 'take'
+end 'CPlacedAttributes'
 
 function faultAt(consumes why String, place Place) returns MaybeFault
 	return Option.some(CFault.make(why, place: place))
@@ -177,12 +231,27 @@ function eitherOf(first MaybeFault, other MaybeFault) returns MaybeFault
 	return first.clone() if first.isSome() else other.clone()
 end 'eitherOf'
 
+// passedOverText and unsharedText are what is said of an attribute by its place, after its name.
+let passedOverText = "where the compilers pass over it"
+
+let unsharedText = "where the compilers refuse it or do not all give it to the same"
+
 function ignoredFault(name String, at MaybeFault) returns MaybeFault
+	return wordFault(name, at: at, why: passedOverText)
+end 'ignoredFault'
+
+function wordFault(name String, at MaybeFault, why String) returns MaybeFault
 	return match at 'attribute'
-		some(held) gives faultAt("has '{name}' where the compilers pass over it", place: held.place)
+		some(held) gives faultAt("has '{name}' {why}", place: held.place)
 		none gives Option.none
 	end 'attribute'
-end 'ignoredFault'
+end 'wordFault'
+
+// higher is the greater of two alignments, either of which may be none.
+function higher(a MaybeCount, b MaybeCount) returns MaybeCount
+	if not a.isSome() then return b.clone()
+	return Option.some(max(a.clone().unwrap(), b.clone().unwrap())) if b.isSome() else a.clone()
+end 'higher'
 
 // modeWidth is the width that `mode(name)` gives an integer, or none for a mode that is no integer's or that Maxon has no type for.
 function modeWidth(name String) returns MaybeWord

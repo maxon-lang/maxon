@@ -311,6 +311,7 @@ function describeStream(e StreamError) returns String
 		failed(reason) gives "failed: {reason}"
 		secure gives "secure"
 		outputHeld(reason) gives "outputHeld: {reason}"
+		compressed gives "compressed"
 	end 'kind'
 end 'describeStream'
 

@@ -2,7 +2,8 @@ extension CParser
 	// readEnum reads from `enum` to the end of its type.
 	function readEnum(mutates self, mutates read CSpecifiers, isMember bool) returns CTypeId throws Stop
 		let head = try self.readTagHead()
-		var effects = head.effects.clone()
+		read.effects.join(head.effects.declared)
+		var effects = head.effects.tagged.clone()
 		let written = try self.readEnumType(isMember)
 		let isDefined = self.kind() == CTokenKind.leftBrace
 		if not head.tagAt.isSome() and not isDefined then try self.refuse("an enum has its tag or its values")
@@ -11,8 +12,11 @@ extension CParser
 		if isDefined 'values'
 			if types.enumAt(id).enumerators.count() > 0 then throw Stop.at(head.place, why: "{types.enumText(id)} is defined twice")
 			read.madeEnum = Option.some(id)
-			let values = try self.readEnumerators(id)
-			effects.join(try self.readAttributes())
+			read.effects.fault = eitherOf(read.effects.fault, other: read.beforeBraces)
+			let values = try self.readEnumerators(id, written: Option.some(types.enumAt(id).integer) if types.enumAt(id).isDefined else written.clone())
+			let after = try self.readAttributes(CAttributePlace.afterBraces)
+			takeBeside(read, after: after)
+			effects.join(after.tagged)
 			self.finishEnum(id, values: values, written: written, effects: effects, place: head.place)
 		end 'values' else 'named'
 			read.isNamedTag = true
@@ -53,12 +57,12 @@ extension CParser
 		table.setItemAt(types.enums, at: id as Count, value: held)
 	end 'blameEnum'
 
-	// readEnumerators reads the values between the braces. Each is an `int` for the next where it fits one.
-	function readEnumerators(mutates self, id CEnumId) returns CEnumValues throws Stop
+	// readEnumerators reads the values between the braces, of an enum that is written with a type or not.
+	function readEnumerators(mutates self, id CEnumId, written Option with CInteger) returns CEnumValues throws Stop
 		var values = CEnumValues.none()
 		let opened = cursor
 		self.step()
-		var next = ast.I128.zero()
+		var next = CNumber.of(0, integer: CInteger.signedInt)
 		while self.kind() != CTokenKind.rightBrace 'values'
 			if self.kind() == CTokenKind.end then throw Stop.at(self.place(), why: "the end of the headers inside {types.enumText(id)}, whose '\{' is on line {self.lineOf(opened)}")
 			if self.kind() != CTokenKind.name or self.word() != CWord.other then try self.refuse("an enum has a value")
@@ -67,11 +71,11 @@ extension CParser
 			let place = self.place()
 			if scope == 0 then try self.checkFree(at, meaning: self.meaningOf(at), isKept: false)
 			self.step()
-			values.fault = eitherOf(values.fault, other: (try self.readAttributes()).misplaced())
+			values.fault = eitherOf(values.fault, other: (try self.readDeclaredAttributes(CAttributePlace.afterDeclarator)).misplaced())
 			var unsure = Option.none as Option with CUndecidedId
 			if self.takes(CTokenKind.equal) 'written'
 				match try self.constant("'{name}'") 'value'
-					known(number) then next = number.value.clone()
+					known(number) then next = number.clone()
 					unsure(why) then unsure = Option.some(why)
 				end 'value'
 			end 'written'
@@ -80,11 +84,14 @@ extension CParser
 				if not values.fault.isSome() then values.fault = faultAt("has a value, and {self.reasonText(unsure.clone().unwrap())}", place: place)
 				self.declareEnumerator(at, meaning: CMeaning.unsure(unsure.clone().unwrap()))
 			end 'unsure' else 'known'
-				self.declareEnumerator(at, meaning: CMeaning.enumerator(CNumber.exact(next.clone(), integer: self.enumeratorType(next))))
-				values.enumerators.push(CEnumerator.make(name, value: next.clone(), place: place))
+				next.integer = self.enumeratorType(next, written: written)
+				self.declareEnumerator(at, meaning: CMeaning.enumerator(CNumber.converted(next.value, integer: next.integer, cTarget: unit.cTarget)))
+				values.enumerators.push(CEnumerator.make(name, value: next.value.clone(), place: place))
 				values.names.push(at)
+				next.value = next.value.add(ast.I128.one())
+				let isAsked = self.kind() == CTokenKind.comma and self.after() == CTokenKind.name and self.kindAt(target.sum(cursor, b: 2)) != CTokenKind.equal
+				if isAsked and not written.isSome() and self.isPastLong(next) then values.fault = self.pastLongFault(table.successor(cursor))
 			end 'known'
-			next = next.add(ast.I128.one())
 			if not self.takes(CTokenKind.comma) then break 'values'
 		end 'values'
 		if values.names.isEmpty() and not values.fault.isSome() then try self.refuse("an enum has a value")
@@ -96,15 +103,27 @@ extension CParser
 		self.declare(self.spellingAt(at), meaning: meaning)
 	end 'declareEnumerator'
 
-	// enumeratorType is the type of a value inside its enum: an int where it fits one.
-	function enumeratorType(value ast.I128) returns CInteger
-		if CInteger.signedInt.holds(value, cTarget: unit.cTarget) then return CInteger.signedInt
-		if CInteger.unsignedInt.holds(value, cTarget: unit.cTarget) then return CInteger.unsignedInt
-		return CInteger.signedLong if CInteger.signedLong.holds(value, cTarget: unit.cTarget) else CInteger.unsignedLongLong
+	// enumeratorType is the type that a value has inside its enum, promoted: that which the enum is written with, an int where the value
+	// fits one, or else that of its expression or of the value before it, where a `long` follows an `int` past its greatest.
+	function enumeratorType(number CNumber, written Option with CInteger) returns CInteger
+		if written.isSome() then return written.clone().unwrap().promoted()
+		if unit.cTarget.isCl() or CInteger.signedInt.holds(number.value, cTarget: unit.cTarget) then return CInteger.signedInt
+		if number.integer.holds(number.value, cTarget: unit.cTarget) then return number.integer
+		return CInteger.signedLong if number.integer.isSigned(unit.cTarget) else CInteger.unsignedLong
 	end 'enumeratorType'
 
-	// finishEnum gives an enum the integer that the target's compiler makes it. Where a value fits no int, cl cuts it off, and to gcc
-	// and clang the names have the enum's own type from its end on, so no other constant is made of them.
+	// isPastLong is whether a value is one past the greatest of a type that no wider one of C follows.
+	function isPastLong(next CNumber) returns bool
+		return not unit.cTarget.isCl() and next.integer.bits(unit.cTarget) == 64 and not next.integer.holds(next.value, cTarget: unit.cTarget)
+	end 'isPastLong'
+
+	function pastLongFault(mutates self, at Count) returns MaybeFault
+		return faultAt("has a value, and '{self.textAt(at)}' is one past the greatest of the type before it, which gcc and clang do not type alike", place: self.placeAt(at))
+	end 'pastLongFault'
+
+	// finishEnum gives an enum the integer that the target's compiler makes it. Where a value of an enum with no written type fits no
+	// int, cl cuts it off, and to gcc and clang the names have the enum's own type from its end on, or, to an older gcc, that of each
+	// value, so no other constant is made of them.
 	function finishEnum(mutates self, id CEnumId, values CEnumValues, written Option with CInteger, effects CAttributes, place Place)
 		var held = types.enumAt(id).clone()
 		let isWritten = written.isSome() or held.isDefined
@@ -128,7 +147,7 @@ extension CParser
 		let integer = Option.some(before) if isWritten else self.integerFor(least, most: most, isPacked: isPacked)
 		let holds = integer.isSome() and integer.clone().unwrap().holds(least, cTarget: unit.cTarget) and integer.clone().unwrap().holds(most, cTarget: unit.cTarget)
 		if not holds then fault = eitherOf(fault, other: faultAt("has values that no type of C holds, or not the one that it is written with", place: place))
-		if fault.isSome() or not fits then self.unsureNames(values, text: types.enumText(id), place: place)
+		if fault.isSome() or (not fits and not isWritten) then self.unsureNames(values, text: types.enumText(id), place: place)
 		if fault.isSome() 'undecided'
 			self.blameEnum(id, fault: fault.clone().unwrap())
 			return

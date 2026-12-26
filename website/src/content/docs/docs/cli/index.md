@@ -538,6 +538,12 @@ systems made from it `--include=/usr/include/x86_64-linux-gnu --include=/usr/inc
 systems `--include=/usr/include`, and on Windows the UCRT with the `include` directory of MSVC's tools. Two different C libraries, and
 one for another processor, are refused.
 
+On Linux a library may be built by gcc or by clang and no header says by which: what the two lay out or type differently, as an
+`aligned` after the `*` of a member, is not decided. A function that the headers declare more than once, itself or as two
+functions with one symbol, is what its declarations say together, and is not decided where they contradict each other. A macro
+that a header defines a second time with another text has the later one, as the compilers take it with a warning. Two such
+definitions are refused: one of a macro that cl defines itself, and one in a standard header that Maxon brings.
+
 The line that starts `headers read as` names the compiler, the target, the defines and the C library that the answers rest on.
 A header the reader cannot read to its end is refused with its place and message, and nothing is compared.
 

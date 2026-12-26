@@ -1,9 +1,18 @@
 // CModifier is one step of a declarator from its name outward: `*f[2]` is an array of pointers.
 union CModifier
-	pointer(qualifiers CQualifiers, isShort bool)
+	pointer(qualifiers CQualifiers, kind CPointerKind)
 	array(length CArrayLength, qualifiers CQualifiers)
 	function(list CParameterList)
 end 'CModifier'
+
+// CPointerKind is what a declarator's `*` or `^` makes.
+enum CPointerKind
+	plain
+	// short is a pointer of 4 bytes, `* __ptr32`.
+	short
+	// block is clang's `^`, a function together with what it holds.
+	block
+end 'CPointerKind'
 
 typealias CModifiers = Array with CModifier
 
@@ -82,7 +91,7 @@ extension CParser
 		try self.deepen()
 		while true 'pointers'
 			if self.takesAttribute() 'attribute'
-				read.effects.join(try self.readAttribute())
+				read.effects.join(try self.readDeclaredAttributes(CAttributePlace.inDeclarator))
 				continue 'pointers'
 			end 'attribute'
 			let word = self.word()
@@ -92,10 +101,11 @@ extension CParser
 				self.step()
 				continue 'pointers'
 			end 'word'
-			if self.kind() == CTokenKind.caret then throw Stop.at(self.place(), why: "a block, which is no pointer to a function")
-			if self.kind() != CTokenKind.star then break 'pointers'
+			let isBlock = self.kind() == CTokenKind.caret
+			if isBlock and not isClangAlone(unit.cTarget) then throw Stop.at(self.place(), why: "a block, which is no pointer to a function")
+			if self.kind() != CTokenKind.star and not isBlock then break 'pointers'
 			self.step()
-			pointers.push(try self.readPointer(read))
+			pointers.push(try self.readPointer(read, isBlock: isBlock))
 		end 'pointers'
 		try self.readDirect(read, naming: naming)
 		while not pointers.isEmpty() 'reversed'
@@ -105,23 +115,23 @@ extension CParser
 		return read
 	end 'readDeclarator'
 
-	// readPointer reads the qualifiers after a `*`.
-	function readPointer(mutates self, mutates read CDeclarator) returns CModifier throws Stop
+	// readPointer reads the qualifiers after a `*` or a `^`.
+	function readPointer(mutates self, mutates read CDeclarator, isBlock bool) returns CModifier throws Stop
 		var qualifiers = CQualifiers.none()
-		var isShort = false
+		var kind = CPointerKind.block if isBlock else CPointerKind.plain
 		while true 'words'
 			let word = self.word()
 			if self.takeQualifier(word, qualifiers: qualifiers) then continue 'words'
-			if word == CWord.attributeWord 'attribute'
-				read.effects.join(try self.readAttribute())
+			if self.takesAttribute() 'attribute'
+				read.effects.join(try self.readDeclaredAttributes(CAttributePlace.inDeclarator))
 				continue 'words'
 			end 'attribute'
 			if word == CWord.atomicWord then blame(read.effects.fault, why: "has an _Atomic pointer", place: self.place())
-			if word == CWord.shortPointerWord then isShort = true
+			if word == CWord.shortPointerWord then kind = CPointerKind.short
 			if word != CWord.atomicWord and word != CWord.shortPointerWord and word != CWord.ignoredWord then break 'words'
 			self.step()
 		end 'words'
-		return CModifier.pointer(qualifiers, isShort: isShort)
+		return CModifier.pointer(qualifiers, kind: kind)
 	end 'readPointer'
 
 	// readDirect reads a name or a declarator in parentheses, and the arrays and lists of parameters after it.
@@ -131,7 +141,7 @@ extension CParser
 			read.place = self.place()
 			self.step()
 			if self.kind() == CTokenKind.name and self.word() == CWord.other and not self.hasMeaning(table.predecessor(cursor)) then throw Stop.at(read.place, why: self.unknownText(table.predecessor(cursor)))
-			read.effects.join(try self.readBracketAttributes())
+			read.effects.join(try self.readBracketAttributes(CAttributePlace.afterName))
 		end 'name' else if self.kind() == CTokenKind.leftParen and not self.opensParameters(naming) 'group'
 			self.step()
 			let inner = try self.readDeclarator(naming)
@@ -154,14 +164,14 @@ extension CParser
 			end 'function' else 'end'
 				return
 			end 'end'
-			read.effects.join(try self.readBracketAttributes())
+			read.effects.join(try self.readBracketAttributes(CAttributePlace.afterSuffix))
 		end 'suffixes'
 	end 'readDirect'
 
 	// readBracketAttributes reads the `[[...]]` after a name or a suffix, which belongs to what is declared.
-	function readBracketAttributes(mutates self) returns CAttributes throws Stop
+	function readBracketAttributes(mutates self, place CAttributePlace) returns CAttributes throws Stop
 		if self.kind() != CTokenKind.leftBracket then return CAttributes.none()
-		return try self.readAttributes()
+		return try self.readDeclaredAttributes(place)
 	end 'readBracketAttributes'
 
 	// opensParameters is whether a `(` with no name before it starts the parameters of a function with no name: `int (void)`, but not
@@ -271,16 +281,22 @@ extension CParser
 		let read = whole.read.clone()
 		let declarator = whole.declarator.clone()
 		var effects = whole.effects.clone()
-		effects.join(try self.readAttributes())
-		let written = try self.applied(declarator, base: read.typeId, effects: effects)
+		effects.join(try self.readDeclaredAttributes(CAttributePlace.afterDeclarator))
 		let isNamed = declarator.nameAt.isSome()
+		let name = self.textAt(declarator.nameAt.clone().unwrap()) if isNamed else ""
+		var written = try self.applied(declarator, base: read.typeId, effects: effects)
+		if effects.mode.isSome() and effects.width.isSome() 'moded'
+			written = try self.moded(written, effects: effects, name: types.textOf(written), place: declarator.place)
+			effects.mode = Option.none
+			let why = types.undecidedOf(written)
+			if why.isSome() then blame(list.fault, why: types.undecidedAt(why.clone().unwrap()).why.clone(), place: declarator.place)
+		end 'moded'
 		if self.isVoid(written) 'void'
 			let isAlone = list.parameters.isEmpty() and self.kind() == CTokenKind.rightParen and not isNamed
 			if not isAlone then throw Stop.at(read.place, why: "a parameter of type void")
 			return
 		end 'void'
 		let passed = try self.passedAs(written)
-		let name = self.textAt(declarator.nameAt.clone().unwrap()) if isNamed else ""
 		if isNamed then self.declare(self.spellingAt(declarator.nameAt.clone().unwrap()), meaning: CMeaning.object)
 		list.fault = eitherOf(list.fault, other: self.passedFault(effects, declarator: declarator))
 		if read.madeRecord.isSome() or read.madeEnum.isSome() then list.fault = eitherOf(list.fault, other: faultAt("defines {types.textOf(read.typeId)} among its parameters", place: read.place))
@@ -409,7 +425,7 @@ extension CParser
 			at = table.predecessor(at)
 			let modifier = table.itemAt(declarator.modifiers, at: at).clone()
 			match consumes modifier 'modifier'
-				pointer(qualifiers, isShort) then typeId = try self.pointerTo(typeId, qualifiers: qualifiers, isShort: isShort, place: declarator.place)
+				pointer(qualifiers, kind) then typeId = try self.pointerTo(typeId, qualifiers: qualifiers, kind: kind, place: declarator.place)
 				array(length, _) then typeId = try self.arrayOf(typeId, length: length, place: declarator.place)
 				function(list) then typeId = try self.functionOf(typeId, list: list, effects: effects, place: declarator.place)
 			end 'modifier'
@@ -417,10 +433,18 @@ extension CParser
 		return typeId
 	end 'applied'
 
-	function pointerTo(mutates self, to CTypeId, qualifiers CQualifiers, isShort bool, place Place) returns CTypeId throws Stop
-		if isShort then return try self.noMaxonType("{types.textOf(to)} *__ptr32", place: place)
-		return try self.addType(CTypeForm.pointer(to), qualifiers: qualifiers, depth: self.depthBehind(to))
+	function pointerTo(mutates self, to CTypeId, qualifiers CQualifiers, kind CPointerKind, place Place) returns CTypeId throws Stop
+		return match kind 'kind'
+			plain gives try self.addType(CTypeForm.pointer(to), qualifiers: qualifiers, depth: self.depthBehind(to))
+			short gives try self.noMaxonType("{types.textOf(to)} *__ptr32", place: place)
+			block gives try self.blockOf(to, place: place)
+		end 'kind'
 	end 'pointerTo'
+
+	function blockOf(mutates self, called CTypeId, place Place) returns CTypeId throws Stop
+		if not self.isFunction(called) then throw Stop.at(place, why: "a block of what is no function")
+		return try self.undecidedType(CUndecidedKind.contents, subject: "a block", why: "is no pointer to a function", place: place)
+	end 'blockOf'
 
 	// depthBehind is the depth of a pointer to a type. A record starts again at 0, since what looks into a type stops at one.
 	function depthBehind(to CTypeId) returns Count
@@ -482,7 +506,7 @@ extension CParser
 		let id = try table.predecessor(types.signatures.count()) as CSignatureId otherwise panic("cheader: more functions than tokens")
 		let typeId = try self.addType(CTypeForm.function(id), qualifiers: CQualifiers.none(), depth: table.successor(depth))
 		var fault = eitherOf(effects.otherCall, other: list.fault)
-		if not list.hasPrototype then fault = eitherOf(fault, other: faultAt("does not say what parameters it takes", place: list.place))
+		if not list.hasPrototype then fault = eitherOf(fault, other: faultAt(noPrototype, place: list.place))
 		if list.isVariadic then fault = eitherOf(fault, other: faultAt("takes a variable number of arguments, which no declaration can", place: list.place))
 		fault = eitherOf(fault, other: self.alignmentFault(result, place: place))
 		if not fault.isSome() then return typeId

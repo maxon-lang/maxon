@@ -198,8 +198,8 @@
   no label, `end` or `else`; maxon has no such form, and its `then` belongs to match arms alone. The statement is a simple
   one, never a declaration or a block, and a single-line if is no arm's action (`E2049`, as a block if is).
 - **The standard library's modules sit in group directories.** maxon's `stdlib/` is flat, with its modules named by the
-  directory a file is in; here `stdlib/` holds `core`, `_helpers`, `math`, `services` and `testing` and five group directories (`crypto`,
-  `net`, `text`, `collections`, `system`, see "Modules" in COMPILER.md) that hold the other modules, and neither the root nor a group
+  directory a file is in; here `stdlib/` holds `core`, `_helpers`, `math`, `services` and `testing` and six group directories (`compress`,
+  `crypto`, `net`, `text`, `collections`, `system`, see "Modules" in COMPILER.md) that hold the other modules, and neither the root nor a group
   directory holds a file (`E3928`). A group is a namespace for naming and never a parent for visibility: an `export` of a
   library module reaches the whole library. A library module is named by the last name of its path or by its whole path
   (`chacha`, `crypto.chacha`), and a last name that two modules have is `E3970` where it is written. maxon has no group
@@ -1917,6 +1917,9 @@
   satisfies `mutable self` as maxon's rules allow and these do not. So each reader is declared beside its source
   (`ChildOutputReader` in `system/subprocess`, `FileStreamReader` in `system/file`, `TcpStreamReader` in `net/net`,
   `TlsStreamReader` in `net/tls`; the last two are the library's alone), and a `ByteSource`'s `readSome` takes `mutates self`.
+  This compiler's own, beyond maxon's: `StreamReader` is a `ByteSource` itself, `ByteSink` and `ByteStore` (which
+  `FileWriter` and `FileSource` implement) with `BytesSource` and `BytesSink` in memory, and `StreamError.compressed`, whose
+  `CompressionError` is a module of its own, `compresserror` (`stdlib/compress/compresserror`), below the stream module.
 - `Console.stdoutWantsColor()` asks maxon's three questions on Linux too (standard output a character device by `fstat`'s
   `S_IFCHR`, `NO_COLOR` unset, `TERM` not `dumb`), where maxon's runtime answers false there: its Linux lanes have the
   terminal test but not yet the environment, which a libc-less image reaches only through what its entry stub captured

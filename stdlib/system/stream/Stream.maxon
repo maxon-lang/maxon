@@ -1,7 +1,8 @@
 // maxon's stdlib/Stream.maxon and helpers/stream/streamBytes.maxon, written here until they convert: they name the sources
 // of the network, TLS, files and child processes, a reader of which is declared beside its source here (TlsStreamReader in
 // the tls module), and they spell constants and arithmetic by maxon's rules (docs/DIFFERENCES.md, "Where it differs from Maxon"). A
-// TLS failure is StreamError.secure, whose TlsError is the tlserror module's, and the output of a child process that a process
+// TLS failure is StreamError.secure, whose TlsError is the tlserror module's, a fault of compressed data is
+// StreamError.compressed, whose CompressionError is the compresserror module's, and the output of a child process that a process
 // other than it held at its exit is StreamError.outputHeld, whose wording the subprocess module gives. The names, the behaviour and
 // the messages are maxon's.
 
@@ -25,14 +26,17 @@ public union StreamError implements Error
 	failed(reason String)
 	secure(error tlserror.TlsError)
 	outputHeld(reason String)
+	/// The stream is compressed, and its data could not be decompressed.
+	compressed(error compresserror.CompressionError)
 
 	public function displayReason() returns String
 		return match self 'e'
-			timedOut gives "the read timed out"
+			timedOut gives "the stream timed out"
 			closed gives "the stream was closed"
-			failed(reason) gives "the read failed: {reason}"
+			failed(reason) gives "the stream failed: {reason}"
 			secure(error) gives "the secure channel failed: {error.name}"
 			outputHeld(reason) gives reason.clone()
+			compressed(error) gives error.displayReason()
 		end 'e'
 	end 'displayReason'
 end 'StreamError'
@@ -59,7 +63,7 @@ public interface ByteSource
 	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
 end 'ByteSource'
 
-public type StreamReader uses Source where Source implements ByteSource
+public type StreamReader uses Source implements ByteSource where Source implements ByteSource
 	public var source as Source
 	var backlog as ByteBacklog
 	var atEnd as bool
@@ -73,6 +77,14 @@ public type StreamReader uses Source where Source implements ByteSource
 	public function unreadBytes() returns BytePos
 		return self.backlog.unread()
 	end 'unreadBytes'
+
+	/// Up to `most` bytes: of those read from the source and not yet handed out, and where there are none, what the source
+	/// gives; empty only at the end of the stream.
+	public function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		if self.unreadBytes() > 0 then return self.backlog.takeAtMost(most as BytePos)
+		if self.atEnd then return ByteArray.create(0)
+		return try self.readSource(most)
+	end 'readSome'
 
 	/// The next line without its LF or a CR before it, however long it is.
 	public function readLine(mutates self) returns LineOrEnd throws StreamError
@@ -156,13 +168,15 @@ public type StreamReader uses Source where Source implements ByteSource
 
 	function fill(mutates self) throws StreamError
 		if self.atEnd then return
-		let arrived = try self.source.readSome(StreamChunkBytes)
-		if arrived.isEmpty() 'sourceEnded'
-			self.atEnd = true
-			return
-		end 'sourceEnded'
-		self.backlog.append(arrived)
+		let arrived = try self.readSource(StreamChunkBytes)
+		if not arrived.isEmpty() then self.backlog.append(arrived)
 	end 'fill'
+
+	function readSource(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		let arrived = try self.source.readSome(most)
+		if arrived.isEmpty() then self.atEnd = true
+		return arrived
+	end 'readSource'
 end 'StreamReader'
 
 function streamTextBefore(length BytePos, cap LineCap) returns UntilRead

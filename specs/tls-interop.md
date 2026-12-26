@@ -116,7 +116,8 @@ function readFault(error StreamError) returns String
 		failed(reason) gives "failed({reason})"
 		timedOut or
 		closed or
-		outputHeld gives error.name
+		outputHeld or
+		compressed gives error.name
 	end 'error'
 end 'readFault'
 
@@ -445,7 +446,8 @@ function readFault(error StreamError) returns String
 		failed(reason) gives "failed({reason})"
 		timedOut or
 		closed or
-		outputHeld gives error.name
+		outputHeld or
+		compressed gives error.name
 	end 'error'
 end 'readFault'
 
@@ -787,7 +789,8 @@ function readFault(error StreamError) returns String
 		failed(reason) gives "failed({reason})"
 		timedOut or
 		closed or
-		outputHeld gives error.name
+		outputHeld or
+		compressed gives error.name
 	end 'error'
 end 'readFault'
 
@@ -1122,7 +1125,8 @@ function readFault(error StreamError) returns String
 		failed(reason) gives "failed({reason})"
 		timedOut or
 		closed or
-		outputHeld gives error.name
+		outputHeld or
+		compressed gives error.name
 	end 'error'
 end 'readFault'
 
@@ -1457,7 +1461,8 @@ function readFault(error StreamError) returns String
 		failed(reason) gives "failed({reason})"
 		timedOut or
 		closed or
-		outputHeld gives error.name
+		outputHeld or
+		compressed gives error.name
 	end 'error'
 end 'readFault'
 
@@ -1774,7 +1779,8 @@ function readFault(error StreamError) returns String
 		failed(reason) gives "failed({reason})"
 		timedOut or
 		closed or
-		outputHeld gives error.name
+		outputHeld or
+		compressed gives error.name
 	end 'error'
 end 'readFault'
 
@@ -2104,7 +2110,8 @@ function readFault(error StreamError) returns String
 		failed(reason) gives "failed({reason})"
 		timedOut or
 		closed or
-		outputHeld gives error.name
+		outputHeld or
+		compressed gives error.name
 	end 'error'
 end 'readFault'
 
@@ -2425,6 +2432,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or

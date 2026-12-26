@@ -2028,7 +2028,8 @@ end 'FileStamp'
 
 ### FileWriter
 
-A file open for writing, linear as an open file is: `close()` and the `writeAll` functions consume it.
+A file open for writing, linear as an open file is: `close()`, `abandon()` and the `writeAll` functions consume
+it. It is a [`ByteSink`](#bytesink).
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -2036,6 +2037,8 @@ A file open for writing, linear as an open file is: `close()` and the `writeAll`
 | `FileWriter.openNew(path FilePath, mode FilePermission = FilePermission.normal)` | `FileWriter` | `FileWriteError` | Create a file exclusively with the requested mode. An existing file gives `alreadyExists` and stays intact. |
 | `FileWriter.openAppend(path FilePath)` | `FileWriter` | `FileWriteError` | Open the file to append, made where it is not there: every write goes at its end, whatever else writes the file, as Go's `os.OpenFile(path, O_WRONLY\|O_CREATE\|O_APPEND, 0666)` opens it. |
 | `write(mutates self, content ByteArray)` | — | `FileWriteError` | Write the bytes. |
+| `writeBytes(mutates self, content ArrayView with Byte)` | — | `StreamError` | Write the bytes, an array or a slice of one, as `ByteSink` does; a failure is `StreamError.failed`, its reason naming the cause. |
+| `abandon(destructs self)` | — | — | Close the file, ignoring a close that fails. The file stays on the disk with what was written to it, which is part of a file where the writing stopped part way. |
 | `writeAll(destructs self, content ByteArray)` | — | `FileWriteError` | Write the bytes and close the file, which is closed where the write fails too. |
 | `writeAllText(destructs self, content String)` | — | `FileWriteError` | Write the text and close the file, as `writeAll` does. |
 | `sync(mutates self)` | — | `FileWriteError` | Force the file's data to its device, as Go's `File.Sync` does; throws `failed` where the system refuses or fails it. |
@@ -2387,6 +2390,10 @@ Given `one\r\ntwo\nthree` on stdin, it prints `[one]`, `[two]`, `[three]`, `3 li
 source's own operations (`send` on a `TcpClient`, `close()` on a `FileSource`), and the bytes read from it but
 not yet handed out.
 
+Three interfaces say how bytes move: [`ByteSource`](#bytesource) reads them in order, [`ByteSink`](#bytesink)
+writes them in order, and [`ByteStore`](#bytestore) reads them at any offset. [`BytesSource`](#bytessource) and
+[`BytesSink`](#bytessink) are those of bytes held in memory.
+
 ### ByteSource
 
 ```maxon
@@ -2400,11 +2407,86 @@ end 'StreamReader'
 ```
 
 A source's `readSome` answers between one and `most` bytes, parking the calling green thread until one
-arrives, and an empty array only at the end of the stream.
+arrives, and an empty array only at the end of the stream. A `StreamReader` is itself a `ByteSource`, so a
+reader reads from another reader and code bound to `ByteSource` takes one.
 
 | Requirement | Returns | Throws | Description |
 |-------------|---------|--------|-------------|
 | `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes, parking until one arrives; empty only at the end of the stream. |
+
+### ByteSink
+
+```maxon
+interface ByteSink
+	function writeBytes(mutates self, content ArrayView with Byte) throws StreamError
+	function abandon(destructs self)
+end 'ByteSink'
+```
+
+A sink takes bytes in order. `abandon` is a destructor, so a sink is linear: whoever holds one ends it, by
+`abandon` or by a destructor of its own type that completes it, and code bound to `ByteSink` that leaves one
+unended is `E3919`. [`FileWriter`](#filewriter) and [`BytesSink`](#bytessink) are sinks.
+
+| Requirement | Returns | Throws | Description |
+|-------------|---------|--------|-------------|
+| `writeBytes(mutates self, content ArrayView with Byte)` | — | `StreamError` | Write the whole of `content` after what was written before, parking until the sink has taken it. An array is given as a whole view, and a slice writes just that slice. |
+| `abandon(destructs self)` | — | — | End the sink without completing it. |
+
+### ByteStore
+
+```maxon
+interface ByteStore
+	function size() returns FileSize throws StreamError
+	function readAt(mutates self, offset Count, most ReadCapacity) returns ByteArray throws StreamError
+end 'ByteStore'
+```
+
+A store is read at any offset. [`FileSource`](#filesource) and [`BytesSource`](#bytessource) are stores.
+
+| Requirement | Returns | Throws | Description |
+|-------------|---------|--------|-------------|
+| `size()` | `FileSize` | `StreamError` | How many bytes the store holds. |
+| `readAt(mutates self, offset Count, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes from `offset`, which may be fewer than the store holds there; empty only where `offset` is at or past the end. |
+
+### BytesSource
+
+Bytes held in memory, as a `ByteSource` and a `ByteStore`. No read of them fails; `readSome`, `size` and
+`readAt` are declared `throws StreamError` as the interfaces are, so a call is written with `try`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `BytesSource.over(content ByteArray)` | `BytesSource` | — | A source and store of `content`, which `readSome` reads from its first byte. |
+| `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | The next `most` bytes, fewer only where the content ends; empty once every byte is read. |
+| `size()` | `FileSize` | `StreamError` | How many bytes the content has, those read included. |
+| `readAt(mutates self, offset Count, most ReadCapacity)` | `ByteArray` | `StreamError` | The `most` bytes from `offset`, fewer only where the content ends. What `readSome` gives next is unchanged. |
+
+### BytesSink
+
+A `ByteSink` that keeps what is written to it in memory. No write of it fails; `writeBytes` is declared
+`throws StreamError` as the interface's is. It is linear: `finish` or `abandon` ends it.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `BytesSink.create()` | `BytesSink` | — | An empty sink. |
+| `writeBytes(mutates self, content ArrayView with Byte)` | — | `StreamError` | Append `content` to what the sink holds. |
+| `finish(destructs self)` | `ByteArray` | — | End the sink and give every byte written to it, in the order of the writes. |
+| `abandon(destructs self)` | — | — | End the sink and drop what was written to it. |
+
+```maxon
+function main() returns ExitCode
+	var sink = BytesSink.create()
+	try sink.writeBytes("one two".toByteArray()) otherwise panic("a BytesSink takes every write")
+	var source = BytesSource.over(sink.finish())
+	let tail = try source.readAt(4, most: 10) otherwise panic("a BytesSource is read")
+	let head = try source.readSome(3) otherwise panic("a BytesSource is read")
+	print("{String.from(head)} {String.from(tail)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+one two
+```
 
 ### StreamReader
 
@@ -2412,6 +2494,7 @@ arrives, and an empty array only at the end of the stream.
 |--------|---------|--------|-------------|
 | `source` | `Source` | — | The public field that holds the source, for its own operations. |
 | `StreamReader.over(source Source)` | `StreamReader` | — | A reader over `source` with nothing buffered. |
+| `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | A reader is a `ByteSource`: up to `most` of the bytes read from the source and not yet handed out, and where there are none, what the source gives; empty only at the end of the stream. |
 | `readLine()` | `LineOrEnd` | `StreamError` | `line(text)` without its LF or a CR before it, however long, a last line with no LF included; `ended` at the end of the stream. |
 | `readLineWithin(cap LineCap)` | `LineRead` | `StreamError` | `line(text)` and `ended` as `readLine`; `pastTheCap` when no LF arrives within `cap` bytes. |
 | `readUntil(delimiter String, cap LineCap)` | `LineRead` | `StreamError` | The text up to `delimiter`, nothing stripped; the delimiter is consumed. `ended` when the stream ends before a delimiter, and `pastTheCap` as `readLineWithin`. |
@@ -2454,16 +2537,18 @@ union StreamError implements Error
 	failed(reason String)
 	secure(error TlsError)
 	outputHeld(reason String)
+	compressed(error CompressionError)
 end 'StreamError'
 ```
 
 | `StreamError` case | Meaning |
 |--------------------|---------|
-| `timedOut` | A read deadline set on the source passed |
+| `timedOut` | A deadline set on the stream passed |
 | `closed` | The source was closed: a `TlsStream` after `close()`, or a child released while its reader was out |
-| `failed(reason)` | The read failed, for `reason` |
+| `failed(reason)` | A read or a write failed, for `reason` |
 | `secure(error)` | The TLS session failed, its handshake included, with its `TlsError`: `truncated` for a connection that ended without a close_notify |
 | `outputHeld(reason)` | A streaming child's output pipe: the run's deadline came after the child had exited, while a process other than it still held the pipe's write end (`StreamingSubprocess.endAtDeadline`). The read gave every byte the pipe held first. `reason` is `HeldStreams.heldReason()`'s wording for the stream |
+| `compressed(error)` | The data of a compressed stream could not be decompressed, for its [`CompressionError`](#compressionerror) |
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -2512,6 +2597,7 @@ end 'FrameError'
 | `TcpClient` | `StreamReader with TcpClient` | `StreamReader.over(client)` ([TcpClient](#tcpclient)) |
 | `TlsStream` | `StreamReader with TlsStream` | `StreamReader.over(stream)` ([TlsStream](#tlsstream)) |
 | `StdinSource` | `StdinReader` | `Console.stdin()` ([Console](#console)) |
+| `BytesSource` | `StreamReader with BytesSource` | `StreamReader.over(source)` ([BytesSource](#bytessource)) |
 
 Each source's `readSome(most ReadCapacity)` is public. A `TcpClient` and
 a `TlsStream` are noncopyable, so `StreamReader.over` moves one into the reader, and the program sends through
@@ -2524,11 +2610,13 @@ a `TlsStream` are noncopyable, so `StreamReader.over` moves one into the reader,
 
 ### FileSource
 
-The `ByteSource` of an open file.
+The `ByteSource` and the `ByteStore` of an open file. One read gives at most 16 MiB, whatever it is asked for.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes of the file, an empty array at its end; a read that fails throws `StreamError.failed`. |
+| `size()` | `FileSize` | `StreamError` | The size the system gives for the file, which is 0 for one that it makes up as it is read (Linux's `/proc`). |
+| `readAt(mutates self, offset Count, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes from `offset`, empty at or past the end, leaving what `readSome` gives next as it was. A file that has no offsets, a pipe or a socket, throws `StreamError.failed`. |
 | `close(destructs self)` | — | `FileAccessError` | Closes the file. |
 
 ### StdinSource
@@ -6214,15 +6302,14 @@ final one together, a head or a trailer section of more than 100 field lines, a 
 end at two places: one with both a `Content-Length` and a `Transfer-Encoding`, two lengths, equal or not, a coding other
 than one `chunked`, `chunked` in HTTP/1.0, a status line that is not HTTP/1.x's, or a chunk line or trailer that is malformed.
 
-Every exchange has a deadline: `HttpClientLimits.timeoutMs`, 30000 by default, covers the whole exchange from
-connect to the last body byte, and throws `HttpError.timedOut` when it passes, also where the server never stops sending. A body longer than
+Every exchange has a deadline: `HttpClientLimits.timeoutMs`, 30000 by default, covers the whole `send`, from the
+first connect to the last body byte, every request of a chain of [redirects](#redirects) included, and throws
+`HttpError.timedOut` when it passes, also where the server never stops sending. A response whose body is longer than
 `HttpClientLimits.maxBodyBytes` throws `HttpError.bodyTooLarge`, however it is framed; the default is
 `HttpBodyCap.unbounded`.
 
 Limitations: a URL whose scheme is neither `http` nor `https` throws `HttpError.unsupportedScheme` before any
-connection is attempted. A 3xx is returned as is, across `http` and `https` too, so a request's `Authorization`, `Cookie`
-and `Host` go only to the server its own URL names; a program that follows a `Location` makes a new request and chooses
-which of them it carries. A user name and password in a URL are not sent: set `Authorization`. The whole response is held in
+connection is attempted. A user name and password in a URL are not sent: set `Authorization`. The whole response is held in
 memory. The URL's port defaults to 80 for `http` and 443 for `https`. Every request is its own connection, over
 TLS as over TCP.
 
@@ -6230,13 +6317,112 @@ TLS as over TCP.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `HttpClient.send(request HttpRequest, limits HttpClientLimits = HttpClientLimits.create(), tls TlsClientOptions = TlsClientOptions.create())` | `HttpResponse` | Send a request within `limits`; `tls` configures the handshake of an `https` URL and is not read for an `http` one. |
+| `HttpClient.send(request HttpRequest, limits HttpClientLimits = HttpClientLimits.create(), tls TlsClientOptions = TlsClientOptions.create(), redirects HttpRedirects = HttpRedirects.followed(10))` | `HttpResponse` | Send a request within `limits` and [follow the redirects](#redirects) that answer it, as `redirects` says. `tls` configures the handshake of each `https` request. |
 | `HttpClient.get(url String)` | `HttpResponse` | `GET`. |
 | `HttpClient.post(url String, body String)` | `HttpResponse` | `POST` with a body. |
 | `HttpClient.put(url String, body String)` | `HttpResponse` | `PUT` with a body. |
 | `HttpClient.delete(url String)` | `HttpResponse` | `DELETE`. |
 
-All throw `HttpError`. `get`, `post`, `put` and `delete` use the default limits and the default TLS options.
+All throw `HttpError`. `get`, `post`, `put` and `delete` use the default limits, the default TLS options and the default
+redirects.
+
+### Redirects
+
+`HttpClient` follows a redirect: a 301, 302, 303, 307 or 308 whose `Location` is not empty. It sends the request that
+`Location` asks for and returns the answer to that, following at most 10 redirects, which is 11 requests, unless
+`redirects` says otherwise: the limit counts the redirects followed. Any other 3xx, and one of these without a
+`Location`, is the response. With `redirects: HttpRedirects.returned`, every redirect is the response.
+
+| Status | Method of the next request | Body |
+|--------|----------------------------|------|
+| 301, 302 | a `POST` becomes a `GET`; every other method is kept | dropped with a `POST`, else kept |
+| 303 | `GET`; a `HEAD` stays a `HEAD` | dropped |
+| 307, 308 | kept | kept |
+
+A dropped body takes the `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` fields with it.
+
+`Location` is resolved against the URL of the request that it answered, and a fragment it lacks is taken from that URL.
+A space or a byte that is not ASCII in its path or query is percent-encoded. `response.url()` is the URL that answered;
+a relative `Location` keeps the user name and password of your URL in it, so print it with care where yours has them.
+
+A redirect from `http` to `https` is followed, under `tls`. One from `https` to `http` never is: a program that wants it
+takes the redirect with `returned` and makes the request itself.
+
+Two URLs are of one origin when their scheme, their host and their port are the same: the host in any case, an IPv6
+literal by its address, and the scheme's default port where the URL names none. A redirect to another origin than that
+of the request you sent:
+
+- drops `Authorization`, `Cookie`, `Cookie2`, `Proxy-Authorization`, `WWW-Authenticate` and `Proxy-Authenticate`;
+- presents no client certificate (`setIdentity`) and verifies the host of its URL, not the name of `setServerName`. The
+  rest of `tls`, its trust roots among it, holds for every request.
+
+What one redirect drops stays dropped for the rest of the chain, also when a later one leads back. **Every other field
+is sent on**, so a secret in a field of your own, such as `X-Api-Key`, goes to whichever server a redirect names: use
+`returned` where it must not. A `Host` you set is kept where `Location` is relative and left out where it names a host.
+No `Referer` is added.
+
+A redirect that is not followed throws `HttpError.redirectRefused(reason, location)`. `location` is the `Location` as
+the server sent it: it is the server's text and may hold anything that a field's value may, so treat it as untrusted.
+
+```maxon
+function fetchFrom(url String) returns String
+	let response = try HttpClient.get(url) otherwise (error) 'failed'
+		return match error 'which'
+			redirectRefused(reason, _) gives "redirect refused: {reason.name}"
+			tlsFailed(cause) gives "TLS failed: {cause.name}"
+			invalidUrl or
+			connectFailed or
+			sendFailed or
+			recvFailed or
+			invalidResponse or
+			unsupportedScheme or
+			timedOut or
+			bodyTooLarge gives error.name
+		end 'which'
+	end 'failed'
+	let from = match response.url() 'answered'
+		some(answering) gives answering.toString()
+		none gives url.clone()
+	end 'answered'
+	return "{response.statusCode().number()} from {from}"
+end 'fetchFrom'
+```
+
+#### HttpRedirects
+
+What `HttpClient.send` does with a redirect.
+
+```maxon
+union HttpRedirects
+	returned
+	followed(atMost HttpRedirectLimit)
+end 'HttpRedirects'
+```
+
+| Case | Meaning |
+|------|---------|
+| `returned` | The redirect is the response. |
+| `followed(atMost)` | The redirect is followed, and those that answer it, up to `atMost` of them; `atMost` is 1 to 100. |
+
+#### HttpRedirectRefusal
+
+Why a redirect was not followed.
+
+```maxon
+enum HttpRedirectRefusal
+	tooMany
+	insecure
+	invalidLocation
+	unsupportedScheme
+end 'HttpRedirectRefusal'
+```
+
+| Case | Meaning |
+|------|---------|
+| `tooMany` | The limit's number of redirects was followed already: a longer chain, or a loop. |
+| `insecure` | The redirect leads from `https` to `http`. |
+| `invalidLocation` | `Location` came on two lines, or is no URL that a request can be made for: a control byte, a bad percent escape, a space or a byte that is not ASCII ahead of the path, no host, or a port that is none. |
+| `unsupportedScheme` | The scheme of `Location` is neither `http` nor `https`. |
 
 ### HTTPS
 
@@ -6246,7 +6432,9 @@ server's certificate must match; an IP address literal is matched against the ce
 sends no server name. The client offers the ALPN protocol `http/1.1`, whatever `tls` lists. The chain is verified
 against the system's trust, at the current time, unless `tls` says otherwise.
 
-`tls` is a [`TlsClientOptions`](#tlsclientoptions), so every option of `TlsClient` applies:
+`tls` is a [`TlsClientOptions`](#tlsclientoptions), so every option of `TlsClient` applies; a
+[redirect](#redirects) to another origin takes neither the name of `setServerName` nor the certificate of
+`setIdentity`:
 
 | Option | Effect |
 |--------|--------|
@@ -6277,6 +6465,7 @@ function describe(error HttpError) returns String
 		unsupportedScheme or
 		timedOut or
 		bodyTooLarge gives error.name
+		redirectRefused(reason, _) gives "redirect refused: {reason.name}"
 	end 'which'
 end 'describe'
 
@@ -6309,8 +6498,8 @@ end 'fetch'
 | Member | Type | Description |
 |--------|------|-------------|
 | `HttpClientLimits.create()` | `HttpClientLimits` | The defaults: `timeoutMs` 30000, `maxBodyBytes` `unbounded`. |
-| `timeoutMs` | `HttpExchangeDeadlineMs` | Milliseconds for the whole exchange, connect included. `int(1 to 4294967295)`. |
-| `maxBodyBytes` | `HttpBodyCap` | `unbounded`, or `atMost(bytes HttpByteCap)`. |
+| `timeoutMs` | `HttpExchangeDeadlineMs` | Milliseconds for the whole `send`, every connect and every request of a chain of redirects included. `int(1 to 4294967295)`. |
+| `maxBodyBytes` | `HttpBodyCap` | The most that the body of the returned response may hold: `unbounded`, or `atMost(bytes HttpByteCap)`. |
 
 ### HttpRequest
 
@@ -6334,6 +6523,7 @@ end 'fetch'
 | `headers()` | `HttpHeaders` | |
 | `body()` | `String` | |
 | `header(name String)` | `String` | Throws `HttpError` when absent. |
+| `url()` | `Option with URL` | The URL that answered, which after a redirect is not the one you asked for; `none` for a response that a program made. |
 
 ### HttpHeaders
 
@@ -6410,6 +6600,7 @@ union HttpError
 	timedOut
 	bodyTooLarge
 	tlsFailed(error TlsError)
+	redirectRefused(reason HttpRedirectRefusal, location String)
 end 'HttpError'
 ```
 
@@ -6424,6 +6615,7 @@ end 'HttpError'
 | `timedOut` | The exchange outlasted `HttpClientLimits.timeoutMs`. |
 | `bodyTooLarge` | The body is longer than `HttpClientLimits.maxBodyBytes`. |
 | `tlsFailed(error)` | A TLS failure other than a timeout; `error` is the `TlsError`. |
+| `redirectRefused(reason, location)` | A [redirect](#redirects) was not followed: `reason` is the `HttpRedirectRefusal`, `location` the `Location` as the server sent it. |
 
 ### StatusCode
 
@@ -6437,7 +6629,10 @@ union StatusCode
 	noContent
 	movedPermanently
 	found
+	seeOther
 	notModified
+	temporaryRedirect
+	permanentRedirect
 	badRequest
 	unauthorized
 	forbidden
@@ -6461,12 +6656,13 @@ end 'StatusCode'
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `number()` | `HttpStatusNumber` | The status number: `ok` 200, `created` 201, `accepted` 202, `noContent` 204, `movedPermanently` 301, `found` 302, `notModified` 304, `badRequest` 400, `unauthorized` 401, `forbidden` 403, `notFound` 404, `methodNotAllowed` 405, `requestTimeout` 408, `conflict` 409, `gone` 410, `lengthRequired` 411, `payloadTooLarge` 413, `tooManyRequests` 429, `headerFieldsTooLarge` 431, `internalServerError` 500, `notImplemented` 501, `badGateway` 502, `serviceUnavailable` 503, `httpVersionNotSupported` 505, and the number of `other`. |
+| `number()` | `HttpStatusNumber` | The status number: `ok` 200, `created` 201, `accepted` 202, `noContent` 204, `movedPermanently` 301, `found` 302, `seeOther` 303, `notModified` 304, `temporaryRedirect` 307, `permanentRedirect` 308, `badRequest` 400, `unauthorized` 401, `forbidden` 403, `notFound` 404, `methodNotAllowed` 405, `requestTimeout` 408, `conflict` 409, `gone` 410, `lengthRequired` 411, `payloadTooLarge` 413, `tooManyRequests` 429, `headerFieldsTooLarge` 431, `internalServerError` 500, `notImplemented` 501, `badGateway` 502, `serviceUnavailable` 503, `httpVersionNotSupported` 505, and the number of `other`. |
 
 | Type | Definition |
 |------|------------|
 | `HttpStatusNumber` | `int(200 to 999)`: a status code's three-digit number; an informational status (1xx) is never a response's. |
 | `HttpExchangeDeadlineMs` | `int(1 to 4294967295)`: the milliseconds of an exchange's deadline. |
+| `HttpRedirectLimit` | `int(1 to 100)`: the most redirects one `send` follows. |
 
 ### HttpBodyCap
 
@@ -7259,6 +7455,66 @@ end 'main'
 ```stdout
 4d61786f6e Maxon
 invalidLength
+```
+
+## Compression
+
+The checksums and formats of compressed data.
+
+### CompressionError
+
+Why compressed data could not be decompressed. A stream of compressed data throws it as
+[`StreamError.compressed`](#streamerror).
+
+```maxon
+union CompressionError implements Error
+	malformed(reason String)
+	cutOff
+	checksum
+	sizeDiffers
+	unsupported(feature String)
+	tooLarge
+end 'CompressionError'
+```
+
+| `CompressionError` case | When |
+|-------------------------|------|
+| `malformed(reason)` | The data breaks the rules of its format; `reason` says which |
+| `cutOff` | The data ends before its format says it does |
+| `checksum` | The content does not have the checksum that the data's trailer names |
+| `sizeDiffers` | The content's length is not the one that the data's trailer names |
+| `unsupported(feature)` | The data keeps to its format and needs `feature`, which is not provided |
+| `tooLarge` | The content is longer than the `most` that the caller allowed it |
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | Renders any case as one line. |
+
+### Crc32
+
+`Crc32` is the CRC-32 that gzip and zip hold their data to: the reflected polynomial `0xEDB88320`, the sum
+complemented where it starts and where it is read. A sum depends only on the bytes passed to `update`, so
+every way of splitting them gives one value. It finds damage, not a change made on purpose: use
+[`sha256`](#sha2) for that.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Crc32.create()` | `Crc32` | The sum of no bytes. |
+| `update(data ArrayView with Byte)` | — | Add `data` to the sum. |
+| `value()` | `Word32` | The CRC-32 of every byte passed to `update`. It does not end the sum: more updates may follow. |
+
+```maxon
+function main() returns ExitCode
+	var crc = Crc32.create()
+	crc.update("12345".toByteArray())
+	crc.update("6789".toByteArray())
+	print("{crc.value():08x}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+cbf43926
 ```
 
 ## Pem

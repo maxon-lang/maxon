@@ -1,0 +1,36 @@
+/// Bytes held in memory, read in order as a `ByteSource` or at any offset as a `ByteStore`. No read of them fails.
+public type BytesSource implements ByteSource, ByteStore
+	var content as ByteArray
+	var position as Count
+
+	/// A source and store of `content`, which `readSome` reads from its first byte.
+	public static function over(consumes content ByteArray) returns BytesSource
+		return BytesSource{content: content, position: 0}
+	end 'over'
+
+	/// The next `most` bytes, fewer only where the content ends; empty once every byte is read.
+	public function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		let read = self.bytesFrom(self.position, most: most)
+		self.position = try self.position + read.count() otherwise panic("BytesSource.readSome: a position past the content")
+		return read
+	end 'readSome'
+
+	/// How many bytes the content has, those read included.
+	public function size() returns FileSize throws StreamError
+		return self.content.count() as FileSize
+	end 'size'
+
+	/// The `most` bytes from `offset`, fewer only where the content ends. It leaves what `readSome` gives next as it was.
+	public function readAt(mutates self, offset Count, most ReadCapacity) returns ByteArray throws StreamError
+		return self.bytesFrom(offset, most: most)
+	end 'readAt'
+
+	function bytesFrom(offset Count, most ReadCapacity) returns ByteArray
+		let total = self.content.count()
+		if offset >= total then return ByteArray.create(0)
+		let left = total - offset
+		let length = left if left < most as Count else most as Count
+		let stop = offset + length
+		return try self.content.slice(offset, endIndex: stop).toArray() otherwise panic("BytesSource.bytesFrom: the bytes to {stop} are held")
+	end 'bytesFrom'
+end 'BytesSource'
