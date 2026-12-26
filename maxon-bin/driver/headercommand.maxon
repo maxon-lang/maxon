@@ -149,10 +149,12 @@ type HeaderReport
 	var defines as StringArray
 	// files are the headers as the reader was given them: as written, or as found in a directory of `--include=`.
 	var files as StringArray
+	// library is whose headers of the C library were read, or none where none were.
+	var library as Option with cheader.GivenLibrary
 	var reading as HeaderReading
 
 	static function make(consumes target ast.Target, consumes defines StringArray, consumes files StringArray, consumes reading HeaderReading) returns HeaderReport
-		return HeaderReport{target: target, defines: defines, files: files, reading: reading}
+		return HeaderReport{target: target, defines: defines, files: files, library: Option.none, reading: reading}
 	end 'make'
 
 	// notAsked is that of a command line with no `--header=`, which adds nothing to the report.
@@ -222,11 +224,18 @@ type HeaderReport
 		end 'reading'
 	end 'addReading'
 
-	// readAsLine names what the answers rest on: the compiler that the headers are read as, the target and the defines.
+	// readAsLine names what the answers rest on: the compiler that the headers are read as, the target, the defines and the C library.
 	function readAsLine() returns String
 		let defined = "no defines" if defines.isEmpty() else "defines {defines.joined(separator: ", ")}"
-		return "headers read as {self.compiler()} for {target.name()} with {defined}\n"
+		return "headers read as {self.compiler()} for {target.name()} with {defined}; the C library's headers: {self.libraryText()}\n"
 	end 'readAsLine'
+
+	function libraryText() returns String
+		return match library 'library'
+			some(given) gives given.text() if given.directories.isEmpty() else "{given.text()} in {given.directories.joined(separator: ", ")}"
+			none gives "none chosen"
+		end 'library'
+	end 'libraryText'
 end 'HeaderReport'
 
 // headerReport reads the headers of request for target and compares the foreign functions of types, which p declares, with them.
@@ -251,7 +260,9 @@ function headerReport(p ast.Project, types ast.TypeIDList, request HeaderRequest
 		some(refusal) then reading = HeaderReading.unread(refusal.clone())
 		none then reading = HeaderReading.compared(headerAnswers(p, types: types, declarations: declarations, headers: files))
 	end 'refusal'
-	return HeaderReport.make(target.clone(), defines: request.defines.clone(), files: files, reading: reading)
+	var report = HeaderReport.make(target.clone(), defines: request.defines.clone(), files: files, reading: reading)
+	report.library = declarations.library()
+	return report
 end 'headerReport'
 
 function addComparedFunction(mutates fields JsonFields, mutates doc JsonDoc, answers HeaderAnswers, typeAt Count, functionAt Count)
@@ -375,6 +386,10 @@ function headersJson(report HeaderReport, mutates doc JsonDoc) returns JsonNodeI
 	var fields = JsonFields.new()
 	fields.text(doc, key: "compiler", value: report.compiler())
 	addTexts(fields, doc: doc, key: "defines", texts: report.defines)
+	match report.library 'library'
+		some(library) then fields.node("cLibrary", value: cLibraryJson(library, doc: doc))
+		none then break
+	end 'library'
 	addTexts(fields, doc: doc, key: "files", texts: report.files)
 	match report.reading 'reading'
 		notAsked or
@@ -384,6 +399,13 @@ function headersJson(report HeaderReport, mutates doc JsonDoc) returns JsonNodeI
 	end 'reading'
 	return fields.object(doc)
 end 'headersJson'
+
+function cLibraryJson(library cheader.GivenLibrary, mutates doc JsonDoc) returns JsonNodeId
+	var fields = JsonFields.new()
+	fields.text(doc, key: "name", value: library.text())
+	addTexts(fields, doc: doc, key: "directories", texts: library.directories)
+	return fields.object(doc)
+end 'cLibraryJson'
 
 function addTexts(mutates fields JsonFields, mutates doc JsonDoc, key String, texts StringArray)
 	var items = JsonNodeIdArray.create(0)
