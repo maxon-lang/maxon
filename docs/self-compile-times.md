@@ -1744,6 +1744,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 06:32:05 | 10923b9f | An if of the inflater is written on one line | 480995 | 9009 | 8096 | 8220 | 23772644 | 1791.7 | 1885.3 | eric-pc x64-windows | Lint +68.3% since f6d02133 | 4909 | 108935 | 0.9 | 1.9 | 1.4 | 34597 | — | 236013360228 (index 98.041608, c14f6c7d) |
 | 2026-12-26 06:36:59 | f049aae2 | A traced child's case opens no FIFO where the tracer attaches, and lets it go once it stands stopped | 480995 | 8980 | 8371 | 8422 | 23772644 | 1798.2 | 1885.5 | eric-pc x64-windows | Lint +68.5% since f6d02133 | 4977 | 108935 | 6.5 | 1.0 | 1.5 | 34625 | — | 235969340921 (index 98.007426, 10923b9f) |
 | 2026-12-26 06:47:36 | 6b10a209 | The other corpus cases of a run's deadline judge an attempt only where their processes have come (#1066) | 480995 | 9292 | 8089 | 8064 | 23772644 | 1795.9 | 1885.7 | eric-pc x64-windows | Lint +68.1% since f6d02133 | 4930 | 108935 | 0.8 | 2.7 | 0.3 | 34546 | — | 235927347944 (index 98.070326, f049aae2) |
+| 2026-12-26 06:56:29 | 19fd2578 | safeffi check reads a wide-character typedef again, a drive by itself, and says of each function its conditions | 481067 | 9268 | 8476 | 8275 | 23778852 | 1794.5 | 1885.0 | eric-pc x64-windows | Lint +68.7% since f6d02133 | 4900 | 108935 | 3.1 | 1.8 | 0.1 | 34685 | — | 235918970981 (index 98.082065, 6b10a209) |
 
 ## Accepted rises
 
@@ -2647,6 +2648,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 06:32:05 | 10923b9f | eric-pc x64-windows | 6 | 50113077 | 10956.5 | 14593 | 1122.8 | 1.998 | 2.11 | 1.83 | — | 32989147 | 2.000 |
 | 2026-12-26 06:36:59 | f049aae2 | eric-pc x64-windows | 6 | 50113077 | 10956.5 | 15625 | 1120.1 | 1.998 | 2.28 | 1.86 | — | 32989147 | 2.000 |
 | 2026-12-26 06:47:36 | 6b10a209 | eric-pc x64-windows | 6 | 50113077 | 10956.5 | 15390 | 1121.3 | 1.998 | 2.12 | 1.84 | — | 32989147 | 2.000 |
+| 2026-12-26 06:56:29 | 19fd2578 | eric-pc x64-windows | 6 | 50113077 | 10956.5 | 14546 | 1133.7 | 1.998 | 2.19 | 1.83 | — | 32989147 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
