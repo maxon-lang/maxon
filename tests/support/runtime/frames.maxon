@@ -8,12 +8,31 @@
 		return __Raw.onWorkerStack(__Raw.codeAddress("frameAbove"), arg1: 0)
 	end 'callersFrame'
 
-	// stackStands has the running green thread's stack stay where it is with MAXON_MOVE_STACKS too, until it has to grow: its checks pass
-	// while they have the room, as in a run where stacks move only to grow. A test asks for it before it holds an address into the
-	// stack, or takes the green thread out of the thread's context, by which rt.moreStack leaves its stack.
+	// stackStands has the running green thread's stack stay where it is from here on, with MAXON_MOVE_STACKS too: it has room for what a test
+	// calls, no park makes it smaller, and its checks pass while they have the room, as in a run where stacks move only to grow. A test asks
+	// for it before it holds an address into the stack, or takes the green thread out of the thread's context, by which rt.moreStack leaves
+	// its stack.
 	export function stackStands()
-		_ = __Raw.setStackLimit(stackLimit(switchedStackSpan(greenCurrent())))
+		if roomTaken(standingLevels) != standingLevels then panic("a level of the room is lost")
+		let g = greenCurrent()
+		__Raw.storeWord(g, offset: greenShrinkAtOffset, value: neverShrinks)
+		_ = __Raw.setStackLimit(stackLimit(switchedStackSpan(g)))
 	end 'stackStands'
+
+	// roomTaken takes standingRoom of the stack for each of its levels, in all more than the calls of a test take. They are few, since each
+	// is a check, at which the stack may move, and a long way there would have the monitor ask the green thread to stop.
+	let standingLevels = 4 as Count
+
+	let standingRoom = 4096 as Count
+
+	function roomTaken(levels Count) returns Count
+		if levels == 0 then return 0
+		// The room is read and written here alone, so it lies in the frame.
+		let room = __Raw.frameBuffer(standingRoom)
+		__Raw.storeWord(room, offset: 0, value: levels)
+		let below = roomTaken(__Raw.wrappingSub(levels, right: 1))
+		return __Raw.wrappingAdd(below, right: 1) if __Raw.loadWord(room, offset: 0) == levels else 0
+	end 'roomTaken'
 
 	// stackMovesOn has a stack that stackStands holds move at its checks again, where the run has it move.
 	export function stackMovesOn()
