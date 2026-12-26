@@ -861,6 +861,9 @@ release's version as its heading when the release is cut.
 - `HttpClient` throws `HttpError.invalidResponse` for a head or a trailer section of more than 100 field lines, and for interim
   responses and a head of more than 64 KiB together.
   Fix: have the server send fewer or shorter headers.
+- `HttpClient.send` reads the answer of a server that closed before it had the whole request, and returns it, follows
+  its redirect or throws its proxy's refusal, where it threw `sendFailed`.
+  Fix: judge the answer's status as any other's; do not take a sent request's success from the lack of `sendFailed`.
 - `HttpClient` follows a redirect, a 301, 302, 303, 307 or 308 with a `Location`, where it returned the 3xx: `send`, `get`,
   `post`, `put` and `delete` give the answer of the request that the redirect asks for, and throw
   `HttpError.redirectRefused` for one that leads from `https` to `http`, one whose `Location` is no `http` or `https` URL,

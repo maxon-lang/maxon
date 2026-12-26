@@ -1,0 +1,104 @@
+// An answer that came before the request was sent. The client's own side is shut for writing, so its send fails with no
+// reset that could cost the answer, which a peer on the loopback writes.
+
+// answerPeer accepts one connection, writes `answer`, and reads until the client's side ends.
+function answerPeer(mutates listener net.TcpListener, answer String)
+	var connection = try listener.accept() otherwise return
+	_ = try connection.send(answer) otherwise 0
+	try connection.shutdownWrite() otherwise ignore
+	while true 'sent'
+		let part = try connection.readSome(HttpReadChunkBytes) otherwise ByteArray.create(0)
+		if part.isEmpty() then break 'sent'
+	end 'sent'
+	try connection.close() otherwise ignore
+end 'answerPeer'
+
+function unsendable(port NetworkPort) returns net.TcpClient
+	var client = try net.TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection")
+	try client.shutdownWrite() otherwise panic("a side to shut")
+	return client
+end 'unsendable'
+
+function causeText(cause HttpProxyError) returns String
+	return match cause 'cause'
+		refused(status) gives "refused({status.number()})"
+		invalidAddress or
+		unsupportedScheme or
+		invalidCredentials or
+		untrustedInCgi or
+		connectFailed gives cause.name
+	end 'cause'
+end 'causeText'
+
+function errorText(error HttpError) returns String
+	match error 'error'
+		proxyFailed(cause) then return causeText(cause)
+		invalidUrl or
+		connectFailed or
+		sendFailed or
+		recvFailed or
+		invalidResponse or
+		unsupportedScheme or
+		timedOut or
+		bodyTooLarge or
+		tlsFailed or
+		redirectRefused then return error.name
+	end 'error'
+end 'errorText'
+
+// exchanged is what a POST whose send fails comes to, `askedProxy` saying that the peer is a proxy.
+function exchanged(port NetworkPort, askedProxy bool) returns String
+	var request = try HttpRequest.create(HttpMethod.post, url: "http://a.test/") otherwise panic("a request")
+	request.setBody("the body")
+	let chain = try HttpRedirectChain.from(request, tls: tls.TlsClientOptions.create(), redirects: HttpRedirects.followed(1)) otherwise panic("a chain")
+	var transport = HttpTransport.plain(unsendable(port))
+	try boundByTheDeadline(transport, start: Clock.nowMs(), timeoutMs: 10000) otherwise panic("a deadline")
+	var inbound = stream.StreamReader.over(transport)
+	let hop = try exchangeOver(inbound, rawRequest: "POST / HTTP/1.1\r\n\r\n", chain: chain, limits: HttpClientLimits.create(), askedProxy: askedProxy) otherwise (error) 'failed'
+		inbound.source.close()
+		return errorText(error)
+	end 'failed'
+	inbound.source.close()
+	return match consumes hop 'hop'
+		answered(response) gives "{response.statusCode().number()} [{response.body()}]"
+		redirected(next, _) gives "{next.method().name} {next.url()}"
+	end 'hop'
+end 'exchanged'
+
+function expectAnswer(mutates listener net.TcpListener, answer String, askedProxy bool, want String)
+	let port = listener.port()
+	let peer = async answerPeer(listener, answer: answer)
+	let got = exchanged(port, askedProxy: askedProxy)
+	await peer
+	if got != want then panic("[{answer}] gave [{got}], want [{want}]")
+end 'expectAnswer'
+
+test 'An answer to a request that could not be sent is the answer, where its head is whole'
+	var listener = try net.TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	expectAnswer(listener, answer: "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfull", askedProxy: false, want: "200 [full]")
+	expectAnswer(listener, answer: "HTTP/1.1 303 See Other\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n", askedProxy: false, want: "get http://a.test/next")
+	expectAnswer(listener, answer: "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n", askedProxy: true, want: "refused(407)")
+	expectAnswer(listener, answer: "HTTP/1.1 200 OK\r\nContent-Le", askedProxy: false, want: "sendFailed")
+	expectAnswer(listener, answer: "", askedProxy: false, want: "sendFailed")
+	try listener.close() otherwise ignore
+end 'An answer to a request that could not be sent is the answer, where its head is whole'
+
+test 'A CONNECT that could not be sent has the answer of the proxy too'
+	var listener = try net.TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	let port = listener.port()
+	let peer = async answerPeer(listener, answer: "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+	let server = try HttpProxyServer.at("127.0.0.1:{port}") otherwise panic("a proxy's address")
+	let target = try httpConnectTargetOf(try url.URL.parse("https://a.test/") otherwise panic("a URL")) otherwise panic("a target")
+	var got = "open"
+	var tunnel = try httpTunnelThrough(unsendable(port), server: server, target: target, start: Clock.nowMs(), timeoutMs: 10000) otherwise (error) 'refused'
+		got = errorText(error)
+		await peer
+		if got != "refused(407)" then panic("a CONNECT gave [{got}]")
+		try listener.close() otherwise ignore
+		return
+	end 'refused'
+	try tunnel.close() otherwise ignore
+	await peer
+	try listener.close() otherwise ignore
+	panic("a CONNECT that was refused opened a tunnel")
+end 'A CONNECT that could not be sent has the answer of the proxy too'

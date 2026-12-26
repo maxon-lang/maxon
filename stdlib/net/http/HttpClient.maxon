@@ -530,7 +530,13 @@ end 'httpHop'
 // httpAsk sends a request and reads the head of the answer to it.
 function httpAsk(mutates inbound HttpTransportReader, request String) returns (HttpResponse, FieldFacts) throws HttpError
 	try inbound.source.send(request) otherwise (cause) 'unsent'
-		throw clientWriteFault(cause)
+		match cause 'which'
+			// A peer may answer before it has read the request and then close, which fails the send with the answer come.
+			closed or
+			failed then return try receiveHead(inbound) otherwise throw HttpError.sendFailed
+			timedOut or
+			secure then throw clientWriteFault(cause)
+		end 'which'
 	end 'unsent'
 	return try receiveHead(inbound)
 end 'httpAsk'

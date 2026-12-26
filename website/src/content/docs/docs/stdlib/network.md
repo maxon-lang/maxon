@@ -662,6 +662,12 @@ IPv6 address in brackets, with no zone. A name that holds a `%`, and one whose l
 system's resolver reads such a name as an address, so it could name this machine where the client's rules saw no
 loopback address.
 
+A server, or a proxy, may answer before it has read the whole request, and close. Where the sending then fails, the
+client reads what had come: a whole head is the answer, a response, a redirect or a proxy's refusal as any other, and
+without one it is `HttpError.sendFailed`. Nothing is sent again. The answer is given where the system still has it: a
+reset of the connection can throw away bytes that had come, so a large request can end as `sendFailed` though the
+server answered it.
+
 Limitations: a URL whose scheme is neither `http` nor `https` throws `HttpError.unsupportedScheme` before any
 connection is attempted. A user name and password in a URL are not sent: set `Authorization`. The whole response is held in
 memory. The URL's port defaults to 80 for `http` and 443 for `https`. Every request is its own connection, over
