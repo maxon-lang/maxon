@@ -12,7 +12,7 @@
 // mx_writes_an_instruction, mx_walks_at_a_trap, mx_calls_with_traps and what addsKnownRegisters adds.
 // For macOS, run Apple clang 21.0.0 on the same file with `#define __errno_location __error` and `#define longjmp _longjmp`, which is
 // _setjmp's, before it and `__attribute__((weak))` on mx_writes_on, mx_runs_on_a_small_stack, mx_jumps_back, mx_walked,
-// mx_writes_an_instruction, mx_walks_at_a_trap, mx_calls_with_traps and what addsKnownRegisters adds, whose addresses are then taken
+// mx_writes_an_instruction, mx_walks_at_a_trap, mx_calls_with_traps, mx_jumped_over and what addsKnownRegisters adds, whose addresses are then taken
 // through words as other libraries' are:
 //   clang --target=arm64-apple-macos13 -std=c11 -O1 -mcpu=generic -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables
 //     -fno-unwind-tables -fno-jump-tables -fno-vectorize -fno-slp-vectorize -c
@@ -1587,6 +1587,52 @@ function addsKeptAndLeft(mutates image RecordedC)
 	// 	return 1;
 	// }
 	image.addsApart("mx_jumps_out_as_it_takes_a_result", x64: ["4156534881ec080200004889fb488b0500000000<mx_kept>4989e64c8930488b3500000000<mx_jumps_back>bf0b000000ff1500000000<signal>4c89f7ff", "1500000000<_setjmp>b9f710000085c0751431c089c741be01000000be01000000ffd34c89f14889c84881c4080200005b415ec3"], arm64: ["fd7bbda9fc0b00f9fd030091f44f02a9ff0308d108000058<mx_kept>f4030091f30300aa60018052140100f901000058<mx_jumps_back>08000058<signal>", "00013fd608000058<_setjmp>e00314aa00013fd680000034e81e8252e003082a0800001429008052e8031faaf203092ae90313aae00312aa20013fd6e00312aa", "ff030891f44f42a9fc0b40f9fd7bc3a8c0035fd6"], apple: ["fc6fbda9f44f01a9fd7b02a9fd830091ff0308d108000090<mx_kept>f403009101000090<mx_jumps_back>080140f9<mx_kept>f30300aa60018052140100f9", "210040f9<mx_jumps_back>00000094<signal>e00314aa00000094<_setjmp>80000034e81e8252e003082a0800001429008052e8031faaf403092ae90313aa", "e00314aa20013fd6e00314aaff030891fd7b42a9f44f41a9fc6fc3a8c0035fd6"])
+	// #ifdef __aarch64__
+	// __attribute__((naked)) int64_t mx_jumped_over(int64_t given) {
+	// 	__asm__(
+	// 		"stp x29, x30, [sp, #-32]!\n\t"
+	// 		"mov x29, sp\n\t"
+	// 		"ldr x9, [x0, #8]\n\t"
+	// 		"stp x0, x9, [sp, #16]\n"
+	// 		"1:\n\t"
+	// 		"ldp x9, x0, [sp, #16]\n\t"
+	// 		"cbz x0, 2f\n\t"
+	// 		"sub x10, x0, #1\n\t"
+	// 		"str x10, [sp, #24]\n\t"
+	// 		"ldr x9, [x9]\n\t"
+	// 		"blr x9\n\t"
+	// 		"b 1b\n"
+	// 		"2:\n\t"
+	// 		"ldp x0, x9, [x9, #16]\n\t"
+	// 		"blr x9\n\t"
+	// 		"cbnz w0, 3f\n\t"
+	// 		"ldr x9, [sp, #16]\n\t"
+	// 		"ldr x9, [x9]\n\t"
+	// 		"blr x9\n"
+	// 		"3:\n\t"
+	// 		"ldp x29, x30, [sp], #32\n\t"
+	// 		"ret");
+	// }
+	// #else
+	// int64_t mx_jumped_over(int64_t given) { __builtin_trap(); }
+	// #endif
+	image.adds("mx_jumped_over", x64: ["0f0b"], arm64: ["fd7bbea9fd030091090440f9e02701a9e90341a9c00000b40a0400d1ea0f00f9290140f920013fd6faffff17202541a920013fd680000035e90b40f9290140f9", "20013fd6fd7bc2a8c0035fd6"])
+	// void mx_exits_after_a_jump(int64_t (*f)(int64_t), uint64_t *record, int64_t number) {
+	// 	void *save[64];
+	// 	int64_t given[4] = {(int64_t)f, number, (int64_t)save, (int64_t)_setjmp};
+	// 	mx_kept = save;
+	// 	mx_keeps_registers(mx_jumped_over, record, (int64_t)given);
+	// 	for (int i = 0; i < 18; i++)
+	// 		if (record[20 + i] != record[i]) _exit(1 + i);
+	// 	_exit(100);
+	// }
+	image.addsApart("mx_exits_after_a_jump", x64: ["534881ec200200004889f348893c244889542408488d4424204889442410488b0d00000000<_setjmp>48894c2418488b0d00000000<mx_kept>488901488b3d00000000<mx_jumped_over>4889e2ff15", "00000000<mx_keeps_registers>48c7c7eeffffff0f1f440000488b84fb30010000483b84fb90000000751048ffc775e9bf64000000ff1500000000<_exit>83c713ff1500000000<_exit>"], arm64: ["fd7bbea9fc4f01a9fd030091ff8308d1e00b00a9e8830091e203009109000058<_setjmp>0a000058<mx_kept>f30301aae82701a9480100f900000058<mx_jumped_over>08000058<mx_keeps_registers>00013fd628028092", "695240f96a8640f83f010aebc1000054080500b163ffff5408000058<_exit>800c805200013fd609000058<_exit>004d001120013fd6"], apple: ["f44fbea9fd7b01a9fd430091ff8308d1e00b00a909000090<_setjmp>0a000090<mx_kept>290140f9<_setjmp>4a0140f9<mx_kept>e883009100000090<mx_jumped_over>e2030091f30301aae82701a9480100f9000040f9<mx_jumped_over>", "00000094<mx_keeps_registers>28028092695240f96a8640f83f010aeba1000054080500b163ffff54800c805200000094<_exit>004d001100000094<_exit>"])
+	// #ifdef __aarch64__
+	// __attribute__((naked)) void mx_goes_on_with_x28(void *a, void *b, void *c, uint64_t number, void (*code)(void *, void *, void *)) { __asm__("mov x28, x3\n\tbr x4"); }
+	// #else
+	// __attribute__((naked)) void mx_goes_on_with_x28(void *a, void *b, void *c, uint64_t number, void (*code)(void *, void *, void *)) { __asm__("jmp *%r8"); }
+	// #endif
+	image.adds("mx_goes_on_with_x28", x64: ["41ffe0"], arm64: ["fc0303aa80001fd6"])
 end 'addsKeptAndLeft'
 
 // A walk from a function that C calls reads the registers that C keeps, at C's frame.
