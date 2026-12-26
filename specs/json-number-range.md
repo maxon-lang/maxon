@@ -10,7 +10,7 @@ category: stdlib
 ## Documentation
 
 `Json.parse` reads a number as a `JsonFloat`. A number whose value is too large for a `float` is refused
-as `JsonError.invalidNumber`, the way Go's `strconv.ParseFloat` answers `ErrRange` and `encoding/json`
+as `JsonError.numberOverflow`, the way Go's `strconv.ParseFloat` answers `ErrRange` and `encoding/json`
 refuses to decode it. A number too small for a `float` reads as zero, as it does in Go, and a zero
 mantissa stays zero under any exponent.
 

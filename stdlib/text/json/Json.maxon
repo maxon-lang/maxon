@@ -28,15 +28,65 @@ typealias EnclosingContainers = int(0 to u64.max)
 // nodes live in one arena, so the depth cannot exceed the node count — a signed machine word.
 public typealias IndentDepth = int(0 to u64.max)
 
-/// Errors emitted by `Json.parse`.
-public enum JsonError implements Error
-	unexpectedChar
-	unexpectedEof
-	invalidEscape
-	invalidNumber
-	invalidSurrogate
-	trailingContent
-	nestedTooDeeply
+/// Where in a text a problem is. A byte order mark at the start counts in both the offset and the column.
+public type JsonPosition
+	/// The bytes before it.
+	public let offset as Count
+	/// 1 and the line feeds before it.
+	public let line as Count
+	/// 1 and the bytes between the last line feed before it and it.
+	public let column as Count
+
+	// The position of the byte at `offset` of `text`, which is the end of the text for one that breaks off.
+	static function of(text String, offset BytePos) returns Self
+		var line = 1 as Count
+		var column = 1 as Count
+		for at in 0 upto offset as Count 'before'
+			column = try column + 1 otherwise panic("JsonPosition.of: a column fits a text")
+			if text.byteAt(at) == JsonByte.newline 'lineEnd'
+				line = try line + 1 otherwise panic("JsonPosition.of: a line fits a text")
+				column = 1
+			end 'lineEnd'
+		end 'before'
+		return Self{offset: offset as Count, line: line, column: column}
+	end 'of'
+end 'JsonPosition'
+
+/// Errors emitted by `Json.parse`: the first problem of the text, and where it is.
+public union JsonError implements Error
+	/// A byte that cannot continue the text.
+	unexpectedChar(at JsonPosition)
+	/// The text ends inside a value.
+	unexpectedEof(at JsonPosition)
+	/// A `\` before what JSON does not escape, or a `\u` without four hexadecimal digits.
+	invalidEscape(at JsonPosition)
+	/// A number with a digit missing.
+	invalidNumber(at JsonPosition)
+	/// Half of a surrogate pair, at the `\` of its escape.
+	invalidSurrogate(at JsonPosition)
+	/// Bytes in a string that are not UTF-8, at the first byte of the sequence.
+	invalidUtf8(at JsonPosition)
+	/// A number too large for a float, with its text.
+	numberOverflow(number String, at JsonPosition)
+	/// More than a value.
+	trailingContent(at JsonPosition)
+	/// The array or object past the limit of nesting.
+	nestedTooDeeply(limit Count, at JsonPosition)
+
+	/// Where the problem is, whichever it is.
+	public function position() returns JsonPosition
+		return match self 'problem'
+			unexpectedChar(at) gives at.clone()
+			unexpectedEof(at) gives at.clone()
+			invalidEscape(at) gives at.clone()
+			invalidNumber(at) gives at.clone()
+			invalidSurrogate(at) gives at.clone()
+			invalidUtf8(at) gives at.clone()
+			numberOverflow(_, at) gives at.clone()
+			trailingContent(at) gives at.clone()
+			nestedTooDeeply(_, at) gives at.clone()
+		end 'problem'
+	end 'position'
 end 'JsonError'
 
 /// Errors emitted by typed accessors.
@@ -229,14 +279,15 @@ end 'JsonDoc'
 /// canonical entry point.
 public type Json
 	/// Parse a JSON document. The returned `JsonDoc` owns the full node arena;
-	/// `doc.root` is the top-level value's id.
+	/// `doc.root` is the top-level value's id. A byte order mark before the document is skipped.
 	public static function parse(text String) returns JsonDoc throws JsonError
 		let doc = JsonDoc.create()
-		var parser = JsonParser.create(text.toByteArray(), doc: doc)
+		var parser = JsonParser.create(text.clone(), doc: doc)
+		parser.skipByteOrderMark()
 		parser.skipWhitespace()
 		let rootId = try parser.parseValue(0)
 		parser.skipWhitespace()
-		if not parser.atEnd() then throw JsonError.trailingContent
+		if not parser.atEnd() then throw JsonError.trailingContent(parser.position())
 		parser.commitRoot(rootId)
 		return parser.doc
 	end 'parse'
@@ -296,12 +347,12 @@ end 'findKeyInNode'
 // =============================================================================
 
 type JsonParser
-	export var bytes as ByteArray
+	let text as String
 	export var pos = 0 as BytePos
 	public var doc as JsonDoc
 
-	export static function create(consumes bytes ByteArray, consumes doc JsonDoc) returns JsonParser
-		return Self{bytes: bytes, doc: doc}
+	export static function create(consumes text String, consumes doc JsonDoc) returns JsonParser
+		return Self{text: text, doc: doc}
 	end 'create'
 
 	function commitRoot(mutates self, rootId JsonNodeId)
@@ -309,29 +360,44 @@ type JsonParser
 	end 'commitRoot'
 
 	export function atEnd() returns bool
-		return pos >= bytes.count() as BytePos
+		return pos >= text.byteLength() as BytePos
 	end 'atEnd'
 
+	// Where the next byte is.
+	function position() returns JsonPosition
+		return JsonPosition.of(text, offset: pos)
+	end 'position'
+
 	export function peek() returns Byte throws JsonError
-		if pos >= bytes.count() as BytePos then throw JsonError.unexpectedEof
-		return try bytes.get(pos) otherwise 'getErr'
-			panic("JsonParser.peek: pos < count just checked")
-		end 'getErr'
+		if atEnd() then throw JsonError.unexpectedEof(position())
+		return text.byteAt(pos as Count)
 	end 'peek'
 
+	// Whether the next byte is `expected`, which the end of the text is not.
+	function isNext(expected JsonByte) returns bool
+		return not atEnd() and text.byteAt(pos as Count) == expected
+	end 'isNext'
+
 	export function advance(mutates self) throws JsonError
-		if pos >= bytes.count() as BytePos then throw JsonError.unexpectedEof
-		pos = pos + 1
+		if atEnd() then throw JsonError.unexpectedEof(position())
+		self.step()
 	end 'advance'
 
+	// step moves past a byte that was read.
+	function step(mutates self)
+		pos = try pos + 1 otherwise panic("JsonParser.step: a place in a text fits a word")
+	end 'step'
+
+	function skipByteOrderMark(mutates self)
+		if not atEnd() and utf8DecodeAt(text, pos: 0) == byteOrderMark then pos = utf8ByteLengthAt(text, pos: 0) as BytePos
+	end 'skipByteOrderMark'
+
 	function skipWhitespace(mutates self)
-		let len = bytes.count()
+		let len = text.byteLength()
 		while pos < len as BytePos 'scan'
-			let b = try bytes.get(pos) otherwise 'getErr'
-				panic("JsonParser.skipWhitespace: pos < len just checked")
-			end 'getErr'
+			let b = text.byteAt(pos as Count)
 			if b == JsonByte.space or b == JsonByte.tab or b == JsonByte.newline or b == JsonByte.carriageReturn 'isWs'
-				pos = pos + 1
+				self.step()
 			end 'isWs' else 'notWs'
 				return
 			end 'notWs'
@@ -340,7 +406,7 @@ type JsonParser
 
 	function expect(mutates self, expected Byte) throws JsonError
 		let b = try peek()
-		if b != expected then throw JsonError.unexpectedChar
+		if b != expected then throw JsonError.unexpectedChar(position())
 		try advance()
 	end 'expect'
 
@@ -366,13 +432,13 @@ type JsonParser
 			return doc.add(JsonNode.nullNode())
 		end 'null_'
 		if b == JsonByte.minus or isDigit(b) then return try parseNumber()
-		throw JsonError.unexpectedChar
+		throw JsonError.unexpectedChar(position())
 	end 'parseValue'
 
 	function matchLiteral(mutates self, expected String) throws JsonError
 		for want in expected.bytes() 'cmp'
 			let got = try peek()
-			if got != want then throw JsonError.unexpectedChar
+			if got != want then throw JsonError.unexpectedChar(position())
 			try advance()
 		end 'cmp'
 	end 'matchLiteral'
@@ -380,7 +446,7 @@ type JsonParser
 	// listOpened reads the byte that opens an array or an object and the whitespace after it, and closes the list where
 	// it is empty.
 	function listOpened(mutates self, open JsonByte, close JsonByte, enclosing EnclosingContainers) returns JsonListStep throws JsonError
-		if enclosing == maximumNestingDepth then throw JsonError.nestedTooDeeply
+		if enclosing == maximumNestingDepth then throw JsonError.nestedTooDeeply(maximumNestingDepth as Count, at: position())
 		try expect(open)
 		skipWhitespace()
 		if (try peek()) != close then return JsonListStep.more
@@ -396,10 +462,10 @@ type JsonParser
 		if separator == JsonByte.comma 'comma'
 			try advance()
 			skipWhitespace()
-			if (try peek()) == close then throw JsonError.unexpectedChar
+			if (try peek()) == close then throw JsonError.unexpectedChar(position())
 			return JsonListStep.more
 		end 'comma'
-		if separator != close then throw JsonError.unexpectedChar
+		if separator != close then throw JsonError.unexpectedChar(position())
 		try advance()
 		return JsonListStep.closed
 	end 'afterElement'
@@ -432,140 +498,136 @@ type JsonParser
 		return doc.add(JsonNode.objectNode(keys, children: children))
 	end 'parseObject'
 
+	// parseString copies the text between two escapes whole, and a string with no escape in one piece.
 	function parseString(mutates self) returns String throws JsonError
 		try expect(JsonByte.quote)
 		var out = ByteArray.create(0)
+		var run = pos
 		while true 'scan'
 			let b = try peek()
 			if b == JsonByte.quote 'closeQuote'
+				let last = text.sliceBytes(run as Count, endPos: pos as Count).clone()
 				try advance()
+				if out.isEmpty() then return last
+				writeText(out, text: last)
 				return String.from(out)
 			end 'closeQuote'
 			if b == JsonByte.backslash 'backslash'
-				try advance()
+				writeText(out, text: text.sliceBytes(run as Count, endPos: pos as Count))
 				try decodeEscape(out)
-			end 'backslash' else 'literalByte'
-				if b < firstPrintableByte then throw JsonError.unexpectedChar
-				out.push(b)
-				try advance()
-			end 'literalByte'
+				run = pos
+			end 'backslash' else if b < firstPrintableByte 'control'
+				throw JsonError.unexpectedChar(position())
+			end 'control' else if b < firstNonAsciiByte 'ascii'
+				self.step()
+			end 'ascii' else 'beyondAscii'
+				try skipSequence()
+			end 'beyondAscii'
 		end 'scan'
 	end 'parseString'
 
+	// skipSequence moves past one character outside ASCII.
+	function skipSequence(mutates self) throws JsonError
+		let width = utf8SequenceWidth(text, pos: pos)
+		if width == 0 then throw JsonError.invalidUtf8(position())
+		pos = try pos + (width as BytePos) otherwise panic("JsonParser.skipSequence: a place in a text fits a word")
+	end 'skipSequence'
+
 	function decodeEscape(mutates self, mutates out ByteArray) throws JsonError
-		let b = try peek()
+		let escape = pos
 		try advance()
-		if b == JsonByte.quote 'esc_quote'
-			out.push(JsonByte.quote)
+		let b = try peek()
+		if b == JsonByte.lowerU 'unicode'
+			try advance()
+			try decodeUnicodeEscape(escape, out: out)
 			return
-		end 'esc_quote'
-		if b == JsonByte.backslash 'esc_bs'
-			out.push(JsonByte.backslash)
-			return
-		end 'esc_bs'
-		if b == JsonByte.slash 'esc_slash'
-			out.push(JsonByte.slash)
-			return
-		end 'esc_slash'
-		if b == JsonByte.lowerB 'esc_b'
-			out.push(JsonByte.backspace)
-			return
-		end 'esc_b'
-		if b == JsonByte.lowerF 'esc_f'
-			out.push(JsonByte.formFeed)
-			return
-		end 'esc_f'
-		if b == JsonByte.lowerN 'esc_n'
-			out.push(JsonByte.newline)
-			return
-		end 'esc_n'
-		if b == JsonByte.lowerR 'esc_r'
-			out.push(JsonByte.carriageReturn)
-			return
-		end 'esc_r'
-		if b == JsonByte.lowerT 'esc_t'
-			out.push(JsonByte.tab)
-			return
-		end 'esc_t'
-		if b == JsonByte.lowerU 'esc_u'
-			try decodeUnicodeEscape(out)
-			return
-		end 'esc_u'
-		throw JsonError.invalidEscape
+		end 'unicode'
+		match shortEscape(b) 'short'
+			some(meant) then out.push(meant)
+			none then throw JsonError.invalidEscape(position())
+		end 'short'
+		try advance()
 	end 'decodeEscape'
 
-	function decodeUnicodeEscape(mutates self, mutates out ByteArray) throws JsonError
+	// decodeUnicodeEscape reads the digits of the `\u` whose `\` is at `escape`, and the low half that follows a high one.
+	function decodeUnicodeEscape(mutates self, escape BytePos, mutates out ByteArray) throws JsonError
 		let cu = try parseHex4()
 		if utf16IsLeadSurrogate(cu) 'high'
-			let nextSlash = try peek()
-			if nextSlash != JsonByte.backslash then throw JsonError.invalidSurrogate
-			try advance()
-			let nextU = try peek()
-			if nextU != JsonByte.lowerU then throw JsonError.invalidSurrogate
-			try advance()
-			let low = try parseHex4()
-			if not utf16IsTrailSurrogate(low) then throw JsonError.invalidSurrogate
+			// Whatever is wrong with what follows, the first problem is the high half, which stands before it.
+			let low = try parseLowSurrogate() otherwise throw JsonError.invalidSurrogate(JsonPosition.of(text, offset: escape))
 			utf8AppendCodepoint(utf16DecodeSurrogates(cu, low: low), out: out)
 			return
 		end 'high'
 		// Unpaired low-surrogate is rejected outright rather than substituted —
 		// silent U+FFFD would let bad input pass round-trip checks unnoticed.
-		if utf16IsTrailSurrogate(cu) then throw JsonError.invalidSurrogate
+		if utf16IsTrailSurrogate(cu) then throw JsonError.invalidSurrogate(JsonPosition.of(text, offset: escape))
 		utf8AppendCodepoint(cu as Codepoint, out: out)
 	end 'decodeUnicodeEscape'
+
+	function parseLowSurrogate(mutates self) returns CodeUnit16 throws JsonError
+		try expect(JsonByte.backslash)
+		try expect(JsonByte.lowerU)
+		let low = try parseHex4()
+		if not utf16IsTrailSurrogate(low) then throw JsonError.invalidSurrogate(position())
+		return low
+	end 'parseLowSurrogate'
 
 	function parseHex4(mutates self) returns CodeUnit16 throws JsonError
 		var value = 0 as JsonInt
 		for _ in 0 upto unicodeEscapeDigits 'loop'
-			let b = try peek()
+			let digit = try hexDigit()
 			try advance()
-			let digit = try hexDigit(b)
 			value = try value * hexBase + digit otherwise panic("out of range")
 		end 'loop'
 		return try value as CodeUnit16 otherwise panic("JsonParser.parseHex4: four hex digits are a UTF-16 code unit")
 	end 'parseHex4'
 
-	function digitRun(mutates self) returns Count throws JsonError
-		let start = pos
+	function hexDigit() returns JsonInt throws JsonError
+		match urlsyntax.urlHexDigitOf(try peek()) 'reading'
+			value(digit) then return digit as JsonInt
+			notAHexDigit then throw JsonError.invalidEscape(position())
+		end 'reading'
+	end 'hexDigit'
+
+	// requireDigits moves past one digit or more.
+	function requireDigits(mutates self) throws JsonError
+		if not isDigit(try peek()) then throw JsonError.invalidNumber(position())
 		while not atEnd() 'digits'
-			if not isDigit(try peek()) then break
-			try advance()
+			if not isDigit(text.byteAt(pos as Count)) then break
+			self.step()
 		end 'digits'
-		return try pos - start otherwise panic("JsonParser.digitRun: pos only moves forward")
-	end 'digitRun'
+	end 'requireDigits'
 
 	function parseNumber(mutates self) returns JsonNodeId throws JsonError
 		let start = pos
 		try skipNumber()
-		let text = String.from(try bytes.slice(start, endIndex: pos) otherwise panic("JsonParser.parseNumber: the number just read is inside the text"))
-		let value = try float.fromString(text) otherwise throw JsonError.invalidNumber
-		return doc.add(JsonNode.readNumberNode(text, value: value as JsonFloat))
+		let number = text.sliceBytes(start as Count, endPos: pos as Count).clone()
+		let value = try float.fromString(number) otherwise (refusal) 'refused'
+			match refusal 'why'
+				outOfRange then throw JsonError.numberOverflow(number, at: JsonPosition.of(text, offset: start))
+				invalidFormat panic("JsonParser.parseNumber: a number of JSON's grammar is one of a float's")
+			end 'why'
+		end 'refused'
+		return doc.add(JsonNode.readNumberNode(number, value: value as JsonFloat))
 	end 'parseNumber'
 
 	// skipNumber moves past one number of RFC 8259's grammar.
 	function skipNumber(mutates self) throws JsonError
 		if (try peek()) == JsonByte.minus then try advance()
-		let firstDigit = try peek()
-		if not isDigit(firstDigit) then throw JsonError.invalidNumber
-		try advance()
-		if firstDigit != JsonByte.digitZero then _ = try digitRun()
-		if not atEnd() 'maybeFrac'
-			if (try peek()) == JsonByte.decimalPoint 'dot'
-				try advance()
-				if (try digitRun()) == 0 then throw JsonError.invalidNumber
-			end 'dot'
-		end 'maybeFrac'
-		if not atEnd() 'maybeExp'
-			let d = try peek()
-			if d == JsonByte.lowerE or d == JsonByte.upperE 'e'
-				try advance()
-				if not atEnd() 'maybeExpSign'
-					let s = try peek()
-					if s == JsonByte.plus or s == JsonByte.minus then try advance()
-				end 'maybeExpSign'
-				if (try digitRun()) == 0 then throw JsonError.invalidNumber
-			end 'e'
-		end 'maybeExp'
+		if isNext(JsonByte.digitZero) 'zero'
+			try advance()
+		end 'zero' else 'digits'
+			try requireDigits()
+		end 'digits'
+		if isNext(JsonByte.decimalPoint) 'fraction'
+			try advance()
+			try requireDigits()
+		end 'fraction'
+		if isNext(JsonByte.lowerE) or isNext(JsonByte.upperE) 'exponent'
+			try advance()
+			if isNext(JsonByte.plus) or isNext(JsonByte.minus) then try advance()
+			try requireDigits()
+		end 'exponent'
 	end 'skipNumber'
 end 'JsonParser'
 
@@ -573,6 +635,17 @@ enum JsonListStep
 	more
 	closed
 end 'JsonListStep'
+
+// The byte that a `\` before `b` stands for, or none where JSON has no such escape of two bytes.
+function shortEscape(b Byte) returns core.Option with Byte
+	if b == JsonByte.quote or b == JsonByte.backslash or b == JsonByte.slash then return core.Option.some(b)
+	if b == JsonByte.lowerB then return core.Option.some(JsonByte.backspace.rawValue as Byte)
+	if b == JsonByte.lowerF then return core.Option.some(JsonByte.formFeed.rawValue as Byte)
+	if b == JsonByte.lowerN then return core.Option.some(JsonByte.newline.rawValue as Byte)
+	if b == JsonByte.lowerR then return core.Option.some(JsonByte.carriageReturn.rawValue as Byte)
+	if b == JsonByte.lowerT then return core.Option.some(JsonByte.tab.rawValue as Byte)
+	return core.Option.none
+end 'shortEscape'
 
 // =============================================================================
 // Number helpers
@@ -583,7 +656,7 @@ function isDigit(b Byte) returns bool
 end 'isDigit'
 
 function isJsonNumber(text String) returns bool
-	var parser = JsonParser.create(text.toByteArray(), doc: JsonDoc.create())
+	var parser = JsonParser.create(text.clone(), doc: JsonDoc.create())
 	try parser.skipNumber() otherwise return false
 	return parser.atEnd()
 end 'isJsonNumber'
@@ -658,13 +731,6 @@ function exponentAt(number String, marker Count, cap DecimalPlace) returns Decim
 	return try 0 - magnitude otherwise panic("exponentAt: a capped exponent fits a word")
 end 'exponentAt'
 
-function hexDigit(b Byte) returns JsonInt throws JsonError
-	match urlsyntax.urlHexDigitOf(b) 'reading'
-		value(digit) then return digit as JsonInt
-		notAHexDigit then throw JsonError.invalidEscape
-	end 'reading'
-end 'hexDigit'
-
 // =============================================================================
 // The grammar's bytes and literals
 // =============================================================================
@@ -707,6 +773,10 @@ end 'JsonByte'
 // Bytes below this codepoint are JSON control characters that must be
 // `\uXXXX`-escaped rather than emitted literally.
 let firstPrintableByte = 0x20
+
+let firstNonAsciiByte = 0x80
+
+let byteOrderMark = 0xFEFF as Codepoint
 
 let nullLiteral = "null"
 

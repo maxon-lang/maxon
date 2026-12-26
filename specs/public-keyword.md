@@ -290,6 +290,8 @@ function describeParse(e JsonError) returns String
 		invalidEscape gives "invalidEscape"
 		invalidNumber gives "invalidNumber"
 		invalidSurrogate gives "invalidSurrogate"
+		invalidUtf8 gives "invalidUtf8"
+		numberOverflow gives "numberOverflow"
 		trailingContent gives "trailingContent"
 		nestedTooDeeply gives "nestedTooDeeply"
 	end 'kind'

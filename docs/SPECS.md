@@ -680,6 +680,7 @@ a replayed pass prints them too.
 | `sha-2` | `stdlib/crypto/sha2/Sha2.maxon` | `specs/canra-sha-2.md`, `specs/sha2.md`, `specs/sha256.md` |
 | `hmac` | `stdlib/crypto/sha2/Hmac.maxon`, `stdlib/crypto/sha2/Hkdf.maxon` | `specs/canra-hmac.md` |
 | `base64` | `stdlib/text/base64/Base64.maxon` | `specs/canra-base64.md`, `specs/base64.md` |
+| `json` | `stdlib/text/json/Json.maxon` | `specs/canra-json.md`, `specs/json-nesting-depth.md`, `specs/json-number-range.md` |
 | `pem` | `stdlib/crypto/pem/Pem.maxon` | `specs/canra-pem.md`, `specs/pem.md` |
 | `secure-random-bytes` | `stdlib/random/Random.maxon` | `specs/canra-secure-random-bytes.md`, `specs/random.md` |
 | `aes` | `stdlib/crypto/aes/Aes.maxon`, `stdlib/crypto/aes/AesBitsliced.maxon`, `stdlib/crypto/aes/AesGcm.maxon` | `specs/canra-aes.md`, `specs/aes.md`, `specs/aes-gcm.md` |

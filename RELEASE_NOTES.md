@@ -825,6 +825,18 @@ release's version as its heading when the release is cut.
   `JsonError` is `E2026`.
   Fix: add a `nestedTooDeeply` arm. No setting raises the limit, so whatever writes a deeper document has to flatten it.
 
+- `JsonError` is a union whose cases say where the problem is, and it has two more: `invalidUtf8` and `numberOverflow`. A
+  number too large for a float is `numberOverflow`, where 0.7.0 threw `invalidNumber`. A `match` that names every case is
+  `E2026`, and a case is no longer a value to compare with `==`.
+  Fix: add the two arms, expect `numberOverflow` for such a number, and `match` on the case instead of comparing it. The
+  place is `e.position()`.
+
+- `Json.parse` throws `JsonError.invalidUtf8` for a string whose bytes are not UTF-8, where 0.7.0 read the bytes as they were.
+  Fix: decode the text from the encoding it is in before parsing it.
+
+- `Json.parse` skips a byte order mark before the document, where 0.7.0 threw `JsonError.unexpectedChar`.
+  Fix: none, unless a program relied on the refusal; then look for the mark before parsing.
+
 - `JsonDoc.getInt` throws `JsonAccessError.outOfRange` for a number past `int(i64.min to i64.max)`, where 0.7.0 gave
   `i64.min`. A `match` that names every case of a `JsonAccessError` is `E2026`.
   Fix: add an `outOfRange` arm, and read a number that can be that large from `numberText`.

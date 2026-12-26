@@ -15,7 +15,7 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Json.parse(text String)` | `JsonDoc` | `JsonError` | Parse a document; `doc.root` is the top-level value. A number reads as the float nearest its decimal value and keeps its text (`numberText`); one too large for a float is `invalidNumber`, and one too small reads as zero. Arrays and objects nest at most 512 deep, counted together, and one more is `nestedTooDeeply`. |
+| `Json.parse(text String)` | `JsonDoc` | `JsonError` | Parse a document; `doc.root` is the top-level value. A number reads as the float nearest its decimal value and keeps its text (`numberText`); one too large for a float is `numberOverflow`, and one too small reads as zero. Arrays and objects nest at most 512 deep, counted together, and one more is `nestedTooDeeply`. A string holds UTF-8 alone. A byte order mark before the document is skipped. |
 | `Json.stringify(doc JsonDoc)` | `String` | — | Compact output of the tree at `doc.root`. NaN and infinities are written as `null`. A number parsed without a fraction or an exponent is written with the digits it had; any other is written from its `numberValue`. |
 | `Json.stringifyPrettyNode(doc JsonDoc, root JsonNodeId)` | `String` | — | Indented output (two spaces per level) of the subtree at `root`. |
 | `Json.quote(text String)` | `String` | — | `text` as one quoted JSON string value, with `"`, `\` and control characters escaped. |
@@ -74,19 +74,36 @@ end 'JsonKind'
 
 ### JsonError
 
-`JsonError` is what `Json.parse` throws.
+`JsonError` is what `Json.parse` throws: the first problem of the text, and where it is.
 
 ```maxon
-enum JsonError implements Error
-	unexpectedChar
-	unexpectedEof
-	invalidEscape
-	invalidNumber
-	invalidSurrogate
-	trailingContent
-	nestedTooDeeply
+union JsonError implements Error
+	unexpectedChar(at JsonPosition)
+	unexpectedEof(at JsonPosition)
+	invalidEscape(at JsonPosition)
+	invalidNumber(at JsonPosition)
+	invalidSurrogate(at JsonPosition)
+	invalidUtf8(at JsonPosition)
+	numberOverflow(number String, at JsonPosition)
+	trailingContent(at JsonPosition)
+	nestedTooDeeply(limit Count, at JsonPosition)
 end 'JsonError'
 ```
+
+`invalidNumber` is a number with a digit missing, `invalidUtf8` bytes in a string that are not UTF-8, `numberOverflow`
+a number too large for a float, with its text, and `nestedTooDeeply` the array or object past the limit.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `position()` | `JsonPosition` | Where the problem is, whichever the case is. |
+
+### JsonPosition
+
+| Member | Description |
+|--------|-------------|
+| `offset` | The bytes before the place |
+| `line` | 1 and the line feeds before the place |
+| `column` | 1 and the bytes between the last line feed before the place and it |
 
 ### JsonAccessError
 
@@ -133,7 +150,8 @@ The text scanners of the library are public so that a program scanning a `String
 ```maxon
 function main() returns ExitCode
 	let doc = try Json.parse("\{\"name\": \"maxon\", \"stars\": 42, \"tags\": [\"a\", \"b\"]\}") otherwise (e) 'bad'
-		print("invalid JSON: {e}\n")
+		let at = e.position()
+		print("invalid JSON: {e} at {at.line}:{at.column}\n")
 		return 1
 	end 'bad'
 	let name = try doc.getString(doc.root, key: "name") otherwise "?"
