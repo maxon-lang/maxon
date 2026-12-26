@@ -1732,6 +1732,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 04:37:26 | 028d3609 | HttpClient follows redirects | 472724 | 8828 | 7805 | 7432 | 22420388 | 1742.7 | 1831.3 | eric-pc x64-windows | Lint +63.6% since f6d02133 | 4589 | 107230 | 2.6 | 1.8 | 1.2 | 33058 | — | 222645420010 (index 94.054043, 34481341) |
 | 2026-12-26 04:58:12 | 808fc498 | The generator of the C header reader's tables names its outside reader in its table | 472724 | 8704 | 7925 | 7491 | 22420388 | 1757.8 | 1852.2 | eric-pc x64-windows | Lint +65.3% since f6d02133 | 4545 | 107230 | 0.8 | 0.7 | 1.5 | 33405 | — | 222532170337 (index 94.122140, 028d3609) |
 | 2026-12-26 05:00:20 | 87e7d794 | The case of what a foreign value leaves behind counts each handle, and takes one round | 472724 | 8789 | 8047 | 7475 | 22420388 | 1738.1 | 1828.7 | eric-pc x64-windows | Lint +65.0% since f6d02133 | 4549 | 107230 | 4.4 | 0.9 | 0.1 | 33338 | — | 222444256274 (index 94.193689, 808fc498) |
+| 2026-12-26 05:03:39 | e9597def | A wait for a file's lock goes behind those that are queued, wherever it comes in a release | 472724 | 8898 | 7759 | 7802 | 22420580 | 1738.9 | 1830.8 | eric-pc x64-windows | Lint +63.9% since f6d02133 | 4592 | 107258 | 4.1 | 0.8 | 1.4 | 33130 | — | 222607358387 (index 94.227655, 87e7d794) |
 
 ## Accepted rises
 
@@ -2623,6 +2624,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 04:37:26 | 028d3609 | eric-pc x64-windows | 6 | 49659698 | 10755.3 | 14437 | 1118.7 | 1.998 | 2.34 | 1.91 | — | 32929487 | 2.000 |
 | 2026-12-26 04:58:12 | 808fc498 | eric-pc x64-windows | 6 | 49659698 | 10755.3 | 14109 | 1114.1 | 1.998 | 1.93 | 1.80 | — | 32929487 | 2.000 |
 | 2026-12-26 05:00:20 | 87e7d794 | eric-pc x64-windows | 6 | 49659698 | 10755.3 | 13906 | 1115.2 | 1.998 | 2.27 | 1.85 | — | 32929487 | 2.000 |
+| 2026-12-26 05:03:39 | e9597def | eric-pc x64-windows | 6 | 49663640 | 10755.5 | 14390 | 1117.8 | 1.998 | 2.36 | 1.88 | — | 32929487 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
