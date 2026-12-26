@@ -1843,6 +1843,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 21:12:34 | dcdfeb8a | The map of the code keeps a byte and 2 bytes of start a row, and every map holds the program leaves | 495857 | 9212 | 8330 | 8388 | 24877604 | 1882.3 | 1974.4 | eric-pc x64-windows | Lint +16.2% since 96e129da | 4982 | 116981 | 3.6 | 0.9 | 1.1 | 24810 | — | 243262406033 (index 97.257954, per 1000 lines) |
 | 2026-12-26 21:20:32 | ad2761d3 | The focused gate runs the server tests' harness, and two server tests hold what they meant | 495857 | 9031 | 8126 | 8194 | 24877604 | 1866.5 | 1962.7 | eric-pc x64-windows | Lint +15.6% since 96e129da | 4940 | 116981 | 6.8 | 0.4 | 0.3 | 24680 | — | 242974612482 (index 97.299348, dcdfeb8a) |
 | 2026-12-26 21:38:29 | 6862a6c9 | A stack dump names the caller of a function that was stopped without a frame record, or says that one may be missing | 495925 | 8978 | 8160 | 8479 | 24881764 | 1863.1 | 1960.7 | eric-pc x64-windows | Lint +16.0% since 96e129da | 4988 | 117069 | 1.7 | 2.0 | 0.7 | 24785 | — | 242986298915 (index 97.279265, per 1000 lines) |
+| 2026-12-26 21:44:54 | bbc799f0 | The MCP server and the guide for agents know Canra specs | 496533 | 9012 | 8365 | 8310 | 24911844 | 1869.6 | 1965.7 | eric-pc x64-windows | Lint +16.0% since 96e129da | 4941 | 117158 | 3.1 | 1.5 | 0.6 | 24797 | — | 243507159264 (index 97.192110, 6862a6c9) |
 
 ## Accepted rises
 
@@ -2845,6 +2846,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 21:12:34 | dcdfeb8a | eric-pc x64-windows | 6 | 50676134 | 10953.2 | 14812 | 1132.0 | 1.998 | 2.17 | 1.82 | — | 33276642 | 2.000 |
 | 2026-12-26 21:20:32 | ad2761d3 | eric-pc x64-windows | 6 | 50676134 | 10953.2 | 15296 | 1138.2 | 1.998 | 2.15 | 1.85 | — | 33276642 | 2.000 |
 | 2026-12-26 21:38:29 | 6862a6c9 | eric-pc x64-windows | 6 | 50686988 | 10954.3 | 15031 | 1133.7 | 1.998 | 1.96 | 1.78 | — | 33276642 | 2.000 |
+| 2026-12-26 21:44:54 | bbc799f0 | eric-pc x64-windows | 6 | 50687017 | 10954.3 | 15093 | 1130.5 | 1.998 | 2.04 | 1.81 | — | 33276671 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
