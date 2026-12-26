@@ -1784,6 +1784,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 13:26:02 | e1ceb72d | Archive opens, lists, creates and extracts tar and tar.gz files | 486411 | 9008 | 8021 | 8002 | 24013348 | 1822.2 | 1912.7 | eric-pc x64-windows | Lint +246.2% since 2ae42ed1 | 4939 | 112514 | 0.6 | 2.1 | 0.3 | 72236 | — | 235602990521 (index 97.776458, per 1000 lines) |
 | 2026-12-26 13:30:52 | 5db9844a | A CPU profile on Linux takes its samples from the threads' timers and ITIMER_PROF | 486411 | 9037 | 8216 | 8093 | 24013348 | 1820.0 | 1911.3 | eric-pc x64-windows | Lint +247.2% since 2ae42ed1 | 4880 | 112559 | 1.0 | 2.1 | 0.2 | 72465 | — | 235868670486 (index 97.992244, e1ceb72d) |
 | 2026-12-26 13:36:45 | 32e6ab86 | A counter of the instructions a program and its threads retire | 486411 | 9070 | 8321 | 8041 | 24013348 | 1821.8 | 1912.0 | eric-pc x64-windows | Lint +245.2% since 2ae42ed1 | 4916 | 112559 | 0.9 | 0.3 | 0.2 | 72043 | — | 235746960073 (index 98.066569, 5db9844a) |
+| 2026-12-26 13:44:30 | a210b8fb | The test's own code in the place of a clock's finds its record by its thread, not by the host convention | 486411 | 8867 | 8349 | 8299 | 24013348 | 1820.4 | 1911.2 | eric-pc x64-windows | Lint +245.8% since 2ae42ed1 | 4886 | 112559 | 4.1 | 0.4 | 0.1 | 72171 | — | 235718733269 (index 98.176240, 32e6ab86) |
 
 ## Accepted rises
 
@@ -2727,6 +2728,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 13:26:02 | e1ceb72d | eric-pc x64-windows | 6 | 50468323 | 10941.3 | 15546 | 1120.3 | 1.998 | 2.78 | 1.92 | — | 33132717 | 2.000 |
 | 2026-12-26 13:30:52 | 5db9844a | eric-pc x64-windows | 6 | 50468728 | 10941.3 | 14734 | 1129.0 | 1.998 | 2.27 | 1.83 | — | 33132717 | 2.000 |
 | 2026-12-26 13:36:45 | 32e6ab86 | eric-pc x64-windows | 6 | 50468728 | 10941.3 | 14734 | 1129.0 | 1.998 | 2.03 | 1.80 | — | 33132717 | 2.000 |
+| 2026-12-26 13:44:30 | a210b8fb | eric-pc x64-windows | 6 | 50468728 | 10941.3 | 14578 | 1136.6 | 1.998 | 2.08 | 1.81 | — | 33132717 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
