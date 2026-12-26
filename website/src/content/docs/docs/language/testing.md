@@ -7,7 +7,8 @@ sidebar:
 ---
 
 Tests are part of the language: a `test` declaration sits beside the code it tests, and
-[`maxon test`](/docs/cli/) finds, compiles and runs them.
+[`maxon test`](/docs/cli/) finds, compiles and runs them. The library's
+[`SavedSpec`](/docs/stdlib/testing/#saved-specs) checks a program against the test vectors of a published specification.
 
 ## Test Declarations
 

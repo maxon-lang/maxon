@@ -1,0 +1,379 @@
+// The run of a check: each call is asked and judged, then the arguments that no answer showed to be read, and then the
+// runner and the test are told what came of it.
+
+let shownFailures = 10
+
+let shownProblems = 50
+
+let rewrittenReason = "expected answers changed by rewriteTexts"
+
+// A count for each line of one kind of the connecting file, in the order of the lines.
+typealias LineCounts = Array with Count
+
+typealias MoreFailures = map.Map with (String, Count)
+
+// What the launch asks of a check: where its records go, the part of the spec it checks, and the one vector it checks
+// where one is named.
+type SpecRun
+	let name as String
+	var reporter as SpecReporter
+	let part as SpecPart
+	let vector as core.Option with String
+
+	static function make(name String, consumes reporter SpecReporter, consumes part SpecPart, consumes vector core.Option with String) returns Self
+		return Self{name: name.clone(), reporter: reporter, part: part, vector: vector}
+	end 'make'
+
+	// The variables are read only where a runner gave a token: in any other program they would leave vectors out with
+	// nothing to say so.
+	static function under(name String, consumes reporter SpecReporter) returns Self
+		match reporter 'launch'
+			silent then return Self.make(name, reporter: SpecReporter.silent, part: SpecPart.whole, vector: core.Option.none)
+			runner or
+			kept then return Self.make(name, reporter: reporter.clone(), part: partOf(Process.environmentVariableOrEmpty(partVariable)), vector: vectorAsked())
+		end 'launch'
+	end 'under'
+
+	function asks(id String) returns bool
+		return match vector 'named'
+			some(wanted) gives wanted == id
+			none gives true
+		end 'named'
+	end 'asks'
+end 'SpecRun'
+
+union SpecReply
+	answered(answer SpecAnswer)
+	refused(problem SpecProblem)
+end 'SpecReply'
+
+function replyTo(vector SpecVector, mutates answers A) uses A returns SpecReply where A implements SpecAnswers
+	let answer = try answers.answer(vector) otherwise (problem) 'refused'
+		return SpecReply.refused(problem)
+	end 'refused'
+	return SpecReply.answered(answer)
+end 'replyTo'
+
+// Why the check fails, or none where it holds. The runner is told the counts and what became of the vector asked for.
+function runCheck(spec SavedSpec, mutates run SpecRun, mutates answers A) uses A returns core.Option with String where A implements SpecAnswers
+	let plan = checkedPlan(spec, run: run, answers: answers)
+	let failure = failureOf(plan, name: spec.name)
+	var outcome = CheckOutcome.held
+	if failure.isSome() then outcome = CheckOutcome.failed
+	tellCounts(countsOf(plan, spec: spec, part: run.part), spec: spec, run: run, outcome: outcome)
+	tellVector(plan, spec: spec, run: run)
+	return failure
+end 'runCheck'
+
+// The plan of the check with what each call came to, and every problem that asking showed.
+function checkedPlan(spec SavedSpec, mutates run SpecRun, mutates answers A) uses A returns SpecPlan where A implements SpecAnswers
+	var plan = planOf(spec)
+	checkLaunch(plan, run: run)
+	runCalls(plan, rewrites: spec.rewrites, run: run, answers: answers)
+	if not run.vector.isSome() then askUnread(plan, spec: spec, run: run, answers: answers)
+	return plan
+end 'checkedPlan'
+
+function checkLaunch(mutates plan SpecPlan, run SpecRun)
+	match run.part 'part'
+		malformed(text) then plan.problems.push("{partVariable} is {text:q}, which is no `K{partSeparator}N` with 1 <= K <= N")
+		whole or
+		part then break
+	end 'part'
+	match run.vector 'named'
+		some(id) then nameVectorFault(plan, id: id)
+		none then return
+	end 'named'
+end 'checkLaunch'
+
+function nameVectorFault(mutates plan SpecPlan, id String)
+	let fault = textFault(id)
+	if fault.isSome() then plan.problems.push("{vectorVariable} {id:q} {fault.clone().unwrap()}")
+end 'nameVectorFault'
+
+function runCalls(mutates plan SpecPlan, rewrites SpecRewrites, mutates run SpecRun, mutates answers A) uses A where A implements SpecAnswers
+	var place = 0 as Count
+	for mutates call in plan.calls 'calls'
+		if call.isNameable and not call.leftOutBy.isSome() and run.part.holds(place) and run.asks(call.vector.id) 'asked'
+			let asked = asAsked(call.vector, rewrites: rewrites)
+			call.isExpectedRewritten = not rewrites.isEmpty() and identityOf(asked.expected) != identityOf(call.vector.expected)
+			call.result = resultOf(asked, run: run, answers: answers)
+		end 'asked'
+		place = try place + 1 otherwise panic("specs: more vectors than a count holds")
+	end 'calls'
+	nameDisputesThatPass(plan)
+end 'runCalls'
+
+function nameDisputesThatPass(mutates plan SpecPlan)
+	for call in plan.calls 'calls'
+		if not call.disputedBy.isSome() then continue 'calls'
+		match call.result 'result'
+			passed then plan.problems.push("vector {call.vector.id} is disputed and passes: delete it from the dispute")
+			notRun or
+			failed then continue 'calls'
+		end 'result'
+	end 'calls'
+end 'nameDisputesThatPass'
+
+// The vector as the program is asked it: its texts rewritten as the connecting file said.
+function asAsked(vector SpecVector, rewrites SpecRewrites) returns SpecVector
+	var given = vector.given.clone()
+	var expected = vector.expected.clone()
+	for rewrite in rewrites 'each'
+		given = rewritten(given, rewrite: rewrite)
+		expected = rewritten(expected, rewrite: rewrite)
+	end 'each'
+	return withValues(vector, given: given, expected: expected)
+end 'asAsked'
+
+function withValues(vector SpecVector, consumes given SpecValue, consumes expected SpecValue) returns SpecVector
+	return SpecVector.make(vector.id.clone(), operation: vector.operation.clone(), given: given, expected: expected, tags: vector.tags.clone(), line: vector.line, repeats: vector.repeats)
+end 'withValues'
+
+// Asks each call that the vector states and judges the answers. The record before the calls names the vector that a
+// death of the process is laid to.
+function resultOf(asked SpecVector, mutates run SpecRun, mutates answers A) uses A returns CallResult where A implements SpecAnswers
+	run.reporter.vectorBegan(run.name, id: asked.id, argument: "")
+	var given = SpecAnswerList.create(0)
+	for _ in 0 upto asked.repeats as Count 'calls'
+		match consumes replyTo(asked, answers: answers) 'reply'
+			answered(answer) then given.push(answer)
+			refused(problem) then return CallResult.failed(refusalText(problem, line: asked.line), answer: core.Option.none)
+		end 'reply'
+	end 'calls'
+	let identity = answerIdentity(try given.first() otherwise panic("specs: a vector states at least one call"))
+	match consumes vectorFailure(asked, answers: given) 'judged'
+		some(text) then return CallResult.failed(text, answer: core.Option.some(identity))
+		none then return CallResult.passed(identity)
+	end 'judged'
+end 'resultOf'
+
+// An argument is at fault in one vector, so its line is told; the other problems are of the connecting file.
+function refusalText(problem SpecProblem, line Count) returns String
+	return match problem 'why'
+		argument gives "{problemText(problem)} (the vector at line {line})"
+		unanswered or
+		unreadable gives problemText(problem)
+	end 'why'
+end 'refusalText'
+
+function countAt(mutates counts LineCounts, line core.Option with ElementIndex)
+	match line 'line'
+		some(place) then addOne(counts, place: place)
+		none then return
+	end 'line'
+end 'countAt'
+
+function addOne(mutates counts LineCounts, place ElementIndex)
+	let count = try counts.get(place) otherwise panic("specs: a line has its count")
+	try counts.set(place, value: try count + 1 otherwise panic("specs: more vectors than a count holds")) otherwise panic("specs: a line has its count")
+end 'addOne'
+
+// The counts of a check of a part of a spec, and those of each line of the connecting file.
+type CheckCounts
+	var tally = SpecTally.create()
+	var leftOut as LineCounts
+	var disputed as LineCounts
+	var awaited as LineCounts
+	// The data lines of each function of `dataOf`, which no part of a spec shares out.
+	var data as LineCounts
+	// The calls whose expected answer a rewrite changed.
+	var rewritten = 0 as Count
+
+	static function forLines(spec SavedSpec) returns Self
+		return Self{leftOut: LineCounts.filled(spec.leftOut.count(), value: 0), disputed: LineCounts.filled(spec.disputes.count(), value: 0), awaited: LineCounts.filled(spec.awaited.count(), value: 0), data: LineCounts.filled(0, value: 0)}
+	end 'forLines'
+
+	function take(mutates self, call SpecCall)
+		tally.vectors = try tally.vectors + 1 otherwise panic("specs: more vectors than a count holds")
+		countAt(leftOut, line: call.leftOutBy)
+		countAt(disputed, line: call.disputedBy)
+		countAt(awaited, line: call.awaitedIn)
+		if call.isExpectedRewritten then rewritten = try rewritten + 1 otherwise panic("specs: more vectors than a count holds")
+		match call.result 'result'
+			passed then tally.passed = try tally.passed + 1 otherwise panic("specs: more vectors than a count holds")
+			failed then tally.failed = try tally.failed + 1 otherwise panic("specs: more vectors than a count holds")
+			notRun then return
+		end 'result'
+	end 'take'
+end 'CheckCounts'
+
+function countsOf(plan SpecPlan, spec SavedSpec, part SpecPart) returns CheckCounts
+	var counts = CheckCounts.forLines(spec)
+	counts.tally.data = plan.dataLines
+	for operation in spec.dataOperations 'functions'
+		counts.data.push(try plan.dataCounts.get(operation) otherwise 0)
+	end 'functions'
+	var place = 0 as Count
+	for call in plan.calls 'calls'
+		if part.holds(place) then counts.take(call)
+		place = try place + 1 otherwise panic("specs: more vectors than a count holds")
+	end 'calls'
+	return counts
+end 'countsOf'
+
+// The counts, then each line of the connecting file with its own, and what `rewriteTexts` changed.
+function tellCounts(counts CheckCounts, spec SavedSpec, mutates run SpecRun, outcome CheckOutcome)
+	run.reporter.counts(run.name, tally: counts.tally, part: run.part.spelling(), outcome: outcome)
+	var leavings = StringArray.create(0)
+	for leaving in spec.leftOut 'leftOutLines'
+		leavings.push(leaving.reason.clone())
+	end 'leftOutLines'
+	tellReasons(run, kind: ReasonKind.leftOut, reasons: leavings, counts: counts.leftOut)
+	var disputings = StringArray.create(0)
+	for disputing in spec.disputes 'disputeLines'
+		disputings.push(disputing.reason.clone())
+	end 'disputeLines'
+	tellReasons(run, kind: ReasonKind.disputed, reasons: disputings, counts: counts.disputed)
+	var paths = StringArray.create(0)
+	for awaiting in spec.awaited 'awaitedFiles'
+		paths.push(awaiting.path.clone())
+	end 'awaitedFiles'
+	tellReasons(run, kind: ReasonKind.awaiting, reasons: paths, counts: counts.awaited)
+	var functions = StringArray.create(0)
+	for operation in spec.dataOperations 'functions'
+		functions.push(printable(operation))
+	end 'functions'
+	tellReasons(run, kind: ReasonKind.data, reasons: functions, counts: counts.data)
+	if counts.rewritten > 0 then tellReason(run, kind: ReasonKind.rewritten, count: counts.rewritten, reason: rewrittenReason)
+end 'tellCounts'
+
+// One record for each reason, with the count at its place.
+function tellReasons(mutates run SpecRun, kind ReasonKind, reasons StringArray, counts LineCounts)
+	var place = 0 as ElementIndex
+	for reason in reasons 'each'
+		tellReason(run, kind: kind, count: try counts.get(place) otherwise panic("specs: a line has its count"), reason: reason)
+		place = try place + 1 otherwise panic("specs: a place past its range")
+	end 'each'
+end 'tellReasons'
+
+// A reason that no record can hold has failed the check already.
+function tellReason(mutates run SpecRun, kind ReasonKind, count Count, reason String)
+	if not reasonFault(reason).isSome() then run.reporter.reason(run.name, kind: kind, count: count, reason: reason)
+end 'tellReason'
+
+// What the check did with the one vector asked for. A runner fails a run in which no spec ran it.
+function tellVector(plan SpecPlan, spec SavedSpec, mutates run SpecRun)
+	var id = ""
+	match run.vector 'named'
+		some(wanted) then id = wanted.clone()
+		none then return
+	end 'named'
+	if textFault(id).isSome() then return
+	tellOutcome(run, id: id, outcome: outcomeFor(plan, lines: spec.leftOut, run: run, id: id))
+end 'tellVector'
+
+function tellOutcome(mutates run SpecRun, id String, outcome AskedOutcome)
+	match outcome 'outcome'
+		leftOut(reason) then tellLeftOutVector(run, id: id, reason: reason, outcome: outcome)
+		ran or
+		absent then run.reporter.asked(run.name, id: id, outcome: outcome)
+	end 'outcome'
+end 'tellOutcome'
+
+function tellLeftOutVector(mutates run SpecRun, id String, reason String, outcome AskedOutcome)
+	if not reasonFault(reason).isSome() then run.reporter.asked(run.name, id: id, outcome: outcome)
+end 'tellLeftOutVector'
+
+function outcomeFor(plan SpecPlan, lines LeftOutLines, run SpecRun, id String) returns AskedOutcome
+	var outcome = AskedOutcome.absent
+	var place = 0 as Count
+	for call in plan.calls 'calls'
+		if run.part.holds(place) and call.vector.id == id 'asked'
+			match call.leftOutBy 'left'
+				some(line) then return AskedOutcome.leftOut((try lines.get(line) otherwise panic("specs: a call is left out by a line")).reason.clone())
+				none then outcome = AskedOutcome.ran
+			end 'left'
+		end 'asked'
+		place = try place + 1 otherwise panic("specs: more vectors than a count holds")
+	end 'calls'
+	// A data line is no call, and an id that a call has is that call's.
+	if not plan.places.contains(id) and plan.dataIds.contains(id) 'data'
+		let operation = try plan.dataIds.get(id) otherwise panic("specs: an id that the map holds")
+		return AskedOutcome.leftOut("it is data of '{printable(operation)}', by dataOf")
+	end 'data'
+	return outcome
+end 'outcomeFor'
+
+// The calls that failed: the first of them by line, and how many more each function has, since one fault fails every
+// vector of a function and the whole list would hide the rest.
+type SpecFailures
+	var asked = 0 as Count
+	var failed = 0 as Count
+	var lines = ""
+	var more = MoreFailures.create()
+	// The functions of `more`, in the order their first failure past the lines was met.
+	var operations = StringArray.create(0)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function take(mutates self, call SpecCall)
+		match call.result 'result'
+			notRun then return
+			passed then self.addAsked()
+			failed(failure, answer) then self.addFailure(call, failure: failure, answer: answer)
+		end 'result'
+	end 'take'
+
+	function addAsked(mutates self)
+		asked = try asked + 1 otherwise panic("specs: more vectors than a count holds")
+	end 'addAsked'
+
+	// A disputed vector that gets another answer is what its dispute says.
+	function addFailure(mutates self, call SpecCall, failure String, answer core.Option with String)
+		self.addAsked()
+		if call.disputedBy.isSome() and answer.isSome() then return
+		failed = try failed + 1 otherwise panic("specs: more vectors than a count holds")
+		if failed > shownFailures 'counted'
+			self.countMore(call.vector.operation)
+			return
+		end 'counted'
+		lines = "{lines}\n    {printable("{call.vector.id}: {failure}")}"
+	end 'addFailure'
+
+	function countMore(mutates self, operation String)
+		if not more.contains(operation) 'first'
+			more.upsert(operation.clone(), value: 1)
+			operations.push(operation.clone())
+			return
+		end 'first'
+		let count = try more.get(operation) otherwise panic("specs: an operation that the map holds")
+		more.upsert(operation.clone(), value: try count + 1 otherwise panic("specs: more vectors than a count holds"))
+	end 'countMore'
+
+	function moreText() returns String
+		var text = ""
+		var separator = ""
+		for operation in operations 'each'
+			let count = try more.get(operation) otherwise panic("specs: an operation that the map holds")
+			text = "{text}{separator}{count} of {printable(operation)}"
+			separator = ", "
+		end 'each'
+		return text
+	end 'moreText'
+end 'SpecFailures'
+
+// The problems of the connecting file and then the calls that failed, or none where there is neither.
+function failureOf(plan SpecPlan, name String) returns core.Option with String
+	var failures = SpecFailures.create()
+	for call in plan.calls 'calls'
+		failures.take(call)
+	end 'calls'
+	if failures.failed == 0 and plan.problems.isEmpty() then return core.Option.none
+	var message = "{printable(name)}:"
+	if failures.failed > 0 then message = "{message} vectors that fail: {failures.failed} of {failures.asked} asked"
+	if failures.failed > 0 and not plan.problems.isEmpty() then message = "{message};"
+	if not plan.problems.isEmpty() then message = "{message} problems of the connecting file: {plan.problems.count()}"
+	var shown = 0 as Count
+	for problem in plan.problems 'problems'
+		if shown == shownProblems then break
+		message = "{message}\n    {printable(problem)}"
+		shown = try shown + 1 otherwise panic("specs: more problems than a count holds")
+	end 'problems'
+	if plan.problems.count() > shownProblems then message = "{message}\n    and {plan.problems.count() - shownProblems} more problems"
+	message = "{message}{failures.lines}"
+	if failures.failed > shownFailures then message = "{message}\n    and {failures.failed - shownFailures} more: {failures.moreText()}"
+	return core.Option.some(message)
+end 'failureOf'

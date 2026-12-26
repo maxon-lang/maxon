@@ -25,7 +25,7 @@ end 'a project file removed after the climb leaves the next outermost project in
 test 'the JSON report of a test run names the root of the project it compiled'
 	var flags = TestFlags.new(commandline.testCommandName)
 	flags.showTiming = false
-	let report = runJson(UnitResultFiles.create(0), root: "/projects/tested", flags: flags, reason: "no test matched 'x'", compileMs: 0, runMs: 0, bailed: false, leftOut: 0, pins: HashPins.forRun())
+	let report = runJson(UnitResultFiles.create(0), root: "/projects/tested", flags: flags, reason: "no test matched 'x'", compileMs: 0, runMs: 0, bailed: false, leftOut: 0, pins: HashPins.forRun(), notes: RunNotes.none())
 	let expected = "\{\"root\":\"/projects/tested\",\"reason\":\"no test matched 'x'\",\"total\":0,\"passed\":0,\"failed\":0,\"files\":0,\"results\":[]\}"
 	if report != expected then panic("testrun: the report is {report}")
 end 'the JSON report of a test run names the root of the project it compiled'
@@ -145,9 +145,9 @@ end 'a death fails the last test that ended, and a test that failed keeps its ow
 // The note is its own field: in the output it would stand for the words of a failed test, and a silent failure would then say
 // nothing.
 test 'a test that fails run alone takes that result under a note that says what its process showed, for each fault'
-	let passing = asSourceText("{testRecords(0, output: "")}{endRecordOf("\{token\}")}")
-	let failing = asSourceText("{testRecords(1, output: "", outcome: protocolFail)}{endRecordOf("\{token\}")}")
-	let chooses = "\tlet token = try CommandLine.getOptionValue(\"{descendantTokenOption}\") otherwise panic(\"no token\")\n\tlet selection = try CommandLine.getOptionValue(\"{testSelectOption}\") otherwise panic(\"no selection\")\n\tif selection == \"{testSelectBracket}0{testSelectBracket}\" 'first'\n\t\tprintError(\"{passing}\")\n\t\treturn 0\n\tend 'first'\n\tprintError(\"{failing}\")\n\treturn {someSelectedTestFailedExit}\n"
+	let passing = asSourceText("{testRecords(0, output: "", token: "\{token\}")}{endRecordOf("\{token\}")}")
+	let failing = asSourceText("{testRecords(1, output: "", outcome: protocolFail, token: "\{token\}")}{endRecordOf("\{token\}")}")
+	let chooses = "{readsToken()}\tlet selection = try CommandLine.getOptionValue(\"{testSelectOption}\") otherwise panic(\"no selection\")\n\tif selection == \"{testSelectBracket}0{testSelectBracket}\" 'first'\n\t\tprintError(\"{passing}\")\n\t\treturn 0\n\tend 'first'\n\tprintError(\"{failing}\")\n\treturn {someSelectedTestFailedExit}\n"
 	var standIn = StandIn.make("a stand-in that fails a test run alone")
 	let exe = standIn.built(chooses)
 	let plan = standIn.plan(exe)
@@ -175,8 +175,8 @@ end 'a test that cannot be started alone did not run, with the reason, and no te
 
 // A process that is killed writes nothing of its end, so the report of the test it was running is all that says how it ended.
 test 'a test whose process is killed while it runs, saying nothing, reports how the process ended'
-	let began = asSourceText("{ir.testProtocolWrapper}{protocolBeganTag}{ir.testProtocolSeparator}0{ir.testProtocolWrapper}\n")
-	let report = textReport(standInRunning([0], body: "\tprintError(\"{began}\")\n{killsItself("the stand-in outlived its kill")}"))
+	let began = asSourceText(beganRecordOf(0, token: "\{token\}"))
+	let report = textReport(standInRunning([0], body: "{readsToken()}\tprintError(\"{began}\")\n{killsItself("the stand-in outlived its kill")}"))
 	for part in ["CRASHED  a.maxtest > a ledger\n  {diedInItText} (the process ", "); {diedAdvice}\n  MAXON_HASH_SEED"] 'parts'
 		if not report.contains(part) then panic("testrun: the report of a test whose process was killed while it ran is\n{report}\nand not of\n{part}")
 	end 'parts'
@@ -217,7 +217,7 @@ end 'the end of what a test left running panics with the text of the error that 
 // A test that failed may hang as it ends what it started, so its error is on the pipe and its end is not.
 test 'the JSON report of a test that failed and then timed out names the error and its line'
 	let apart = ir.testProtocolSeparator
-	let stderr = "{ir.testProtocolWrapper}{protocolBeganTag}{apart}0{ir.testProtocolWrapper}\nsaid\n{ir.testProtocolWrapper}Boom{apart}bang{apart}a.maxtest{apart}4{ir.testProtocolWrapper}\n"
+	let stderr = "{beganRecordOf(0)}said\n{ir.testProtocolWrapper}Boom{apart}bang{apart}a.maxtest{apart}4{ir.testProtocolWrapper}\n"
 	let launch = Launch.make(LaunchEnd.outlived, stderr: stderr, token: launchToken.clone(), exitLeft: ast.StringList.create(0))
 	var results = UnitResults.create(0)
 	results.push(timedOutResult(twoTests(), index: 0, launch: launch))
@@ -228,6 +228,17 @@ test 'the JSON report of a test that failed and then timed out names the error a
 	if not document.contains(expected) then panic("testrun: the report of a test that failed and timed out is\n{document}\nand not of\n{expected}")
 end 'the JSON report of a test that failed and then timed out names the error and its line'
 
+// A test may write a line of a record's shape, so only the token tells the runner's records from it.
+test 'a line of a test s output that reads as a begin or an end record with no token, or another s, is its output'
+	let apart = ir.testProtocolSeparator
+	let began = "{ir.testProtocolWrapper}{protocolBeganTag}{apart}0{ir.testProtocolWrapper}"
+	let ended = "{ir.testProtocolWrapper}{protocolEndedTag}{apart}7-1{apart}0{apart}{protocolPass}{apart}0{apart}0{ir.testProtocolWrapper}"
+	let walk = walkStream(endedLaunch(testRecords(0, output: "{began}\n{ended}\n"), status: TerminationStatus.exited(0)))
+	if walk.observed.count() != 1 then panic("testrun: {walk.observed.count()} tests were observed where one ran")
+	let observed = walk.observed.get(0).clone()
+	if observed.lines.joined(separator: "\n") != "{began}\n{ended}" then panic("testrun: the output of the test lost a line of a record's shape")
+end 'a line of a test s output that reads as a begin or an end record with no token, or another s, is its output'
+
 // launchToken is the token of every launch that the tests make.
 let launchToken = "7-2"
 
@@ -235,11 +246,15 @@ function endRecordOf(token String) returns String
 	return "{ir.testProtocolWrapper}{ir.testProtocolCompletedTag}{token}{ir.testProtocolWrapper}\n"
 end 'endRecordOf'
 
+// beganRecordOf is the record that begins the test of the index, as a program launched with token writes it.
+function beganRecordOf(index Count, token String = launchToken) returns String
+	return "{ir.testProtocolWrapper}{protocolBeganTag}{ir.testProtocolSeparator}{token}{ir.testProtocolSeparator}{index}{ir.testProtocolWrapper}\n"
+end 'beganRecordOf'
+
 // testRecords are what a test of the index that ends with the outcome writes, output among it.
-function testRecords(index Count, output String, outcome String = protocolPass) returns String
+function testRecords(index Count, output String, outcome String = protocolPass, token String = launchToken) returns String
 	let apart = ir.testProtocolSeparator
-	let began = "{ir.testProtocolWrapper}{protocolBeganTag}{apart}{index}{ir.testProtocolWrapper}\n"
-	return "{began}{output}{ir.testProtocolWrapper}{protocolEndedTag}{apart}{index}{apart}{outcome}{apart}0{apart}0{ir.testProtocolWrapper}\n"
+	return "{beganRecordOf(index, token: token)}{output}{ir.testProtocolWrapper}{protocolEndedTag}{apart}{token}{apart}{index}{apart}{outcome}{apart}0{apart}0{ir.testProtocolWrapper}\n"
 end 'testRecords'
 
 function endedLaunch(stderr String, status TerminationStatus) returns Launch
@@ -257,6 +272,11 @@ function twoTests(file String = "/projects/tested/a.maxon") returns TestGroup
 	group.tests.push(DiscoveredTest.make("a journal", line: 5, index: 1))
 	return group
 end 'twoTests'
+
+// readsToken is the statement of a stand-in's main that reads the token of its launch into `token`.
+function readsToken() returns String
+	return "\tlet token = try CommandLine.getOptionValue(\"{descendantTokenOption}\") otherwise panic(\"no token\")\n"
+end 'readsToken'
 
 // asSourceText is records as a string literal of a program spells them.
 function asSourceText(records String) returns String
@@ -297,7 +317,7 @@ type StandIn
 
 	function plan(exe String) returns LaunchPlan
 		let compiler = try TestCompiler.path() otherwise panic("testrun: the test runs under no maxon test")
-		return LaunchPlan.make(exe.clone(), compiler: compiler.path.clone(), timeoutMs: testRunDeadlineMs, pins: HashPins.forRun(), board: board.handle.clone(), scratch: scratch.clone())
+		return LaunchPlan.make(exe.clone(), compiler: compiler.path.clone(), timeoutMs: testRunDeadlineMs, pins: HashPins.forRun(), vector: "", board: board.handle.clone(), scratch: scratch.clone())
 	end 'plan'
 
 	function ended(destructs self)
@@ -322,9 +342,9 @@ end 'standInRunning'
 function standInRun(indices Indices, ending String) returns UnitResultFiles
 	var records = ""
 	for index in indices 'each'
-		records = "{records}{testRecords(index, output: "")}"
+		records = "{records}{testRecords(index, output: "", token: "\{token\}")}"
 	end 'each'
-	return standInRunning(indices, body: "\tprintError(\"{asSourceText(records)}\")\n{ending}")
+	return standInRunning(indices, body: "{readsToken()}\tprintError(\"{asSourceText(records)}\")\n{ending}")
 end 'standInRun'
 
 function oneFile(consumes results UnitResults) returns UnitResultFiles
@@ -367,7 +387,7 @@ function textReport(files UnitResultFiles) returns String
 end 'textReport'
 
 function jsonReport(files UnitResultFiles) returns String
-	return runJson(files, root: "/projects/tested", flags: TestFlags.new(commandline.testCommandName), reason: "", compileMs: 0, runMs: 0, bailed: false, leftOut: 0, pins: HashPins.pinned("1", namedTier: "", hostTier: "aes"))
+	return runJson(files, root: "/projects/tested", flags: TestFlags.new(commandline.testCommandName), reason: "", compileMs: 0, runMs: 0, bailed: false, leftOut: 0, pins: HashPins.pinned("1", namedTier: "", hostTier: "aes"), notes: RunNotes.none())
 end 'jsonReport'
 
 function expectRootedAt(placed PathProject, root String)

@@ -1,0 +1,88 @@
+// The closed list of assertions, over the results of a vector's calls.
+
+// The verdict on the results, or `holds`.
+function assertionVerdict(assertion String, results SpecValues) returns String
+	return match assertionFailure(assertion, results: results) 'failure'
+		some(text) gives text.clone()
+		none gives "holds"
+	end 'failure'
+end 'assertionVerdict'
+
+function verdictOfOne(assertion String, result SpecValue) returns String
+	return assertionVerdict(assertion, results: [result.clone()])
+end 'verdictOfOne'
+
+function unread(assertion String) returns String
+	return "the assertion {assertion:q} is none the runner reads: return judged(...) from the answer or leave the vector out"
+end 'unread'
+
+test 'length and len count bytes or items, and refuse text'
+	try testing.Expect.equal(verdictOfOne("length(result) == 3", result: bytes("010203")), expected: "holds")
+	try testing.Expect.equal(verdictOfOne("len(result) == 0", result: bytes("")), expected: "holds")
+	try testing.Expect.equal(verdictOfOne("length(result) == 2", result: SpecValue.list([number("1"), number("2")])), expected: "holds")
+	try testing.Expect.equal(verdictOfOne("length(result) == 4", result: bytes("010203")), expected: "\"length(result) == 4\" does not hold: its length: 3")
+	try testing.Expect.equal(verdictOfOne("length(result) == 3", result: text("abc")), expected: "\"length(result) == 3\" does not hold: length takes bytes or a list, not text")
+end 'length and len count bytes or items, and refuse text'
+
+test 'a path reaches a field and an item of the result, within its bounds'
+	let result = record(["plaintext", "content_type", "chain"], values: [bytes("6869"), number("23"), SpecValue.list([bytes("aa"), bytes("bbcc")])])
+	try testing.Expect.equal(verdictOfOne("result.content_type == 23 and length(result.plaintext) == 2 and length(result.chain[1]) == 2 and length(result.chain) == 2", result: result), expected: "holds")
+	try testing.Expect.equal(verdictOfOne("result.content_type == 22", result: result), expected: "\"result.content_type == 22\" does not hold: it is 23")
+	try testing.Expect.equal(verdictOfOne("length(result.other) == 1", result: result), expected: "\"length(result.other) == 1\" does not hold: the result has no field 'other'")
+	try testing.Expect.equal(verdictOfOne("length(result.chain[2]) == 1", result: result), expected: "\"length(result.chain[2]) == 1\" does not hold: there is no item [2]: the list has 2")
+	try testing.Expect.equal(verdictOfOne("length(result.plaintext.x) == 1", result: result), expected: "\"length(result.plaintext.x) == 1\" does not hold: '.x' takes a record, not bytes")
+	try testing.Expect.equal(verdictOfOne("length(result[0]) == 1", result: result), expected: "\"length(result[0]) == 1\" does not hold: '[0]' takes a list, not a record")
+	try testing.Expect.equal(verdictOfOne("result.plaintext == 2", result: result), expected: "\"result.plaintext == 2\" does not hold: it is bytes, not a number")
+	try testing.Expect.equal(verdictOfOne("result == 5", result: number("5")), expected: "holds")
+end 'a path reaches a field and an item of the result, within its bounds'
+
+test 'a digest is that of the bytes'
+	let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	try testing.Expect.equal(verdictOfOne("hex(sha256(result)) == '{digest}'", result: bytes("616263")), expected: "holds")
+	try testing.Expect.equal(verdictOfOne("hex(sha256(result.p)) == '{digest}'", result: record(["p"], values: [bytes("616263")])), expected: "holds")
+	try testing.Expect.equal(verdictOfOne("hex(sha256(result)) == '{digest}'", result: bytes("616264")), expected: "\"hex(sha256(result)) == '{digest}'\" does not hold: the SHA-256 is 'a52d159f262b2c6ddb724a61840befc36eb30c88877a4030b65cbe86298449c9'")
+	try testing.Expect.equal(verdictOfOne("hex(sha256(result)) == '{digest}'", result: text("abc")), expected: "\"hex(sha256(result)) == '{digest}'\" does not hold: sha256 takes bytes, not text")
+end 'a digest is that of the bytes'
+
+test 'count_distinct counts the values of one result, or the results of all calls'
+	try testing.Expect.equal(verdictOfOne("count_distinct(result) == 3", result: bytes("0102030201")), expected: "holds")
+	try testing.Expect.equal(verdictOfOne("count_distinct(result) == 256", result: bytes("00".repeated(10))), expected: "\"count_distinct(result) == 256\" does not hold: different values: 1")
+	try testing.Expect.equal(verdictOfOne("count_distinct(result) == 2", result: SpecValue.list([number("1"), number("2"), number("1")])), expected: "holds")
+	try testing.Expect.equal(verdictOfOne("count_distinct(result) == 2", result: text("ab")), expected: "\"count_distinct(result) == 2\" does not hold: count_distinct takes bytes or a list, not text")
+	try testing.Expect.equal(assertionVerdict("count_distinct(results) == 2", results: [bytes("01"), bytes("02"), bytes("01")]), expected: "holds")
+	try testing.Expect.equal(assertionVerdict("count_distinct(results) == 3", results: [bytes("01"), bytes("02"), bytes("01")]), expected: "\"count_distinct(results) == 3\" does not hold: different results: 2")
+end 'count_distinct counts the values of one result, or the results of all calls'
+
+test 'a clause of one result holds of every call'
+	try testing.Expect.equal(assertionVerdict("length(result) == 1", results: [bytes("01"), bytes("02")]), expected: "holds")
+	try testing.Expect.equal(assertionVerdict("length(result) == 1", results: [bytes("01"), bytes("0203")]), expected: "\"length(result) == 1\" does not hold: in call 2, its length: 2")
+end 'a clause of one result holds of every call'
+
+test 'all_unique refuses two calls of one result'
+	try testing.Expect.equal(assertionVerdict("all_unique(results)", results: [bytes("01"), bytes("02")]), expected: "holds")
+	try testing.Expect.equal(assertionVerdict("all_unique(results)", results: [bytes("01"), bytes("02"), bytes("01")]), expected: "\"all_unique(results)\" does not hold: calls 1 and 3 gave the same result")
+end 'all_unique refuses two calls of one result'
+
+test 'all_unique over a hundred thousand results is judged in one pass'
+	var results = SpecValues.create(0)
+	for i in 0 upto 100000 'calls'
+		results.push(SpecValue.number("{i}"))
+	end 'calls'
+	try testing.Expect.equal(assertionVerdict("all_unique(results)", results: results), expected: "holds")
+end 'all_unique over a hundred thousand results is judged in one pass'
+
+test 'a clause after an unmet one does not hide it'
+	try testing.Expect.equal(verdictOfOne("length(result) == 1 and length(result) == 2", result: bytes("01")), expected: "\"length(result) == 2\" does not hold: its length: 1")
+end 'a clause after an unmet one does not hide it'
+
+test 'an assertion outside the list is refused whole and quoted'
+	for assertion in ["", "result != 1", "len(result) >= 1", "length(result) == 1 or length(result) == 2", "length(result) == -1", "length(result) == 0x10", "length(other) == 1", "length(result.) == 1", "length(result.1) == 1", "length(result[x]) == 1", "length(result[0) == 1", "length(result[0)) == 1", "length(result)) == 1", "length(resultant) == 1", "all_unique(result)", "count_distinct(result.a) == 1", "hex(sha256(result)) == 'ab'", "hex(sha256(result)) == \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"", "hex(sha256(result)) == 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "result == '1'", "result == 1 == 1", "1 == 1", "length(result) == 1 and ", "length(result) == 1 and exit()"] 'outside'
+		try testing.Expect.equal(verdictOfOne(assertion, result: bytes("01")), expected: unread(assertion))
+	end 'outside'
+end 'an assertion outside the list is refused whole and quoted'
+
+test 'a clause of all the results fails where the vector states one call'
+	for clause in ["all_unique(results)", "count_distinct(results) == 1"] 'clauses'
+		try testing.Expect.equal(verdictOfOne(clause, result: bytes("01")), expected: "{clause:q} does not hold: the vector states one call, and the assertion needs two: return judged(...) from the answer or leave the vector out with leaveOut")
+	end 'clauses'
+end 'a clause of all the results fails where the vector states one call'

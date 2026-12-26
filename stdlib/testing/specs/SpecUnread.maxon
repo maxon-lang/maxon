@@ -1,0 +1,204 @@
+// The check for unread arguments: an argument that a function's vectors give is to change some answer. A vector is asked
+// again with the argument replaced by a value that none of its readers takes, and another answer, or a problem, shows it
+// read. An answer that is random, or that depends on what was asked before, looks read each time.
+
+// A vector that carries an argument, with what asking it costs: its calls, then the size of what it gives.
+type ArgumentCarrier
+	let call as ElementIndex
+	let repeats as SpecRepeats
+	let size as Count
+
+	static function make(call ElementIndex, repeats SpecRepeats, size Count) returns Self
+		return Self{call: call, repeats: repeats, size: size}
+	end 'make'
+end 'ArgumentCarrier'
+
+typealias ArgumentCarriers = Array with ArgumentCarrier
+
+// An argument of a function, with the vectors that carry it and are not left out.
+type GivenArgument
+	let operation as String
+	let argument as String
+	var carriers = ArgumentCarriers.create(0)
+
+	static function make(consumes operation String, consumes argument String) returns Self
+		return Self{operation: operation, argument: argument}
+	end 'make'
+end 'GivenArgument'
+
+typealias GivenArguments = Array with GivenArgument
+
+typealias ArgumentPlaces = map.Map with (String, ElementIndex)
+
+// What asking again told of an argument. None of the vectors that carry it may have been answered, which fails the check
+// by itself and tells nothing of the argument.
+enum ArgumentReading
+	read
+	unread
+	unheard
+end 'ArgumentReading'
+
+function askUnread(mutates plan SpecPlan, spec SavedSpec, mutates run SpecRun, mutates answers A) uses A where A implements SpecAnswers
+	var arguments = givenArguments(plan, lines: spec.leftOut)
+	var place = 0 as Count
+	for mutates given in arguments 'arguments'
+		// The parts of a spec share the arguments out, so that together they ask of each once.
+		if run.part.holds(place) 'ofPart'
+			match readingOf(given, plan: plan, rewrites: spec.rewrites, run: run, answers: answers) 'reading'
+				unread then plan.problems.push("no answer of {given.operation} reads the argument {given.argument:q}: read it in the answer and check it there, or leave the vectors that give it out with a reason")
+				read or
+				unheard then break
+			end 'reading'
+		end 'ofPart'
+		place = try place + 1 otherwise panic("specs: more arguments than a count holds")
+	end 'arguments'
+end 'askUnread'
+
+// The arguments that lines of the connecting file tell of, each with a function: a line that leaves vectors out by an
+// argument tells what a program does with it in the functions of which it took a vector, and in no other.
+function argumentsToldOf(plan SpecPlan, lines LeftOutLines) returns SeenNames
+	var told = SeenNames.create()
+	for call in plan.calls 'calls'
+		match call.leftOutBy 'left'
+			some(place) then tellOfArgument(told, set: (try lines.get(place) otherwise panic("specs: a call is left out by a line")).set, operation: call.vector.operation)
+			none then continue 'calls'
+		end 'left'
+	end 'calls'
+	return told
+end 'argumentsToldOf'
+
+function tellOfArgument(mutates told SeenNames, set SpecSet, operation String)
+	match set 'set'
+		argument(name, _) then told.insert(argumentKey(operation, argument: name))
+		operation or
+		error or
+		tag or
+		vectors then return
+	end 'set'
+end 'tellOfArgument'
+
+// What two arguments of functions have alike exactly where they are one.
+function argumentKey(operation String, argument String) returns String
+	return "{operation.byteLength()}:{operation}{argument}"
+end 'argumentKey'
+
+// Whether the field of a function's arguments is one that is told of: itself, or the bytes of it spelled in hexadecimal.
+function isToldOf(field String, operation String, told SeenNames) returns bool
+	if told.contains(argumentKey(operation, argument: field)) then return true
+	return match consumes nameSpelledAsHex(field) 'spelled'
+		some(stem) gives told.contains(argumentKey(operation, argument: stem))
+		none gives false
+	end 'spelled'
+end 'isToldOf'
+
+function givenArguments(mutates plan SpecPlan, lines LeftOutLines) returns GivenArguments
+	let told = argumentsToldOf(plan, lines: lines)
+	var arguments = GivenArguments.create(0)
+	var places = ArgumentPlaces.create()
+	var at = 0 as ElementIndex
+	for call in plan.calls 'calls'
+		if call.isNameable and not call.leftOutBy.isSome() 'asked'
+			let size = identityOf(call.vector.given).byteLength()
+			for field in argumentsOf(call.vector) 'fields'
+				if isToldOf(field.name, operation: call.vector.operation, told: told) then continue 'fields'
+				let key = argumentKey(call.vector.operation, argument: field.name)
+				if not places.contains(key) 'first'
+					places.upsert(key.clone(), value: arguments.count())
+					arguments.push(GivenArgument.make(call.vector.operation.clone(), argument: field.name.clone()))
+				end 'first'
+				let place = try places.get(key) otherwise panic("specs: a key that the map holds")
+				(try arguments.get(place) otherwise panic("specs: a place that holds an argument")).carriers.push(ArgumentCarrier.make(at, repeats: call.vector.repeats, size: size))
+			end 'fields'
+		end 'asked'
+		at = try at + 1 otherwise panic("specs: a place past its range")
+	end 'calls'
+	nameUnwritableArguments(plan, arguments: arguments)
+	return arguments
+end 'givenArguments'
+
+// The record of asking names the argument.
+function nameUnwritableArguments(mutates plan SpecPlan, arguments GivenArguments)
+	for given in arguments 'each'
+		let fault = textFault(given.argument)
+		if fault.isSome() then plan.problems.push("an argument's name {given.argument:q} {fault.clone().unwrap()}")
+	end 'each'
+end 'nameUnwritableArguments'
+
+function byCost(a ArgumentCarrier, b ArgumentCarrier) returns core.Ordering
+	let repeats = (a.repeats as Count).compare(b.repeats as Count)
+	if repeats != core.Ordering.equalTo then return repeats
+	return a.size.compare(b.size)
+end 'byCost'
+
+// Asks the vectors that carry the argument, the cheapest first, until one shows it read.
+function readingOf(mutates given GivenArgument, plan SpecPlan, rewrites SpecRewrites, mutates run SpecRun, mutates answers A) uses A returns ArgumentReading where A implements SpecAnswers
+	if textFault(given.argument).isSome() then return ArgumentReading.unheard
+	given.carriers.sortBy(function(a ArgumentCarrier, b ArgumentCarrier) gives byCost(a, b: b))
+	var reading = ArgumentReading.unheard
+	for carrier in given.carriers 'carriers'
+		let call = try plan.calls.get(carrier.call) otherwise panic("specs: a carrier is a call of the plan")
+		let asked = asAsked(call.vector, rewrites: rewrites)
+		var answered = ""
+		match consumes answerBefore(call.result, vector: asked, argument: given.argument, run: run, answers: answers) 'before'
+			some(identity) then answered = identity
+			none then continue 'carriers'
+		end 'before'
+		reading = ArgumentReading.unread
+		if changesAnswer(asked, argument: given.argument, answered: answered, run: run, answers: answers) then return ArgumentReading.read
+	end 'carriers'
+	return reading
+end 'readingOf'
+
+// Whether the vector with the argument replaced gets another answer than `answered`, or none.
+function changesAnswer(vector SpecVector, argument String, answered String, mutates run SpecRun, mutates answers A) uses A returns bool where A implements SpecAnswers
+	let altered = withValues(vector, given: withReplaced(vector.given, argument: argument), expected: vector.expected.clone())
+	run.reporter.vectorBegan(run.name, id: vector.id, argument: argument)
+	return match consumes replyTo(altered, answers: answers) 'reply'
+		answered(answer) gives answerIdentity(answer) != answered
+		refused gives true
+	end 'reply'
+end 'changesAnswer'
+
+// The identity of the answer to the vector as it stands: the one its run got, or, for a vector of another part of the
+// spec, the one it gets now. There is none where the vector gets no answer.
+function answerBefore(result CallResult, vector SpecVector, argument String, mutates run SpecRun, mutates answers A) uses A returns core.Option with String where A implements SpecAnswers
+	match result 'result'
+		passed(answer) then return core.Option.some(answer.clone())
+		failed(_, answer) then return answer.clone()
+		notRun then break
+	end 'result'
+	run.reporter.vectorBegan(run.name, id: vector.id, argument: argument)
+	match consumes replyTo(vector, answers: answers) 'reply'
+		answered(answer) then return core.Option.some(answerIdentity(answer))
+		refused then return core.Option.none
+	end 'reply'
+end 'answerBefore'
+
+// A value of a kind that no reader of the original's kind takes: an empty record, or, for a record, null.
+function unlikeValue(value SpecValue) returns SpecValue
+	return match value 'kind'
+		record gives SpecValue.absent
+		absent or
+		flag or
+		number or
+		text or
+		bytes or
+		list gives SpecValue.record(SpecFields.create(0))
+	end 'kind'
+end 'unlikeValue'
+
+// The arguments of a vector with the named one replaced.
+function withReplaced(given SpecValue, argument String) returns SpecValue
+	var fields = SpecFields.create(0)
+	match given 'given'
+		record(held) then fields = held.clone()
+		default panic("specs: the reader takes a vector's arguments from an object alone")
+	end 'given'
+	var replaced = SpecFields.create(0)
+	for field in fields 'each'
+		var value = field.value.clone()
+		if field.name == argument then value = unlikeValue(field.value)
+		replaced.push(SpecField.create(field.name.clone(), value: value))
+	end 'each'
+	return SpecValue.record(replaced)
+end 'withReplaced'

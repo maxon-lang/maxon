@@ -1,0 +1,373 @@
+// What a check of a spec is to do, decided before any answer is asked: the calls, which of them the connecting file
+// leaves out or disputes, and what is wrong with what the file says. Every such problem is told at once.
+
+// What a run of a call came to. The answer's identity, where there was an answer, is what the check for unread
+// arguments compares another answer with.
+union CallResult
+	notRun
+	passed(answer String)
+	failed(failure String, answer core.Option with String)
+end 'CallResult'
+
+// A vector that is a call of its function, and what the connecting file does with it. The lines are places in the lists of
+// the connecting file.
+type SpecCall
+	let vector as SpecVector
+	let awaitedIn as core.Option with ElementIndex
+	// Whether its id can be written in a record.
+	let isNameable as bool
+	var leftOutBy as core.Option with ElementIndex
+	var disputedBy as core.Option with ElementIndex
+	var result as CallResult
+	// Whether `rewriteTexts` changed what the call that ran was expected to give.
+	var isExpectedRewritten = false
+
+	static function make(consumes vector SpecVector, awaitedIn core.Option with ElementIndex, isNameable bool) returns Self
+		return Self{vector: vector, awaitedIn: awaitedIn.clone(), isNameable: isNameable, leftOutBy: core.Option.none, disputedBy: core.Option.none, result: CallResult.notRun}
+	end 'make'
+end 'SpecCall'
+
+typealias SpecCalls = Array with SpecCall
+
+typealias CallPlaces = map.Map with (String, ElementIndex)
+
+typealias PublishedIds = map.Map with (String, String)
+
+// The function of each data line by its id.
+typealias DataFunctions = map.Map with (String, String)
+
+typealias DataCounts = map.Map with (String, Count)
+
+let nothingFits = "nothing fits it"
+
+type SpecPlan
+	var calls = SpecCalls.create(0)
+	var dataIds = DataFunctions.create()
+	var dataLines = 0 as Count
+	var dataCounts = DataCounts.create()
+	// The first call of each id.
+	var places = CallPlaces.create()
+	var problems = StringArray.create(0)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'SpecPlan'
+
+// Why a text cannot stand in a record or a message of one line.
+function textFault(text String) returns core.Option with String
+	if holdsControlCharacter(text) then return core.Option.some("holds a control character")
+	if text.contains(recordMarker) then return core.Option.some("holds the marker of a test record")
+	return core.Option.none
+end 'textFault'
+
+// A reason says something: the report of a check is where a reviewer reads it.
+function reasonFault(reason String) returns core.Option with String
+	if isBlank(reason) then return core.Option.some("is empty")
+	return textFault(reason)
+end 'reasonFault'
+
+function planOf(spec SavedSpec) returns SpecPlan
+	var plan = SpecPlan.create()
+	addVectors(plan, vectors: spec.vectors, dataOperations: spec.dataOperations, awaitedIn: core.Option.none)
+	var place = 0 as ElementIndex
+	for awaited in spec.awaited 'files'
+		addVectors(plan, vectors: awaited.vectors, dataOperations: spec.dataOperations, awaitedIn: core.Option.some(place))
+		place = try place + 1 otherwise panic("specs: a place past its range")
+	end 'files'
+	checkReasons(plan, spec: spec)
+	checkDataOperations(plan, spec: spec)
+	checkAwaited(plan, spec: spec)
+	leaveOutCalls(plan, lines: spec.leftOut)
+	disputeCalls(plan, lines: spec.disputes)
+	checkSomethingRuns(plan, name: spec.name)
+	return plan
+end 'planOf'
+
+function addVectors(mutates plan SpecPlan, vectors SpecVectors, dataOperations StringArray, awaitedIn core.Option with ElementIndex)
+	for vector in vectors 'each'
+		if dataOperations.contains(vector.operation) 'data'
+			plan.dataIds.upsert(vector.id.clone(), value: vector.operation.clone())
+			let before = try plan.dataCounts.get(vector.operation) otherwise 0
+			plan.dataCounts.upsert(vector.operation.clone(), value: try before + 1 otherwise panic("specs: more vectors than a count holds"))
+			plan.dataLines = try plan.dataLines + 1 otherwise panic("specs: more vectors than a count holds")
+			continue 'each'
+		end 'data'
+		let fault = textFault(vector.id)
+		if fault.isSome() then plan.problems.push("the id {vector.id:q} at line {vector.line} {fault.clone().unwrap()}")
+		if not plan.places.contains(vector.id) then plan.places.upsert(vector.id.clone(), value: plan.calls.count())
+		plan.calls.push(SpecCall.make(vector.clone(), awaitedIn: awaitedIn, isNameable: not fault.isSome()))
+	end 'each'
+end 'addVectors'
+
+function checkReasons(mutates plan SpecPlan, spec SavedSpec)
+	for line in spec.leftOut 'leftOut'
+		let fault = reasonFault(line.reason)
+		if fault.isSome() then plan.problems.push("the reason of leaveOut of {describedSet(line.set)} {fault.clone().unwrap()}")
+	end 'leftOut'
+	for dispute in spec.disputes 'disputed'
+		let fault = reasonFault(dispute.reason)
+		if fault.isSome() then plan.problems.push("the reason of dispute of {quotedList(dispute.ids)} {fault.clone().unwrap()}")
+	end 'disputed'
+	for operation in spec.dataOperations 'functions'
+		let fault = textFault(operation)
+		if fault.isSome() then plan.problems.push("the function {operation:q} of dataOf {fault.clone().unwrap()}")
+	end 'functions'
+	for awaited in spec.awaited 'files'
+		let fault = textFault(awaited.path)
+		if fault.isSome() then plan.problems.push("the path {awaited.path:q} of awaiting {fault.clone().unwrap()}")
+	end 'files'
+end 'checkReasons'
+
+function checkDataOperations(mutates plan SpecPlan, spec SavedSpec)
+	for operation in spec.dataOperations 'each'
+		if not holdsOperation(spec, operation: operation) then plan.problems.push("dataOf({operation:q}) finds no vector: no vector is of that function")
+	end 'each'
+end 'checkDataOperations'
+
+function holdsOperation(spec SavedSpec, operation String) returns bool
+	for vector in spec.vectors 'published'
+		if vector.operation == operation then return true
+	end 'published'
+	for awaited in spec.awaited 'files'
+		for vector in awaited.vectors 'each'
+			if vector.operation == operation then return true
+		end 'each'
+	end 'files'
+	return false
+end 'holdsOperation'
+
+// What two vectors have alike exactly where they call one function with equal arguments.
+function callIdentity(vector SpecVector) returns String
+	return "{vector.operation.byteLength()}:{vector.operation}{identityOf(vector.given)}"
+end 'callIdentity'
+
+function checkAwaited(mutates plan SpecPlan, spec SavedSpec)
+	if spec.awaited.isEmpty() then return
+	var publishedCalls = PublishedIds.create()
+	var publishedIds = SeenNames.create()
+	for vector in spec.vectors 'published'
+		publishedCalls.upsert(callIdentity(vector), value: vector.id.clone())
+		publishedIds.insert(vector.id.clone())
+	end 'published'
+	var awaitedIds = SeenNames.create()
+	for awaited in spec.awaited 'files'
+		for vector in awaited.vectors 'each'
+			checkAwaitedVector(plan, vector: vector, path: awaited.path, publishedCalls: publishedCalls, publishedIds: publishedIds, awaitedIds: awaitedIds)
+		end 'each'
+	end 'files'
+end 'checkAwaited'
+
+function checkAwaitedVector(mutates plan SpecPlan, vector SpecVector, path String, publishedCalls PublishedIds, publishedIds SeenNames, mutates awaitedIds SeenNames)
+	let at = "{path}:{vector.line}"
+	let call = callIdentity(vector)
+	if publishedCalls.contains(call) 'published'
+		let id = try publishedCalls.get(call) otherwise panic("specs: a call that the map holds")
+		plan.problems.push("{at}: published as {id}: delete this line")
+		return
+	end 'published'
+	if publishedIds.contains(vector.id) then plan.problems.push("{at}: the id {vector.id:q} is that of a published vector")
+	if awaitedIds.contains(vector.id) then plan.problems.push("{at}: the id {vector.id:q} is that of another vector that awaits publication")
+	awaitedIds.insert(vector.id.clone())
+end 'checkAwaitedVector'
+
+function quotedList(texts StringArray) returns String
+	var list = ""
+	var separator = ""
+	for text in texts 'each'
+		list = "{list}{separator}{text:q}"
+		separator = ", "
+	end 'each'
+	return list
+end 'quotedList'
+
+// A set as a message names the line that holds it.
+function describedSet(set SpecSet) returns String
+	return match set 'set'
+		operation(name) gives "operation {name:q}"
+		argument(name, value) gives "argument {name:q} {value:q}"
+		error(name) gives "error {name:q}"
+		tag(name) gives "tag {name:q}"
+		vectors(ids) gives "vectors {quotedList(ids)}"
+	end 'set'
+end 'describedSet'
+
+// Whether the field of a vector's arguments is the argument of the name: itself, or the bytes of it spelled in
+// hexadecimal.
+function isArgument(field String, name String) returns bool
+	if field == name then return true
+	return match consumes nameSpelledAsHex(field) 'spelled'
+		some(stem) gives stem == name
+		none gives false
+	end 'spelled'
+end 'isArgument'
+
+function argumentsOf(vector SpecVector) returns SpecFields
+	match vector.given 'given'
+		record(fields) then return fields.clone()
+		default panic("specs: the reader takes a vector's arguments from an object alone")
+	end 'given'
+end 'argumentsOf'
+
+function givesArgument(vector SpecVector, name String, value String) returns bool
+	for field in argumentsOf(vector) 'each'
+		if isArgument(field.name, name: name) and isWrittenAs(field.value, text: value) then return true
+	end 'each'
+	return false
+end 'givesArgument'
+
+function isWrittenAs(value SpecValue, text String) returns bool
+	return match consumes argumentText(value) 'written'
+		some(written) gives written == text
+		none gives false
+	end 'written'
+end 'isWrittenAs'
+
+function expectsError(vector SpecVector, name String) returns bool
+	let stated = try vector.expected.textAt("{ExpectedOutcome.refusal.rawValue}") otherwise return false
+	return sameErrorName(stated, b: name)
+end 'expectsError'
+
+function takes(set SpecSet, vector SpecVector) returns bool
+	return match set 'set'
+		operation(name) gives vector.operation == name
+		argument(name, value) gives givesArgument(vector, name: name, value: value)
+		error(name) gives expectsError(vector, name: name)
+		tag(name) gives vector.tags.contains(name)
+		vectors(ids) gives ids.contains(vector.id)
+	end 'set'
+end 'takes'
+
+// How many calls a line of the connecting file fits, and how many of those it takes.
+type LineUse
+	var fits = 0 as Count
+	var taken = 0 as Count
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'LineUse'
+
+typealias LineUses = Array with LineUse
+
+function leaveOutCalls(mutates plan SpecPlan, lines LeftOutLines)
+	var counted = LineUses.create(0)
+	for _ in 0 upto lines.count() 'each'
+		counted.push(LineUse.create())
+	end 'each'
+	for mutates call in plan.calls 'calls'
+		leaveOutCall(call, lines: lines, counted: counted)
+	end 'calls'
+	var place = 0 as ElementIndex
+	for line in lines 'judged'
+		let use = try counted.get(place) otherwise panic("specs: a line has its use")
+		if use.taken == 0 then plan.problems.push("leaveOut of {describedSet(line.set)} takes no vector: {whyNothingIsTaken(plan, set: line.set, fits: use.fits)}")
+		nameUnknownIds(plan, set: line.set)
+		place = try place + 1 otherwise panic("specs: a place past its range")
+	end 'judged'
+end 'leaveOutCalls'
+
+function leaveOutCall(mutates call SpecCall, lines LeftOutLines, mutates counted LineUses)
+	var place = 0 as ElementIndex
+	for line in lines 'each'
+		if takes(line.set, vector: call.vector) 'fits'
+			var use = (try counted.get(place) otherwise panic("specs: a line has its use")).clone()
+			use.fits = try use.fits + 1 otherwise panic("specs: more vectors than a count holds")
+			if not call.leftOutBy.isSome() 'first'
+				use.taken = try use.taken + 1 otherwise panic("specs: more vectors than a count holds")
+				call.leftOutBy = core.Option.some(place)
+			end 'first'
+			try counted.set(place, value: use) otherwise panic("specs: a line has its use")
+		end 'fits'
+		place = try place + 1 otherwise panic("specs: a place past its range")
+	end 'each'
+end 'leaveOutCall'
+
+function whyNothingIsTaken(plan SpecPlan, set SpecSet, fits Count) returns String
+	if fits > 0 then return "earlier lines take all that fit it"
+	match set 'set'
+		argument(name, _) then return whyNoArgumentIsTaken(plan, name: name)
+		operation or
+		error or
+		tag or
+		vectors then return nothingFits
+	end 'set'
+end 'whyNothingIsTaken'
+
+function whyNoArgumentIsTaken(plan SpecPlan, name String) returns String
+	return nothingFits if anyCallGives(plan, name: name) else "no vector gives an argument {name:q}"
+end 'whyNoArgumentIsTaken'
+
+function anyCallGives(plan SpecPlan, name String) returns bool
+	for call in plan.calls 'calls'
+		for field in argumentsOf(call.vector) 'each'
+			if isArgument(field.name, name: name) then return true
+		end 'each'
+	end 'calls'
+	return false
+end 'anyCallGives'
+
+// A line of ids may take some and still name one that is nothing, which no other line would tell.
+function nameUnknownIds(mutates plan SpecPlan, set SpecSet)
+	match set 'set'
+		vectors(ids) then nameStrangers(plan, ids: ids)
+		operation or
+		argument or
+		error or
+		tag then return
+	end 'set'
+end 'nameUnknownIds'
+
+function nameStrangers(mutates plan SpecPlan, ids StringArray)
+	for id in ids 'each'
+		if not plan.places.contains(id) then plan.problems.push("leaveOut names {id:q}, which is {strangerText(plan, id: id)}")
+	end 'each'
+end 'nameStrangers'
+
+function strangerText(plan SpecPlan, id String) returns String
+	return "a data vector and no call" if plan.dataIds.contains(id) else "the id of no vector"
+end 'strangerText'
+
+function disputeCalls(mutates plan SpecPlan, lines DisputeLines)
+	var disputed = SeenNames.create()
+	var place = 0 as ElementIndex
+	for line in lines 'each'
+		if line.ids.isEmpty() then plan.problems.push("dispute with the reason {line.reason:q} names no vector")
+		for id in line.ids 'ids'
+			if disputed.contains(id) 'twice'
+				plan.problems.push("{id:q} is disputed twice")
+				continue 'ids'
+			end 'twice'
+			disputed.insert(id.clone())
+			disputeCall(plan, id: id, line: place)
+		end 'ids'
+		place = try place + 1 otherwise panic("specs: a place past its range")
+	end 'each'
+end 'disputeCalls'
+
+function disputeCall(mutates plan SpecPlan, id String, line ElementIndex)
+	if not plan.places.contains(id) 'stranger'
+		plan.problems.push("dispute names {id:q}, which is {strangerText(plan, id: id)}")
+		return
+	end 'stranger'
+	let at = try plan.places.get(id) otherwise panic("specs: an id that the map holds")
+	var call = (try plan.calls.get(at) otherwise panic("specs: a place that holds a call")).clone()
+	if call.leftOutBy.isSome() 'leftOut'
+		plan.problems.push("{id:q} is disputed and left out: a vector that does not run disputes nothing")
+		return
+	end 'leftOut'
+	call.disputedBy = core.Option.some(line)
+	try plan.calls.set(at, value: call) otherwise panic("specs: a place that holds a call")
+end 'disputeCall'
+
+// A check that asks nothing proves nothing.
+function checkSomethingRuns(mutates plan SpecPlan, name String)
+	for call in plan.calls 'calls'
+		if not call.leftOutBy.isSome() then return
+	end 'calls'
+	if plan.calls.isEmpty() 'allData'
+		plan.problems.push("{name} has no vector that is a call")
+		return
+	end 'allData'
+	plan.problems.push("every vector of {name} is left out")
+end 'checkSomethingRuns'

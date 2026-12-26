@@ -1,0 +1,75 @@
+// What a person is shown of the output of an executable of tests as it comes: all of it but what it writes for its runner, which
+// the runner's own walk tells apart (StreamWalk). The output comes in pieces, and the start of a line that may yet be the
+// runner's is held until the line ends.
+
+// TestOutput reads the output of the launch whose records carry one token.
+type TestOutput
+	var walk as StreamWalk
+	// held is what of the unended line has not been shown.
+	var held as String
+	// begun is whether a part of that line has been shown.
+	var begun as bool
+
+	static function make(token String) returns TestOutput
+		return TestOutput{walk: StreamWalk.new(token.clone()), held: "", begun: false}
+	end 'make'
+
+	// take is what is shown now that piece has been written.
+	function take(mutates self, piece String) returns String
+		var shown = ""
+		var first = true
+		for part in piece.split("\n") 'parts'
+			// Each part but the first follows a line break of the piece, which ends the line that was held.
+			if not first then shown = "{shown}{self.lineEnded("\n")}"
+			held = "{held}{part}"
+			first = false
+		end 'parts'
+		return "{shown}{self.releasable()}"
+	end 'take'
+
+	// end is what is shown once no more is written: what was held, as the last line of the output.
+	function end(mutates self) returns String
+		if held == "" then return ""
+		return self.lineEnded("")
+	end 'end'
+
+	// lineEnded is what is shown of the line that held ends, with lineBreak where any of the line is output: a line of the
+	// runner's alone leaves nothing.
+	function lineEnded(mutates self, lineBreak String) returns String
+		let line = exchange(held, value: "")
+		let shownBefore = begun
+		begun = false
+		let kept = walk.line(line)
+		walk.forgetOutput()
+		return match consumes kept 'kept'
+			some(text) gives "{line if text == withoutReturn(line) else text}{lineBreak}"
+			none gives lineBreak.clone() if shownBefore else ""
+		end 'kept'
+	end 'lineEnded'
+
+	// releasable takes from held what can be no part of what the runner reads: all before the first place where a record or a
+	// frame starts, or may once more has been written.
+	function releasable(mutates self) returns String
+		let records = mayStartAt(held, marker: ir.testProtocolWrapper)
+		let frames = mayStartAt(held, marker: descendantsFramePrefix)
+		let cut = records if records < frames else frames
+		if cut == 0 then return ""
+		let shown = held.sliceBytes(0, endPos: cut).clone()
+		held = held.sliceBytes(cut, endPos: held.byteLength()).clone()
+		begun = true
+		return shown
+	end 'releasable'
+end 'TestOutput'
+
+// mayStartAt is where marker first stands in text, or where the end of text is the start of one, and the length of text where it
+// is neither.
+function mayStartAt(text String, marker String) returns Count
+	let found = findText(text, needle: marker)
+	if found.isSome() then return found.unwrap()
+	var taken = try marker.byteLength() - 1 otherwise panic("dap: an empty marker")
+	while taken > 0 'starts'
+		if text.endsWith(marker.sliceBytes(0, endPos: taken)) then return try text.byteLength() - taken otherwise panic("dap: a text ends with more than it holds")
+		taken = table.predecessor(taken)
+	end 'starts'
+	return text.byteLength()
+end 'mayStartAt'

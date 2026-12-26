@@ -1,0 +1,172 @@
+// What an answer must be to pass, and what a failure says where it is not. `expected` is written as a spec writes it.
+
+function expecting(expected String) returns SpecVector
+	return readOne(vectorLine("v", expected: expected))
+end 'expecting'
+
+// The verdict on the answers of the calls, or `passes`.
+function verdict(expected String, answers SpecAnswerList) returns String
+	return match vectorFailure(expecting(expected), answers: answers) 'failure'
+		some(text) gives text.clone()
+		none gives "passes"
+	end 'failure'
+end 'verdict'
+
+function verdictOn(expected String, answer SpecAnswer) returns String
+	return verdict(expected, answers: [answer.clone()])
+end 'verdictOn'
+
+function record(names StringArray, values SpecValues) returns SpecValue
+	var fields = SpecFields.create(0)
+	for i in 0 upto names.count() 'each'
+		let value = try values.get(i) otherwise panic("a name has a value")
+		fields.push(SpecField.create(names.get(i).clone(), value: value.clone()))
+	end 'each'
+	return SpecValue.record(fields)
+end 'record'
+
+function text(value String) returns SpecValue
+	return SpecValue.text(value.clone())
+end 'text'
+
+function number(value String) returns SpecValue
+	return SpecValue.number(value.clone())
+end 'number'
+
+function bytes(digits String) returns SpecValue
+	return SpecValue.bytes(try hex.Hex.decode(digits) otherwise panic("digits"))
+end 'bytes'
+
+test 'a result is compared strictly by kind'
+	let expected = "\{\"result\": \"Zg\"\}"
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(text("Zg"))), expected: "passes")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(text("Zg=="))), expected: "expected \"Zg\", got \"Zg==\"")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(bytes("5a67"))), expected: "expected \"Zg\", got bytes \"5a67\"")
+	try testing.Expect.equal(verdictOn("\{\"result\": 1\}", answer: SpecAnswer.gives(text("1"))), expected: "expected 1, got \"1\"")
+	try testing.Expect.equal(verdictOn("\{\"result\": \"1\"\}", answer: SpecAnswer.gives(number("1"))), expected: "expected \"1\", got 1")
+	try testing.Expect.equal(verdictOn("\{\"result\": null\}", answer: SpecAnswer.gives(text("null"))), expected: "expected null, got \"null\"")
+	try testing.Expect.equal(verdictOn("\{\"result\": null\}", answer: SpecAnswer.gives(SpecValue.absent)), expected: "passes")
+	try testing.Expect.equal(verdictOn("\{\"result\": true\}", answer: SpecAnswer.gives(SpecValue.flag(false))), expected: "expected true, got false")
+	try testing.Expect.equal(verdictOn("\{\"result\": 7\}", answer: SpecAnswer.gives(number("7"))), expected: "passes")
+	try testing.Expect.equal(verdictOn("\{\"result\": 7\}", answer: SpecAnswer.gives(number("8"))), expected: "expected 7, got 8")
+end 'a result is compared strictly by kind'
+
+test 'a result_hex matches bytes alone'
+	let expected = "\{\"result_hex\": \"0aff\"\}"
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(bytes("0aff"))), expected: "passes")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(bytes("0afe"))), expected: "expected bytes \"0aff\", got bytes \"0afe\"")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(text("0aff"))), expected: "expected bytes \"0aff\", got \"0aff\"")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(SpecValue.absent)), expected: "expected bytes \"0aff\", got null")
+	try testing.Expect.equal(verdictOn("\{\"result_hex\": \"\"\}", answer: SpecAnswer.gives(bytes(""))), expected: "passes")
+	try testing.Expect.equal(verdictOn("\{\"result_hex\": [\"00\", null]\}", answer: SpecAnswer.gives(SpecValue.list([bytes("00"), SpecValue.absent]))), expected: "passes")
+	try testing.Expect.equal(verdictOn("\{\"result_hex\": \{\"23\": \"00\", \"a_hex\": \"01\"\}\}", answer: SpecAnswer.gives(record(["23", "a_hex"], values: [bytes("00"), bytes("01")]))), expected: "passes")
+end 'a result_hex matches bytes alone'
+
+test 'a hexadecimal expectation that spells no bytes is a fault of the vector, named with its line'
+	try testing.Expect.equal(verdictOn("\{\"result_hex\": \"abc\"\}", answer: SpecAnswer.gives(bytes("ab"))), expected: "the vector at line 4 spells bytes as \"abc\", which is no hexadecimal text: it has an odd number of digits")
+	try testing.Expect.equal(verdictOn("\{\"result\": \{\"a_hex\": 1\}\}", answer: SpecAnswer.gives(record(["a"], values: [bytes("01")]))), expected: "the vector at line 4 states 1 under a hexadecimal name")
+end 'a hexadecimal expectation that spells no bytes is a fault of the vector, named with its line'
+
+test 'records are compared by field name in any order, and a missing or an extra field is named'
+	let expected = "\{\"result\": \{\"a\": 1, \"key_hex\": \"0b\", \"n\": null\}\}"
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["n", "key", "a"], values: [SpecValue.absent, bytes("0b"), number("1")]))), expected: "passes")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["a", "key"], values: [number("1"), bytes("0b")]))), expected: "the answer is missing the field 'n'")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["a", "key", "n", "z"], values: [number("1"), bytes("0b"), SpecValue.absent, number("2")]))), expected: "the answer has an extra field 'z'")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["a", "key_hex", "n"], values: [number("1"), text("0b"), SpecValue.absent]))), expected: "the answer is missing the field 'key'")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["a", "a", "key", "n"], values: [number("1"), number("1"), bytes("0b"), SpecValue.absent]))), expected: "the answer gives the field 'a' twice")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["a", "key", "n"], values: [number("1"), bytes("0c"), SpecValue.absent]))), expected: "result.key: expected bytes \"0b\", got bytes \"0c\"")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(number("1"))), expected: "expected \{a: 1, key_hex: \"0b\", n: null\}, got 1")
+end 'records are compared by field name in any order, and a missing or an extra field is named'
+
+test 'a part of a list or of a record that differs is named by its path'
+	let expected = "\{\"result\": \{\"items\": [\{\"name\": \"a\"\}, \{\"name\": \"b\"\}]\}\}"
+	let second = record(["name"], values: [text("b")])
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["items"], values: [SpecValue.list([record(["name"], values: [text("a")]), record(["name"], values: [text("c")])])]))), expected: "result.items[1].name: expected \"b\", got \"c\"")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["items"], values: [SpecValue.list([second.clone()])]))), expected: "result.items: expected a list of 2, got one of 1")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["items"], values: [SpecValue.list([record(["other"], values: [text("a")]), second.clone()])]))), expected: "result.items[0]: the answer is missing the field 'name'")
+end 'a part of a list or of a record that differs is named by its path'
+
+test 'a long value is shortened around where it differs'
+	let long = "a".repeated(500)
+	let other = "{"a".repeated(300)}b{"a".repeated(199)}"
+	let around = "...{"a".repeated(80)}..."
+	try testing.Expect.equal(verdictOn("\{\"result\": \"{long}\"\}", answer: SpecAnswer.gives(text(other))), expected: "expected \"{around}\", got \"...{"a".repeated(20)}b{"a".repeated(59)}...\" (they differ from byte 300; 500 and 500 bytes)")
+	let digits = "00".repeated(200)
+	try testing.Expect.equal(verdictOn("\{\"result_hex\": \"{digits}\"\}", answer: SpecAnswer.gives(bytes("00".repeated(100)))), expected: "expected bytes \"...{"0".repeated(80)}...\", got bytes \"...{"0".repeated(20)}\" (they differ from byte 100; 200 and 100 bytes)")
+end 'a long value is shortened around where it differs'
+
+test 'an error is matched by name, the case of its first letter aside'
+	let expected = "\{\"error\": \"InvalidLength\"\}"
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.refuses("invalidLength")), expected: "passes")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.refuses("InvalidLength")), expected: "passes")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.refuses("invalidlength")), expected: "expected the error \"InvalidLength\", was refused with the error \"invalidlength\"")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.refuses("")), expected: "expected the error \"InvalidLength\", was refused with the error \"\"")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(text("x"))), expected: "expected the error \"InvalidLength\", got \"x\"")
+	try testing.Expect.equal(verdictOn("\{\"result\": 1\}", answer: SpecAnswer.refuses("Bad")), expected: "expected 1, was refused with the error \"Bad\"")
+	try testing.Expect.equal(verdictOn("\{\"result\": 1\}", answer: SpecAnswer.refusesBeside("Bad", fields: SpecFields.create(0))), expected: "expected 1, was refused with the error \"Bad\"")
+end 'an error is matched by name, the case of its first letter aside'
+
+test 'an error beside other fields is matched with them'
+	let expected = "\{\"error\": \"IllegalParameter\", \"outbound_records_hex\": [\"0102\"]\}"
+	let records = [SpecField.create("outbound_records", value: SpecValue.list([bytes("0102")]))]
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.refusesBeside("illegalParameter", fields: records.clone())), expected: "passes")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.refuses("illegalParameter")), expected: "the vector states 'outbound_records_hex' beside the error: answer with refusesBeside")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.refusesBeside("Other", fields: records.clone())), expected: "expected the error \"IllegalParameter\", was refused with the error \"Other\"")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.refusesBeside("IllegalParameter", fields: SpecFields.create(0))), expected: "the answer is missing the field 'outbound_records'")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.refusesBeside("IllegalParameter", fields: [SpecField.create("outbound_records", value: SpecValue.list([bytes("0103")]))])), expected: "outbound_records[0]: expected bytes \"0102\", got bytes \"0103\"")
+	try testing.Expect.equal(verdictOn("\{\"error\": \"E\"\}", answer: SpecAnswer.refusesBeside("E", fields: records)), expected: "the answer has an extra field 'outbound_records'")
+end 'an error beside other fields is matched with them'
+
+test 'judged passes a vector that states an assertion, where it holds, and no other'
+	let asserted = "\{\"assertion\": \"anything at all\"\}"
+	try testing.Expect.equal(verdictOn(asserted, answer: SpecAnswer.judged(true)), expected: "passes")
+	try testing.Expect.equal(verdictOn(asserted, answer: SpecAnswer.judged(false)), expected: "the assertion \"anything at all\" is judged not to hold")
+	for expected in ["\{\"result\": 1\}", "\{\"result_hex\": \"00\"\}", "\{\"error\": \"E\"\}"] 'unasserted'
+		try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.judged(true)), expected: "the answer judges an assertion, and the vector states none")
+	end 'unasserted'
+	try testing.Expect.equal(verdictOn(asserted, answer: SpecAnswer.refuses("E")), expected: "expected the assertion \"anything at all\" to hold, was refused with the error \"E\"")
+	try testing.Expect.equal(verdictOn(asserted, answer: SpecAnswer.refusesBeside("E", fields: SpecFields.create(0))), expected: "expected the assertion \"anything at all\" to hold, was refused with the error \"E\"")
+end 'judged passes a vector that states an assertion, where it holds, and no other'
+
+test 'every call of a repeated vector is judged, and the failing one is named'
+	try testing.Expect.equal(verdict("\{\"result\": 1\}", answers: [SpecAnswer.gives(number("1")), SpecAnswer.gives(number("2"))]), expected: "in call 2, expected 1, got 2")
+	try testing.Expect.equal(verdict("\{\"error\": \"E\"\}", answers: [SpecAnswer.refuses("E"), SpecAnswer.refuses("F")]), expected: "in call 2, expected the error \"E\", was refused with the error \"F\"")
+	try testing.Expect.equal(verdict("\{\"assertion\": \"x\"\}", answers: [SpecAnswer.judged(true), SpecAnswer.judged(false)]), expected: "in call 2, the assertion \"x\" is judged not to hold")
+	try testing.Expect.equal(verdict("\{\"assertion\": \"x\"\}", answers: [SpecAnswer.judged(true), SpecAnswer.gives(number("1"))]), expected: "some calls of the vector give a result and some judge its assertion \"x\"")
+end 'every call of a repeated vector is judged, and the failing one is named'
+
+test 'a name that holds a control character reaches no terminal'
+	try testing.Expect.equal(refusalOfLines(vectorWithArguments("\{\"a\\u001b\": 1, \"a\\u001b\": 2\}")), expected: "t:4: an object repeats the key 'a\\u001B'")
+	try testing.Expect.equal(refusalOfLines("\{\"a\\u001b\": 1\}"), expected: "t:4: the vector has the unknown key 'a\\u001B'")
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\"result\": 1, \"a\\u001b\": 2\}")), expected: "t:4: 'expected' states 'a\\u001B' beside 'result', which stands alone")
+	let expected = "\{\"result\": \{\"a\\u001b\": [1]\}\}"
+	try testing.Expect.equal(printable(verdictOn(expected, answer: SpecAnswer.gives(record(["a\u001b"], values: [SpecValue.list([number("2")])])))), expected: "result.a\\u001B[0]: expected 1, got 2")
+	try testing.Expect.equal(printable(verdictOn(expected, answer: SpecAnswer.gives(record(StringArray.create(0), values: SpecValues.create(0))))), expected: "the answer is missing the field 'a\\u001B'")
+	try testing.Expect.equal(printable(verdictOn(expected, answer: SpecAnswer.gives(record(["b\n"], values: [number("1")])))), expected: "the answer is missing the field 'a\\u001B'")
+	try testing.Expect.equal(printable(verdictOn("\{\"result\": \{\}\}", answer: SpecAnswer.gives(record(["b\n"], values: [number("1")])))), expected: "the answer has an extra field 'b\\u000A'")
+	try testing.Expect.equal(printable(verdictOn("\{\"result\": 1\}", answer: SpecAnswer.gives(record(["b\n"], values: [text("\x1b")])))), expected: "expected 1, got \{b\\u000A: \"\\u001B\"\}")
+end 'a name that holds a control character reaches no terminal'
+
+test 'every field that a bare refusal leaves out is named'
+	let expected = "\{\"error\": \"E\", \"a\": 1, \"b_hex\": \"00\"\}"
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.refuses("E")), expected: "the vector states 'a' and 'b_hex' beside the error: answer with refusesBeside")
+end 'every field that a bare refusal leaves out is named'
+
+test 'two answers have one identity exactly where they say the same'
+	let fields = [SpecField.create("a", value: number("1"))]
+	try testing.Expect.equal(answerIdentity(SpecAnswer.refuses("Bad")), expected: answerIdentity(SpecAnswer.refuses("bad")))
+	let answers = [SpecAnswer.gives(text("bad")), SpecAnswer.refuses("bad"), SpecAnswer.refuses("worse"), SpecAnswer.refusesBeside("bad", fields: fields.clone()), SpecAnswer.refusesBeside("bad", fields: SpecFields.create(0)), SpecAnswer.judged(true), SpecAnswer.judged(false), SpecAnswer.gives(SpecValue.flag(true))]
+	var identities = StringArray.create(0)
+	for answer in answers 'each'
+		let identity = answerIdentity(answer)
+		try testing.Expect.isFalse(identities.contains(identity))
+		identities.push(identity)
+	end 'each'
+end 'two answers have one identity exactly where they say the same'
+
+test 'where a record has a field and its hexadecimal spelling, each is answered under its own name'
+	let expected = "\{\"result\": \{\"m\": \"x\", \"m_hex\": \"78\"\}\}"
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["m", "m_hex"], values: [text("x"), bytes("78")]))), expected: "passes")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["m", "m_hex"], values: [text("x"), bytes("79")]))), expected: "result.m_hex: expected bytes \"78\", got bytes \"79\"")
+	try testing.Expect.equal(verdictOn(expected, answer: SpecAnswer.gives(record(["m"], values: [text("x")]))), expected: "the answer is missing the field 'm_hex'")
+end 'where a record has a field and its hexadecimal spelling, each is answered under its own name'

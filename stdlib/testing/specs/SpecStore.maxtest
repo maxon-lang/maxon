@@ -1,0 +1,231 @@
+// Saved specs and the files beside a connecting file, staged in the test's scratch directory. A WebAssembly program opens
+// no file, so none of this is built there.
+
+#if not os(Wasi)
+	function scratchDirectory(name String) returns filepath.FilePath
+		let scratch = try testing.TestScratch.outsideCheckout() otherwise panic("the test runs outside `maxon test`")
+		let made = scratch.join(name)
+		createDirectories(made)
+		return made
+	end 'scratchDirectory'
+
+	function createDirectories(path filepath.FilePath)
+		try Directory.createAll(path) otherwise panic("{path.path} is not made")
+	end 'createDirectories'
+
+	function writeFile(path filepath.FilePath, content String)
+		try File.writeText(path, content: content) otherwise panic("{path.path} is not written")
+	end 'writeFile'
+
+	function removeScratch(path filepath.FilePath)
+		let left = Directory.removeTree(path)
+		if not left.isEmpty() then panic("{path.path} is not removed")
+	end 'removeScratch'
+
+	function metadataText(owner String, name String, hash String) returns String
+		return "\{\n  \"owner\": \"{owner}\",\n  \"name\": \"{name}\",\n  \"version\": \"1\",\n  \"content_hash\": \"{hash}\"\n\}\n"
+	end 'metadataText'
+
+	function hashOf(text String) returns String
+		return hex.Hex.encode(sha2.sha256(text.toByteArray()))
+	end 'hashOf'
+
+	function savedDirectory(root filepath.FilePath) returns filepath.FilePath
+		return root.join(".canra").join("specs").join("t").join("x")
+	end 'savedDirectory'
+
+	function savedText() returns String
+		return fenced(echoLines(["a"]))
+	end 'savedText'
+
+	// Saves the spec `t/x` under root with the metadata.
+	function saveSpec(root filepath.FilePath, metadata String)
+		createDirectories(savedDirectory(root))
+		writeFile(savedDirectory(root).join("x.spec.md"), content: savedText())
+		writeFile(savedDirectory(root).join("metadata.json"), content: metadata)
+	end 'saveSpec'
+
+	function saveGoodSpec(root filepath.FilePath)
+		saveSpec(root, metadata: metadataText("t", name: "x", hash: hashOf(savedText())))
+	end 'saveGoodSpec'
+
+	// What reading the saved spec from start refuses, or `read`.
+	function refusalFrom(start filepath.FilePath, name String) returns String
+		_ = try savedSpecText(start, name: name) otherwise (problem) 'refused'
+			return problemText(problem)
+		end 'refused'
+		return "read"
+	end 'refusalFrom'
+
+	test 'a saved spec is read from its project, from the root and from below it'
+		let root = scratchDirectory("read")
+		saveGoodSpec(root)
+		let below = root.join("a").join("b")
+		createDirectories(below)
+		for start in [root.clone(), below.clone()] 'starts'
+			let saved = try savedSpecText(start, name: "t/x") otherwise panic("the spec is not read")
+			try testing.Expect.equal(saved.text, expected: savedText())
+			try testing.Expect.equal(saved.path, expected: savedDirectory(root).join("x.spec.md").path)
+		end 'starts'
+		let spec = try openStaged(below, name: "t/x")
+		try testing.Expect.equal(spec.vectors.count() as Count, expected: 1)
+		removeScratch(root)
+	end 'a saved spec is read from its project, from the root and from below it'
+
+	// `open` from start, telling no runner.
+	function openStaged(start filepath.FilePath, name String, file String = __file__, line SourceLineNumber = __line__) returns SavedSpec throws testing.TestFailure
+		var reporter = SpecReporter.silent
+		return try openSpecFrom(start, name: name, reporter: reporter, file: file, line: line)
+	end 'openStaged'
+
+	test 'the root is the first directory upward that holds saved specs or a project file, and the start where none does'
+		let root = scratchDirectory("root")
+		let plain = root.join("plain")
+		createDirectories(plain)
+		try testing.Expect.equal(specRootAbove(plain).path, expected: plain.path, message: "no marker anywhere above")
+		saveGoodSpec(root)
+		try testing.Expect.equal(specRootAbove(plain).path, expected: root.path)
+		createDirectories(plain.join("odd.maxproj"))
+		try testing.Expect.equal(specRootAbove(plain).path, expected: root.path, message: "a directory is no project file")
+		writeFile(plain.join("app.maxproj"), content: "")
+		let below = plain.join("src")
+		createDirectories(below)
+		try testing.Expect.equal(specRootAbove(below).path, expected: plain.path)
+		try testing.Expect.contains(refusalFrom(below, name: "t/x"), needle: "no saved spec t/x: {plain.join(".canra").path} is not there")
+		removeScratch(root)
+	end 'the root is the first directory upward that holds saved specs or a project file, and the start where none does'
+
+	test 'a name is an owner and a name of the bytes of the registry'
+		let root = scratchDirectory("names")
+		for name in ["x", "a/b/c", "../x", "a/..", "a_b/x", "a.b/x", "a/1x", "a/-x", "a/X", "a/x_y", "/x", "a/", "a\\b/x", "{"o".repeated(40)}/x"] 'refused'
+			try testing.Expect.contains(refusalFrom(root, name: name), needle: "names no saved spec", message: name)
+		end 'refused'
+		for name in ["A-1/x-2", "9/x", "{"o".repeated(39)}/x"] 'taken'
+			try testing.Expect.contains(refusalFrom(root, name: name), needle: "no saved spec {name}:", message: name)
+		end 'taken'
+		removeScratch(root)
+	end 'a name is an owner and a name of the bytes of the registry'
+
+	test 'a spec that is not saved, or lacks a file, names what is missing and where the spec is looked for'
+		let root = scratchDirectory("missing")
+		saveGoodSpec(root)
+		let specFile = savedDirectory(root).join("x.spec.md")
+		try testing.Expect.equal(refusalFrom(root, name: "t/y"), expected: "no saved spec t/y: {root.join(".canra").join("specs").join("t").join("y").path} is not there (the spec is looked for at {root.join(".canra").join("specs").join("t").join("y").join("y.spec.md").path})")
+		let metadata = savedDirectory(root).join("metadata.json")
+		try File.delete(metadata) otherwise panic("not deleted")
+		try testing.Expect.equal(refusalFrom(root, name: "t/x"), expected: "no saved spec t/x: {metadata.path} is not there (the spec is looked for at {specFile.path})")
+		try File.delete(specFile) otherwise panic("not deleted")
+		createDirectories(specFile)
+		try testing.Expect.equal(refusalFrom(root, name: "t/x"), expected: "{specFile.path} is no regular file")
+		removeScratch(root)
+	end 'a spec that is not saved, or lacks a file, names what is missing and where the spec is looked for'
+
+	test 'damaged metadata, or that of another spec, is refused'
+		let root = scratchDirectory("metadata")
+		let hash = hashOf(savedText())
+		let good = metadataText("t", name: "x", hash: hash)
+		let path = savedDirectory(root).join("metadata.json").path.clone()
+		let damaged = ["not json", "[]", good.replace("\"version\": \"1\",", with: ""), good.replace("\"version\": \"1\"", with: "\"version\": 1"), good.replace("\"version\": \"1\"", with: "\"version\": \"1\", \"more\": \"\""), good.replace("\"owner\": \"t\"", with: "\"owner\": null")]
+		for text in damaged 'damaged'
+			saveSpec(root, metadata: text)
+			try testing.Expect.contains(refusalFrom(root, name: "t/x"), needle: "the saved spec t/x is damaged: {path}: ", message: text)
+		end 'damaged'
+		for text in [metadataText("t", name: "y", hash: hash), metadataText("u", name: "x", hash: hash)] 'others'
+			saveSpec(root, metadata: text)
+			try testing.Expect.contains(refusalFrom(root, name: "t/x"), needle: "{path} is the metadata of the spec ", message: text)
+		end 'others'
+		removeScratch(root)
+	end 'damaged metadata, or that of another spec, is refused'
+
+	test 'a file that does not have the hash that its metadata states is refused'
+		let root = scratchDirectory("hash")
+		saveGoodSpec(root)
+		writeFile(savedDirectory(root).join("x.spec.md"), content: "{savedText()}\n")
+		try testing.Expect.contains(refusalFrom(root, name: "t/x"), needle: "does not have the SHA-256 that metadata.json beside it states: the file was edited or half replaced")
+		removeScratch(root)
+	end 'a file that does not have the hash that its metadata states is refused'
+
+	test 'a file over the size of a spec is refused before it is read'
+		let root = scratchDirectory("large")
+		saveGoodSpec(root)
+		let specFile = savedDirectory(root).join("x.spec.md")
+		writeFile(specFile, content: "x".repeated(maximumSpecBytes + 1))
+		try testing.Expect.equal(refusalFrom(root, name: "t/x"), expected: "{specFile.path} has {maximumSpecBytes + 1} bytes, and a file of a spec has at most {maximumSpecBytes}")
+		removeScratch(root)
+	end 'a file over the size of a spec is refused before it is read'
+
+	// Making a link on Windows takes a privilege that a test does not have.
+	#if not os(Windows)
+		test 'a symbolic link anywhere from .canra down is refused'
+			let entries = [".canra", ".canra/specs", ".canra/specs/t", ".canra/specs/t/x", ".canra/specs/t/x/x.spec.md", ".canra/specs/t/x/metadata.json"]
+			for place in 0 upto entries.count() 'entries'
+				let root = scratchDirectory("link{place}")
+				saveGoodSpec(root)
+				let entry = root.join(entries.get(place))
+				let moved = root.join("moved")
+				try File.rename(entry, to: moved) otherwise panic("not moved")
+				try File.createLink(entry, target: moved.path) otherwise panic("no link is made")
+				try testing.Expect.contains(refusalFrom(root, name: "t/x"), needle: "{entry.path} is a symbolic link")
+				removeScratch(root)
+			end 'entries'
+		end 'a symbolic link anywhere from .canra down is refused'
+	#endif
+
+	test 'a spec that is not opened, and a file that is not read, are recorded'
+		let start = scratchDirectory("refused")
+		var reporter = keeping()
+		try testing.Expect.isTrue(isNotOpened(start, name: "t/nope", reporter: reporter))
+		try testing.Expect.equal(recordsOf(reporter), expected: "spec-refused t/nope|open\n")
+		var opening = keeping()
+		var spec = try openText(savedText(), reporter: opening)
+		try testing.Expect.isFalse(isAdded(spec, start: start, path: "nope.jsonl"))
+		try testing.Expect.equal(recordsOf(spec.reporter), expected: "spec-opened t/s|text\nspec-refused t/s|awaiting\n")
+		removeScratch(start)
+	end 'a spec that is not opened, and a file that is not read, are recorded'
+
+	function isNotOpened(start filepath.FilePath, name String, mutates reporter SpecReporter, file String = __file__, line SourceLineNumber = __line__) returns bool
+		_ = try openSpecFrom(start, name: name, reporter: reporter, file: file, line: line) otherwise return true
+		return false
+	end 'isNotOpened'
+
+	function openText(text String, mutates reporter SpecReporter, file String = __file__, line SourceLineNumber = __line__) returns SavedSpec throws testing.TestFailure
+		return try specOfText(text, name: "t/s", reporter: reporter, file: file, line: line)
+	end 'openText'
+
+	function isAdded(mutates spec SavedSpec, start filepath.FilePath, path String, file String = __file__, line SourceLineNumber = __line__) returns bool
+		try spec.addAwaited(start, path: path, file: file, line: line) otherwise return false
+		return true
+	end 'isAdded'
+
+	test 'vectors that await publication are read from the root'
+		let root = scratchDirectory("awaiting")
+		saveGoodSpec(root)
+		writeFile(root.join("new.jsonl"), content: "{echoLine("n", text: "x", expected: "x")}\n")
+		let below = root.join("tests")
+		createDirectories(below)
+		var spec = try specOf(echoLines(["a"]))
+		try addStagedAwaited(spec, start: below, path: "new.jsonl")
+		try testing.Expect.equal(spec.dataOf("echo").count() as Count, expected: 2)
+		try testing.Expect.isTrue(isRefusedAwaiting(spec, start: below, path: "none.jsonl"), message: "a file that is not there")
+		try testing.Expect.equal(awaitedRefusal(below, path: "tests"), expected: "{below.path} is no regular file")
+		writeFile(root.join("bad.jsonl"), content: "not a vector\n")
+		try testing.Expect.isTrue(isRefusedAwaiting(spec, start: below, path: "bad.jsonl"), message: "a line that is no vector")
+		removeScratch(root)
+	end 'vectors that await publication are read from the root'
+
+	function awaitedRefusal(start filepath.FilePath, path String) returns String
+		_ = try awaitedVectors(start, path: path) otherwise (problem) 'refused'
+			return problemText(problem)
+		end 'refused'
+		return "read"
+	end 'awaitedRefusal'
+
+	function addStagedAwaited(mutates spec SavedSpec, start filepath.FilePath, path String, file String = __file__, line SourceLineNumber = __line__) throws testing.TestFailure
+		try spec.addAwaited(start, path: path, file: file, line: line)
+	end 'addStagedAwaited'
+
+	function isRefusedAwaiting(mutates spec SavedSpec, start filepath.FilePath, path String) returns bool
+		try addStagedAwaited(spec, start: start, path: path) otherwise return true
+		return false
+	end 'isRefusedAwaiting'
+#endif

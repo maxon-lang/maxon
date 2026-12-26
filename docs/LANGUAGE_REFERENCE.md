@@ -5992,7 +5992,8 @@ The [standard library reference](STDLIB_REFERENCE.md) lists the error types of e
 ## Testing
 
 Tests are part of the language: a `test` declaration sits beside the code it tests, and
-[`maxon test`](CLI_REFERENCE.md) finds, compiles and runs them.
+[`maxon test`](CLI_REFERENCE.md) finds, compiles and runs them. The library's
+[`SavedSpec`](STDLIB_REFERENCE.md#saved-specs) checks a program against the test vectors of a published specification.
 
 ### Test Declarations
 

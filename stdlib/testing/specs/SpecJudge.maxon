@@ -1,0 +1,337 @@
+// Whether the answers that a program gave a vector are what it expects, and where they are not, what differs.
+
+typealias SpecAnswerList = Array with SpecAnswer
+
+typealias Verdicts = Array with bool
+
+// How the texts of an expected value are read: as themselves, or, under a name that ends in the hexadecimal suffix, as
+// the bytes they spell.
+enum Reading
+	asWritten
+	asHex
+end 'Reading'
+
+// The name of the value a function returns, in the path to a part of it.
+let resultPath = "result"
+
+let lowerCaseShift = 32 as Byte
+
+let digitsPerByte = 2
+
+// A text that two answers have alike exactly where they are equal.
+function answerIdentity(answer SpecAnswer) returns String
+	return match answer 'answered'
+		gives(value) gives "gives {identityOf(value)}"
+		refuses(error) gives "refuses {withSmallFirstLetter(error)}"
+		refusesBeside(error, fields) gives "refuses {identityOf(SpecValue.text(withSmallFirstLetter(error)))}{identityOf(SpecValue.record(fields.clone()))}"
+		judged(holds) gives "judged {holds}"
+	end 'answered'
+end 'answerIdentity'
+
+// Why the vector fails with the answers of its calls, one to each call, or none where it holds.
+function vectorFailure(vector SpecVector, answers SpecAnswerList) returns core.Option with String
+	if answers.isEmpty() then panic("specs: a vector is judged on the answers of its calls")
+	let expectation = expectationOf(vector.expected)
+	match expectation 'expects'
+		assertion(text) then return assertionAnswersFailure(text, answers: answers)
+		malformed(reason) then return core.Option.some("the vector at line {vector.line} states nothing to compare: {reason}")
+		result or
+		resultHex or
+		refusal then return firstCallFailure(expectation, line: vector.line, answers: answers)
+	end 'expects'
+end 'vectorFailure'
+
+// The failure of the first call that has one, which says which call it was where there are several.
+function ofCall(failure String, call Count, calls Count) returns String
+	if calls == 1 then return failure.clone()
+	return "in call {call}, {failure}"
+end 'ofCall'
+
+function firstCallFailure(expectation Expectation, line Count, answers SpecAnswerList) returns core.Option with String
+	var call = 0 as Count
+	for answer in answers 'calls'
+		call = try call + 1 otherwise panic("specs: more calls than a count holds")
+		let failure = answerFailure(expectation, answer: answer, line: line)
+		if failure.isSome() then return core.Option.some(ofCall(failure.clone().unwrap(), call: call, calls: answers.count() as Count))
+	end 'calls'
+	return core.Option.none
+end 'firstCallFailure'
+
+// Why one call's answer is not what the vector expects of each call.
+function answerFailure(expectation Expectation, answer SpecAnswer, line Count) returns core.Option with String
+	match expectation 'expects'
+		result(value) then return comparedAnswer(value, reading: Reading.asWritten, answer: answer, line: line)
+		resultHex(value) then return comparedAnswer(value, reading: Reading.asHex, answer: answer, line: line)
+		refusal(error, beside) then return refusalAnswer(error, beside: beside, answer: answer, line: line)
+		assertion or
+		malformed then panic("specs: only a result and an error are expected of each call by itself")
+	end 'expects'
+end 'answerFailure'
+
+function comparedAnswer(expected SpecValue, reading Reading, answer SpecAnswer, line Count) returns core.Option with String
+	match answer 'answered'
+		gives(given) then return mismatch(expected, given: given, path: resultPath, reading: reading, line: line)
+		refuses(error) then return core.Option.some(refusedResult(expected, error: error))
+		refusesBeside(error, _) then return core.Option.some(refusedResult(expected, error: error))
+		judged(_) then return core.Option.some(judgedNothing())
+	end 'answered'
+end 'comparedAnswer'
+
+function refusedResult(expected SpecValue, error String) returns String
+	return "expected {shownValue(expected)}, was refused with the error {error:q}"
+end 'refusedResult'
+
+function judgedNothing() returns String
+	return "the answer judges an assertion, and the vector states none"
+end 'judgedNothing'
+
+function refusalAnswer(error String, beside SpecFields, answer SpecAnswer, line Count) returns core.Option with String
+	match answer 'answered'
+		gives(given) then return core.Option.some("expected the error {error:q}, got {shownValue(given)}")
+		judged(_) then return core.Option.some(judgedNothing())
+		refuses(got) then return errorAlone(error, beside: beside, got: got)
+		refusesBeside(got, fields) then return errorBeside(error, beside: beside, got: got, fields: fields, line: line)
+	end 'answered'
+end 'refusalAnswer'
+
+function errorAlone(error String, beside SpecFields, got String) returns core.Option with String
+	if not sameErrorName(error, b: got) then return core.Option.some(otherError(error, got: got))
+	if beside.isEmpty() then return core.Option.none
+	return core.Option.some("the vector states {quotedNames(beside)} beside the error: answer with refusesBeside")
+end 'errorAlone'
+
+function quotedNames(fields SpecFields) returns String
+	var names = ""
+	var separator = ""
+	for field in fields 'each'
+		names = "{names}{separator}'{field.name}'"
+		separator = " and "
+	end 'each'
+	return names
+end 'quotedNames'
+
+function errorBeside(error String, beside SpecFields, got String, fields SpecFields, line Count) returns core.Option with String
+	if not sameErrorName(error, b: got) then return core.Option.some(otherError(error, got: got))
+	return recordMismatch(beside, given: fields, path: "", reading: Reading.asWritten, line: line)
+end 'errorBeside'
+
+function otherError(expected String, got String) returns String
+	return "expected the error {expected:q}, was refused with the error {got:q}"
+end 'otherError'
+
+// Error names are alike where they differ at most in the case of their first letter, which languages spell both ways.
+function sameErrorName(a String, b String) returns bool
+	return withSmallFirstLetter(a) == withSmallFirstLetter(b)
+end 'sameErrorName'
+
+function withSmallFirstLetter(name String) returns String
+	if name.isEmpty() then return ""
+	let first = name.byteAt(0)
+	if first < SpecByte.upperA or first > SpecByte.upperZ then return name.clone()
+	var bytes = name.toByteArray()
+	try bytes.set(0, value: (first + lowerCaseShift) as Byte) otherwise panic("specs: a name that is not empty has a first byte")
+	return String.from(bytes)
+end 'withSmallFirstLetter'
+
+// The results of the calls are what the assertion reads; a program that judges the assertion itself answers each call with
+// what it found, and then the assertion is not read.
+function assertionAnswersFailure(assertion String, answers SpecAnswerList) returns core.Option with String
+	var results = SpecValues.create(0)
+	var verdicts = Verdicts.create(0)
+	var call = 0 as Count
+	for answer in answers 'calls'
+		call = try call + 1 otherwise panic("specs: more calls than a count holds")
+		match answer 'answered'
+			gives(given) then results.push(given.clone())
+			judged(found) then verdicts.push(found)
+			refuses(error) then return core.Option.some(ofCall(refusedAssertion(assertion, error: error), call: call, calls: answers.count() as Count))
+			refusesBeside(error, _) then return core.Option.some(ofCall(refusedAssertion(assertion, error: error), call: call, calls: answers.count() as Count))
+		end 'answered'
+	end 'calls'
+	if verdicts.isEmpty() then return assertionFailure(assertion, results: results)
+	if not results.isEmpty() then return core.Option.some("some calls of the vector give a result and some judge its assertion {assertion:q}")
+	return judgedAssertionFailure(assertion, verdicts: verdicts)
+end 'assertionAnswersFailure'
+
+function refusedAssertion(assertion String, error String) returns String
+	return "expected the assertion {assertion:q} to hold, was refused with the error {error:q}"
+end 'refusedAssertion'
+
+function judgedAssertionFailure(assertion String, verdicts Verdicts) returns core.Option with String
+	var call = 0 as Count
+	for found in verdicts 'calls'
+		call = try call + 1 otherwise panic("specs: more calls than a count holds")
+		if not found then return core.Option.some(ofCall("the assertion {assertion:q} is judged not to hold", call: call, calls: verdicts.count() as Count))
+	end 'calls'
+	return core.Option.none
+end 'judgedAssertionFailure'
+
+// Where `given` is not the value that `expected` states at `path`. `line` is the vector's, for a fault of its own.
+function mismatch(expected SpecValue, given SpecValue, path String, reading Reading, line Count) returns core.Option with String
+	if reading == Reading.asHex 'hexadecimal'
+		match expected 'stated'
+			text(spelled) then return mismatchedBytes(spelled, given: given, path: path, line: line)
+			flag or
+			number or
+			bytes then return core.Option.some("the vector at line {line} states {shownValue(expected)} under a hexadecimal name")
+			absent or
+			list or
+			record then break
+		end 'stated'
+	end 'hexadecimal'
+	if kindName(expected) != kindName(given) then return core.Option.some(placed(path, text: differing(shownValue(expected), got: shownValue(given))))
+	match expected 'expects'
+		record(fields) then return recordAgainst(fields, given: given, path: path, reading: reading, line: line)
+		list(items) then return listAgainst(items, given: given, path: path, reading: reading, line: line)
+		text(wanted) then return textAgainst(wanted, given: given, path: path)
+		bytes(wanted) then return bytesAgainst(wanted, given: given, path: path)
+		absent then return core.Option.none
+		flag or
+		number then return scalarMismatch(expected, given: given, path: path)
+	end 'expects'
+end 'mismatch'
+
+function recordAgainst(expected SpecFields, given SpecValue, path String, reading Reading, line Count) returns core.Option with String
+	match given 'given'
+		record(held) then return recordMismatch(expected, given: held, path: path, reading: reading, line: line)
+		default panic("specs: kinds are told apart before their parts are compared")
+	end 'given'
+end 'recordAgainst'
+
+function listAgainst(expected SpecValues, given SpecValue, path String, reading Reading, line Count) returns core.Option with String
+	match given 'given'
+		list(held) then return listMismatch(expected, given: held, path: path, reading: reading, line: line)
+		default panic("specs: kinds are told apart before their parts are compared")
+	end 'given'
+end 'listAgainst'
+
+function textAgainst(expected String, given SpecValue, path String) returns core.Option with String
+	match given 'given'
+		text(held) then return textMismatch(expected, got: held, path: path)
+		default panic("specs: kinds are told apart before their parts are compared")
+	end 'given'
+end 'textAgainst'
+
+function bytesAgainst(expected ByteArray, given SpecValue, path String) returns core.Option with String
+	match given 'given'
+		bytes(held) then return bytesMismatch(expected, got: held, path: path)
+		default panic("specs: kinds are told apart before their parts are compared")
+	end 'given'
+end 'bytesAgainst'
+
+function mismatchedBytes(spelled String, given SpecValue, path String, line Count) returns core.Option with String
+	let wanted = try hex.Hex.decode(spelled) otherwise (refusal) 'unread'
+		return core.Option.some("the vector at line {line} spells bytes as {shownAround(spelled, from: 0):q}, which is no hexadecimal text: {hexFault(refusal)}")
+	end 'unread'
+	match given 'given'
+		bytes(held) then return bytesMismatch(wanted, got: held, path: path)
+		absent or
+		flag or
+		number or
+		text or
+		list or
+		record then return core.Option.some(placed(path, text: differing(shownValue(SpecValue.bytes(wanted)), got: shownValue(given))))
+	end 'given'
+end 'mismatchedBytes'
+
+function scalarMismatch(expected SpecValue, given SpecValue, path String) returns core.Option with String
+	if identityOf(expected) == identityOf(given) then return core.Option.none
+	return core.Option.some(placed(path, text: differing(shownValue(expected), got: shownValue(given))))
+end 'scalarMismatch'
+
+function textMismatch(expected String, got String, path String) returns core.Option with String
+	if expected == got then return core.Option.none
+	let from = firstDifference(expected, b: got)
+	let shown = differing("{shownAround(expected, from: from):q}", got: "{shownAround(got, from: from):q}")
+	return core.Option.some(placed(path, text: withDifference(shown, at: from, expected: expected.byteLength(), got: got.byteLength())))
+end 'textMismatch'
+
+function bytesMismatch(expected ByteArray, got ByteArray, path String) returns core.Option with String
+	let wanted = hex.Hex.encode(expected)
+	let held = hex.Hex.encode(got)
+	if wanted == held then return core.Option.none
+	let from = firstDifference(wanted, b: held)
+	let shown = differing("bytes \"{shownAround(wanted, from: from)}\"", got: "bytes \"{shownAround(held, from: from)}\"")
+	return core.Option.some(placed(path, text: withDifference(shown, at: from / digitsPerByte, expected: expected.count(), got: got.count())))
+end 'bytesMismatch'
+
+function firstDifference(a String, b String) returns Count
+	var shorter = a.byteLength()
+	if b.byteLength() < shorter then shorter = b.byteLength()
+	var at = 0 as Count
+	while at < shorter and a.byteAt(at) == b.byteAt(at) 'alike'
+		at = at + 1
+	end 'alike'
+	return at
+end 'firstDifference'
+
+function differing(expected String, got String) returns String
+	return "expected {expected}, got {got}"
+end 'differing'
+
+// Where either value is cut off in `shown`, says where they part and how long each is.
+function withDifference(shown String, at Count, expected Count, got Count) returns String
+	if expected <= shownBytes and got <= shownBytes then return shown.clone()
+	return "{shown} (they differ from byte {at}; {expected} and {got} bytes)"
+end 'withDifference'
+
+function placed(path String, text String) returns String
+	if path.isEmpty() or path == resultPath then return text.clone()
+	return "{path}: {text}"
+end 'placed'
+
+function fieldPath(parent String, name String) returns String
+	if parent.isEmpty() then return name.clone()
+	return "{parent}.{name}"
+end 'fieldPath'
+
+function listMismatch(expected SpecValues, given SpecValues, path String, reading Reading, line Count) returns core.Option with String
+	if expected.count() != given.count() then return core.Option.some(placed(path, text: "expected a list of {expected.count()}, got one of {given.count()}"))
+	for i in 0 upto expected.count() 'each'
+		let failure = mismatch(expected.get(i), given: given.get(i), path: "{path}[{i}]", reading: reading, line: line)
+		if failure.isSome() then return failure
+	end 'each'
+	return core.Option.none
+end 'listMismatch'
+
+// Fields are matched by name, in any order. Under a name that ends in the hexadecimal suffix, the answer gives the field
+// of the name without it, as bytes, unless the record has that field too. The fields of a record that is itself read as
+// bytes are named as they are.
+function recordMismatch(expected SpecFields, given SpecFields, path String, reading Reading, line Count) returns core.Option with String
+	let places = placesOfNames(given)
+	var taken = SeenNames.create()
+	for field in expected 'wanted'
+		let (name, _) = answeringField(field.name, reading: reading, expected: expected)
+		if not places.contains(name) then return core.Option.some(placed(path, text: "the answer is missing the field '{name}'"))
+		taken.insert(name)
+	end 'wanted'
+	var seen = SeenNames.create()
+	for field in given 'held'
+		if not taken.contains(field.name) then return core.Option.some(placed(path, text: "the answer has an extra field '{field.name}'"))
+		if seen.contains(field.name) then return core.Option.some(placed(path, text: "the answer gives the field '{field.name}' twice"))
+		seen.insert(field.name.clone())
+	end 'held'
+	for field in expected 'compared'
+		let (name, fieldReading) = answeringField(field.name, reading: reading, expected: expected)
+		let place = try places.get(name) otherwise panic("specs: a field that the answer was found to have")
+		let answered = try given.get(place) otherwise panic("specs: a place that holds a field")
+		let failure = mismatch(field.value, given: answered.value, path: fieldPath(path, name: name), reading: fieldReading, line: line)
+		if failure.isSome() then return failure
+	end 'compared'
+	return core.Option.none
+end 'recordMismatch'
+
+// A record that states the field and its hexadecimal spelling is answered under both names.
+function answeringName(name String, stem String, expected SpecFields) returns String
+	if hasField(expected, name: stem) then return name.clone()
+	return stem.clone()
+end 'answeringName'
+
+// The name of the field of an answer that answers the field of the expected record, and how its value is read.
+function answeringField(name String, reading Reading, expected SpecFields) returns (String, Reading)
+	if reading == Reading.asHex then return (name.clone(), Reading.asHex)
+	match consumes nameSpelledAsHex(name) 'spelled'
+		some(stem) then return (answeringName(name, stem: stem, expected: expected), Reading.asHex)
+		none then return (name.clone(), Reading.asWritten)
+	end 'spelled'
+end 'answeringField'

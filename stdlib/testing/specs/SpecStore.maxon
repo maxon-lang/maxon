@@ -1,0 +1,211 @@
+// Saved specs and the files beside a connecting file, read from below the project's root. Only `open` and `awaiting` come
+// here: a program that reaches these cannot be built for a system without files.
+
+// Where a project saves its specs below its root: `.canra/specs/<owner>/<name>/`.
+let canraDirectory = ".canra"
+
+let specsDirectory = "specs"
+
+let specFileSuffix = ".spec.md"
+
+let metadataFileName = "metadata.json"
+
+let projectFileSuffix = ".maxproj"
+
+let ownerKey = "owner"
+
+let specNameKey = "name"
+
+let versionKey = "version"
+
+let hashKey = "content_hash"
+
+let maximumOwnerBytes = 39
+
+let ownerNameSeparator = "/"
+
+// The text of a saved spec, and the file it was read from.
+type SavedText
+	let text as String
+	let path as String
+
+	static function make(consumes text String, consumes path String) returns Self
+		return Self{text: text, path: path}
+	end 'make'
+end 'SavedText'
+
+function workingDirectory() returns filepath.FilePath throws SpecProblem
+	return try Directory.currentPath() otherwise (refusal) 'unread'
+		throw SpecProblem.unreadable("the working directory cannot be read ({refusal.name})")
+	end 'unread'
+end 'workingDirectory'
+
+// The first directory from start upward that holds saved specs or a project file, and start where none does.
+function specRootAbove(start filepath.FilePath) returns filepath.FilePath
+	var at = start.clone()
+	while true 'up'
+		if holdsSpecRoot(at) then return at
+		at = try at.parent() otherwise return start.clone()
+	end 'up'
+	return at
+end 'specRootAbove'
+
+function holdsSpecRoot(at filepath.FilePath) returns bool
+	if Directory.isDirectory(at.join(canraDirectory).join(specsDirectory)) then return true
+	let entries = try Directory.list(at, endingIn: projectFileSuffix) otherwise return false
+	for entry in entries 'entries'
+		if not Directory.isDirectory(entry) then return true
+	end 'entries'
+	return false
+end 'holdsSpecRoot'
+
+// The two names of a saved spec, each of which becomes a part of a path.
+type SpecName
+	let owner as String
+	let spec as String
+
+	static function make(consumes owner String, consumes spec String) returns Self
+		return Self{owner: owner, spec: spec}
+	end 'make'
+end 'SpecName'
+
+// The names of `<owner>/<name>`, or none for a text of another form. Only the bytes that the registry's names are made of
+// are taken, so neither leads out of its directory.
+function specNameOf(name String) returns core.Option with SpecName
+	let parts = name.split(ownerNameSeparator)
+	if parts.count() != 2 then return core.Option.none
+	let owner = parts.first()
+	let spec = parts.last()
+	if not isOwnerName(owner) or not isSpecFileName(spec) then return core.Option.none
+	return core.Option.some(SpecName.make(owner.clone(), spec: spec.clone()))
+end 'specNameOf'
+
+function isOwnerName(owner String) returns bool
+	if owner.isEmpty() or owner.byteLength() > maximumOwnerBytes then return false
+	for byte in owner.bytes() 'each'
+		if byte != SpecByte.hyphen and kindOfByte(byte) == ByteKind.other then return false
+	end 'each'
+	return true
+end 'isOwnerName'
+
+function isSpecFileName(name String) returns bool
+	if name.isEmpty() or kindOfByte(name.byteAt(0)) != ByteKind.smallLetter then return false
+	for byte in name.bytes() 'each'
+		let kind = kindOfByte(byte)
+		if kind != ByteKind.smallLetter and kind != ByteKind.digit and byte != SpecByte.hyphen then return false
+	end 'each'
+	return true
+end 'isSpecFileName'
+
+function requiredSpecName(name String) returns SpecName throws SpecProblem
+	match consumes specNameOf(name) 'named'
+		some(named) then return named
+		none then throw SpecProblem.unreadable("{name:q} names no saved spec: it is `<owner>/<name>`, an owner of at most {maximumOwnerBytes} letters, digits and hyphens, and a name of small letters, digits and hyphens that starts with a letter")
+	end 'named'
+end 'requiredSpecName'
+
+// The saved spec called name of the project of start, whose bytes are those that its metadata states.
+function savedSpecText(start filepath.FilePath, name String) returns SavedText throws SpecProblem
+	let named = try requiredSpecName(name)
+	let owner = named.owner.clone()
+	let spec = named.spec.clone()
+	var folder = specRootAbove(start)
+	let specFile = folder.join(canraDirectory).join(specsDirectory).join(owner).join(spec).join("{spec}{specFileSuffix}")
+	for step in [canraDirectory, specsDirectory, owner.clone(), spec.clone()] 'down'
+		folder = folder.join(step)
+		try requireSavedEntry(folder, kind: file.FileKind.directory, name: name, specFile: specFile)
+	end 'down'
+	let metadataFile = folder.join(metadataFileName)
+	try requireSavedEntry(specFile, kind: file.FileKind.regular, name: name, specFile: specFile)
+	try requireSavedEntry(metadataFile, kind: file.FileKind.regular, name: name, specFile: specFile)
+	let bytes = try boundedBytes(specFile)
+	let text = String.from(try boundedBytes(metadataFile))
+	let stated = try statedHash(text, path: metadataFile.path, name: name)
+	if hex.Hex.encode(sha2.sha256(bytes)) != stated then throw SpecProblem.unreadable("{specFile.path} does not have the SHA-256 that {metadataFileName} beside it states: the file was edited or half replaced (a change of its line endings counts). Restore it, or save the published version again")
+	return SavedText.make(String.from(bytes), path: specFile.path.clone())
+end 'savedSpecText'
+
+// An entry of the way from `.canra` down to the saved files: what a link leads to is not the project's own.
+function requireSavedEntry(path filepath.FilePath, kind file.FileKind, name String, specFile filepath.FilePath) throws SpecProblem
+	let mode = try File.linkMode(path) otherwise (refusal) 'unread'
+		match refusal 'why'
+			notFound then throw SpecProblem.unreadable("no saved spec {name}: {path.path} is not there (the spec is looked for at {specFile.path})")
+			default throws SpecProblem.unreadable("no saved spec {name}: {path.path} cannot be read ({refusal.name})")
+		end 'why'
+	end 'unread'
+	if mode.kind == file.FileKind.symbolicLink then throw SpecProblem.unreadable("{path.path} is a symbolic link: a saved spec is held in the project itself, so put the files there in its place")
+	if mode.kind != kind then throw SpecProblem.unreadable("{path.path} is no {kindWord(kind)}")
+end 'requireSavedEntry'
+
+function kindWord(kind file.FileKind) returns String
+	return match kind 'kind'
+		regular gives "regular file"
+		directory gives "directory"
+		symbolicLink gives "symbolic link"
+		namedPipe or
+		socket or
+		device or
+		characterDevice or
+		irregular gives panic("specs: a saved spec is made of files and directories")
+	end 'kind'
+end 'kindWord'
+
+// The bytes of a file of at most the size a spec may have, which is asked before anything is read.
+function boundedBytes(path filepath.FilePath) returns ByteArray throws SpecProblem
+	let info = try File.info(path) otherwise (refusal) 'unsized'
+		throw SpecProblem.unreadable("{path.path} cannot be read ({refusal.name})")
+	end 'unsized'
+	if info.size > maximumSpecBytes then throw SpecProblem.unreadable("{path.path} has {info.size} bytes, and a file of a spec has at most {maximumSpecBytes}")
+	return try File.readBinary(path) otherwise (refusal) 'unread'
+		throw SpecProblem.unreadable("{path.path} cannot be read ({refusal.name})")
+	end 'unread'
+end 'boundedBytes'
+
+// The hash that the metadata of the spec called name states, where it is that spec's metadata.
+function statedHash(text String, path String, name String) returns String throws SpecProblem
+	let metadata = try metadataOf(text) otherwise (defect) 'damaged'
+		match defect 'why'
+			found(reason) then throw SpecProblem.unreadable("the saved spec {name} is damaged: {path}: {reason}. Save the published version again")
+		end 'why'
+	end 'damaged'
+	let named = "{metadata.owner}{ownerNameSeparator}{metadata.name}"
+	if named != name then throw SpecProblem.unreadable("{path} is the metadata of the spec {named:q}, not of {name}")
+	return metadata.contentHash.clone()
+end 'statedHash'
+
+type SpecMetadata
+	let owner as String
+	let name as String
+	let contentHash as String
+
+	static function make(consumes owner String, consumes name String, consumes contentHash String) returns Self
+		return Self{owner: owner, name: name, contentHash: contentHash}
+	end 'make'
+end 'SpecMetadata'
+
+function metadataOf(text String) returns SpecMetadata throws JsonDefect
+	let doc = try json.Json.parse(text) otherwise (refusal) 'unparsed'
+		throw JsonDefect.found("is not one JSON value ({refusal.name})")
+	end 'unparsed'
+	let fields = try fieldsOf(try valueOf(doc, id: doc.root), what: "the file")
+	try requireKeys(fields, required: [ownerKey, specNameKey, versionKey, hashKey], optional: StringArray.create(0), what: "the file")
+	_ = try textOf(member(fields, key: versionKey), what: "'{versionKey}'")
+	let owner = try textOf(member(fields, key: ownerKey), what: "'{ownerKey}'")
+	let name = try textOf(member(fields, key: specNameKey), what: "'{specNameKey}'")
+	let contentHash = try textOf(member(fields, key: hashKey), what: "'{hashKey}'")
+	return SpecMetadata.make(owner, name: name, contentHash: contentHash)
+end 'metadataOf'
+
+// The vectors of the file at path, which is read from the root that saved specs are read from.
+function awaitedVectors(start filepath.FilePath, path String) returns SpecVectors throws SpecProblem
+	let spelled = try filepath.FilePath.from(path) otherwise (refusal) 'unspelled'
+		throw SpecProblem.unreadable("{path:q} is no path ({refusal.name})")
+	end 'unspelled'
+	var full = spelled.clone()
+	if spelled.isRelative() then full = specRootAbove(start).joinPath(spelled)
+	let mode = try File.mode(full) otherwise (refusal) 'unread'
+		throw SpecProblem.unreadable("{full.path} cannot be read ({refusal.name})")
+	end 'unread'
+	if mode.kind != file.FileKind.regular then throw SpecProblem.unreadable("{full.path} is no regular file")
+	return try awaitingVectorsOf(String.from(try boundedBytes(full)), name: path)
+end 'awaitedVectors'

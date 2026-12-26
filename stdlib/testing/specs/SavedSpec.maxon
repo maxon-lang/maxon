@@ -1,0 +1,172 @@
+/// A saved Canra spec held against a program's functions: the vectors of the spec, and what a connecting file says of
+/// them.
+/// @category Testing
+
+// A line of the connecting file that leaves vectors out.
+type LeftOutLine
+	let set as SpecSet
+	let reason as String
+
+	static function make(consumes set SpecSet, consumes reason String) returns Self
+		return Self{set: set, reason: reason}
+	end 'make'
+end 'LeftOutLine'
+
+typealias LeftOutLines = Array with LeftOutLine
+
+// A line of the connecting file that disputes what vectors expect.
+type DisputeLine
+	let ids as StringArray
+	let reason as String
+
+	static function make(consumes ids StringArray, consumes reason String) returns Self
+		return Self{ids: ids, reason: reason}
+	end 'make'
+end 'DisputeLine'
+
+typealias DisputeLines = Array with DisputeLine
+
+// The vectors of one file of those that await publication, and the file as the connecting file names it.
+type AwaitedFile
+	let path as String
+	let vectors as SpecVectors
+
+	static function make(consumes path String, consumes vectors SpecVectors) returns Self
+		return Self{path: path, vectors: vectors}
+	end 'make'
+end 'AwaitedFile'
+
+typealias AwaitedFiles = Array with AwaitedFile
+
+typealias SpecRewrites = Array with SpecTextRewrite
+
+/// A spec that was read, with what a connecting file says of its vectors; `check` runs them.
+public type SavedSpec
+	let name as String
+	let vectors as SpecVectors
+	// Where the records of this spec go.
+	var reporter as SpecReporter
+	var leftOut = LeftOutLines.create(0)
+	var disputes = DisputeLines.create(0)
+	var dataOperations = StringArray.create(0)
+	var rewrites = SpecRewrites.create(0)
+	var awaited = AwaitedFiles.create(0)
+
+	static function make(consumes name String, consumes vectors SpecVectors, consumes reporter SpecReporter) returns Self
+		return Self{name: name, vectors: vectors, reporter: reporter}
+	end 'make'
+
+	/// The spec saved as `<owner>/<name>` in the project of the working directory: the first directory from there upward
+	/// that holds `.canra/specs` or a `.maxproj`, and the working directory where none does. The file has the SHA-256
+	/// that the metadata beside it states.
+	public static function open(name String, file String = __file__, line SourceLineNumber = __line__) returns SavedSpec throws testing.TestFailure
+		var reporter = reporterOfLaunch()
+		let start = try workingDirectory() otherwise (problem) 'unread'
+			throw refusedSpec(reporter, name: name, entry: SpecEntry.open, message: "SavedSpec.open: {problemText(problem)}", file: file, line: line)
+		end 'unread'
+		return try openSpecFrom(start, name: name, reporter: reporter, file: file, line: line)
+	end 'open'
+
+	/// A spec whose text the program holds, under the name that a report gives it.
+	public static function of(text String, name String, file String = __file__, line SourceLineNumber = __line__) returns SavedSpec throws testing.TestFailure
+		var reporter = reporterOfLaunch()
+		return try specOfText(text, name: name, reporter: reporter, file: file, line: line)
+	end 'of'
+
+	/// Leaves the vectors of the set out, for the reason. The first line that fits a vector takes it, and a line that
+	/// takes none fails the check.
+	public function leaveOut(mutates self, consumes set SpecSet, reason String)
+		leftOut.push(LeftOutLine.make(set, reason: reason.clone()))
+	end 'leaveOut'
+
+	/// Disputes what the vectors of the ids expect, for the reason: each runs, and one that passes fails the check.
+	public function dispute(mutates self, consumes ids StringArray, reason String)
+		disputes.push(DisputeLine.make(ids, reason: reason.clone()))
+	end 'dispute'
+
+	/// The vectors of the function, which are data that other vectors refer to: the check counts them as data and calls
+	/// no answer for them. Vectors that await publication are among them once `awaiting` has read them.
+	public function dataOf(mutates self, operation String) returns SpecVectors
+		if not dataOperations.contains(operation) then dataOperations.push(operation.clone())
+		var found = SpecVectors.create(0)
+		for vector in vectors 'published'
+			if vector.operation == operation then found.push(vector.clone())
+		end 'published'
+		for awaitedFile in awaited 'files'
+			for vector in awaitedFile.vectors 'awaitedVectors'
+				if vector.operation == operation then found.push(vector.clone())
+			end 'awaitedVectors'
+		end 'files'
+		return found
+	end 'dataOf'
+
+	/// Rewrites each text of the arguments and the expected answer of every call before the program is asked it. Data
+	/// vectors are left as they are written.
+	public function rewriteTexts(mutates self, consumes rewrite SpecTextRewrite)
+		rewrites.push(rewrite)
+	end 'rewriteTexts'
+
+	/// Vectors that await publication, one to a line of the file at `path`, which is read from the project's root. They
+	/// run as the published ones do, and one that is published fails the check.
+	public function awaiting(mutates self, path String, file String = __file__, line SourceLineNumber = __line__) throws testing.TestFailure
+		let start = try workingDirectory() otherwise (problem) 'unread'
+			throw refusedSpec(reporter, name: name, entry: SpecEntry.awaiting, message: "SavedSpec.awaiting: {problemText(problem)}", file: file, line: line)
+		end 'unread'
+		try self.addAwaited(start, path: path, file: file, line: line)
+	end 'awaiting'
+
+	function addAwaited(mutates self, start filepath.FilePath, path String, file String, line SourceLineNumber) throws testing.TestFailure
+		let added = try awaitedVectors(start, path: path) otherwise (problem) 'refused'
+			throw refusedSpec(reporter, name: name, entry: SpecEntry.awaiting, message: "SavedSpec.awaiting: {problemText(problem)}", file: file, line: line)
+		end 'refused'
+		awaited.push(AwaitedFile.make(path.clone(), vectors: added))
+	end 'addAwaited'
+
+	/// Asks `answers` every vector that is not left out and fails with what does not hold: of the answers, and of what
+	/// the connecting file says.
+	public function check(consumes self, consumes answers A, file String = __file__, line SourceLineNumber = __line__) uses A throws testing.TestFailure where A implements SpecAnswers and Droppable
+		var answering = answers
+		var run = SpecRun.under(name, reporter: reporter.clone())
+		match consumes runCheck(self, run: run, answers: answering) 'outcome'
+			some(message) then throw specFailure(message, file: file, line: line)
+			none then return
+		end 'outcome'
+	end 'check'
+end 'SavedSpec'
+
+function openSpecFrom(start filepath.FilePath, name String, mutates reporter SpecReporter, file String, line SourceLineNumber) returns SavedSpec throws testing.TestFailure
+	let saved = try savedSpecText(start, name: name) otherwise (problem) 'refused'
+		throw refusedSpec(reporter, name: name, entry: SpecEntry.open, message: "SavedSpec.open: {problemText(problem)}", file: file, line: line)
+	end 'refused'
+	return try specFromText(saved.text, name: name, source: saved.path, origin: SpecOrigin.saved, entry: SpecEntry.open, reporter: reporter, file: file, line: line)
+end 'openSpecFrom'
+
+function specOfText(text String, name String, mutates reporter SpecReporter, file String, line SourceLineNumber) returns SavedSpec throws testing.TestFailure
+	let fault = reasonFault(name)
+	if fault.isSome() then throw refusedSpec(reporter, name: name, entry: SpecEntry.of, message: "SavedSpec.of: the name {name:q} {fault.clone().unwrap()}", file: file, line: line)
+	return try specFromText(text, name: name, source: name, origin: SpecOrigin.text, entry: SpecEntry.of, reporter: reporter, file: file, line: line)
+end 'specOfText'
+
+// The spec of the text, which the runner is told of: one that is opened and never checked fails its test. `source` is
+// what a refusal of a line names.
+function specFromText(text String, name String, source String, origin SpecOrigin, entry SpecEntry, mutates reporter SpecReporter, file String, line SourceLineNumber) returns SavedSpec throws testing.TestFailure
+	let vectors = try specVectorsOf(text, name: source) otherwise (problem) 'refused'
+		throw refusedSpec(reporter, name: name, entry: entry, message: problemText(problem), file: file, line: line)
+	end 'refused'
+	reporter.opened(name, origin: origin)
+	return SavedSpec.make(name.clone(), vectors: vectors, reporter: reporter.clone())
+end 'specFromText'
+
+// The failure of a function of `SavedSpec` that throws. The runner is told, so that a test that catches it still fails.
+function refusedSpec(mutates reporter SpecReporter, name String, entry SpecEntry, message String, file String, line SourceLineNumber) returns testing.TestFailure
+	reporter.refused(name, entry: entry)
+	return specFailure(message, file: file, line: line)
+end 'refusedSpec'
+
+// The failure of an assertion at the connecting file's line, reported as `Expect` reports its own.
+function specFailure(message String, file String, line SourceLineNumber) returns testing.TestFailure
+	try testing.Expect.fail(message, file: file, line: line) otherwise (raised) 'reported'
+		return raised
+	end 'reported'
+	panic("specs: Expect.fail throws")
+end 'specFailure'

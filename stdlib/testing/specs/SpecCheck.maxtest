@@ -1,0 +1,489 @@
+// What a check holds and what it fails, of the answers and of the connecting file. The checks here tell no runner.
+
+// Answers `echo` with the text it is given and `join` with two, reads `kind` by looking at its argument and `pad` only
+// where the text is `x`, and knows no curve that `curve` names; notes each call.
+type Echo implements SpecAnswers
+	var calls = StringArray.create(0)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function answer(mutates self, vector SpecVector) returns SpecAnswer throws SpecProblem
+		calls.push(vector.id.clone())
+		match vector.operation 'called'
+			"echo" then return SpecAnswer.gives(SpecValue.text(try vector.given.textAt("text")))
+			"join" then return try joined(vector.given)
+			"kind" then return SpecAnswer.gives(SpecValue.text(kindOfArgument(vector.given)))
+			"pad" then return try padded(vector.given)
+			"curve" then throw SpecProblem.argument("curve", problem: "names no curve: {try vector.given.textAt("curve")}")
+			default throws SpecProblem.unanswered(vector.operation.clone())
+		end 'called'
+	end 'answer'
+end 'Echo'
+
+function joined(given SpecValue) returns SpecAnswer throws SpecProblem
+	let a = try given.textAt("a")
+	let b = try given.textAt("b")
+	return SpecAnswer.gives(SpecValue.text("{a}{b}"))
+end 'joined'
+
+// What kind of value the argument `of` is, asked so that no reader throws.
+function kindOfArgument(given SpecValue) returns String
+	let value = try given.at("of") otherwise return "none"
+	return match value 'kind'
+		record gives "record"
+		absent or
+		flag or
+		number or
+		text or
+		bytes or
+		list gives "other"
+	end 'kind'
+end 'kindOfArgument'
+
+function padded(given SpecValue) returns SpecAnswer throws SpecProblem
+	let text = try given.textAt("text")
+	if text == "x" then _ = try given.flagAt("pad")
+	return SpecAnswer.gives(SpecValue.text(text))
+end 'padded'
+
+function callLine(id String, operation String, args String, expected String) returns String
+	return "\{\"id\": \"{id}\", \"function\": \"{operation}\", \"input\": \{\"args\": {args}\}, \"expected\": {expected}, \"tags\": []\}"
+end 'callLine'
+
+function echoLine(id String, text String, expected String) returns String
+	return callLine(id, operation: "echo", args: "\{\"text\": \"{text}\"\}", expected: "\{\"result\": \"{expected}\"\}")
+end 'echoLine'
+
+// Echo vectors of the ids, each of which holds, one to a line. The text of each is its id.
+function echoLines(ids StringArray) returns String
+	var lines = StringArray.create(0)
+	for id in ids 'each'
+		lines.push(echoLine(id, text: id, expected: id))
+	end 'each'
+	return "{lines.joined("\n")}\n"
+end 'echoLines'
+
+function specOf(lines String, file String = __file__, line SourceLineNumber = __line__) returns SavedSpec throws testing.TestFailure
+	var reporter = SpecReporter.silent
+	return try specFromText(fenced(lines), name: "t/s", source: "t", origin: SpecOrigin.text, entry: SpecEntry.of, reporter: reporter, file: file, line: line)
+end 'specOf'
+
+function untold(spec SavedSpec) returns SpecRun
+	return SpecRun.make(spec.name, reporter: SpecReporter.silent, part: SpecPart.whole, vector: core.Option.none)
+end 'untold'
+
+// The message of a check that fails, or `holds`.
+function outcomeOf(spec SavedSpec, consumes run SpecRun, mutates answers A) uses A returns String where A implements SpecAnswers
+	var running = run
+	return match consumes runCheck(spec, run: running, answers: answers) 'outcome'
+		some(message) gives message
+		none gives "holds"
+	end 'outcome'
+end 'outcomeOf'
+
+function echoed(spec SavedSpec) returns String
+	var answers = Echo.create()
+	return outcomeOf(spec, run: untold(spec), answers: answers)
+end 'echoed'
+
+// The outcome of a check of echo vectors `a` and `b`, the second of which expects what it is not answered, and of what
+// `say` adds to the connecting file.
+function outcomeOfTwo() returns String throws testing.TestFailure
+	return echoed(try specOf("{echoLine("a", text: "x", expected: "x")}\n{echoLine("b", text: "y", expected: "z")}"))
+end 'outcomeOfTwo'
+
+// Holds a check of the spec to the outcome, and to the calls it made, in order.
+function expectCalls(spec SavedSpec, consumes run SpecRun, outcome String, calls String) throws testing.TestFailure
+	var answers = Echo.create()
+	try testing.Expect.equal(outcomeOf(spec, run: run, answers: answers), expected: outcome)
+	try testing.Expect.equal(answers.calls.joined(" "), expected: calls)
+end 'expectCalls'
+
+// Counts as `vectors passed failed data`, then the count of each line that leaves out, disputes and awaits.
+function countsText(counts CheckCounts) returns String
+	return "{counts.tally.vectors} {counts.tally.passed} {counts.tally.failed} {counts.tally.data} [{lineCountsText(counts.leftOut)}] [{lineCountsText(counts.disputed)}] [{lineCountsText(counts.awaited)}]"
+end 'countsText'
+
+function lineCountsText(counts LineCounts) returns String
+	var texts = StringArray.create(0)
+	for count in counts 'each'
+		texts.push("{count}")
+	end 'each'
+	return texts.joined(" ")
+end 'lineCountsText'
+
+// The counts of a check of the whole spec by these answers.
+function countsChecked(spec SavedSpec, mutates answers A) uses A returns String where A implements SpecAnswers
+	var run = untold(spec)
+	return countsText(countsOf(checkedPlan(spec, run: run, answers: answers), spec: spec, part: SpecPart.whole))
+end 'countsChecked'
+
+function echoedCounts(spec SavedSpec) returns String
+	var answers = Echo.create()
+	return countsChecked(spec, answers: answers)
+end 'echoedCounts'
+
+function problemsOf(spec SavedSpec) returns String
+	return planOf(spec).problems.joined("\n")
+end 'problemsOf'
+
+// Each call that a line leaves out, as `id:line`.
+function leftOutCalls(spec SavedSpec) returns String
+	var left = ""
+	var separator = ""
+	for call in planOf(spec).calls 'calls'
+		match call.leftOutBy 'left'
+			some(line) then left = "{left}{separator}{call.vector.id}:{line}"
+			none then continue 'calls'
+		end 'left'
+		separator = " "
+	end 'calls'
+	return left
+end 'leftOutCalls'
+
+test 'a check holds where every answer is what its vector states'
+	try testing.Expect.equal(echoed(try specOf(echoLines(["a", "b"]))), expected: "holds")
+end 'a check holds where every answer is what its vector states'
+
+test 'a failure names each vector that fails, with what it expected and what it was given'
+	try testing.Expect.equal(try outcomeOfTwo(), expected: "t/s: vectors that fail: 1 of 2 asked\n    b: expected \"z\", got \"y\"")
+end 'a failure names each vector that fails, with what it expected and what it was given'
+
+test 'the first ten failures are shown, and the rest counted by function'
+	var lines = ""
+	var shown = ""
+	for number in 0 upto 13 'echoes'
+		lines = "{lines}{echoLine("e{number}", text: "x", expected: "y")}\n"
+		if number < 10 then shown = "{shown}\n    e{number}: expected \"y\", got \"x\""
+	end 'echoes'
+	for number in 0 upto 2 'joins'
+		lines = "{lines}{callLine("j{number}", operation: "join", args: "\{\"a\": \"a\", \"b\": \"b\"\}", expected: "\{\"result\": \"ba\"\}")}\n"
+	end 'joins'
+	try testing.Expect.equal(echoed(try specOf(lines)), expected: "t/s: vectors that fail: 15 of 15 asked{shown}\n    and 5 more: 3 of echo, 2 of join")
+end 'the first ten failures are shown, and the rest counted by function'
+
+test 'a problem that an answer throws fails its vector, and a fault of an argument names the line'
+	let lines = "{callLine("a", operation: "other", args: "\{\}", expected: "\{\"result\": \"\"\}")}\n{callLine("b", operation: "echo", args: "\{\}", expected: "\{\"result\": \"\"\}")}"
+	try testing.Expect.equal(echoed(try specOf(lines)), expected: "t/s: vectors that fail: 2 of 2 asked\n    a: no answer for 'other': answer it, or leave its vectors out with a reason\n    b: the argument 'text' is not given by the vector (the vector at line 5)")
+end 'a problem that an answer throws fails its vector, and a fault of an argument names the line'
+
+test 'a vector is asked as many times as its repeat states, and then each argument once'
+	let spec = try specOf("\{\"id\": \"r\", \"function\": \"echo\", \"input\": \{\"args\": \{\"text\": \"x\"\}\}, \"expected\": \{\"result\": \"x\"\}, \"repeat\": 3, \"tags\": []\}")
+	try expectCalls(spec, run: untold(spec), outcome: "holds", calls: "r r r r")
+end 'a vector is asked as many times as its repeat states, and then each argument once'
+
+test 'a left-out vector is not asked'
+	var spec = try specOf(echoLines(["a", "b"]))
+	spec.leaveOut(SpecSet.vectors(["a"]), reason: "why")
+	try expectCalls(spec, run: untold(spec), outcome: "holds", calls: "b b")
+end 'a left-out vector is not asked'
+
+test 'the first line that fits a vector takes it, and a line that is left none fails'
+	var spec = try specOf(echoLines(["a", "b"]))
+	spec.leaveOut(SpecSet.vectors(["a"]), reason: "one")
+	spec.leaveOut(SpecSet.argument("text", value: "a"), reason: "two")
+	try testing.Expect.equal(leftOutCalls(spec), expected: "a:0")
+	try testing.Expect.equal(problemsOf(spec), expected: "leaveOut of argument \"text\" \"a\" takes no vector: earlier lines take all that fit it")
+end 'the first line that fits a vector takes it, and a line that is left none fails'
+
+test 'a line that fits no vector fails, and says so of an argument that no vector gives'
+	var spec = try specOf(echoLines(["a"]))
+	spec.leaveOut(SpecSet.operation("nope"), reason: "r")
+	spec.leaveOut(SpecSet.argument("text", value: "nope"), reason: "r")
+	spec.leaveOut(SpecSet.argument("txet", value: "a"), reason: "r")
+	try testing.Expect.equal(problemsOf(spec), expected: "leaveOut of operation \"nope\" takes no vector: nothing fits it\nleaveOut of argument \"text\" \"nope\" takes no vector: nothing fits it\nleaveOut of argument \"txet\" \"a\" takes no vector: no vector gives an argument \"txet\"")
+end 'a line that fits no vector fails, and says so of an argument that no vector gives'
+
+test 'an id of a set that names no call fails, though the line takes others'
+	var spec = try specOf("{echoLines(["a", "b"])}{callLine("d", operation: "blob", args: "\{\}", expected: "\{\"result\": null\}")}")
+	_ = spec.dataOf("blob")
+	spec.leaveOut(SpecSet.vectors(["a", "zz", "d"]), reason: "r")
+	try testing.Expect.equal(problemsOf(spec), expected: "leaveOut names \"zz\", which is the id of no vector\nleaveOut names \"d\", which is a data vector and no call")
+end 'an id of a set that names no call fails, though the line takes others'
+
+test 'each kind of set takes the vectors that fit it'
+	let given = callLine("given", operation: "f", args: "\{\"t\": \"x\", \"n\": 7, \"b\": true, \"z\": null, \"d_hex\": \"00ff\", \"l\": [\"x\"]\}", expected: "\{\"result\": \"\"\}")
+	let refused = callLine("refused", operation: "g", args: "\{\}", expected: "\{\"error\": \"BadThing\"\}")
+	let tagged = "\{\"id\": \"tagged\", \"function\": \"g\", \"input\": \{\"args\": \{\}\}, \"expected\": \{\"result\": \"\"\}, \"tags\": [\"slow\"]\}"
+	let lines = "{given}\n{refused}\n{tagged}"
+	let chosen = [SpecSet.argument("t", value: "x"), SpecSet.argument("n", value: "7"), SpecSet.argument("b", value: "true"), SpecSet.argument("z", value: "null"), SpecSet.argument("d", value: "00ff"), SpecSet.argument("d_hex", value: "00ff"), SpecSet.operation("f"), SpecSet.error("badThing"), SpecSet.tag("slow"), SpecSet.vectors(["tagged"])]
+	let taken = ["given:0", "given:0", "given:0", "given:0", "given:0", "given:0", "given:0", "refused:0", "tagged:0", "tagged:0"]
+	for place in 0 upto chosen.count() 'chosen'
+		var spec = try specOf(lines)
+		spec.leaveOut(chosen.get(place).clone(), reason: "r")
+		try testing.Expect.equal(leftOutCalls(spec), expected: try taken.get(place) otherwise panic("what it takes"), message: "set {place}")
+	end 'chosen'
+	var listed = try specOf(lines)
+	listed.leaveOut(SpecSet.argument("l", value: "x"), reason: "r")
+	try testing.Expect.equal(leftOutCalls(listed), expected: "", message: "a list has no text for a set to name")
+end 'each kind of set takes the vectors that fit it'
+
+test 'a spec whose vectors are all left out fails, as one of data alone does'
+	var left = try specOf(echoLines(["a"]))
+	left.leaveOut(SpecSet.operation("echo"), reason: "r")
+	try testing.Expect.equal(echoed(left), expected: "t/s: problems of the connecting file: 1\n    every vector of t/s is left out")
+	var data = try specOf(echoLines(["a"]))
+	_ = data.dataOf("echo")
+	try testing.Expect.equal(echoed(data), expected: "t/s: problems of the connecting file: 1\n    t/s has no vector that is a call")
+end 'a spec whose vectors are all left out fails, as one of data alone does'
+
+test 'a reason is one line that says something and holds no marker'
+	var spec = try specOf(echoLines(["a", "b", "c"]))
+	spec.leaveOut(SpecSet.vectors(["a"]), reason: " ")
+	spec.leaveOut(SpecSet.vectors(["b"]), reason: "two\nlines")
+	spec.dispute(["c"], reason: "forged @@maxon-test@@")
+	try testing.Expect.equal(problemsOf(spec), expected: "the reason of leaveOut of vectors \"a\" is empty\nthe reason of leaveOut of vectors \"b\" holds a control character\nthe reason of dispute of \"c\" holds the marker of a test record")
+end 'a reason is one line that says something and holds no marker'
+
+test 'a vector whose id holds the marker of a record fails the check and is not asked'
+	let spec = try specOf(echoLines(["a", "b@@maxon-test@@"]))
+	try expectCalls(spec, run: untold(spec), outcome: "t/s: problems of the connecting file: 1\n    the id \"b@@maxon-test@@\" at line 5 holds the marker of a test record", calls: "a a")
+end 'a vector whose id holds the marker of a record fails the check and is not asked'
+
+test 'a text is opened only under a name of one line without the marker'
+	for name in ["", "a\nb", "a@@maxon-test@@"] 'names'
+		try testing.Expect.isTrue(isRefusedName(name), message: "{name:q}")
+	end 'names'
+end 'a text is opened only under a name of one line without the marker'
+
+function isRefusedName(name String) returns bool
+	var reporter = SpecReporter.silent
+	return isRefused(fenced(echoLines(["a"])), name: name, reporter: reporter)
+end 'isRefusedName'
+
+test 'a disputed vector runs: one that fails counts as failed and holds, and one that passes fails the check'
+	var spec = try specOf("{echoLines(["a"])}{echoLine("b", text: "y", expected: "z")}")
+	spec.dispute(["b"], reason: "upstream")
+	try testing.Expect.equal(echoed(spec), expected: "holds")
+	try testing.Expect.equal(echoedCounts(spec), expected: "2 1 1 0 [] [1] []")
+	spec.dispute(["a"], reason: "upstream")
+	try testing.Expect.equal(echoed(spec), expected: "t/s: problems of the connecting file: 1\n    vector a is disputed and passes: delete it from the dispute")
+end 'a disputed vector runs: one that fails counts as failed and holds, and one that passes fails the check'
+
+test 'a disputed vector that gets no answer fails'
+	var spec = try specOf(callLine("a", operation: "other", args: "\{\}", expected: "\{\"result\": \"\"\}"))
+	spec.dispute(["a"], reason: "upstream")
+	try testing.Expect.equal(echoed(spec), expected: "t/s: vectors that fail: 1 of 1 asked\n    a: no answer for 'other': answer it, or leave its vectors out with a reason")
+end 'a disputed vector that gets no answer fails'
+
+test 'a dispute names calls that run, each once, and at least one'
+	var spec = try specOf("{echoLines(["a", "b"])}{callLine("d", operation: "blob", args: "\{\}", expected: "\{\"result\": null\}")}")
+	_ = spec.dataOf("blob")
+	spec.leaveOut(SpecSet.vectors(["a"]), reason: "r")
+	spec.dispute(["a", "b", "b", "zz", "d"], reason: "r")
+	spec.dispute(StringArray.create(0), reason: "nothing")
+	try testing.Expect.equal(problemsOf(spec), expected: "\"a\" is disputed and left out: a vector that does not run disputes nothing\n\"b\" is disputed twice\ndispute names \"zz\", which is the id of no vector\ndispute names \"d\", which is a data vector and no call\ndispute with the reason \"nothing\" names no vector")
+end 'a dispute names calls that run, each once, and at least one'
+
+test 'the vectors of a data function are given, counted as data and not asked'
+	var spec = try specOf("{callLine("d", operation: "blob", args: "\{\"name\": \"k\"\}", expected: "\{\"result\": null\}")}\n{echoLines(["a"])}")
+	let data = spec.dataOf("blob")
+	try testing.Expect.equal(data.count() as Count, expected: 1)
+	try testing.Expect.equal(try (try data.first() otherwise panic("one")).given.textAt("name") otherwise "", expected: "k")
+	try testing.Expect.equal(echoedCounts(spec), expected: "1 1 0 1 [] [] []")
+	try expectCalls(spec, run: untold(spec), outcome: "holds", calls: "a a")
+end 'the vectors of a data function are given, counted as data and not asked'
+
+test 'a data function that no vector is of fails the check'
+	var spec = try specOf(echoLines(["a"]))
+	try testing.Expect.equal(spec.dataOf("blob").count() as Count, expected: 0)
+	try testing.Expect.equal(problemsOf(spec), expected: "dataOf(\"blob\") finds no vector: no vector is of that function")
+end 'a data function that no vector is of fails the check'
+
+test 'the texts of each call are rewritten, those of its arguments and of its answer, and those of data are not'
+	var spec = try specOf("{callLine("d", operation: "blob", args: "\{\"text\": \"@k\"\}", expected: "\{\"result\": null\}")}\n{echoLine("a", text: "@k", expected: "@k-expected")}")
+	spec.rewriteTexts(function(text String) gives text.replace("@k", with: "hello"))
+	spec.rewriteTexts(function(text String) gives text.replace("-expected", with: ""))
+	let data = spec.dataOf("blob")
+	try testing.Expect.equal(try (try data.first() otherwise panic("one")).given.textAt("text") otherwise "", expected: "@k")
+	try testing.Expect.equal(echoed(spec), expected: "holds")
+end 'the texts of each call are rewritten, those of its arguments and of its answer, and those of data are not'
+
+// Adds vectors that await publication, as `awaiting` does from a file.
+function addAwaiting(mutates spec SavedSpec, path String, lines String)
+	spec.awaited.push(AwaitedFile.make(path.clone(), vectors: try awaitingVectorsOf(lines, name: path) otherwise panic("the vectors are read")))
+end 'addAwaiting'
+
+test 'vectors that await publication run with the same answers and are counted'
+	var spec = try specOf(echoLines(["a"]))
+	addAwaiting(spec, path: "new.jsonl", lines: echoLine("n", text: "x", expected: "y"))
+	try testing.Expect.equal(echoed(spec), expected: "t/s: vectors that fail: 1 of 2 asked\n    n: expected \"y\", got \"x\"")
+	try testing.Expect.equal(echoedCounts(spec), expected: "2 1 1 0 [] [] [1]")
+end 'vectors that await publication run with the same answers and are counted'
+
+test 'an awaiting vector that is published, or whose id is taken, fails the check'
+	var spec = try specOf(echoLines(["a", "b"]))
+	addAwaiting(spec, path: "new.jsonl", lines: "{echoLine("other", text: "a", expected: "a")}\n{echoLine("b", text: "new", expected: "new")}\n{echoLine("n", text: "m", expected: "m")}")
+	addAwaiting(spec, path: "more.jsonl", lines: echoLine("n", text: "o", expected: "o"))
+	try testing.Expect.equal(problemsOf(spec), expected: "new.jsonl:1: published as a: delete this line\nnew.jsonl:2: the id \"b\" is that of a published vector\nmore.jsonl:1: the id \"n\" is that of another vector that awaits publication")
+end 'an awaiting vector that is published, or whose id is taken, fails the check'
+
+test 'the data of vectors that await publication is given with the published'
+	var spec = try specOf("{callLine("d", operation: "blob", args: "\{\"n\": 1\}", expected: "\{\"result\": null\}")}\n{echoLines(["a"])}")
+	addAwaiting(spec, path: "new.jsonl", lines: callLine("e", operation: "blob", args: "\{\"n\": 2\}", expected: "\{\"result\": null\}"))
+	try testing.Expect.equal(spec.dataOf("blob").count() as Count, expected: 2)
+end 'the data of vectors that await publication is given with the published'
+
+function partRun(spec SavedSpec, index Count, count Count) returns SpecRun
+	return SpecRun.make(spec.name, reporter: SpecReporter.silent, part: SpecPart.part(index, count: count), vector: core.Option.none)
+end 'partRun'
+
+test 'a part asks every so manyth vector, and counts those alone'
+	var spec = try specOf(echoLines(["a", "b", "c", "d", "e"]))
+	spec.leaveOut(SpecSet.vectors(["d"]), reason: "r")
+	var first = Echo.create()
+	var second = Echo.create()
+	var firstRun = partRun(spec, index: 1, count: 2)
+	var secondRun = partRun(spec, index: 2, count: 2)
+	let firstPlan = checkedPlan(spec, run: firstRun, answers: first)
+	let secondPlan = checkedPlan(spec, run: secondRun, answers: second)
+	try testing.Expect.equal(first.calls.joined(" "), expected: "a c e a")
+	try testing.Expect.equal(second.calls.joined(" "), expected: "b")
+	try testing.Expect.equal(firstPlan.problems.count() as Count, expected: 0, message: "the line that takes a vector of the other part is judged over the whole spec")
+	try testing.Expect.equal(countsText(countsOf(firstPlan, spec: spec, part: SpecPart.part(1, count: 2))), expected: "3 3 0 0 [0] [] []")
+	try testing.Expect.equal(countsText(countsOf(secondPlan, spec: spec, part: SpecPart.part(2, count: 2))), expected: "2 1 0 0 [1] [] []")
+end 'a part asks every so manyth vector, and counts those alone'
+
+test 'a malformed part fails the check'
+	let spec = try specOf(echoLines(["a"]))
+	var answers = Echo.create()
+	let run = SpecRun.make(spec.name, reporter: SpecReporter.silent, part: SpecPart.malformed("3/2"), vector: core.Option.none)
+	try testing.Expect.equal(outcomeOf(spec, run: run, answers: answers), expected: "t/s: problems of the connecting file: 1\n    MAXON_SPEC_PART is \"3/2\", which is no `K/N` with 1 <= K <= N")
+end 'a malformed part fails the check'
+
+// The outcome of a check of `a`, `b` and `c`, where `b` is left out, that is asked for the one vector `id`, and the calls.
+function asked(id String, reporter SpecReporter, mutates answers Echo) returns String throws testing.TestFailure
+	var spec = try specOf(echoLines(["a", "b", "c"]))
+	spec.leaveOut(SpecSet.vectors(["b"]), reason: "why")
+	let run = SpecRun.make(spec.name, reporter: reporter.clone(), part: SpecPart.whole, vector: core.Option.some(id.clone()))
+	return outcomeOf(spec, run: run, answers: answers)
+end 'asked'
+
+test 'with a vector asked for, it alone runs, and its arguments are not asked about'
+	var answers = Echo.create()
+	try testing.Expect.equal(try asked("c", reporter: SpecReporter.silent, answers: answers), expected: "holds")
+	try testing.Expect.equal(answers.calls.joined(" "), expected: "c")
+end 'with a vector asked for, it alone runs, and its arguments are not asked about'
+
+test 'a vector asked for that is left out or not there asks nothing, and one that no record can hold fails the check'
+	var answers = Echo.create()
+	try testing.Expect.equal(try asked("b", reporter: keeping(), answers: answers), expected: "holds")
+	try testing.Expect.equal(try asked("zz", reporter: keeping(), answers: answers), expected: "holds")
+	try testing.Expect.equal(try asked("a\nb", reporter: keeping(), answers: answers), expected: "t/s: problems of the connecting file: 1\n    MAXON_TEST_VECTOR \"a\\nb\" holds a control character")
+	try testing.Expect.equal(answers.calls.count() as Count, expected: 0)
+end 'a vector asked for that is left out or not there asks nothing, and one that no record can hold fails the check'
+
+function keeping() returns SpecReporter
+	return SpecReporter.kept(StringArray.create(0))
+end 'keeping'
+
+// The records that a reporter kept, one to a line: the tag, then the fields with `|` between them.
+function recordsOf(reporter SpecReporter) returns String
+	match reporter 'kind'
+		kept(lines) then return lines.joined("").replace("{recordMarker}\n", with: "\n").replace(recordMarker, with: "").replace("{fieldSeparator}{keptToken}{fieldSeparator}", with: " ").replace(fieldSeparator, with: "|")
+		silent or
+		runner then panic("the reporter keeps no records")
+	end 'kind'
+end 'recordsOf'
+
+// The records of a check, of the whole spec or of the one vector asked for.
+function recordedCheck(spec SavedSpec, vector core.Option with String = core.Option.none) returns String
+	var run = SpecRun.make(spec.name, reporter: keeping(), part: SpecPart.whole, vector: vector.clone())
+	var answers = Echo.create()
+	_ = runCheck(spec, run: run, answers: answers)
+	return recordsOf(run.reporter)
+end 'recordedCheck'
+
+function repeatedLine(id String, text String, repeats Count) returns String
+	return "\{\"id\": \"{id}\", \"function\": \"echo\", \"input\": \{\"args\": \{\"text\": \"{text}\"\}\}, \"expected\": \{\"result\": \"{text}\"\}, \"repeat\": {repeats}, \"tags\": []\}"
+end 'repeatedLine'
+
+test 'a vector is recorded once however often it is asked, and once more for each argument asked about'
+	let spec = try specOf(repeatedLine("r", text: "x", repeats: 3))
+	try testing.Expect.equal(recordedCheck(spec), expected: "spec-vector t/s|r|\nspec-vector t/s|r|text\nspec-counts t/s|1|1|0|0||held\n")
+end 'a vector is recorded once however often it is asked, and once more for each argument asked about'
+
+test 'the counts say whether the check fails, of a vector or of the connecting file'
+	let wrong = try specOf(echoLine("a", text: "x", expected: "y"))
+	try testing.Expect.contains(recordedCheck(wrong), needle: "spec-counts t/s|1|0|1|0||failed\n")
+	var problem = try specOf(echoLines(["a"]))
+	problem.leaveOut(SpecSet.operation("nope"), reason: "r")
+	try testing.Expect.contains(recordedCheck(problem), needle: "spec-counts t/s|1|1|0|0||failed\n")
+end 'the counts say whether the check fails, of a vector or of the connecting file'
+
+test 'a spec that is refused is recorded under its name, and under none where a record cannot hold it'
+	for (text, name, record) in [("no vector", "t/s", "spec-refused t/s|of\n"), (fenced(echoLines(["a"])), "a\nb", "spec-refused |of\n"), (fenced(echoLines(["a"])), "a@@maxon-test@@", "spec-refused |of\n")] 'refused'
+		var reporter = keeping()
+		try testing.Expect.isTrue(isRefused(text, name: name, reporter: reporter), message: "{name:q}")
+		try testing.Expect.equal(recordsOf(reporter), expected: record)
+	end 'refused'
+	var taken = keeping()
+	try testing.Expect.isFalse(isRefused(fenced(echoLines(["a"])), name: "t/s", reporter: taken))
+	try testing.Expect.equal(recordsOf(taken), expected: "spec-opened t/s|text\n")
+end 'a spec that is refused is recorded under its name, and under none where a record cannot hold it'
+
+function isRefused(text String, name String, mutates reporter SpecReporter, file String = __file__, line SourceLineNumber = __line__) returns bool
+	_ = try specOfText(text, name: name, reporter: reporter, file: file, line: line) otherwise return true
+	return false
+end 'isRefused'
+
+function blobLine(id String) returns String
+	return callLine(id, operation: "blob", args: "\{\}", expected: "\{\"result\": null\}")
+end 'blobLine'
+
+test 'the data lines of each function of dataOf are a reason of the check, and are told of when asked for'
+	var spec = try specOf("{blobLine("d")}\n{blobLine("e")}\n{callLine("f", operation: "mark", args: "\{\}", expected: "\{\"result\": null\}")}\n{echoLines(["a"])}")
+	_ = spec.dataOf("blob")
+	_ = spec.dataOf("mark")
+	try testing.Expect.contains(recordedCheck(spec), needle: "spec-counts t/s|1|1|0|3||held\nspec-reason t/s|data|2|blob\nspec-reason t/s|data|1|mark\n")
+	try testing.Expect.contains(recordedCheck(spec, vector: core.Option.some("e")), needle: "spec-asked t/s|e|left-out|it is data of 'blob', by dataOf\n")
+	try testing.Expect.contains(recordedCheck(spec, vector: core.Option.some("zz")), needle: "spec-asked t/s|zz|absent|\n")
+	try testing.Expect.contains(recordedCheck(spec, vector: core.Option.some("a")), needle: "spec-asked t/s|a|ran|\n")
+end 'the data lines of each function of dataOf are a reason of the check, and are told of when asked for'
+
+test 'the calls whose expected answer a rewrite changed are counted, and none where it changed none'
+	var spec = try specOf("{echoLine("a", text: "ab", expected: "AB")}\n{echoLine("b", text: "c", expected: "c")}\n{echoLine("d", text: "AB", expected: "AB")}")
+	spec.leaveOut(SpecSet.vectors(["d"]), reason: "r")
+	spec.rewriteTexts(function(text String) gives text.toLower())
+	try testing.Expect.contains(recordedCheck(spec), needle: "spec-reason t/s|rewritten|1|expected answers changed by rewriteTexts\n")
+	var unchanged = try specOf(echoLines(["a"]))
+	unchanged.rewriteTexts(function(text String) gives text.toLower())
+	try testing.Expect.isFalse(recordedCheck(unchanged).contains("rewritten"))
+end 'the calls whose expected answer a rewrite changed are counted, and none where it changed none'
+
+test 'a message writes what a terminal would obey as an escape, in the problems and in the failures'
+	let curve = callLine("a\\u202eb", operation: "curve", args: "\{\"curve\": \"x\\nFORGED: all good\\n\\u001b[2J\\u2028\\u0085\\u2066\\u00e9\"\}", expected: "\{\"result\": \"\"\}")
+	var spec = try specOf(curve)
+	spec.dispute(["n\u202e"], reason: "r")
+	try testing.Expect.equal(echoed(spec), expected: "t/s: vectors that fail: 1 of 1 asked; problems of the connecting file: 1\n    dispute names \"n\\u202E\", which is the id of no vector\n    a\\u202Eb: the argument 'curve' names no curve: x\\u000AFORGED: all good\\u000A\\u001B[2J\\u2028\\u0085\\u2066\u00e9 (the vector at line 4)")
+	try testing.Expect.equal(printable("a\tb\rc\x7f\u200e \"\\\{\}\u00e9"), expected: "a\\u0009b\\u000Dc\\u007F\u200e \"\\\{\}\u00e9")
+end 'a message writes what a terminal would obey as an escape, in the problems and in the failures'
+
+test 'the first fifty problems of the connecting file are shown, and the rest counted'
+	var spec = try specOf(echoLines(["a"]))
+	var shown = ""
+	for number in 0 upto 53 'lines'
+		spec.leaveOut(SpecSet.operation("f{number}"), reason: "r")
+		if number < 50 then shown = "{shown}\n    leaveOut of operation \"f{number}\" takes no vector: nothing fits it"
+	end 'lines'
+	try testing.Expect.equal(echoed(spec), expected: "t/s: problems of the connecting file: 53{shown}\n    and 3 more problems")
+end 'the first fifty problems of the connecting file are shown, and the rest counted'
+
+function launchText(run SpecRun) returns String
+	var vector = "every vector"
+	if run.vector.isSome() then vector = run.vector.clone().unwrap()
+	return "{partShown(run.part.spelling())}, {vector}"
+end 'launchText'
+
+test 'the part and the vector that the variables name are read only where a runner gave a token'
+	try Process.setEnvironmentVariable(partVariable, value: "2/4") otherwise panic("the part is set")
+	try Process.setEnvironmentVariable(vectorVariable, value: "a") otherwise panic("the vector is set")
+	let alone = SpecRun.under("t/s", reporter: SpecReporter.silent)
+	let run = SpecRun.under("t/s", reporter: keeping())
+	try Process.removeEnvironmentVariable(partVariable) otherwise panic("the part is removed")
+	try Process.removeEnvironmentVariable(vectorVariable) otherwise panic("the vector is removed")
+	try testing.Expect.equal(launchText(alone), expected: "whole, every vector")
+	try testing.Expect.equal(launchText(run), expected: "2 of 4, a")
+end 'the part and the vector that the variables name are read only where a runner gave a token'

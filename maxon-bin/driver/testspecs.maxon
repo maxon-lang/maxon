@@ -1,0 +1,505 @@
+// The saved specs that the tests of a run check: the records that the library's `testing/specs` writes among a test's, what
+// the report says of them, and what a run adds about `--vector` and about the saved specs that no test opened. The runner is
+// built by a seed whose library lacks that module, so the tags, the variables and the layout of the saved specs are spelled
+// here too.
+
+let specOpenedTag = "spec-opened"
+
+let specVectorTag = "spec-vector"
+
+let specCountsTag = "spec-counts"
+
+let specReasonTag = "spec-reason"
+
+let specAskedTag = "spec-asked"
+
+let specRefusedTag = "spec-refused"
+
+// testVectorVariable names the one vector that a test is to check, and specPartVariable the part of a spec; empty is unset.
+let testVectorVariable = "MAXON_TEST_VECTOR"
+
+let specPartVariable = "MAXON_SPEC_PART"
+
+let specPartSeparator = "/"
+
+// savedSpecsPath is where a project saves its specs, below its root.
+let savedSpecsPath = ".canra/specs"
+
+let savedSpecSuffix = ".spec.md"
+
+// SavedOrigin is where the text of an opened spec came from: a saved file, or a text of the program's own.
+enum SavedOrigin
+	saved
+	text
+end 'SavedOrigin'
+
+// SavedReasonKind is what a line of a report says of a spec beside its counts, its raw value the word of the record and of
+// the JSON report: vectors left out, disputed or awaited, lines that are a function's data, and expected answers rewritten.
+enum SavedReasonKind
+	leftOut = "left-out"
+	disputed = "disputed"
+	awaiting = "awaiting"
+	data = "data"
+	rewritten = "rewritten"
+
+	function label() returns String
+		return "left out" if self == SavedReasonKind.leftOut else self.rawValue
+	end 'label'
+end 'SavedReasonKind'
+
+// SavedCheckOutcome is whether a check of a spec held or threw, its raw value the word of the record and of the JSON report.
+enum SavedCheckOutcome
+	held = "held"
+	failed = "failed"
+end 'SavedCheckOutcome'
+
+// SavedCall is a member of `SavedSpec` whose refusal is recorded, its raw value the record's word.
+enum SavedCall
+	opening = "open"
+	reading = "of"
+	awaiting = "awaiting"
+end 'SavedCall'
+
+// SavedRefusal is a member of `SavedSpec` that threw; name is none where the one asked for is a text no record holds.
+type SavedRefusal
+	var name as Option with String
+	var call as SavedCall
+
+	static function make(consumes name Option with String, call SavedCall) returns SavedRefusal
+		return SavedRefusal{name: name, call: call}
+	end 'make'
+
+	function subject() returns String
+		return match consumes self.name.clone() 'named'
+			some(spec) gives "SavedSpec.{call.rawValue} of {spec}"
+			none gives "SavedSpec.{call.rawValue}"
+		end 'named'
+	end 'subject'
+end 'SavedRefusal'
+
+typealias SavedRefusals = Array with SavedRefusal
+
+// SavedAskedOutcome is what a spec did with the one vector that the run asks for, its raw value the record's word.
+enum SavedAskedOutcome
+	ran = "ran"
+	leftOut = "left-out"
+	absent = "absent"
+end 'SavedAskedOutcome'
+
+// VectorRun is a vector that a test is running; argument is the one that the check for unread arguments asks about, if it
+// is what runs the vector.
+type VectorRun
+	var name as String
+	var id as String
+	var argument as Option with String
+
+	static function make(name String, id String, consumes argument Option with String) returns VectorRun
+		return VectorRun{name: name.clone(), id: id.clone(), argument: argument}
+	end 'make'
+
+	// failureLine says, of a test that died or ran out of time, what it was running.
+	function failureLine() returns String
+		return match consumes self.argument.clone() 'asking'
+			some(asked) gives "while the check for unread arguments was asking vector {name} {id} about its argument {asked}"
+			none gives "while vector {name} {id} ran"
+		end 'asking'
+	end 'failureLine'
+
+	function json(mutates doc JsonDoc) returns JsonNodeId
+		var fields = JsonFields.new()
+		fields.text(doc, key: "spec", value: name)
+		fields.text(doc, key: "id", value: id)
+		if argument.isSome() then fields.text(doc, key: "argument", value: argument.clone().unwrap())
+		return fields.object(doc)
+	end 'json'
+end 'VectorRun'
+
+type SavedReason
+	var kind as SavedReasonKind
+	var count as Count
+	var reason as String
+
+	static function make(kind SavedReasonKind, count Count, reason String) returns SavedReason
+		return SavedReason{kind: kind, count: count, reason: reason.clone()}
+	end 'make'
+
+	function json(mutates doc JsonDoc) returns JsonNodeId
+		var fields = JsonFields.new()
+		fields.text(doc, key: "kind", value: kind.rawValue)
+		fields.number(doc, key: "count", value: count)
+		fields.text(doc, key: "reason", value: reason)
+		return fields.object(doc)
+	end 'json'
+end 'SavedReason'
+
+typealias SavedReasons = Array with SavedReason
+
+// SavedCheck is one check of a spec: its counts, and the reasons written after them.
+type SavedCheck
+	var name as String
+	var vectors as Count
+	var passed as Count
+	var failed as Count
+	var data as Count
+	var part as Option with String
+	var outcome as SavedCheckOutcome
+	var reasons as SavedReasons
+
+	static function make(name String, vectors Count, passed Count, failed Count, data Count, consumes part Option with String, outcome SavedCheckOutcome) returns SavedCheck
+		return SavedCheck{name: name.clone(), vectors: vectors, passed: passed, failed: failed, data: data, part: part, outcome: outcome, reasons: SavedReasons.create(0)}
+	end 'make'
+
+	function leftOutCount() returns Count
+		var total = 0 as Count
+		for reason in reasons 'reasons'
+			if reason.kind == SavedReasonKind.leftOut then total = try total + reason.count otherwise panic("test: a count of a spec past its range")
+		end 'reasons'
+		return total
+	end 'leftOutCount'
+
+	// lines are how a report says the check under its test, each indented below indent.
+	function lines(indent String) returns String
+		let verb = "passes" if passed == 1 or vectors == 1 else "pass"
+		var headline = "{name}: {passed} of {counted(vectors, one: "vector", many: "vectors")} {verb}"
+		if failed > 0 then headline = "{headline}, {failed} {"fails" if failed == 1 else "fail"}"
+		let leftOut = self.leftOutCount()
+		if leftOut > 0 then headline = "{headline}, {leftOut} left out"
+		if data > 0 then headline = "{headline}, {counted(data, one: "data line", many: "data lines")}"
+		if part.isSome() then headline = "{headline}, part {part.clone().unwrap()}"
+		var block = "{indent}{headline}\n"
+		for reason in reasons 'reasons'
+			block = "{block}{indent}{reportIndent}{reason.count} {reason.kind.label()}: {reason.reason}\n"
+		end 'reasons'
+		return block
+	end 'lines'
+
+	function json(mutates doc JsonDoc) returns JsonNodeId
+		var fields = JsonFields.new()
+		fields.text(doc, key: "name", value: name)
+		fields.number(doc, key: "vectors", value: vectors)
+		fields.number(doc, key: "passed", value: passed)
+		fields.number(doc, key: "failed", value: failed)
+		fields.text(doc, key: "outcome", value: outcome.rawValue)
+		let leftOut = self.leftOutCount()
+		if leftOut > 0 then fields.number(doc, key: "leftOut", value: leftOut)
+		if data > 0 then fields.number(doc, key: "data", value: data)
+		if part.isSome() then fields.text(doc, key: "part", value: part.clone().unwrap())
+		if reasons.count() > 0 'reasoned'
+			var listed = JsonNodeIdArray.create(0)
+			for reason in reasons 'reasons'
+				listed.push(reason.json(doc))
+			end 'reasons'
+			fields.array(doc, key: "reasons", items: listed)
+		end 'reasoned'
+		return fields.object(doc)
+	end 'json'
+end 'SavedCheck'
+
+typealias SavedChecks = Array with SavedCheck
+
+// SavedAsked is what one check of a spec says of the vector that the run asks for; reason is why it leaves it out.
+type SavedAsked
+	var name as String
+	var id as String
+	var outcome as SavedAskedOutcome
+	var reason as String
+
+	static function make(name String, id String, outcome SavedAskedOutcome, reason String) returns SavedAsked
+		return SavedAsked{name: name.clone(), id: id.clone(), outcome: outcome, reason: reason.clone()}
+	end 'make'
+end 'SavedAsked'
+
+typealias SavedAskedList = Array with SavedAsked
+
+union SavedRecord
+	opened(name String, origin SavedOrigin)
+	vectorBegan(run VectorRun)
+	checked(check SavedCheck)
+	reasoned(name String, reason SavedReason)
+	asked(answer SavedAsked)
+	refused(refusal SavedRefusal)
+end 'SavedRecord'
+
+// SpecLog is what one test's records say of the specs it checks.
+type SpecLog
+	// opened has a name for each opening of a spec, so a name stands in it as often as it was opened.
+	var opened as ast.StringList
+	// openedSaved are the specs that were read from a saved file, each once.
+	var openedSaved as ast.StringList
+	var checks as SavedChecks
+	var asked as SavedAskedList
+	var refusals as SavedRefusals
+	// underWay is the vector begun last whose check has not ended.
+	var underWay as Option with VectorRun
+
+	static function new() returns SpecLog
+		return SpecLog{opened: ast.StringList.create(0), openedSaved: ast.StringList.create(0), checks: SavedChecks.create(0), asked: SavedAskedList.create(0), refusals: SavedRefusals.create(0), underWay: Option.none}
+	end 'new'
+
+	function hasChecked(name String) returns bool
+		return checks.containsWhere(function(check SavedCheck) gives check.name == name)
+	end 'hasChecked'
+
+	// take records what record says; a reason belongs to a check, so hasChecked holds of its spec.
+	function take(mutates self, consumes record SavedRecord)
+		match consumes record 'record'
+			opened(name, origin) then self.open(name, origin: origin)
+			vectorBegan(run) then underWay = Option.some(run)
+			checked(check) then self.finishCheck(check)
+			reasoned(name, reason) then self.addReason(name, reason: reason)
+			asked(answer) then asked.push(answer)
+			refused(refusal) then refusals.push(refusal)
+		end 'record'
+	end 'take'
+
+	function open(mutates self, consumes name String, origin SavedOrigin)
+		if origin == SavedOrigin.saved and not openedSaved.contains(name) then openedSaved.push(name.clone())
+		opened.push(name)
+	end 'open'
+
+	function finishCheck(mutates self, consumes check SavedCheck)
+		if underWay.isSome() and underWay.clone().unwrap().name == check.name then underWay = Option.none
+		checks.push(check)
+	end 'finishCheck'
+
+	function addReason(mutates self, name String, consumes reason SavedReason)
+		var at = checks.count()
+		while at > 0 'back'
+			at = at - 1
+			if (try checks.get(at) otherwise panic("test: a check past the log's")).name != name then continue 'back'
+			(try checks.get(at) otherwise panic("test: a check past the log's")).reasons.push(reason)
+			return
+		end 'back'
+		panic("test: a reason of {name}, which no record counted")
+	end 'addReason'
+
+	function openedMoreThanChecked(name String) returns bool
+		var openings = 0 as Count
+		for each in opened 'opened'
+			if each == name then openings = table.successor(openings)
+		end 'opened'
+		var checked = 0 as Count
+		for check in checks 'checks'
+			if check.name == name then checked = table.successor(checked)
+		end 'checks'
+		return openings > checked
+	end 'openedMoreThanChecked'
+
+	// unchecked are the specs that were opened and not checked as often, in the order they were first opened.
+	function unchecked() returns ast.StringList
+		var names = ast.StringList.create(0)
+		for name in opened 'opened'
+			if not names.contains(name) and self.openedMoreThanChecked(name) then names.push(name.clone())
+		end 'opened'
+		return names
+	end 'unchecked'
+
+	// faults are why a test that otherwise passed is failed, a line each, of the first of these kinds that it has: a member of
+	// `SavedSpec` that threw, a check that failed, a spec opened and not checked.
+	function faults() returns ast.StringList
+		var lines = ast.StringList.create(0)
+		for refusal in refusals 'refusals'
+			addOnce(lines, word: wentOnPast(refusal.subject()))
+		end 'refusals'
+		if lines.count() > 0 then return lines
+		for check in checks 'checks'
+			if check.outcome == SavedCheckOutcome.failed then addOnce(lines, word: wentOnPast("the check of {check.name}"))
+		end 'checks'
+		if lines.count() > 0 then return lines
+		for name in self.unchecked() 'unchecked'
+			lines.push("opened {name} and never checked it")
+		end 'unchecked'
+		return lines
+	end 'faults'
+
+	function checksJson(mutates doc JsonDoc) returns JsonNodeIdArray
+		var listed = JsonNodeIdArray.create(0)
+		for check in checks 'checks'
+			listed.push(check.json(doc))
+		end 'checks'
+		return listed
+	end 'checksJson'
+end 'SpecLog'
+
+function wentOnPast(failure String) returns String
+	return "{failure} failed, and the test went on past it"
+end 'wentOnPast'
+
+// SpecPart is the part of a spec that a record's field names: empty for the whole, `K/N` with 1 <= K <= N for a part.
+union SpecPart
+	whole
+	part(text String)
+	malformed
+end 'SpecPart'
+
+function specPartOf(text String) returns SpecPart
+	if text == "" then return SpecPart.whole
+	let sides = text.split(specPartSeparator)
+	if sides.count() != 2 then return SpecPart.malformed
+	let index = protocolNumber(sides.get(0))
+	let count = protocolNumber(sides.get(1))
+	if not index.isSome() or not count.isSome() then return SpecPart.malformed
+	let k = index.unwrap()
+	if k < 1 or k > count.unwrap() then return SpecPart.malformed
+	return SpecPart.part(text.clone())
+end 'specPartOf'
+
+// savedRecordOf is the record of a spec that the fields of the launch of token are, or none.
+function savedRecordOf(fields StringArray, token String) returns Option with SavedRecord
+	if fields.count() < 2 or fields.get(1) != token then return Option.none
+	let tag = fields.get(0)
+	if tag == specOpenedTag 'opened'
+		if fields.count() != 4 then return Option.none
+		let origin = try SavedOrigin.fromName(fields.get(3)) otherwise return Option.none
+		return Option.some(SavedRecord.opened(fields.get(2).clone(), origin: origin))
+	end 'opened'
+	if tag == specVectorTag 'vector'
+		if fields.count() != 5 then return Option.none
+		return Option.some(SavedRecord.vectorBegan(VectorRun.make(fields.get(2), id: fields.get(3), argument: textOfField(fields.get(4)))))
+	end 'vector'
+	if tag == specCountsTag then return countsRecordOf(fields)
+	if tag == specReasonTag then return reasonRecordOf(fields)
+	if tag == specAskedTag then return askedRecordOf(fields)
+	if tag == specRefusedTag then return refusedRecordOf(fields)
+	return Option.none
+end 'savedRecordOf'
+
+function countsRecordOf(fields StringArray) returns Option with SavedRecord
+	if fields.count() != 9 then return Option.none
+	let vectors = protocolNumber(fields.get(3))
+	let passed = protocolNumber(fields.get(4))
+	let failed = protocolNumber(fields.get(5))
+	let data = protocolNumber(fields.get(6))
+	if not vectors.isSome() or not passed.isSome() or not failed.isSome() or not data.isSome() then return Option.none
+	var part as Option with String
+	part = Option.none
+	match consumes specPartOf(fields.get(7)) 'part'
+		whole then break
+		part(text) then part = Option.some(text)
+		malformed then return Option.none
+	end 'part'
+	let outcome = try SavedCheckOutcome.fromRawValue(fields.get(8)) otherwise return Option.none
+	return Option.some(SavedRecord.checked(SavedCheck.make(fields.get(2), vectors: vectors.unwrap(), passed: passed.unwrap(), failed: failed.unwrap(), data: data.unwrap(), part: part, outcome: outcome)))
+end 'countsRecordOf'
+
+function refusedRecordOf(fields StringArray) returns Option with SavedRecord
+	if fields.count() != 4 then return Option.none
+	let call = try SavedCall.fromRawValue(fields.get(3)) otherwise return Option.none
+	return Option.some(SavedRecord.refused(SavedRefusal.make(textOfField(fields.get(2)), call: call)))
+end 'refusedRecordOf'
+
+// textOfField is the text of a field that a record leaves empty where there is none to hold.
+function textOfField(field String) returns Option with String
+	if field == "" then return Option.none
+	return Option.some(field.clone())
+end 'textOfField'
+
+function reasonRecordOf(fields StringArray) returns Option with SavedRecord
+	if fields.count() != 6 then return Option.none
+	let kind = try SavedReasonKind.fromRawValue(fields.get(3)) otherwise return Option.none
+	let count = protocolNumber(fields.get(4))
+	if not count.isSome() then return Option.none
+	return Option.some(SavedRecord.reasoned(fields.get(2).clone(), reason: SavedReason.make(kind, count: count.unwrap(), reason: fields.get(5))))
+end 'reasonRecordOf'
+
+function askedRecordOf(fields StringArray) returns Option with SavedRecord
+	if fields.count() != 6 then return Option.none
+	let outcome = try SavedAskedOutcome.fromRawValue(fields.get(4)) otherwise return Option.none
+	return Option.some(SavedRecord.asked(SavedAsked.make(fields.get(2), id: fields.get(3), outcome: outcome, reason: fields.get(5))))
+end 'askedRecordOf'
+
+// vectorProblem is why no spec of the run ran the vector id, or none when one did: a test that died running it ran it.
+function vectorProblem(files UnitResultFiles, id String) returns Option with String
+	var leftOut = ast.StringList.create(0)
+	for file in files 'files'
+		for result in file.results 'results'
+			if result.vectorUnderWay.isSome() and result.vectorUnderWay.clone().unwrap().id == id then return Option.none
+			for answer in result.specs.asked 'asked'
+				if answer.id != id then continue 'asked'
+				match answer.outcome 'outcome'
+					ran then return Option.none
+					leftOut then leftOut.push("by {answer.name}: {answer.reason}")
+					absent then continue 'asked'
+				end 'outcome'
+			end 'asked'
+		end 'results'
+	end 'files'
+	if leftOut.count() > 0 then return Option.some("vector {id} is left out {leftOut.joined(separator: "; ")}")
+	return Option.some("no spec that ran has vector {id}")
+end 'vectorProblem'
+
+// directoriesIn are the directories that the directory at path holds, none where there is no directory; unlisted takes one
+// that cannot be listed.
+function directoriesIn(path String, mutates unlisted ast.StringList) returns ast.StringList
+	var found = ast.StringList.create(0)
+	if not project.isDirectoryPath(path) then return found
+	let entries = try Directory.list(FilePath.init(path)) otherwise 'refused'
+		unlisted.push(path.clone())
+		return found
+	end 'refused'
+	for entry in entries 'entries'
+		if project.isDirectoryPath(entry.path) then found.push(entry.path.clone())
+	end 'entries'
+	found.sort()
+	return found
+end 'directoriesIn'
+
+// savedSpecNames are the specs saved in the directory root, each as `<owner>/<name>`, sorted.
+function savedSpecNames(root String, mutates unlisted ast.StringList) returns ast.StringList
+	var names = ast.StringList.create(0)
+	for owner in directoriesIn(pathAt(root, relative: savedSpecsPath), unlisted: unlisted) 'owners'
+		for directory in directoriesIn(owner, unlisted: unlisted) 'specs'
+			let name = ast.lastComponent(directory)
+			let file = FilePath.joinedSpelling(directory, name: "{name}{savedSpecSuffix}")
+			if File.exists(FilePath.init(file)) then names.push("{ast.lastComponent(owner)}/{name}")
+		end 'specs'
+	end 'owners'
+	names.sort()
+	return names
+end 'savedSpecNames'
+
+// RunNotes are what a run says of its specs as a whole: why none ran the vector it was to check, which fails it, and on a
+// run of the whole project the saved specs that no test opened, with the directories of them that could not be listed.
+type RunNotes
+	var vectorNotRun as Option with String
+	var unopened as ast.StringList
+	var unlisted as ast.StringList
+
+	static function none() returns RunNotes
+		return RunNotes{vectorNotRun: Option.none, unopened: ast.StringList.create(0), unlisted: ast.StringList.create(0)}
+	end 'none'
+
+	static function of(files UnitResultFiles, flags TestFlags, bailed bool) returns RunNotes
+		var notes = RunNotes.none()
+		if flags.compilesOnly then return notes
+		if flags.vector.isSome() then notes.vectorNotRun = vectorProblem(files, id: flags.vector.clone().unwrap())
+		if not flags.runsWholeProject() or bailed then return notes
+		var opened = ast.StringList.create(0)
+		for file in files 'files'
+			for result in file.results 'results'
+				opened.append(result.specs.openedSaved.clone())
+			end 'results'
+		end 'files'
+		for name in savedSpecNames(table.workingDirectory().path, unlisted: notes.unlisted) 'saved'
+			if not opened.contains(name) then notes.unopened.push(name.clone())
+		end 'saved'
+		return notes
+	end 'of'
+
+	// text are the lines of the notes under a text report.
+	function text(color bool) returns String
+		var block = ""
+		if vectorNotRun.isSome() then block = "{painted(" {vectorNotRun.clone().unwrap()}", code: sgrRed, color: color)}\n"
+		if unopened.count() > 0 then block = "{block} {counted(unopened.count(), one: "saved spec", many: "saved specs")} no test opened: {unopened.joined(separator: ", ")}\n"
+		for path in unlisted 'unlisted'
+			block = "{block} could not list {reportPathDisplay(path)}, so the saved specs in it are not named\n"
+		end 'unlisted'
+		return block
+	end 'text'
+
+	function addJson(mutates doc JsonDoc, mutates fields JsonFields)
+		if vectorNotRun.isSome() then fields.text(doc, key: "vectorNotRun", value: vectorNotRun.clone().unwrap())
+		if unopened.count() > 0 then fields.node("unopenedSpecs", value: stringsJson(doc, texts: unopened))
+		if unlisted.count() > 0 then fields.node("unlistedSpecDirectories", value: stringsJson(doc, texts: unlisted))
+	end 'addJson'
+end 'RunNotes'

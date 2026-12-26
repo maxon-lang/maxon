@@ -1,0 +1,52 @@
+// Reads the specs that the repository holds. A WebAssembly program opens no file, so these read none there.
+
+#if not os(Wasi)
+	// A spec's name, and how many vectors and assertions it holds.
+	typealias CountedSpec = (String, Count, Count)
+
+	typealias CountedSpecs = Array with CountedSpec
+
+	function countedSpecs() returns CountedSpecs
+		return [("aes", 417, 36), ("base64", 190, 0), ("chacha20-poly1305", 407, 125), ("ecdh", 1322, 0), ("ecdsa", 290, 0), ("ed25519", 203, 0), ("hmac", 83, 3), ("pem", 45, 0), ("rsa", 192, 0), ("secure-random-bytes", 14, 14), ("sha-2", 48, 0), ("tls", 1491, 5), ("x25519", 379, 0), ("x509", 1630, 144)]
+	end 'countedSpecs'
+
+	// Where the saved spec lies, from the directory of this file, which is a test's working directory.
+	function specPath(name String) returns filepath.FilePath
+		return try filepath.FilePath.from("../../../.canra/specs/canra/{name}/{name}.spec.md") otherwise panic("{name} names a path")
+	end 'specPath'
+
+	function vectorsIn(name String) returns SpecVectors
+		let text = try File.readText(specPath(name)) otherwise panic("the spec {name} is not read")
+		return try specVectorsOf(text, name: name) otherwise (problem) 'refused'
+			panic("{problemText(problem)}")
+		end 'refused'
+	end 'vectorsIn'
+
+	// The count of the assertions among the vectors, each of which the runner must read.
+	function assertionsRead(vectors SpecVectors) returns Count
+		var assertions = 0 as Count
+		for vector in vectors 'each'
+			match expectationOf(vector.expected) 'expects'
+				assertion(text) then assertions = try assertions + readAssertion(text) otherwise panic("more assertions than a count holds")
+				malformed(reason) then panic("{vector.id}: {reason}")
+				result or
+				resultHex or
+				refusal then continue 'each'
+			end 'expects'
+		end 'each'
+		return assertions
+	end 'assertionsRead'
+
+	function readAssertion(assertion String) returns Count
+		let clauses = try clausesOf(assertion) otherwise panic("the runner reads no assertion {assertion:q}")
+		return 0 if clauses.isEmpty() else 1
+	end 'readAssertion'
+
+	test 'every spec of the repository is read, with its vectors and the assertions in them'
+		for (name, vectors, assertions) in countedSpecs() 'specs'
+			let read = vectorsIn(name)
+			try testing.Expect.equal(read.count() as Count, expected: vectors, message: name)
+			try testing.Expect.equal(assertionsRead(read), expected: assertions, message: name)
+		end 'specs'
+	end 'every spec of the repository is read, with its vectors and the assertions in them'
+#endif

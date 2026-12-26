@@ -1,0 +1,154 @@
+// The library held to specs of the repository, each through its connecting file, with what each check counts.
+
+#if not os(Wasi)
+	type Base64Answers implements SpecAnswers
+		static function create() returns Self
+			return Self{}
+		end 'create'
+
+		function answer(mutates self, vector SpecVector) returns SpecAnswer throws SpecProblem
+			match vector.operation 'called'
+				"encode" then return SpecAnswer.gives(SpecValue.text(base64.Base64.encode(try vector.given.bytesAt("data"))))
+				"decode" then return decoded(try vector.given.textAt("text"))
+				default throws SpecProblem.unanswered(vector.operation.clone())
+			end 'called'
+		end 'answer'
+	end 'Base64Answers'
+
+	function decoded(text String) returns SpecAnswer
+		let bytes = try base64.Base64.decode(text) otherwise (refusal) 'refused'
+			match refusal 'error'
+				invalidSymbol then return SpecAnswer.refuses("invalidCharacter")
+				invalidLength then return SpecAnswer.refuses("invalidLength")
+				invalidPadding then return SpecAnswer.refuses("invalidPadding")
+			end 'error'
+		end 'refused'
+		return SpecAnswer.gives(SpecValue.bytes(bytes))
+	end 'decoded'
+
+	type EcdsaAnswers implements SpecAnswers
+		static function create() returns Self
+			return Self{}
+		end 'create'
+
+		function answer(mutates self, vector SpecVector) returns SpecAnswer throws SpecProblem
+			match vector.operation 'called'
+				"sign" then return try signed(vector.given)
+				"verify" then return try verified(vector.given)
+				default throws SpecProblem.unanswered(vector.operation.clone())
+			end 'called'
+		end 'answer'
+	end 'EcdsaAnswers'
+
+	function curveOf(given SpecValue) returns curves.EcdsaCurve throws SpecProblem
+		let name = try given.textAt("curve")
+		match name 'curve'
+			"p256" then return curves.EcdsaCurve.p256
+			"p384" then return curves.EcdsaCurve.p384
+			default throws SpecProblem.argument("curve", problem: "names no curve of EcdsaCurve: {name}")
+		end 'curve'
+	end 'curveOf'
+
+	function signed(given SpecValue) returns SpecAnswer throws SpecProblem
+		let key = try given.bytesAt("private_key")
+		let message = try given.bytesAt("message")
+		let signature = match try curveOf(given) 'curve'
+			p256 gives try curves.EcdsaP256.sign(key, message: message) otherwise return SpecAnswer.refuses("invalidPrivateKey")
+			p384 gives try curves.EcdsaP384.sign(key, message: message) otherwise return SpecAnswer.refuses("invalidPrivateKey")
+		end 'curve'
+		return SpecAnswer.gives(SpecValue.bytes(signature))
+	end 'signed'
+
+	function verified(given SpecValue) returns SpecAnswer throws SpecProblem
+		let curve = try curveOf(given)
+		let key = try given.bytesAt("public_key")
+		let message = try given.bytesAt("message")
+		let signature = try given.bytesAt("signature_der")
+		let holds = try curves.Ecdsa.verify(curve, publicKey: key, message: message, signature: signature) otherwise (refusal) 'refused'
+			return SpecAnswer.refuses(refusal.name)
+		end 'refused'
+		return SpecAnswer.gives(SpecValue.flag(holds))
+	end 'verified'
+
+	type Sha2Answers implements SpecAnswers
+		static function create() returns Self
+			return Self{}
+		end 'create'
+
+		function answer(mutates self, vector SpecVector) returns SpecAnswer throws SpecProblem
+			match vector.operation 'called'
+				"sha256" then return SpecAnswer.gives(SpecValue.bytes(sha2.sha256(try vector.given.bytesAt("data"))))
+				"sha384" then return SpecAnswer.gives(SpecValue.bytes(sha2.sha384(try vector.given.bytesAt("data"))))
+				"sha512" then return SpecAnswer.gives(SpecValue.bytes(sha2.sha512(try vector.given.bytesAt("data"))))
+				"sha256_chunked" then return try chunked(vector.given, algorithm: sha2.HashAlgorithm.sha256)
+				"sha384_chunked" then return try chunked(vector.given, algorithm: sha2.HashAlgorithm.sha384)
+				"sha512_chunked" then return try chunked(vector.given, algorithm: sha2.HashAlgorithm.sha512)
+				default throws SpecProblem.unanswered(vector.operation.clone())
+			end 'called'
+		end 'answer'
+	end 'Sha2Answers'
+
+	function chunked(given SpecValue, algorithm sha2.HashAlgorithm) returns SpecAnswer throws SpecProblem
+		var digest = sha2.Digest.create(algorithm)
+		for chunk in try given.itemsAt("chunks_hex") 'each'
+			match chunk 'kind'
+				text(spelled) then digest.update(try chunkBytes(spelled))
+				default throws SpecProblem.argument("chunks_hex", problem: "holds no text")
+			end 'kind'
+		end 'each'
+		return SpecAnswer.gives(SpecValue.bytes(digest.finalize()))
+	end 'chunked'
+
+	function chunkBytes(spelled String) returns ByteArray throws SpecProblem
+		return try hex.Hex.decode(spelled) otherwise throw SpecProblem.argument("chunks_hex", problem: "is no hexadecimal text")
+	end 'chunkBytes'
+
+	// The saved spec, of which no runner is told: a spec that is opened under a runner and never checked fails its test.
+	function untoldSpec(name String, file String = __file__, line SourceLineNumber = __line__) returns SavedSpec throws testing.TestFailure
+		var reporter = SpecReporter.silent
+		let start = try workingDirectory() otherwise panic("the test has a working directory")
+		return try openSpecFrom(start, name: name, reporter: reporter, file: file, line: line)
+	end 'untoldSpec'
+
+	function narrowBase64(mutates spec SavedSpec)
+		spec.leaveOut(SpecSet.argument("encoding", value: "base64url"), reason: "Base64 has the standard alphabet alone")
+		spec.leaveOut(SpecSet.argument("encoding", value: "base32"), reason: "the library has no Base32")
+		spec.leaveOut(SpecSet.argument("encoding", value: "base16"), reason: "base16 is Hex")
+		spec.leaveOut(SpecSet.argument("mode", value: "lenient"), reason: "Base64.decode is strict")
+		spec.leaveOut(SpecSet.argument("pad", value: "false"), reason: "Base64.encode always pads")
+		spec.leaveOut(SpecSet.error("NonCanonical"), reason: "Base64Error names non-zero pad bits invalidPadding")
+	end 'narrowBase64'
+
+	function narrowEcdsa(mutates spec SavedSpec)
+		spec.leaveOut(SpecSet.error("UnsupportedCurve"), reason: "EcdsaCurve holds no other curve, so the call does not compile")
+	end 'narrowEcdsa'
+
+	typealias Narrowing = function(mutates SavedSpec)
+
+	// Counts the narrowed spec's check through `counting`, and then checks it as a connecting file does.
+	function holdNarrowed(name String, narrow Narrowing, mutates counting A, consumes checking A, expected String) uses A throws testing.TestFailure where A implements SpecAnswers and Droppable
+		var untold = try untoldSpec(name)
+		narrow(untold)
+		try testing.Expect.equal(countsChecked(untold, answers: counting), expected: expected, message: name)
+		var spec = try SavedSpec.open(name)
+		narrow(spec)
+		try spec.check(checking)
+	end 'holdNarrowed'
+
+	test 'canra/base64'
+		var counting = Base64Answers.create()
+		try holdNarrowed("canra/base64", narrow: narrowBase64, counting: counting, checking: Base64Answers.create(), expected: "190 44 0 0 [29 56 30 24 4 3] [] []")
+	end 'canra/base64'
+
+	test 'canra/ecdsa'
+		var counting = EcdsaAnswers.create()
+		try holdNarrowed("canra/ecdsa", narrow: narrowEcdsa, counting: counting, checking: EcdsaAnswers.create(), expected: "290 281 0 0 [9] [] []")
+	end 'canra/ecdsa'
+
+	test 'canra/sha-2, its chunked functions through a digest'
+		var counted = Sha2Answers.create()
+		try testing.Expect.equal(countsChecked(try untoldSpec("canra/sha-2"), answers: counted), expected: "48 48 0 0 [] [] []")
+		let spec = try SavedSpec.open("canra/sha-2")
+		spec.check(Sha2Answers.create())
+	end 'canra/sha-2, its chunked functions through a digest'
+#endif

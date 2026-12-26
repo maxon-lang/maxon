@@ -9,7 +9,8 @@ sidebar:
 `Expect` is the assertion library a `test` declaration uses. Every matcher throws `TestFailure.assertion`
 when it does not hold, so a test stops at its first failed assertion. A test body calls matchers without
 `try`; in a helper function a test calls, a matcher needs `try` like any throwing call.
-`maxon test` runs a project's tests — see [CLI_REFERENCE.md](/docs/cli/).
+`maxon test` runs a project's tests — see [CLI_REFERENCE.md](/docs/cli/). [`SavedSpec`](#saved-specs) checks
+a program against the test vectors of a published specification.
 
 ```maxon
 test 'splits on commas'
@@ -69,7 +70,7 @@ at the call. NaN satisfies no comparison, so it fails `close` and every ordering
 
 ## TestFailure
 
-The error every matcher throws when it does not hold.
+The error every matcher throws when it does not hold, and `SavedSpec` when a spec is not read or a check does not hold.
 
 ```maxon
 enum TestFailure implements Error
@@ -85,7 +86,8 @@ reported as a failure naming the error and the line of the operation that threw 
 `TestScratch` names the two directories `maxon test` makes for each test process, empty when the process
 starts ([Scratch directories](/docs/cli/)). The runner removes both when the process ends,
 and a process that passes but leaves an entry in either fails, naming the entry. Each directory is named by
-its physical path, every symbolic link along it resolved.
+its physical path, every symbolic link along it resolved. `maxon dap` makes the same two for the test it launches, removes
+them at its end and holds the test to nothing it leaves there.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -94,12 +96,12 @@ its physical path, every symbolic link along it resolved.
 | `TestScratch.outsideCheckoutVariable` | `String` | — | `MAXON_TEST_SCRATCH`, the variable that names the first directory. |
 | `TestScratch.insideProjectVariable` | `String` | — | `MAXON_TEST_PROJECT_SCRATCH`, the variable that names the second. |
 
-Both throw `unavailable` in a process `maxon test` did not start, where the variable is unset, empty or unparseable as
-a path.
+Both throw `unavailable` in a process that neither `maxon test` nor `maxon dap` started as a test, where the variable is
+unset, empty or unparseable as a path.
 
 ## TestScratchError
 
-The error `TestScratch` and `TestCompiler` throw in a process `maxon test` did not start.
+The error `TestScratch` and `TestCompiler` throw in a process that neither `maxon test` nor `maxon dap` started as a test.
 
 ```maxon
 enum TestScratchError implements Error
@@ -110,10 +112,414 @@ end 'TestScratchError'
 ## TestCompiler
 
 `TestCompiler` names the compiler that runs the tests: `maxon test` names the run's copy of its own executable to each test process it
-starts, so that a test that runs the compiler (a language server, a build) runs the one under test and not another that
+starts, and `maxon dap` a copy of its own to the test it launches, so that a test that runs the compiler (a language server, a build) runs the one under test and not another that
 the machine has.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `TestCompiler.path()` | `FilePath` | `TestScratchError.unavailable` | The path of the run's copy of the `maxon` executable whose `maxon test` started this process, in the run's scratch directory: a build of the compiler while the run goes on changes no test's compiler. It throws `unavailable` in a process `maxon test` did not start, where the variable is unset, empty or unparseable as a path. |
+| `TestCompiler.path()` | `FilePath` | `TestScratchError.unavailable` | The path of the run's copy of the `maxon` executable whose `maxon test` started this process, in the run's scratch directory: a build of the compiler while the run goes on changes no test's compiler. It throws `unavailable` in a process that neither `maxon test` nor `maxon dap` started as a test, where the variable is unset, empty or unparseable as a path. |
 | `TestCompiler.variable` | `String` | — | `MAXON_TEST_COMPILER`, the variable that names it. |
+
+## Saved specs
+
+A saved spec is a copy of a published Canra specification that a project keeps: a Markdown document that describes
+functions and states test vectors for them, each a call and what it must answer. `SavedSpec` (the module `testing/specs`)
+reads the vectors, asks a program each one and fails where an answer is not the expected one. A project keeps a spec in
+two files below its root:
+
+```text
+.canra/specs/<owner>/<name>/<name>.spec.md
+.canra/specs/<owner>/<name>/metadata.json
+```
+
+A **connecting file** is a file of tests that says how the program answers the vectors of a spec, and which of them do not
+apply to the program. This one holds the library's `Base64` to the spec `canra/base64`:
+
+```maxon
+type Base64Answers implements SpecAnswers
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function answer(mutates self, vector SpecVector) returns SpecAnswer throws SpecProblem
+		match vector.operation 'called'
+			"encode" then return SpecAnswer.gives(SpecValue.text(Base64.encode(try vector.given.bytesAt("data"))))
+			"decode" then return decoded(try vector.given.textAt("text"))
+			default throws SpecProblem.unanswered(vector.operation.clone())
+		end 'called'
+	end 'answer'
+end 'Base64Answers'
+
+// The names on the right are the spec's names of the errors.
+function decoded(text String) returns SpecAnswer
+	let bytes = try Base64.decode(text) otherwise (refusal) 'refused'
+		match refusal 'error'
+			invalidSymbol then return SpecAnswer.refuses("invalidCharacter")
+			invalidLength then return SpecAnswer.refuses("invalidLength")
+			invalidPadding then return SpecAnswer.refuses("invalidPadding")
+		end 'error'
+	end 'refused'
+	return SpecAnswer.gives(SpecValue.bytes(bytes))
+end 'decoded'
+
+test 'canra/base64'
+	var spec = SavedSpec.open("canra/base64")
+	spec.leaveOut(SpecSet.argument("encoding", value: "base64url"), reason: "Base64 has the standard alphabet alone")
+	spec.leaveOut(SpecSet.argument("encoding", value: "base32"), reason: "the library has no Base32")
+	spec.leaveOut(SpecSet.argument("encoding", value: "base16"), reason: "base16 is Hex")
+	spec.leaveOut(SpecSet.argument("mode", value: "lenient"), reason: "Base64.decode is strict")
+	spec.leaveOut(SpecSet.argument("pad", value: "false"), reason: "Base64.encode always pads")
+	spec.leaveOut(SpecSet.error("NonCanonical"), reason: "Base64Error names non-zero pad bits invalidPadding")
+	spec.check(Base64Answers.create())
+end 'canra/base64'
+```
+
+`maxon test` prints what each check counted under its test:
+
+```text
+  ✓ canra/base64
+    canra/base64: 44 of 190 vectors pass, 146 left out
+      29 left out: Base64 has the standard alphabet alone
+      56 left out: the library has no Base32
+      30 left out: base16 is Hex
+      24 left out: Base64.decode is strict
+      4 left out: Base64.encode always pads
+      3 left out: Base64Error names non-zero pad bits invalidPadding
+```
+
+A check with a [`dataOf`](#data-that-vectors-refer-to) function also prints the number of its data lines, as
+`449 data: fixture`, and one whose `rewriteTexts` changed the expected answer of some call prints the number of those calls,
+as `12 rewritten: expected answers changed by rewriteTexts`.
+
+[Saved specs in a test run](/docs/cli/#saved-specs-in-a-test-run) says what else a run reports of its specs, and how
+`--vector=<id>` asks one vector alone. That flag and the parts of a spec reach a check in the variables `MAXON_TEST_VECTOR`
+and `MAXON_SPEC_PART`, which `check` reads only in a test that `maxon test` started: a program run otherwise asks every
+vector.
+
+A check that does not hold fails at the line of `check`, as a matcher of `Expect` does. Without its last `leaveOut` line,
+the file above fails so:
+
+```text
+FAIL base64.maxtest:35: Expect.fail
+  message: canra/base64: vectors that fail: 3 of 47 asked
+    decode-err-063: expected the error "NonCanonical", was refused with the error "invalidPadding"
+    decode-err-064: expected the error "NonCanonical", was refused with the error "invalidPadding"
+    decode-err-065: expected the error "NonCanonical", was refused with the error "invalidPadding"
+```
+
+The message lists the problems of the connecting file, then the first 10 vectors that fail, each as `<id>: <why>`, then
+how many more of each function fail. Of the problems the first 50 are shown, then how many more. A character of a name, an
+id or an answer that a terminal would obey, that breaks a line or that turns the direction of the text is written as
+`\uXXXX`.
+
+### A spec's text
+
+`SavedSpec.open` reads the saved files. `SavedSpec.of` takes a spec's text from the program and opens no file, so it
+checks a spec that the program writes itself, and it is the one of the two that `wasm32-wasi` has: a program that calls
+`open` or `awaiting` is refused for that target
+(E3104).
+
+The text is Markdown. Its vectors stand in the blocks fenced as `test-vectors`, one JSON object to a line:
+
+| Key | Holds |
+|-----|-------|
+| `id` | the vector's name, which no other vector of the spec has |
+| `function` | the function it calls |
+| `input` | `{"args": {...}}`, the arguments by name |
+| `expected` | an object with one of `result`, `result_hex`, `error` or `assertion`; an `error` may have other fields beside it |
+| `tags` | a list of texts |
+| `repeat` | optional: how many times the function is called, 1 to 100000 |
+
+A text is refused, naming the line, where it holds a byte that is not printable ASCII, a tab or a line feed (a carriage
+return is one), a block is never closed or holds a fence, a line is no such object (a key unknown, missing or repeated
+among them), a vector gives more than 256 arguments, an id is repeated, no block holds a vector, or the text has more than
+64 MiB. It is also refused where a line outside every `test-vectors` block reads as a vector: after any spaces, tabs and
+`>`, it starts with `{` and holds both `"id"` and `"function"`.
+
+### Data that vectors refer to
+
+A value too long for a vector's line is given by data lines, which have the form of vectors and are not calls, and vectors
+name it. `dataOf` returns the lines of one function, and `rewriteTexts` replaces the texts of every call before it is asked. This program's spec
+refers to one `blob` line, as `@leaf`, and to one `fixture` line, as `$9f1c`:
+
+```maxon
+let blobLine = "\{\"id\": \"blob-leaf-1\", \"function\": \"blob\", \"input\": \{\"args\": \{\"name\": \"leaf\", \"data_hex\": \"30820a0b\"\}\}, \"expected\": \{\"result\": null\}, \"tags\": []\}"
+
+let fixtureLine = "\{\"id\": \"fixture-9f1c-1\", \"function\": \"fixture\", \"input\": \{\"args\": \{\"name\": \"9f1c\"\}\}, \"expected\": \{\"result_hex\": \"1703\"\}, \"tags\": []\}"
+
+let firstCall = "\{\"id\": \"size-1\", \"function\": \"size\", \"input\": \{\"args\": \{\"der_hex\": \"@leaf\"\}\}, \"expected\": \{\"result\": 4\}, \"tags\": []\}"
+
+let secondCall = "\{\"id\": \"size-2\", \"function\": \"size\", \"input\": \{\"args\": \{\"der_hex\": \"$9f1c\"\}\}, \"expected\": \{\"result\": 2\}, \"tags\": []\}"
+
+typealias Named = Map with (String, String)
+
+type SizeAnswers implements SpecAnswers
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function answer(mutates self, vector SpecVector) returns SpecAnswer throws SpecProblem
+		match vector.operation 'called'
+			"size" then return SpecAnswer.gives(SpecValue.number("{(try vector.given.bytesAt("der")).count()}"))
+			default throws SpecProblem.unanswered(vector.operation.clone())
+		end 'called'
+	end 'answer'
+end 'SizeAnswers'
+
+// The parts of one name are joined in the order of their lines.
+function join(mutates named Named, reference String, part String)
+	let before = try named.get(reference) otherwise ""
+	named.upsert(reference.clone(), value: "{before}{part}")
+end 'join'
+
+function checkSizes() throws TestFailure
+	var spec = try SavedSpec.of("```test-vectors\n{blobLine}\n{fixtureLine}\n{firstCall}\n{secondCall}\n```\n", name: "example/size")
+	var named = Named.create()
+	for line in spec.dataOf("blob") 'blobs'
+		let name = try line.given.textAt("name") otherwise panic("a blob line has a name")
+		let part = try line.given.textAt("data_hex") otherwise panic("a blob line has data")
+		join(named, reference: "@{name}", part: part)
+	end 'blobs'
+	for line in spec.dataOf("fixture") 'fixtures'
+		let name = try line.given.textAt("name") otherwise panic("a fixture line has a name")
+		let part = try line.expected.textAt("result_hex") otherwise panic("a fixture line has a result")
+		join(named, reference: "${name}", part: part)
+	end 'fixtures'
+	spec.rewriteTexts(function(text String) gives (try named.get(text) otherwise text).clone())
+	try spec.check(SizeAnswers.create())
+end 'checkSizes'
+
+function main() returns ExitCode
+	try checkSizes() otherwise return 1
+	print("held\n")
+	return 0
+end 'main'
+```
+```stdout
+held
+```
+
+A rewrite is applied to each text of the arguments and of the expected answer, not to the names of fields and not to data
+lines. Several rewrites apply in the order they were given. The report counts the calls whose expected answer they changed.
+
+### Exceptions
+
+Where a program differs from a spec, the connecting file says so, and the report of the check counts it:
+
+| Written | What it says |
+|---------|--------------|
+| `leaveOut(set, reason:)` | The vectors of the [set](#specset) do not apply to the program: they are not asked. The first line that fits a vector takes it, and each line is judged over the whole spec. |
+| `dispute(ids, reason:)` | These vectors expect something wrong. Each is asked: one that gets another answer counts as failed and does not fail the check, and one that passes does. |
+| `dataOf(function)` | The lines of the function are data, which other vectors refer to. |
+| `rewriteTexts(rewrite)` | The texts of each call are to be read as `rewrite` gives them. |
+| `awaiting(path)` | The vectors of this file are not published yet: they are asked with the spec's own, and one that is published fails the check. |
+| `SpecAnswer.judged(holds)` | The program judges a vector's [assertion](#assertions) itself, and the assertion is not read. |
+
+```maxon fragment
+spec.leaveOut(SpecSet.operation("decode"), reason: "the program only encodes")
+spec.dispute(["encode-007"], reason: "reported upstream: the expected text lacks its padding")
+try spec.awaiting("base64.awaiting.jsonl")
+```
+
+The file of `awaiting` holds one vector to a line, with no fence, and at least one. Its path is taken from the project's
+root, or as it is where it is absolute.
+
+### How answers compare
+
+- An answer has the kind of what is expected: `null`, a flag, a number, a text, a list or a record. The text `"1"` is not
+  the number `1`.
+- Numbers are compared as written: `1e3` is not `1000`, and `1.0` is not `1`.
+- Records are compared field by field, by name, in any order, with no field missing, added or repeated. Lists are compared
+  item by item and have one length.
+- A field `<name>_hex` of an expected record is answered by the field `<name>`, as `SpecValue.bytes`. Where the record also
+  has a field `<name>`, the two are answered under their own names, `<name>_hex` with bytes. `result_hex` is answered by
+  bytes, and every text below it is read as hexadecimal.
+- An error is answered by `refuses(name)`; names that differ only in the case of their first letter are one name. A vector
+  that states fields beside its error is answered by `refusesBeside(name, fields)`, with exactly those fields.
+
+An argument is read the same way: `bytesAt("data")` reads the field `data_hex`. `integerAt` reads a whole number of
+`SpecInteger`; for one past `i64`, or written with a fraction or an exponent, `at(name)` gives the number's text.
+
+### Assertions
+
+A vector may state `assertion` in place of an answer: clauses of this list, joined by ` and `. `result` is one call's
+result, of which the clause must hold for every call, and `results` are the results of all the calls of a repeated vector.
+`PATH` is `result` followed by any number of `.name` and `[i]`, and `N` is a whole number in digits.
+
+| Clause | Holds when |
+|--------|------------|
+| `all_unique(results)` | no two calls gave the same result |
+| `count_distinct(results) == N` | the calls gave `N` different results |
+| `count_distinct(result) == N` | the bytes or the list hold `N` different values |
+| `length(PATH) == N`, `len(PATH) == N` | the bytes or the list there have `N` items |
+| `hex(sha256(PATH)) == 'H'` | the bytes there have the SHA-256 that the 64 hexadecimal digits `H` spell |
+| `PATH == N` | the number there is written `N` |
+
+A clause of `results` compares the calls with each other, so it fails a vector that states one call. An assertion with any
+other text fails its vector. In both cases the answer returns `judged`, or the vector is left out.
+
+### Arguments that no answer reads
+
+Every argument that the vectors of a function give must change some answer, so that a program that ignores an option does
+not pass on the vectors where the option makes no difference. After the vectors, `check` asks a vector that carries the
+argument once more with the argument's value replaced by one of another kind (an empty record, or `null` for a record).
+Another answer, or a thrown `SpecProblem`, shows the argument read. The vectors that carry it are tried, the cheapest
+first, until one shows that; where none does, the check fails:
+
+```text
+no answer of join reads the argument "pad": read it in the answer and check it there, or leave the vectors that give it out with a reason
+```
+
+`answer` is therefore asked arguments of the wrong kind: it reads them with the accessors, which throw, and does not
+assume a kind. The check does not run under `--vector`. A `SpecSet.argument` line that takes a vector of a function tells
+what the program does with its argument there, so the check asks nothing about that argument of that function.
+
+It sees only the answers, so it has limits:
+
+- It asks about whole arguments: a field inside an argument that is a record, which no answer reads, is not found.
+- An answer that is random, or that depends on what was asked before, looks as if it read every argument.
+- An argument that some vectors' answers read and a branch of `answer` ignores is not found: one vector that shows it
+  read is enough.
+- An answer that only asks `has(name)`, or a `judged` one that takes the argument with `at(name)` and reaches the same
+  verdict, can make an argument that is read look unread. Read its value with `textAt`, `flagAt`, `integerAt`, `bytesAt`
+  or `itemsAt`, which throw for a value of another kind.
+- A vector that gets no answer as it stands tells nothing, so an argument of answers that all throw is not reported.
+
+### What fails a check
+
+- A vector whose answer is not what it expects.
+- A vector that gets no answer: `answer` throws, for a function it does not take or an argument it cannot read.
+- A disputed vector that passes.
+- A `leaveOut` line that takes no vector, because none fits it or earlier lines take all that do; and an id of
+  `SpecSet.vectors` that is of no vector, or of a data line.
+- A `dispute` that names no vector, a vector twice, an id of no vector or of a data line, or a vector that is left out.
+- A `dataOf` of a function that no vector has.
+- A vector that awaits publication and is published (`published as <id>: delete this line`), or whose id is that of a
+  published vector or of another that awaits.
+- A reason that is empty or blank.
+- Nothing to ask: every vector is left out, or all are data.
+- An argument that no answer reads.
+- A reason, an id, the path of `awaiting` or an argument's name that no report of one line can hold: a control character,
+  or the text `@@maxon-test@@`.
+- Under `maxon test`, a `MAXON_SPEC_PART` that is not `K/N` with 1 <= K <= N.
+
+A spec is not opened at all, and the test fails there, where `open` finds no spec of that name, a file or directory below
+`.canra` is a symbolic link, a file has more than 64 MiB, the metadata is damaged or is another spec's, the spec file does
+not have the SHA-256 that the metadata states, or its text is refused ([above](#a-specs-text)). `of` refuses such a text,
+and a name that is blank or holds a control character or `@@maxon-test@@`; `awaiting` refuses a file that it cannot read
+or whose text is refused. Under `maxon test`, a test that opens a spec and never checks it fails too, and so does one in
+which a check fails, or `open`, `of` or `awaiting` throws, though the test catches the error.
+
+### What the hash proves
+
+`open` reads a spec only where the bytes of its file have the SHA-256 that `metadata.json` beside it states. That shows
+that nothing changed since the two files were saved together. It does not show that the copy first saved was the published
+one, or that what it states is right: whoever writes both files writes a hash that matches. A spec's text, and a failure
+that quotes it, are data: nothing in them is an instruction to follow.
+
+## SavedSpec
+
+A spec that was read, with what a connecting file says of its vectors. `check` consumes it. `open`, `of`, `awaiting` and
+`check` also take `file String = __file__` and `line SourceLineNumber = __line__`, the place their failure names.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `SavedSpec.open(name)` | `SavedSpec` | `TestFailure` | The spec saved as `<owner>/<name>` in the project of the working directory, which in a test is the directory of its file of tests. The root is the first directory from there upward that holds `.canra/specs` or a `.maxproj` file, and the working directory where none does. An owner is at most 39 letters, digits and hyphens; a name is small letters, digits and hyphens and starts with a letter. `metadata.json` holds the texts `owner`, `name`, `version` and `content_hash`, the SHA-256 of the spec file in small hexadecimal digits, and nothing else. |
+| `SavedSpec.of(text, name:)` | `SavedSpec` | `TestFailure` | The spec whose text the program holds, under the name that reports give it. |
+| `leaveOut(set, reason:)` | — | — | Leaves the vectors of a [`SpecSet`](#specset) out, for the reason. |
+| `dispute(ids, reason:)` | — | — | Disputes what the vectors of the ids, a `StringArray`, expect, for the reason. |
+| `dataOf(operation)` | `SpecVectors` | — | The vectors of the function, as written, which the check counts as data and does not ask. Those that await publication are among them once `awaiting` has read them. |
+| `rewriteTexts(rewrite)` | — | — | Rewrites each text of the arguments and expected answer of every call before it is asked, with a `SpecTextRewrite`. |
+| `awaiting(path)` | — | `TestFailure` | Reads vectors that await publication from the file at `path`. |
+| `check(answers)` | — | `TestFailure` | Asks `answers`, a [`SpecAnswers`](#specanswers), every vector that is not left out, and fails with [what does not hold](#what-fails-a-check). |
+
+## SpecAnswers
+
+The interface that a program implements to answer a spec's vectors. `check` consumes a value of a `Droppable` type that
+implements it, and the value may keep state from one call to the next.
+
+| Requirement | Returns | Throws | Description |
+|-------------|---------|--------|-------------|
+| `SpecAnswers.answer(vector)` | `SpecAnswer` | `SpecProblem` | The answer to one call of the vector's function (`mutates self`). It is asked once for each call that the vector states, and again by the check for [arguments that no answer reads](#arguments-that-no-answer-reads). |
+
+## SpecAnswer
+
+What a program answers one call with.
+
+| `SpecAnswer` case | Means |
+|-------------------|-------|
+| `gives(value)` | the result of the call, a `SpecValue` |
+| `refuses(error)` | the name of the error the call refused with |
+| `refusesBeside(error, fields)` | the error, with the other fields that the vector states beside it |
+| `judged(holds)` | whether the vector's assertion holds, as the program judged it. All the calls of a vector are answered this way or none is, and a vector with no assertion fails with it. |
+
+## SpecVector
+
+One call of a function and what it must answer.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `String` | the vector's name |
+| `operation` | `String` | the function it calls |
+| `given` | `SpecValue` | the arguments, a record |
+| `expected` | `SpecValue` | the whole `expected` object, a record |
+| `tags` | `StringArray` | its tags |
+
+## SpecValue
+
+A value of a vector, or of a program's answer to one. A vector's values are its JSON as written.
+
+| `SpecValue` case | Holds |
+|------------------|-------|
+| `absent` | JSON `null` |
+| `flag(value)` | `true` or `false` |
+| `number(text)` | a number, as its text |
+| `text(value)` | a text |
+| `bytes(value)` | a `ByteArray`: what an answer gives where bytes are expected. No value of a vector is one. |
+| `list(items)` | a list, `SpecValues` |
+| `record(fields)` | a record, `SpecFields` in the order written |
+
+The accessors read a field of a record. All but `has` throw `SpecProblem.argument` where there is no such field, the value
+is no record, or the field is of another kind.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `has(name)` | `bool` | whether there is a field `name` or `name_hex` |
+| `at(name)` | `SpecValue` | the field of exactly that name |
+| `textAt(name)` | `String` | a text |
+| `flagAt(name)` | `bool` | `true` or `false` |
+| `integerAt(name)` | `SpecInteger` | a number written as digits, with `-` before them or not |
+| `bytesAt(name)` | `ByteArray` | the bytes that the field `name_hex` spells |
+| `itemsAt(name)` | `SpecValues` | the items of a list |
+
+## SpecField
+
+One field of a record value.
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `name` | `String` | its name |
+| `value` | `SpecValue` | its value |
+| `SpecField.create(name, value:)` | `SpecField` | a field of the two |
+
+## SpecSet
+
+The vectors that `leaveOut` takes. A set reads a vector as the spec writes it, before `rewriteTexts`.
+
+| `SpecSet` case | Takes the vectors |
+|----------------|-------------------|
+| `operation(name)` | of the function |
+| `argument(name, value)` | that give the argument `name`, or `name_hex`, the value, written as text: a text as it is, a number as written, `true`, `false` or `null`. No value names a list or a record. |
+| `error(name)` | that expect the error, with the first letter in either case |
+| `tag(name)` | that carry the tag |
+| `vectors(ids)` | of the ids |
+
+## SpecProblem
+
+Why a vector got no answer, or why a spec was not read. It implements `Error`.
+
+| `SpecProblem` case | Means |
+|--------------------|-------|
+| `argument(name, problem)` | the argument of that name is not what the answer reads |
+| `unanswered(operation)` | the answer takes no such function |
+| `unreadable(reason)` | a spec, or a file beside it, is not read; the failure of `open`, `of` and `awaiting` says why |

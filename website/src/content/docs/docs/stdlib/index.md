@@ -134,6 +134,9 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `StdioKindValue` | `int(0 to 4)` | Subprocess |
 | `AssertedReal` | `float(f64.min to f64.max)` | Testing |
 | `Tolerance` | `float(0.0 to f64.max)` | Testing |
+| `SpecValues`, `SpecFields`, `SpecVectors` | `Array with SpecValue`, `Array with SpecField`, `Array with SpecVector` | Testing |
+| `SpecInteger` | `int(i64.min to i64.max)` — a whole number that a vector's argument holds | Testing |
+| `SpecTextRewrite` | `function(String) returns String` — a rewrite of the texts of a vector | Testing |
 
 `Byte` and `BytePos` are declared once, in `String` (see the table above). `BytePos`, `GraphemeIndex`,
 `JsonNodeId` and `Count` implement `ElementIndex`; `EntryCount` implements `Count`; and `MemberCount` implements `EntryCount`. So each indexes an

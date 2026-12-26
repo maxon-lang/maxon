@@ -1,0 +1,232 @@
+/// The test vectors of a saved Canra spec: a vector's arguments and expected answer, and what a program answers with.
+/// @category Testing
+
+/// The items of a list value.
+public typealias SpecValues = Array with SpecValue
+
+/// The fields of a record value, in the order they were written.
+public typealias SpecFields = Array with SpecField
+
+/// A whole number an argument holds.
+public typealias SpecInteger = int(i64.min to i64.max)
+
+/// What ends the name of a field that spells bytes as hexadecimal text.
+let hexSuffix = "_hex"
+
+typealias SpecNames = map.Map with (String, ElementIndex)
+
+/// One field of a record value.
+public type SpecField
+	public let name as String
+	public let value as SpecValue
+
+	public static function create(consumes name String, consumes value SpecValue) returns Self
+		return Self{name: name, value: value}
+	end 'create'
+end 'SpecField'
+
+/// A value of a test vector, or of a program's answer to one. A vector's values are its JSON as written: a `number`
+/// holds the number's text, and no value of a vector is `bytes`, which `bytesAt` reads from a field `<name>_hex`.
+public union SpecValue
+	absent
+	flag(value bool)
+	number(text String)
+	text(value String)
+	bytes(value ByteArray)
+	list(items SpecValues)
+	record(fields SpecFields)
+
+	/// Whether `at(name)` or `bytesAt(name)` would find a field. A value that is no record has no field.
+	public function has(name String) returns bool
+		return match self 'kind'
+			record(fields) gives hasField(fields, name: name) or hasField(fields, name: "{name}{hexSuffix}")
+			absent or
+			flag or
+			number or
+			text or
+			bytes or
+			list gives false
+		end 'kind'
+	end 'has'
+
+	/// The field of exactly the name. Throws `SpecProblem.argument` where there is none.
+	public function at(name String) returns SpecValue throws SpecProblem
+		match self 'kind'
+			record(fields) then return try givenField(fields, name: name)
+			default throws askedOfNoRecord(name, value: self)
+		end 'kind'
+	end 'at'
+
+	public function textAt(name String) returns String throws SpecProblem
+		let found = try at(name)
+		match found 'kind'
+			text(value) then return value.clone()
+			default throws wrongKind(name, value: found, wanted: "text")
+		end 'kind'
+	end 'textAt'
+
+	public function flagAt(name String) returns bool throws SpecProblem
+		let found = try at(name)
+		match found 'kind'
+			flag(value) then return value
+			default throws wrongKind(name, value: found, wanted: "true or false")
+		end 'kind'
+	end 'flagAt'
+
+	/// A number written as digits, with a `-` before them or not, that `SpecInteger` holds. The text of any other
+	/// number is read from `at(name)`.
+	public function integerAt(name String) returns SpecInteger throws SpecProblem
+		let found = try at(name)
+		match found 'kind'
+			number(text) then return try integerOf(text, name: name)
+			default throws wrongKind(name, value: found, wanted: "a number")
+		end 'kind'
+	end 'integerAt'
+
+	/// The bytes that the field `<name>_hex` spells.
+	public function bytesAt(name String) returns ByteArray throws SpecProblem
+		match self 'record'
+			record(fields) then return try bytesNamed(fields, name: name)
+			default throws askedOfNoRecord(name, value: self)
+		end 'record'
+	end 'bytesAt'
+
+	public function itemsAt(name String) returns SpecValues throws SpecProblem
+		let found = try at(name)
+		match found 'kind'
+			list(items) then return items.clone()
+			default throws wrongKind(name, value: found, wanted: "a list")
+		end 'kind'
+	end 'itemsAt'
+end 'SpecValue'
+
+function hasField(fields SpecFields, name String) returns bool
+	return fields.containsWhere(function(field SpecField) gives field.name == name)
+end 'hasField'
+
+// The field of exactly the name.
+function fieldNamed(fields SpecFields, name String) returns core.Option with SpecValue
+	for field in fields 'each'
+		if field.name == name then return core.Option.some(field.value.clone())
+	end 'each'
+	return core.Option.none
+end 'fieldNamed'
+
+// The field of exactly the name, as `at` gives it.
+function givenField(fields SpecFields, name String) returns SpecValue throws SpecProblem
+	match consumes fieldNamed(fields, name: name) 'field'
+		some(value) then return value
+		none then throw absentArgument(name, fields: fields)
+	end 'field'
+end 'givenField'
+
+function absentArgument(name String, fields SpecFields) returns SpecProblem
+	if hasField(fields, name: "{name}{hexSuffix}") then return SpecProblem.argument(name.clone(), problem: "is not given by the vector, which gives '{name}{hexSuffix}': read it with bytesAt")
+	return SpecProblem.argument(name.clone(), problem: "is not given by the vector")
+end 'absentArgument'
+
+function integerOf(text String, name String) returns SpecInteger throws SpecProblem
+	return try SpecInteger.fromString(text) otherwise (refusal) 'unread'
+		throw SpecProblem.argument(name.clone(), problem: integerFault(refusal, name: name, text: text))
+	end 'unread'
+end 'integerOf'
+
+function integerFault(refusal parsable.ParseError, name String, text String) returns String
+	return match refusal 'why'
+		outOfRange gives "is {text}, past what SpecInteger holds: read the number's text from at(\"{name}\")"
+		invalidFormat gives "is {text}, no whole number written in digits"
+	end 'why'
+end 'integerFault'
+
+function bytesNamed(fields SpecFields, name String) returns ByteArray throws SpecProblem
+	let spelledName = "{name}{hexSuffix}"
+	var spelled = SpecValue.absent
+	match consumes fieldNamed(fields, name: spelledName) 'field'
+		some(value) then spelled = value
+		none then throw SpecProblem.argument(name.clone(), problem: "is not given by the vector, which has no field '{spelledName}'")
+	end 'field'
+	match spelled 'kind'
+		text(digits) then return try decodedHex(digits, name: name)
+		default throws SpecProblem.argument(name.clone(), problem: "is given as '{spelledName}', which is {kindName(spelled)}, not hexadecimal text")
+	end 'kind'
+end 'bytesNamed'
+
+function decodedHex(digits String, name String) returns ByteArray throws SpecProblem
+	return try hex.Hex.decode(digits) otherwise (refusal) 'unread'
+		throw SpecProblem.argument(name.clone(), problem: "is no hexadecimal text: {hexFault(refusal)}")
+	end 'unread'
+end 'decodedHex'
+
+// The place of each field by its name, the first of a repeated one.
+function placesOfNames(fields SpecFields) returns SpecNames
+	var places = SpecNames.create()
+	var place = 0 as ElementIndex
+	for field in fields 'each'
+		if not places.contains(field.name) then places.upsert(field.name.clone(), value: place)
+		place = try place + 1 otherwise panic("specs: a place past its range")
+	end 'each'
+	return places
+end 'placesOfNames'
+
+// The name without the hexadecimal suffix, where it ends in it.
+function nameSpelledAsHex(name String) returns core.Option with String
+	if not name.endsWith(hexSuffix) then return core.Option.none
+	let stem = try name.byteLength() - hexSuffix.byteLength() otherwise panic("specs: a name ends in the suffix")
+	return core.Option.some(name.sliceBytes(0, endPos: stem).clone())
+end 'nameSpelledAsHex'
+
+function kindName(value SpecValue) returns String
+	return match value 'kind'
+		absent gives "null"
+		flag(_) gives "true or false"
+		number(_) gives "a number"
+		text(_) gives "text"
+		bytes(_) gives "bytes"
+		list(_) gives "a list"
+		record(_) gives "a record"
+	end 'kind'
+end 'kindName'
+
+function wrongKind(name String, value SpecValue, wanted String) returns SpecProblem
+	return SpecProblem.argument(name.clone(), problem: "is {kindName(value)}, not {wanted}")
+end 'wrongKind'
+
+function askedOfNoRecord(name String, value SpecValue) returns SpecProblem
+	return SpecProblem.argument(name.clone(), problem: "is asked of a value that is {kindName(value)}, no record")
+end 'askedOfNoRecord'
+
+function hexFault(refusal hex.HexError) returns String
+	return match refusal 'why'
+		invalidLength gives "it has an odd number of digits"
+		invalidSymbol gives "it holds a byte that is no hexadecimal digit"
+	end 'why'
+end 'hexFault'
+
+// The text of each text value in value, replaced by rewrite of it. Field names are kept.
+function rewritten(value SpecValue, rewrite SpecTextRewrite) returns SpecValue
+	return match value 'kind'
+		absent or
+		flag or
+		number or
+		bytes gives value.clone()
+		text(held) gives SpecValue.text(rewrite(held.clone()))
+		list(items) gives rewrittenItems(items, rewrite: rewrite)
+		record(fields) gives rewrittenFields(fields, rewrite: rewrite)
+	end 'kind'
+end 'rewritten'
+
+function rewrittenItems(items SpecValues, rewrite SpecTextRewrite) returns SpecValue
+	var replaced = SpecValues.create(0)
+	for item in items 'each'
+		replaced.push(rewritten(item, rewrite: rewrite))
+	end 'each'
+	return SpecValue.list(replaced)
+end 'rewrittenItems'
+
+function rewrittenFields(fields SpecFields, rewrite SpecTextRewrite) returns SpecValue
+	var replaced = SpecFields.create(0)
+	for field in fields 'each'
+		replaced.push(SpecField.create(field.name.clone(), value: rewritten(field.value, rewrite: rewrite)))
+	end 'each'
+	return SpecValue.record(replaced)
+end 'rewrittenFields'

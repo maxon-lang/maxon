@@ -1,0 +1,321 @@
+// The assertions that a vector may state in place of an answer: clauses joined by ` and `, each of a closed list. This is
+// the one reader of them, and it is no expression language: text outside the list is refused whole.
+
+let clauseJoiner = " and "
+
+let allUniqueClause = "all_unique(results)"
+
+let distinctValuesOpener = "count_distinct(result) == "
+
+let distinctResultsOpener = "count_distinct(results) == "
+
+let lengthOpener = "length("
+
+let shortLengthOpener = "len("
+
+let lengthJoiner = ") == "
+
+let digestOpener = "hex(sha256("
+
+let digestJoiner = ")) == '"
+
+let digestCloser = "'"
+
+let numberJoiner = " == "
+
+let pathRoot = "result"
+
+let digestBytes = 32
+
+let byteValues = 256
+
+union PathStep
+	field(name String)
+	item(index Count)
+end 'PathStep'
+
+typealias PathSteps = Array with PathStep
+
+union ClauseCheck
+	allUnique
+	distinctResults(count Count)
+	distinctValues(count Count)
+	length(path PathSteps, count Count)
+	digest(path PathSteps, sha256 ByteArray)
+	number(path PathSteps, expected Count)
+end 'ClauseCheck'
+
+type Clause
+	// The clause as the assertion writes it, which a failure quotes.
+	let text as String
+	let check as ClauseCheck
+
+	static function make(consumes text String, consumes check ClauseCheck) returns Self
+		return Self{text: text, check: check}
+	end 'make'
+end 'Clause'
+
+typealias Clauses = Array with Clause
+
+enum ClauseUnread implements Error
+	outsideTheList
+end 'ClauseUnread'
+
+// Why a clause does not hold.
+union ClauseUnmet implements Error
+	unmet(detail String)
+end 'ClauseUnmet'
+
+typealias Identities = set.Set with String
+
+typealias CallNumbers = map.Map with (String, Count)
+
+typealias ByteTally = set.Set with Byte
+
+// The clauses of the assertion, or `outsideTheList` where any part of it is none of them.
+function clausesOf(assertion String) returns Clauses throws ClauseUnread
+	var clauses = Clauses.create(0)
+	for part in assertion.split(clauseJoiner) 'parts'
+		clauses.push(Clause.make(part.clone(), check: try clauseCheckOf(part)))
+	end 'parts'
+	return clauses
+end 'clausesOf'
+
+function clauseCheckOf(text String) returns ClauseCheck throws ClauseUnread
+	if text == allUniqueClause then return ClauseCheck.allUnique
+	if text.startsWith(distinctValuesOpener) then return ClauseCheck.distinctValues(try countOf(after(text, opener: distinctValuesOpener)))
+	if text.startsWith(distinctResultsOpener) then return ClauseCheck.distinctResults(try countOf(after(text, opener: distinctResultsOpener)))
+	if text.startsWith(lengthOpener) then return try lengthCheckOf(after(text, opener: lengthOpener))
+	if text.startsWith(shortLengthOpener) then return try lengthCheckOf(after(text, opener: shortLengthOpener))
+	if text.startsWith(digestOpener) then return try digestCheckOf(after(text, opener: digestOpener))
+	let (path, number) = try sidesOf(text, joiner: numberJoiner)
+	return ClauseCheck.number(try pathOf(path), expected: try countOf(number))
+end 'clauseCheckOf'
+
+function after(text String, opener String) returns String
+	return text.sliceBytes(opener.byteLength(), endPos: text.byteLength()).clone()
+end 'after'
+
+// `text` cut in two at the one `joiner` it holds.
+function sidesOf(text String, joiner String) returns (String, String) throws ClauseUnread
+	let sides = text.split(joiner)
+	if sides.count() != 2 then throw ClauseUnread.outsideTheList
+	return (sides.get(0).clone(), sides.get(1).clone())
+end 'sidesOf'
+
+function lengthCheckOf(rest String) returns ClauseCheck throws ClauseUnread
+	let (path, count) = try sidesOf(rest, joiner: lengthJoiner)
+	return ClauseCheck.length(try pathOf(path), count: try countOf(count))
+end 'lengthCheckOf'
+
+function digestCheckOf(rest String) returns ClauseCheck throws ClauseUnread
+	let (path, quoted) = try sidesOf(rest, joiner: digestJoiner)
+	let spelled = try quoted.cutSuffix(digestCloser) otherwise throw ClauseUnread.outsideTheList
+	let digest = try hex.Hex.decode(spelled) otherwise throw ClauseUnread.outsideTheList
+	if digest.count() != digestBytes then throw ClauseUnread.outsideTheList
+	return ClauseCheck.digest(try pathOf(path), sha256: digest)
+end 'digestCheckOf'
+
+function countOf(digits String) returns Count throws ClauseUnread
+	return try Count.fromDigits(digits) otherwise throw ClauseUnread.outsideTheList
+end 'countOf'
+
+// `result`, then any number of `.name` and `[N]`.
+function pathOf(text String) returns PathSteps throws ClauseUnread
+	if not text.startsWith(pathRoot) then throw ClauseUnread.outsideTheList
+	var steps = PathSteps.create(0)
+	var at = pathRoot.byteLength()
+	let length = text.byteLength()
+	while at < length 'steps'
+		let opener = text.byteAt(at)
+		if opener != SpecByte.dot and opener != SpecByte.openBracket then throw ClauseUnread.outsideTheList
+		let begin = at + 1
+		var stop = begin
+		while stop < length and isNameByte(text.byteAt(stop)) 'name'
+			stop = stop + 1
+		end 'name'
+		let word = text.sliceBytes(begin, endPos: stop).clone()
+		if opener == SpecByte.dot 'field'
+			if word.isEmpty() or kindOfByte(word.byteAt(0)) == ByteKind.digit then throw ClauseUnread.outsideTheList
+			steps.push(PathStep.field(word))
+			at = stop
+		end 'field' else 'index'
+			if stop == length or text.byteAt(stop) != SpecByte.closeBracket then throw ClauseUnread.outsideTheList
+			steps.push(PathStep.item(try countOf(word)))
+			at = stop + 1
+		end 'index'
+	end 'steps'
+	return steps
+end 'pathOf'
+
+function isNameByte(byte Byte) returns bool
+	return byte == SpecByte.underscore or kindOfByte(byte) != ByteKind.other
+end 'isNameByte'
+
+// Why the assertion does not hold of the results of a vector's calls, or none where it does. A clause of `result` holds
+// of every call's result, and one of `results` of them all together.
+function assertionFailure(assertion String, results SpecValues) returns core.Option with String
+	let clauses = try clausesOf(assertion) otherwise return core.Option.some("the assertion {assertion:q} is none the runner reads: return judged(...) from the answer or leave the vector out")
+	for clause in clauses 'each'
+		try holds(clause, results: results) otherwise (unmet) 'failed'
+			match unmet 'why'
+				unmet(detail) then return core.Option.some("{clause.text:q} does not hold: {detail}")
+			end 'why'
+		end 'failed'
+	end 'each'
+	return core.Option.none
+end 'assertionFailure'
+
+function holds(clause Clause, results SpecValues) throws ClauseUnmet
+	match clause.check 'check'
+		allUnique then try allDiffer(try severalCalls(results))
+		distinctResults(count) then try requireCount(identitiesOf(try severalCalls(results)).count() as Count, expected: count, what: "different results")
+		distinctValues or
+		length or
+		digest or
+		number then try holdsForEach(clause.check, results: results)
+	end 'check'
+end 'holds'
+
+// A clause of all the results compares them with each other, and one result is compared with nothing.
+function severalCalls(results SpecValues) returns SpecValues throws ClauseUnmet
+	if results.count() == 1 then throw ClauseUnmet.unmet("the vector states one call, and the assertion needs two: return judged(...) from the answer or leave the vector out with leaveOut")
+	return results.clone()
+end 'severalCalls'
+
+function allDiffer(results SpecValues) throws ClauseUnmet
+	var seen = CallNumbers.create()
+	var call = 0 as Count
+	for result in results 'calls'
+		call = try call + 1 otherwise panic("specs: more calls than a count holds")
+		let identity = identityOf(result)
+		if seen.contains(identity) 'twice'
+			let first = try seen.get(identity) otherwise panic("specs: a result that the map holds")
+			throw ClauseUnmet.unmet("calls {first} and {call} gave the same result")
+		end 'twice'
+		seen.upsert(identity, value: call)
+	end 'calls'
+end 'allDiffer'
+
+function identitiesOf(values SpecValues) returns Identities
+	var seen = Identities.create()
+	for value in values 'each'
+		seen.insert(identityOf(value))
+	end 'each'
+	return seen
+end 'identitiesOf'
+
+function holdsForEach(check ClauseCheck, results SpecValues) throws ClauseUnmet
+	var call = 0 as Count
+	for result in results 'calls'
+		call = try call + 1 otherwise panic("specs: more calls than a count holds")
+		try holdsFor(check, result: result) otherwise (unmet) 'failed'
+			if results.count() == 1 then throw unmet
+			match unmet 'why'
+				unmet(detail) then throw ClauseUnmet.unmet("in call {call}, {detail}")
+			end 'why'
+		end 'failed'
+	end 'calls'
+end 'holdsForEach'
+
+function holdsFor(check ClauseCheck, result SpecValue) throws ClauseUnmet
+	match check 'check'
+		distinctValues(count) then try requireCount(try distinctValuesIn(result), expected: count, what: "different values")
+		length(path, count) then try requireCount(try lengthOf(try reached(result, path: path)), expected: count, what: "its length")
+		digest(path, sha256) then try requireDigest(try reached(result, path: path), expected: sha256)
+		number(path, expected) then try requireNumber(try reached(result, path: path), expected: expected)
+		allUnique or
+		distinctResults then panic("specs: a clause of all results is asked of one")
+	end 'check'
+end 'holdsFor'
+
+function requireCount(found Count, expected Count, what String) throws ClauseUnmet
+	if found != expected then throw ClauseUnmet.unmet("{what}: {found}")
+end 'requireCount'
+
+function requireDigest(value SpecValue, expected ByteArray) throws ClauseUnmet
+	match value 'kind'
+		bytes(held) then try requireDigestOfBytes(held, expected: expected)
+		default throws ClauseUnmet.unmet("sha256 takes bytes, not {kindName(value)}")
+	end 'kind'
+end 'requireDigest'
+
+function requireDigestOfBytes(bytes ByteArray, expected ByteArray) throws ClauseUnmet
+	let digest = hex.Hex.encode(sha2.sha256(bytes))
+	if digest != hex.Hex.encode(expected) then throw ClauseUnmet.unmet("the SHA-256 is '{digest}'")
+end 'requireDigestOfBytes'
+
+function requireNumber(value SpecValue, expected Count) throws ClauseUnmet
+	match value 'kind'
+		number(text) then try requireNumberText(text, expected: expected)
+		default throws ClauseUnmet.unmet("it is {kindName(value)}, not a number")
+	end 'kind'
+end 'requireNumber'
+
+function requireNumberText(text String, expected Count) throws ClauseUnmet
+	if text != "{expected}" then throw ClauseUnmet.unmet("it is {text}")
+end 'requireNumberText'
+
+function lengthOf(value SpecValue) returns Count throws ClauseUnmet
+	match value 'kind'
+		bytes(held) then return held.count()
+		list(items) then return items.count()
+		default throws ClauseUnmet.unmet("length takes bytes or a list, not {kindName(value)}")
+	end 'kind'
+end 'lengthOf'
+
+function distinctValuesIn(value SpecValue) returns Count throws ClauseUnmet
+	match value 'kind'
+		bytes(held) then return distinctBytes(held)
+		list(items) then return identitiesOf(items).count() as Count
+		default throws ClauseUnmet.unmet("count_distinct takes bytes or a list, not {kindName(value)}")
+	end 'kind'
+end 'distinctValuesIn'
+
+function distinctBytes(bytes ByteArray) returns Count
+	var seen = ByteTally.create()
+	for byte in bytes 'each'
+		seen.insert(byte)
+		if seen.count() as Count == byteValues then break
+	end 'each'
+	return seen.count() as Count
+end 'distinctBytes'
+
+function reached(result SpecValue, path PathSteps) returns SpecValue throws ClauseUnmet
+	var value = result.clone()
+	for step in path 'steps'
+		value = try stepInto(value, step: step)
+	end 'steps'
+	return value
+end 'reached'
+
+function stepInto(value SpecValue, step PathStep) returns SpecValue throws ClauseUnmet
+	match step 'step'
+		field(name) then return try fieldInto(value, name: name)
+		item(index) then return try itemInto(value, index: index)
+	end 'step'
+end 'stepInto'
+
+function fieldInto(value SpecValue, name String) returns SpecValue throws ClauseUnmet
+	match value 'kind'
+		record(fields) then return try namedResult(fields, name: name)
+		default throws ClauseUnmet.unmet("'.{name}' takes a record, not {kindName(value)}")
+	end 'kind'
+end 'fieldInto'
+
+function namedResult(fields SpecFields, name String) returns SpecValue throws ClauseUnmet
+	match consumes fieldNamed(fields, name: name) 'field'
+		some(found) then return found
+		none then throw ClauseUnmet.unmet("the result has no field '{name}'")
+	end 'field'
+end 'namedResult'
+
+function itemInto(value SpecValue, index Count) returns SpecValue throws ClauseUnmet
+	match value 'kind'
+		list(items) then return (try items.get(index) otherwise throw ClauseUnmet.unmet("there is no item [{index}]: the list has {items.count()}")).clone()
+		default throws ClauseUnmet.unmet("'[{index}]' takes a list, not {kindName(value)}")
+	end 'kind'
+end 'itemInto'
+
+function stringAnchor(anchored string.GraphemeIndex)
+end 'stringAnchor'

@@ -1,0 +1,28 @@
+// The records of checked specs, written by hand as `testing/specs` writes them: a test of a staged project calls `record`,
+// which reads the token of its launch as the dispatcher does.
+
+let SpecRecordSource = "function record(tag String, fields StringArray)\n\tlet token = try CommandLine.getOptionValue(\"descendant-token\") otherwise panic(\"the test has no token\")\n\tvar line = \"@@maxon-test@@\{tag\}\\u001f\{token\}\"\n\tfor field in fields 'fields'\n\t\tline = \"\{line\}\\u001f\{field\}\"\n\tend 'fields'\n\tprintError(\"\{line\}@@maxon-test@@\\n\")\nend 'record'\n\n"
+
+let SpecTestsFileName = "specs.maxtest"
+
+// stagedSpecRecordCase is the project of the one file of tests that declares tests beside `record`, and of the files beside it.
+function stagedSpecRecordCase(caseDirName String, tests String, beside harness.TreeFileArray = harness.TreeFileArray.create(0)) returns harness.CommandCase
+	var files = [harness.TreeFile.make(SpecTestsFileName, content: "{SpecRecordSource}{tests}")]
+	files.append(beside.clone())
+	return harness.CommandCase.stagedIn(caseDirName, files: files)
+end 'stagedSpecRecordCase'
+
+// expectSpecRun runs `maxon test` of words in the case under the pinned hash pair, and holds it to the exit code, the output
+// and nothing on standard error.
+function expectSpecRun(staged harness.CommandCase, words StringArray, exitCode Count, stdout String, what String)
+	let ran = staged.runWithEnvironment(testRunArguments(words), overrides: harness.pinnedHashOverrides())
+	harness.expectRun(ran, staged: staged.tree, exitCode: exitCode, stdout: stdout, stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: what)
+end 'expectSpecRun'
+
+// failedSpecRun is the case of tests after a text run of it that failed with report above the line that says how to run it
+// again.
+function failedSpecRun(caseDirName String, tests String, report String) returns harness.CommandCase
+	let staged = stagedSpecRecordCase(caseDirName, tests: tests)
+	expectSpecRun(staged, words: StringArray.create(0), exitCode: 1, stdout: "{report}{rerunLine(StringArray.create(0))}", what: "`maxon test` of {caseDirName}")
+	return staged
+end 'failedSpecRun'

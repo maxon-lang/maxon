@@ -553,7 +553,7 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.user-interface-coexists-with-a-listed-modules-typealias -->
-An `interface` against a stdlib module that is NOT `Builtins.maxon`: `stdlib/Testing.maxon` declares
+An `interface` against a stdlib module that is NOT `Builtins.maxon`: `stdlib/testing/testing/Testing.maxon` declares
 `public typealias Tolerance = float(0.0 to f64.max)`. The rule is a property of provenance and the reading
 file, not of one module, and a case anchored only in `Builtins.maxon` could not tell the two apart.
 ```maxon

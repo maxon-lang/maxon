@@ -1,0 +1,239 @@
+// The reader of a spec's text: what it takes, and each thing it refuses with the line.
+
+// A vector of function `f` with no argument.
+function vectorLine(id String, expected String) returns String
+	return "\{\"id\": \"{id}\", \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": {expected}, \"tags\": []\}"
+end 'vectorLine'
+
+// A vector with the arguments, which expects the text `a`.
+function vectorWithArguments(args String) returns String
+	return "\{\"id\": \"v\", \"function\": \"f\", \"input\": \{\"args\": {args}\}, \"expected\": \{\"result\": \"a\"\}, \"tags\": []\}"
+end 'vectorWithArguments'
+
+function fenced(lines String) returns String
+	return "# t\n\n```test-vectors\n{lines}\n```\n"
+end 'fenced'
+
+function readOne(line String) returns SpecVector
+	let vectors = try specVectorsOf(fenced(line), name: "t") otherwise (problem) 'refused'
+		panic("the spec was refused: {problemText(problem)}")
+	end 'refused'
+	return (try vectors.first() otherwise panic("a spec that is read holds a vector")).clone()
+end 'readOne'
+
+function refusalOf(text String) returns String
+	_ = try specVectorsOf(text, name: "t") otherwise (problem) 'refused'
+		return problemText(problem)
+	end 'refused'
+	return "the spec was read"
+end 'refusalOf'
+
+// The refusal of a spec that holds the lines in its one block, whose first is the spec's fourth.
+function refusalOfLines(lines String) returns String
+	return refusalOf(fenced(lines))
+end 'refusalOfLines'
+
+function awaitingRefusalOf(text String) returns String
+	_ = try awaitingVectorsOf(text, name: "a.jsonl") otherwise (problem) 'refused'
+		return problemText(problem)
+	end 'refused'
+	return "the file was read"
+end 'awaitingRefusalOf'
+
+test 'the vectors of every test-vectors block are read in order, each with its line'
+	let second = "\{\"id\": \"two\", \"function\": \"g\", \"input\": \{\"args\": \{\"data_hex\": \"00ff\", \"n\": 7\}\}, \"expected\": \{\"result\": true\}, \"repeat\": 3, \"tags\": [\"edge\", \"x\"]\}"
+	let text = "+++\nname = \"t\"\n+++\n\n```pseudocode\n\{ not a vector\n```\n\n```test-vectors\n{vectorLine("one", expected: "\{\"result\": \"a\"\}")}\n\n```\n\nprose\n\n````text\n```test-vectors\n```\n````\n\n```test-vectors\n{second}\n```\n"
+	let vectors = try specVectorsOf(text, name: "t") otherwise panic("the spec was refused")
+	try testing.Expect.equal(vectors.count() as Count, expected: 2)
+	let one = try vectors.get(0) otherwise panic("two vectors")
+	let two = try vectors.get(1) otherwise panic("two vectors")
+	try testing.Expect.equal(one.id, expected: "one")
+	try testing.Expect.equal(one.operation, expected: "f")
+	try testing.Expect.equal(one.line, expected: 10)
+	try testing.Expect.equal(one.repeats as Count, expected: 1)
+	try testing.Expect.equal(two.id, expected: "two")
+	try testing.Expect.equal(two.operation, expected: "g")
+	try testing.Expect.equal(two.line, expected: 22)
+	try testing.Expect.equal(two.repeats as Count, expected: 3)
+	try testing.Expect.equal(two.tags.count() as Count, expected: 2)
+	try testing.Expect.equal(try two.tags.get(1) otherwise "", expected: "x")
+	try testing.Expect.equal(identityOf(two.expected), expected: identityOf(SpecValue.record([SpecField.create("result", value: SpecValue.flag(true))])))
+	try testing.Expect.equal(try two.given.integerAt("n") otherwise 0, expected: 7)
+	try testing.Expect.equal((try two.given.bytesAt("data") otherwise ByteArray.create(0)).count() as Count, expected: 2)
+end 'the vectors of every test-vectors block are read in order, each with its line'
+
+test 'a byte that is not printable ASCII, a tab or a line feed is refused with its line'
+	try testing.Expect.equal(refusalOf("# t\nna\u00efve\n"), expected: "t:2: holds the byte 0xc3, which is neither printable ASCII, a tab nor a line feed")
+	try testing.Expect.equal(refusalOf("\n\n\x1b[2J\n"), expected: "t:3: holds the byte 0x1b, which is neither printable ASCII, a tab nor a line feed")
+	try testing.Expect.equal(refusalOf("\x7f\n"), expected: "t:1: holds the byte 0x7f, which is neither printable ASCII, a tab nor a line feed")
+end 'a byte that is not printable ASCII, a tab or a line feed is refused with its line'
+
+test 'a carriage return is refused and named'
+	try testing.Expect.equal(refusalOf("# t\r\n"), expected: "t:1: holds a carriage return: the lines of a spec end with a line feed alone (git may have rewritten them)")
+end 'a carriage return is refused and named'
+
+test 'a spec past the most bytes is refused before anything reads it'
+	let text = "a".repeated(64 * 1024 * 1024 + 1)
+	try testing.Expect.equal(refusalOf(text), expected: "t: has 67108865 bytes, and a spec has at most 67108864")
+end 'a spec past the most bytes is refused before anything reads it'
+
+test 'a fence that nothing closes is refused'
+	try testing.Expect.equal(refusalOf("# t\n```test-vectors\n{vectorLine("v", expected: "\{\"result\": 1\}")}\n"), expected: "t:2: the fence that opens here is never closed")
+	try testing.Expect.equal(refusalOf("{fenced(vectorLine("v", expected: "\{\"result\": 1\}"))}```text\nmore\n"), expected: "t:6: the fence that opens here is never closed")
+end 'a fence that nothing closes is refused'
+
+test 'a block left open that swallows the fence of the next is refused'
+	let text = "```pseudocode\nx\n\n```test-vectors\n{vectorLine("v", expected: "\{\"result\": 1\}")}\n```\n{fenced(vectorLine("w", expected: "\{\"result\": 1\}"))}"
+	try testing.Expect.equal(refusalOf(text), expected: "t:4: a fence opens inside the block that line 1 opened: close that block first")
+end 'a block left open that swallows the fence of the next is refused'
+
+test 'a damaged line is refused with its line'
+	let good = vectorLine("v", expected: "\{\"result\": 1\}")
+	try testing.Expect.equal(refusalOfLines("{good}\n\{\"id\": "), expected: "t:5: is not one JSON value (unexpectedEof)")
+	try testing.Expect.equal(refusalOfLines("{good} {good}"), expected: "t:4: is not one JSON value (trailingContent)")
+	try testing.Expect.equal(refusalOfLines("{vectorWithArguments("\{\"n\": 1e999\}")}"), expected: "t:4: is not one JSON value (invalidNumber)")
+	try testing.Expect.equal(refusalOfLines("[1]"), expected: "t:4: the vector is a list, not an object")
+end 'a damaged line is refused with its line'
+
+test 'a line nested past the depth that Json reads is refused'
+	// The vector, its input and its args are three of the containers.
+	let deepest = "\{\"a\": {"[".repeated(509)}{"]".repeated(509)}\}"
+	try testing.Expect.equal(readOne(vectorWithArguments(deepest)).id, expected: "v")
+	let past = "\{\"a\": {"[".repeated(510)}{"]".repeated(510)}\}"
+	try testing.Expect.equal(refusalOfLines(vectorWithArguments(past)), expected: "t:4: is not one JSON value (nestedTooDeeply)")
+end 'a line nested past the depth that Json reads is refused'
+
+test 'a vector with an unknown key is refused'
+	let line = "\{\"id\": \"v\", \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": \{\"result\": 1\}, \"tags\": [], \"note\": 1\}"
+	try testing.Expect.equal(refusalOfLines(line), expected: "t:4: the vector has the unknown key 'note'")
+end 'a vector with an unknown key is refused'
+
+test 'a vector that lacks a key is refused'
+	try testing.Expect.equal(refusalOfLines("\{\"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": \{\"result\": 1\}, \"tags\": []\}"), expected: "t:4: the vector lacks the key 'id'")
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"input\": \{\"args\": \{\}\}, \"expected\": \{\"result\": 1\}, \"tags\": []\}"), expected: "t:4: the vector lacks the key 'function'")
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"function\": \"f\", \"expected\": \{\"result\": 1\}, \"tags\": []\}"), expected: "t:4: the vector lacks the key 'input'")
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"tags\": []\}"), expected: "t:4: the vector lacks the key 'expected'")
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": \{\"result\": 1\}\}"), expected: "t:4: the vector lacks the key 'tags'")
+end 'a vector that lacks a key is refused'
+
+test 'an input that is not exactly its arguments is refused'
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"function\": \"f\", \"input\": \{\"args\": \{\}, \"setup\": 1\}, \"expected\": \{\"result\": 1\}, \"tags\": []\}"), expected: "t:4: 'input' has the unknown key 'setup'")
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"function\": \"f\", \"input\": \{\}, \"expected\": \{\"result\": 1\}, \"tags\": []\}"), expected: "t:4: 'input' lacks the key 'args'")
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"function\": \"f\", \"input\": 1, \"expected\": \{\"result\": 1\}, \"tags\": []\}"), expected: "t:4: 'input' is a number, not an object")
+	try testing.Expect.equal(refusalOfLines(vectorWithArguments("[]")), expected: "t:4: 'args' is a list, not an object")
+end 'an input that is not exactly its arguments is refused'
+
+test 'a key repeated at any depth is refused'
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"id\": \"w\", \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": \{\"result\": 1\}, \"tags\": []\}"), expected: "t:4: an object repeats the key 'id'")
+	try testing.Expect.equal(refusalOfLines(vectorWithArguments("\{\"a\": [\{\"b\": 1, \"b\": 2\}]\}")), expected: "t:4: an object repeats the key 'b'")
+end 'a key repeated at any depth is refused'
+
+test 'an id that repeats is refused with both lines'
+	let line = vectorLine("v", expected: "\{\"result\": 1\}")
+	try testing.Expect.equal(refusalOfLines("{line}\n{vectorLine("w", expected: "\{\"result\": 1\}")}\n{line}"), expected: "t:6: the id 'v' repeats that of line 4")
+	try testing.Expect.equal(refusalOf("{fenced(line)}{fenced(line)}"), expected: "t:9: the id 'v' repeats that of line 4")
+end 'an id that repeats is refused with both lines'
+
+test 'an id or a function name that is empty, no text or holds a control character is refused'
+	let expected = "\{\"result\": 1\}"
+	try testing.Expect.equal(refusalOfLines(vectorLine("", expected: expected)), expected: "t:4: 'id' is empty")
+	try testing.Expect.equal(refusalOfLines(vectorLine("a\\u0001", expected: expected)), expected: "t:4: 'id' holds a control character")
+	try testing.Expect.equal(refusalOfLines(vectorLine("a\\u007f", expected: expected)), expected: "t:4: 'id' holds a control character")
+	try testing.Expect.equal(refusalOfLines(vectorLine("a\\u009b", expected: expected)), expected: "t:4: 'id' holds a control character")
+	try testing.Expect.equal(refusalOfLines("\{\"id\": 1, \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": {expected}, \"tags\": []\}"), expected: "t:4: 'id' is a number, not text")
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"function\": \"\", \"input\": \{\"args\": \{\}\}, \"expected\": {expected}, \"tags\": []\}"), expected: "t:4: 'function' is empty")
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"function\": \"f\\n\", \"input\": \{\"args\": \{\}\}, \"expected\": {expected}, \"tags\": []\}"), expected: "t:4: 'function' holds a control character")
+	try testing.Expect.equal(readOne(vectorLine("a\\u00e9", expected: expected)).id, expected: "a\u00e9")
+end 'an id or a function name that is empty, no text or holds a control character is refused'
+
+test 'tags that are no list of texts are refused'
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": \{\"result\": 1\}, \"tags\": \"edge\"\}"), expected: "t:4: 'tags' is text, not a list")
+	try testing.Expect.equal(refusalOfLines("\{\"id\": \"v\", \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": \{\"result\": 1\}, \"tags\": [null]\}"), expected: "t:4: a tag is null, not text")
+end 'tags that are no list of texts are refused'
+
+test 'an expected that states no one answer is refused'
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "1")), expected: "t:4: 'expected' is a number, not an object")
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\}")), expected: "t:4: 'expected' states none of result, result_hex, error and assertion")
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\"outbound_records_hex\": []\}")), expected: "t:4: 'expected' states none of result, result_hex, error and assertion")
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\"result\": 1, \"result_hex\": \"00\"\}")), expected: "t:4: 'expected' states both 'result' and 'result_hex'")
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\"error\": \"E\", \"assertion\": \"x\"\}")), expected: "t:4: 'expected' states both 'error' and 'assertion'")
+end 'an expected that states no one answer is refused'
+
+test 'a field beside a result or an assertion is refused'
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\"result\": 1, \"more\": 2\}")), expected: "t:4: 'expected' states 'more' beside 'result', which stands alone")
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\"result_hex\": \"\", \"more\": 2\}")), expected: "t:4: 'expected' states 'more' beside 'result_hex', which stands alone")
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\"more\": 2, \"assertion\": \"x\"\}")), expected: "t:4: 'expected' states 'more' beside 'assertion', which stands alone")
+end 'a field beside a result or an assertion is refused'
+
+test 'an error that is no name and an assertion that is no text are refused'
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\"error\": null\}")), expected: "t:4: 'error' is null, not text")
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\"error\": \"\"\}")), expected: "t:4: 'error' is no error name: it is empty or holds a control character")
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\"error\": \"A\\tB\"\}")), expected: "t:4: 'error' is no error name: it is empty or holds a control character")
+	try testing.Expect.equal(refusalOfLines(vectorLine("v", expected: "\{\"assertion\": 1\}")), expected: "t:4: 'assertion' is a number, not text")
+end 'an error that is no name and an assertion that is no text are refused'
+
+test 'a repeat that is no whole number from 1 to 100000 is refused'
+	let expected = "\{\"result\": 1\}"
+	for (written, reason) in [("0", "'repeat' is 0, not a whole number from 1 to 100000"), ("100001", "'repeat' is 100001, not a whole number from 1 to 100000"), ("2.5", "'repeat' is 2.5, not a whole number from 1 to 100000"), ("-1", "'repeat' is -1, not a whole number from 1 to 100000"), ("1e3", "'repeat' is 1e3, not a whole number from 1 to 100000"), ("18446744073709551616000", "'repeat' is 18446744073709551616000, not a whole number from 1 to 100000"), ("\"2\"", "'repeat' is text, not a number")] 'refused'
+		let line = "\{\"id\": \"v\", \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": {expected}, \"repeat\": {written}, \"tags\": []\}"
+		try testing.Expect.equal(refusalOfLines(line), expected: "t:4: {reason}")
+	end 'refused'
+	let most = readOne("\{\"id\": \"v\", \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": {expected}, \"repeat\": 100000, \"tags\": []\}")
+	try testing.Expect.equal(most.repeats as Count, expected: 100000)
+end 'a repeat that is no whole number from 1 to 100000 is refused'
+
+test 'a spec that holds no vector is refused'
+	try testing.Expect.equal(refusalOf(""), expected: "t: holds no test vector")
+	try testing.Expect.equal(refusalOf("# t\n\n```pseudocode\nx\n```\n"), expected: "t: holds no test vector")
+	try testing.Expect.equal(refusalOf("```test-vectors\n\n```\n"), expected: "t: holds no test vector")
+end 'a spec that holds no vector is refused'
+
+test 'a number past what a float holds exactly keeps every digit'
+	let vector = readOne(vectorWithArguments("\{\"past\": 9007199254740993, \"most\": 18446744073709551615\}"))
+	try testing.Expect.equal(try vector.given.integerAt("past") otherwise 0, expected: 9007199254740993)
+	let most = try vector.given.at("most") otherwise SpecValue.absent
+	try testing.Expect.equal(identityOf(most), expected: identityOf(SpecValue.number("18446744073709551615")))
+end 'a number past what a float holds exactly keeps every digit'
+
+test 'a file of awaiting vectors is read line by line under the same checks'
+	let line = vectorLine("v", expected: "\{\"result\": 1\}")
+	let vectors = try awaitingVectorsOf("{line}\n\n{vectorLine("w", expected: "\{\"error\": \"E\"\}")}", name: "a.jsonl") otherwise panic("the file was refused")
+	try testing.Expect.equal(vectors.count() as Count, expected: 2)
+	try testing.Expect.equal((try vectors.get(1) otherwise panic("two vectors")).line, expected: 3)
+	try testing.Expect.equal(awaitingRefusalOf("{line}\n{line}\n"), expected: "a.jsonl:2: the id 'v' repeats that of line 1")
+	try testing.Expect.equal(awaitingRefusalOf("```test-vectors\n{line}\n```\n"), expected: "a.jsonl:1: is not one JSON value (unexpectedChar)")
+	try testing.Expect.equal(awaitingRefusalOf("{line}\r\n"), expected: "a.jsonl:1: holds a carriage return: the lines of a spec end with a line feed alone (git may have rewritten them)")
+	try testing.Expect.equal(awaitingRefusalOf("\n \n"), expected: "a.jsonl: holds no test vector")
+end 'a file of awaiting vectors is read line by line under the same checks'
+
+test 'a problem is told in words'
+	try testing.Expect.equal(problemText(SpecProblem.argument("key", problem: "is no key")), expected: "the argument 'key' is no key")
+	try testing.Expect.equal(problemText(SpecProblem.unanswered("sign")), expected: "no answer for 'sign': answer it, or leave its vectors out with a reason")
+	try testing.Expect.equal(problemText(SpecProblem.unreadable("t:1: x")), expected: "t:1: x")
+end 'a problem is told in words'
+
+test 'a vector outside a test-vectors block is refused with its line, whatever fences it'
+	let good = fenced(vectorLine("v", expected: "\{\"result\": 1\}"))
+	let stray = vectorLine("w", expected: "\{\"result\": 1\}")
+	let refusal = "t:7: a vector outside a ```test-vectors block, which is not read: move it into one"
+	for (opener, closer) in [("```test-vector", "```"), ("```Test-Vectors", "```"), ("```test-vectors json", "```"), ("```jsonl", "```"), ("~~~test-vectors", "~~~"), ("``test-vectors", "``"), ("````text", "````")] 'openers'
+		try testing.Expect.equal(refusalOf("{good}{opener}\n{stray}\n{closer}\n"), expected: refusal, message: opener)
+	end 'openers'
+	try testing.Expect.equal(refusalOf("{good}> ```test-vectors\n> {stray}\n> ```\n"), expected: refusal)
+	try testing.Expect.equal(refusalOf("{good}- an item\n\t  {stray}\n"), expected: refusal)
+	try testing.Expect.equal(refusalOf("{stray}\n{good}"), expected: "t:1: a vector outside a ```test-vectors block, which is not read: move it into one")
+	try testing.Expect.equal(refusalOf("{good}a `\{\"id\": 1, \"function\": 2\}` in prose\n\{\"id\": \"alone\"\}\n"), expected: "the spec was read")
+end 'a vector outside a test-vectors block is refused with its line, whatever fences it'
+
+function manyArguments(count Count) returns String
+	var args = StringArray.create(0)
+	for place in 0 upto count 'each'
+		args.push("\"a{place}\": 1")
+	end 'each'
+	return vectorWithArguments("\{{args.joined(", ")}\}")
+end 'manyArguments'
+
+test 'a vector gives at most 256 arguments'
+	try testing.Expect.equal(readOne(manyArguments(256)).id, expected: "v")
+	try testing.Expect.equal(refusalOfLines(manyArguments(257)), expected: "t:4: 'args' holds 257 arguments, and a vector gives at most 256")
+end 'a vector gives at most 256 arguments'

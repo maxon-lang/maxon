@@ -1,0 +1,137 @@
+// What a program reads of a vector's arguments, and each thing a reader refuses.
+
+// The arguments of the one vector of a spec that gives `args`, the inside of a JSON object.
+function arguments(args String) returns SpecValue
+	return readOne(vectorWithArguments("\{{args}\}")).given.clone()
+end 'arguments'
+
+// A reader of an argument.
+enum Reader
+	at
+	textAt
+	flagAt
+	integerAt
+	bytesAt
+	itemsAt
+end 'Reader'
+
+function readAs(reader Reader, given SpecValue, name String) returns String throws SpecProblem
+	match reader 'reader'
+		at then return identityOf(try given.at(name))
+		textAt then return try given.textAt(name)
+		flagAt then return "{try given.flagAt(name)}"
+		integerAt then return "{try given.integerAt(name)}"
+		bytesAt then return hex.Hex.encode(try given.bytesAt(name))
+		itemsAt then return "{(try given.itemsAt(name)).count()}"
+	end 'reader'
+end 'readAs'
+
+// What the reader says of the argument: what it reads, or why it refuses.
+function reading(reader Reader, given SpecValue, name String) returns String
+	let read = try readAs(reader, given: given, name: name) otherwise (problem) 'refused'
+		return problemText(problem)
+	end 'refused'
+	return "reads {read}"
+end 'reading'
+
+typealias ArgumentFault = (String, String)
+
+typealias ArgumentFaults = Array with ArgumentFault
+
+// Requires the reader to refuse each argument with its fault.
+function requireFaults(reader Reader, given SpecValue, faults ArgumentFaults) throws testing.TestFailure
+	for (name, fault) in faults 'faults'
+		try testing.Expect.equal(reading(reader, given: given, name: name), expected: "the argument '{name}' {fault}")
+	end 'faults'
+end 'requireFaults'
+
+test 'each reader gives the value of its kind'
+	let given = arguments("\"t\": \"x\", \"f\": true, \"n\": -12, \"zero\": -0, \"b_hex\": \"00aB\", \"none_hex\": \"\", \"l\": [1, null], \"nul\": null")
+	try testing.Expect.equal(try given.textAt("t") otherwise "", expected: "x")
+	try testing.Expect.isTrue(try given.flagAt("f") otherwise false)
+	try testing.Expect.equal(try given.integerAt("n") otherwise 0, expected: -12)
+	try testing.Expect.equal(try given.integerAt("zero") otherwise 1, expected: 0)
+	let bytes = try given.bytesAt("b") otherwise panic("two bytes")
+	try testing.Expect.equal(hex.Hex.encode(bytes), expected: "00ab")
+	try testing.Expect.equal((try given.bytesAt("none") otherwise ByteArray.create(3)).count() as Count, expected: 0)
+	try testing.Expect.equal((try given.itemsAt("l") otherwise SpecValues.create(0)).count() as Count, expected: 2)
+	try testing.Expect.equal(identityOf(try given.at("nul") otherwise SpecValue.flag(true)), expected: identityOf(SpecValue.absent))
+end 'each reader gives the value of its kind'
+
+test 'has finds a field by its name or by its hexadecimal name, and at by its name alone'
+	let given = arguments("\"data_hex\": \"00\", \"n\": null")
+	try testing.Expect.isTrue(given.has("data"))
+	try testing.Expect.isTrue(given.has("data_hex"))
+	try testing.Expect.isTrue(given.has("n"))
+	try testing.Expect.isFalse(given.has("other"))
+	try testing.Expect.equal(reading(Reader.at, given: given, name: "data"), expected: "the argument 'data' is not given by the vector, which gives 'data_hex': read it with bytesAt")
+	for reader in [Reader.at, Reader.textAt, Reader.flagAt, Reader.integerAt, Reader.itemsAt] 'readers'
+		try testing.Expect.equal(reading(reader, given: given, name: "other"), expected: "the argument 'other' is not given by the vector")
+	end 'readers'
+	try testing.Expect.equal(reading(Reader.bytesAt, given: given, name: "other"), expected: "the argument 'other' is not given by the vector, which has no field 'other_hex'")
+end 'has finds a field by its name or by its hexadecimal name, and at by its name alone'
+
+test 'a value that is no record has no field, and asking one of it is refused'
+	for value in [SpecValue.absent, SpecValue.text("a"), SpecValue.number("1"), SpecValue.list(SpecValues.create(0))] 'values'
+		try testing.Expect.isFalse(value.has("a"))
+	end 'values'
+	try testing.Expect.equal(reading(Reader.at, given: SpecValue.text("a"), name: "a"), expected: "the argument 'a' is asked of a value that is text, no record")
+	try testing.Expect.equal(reading(Reader.bytesAt, given: SpecValue.absent, name: "a"), expected: "the argument 'a' is asked of a value that is null, no record")
+end 'a value that is no record has no field, and asking one of it is refused'
+
+test 'an argument of another kind is refused with both kinds'
+	let given = arguments("\"t\": \"x\", \"n\": 1, \"nul\": null, \"l\": [], \"o\": \{\}, \"f\": false")
+	for (reader, name, fault) in [(Reader.textAt, "n", "is a number, not text"), (Reader.textAt, "nul", "is null, not text"), (Reader.textAt, "l", "is a list, not text"), (Reader.flagAt, "t", "is text, not true or false"), (Reader.integerAt, "f", "is true or false, not a number"), (Reader.itemsAt, "o", "is a record, not a list")] 'faults'
+		try testing.Expect.equal(reading(reader, given: given, name: name), expected: "the argument '{name}' {fault}")
+	end 'faults'
+end 'an argument of another kind is refused with both kinds'
+
+test 'hexadecimal of an odd length, with a bad digit or of another kind is refused'
+	let given = arguments("\"odd_hex\": \"abc\", \"bad_hex\": \"0g\", \"nul_hex\": null, \"n_hex\": 1, \"fixture_hex\": \"$0123456789ab\"")
+	try requireFaults(Reader.bytesAt, given: given, faults: [("odd", "is no hexadecimal text: it has an odd number of digits"), ("bad", "is no hexadecimal text: it holds a byte that is no hexadecimal digit"), ("nul", "is given as 'nul_hex', which is null, not hexadecimal text"), ("n", "is given as 'n_hex', which is a number, not hexadecimal text"), ("fixture", "is no hexadecimal text: it holds a byte that is no hexadecimal digit")])
+end 'hexadecimal of an odd length, with a bad digit or of another kind is refused'
+
+test 'a number that is not written as digits is no integer'
+	let given = arguments("\"half\": 2.5, \"thousand\": 1e3")
+	try requireFaults(Reader.integerAt, given: given, faults: [("half", "is 2.5, no whole number written in digits"), ("thousand", "is 1e3, no whole number written in digits")])
+end 'a number that is not written as digits is no integer'
+
+test 'a number past SpecInteger says so and points to the text of the number'
+	let given = arguments("\"most\": 18446744073709551615")
+	try testing.Expect.equal(reading(Reader.integerAt, given: given, name: "most"), expected: "the argument 'most' is 18446744073709551615, past what SpecInteger holds: read the number's text from at(\"most\")")
+end 'a number past SpecInteger says so and points to the text of the number'
+
+test 'a set by argument names a scalar by its text, and no list or record'
+	try testing.Expect.equal(argumentText(SpecValue.absent).unwrap(), expected: "null")
+	try testing.Expect.equal(argumentText(SpecValue.flag(false)).unwrap(), expected: "false")
+	try testing.Expect.equal(argumentText(SpecValue.number("256")).unwrap(), expected: "256")
+	try testing.Expect.equal(argumentText(SpecValue.text("p256")).unwrap(), expected: "p256")
+	try testing.Expect.equal(argumentText(SpecValue.bytes("ab".toByteArray())).unwrap(), expected: "6162")
+	try testing.Expect.isFalse(argumentText(SpecValue.list(SpecValues.create(0))).isSome())
+	try testing.Expect.isFalse(argumentText(SpecValue.record(SpecFields.create(0))).isSome())
+end 'a set by argument names a scalar by its text, and no list or record'
+
+test 'two values have one identity exactly where they are equal'
+	let one = arguments("\"a\": 1, \"b\": [\"x\", \"y\"]")
+	let reordered = arguments("\"b\": [\"x\", \"y\"], \"a\": 1")
+	try testing.Expect.equal(identityOf(reordered), expected: identityOf(one))
+	for other in [arguments("\"a\": \"1\", \"b\": [\"x\", \"y\"]"), arguments("\"a\": 1, \"b\": [\"y\", \"x\"]"), arguments("\"a\": 1, \"b\": [\"xs:y\"]"), arguments("\"a\": 1, \"b\": [\"x\", \"y\"], \"c\": null")] 'others'
+		try testing.Expect.notEqual(identityOf(other), expected: identityOf(one))
+	end 'others'
+	try testing.Expect.notEqual(identityOf(SpecValue.absent), expected: identityOf(SpecValue.text("null")))
+	try testing.Expect.notEqual(identityOf(SpecValue.bytes("a".toByteArray())), expected: identityOf(SpecValue.text("61")))
+end 'two values have one identity exactly where they are equal'
+
+test 'a rewrite replaces every text and keeps every name'
+	let given = arguments("\"a\": \"x\", \"b\": [\"y\", \{\"c\": \"z\"\}], \"n\": 1, \"f\": true, \"e\": null")
+	let changed = rewritten(given, rewrite: function(text String) gives "{text}!")
+	try testing.Expect.equal(identityOf(changed), expected: identityOf(arguments("\"a\": \"x!\", \"b\": [\"y!\", \{\"c\": \"z!\"\}], \"n\": 1, \"f\": true, \"e\": null")))
+end 'a rewrite replaces every text and keeps every name'
+
+test 'a long text is shown around a place in it, cut between characters'
+	let long = "{"a".repeated(79)}{"\u00e9".repeated(100)}"
+	try testing.Expect.equal(shownAround("short", from: 3), expected: "short")
+	try testing.Expect.equal(shownAround(long, from: 0), expected: "{"a".repeated(79)}\u00e9...")
+	try testing.Expect.equal(shownAround(long, from: 150), expected: "...{"\u00e9".repeated(40)}...")
+	try testing.Expect.equal(shownAround(long, from: 278), expected: "...{"\u00e9".repeated(11)}")
+end 'a long text is shown around a place in it, cut between characters'

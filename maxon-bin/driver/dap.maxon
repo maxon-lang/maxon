@@ -231,6 +231,8 @@ typealias HeldRequest = Option with DapRequest
 
 typealias HeldPlan = Option with BreakPlan
 
+typealias HeldTestOutput = Option with TestOutput
+
 typealias ArgumentsAt = Option with JsonNodeId
 
 typealias DebuggerLine = Option with Count
@@ -255,6 +257,8 @@ type DapServer implements debugger.SessionClient
 	var phase as DapPhase
 	var launch as Option with DapLaunch
 	var launchRequest as Option with DapRequest
+	// testOutput tells what the client is shown of a launched test's output, none for a launched program, all of whose it is shown.
+	var testOutput as HeldTestOutput
 	var reader as Option with mxdbg.MxdbgReader
 	var asks as Array with debugger.SessionAsk
 	var answering as Option with DapRequest
@@ -270,7 +274,7 @@ type DapServer implements debugger.SessionClient
 	var exit as ExitCode
 
 	static function make(input jsonrpc.ClientInput.handle) returns DapServer
-		return DapServer{input: input.clone(), seq: 0, numbering: DapNumbering.make(true, columnsFrom1: true), phase: DapPhase.unlaunched, launch: Option.none, launchRequest: Option.none, reader: Option.none, asks: Array.create(0), answering: Option.none, collected: debugger.DebugReplies.create(0), breakPlan: Option.none, frames: Array.create(0), references: Array.create(0), trees: Array.create(0), editor: Array.create(0), nextBreakpointId: 0, stoppedGreen: Option.none, isOver: false, exit: dapSuccessExit}
+		return DapServer{input: input.clone(), seq: 0, numbering: DapNumbering.make(true, columnsFrom1: true), phase: DapPhase.unlaunched, launch: Option.none, launchRequest: Option.none, testOutput: HeldTestOutput.none, reader: Option.none, asks: Array.create(0), answering: Option.none, collected: debugger.DebugReplies.create(0), breakPlan: Option.none, frames: Array.create(0), references: Array.create(0), trees: Array.create(0), editor: Array.create(0), nextBreakpointId: 0, stoppedGreen: Option.none, isOver: false, exit: dapSuccessExit}
 	end 'make'
 
 	// launchAsked is whether a launch is to be started: the driver builds and starts it, then the session drives the adapter.
@@ -322,8 +326,26 @@ type DapServer implements debugger.SessionClient
 	end 'settled'
 
 	function relayed(mutates self, consumes output StringArray)
-		self.event("output", body: outputBody(output))
+		let written = output.joined(separator: "")
+		if not testOutput.isSome() 'program'
+			self.show(written)
+			return
+		end 'program'
+		var held = exchange(testOutput, value: HeldTestOutput.none).unwrap()
+		self.show(held.take(written))
+		testOutput = Option.some(held)
 	end 'relayed'
+
+	// showHeldOutput shows what is held of a launched test's output, at the end of it.
+	function showHeldOutput(mutates self)
+		if not testOutput.isSome() then return
+		var held = exchange(testOutput, value: HeldTestOutput.none).unwrap()
+		self.show(held.end())
+	end 'showHeldOutput'
+
+	function show(mutates self, text String)
+		if text != "" then self.event("output", body: outputBody(text))
+	end 'show'
 
 	function over() returns bool
 		return isOver
@@ -395,6 +417,11 @@ type DapServer implements debugger.SessionClient
 	function launchReady(mutates self, consumes sidecar mxdbg.MxdbgReader)
 		reader = Option.some(sidecar)
 	end 'launchReady'
+
+	// showsTest has the client shown the output of a test whose records carry token, without them.
+	function showsTest(mutates self, token String)
+		testOutput = Option.some(TestOutput.make(token))
+	end 'showsTest'
 
 	function disconnect(mutates self, consumes request DapRequest)
 		if phase == DapPhase.live 'live'
@@ -658,6 +685,7 @@ type DapServer implements debugger.SessionClient
 		end 'breakpoints' else if command == DapOperation.threads.rawValue 'threads'
 			self.respond(request, body: threadsBody(sorted.threads, sources: sources))
 		end 'threads' else if command == DapOperation.disconnect.rawValue 'disconnect'
+			self.showHeldOutput()
 			self.respond(request, body: "\{\}")
 			self.end(dapSuccessExit)
 		end 'disconnect' else if command == DapOperation.terminate.rawValue and not sorted.failure.isSome() 'terminate'
@@ -825,6 +853,7 @@ type DapServer implements debugger.SessionClient
 	// itself, and that the session is over.
 	function ended(mutates self, code Option with Count, crashed bool)
 		phase = DapPhase.ended
+		self.showHeldOutput()
 		if launch.isSome() and launch.clone().unwrap().isTest() and code.isSome() 'verdict'
 			let verdict = TestVerdict.errored if crashed else testVerdictOf(code.clone().unwrap())
 			self.event("maxonTestVerdict", body: testVerdictBody(verdict.name()))
@@ -941,16 +970,22 @@ function servedClient(consumes server DapServer, ordered bool, scratch DapScratc
 		if s.launchAsked() 'launch'
 			match consumes startedLaunch(s.launch.clone().unwrap(), scratch: scratch) 'started'
 				refused(reason) then s.refused(reason)
-				ready(program, host, reader) then return launched(s, program: program, host: host, reader: reader, ordered: ordered, scratches: scratch.registry)
+				ready(program, host, reader, test) then return launched(s, program: program, host: host, reader: reader, test: test, ordered: ordered, scratches: scratch.registry)
 			end 'started'
 		end 'launch'
 	end 'unlaunched'
 	return s.exitCode()
 end 'servedClient'
 
-function launched(consumes server DapServer, program debugger.ProgramLaunch, host debugger.HostKind, consumes reader mxdbg.MxdbgReader, ordered bool, scratches scratch.Registry.handle) returns ExitCode
+function launched(consumes server DapServer, program debugger.ProgramLaunch, host debugger.HostKind, consumes reader mxdbg.MxdbgReader, consumes test LaunchedAsTest, ordered bool, scratches scratch.Registry.handle) returns ExitCode
 	var s = server
 	let launch = s.launch.clone().unwrap()
 	s.launchReady(reader.clone())
-	return debugger.runSession(program, host: host, reader: reader, budgetMs: launch.budgetMs, traced: launch.traced, aids: debugger.SessionAids.make(debugger.StopHoldAsk.off, countsWaits: countsWaits()), scratches: scratches, front: debugger.SessionFront.client(s, ordered: ordered))
+	if test.isSome() then s.showsTest(test.clone().unwrap().token)
+	let code = debugger.runSession(program, host: host, reader: reader, budgetMs: launch.budgetMs, traced: launch.traced, aids: debugger.SessionAids.make(debugger.StopHoldAsk.off, countsWaits: countsWaits()), scratches: scratches, front: debugger.SessionFront.client(s, ordered: ordered))
+	match consumes test 'test'
+		some(held) then held.run.end()
+		none then break
+	end 'test'
+	return code
 end 'launched'

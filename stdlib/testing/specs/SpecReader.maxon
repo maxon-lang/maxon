@@ -1,0 +1,364 @@
+// A spec is text from outside: its size and its bytes are checked before anything reads it, and every refusal names the
+// line. Nothing is allocated by a number that the text states.
+
+let maximumSpecBytes = 64 * 1024 * 1024
+
+let vectorFenceTag = "test-vectors"
+
+let idKey = "id"
+
+let functionKey = "function"
+
+let inputKey = "input"
+
+let argumentsKey = "args"
+
+let expectedKey = "expected"
+
+let tagsKey = "tags"
+
+let repeatKey = "repeat"
+
+let maximumArguments = 256
+
+// Whether the lines of a stretch of a spec's text are its vectors, or prose that must hold none.
+enum SpecLines
+	vectors
+	prose
+end 'SpecLines'
+
+typealias IdLines = map.Map with (String, Count)
+
+typealias SeenNames = set.Set with String
+
+// What is wrong with a JSON value of a spec: a vector's line, or the metadata beside a saved one.
+union JsonDefect implements Error
+	found(reason String)
+end 'JsonDefect'
+
+// The keys of `expected` that say what a vector expects. Only an error may have other fields beside it.
+enum ExpectedOutcome
+	result = "result"
+	resultHex = "result_hex"
+	refusal = "error"
+	assertion = "assertion"
+end 'ExpectedOutcome'
+
+union Expectation
+	result(value SpecValue)
+	resultHex(value SpecValue)
+	refusal(error String, beside SpecFields)
+	assertion(text String)
+	malformed(reason String)
+end 'Expectation'
+
+// The vectors of the spec called name, those of its `test-vectors` blocks in order.
+function specVectorsOf(text String, name String) returns SpecVectors throws SpecProblem
+	try checkBytes(text, name: name)
+	var reading = VectorReading.make(name.clone())
+	var proseBegin = 0 as Count
+	var proseLine = 1 as Count
+	for block in markdown.MarkdownDocument.scan(text).blocks 'blocks'
+		if not block.closed then throw defectAt(name, line: block.line, reason: "the fence that opens here is never closed")
+		if block.inner.isSome() then throw defectAt(name, line: block.inner.clone().unwrap(), reason: "a fence opens inside the block that line {block.line} opened: close that block first")
+		if block.tag == vectorFenceTag 'vectors'
+			let firstLine = try block.line + 1 otherwise panic("specs: a line past its range")
+			try reading.readLines(text, begin: proseBegin, until: block.begin, firstLine: proseLine, holding: SpecLines.prose)
+			try reading.readLines(text, begin: block.begin, until: block.until, firstLine: firstLine, holding: SpecLines.vectors)
+			proseBegin = block.until
+			proseLine = block.closeLine
+		end 'vectors'
+	end 'blocks'
+	try reading.readLines(text, begin: proseBegin, until: text.byteLength(), firstLine: proseLine, holding: SpecLines.prose)
+	return try reading.finish()
+end 'specVectorsOf'
+
+// The vectors of a file that holds one to a line with no fence, as those that await publication are kept.
+function awaitingVectorsOf(text String, name String) returns SpecVectors throws SpecProblem
+	try checkBytes(text, name: name)
+	var reading = VectorReading.make(name.clone())
+	try reading.readLines(text, begin: 0, until: text.byteLength(), firstLine: 1, holding: SpecLines.vectors)
+	return try reading.finish()
+end 'awaitingVectorsOf'
+
+function isBlank(line String) returns bool
+	for byte in line.bytes() 'each'
+		if byte != SpecByte.tab and byte != SpecByte.space then return false
+	end 'each'
+	return true
+end 'isBlank'
+
+// Whether a line reads as a vector's, whatever indents or quotes it: in a fence that is not tagged as the reader takes
+// it, such a line would be passed over in silence.
+function hasFormOfVector(line String) returns bool
+	for byte in line.bytes() 'lead'
+		if byte == SpecByte.tab or byte == SpecByte.space or byte == SpecByte.greaterThan then continue 'lead'
+		return byte == SpecByte.openBrace and line.contains("\"{idKey}\"") and line.contains("\"{functionKey}\"")
+	end 'lead'
+	return false
+end 'hasFormOfVector'
+
+function holdsControlCharacter(text String) returns bool
+	var afterLead = false
+	for byte in text.bytes() 'each'
+		if byte < SpecByte.space or byte == SpecByte.delete then return true
+		if afterLead and byte >= SpecByte.firstContinuation and byte <= SpecByte.lastHighControl then return true
+		afterLead = byte == SpecByte.highControlLead
+	end 'each'
+	return false
+end 'holdsControlCharacter'
+
+function defectAt(name String, line Count, reason String) returns SpecProblem
+	return SpecProblem.unreadable("{name}:{line}: {reason}")
+end 'defectAt'
+
+function checkBytes(text String, name String) throws SpecProblem
+	if text.byteLength() > maximumSpecBytes then throw SpecProblem.unreadable("{name}: has {text.byteLength()} bytes, and a spec has at most {maximumSpecBytes}")
+	var line = 1 as Count
+	for byte in text.bytes() 'each'
+		if byte == SpecByte.newline 'ends'
+			line = try line + 1 otherwise panic("specs: a line past its range")
+			continue 'each'
+		end 'ends'
+		if byte == SpecByte.carriageReturn then throw defectAt(name, line: line, reason: "holds a carriage return: the lines of a spec end with a line feed alone (git may have rewritten them)")
+		if byte != SpecByte.tab and (byte < SpecByte.space or byte > SpecByte.tilde) then throw defectAt(name, line: line, reason: "holds the byte 0x{byte:02x}, which is neither printable ASCII, a tab nor a line feed")
+	end 'each'
+end 'checkBytes'
+
+type VectorReading
+	let name as String
+	var vectors = SpecVectors.create(0)
+	var idLines = IdLines.create()
+
+	static function make(consumes name String) returns Self
+		return Self{name: name}
+	end 'make'
+
+	// readLines reads the vector of each line of text from begin until until that is not blank, or, of prose, refuses a
+	// line that reads as one.
+	function readLines(mutates self, text String, begin Count, until Count, firstLine Count, holding SpecLines) throws SpecProblem
+		var at = begin
+		var line = firstLine
+		while at < until 'lines'
+			var stop = at
+			while stop < until and text.byteAt(stop) != SpecByte.newline 'scan'
+				stop = stop + 1
+			end 'scan'
+			let content = text.sliceBytes(at, endPos: stop).clone()
+			match holding 'holding'
+				vectors then try readLine(content, line: line)
+				prose then try refuseVector(content, line: line)
+			end 'holding'
+			at = try stop + 1 otherwise panic("specs: a line past its text")
+			line = try line + 1 otherwise panic("specs: a line past its range")
+		end 'lines'
+	end 'readLines'
+
+	function refuseVector(content String, line Count) throws SpecProblem
+		if hasFormOfVector(content) then throw defectAt(name, line: line, reason: "a vector outside a ```{vectorFenceTag} block, which is not read: move it into one")
+	end 'refuseVector'
+
+	function readLine(mutates self, content String, line Count) throws SpecProblem
+		if isBlank(content) then return
+		let vector = try vectorOf(content, line: line) otherwise (defect) 'refused'
+			match defect 'why'
+				found(reason) then throw defectAt(name, line: line, reason: reason)
+			end 'why'
+		end 'refused'
+		if idLines.contains(vector.id) 'repeated'
+			let first = try idLines.get(vector.id) otherwise panic("specs: an id that the map holds")
+			throw defectAt(name, line: line, reason: "the id '{vector.id}' repeats that of line {first}")
+		end 'repeated'
+		idLines.upsert(vector.id.clone(), value: line)
+		vectors.push(vector)
+	end 'readLine'
+
+	function finish(mutates self) returns SpecVectors throws SpecProblem
+		if vectors.isEmpty() then throw SpecProblem.unreadable("{name}: holds no test vector")
+		return exchange(vectors, value: SpecVectors.create(0))
+	end 'finish'
+end 'VectorReading'
+
+function vectorOf(content String, line Count) returns SpecVector throws JsonDefect
+	let doc = try json.Json.parse(content) otherwise (refusal) 'unparsed'
+		throw JsonDefect.found("is not one JSON value ({refusal.name})")
+	end 'unparsed'
+	let whole = try valueOf(doc, id: doc.root)
+	let fields = try fieldsOf(whole, what: "the vector")
+	try requireKeys(fields, required: [idKey, functionKey, inputKey, expectedKey, tagsKey], optional: [repeatKey], what: "the vector")
+	let id = try nameOf(fields, key: idKey)
+	let operation = try nameOf(fields, key: functionKey)
+	let input = try fieldsOf(member(fields, key: inputKey), what: "'{inputKey}'")
+	try requireKeys(input, required: [argumentsKey], optional: StringArray.create(0), what: "'{inputKey}'")
+	let given = member(input, key: argumentsKey)
+	let arguments = try fieldsOf(given, what: "'{argumentsKey}'")
+	if arguments.count() > maximumArguments then throw JsonDefect.found("'{argumentsKey}' holds {arguments.count()} arguments, and a vector gives at most {maximumArguments}")
+	let expected = member(fields, key: expectedKey)
+	match expectationOf(expected) 'expects'
+		malformed(reason) then throw JsonDefect.found(reason.clone())
+		result or
+		resultHex or
+		refusal or
+		assertion then break
+	end 'expects'
+	let tags = try tagsOf(member(fields, key: tagsKey))
+	var repeats = 1 as SpecRepeats
+	if hasField(fields, name: repeatKey) then repeats = try repeatsOf(member(fields, key: repeatKey))
+	return SpecVector.make(id, operation: operation, given: given, expected: expected, tags: tags, line: line, repeats: repeats)
+end 'vectorOf'
+
+// The value of a parsed document, with no key of any object repeated.
+function valueOf(doc json.JsonDoc, id json.JsonNodeId) returns SpecValue throws JsonDefect
+	let node = doc.get(id)
+	return match node.kind 'kind'
+		jsonNull gives SpecValue.absent
+		jsonBool gives SpecValue.flag(node.boolValue)
+		jsonNumber gives SpecValue.number(try doc.numberText(id) otherwise panic("specs: a number node has a text"))
+		jsonString gives SpecValue.text(node.stringValue.clone())
+		jsonArray gives try listValue(doc, children: node.children)
+		jsonObject gives try recordValue(doc, keys: node.keys, children: node.children)
+	end 'kind'
+end 'valueOf'
+
+function listValue(doc json.JsonDoc, children json.JsonNodeIdArray) returns SpecValue throws JsonDefect
+	var items = SpecValues.create(0)
+	for child in children 'each'
+		items.push(try valueOf(doc, id: child))
+	end 'each'
+	return SpecValue.list(items)
+end 'listValue'
+
+function recordValue(doc json.JsonDoc, keys StringArray, children json.JsonNodeIdArray) returns SpecValue throws JsonDefect
+	var fields = SpecFields.create(0)
+	var seen = SeenNames.create()
+	for i in 0 upto keys.count() 'each'
+		let key = keys.get(i)
+		if seen.contains(key) then throw JsonDefect.found("an object repeats the key '{key}'")
+		seen.insert(key.clone())
+		let child = try children.get(i) otherwise panic("specs: a key has a value")
+		fields.push(SpecField.create(key.clone(), value: try valueOf(doc, id: child)))
+	end 'each'
+	return SpecValue.record(fields)
+end 'recordValue'
+
+function fieldsOf(value SpecValue, what String) returns SpecFields throws JsonDefect
+	match value 'kind'
+		record(fields) then return fields.clone()
+		default throws JsonDefect.found("{what} is {kindName(value)}, not an object")
+	end 'kind'
+end 'fieldsOf'
+
+function requireKeys(fields SpecFields, required StringArray, optional StringArray, what String) throws JsonDefect
+	for field in fields 'each'
+		if not required.contains(field.name) and not optional.contains(field.name) then throw JsonDefect.found("{what} has the unknown key '{field.name}'")
+	end 'each'
+	for key in required 'needed'
+		if not hasField(fields, name: key) then throw JsonDefect.found("{what} lacks the key '{key}'")
+	end 'needed'
+end 'requireKeys'
+
+// The value of a key that the fields are known to hold.
+function member(fields SpecFields, key String) returns SpecValue
+	match consumes fieldNamed(fields, name: key) 'field'
+		some(value) then return value
+		none then panic("specs: a required key is missing")
+	end 'field'
+end 'member'
+
+// An id or a function's name, which messages and records print.
+function nameOf(fields SpecFields, key String) returns String throws JsonDefect
+	let value = member(fields, key: key)
+	let name = try textOf(value, what: "'{key}'")
+	if name.isEmpty() then throw JsonDefect.found("'{key}' is empty")
+	if holdsControlCharacter(name) then throw JsonDefect.found("'{key}' holds a control character")
+	return name
+end 'nameOf'
+
+function textOf(value SpecValue, what String) returns String throws JsonDefect
+	match value 'kind'
+		text(held) then return held.clone()
+		default throws JsonDefect.found("{what} is {kindName(value)}, not text")
+	end 'kind'
+end 'textOf'
+
+function itemsOf(value SpecValue, what String) returns SpecValues throws JsonDefect
+	match value 'kind'
+		list(items) then return items.clone()
+		default throws JsonDefect.found("{what} is {kindName(value)}, not a list")
+	end 'kind'
+end 'itemsOf'
+
+function tagsOf(value SpecValue) returns StringArray throws JsonDefect
+	var tags = StringArray.create(0)
+	for item in try itemsOf(value, what: "'{tagsKey}'") 'each'
+		tags.push(try textOf(item, what: "a tag"))
+	end 'each'
+	return tags
+end 'tagsOf'
+
+function repeatsOf(value SpecValue) returns SpecRepeats throws JsonDefect
+	match value 'kind'
+		number(text) then return try SpecRepeats.fromString(text) otherwise throw JsonDefect.found("'{repeatKey}' is {text}, not a whole number from 1 to 100000")
+		default throws JsonDefect.found("'{repeatKey}' is {kindName(value)}, not a number")
+	end 'kind'
+end 'repeatsOf'
+
+// What the value of `expected` says a vector expects, or why it says nothing.
+function expectationOf(expected SpecValue) returns Expectation
+	let fields = try fieldsOf(expected, what: "'{expectedKey}'") otherwise (defect) 'unread'
+		return malformedBy(defect)
+	end 'unread'
+	var stated = StringArray.create(0)
+	var outcome = ExpectedOutcome.result
+	var value = SpecValue.absent
+	var beside = SpecFields.create(0)
+	for field in fields 'each'
+		let read = try ExpectedOutcome.fromRawValue(field.name) otherwise 'other'
+			beside.push(field.clone())
+			continue 'each'
+		end 'other'
+		stated.push(field.name.clone())
+		outcome = read
+		value = field.value.clone()
+	end 'each'
+	if stated.isEmpty() then return Expectation.malformed("'{expectedKey}' states none of {ExpectedOutcome.result.rawValue}, {ExpectedOutcome.resultHex.rawValue}, {ExpectedOutcome.refusal.rawValue} and {ExpectedOutcome.assertion.rawValue}")
+	if stated.count() > 1 'several'
+		let first = stated.get(0)
+		let second = stated.get(1)
+		return Expectation.malformed("'{expectedKey}' states both '{first}' and '{second}'")
+	end 'several'
+	if outcome != ExpectedOutcome.refusal and not beside.isEmpty() 'companions'
+		let first = beside.first()
+		return Expectation.malformed("'{expectedKey}' states '{first.name}' beside '{outcome.rawValue}', which stands alone")
+	end 'companions'
+	return match outcome 'outcome'
+		result gives Expectation.result(value)
+		resultHex gives Expectation.resultHex(value)
+		assertion gives assertionExpectation(value)
+		refusal gives refusalExpectation(value, beside: beside)
+	end 'outcome'
+end 'expectationOf'
+
+function malformedBy(defect JsonDefect) returns Expectation
+	return match defect 'why'
+		found(reason) gives Expectation.malformed(reason.clone())
+	end 'why'
+end 'malformedBy'
+
+function assertionExpectation(value SpecValue) returns Expectation
+	let assertion = try textOf(value, what: "'{ExpectedOutcome.assertion.rawValue}'") otherwise (defect) 'unread'
+		return malformedBy(defect)
+	end 'unread'
+	return Expectation.assertion(assertion)
+end 'assertionExpectation'
+
+function refusalExpectation(value SpecValue, consumes beside SpecFields) returns Expectation
+	let error = try textOf(value, what: "'{ExpectedOutcome.refusal.rawValue}'") otherwise (defect) 'unread'
+		return malformedBy(defect)
+	end 'unread'
+	if error.isEmpty() or holdsControlCharacter(error) then return Expectation.malformed("'{ExpectedOutcome.refusal.rawValue}' is no error name: it is empty or holds a control character")
+	return Expectation.refusal(error, beside: beside)
+end 'refusalExpectation'
+
+function parsableAnchor(anchored parsable.ParseError)
+end 'parsableAnchor'

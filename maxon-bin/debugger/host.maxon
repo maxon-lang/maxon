@@ -121,31 +121,32 @@ interface DebugHost extends ProgramMemory, Droppable
 	function traceAnswer(mutates self, count Count) returns Option with DebugReply
 end 'DebugHost'
 
-// ProgramOutput is where the program's stdout and stderr go: through a pipe into the host's output queue, or left to the
-// debugger's own streams, where no pipe exists and the queue stays empty.
+// ProgramOutput is where the program's stdout and stderr go: through a pipe into the host's output queue, a line at a time
+// (events) or in pieces as the program wrote them (written), or left to the debugger's own streams, where no pipe exists and
+// the queue stays empty.
 union ProgramOutput
 	events
+	written
 	inherited
 
-	function input() returns StreamingInput
+	function isPiped() returns bool
 		return match self 'which'
-			events gives StreamingInput.none
-			inherited gives StreamingInput.inherit
+			events or
+			written gives true
+			inherited gives false
 		end 'which'
+	end 'isPiped'
+
+	function input() returns StreamingInput
+		return StreamingInput.none if self.isPiped() else StreamingInput.inherit
 	end 'input'
 
 	function standardOutput() returns StreamingOutput
-		return match self 'which'
-			events gives StreamingOutput.pipe
-			inherited gives StreamingOutput.inherit
-		end 'which'
+		return StreamingOutput.pipe if self.isPiped() else StreamingOutput.inherit
 	end 'standardOutput'
 
 	function standardError() returns StreamingErrorOutput
-		return match self 'which'
-			events gives StreamingErrorOutput.ontoOutput
-			inherited gives StreamingErrorOutput.inherit
-		end 'which'
+		return StreamingErrorOutput.ontoOutput if self.isPiped() else StreamingErrorOutput.inherit
 	end 'standardError'
 end 'ProgramOutput'
 
@@ -153,8 +154,8 @@ end 'ProgramOutput'
 // the pump stops turning and the program blocks on its pipe until the queue is taken, so nothing it writes is lost.
 let outputQueueCapBytes = 4194304 as Count
 
-// OutputSink is the host's queue of the lines the program wrote that no front end has taken, their bytes, and why a read of
-// them failed, which the session reports.
+// OutputSink is the host's queue of the output that the program wrote and no front end has taken, a line or a piece to an
+// entry, its bytes, and why a read of it failed, which the session reports.
 type OutputSink implements ChildLineSink
 	var lines as StringArray
 	var queuedBytes as Count

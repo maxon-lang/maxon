@@ -1,0 +1,65 @@
+let shownToken = "7-1"
+
+function shownRecord(fields String) returns String
+	return "{ir.testProtocolWrapper}{fields}{ir.testProtocolWrapper}\n"
+end 'shownRecord'
+
+function beganRecord() returns String
+	return shownRecord("{protocolBeganTag}{ir.testProtocolSeparator}{shownToken}{ir.testProtocolSeparator}0")
+end 'beganRecord'
+
+// spelled is text with the marker of a record written apart, so that a failure's message is no record to the runner of this file.
+function spelled(text String) returns String
+	return text.replace(ir.testProtocolWrapper, with: "<marker>")
+end 'spelled'
+
+// expectShown gives the pieces in turn and holds what is shown after each, and at the end, to expected.
+function expectShown(pieces StringArray, expected StringArray)
+	var output = TestOutput.make(shownToken)
+	var shown = StringArray.create(0)
+	for piece in pieces 'pieces'
+		shown.push(output.take(piece))
+	end 'pieces'
+	shown.push(output.end())
+	table.assertEqStr(spelled(shown.joined(separator: "|")), expected: spelled(expected.joined(separator: "|")), label: "what is shown of {spelled(pieces.joined(separator: "|"))}")
+end 'expectShown'
+
+test 'a record that two pieces share is not shown, wherever it is cut'
+	let written = "{beganRecord()}after\n"
+	for cut in 1 upto ir.testProtocolWrapper.byteLength() + 2 'cuts'
+		var output = TestOutput.make(shownToken)
+		let first = output.take(written.sliceBytes(0, endPos: cut).clone())
+		let rest = output.take(written.sliceBytes(cut, endPos: written.byteLength()).clone())
+		table.assertEqStr(spelled("{first}|{rest}|{output.end()}"), expected: "|after\n|", label: "a record cut at {cut}")
+	end 'cuts'
+end 'a record that two pieces share is not shown, wherever it is cut'
+
+test 'a text is shown as it comes, and what may start a record once it is known to start none'
+	expectShown(["Name: "], expected: ["Name: ", ""])
+	expectShown(["mail@", "@max", "imum\n"], expected: ["mail", "", "@@maximum\n", ""])
+	expectShown(["a {ir.testProtocolWrapper} b", " c\n"], expected: ["a ", "{ir.testProtocolWrapper} b c\n", ""])
+end 'a text is shown as it comes, and what may start a record once it is known to start none'
+
+test 'a text before a record on its line is shown as a line of its own'
+	expectShown(["{beganRecord()}text {beganRecord()}"], expected: ["text \n", ""])
+	expectShown(["{beganRecord()}text ", beganRecord(), "next\n"], expected: ["text ", "\n", "next\n", ""])
+end 'a text before a record on its line is shown as a line of its own'
+
+test 'a last line with no line break is shown where it is no record'
+	expectShown(["{beganRecord()}last"], expected: ["last", ""])
+	expectShown(["{beganRecord()}cut off {ir.testProtocolWrapper}>"], expected: ["cut off ", "{ir.testProtocolWrapper}>"])
+	let unbroken = "{ir.testProtocolWrapper}{ir.testProtocolCompletedTag}{shownToken}{ir.testProtocolWrapper}"
+	expectShown(["last{unbroken}"], expected: ["last", ""])
+	expectShown([unbroken], expected: ["", ""])
+end 'a last line with no line break is shown where it is no record'
+
+test 'a record of a saved spec is not shown'
+	let written = "{beganRecord()}{specRecord(specRefusedTag, fields: ["canra/x", "open"], token: shownToken)}after\n"
+	expectShown([written], expected: ["after\n", ""])
+end 'a record of a saved spec is not shown'
+
+test 'the frame of a process that the test left running is not shown, and another runs frame is'
+	let own = "{descendantsFramePrefix}41 sleeper{descendantsFrameTokenSeparator}{trackingToken(1)}\n"
+	let another = "{descendantsFramePrefix}41 sleeper{descendantsFrameTokenSeparator}0-1\n"
+	expectShown(["{beganRecord()}{own}", another.clone()], expected: ["", another, ""])
+end 'the frame of a process that the test left running is not shown, and another runs frame is'

@@ -1,0 +1,50 @@
+let SpecVariablesCaseLabel = "a-launched-test-takes-no-saved-spec-variable-of-the-adapter"
+
+let SpecVariablesFixtureName = "specvariables"
+
+let SpecVariablesSelect = "|0|"
+
+let AskedVector = "asked-by-the-launch"
+
+type SpecVariablesSession implements DapSession
+	let arguments as String
+	export var launch as JsonDoc
+	export var output as String
+
+	static function create(arguments String) returns SpecVariablesSession
+		return Self{arguments: arguments.clone(), launch: JsonDoc.create(), output: ""}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		self.launch = try client.request(LaunchCommand, argumentsJson: self.arguments)
+		if not dapSuccess(self.launch) then return
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(ConfigurationDoneCommand)
+		self.output = dapOutputOf(try client.collectOutputUntil(ExitedEvent), category: StdoutCategory)
+		_ = try client.awaitEvent(TerminatedEvent)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'SpecVariablesSession'
+
+// printedUnder is what the launched test prints of the variables of saved specs, under an adapter whose own environment holds both.
+function printedUnder(caseLabel String, envJson String) returns String throws TestFailure
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: caseLabel, fixture: SpecVariablesFixtureName)
+	var session = SpecVariablesSession.create(dapTestLaunchArguments(staged, select: SpecVariablesSelect, envJson: envJson))
+	try dapRunSession(session, completing: "complete", environment: Environment.inheritUpdating(["MAXON_TEST_VECTOR": "left-in-the-shell", "MAXON_SPEC_PART": "1/2"]))
+	harness.discardStagedDir(staged)
+	try Expect.isTrue(dapSuccess(session.launch), message: "`{LaunchCommand}` refused `test`: {dapDescribed(session.launch)}")
+	return session.output.clone()
+end 'printedUnder'
+
+test 'a test launched by test target takes no saved spec variable of the adapters environment'
+	if not (try harness.sessionsRun()) then return
+	let printed = try printedUnder(SpecVariablesCaseLabel, envJson: "\{\}")
+	try Expect.contains(printed, needle: "vector=[] part=[]", message: "a value left in the shell leaves vectors out")
+end 'a test launched by test target takes no saved spec variable of the adapters environment'
+
+test 'a saved spec variable that the launchs env names reaches the launched test'
+	if not (try harness.sessionsRun()) then return
+	let printed = try printedUnder("{SpecVariablesCaseLabel}-env", envJson: "\{\"MAXON_TEST_VECTOR\":{Json.quote(AskedVector)}\}")
+	try Expect.contains(printed, needle: "vector=[{AskedVector}] part=[]", message: "the launch's own `env` wins, and names the vector alone")
+end 'a saved spec variable that the launchs env names reaches the launched test'

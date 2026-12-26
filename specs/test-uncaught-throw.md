@@ -119,7 +119,7 @@ test is a property of whatever launched the binary, not of the binary.
 
 ### `__TestReport`
 
-`__TestReport` (`stdlib/Testing.maxon`) is the surface a test binary reports to its runner through,
+`__TestReport` (`stdlib/testing/testing/Testing.maxon`) is the surface a test binary reports to its runner through,
 and `threw` is the only method on it the compiler emits calls to. Its `__` prefix marks it as
 compiler-owned: no program writes either call.
 

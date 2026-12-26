@@ -1,0 +1,38 @@
+let DiedVectorCaseDirName = "cli-test-names-the-vector-a-test-that-died-was-running"
+
+let DiedAskedVectorCaseDirName = "cli-test-counts-the-vector-a-test-died-running-as-run"
+
+let DiedVectorTests = "test 'panics asking'\n\trecord(\"spec-vector\", fields: [\"canra/base64\", \"encode-032\", \"pad\"])\n\tpanic(\"while asking\")\nend 'panics asking'\n\ntest 'panics running'\n\trecord(\"spec-vector\", fields: [\"canra/base64\", \"encode-001\", \"\"])\n\tpanic(\"while running\")\nend 'panics running'\n\ntest 'panics after its check'\n\trecord(\"spec-vector\", fields: [\"canra/base64\", \"decode-001\", \"\"])\n\trecord(\"spec-counts\", fields: [\"canra/base64\", \"1\", \"1\", \"0\", \"0\", \"\", \"held\"])\n\tpanic(\"after the check\")\nend 'panics after its check'\n"
+
+let AskingCrash = "CRASHED  specs.maxtest > panics asking\n  while the check for unread arguments was asking vector canra/base64 encode-032 about its argument pad\n  panic at specs.maxtest:12: while asking\n"
+
+let RunningCrash = "CRASHED  specs.maxtest > panics running\n  while vector canra/base64 encode-001 ran\n  panic at specs.maxtest:17: while running\n"
+
+let CheckedCrash = "CRASHED  specs.maxtest > panics after its check\n  panic at specs.maxtest:23: after the check\n"
+
+let AskingCrashField = "\"state\":\"crashed\",\"vectorUnderWay\":\{\"spec\":\"canra/base64\",\"id\":\"encode-032\",\"argument\":\"pad\"\},\"output\":"
+
+let RunningCrashField = "\"state\":\"crashed\",\"vectorUnderWay\":\{\"spec\":\"canra/base64\",\"id\":\"encode-001\"\},\"output\":"
+
+test 'a test that dies while it runs a vector is reported with the vector, and with the argument where the vector was being asked about one'
+	let staged = stagedSpecRecordCase(DiedVectorCaseDirName, tests: DiedVectorTests)
+	let ran = staged.run(testRunArguments(StringArray.create(0)))
+	for crash in [AskingCrash, RunningCrash, CheckedCrash] 'crashes'
+		try Expect.contains(ran.stdout, needle: crash.clone(), message: "the report is {ran.stdout}{ran.stderr}")
+	end 'crashes'
+	let document = staged.run(testRunArguments([JsonFlag]))
+	for field in [AskingCrashField, RunningCrashField] 'fields'
+		try Expect.contains(document.stdout, needle: field.clone(), message: "the document is {document.stdout}{document.stderr}")
+	end 'fields'
+	try Expect.equal(document.stdout.split("\"vectorUnderWay\"").count(), expected: 3, message: "the test that died after its check names a vector: {document.stdout}")
+	staged.discard()
+end 'a test that dies while it runs a vector is reported with the vector, and with the argument where the vector was being asked about one'
+
+test 'the vector that a test died running is one that ran'
+	let staged = stagedSpecRecordCase(DiedAskedVectorCaseDirName, tests: DiedVectorTests)
+	let asked = staged.run(testRunArguments(["--vector=encode-001"]))
+	try Expect.isTrue(asked.status.exitCode().holds(1), message: "the run fails by its crashed tests: {asked.stdout}{asked.stderr}")
+	try Expect.contains(asked.stdout, needle: RunningCrash, message: "the report is {asked.stdout}{asked.stderr}")
+	try Expect.isFalse(asked.stdout.contains("no spec that ran has vector"), message: "the run says that the vector did not run: {asked.stdout}")
+	staged.discard()
+end 'the vector that a test died running is one that ran'

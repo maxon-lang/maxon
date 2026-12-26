@@ -84,6 +84,8 @@ let Utf8WidestCharacter = 4
 
 typealias Utf8Scanned = int(0 to 4)
 
+typealias PieceCut = function(ByteArray) returns Count
+
 // A line longer than the cap is handed out in pieces of at most the cap, so the stream is read on and a child that writes one never
 // blocks on a full pipe. A piece is cut at a character boundary; the cut-off bytes are carried into the next piece or line.
 function lineEvent(mutates reader stream.StreamReader with Source, which StdioStream, lineCap stream.LineCap, mutates carried ByteArray) uses Source returns PumpEvent where Source implements stream.ByteSource
@@ -97,6 +99,18 @@ function lineEvent(mutates reader stream.StreamReader with Source, which StdioSt
 		pastTheCap then return pieceEvent(reader, which: which, room: room, carried: carried)
 	end 'read'
 end 'lineEvent'
+
+// What has been read of the stream and not handed out, as it was written, of at most `most` bytes and cut after a whole
+// character: the first bytes of a character whose last have not come stay carried until they have, or the stream ends.
+function writtenEvent(mutates reader stream.StreamReader with Source, which StdioStream, most stream.ReadCapacity, mutates carried ByteArray) uses Source returns PumpEvent where Source implements stream.ByteSource
+	let read = try reader.readSome(most) otherwise (e) 'unread'
+		return failureEvent(which, failure: e)
+	end 'unread'
+	if read.isEmpty() then return PumpEvent.closed(which) if carried.isEmpty() else PumpEvent.said(which, text: String.from(exchange(carried, value: ByteArray.create(0))))
+	let text = carriedText(carried, more: read, endOf: wholeCharactersEnd)
+	if text.isEmpty() then return PumpEvent.silent
+	return PumpEvent.said(which, text: text)
+end 'writtenEvent'
 
 function readLineFrom(consumes reader ChildOutputReader, which StdioStream, lineCap stream.LineCap, consumes carried ByteArray) returns Arrival
 	var owned = reader
@@ -121,32 +135,44 @@ end 'failureEvent'
 
 function pieceEvent(mutates reader stream.StreamReader with Source, which StdioStream, room stream.LineCap, mutates carried ByteArray) uses Source returns PumpEvent where Source implements stream.ByteSource
 	let more = try reader.readBytes(room as BytePos) otherwise panic("pieceEvent: a line past the cap has the cap's bytes read already")
-	var piece = exchange(carried, value: ByteArray.create(0))
-	piece.append(more)
-	let cut = pieceEnd(piece)
-	let head = try piece.slice(0, endIndex: cut).toArray() otherwise panic("pieceEvent: the cut is inside the piece")
-	carried = try piece.slice(cut, endIndex: piece.count()).toArray() otherwise panic("pieceEvent: the cut is inside the piece")
-	return PumpEvent.said(which, text: String.from(head))
+	return PumpEvent.said(which, text: carriedText(carried, more: more, endOf: pieceEnd))
 end 'pieceEvent'
 
-// The end of the last character whose bytes are all in the piece. A piece that holds only the first bytes of one character, or
-// that ends in bytes that start none, ends where its bytes do, so a line always moves on.
+// The text of the carried bytes and then of `more`, up to where `endOf` cuts them; what is past the cut is carried on.
+function carriedText(mutates carried ByteArray, consumes more ByteArray, endOf PieceCut) returns String
+	var piece = exchange(carried, value: ByteArray.create(0))
+	piece.append(more)
+	let cut = endOf(piece)
+	let head = try piece.slice(0, endIndex: cut).toArray() otherwise panic("carriedText: the cut is inside the piece")
+	carried = try piece.slice(cut, endIndex: piece.count()).toArray() otherwise panic("carriedText: the cut is inside the piece")
+	return String.from(head)
+end 'carriedText'
+
+// Where a piece of a line past the cap ends: after its last whole character, and where it holds none, where its bytes do, so a
+// line always moves on.
 function pieceEnd(piece ByteArray) returns Count
+	let whole = wholeCharactersEnd(piece)
+	return piece.count() if whole == 0 else whole
+end 'pieceEnd'
+
+// The end of the last character whose bytes are all in the piece: 0 where the piece holds only the first bytes of one, and
+// where its bytes do where they end in some that start none.
+function wholeCharactersEnd(piece ByteArray) returns Count
 	let length = piece.count()
 	var start = length
 	var scanned = 0 as Utf8Scanned
 	while start > 0 and scanned < Utf8WidestCharacter 'seekingLead'
 		start = start - 1
 		scanned = scanned + 1
-		let byte = try piece.get(start) otherwise panic("pieceEnd: the position is inside the piece")
+		let byte = try piece.get(start) otherwise panic("wholeCharactersEnd: the position is inside the piece")
 		if json.utf8IsLead(byte) 'lead'
-			let whole = try start + (json.utf8ByteLength(byte) as Count) otherwise panic("pieceEnd: a position and a character's width fit a count")
-			if start == 0 or whole <= length then return length
+			let whole = try start + (json.utf8ByteLength(byte) as Count) otherwise panic("wholeCharactersEnd: a position and a character's width fit a count")
+			if whole <= length then return length
 			return start
 		end 'lead'
 	end 'seekingLead'
 	return length
-end 'pieceEnd'
+end 'wholeCharactersEnd'
 
 function pumpedTick(waitMs clock.DurationMs) returns Arrival
 	sleep.sleep(waitMs as sleep.Milliseconds)

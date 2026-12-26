@@ -8,7 +8,8 @@ let outputLineCap = 65536 as LineCap
 let gatheredOutputBytes = 65536 as Count
 
 // OutputPump is what the program's output is read through: a look takes what the pipe holds, with no wait, and handOut gives the sink
-// the next line of what the looks took, and false once none is left.
+// the next line of what the looks took, or the next piece for a front end that takes the output as written, and false once none is
+// left.
 interface OutputPump
 	function look(mutates self)
 	function handOut(mutates self, mutates into OutputSink) returns bool
@@ -16,9 +17,11 @@ end 'OutputPump'
 
 type ChildPump implements OutputPump
 	var pump as __ReadyPump
+	// asWritten is whether the front end takes the output as the program wrote it, and not a line at a time.
+	var asWritten as bool
 
-	static function over(consumes pump __ReadyPump) returns ChildPump
-		return ChildPump{pump: pump}
+	static function over(consumes pump __ReadyPump, asWritten bool) returns ChildPump
+		return ChildPump{pump: pump, asWritten: asWritten}
 	end 'over'
 
 	function look(mutates self)
@@ -26,7 +29,13 @@ type ChildPump implements OutputPump
 	end 'look'
 
 	function handOut(mutates self, mutates into OutputSink) returns bool
-		return pump.handOut(into)
+		#if bootstrap(true)
+			// The seed's library hands out lines alone, and the seed's build serves no debug session.
+			return pump.handOut(into)
+		#else
+			if not asWritten then return pump.handOut(into)
+			return pump.handOutWritten(into, most: gatheredOutputBytes as ReadCapacity)
+		#endif
 	end 'handOut'
 end 'ChildPump'
 
@@ -126,7 +135,12 @@ type ProgramChild
 		end 'unwatched'
 		let identity = watched.identity()
 		watched.close()
-		return ChildStart.started(ProgramChild{child: child, pump: ChildPump.over(pump), output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), ended: false, billed: Option.none, unended: Option.none})
+		let asWritten = match output 'output'
+			written gives true
+			events or
+			inherited gives false
+		end 'output'
+		return ChildStart.started(ProgramChild{child: child, pump: ChildPump.over(pump, asWritten: asWritten), output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), ended: false, billed: Option.none, unended: Option.none})
 	end 'start'
 
 	// startProgram starts the launch's own executable as `start` does, refused where its spelling names no file.

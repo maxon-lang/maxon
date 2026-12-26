@@ -1,0 +1,178 @@
+test 'each record of a checked spec is read into the test that wrote it, and none of them is its output'
+	var records = specRecord(specOpenedTag, fields: ["canra/base64", "saved"])
+	records = "{records}{specRecord(specOpenedTag, fields: ["canra/sha-2", "text"])}"
+	records = "{records}{specRecord(specVectorTag, fields: ["canra/base64", "encode-001", ""])}"
+	records = "{records}{specRecord(specCountsTag, fields: ["canra/base64", "9", "4", "1", "3", "2/4", "failed"])}"
+	records = "{records}{specRecord(specReasonTag, fields: ["canra/base64", "left-out", "4", "no Base32"])}"
+	records = "{records}{specRecord(specReasonTag, fields: ["canra/base64", "disputed", "2", "upstream"])}"
+	records = "{records}{specRecord(specReasonTag, fields: ["canra/base64", "awaiting", "1", "next version"])}"
+	records = "{records}{specRecord(specReasonTag, fields: ["canra/base64", "data", "3", "fixture"])}"
+	records = "{records}{specRecord(specReasonTag, fields: ["canra/base64", "rewritten", "2", "expected answers changed by rewriteTexts"])}"
+	records = "{records}{specRecord(specAskedTag, fields: ["canra/base64", "encode-032", "left-out", "strict"])}"
+	records = "{records}{specRecord(specAskedTag, fields: ["canra/base64", "encode-001", "ran", ""])}"
+	records = "{records}{specRecord(specAskedTag, fields: ["canra/base64", "encode-900", "absent", ""])}"
+	records = "{records}{specRecord(specVectorTag, fields: ["canra/sha-2", "hash-007", "length"])}"
+	let observed = observedOf(testRecords(0, output: records))
+	if observed.lines.count() != 0 then panic("testrun: a record is output: {observed.lines.joined(separator: "\n")}")
+	let specs = observed.specs.clone()
+	table.assertEqStr(specs.opened.joined(separator: " "), expected: "canra/base64 canra/sha-2", label: "opened")
+	table.assertEqStr(specs.openedSaved.joined(separator: " "), expected: "canra/base64", label: "opened saved")
+	table.assertEqStr(specs.unchecked().joined(separator: " "), expected: "canra/sha-2", label: "unchecked")
+	var report = ""
+	for check in specs.checks 'checks'
+		report = "{report}{check.lines("> ")}"
+	end 'checks'
+	table.assertEqStr(report, expected: "> canra/base64: 4 of 9 vectors pass, 1 fails, 4 left out, 3 data lines, part 2/4\n>   4 left out: no Base32\n>   2 disputed: upstream\n>   1 awaiting: next version\n>   3 data: fixture\n>   2 rewritten: expected answers changed by rewriteTexts\n", label: "report")
+	var answers = ast.StringList.create(0)
+	for answer in specs.asked 'asked'
+		let outcome = match answer.outcome 'outcome'
+			ran gives "ran"
+			leftOut gives "left out"
+			absent gives "absent"
+		end 'outcome'
+		answers.push("{answer.name} {answer.id} {outcome} {answer.reason}")
+	end 'asked'
+	table.assertEqStr(answers.joined(separator: "|"), expected: "canra/base64 encode-032 left out strict|canra/base64 encode-001 ran |canra/base64 encode-900 absent ", label: "asked")
+	table.assertEqStr(specs.underWay.clone().unwrap().failureLine(), expected: "while the check for unread arguments was asking vector canra/sha-2 hash-007 about its argument length", label: "vector under way")
+end 'each record of a checked spec is read into the test that wrote it, and none of them is its output'
+
+test 'the counts of a spec end the vector that its check was running'
+	var records = specRecord(specVectorTag, fields: ["canra/base64", "encode-001", ""])
+	let begun = observedOf(testRecords(0, output: records))
+	table.assertEqStr(begun.specs.underWay.clone().unwrap().failureLine(), expected: "while vector canra/base64 encode-001 ran", label: "vector under way")
+	records = "{records}{specRecord(specCountsTag, fields: ["canra/base64", "1", "1", "0", "0", "", "held"])}"
+	if observedOf(testRecords(0, output: records)).specs.underWay.isSome() then panic("testrun: a vector is under way after the counts of its spec")
+end 'the counts of a spec end the vector that its check was running'
+
+test 'a line that is no record of the launch stays the output of its test'
+	var lines = StringArray.create(0)
+	lines.push(specRecord(specOpenedTag, fields: ["canra/base64", "saved"], token: "7-9"))
+	lines.push(specRecord(specOpenedTag, fields: ["canra/base64"]))
+	lines.push(specRecord(specOpenedTag, fields: ["canra/base64", "saved", "more"]))
+	lines.push(specRecord(specOpenedTag, fields: ["canra/base64", "elsewhere"]))
+	lines.push(specRecord(specVectorTag, fields: ["canra/base64", "encode-001"]))
+	lines.push(specRecord(specCountsTag, fields: ["canra/base64", "1", "1", "0", "0", ""]))
+	lines.push(specRecord(specCountsTag, fields: ["canra/base64", "many", "1", "0", "0", "", "held"]))
+	lines.push(specRecord(specCountsTag, fields: ["canra/base64", "1", "1", "0", "0", "3/2", "held"]))
+	lines.push(specRecord(specCountsTag, fields: ["canra/base64", "1", "1", "0", "0", "half", "held"]))
+	lines.push(specRecord(specCountsTag, fields: ["canra/base64", "1", "1", "0", "0", "", "passed"]))
+	lines.push(specRecord(specRefusedTag, fields: ["canra/base64"]))
+	lines.push(specRecord(specRefusedTag, fields: ["canra/base64", "check"]))
+	lines.push(specRecord(specRefusedTag, fields: ["canra/base64", "open"], token: "7-9"))
+	lines.push(specRecord(specReasonTag, fields: ["canra/base64", "left-out", "1", "no counts came before it"]))
+	lines.push(specRecord(specReasonTag, fields: ["canra/base64", "skipped", "1", "no such kind"]))
+	lines.push(specRecord(specReasonTag, fields: ["canra/base64", "left-out", "one", "no number"]))
+	lines.push(specRecord(specAskedTag, fields: ["canra/base64", "encode-001", "ran"]))
+	lines.push(specRecord(specAskedTag, fields: ["canra/base64", "encode-001", "skipped", ""]))
+	lines.push(specRecord("spec-unknown", fields: ["canra/base64", "5"]))
+	lines.push(specRecord("spec-unknown", fields: ["canra/base64", "5"], token: "7-9"))
+	lines.push("{ir.testProtocolWrapper}Look{ir.testProtocolSeparator}a like{ir.testProtocolSeparator}a.maxtest{ir.testProtocolSeparator}4{ir.testProtocolWrapper}\n")
+	lines.push("{ir.testProtocolWrapper}{specOpenedTag}{ir.testProtocolWrapper}\n")
+	var written = ""
+	for line in lines 'lines'
+		written = "{written}{line}"
+	end 'lines'
+	let observed = observedOf(testRecords(0, output: written))
+	var kept = ""
+	for line in observed.lines 'kept'
+		kept = "{kept}{line}\n"
+	end 'kept'
+	table.assertEqStr(kept, expected: written, label: "output")
+	if observed.specs.opened.count() + observed.specs.checks.count() + observed.specs.asked.count() != 0 or observed.specs.underWay.isSome() then panic("testrun: a line that is no record was read")
+	if observed.threwType != "" then panic("testrun: a line that is no record was read as a thrown {observed.threwType}")
+end 'a line that is no record of the launch stays the output of its test'
+
+test 'what a program wrote with no line break before a record is kept, and the record read'
+	let observed = observedOf(testRecords(0, output: "progress: {specRecord(specOpenedTag, fields: ["canra/base64", "saved"])}"))
+	table.assertEqStr(observed.lines.joined(separator: "\n"), expected: "progress: ", label: "output")
+	table.assertEqStr(observed.specs.opened.joined(separator: " "), expected: "canra/base64", label: "opened")
+end 'what a program wrote with no line break before a record is kept, and the record read'
+
+test 'a record of a spec written while no test runs is output of the process'
+	let line = specRecord(specOpenedTag, fields: ["canra/base64", "saved"])
+	let walk = walkStream(endedLaunch(line, status: TerminationStatus.exited(0)))
+	table.assertEqStr(walk.stray.joined(separator: "\n"), expected: line.trimEnd().clone(), label: "stray")
+end 'a record of a spec written while no test runs is output of the process'
+
+test 'a test that ran out of time while it ran a vector is reported with the vector'
+	let stderr = "{beganRecordOf(0)}{specRecord(specVectorTag, fields: ["canra/base64", "encode-001", ""])}"
+	let launch = Launch.make(LaunchEnd.outlived, stderr: stderr, token: launchToken.clone(), exitLeft: ast.StringList.create(0))
+	let report = textReport(oneFile([timedOutResult(twoTests(), index: 0, launch: launch)]))
+	let expected = "TIMED OUT  a.maxtest > a ledger\n  while vector canra/base64 encode-001 ran\n"
+	if not report.contains(expected) then panic("testrun: the report of a test that ran out of time is\n{report}")
+end 'a test that ran out of time while it ran a vector is reported with the vector'
+
+test 'the saved specs of a run are those saved in the directory it is of, and a directory below that one names none'
+	var tree = TestDirectory.make("saved specs", of: "root")
+	let at = FilePath.joinedSpelling(tree.path, name: "{savedSpecsPath}/canra/alphabet")
+	makeTestDirectory(at)
+	writeTestFile(FilePath.joinedSpelling(at, name: "alphabet{savedSpecSuffix}"), text: "A spec.\n")
+	var unlisted = ast.StringList.create(0)
+	table.assertEqStr(savedSpecNames(tree.path, unlisted: unlisted).joined(separator: " "), expected: "canra/alphabet", label: "saved in the directory")
+	table.assertEqStr(savedSpecNames(tree.madeBelow("inner"), unlisted: unlisted).joined(separator: " "), expected: "", label: "a directory below it")
+	if unlisted.count() != 0 then panic("testrun: a directory could not be listed: {unlisted.joined(separator: " ")}")
+	tree.ended()
+end 'the saved specs of a run are those saved in the directory it is of, and a directory below that one names none'
+
+test 'a test that passed is failed by a check that failed, and shows what it wrote beside the line that says so'
+	var records = specRecord(specOpenedTag, fields: ["canra/x", "saved"])
+	records = "{records}the report of the check\n{specRecord(specCountsTag, fields: ["canra/x", "2", "1", "1", "0", "", "failed"])}"
+	expectJudged(records, outcome: UnitOutcome.failed, output: "the report of the check\nthe check of canra/x failed, and the test went on past it")
+	let held = "{specRecord(specOpenedTag, fields: ["canra/x", "saved"])}{specRecord(specCountsTag, fields: ["canra/x", "2", "2", "0", "0", "", "held"])}"
+	expectJudged(held, outcome: UnitOutcome.passed, output: "")
+end 'a test that passed is failed by a check that failed, and shows what it wrote beside the line that says so'
+
+test 'a refused call of a saved spec is what a test is failed by, before a failed check and a spec never checked'
+	var records = specRecord(specOpenedTag, fields: ["canra/a", "saved"])
+	records = "{records}{specRecord(specOpenedTag, fields: ["canra/b", "saved"])}"
+	records = "{records}{specRecord(specCountsTag, fields: ["canra/a", "1", "0", "1", "0", "", "failed"])}"
+	records = "{records}{specRecord(specRefusedTag, fields: ["canra/b", "awaiting"])}"
+	records = "{records}{specRecord(specRefusedTag, fields: ["canra/c", "of"])}"
+	records = "{records}{specRecord(specRefusedTag, fields: ["", "open"])}"
+	records = "{records}{specRecord(specRefusedTag, fields: ["", "open"])}"
+	let refused = "SavedSpec.awaiting of canra/b failed, and the test went on past it\nSavedSpec.of of canra/c failed, and the test went on past it\nSavedSpec.open failed, and the test went on past it"
+	expectJudged(records, outcome: UnitOutcome.failed, output: refused)
+end 'a refused call of a saved spec is what a test is failed by, before a failed check and a spec never checked'
+
+test 'a failed check is what a test is failed by, before a spec never checked'
+	var records = specRecord(specOpenedTag, fields: ["canra/a", "saved"])
+	records = "{records}{specRecord(specOpenedTag, fields: ["canra/b", "saved"])}"
+	records = "{records}{specRecord(specCountsTag, fields: ["canra/a", "1", "0", "1", "0", "", "failed"])}"
+	expectJudged(records, outcome: UnitOutcome.failed, output: "the check of canra/a failed, and the test went on past it")
+end 'a failed check is what a test is failed by, before a spec never checked'
+
+test 'a test that failed anyway keeps its own words, whatever its specs did'
+	var records = specRecord(specRefusedTag, fields: ["canra/b", "open"])
+	records = "{records}its own words\n{specRecord(specOpenedTag, fields: ["canra/a", "saved"])}"
+	records = "{records}{specRecord(specCountsTag, fields: ["canra/a", "1", "0", "1", "0", "", "failed"])}"
+	expectJudged(records, ended: protocolFail, outcome: UnitOutcome.failed, output: "its own words")
+end 'a test that failed anyway keeps its own words, whatever its specs did'
+
+test 'a spec opened more often than it is checked was opened and never checked'
+	let opened = specRecord(specOpenedTag, fields: ["canra/twice", "saved"])
+	let checked = specRecord(specCountsTag, fields: ["canra/twice", "1", "1", "0", "0", "", "held"])
+	expectJudged("{opened}{opened}{checked}", outcome: UnitOutcome.failed, output: "opened canra/twice and never checked it")
+	expectJudged("{opened}{opened}{checked}{checked}", outcome: UnitOutcome.passed, output: "")
+	expectJudged("{opened}{checked}{checked}", outcome: UnitOutcome.passed, output: "")
+end 'a spec opened more often than it is checked was opened and never checked'
+
+// expectJudged holds what the runner makes of a test that wrote records and then ended as ended says.
+function expectJudged(records String, outcome UnitOutcome, output String, ended String = protocolPass)
+	let result = resultFor(twoTests(), observation: observedOf(testRecords(0, output: records, outcome: ended)), stray: "")
+	table.assertEqStr("{outcomeState(result.outcome)}: {result.output}", expected: "{outcomeState(outcome)}: {output}", label: "what is made of {records.replace(ir.testProtocolWrapper, with: "<marker>")}")
+end 'expectJudged'
+
+// specRecord is the line of the record of the tag and the fields, as a program launched with token writes it.
+function specRecord(tag String, fields StringArray, token String = launchToken) returns String
+	var record = "{ir.testProtocolWrapper}{tag}{ir.testProtocolSeparator}{token}"
+	for field in fields 'fields'
+		record = "{record}{ir.testProtocolSeparator}{field}"
+	end 'fields'
+	return "{record}{ir.testProtocolWrapper}\n"
+end 'specRecord'
+
+// observedOf is the first test that a walk of stderr reads.
+function observedOf(stderr String) returns Observed
+	let walk = walkStream(endedLaunch(stderr, status: TerminationStatus.exited(0)))
+	return (try walk.observed.get(0) otherwise panic("testrun: no test was observed in {stderr}")).clone()
+end 'observedOf'

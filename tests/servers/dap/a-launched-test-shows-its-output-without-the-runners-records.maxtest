@@ -1,0 +1,98 @@
+let RecordsCaseLabel = "a-launched-test-shows-its-output-without-the-runners-records"
+
+let RecordsFixtureName = "testrecords"
+
+let RecordsFileName = "records.maxtest"
+
+let RecordsSelect = "|0|"
+
+let PromptText = "Name: "
+
+// The records that the runner of the launched test reads are taken out, a record after a text leaving the text its line.
+let ShownAfterThePrompt = "typed\nunfinished \n@@maxon-test@@ starts no record here\nlast\n"
+
+let HeldTestWaitMs = 60000 as SocketDeadlineMs
+
+let WrittenCaseDirName = "dap-a-program-that-writes-a-record"
+
+// A program's output is the program's own, a record's shape in it too.
+let WrittenByTheProgram = "@@maxon-test@@>0@@maxon-test@@\nName: "
+
+type PromptSession implements DapSession
+	let path as FilePath
+	var meeting as harness.Rendezvous
+	export var launch as JsonDoc
+	export var prompt as String
+	export var rest as String
+
+	static function create(path FilePath) returns PromptSession
+		return Self{path: path.clone(), meeting: harness.Rendezvous.open(), launch: JsonDoc.create(), prompt: "", rest: ""}
+	end 'create'
+
+	function close(destructs self)
+		self.meeting.close()
+	end 'close'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		self.launch = try client.request(LaunchCommand, argumentsJson: dapTestLaunchArguments(self.path, select: RecordsSelect, envJson: "\{\"MAXON_DAP_CASE_PORT\":\"{self.meeting.port()}\"\}"))
+		if not dapSuccess(self.launch) then return
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(ConfigurationDoneCommand)
+		_ = try self.meeting.heard(HeldTestWaitMs) otherwise (failure) 'unsaid'
+			throw DapClientError.failed(failure.explained())
+		end 'unsaid'
+		self.prompt = dapBodyString(try client.awaitOutputContaining(PromptText), key: "output")
+		self.meeting.letGo()
+		self.rest = dapOutputOf(try client.collectOutputUntil(ExitedEvent), category: StdoutCategory)
+		_ = try client.awaitEvent(TerminatedEvent)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'PromptSession'
+
+type WrittenSession implements DapSession
+	let executable as FilePath
+	export var output as String
+
+	static function create(executable FilePath) returns WrittenSession
+		return Self{executable: executable.clone(), output: ""}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(ConfigurationDoneCommand)
+		self.output = dapOutputOf(try client.collectOutputUntil(ExitedEvent), category: StdoutCategory)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'WrittenSession'
+
+test 'a test launched by test target shows its output without the runners records, a prompt with no line break at once'
+	if not (try harness.sessionsRun()) then return
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: RecordsCaseLabel, fixture: RecordsFixtureName)
+	let source = staged.join(RecordsFileName)
+	harness.writeStagedFile(source, content: "{harness.fileText(source)}{harness.LineFeed}{harness.cameToSource()}")
+	var session = PromptSession.create(staged)
+	try dapRunSession(session, completing: "complete") otherwise (failure) 'failed'
+		session.close()
+		throw failure
+	end 'failed'
+	let launch = session.launch.clone()
+	let prompt = session.prompt.clone()
+	let rest = session.rest.clone()
+	session.close()
+	harness.discardStagedDir(staged)
+	try Expect.isTrue(dapSuccess(launch), message: "`{LaunchCommand}` refused `test`: {dapDescribed(launch)}")
+	try Expect.equal(prompt, expected: PromptText, message: "the prompt arrives while the test waits after it, and no record with it")
+	try Expect.equal(rest, expected: ShownAfterThePrompt, message: "the output after the prompt is the test's, without the records")
+end 'a test launched by test target shows its output without the runners records, a prompt with no line break at once'
+
+test 'a launched program shows every byte that it writes'
+	if not (try harness.sessionsRun()) then return
+	let source = "{harness.sourceText([harness.functionSource("main", statements: ["print(\"@@maxon-test@@>0@@maxon-test@@\\nName: \")", "return 0"])])}\n"
+	var session = WrittenSession.create(harness.debuggeeIn(WrittenCaseDirName, source: source))
+	try dapRunSession(session, completing: "run the program to its exit")
+	harness.discardStagedDir(harness.testScratchDir().join(WrittenCaseDirName))
+	try Expect.equal(session.output, expected: WrittenByTheProgram, message: "nothing is taken from a program's output, and nothing is added to it")
+end 'a launched program shows every byte that it writes'

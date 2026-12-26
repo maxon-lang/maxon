@@ -19,6 +19,9 @@ let testSelectField = "select"
 
 let sourceSuffix = ".maxon"
 
+// dapTestSerial numbers the one launch of tests an adapter makes, which names its scratch directories and its token.
+let dapTestSerial = 1 as Count
+
 // dapScratchPrefix names the adapters' scratch directories, by which a later adapter removes one whose owner has ended.
 let dapScratchPrefix = "maxon-dap-"
 
@@ -123,9 +126,23 @@ union DapLaunchRead
 	refused(reason String)
 end 'DapLaunchRead'
 
+// LaunchedTest is what a launch of a test holds beside the program: the scratch of its run of tests, which goes at the session's
+// end, and the token its records carry.
+type LaunchedTest
+	var run as RunScratch
+	var token as String
+
+	static function make(consumes run RunScratch, consumes token String) returns LaunchedTest
+		return LaunchedTest{run: run, token: token}
+	end 'make'
+end 'LaunchedTest'
+
+// LaunchedAsTest is the test of a launch of a test, none for a launch of a program.
+typealias LaunchedAsTest = Option with LaunchedTest
+
 // StartedLaunch is a launch ready for the session, or why it cannot start: the adapter answers that and stays up.
 union StartedLaunch
-	ready(program debugger.ProgramLaunch, host debugger.HostKind, reader mxdbg.MxdbgReader)
+	ready(program debugger.ProgramLaunch, host debugger.HostKind, reader mxdbg.MxdbgReader, test LaunchedAsTest)
 	refused(reason String)
 end 'StartedLaunch'
 
@@ -164,7 +181,7 @@ function startProgramLaunch(spelled String, launch DapLaunch, host debugger.Host
 	var program = launch.program.clone()
 	program.executable = executable.clone()
 	return match consumes loadSidecar(executable) 'loaded'
-		loaded(reader, _) gives StartedLaunch.ready(program, host: host, reader: reader)
+		loaded(reader, _) gives StartedLaunch.ready(program, host: host, reader: reader, test: LaunchedAsTest.none)
 		refused(reason) gives StartedLaunch.refused("{executable}: {reason}")
 	end 'loaded'
 end 'startProgramLaunch'
@@ -181,17 +198,44 @@ function startTestLaunch(spelled String, select String, launch DapLaunch, host d
 	var program = launch.program.clone()
 	program.executable = executable.clone()
 	if not program.workingDirectory.isSome() then program.workingDirectory = Option.some(debuggee.directory.clone())
-	var args = StringArray.create(0)
-	args.push("--{testSelectOption}={select}")
-	for a in launch.program.arguments 'rest'
-		args.push(a.clone())
-	end 'rest'
-	program.arguments = args
 	return match consumes loadSidecar(executable) 'loaded'
-		loaded(reader, _) gives StartedLaunch.ready(program, host: host, reader: reader)
+		loaded(reader, _) gives testLaunchReady(program, select: select, buildDirectory: debuggee.buildDirectory, host: host, reader: reader, scratches: scratch.registry)
 		refused(reason) gives StartedLaunch.refused("{executable}: {reason}")
 	end 'loaded'
 end 'startTestLaunch'
+
+// testLaunchReady gives the launch of a test what `maxon test` gives a process of tests: the scratch of a run in the build
+// directory, with the run's copy of the compiler and the directories of one launch, and the arguments and variables that name
+// them. A variable that the launch's `env` names keeps its value.
+function testLaunchReady(consumes program debugger.ProgramLaunch, select String, buildDirectory String, host debugger.HostKind, consumes reader mxdbg.MxdbgReader, scratches scratch.Registry.handle) returns StartedLaunch
+	let run = RunScratch.prepare(scratches, buildDirectory: buildDirectory)
+	if run.problem != "" then return StartedLaunch.refused(run.problem.clone())
+	var compiler as String
+	let uncopied = run.copyCompiler(compiler)
+	if uncopied.isSome() 'uncopied'
+		run.end()
+		return StartedLaunch.refused(uncopied.unwrap())
+	end 'uncopied'
+	var outside as String
+	var inside as String
+	let unmade = run.launchPair(dapTestSerial, outsideMade: outside, insideMade: inside)
+	if unmade.isSome() 'unmade'
+		run.end()
+		return StartedLaunch.refused(unmade.unwrap())
+	end 'unmade'
+	var tested = program
+	for variable in testProcessVariables(outside, inside: inside, compiler: compiler, vector: "") 'variables'
+		let refusal = tested.assignDefault(variable)
+		if refusal.isSome() then panic("dap: {refusal.unwrap()}")
+	end 'variables'
+	let token = trackingToken(dapTestSerial)
+	var arguments = testProcessArguments(select, token: token)
+	for a in tested.arguments 'rest'
+		arguments.push(a.clone())
+	end 'rest'
+	tested.arguments = arguments
+	return StartedLaunch.ready(tested, host: host, reader: reader, test: Option.some(LaunchedTest.make(run, token: token)))
+end 'testLaunchReady'
 
 // debuggeeBuildDeadlineMs bounds a build of a debuggee by a child of this compiler, which compiles the debuggee's whole program.
 let debuggeeBuildDeadlineMs = 600000 as WaitDeadlineMs
@@ -209,13 +253,15 @@ let debuggeeBuildDeadlineMs = 600000 as WaitDeadlineMs
 	end 'runBuild'
 #endif
 
-// TestDebuggee is the executable a build of tests wrote and the directory its selected test starts in.
+// TestDebuggee is the executable a build of tests wrote, the directory its selected test starts in and the build directory of its
+// tests.
 type TestDebuggee
 	var executable as String
 	var directory as String
+	var buildDirectory as String
 
-	static function make(executable String, directory String) returns TestDebuggee
-		return TestDebuggee{executable: executable.clone(), directory: directory.clone()}
+	static function make(executable String, directory String, buildDirectory String) returns TestDebuggee
+		return TestDebuggee{executable: executable.clone(), directory: directory.clone(), buildDirectory: buildDirectory.clone()}
 	end 'make'
 end 'TestDebuggee'
 
@@ -250,12 +296,15 @@ function builtTestDebuggee(subject String, select String, scratch DapScratch, tr
 	let directory = listed.unwrap()
 	let binary = try doc.getString(doc.root, key: "binary") otherwise ""
 	if binary == "" then return TestDebuggeeBuilt.failed("`maxon test --list --build --json` built no test binary")
+	// `--build` leaves its binary in the build directory of the tests (listTests).
+	let built = try FilePath.from(binary) otherwise return TestDebuggeeBuilt.failed("'{binary}' is not a path")
+	let buildDirectory = try built.parent() otherwise return TestDebuggeeBuilt.failed("'{binary}' is in no directory")
 	let staged = FilePath.joinedSpelling(scratch.made.clone().unwrap(), name: "{testExecutableStem}{executableExtension(ast.Target.host())}")
 	let copyBinary = copyFileTo(binary, destination: staged, mode: FilePermission.executable)
 	if copyBinary.isSome() then return TestDebuggeeBuilt.failed(copyBinary.unwrap())
 	let copySidecar = copyFileTo(mxdbg.sidecarPathOf(binary), destination: mxdbg.sidecarPathOf(staged), mode: FilePermission.normal)
 	if copySidecar.isSome() then return TestDebuggeeBuilt.failed(copySidecar.unwrap())
-	return TestDebuggeeBuilt.built(TestDebuggee.make(staged, directory: directory))
+	return TestDebuggeeBuilt.built(TestDebuggee.make(staged, directory: directory, buildDirectory: buildDirectory.path))
 end 'builtTestDebuggee'
 
 // testDirectory is the directory of the file of the listed test that select selects, its file named as the listing names it:

@@ -1,0 +1,73 @@
+// The check for unread arguments: what shows an argument read, which vectors are asked again, and how often.
+
+function unreadText(operation String, argument String) returns String
+	return "no answer of {operation} reads the argument \"{argument}\": read it in the answer and check it there, or leave the vectors that give it out with a reason"
+end 'unreadText'
+
+function extraLine(id String, extra String) returns String
+	return callLine(id, operation: "echo", args: "\{\"text\": \"{id}\", \"extra\": \"{extra}\"\}", expected: "\{\"result\": \"{id}\"\}")
+end 'extraLine'
+
+test 'an argument that no answer reads fails the check, naming the function, the argument and the ways out'
+	let spec = try specOf("{extraLine("a", extra: "1")}\n{extraLine("b", extra: "2")}")
+	try testing.Expect.equal(echoed(spec), expected: "t/s: problems of the connecting file: 1\n    {unreadText("echo", argument: "extra")}")
+end 'an argument that no answer reads fails the check, naming the function, the argument and the ways out'
+
+test 'another answer shows an argument read, where no reader of it throws'
+	let spec = try specOf(callLine("a", operation: "kind", args: "\{\"of\": 7\}", expected: "\{\"result\": \"other\"\}"))
+	try testing.Expect.equal(echoed(spec), expected: "holds")
+end 'another answer shows an argument read, where no reader of it throws'
+
+test 'a record is replaced by null and anything else by an empty record'
+	let record = try specOf(callLine("a", operation: "kind", args: "\{\"of\": \{\}\}", expected: "\{\"result\": \"record\"\}"))
+	try testing.Expect.equal(echoed(record), expected: "holds")
+	try testing.Expect.equal(identityOf(unlikeValue(SpecValue.record(SpecFields.create(0)))), expected: identityOf(SpecValue.absent))
+	let empty = identityOf(SpecValue.record(SpecFields.create(0)))
+	for value in [SpecValue.absent, SpecValue.flag(true), SpecValue.number("1"), SpecValue.text("t"), SpecValue.list(SpecValues.create(0))] 'others'
+		try testing.Expect.equal(identityOf(unlikeValue(value)), expected: empty)
+	end 'others'
+end 'a record is replaced by null and anything else by an empty record'
+
+test 'an argument that a line leaves vectors out by is not asked about'
+	var spec = try specOf("{extraLine("a", extra: "1")}\n{extraLine("b", extra: "2")}")
+	spec.leaveOut(SpecSet.argument("extra", value: "1"), reason: "r")
+	try testing.Expect.equal(echoed(spec), expected: "holds")
+	var hexed = try specOf("{callLine("a", operation: "echo", args: "\{\"text\": \"t\", \"d_hex\": \"00\"\}", expected: "\{\"result\": \"t\"\}")}\n{callLine("b", operation: "echo", args: "\{\"text\": \"u\", \"d_hex\": \"01\"\}", expected: "\{\"result\": \"u\"\}")}")
+	hexed.leaveOut(SpecSet.argument("d", value: "00"), reason: "r")
+	try testing.Expect.equal(echoed(hexed), expected: "holds")
+end 'an argument that a line leaves vectors out by is not asked about'
+
+test 'vectors that get no answer tell nothing of their arguments'
+	let spec = try specOf(callLine("a", operation: "other", args: "\{\"text\": \"t\"\}", expected: "\{\"result\": \"\"\}"))
+	try testing.Expect.equal(echoed(spec), expected: "t/s: vectors that fail: 1 of 1 asked\n    a: no answer for 'other': answer it, or leave its vectors out with a reason")
+end 'vectors that get no answer tell nothing of their arguments'
+
+function padLine(id String, text String, repeats Count) returns String
+	return "\{\"id\": \"{id}\", \"function\": \"pad\", \"input\": \{\"args\": \{\"text\": \"{text}\", \"pad\": true\}\}, \"expected\": \{\"result\": \"{text}\"\}, \"repeat\": {repeats}, \"tags\": []\}"
+end 'padLine'
+
+test 'the cheapest vector is asked first, one without repeat before any with it, and the next only while none has shown it'
+	let spec = try specOf("{padLine("big", text: "a-long-text", repeats: 1)}\n{padLine("rep", text: "x", repeats: 2)}\n{padLine("small", text: "b", repeats: 1)}")
+	// The run of the three, then `text`, which the first one asked shows, then `pad`, which only `rep` does.
+	try expectCalls(spec, run: untold(spec), outcome: "holds", calls: "big rep rep small small small big rep")
+end 'the cheapest vector is asked first, one without repeat before any with it, and the next only while none has shown it'
+
+test 'the parts of a spec share the arguments out, each asked about by one part'
+	let line = callLine("a", operation: "echo", args: "\{\"text\": \"t\", \"b\": \"1\", \"c\": \"1\", \"d\": \"1\"\}", expected: "\{\"result\": \"t\"\}")
+	let spec = try specOf(line)
+	var first = Echo.create()
+	var second = Echo.create()
+	try testing.Expect.equal(outcomeOf(spec, run: partRun(spec, index: 1, count: 2), answers: first), expected: "t/s: problems of the connecting file: 1\n    {unreadText("echo", argument: "c")}")
+	// The second part runs no vector of its own, and asks the one there is before it asks again.
+	try testing.Expect.equal(outcomeOf(spec, run: partRun(spec, index: 2, count: 2), answers: second), expected: "t/s: problems of the connecting file: 2\n    {unreadText("echo", argument: "b")}\n    {unreadText("echo", argument: "d")}")
+	try testing.Expect.equal(first.calls.count() as Count, expected: 3)
+	try testing.Expect.equal(second.calls.count() as Count, expected: 4)
+end 'the parts of a spec share the arguments out, each asked about by one part'
+
+test 'a line by argument tells of the argument only in the functions of which it took a vector'
+	let padded = "{callLine("a", operation: "echo", args: "\{\"text\": \"t\", \"pad\": false\}", expected: "\{\"result\": \"t\"\}")}\n{callLine("b", operation: "echo", args: "\{\"text\": \"u\", \"pad\": true\}", expected: "\{\"result\": \"u\"\}")}"
+	let trimmed = callLine("c", operation: "join", args: "\{\"a\": \"a\", \"b\": \"b\", \"pad\": true\}", expected: "\{\"result\": \"ab\"\}")
+	var spec = try specOf("{padded}\n{trimmed}")
+	spec.leaveOut(SpecSet.argument("pad", value: "false"), reason: "r")
+	try testing.Expect.equal(echoed(spec), expected: "t/s: problems of the connecting file: 1\n    {unreadText("join", argument: "pad")}")
+end 'a line by argument tells of the argument only in the functions of which it took a vector'

@@ -1,0 +1,176 @@
+// What a check of a spec tells `maxon test` of itself, and what the run asks of a check. The runner is built without this
+// module, so the option, the variables, the marker and the tags are spelled in both.
+
+// The option by which `maxon test` gives an executable of tests the token of its launch.
+let tokenOption = "descendant-token"
+
+let vectorVariable = "MAXON_TEST_VECTOR"
+
+let partVariable = "MAXON_SPEC_PART"
+
+let partSeparator = "/"
+
+let recordMarker = "@@maxon-test@@"
+
+let fieldSeparator = "\u001f"
+
+enum RecordTag
+	opened = "spec-opened"
+	vector = "spec-vector"
+	counts = "spec-counts"
+	reason = "spec-reason"
+	asked = "spec-asked"
+	refused = "spec-refused"
+end 'RecordTag'
+
+// Where the text of an opened spec came from.
+enum SpecOrigin
+	saved = "saved"
+	text = "text"
+end 'SpecOrigin'
+
+// The function of `SavedSpec` that threw.
+enum SpecEntry
+	open = "open"
+	of = "of"
+	awaiting = "awaiting"
+end 'SpecEntry'
+
+// The count of a check that a reason is of.
+enum ReasonKind
+	leftOut = "left-out"
+	disputed = "disputed"
+	awaiting = "awaiting"
+	data = "data"
+	rewritten = "rewritten"
+end 'ReasonKind'
+
+// Whether `check` returns or throws.
+enum CheckOutcome
+	held = "held"
+	failed = "failed"
+end 'CheckOutcome'
+
+// What a check did with the one vector that the run asks for.
+union AskedOutcome
+	ran
+	leftOut(reason String)
+	absent
+end 'AskedOutcome'
+
+// What a check counts.
+type SpecTally
+	var vectors = 0 as Count
+	var passed = 0 as Count
+	var failed = 0 as Count
+	var data = 0 as Count
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'SpecTally'
+
+// The part `index` of `count`, which checks every `count`th vector from the `index`th on.
+union SpecPart
+	whole
+	part(index Count, count Count)
+	malformed(text String)
+
+	function holds(place Count) returns bool
+		return match self 'part'
+			whole or
+			malformed gives true
+			part(index, count) gives (try place mod count otherwise panic("specs: a part of none")) + 1 == index
+		end 'part'
+	end 'holds'
+
+	function spelling() returns String
+		return match self 'part'
+			whole or
+			malformed gives ""
+			part(index, count) gives "{index}{partSeparator}{count}"
+		end 'part'
+	end 'spelling'
+end 'SpecPart'
+
+// The token in the lines that a reporter keeps.
+let keptToken = "kept"
+
+// Where the records go: nowhere, in a program that no runner gave a token.
+union SpecReporter
+	silent
+	runner(token String)
+	// Holds the lines, for the tests of this module to read.
+	kept(lines StringArray)
+
+	function opened(mutates self, name String, origin SpecOrigin)
+		self.record(RecordTag.opened, fields: [name.clone(), origin.rawValue])
+	end 'opened'
+
+	// A name that a record cannot hold is written as the empty text.
+	function refused(mutates self, name String, entry SpecEntry)
+		var written = ""
+		if not textFault(name).isSome() then written = name.clone()
+		self.record(RecordTag.refused, fields: [written, entry.rawValue])
+	end 'refused'
+
+	// Written before a call of `answer`, with the argument where the check for unread arguments is asking.
+	function vectorBegan(mutates self, name String, id String, argument String)
+		self.record(RecordTag.vector, fields: [name.clone(), id.clone(), argument.clone()])
+	end 'vectorBegan'
+
+	function counts(mutates self, name String, tally SpecTally, part String, outcome CheckOutcome)
+		self.record(RecordTag.counts, fields: [name.clone(), "{tally.vectors}", "{tally.passed}", "{tally.failed}", "{tally.data}", part.clone(), outcome.rawValue])
+	end 'counts'
+
+	function reason(mutates self, name String, kind ReasonKind, count Count, reason String)
+		self.record(RecordTag.reason, fields: [name.clone(), kind.rawValue, "{count}", reason.clone()])
+	end 'reason'
+
+	function asked(mutates self, name String, id String, outcome AskedOutcome)
+		match outcome 'outcome'
+			ran then self.record(RecordTag.asked, fields: [name.clone(), id.clone(), "ran", ""])
+			leftOut(reason) then self.record(RecordTag.asked, fields: [name.clone(), id.clone(), "left-out", reason.clone()])
+			absent then self.record(RecordTag.asked, fields: [name.clone(), id.clone(), "absent", ""])
+		end 'outcome'
+	end 'asked'
+
+	// One write of a whole line, so nothing else written to standard error lands inside it.
+	function record(mutates self, tag RecordTag, fields StringArray)
+		match self 'reporter'
+			silent then return
+			runner(token) then printError(recordLine(tag, token: token, fields: fields))
+			kept(mutates lines) then lines.push(recordLine(tag, token: keptToken, fields: fields))
+		end 'reporter'
+	end 'record'
+end 'SpecReporter'
+
+function recordLine(tag RecordTag, token String, fields StringArray) returns String
+	var line = "{recordMarker}{tag.rawValue}{fieldSeparator}{token}"
+	for field in fields 'fields'
+		line = "{line}{fieldSeparator}{field}"
+	end 'fields'
+	return "{line}{recordMarker}\n"
+end 'recordLine'
+
+function reporterOfLaunch() returns SpecReporter
+	let token = try CommandLine.getOptionValue(tokenOption) otherwise return SpecReporter.silent
+	return SpecReporter.runner(token)
+end 'reporterOfLaunch'
+
+function vectorAsked() returns core.Option with String
+	let id = Process.environmentVariableOrEmpty(vectorVariable)
+	if id.isEmpty() then return core.Option.none
+	return core.Option.some(id)
+end 'vectorAsked'
+
+// `K/N` with 1 <= K <= N; empty is the whole spec.
+function partOf(text String) returns SpecPart
+	if text.isEmpty() then return SpecPart.whole
+	let sides = text.split(partSeparator)
+	if sides.count() != 2 then return SpecPart.malformed(text.clone())
+	let index = try Count.fromString(sides.get(0)) otherwise return SpecPart.malformed(text.clone())
+	let count = try Count.fromString(sides.get(1)) otherwise return SpecPart.malformed(text.clone())
+	if index < 1 or index > count then return SpecPart.malformed(text.clone())
+	return SpecPart.part(index, count: count)
+end 'partOf'

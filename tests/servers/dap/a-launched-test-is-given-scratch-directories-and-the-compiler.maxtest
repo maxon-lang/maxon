@@ -1,0 +1,65 @@
+let ScratchCaseLabel = "a-launched-test-is-given-scratch-directories-and-the-compiler"
+
+let ScratchFixtureName = "testscratch"
+
+let ScratchSelect = "|0|"
+
+// The adapter is itself a process of a test here, so its environment holds what `maxon test` gave this one.
+let StaleValue = "left-in-the-shell"
+
+type ScratchSession implements DapSession
+	let arguments as String
+	export var launch as JsonDoc
+	export var verdict as String
+	export var output as String
+
+	static function create(arguments String) returns ScratchSession
+		return Self{arguments: arguments.clone(), launch: JsonDoc.create(), verdict: "", output: ""}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		self.launch = try client.request(LaunchCommand, argumentsJson: self.arguments)
+		if not dapSuccess(self.launch) then return
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(ConfigurationDoneCommand)
+		self.verdict = dapBodyString(try client.awaitEvent(TestVerdictEvent), key: "verdict")
+		self.output = dapOutputOf(try client.collectOutputUntil(ExitedEvent), category: StdoutCategory)
+		_ = try client.awaitEvent(TerminatedEvent)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'ScratchSession'
+
+// printedAs is the path that the launched test printed on its line `name=`, its separators made `/`.
+function printedAs(output String, name String) returns String throws TestFailure
+	let marker = "{name}="
+	for line in output.split("\n") 'lines'
+		if line.startsWith(marker) then return FilePath.toSlash(line.replace(marker, with: "").trim())
+	end 'lines'
+	try Expect.fail("the launched test printed no `{marker}` line: {output}")
+	panic("Expect.fail returned without throwing")
+end 'printedAs'
+
+function isThere(spelled String) returns bool
+	let path = try FilePath.from(spelled) otherwise panic("the launched test printed '{spelled}', which is no path")
+	return File.exists(path) or Directory.exists(path)
+end 'isThere'
+
+test 'a test launched by test target is given its scratch directories and the compiler, which go at the sessions end'
+	if not (try harness.sessionsRun()) then return
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: ScratchCaseLabel, fixture: ScratchFixtureName)
+	var session = ScratchSession.create(dapTestLaunchArguments(staged, select: ScratchSelect))
+	try dapRunSession(session, completing: "complete", environment: Environment.inheritUpdating([TestScratch.outsideCheckoutVariable: StaleValue, TestScratch.insideProjectVariable: StaleValue, TestCompiler.variable: StaleValue]))
+	try Expect.isTrue(dapSuccess(session.launch), message: "`{LaunchCommand}` refused `test`: {dapDescribed(session.launch)}")
+	try Expect.equal(session.verdict, expected: "passed", message: "the launched test uses `TestScratch` and `TestCompiler` as under `maxon test`; it wrote: {session.output}")
+	let project = FilePath.toSlash(staged.path)
+	let outside = try printedAs(session.output, name: "outside")
+	let inside = try printedAs(session.output, name: "inside")
+	let compiler = try printedAs(session.output, name: "compiler")
+	try Expect.isFalse(outside.startsWith("{project}/"), message: "{outside} is in the project, {project}")
+	try Expect.isTrue(inside.startsWith("{project}/.maxon/test/"), message: "{inside} is not under the project's `.maxon/test/`, {project}")
+	try Expect.isFalse(isThere(outside), message: "{outside} is left after the session")
+	try Expect.isFalse(isThere(inside), message: "{inside} is left after the session")
+	try Expect.isFalse(isThere(compiler), message: "{compiler} is left after the session")
+	harness.discardStagedDir(staged)
+end 'a test launched by test target is given its scratch directories and the compiler, which go at the sessions end'

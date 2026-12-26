@@ -36,7 +36,7 @@ declaration position tells the two apart.
 
 ### Implied `throws TestFailure`
 
-Every `test` implicitly declares `throws TestFailure` (`stdlib/testing/Testing.maxon`). Nobody writes the
+Every `test` implicitly declares `throws TestFailure` (`stdlib/testing/testing/Testing.maxon`). Nobody writes the
 clause, and it cannot be written.
 
 This is what lets an assertion's failure leave the test: an assertion throws `TestFailure`, and a

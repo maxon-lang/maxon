@@ -9,7 +9,7 @@ category: infrastructure
 
 ## Documentation
 
-`Expect` (`stdlib/Testing.maxon`) is the assertion library a `test` body calls. Every matcher is
+`Expect` (`stdlib/testing/testing/Testing.maxon`) is the assertion library a `test` body calls. Every matcher is
 a `static` function that **throws `TestFailure.assertion`** when it does not hold, so a test stops
 at its first bad assertion and the runner sees a thrown error rather than a tally it has to be
 told about.
@@ -255,7 +255,7 @@ FAIL main.maxon:23: Expect.fail
 ```
 
 <!-- test: caller-line-is-the-call-site -->
-The reported location is the **caller's**, never a line inside `stdlib/Testing.maxon`. Two calls
+The reported location is the **caller's**, never a line inside `stdlib/testing/testing/Testing.maxon`. Two calls
 on adjacent lines report different lines, and a call from another file reports that file.
 ```maxon
 // --- file: helper.maxon

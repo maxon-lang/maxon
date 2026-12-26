@@ -1,0 +1,44 @@
+let UnopenedSpecCaseDirName = "cli-test-of-the-whole-project-names-the-saved-specs-no-test-opened"
+
+let UnopenedSpecOfNoTestsCaseDirName = "cli-test-of-a-project-with-no-test-names-its-saved-specs"
+
+let OpeningSpecTests = "test 'reads a saved spec'\n\trecord(\"spec-opened\", fields: [\"canra/read\", \"saved\"])\n\trecord(\"spec-counts\", fields: [\"canra/read\", \"1\", \"1\", \"0\", \"0\", \"\", \"held\"])\nend 'reads a saved spec'\n\ntest 'checks a text of its own'\n\trecord(\"spec-opened\", fields: [\"canra/by-text\", \"text\"])\n\trecord(\"spec-counts\", fields: [\"canra/by-text\", \"1\", \"1\", \"0\", \"0\", \"\", \"held\"])\nend 'checks a text of its own'\n"
+
+let OpeningSpecBlock = "specs.maxtest:\n  ✓ reads a saved spec\n    canra/read: 1 of 1 vector passes\n  ✓ checks a text of its own\n    canra/by-text: 1 of 1 vector passes\n\n 2 pass\n 0 fail\n\n 2 tests across 1 file.\n"
+
+let UnopenedSpecLine = " 3 saved specs no test opened: acme/zeta, canra/by-text, canra/unread\n"
+
+let UnopenedSpecField = "\"files\":1,\"unopenedSpecs\":[\"acme/zeta\",\"canra/by-text\",\"canra/unread\"],\"results\":["
+
+// savedSpecFiles are saved specs of a project, and beside them a directory that holds none under its own name.
+function savedSpecFiles() returns harness.TreeFileArray
+	var files = harness.TreeFileArray.create(0)
+	for path in [".canra/specs/canra/unread/unread.spec.md", ".canra/specs/canra/read/read.spec.md", ".canra/specs/canra/by-text/by-text.spec.md", ".canra/specs/acme/zeta/zeta.spec.md", ".canra/specs/canra/draft/other.spec.md", ".canra/specs/canra/notes.md"] 'paths'
+		files.push(harness.TreeFile.make(path.clone(), content: "A spec.\n"))
+	end 'paths'
+	return files
+end 'savedSpecFiles'
+
+test 'a run of the whole project names the saved specs that no test opened, and a run of a path, a filter or a vector names none'
+	let staged = stagedSpecRecordCase(UnopenedSpecCaseDirName, tests: OpeningSpecTests, beside: savedSpecFiles())
+	let left = treeAfterTestRun(staged.files, root: "")
+	let whole = staged.run(testRunArguments(StringArray.create(0)))
+	harness.expectRun(whole, staged: staged.tree, exitCode: 0, stdout: "{OpeningSpecBlock}{UnopenedSpecLine}", stderr: "", tree: left, what: "`maxon test` of the whole project")
+	let document = staged.run(testRunArguments([JsonFlag]))
+	try Expect.contains(document.stdout, needle: UnopenedSpecField, message: "the document is {document.stdout}{document.stderr}")
+	let narrowed = staged.run(testRunArguments(["."]))
+	harness.expectRun(narrowed, staged: staged.tree, exitCode: 0, stdout: OpeningSpecBlock, stderr: "", tree: left, what: "`maxon test .`")
+	let filtered = staged.run(testRunArguments(["--filter=specs.maxtest"]))
+	harness.expectRun(filtered, staged: staged.tree, exitCode: 0, stdout: OpeningSpecBlock, stderr: "", tree: left, what: "`maxon test --filter=specs.maxtest`")
+	let vectored = staged.run(testRunArguments(["--vector=nowhere-1"]))
+	try Expect.isFalse(vectored.stdout.contains("no test opened"), message: "a run of one vector names saved specs: {vectored.stdout}{vectored.stderr}")
+	try staged.expectTemporaryAreaEmpty("`maxon test` of a project with saved specs")
+	staged.discard()
+end 'a run of the whole project names the saved specs that no test opened, and a run of a path, a filter or a vector names none'
+
+test 'a run of a whole project that declares no test names its saved specs'
+	let staged = harness.CommandCase.stagedIn(UnopenedSpecOfNoTestsCaseDirName, files: savedSpecFiles())
+	let ran = staged.run(testRunArguments(StringArray.create(0)))
+	try staged.expectRun(ran, exitCode: 1, stdout: "no `test` declarations found under .\n 4 saved specs no test opened: acme/zeta, canra/by-text, canra/read, canra/unread\n", stderr: "", what: "`maxon test` of a project with saved specs and no test")
+	staged.discard()
+end 'a run of a whole project that declares no test names its saved specs'

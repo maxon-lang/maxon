@@ -1,0 +1,231 @@
+// A value as text: what a failure shows, what an argument set names, and what tells two values apart.
+
+// The most bytes of a value that a failure shows, and how many of them come before the difference it is shown around.
+let shownBytes = 80
+
+let shownBeforeDifference = 20
+
+let cutMark = "..."
+
+let quoteMarkBytes = 2
+
+// The top two bits of a byte, which in one that continues a UTF-8 character are those of `firstContinuation`.
+let continuationMask = 0xC0
+
+// The bytes of a spec's text that are told apart by name.
+enum SpecByte
+	tab = 0x09
+	newline = 0x0A
+	carriageReturn = 0x0D
+	space = 0x20
+	hyphen = 0x2D
+	dot = 0x2E
+	digitZero = 0x30
+	digitNine = 0x39
+	greaterThan = 0x3E
+	upperA = 0x41
+	upperZ = 0x5A
+	openBracket = 0x5B
+	closeBracket = 0x5D
+	underscore = 0x5F
+	lowerA = 0x61
+	lowerZ = 0x7A
+	openBrace = 0x7B
+	tilde = 0x7E
+	delete = 0x7F
+	// Where UTF-8 continues a character. The control characters past ASCII are written as `highControlLead` and one of
+	// those up to `lastHighControl`.
+	firstContinuation = 0x80
+	lastHighControl = 0x9F
+	highControlLead = 0xC2
+end 'SpecByte'
+
+// The kinds of byte that names and numbers are made of.
+enum ByteKind
+	digit
+	smallLetter
+	capitalLetter
+	other
+end 'ByteKind'
+
+function kindOfByte(byte Byte) returns ByteKind
+	if byte >= SpecByte.digitZero and byte <= SpecByte.digitNine then return ByteKind.digit
+	if byte >= SpecByte.lowerA and byte <= SpecByte.lowerZ then return ByteKind.smallLetter
+	if byte >= SpecByte.upperA and byte <= SpecByte.upperZ then return ByteKind.capitalLetter
+	return ByteKind.other
+end 'kindOfByte'
+
+// The part of text that a failure shows: all of a short one, and else the bytes around the one at `from`, cut between
+// characters.
+function shownAround(text String, from Count) returns String
+	let length = text.byteLength()
+	if length <= shownBytes then return text.clone()
+	var start = (try from - shownBeforeDifference otherwise 0) as Count
+	while start > 0 and isContinuationByte(text.byteAt(start)) 'back'
+		start = start - 1
+	end 'back'
+	var stop = try start + shownBytes otherwise panic("specs: a place past its range")
+	if stop > length then stop = length
+	while stop < length and isContinuationByte(text.byteAt(stop)) 'on'
+		stop = stop + 1
+	end 'on'
+	var shown = text.sliceBytes(start, endPos: stop).clone()
+	if start > 0 then shown = "{cutMark}{shown}"
+	if stop < length then shown = "{shown}{cutMark}"
+	return shown
+end 'shownAround'
+
+function isContinuationByte(byte Byte) returns bool
+	return (byte and continuationMask) == SpecByte.firstContinuation
+end 'isContinuationByte'
+
+// Text that came from a file or an answer, as a message writes it: a JSON escape or the program's own text can hold a
+// character that a terminal obeys, that breaks a line or that turns the direction of the text, and each is written as
+// `\uXXXX`. Past ASCII, those are the characters that `{:q}` escapes, which it is asked for one at a time.
+function printable(text String) returns String
+	var out = ByteArray.create(0)
+	var at = 0 as Count
+	let length = text.byteLength()
+	while at < length 'characters'
+		var stop = at + 1
+		while stop < length and isContinuationByte(text.byteAt(stop)) 'rest'
+			stop = stop + 1
+		end 'rest'
+		writeText(printableCharacter(text.sliceBytes(at, endPos: stop).clone()), out: out)
+		at = stop
+	end 'characters'
+	return String.from(out)
+end 'printable'
+
+function printableCharacter(character String) returns String
+	let lead = character.byteAt(0)
+	if lead < SpecByte.space or lead == SpecByte.delete then return "\\u{lead as Count:04X}"
+	if lead < SpecByte.firstContinuation then return character.clone()
+	let quoted = "{character:q}"
+	if quoted.byteLength() == character.byteLength() + quoteMarkBytes then return character.clone()
+	let closing = try quoted.byteLength() - 1 otherwise panic("specs: a quoted text has its quote marks")
+	return quoted.sliceBytes(1, endPos: closing).clone()
+end 'printableCharacter'
+
+// A value as a failure shows it, whose kind the spelling tells: a text is quoted, bytes are named, and a number, a flag
+// and `null` are bare. A long one is cut off.
+function shownValue(value SpecValue) returns String
+	var out = ByteArray.create(0)
+	writeShown(value, out: out)
+	return shownAround(String.from(out), from: 0)
+end 'shownValue'
+
+// Stops adding once there is more than a failure shows, so a large value costs no more than a small one.
+function writeShown(value SpecValue, mutates out ByteArray)
+	if out.count() > shownBytes then return
+	match value 'kind'
+		absent then writeText("null", out: out)
+		flag(held) then writeText("{held}", out: out)
+		number(text) then writeText(text, out: out)
+		text(held) then writeText("{shownAround(held, from: 0):q}", out: out)
+		bytes(held) then writeText("bytes \"{shownAround(hex.Hex.encode(held), from: 0)}\"", out: out)
+		list(items) then writeShownItems(items, out: out)
+		record(fields) then writeShownFields(fields, out: out)
+	end 'kind'
+end 'writeShown'
+
+function writeShownItems(items SpecValues, mutates out ByteArray)
+	writeText("[", out: out)
+	writeShownEntries(StringArray.create(0), values: items, out: out)
+	writeText("]", out: out)
+end 'writeShownItems'
+
+function writeShownFields(fields SpecFields, mutates out ByteArray)
+	var names = StringArray.create(0)
+	var values = SpecValues.create(0)
+	for field in fields 'each'
+		names.push(field.name.clone())
+		values.push(field.value.clone())
+	end 'each'
+	writeText("\{", out: out)
+	writeShownEntries(names, values: values, out: out)
+	writeText("\}", out: out)
+end 'writeShownFields'
+
+// The items of a list, or the fields of a record, each of which has its name.
+function writeShownEntries(names StringArray, values SpecValues, mutates out ByteArray)
+	var place = 0 as Count
+	var separator = ""
+	for value in values 'each'
+		if out.count() > shownBytes then break
+		writeText(separator, out: out)
+		if place < names.count() then writeText("{names.get(place)}: ", out: out)
+		writeShown(value, out: out)
+		place = try place + 1 otherwise panic("specs: more entries than a count holds")
+		separator = ", "
+	end 'each'
+end 'writeShownEntries'
+
+function writeText(text String, mutates out ByteArray)
+	out.append(text.toByteArray())
+end 'writeText'
+
+// The text that a set of vectors by argument names a value with, or none for a list and a record, which it names none of.
+function argumentText(value SpecValue) returns core.Option with String
+	return match value 'kind'
+		absent gives core.Option.some("null")
+		flag(held) gives core.Option.some("{held}")
+		number(text) gives core.Option.some(text.clone())
+		text(held) gives core.Option.some(held.clone())
+		bytes(held) gives core.Option.some(hex.Hex.encode(held))
+		list gives core.Option.none
+		record gives core.Option.none
+	end 'kind'
+end 'argumentText'
+
+// A text that two values have alike exactly where they are equal, records compared by the names of their fields.
+function identityOf(value SpecValue) returns String
+	var out = ByteArray.create(0)
+	writeIdentity(value, out: out)
+	return String.from(out)
+end 'identityOf'
+
+// Each text is written with its length before it, so no text reads as what follows it.
+function writeIdentity(value SpecValue, mutates out ByteArray)
+	match value 'kind'
+		absent then writeText("n", out: out)
+		flag(held) then writeText("f{held};", out: out)
+		number(text) then writeMeasured("#", text: text, out: out)
+		text(held) then writeMeasured("s", text: held, out: out)
+		bytes(held) then writeMeasured("b", text: hex.Hex.encode(held), out: out)
+		list(items) then writeListIdentity(items, out: out)
+		record(fields) then writeRecordIdentity(fields, out: out)
+	end 'kind'
+end 'writeIdentity'
+
+function writeMeasured(mark String, text String, mutates out ByteArray)
+	writeText("{mark}{text.byteLength()}:", out: out)
+	writeText(text, out: out)
+end 'writeMeasured'
+
+function writeListIdentity(items SpecValues, mutates out ByteArray)
+	writeText("[", out: out)
+	for item in items 'each'
+		writeIdentity(item, out: out)
+	end 'each'
+	writeText("]", out: out)
+end 'writeListIdentity'
+
+function writeRecordIdentity(fields SpecFields, mutates out ByteArray)
+	var entries = StringArray.create(0)
+	for field in fields 'each'
+		var entry = ByteArray.create(0)
+		writeMeasured("k", text: field.name, out: entry)
+		writeIdentity(field.value, out: entry)
+		entries.push(String.from(entry))
+	end 'each'
+	entries.sort()
+	writeText("\{", out: out)
+	for entry in entries 'sorted'
+		writeText(entry, out: out)
+	end 'sorted'
+	writeText("\}", out: out)
+end 'writeRecordIdentity'
+
+function arrayAnchor(anchored array.ArraySearchError)
+end 'arrayAnchor'

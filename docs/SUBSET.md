@@ -5562,7 +5562,7 @@ language only at the start of a declaration and before a quoted name. A test tak
 parser asks for the end of the line after its name), and compiles to a function named `__test_` and its name with every
 character that is no letter, digit or underscore made an underscore: two tests of a module that compile to one name are
 `E3107`. A test is parsed, resolved and checked, and its body is held to Maxon's rule that it handles every error it raises:
-every test implicitly `throws TestFailure`, the library's (`stdlib/testing/Testing.maxon`), as maxon's tests do, so a module that
+every test implicitly `throws TestFailure`, the library's (`stdlib/testing/testing/Testing.maxon`), as maxon's tests do, so a module that
 declares a test depends on the testing module (`resolve.noteTestingDependency`) and reaches it (a module of the program gets the word
 `TestFailure`, `driver.programWords`; a module of the library names it by its scan, `project.LibraryScan`). A call that throws needs no
 `try` in a test body (a closure written in it is an ordinary function), and a bare `try` takes an error of any type: a `TestFailure`
