@@ -19,7 +19,8 @@ let DeadlineText = "deadline"
 export union DeadlineAnswer uses Wanted
 	// The deadline ended the run, as the test says it is to.
 	wanted(answer Wanted)
-	// The deadline ended the run, in another way.
+	// The deadline ended the run, in another way, or the run's own bounds passed as it ended its tree or took the child's status, which a
+	// right library reports of a starved machine.
 	unwanted(reason String)
 	// Something else ended the run, or it failed.
 	noDeadline(reason String)
@@ -79,15 +80,49 @@ end 'fedDeadlineRun'
 // fedDeadlineAnswer is the answer of a run of a child that the test feeds itself.
 export function fedDeadlineAnswer(consumes outcome FedChildOutcome, deadlineMs WaitDeadlineMs, expected FedDeadline) returns DeadlineAnswer with FedChildOutcome
 	let reason = fedFailureText(outcome, deadlineMs: deadlineMs)
-	let found = match outcome 'found'
-		ran(r) gives Option.some(FedDeadline.childRuns) if endingText(r.ending) == DeadlineText else Option.none
-		outputHeld(_, r) gives Option.some(FedDeadline.outputHeld) if endingText(r.ending) == exitText(0) else Option.none
-	end 'found'
-	match found 'answer'
-		some(kind) then return DeadlineAnswer.wanted(outcome) if kind == expected else DeadlineAnswer.unwanted(reason)
-		none then return DeadlineAnswer.noDeadline(reason)
+	let kind = match outcome 'kind'
+		ran(r) gives endingKind(r.ending, expected: expected)
+		outputHeld(_, r) gives AnswerKind.wanted if expected == FedDeadline.outputHeld and endingText(r.ending) == exitText(0) else AnswerKind.noDeadline
+	end 'kind'
+	return match kind 'answer'
+		wanted gives DeadlineAnswer.wanted(outcome)
+		unwanted gives DeadlineAnswer.unwanted(reason)
+		noDeadline gives DeadlineAnswer.noDeadline(reason)
 	end 'answer'
 end 'fedDeadlineAnswer'
+
+// AnswerKind is the case of a DeadlineAnswer.
+enum AnswerKind
+	wanted
+	unwanted
+	noDeadline
+end 'AnswerKind'
+
+// endingKind judges the ending of a run whose output nothing held.
+function endingKind(ending ChildEnd, expected FedDeadline) returns AnswerKind
+	return match ending 'ending'
+		deadline(tree) gives AnswerKind.wanted if treeHasEnded(tree) and expected == FedDeadline.childRuns else AnswerKind.unwanted
+		reapedElsewhere gives AnswerKind.unwanted
+		waitFailed(refusal) gives refusalKind(refusal)
+		ended gives AnswerKind.noDeadline
+	end 'ending'
+end 'endingKind'
+
+function refusalKind(refusal WaitRefusal) returns AnswerKind
+	return match refusal 'refusal'
+		treeNotEnded gives AnswerKind.unwanted
+		ioFailed gives AnswerKind.noDeadline
+	end 'refusal'
+end 'refusalKind'
+
+function treeHasEnded(tree TreeEnd) returns bool
+	return match tree 'tree'
+		ended gives true
+		survived or
+		refused or
+		unconfirmed gives false
+	end 'tree'
+end 'treeHasEnded'
 
 function fedFailureText(outcome FedChildOutcome, deadlineMs WaitDeadlineMs) returns String
 	return match outcome 'outcome'
@@ -131,16 +166,16 @@ export function heldRun(consumes configuration Configuration, childCode ExitCode
 		let reason = failureText(e, deadlineMs: configuration.deadline)
 		return match e 'error'
 			outputHeld(streams, status, stdout, stderr, _) gives DeadlineAnswer.wanted(HeldOutput.of(streams, status: status, stdout: stdout, stderr: stderr)) if statusText(status) == exitText(childCode) else DeadlineAnswer.unwanted(reason)
-			timeout gives DeadlineAnswer.unwanted(reason)
+			timeout or
+			treeNotEnded or
+			statusLost gives DeadlineAnswer.unwanted(reason)
 			executableNotFound or
 			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
 			ioFailed or
-			treeNotEnded or
 			detachRefused or
-			inputTooLarge or
-			statusLost gives DeadlineAnswer.noDeadline(reason)
+			inputTooLarge gives DeadlineAnswer.noDeadline(reason)
 		end 'error'
 	end 'ended'
 	return DeadlineAnswer.noDeadline(ranText(out))
@@ -152,16 +187,16 @@ export function timedOutRun(consumes configuration Configuration) returns Deadli
 		let reason = failureText(e, deadlineMs: configuration.deadline)
 		return match e 'error'
 			timeout(_, stdout, stderr) gives DeadlineAnswer.wanted(TimedOut.of(stdout, stderr: stderr))
-			outputHeld gives DeadlineAnswer.unwanted(reason)
+			treeNotEnded or
+			statusLost gives DeadlineAnswer.unwanted(reason)
 			executableNotFound or
 			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
 			ioFailed or
-			treeNotEnded or
 			detachRefused or
 			inputTooLarge or
-			statusLost gives DeadlineAnswer.noDeadline(reason)
+			outputHeld gives DeadlineAnswer.noDeadline(reason)
 		end 'error'
 	end 'ended'
 	return DeadlineAnswer.noDeadline(ranText(out))

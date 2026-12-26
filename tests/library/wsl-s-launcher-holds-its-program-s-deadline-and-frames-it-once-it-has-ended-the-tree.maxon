@@ -2,19 +2,21 @@
 // at the deadline it asks the program for the dump of its runtime's state, gives it the grace to write it, ends the program's whole
 // tree, a sleeper the program started among them, and writes a frame of the deadline with the token, which
 // `Wsl.leftRunning` takes out as `timedOut`. The case runs on Linux the line that `Wsl.maxonRun` gives `wsl.exe`, with its own path in
-// place of the Windows one, as the launcher's and as the program's; its program starts a sleeper and then sleeps far past the
-// deadline.
+// place of the Windows one, as the launcher's and as the program's; its program starts a sleeper, comes to the test and then sleeps far past
+// the deadline. Attempts give the launcher a deadline that comes after that.
+// with: bounds
+// with: rendezvous
+// with: runs
+// with: attempts
+// deadline-ms: 60000
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // native-only: foreignProgram
 //> timed out true, framed with the token true, frame taken out true, dumped true, sleeper ended true, before the sleep ends true
 
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
-let deadlineMs = 500 as WaitDeadlineMs
-
-let graceMs = 1000 as WaitDeadlineMs
-
-let sleepMs = 30000
+// sleepMs is no less than the runner's deadline, so that it outlasts every attempt.
+let sleepMs = 60000
 
 let endBoundMs = 5000 as WaitDeadlineMs
 
@@ -32,21 +34,36 @@ let deadlineFrame = "@@maxon-spec@@!deadline\t"
 
 let dumpLine = "maxon: SIGQUIT: runtime state"
 
-// program starts a sleeper, prints its identity and sleeps.
-function program(me Executable) returns ExitCode
+// What the launcher's run wrote and how long it took.
+type Launched
+	export let stdout as String
+	export let stderr as String
+	export let elapsedMs as DurationMs
+
+	static function of(stdout String, stderr String, elapsedMs DurationMs) returns Self
+		return Self{stdout: stdout.clone(), stderr: stderr.clone(), elapsedMs: elapsedMs}
+	end 'of'
+end 'Launched'
+
+typealias LaunchedRuns = Attempts with (Launched, MemberMeeting, HeldMember)
+
+// program starts a sleeper, prints its identity, tells the test that listens on port and sleeps.
+function program(me Executable, port String) returns ExitCode
 	var sleeper = try StreamingSubprocess.spawnTraceable(me.clone(), arguments: [sleeperMode], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
 	let held = try sleeper.openProcess() otherwise return 4
 	print("{held.identity()}\n")
 	held.close()
 	sleeper.release()
+	tellTest(port, line: "has printed its sleeper's identity")
 	sleep(sleepMs)
 	return 0
 end 'program'
 
 // launchArguments is what /bin/sh is given to run the line that wsl.exe runs for this program, with its own path in place of the
 // placeholder's.
-function launchArguments(path String) returns StringArray
-	let run = try Wsl.maxonRun(placeholderPath, launcher: placeholderPath, arguments: [programMode], token: endToken, ends: WslLauncherEnds.atExitOrDeadline(deadlineMs, dumpGrace: WaitDeadline.within(graceMs))) otherwise panic("the placeholder has a drive")
+function launchArguments(path String, port String, deadlineMs WaitDeadlineMs) returns StringArray
+	// The program ends once it has written its dump, so the grace is only a bound against a hang.
+	let run = try Wsl.maxonRun(placeholderPath, launcher: placeholderPath, arguments: [programMode.clone(), port.clone()], token: endToken, ends: WslLauncherEnds.atExitOrDeadline(deadlineMs, dumpGrace: WaitDeadline.within(HangBoundMs))) otherwise panic("the placeholder has a drive")
 	let line = try run.arguments.get(3) otherwise panic("wsl.exe's arguments end with the shell's line")
 	return ["-c", line.replace(placeholderWord, with: "'{path}'")]
 end 'launchArguments'
@@ -62,6 +79,23 @@ function endedOrLeft(left ProcessIdentity) returns bool
 	return false
 end 'endedOrLeft'
 
+function launchedRun(path String, port String, deadlineMs WaitDeadlineMs) returns DeadlineAnswer with Launched
+	var config = Configuration.create(Executable.path(pathOf("/bin/sh")), deadline: childRunDeadlineMs)
+	config.arguments = launchArguments(path, port: port, deadlineMs: deadlineMs)
+	let started = Clock.nowMs()
+	let ran = try config.run() otherwise (e) 'failed'
+		return DeadlineAnswer.noDeadline("the launcher's run threw: {e.displayReason()}")
+	end 'failed'
+	let elapsedMs = Clock.elapsedMs(started)
+	if not Wsl.leftRunning(ran.stderr, token: endToken).timedOut then return DeadlineAnswer.noDeadline("the launcher framed no deadline: {shown(ran.stderr)}")
+	return DeadlineAnswer.wanted(Launched.of(ran.stdout, stderr: ran.stderr, elapsedMs: elapsedMs))
+end 'launchedRun'
+
+function begun(path String, deadlineMs WaitDeadlineMs) returns Begun with (Launched, MemberMeeting)
+	let meeting = MemberMeeting.open("the program that has started its sleeper")
+	return Begun.of(async launchedRun(path.clone(), port: meeting.port(), deadlineMs: deadlineMs), place: meeting)
+end 'begun'
+
 function main() returns ExitCode
 	Wsl.serveLaunch()
 	let path = try Process.executablePath() otherwise return 2
@@ -73,17 +107,15 @@ function main() returns ExitCode
 			sleep(sleepMs)
 			return 0
 		end 'sleeper'
-		if mode == programMode then return program(me)
+		if mode == programMode then return program(me, port: try args.get(2) otherwise "")
 		return 9
 	end 'role'
-	var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 6), deadline: childRunDeadlineMs)
-	config.arguments = launchArguments(path.path)
-	let started = Clock.nowMs()
-	let ran = try config.run() otherwise panic("the launcher's run threw")
-	let elapsedMs = Clock.elapsedMs(started)
+	let runPath = path.path.clone()
+	let (ran, member, _) = LaunchedRuns.judged(function(deadlineMs) gives begun(runPath, deadlineMs: deadlineMs))
+	member.letGo()
 	let sleeper = try ProcessIdentity.fromString(ran.stdout.trim()) otherwise panic("the program printed no identity: {ran.stdout}")
 	let found = Wsl.leftRunning(ran.stderr, token: endToken)
 	let framed = ran.stderr.contains("{deadlineFrame}{endToken}\n")
-	print("timed out {found.timedOut}, framed with the token {framed}, frame taken out {not found.stderr.contains(deadlineFrame)}, dumped {found.stderr.contains(dumpLine)}, sleeper ended {endedOrLeft(sleeper)}, before the sleep ends {elapsedMs < sleepMs}\n")
+	print("timed out {found.timedOut}, framed with the token {framed}, frame taken out {not found.stderr.contains(deadlineFrame)}, dumped {found.stderr.contains(dumpLine)}, sleeper ended {endedOrLeft(sleeper)}, before the sleep ends {ran.elapsedMs < sleepMs}\n")
 	return 0
 end 'main'

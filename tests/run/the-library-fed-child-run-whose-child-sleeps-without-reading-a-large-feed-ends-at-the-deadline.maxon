@@ -1,11 +1,18 @@
 // The library's runChildFedAfterLine, fed a line of one mebibyte that its child, this program run again, never reads because it
-// sleeps, ends at its deadline and not when the child's sleep does: the run's end is the deadline, which ends the child's tree.
+// sleeps, ends at its deadline and not when the child's sleep does: the run's end is the deadline, which ends the child's tree. The
+// child comes to the test once it has written its anchor, and attempts give the run a deadline that comes after that. The sleep
+// outlasts every attempt.
+// with: bounds
+// with: rendezvous
+// with: runs
+// with: attempts
+// deadline-ms: 60000
 // native-only: streams
 //> anchor read true, deadline true, after the deadline true, before the child's sleep ends true
 
 let ChildRole = "sleeping-child"
 
-let AnchorLine = "anchor"
+let SleeperAnchor = "anchor"
 
 let FeedChunk = "0123456789abcdef"
 
@@ -13,9 +20,7 @@ let FeedDoublings = 16
 
 let SleepMs = 90000
 
-let DeadlineMs = 1000
-
-let PromptBoundMs = 30000
+typealias SleeperRuns = Attempts with (FedChildOutcome, MemberMeeting, HeldMember)
 
 function largeFeed() returns String
 	var feed = FeedChunk
@@ -34,22 +39,33 @@ function endedAtTheDeadline(ending ChildEnd) returns bool
 	end 'ending'
 end 'endedAtTheDeadline'
 
+function sleepingChild(port String) returns ExitCode
+	print("{SleeperAnchor}\n")
+	tellTest(port, line: "has written its anchor")
+	sleep(SleepMs)
+	return 0
+end 'sleepingChild'
+
+function largeFeedRun(me FilePath, port String, deadlineMs WaitDeadlineMs) returns DeadlineAnswer with FedChildOutcome
+	let outcome = try runChildFedAfterLine(Executable.path(me.clone()), argv: [ChildRole.clone(), port.clone()], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: deadlineMs, anchor: SleeperAnchor, feed: largeFeed()) otherwise (e) 'failed'
+		return DeadlineAnswer.noDeadline(e.displayReason())
+	end 'failed'
+	return fedDeadlineAnswer(outcome, deadlineMs: deadlineMs, expected: FedDeadline.childRuns)
+end 'largeFeedRun'
+
+function begun(me FilePath, deadlineMs WaitDeadlineMs) returns Begun with (FedChildOutcome, MemberMeeting)
+	let meeting = MemberMeeting.open("the sleeping child after its anchor")
+	return Begun.of(async largeFeedRun(me.clone(), port: meeting.port(), deadlineMs: deadlineMs), place: meeting)
+end 'begun'
+
 function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
-	if (try CommandLine.args().get(1) otherwise "") == ChildRole 'asTheChild'
-		print("{AnchorLine}\n")
-		sleep(SleepMs)
-		return 0
-	end 'asTheChild'
-	let outcome = try runChildFedAfterLine(Executable.path(me), argv: [ChildRole], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: DeadlineMs, anchor: AnchorLine, feed: largeFeed()) otherwise (e) 'failed'
-		print("the run threw: {e.displayReason()}\n")
-		return 1
-	end 'failed'
-	let report = match consumes outcome 'outcome'
-		ran(r) gives r
-		outputHeld(streams, _) panic("the output was held: {streams.heldReason()}")
-	end 'outcome'
-	print("anchor read {report.stdout.contains(AnchorLine)}, deadline {endedAtTheDeadline(report.ending)}, after the deadline {report.elapsedMs >= DeadlineMs}, before the child's sleep ends {report.elapsedMs < PromptBoundMs}\n")
+	let args = CommandLine.args()
+	if args.count() > 2 and args.get(1) == ChildRole then return sleepingChild(args.get(2))
+	let (outcome, child, deadlineMs) = SleeperRuns.judged(function(deadlineMs) gives begun(me, deadlineMs: deadlineMs))
+	child.letGo()
+	let report = reportOf(outcome)
+	print("anchor read {report.stdout.contains(SleeperAnchor)}, deadline {endedAtTheDeadline(report.ending)}, after the deadline {report.elapsedMs >= deadlineMs as DurationMs}, before the child's sleep ends {report.elapsedMs < SleepMs}\n")
 	return 0
 end 'main'
 

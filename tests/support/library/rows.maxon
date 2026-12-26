@@ -1,0 +1,60 @@
+// What the tests of the raw subprocess rows (`__Builtins.subprocess*`) share: the blob of tokens that a spawn takes, and the wait
+// that its deadline is to end.
+// with: bounds
+// with: rendezvous
+// with: runs
+// with: attempts
+
+#if not os(Wasi)
+	export typealias Blob = Array with Byte
+
+	export let terminator = 0 as Byte
+
+	// The kinds of a result whose deadline came: the child's tree has ended, the tree has not, and the child's status was lost.
+	let TimedOutKind = 2
+
+	let TreeNotEndedKind = 3
+
+	let ReapedElsewhereKind = 4
+
+	export function appendToken(mutates out Blob, token String)
+		for b in token.bytes() 'each'
+			out.push(b)
+		end 'each'
+		out.push(terminator)
+	end 'appendToken'
+
+	// selfBlob is this program and the arguments that make it a child of a mode, as the rows take them: each text and a NUL.
+	export function selfBlob(mode String) returns Blob
+		var argv = Blob.create(0)
+		let executable = try Process.executablePath() otherwise return argv
+		appendToken(argv, token: executable.path)
+		appendToken(argv, token: "child")
+		appendToken(argv, token: mode)
+		return argv
+	end 'selfBlob'
+
+	// What the result of the wait that its deadline ended says.
+	export type LateResult
+		export let stdout as String
+		export let durationMs as DurationMs
+
+		static function of(stdout String, durationMs DurationMs) returns Self
+			return Self{stdout: stdout.clone(), durationMs: durationMs}
+		end 'of'
+	end 'LateResult'
+
+	export typealias LateRuns = Attempts with (LateResult, MemberMeeting, HeldMember)
+
+	// lateWait waits for a child that goes on, until a deadline that ends it, and releases it.
+	export function lateWait(handle FullRangeInt, deadlineMs WaitDeadlineMs) returns DeadlineAnswer with LateResult
+		let result = __Builtins.subprocessWaitCollect(handle, deadlineMs)
+		let kind = __Builtins.subprocessResultStatusKind(result)
+		let late = LateResult.of(String.init(__Builtins.subprocessResultStdout(result)), durationMs: __Builtins.subprocessResultDurationMs(result))
+		__Builtins.subprocessResultRelease(result)
+		__Builtins.subprocessReleaseHandle(handle)
+		if kind == TimedOutKind then return DeadlineAnswer.wanted(late)
+		let reason = "kind={kind} stdout={late.stdout}"
+		return DeadlineAnswer.unwanted(reason) if kind == TreeNotEndedKind or kind == ReapedElsewhereKind else DeadlineAnswer.noDeadline(reason)
+	end 'lateWait'
+#endif

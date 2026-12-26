@@ -4,8 +4,15 @@
 // Its standard input is none, inherited or bytes that hold a NUL, which reach it whole; its output and error are collected, capped
 // (a limit caps what is kept and never what is read, so a child that writes much more still ends), discarded or, for the output,
 // inherited, where it is this program's own; a deadline ends a child that goes on and keeps what it had written; and a child that
-// ended abnormally says so.
+// ended abnormally says so. The child that a deadline ends comes to the test once it has written, and attempts give its wait a deadline
+// that comes after that.
 // with: library/programs
+// with: library/rows
+// with: bounds
+// with: rendezvous
+// with: runs
+// with: attempts
+// deadline-ms: 60000
 // native-only: foreignProgram
 //> kind=0 code=3 pid=true
 //> stdout=out:one two
@@ -21,10 +28,6 @@
 //> capped: kind=0 code=0 stdout=10 whole=true
 //> deadline: kind=2 stdout=partial timed=true
 //> abnormal=true
-
-typealias Blob = Array with Byte
-
-let terminator = 0 as Byte
 
 let stdinNone = 0
 
@@ -44,31 +47,23 @@ let noFlags = 0
 
 let parentEnvironment = 1
 
-function appendToken(mutates out Blob, token String)
-	for b in token.bytes() 'each'
-		out.push(b)
-	end 'each'
-	out.push(terminator)
-end 'appendToken'
+// How far short of its deadline the duration that a result says may be.
+// SleeperMs is no less than the runner's deadline, so that it outlasts every attempt.
+let SleeperMs = 60000
 
-// selfBlob is this program and the arguments that make it a child of a mode, as the rows take them: each text and a NUL.
-function selfBlob(mode String) returns Blob
-	var argv = Blob.create(0)
-	let executable = try Process.executablePath() otherwise return argv
-	appendToken(argv, token: executable.path)
-	appendToken(argv, token: "child")
-	appendToken(argv, token: mode)
-	return argv
-end 'selfBlob'
+let DurationSlackMs = 100
 
 // spawnSelf starts this program as a child of a mode, and gives its handle, or -1.
 function spawnSelf(mode String, stdinKind Count, input String, stdoutKind Count, stdoutLimit Count, stderrKind Count) returns FullRangeInt
-	let argv = selfBlob(mode)
+	return spawnBlob(selfBlob(mode), tokens: 3, stdinKind: stdinKind, input: input, stdoutKind: stdoutKind, stdoutLimit: stdoutLimit, stderrKind: stderrKind)
+end 'spawnSelf'
+
+function spawnBlob(argv Blob, tokens Count, stdinKind Count, input String, stdoutKind Count, stdoutLimit Count, stderrKind Count) returns FullRangeInt
 	var env = Blob.create(1)
 	env.push(terminator)
 	let empty = ""
-	return __Builtins.subprocessSpawn(programOf(argv).cstr(), argv.managed, 3, empty.cstr(), env.managed, parentEnvironment, stdinKind, input.cstr(), stdoutKind, empty.cstr(), stdoutLimit, stderrKind, empty.cstr(), unlimited, noFlags, input.byteLength())
-end 'spawnSelf'
+	return __Builtins.subprocessSpawn(programOf(argv).cstr(), argv.managed, tokens, empty.cstr(), env.managed, parentEnvironment, stdinKind, input.cstr(), stdoutKind, empty.cstr(), stdoutLimit, stderrKind, empty.cstr(), unlimited, noFlags, input.byteLength())
+end 'spawnBlob'
 
 // describe runs a child to its end and prints how it ended and what it wrote, as one line.
 function describe(label String, mode String, stdinKind Count, input String, stdoutKind Count, stdoutLimit Count, stderrKind Count)
@@ -90,7 +85,7 @@ function describe(label String, mode String, stdinKind Count, input String, stdo
 	__Builtins.subprocessReleaseHandle(handle)
 end 'describe'
 
-function child(mode String) returns ExitCode
+function child(mode String, port String) returns ExitCode
 	if mode == "plain" 'plain'
 		print("out:one two")
 		printError("err:one two")
@@ -128,7 +123,8 @@ function child(mode String) returns ExitCode
 	end 'capped'
 	if mode == "sleeper" 'sleeper'
 		print("partial")
-		sleep(60000)
+		tellTest(port, line: "has written")
+		sleep(SleeperMs)
 		return 0
 	end 'sleeper'
 	return 9
@@ -164,9 +160,23 @@ function abnormal() returns bool
 	#endif
 end 'abnormal'
 
+// deadlineRow waits for a child that goes on, until a deadline that ends it.
+function deadlineRow(port String, deadlineMs WaitDeadlineMs) returns DeadlineAnswer with LateResult
+	var argv = selfBlob("sleeper")
+	appendToken(argv, token: port)
+	let sleeper = spawnBlob(argv, tokens: 4, stdinKind: stdinNone, input: "", stdoutKind: outputCollect, stdoutLimit: unlimited, stderrKind: outputDiscard)
+	if sleeper == -1 then return DeadlineAnswer.noDeadline("spawn failed: {String.init(__Builtins.subprocessLastErrorMessage())}")
+	return lateWait(sleeper, deadlineMs: deadlineMs)
+end 'deadlineRow'
+
+function begun(deadlineMs WaitDeadlineMs) returns Begun with (LateResult, MemberMeeting)
+	let meeting = MemberMeeting.open("the child that goes on, after its write")
+	return Begun.of(async deadlineRow(meeting.port(), deadlineMs: deadlineMs), place: meeting)
+end 'begun'
+
 function main() returns ExitCode
 	let args = CommandLine.args()
-	if args.count() > 1 then return child(try args.get(2) otherwise "")
+	if args.count() > 1 then return child(try args.get(2) otherwise "", port: try args.get(3) otherwise "")
 	let handle = spawnSelf("plain", stdinKind: stdinNone, input: "", stdoutKind: outputCollect, stdoutLimit: unlimited, stderrKind: outputCollect)
 	if handle == -1 'failed'
 		print("spawn failed: {String.init(__Builtins.subprocessLastErrorMessage())}\n")
@@ -187,13 +197,11 @@ function main() returns ExitCode
 	describe("discarded", mode: "plain", stdinKind: stdinNone, input: "", stdoutKind: outputDiscard, stdoutLimit: unlimited, stderrKind: outputDiscard)
 	describe("inherited", mode: "inherited", stdinKind: stdinNone, input: "", stdoutKind: outputInherit, stdoutLimit: unlimited, stderrKind: outputCollect)
 	describe("capped", mode: "capped", stdinKind: stdinNone, input: "", stdoutKind: outputCollect, stdoutLimit: 10, stderrKind: outputDiscard)
-	let sleeper = spawnSelf("sleeper", stdinKind: stdinNone, input: "", stdoutKind: outputCollect, stdoutLimit: unlimited, stderrKind: outputDiscard)
-	let late = __Builtins.subprocessWaitCollect(sleeper, 400)
-	let partial = String.init(__Builtins.subprocessResultStdout(late))
-	let ran = __Builtins.subprocessResultDurationMs(late)
-	print("deadline: kind={__Builtins.subprocessResultStatusKind(late)} stdout={partial} timed={ran >= 300 and ran < 30000}\n")
-	__Builtins.subprocessResultRelease(late)
-	__Builtins.subprocessReleaseHandle(sleeper)
+	let (late, member, deadlineMs) = LateRuns.judged(function(deadlineMs) gives begun(deadlineMs))
+	member.letGo()
+	let ran = late.durationMs
+	let shortestRanMs = try deadlineMs as DurationMs - DurationSlackMs otherwise panic("a deadline shorter than the slack")
+	print("deadline: kind=2 stdout={late.stdout} timed={ran >= shortestRanMs and ran < SleeperMs}\n")
 	print("abnormal={abnormal()}\n")
 	return 0
 end 'main'

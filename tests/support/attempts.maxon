@@ -2,7 +2,9 @@
 // come after them on a slow machine, so the test makes attempts, each with twice the deadline of the one before it, and the number decides
 // nothing: an attempt is judged only where the test itself has seen every process at its place before the deadline could come. A judged
 // attempt is final, right or wrong. One in which the run was too fast for the test to see that says nothing, and what it started is ended
-// before the next. What holds in every attempt fails the test at once: the run answers by its deadline, and no earlier than that.
+// before the next. What holds in every attempt fails the test at once: the run answers by its deadline, and no earlier than that. An
+// attempt may begin while less than HangBoundMs has gone by since the first, so the longest deadline is 16 times the first, and each has
+// HangBoundMs past its deadline to end in. A program that makes attempts states `deadline-ms: 60000`, which is past the end of the last.
 // with: bounds
 // with: rendezvous
 // with: runs
@@ -53,10 +55,9 @@ export type Attempts uses Wanted, Place, Seen where Wanted implements Droppable,
 		let firstBegun = Clock.nowMs()
 		var deadlineMs = FirstDeadlineMs as WaitDeadlineMs
 		var said = "no attempt could be judged"
-		while true 'attempts'
+		while Clock.elapsedMs(firstBegun) < HangBoundMs 'attempts'
 			said = "{said}; deadline {deadlineMs} ms: "
-			if Clock.remainingMs(firstBegun, deadlineMs: HangBoundMs) < deadlineMs as DurationMs then panic("{said}not begun, as it would end past the bound of {HangBoundMs} ms")
-			let guard = async endsAtTheBound(firstBegun, said: said.clone())
+			let guard = async endsHungAttempt(deadlineMs, said: said.clone())
 			// The clock is read before the start, and the library's deadline counts from a point after it, so a right library answers no
 			// earlier than the deadline by this clock. What was seen before then was seen before the run answered, and before the run's end
 			// ended the processes, which looks to the test like an exit of their own.
@@ -74,8 +75,9 @@ export type Attempts uses Wanted, Place, Seen where Wanted implements Droppable,
 				late(seen) then said = "{said}{lateText(seen)}"
 				missing(what) then said = "{said}{what}"
 			end 'sight'
-			deadlineMs = try deadlineMs * 2 otherwise panic("twice a deadline inside the bound is too long")
+			deadlineMs = try deadlineMs * 2 otherwise panic("a deadline of the few attempts that the bound allows has no double")
 		end 'attempts'
+		panic("{said}")
 	end 'judged'
 end 'Attempts'
 
@@ -89,11 +91,13 @@ function answered(consumes running Promise with (DeadlineAnswer with Wanted), co
 	return (answer, answeredMs)
 end 'answered'
 
-// endsAtTheBound ends the test where its attempts have not ended by the bound.
-function endsAtTheBound(firstBegun InstantMs, consumes said String)
-	sleep(Clock.remainingMs(firstBegun, deadlineMs: HangBoundMs) as Milliseconds)
-	if Clock.elapsedMs(firstBegun) >= HangBoundMs then panic("{said}neither its run nor its processes had ended at the bound of {HangBoundMs} ms")
-end 'endsAtTheBound'
+// endsHungAttempt ends the test where the attempt goes on for HangBoundMs past its deadline.
+function endsHungAttempt(deadlineMs WaitDeadlineMs, consumes said String)
+	let begun = Clock.nowMs()
+	let boundMs = try deadlineMs as DurationMs + HangBoundMs otherwise panic("the deadline of an attempt is too long")
+	sleep(boundMs as Milliseconds)
+	if Clock.elapsedMs(begun) >= boundMs then panic("{said}the attempt had not ended {HangBoundMs} ms after its deadline")
+end 'endsHungAttempt'
 
 function sightOf(mutates place Place, begun InstantMs, deadlineMs WaitDeadlineMs) uses Place, Seen returns Sight with Seen where Place implements Meeting with Seen
 	let seen = try place.seen() otherwise (e) 'missed'

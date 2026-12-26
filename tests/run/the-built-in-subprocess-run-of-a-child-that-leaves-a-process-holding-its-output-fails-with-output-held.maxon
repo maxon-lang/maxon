@@ -1,22 +1,25 @@
 // The built-in Subprocess.run, over a child that exits while a process it started holds its output open, waits for that
 // output to end until its deadline, which the holder outlives, and there throws SubprocessError.outputHeld, which the program tells
-// from timeout and ioFailed: it carries no payload, as timeout carries none. A child that leaves no holder is no error. The holder is a
-// process of the child's own tree, so the program ends its descendants before it returns.
+// from timeout and ioFailed: it carries no payload, as timeout carries none. A child that leaves no holder is no error. The child is the
+// system's shell, which starts the holder in the background and then is the child that exits, both this program run again
+// (HolderShell). The holder is a process of the child's own tree, so the program ends its descendants before it returns.
+// with: bounds
+// with: rendezvous
+// with: runs
+// with: holders
+// with: ends
+// with: attempts
 // native-only: foreignProgram
+// deadline-ms: 60000
 //> no holder: ran
 //> holder: held
 //> held at the deadline: true
 
-let HolderLifeSeconds = 120
+let ChildRole = "child"
 
-// RunDeadlineMs is the deadline at which the held run ends: far past the child's exit, and far short of the holder's life.
-let RunDeadlineMs = 3000
+let HolderRole = "holder"
 
 #if os(Windows)
-	function holderArguments() returns StringArray
-		return ["/c".clone(), "start /b ping -n {HolderLifeSeconds} 127.0.0.1 > nul & exit 0".clone()]
-	end 'holderArguments'
-
 	function quietArguments() returns StringArray
 		return ["/c".clone(), "exit 0".clone()]
 	end 'quietArguments'
@@ -25,48 +28,74 @@ let RunDeadlineMs = 3000
 		return Executable.name("cmd.exe")
 	end 'shellExecutable'
 #else
-	function holderArguments() returns StringArray
-		return ["-c".clone(), "sleep {HolderLifeSeconds} & exit 0".clone()]
-	end 'holderArguments'
-
 	function quietArguments() returns StringArray
 		return ["-c".clone(), "exit 0".clone()]
 	end 'quietArguments'
 
 	function shellExecutable() returns Executable
-		return Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
+		return Executable.path(pathOf("/bin/sh"))
 	end 'shellExecutable'
 #endif
 
-// outcomeOf says how a run of the shell with the arguments ended, telling a held output from every other failure.
-function outcomeOf(arguments StringArray) returns String
-	let out = try Subprocess.run(shellExecutable(), arguments: arguments, deadline: RunDeadlineMs) otherwise (e) 'failed'
+// The attempts of the held run, whose answer is how long it took to say that its output was held.
+typealias HeldBuiltinRuns = Attempts with (DurationMs, HolderPlaces, SetHolder)
+
+// heldAnswer runs the shell whose child leaves a holder, telling a held output from every other end.
+function heldAnswer(executable Executable, arguments StringArray, deadlineMs WaitDeadlineMs) returns DeadlineAnswer with DurationMs
+	let begun = Clock.nowMs()
+	let out = try Subprocess.run(executable, arguments: arguments, deadline: deadlineMs) otherwise (e) 'failed'
 		return match e 'error'
-			outputHeld gives "held"
+			outputHeld gives DeadlineAnswer.wanted(Clock.elapsedMs(begun))
+			timeout or
+			treeNotEnded or
+			statusLost gives DeadlineAnswer.unwanted("failed: {e.name}")
 			executableNotFound or
 			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
 			ioFailed or
-			timeout or
-			treeNotEnded or
 			detachRefused or
-			inputTooLarge or
-			statusLost gives "failed: {e.name}"
+			inputTooLarge gives DeadlineAnswer.noDeadline("failed: {e.name}")
 		end 'error'
 	end 'failed'
+	return DeadlineAnswer.noDeadline("ran" if out.succeeded() else "exited with a failure")
+end 'heldAnswer'
+
+function begun(me FilePath, deadlineMs WaitDeadlineMs) returns Begun with (DurationMs, HolderPlaces)
+	var places = HolderPlaces.open(false, childExits: true)
+	let shell = HolderShell.of(me, holderRole: HolderRole, childRole: ChildRole, places: places)
+	return Begun.of(async heldAnswer(shell.executable.clone(), arguments: shell.arguments.clone(), deadlineMs: deadlineMs), place: places)
+end 'begun'
+
+// quietOutcome says how a run of the shell that leaves no holder ended.
+function quietOutcome() returns String
+	let out = try Subprocess.run(shellExecutable(), arguments: quietArguments(), deadline: HangBoundMs) otherwise (e) 'failed'
+		return "failed: {e.name}"
+	end 'failed'
 	return "ran" if out.succeeded() else "exited with a failure"
-end 'outcomeOf'
+end 'quietOutcome'
 
 function main() returns ExitCode
-	print("no holder: {outcomeOf(quietArguments())}\n")
-	let begun = Clock.nowMs()
-	print("holder: {outcomeOf(holderArguments())}\n")
-	let atDeadline = Clock.elapsedMs(begun) >= RunDeadlineMs
+	let me = try Process.executablePath() otherwise return 2
+	let args = CommandLine.args()
+	let mode = (try args.get(1) otherwise "").clone()
+	let port = (try args.get(2) otherwise "").clone()
+	if mode == ChildRole 'child'
+		hasWrittenAll(port)
+		return 0
+	end 'child'
+	if mode == HolderRole 'holder'
+		holdsPipes(port)
+		return 0
+	end 'holder'
+	print("no holder: {quietOutcome()}\n")
+	let (heldMs, holder, deadlineMs) = HeldBuiltinRuns.judged(function(deadlineMs) gives begun(me, deadlineMs: deadlineMs))
+	print("holder: held\n")
+	holder.letGo()
 	_ = try Process.endDescendants() otherwise (unended) 'unended1'
 		panic("the descendants did not end: {unended.text()}")
 	end 'unended1'
-	print("held at the deadline: {atDeadline}\n")
+	print("held at the deadline: {heldMs >= deadlineMs as DurationMs}\n")
 	return 0
 end 'main'
 
