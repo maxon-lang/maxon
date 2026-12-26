@@ -1754,6 +1754,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 08:16:14 | 105bc3e5 | A run's deadline and an end beside it give the run to the first of them | 481464 | 8794 | 8504 | 8433 | 23806628 | 1799.3 | 1890.7 | eric-pc x64-windows | Lint +67.8% since f6d02133 | 4962 | 109228 | 5.2 | 0.7 | 0.4 | 34536 | — | 236173781125 (index 98.018795, 0dee6823) |
 | 2026-12-26 08:35:55 | b98e3baf | macOS resolves a path without opening the file | 481470 | 8836 | 8179 | 8225 | 23807012 | 1785.0 | 1869.0 | eric-pc x64-windows | Lint +68.6% since f6d02133 | 4939 | 109278 | 2.3 | 1.3 | 1.4 | 34704 | — | 236230147704 (index 98.014262, 105bc3e5) |
 | 2026-12-26 08:48:04 | df73a116 | Define the .mxcpu profile format, untrusted reader, and shared CPU report | 481997 | 9015 | 7967 | 8058 | 23811812 | 1797.4 | 1889.3 | eric-pc x64-windows | Lint +67.8% since f6d02133 | 5052 | 109338 | 1.2 | 1.0 | 0.9 | 34572 | — | 236325390899 (index 97.959119, b98e3baf) |
+| 2026-12-26 08:56:46 | 25e54d57 | Read passed blocks in the layout's branch walk, and size a function with one look per instruction | 482024 | 9040 | 8449 | 8052 | 23811300 | 1784.1 | 1869.4 | eric-pc x64-windows | Lint +68.1% since f6d02133 | 4890 | 109338 | 5.4 | 1.4 | 1.4 | 34638 | — | 235004955855 (index 97.404171, df73a116) |
 
 ## Accepted rises
 
@@ -2667,6 +2668,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 08:16:14 | 105bc3e5 | eric-pc x64-windows | 6 | 50129018 | 10957.8 | 14546 | 1120.8 | 1.998 | 2.06 | 1.81 | — | 32992691 | 2.000 |
 | 2026-12-26 08:35:55 | b98e3baf | eric-pc x64-windows | 6 | 50129558 | 10957.8 | 14640 | 1128.4 | 1.998 | 2.25 | 1.84 | — | 32992691 | 2.000 |
 | 2026-12-26 08:48:04 | df73a116 | eric-pc x64-windows | 6 | 50133356 | 10958.0 | 14750 | 1121.7 | 1.998 | 2.53 | 1.85 | — | 32992691 | 2.000 |
+| 2026-12-26 08:56:46 | 25e54d57 | eric-pc x64-windows | 6 | 50134058 | 10958.8 | 15359 | 1120.3 | 1.998 | 2.25 | 1.88 | — | 32992691 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
