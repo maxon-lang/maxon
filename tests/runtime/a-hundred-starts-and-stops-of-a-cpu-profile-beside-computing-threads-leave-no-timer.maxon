@@ -23,12 +23,11 @@
 
 	let testTurnNanos = 1000000 as Count
 
-	// testWaitNanos bounds main's wait and testWorkNanos a computing thread's work, within the runner's deadline.
+	// testWaitNanos bounds main's wait, and how long after the last stop a computing thread may have its timer, within the runner's
+	// deadline.
 	let testWaitNanos = 20000000000 as Count
 
-	let testWorkNanos = 40000000000 as Count
-
-	// The words that all share: whether the last stop has come, and whether a computing thread saw a timer of its own.
+	// The words that all share: when the last stop came, unset before it, and whether a computing thread saw a timer of its own.
 	let testStoppedOffset = 0 as Count
 
 	let testTimedOffset = 8 as Count
@@ -38,13 +37,14 @@
 	// testWorks computes until it runs, after the last stop, on a thread with no timer.
 	function testWorks(g Count) returns Count
 		let words = greenArgument(g, index: 0)
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testWorkNanos)
 		while true 'turns'
 			computeFor(testTurnNanos)
 			let timed = timerOf(__Raw.threadContext()) != 0
 			if timed then __Raw.storeRelease(words, offset: testTimedOffset, value: set)
-			if not timed and __Raw.loadAcquire(words, offset: testStoppedOffset) != unset then return 0
-			if monotonicNanos() > deadline then panic("a computing thread kept its timer past the last stop")
+			let stopped = __Raw.loadAcquire(words, offset: testStoppedOffset)
+			if stopped == unset then continue 'turns'
+			if not timed then return 0
+			if __Raw.wrappingSub(monotonicNanos(), right: stopped) > testWaitNanos then panic("a computing thread kept its timer past the last stop")
 		end 'turns'
 		return 0
 	end 'testWorks'
@@ -67,7 +67,7 @@ function main() returns ExitCode
 			computeFor(testTurnNanos)
 		end 'rounds'
 		ringProfileEnded(profile)
-		__Raw.storeRelease(words, offset: testStoppedOffset, value: set)
+		__Raw.storeRelease(words, offset: testStoppedOffset, value: monotonicNanos())
 		reportIs("the computing threads gave their timers up after the last stop", ok: lotAwaited(workers, count: testWorkers) == testWorkers)
 		reportIs("main has no timer", ok: timerOf(__Raw.threadContext()) == 0)
 		reportIs("the itimer is off", ok: processTimerMicros() == 0)

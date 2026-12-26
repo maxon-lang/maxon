@@ -2,7 +2,8 @@
 // thread reads, and any other thread holds 0: one that computes, one in a call of the program's own that waits, one in a take of the
 // event queue that does not wait, and a new thread on the context of one that ended. A row is a party held in one state: a row of a
 // sleep passes once testSteadyReads reads in a row find the mark, and a row of no sleep where none of that many reads finds it. A
-// green thread that sleeps holds its processor, so a program of one processor runs no row and says what each must say.
+// green thread that sleeps holds its processor, so a program of one processor runs itself again with two and writes what that run
+// writes.
 //> an idle worker in its park: asleep
 //> a green thread waiting for a runtime lock: asleep
 //> the same inside a function on the worker's stack: asleep
@@ -35,9 +36,9 @@ let testNapMicros = 100000 as Count
 // The sleep whose timer keeps a thread in the event queue's wait while its row looks.
 let testPolledNanos = 600000000 as Count
 
-// The record of a row: the party's context, the word that ends it, the word it sleeps on, what it says once it is done, a pipe's
-// two ends and a mark it read.
-let testContextOffset = 0 as Count
+// The record of a row: the party's context, the word that ends it, the word it sleeps on, what it says once it is done and a mark it
+// read. The reader of runtime/systempipes, a row's party too, keeps its context in the same place.
+let testContextOffset = pipeReaderContextOffset
 
 let testStopOffset = 8 as Count
 
@@ -45,16 +46,17 @@ let testWordOffset = 16 as Count
 
 let testDoneOffset = 24 as Count
 
-let testPipeOffset = 32 as Count
+let testMarkOffset = 32 as Count
 
-let testMarkOffset = 40 as Count
+let testRowBytes = 40 as Count
 
-let testRowBytes = 48 as Count
+// The processors that the rows need, and the argument of the run that has them.
+let testProcessors = 2 as Count
 
-// Where a pipe's two ends stand in the word that the system writes them in.
-let testReadEndMask = 0xFFFFFFFF as Count
+let testAgainVerb = "again"
 
-let testWriteEndShift = 32 as Count
+// How long that run may take.
+let testAgainMillis = 8000 as Count
 
 let testBusyNanos = 5000000 as Count
 
@@ -63,10 +65,10 @@ let testBusyGreens = 4 as Count
 function main() returns ExitCode
 	sleepMs(0)
 	let scheduler = schedulerOfThread()
-	if procCount(scheduler) < 2 'one'
-		testSayAll()
+	if procCount(scheduler) < testProcessors 'few'
+		testRunAgain()
 		return 0
-	end 'one'
+	end 'few'
 	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
 	testIdleWorkers(scheduler)
 	testLockSleep("a green thread waiting for a runtime lock", code: __Raw.codeAddress("testLocker"))
@@ -85,22 +87,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function testSayAll()
-	testSay("an idle worker in its park", asleep: true)
-	testSay("a green thread waiting for a runtime lock", asleep: true)
-	testSay("the same inside a function on the worker's stack", asleep: true)
-	testSay("a green thread in a timed sleep on a note", asleep: true)
-	testSay("a green thread in sleepMicros", asleep: true)
-	testSay("the same inside a function on the worker's stack", asleep: true)
-	testSay("the thread that waits in the event queue", asleep: true)
-	testSay("the monitor on its timer", asleep: true)
-	testSay("the monitor in its deep rest", asleep: true)
-	testSay("a green thread that takes events without a wait", asleep: false)
-	testSay("a green thread in a read of an empty pipe", asleep: false)
-	testSay("a green thread that computes", asleep: false)
-	testSay("a new thread on the context of one that ended", asleep: false)
-	testSay("main's thread as the drain waits", asleep: true)
-end 'testSayAll'
+// testRunAgain runs this program with testProcessors, and writes what that run writes.
+function testRunAgain()
+	if ownArgument(1) == testAgainVerb then panic("the run that asked for {testProcessors} processors has fewer")
+	if not osSetEnvironmentVariable("MAXON_MAX_PROCS", value: "{testProcessors}") then panic("the number of processors was not set")
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: testAgainVerb)
+	write(standardOutputStream, text: runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: testAgainMillis))
+end 'testRunAgain'
 
 function testSay(row String, asleep bool)
 	let state = "asleep" if asleep else "awake"
@@ -348,31 +343,16 @@ function testNoWaitTake()
 	testSay("a green thread that takes events without a wait", asleep: marked)
 end 'testNoWaitTake'
 
-function testPipeReader(g Count) returns Count
-	let row = greenArgument(g, index: 0)
-	let ends = __Raw.loadWord(row, offset: testPipeOffset)
-	testSaid(row)
-	enterBlocking()
-	let got = __Raw.callImport3("read", arg1: ends and testReadEndMask, arg2: __Raw.wrappingAdd(row, right: testWordOffset), arg3: 1)
-	exitBlocking()
-	if got != 1 then panic("the read of the pipe gave {got}")
-	__Raw.storeRelease(row, offset: testDoneOffset, value: set)
-	return 0
-end 'testPipeReader'
-
 function testPipeRead()
-	let row = keep(testRowBytes)
-	if __Raw.callImport1("pipe", arg1: __Raw.wrappingAdd(row, right: testPipeOffset)) != 0 then panic("no pipe was made")
-	let ends = __Raw.loadWord(row, offset: testPipeOffset)
-	let g = testStarted(__Raw.codeAddress("testPipeReader"), row: row)
-	let context = testParty(row)
+	let reader = pipeReaderMade()
+	let g = testStarted(__Raw.codeAddress("pipeReaderMain"), row: reader)
+	let context = testParty(reader)
 	testSpin(testBusyNanos)
 	let marked = testMarked(context)
-	if __Raw.loadAcquire(row, offset: testDoneOffset) != unset then panic("the read of an empty pipe ended")
-	if sysWrite(ends shr testWriteEndShift, data: __Raw.wrappingAdd(row, right: testPipeOffset), length: 1) != 1 then panic("the pipe was not written")
+	if __Raw.loadAcquire(reader, offset: pipeReaderDoneOffset) != unset then panic("the read of an empty pipe ended")
+	pipeReaderFed(reader)
 	_ = greenAwait(g)
-	closeFd(ends and testReadEndMask)
-	closeFd(ends shr testWriteEndShift)
+	pipeReaderClosed(reader)
 	testSay("a green thread in a read of an empty pipe", asleep: marked)
 end 'testPipeRead'
 
@@ -451,6 +431,9 @@ function testDrain()
 end 'testDrain'
 
 // The mark is macOS's.
+// with: runtime/members
 // with: runtime/rounds
+// with: runtime/runs
+// with: runtime/systempipes
 // with: runtime/threads
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi

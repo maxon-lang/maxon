@@ -1,7 +1,7 @@
 // The stop of a CPU profile on macOS does not wait for a ticker that is about to signal a thread. The next profile starts meanwhile and
 // gives the thread its mark, and the old profile's last signal, which comes after, is no sample of the new one, whose own ticker starts once the
-// old one is gone. A program of one processor has none left for the test beside the start that waits, and
-// says what each row must say.
+// old one is gone. The start that waits for the old ticker keeps its processor, which may be the program's only one, so a thread of the test's
+// own, which needs none, lets the ticker go.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/lots
@@ -25,30 +25,20 @@ let testContextOffset = 0 as Count
 
 let testEndOffset = 8 as Count
 
-let testWordsBytes = 16 as Count
+let testMetOffset = 16 as Count
+
+let testWordsBytes = 24 as Count
 
 let testLooksNanos = 8000000000 as Count
 
 function main() returns ExitCode
 	#if os(macOS)
-		if procCount(schedulerOfThread()) < 3 'few'
-			testSay(true, met: true, starts: true, samples: 0, ends: true)
-			return 0
-		end 'few'
 		testStopped()
 	#endif
 	return 0
 end 'main'
 
 #if os(macOS)
-	function testSay(stopped bool, met bool, starts bool, samples Count, ends bool)
-		reportIs("the profile has stopped while its ticker is held", ok: stopped)
-		reportIs("the thread has the mark of the next one meanwhile", ok: met)
-		reportIs("the next profile starts once the ticker is let go", ok: starts)
-		print("the samples of the next one: {samples}\n")
-		reportIs("the last ticker ends", ok: ends)
-	end 'testSay'
-
 	function testStopped()
 		let scheduler = schedulerOfThread()
 		let words = keep(testWordsBytes)
@@ -62,20 +52,35 @@ end 'main'
 		var length as Count
 		_ = cpuProfileEnded(testFirst, length: length)
 		let stopped = testHeld(scheduler, bits: testTickHeld)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testReleases"), argument: words)
 		let starter = lotStarted(__Raw.codeAddress("testStartsNext"), argument: 0, count: 1)
-		let met = lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(thread, right: contextProfileMarkOffset), was: openToProfiles), withinNanos: testLooksNanos) and testHeld(scheduler, bits: testTickHeld)
-		testHoldsChange(scheduler, clear: testHoldTick or testTickHeld, add: 0)
 		let starts = lotAwaited(starter, count: 1) == 1
+		let met = __Raw.loadAcquire(words, offset: testMetOffset) == set
 		__Raw.storeRelease(words, offset: testEndOffset, value: set)
 		_ = lotAwaited(worker, count: 1)
 		let ticker = __Raw.loadWord(cpuProfileMade(scheduler), offset: cpuProfileTickerOffset)
 		var nextLength as Count
 		let file = cpuProfileEnded(testSecond, length: nextLength)
 		let samples = recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: nextLength), tag: mxcpuRecSample)
-		testSay(stopped, met: met, starts: starts, samples: samples, ends: lookUntil(UnsignalledState.goneFromContext(ticker, number: threadNumber(ticker)), withinNanos: testLooksNanos))
+		reportIs("the profile has stopped while its ticker is held", ok: stopped)
+		reportIs("the thread has the mark of the next one meanwhile", ok: met)
+		reportIs("the next profile starts once the ticker is let go", ok: starts)
+		print("the samples of the next one: {samples}\n")
+		reportIs("the last ticker ends", ok: lookUntil(UnsignalledState.goneFromContext(ticker, number: threadNumber(ticker)), withinNanos: testLooksNanos))
 		fileRemoved(testFirst)
 		fileRemoved(testSecond)
 	end 'testStopped'
+
+	// testReleases waits for the next start to give the thread its mark, says whether the ticker was still held then, and lets it go.
+	function testReleases(context Count)
+		let words = testThreadArgument(context)
+		let scheduler = schedulerOf(context)
+		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		let marked = lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(thread, right: contextProfileMarkOffset), was: openToProfiles), withinNanos: testLooksNanos)
+		if marked and testHeld(scheduler, bits: testTickHeld) then __Raw.storeRelease(words, offset: testMetOffset, value: set)
+		testHoldsChange(scheduler, clear: testHoldTick or testTickHeld, add: 0)
+		endTestThread(context)
+	end 'testReleases'
 
 	// testStartsNext starts the second profile, which has no tick.
 	function testStartsNext(g Count) returns Count

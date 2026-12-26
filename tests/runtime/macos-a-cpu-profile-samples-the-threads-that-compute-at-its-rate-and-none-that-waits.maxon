@@ -7,6 +7,7 @@
 // with: runtime/looks
 // with: runtime/lots
 // with: runtime/signals
+// with: runtime/systempipes
 // with: runtime/threads
 // with: runtime/watches
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
@@ -22,19 +23,12 @@ let testRate = 500 as Count
 // The processor time that main's thread has while it computes.
 let testNanos = 400000000 as Count
 
-// The words that a waiting green thread shares with main: its thread's context, the note that it sleeps on, and the pipe that it reads.
+// The words that the sleeping green thread shares with main: its thread's context and the note that it sleeps on.
 let testContextOffset = 0 as Count
 
 let testNoteOffset = 8 as Count
 
-let testPipeOffset = 16 as Count
-
-let testWordsBytes = 24 as Count
-
-// Where the two ends of a pipe stand in the word that the system writes them in.
-let testReadEndMask = 0xFFFFFFFF as Count
-
-let testWriteEndShift = 32 as Count
+let testWordsBytes = 16 as Count
 
 let testWaitsNanos = 8000000000 as Count
 
@@ -52,14 +46,13 @@ end 'main'
 		sourcedCpuProfileBegun(testPath, rate: testRate)
 		// No tick until both wait, so that neither is sampled on its way.
 		testHoldsChange(scheduler, clear: 0, add: testHoldNoProfileSource)
-		let sleeps = testWords()
-		let reads = testWords()
-		if __Raw.callImport1("pipe", arg1: __Raw.wrappingAdd(reads, right: testPipeOffset)) != 0 then panic("no pipe was made")
-		let ends = __Raw.loadWord(reads, offset: testPipeOffset)
+		let sleeps = keep(testWordsBytes)
+		fillWords(sleeps, bytes: testWordsBytes, word: 0)
+		let reads = pipeReaderMade()
 		let sleeper = lotStarted(__Raw.codeAddress("testSleeps"), argument: sleeps, count: 1)
-		let reader = lotStarted(__Raw.codeAddress("testReads"), argument: reads, count: 1)
-		testAwaitWaiting(sleeps)
-		testAwaitWaiting(reads)
+		let reader = lotStarted(__Raw.codeAddress("pipeReaderMain"), argument: reads, count: 1)
+		_ = awaitWaitingThread(__Raw.wrappingAdd(sleeps, right: testContextOffset), withinNanos: testWaitsNanos)
+		_ = awaitWaitingThread(__Raw.wrappingAdd(reads, right: pipeReaderContextOffset), withinNanos: testWaitsNanos)
 		testHoldsChange(scheduler, clear: testHoldNoProfileSource, add: 0)
 		// The processor time is that of the one thread that main stays on.
 		_ = schedPin()
@@ -69,14 +62,15 @@ end 'main'
 		_ = schedUnpin()
 		testHoldsChange(scheduler, clear: 0, add: testHoldNoProfileSource)
 		notewakeup(sleeps, offset: testNoteOffset)
-		if sysWrite(ends shr testWriteEndShift, data: __Raw.wrappingAdd(reads, right: testPipeOffset), length: 1) != 1 then panic("the pipe was not written")
+		pipeReaderFed(reads)
 		_ = lotAwaited(sleeper, count: 1)
 		_ = lotAwaited(reader, count: 1)
+		pipeReaderClosed(reads)
 		var length as Count
 		let file = cpuProfileEnded(testPath, length: length)
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
 		let past = __Raw.wrappingAdd(file, right: length)
-		let beside = [__Raw.codeAddress("testComputes"), __Raw.codeAddress("testSleeps"), __Raw.codeAddress("testReads")]
+		let beside = [__Raw.codeAddress("testComputes"), __Raw.codeAddress("testSleeps"), __Raw.codeAddress("pipeReaderMain")]
 		let samples = samplesThrough(first, past: past, code: __Raw.codeAddress("testComputes"), beside: beside)
 		// The tick that is under way as the time begins, and the one as it ends.
 		let period = nanosPerSecond / testRate
@@ -84,7 +78,7 @@ end 'main'
 		let most = samples <= ticks
 		let least = samples >= testNanos / period / 2
 		let sleeping = samplesThrough(first, past: past, code: __Raw.codeAddress("testSleeps"), beside: beside)
-		let reading = samplesThrough(first, past: past, code: __Raw.codeAddress("testReads"), beside: beside)
+		let reading = samplesThrough(first, past: past, code: __Raw.codeAddress("pipeReaderMain"), beside: beside)
 		reportIs("main's samples are no more than the ticks", ok: most)
 		reportIs("they are half of the ticks of its processor time at least", ok: least)
 		print("the samples of the thread that sleeps: {sleeping}\n")
@@ -95,18 +89,6 @@ end 'main'
 		end 'missed'
 		fileRemoved(testPath)
 	end 'testProfiled'
-
-	function testWords() returns Count
-		let words = keep(testWordsBytes)
-		fillWords(words, bytes: testWordsBytes, word: 0)
-		return words
-	end 'testWords'
-
-	// testAwaitWaiting waits until the system says that the thread of a green thread that has said its context waits.
-	function testAwaitWaiting(words Count)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: testWaitsNanos) then panic("the green thread never ran")
-		if not lookUntil(UnsignalledState.threadWaits(__Raw.loadAcquire(words, offset: testContextOffset)), withinNanos: testWaitsNanos) then panic("the thread never waited")
-	end 'testAwaitWaiting'
 
 	function testComputes(until Count)
 		while threadCpuTime() < until 'computes'
@@ -122,15 +104,4 @@ end 'main'
 		exitBlocking()
 		return 0
 	end 'testSleeps'
-
-	function testReads(g Count) returns Count
-		let words = greenArgument(g, index: 0)
-		let ends = __Raw.loadWord(words, offset: testPipeOffset)
-		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
-		enterBlocking()
-		let got = __Raw.callImport3("read", arg1: ends and testReadEndMask, arg2: __Raw.wrappingAdd(words, right: testNoteOffset), arg3: 1)
-		exitBlocking()
-		if got != 1 then panic("the read of the pipe gave {got}")
-		return 0
-	end 'testReads'
 #endif

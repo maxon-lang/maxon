@@ -5,6 +5,7 @@
 // with: runtime/members
 // with: runtime/looks
 // with: runtime/denials
+// with: runtime/systempipes
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // model-gap: files
 //> the child's status is left to its wait: true
@@ -13,10 +14,10 @@ let childStatus = 7 as Count
 
 function main() returns ExitCode
 	let pin = schedPinToken()
-	var ends = 0 as Count
-	if failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressOf(ends), arg2: linuxOpenCloseOnExec)) then panic("the system refused a pipe")
-	let reads = ends and lowHalfMask
-	let writes = ends shr 32
+	let ends = keep(pipeFdsBytes)
+	systemPipeMade(ends)
+	let reads = pipeFd(ends, writeEnd: false)
+	let writes = pipeFd(ends, writeEnd: true)
 	var room = 0 as Count
 	let child = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
 	if failed(child) then panic("the system refused a child: {errnoOf(child)}")
@@ -36,8 +37,7 @@ function main() returns ExitCode
 	var status = 0 as Count
 	let waited = waitChild(child, status: __Raw.addressOf(status), options: waitNoHang)
 	print("the child's status is left to its wait: {waited == ChildAnswer.ended and status == childStatus * 256}\n")
-	closeFd(reads)
-	closeFd(writes)
+	systemPipeClosed(ends)
 	schedUnpinToken(pin)
 	return 0
 end 'main'

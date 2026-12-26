@@ -1,0 +1,66 @@
+// Pipes of the system's own, whose ends wait, for a test whose thread waits on one in a call of the program's own, and the green thread
+// that waits in a read of one. A pipe is the pipeFdsBytes that the system writes its two ends in, which pipeFd names.
+
+#if os(Linux) or os(macOS)
+	// systemPipeMade makes at pair a pipe.
+	export function systemPipeMade(pair Count)
+		#if os(Linux)
+			if failed(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec)) then panic("the system refused a pipe")
+		#endif
+		#if os(macOS)
+			if intResult(__Raw.callImport1("pipe", arg1: pair)) != 0 then panic("the system refused a pipe")
+		#endif
+	end 'systemPipeMade'
+
+	// pipeByteWritten writes a byte, whatever it holds, into a pipe.
+	export function pipeByteWritten(pair Count)
+		if sysWrite(pipeFd(pair, writeEnd: true), data: pair, length: 1) != 1 then panic("the pipe was not written")
+	end 'pipeByteWritten'
+
+	export function systemPipeClosed(pair Count)
+		closeFd(pipeFd(pair, writeEnd: false))
+		closeFd(pipeFd(pair, writeEnd: true))
+	end 'systemPipeClosed'
+#endif
+
+#if os(macOS)
+	// The words of a green thread that reads a byte of a pipe of its own: its thread's context, which it says before it reads, the
+	// pipe, where the byte goes, and whether the read is over.
+	export let pipeReaderContextOffset = 0 as Count
+
+	let pipeReaderPipeOffset = 8 as Count
+
+	let pipeReaderByteOffset = 16 as Count
+
+	export let pipeReaderDoneOffset = 24 as Count
+
+	let pipeReaderBytes = 32 as Count
+
+	export function pipeReaderMade() returns Count
+		let words = keep(pipeReaderBytes)
+		fillWords(words, bytes: pipeReaderBytes, word: 0)
+		systemPipeMade(__Raw.wrappingAdd(words, right: pipeReaderPipeOffset))
+		return words
+	end 'pipeReaderMade'
+
+	// pipeReaderMain is the code of the green thread whose argument pipeReaderMade made. Its read lasts until pipeReaderFed.
+	export function pipeReaderMain(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		let reader = pipeFd(__Raw.wrappingAdd(words, right: pipeReaderPipeOffset), writeEnd: false)
+		__Raw.storeRelease(words, offset: pipeReaderContextOffset, value: __Raw.threadContext())
+		enterBlocking()
+		let got = __Raw.callImport3("read", arg1: reader, arg2: __Raw.wrappingAdd(words, right: pipeReaderByteOffset), arg3: 1)
+		exitBlocking()
+		if got != 1 then panic("the read of the pipe gave {got}")
+		__Raw.storeRelease(words, offset: pipeReaderDoneOffset, value: set)
+		return 0
+	end 'pipeReaderMain'
+
+	export function pipeReaderFed(words Count)
+		pipeByteWritten(__Raw.wrappingAdd(words, right: pipeReaderPipeOffset))
+	end 'pipeReaderFed'
+
+	export function pipeReaderClosed(words Count)
+		systemPipeClosed(__Raw.wrappingAdd(words, right: pipeReaderPipeOffset))
+	end 'pipeReaderClosed'
+#endif

@@ -4,6 +4,7 @@
 // since the kernel places the next mapping right below, and the page heap's reserve that lands there is no access's
 // either; on macOS the guard is mapped (msync refuses a page no mapping covers), as the mapping below is the main thread's
 // stack, which is readable.
+// with: runtime/systempipes
 // model-gap: files
 // unsupported-targets: x64-windows, wasm32-wasi
 //> the signal stack has a guard page below it
@@ -16,16 +17,22 @@ function main() returns ExitCode
 	if low == 0 then panic("the thread has no signal stack")
 	let guard = __Raw.wrappingSub(low, right: systemPageBytes())
 	if not guardMapped(guard, low: low) then panic("the page below the signal stack is not the stack's guard")
-	let ends = alloc(2 * wordBytes)
-	makePipe(ends)
-	let writer = __Raw.loadWord(ends, offset: wordBytes)
+	let writer = pipeWriter()
 	let fromGuard = writeByte(writer, from: guard)
 	if not failed(fromGuard) or errnoOf(fromGuard) != efault then panic("the page below the signal stack is readable")
 	if writeByte(writer, from: low) != probeBytes then panic("the signal stack's lowest byte is not readable")
-	free(ends)
 	print("the signal stack has a guard page below it\n")
 	return 0
 end 'main'
+
+#if os(Linux) or os(macOS)
+	// pipeWriter makes a pipe and is its write end; the read end stays open, so that a write into the pipe is read by the kernel.
+	function pipeWriter() returns Count
+		let pair = keep(pipeFdsBytes)
+		systemPipeMade(pair)
+		return pipeFd(pair, writeEnd: true)
+	end 'pipeWriter'
+#endif
 
 #if os(Linux)
 	// The bytes of a line of /proc/self/maps that the test reads: the dash between a mapping's start and end, a permission
@@ -105,10 +112,6 @@ end 'main'
 		return past
 	end 'lineStop'
 
-	function makePipe(ends Count)
-		if pipeCreated(ends, flags: 0) != 0 then panic("pipe2 refused")
-	end 'makePipe'
-
 	function writeByte(fd Count, from Count) returns Count
 		return __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: from, arg3: probeBytes)
 	end 'writeByte'
@@ -132,13 +135,6 @@ end 'main'
 		return not failed(checkedInt(__Raw.callImport3("msync", arg1: guard, arg2: macosPageBytes, arg3: macosMsAsync)))
 	end 'guardMapped'
 
-	function makePipe(ends Count)
-		var pair = 0 as Count
-		if failed(checkedInt(__Raw.callImport1("pipe", arg1: __Raw.addressOf(pair)))) then panic("pipe refused")
-		__Raw.storeWord(ends, offset: 0, value: pair and lowHalfMask)
-		__Raw.storeWord(ends, offset: wordBytes, value: pair shr 32)
-	end 'makePipe'
-
 	function writeByte(fd Count, from Count) returns Count
 		return checked(__Raw.callImport3("write", arg1: fd, arg2: from, arg3: probeBytes))
 	end 'writeByte'
@@ -157,9 +153,9 @@ end 'main'
 		panic("not on Windows")
 	end 'guardMapped'
 
-	function makePipe(ends Count)
+	function pipeWriter() returns Count
 		panic("not on Windows")
-	end 'makePipe'
+	end 'pipeWriter'
 
 	function writeByte(fd Count, from Count) returns Count
 		panic("not on Windows")
