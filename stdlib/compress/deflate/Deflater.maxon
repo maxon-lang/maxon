@@ -1,443 +1,77 @@
 /// DEFLATE compression (RFC 1951). The same content gives the same bytes on every host, however it is split into writes.
 /// @category Compression
 
-/// How hard a compressor looks for repeats: `quick` takes the first good one, `normal` also looks at the next byte before
-/// it takes one, and `smallest` does that through far more of what came before.
+/// How hard a compressor looks for repeats: `quick` takes the first it finds and passes over bytes the faster the longer
+/// nothing repeats, `normal` takes the longest of a few recent ones, at a place and just after it, and `smallest` looks for
+/// the longest among hundreds of earlier places and takes one once the next byte has none longer.
 public enum DeflateEffort
 	quick
 	normal
 	smallest
 end 'DeflateEffort'
 
-// A position in the content, counted from a start past the window, so that the 0 of a table's unused slot is out of reach.
-typealias StreamPosition = bits(64)
-
-// The newest position with each hash, or for each position of the window the newest before it with its hash.
-typealias PositionTable = FixedArray with 32768 StreamPosition
-
-typealias TableSlot = int(0 to 32767) implements ElementIndex
-
-typealias WindowIndex = int(0 to 131072) implements Count
-
-typealias MatchBound = int(0 to 258) implements Count
-
-typealias EndOffset = int(0 to 255) implements Count
-
-typealias ChainDepth = int(0 to 4096) implements Count
-
-type MatchSettings
-	// Whether the first match found is taken, without a look at the next byte.
-	let greedy as bool
-	// A match this long cuts the search for a better one at the next byte to a quarter.
-	let good as MatchBound
-	// The greedy parse records the positions inside a match no longer than this; the lazy one looks no further past a match
-	// this long.
-	let lazy as MatchBound
-	// A match this long ends the search.
-	let nice as MatchBound
-	let chain as ChainDepth
-	// The furthest a match of the shortest length may be: further back it takes more bits than the bytes themselves.
-	let shortestReach as Word64
-	// The first bytes of a word, which the chains are hashed by.
-	let hashedBytes as Word64
-	// Whether the newest position with each hash of the shortest match is looked at where the chain has nothing.
-	let looksNear as bool
-
-	static function of(effort DeflateEffort) returns Self
-		return match effort 'effort'
-			quick gives Self{greedy: true, good: 4, lazy: 6, nice: 32, chain: 4, shortestReach: 8192, hashedBytes: fourBytes, looksNear: false}
-			normal gives Self{greedy: false, good: 8, lazy: 16, nice: 32, chain: 4, shortestReach: 4096, hashedBytes: fiveBytes, looksNear: true}
-			smallest gives Self{greedy: false, good: 32, lazy: 258, nice: 258, chain: 256, shortestReach: 4096, hashedBytes: fourBytes, looksNear: false}
-		end 'effort'
-	end 'of'
-end 'MatchSettings'
-
-let hashMultiplier = 0x9E3779B97F4A7C15 as Word64
-
-// Leaves a 15-bit hash of a product's top bits.
-let hashShift = 49
-
-let tableSlotBits = 0x7FFF as Word64
-
-let chainSlotBits = 0x7FFF as StreamPosition
-
-let fourBytes = 0xFFFFFFFF as Word64
-
-let fiveBytes = 0xFFFFFFFFFF as Word64
-
-// The most bytes a hash takes, which lie in the content for a position to be recorded.
-let longestHashedBytes = 5
-
-// One short of the window: the chain slot of a position a whole window back is the current one's.
-let longestDistance = 32767
-
-// Past every position a byte of the window has, by the window and one more, so that 0 in a table is out of reach.
-let firstPosition = 32769 as StreamPosition
-
-// The shortest match looked for.
-let shortestMatch = 4
-
-// A block with literals of fewer values than this takes no match of the shortest length.
-let fewLiteralValues = 32
-
-let belowShortestMatch = 3 as MatchBound
-
-// The content that must lie past a position before it is decided, so that no write's end changes what is found there.
-let neededLookahead = 262
-
-// The history and the content after it.
-let windowCapacity = (32768 + 65536) as WindowIndex
-
-// The longest match and a word read past a position, which the window has room for past its capacity.
-let windowReadRoom = 266
-
-let wordBytes = 8
-
-let bitsPerByte = 8
-
-// A match as one word: its distance from bit `matchDistanceShift` on and its length below.
-let matchDistanceShift = 16
-
-let matchLengthMask = 0xFFFF as Word64
-
-// The two candidates that recording a position gives, as one word.
-let candidateShift = 16
-
-let candidateLowMask = 0xFFFF as Word64
-
-// After this many bytes with no match, the parse passes over some without a search, more the longer the run.
-let missesBeforeSkipping = 64
-
-let skipShift = 6
+union Matcher
+	quick(tables QuickMatcher)
+	normal(tables NormalMatcher)
+	smallest(chains ChainMatcher)
+end 'Matcher'
 
 /// DEFLATE compression without a sink: given content in pieces, it appends the compressed bytes that are finished to an
 /// array of the caller's. `finish` ends the stream and is the last call.
 type Deflater
-	var window as ByteArray
-	var head as PositionTable
-	var chain as PositionTable
-	var recent as PositionTable
+	var window as ContentWindow
+	var matcher as Matcher
 	var block as BlockEncoder
-	var settings as MatchSettings
-	// The position of the window's first byte.
-	var origin as StreamPosition
-	// The next byte to decide, and the end of the content in the window.
-	var cursor as WindowIndex
-	var filled as WindowIndex
-	// The positions where the symbols of the block start and end.
-	var blockStart as StreamPosition
-	var covered as StreamPosition
-	// Whether the byte before the cursor has no symbol yet, and the match found there.
-	var waiting as bool
-	var waitingLength as MatchBound
-	var waitingDistance as Word64
-	var misses as Count
-	var skipping as Count
-	// The furthest a match of the shortest length may be here.
-	var shortestReach as Word64
+	// The window's content is compressed once it is filled up to here and more comes: a fixed place of the content,
+	// so that no split of the writes changes the bytes.
+	var limit as WindowIndex
 
-	static function create(effort DeflateEffort) returns Self
-		var window = ByteArray.create(0)
-		window.resize(windowCapacity + windowReadRoom)
-		let settings = MatchSettings.of(effort)
-		let shortestReach = settings.shortestReach
-		return Self{window: window, head: PositionTable.create(), chain: PositionTable.create(), recent: PositionTable.create(), block: BlockEncoder.create(), settings: settings, origin: firstPosition, cursor: 0, filled: 0, blockStart: firstPosition, covered: firstPosition, waiting: false, waitingLength: 0, waitingDistance: 0, misses: 0, skipping: 0, shortestReach: shortestReach}
+	export static function create(effort DeflateEffort) returns Self
+		let matcher = match effort 'effort'
+			quick gives Matcher.quick(QuickMatcher.create())
+			normal gives Matcher.normal(NormalMatcher.create())
+			smallest gives Matcher.smallest(ChainMatcher.create())
+		end 'effort'
+		let limit = match effort 'limit'
+			quick or
+			normal gives tableBlockBytes as WindowIndex
+			smallest gives windowCapacity
+		end 'limit'
+		return Self{window: ContentWindow.create(), matcher: matcher, block: BlockEncoder.create(), limit: limit}
 	end 'create'
 
 	/// Take `content` after what was taken before and append to `into` what of the compressed stream is now finished.
-	function write(mutates self, content ArrayView with Byte, mutates into ByteArray)
+	export function write(mutates self, content ArrayView with Byte, mutates into ByteArray)
 		var taken = 0 as Count
 		while taken < content.count() 'fill'
-			if self.filled == windowCapacity then self.slide()
-			let room = try (windowCapacity - self.filled) as Count otherwise panic("Deflater: content past the window")
-			let left = (content.count() - taken) as Count
-			let count = room if room < left else left
-			self.copyIn(content, from: taken, count: count)
-			taken = (taken + count) as Count
-			self.compress(false, into: into)
+			if self.window.filled == self.limit then self.passFull(into)
+			taken = self.window.take(content, from: taken, limit: self.limit)
 		end 'fill'
 	end 'write'
 
 	/// Append to `into` the rest of the stream, its last block and the bytes that fill it.
-	function finish(mutates self, mutates into ByteArray)
+	export function finish(mutates self, mutates into ByteArray)
 		self.compress(true, into: into)
-		if self.waiting 'lastByte'
-			if self.block.isFull() then self.endBlock(false, into: into)
-			self.addLiteral(try (self.cursor - 1) as WindowIndex otherwise panic("Deflater: a byte waits before the window"))
-			self.waiting = false
-		end 'lastByte'
-		self.endBlock(true, into: into)
 		self.block.align(into)
 	end 'finish'
 
-	function copyIn(mutates self, content ArrayView with Byte, from Count, count Count)
-		var done = 0 as Count
-		let start = self.filled
-		for _ in 0 upto count / wordBytes 'words'
-			let word = try content.readWord64(try (from + done) as Count otherwise panic("Deflater: a read past the content")) otherwise panic("Deflater: a read past the content")
-			try self.window.writeWord64(try (start + done) as Count otherwise panic("Deflater: a copy past the window"), value: word) otherwise panic("Deflater: a copy past the window")
-			done = try (done + wordBytes) as Count otherwise panic("Deflater: a copy past the window")
-		end 'words'
-		while done < count 'bytes'
-			let byte = try content.get(try (from + done) as ElementIndex otherwise panic("Deflater: a read past the content")) otherwise panic("Deflater: a read past the content")
-			try self.window.set(try (start + done) as ElementIndex otherwise panic("Deflater: a copy past the window"), value: byte) otherwise panic("Deflater: a copy past the window")
-			done = (done + 1) as Count
-		end 'bytes'
-		self.filled = try (start + count) as WindowIndex otherwise panic("Deflater: a copy past the window")
-	end 'copyIn'
+	// Compress what the window holds up to its limit and make room for more.
+	function passFull(mutates self, mutates into ByteArray)
+		self.compress(false, into: into)
+		self.window.slide()
+		match self.matcher 'limit'
+			quick or
+			normal then self.limit = try (self.window.cursor + tableBlockBytes) as WindowIndex otherwise panic("Deflater: a block past the window")
+			smallest then return
+		end 'limit'
+	end 'passFull'
 
-	// Drop what lies further back than a match may reach from the cursor.
-	function slide(mutates self)
-		let dropped = try (self.cursor - deflateformat.DeflateWindowBytes) as WindowIndex otherwise panic("Deflater: a window slid before its history is full")
-		let kept = try (self.filled - dropped) as Count otherwise panic("Deflater: a cursor past the content")
-		var done = 0 as Count
-		while done < kept 'words'
-			let word = try self.window.readWord64((dropped + done) as Count) otherwise panic("Deflater: a slide past the window")
-			try self.window.writeWord64(done, value: word) otherwise panic("Deflater: a slide past the window")
-			done = (done + wordBytes) as Count
-		end 'words'
-		self.origin = self.origin + (dropped as StreamPosition)
-		self.cursor = try (self.cursor - dropped) as WindowIndex otherwise panic("Deflater: a cursor before the window")
-		self.filled = kept as WindowIndex
-	end 'slide'
-
-	// Decide every byte that has the content after it that deciding needs, or every byte where no more content comes.
-	function compress(mutates self, ending bool, mutates into ByteArray)
-		var stop = self.filled
-		if not ending 'more'
-			if self.filled < neededLookahead then return
-			stop = (self.filled - neededLookahead + 1) as WindowIndex
-		end 'more'
-		while self.cursor < stop 'blocks'
-			if self.block.isFull() then self.endBlock(false, into: into)
-			if self.settings.greedy 'quick'
-				self.parseGreedy(stop)
-			end 'quick' else 'careful'
-				self.parseLazy(stop)
-			end 'careful'
-		end 'blocks'
+	// Compress what the window holds, all of it where `final`.
+	function compress(mutates self, final bool, mutates into ByteArray)
+		match self.matcher 'matcher'
+			quick(mutates tables) then tables.compress(self.window, block: self.block, final: final, into: into)
+			normal(mutates tables) then tables.compress(self.window, block: self.block, final: final, into: into)
+			smallest(mutates chains) then chains.compress(self.window, block: self.block, final: final, into: into)
+		end 'matcher'
 	end 'compress'
-
-	function endBlock(mutates self, final bool, mutates into ByteArray)
-		let storable = self.blockStart >= self.origin
-		var start = 0 as ElementIndex
-		var stop = 0 as ElementIndex
-		if storable 'held'
-			start = (self.blockStart - self.origin) as ElementIndex
-			stop = (self.covered - self.origin) as ElementIndex
-		end 'held'
-		// Where the literals are of few values, each takes so few bits that a match of the shortest length saves none.
-		self.shortestReach = 0 if self.block.literalValues() < fewLiteralValues else self.settings.shortestReach
-		self.block.write(self.window, start: start, stop: stop, storable: storable, final: final, into: into)
-		self.blockStart = self.covered
-	end 'endBlock'
-
-	function addLiteral(mutates self, at WindowIndex)
-		self.block.addLiteral(try self.window.get(at) otherwise panic("Deflater: a byte past the window"))
-		self.covered = self.covered + 1
-	end 'addLiteral'
-
-	function addMatch(mutates self, length MatchBound, distance Word64)
-		self.block.addMatch(try length as MatchLength otherwise panic("Deflater: a match shorter than the shortest"), distance: try distance as MatchDistance otherwise panic("Deflater: a match past the window"))
-		self.covered = self.covered + (length as StreamPosition)
-	end 'addMatch'
-
-	function wordAt(at WindowIndex) returns Word64
-		return try self.window.readWord64(at) otherwise panic("Deflater: a hash past the window")
-	end 'wordAt'
-
-	// Record the position at `at`, whose hashed bytes are in the content, under both of its hashes, and give the newest
-	// position before it with each: the chain's from bit `candidateShift` on, the low bits of the other below it.
-	function record(mutates self, at WindowIndex) returns Word64
-		let word = self.wordAt(at)
-		let position = self.origin + (at as StreamPosition)
-		let slot = hashSlot(word and self.settings.hashedBytes)
-		let previous = self.head.get(slot)
-		self.chain.set(chainSlot(position), value: previous)
-		self.head.set(slot, value: position)
-		let shortest = hashSlot(word and fourBytes)
-		let last = self.recent.get(shortest)
-		self.recent.set(shortest, value: position)
-		return ((previous as Word64) shl candidateShift) or ((last as Word64) and candidateLowMask)
-	end 'record'
-
-	// The best match at `at` that is longer than `longer`, where `at` lies far enough before the end of the content for
-	// one; 0 where there is none.
-	function find(mutates self, at WindowIndex, longer MatchBound, tries ChainDepth) returns Word64
-		let hashed = (at + longestHashedBytes) as Count
-		if hashed > self.filled then return 0
-		let candidates = self.record(at)
-		let left = try (self.filled - at) as Count otherwise panic("Deflater: a cursor past the content")
-		let limit = left as MatchBound if left < deflateformat.DeflateLongestMatch else deflateformat.DeflateLongestMatch as MatchBound
-		// Where no match of the shortest length is taken, only longer ones are looked for.
-		let shortest = shortestMatch if longer < shortestMatch and self.shortestReach == 0 else longer
-		if limit <= shortest then return 0
-		let position = self.origin + (at as StreamPosition)
-		let reach = at as Count if at < longestDistance else longestDistance as Count
-		let found = longestMatch(self.window, chain: self.chain, at: at, reach: reach, position: position, candidate: (candidates shr candidateShift) as StreamPosition, longer: shortest, limit: limit, nice: self.settings.nice, tries: tries)
-		// A candidate whose slot is stale serves as well as any within reach, since its bytes are compared.
-		if found == 0 and self.settings.looksNear and shortest < shortestMatch 'near'
-			let distance = ((position as Word64) - candidates) and candidateLowMask
-			if distance > 0 and distance <= (reach as Word64) and distance <= self.shortestReach 'inReach'
-				let start = try (at - (distance as WindowIndex)) as WindowIndex otherwise panic("Deflater: a match before the window")
-				let length = matchingBytes(self.window, left: start, right: at, limit: limit)
-				if length >= shortestMatch then return (distance shl matchDistanceShift) or (length as Word64)
-			end 'inReach'
-		end 'near'
-		if (found and matchLengthMask) == shortestMatch and (found shr matchDistanceShift) > self.shortestReach then return 0
-		return found
-	end 'find'
-
-	// Record the positions from `start` up to `stop` that have their hashed bytes in the content.
-	function recordThrough(mutates self, start WindowIndex, stop WindowIndex)
-		var bound = stop
-		let hashed = (bound + longestHashedBytes - 1) as Count
-		if hashed > self.filled 'short'
-			bound = try (self.filled - (longestHashedBytes - 1)) as WindowIndex otherwise panic("Deflater: a match in less content than its length")
-		end 'short'
-		recordChains(self.window, head: self.head, chain: self.chain, from: start, stop: bound, origin: self.origin, hashedBytes: self.settings.hashedBytes)
-	end 'recordThrough'
-
-	// Take the first match found, until the block is full or the cursor reaches `stop`.
-	function parseGreedy(mutates self, stop WindowIndex)
-		while self.cursor < stop and not self.block.isFull() 'positions'
-			let at = self.cursor
-			if self.skipping > 0 'skip'
-				self.passOver(at)
-				continue
-			end 'skip'
-			let found = self.find(at, longer: belowShortestMatch, tries: self.settings.chain)
-			if found == 0 'miss'
-				self.addLiteral(at)
-				self.cursor = (at + 1) as WindowIndex
-				self.missed()
-				continue
-			end 'miss'
-			let length = try (found and matchLengthMask) as MatchBound otherwise panic("Deflater: a match past the longest")
-			self.addMatch(length, distance: found shr matchDistanceShift)
-			let past = try (at + length) as WindowIndex otherwise panic("Deflater: a match past the window")
-			if length <= self.settings.lazy then self.recordThrough((at + 1) as WindowIndex, stop: past)
-			self.cursor = past
-			self.misses = 0
-		end 'positions'
-	end 'parseGreedy'
-
-	// Take a match once the next byte has none longer, until the block is full or the cursor reaches `stop`.
-	function parseLazy(mutates self, stop WindowIndex)
-		while self.cursor < stop and not self.block.isFull() 'positions'
-			let at = self.cursor
-			if self.skipping > 0 'skip'
-				self.passOver(try (at - 1) as WindowIndex otherwise panic("Deflater: a byte waits before the window"))
-				continue
-			end 'skip'
-			let held = self.waitingLength
-			var found = 0 as Word64
-			if held < self.settings.lazy 'search'
-				let longer = held if held > belowShortestMatch else belowShortestMatch
-				let tries = self.settings.chain shr 2 if held >= self.settings.good else self.settings.chain
-				found = self.find(at, longer: longer, tries: tries)
-			end 'search' else 'record'
-				self.recordThrough(at, stop: (at + 1) as WindowIndex)
-			end 'record'
-			if held > 0 and found == 0 'takeHeld'
-				self.addMatch(held, distance: self.waitingDistance)
-				let past = try (at + held - 1) as WindowIndex otherwise panic("Deflater: a match past the window")
-				self.recordThrough((at + 1) as WindowIndex, stop: past)
-				self.cursor = past
-				self.waiting = false
-				self.waitingLength = 0
-				self.misses = 0
-				continue
-			end 'takeHeld'
-			if self.waiting then self.addLiteral(try (at - 1) as WindowIndex otherwise panic("Deflater: a byte waits before the window"))
-			self.waiting = true
-			self.waitingLength = try (found and matchLengthMask) as MatchBound otherwise panic("Deflater: a match past the longest")
-			self.waitingDistance = found shr matchDistanceShift
-			self.cursor = (at + 1) as WindowIndex
-			if found == 0 then self.missed()
-		end 'positions'
-	end 'parseLazy'
-
-	// Move the cursor on one byte without a search, `literal` getting its symbol.
-	function passOver(mutates self, literal WindowIndex)
-		self.addLiteral(literal)
-		self.cursor = try (self.cursor + 1) as WindowIndex otherwise panic("Deflater: a cursor past the window")
-		self.skipping = try (self.skipping - 1) as Count otherwise panic("Deflater: a skip below none")
-	end 'passOver'
-
-	function missed(mutates self)
-		self.misses = try (self.misses + 1) as Count otherwise panic("Deflater: more misses than a count holds")
-		if self.misses > missesBeforeSkipping then self.skipping = (self.misses - missesBeforeSkipping) shr skipShift
-	end 'missed'
 end 'Deflater'
-
-// How many bytes from `left` on equal those from `right` on, up to `limit`; `left` lies before `right`.
-function matchingBytes(window ByteArray, left WindowIndex, right WindowIndex, limit MatchBound) returns MatchBound
-	if right + windowReadRoom > window.count() or left > right then panic("matchingBytes: a position past the window")
-	var length = 0 as MatchBound
-	while length < limit 'words'
-		let difference = window.readWord64(left + length) xor window.readWord64(right + length)
-		if difference != 0 'differ'
-			let whole = (length + __Builtins.trailingZeros(difference as Count) / bitsPerByte) as Count
-			return whole as MatchBound if whole < limit else limit
-		end 'differ'
-		if limit - length <= wordBytes then break
-		length = (length + wordBytes) as MatchBound
-	end 'words'
-	return limit
-end 'matchingBytes'
-
-// The longest of the matches for `at` along the chain from `candidate` that is longer than `longer`, the nearest of its
-// length, as its distance above its length; 0 where there is none. `limit` is above `longer`, and `reach` is how far back
-// the window goes.
-function longestMatch(window ByteArray, chain PositionTable, at WindowIndex, reach Count, position StreamPosition, candidate StreamPosition, longer MatchBound, limit MatchBound, nice MatchBound, tries ChainDepth) returns Word64
-	// This guard and the one on `start` below prove the word reads.
-	if at + windowReadRoom > window.count() then panic("longestMatch: a position past the window")
-	let enough = nice if nice < limit else limit
-	var best = longer
-	var found = 0 as Word64
-	var from = candidate
-	var left = tries
-	// Where the four bytes start that a longer match than the best ends in.
-	var endOffset = try (best - belowShortestMatch) as EndOffset otherwise panic("longestMatch: a best below the shortest")
-	var tail = window.readWord32(at + endOffset)
-	while left > 0 'candidates'
-		let distance = position - from
-		if distance - 1 >= (reach as StreamPosition) then break
-		let start = try (at - (distance as WindowIndex)) as WindowIndex otherwise panic("longestMatch: a match before the window")
-		if start > at then panic("longestMatch: a match after its position")
-		if window.readWord32(start + endOffset) == tail 'promising'
-			let length = matchingBytes(window, left: start, right: at, limit: limit)
-			if length > best 'longest'
-				best = length
-				found = ((distance as Word64) shl matchDistanceShift) or (length as Word64)
-				if length >= enough then break
-				endOffset = try (best - belowShortestMatch) as EndOffset otherwise panic("longestMatch: a best below the shortest")
-				tail = window.readWord32(at + endOffset)
-			end 'longest'
-		end 'promising'
-		from = chain.get(chainSlot(from))
-		left = (left - 1) as ChainDepth
-	end 'candidates'
-	return found
-end 'longestMatch'
-
-// Record in the chains the positions of the window from `from` up to `stop`, whose first is at `origin`.
-function recordChains(window ByteArray, mutates head PositionTable, mutates chain PositionTable, from WindowIndex, stop WindowIndex, origin StreamPosition, hashedBytes Word64)
-	var at = from
-	while at < stop 'positions'
-		let slot = hashSlot((try window.readWord64(at) otherwise panic("recordChains: a hash past the window")) and hashedBytes)
-		let position = origin + (at as StreamPosition)
-		chain.set(chainSlot(position), value: head.get(slot))
-		head.set(slot, value: position)
-		at = (at + 1) as WindowIndex
-	end 'positions'
-end 'recordChains'
-
-function hashSlot(bytes Word64) returns TableSlot
-	return (((bytes * hashMultiplier) shr hashShift) and tableSlotBits) as TableSlot
-end 'hashSlot'
-
-function chainSlot(position StreamPosition) returns TableSlot
-	return (position and chainSlotBits) as TableSlot
-end 'chainSlot'

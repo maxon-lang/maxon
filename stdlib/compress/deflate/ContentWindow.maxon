@@ -1,0 +1,120 @@
+// The content that a compressor may still look at: what a match may reach back into, and after it what has no symbol yet.
+
+// A position in the content, counted from a start past the window, so that the 0 of a table's unused slot is out of reach.
+typealias StreamPosition = bits(64)
+
+typealias WindowIndex = int(0 to 98304) implements Count
+
+let tableSlotBits = 0x7FFF as Word64
+
+typealias TableSlot = int(0 to 32767) implements ElementIndex
+
+let hashMultiplier = 0x9E3779B97F4A7C15 as Word64
+
+// Leaves a 15-bit hash of a product's top bits.
+let hashShift = 49
+
+let fourBytes = 0xFFFFFFFF as Word64
+
+// Past every position a byte of the window has, by the window and one more, so that 0 in a table is out of reach.
+let firstPosition = 32769 as StreamPosition
+
+// The shortest match looked for.
+let shortestMatch = 4
+
+// The history and the content after it.
+let windowCapacity = (32768 + 65536) as WindowIndex
+
+// The capacity and room for a word read as far past it as the longest match reaches.
+let windowBytes = 98576
+
+let wordBytes = 8
+
+let bitsPerByte = 8
+
+type ContentWindow
+	var bytes as ByteArray
+	// The position of the first byte.
+	var origin as StreamPosition
+	// The next byte to decide, and the end of the content.
+	var cursor as WindowIndex
+	var filled as WindowIndex
+
+	static function create() returns Self
+		var bytes = ByteArray.create(0)
+		bytes.resize(windowBytes)
+		return Self{bytes: bytes, origin: firstPosition, cursor: 0, filled: 0}
+	end 'create'
+
+	// Take bytes of `content` from `from` on until it ends or the window is filled up to `limit`, and give where the bytes
+	// taken end.
+	function take(mutates self, content ArrayView with Byte, from Count, limit WindowIndex) returns Count
+		if self.bytes.count() < windowBytes then panic("ContentWindow: a window of another size")
+		let start = self.filled
+		let left = try (content.count() - from) as Count otherwise panic("ContentWindow: a start past the content")
+		let room = try (limit - start) as Count otherwise panic("ContentWindow: content past its limit")
+		let past = try (from + (left if left < room else room)) as Count otherwise panic("ContentWindow: a start past the content")
+		let piece = try content.slice(from, endIndex: past) otherwise panic("ContentWindow: a start past the content")
+		var at = 0 as WindowIndex
+		while at + wordBytes <= piece.count() 'words'
+			self.bytes.writeWord64(try (start + at) as WindowIndex otherwise panic("ContentWindow: a copy past the window"), value: piece.readWord64(at))
+			at = try (at + wordBytes) as WindowIndex otherwise panic("ContentWindow: a copy past the window")
+		end 'words'
+		while at < piece.count() 'bytes'
+			self.bytes.set(try (start + at) as WindowIndex otherwise panic("ContentWindow: a copy past the window"), value: piece.get(at))
+			at = try (at + 1) as WindowIndex otherwise panic("ContentWindow: a copy past the window")
+		end 'bytes'
+		self.filled = try (start + at) as WindowIndex otherwise panic("ContentWindow: a copy past the window")
+		return past
+	end 'take'
+
+	// Drop what lies further back than a match may reach from the cursor.
+	function slide(mutates self)
+		if self.bytes.count() < windowBytes then panic("ContentWindow: a window of another size")
+		let dropped = try (self.cursor - deflateformat.DeflateWindowBytes) as WindowIndex otherwise panic("ContentWindow: slid before its history is full")
+		let kept = try (self.filled - dropped) as WindowIndex otherwise panic("ContentWindow: a cursor past the content")
+		var at = 0 as Count
+		while at < kept 'words'
+			let word = self.bytes.readWord64(try (dropped + at) as WindowIndex otherwise panic("ContentWindow: a slide past the window"))
+			self.bytes.writeWord64(at, value: word)
+			at = (at + wordBytes) as Count
+		end 'words'
+		self.origin = self.origin + (dropped as StreamPosition)
+		self.cursor = deflateformat.DeflateWindowBytes
+		self.filled = kept
+	end 'slide'
+end 'ContentWindow'
+
+// How many bytes from `at` on are those `distance` before them, of which the first `known` are; those before `stop`
+// count.
+function matchingBytes(window ByteArray, at WindowIndex, distance WindowIndex, known WindowIndex, stop WindowIndex) returns WindowIndex
+	requires window.count() >= windowBytes
+
+	var here = (at + known) as Count
+	while here < stop 'words'
+		let back = try (here - distance) as WindowIndex otherwise panic("matchingBytes: a position before the window")
+		let difference = window.readWord64(here) xor window.readWord64(back)
+		if difference != 0 'differ'
+			let past = here + __Builtins.trailingZeros(difference as Count) / bitsPerByte
+			return try ((past if past < stop else stop) - at) as WindowIndex otherwise panic("matchingBytes: a match that ends before it starts")
+		end 'differ'
+		here = (here + wordBytes) as Count
+	end 'words'
+	return try (stop - at) as WindowIndex otherwise panic("matchingBytes: a match that ends before it starts")
+end 'matchingBytes'
+
+// Where the bytes before `at` start that are those `distance` before them, `since` at the earliest.
+function firstRepeated(window ByteArray, at WindowIndex, distance WindowIndex, since WindowIndex) returns WindowIndex
+	requires window.count() >= windowBytes
+
+	var first = at
+	while first > since and first > distance 'before'
+		if window.get(first - 1) != window.get(first - distance - 1) then break
+		first = (first - 1) as WindowIndex
+	end 'before'
+	return first
+end 'firstRepeated'
+
+function hashSlot(bytes Word64) returns TableSlot
+	return (((bytes * hashMultiplier) shr hashShift) and tableSlotBits) as TableSlot
+end 'hashSlot'

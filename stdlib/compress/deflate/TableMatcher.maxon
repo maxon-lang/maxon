@@ -1,0 +1,335 @@
+// The matchers that look repeats up in tables of the newest positions with a hash, which is quick, and pass over bytes
+// the faster the longer nothing repeats. They take the content in blocks that end at fixed places of it, and no match
+// goes past the end of its block, so a block can be compressed once all of it is there.
+
+// For each hash the newest position with it, below the first four bytes there. A position in a table is one of the
+// content less the shifts of the table so far, which fits 32 bits.
+typealias TaggedTable = FixedArray with 32768 Word64
+
+// For each hash of more bytes the two newest positions with it, the newer in the low half.
+typealias PairTable = FixedArray with 32768 Word64
+
+// The content of a block.
+let tableBlockBytes = longestStoredBytes
+
+// A search starts at least this far before the end of a block, so that every byte it hashes lies in the block.
+let tableMargin = 11
+
+// How far back a match may reach.
+let tableReach = deflateformat.DeflateWindowBytes as Word64
+
+let tablePositionBits = 32
+
+let tablePositionMask = 0xFFFFFFFF as Word64
+
+// Once a block starts past this position, the tables are shifted back to the first.
+let tablePositionLimit = 0x7FFFFFFF as Word64
+
+// These leave the first five and seven bytes of a word at its top.
+let quickHashShift = 24
+
+let longHashShift = 8
+
+typealias SkipShift = int(5 to 7)
+
+typealias SkippedBytes = int(0 to 4095) implements Count
+
+let quickSkipShift = 5
+
+let normalSkipShift = 7
+
+// Holds a block's bytes shifted by either.
+let skippedMask = 0xFFF as Word64
+
+// A match found as one word: its length, its place in the window and its distance, each from a bit on.
+let foundLengthShift = 40
+
+let foundPlaceShift = 16
+
+let foundPlaceMask = 0xFFFFFF as Word64
+
+let foundDistanceMask = 0xFFFF as Word64
+
+// How far into a match a longer one that ends past it may start.
+let laterStart = 2
+
+// What is taken off a position of the content for the tables' positions, which thereby fit 32 bits however long the
+// content is.
+type TableBase
+	var shifted as StreamPosition
+
+	static function create() returns Self
+		return Self{shifted: 0}
+	end 'create'
+
+	// The tables' position of the byte at `origin`.
+	function of(origin StreamPosition) returns Word64
+		return (origin - self.shifted) as Word64
+	end 'of'
+
+	// How far the tables must be shifted before the content at `origin` is looked up in them, 0 mostly. Asked at the start
+	// of each block, so that it falls at the same places of the content always.
+	function shift(mutates self, origin StreamPosition) returns Word64
+		let base = self.of(origin)
+		if base <= tablePositionLimit then return 0
+		let dropped = base - (firstPosition as Word64)
+		self.shifted = self.shifted + (dropped as StreamPosition)
+		return dropped
+	end 'shift'
+end 'TableBase'
+
+// One table, which is asked at two of three positions.
+type QuickMatcher
+	var newest as TaggedTable
+	var base as TableBase
+
+	static function create() returns Self
+		return Self{newest: TaggedTable.create(), base: TableBase.create()}
+	end 'create'
+
+	// Write the content of `window` from its cursor on as one block.
+	function compress(mutates self, mutates window ContentWindow, mutates block BlockEncoder, final bool, mutates into ByteArray)
+		let dropped = self.base.shift(window.origin)
+		if dropped > 0 then shiftTagged(self.newest, dropped: dropped)
+		parseQuick(window.bytes, newest: self.newest, block: block, base: self.base.of(window.origin), start: window.cursor, stop: window.filled)
+		endTableBlock(window, block: block, final: final, into: into)
+	end 'compress'
+end 'QuickMatcher'
+
+// A table by the bytes of the shortest match and one by more, which are asked at every position.
+type NormalMatcher
+	var newest as TaggedTable
+	var longer as PairTable
+	var base as TableBase
+	// Whether the matches that only the first table finds are taken.
+	var takesShort as bool
+	// The distance of the last match, tried where a block starts, so that a match which the last block's end cut goes on.
+	var repeated as Word64
+
+	static function create() returns Self
+		return Self{newest: TaggedTable.create(), longer: PairTable.create(), base: TableBase.create(), takesShort: true, repeated: 1}
+	end 'create'
+
+	// Write the content of `window` from its cursor on as one block.
+	function compress(mutates self, mutates window ContentWindow, mutates block BlockEncoder, final bool, mutates into ByteArray)
+		let dropped = self.base.shift(window.origin)
+		if dropped > 0 'far'
+			shiftTagged(self.newest, dropped: dropped)
+			shiftPairs(self.longer, dropped: dropped)
+		end 'far'
+		parseNormal(window.bytes, newest: self.newest, longer: self.longer, block: block, base: self.base.of(window.origin), start: window.cursor, stop: window.filled, takesShort: self.takesShort, repeated: self.repeated)
+		self.takesShort = not block.hasFewLiterals()
+		endTableBlock(window, block: block, final: final, into: into)
+	end 'compress'
+end 'NormalMatcher'
+
+// Write as a block the content of `window` from its cursor on, whose symbols `block` holds.
+function endTableBlock(mutates window ContentWindow, mutates block BlockEncoder, final bool, mutates into ByteArray)
+	block.write(window.bytes, start: window.cursor, stop: window.filled, storable: true, literalBytes: window.bytes, firstLiteral: window.cursor, passesMatches: true, final: final, into: into)
+	window.cursor = window.filled
+end 'endTableBlock'
+
+// Take `dropped` off every position. One of the window's content stays past the window, and an older one, which no match
+// reaches, becomes an unused slot's.
+function shiftTagged(mutates table TaggedTable, dropped Word64)
+	for at in 0 upto table.count() 'slots'
+		let entry = table.get(at)
+		table.set(at, value: entry - dropped if (entry and tablePositionMask) >= dropped + (firstPosition as Word64) else 0)
+	end 'slots'
+end 'shiftTagged'
+
+function shiftPairs(mutates table PairTable, dropped Word64)
+	for at in 0 upto table.count() 'slots'
+		let entry = table.get(at)
+		let newer = shiftedPosition(entry and tablePositionMask, dropped: dropped)
+		let older = shiftedPosition(entry shr tablePositionBits, dropped: dropped)
+		table.set(at, value: (older shl tablePositionBits) or newer)
+	end 'slots'
+end 'shiftPairs'
+
+function shiftedPosition(position Word64, dropped Word64) returns Word64
+	return position - dropped if position >= dropped + (firstPosition as Word64) else 0
+end 'shiftedPosition'
+
+// Put `position`, where `word` starts, in the slot of its hash and give how far back the position is that was there, more
+// than a match reaches where its first bytes are others: what the tags differ in stands above every position.
+function takeNewest(mutates newest TaggedTable, slot TableSlot, word Word64, position Word64) returns Word64
+	let tag = word shl tablePositionBits
+	let entry = newest.get(slot)
+	newest.set(slot, value: tag or position)
+	return position - (entry xor tag)
+end 'takeNewest'
+
+// Put `position` before the newer of the pair in the slot, and give the pair that was there.
+function takePair(mutates longer PairTable, slot TableSlot, position Word64) returns Word64
+	let pair = longer.get(slot)
+	longer.set(slot, value: (pair shl tablePositionBits) or position)
+	return pair
+end 'takePair'
+
+function shortSlot(word Word64) returns TableSlot
+	return hashSlot(word and fourBytes)
+end 'shortSlot'
+
+function longSlot(word Word64) returns TableSlot
+	return hashSlot(word shl longHashShift)
+end 'longSlot'
+
+// The match of `word`, the bytes at `at`, with those `distance` before them, as one word: its length from bit
+// `foundLengthShift` on, `at` below it and the distance lowest; 0 where it is shorter than the shortest or too far back.
+// The bytes of `word` lie before `stop`, where the match ends at the latest.
+function matchAt(window ByteArray, at WindowIndex, word Word64, distance Word64, stop WindowIndex) returns Word64
+	requires window.count() >= windowBytes
+
+	if distance - 1 >= tableReach then return 0
+	let before = (distance and foundDistanceMask) as WindowIndex
+	let from = try (at - before) as WindowIndex otherwise return 0
+	let difference = window.readWord64(from) xor word
+	var length = 0 as Word64
+	if difference != 0 'short'
+		length = (__Builtins.trailingZeros(difference as Count) / bitsPerByte) as Word64
+		if length < shortestMatch then return 0
+	end 'short' else 'whole'
+		length = (matchingBytes(window, at: at, distance: before, known: wordBytes, stop: stop)) as Word64
+	end 'whole'
+	return (length shl foundLengthShift) or ((at as Word64) shl foundPlaceShift) or distance
+end 'matchAt'
+
+// How many more bytes a search passes over than a step does: the more, the more bytes from `emitted` on have no match.
+function skipped(at WindowIndex, emitted WindowIndex, shift SkipShift) returns SkippedBytes
+	return ((((at - emitted) as Word64) shr shift) and skippedMask) as SkippedBytes
+end 'skipped'
+
+// The longer of two matches, the first where they are equally long.
+function longerOf(first Word64, second Word64) returns Word64
+	return second if (second shr foundLengthShift) > (first shr foundLengthShift) else first
+end 'longerOf'
+
+// The better of the two positions of `pair` for a match of `word`, the bytes at `at`, whose position is `position`.
+function matchOfPair(window ByteArray, at WindowIndex, word Word64, position Word64, pair Word64, stop WindowIndex) returns Word64
+	requires window.count() >= windowBytes
+
+	let distance = position - (pair and tablePositionMask)
+	if distance > tableReach then return 0
+	let newer = matchAt(window, at: at, word: word, distance: distance, stop: stop)
+	let older = matchAt(window, at: at, word: word, distance: position - (pair shr tablePositionBits), stop: stop)
+	return longerOf(newer, second: older)
+end 'matchOfPair'
+
+// The match of the bytes at `at` with those at the newest position of their hash, whose place `at` then takes.
+function quickMatch(window ByteArray, mutates newest TaggedTable, at WindowIndex, base Word64, stop WindowIndex) returns Word64
+	requires window.count() >= windowBytes
+
+	let word = window.readWord64(at)
+	let distance = takeNewest(newest, slot: hashSlot(word shl quickHashShift), word: word, position: base + (at as Word64))
+	return matchAt(window, at: at, word: word, distance: distance, stop: stop)
+end 'quickMatch'
+
+function parseQuick(window ByteArray, mutates newest TaggedTable, mutates block BlockEncoder, base Word64, start WindowIndex, stop WindowIndex)
+	if window.count() < windowBytes then panic("parseQuick: a window of another size")
+	let last = try (stop - tableMargin) as WindowIndex otherwise 0
+	var emitted = start
+	var at = start
+	while at < last 'matches'
+		var found = 0 as Word64
+		var next = at
+		while true 'search'
+			found = quickMatch(window, newest: newest, at: at, base: base, stop: stop)
+			let step = at + 2 + skipped(at, emitted: emitted, shift: quickSkipShift)
+			if step > last then break 'matches'
+			next = step as WindowIndex
+			if found != 0 then break
+			at = next
+			found = quickMatch(window, newest: newest, at: at, base: base, stop: stop)
+			if found != 0 then break
+			at = (at + 1) as WindowIndex
+		end 'search'
+		while found != 0 'copies'
+			emitted = emitMatch(window, block: block, found: found, emitted: emitted)
+			at = emitted if emitted > next else (next + 1) as WindowIndex
+			if at > last then break 'matches'
+			let before = (at - 2) as WindowIndex
+			let word = window.readWord64(before)
+			_ = takeNewest(newest, slot: hashSlot(word shl quickHashShift), word: word, position: base + (before as Word64))
+			found = quickMatch(window, newest: newest, at: at, base: base, stop: stop)
+		end 'copies'
+		at = try (at + 1) as WindowIndex otherwise break
+	end 'matches'
+	block.addRun(window, from: emitted, until: stop)
+end 'parseQuick'
+
+// Add to `block` the bytes of the window from `emitted` on up to the match `found`, and the match, longer by the bytes
+// before it that repeat too. Gives where the match ends.
+function emitMatch(window ByteArray, mutates block BlockEncoder, found Word64, emitted WindowIndex) returns WindowIndex
+	requires window.count() >= windowBytes
+
+	let distance = (found and foundDistanceMask) as WindowIndex
+	let at = ((found shr foundPlaceShift) and foundPlaceMask) as Count
+	let past = try (at + ((found shr foundLengthShift) as Count)) as WindowIndex otherwise panic("emitMatch: a match past the window")
+	let first = firstRepeated(window, at: try at as WindowIndex otherwise panic("emitMatch: a match past the window"), distance: distance, since: emitted)
+	block.addRun(window, from: emitted, until: first)
+	block.addMatches(try (past - first) as WindowIndex otherwise panic("emitMatch: a match of no bytes"), distance: distance as Word64)
+	return past
+end 'emitMatch'
+
+function parseNormal(window ByteArray, mutates newest TaggedTable, mutates longer PairTable, mutates block BlockEncoder, base Word64, start WindowIndex, stop WindowIndex, takesShort bool, mutates repeated Word64)
+	if window.count() < windowBytes then panic("parseNormal: a window of another size")
+	var emitted = start
+	let last = try (stop - tableMargin) as WindowIndex otherwise 0
+	var at = start
+	var word = window.readWord64(at)
+	while at < last 'matches'
+		var found = 0 as Word64
+		var next = at
+		while true 'search'
+			let step = at + 1 + skipped(at, emitted: emitted, shift: normalSkipShift)
+			if step > last then break 'matches'
+			next = step as WindowIndex
+			let position = base + (at as Word64)
+			let distance = takeNewest(newest, slot: shortSlot(word), word: word, position: position)
+			let pair = takePair(longer, slot: longSlot(word), position: position)
+			let after = window.readWord64(next)
+			let afterPosition = base + (next as Word64)
+			found = matchOfPair(window, at: at, word: word, position: position, pair: pair, stop: stop)
+			if at == start 'resume'
+				found = longerOf(matchAt(window, at: at, word: word, distance: repeated, stop: stop), second: found)
+			end 'resume'
+			if found != 0 or (takesShort and distance <= tableReach) 'found'
+				_ = takeNewest(newest, slot: shortSlot(after), word: after, position: afterPosition)
+				let afterPair = takePair(longer, slot: longSlot(after), position: afterPosition)
+				if found == 0 'weigh'
+					found = matchAt(window, at: at, word: word, distance: distance, stop: stop)
+					found = longerOf(found, second: matchAt(window, at: next, word: after, distance: repeated, stop: stop))
+					found = longerOf(found, second: matchOfPair(window, at: next, word: after, position: afterPosition, pair: afterPair, stop: stop))
+				end 'weigh'
+				break
+			end 'found'
+			at = next
+			word = after
+		end 'search'
+		// A match that ends further on may start a little later: the longer hash of what follows this one finds it.
+		let length = found shr foundLengthShift
+		let later = ((found shr foundPlaceShift) and foundPlaceMask) + laterStart
+		let ending = later + length - laterStart
+		if ending < (last as Word64) 'later'
+			let pair = longer.get(longSlot(window.readWord64(try ending as WindowIndex otherwise panic("parseNormal: a match past the window"))))
+			let place = try later as WindowIndex otherwise panic("parseNormal: a match past the window")
+			found = longerOf(found, second: matchOfPair(window, at: place, word: window.readWord64(place), position: base + ending, pair: pair, stop: stop))
+		end 'later'
+		repeated = found and foundDistanceMask
+		emitted = emitMatch(window, block: block, found: found, emitted: emitted)
+		at = emitted if emitted > next else (next + 1) as WindowIndex
+		var inside = (next + 1) as Count
+		let recorded = ((at if at <= last else last) - 1) as WindowIndex
+		while inside < recorded 'inside'
+			let bytes = window.readWord64(inside)
+			let position = base + (inside as Word64)
+			_ = takeNewest(newest, slot: shortSlot(bytes), word: bytes, position: position)
+			_ = takePair(longer, slot: longSlot(bytes), position: position)
+			_ = takePair(longer, slot: longSlot(bytes shr bitsPerByte), position: position + 1)
+			inside = (inside + 2) as Count
+		end 'inside'
+		word = window.readWord64(at)
+	end 'matches'
+	block.addRun(window, from: emitted, until: stop)
+end 'parseNormal'

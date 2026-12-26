@@ -35,16 +35,13 @@ type GzipDecoder implements inflate.ChunkDecoder
 	var extraLeft as GzipExtraLength
 	var checksHeader as bool
 	var headerSum as crc32.Crc32
-	var contentSum as crc32.Crc32
-	// The content's length modulo 2^32.
-	var length as Word32
+	var trailer as GzipTrailer
 	// Whether a member has ended, so that the input may end here.
 	var followsMember as bool
-	var inputEnded as bool
 	var fault as compresserror.CompressionError
 
 	static function create() returns Self
-		return Self{deflated: inflate.Inflater.create(), phase: GzipPhase.firstMagic, ahead: 0, field: 0, fieldRead: 0, extraLeft: 0, checksHeader: false, headerSum: crc32.Crc32.create(), contentSum: crc32.Crc32.create(), length: 0, followsMember: false, inputEnded: false, fault: compresserror.CompressionError.cutOff}
+		return Self{deflated: inflate.Inflater.create(), phase: GzipPhase.firstMagic, ahead: 0, field: 0, fieldRead: 0, extraLeft: 0, checksHeader: false, headerSum: crc32.Crc32.create(), trailer: GzipTrailer.create(), followsMember: false, fault: compresserror.CompressionError.cutOff}
 	end 'create'
 
 	/// The next chunk of the input, given when `inflate` has asked for it.
@@ -54,7 +51,6 @@ type GzipDecoder implements inflate.ChunkDecoder
 
 	/// Say that no input follows.
 	function endInput(mutates self)
-		self.inputEnded = true
 		self.deflated.endInput()
 	end 'endInput'
 
@@ -76,7 +72,7 @@ type GzipDecoder implements inflate.ChunkDecoder
 				continue
 			end 'content'
 			if not self.deflated.holdsByte() 'short'
-				if not self.inputEnded then return inflate.InflateStep.needsInput
+				if not self.deflated.inputEnded() then return inflate.InflateStep.needsInput
 				if self.phase == GzipPhase.firstMagic and self.followsMember then return inflate.InflateStep.ended
 				self.fail(compresserror.CompressionError.cutOff)
 				continue
@@ -94,8 +90,7 @@ type GzipDecoder implements inflate.ChunkDecoder
 	end 'fail'
 
 	function counted(mutates self, consumes bytes ByteArray) returns inflate.InflateStep
-		self.contentSum.update(bytes)
-		self.length = self.length + ((bytes.count() and gzipWordMask) as Word32)
+		self.trailer.update(bytes)
 		return inflate.InflateStep.output(bytes)
 	end 'counted'
 
@@ -199,11 +194,9 @@ type GzipDecoder implements inflate.ChunkDecoder
 
 	function readTrailer(mutates self, byte Byte) throws compresserror.CompressionError
 		if not self.gathers(byte, width: gzipTrailerBytes) then return
-		if (self.field and gzipWordMask) != (self.contentSum.value() as Word64) then throw compresserror.CompressionError.checksum
-		if (self.field shr gzipTrailerWordBits) != (self.length as Word64) then throw compresserror.CompressionError.sizeDiffers
+		try self.trailer.check(self.field)
 		self.deflated.restart()
-		self.contentSum.restart()
-		self.length = 0
+		self.trailer = GzipTrailer.create()
 		self.followsMember = true
 		self.phase = GzipPhase.firstMagic
 	end 'readTrailer'

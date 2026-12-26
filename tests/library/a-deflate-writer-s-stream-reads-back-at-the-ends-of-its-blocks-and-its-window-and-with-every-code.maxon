@@ -1,0 +1,106 @@
+// native-only: steps
+// A DeflateWriter's stream reads back at every effort where its content ends about the end of a block or of the window,
+// where a repeat goes on past such an end, from the nearest distance to the farthest, and where it uses every byte value,
+// every length and every distance code, and about 32 byte values, the count that the matchers tell few from many by.
+// with: deflate_contents
+//> ends read back: true
+//> repeats read back: true
+//> every byte value: true
+//> every length and distance: true
+//> about 32 byte values: true
+typealias Distances = Array with Count
+
+typealias ValueStep = int(1 to 255)
+
+function readsBack(content ByteArray) returns bool throws StreamError
+	for effort in DeflateEffort.allCases 'efforts'
+		if (try inflated(try deflated(content, effort: effort))) != content then return false
+	end 'efforts'
+	return true
+end 'readsBack'
+
+/// Append `length` bytes of `values` values, in the order of `draws`.
+function appendDrawn(mutates content ByteArray, mutates draws Draws, values Count, length Count)
+	let most = try values - 1 otherwise panic("appendDrawn: no values")
+	for _ in 0 upto length 'bytes'
+		content.push(try draws.between(0, most: most) as Byte otherwise panic("appendDrawn: more values than a byte has"))
+	end 'bytes'
+end 'appendDrawn'
+
+/// Content that ends one byte before, at and one byte after the ends of blocks and of the window.
+function endsReadBack() returns bool throws StreamError
+	for length in [16383 as Count, 16384, 16385, 65534, 65535, 65536, 98303, 98304, 98305] 'lengths'
+		let content = noise(length, seed: 1)
+		if not (try readsBack(content)) or not (try readsBack(zeroBytes(length))) then return false
+	end 'lengths'
+	return true
+end 'endsReadBack'
+
+/// Noise and then `length` bytes that repeat those `distance` before them, `before` of them before `place`.
+function crossing(place Count, before Count, distance Count, length Count) returns ByteArray
+	var draws = Draws.seeded(2)
+	var content = ByteArray.create(0)
+	draws.appendNoise(content, length: try place - before otherwise panic("crossing: more bytes before the end than there are"))
+	appendRepeat(content, distance: distance, length: length)
+	draws.appendNoise(content, length: 5)
+	return content
+end 'crossing'
+
+function repeatsReadBack() returns bool throws StreamError
+	if not (try readsBack(crossing(65535, before: 5, distance: 1, length: 260))) then return false
+	if not (try readsBack(crossing(65535, before: 258, distance: 32768, length: 516))) then return false
+	if not (try readsBack(crossing(65535, before: 0, distance: 32769, length: 258))) then return false
+	if not (try readsBack(crossing(65535, before: 11, distance: 3, length: 70000))) then return false
+	if not (try readsBack(crossing(98304, before: 3, distance: 32767, length: 259))) then return false
+	return try readsBack(crossing(131070, before: 1, distance: 32768, length: 4))
+end 'repeatsReadBack'
+
+/// Each of the 256 byte values, a value `step` after the last.
+function everyValue(step ValueStep) returns ByteArray
+	var content = ByteArray.create(0)
+	for at in 0 upto 10240 'bytes'
+		content.push(((at * step) mod 256) as Byte)
+	end 'bytes'
+	return content
+end 'everyValue'
+
+/// A match of every length and of the first distance of every distance code.
+function everyCode() returns ByteArray
+	var draws = Draws.seeded(3)
+	var content = ByteArray.create(0)
+	draws.appendNoise(content, length: 33000)
+	let distances = Distances from [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 32768]
+	for length in 4 to 258 'lengths'
+		draws.appendNoise(content, length: 2)
+		let distance = try distances.get(length mod 31) otherwise panic("everyCode: a distance past the list")
+		appendRepeat(content, distance: distance, length: length)
+	end 'lengths'
+	content.append(everyValue(1))
+	return content
+end 'everyCode'
+
+/// Pieces longer than a block, of 32 byte values, of many, of 2 and of 33.
+function valuesAboutTheCount() returns ByteArray
+	var draws = Draws.seeded(4)
+	var content = ByteArray.create(0)
+	for values in [31 as Count, 32, 200, 2, 33] 'pieces'
+		appendDrawn(content, draws: draws, values: values, length: 66000)
+	end 'pieces'
+	return content
+end 'valuesAboutTheCount'
+
+function run() throws StreamError
+	print("ends read back: {try endsReadBack()}\n")
+	print("repeats read back: {try repeatsReadBack()}\n")
+	print("every byte value: {(try readsBack(everyValue(1))) and (try readsBack(everyValue(7)))}\n")
+	print("every length and distance: {try readsBack(everyCode())}\n")
+	print("about 32 byte values: {try readsBack(valuesAboutTheCount())}\n")
+end 'run'
+
+function main() returns ExitCode
+	try run() otherwise (e) 'refused'
+		print("{e.displayReason()}\n")
+		return 1
+	end 'refused'
+	return 0
+end 'main'

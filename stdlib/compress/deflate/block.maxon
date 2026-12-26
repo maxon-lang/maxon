@@ -1,18 +1,25 @@
 // The symbols of one block and the writing of it: stored, with the fixed codes or with codes of its own, whichever takes
 // the fewest bits.
 
-// A literal byte, or a match: its distance from bit `symbolDistanceShift` on and its length less the shortest below it.
-typealias BlockSymbol = bits(64)
-
-typealias BlockSymbols = FixedArray with 16384 BlockSymbol
+// A match and the literals before it: how many those are in the low bits, then the match's length less the shortest, its
+// distance's code and its distance.
+typealias BlockSteps = FixedArray with 16384 Word64
 
 typealias BlockSlot = int(0 to 16383) implements ElementIndex
 
-typealias SymbolTally = int(0 to 16384) implements Count
+typealias StepCount = int(0 to 16384) implements Count
+
+// The literals between two matches, of which a block has no more than it has bytes.
+typealias LiteralRun = int(0 to 65535) implements Count
 
 typealias MatchLength = int(3 to 258)
 
 typealias MatchDistance = int(1 to 32768)
+
+// The length of a match that is weighed against its bytes as literals, which a word holds.
+typealias WeighedLength = int(3 to 8)
+
+typealias WeighedCount = int(0 to 8) implements Count
 
 typealias LengthCode = int(0 to 28) implements ElementIndex
 
@@ -42,6 +49,15 @@ typealias HeldBits = int(0 to 31)
 
 typealias LeftBits = int(0 to 39)
 
+// For each match length its code and the bits after it, as a code's bits and length are.
+typealias LengthEntries = FixedArray with 256 Word64
+
+// For each distance code its bits, their count, that of the bits after them too and the code's first distance, each from
+// its `distance...Shift` on.
+typealias DistanceEntries = FixedArray with 32 Word64
+
+typealias DistanceEntrySlot = int(0 to 31) implements ElementIndex
+
 typealias LengthExtraShift = int(0 to 5)
 
 typealias DistanceExtraShift = int(0 to 13)
@@ -53,11 +69,47 @@ typealias OrderSlot = int(0 to 18) implements ElementIndex
 // A block's bytes, which the window holds.
 typealias StoredBytes = int(0 to 131072) implements Count
 
-let blockSymbolLimit = 16384
+let stepRunMask = 0xFFFF as Word64
 
-let symbolDistanceShift = 16
+let stepLengthShift = 16
 
-let symbolLengthMask = 0xFF as BlockSymbol
+let stepLengthMask = 0xFF as Word64
+
+let stepDistanceCodeShift = 24
+
+let stepDistanceCodeMask = 0x1F as Word64
+
+let stepDistanceShift = 32
+
+let distanceCountShift = 16
+
+let distanceWholeShift = 24
+
+let distanceBaseShift = 32
+
+let distanceCodeMask = 0xFFFF as Word64
+
+let wholeBytesMask = 56 as Word64
+
+let bitsPastByteMask = 7 as Word64
+
+let byteShift = 3
+
+let twoBytesShift = 16
+
+// As many literals fit a word above the bits of a part of a byte.
+let literalsTogether = 3
+
+// The most bits that a word may hold when its whole bytes are written: the shift that drops 64 bits would be one by 0.
+let mostHeldBits = 63
+
+// A distance's code and the bits after it.
+let mostDistanceBits = 28
+
+let mostHeldBeforeDistance = mostHeldBits - mostDistanceBits
+
+// What a block's bytes may take past its bits: those held before it and the word that the last of them is written with.
+let blockWriteRoom = 16
 
 let headerExtraShift = 8
 
@@ -69,7 +121,7 @@ let distanceCodeHighShift = 7
 
 let distanceCodeHighMask = 0xFF
 
-let codeLengthMask = 0xF as CodeWord
+let codeLengthMask = 0xF as Word64
 
 let longestStoredBytes = 65535
 
@@ -88,10 +140,16 @@ let wordFlushBits = 32
 
 let alphabetSymbols = 288
 
+let fewLiteralValues = 32
+
+// What a match's two codes are taken to take together, the bits after them not counted.
+let matchCodesBits = 12
+
+// What a literal is taken to take where the last block's code, or what stands for it, has none for its byte.
+let uncodedLiteralBits = 6 as Word64
+
 // The length symbols above the end of a block.
 let lengthCodeCount = 29
-
-let bitsInByte = 8
 
 let low32Bits = 0xFFFFFFFF as Word64
 
@@ -148,8 +206,8 @@ type BitOutput
 		var left = self.held as LeftBits
 		while left > 0 'bytes'
 			into.push((self.pending and low8Bits) as Byte)
-			self.pending = self.pending shr bitsInByte
-			left = left - bitsInByte if left > bitsInByte else 0
+			self.pending = self.pending shr bitsPerByte
+			left = left - bitsPerByte if left > bitsPerByte else 0
 		end 'bytes'
 		self.pending = 0
 		self.held = 0
@@ -157,8 +215,10 @@ type BitOutput
 end 'BitOutput'
 
 type BlockEncoder
-	var symbols as BlockSymbols
-	var count as SymbolTally
+	var steps as BlockSteps
+	var stepCount as StepCount
+	// The literals after the last match.
+	var tailRun as LiteralRun
 	var literals as AlphabetFrequencies
 	var distances as AlphabetFrequencies
 	var headerTallies as AlphabetFrequencies
@@ -169,6 +229,9 @@ type BlockEncoder
 	var headerCount as HeaderCount
 	var lengthCodeOf as LengthCodeTable
 	var distanceCodeOf as DistanceCodeTable
+	var literalEntries as AlphabetCodes
+	var lengthEntries as LengthEntries
+	var distanceEntries as DistanceEntries
 	var builder as CodeBuilder
 	var output as BitOutput
 
@@ -183,42 +246,110 @@ type BlockEncoder
 			lengths.set(symbol as CodeSymbol, value: deflateformat.DeflateFixedDistanceCodeBits)
 		end 'distanceLengths'
 		assignCodes(lengths, symbols: deflateformat.DeflateFixedDistanceSymbols, codes: fixed.distances)
-		return Self{symbols: BlockSymbols.create(), count: 0, literals: AlphabetFrequencies.create(), distances: AlphabetFrequencies.create(), headerTallies: AlphabetFrequencies.create(), own: CodePair.create(), headerCodes: AlphabetCodes.create(), fixed: fixed, header: HeaderSymbols.create(), headerCount: 0, lengthCodeOf: lengthCodeTable(), distanceCodeOf: distanceCodeTable(), builder: CodeBuilder.create(), output: BitOutput.create()}
+		var own = CodePair.create()
+		weighUncoded(own.literals)
+		return Self{steps: BlockSteps.create(), stepCount: 0, tailRun: 0, literals: AlphabetFrequencies.create(), distances: AlphabetFrequencies.create(), headerTallies: AlphabetFrequencies.create(), own: own, headerCodes: AlphabetCodes.create(), fixed: fixed, header: HeaderSymbols.create(), headerCount: 0, lengthCodeOf: lengthCodeTable(), distanceCodeOf: distanceCodeTable(), literalEntries: AlphabetCodes.create(), lengthEntries: LengthEntries.create(), distanceEntries: DistanceEntries.create(), builder: CodeBuilder.create(), output: BitOutput.create()}
 	end 'create'
 
-	function isFull() returns bool
-		return self.count == blockSymbolLimit
-	end 'isFull'
+	// How many matches were added since the last block.
+	function matchCount() returns StepCount
+		return self.stepCount
+	end 'matchCount'
 
-	// How many byte values the literals added since the last block take.
-	function literalValues() returns CodeSymbolCount
-		var values = 0 as CodeSymbolCount
+	// Whether the literals added since the last block are of so few values, and take so few bits each, that a match of the
+	// shortest length saves none.
+	function hasFewLiterals() returns bool
+		var values = 0 as Count
 		for symbol in 0 upto deflateformat.DeflateEndOfBlock 'bytes'
-			if self.literals.get(symbol) != 0 then values = try (values + 1) as CodeSymbolCount otherwise panic("BlockEncoder: more byte values than symbols")
+			if self.literals.get(symbol) != 0 then values = values + 1
 		end 'bytes'
-		return values
-	end 'literalValues'
+		return values < fewLiteralValues
+	end 'hasFewLiterals'
+
+	// Whether the `length` bytes of `window` at `at` would take more bits as literals, by the code of the last block, than
+	// a match of them that reaches `distance` back.
+	function matchSaves(window ByteArray, at WindowIndex, length WeighedLength, distance MatchDistance) returns bool
+		let extraBits = deflateformat.DeflateDistanceExtras.get(self.distanceCodeOf.get(distanceCodeSlot(distance)))
+		return self.literalBits(window, at: at, count: length as WeighedCount) > (matchCodesBits + (extraBits as Count)) as Word64
+	end 'matchSaves'
+
+	// The bits that the `count` bytes of `window` at `at` would take as literals, by the code of the last block.
+	function literalBits(window ByteArray, at WindowIndex, count WeighedCount) returns Word64
+		var bytes = try window.readWord64(at) otherwise panic("BlockEncoder: a literal past the window")
+		var bits = 0 as Word64
+		for _ in 0 upto count 'bytes'
+			bits = bits + (self.own.literals.get((bytes and low8Bits) as CodeSymbol) shr codeLengthShift)
+			bytes = bytes shr bitsPerByte
+		end 'bytes'
+		return bits
+	end 'literalBits'
+
+	// Where the bytes of `window` before `until` are of few values, let the code that they would have as literals stand for
+	// the last block's, which a first block has none of. Called with no symbol added.
+	function weighFirstBytes(mutates self, window ByteArray, until WindowIndex)
+		self.addRun(window, from: 0, until: until)
+		if self.hasFewLiterals() 'few'
+			self.builder.build(self.literals, symbols: deflateformat.DeflateLiteralLengthSymbols, longest: deflateformat.DeflateLongestCodeBits, codes: self.own.literals)
+		end 'few'
+		weighUncoded(self.own.literals)
+		self.clear()
+	end 'weighFirstBytes'
 
 	function addLiteral(mutates self, byte Byte)
-		self.addSymbol(byte as BlockSymbol)
+		self.tailRun = try (self.tailRun + 1) as LiteralRun otherwise panic("BlockEncoder: a symbol past a full block")
 		tally(self.literals, symbol: byte as CodeSymbol)
 	end 'addLiteral'
 
+	// How many literals there are after the last match, which `removeLiteral` may take back.
+	function tailLiterals() returns LiteralRun
+		return self.tailRun
+	end 'tailLiterals'
+
+	// Take back the last literal added, `byte`.
+	function removeLiteral(mutates self, byte Byte)
+		self.tailRun = try (self.tailRun - 1) as LiteralRun otherwise panic("BlockEncoder: a literal before the last match")
+		let symbol = byte as CodeSymbol
+		self.literals.set(symbol, value: self.literals.get(symbol) - 1)
+	end 'removeLiteral'
+
+	// Add as literals the bytes of `window` from `from` up to `until`.
+	function addRun(mutates self, window ByteArray, from WindowIndex, until WindowIndex)
+		if from > until or until > window.count() then panic("BlockEncoder: a run past the window")
+		for at in from upto until 'bytes'
+			tally(self.literals, symbol: window.get(at) as CodeSymbol)
+		end 'bytes'
+		self.tailRun = try (self.tailRun + until - from) as LiteralRun otherwise panic("BlockEncoder: more literals than a block holds")
+	end 'addRun'
+
 	function addMatch(mutates self, length MatchLength, distance MatchDistance)
 		let offset = (length - deflateformat.DeflateShortestMatch) as LengthOffset
-		self.addSymbol(((distance as BlockSymbol) shl symbolDistanceShift) or (offset as BlockSymbol))
+		let code = self.distanceCodeOf.get(distanceCodeSlot(distance))
+		let step = (self.tailRun as Word64) or ((offset as Word64) shl stepLengthShift) or ((code as Word64) shl stepDistanceCodeShift) or ((distance as Word64) shl stepDistanceShift)
+		self.steps.set(try self.stepCount as BlockSlot otherwise panic("BlockEncoder: a match past a full block"), value: step)
+		self.stepCount = try (self.stepCount + 1) as StepCount otherwise panic("BlockEncoder: a match past a full block")
+		self.tailRun = 0
 		tally(self.literals, symbol: (deflateformat.DeflateLiteralLengthSymbolsBase + self.lengthCodeOf.get(offset)) as CodeSymbol)
-		tally(self.distances, symbol: self.distanceCodeOf.get(distanceCodeSlot(distance)) as CodeSymbol)
+		tally(self.distances, symbol: code as CodeSymbol)
 	end 'addMatch'
 
-	function addSymbol(mutates self, symbol BlockSymbol)
-		self.symbols.set(try self.count as BlockSlot otherwise panic("BlockEncoder: a symbol past a full block"), value: symbol)
-		self.count = try (self.count + 1) as SymbolTally otherwise panic("BlockEncoder: a symbol past a full block")
-	end 'addSymbol'
+	// Add matches of one distance that are `length` bytes together, at least as many as the shortest match has.
+	function addMatches(mutates self, length WindowIndex, distance Word64)
+		let reach = try distance as MatchDistance otherwise panic("BlockEncoder: a match past the window")
+		var left = length
+		while left > deflateformat.DeflateLongestMatch 'pieces'
+			// The last of them keeps at least the shortest length.
+			let most = (deflateformat.DeflateLongestMatch - deflateformat.DeflateShortestMatch) as MatchLength
+			let piece = deflateformat.DeflateLongestMatch as MatchLength if left >= deflateformat.DeflateLongestMatch + deflateformat.DeflateShortestMatch else most
+			self.addMatch(piece, distance: reach)
+			left = (left - (piece as WindowIndex)) as WindowIndex
+		end 'pieces'
+		self.addMatch(try left as MatchLength otherwise panic("BlockEncoder: a match shorter than the shortest"), distance: reach)
+	end 'addMatches'
 
 	// Write the symbols added since the last block as one block. They stand for the bytes of `window` from `start` to `stop`,
-	// which may be stored as they are where `storable`.
-	function write(mutates self, window ByteArray, start ElementIndex, stop ElementIndex, storable bool, final bool, mutates into ByteArray)
+	// which may be stored as they are where `storable`. The literals are those of `literalBytes` from `firstLiteral` on, and
+	// between them there those of the matches where `passesMatches`; it holds a word more than they take.
+	function write(mutates self, window ByteArray, start ElementIndex, stop ElementIndex, storable bool, literalBytes ByteArray, firstLiteral ElementIndex, passesMatches bool, final bool, mutates into ByteArray)
 		let endOfBlock = deflateformat.DeflateEndOfBlock as CodeSymbol
 		tally(self.literals, symbol: endOfBlock)
 		self.builder.build(self.literals, symbols: deflateformat.DeflateLiteralLengthSymbols, longest: deflateformat.DeflateLongestCodeBits, codes: self.own.literals)
@@ -243,17 +374,30 @@ type BlockEncoder
 		var headerBits = (deflateformat.DeflateLiteralLengthCountBits + deflateformat.DeflateDistanceCountBits + deflateformat.DeflateCodeLengthCountBits) as SymbolFrequency
 		headerBits = headerBits + (orderCount as SymbolFrequency) * (deflateformat.DeflateCodeLengthBits as SymbolFrequency)
 		headerBits = headerBits + codedBits(self.headerTallies, codes: self.headerCodes, symbols: deflateformat.DeflateCodeLengthSymbols)
-		headerBits = headerBits + self.headerTallies.get(deflateformat.DeflateRepeatPrevious) * (deflateformat.DeflateRepeatPreviousBits as SymbolFrequency)
-		headerBits = headerBits + self.headerTallies.get(deflateformat.DeflateRepeatZeroShort) * (deflateformat.DeflateRepeatZeroShortBits as SymbolFrequency)
-		headerBits = headerBits + self.headerTallies.get(deflateformat.DeflateRepeatZeroLong) * (deflateformat.DeflateRepeatZeroLongBits as SymbolFrequency)
+		for symbol in 0 upto deflateformat.DeflateCodeLengthSymbols 'headerExtras'
+			headerBits = headerBits + self.headerTallies.get(symbol) * (headerExtraBits(symbol) as SymbolFrequency)
+		end 'headerExtras'
 		let ownBits = (blockHeaderBits as SymbolFrequency) + headerBits + extraBits + self.symbolBits(self.own)
 		let fixedBits = (blockHeaderBits as SymbolFrequency) + extraBits + self.symbolBits(self.fixed)
 		let storedBits = self.storedSize(start, stop: stop) if storable else u64.max as SymbolFrequency
 		if storedBits <= fixedBits and storedBits <= ownBits 'stored'
 			self.writeStored(window, start: start, stop: stop, final: final, into: into)
 		end 'stored' else 'coded'
-			self.writeCoded(fixedBits <= ownBits, final: final, literalCount: literalCount, distanceCount: distanceCount, orderCount: orderCount, into: into)
+			let useFixed = fixedBits <= ownBits
+			let kind = deflateformat.DeflateBlockType.fixed if useFixed else deflateformat.DeflateBlockType.dynamic
+			self.output.put(blockHeader(kind, final: final), count: blockHeaderBits, into: into)
+			if not useFixed then self.writeCodes(literalCount, distanceCount: distanceCount, orderCount: orderCount, into: into)
+			let bytes = ((fixedBits if useFixed else ownBits) / bitsPerByte) as Count
+			if useFixed 'fixedEntries'
+				fillEntries(self.literalEntries, lengths: self.lengthEntries, distances: self.distanceEntries, codes: self.fixed, lengthCodeOf: self.lengthCodeOf)
+			end 'fixedEntries' else 'ownEntries'
+				fillEntries(self.literalEntries, lengths: self.lengthEntries, distances: self.distanceEntries, codes: self.own, lengthCodeOf: self.lengthCodeOf)
+			end 'ownEntries'
+			writeSteps(self.steps, count: self.stepCount, tail: self.tailRun, content: literalBytes, start: firstLiteral, passesMatches: passesMatches, literals: self.literalEntries, lengths: self.lengthEntries, distances: self.distanceEntries, bytes: bytes, output: self.output, into: into)
+			let closing = self.literalEntries.get(deflateformat.DeflateEndOfBlock as CodeSymbol)
+			self.output.put(closing and codeBitsMask, count: codeLength(closing) as BitCount, into: into)
 		end 'coded'
+		weighUncoded(self.own.literals)
 		self.clear()
 	end 'write'
 
@@ -261,18 +405,6 @@ type BlockEncoder
 	function symbolBits(codes CodePair) returns SymbolFrequency
 		return codedBits(self.literals, codes: codes.literals, symbols: deflateformat.DeflateLiteralLengthSymbols) + codedBits(self.distances, codes: codes.distances, symbols: deflateformat.DeflateDistanceSymbols)
 	end 'symbolBits'
-
-	// Write the block with the fixed codes where `useFixed`, else with its own, which its header gives.
-	function writeCoded(mutates self, useFixed bool, final bool, literalCount CodeSymbolCount, distanceCount CodeSymbolCount, orderCount Count, mutates into ByteArray)
-		let kind = deflateformat.DeflateBlockType.fixed if useFixed else deflateformat.DeflateBlockType.dynamic
-		self.output.put(blockHeader(kind, final: final), count: blockHeaderBits, into: into)
-		if useFixed 'table'
-			writeSymbols(self.symbols, count: self.count, codes: self.fixed, lengthCodeOf: self.lengthCodeOf, distanceCodeOf: self.distanceCodeOf, output: self.output, into: into)
-			return
-		end 'table'
-		self.writeCodes(literalCount, distanceCount: distanceCount, orderCount: orderCount, into: into)
-		writeSymbols(self.symbols, count: self.count, codes: self.own, lengthCodeOf: self.lengthCodeOf, distanceCodeOf: self.distanceCodeOf, output: self.output, into: into)
-	end 'writeCoded'
 
 	// Fill the last byte of the stream.
 	function align(mutates self, mutates into ByteArray)
@@ -285,7 +417,8 @@ type BlockEncoder
 			self.distances.set(symbol, value: 0)
 			self.headerTallies.set(symbol, value: 0)
 		end 'tallies'
-		self.count = 0
+		self.stepCount = 0
+		self.tailRun = 0
 		self.headerCount = 0
 	end 'clear'
 
@@ -305,11 +438,11 @@ type BlockEncoder
 			end 'extend'
 			at = try (at + run) as Count otherwise panic("BlockEncoder: a run past the lengths")
 			if length == 0 'zeros'
-				run = self.addRepeats(run, symbol: deflateformat.DeflateRepeatZeroLong, fewest: deflateformat.DeflateRepeatZeroLongBase, extraBits: deflateformat.DeflateRepeatZeroLongBits)
-				run = self.addRepeats(run, symbol: deflateformat.DeflateRepeatZeroShort, fewest: deflateformat.DeflateRepeatZeroShortBase, extraBits: deflateformat.DeflateRepeatZeroShortBits)
+				run = self.addRepeats(run, symbol: deflateformat.DeflateRepeatZeroLong, fewest: deflateformat.DeflateRepeatZeroLongBase)
+				run = self.addRepeats(run, symbol: deflateformat.DeflateRepeatZeroShort, fewest: deflateformat.DeflateRepeatZeroShortBase)
 			end 'zeros' else 'repeats'
 				self.addHeaderSymbol(length as CodeSymbol, extra: 0)
-				run = self.addRepeats(try (run - 1) as Count otherwise panic("BlockEncoder: an empty run"), symbol: deflateformat.DeflateRepeatPrevious, fewest: deflateformat.DeflateRepeatPreviousBase, extraBits: deflateformat.DeflateRepeatPreviousBits)
+				run = self.addRepeats(try (run - 1) as Count otherwise panic("BlockEncoder: an empty run"), symbol: deflateformat.DeflateRepeatPrevious, fewest: deflateformat.DeflateRepeatPreviousBase)
 			end 'repeats'
 			while run > 0 'singles'
 				self.addHeaderSymbol(length as CodeSymbol, extra: 0)
@@ -321,8 +454,8 @@ type BlockEncoder
 
 	// Add `symbol` as often as it takes to repeat all but fewer than `fewest` of `run`, each time for as many as the count
 	// after it holds, and give how many are left.
-	function addRepeats(mutates self, run Count, symbol CodeSymbol, fewest Count, extraBits BitCount) returns Count
-		let most = try fewest + (1 shl extraBits) - 1 otherwise panic("BlockEncoder: more repeats than a count holds")
+	function addRepeats(mutates self, run Count, symbol CodeSymbol, fewest Count) returns Count
+		let most = try fewest + (1 shl headerExtraBits(symbol)) - 1 otherwise panic("BlockEncoder: more repeats than a count holds")
 		var left = run
 		while left >= fewest 'repeat'
 			let taken = left if left < most else most
@@ -355,19 +488,16 @@ type BlockEncoder
 			let entry = self.header.get(at as HeaderSlot)
 			let symbol = (entry and headerSymbolMask) as CodeSymbol
 			let code = self.headerCodes.get(symbol)
-			self.output.put((code and codeBitsMask) as Word64, count: codeLength(code) as BitCount, into: into)
-			let extra = entry shr headerExtraShift
-			if symbol == deflateformat.DeflateRepeatPrevious then self.output.put(extra as Word64, count: deflateformat.DeflateRepeatPreviousBits, into: into)
-			if symbol == deflateformat.DeflateRepeatZeroShort then self.output.put(extra as Word64, count: deflateformat.DeflateRepeatZeroShortBits, into: into)
-			if symbol == deflateformat.DeflateRepeatZeroLong then self.output.put(extra as Word64, count: deflateformat.DeflateRepeatZeroLongBits, into: into)
+			self.output.put(code and codeBitsMask, count: codeLength(code) as BitCount, into: into)
+			self.output.put((entry shr headerExtraShift) as Word64, count: headerExtraBits(symbol), into: into)
 		end 'symbols'
 	end 'writeCodes'
 
 	function storedSize(start ElementIndex, stop ElementIndex) returns SymbolFrequency
 		let length = try (stop - start) as StoredBytes otherwise panic("BlockEncoder: a block that ends before it starts")
 		let blocks = 1 if length == 0 else (length + longestStoredBytes - 1) / longestStoredBytes
-		let afterHeader = (self.output.heldBits() + blockHeaderBits) mod bitsInByte
-		let padding = 0 if afterHeader == 0 else bitsInByte - afterHeader
+		let afterHeader = (self.output.heldBits() + blockHeaderBits) mod bitsPerByte
+		let padding = 0 if afterHeader == 0 else bitsPerByte - afterHeader
 		return (blockHeaderBits as SymbolFrequency) + (padding as SymbolFrequency) + storedLengthsBits + (length as SymbolFrequency) * 8 + ((blocks as SymbolFrequency) - 1) * (furtherStoredBlockBits as SymbolFrequency)
 	end 'storedSize'
 
@@ -388,16 +518,32 @@ type BlockEncoder
 	end 'writeStored'
 end 'BlockEncoder'
 
+// Give each literal that `codes` has none for the bits that it is taken to take, for `matchSaves`.
+function weighUncoded(mutates codes AlphabetCodes)
+	for symbol in 0 upto deflateformat.DeflateEndOfBlock 'literals'
+		let literal = symbol as CodeSymbol
+		if codes.get(literal) == 0 then codes.set(literal, value: uncodedLiteralBits shl codeLengthShift)
+	end 'literals'
+end 'weighUncoded'
+
 function tally(mutates tallies AlphabetFrequencies, symbol CodeSymbol)
 	tallies.set(symbol, value: tallies.get(symbol) + 1)
 end 'tally'
+
+// How many bits follow `symbol` in a block's header: those of the count of a symbol that repeats a length.
+function headerExtraBits(symbol CodeSymbol) returns BitCount
+	if symbol == deflateformat.DeflateRepeatPrevious then return deflateformat.DeflateRepeatPreviousBits
+	if symbol == deflateformat.DeflateRepeatZeroShort then return deflateformat.DeflateRepeatZeroShortBits
+	if symbol == deflateformat.DeflateRepeatZeroLong then return deflateformat.DeflateRepeatZeroLongBits
+	return 0
+end 'headerExtraBits'
 
 function blockHeader(kind deflateformat.DeflateBlockType, final bool) returns Word64
 	let last = 1 as Word64 if final else 0 as Word64
 	return last or ((kind.rawValue as Word64) shl 1)
 end 'blockHeader'
 
-function codeLength(code CodeWord) returns CodedLength
+function codeLength(code Word64) returns CodedLength
 	return ((code shr codeLengthShift) and codeLengthMask) as CodedLength
 end 'codeLength'
 
@@ -450,50 +596,92 @@ function distanceCodeTable() returns DistanceCodeTable
 	return table
 end 'distanceCodeTable'
 
-// Write the symbols and the end of the block with the two codes. The bits not yet a whole word are held in locals while
-// the symbols are written.
-function writeSymbols(symbols BlockSymbols, count SymbolTally, codes CodePair, lengthCodeOf LengthCodeTable, distanceCodeOf DistanceCodeTable, mutates output BitOutput, mutates into ByteArray)
+// Fill what is written for each literal, each match length and each distance code of a block with `codes`.
+function fillEntries(mutates literals AlphabetCodes, mutates lengths LengthEntries, mutates distances DistanceEntries, codes CodePair, lengthCodeOf LengthCodeTable)
+	for symbol in 0 to deflateformat.DeflateEndOfBlock 'literals'
+		literals.set(symbol, value: codes.literals.get(symbol))
+	end 'literals'
+	for offset in 0 upto 256 'lengths'
+		let code = lengthCodeOf.get(offset)
+		let entry = codes.literals.get((deflateformat.DeflateLiteralLengthSymbolsBase + code) as CodeSymbol)
+		let extra = ((offset + deflateformat.DeflateShortestMatch) as Word64) - (deflateformat.DeflateLengthBases.get(code) as Word64)
+		let count = entry shr codeLengthShift
+		let whole = count + (deflateformat.DeflateLengthExtras.get(code) as Word64)
+		lengths.set(offset, value: (entry and codeBitsMask) or (extra shl count) or (whole shl codeLengthShift))
+	end 'lengths'
+	for code in 0 upto deflateformat.DeflateDistanceSymbols 'distances'
+		let entry = codes.distances.get(code)
+		let count = entry shr codeLengthShift
+		let whole = count + (deflateformat.DeflateDistanceExtras.get(code) as Word64)
+		let base = deflateformat.DeflateDistanceBases.get(code) as Word64
+		distances.set(code, value: (entry and codeBitsMask) or (count shl distanceCountShift) or (whole shl distanceWholeShift) or (base shl distanceBaseShift))
+	end 'distances'
+end 'fillEntries'
+
+// Write the literals and the matches of a block that takes `bytes` whole bytes. The literals are the bytes of `content`
+// from `start` on, those of a match between them where `passesMatches`, and `content` holds a word more than they are.
+// The bits not yet written are held in locals.
+function writeSteps(steps BlockSteps, count StepCount, tail LiteralRun, content ByteArray, start ElementIndex, passesMatches bool, literals AlphabetCodes, lengths LengthEntries, distances DistanceEntries, bytes Count, mutates output BitOutput, mutates into ByteArray)
+	let written = into.count()
+	var out = written as Word64
+	into.resize(try (written + bytes + blockWriteRoom) as Count otherwise panic("writeSteps: a stream past a count"))
 	var pending = output.pendingBits()
 	var held = output.heldBits() as Word64
-	for at in 0 upto count 'symbols'
-		let symbol = symbols.get(at as BlockSlot)
-		let distance = symbol shr symbolDistanceShift
-		// The code that ends the symbol and the bits after it: a literal's own, or a match's distance.
-		var code = 0 as CodeWord
-		var extra = 0 as Word64
-		var extraCount = 0 as Word64
-		if distance == 0 'literal'
-			code = codes.literals.get((symbol and symbolLengthMask) as CodeSymbol)
-		end 'literal' else 'match'
-			let offset = (symbol and symbolLengthMask) as LengthOffset
-			let lengthCode = lengthCodeOf.get(offset)
-			let lengthEntry = codes.literals.get((deflateformat.DeflateLiteralLengthSymbolsBase + lengthCode) as CodeSymbol)
-			pending = pending or (((lengthEntry and codeBitsMask) as Word64) shl held)
-			held = held + ((lengthEntry shr codeLengthShift) as Word64)
-			pending = pending or (((offset + deflateformat.DeflateShortestMatch - deflateformat.DeflateLengthBases.get(lengthCode)) as Word64) shl held)
-			held = held + (deflateformat.DeflateLengthExtras.get(lengthCode) as Word64)
-			if held >= wordFlushBits 'full'
-				into.appendWord32((pending and low32Bits) as Word32)
-				pending = pending shr wordFlushBits
-				held = held - wordFlushBits
-			end 'full'
-			let far = try distance as MatchDistance otherwise panic("writeSymbols: a distance past the window")
-			let distanceCode = distanceCodeOf.get(distanceCodeSlot(far))
-			code = codes.distances.get(distanceCode as CodeSymbol)
-			extra = try ((far as Count) - (deflateformat.DeflateDistanceBases.get(distanceCode) as Count)) as Word64 otherwise panic("writeSymbols: a distance below its base")
-			extraCount = deflateformat.DeflateDistanceExtras.get(distanceCode) as Word64
-		end 'match'
-		pending = pending or (((code and codeBitsMask) as Word64) shl held)
-		held = held + ((code shr codeLengthShift) as Word64)
-		pending = pending or (extra shl held)
-		held = held + extraCount
-		if held >= wordFlushBits 'whole'
-			into.appendWord32((pending and low32Bits) as Word32)
-			pending = pending shr wordFlushBits
-			held = held - wordFlushBits
-		end 'whole'
-	end 'symbols'
-	output.hold(pending, count: try held as HeldBits otherwise panic("writeSymbols: more than a word held"))
-	let closing = codes.literals.get(deflateformat.DeflateEndOfBlock as CodeSymbol)
-	output.put((closing and codeBitsMask) as Word64, count: codeLength(closing) as BitCount, into: into)
-end 'writeSymbols'
+	var from = start as Count
+	for index in 0 to count 'steps'
+		let step = steps.get(index as BlockSlot) if index < count else tail as Word64
+		var left = step and stepRunMask
+		var word = 0 as Word64
+		while true 'threes'
+			held = writeHeld(into, at: out, pending: pending, held: held) as Word64
+			word = try content.readWord64(from) otherwise panic("writeSteps: a literal past the content")
+			if left < literalsTogether then break
+			let first = literals.get((word and low8Bits) as CodeSymbol)
+			let second = literals.get(((word shr bitsPerByte) and low8Bits) as CodeSymbol)
+			let third = literals.get(((word shr twoBytesShift) and low8Bits) as CodeSymbol)
+			pending = pending or ((first and codeBitsMask) shl held)
+			held = held + (first shr codeLengthShift)
+			pending = pending or ((second and codeBitsMask) shl held)
+			held = held + (second shr codeLengthShift)
+			pending = pending or ((third and codeBitsMask) shl held)
+			held = held + (third shr codeLengthShift)
+			from = try (from + literalsTogether) as Count otherwise panic("writeSteps: a literal past the content")
+			left = left - literalsTogether
+		end 'threes'
+		from = try (from + (left as Count)) as Count otherwise panic("writeSteps: a literal past the content")
+		while left > 0 'rest'
+			let literal = literals.get((word and low8Bits) as CodeSymbol)
+			pending = pending or ((literal and codeBitsMask) shl held)
+			held = held + (literal shr codeLengthShift)
+			word = word shr bitsPerByte
+			left = left - 1
+		end 'rest'
+		if index == count then break
+		let offset = (step shr stepLengthShift) and stepLengthMask
+		let length = lengths.get(offset as LengthOffset)
+		pending = pending or ((length and codeBitsMask) shl held)
+		held = held + (length shr codeLengthShift)
+		if held > mostHeldBeforeDistance then held = writeHeld(into, at: out, pending: pending, held: held) as Word64
+		let distance = distances.get(((step shr stepDistanceCodeShift) and stepDistanceCodeMask) as DistanceEntrySlot)
+		pending = pending or ((distance and distanceCodeMask) shl held)
+		let extra = (step shr stepDistanceShift) - (distance shr distanceBaseShift)
+		pending = pending or (extra shl (held + ((distance shr distanceCountShift) and low8Bits)))
+		held = held + ((distance shr distanceWholeShift) and low8Bits)
+		if passesMatches then from = try (from + ((offset + deflateformat.DeflateShortestMatch) as Count)) as Count otherwise panic("writeSteps: a literal past the content")
+	end 'steps'
+	let kept = writeHeld(into, at: out, pending: pending, held: held)
+	into.truncate(out as Count)
+	output.hold(pending, count: kept)
+end 'writeSteps'
+
+// Write the whole bytes of the `held` bits of `pending` at the byte `at`, drop them, and give how many bits are left,
+// fewer than 8.
+function writeHeld(mutates into ByteArray, mutates at Word64, mutates pending Word64, held Word64) returns HeldBits
+	if held > mostHeldBits then panic("writeHeld: more bits than a word holds")
+	let start = at
+	let bits = pending
+	try into.writeWord64(start as Count, value: bits) otherwise panic("writeHeld: a block past its bytes")
+	at = start + (held shr byteShift)
+	pending = bits shr (held and wholeBytesMask)
+	return (held and bitsPastByteMask) as HeldBits
+end 'writeHeld'

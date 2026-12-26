@@ -1,0 +1,49 @@
+// A section of a ByteStore of a known size is a ByteSource, as an entry of a zip file is, and a DeflateReader reads it:
+// over memory, and over one open file whose store goes from section to section.
+type Section uses Store implements ByteSource where Store implements ByteStore
+	export var store as Store
+	var at as Count
+	var left as Count
+
+	static function over(consumes store Store, from Count, length Count) returns Self
+		return Self{store: store, at: from, left: length}
+	end 'over'
+
+	public function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		if self.left == 0 then return ByteArray.create(0)
+		let got = try self.store.readAt(self.at, most: try min(most as Count, self.left) as ReadCapacity otherwise panic("Section.readSome: a count with bytes left"))
+		self.at = try self.at + got.count() otherwise panic("Section.readSome: a position past the store")
+		self.left = try self.left - got.count() otherwise panic("Section.readSome: more bytes than asked for")
+		return got
+	end 'readSome'
+end 'Section'
+
+typealias MemoryEntry = DeflateReader with (Section with BytesSource)
+
+typealias FileEntry = DeflateReader with (Section with FileSource)
+
+function main() returns ExitCode
+	// Two streams of one letter each, at 3 and at 6.
+	let packed = ByteArray from [9, 9, 9, 0x4b, 0x04, 0x00, 0x4b, 0x04, 0x00, 7]
+	var one = MemoryEntry.over(Section.over(BytesSource.over(packed.clone()), from: 3, length: 3))
+	print("memory: {String.from(try one.readSome(9) otherwise return 1)} left {one.source.left}\n")
+	let path = try FilePath.from("maxon_section_of_a_store_{Process.id()}.bin") otherwise return 2
+	try File.writeBinary(path, content: packed) otherwise return 3
+	let opened = try File.openRead(path) otherwise return 4
+	var store = opened.source
+	for from in [3 as Count, 6] 'entries'
+		var entry = FileEntry.over(Section.over(store, from: from, length: 3))
+		print("file at {from}: {String.from(try entry.readSome(9) otherwise panic("main: the entry is read"))}")
+		print(" then {(try entry.readSome(9) otherwise panic("main: the entry is read")).count()} bytes\n")
+		store = entry.source.store
+	end 'entries'
+	try store.close() otherwise return 5
+	try File.delete(path) otherwise return 6
+	return 0
+end 'main'
+
+//> memory: a left 0
+//> file at 3: a then 0 bytes
+//> file at 6: a then 0 bytes
+
+// unsupported-targets: wasm32-wasi

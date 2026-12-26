@@ -1,0 +1,862 @@
+// CRC-32, raw DEFLATE at the three efforts and inflate, over 4 MiB each of decimal digits, English-like text and an
+// archive of machine code and source text. The program makes its inputs, so a batch needs no file, and its Go counterpart
+// makes the same bytes. Inflate reads a stream of the program's own small compressor, which is the same in both, so both
+// inflate the same bytes. The compressed sizes of the library and of Go differ and go to standard error.
+typealias Word = int(0 to u64.max)
+
+typealias Ranks = Array with Count
+
+typealias MemoryDeflate = DeflateWriter with BytesSink
+
+typealias MemoryInflate = DeflateReader with BytesSource
+
+let inputBytes = 4194304 as Count
+
+let crcPasses = 32 as Count
+
+let inflatePasses = 4 as Count
+
+let readBytes = 65536
+
+let digitSeed = 1
+
+let wordSeed = 2
+
+let textSeed = 3
+
+let archiveSeed = 4
+
+// A MINSTD generator.
+let drawMultiplier = 48271 as Word
+
+let drawModulus = 2147483647 as Word
+
+type Draws
+	var state as Word
+
+	static function seeded(seed Word) returns Self
+		return Self{state: seed}
+	end 'seeded'
+
+	function below(mutates self, bound Count) returns Count
+		self.state = try (self.state * drawMultiplier) mod drawModulus otherwise panic("a draw overflowed")
+		return try (self.state mod (bound as Word)) as Count otherwise panic("nothing is below 0")
+	end 'below'
+
+	// A rank below 2 to the `buckets`, less 1, each about as often as its reciprocal.
+	function ranked(mutates self, buckets Count) returns Count
+		let first = try (1 shl self.below(buckets)) as Count otherwise panic("too many buckets")
+		return plus(minus(first, b: 1), b: self.below(first))
+	end 'ranked'
+end 'Draws'
+
+let wordBuckets = 13 as Count
+
+let wordCount = 8191 as Count
+
+let followers = 4 as Count
+
+let shortWords = 48 as Count
+
+let mediumWords = 1024 as Count
+
+let followPercent = 45 as Count
+
+let commaPercent = 8 as Count
+
+let recallOdds = 12 as Count
+
+let recallReach = 32000 as Count
+
+let onsets = ["t", "t", "t", "n", "n", "s", "s", "r", "r", "h", "h", "l", "d", "c", "m", "f", "p", "g", "w", "y", "b", "v", "k", "th", "st", "ch", "pr", ""]
+
+let vowels = ["e", "e", "e", "e", "a", "a", "a", "o", "o", "o", "i", "i", "i", "u", "ea", "ou", "io"]
+
+let codas = ["", "", "", "", "", "n", "n", "s", "s", "r", "r", "t", "t", "d", "l", "ng", "m", "ck"]
+
+let lowerA = 97 as Byte
+
+let upperA = 65 as Byte
+
+function at(bytes ByteArray, index Count) returns Byte
+	return try bytes.get(index) otherwise panic("a byte past the end")
+end 'at'
+
+function number(of Ranks, index Count) returns Count
+	return try of.get(index) otherwise panic("a number past the end")
+end 'number'
+
+function put(mutates numbers Ranks, index Count, value Count)
+	try numbers.set(index, value: value) otherwise panic("a number past the end")
+end 'put'
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("a sum overflowed")
+end 'plus'
+
+function minus(a Count, b Count) returns Count
+	return try a - b otherwise panic("a difference below 0")
+end 'minus'
+
+function picked(mutates draws Draws, choices StringArray) returns String
+	return (try choices.get(draws.below(choices.count())) otherwise panic("a choice past the end")).clone()
+end 'picked'
+
+type Vocabulary
+	var words as StringArray
+	var follows as Ranks
+
+	static function create() returns Self
+		var draws = Draws.seeded(wordSeed as Word)
+		var words = StringArray.create(0)
+		for rank in 0 upto wordCount 'words'
+			var syllables = 1 as Count
+			if rank >= mediumWords 'long'
+				syllables = plus(2, b: draws.below(3))
+			end 'long' else if rank >= shortWords 'medium'
+				syllables = plus(1, b: draws.below(2))
+			end 'medium'
+			var word = ""
+			for _ in 0 upto syllables 'syllables'
+				let onset = picked(draws, choices: onsets)
+				let vowel = picked(draws, choices: vowels)
+				word = "{word}{onset}{vowel}{picked(draws, choices: codas)}"
+			end 'syllables'
+			words.push(word)
+		end 'words'
+		var follows = Ranks.create(0)
+		for _ in 0 upto wordCount * followers 'follows'
+			follows.push(draws.ranked(wordBuckets))
+		end 'follows'
+		return Self{words: words, follows: follows}
+	end 'create'
+
+	function word(rank Count) returns String
+		return (try self.words.get(rank) otherwise panic("a word past the vocabulary")).clone()
+	end 'word'
+end 'Vocabulary'
+
+function digits() returns ByteArray
+	var draws = Draws.seeded(digitSeed as Word)
+	var out = ByteArray.create(0)
+	for _ in 0 upto inputBytes 'places'
+		out.push(try (48 + draws.below(10)) as Byte otherwise panic("a digit past a byte"))
+	end 'places'
+	return out
+end 'digits'
+
+function capitalised(word String) returns String
+	var bytes = word.toByteArray()
+	let capital = try (at(bytes, index: 0) - lowerA + upperA) as Byte otherwise panic("a word that starts with no letter")
+	try bytes.set(0, value: capital) otherwise panic("an empty word")
+	return String.from(bytes)
+end 'capitalised'
+
+// Sentences of words drawn by rank, a word often one of the few that follow the word before, and now and then a passage
+// of what was written shortly before.
+function english(vocabulary Vocabulary) returns ByteArray
+	var draws = Draws.seeded(textSeed as Word)
+	var out = ByteArray.create(0)
+	while out.count() < inputBytes 'sentences'
+		if out.count() > recallReach and draws.below(recallOdds) == 0 'recall'
+			let back = plus(64, b: draws.below(minus(recallReach, b: 64)))
+			let from = minus(out.count(), b: back)
+			let repeated = plus(16, b: draws.below(48))
+			for i in 0 upto repeated 'passage'
+				out.push(at(out, index: plus(from, b: i)))
+			end 'passage'
+		end 'recall'
+		let length = plus(4, b: draws.below(18))
+		var previous = draws.ranked(wordBuckets)
+		out.append(capitalised(vocabulary.word(previous)).toByteArray())
+		for place in 1 upto length 'words'
+			if place > 1 'comma'
+				if draws.below(100) < commaPercent then out.push(44)
+			end 'comma'
+			out.push(32)
+			if draws.below(100) < followPercent 'follow'
+				let first = try previous * followers otherwise panic("a rank past the followers")
+				previous = number(vocabulary.follows, index: plus(first, b: draws.below(followers)))
+			end 'follow' else 'fresh'
+				previous = draws.ranked(wordBuckets)
+			end 'fresh'
+			out.append(vocabulary.word(previous).toByteArray())
+		end 'words'
+		out.push(63 if draws.below(10) == 0 else 46)
+		if draws.below(6) == 0 'paragraph'
+			out.append(b"\n\n")
+		end 'paragraph' else 'space'
+			out.push(32)
+		end 'space'
+	end 'sentences'
+	out.truncate(inputBytes)
+	return out
+end 'english'
+
+let templateBuckets = 8 as Count
+
+let templateCount = 255 as Count
+
+let idiomBuckets = 8 as Count
+
+let idiomCount = 255 as Count
+
+let idiomPercent = 20 as Count
+
+let sourceEvery = 4 as Count
+
+let poolWords = 40 as Count
+
+enum Operand
+	nothing
+	register
+	near
+	far
+	branch
+	immediate
+end 'Operand'
+
+let operands = [Operand.nothing, Operand.register, Operand.near, Operand.far, Operand.branch, Operand.immediate]
+
+let opcodes = b"\x89\x8b\x8d\x01\x03\x29\x2b\x39\x3b\x85\x31\x21\x09\x83\x81\xc7\xe8\xe9\xeb\x74\x75\x7c\x7f\x0f\x50\x53\x58\x5b\xb8\x63\x69\xf7"
+
+type Instruction
+	var prefix as Count
+	var opcode as Byte
+	var operand as Operand
+
+	static function make(prefix Count, opcode Byte, operand Operand) returns Self
+		return Self{prefix: prefix, opcode: opcode, operand: operand}
+	end 'make'
+end 'Instruction'
+
+typealias Instructions = Array with Instruction
+
+function appendLittle(mutates out ByteArray, value Word, width Count)
+	var left = value
+	for _ in 0 upto width 'bytes'
+		out.push((left and 0xFF) as Byte)
+		left = left shr 8
+	end 'bytes'
+end 'appendLittle'
+
+// What writes the archive's files: the instructions and idioms that its code is made of, and the words that the file
+// being written takes its names from.
+type Machine
+	var draws as Draws
+	var templates as Instructions
+	var idioms as ByteArrays
+	var pool as Ranks
+
+	static function create() returns Self
+		var draws = Draws.seeded(archiveSeed as Word)
+		var templates = Instructions.create(0)
+		for _ in 0 upto templateCount 'templates'
+			let prefix = draws.below(4)
+			let opcode = at(opcodes, index: draws.below(opcodes.count()))
+			let operand = try operands.get(draws.below(operands.count())) otherwise panic("an operand past the last")
+			templates.push(Instruction.make(prefix, opcode: opcode, operand: operand))
+		end 'templates'
+		var machine = Self{draws: draws, templates: templates, idioms: ByteArrays.create(0), pool: Ranks.create(0)}
+		for _ in 0 upto idiomCount 'idioms'
+			var idiom = ByteArray.create(0)
+			let length = plus(2, b: machine.draws.below(6))
+			for _ in 0 upto length 'instructions'
+				machine.instruction(idiom)
+			end 'instructions'
+			machine.idioms.push(idiom)
+		end 'idioms'
+		return machine
+	end 'create'
+
+	function registers(mutates self, mode Count) returns Byte
+		let to = self.draws.ranked(3)
+		let from = self.draws.ranked(3)
+		return try (mode * 64 + to * 8 + from) as Byte otherwise panic("a ModRM byte past a byte")
+	end 'registers'
+
+	function instruction(mutates self, mutates out ByteArray)
+		let chosen = self.draws.ranked(templateBuckets)
+		let template = try self.templates.get(chosen) otherwise panic("a template past the last")
+		let prefix = template.prefix
+		let operand = template.operand
+		let opcode = template.opcode
+		if prefix == 0 then out.push(0x48)
+		if prefix == 1 then out.push(0x4c)
+		out.push(opcode)
+		match operand 'operand'
+			nothing then break
+			register then out.push(self.registers(3))
+			near then self.nearAddress(out)
+			far then self.farAddress(out)
+			// A branch back is its distance's two's complement, of which the four bytes written are the low ones.
+			branch then appendLittle(out, value: plus(self.draws.below(1048576), b: 0xFFF80000) as Word, width: 4)
+			immediate then appendLittle(out, value: self.draws.ranked(12) as Word, width: 4)
+		end 'operand'
+	end 'instruction'
+
+	function nearAddress(mutates self, mutates out ByteArray)
+		out.push(self.registers(1))
+		out.push(try (8 * self.draws.ranked(5)) as Byte otherwise panic("a displacement past a byte"))
+	end 'nearAddress'
+
+	function farAddress(mutates self, mutates out ByteArray)
+		out.push(self.registers(2))
+		appendLittle(out, value: self.draws.below(65536) as Word, width: 4)
+	end 'farAddress'
+
+	function fillPool(mutates self)
+		self.pool.clear()
+		for _ in 0 upto poolWords 'words'
+			self.pool.push(self.draws.ranked(wordBuckets))
+		end 'words'
+	end 'fillPool'
+
+	function word(mutates self, vocabulary Vocabulary) returns String
+		return vocabulary.word(number(self.pool, index: self.draws.below(self.pool.count())))
+	end 'word'
+
+	function name(mutates self, vocabulary Vocabulary) returns String
+		let first = self.word(vocabulary)
+		return "{first}{capitalised(self.word(vocabulary))}"
+	end 'name'
+
+	// `count` words of the pool, a space after each.
+	function phrase(mutates self, vocabulary Vocabulary, count Count) returns String
+		var out = ""
+		for _ in 0 upto count 'words'
+			out = "{out}{self.word(vocabulary)} "
+		end 'words'
+		return out
+	end 'phrase'
+
+	function body(mutates self, mutates out ByteArray)
+		let frame = try (16 * (1 + self.draws.below(8))) as Byte otherwise panic("a frame past a byte")
+		out.append(b"\x55\x48\x89\xe5\x48\x83\xec")
+		out.push(frame)
+		let length = plus(6, b: self.draws.below(60))
+		for _ in 0 upto length 'instructions'
+			if self.draws.below(100) < idiomPercent 'idiom'
+				let chosen = self.draws.ranked(idiomBuckets)
+				out.append((try self.idioms.get(chosen) otherwise panic("an idiom past the last")).clone())
+			end 'idiom' else 'single'
+				self.instruction(out)
+			end 'single'
+		end 'instructions'
+		out.append(b"\x48\x83\xc4")
+		out.push(frame)
+		out.append(b"\x5d\xc3")
+		while out.count() mod 16 != 0 'align'
+			out.push(0xcc)
+		end 'align'
+	end 'body'
+
+	// A header, code, strings, a table of addresses and the symbols' names, padded to a page.
+	function executable(mutates self, vocabulary Vocabulary, mutates out ByteArray)
+		out.append(b"\x7fELF\x02\x01\x01")
+		for _ in 0 upto 57 'header'
+			out.push(0)
+		end 'header'
+		let functions = plus(40, b: self.draws.below(120))
+		for _ in 0 upto functions 'code'
+			self.body(out)
+		end 'code'
+		for _ in 0 upto functions 'strings'
+			let length = plus(1, b: self.draws.below(7))
+			out.append(self.phrase(vocabulary, count: length).toByteArray())
+			out.append(b"\x7b\x7d\x0a\x00")
+		end 'strings'
+		var address = 0x400000 as Word
+		for _ in 0 upto functions 'addresses'
+			let units = plus(1, b: self.draws.below(40)) as Word
+			address = try address + 16 * units otherwise panic("an address overflowed")
+			appendLittle(out, value: address, width: 8)
+		end 'addresses'
+		for _ in 0 upto functions 'symbols'
+			let module = self.word(vocabulary)
+			let owner = self.word(vocabulary)
+			out.append("{module}.{owner}.{self.name(vocabulary)}".toByteArray())
+			out.push(0)
+		end 'symbols'
+		while out.count() mod 4096 != 0 'pad'
+			out.push(0)
+		end 'pad'
+	end 'executable'
+
+	function source(mutates self, vocabulary Vocabulary, mutates out ByteArray)
+		let declarations = plus(10, b: self.draws.below(30))
+		for _ in 0 upto declarations 'declarations'
+			let described = plus(3, b: self.draws.below(10))
+			let about = self.phrase(vocabulary, count: described)
+			let called = self.name(vocabulary)
+			let parameter = self.word(vocabulary)
+			let taken = capitalised(self.word(vocabulary))
+			let returned = capitalised(self.word(vocabulary))
+			out.append("/// The {about}of a value.\nexport function {called}({parameter} {taken}) returns {returned}\n".toByteArray())
+			let statements = plus(2, b: self.draws.below(12))
+			for _ in 0 upto statements 'statements'
+				out.append(self.statement(vocabulary).toByteArray())
+			end 'statements'
+			out.append("end '{called}'\n\n".toByteArray())
+		end 'declarations'
+	end 'source'
+
+	function statement(mutates self, vocabulary Vocabulary) returns String
+		let kind = self.draws.below(4)
+		if kind == 0 'binding'
+			let bound = self.word(vocabulary)
+			let called = self.name(vocabulary)
+			return "\tlet {bound} = {called}({self.word(vocabulary)})\n"
+		end 'binding'
+		if kind == 1 'branch'
+			let label = self.word(vocabulary)
+			let tested = self.word(vocabulary)
+			let limit = self.draws.below(1000)
+			return "\tif {tested} > {limit} '{label}'\n\t\treturn {self.word(vocabulary)}\n\tend '{label}'\n"
+		end 'branch'
+		if kind == 2 'update'
+			let field = self.word(vocabulary)
+			let kept = self.word(vocabulary)
+			let added = self.word(vocabulary)
+			return "\tself.{field} = try self.{kept} + {added} otherwise panic(\"{self.word(vocabulary)}\")\n"
+		end 'update'
+		let length = plus(4, b: self.draws.below(14))
+		return "\t// {self.phrase(vocabulary, count: length)}\n"
+	end 'statement'
+end 'Machine'
+
+// What a release holds: executables and source files, one after another, each with names of its own.
+function archive(vocabulary Vocabulary) returns ByteArray
+	var machine = Machine.create()
+	var out = ByteArray.create(0)
+	var file = 0 as Count
+	while out.count() < inputBytes 'files'
+		machine.fillPool()
+		if file mod sourceEvery == sourceEvery - 1 'source'
+			machine.source(vocabulary, out: out)
+		end 'source' else 'executable'
+			machine.executable(vocabulary, out: out)
+		end 'executable'
+		file = plus(file, b: 1)
+	end 'files'
+	out.truncate(inputBytes)
+	return out
+end 'archive'
+
+// The compressor of the stream that both programs inflate: repeats found by a short chain of positions with the same
+// three bytes, written in blocks with Huffman codes of their own.
+let hashSlots = 32768 as Count
+
+let window = 32768 as Count
+
+let chainSteps = 16 as Count
+
+let shortestHashed = 3 as Count
+
+let shortestRepeat = 4 as Count
+
+let longestRepeat = 258 as Count
+
+let blockTokens = 65536 as Count
+
+// A token is a literal byte, or a repeat: its length times this and its distance.
+let repeatScale = 65536 as Count
+
+let endOfBlock = 256 as Count
+
+let firstLengthSymbol = 257 as Count
+
+let literalSymbols = 286 as Count
+
+let distanceSymbols = 30 as Count
+
+let longestCode = 15 as Count
+
+let lengthOrders = 19 as Count
+
+let flatCodeBits = 4 as Count
+
+let lengthBases = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+
+let lengthExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+
+let distanceBases = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+
+let distanceExtra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+typealias HeldBits = bits(64)
+
+type BitWriter
+	var out as ByteArray
+	var held as HeldBits
+	var count as Count
+
+	static function create() returns Self
+		return Self{out: ByteArray.create(0), held: 0, count: 0}
+	end 'create'
+
+	function put(mutates self, value Count, bits Count)
+		self.held = self.held or ((value as HeldBits) shl self.count)
+		self.count = plus(self.count, b: bits)
+		while self.count >= 8 'bytes'
+			self.out.push((self.held and 0xFF) as Byte)
+			self.held = self.held shr 8
+			self.count = minus(self.count, b: 8)
+		end 'bytes'
+	end 'put'
+end 'BitWriter'
+
+function zeros(count Count) returns Ranks
+	var numbers = Ranks.create(0)
+	for _ in 0 upto count 'each'
+		numbers.push(0)
+	end 'each'
+	return numbers
+end 'zeros'
+
+function reversed(code Count, bits Count) returns Count
+	var out = 0 as Count
+	var left = code
+	for _ in 0 upto bits 'bits'
+		out = try (out * 2 + left mod 2) as Count otherwise panic("a code overflowed")
+		left = left / 2
+	end 'bits'
+	return out
+end 'reversed'
+
+// The depths of the symbols in a Huffman tree of their counts, the counts halved until none is too deep.
+function codeLengths(counts Ranks) returns Ranks
+	var weights = counts.clone()
+	var used = 0 as Count
+	for weight in weights 'used'
+		if weight > 0 then used = plus(used, b: 1)
+	end 'used'
+	if used < 2 'fewerThanTwo'
+		put(weights, index: 0, value: plus(number(weights, index: 0), b: 1))
+		put(weights, index: 1, value: plus(number(weights, index: 1), b: 1))
+	end 'fewerThanTwo'
+	let symbols = weights.count()
+	while true 'halving'
+		var node = weights.clone()
+		// A node's parent plus 1, 0 where it has none.
+		var parent = zeros(symbols)
+		var open = Ranks.create(0)
+		for symbol in 0 upto symbols 'leaves'
+			if number(weights, index: symbol) > 0 then open.push(symbol)
+		end 'leaves'
+		while open.count() > 1 'combine'
+			var sum = 0 as Count
+			let made = node.count()
+			for _ in 0 upto 2 'children'
+				var least = 0 as Count
+				for place in 1 upto open.count() 'lightest'
+					if number(node, index: number(open, index: place)) < number(node, index: number(open, index: least)) then least = place
+				end 'lightest'
+				let taken = number(open, index: least)
+				sum = plus(sum, b: number(node, index: taken))
+				put(parent, index: taken, value: plus(made, b: 1))
+				let last = try open.pop() otherwise panic("no open node")
+				if least < open.count() then put(open, index: least, value: last)
+			end 'children'
+			node.push(sum)
+			parent.push(0)
+			open.push(made)
+		end 'combine'
+		var lengths = zeros(symbols)
+		var deepest = 0 as Count
+		for symbol in 0 upto symbols 'depths'
+			if number(weights, index: symbol) == 0 then continue
+			var climbed = symbol
+			var depth = 0 as Count
+			while number(parent, index: climbed) > 0 'climb'
+				climbed = minus(number(parent, index: climbed), b: 1)
+				depth = plus(depth, b: 1)
+			end 'climb'
+			put(lengths, index: symbol, value: depth)
+			deepest = max(deepest, depth)
+		end 'depths'
+		if deepest <= longestCode then return lengths
+		for symbol in 0 upto symbols 'halve'
+			put(weights, index: symbol, value: plus(number(weights, index: symbol), b: 1) / 2)
+		end 'halve'
+	end 'halving'
+	panic("codeLengths: the loop returns")
+end 'codeLengths'
+
+// The codes of RFC 1951 for the lengths, their bits reversed as the stream takes them.
+function canonical(lengths Ranks) returns Ranks
+	var codes = zeros(lengths.count())
+	var code = 0 as Count
+	for bits in 1 to longestCode 'bits'
+		for symbol in 0 upto lengths.count() 'symbols'
+			if number(lengths, index: symbol) != bits then continue
+			put(codes, index: symbol, value: reversed(code, bits: bits))
+			code = plus(code, b: 1)
+		end 'symbols'
+		code = try code * 2 otherwise panic("a code overflowed")
+	end 'bits'
+	return codes
+end 'canonical'
+
+function placeOf(bases Ranks, value Count) returns Count
+	var place = minus(bases.count(), b: 1)
+	while number(bases, index: place) > value 'lower'
+		place = minus(place, b: 1)
+	end 'lower'
+	return place
+end 'placeOf'
+
+// The Huffman code of one alphabet: each symbol's length and its bits.
+type Code
+	var lengths as Ranks
+	var codes as Ranks
+
+	static function of(counts Ranks) returns Self
+		let lengths = codeLengths(counts)
+		let codes = canonical(lengths)
+		return Self{lengths: lengths, codes: codes}
+	end 'of'
+
+	function put(symbol Count, mutates writer BitWriter)
+		writer.put(number(self.codes, index: symbol), bits: number(self.lengths, index: symbol))
+	end 'put'
+
+	// The code of the base that `value` falls in, the bases' symbols counted from `first`, and what `value` is above it.
+	function putBased(value Count, first Count, bases Ranks, extra Ranks, mutates writer BitWriter)
+		let place = placeOf(bases, value: value)
+		self.put(plus(first, b: place), writer: writer)
+		writer.put(minus(value, b: number(bases, index: place)), bits: number(extra, index: place))
+	end 'putBased'
+end 'Code'
+
+function writeBlock(mutates writer BitWriter, tokens Ranks, last Count)
+	var literals = zeros(literalSymbols)
+	var distances = zeros(distanceSymbols)
+	put(literals, index: endOfBlock, value: 1)
+	for token in tokens 'count'
+		if token < repeatScale 'literal'
+			put(literals, index: token, value: plus(number(literals, index: token), b: 1))
+		end 'literal' else 'repeat'
+			let symbol = plus(firstLengthSymbol, b: placeOf(lengthBases, value: token / repeatScale))
+			put(literals, index: symbol, value: plus(number(literals, index: symbol), b: 1))
+			let distance = placeOf(distanceBases, value: token mod repeatScale)
+			put(distances, index: distance, value: plus(number(distances, index: distance), b: 1))
+		end 'repeat'
+	end 'count'
+	let literal = Code.of(literals)
+	let distant = Code.of(distances)
+	writer.put(last, bits: 1)
+	writer.put(2, bits: 2)
+	writer.put(minus(literalSymbols, b: firstLengthSymbol), bits: 5)
+	writer.put(minus(distanceSymbols, b: 1), bits: 5)
+	writer.put(minus(lengthOrders, b: 4), bits: 4)
+	// The code of code lengths gives every length 4 bits and uses no repeat: its first three in writing order are the
+	// repeats.
+	for place in 0 upto lengthOrders 'orders'
+		writer.put(0 if place < 3 else flatCodeBits, bits: 3)
+	end 'orders'
+	var lengths = literal.lengths.clone()
+	lengths.append(distant.lengths.clone())
+	for length in lengths 'lengths'
+		writer.put(reversed(length, bits: flatCodeBits), bits: flatCodeBits)
+	end 'lengths'
+	for token in tokens 'write'
+		if token < repeatScale 'literal'
+			literal.put(token, writer: writer)
+			continue
+		end 'literal'
+		literal.putBased(token / repeatScale, first: firstLengthSymbol, bases: lengthBases, extra: lengthExtra, writer: writer)
+		distant.putBased(token mod repeatScale, first: 0, bases: distanceBases, extra: distanceExtra, writer: writer)
+	end 'write'
+	literal.put(endOfBlock, writer: writer)
+end 'writeBlock'
+
+// The positions seen, by the three bytes at each: `head` and `before` hold positions counted from 1, 0 being none.
+type Chains
+	var head as Ranks
+	var before as Ranks
+
+	static function create() returns Self
+		return Self{head: zeros(hashSlots), before: zeros(window)}
+	end 'create'
+
+	function note(mutates self, data ByteArray, position Count)
+		if plus(position, b: shortestHashed) > data.count() then return
+		let first = at(data, index: position) as Word
+		let second = at(data, index: plus(position, b: 1)) as Word
+		let third = at(data, index: plus(position, b: 2)) as Word
+		let slot = (((first shl 10) xor (second shl 5) xor third) mod (hashSlots as Word)) as Count
+		put(self.before, index: position mod window, value: number(self.head, index: slot))
+		put(self.head, index: slot, value: plus(position, b: 1))
+	end 'note'
+
+	// The longest repeat of what starts at `position`, and how far back it lies: a length of 0 where none is found.
+	function longest(data ByteArray, position Count) returns (Count, Count)
+		var length = 0 as Count
+		var distance = 0 as Count
+		if plus(position, b: shortestHashed) > data.count() then return (length, distance)
+		var next = number(self.before, index: position mod window)
+		let limit = min(longestRepeat, minus(data.count(), b: position))
+		for _ in 0 upto chainSteps 'chain'
+			if next == 0 then break
+			let from = minus(next, b: 1)
+			let back = minus(position, b: from)
+			if back >= window then break
+			var same = 0 as Count
+			while same < limit 'compare'
+				if at(data, index: plus(from, b: same)) != at(data, index: plus(position, b: same)) then break
+				same = plus(same, b: 1)
+			end 'compare'
+			if same > length 'longer'
+				length = same
+				distance = back
+			end 'longer'
+			next = number(self.before, index: from mod window)
+		end 'chain'
+		return (length, distance)
+	end 'longest'
+end 'Chains'
+
+function squeeze(data ByteArray) returns ByteArray
+	var chains = Chains.create()
+	var writer = BitWriter.create()
+	var tokens = Ranks.create(0)
+	var position = 0 as Count
+	while position < data.count() 'tokens'
+		chains.note(data, position: position)
+		let (length, distance) = chains.longest(data, position: position)
+		if length >= shortestRepeat 'repeat'
+			tokens.push(try length * repeatScale + distance otherwise panic("a token overflowed"))
+			for i in 1 upto length 'covered'
+				chains.note(data, position: plus(position, b: i))
+			end 'covered'
+			position = plus(position, b: length)
+		end 'repeat' else 'literal'
+			tokens.push(at(data, index: position) as Count)
+			position = plus(position, b: 1)
+		end 'literal'
+		if tokens.count() == blockTokens and position < data.count() 'block'
+			writeBlock(writer, tokens: tokens, last: 0)
+			tokens.clear()
+		end 'block'
+	end 'tokens'
+	writeBlock(writer, tokens: tokens, last: 1)
+	writer.put(0, bits: 7)
+	return writer.out.clone()
+end 'squeeze'
+
+function deflated(content ByteArray, effort DeflateEffort) returns ByteArray
+	var writer = MemoryDeflate.over(BytesSink.create(), effort: effort)
+	try writer.writeBytes(content) otherwise panic("a BytesSink refuses no write")
+	let sink = try writer.finish() otherwise panic("a BytesSink refuses no write")
+	return sink.finish()
+end 'deflated'
+
+function inflated(stream ByteArray) returns ByteArray
+	var reader = MemoryInflate.over(BytesSource.over(stream.clone()))
+	var content = ByteArray.create(0)
+	while true 'reading'
+		var chunk = try reader.readSome(readBytes) otherwise panic("the stream is refused")
+		if chunk.isEmpty() then return content
+		content.append(chunk)
+	end 'reading'
+	panic("inflated: the loop returns")
+end 'inflated'
+
+function crcOf(data ByteArray) returns Word32
+	var crc = Crc32.create()
+	crc.update(data)
+	return crc.value()
+end 'crcOf'
+
+// lap prints the time of the phase that began at since, which benchrun reads from the line, and gives the
+// time the next one begins.
+function lap(phase String, since InstantNanos) returns InstantNanos
+	let now = Clock.nowNanos()
+	let elapsed = try (now - since) otherwise panic("the clock went backwards")
+	print("{phase} ns {elapsed}\n")
+	return now
+end 'lap'
+
+// One input, the stream that is inflated in its place and what the measured work gave of it.
+type Input
+	var name as String
+	var content as ByteArray
+	var stream as ByteArray
+	var quick as ByteArray
+	var normal as ByteArray
+	var smallest as ByteArray
+	var passed as Crc32
+
+	static function of(name String, consumes content ByteArray) returns Self
+		let stream = squeeze(content)
+		return Self{name: name.clone(), content: content, stream: stream, quick: ByteArray.create(0), normal: ByteArray.create(0), smallest: ByteArray.create(0), passed: Crc32.create()}
+	end 'of'
+
+	function measure(mutates self, since InstantNanos) returns InstantNanos
+		for _ in 0 upto crcPasses 'sums'
+			self.passed.update(self.content)
+		end 'sums'
+		var started = lap("crc32 {self.name}", since: since)
+		self.quick = deflated(self.content, effort: DeflateEffort.quick)
+		started = lap("deflate-quick {self.name}", since: started)
+		self.normal = deflated(self.content, effort: DeflateEffort.normal)
+		started = lap("deflate-normal {self.name}", since: started)
+		self.smallest = deflated(self.content, effort: DeflateEffort.smallest)
+		started = lap("deflate-smallest {self.name}", since: started)
+		for _ in 0 upto inflatePasses 'inflations'
+			if inflated(self.stream).count() != self.content.count() then panic("the inflated content has another length")
+		end 'inflations'
+		return lap("inflate {self.name}", since: started)
+	end 'measure'
+
+	function requireRoundTrip(packed ByteArray)
+		if inflated(packed) != self.content then panic("a round trip of {self.name} gave other content")
+	end 'requireRoundTrip'
+
+	// The line both languages print, once every stream has given the content back.
+	function report()
+		self.requireRoundTrip(self.quick)
+		self.requireRoundTrip(self.normal)
+		self.requireRoundTrip(self.smallest)
+		self.requireRoundTrip(self.stream)
+		print("{self.name}: crc32 {crcOf(self.content):08x}, {crcPasses} passes {self.passed.value():08x}, stream of {self.stream.count()} bytes crc32 {crcOf(self.stream):08x}\n")
+		printError("maxon {self.name} compressed: quick {self.quick.count()} normal {self.normal.count()} smallest {self.smallest.count()} of {self.content.count()}\n")
+	end 'report'
+end 'Input'
+
+typealias Inputs = Array with Input
+
+function inputs() returns Inputs
+	let vocabulary = Vocabulary.create()
+	var all = Inputs.create(0)
+	all.push(Input.of("digits", content: digits()))
+	all.push(Input.of("text", content: english(vocabulary)))
+	all.push(Input.of("archive", content: archive(vocabulary)))
+	return all
+end 'inputs'
+
+function work(mutates all Inputs)
+	var started = Clock.nowNanos()
+	for i in 0 upto all.count() 'inputs'
+		started = all.get(i).measure(started)
+	end 'inputs'
+end 'work'
+
+// main times the work, which benchrun reads from the line it prints after the phases. The inputs are made before it, and
+// the round trips checked after it.
+function main() returns ExitCode
+	var all = inputs()
+	let started = Clock.nowNanos()
+	work(all)
+	let elapsed = try Clock.nowNanos() - started otherwise panic("the clock went backwards")
+	print("work ns {elapsed}\n")
+	for input in all 'reports'
+		input.report()
+	end 'reports'
+	return 0
+end 'main'
+
+//> digits: crc32 2b81721c, 32 passes 2f4223ac, stream of 1983143 bytes crc32 c5904357
+//> text: crc32 f706a989, 32 passes f7577db0, stream of 1648149 bytes crc32 83a8e2c6
+//> archive: crc32 a8a9d528, 32 passes 12ece9e6, stream of 1669615 bytes crc32 03265b08

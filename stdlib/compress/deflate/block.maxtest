@@ -1,0 +1,69 @@
+let deepLiteral = 200 as Byte
+
+// The longest length that has the most bits after its code, and the farthest distance.
+let deepLength = 257 as MatchLength
+
+let deepDistance = 32768 as MatchDistance
+
+// A code of every length from one bit on whose last two symbols, both of the longest, are `first` and `second`.
+function deepCode(first CodeSymbol, second CodeSymbol, symbols CodeSymbolCount) returns AlphabetCodes
+	var lengths = AlphabetLengths.create()
+	for length in 1 upto deflateformat.DeflateLongestCodeBits 'lengths'
+		lengths.set(length as CodeSymbol, value: length)
+	end 'lengths'
+	lengths.set(first, value: deflateformat.DeflateLongestCodeBits)
+	lengths.set(second, value: deflateformat.DeflateLongestCodeBits)
+	var codes = AlphabetCodes.create()
+	assignCodes(lengths, symbols: symbols, codes: codes)
+	return codes
+end 'deepCode'
+
+function putCode(mutates output BitOutput, code Word64, mutates into ByteArray)
+	output.put(code and codeBitsMask, count: codeLength(code) as BitCount, into: into)
+end 'putCode'
+
+// Compares what the writer makes of matches of the longest codes, `literals` literals of the longest codes before each,
+// after `held` bits, with the same codes put one by one.
+function checkLongest(held HeldBits, literals LiteralRun)
+	let lengthSymbol = 284 as CodeSymbol
+	let distanceSymbol = 29 as CodeSymbol
+	var codes = CodePair.create()
+	codes.literals = deepCode(deepLiteral as CodeSymbol, second: lengthSymbol, symbols: deflateformat.DeflateLiteralLengthSymbols)
+	codes.distances = deepCode(28, second: distanceSymbol, symbols: deflateformat.DeflateDistanceSymbols)
+	var encoder = BlockEncoder.create()
+	var expected = ByteArray.create(0)
+	var written = ByteArray.create(0)
+	var content = ByteArray.create(0)
+	var output = BitOutput.create()
+	let before = ((1 as Word64) shl (held as Word64)) - 1
+	output.put(before, count: held as BitCount, into: expected)
+	encoder.output.put(before, count: held as BitCount, into: written)
+	let matches = 40 as Count
+	for _ in 0 upto matches 'matches'
+		for _ in 0 upto literals 'literals'
+			encoder.addLiteral(deepLiteral)
+			content.push(deepLiteral)
+			putCode(output, code: codes.literals.get(deepLiteral as CodeSymbol), into: expected)
+		end 'literals'
+		encoder.addMatch(deepLength, distance: deepDistance)
+		putCode(output, code: codes.literals.get(lengthSymbol), into: expected)
+		output.put((deepLength as Word64) - (deflateformat.DeflateLengthBases.get(27) as Word64), count: deflateformat.DeflateLengthExtras.get(27) as BitCount, into: expected)
+		putCode(output, code: codes.distances.get(distanceSymbol), into: expected)
+		output.put((deepDistance as Word64) - (deflateformat.DeflateDistanceBases.get(29) as Word64), count: deflateformat.DeflateDistanceExtras.get(29) as BitCount, into: expected)
+	end 'matches'
+	content.resize((content.count() + wordBytes) as Count)
+	let bits = matches * ((literals as Count) + 1) * 48
+	fillEntries(encoder.literalEntries, lengths: encoder.lengthEntries, distances: encoder.distanceEntries, codes: codes, lengthCodeOf: encoder.lengthCodeOf)
+	writeSteps(encoder.steps, count: encoder.stepCount, tail: encoder.tailRun, content: content, start: 0, passesMatches: false, literals: encoder.literalEntries, lengths: encoder.lengthEntries, distances: encoder.distanceEntries, bytes: bits / bitsPerByte, output: encoder.output, into: written)
+	output.alignToByte(expected)
+	encoder.output.alignToByte(written)
+	if written != expected then panic("{literals} literals before each match, after {held} bits: other bytes")
+end 'checkLongest'
+
+test 'literals, lengths and distances of the longest codes and the most bits after them are written whole one after another'
+	for held in 0 to 31 'held'
+		for literals in 0 to 5 'literals'
+			checkLongest(held as HeldBits, literals: literals as LiteralRun)
+		end 'literals'
+	end 'held'
+end 'literals, lengths and distances of the longest codes and the most bits after them are written whole one after another'

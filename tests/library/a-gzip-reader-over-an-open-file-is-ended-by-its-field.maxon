@@ -1,0 +1,121 @@
+// A writer of compressed data over an open file gives the file back to be closed. A reader over one is linear too: it is
+// ended by ending its field, two fields deep where one reader reads through another, and generic code takes it as any
+// ByteSource.
+typealias FileGzip = GzipReader with FileSource
+
+typealias FileInflate = DeflateReader with FileSource
+
+typealias TwiceGzip = GzipReader with FileGzip
+
+typealias FileGzipOut = GzipWriter with FileSink
+
+typealias FileDeflateOut = DeflateWriter with FileSink
+
+typealias TwiceGzipOut = GzipWriter with FileGzipOut
+
+function total(mutates source S) uses S returns Count throws StreamError where S implements ByteSource
+	var sum = 0 as Count
+	while true 'reading'
+		let chunk = try source.readSome(1000)
+		if chunk.isEmpty() then break
+		sum = try sum + chunk.count() otherwise panic("total: a count past the largest")
+	end 'reading'
+	return sum
+end 'total'
+
+function fill(mutates sink S) uses S throws StreamError where S implements ByteSink
+	for i in 0 upto 5000 'lines'
+		try sink.writeBytes("line {i}\n".toByteArray())
+	end 'lines'
+end 'fill'
+
+function makeGzip(path FilePath) returns ExitCode
+	let file = FileSink.over(try FileWriter.open(path) otherwise return 1)
+	var writer = FileGzipOut.over(file, effort: DeflateEffort.normal)
+	try fill(writer) otherwise 'unwritten'
+		writer.abandon()
+		return 2
+	end 'unwritten'
+	let back = try writer.finish() otherwise return 3
+	try back.finish().close() otherwise return 4
+	return 0
+end 'makeGzip'
+
+function makeDeflate(path FilePath) returns ExitCode
+	let file = FileSink.over(try FileWriter.open(path) otherwise return 5)
+	var writer = FileDeflateOut.over(file, effort: DeflateEffort.quick)
+	try fill(writer) otherwise 'unwritten'
+		writer.abandon()
+		return 6
+	end 'unwritten'
+	let back = try writer.finish() otherwise return 7
+	try back.finish().close() otherwise return 8
+	return 0
+end 'makeDeflate'
+
+function makeTwice(path FilePath) returns ExitCode
+	let file = FileSink.over(try FileWriter.open(path) otherwise return 9)
+	var writer = TwiceGzipOut.over(FileGzipOut.over(file, effort: DeflateEffort.normal), effort: DeflateEffort.smallest)
+	try fill(writer) otherwise 'unwritten'
+		writer.abandon()
+		return 10
+	end 'unwritten'
+	let inner = try writer.finish() otherwise return 11
+	let back = try inner.finish() otherwise return 12
+	try back.finish().close() otherwise return 13
+	return 0
+end 'makeTwice'
+
+function readGzip(path FilePath) returns ExitCode
+	let opened = try File.openRead(path) otherwise return 14
+	var reader = FileGzip.over(opened.source)
+	let got = try total(reader) otherwise 'unread'
+		try reader.source.close() otherwise ignore
+		return 15
+	end 'unread'
+	try reader.source.close() otherwise return 16
+	print("gzip: {got} bytes\n")
+	return 0
+end 'readGzip'
+
+function readDeflate(path FilePath) returns ExitCode
+	let opened = try File.openRead(path) otherwise return 17
+	var reader = FileInflate.over(opened.source)
+	let got = try total(reader) otherwise 'unread'
+		try reader.source.close() otherwise ignore
+		return 18
+	end 'unread'
+	try reader.source.close() otherwise return 19
+	print("deflate: {got} bytes\n")
+	return 0
+end 'readDeflate'
+
+function readTwice(path FilePath) returns ExitCode
+	let opened = try File.openRead(path) otherwise return 20
+	var reader = TwiceGzip.over(FileGzip.over(opened.source))
+	let got = try total(reader) otherwise 'unread'
+		try reader.source.source.close() otherwise ignore
+		return 21
+	end 'unread'
+	try reader.source.source.close() otherwise return 22
+	print("gzip of gzip: {got} bytes\n")
+	return 0
+end 'readTwice'
+
+function main() returns ExitCode
+	let path = try FilePath.from("maxon_reader_over_a_file_{Process.id()}.bin") otherwise return 23
+	var code = makeGzip(path)
+	if code == 0 then code = readGzip(path)
+	if code == 0 then code = makeDeflate(path)
+	if code == 0 then code = readDeflate(path)
+	if code == 0 then code = makeTwice(path)
+	if code == 0 then code = readTwice(path)
+	try File.delete(path) otherwise return 24
+	return code
+end 'main'
+
+//> gzip: 48890 bytes
+//> deflate: 48890 bytes
+//> gzip of gzip: 48890 bytes
+
+// unsupported-targets: wasm32-wasi

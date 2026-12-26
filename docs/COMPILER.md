@@ -1365,7 +1365,7 @@ CI never runs the full unshared run, which would add about 7, 15 and 14 minutes 
 compiled on a library of their own by the corpus already (`tests/errors`, `tests/run`), so the errors-only step and the corpus cover the class, and the full run guards the two files that decide the reach. The step keeps and replays no results, which are of the shared run. The corpus compiles
 every program on a library of its own already (`tests/errors`, `tests/run`).
 
-`tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, P-256 key agreement and signatures, P-384 signatures and a
+`tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, P-256 key agreement and signatures, P-384 signatures, compression and a
 recursive function, each deterministic and ending in the checksum it prints (its `//>` line). The corpus runner leaves
 the directory out, since the programs run long enough to time. Each times its work with `Clock.nowNanos` and prints it last,
 as a `work ns` line. The gate builds `tools/benchrun/` as `bin\benchrun.exe` (`bin/benchrun` on Linux and macOS). To measure a code generator change,

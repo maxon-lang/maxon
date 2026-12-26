@@ -773,12 +773,17 @@ release's version as its heading when the release is cut.
   Fix: add a `compressed(error)` arm, or `compressed` to an arm that shares its action, and expect the new texts where a
   program's output or a comparison holds the old ones.
 
-- `StreamReader` is a `ByteSource`, with a public `readSome(most)`, so a program's extension that declares a member of
-  that name on a `StreamReader` is `E3006`.
-  Fix: give the extension's member another name, or remove it and call the reader's `readSome`.
+- `StreamReader` is a `ByteSource`, with a public `readSome(most)`, and `FileSource` is a `ByteStore`, with `size` and
+  `readAt`. A program's extension that declares a member of one of these names on that type is `E3006`, and one that makes
+  `StreamReader` a `ByteSource` itself is `E3941`.
+  Fix: give the extension's member another name, or remove it and call the type's own; delete an extension that declares
+  the conformance.
 
 #### Files
 
+- One `readSome` of a file gives at most 16 MiB, where 0.7.0 gave as many bytes as were asked for
+  (`reader.source.readSome(20000000)`).
+  Fix: read until `readSome` gives an empty array, or use `readToEnd`, `readBytes` or `File.readRange`.
 - `writeNewFile` creates its path exclusively. If the path already exists, the call leaves it intact and reports
   `ReplaceError.unwritten(FileWriteError.alreadyExists)`.
   Fix: use `File.writeBinary` to truncate an existing file or `File.replace` to publish the new bytes atomically.

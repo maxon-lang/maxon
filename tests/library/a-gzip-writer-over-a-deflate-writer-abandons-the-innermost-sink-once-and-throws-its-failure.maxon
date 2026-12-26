@@ -1,0 +1,71 @@
+// native-only: steps
+// A GzipWriter over a DeflateWriter writes through both to the innermost sink. Whichever write of that sink fails, the
+// outer writer throws it, no more is written, and the sink is abandoned once: by the `finish` of the outer writer where the
+// failure came before, else by that of the inner one, which the outer one gives back. Where none fails the sink comes back
+// through both, and `abandon` of the outer writer abandons it.
+// with: deflate_contents
+// with: failing_sink
+//> quick, failing at write 1: 5 refusals
+//> abandoned after 1 writes
+//> the outer finish threw the stream failed: write 1
+//> quick, failing at write 2: 4 refusals
+//> abandoned after 2 writes
+//> the outer finish threw the stream failed: write 2
+//> quick, failing at write 3: 3 refusals
+//> abandoned after 3 writes
+//> the outer finish threw the stream failed: write 3
+//> quick, failing at write 4: 1 refusals
+//> abandoned after 4 writes
+//> the outer finish threw the stream failed: write 4
+//> quick, failing at write 5: 0 refusals
+//> abandoned after 5 writes
+//> the inner finish threw the stream failed: write 5
+//> quick, failing at write 6: 0 refusals
+//> given back after 5 writes
+//> abandoned after 5 writes
+//> normal, failing at write 2: 4 refusals
+//> abandoned after 2 writes
+//> the outer finish threw the stream failed: write 2
+//> smallest, failing at write 2: 2 refusals
+//> abandoned after 2 writes
+//> the outer finish threw the stream failed: write 2
+//> quick, failing at write 2: 4 refusals
+//> abandoned after 2 writes
+typealias Outer = GzipWriter with (DeflateWriter with FailingSink)
+
+/// The writers over a sink that fails at `failAt`, given 300000 bytes of noise in pieces, and how many of those they
+/// refused.
+function written(failAt WriteNumber, effort DeflateEffort) returns Outer
+	var writer = Outer.over(DeflateWriter.over(FailingSink.failingAt(failAt), effort: effort), effort: effort)
+	var refusals = 0 as Count
+	for seed in 0 upto 6 'pieces'
+		try writer.writeBytes(noise(50000, seed: seed as ContentState)) otherwise 'unwritten'
+			refusals = try (refusals + 1) as Count otherwise panic("written: too many failures")
+		end 'unwritten'
+	end 'pieces'
+	print("{effort.name}, failing at write {failAt}: {refusals} refusals\n")
+	return writer
+end 'written'
+
+function finished(consumes writer Outer)
+	let inner = try writer.finish() otherwise (e) 'outer'
+		print("the outer finish threw {e.displayReason()}\n")
+		return
+	end 'outer'
+	let sink = try inner.finish() otherwise (e) 'inner'
+		print("the inner finish threw {e.displayReason()}\n")
+		return
+	end 'inner'
+	print("given back after {sink.writes} writes\n")
+	sink.abandon()
+end 'finished'
+
+function main() returns ExitCode
+	for failAt in 1 to 6 'writes'
+		finished(written(failAt as WriteNumber, effort: DeflateEffort.quick))
+	end 'writes'
+	finished(written(2, effort: DeflateEffort.normal))
+	finished(written(2, effort: DeflateEffort.smallest))
+	written(2, effort: DeflateEffort.quick).abandon()
+	return 0
+end 'main'

@@ -126,7 +126,7 @@ let FileReadFailedReason = "reading the file failed"
 let FileReadMostBytes = (16 * 1024 * 1024) as Count
 
 // No file is this long, and the system refuses a read further on as a bad argument where it should answer that it is past
-// the end.
+// the end. So a read asked for further on is made here, where the system still says what the file is.
 let FileLastReadOffset = (i64.max - FileReadMostBytes) as Count
 
 function readRoom(most Count) returns Count
@@ -135,10 +135,9 @@ end 'readRoom'
 
 // The bytes one read of the file gives from offset, leaving its position as it was.
 function readChunkAt(mutates file __ManagedFile, offset Count, most Count) returns ByteArray throws __ManagedFileError
-	if offset > FileLastReadOffset then return ByteArray.create(0)
 	let room = readRoom(most)
 	var managed = try ByteMemory.create(room as ElementIndex, 1) otherwise panic("readChunkAt: a block of {room} bytes")
-	_ = try file.readAppendingAt(managed, most: room, offset: offset)
+	_ = try file.readAppendingAt(managed, most: room, offset: min(offset, FileLastReadOffset))
 	return ByteArray.init(managed)
 end 'readChunkAt'
 
@@ -226,7 +225,8 @@ extension File
 		end 'failed'
 		var arrived = content.count()
 		while arrived > 0 and content.count() < length 'reads'
-			let at = try offset + content.count() otherwise panic("File.readRange: an offset past the largest file")
+			// A device that takes no notice of offsets has bytes at any.
+			let at = try offset + content.count() otherwise FileLastReadOffset
 			let more = try readChunkAt(file, offset: at, most: length - content.count()) otherwise (e) 'failedLater'
 				try file.close() otherwise ignore
 				throw accessFailureOf(e)

@@ -1,0 +1,88 @@
+// A DeflateWriter's stream reads back where its codes are the longest that the format has: matches whose distances are used
+// as often as Fibonacci's numbers, so that the rarest of them, which have the most bits after their code, have codes of 15
+// bits, right after a rare length and the literals before it.
+// with: deflate_contents
+//> 29: true true true
+//> 309: true true true
+//> 326: true true true
+typealias Distances = Array with Count
+
+typealias PairNumber = int(0 to 16383)
+
+/// The distances that the matches have, the farther the rarer, in an order of `draws`'s.
+function drawnDistances(mutates draws Draws) returns Distances
+	let near = Distances from [129, 97, 65, 49, 33, 25, 17, 13, 9, 7, 5, 4, 3, 2]
+	var all = Distances.create(0)
+	var before = 1 as Count
+	var times = 2 as Count
+	for distance in near 'near'
+		for _ in 0 upto times 'uses'
+			all.push(distance)
+		end 'uses'
+		let next = try (before + times) as Count otherwise panic("drawnDistances: more uses than a count holds")
+		before = times
+		times = next
+	end 'near'
+	// The matchers miss a match now and then, which this stands for.
+	all.push(draws.between(2, most: 5))
+	for at in 1 upto all.count() 'shuffle'
+		let other = draws.between(0, most: at)
+		let held = all.get(at)
+		all.set(at, value: try all.get(other) otherwise panic("drawnDistances: a place past the list"))
+		try all.set(other, value: held) otherwise panic("drawnDistances: a place past the list")
+	end 'shuffle'
+	return all
+end 'drawnDistances'
+
+/// Append a match of some length that starts where the content did, `skipped` bytes on, after up to two literals.
+function appendFar(mutates content ByteArray, mutates draws Draws, skipped Count)
+	let literals = draws.between(0, most: 2)
+	draws.appendNoise(content, length: literals)
+	let distance = try (content.count() - skipped) as Count otherwise panic("appendFar: a start past the content")
+	appendRepeat(content, distance: distance, length: draws.between(35, most: 58))
+end 'appendFar'
+
+function content(seed ContentState) returns ByteArray
+	var draws = Draws.seeded(seed)
+	var bytes = ByteArray.create(0)
+	draws.appendNoise(bytes, length: 120)
+	// Where the two matches are whose distances have 12 and 13 bits after their codes.
+	let far = Distances from [draws.between(16500, most: 23999), draws.between(24760, most: 29759)]
+	var farMatches = 0 as Count
+	var pair = 0 as PairNumber
+	for distance in drawnDistances(draws) 'matches'
+		if farMatches < 2 and bytes.count() >= (try far.get(farMatches) otherwise 0) 'reached'
+			appendFar(bytes, draws: draws, skipped: farMatches * 60)
+			farMatches = farMatches + 1
+		end 'reached'
+		if distance == 2 'pair'
+			// No pair comes twice, which would be a match further back.
+			bytes.push((pair mod 128) as Byte)
+			bytes.push((128 + pair / 128) as Byte)
+			pair = ((pair + 4057) mod 16384) as PairNumber
+		end 'pair' else 'noise'
+			draws.appendNoise(bytes, length: distance)
+		end 'noise'
+		appendRepeat(bytes, distance: distance, length: draws.between(8, most: 10))
+	end 'matches'
+	return bytes
+end 'content'
+
+function run() throws StreamError
+	for seed in [29 as ContentState, 309, 326] 'seeds'
+		let bytes = content(seed)
+		var line = "{seed}:"
+		for effort in DeflateEffort.allCases 'efforts'
+			line = "{line} {(try inflated(try deflated(bytes, effort: effort))) == bytes}"
+		end 'efforts'
+		print("{line}\n")
+	end 'seeds'
+end 'run'
+
+function main() returns ExitCode
+	try run() otherwise (e) 'refused'
+		print("{e.displayReason()}\n")
+		return 1
+	end 'refused'
+	return 0
+end 'main'

@@ -1,0 +1,124 @@
+// Words of a small vocabulary in no order, so that a match far back is often longer than the nearest.
+function wordyContent(length Count) returns ByteArray
+	var content = ByteArray.create(0)
+	var state = 1 as Word64
+	while content.count() < length 'words'
+		state = state * 6364136223846793005 + 1442695040888963407
+		let word = (state shr 48) and 0x1FF
+		let letters = 3 + word mod 9
+		for at in 0 upto letters 'letters'
+			content.push((((word * 0x9E3779B97F4A7C15) shr (at * 5)) and 0x3F) as Byte)
+		end 'letters'
+	end 'words'
+	return content
+end 'wordyContent'
+
+function startChains(mutates chains ChainMatcher, mutates window ContentWindow, origin StreamPosition)
+	window.origin = origin
+	chains.blockStart = origin
+	chains.covered = origin
+end 'startChains'
+
+// The stream of `content` as if its first byte were at `origin`, after bytes that no match reaches.
+function streamFrom(origin StreamPosition, content ByteArray, effort DeflateEffort) returns ByteArray
+	var deflater = Deflater.create(effort)
+	match deflater.matcher 'matcher'
+		quick or
+		normal then deflater.window.origin = origin
+		smallest(mutates chains) then startChains(chains, window: deflater.window, origin: origin)
+	end 'matcher'
+	var stream = ByteArray.create(0)
+	deflater.write(content, into: stream)
+	deflater.finish(stream)
+	let shifted = match deflater.matcher 'shifted'
+		quick(tables) gives tables.base.shifted > 0
+		normal(tables) gives tables.base.shifted > 0
+		smallest(_) gives false
+	end 'shifted'
+	if shifted != (origin != firstPosition and effort != DeflateEffort.smallest) then panic("{effort.name} from {origin}: the tables were shifted: {shifted}")
+	return stream
+end 'streamFrom'
+
+// Decimal digits in no order, which match only by chance and take few bits as literals.
+function digitContent(length Count) returns ByteArray
+	var content = ByteArray.create(0)
+	var state = 1 as Word64
+	for _ in 0 upto length 'digits'
+		state = state * 6364136223846793005 + 1442695040888963407
+		content.push(try (48 + (state shr 33) mod 10) as Byte otherwise panic("digitContent: no digit"))
+	end 'digits'
+	return content
+end 'digitContent'
+
+// The rows of a noisy picture of three channels, which repeats in short pieces from rows far back.
+function pictureContent(rows Word64) returns ByteArray
+	var content = ByteArray.create(0)
+	var state = 1 as Word64
+	for row in 0 as Word64 upto rows 'rows'
+		for column in 0 as Word64 upto 666 'columns'
+			for channel in 0 as Word64 upto 3 'channels'
+				state = state * 6364136223846793005 + 1442695040888963407
+				content.push(((column / 3 + row / 2 * channel + ((state shr 33) and 3)) and 0xFF) as Byte)
+			end 'channels'
+		end 'columns'
+	end 'rows'
+	return content
+end 'pictureContent'
+
+// Bytes in no order that come again a whole window later, as far back as a match reaches.
+function windowPeriodContent() returns ByteArray
+	var content = ByteArray.create(0)
+	var state = 1 as Word64
+	for at in 0 upto 100000 'bytes'
+		state = state * 6364136223846793005 + 1442695040888963407
+		if at < deflateformat.DeflateWindowBytes 'first'
+			content.push(try (state shr 56) as Byte otherwise panic("windowPeriodContent: no byte"))
+			continue
+		end 'first'
+		let earlier = (at - deflateformat.DeflateWindowBytes) as Count
+		content.push(try content.get(earlier) otherwise panic("windowPeriodContent: past the content"))
+	end 'bytes'
+	return content
+end 'windowPeriodContent'
+
+function compressedCount(content ByteArray, effort DeflateEffort) returns Count
+	return streamFrom(firstPosition, content: content, effort: effort).count()
+end 'compressedCount'
+
+test 'smallest gives no more bytes than quick and normal where matches take more bits than literals and where they take fewer'
+	let contents = [digitContent(200000), pictureContent(150)]
+	for content in contents 'contents'
+		let smallest = compressedCount(content, effort: DeflateEffort.smallest)
+		for effort in [DeflateEffort.quick, DeflateEffort.normal] 'faster'
+			let size = compressedCount(content, effort: effort)
+			if smallest > size then panic("smallest gives {smallest} bytes, {effort.name} {size}")
+		end 'faster'
+	end 'contents'
+end 'smallest gives no more bytes than quick and normal where matches take more bits than literals and where they take fewer'
+
+// The first repeat of bytes that held none is found some way into it, and from there back.
+test 'smallest matches a whole window back and takes such a match from where it starts'
+	let content = windowPeriodContent()
+	let smallest = compressedCount(content, effort: DeflateEffort.smallest)
+	let quick = compressedCount(content, effort: DeflateEffort.quick)
+	if smallest > quick + quick / 100 then panic("smallest gives {smallest} bytes, quick {quick}")
+end 'smallest matches a whole window back and takes such a match from where it starts'
+
+test 'a run of one byte goes on past the end of a block at the distance that it had'
+	var zeros = ByteArray.create(0)
+	zeros.resize(400000)
+	let quick = compressedCount(zeros, effort: DeflateEffort.quick)
+	let normal = compressedCount(zeros, effort: DeflateEffort.normal)
+	if normal > quick then panic("normal gives {normal} bytes, quick {quick}")
+end 'a run of one byte goes on past the end of a block at the distance that it had'
+
+test 'content past 2 and 4 GB gives the bytes that it gives at the start of a stream'
+	let content = wordyContent(400000)
+	for effort in DeflateEffort.allCases 'efforts'
+		let expected = streamFrom(firstPosition, content: content, effort: effort)
+		// The tables are shifted in the midst of the content, and before it with nothing in them.
+		for origin in [0x7FFFFFFF - 50000 as StreamPosition, 0x7FFFFFFF - 200000, 0xFFFFFFFF - 150000, 0x100000000, 0x123456789ABC] 'origins'
+			if streamFrom(origin, content: content, effort: effort) != expected then panic("{effort.name} from {origin}: other bytes")
+		end 'origins'
+	end 'efforts'
+end 'content past 2 and 4 GB gives the bytes that it gives at the start of a stream'

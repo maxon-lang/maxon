@@ -1,6 +1,6 @@
 # Benchmarks against Go
 
-The comparison covers the fifteen programs of `tests/bench/` ([COMPILER.md](COMPILER.md#tests) says what they are).
+The comparison covers the sixteen programs of `tests/bench/` ([COMPILER.md](COMPILER.md#tests) says what they are).
 `tests/bench/go/<name>/main.go` holds the Go counterpart of each, which does the same work (the same sizes, keys and
 scrambling) and prints the same checksum. Both print the time of each phase of the work as a `<phase> ns <nanoseconds>`
 line, and the time of the whole program last as `work ns <nanoseconds>`; the Go programs share `tests/bench/go/phase` for
@@ -212,6 +212,11 @@ failed build. `--note=<text>` appends rows to the harness's log in `docs/`; a ru
   the signatures differ and the checksum counts those that verify (with, for P-256, the first bytes of the ECDH shared
   secrets); Go hashes the message with `sha256.Sum256` or `sha512.Sum384` before each call, where Maxon's `sign` and
   `verify` hash it themselves.
+- `deflate-inflate-and-crc32`: Go's `hash/crc32` uses the processor's carry-less multiply or CRC instructions, where
+  Maxon's `Crc32` takes eight bytes a step from tables. The efforts `quick`, `normal` and `smallest` are timed against
+  `compress/flate`'s levels 1, 6 and 9, whose outputs differ in size: each run writes its sizes to standard error, and
+  neither the results file nor the report holds them. Both inflate one stream, which each program makes byte for byte
+  with a small compressor of its own.
 - `string-building`: Go strings are immutable, so the append is a concatenation; `map-operations` uses Go's built-in `map`,
   Maxon's is the library's `Map`.
 

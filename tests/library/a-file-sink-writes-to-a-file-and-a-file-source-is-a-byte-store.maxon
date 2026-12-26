@@ -1,6 +1,8 @@
 // A FileSink takes bytes as any ByteSink does: finishing it gives the file back open, and abandoning it leaves the file on
-// the disk with what was written. A FileSource reads at any offset as any ByteStore does, leaving where its next read in order begins as it was. However much
-// a read is asked for, it gives no more than it has room for, 16 MiB, and File.readRange reads on to the range's end.
+// the disk with what was written. A FileSource reads at any offset as any ByteStore does, leaving where its next read in
+// order begins as it was. However much a read is asked for, it gives no more than it has room for, 16 MiB, and
+// File.readRange reads on to the range's end. A read of a directory is refused at every offset, those that no file reaches
+// among them.
 let OneReadMost = (16 * 1024 * 1024) as Count
 
 let PastOneRead = 5 as Count
@@ -38,6 +40,29 @@ function readBetween(mutates source FileSource) throws StreamError
 	print("ended {shown(try source.readSome(1))}\n")
 end 'readBetween'
 
+function readAtOf(path FilePath, offset Count) returns String
+	var reader = try File.openRead(path) otherwise return "refused"
+	let got = try reader.source.readAt(offset, most: 1) otherwise 'unread'
+		try reader.source.close() otherwise ignore
+		return "refused"
+	end 'unread'
+	try reader.source.close() otherwise return "unclosed"
+	return "{got.count()} bytes"
+end 'readAtOf'
+
+function readRangeOf(path FilePath, offset Count) returns String
+	let got = try File.readRange(path, offset: offset, length: 1) otherwise return "refused"
+	return "{got.count()} bytes"
+end 'readRangeOf'
+
+function directory() returns ExitCode
+	let here = try FilePath.from(".") otherwise return 22
+	for offset in [0 as Count, 18446744073709551615] 'offsets'
+		print("a directory at {offset}: {readAtOf(here, offset: offset)}, {readRangeOf(here, offset: offset)}\n")
+	end 'offsets'
+	return 0
+end 'directory'
+
 function small(path FilePath) returns ExitCode
 	var sink = FileSink.over(try FileWriter.open(path) otherwise return 1)
 	try sink.writeBytes("0".toByteArray()) otherwise 'unwritten'
@@ -59,6 +84,7 @@ function small(path FilePath) returns ExitCode
 		return 5
 	end 'unread'
 	try reader.source.close() otherwise return 6
+	print("a range past any file {readRangeOf(path, offset: 18446744073709551615)}\n")
 	return 0
 end 'small'
 
@@ -85,6 +111,7 @@ function main() returns ExitCode
 	let path = try FilePath.from("maxon_byte_sink_and_store_{Process.id()}.bin") otherwise return 15
 	var code = small(path)
 	if code == 0 then code = large(path)
+	if code == 0 then code = directory()
 	try File.delete(path) otherwise return 16
 	return code
 end 'main'
@@ -100,8 +127,11 @@ end 'main'
 //> past any file []
 //> the rest [fghijcde]
 //> ended []
+//> a range past any file 0 bytes
 //> one read 16777216
 //> the range 16777220 ends 33
 //> a range 16777217
+//> a directory at 0: refused, refused
+//> a directory at 18446744073709551615: refused, refused
 
 // unsupported-targets: wasm32-wasi

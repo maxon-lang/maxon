@@ -359,9 +359,9 @@ end 'DeflateEffort'
 
 | `DeflateEffort` case | What the compressor does |
 |----------------------|--------------------------|
-| `quick` | Takes the first good repeat it finds |
-| `normal` | Looks at the next byte before it takes a repeat |
-| `smallest` | Does the same through far more of what came before |
+| `quick` | Takes the first repeat it finds, and passes over bytes the faster the longer nothing repeats |
+| `normal` | Takes the longest of a few recent repeats, at a place and just after it |
+| `smallest` | Looks for the longest repeat among hundreds of earlier places, and takes one once the next byte has none longer |
 
 ### DeflateWriter
 
@@ -383,8 +383,8 @@ DEFLATE stream (RFC 1951) to its own sink. A raw stream has no header, checksum 
 - A `finish` whose own write fails abandons the sink and throws that error. Either way, a `finish` that throws
   leaves neither a writer nor a sink to end.
 - The stream reaches the sink in chunks, so what was written may not be at the sink until `finish` returns.
-- The writer's memory is the 32 KB window, its tables and one chunk, whatever the length of the stream. Data
-  that does not compress grows by no more than 5 bytes in every 16 KB.
+- The writer's memory is a fixed amount, whatever the length of the stream. Data that does not compress grows by
+  no more than 5 bytes in every 16 KB.
 
 ```maxon
 typealias MemoryDeflate = DeflateWriter with BytesSink

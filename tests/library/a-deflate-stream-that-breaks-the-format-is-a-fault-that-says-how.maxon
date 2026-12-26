@@ -1,5 +1,5 @@
-// Streams written here, one for each rule of the format that a stream can break, and the two incomplete codes that are
-// allowed. The content before a fault is read first, and every read after it throws the fault again.
+// Streams written here, one for each rule of the format that a stream can break, and the incomplete codes that are
+// allowed: a code of one symbol in one bit, for distances or for literals and lengths. The content before a fault is read first, and every read after it throws the fault again.
 // with: deflate_streams
 typealias SymbolPlace = int(0 to 320) implements ElementIndex
 
@@ -56,15 +56,16 @@ function counts(literals DeflateValue, distances DeflateValue) returns DeflateBi
 	return bits
 end 'counts'
 
-/// A dynamic header that gives its code of code lengths four lengths, of the symbols 16, 17, 18 and 0.
-function fourLengthCodeLengths(each DeflateValue) returns DeflateBits
+/// A dynamic header that gives its code of code lengths four lengths, of the symbols 16, 17, 18 and 0: `first` of 16.
+function fourLengthCodeLengths(first DeflateValue, others DeflateValue) returns DeflateBits
 	var bits = DeflateBits.create()
 	bits.block(true, kind: 2)
 	bits.write(0, width: 5)
 	bits.write(0, width: 5)
 	bits.write(0, width: 4)
-	for _ in 0 upto 4 'lengths'
-		bits.write(each, width: 3)
+	bits.write(first, width: 3)
+	for _ in 0 upto 3 'lengths'
+		bits.write(others, width: 3)
 	end 'lengths'
 	return bits
 end 'fourLengthCodeLengths'
@@ -100,15 +101,16 @@ function blocksAndHeaders()
 	past.codeLength(18)
 	past.write(127, width: 7)
 	show("a repeat past the count", bits: past)
-	show("an empty code of code lengths", bits: fourLengthCodeLengths(0))
-	show("an incomplete code of code lengths", bits: fourLengthCodeLengths(3))
-	show("an over-full code of code lengths", bits: fourLengthCodeLengths(1))
+	show("an empty code of code lengths", bits: fourLengthCodeLengths(0, others: 0))
+	show("one code of code lengths in one bit", bits: fourLengthCodeLengths(1, others: 0))
+	show("an incomplete code of code lengths", bits: fourLengthCodeLengths(3, others: 3))
+	show("an over-full code of code lengths", bits: fourLengthCodeLengths(1, others: 1))
 end 'blocksAndHeaders'
 
 function codesOfABlock()
 	show("over-full literals", bits: dynamic([(97 as SymbolPlace, 1 as DeflateWidth), (98, 1), (256, 1)], distances: CodedSymbols.create(0), distanceCount: 1))
 	show("incomplete literals", bits: dynamic([(97 as SymbolPlace, 2 as DeflateWidth), (256, 2)], distances: CodedSymbols.create(0), distanceCount: 1))
-	show("one literal code alone", bits: dynamic([(256 as SymbolPlace, 1 as DeflateWidth)], distances: CodedSymbols.create(0), distanceCount: 1))
+	show("one literal code of two bits", bits: dynamic([(256 as SymbolPlace, 2 as DeflateWidth)], distances: CodedSymbols.create(0), distanceCount: 1))
 	show("no code that ends the block", bits: dynamic([(97 as SymbolPlace, 1 as DeflateWidth), (98, 1)], distances: CodedSymbols.create(0), distanceCount: 1))
 	show("over-full distances", bits: dynamic(aEndAndThree(), distances: [(0 as SymbolPlace, 1 as DeflateWidth), (1, 1), (2, 1)], distanceCount: 3))
 	show("one distance code of two bits", bits: dynamic(aEndAndThree(), distances: [(0 as SymbolPlace, 2 as DeflateWidth)], distanceCount: 1))
@@ -138,6 +140,12 @@ function allowedIncompleteCodes()
 	writeThree(matching)
 	writeEnd(matching)
 	show("no distance codes and a match", bits: matching)
+	var ending = dynamic([(256 as SymbolPlace, 1 as DeflateWidth)], distances: CodedSymbols.create(0), distanceCount: 1)
+	ending.code(0, width: 1)
+	show("one literal code of one bit, which ends the block", bits: ending)
+	var unassigned = dynamic([(256 as SymbolPlace, 1 as DeflateWidth)], distances: CodedSymbols.create(0), distanceCount: 1)
+	unassigned.code(1, width: 1)
+	show("the other bit of one literal code", bits: unassigned)
 end 'allowedIncompleteCodes'
 
 function symbolsAndDistances()
@@ -191,11 +199,12 @@ end 'main'
 //> a repeat of nothing: the compressed data is malformed: a code length is repeated before there is one
 //> a repeat past the count: the compressed data is malformed: a repeat of code lengths passes the count of the codes
 //> an empty code of code lengths: the compressed data is malformed: a code has no symbols
+//> one code of code lengths in one bit: the compressed data is malformed: a code leaves some bit patterns unused
 //> an incomplete code of code lengths: the compressed data is malformed: a code leaves some bit patterns unused
 //> an over-full code of code lengths: the compressed data is malformed: a code has more codes of a length than there is room for
 //> over-full literals: the compressed data is malformed: a code has more codes of a length than there is room for
 //> incomplete literals: the compressed data is malformed: a code leaves some bit patterns unused
-//> one literal code alone: the compressed data is malformed: a code leaves some bit patterns unused
+//> one literal code of two bits: the compressed data is malformed: a code leaves some bit patterns unused
 //> no code that ends the block: the compressed data is malformed: a block has no code that ends it
 //> over-full distances: the compressed data is malformed: a code has more codes of a length than there is room for
 //> one distance code of two bits: the compressed data is malformed: a code leaves some bit patterns unused
@@ -204,6 +213,8 @@ end 'main'
 //> the other bit of one distance code: the compressed data is malformed: a match has no distance that its block's distance code gives
 //> no distance codes and no match: 2 bytes
 //> no distance codes and a match: the compressed data is malformed: a match has no distance that its block's distance code gives
+//> one literal code of one bit, which ends the block: 0 bytes
+//> the other bit of one literal code: the compressed data is malformed: a symbol stands for no literal or length
 //> symbol 286: the compressed data is malformed: a symbol stands for no literal or length
 //> symbol 287: the compressed data is malformed: a symbol stands for no literal or length
 //> distance symbol 30: the compressed data is malformed: a match has no distance that its block's distance code gives

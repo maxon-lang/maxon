@@ -1,16 +1,48 @@
 /// Content for the tests of compressors, the same on every host, and its compression into memory.
 export typealias ContentState = bits(64)
 
-/// Bytes that a compressor finds no repeats in: a linear congruential sequence's high bytes.
+/// Draws from a linear congruential sequence.
+export type Draws
+	var state as ContentState
+
+	export static function seeded(seed ContentState) returns Draws
+		return Self{state: seed}
+	end 'seeded'
+
+	function next(mutates self) returns ContentState
+		self.state = self.state * 6364136223846793005 + 1442695040888963407
+		return self.state
+	end 'next'
+
+	/// A count from `least` to `most`.
+	export function between(mutates self, least Count, most Count) returns Count
+		let counts = try most - least + 1 otherwise panic("Draws: a least above the most")
+		return try least + ((self.next() shr 33) as Count) mod counts otherwise panic("Draws: a count past the most")
+	end 'between'
+
+	/// Append to `content` bytes that a compressor finds no repeats in: the sequence's high bytes.
+	export function appendNoise(mutates self, mutates content ByteArray, length Count)
+		for _ in 0 upto length 'bytes'
+			content.push(((self.next() shr 56) and 255) as Byte)
+		end 'bytes'
+	end 'appendNoise'
+end 'Draws'
+
+/// `appendNoise` of a sequence of its own.
 export function noise(length Count, seed ContentState) returns ByteArray
-	var state = seed
+	var draws = Draws.seeded(seed)
 	var content = ByteArray.create(0)
-	for _ in 0 upto length 'bytes'
-		state = state * 6364136223846793005 + 1442695040888963407
-		content.push(((state shr 56) and 255) as Byte)
-	end 'bytes'
+	draws.appendNoise(content, length: length)
 	return content
 end 'noise'
+
+/// Append to `content` `length` bytes, each the one `distance` before it.
+export function appendRepeat(mutates content ByteArray, distance Count, length Count)
+	for _ in 0 upto length 'bytes'
+		let from = try (content.count() - distance) as Count otherwise panic("appendRepeat: a distance past the start")
+		content.push(try content.get(from) otherwise panic("appendRepeat: a distance of 0"))
+	end 'bytes'
+end 'appendRepeat'
 
 /// Words of a few in an order that does not repeat for long, at least `length` bytes of them.
 export function prose(length Count) returns ByteArray
