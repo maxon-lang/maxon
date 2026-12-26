@@ -1,0 +1,39 @@
+// A source for tests of a reader over another source: it gives its content in pieces of a size, can fail before each of
+// them, and counts what it is asked.
+
+export type Dribble implements ByteSource
+	var content as BytesSource
+	var length as Count
+	var position as Count
+	var piece as Count
+	var failure as StreamError
+	var failsBefore as bool
+	var owesFailure as bool
+	export var asks as Count
+	export var failures as Count
+
+	export static function over(consumes content ByteArray, piece Count) returns Self
+		let length = content.count()
+		return Self{content: BytesSource.over(content), length: length, position: 0, piece: piece, failure: StreamError.timedOut, failsBefore: false, owesFailure: false, asks: 0, failures: 0}
+	end 'over'
+
+	/// Throw `thrown` before each piece.
+	export function failEachPiece(mutates self, consumes thrown StreamError)
+		self.failure = thrown
+		self.failsBefore = true
+		self.owesFailure = true
+	end 'failEachPiece'
+
+	export function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		self.asks = try self.asks + 1 otherwise panic("fewer asks than a Count holds")
+		if self.owesFailure 'fails'
+			self.owesFailure = false
+			self.failures = try self.failures + 1 otherwise panic("fewer failures than a Count holds")
+			throw self.failure.clone()
+		end 'fails'
+		self.owesFailure = self.failsBefore
+		let given = try self.content.readAt(self.position, most: try min(most as Count, self.piece) as ReadCapacity otherwise panic("a piece of a byte at least"))
+		self.position = try self.position + given.count() otherwise panic("a position in the content")
+		return given
+	end 'readSome'
+end 'Dribble'

@@ -1,0 +1,39 @@
+/// A sink that writes a gzip file.
+/// @category Compression
+
+/// Writes the content written to it as a gzip file of one member (RFC 1952) to its sink. The header holds no name, no time
+/// and no system, and is written with the first output or by `finish`. The writer is linear: `finish` ends the file and
+/// gives the sink back, and `abandon` abandons the sink. The writer keeps the first failure of its sink, which every later
+/// write throws without writing to it.
+public type GzipWriter uses Sink implements stream.ByteSink where Sink implements stream.ByteSink
+	var body as deflate.DeflateWriter with Sink
+	var sum as crc32.Crc32
+	// The content's length modulo 2^32.
+	var length as Word32
+
+	/// A writer to `sink`.
+	public static function over(consumes sink Sink, effort deflate.DeflateEffort) returns Self
+		return Self{body: deflate.DeflateWriter.framed(sink, effort: effort, header: gzipHeader(effort)), sum: crc32.Crc32.create(), length: 0}
+	end 'over'
+
+	/// Compress `content`, writing to the sink what of the file is ready.
+	public function writeBytes(mutates self, content ArrayView with Byte) throws stream.StreamError
+		try self.body.writeBytes(content)
+		self.sum.update(content)
+		self.length = self.length + ((content.count() and gzipWordMask) as Word32)
+	end 'writeBytes'
+
+	/// End the file, write the rest of it and give the sink back. Where this or an earlier write of the sink failed, the sink
+	/// is abandoned and the failure thrown.
+	public function finish(destructs self) returns Sink throws stream.StreamError
+		var trailer = ByteArray.create(0)
+		trailer.appendWord32(self.sum.value())
+		trailer.appendWord32(self.length)
+		return try self.body.finishBefore(trailer)
+	end 'finish'
+
+	/// Abandon the sink, leaving the file without its end.
+	public function abandon(destructs self)
+		self.body.abandon()
+	end 'abandon'
+end 'GzipWriter'

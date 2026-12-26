@@ -1,0 +1,81 @@
+// `Gzip.compress` and a GzipWriter give one file of the same content and effort, however the writes are split, and
+// `Gzip.decompress` reads it back: nothing, one byte, zeros, prose, noise and content of several windows, at every
+// effort. The header holds no name and no time, and its byte on the compression tells the effort.
+// with: deflate_contents
+// with: deflate_streams
+// with: gzip_streams
+typealias Writer = GzipWriter with BytesSink
+
+typealias PieceLength = int(1 to 100000) implements Count
+
+typealias Efforts = Array with DeflateEffort
+
+function written(content ByteArray, effort DeflateEffort, piece PieceLength) returns ByteArray throws StreamError
+	var writer = Writer.over(BytesSink.create(), effort: effort)
+	var at = 0 as Count
+	while at < content.count() 'pieces'
+		let left = (content.count() - at) as Count
+		let past = (at + (left if left < piece else piece)) as Count
+		try writer.writeBytes(try content.slice(at, endIndex: past) otherwise panic("written: a piece past the content")) otherwise (e) 'unwritten'
+			writer.abandon()
+			throw e
+		end 'unwritten'
+		at = past
+	end 'pieces'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'written'
+
+function show(name String, content ByteArray, piece PieceLength) throws StreamError
+	var line = "{name}:"
+	for effort in [DeflateEffort.quick, DeflateEffort.normal, DeflateEffort.smallest] 'efforts'
+		let atOnce = Gzip.compress(content, effort: effort)
+		let back = try Gzip.decompress(atOnce, most: content.count()) otherwise (e) 'refused'
+			print("{name}: {e.displayReason()}\n")
+			return
+		end 'refused'
+		let pieces = try written(content, effort: effort, piece: piece)
+		let extra = try atOnce.get(8) otherwise panic("a header")
+		line = "{line} {back == content} {pieces == atOnce} {extra as Count},"
+	end 'efforts'
+	print("{line}\n")
+end 'show'
+
+/// Several windows of noise, prose and zeros.
+function mixed() returns ByteArray
+	var content = noise(40000, seed: 5)
+	content.append(prose(60000))
+	content.append(zeroBytes(30000))
+	return content
+end 'mixed'
+
+function hex(bytes ByteArray) returns String
+	return Hex.encode(bytes)
+end 'hex'
+
+function run() throws StreamError
+	try show("empty", content: ByteArray.create(0), piece: 1)
+	try show("one byte", content: "a".toByteArray(), piece: 1)
+	try show("prose a byte at a time", content: prose(3000), piece: 1)
+	try show("zeros", content: zeroBytes(100000), piece: 4097)
+	try show("noise", content: noise(70000, seed: 6), piece: 65537)
+	try show("mixed", content: mixed(), piece: 1000)
+	print("empty: {hex(Gzip.compress(ByteArray.create(0)))}\n")
+	print("golden: {hex(Gzip.compress("to be, or not to be: to be, or not".toByteArray()))}\n")
+end 'run'
+
+function main() returns ExitCode
+	try run() otherwise return 1
+	return 0
+end 'main'
+
+//> empty: true true 4, true true 0, true true 2,
+//> one byte: true true 4, true true 0, true true 2,
+//> prose a byte at a time: true true 4, true true 0, true true 2,
+//> zeros: true true 4, true true 0, true true 2,
+//> noise: true true 4, true true 0, true true 2,
+//> mixed: true true 4, true true 0, true true 2,
+//> empty: 1f8b08000000000000ff03000000000000000000
+//> golden: 1f8b08000000000000ff2bc957484ad551c82f52c8cb2f5100f3ac14500401ae4ecf8222000000
+
+// native-only: steps

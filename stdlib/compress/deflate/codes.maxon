@@ -1,0 +1,294 @@
+// The canonical codes of an alphabet, as RFC 1951 assigns them, and the lengths that make the coded bytes fewest under a
+// longest length: Huffman's where none of those is past it, else package-merge's.
+
+typealias CodeSymbol = int(0 to 287) implements ElementIndex
+
+typealias CodeSymbolCount = int(0 to 288) implements Count
+
+typealias CodeLengthLimit = int(1 to 15) implements Count
+
+typealias CodedLength = int(0 to 15)
+
+typealias SortGap = int(0 to 1093) implements Count
+
+typealias SymbolFrequency = bits(64)
+
+// A code's bits, the first that a stream takes lowest, and its length from bit `codeLengthShift` on.
+typealias CodeWord = bits(64)
+
+typealias AlphabetCodes = FixedArray with 288 CodeWord
+
+typealias AlphabetFrequencies = FixedArray with 288 SymbolFrequency
+
+typealias AlphabetLengths = FixedArray with 288 CodedLength
+
+// A symbol in use under its frequency, so that keys sort by frequency and then by symbol.
+typealias SortKey = bits(64)
+
+typealias SortKeys = FixedArray with 288 SortKey
+
+// Two lists of the merge, each of at most twice the leaves.
+typealias MergeSlot = int(0 to 1151) implements ElementIndex
+
+// An item of one list of the merge, or a count of its items.
+typealias ListCount = int(0 to 576) implements Count
+
+typealias MergeWeights = FixedArray with 1152 SymbolFrequency
+
+// One list for each length, up to the longest.
+typealias MarkSlot = int(0 to 8639) implements ElementIndex
+
+typealias LeafMarks = FixedArray with 8640 Byte
+
+typealias LengthTallies = FixedArray with 16 SymbolFrequency
+
+typealias LengthTallySlot = int(0 to 15) implements ElementIndex
+
+let codeLengthShift = 16
+
+let codeBitsMask = 0xFFFF as CodeWord
+
+let sortKeySymbolBits = 9
+
+let sortKeySymbolMask = 0x1FF as SortKey
+
+let mergeListSlots = 576
+
+let leafMark = 1 as Byte
+
+let packageMark = 0 as Byte
+
+type CodeBuilder
+	var sorted as SortKeys
+	var weights as MergeWeights
+	var marks as LeafMarks
+	var lengths as AlphabetLengths
+
+	static function create() returns Self
+		return Self{sorted: SortKeys.create(), weights: MergeWeights.create(), marks: LeafMarks.create(), lengths: AlphabetLengths.create()}
+	end 'create'
+
+	// Write into `codes` the code of the first `symbols` symbols of `frequencies`, none longer than `longest` bits, which
+	// must hold them all. The code is complete: where fewer than two symbols are in use, others get a code too.
+	function build(mutates self, frequencies AlphabetFrequencies, symbols CodeSymbolCount, longest CodeLengthLimit, mutates codes AlphabetCodes)
+		var used = 0 as CodeSymbolCount
+		for symbol in 0 upto symbols 'collect'
+			let slot = symbol as CodeSymbol
+			self.lengths.set(slot, value: 0)
+			let frequency = frequencies.get(slot)
+			if frequency == 0 then continue
+			let at = try used as CodeSymbol otherwise panic("CodeBuilder: more symbols than the alphabet holds")
+			self.sorted.set(at, value: ((frequency as SortKey) shl sortKeySymbolBits) or (slot as SortKey))
+			used = try (used + 1) as CodeSymbolCount otherwise panic("CodeBuilder: more symbols than the alphabet holds")
+		end 'collect'
+		if used < 2 'fewerThanTwo'
+			var first = 0 as CodeSymbol
+			if used == 1 then first = self.symbolAt(0)
+			self.lengths.set(first, value: 1)
+			self.lengths.set(1 if first == 0 else 0, value: 1)
+		end 'fewerThanTwo' else 'merge'
+			self.sortKeys(used)
+			if not self.huffmanLengths(used, longest: longest) then self.mergePackages(used, longest: longest)
+		end 'merge'
+		assignCodes(self.lengths, symbols: symbols, codes: codes)
+	end 'build'
+
+	function sortKeys(mutates self, used CodeSymbolCount)
+		var gap = 1 as SortGap
+		while gap < used / 3 'widen'
+			gap = (gap * 3 + 1) as SortGap
+		end 'widen'
+		while gap > 0 'gaps'
+			for i in gap upto used 'insert'
+				let key = self.sortKey(i)
+				var at = i
+				while at >= gap 'shift'
+					let below = self.sortKey((at - gap) as Count)
+					if below <= key then break
+					self.sorted.set(try at as CodeSymbol otherwise panic("CodeBuilder: a key past the alphabet"), value: below)
+					at = (at - gap) as Count
+				end 'shift'
+				self.sorted.set(try at as CodeSymbol otherwise panic("CodeBuilder: a key past the alphabet"), value: key)
+			end 'insert'
+			gap = gap / 3
+		end 'gaps'
+	end 'sortKeys'
+
+	function sortKey(at Count) returns SortKey
+		return self.sorted.get(try at as CodeSymbol otherwise panic("CodeBuilder: a key past the alphabet"))
+	end 'sortKey'
+
+	function weightAt(at Count) returns SymbolFrequency
+		return (self.sortKey(at) shr sortKeySymbolBits) as SymbolFrequency
+	end 'weightAt'
+
+	function symbolAt(at Count) returns CodeSymbol
+		return try (self.sortKey(at) and sortKeySymbolMask) as CodeSymbol otherwise panic("CodeBuilder: a key of no symbol")
+	end 'symbolAt'
+
+	// The lengths of the Huffman code of the sorted keys, whose tree is built in place of its weights (Moffat and
+	// Katajainen): false, with no length set, where one of them would be past `longest`.
+	function huffmanLengths(mutates self, used CodeSymbolCount, longest CodeLengthLimit) returns bool
+		for i in 0 upto used 'weights'
+			self.weights.set(mergeSlot(i), value: self.weightAt(i))
+		end 'weights'
+		// Each node takes the two lightest of the leaves and the nodes before it, and each node taken is left its parent.
+		var root = 0 as Count
+		var leaf = 0 as Count
+		let nodes = try (used - 1) as Count otherwise panic("CodeBuilder: fewer than two symbols")
+		for next in 0 upto nodes 'combine'
+			var sum = 0 as SymbolFrequency
+			for _ in 0 upto 2 'children'
+				if leaf >= used or (root < next and self.weights.get(mergeSlot(root)) < self.weights.get(mergeSlot(leaf))) 'node'
+					sum = sum + self.weights.get(mergeSlot(root))
+					self.weights.set(mergeSlot(root), value: next as SymbolFrequency)
+					root = try (root + 1) as Count otherwise panic("CodeBuilder: a node past the last")
+				end 'node' else 'single'
+					sum = sum + self.weights.get(mergeSlot(leaf))
+					leaf = (leaf + 1) as Count
+				end 'single'
+			end 'children'
+			self.weights.set(mergeSlot(next), value: sum)
+		end 'combine'
+		// The depth of each node from its parent's, the root's being 0.
+		var node = try (nodes - 1) as Count otherwise panic("CodeBuilder: no node")
+		self.weights.set(mergeSlot(node), value: 0)
+		while node > 0 'depths'
+			node = (node - 1) as Count
+			let parent = self.weights.get(mergeSlot(node)) as Count
+			self.weights.set(mergeSlot(node), value: self.weights.get(mergeSlot(parent)) + 1)
+		end 'depths'
+		// The places at each depth that no node takes are leaves, the lightest the deepest.
+		var places = 1 as Count
+		var depth = 0 as SymbolFrequency
+		var unread = nodes
+		var unplaced = used as ListCount
+		while places > 0 'levels'
+			var taken = 0 as Count
+			while unread > 0 'nodesAtDepth'
+				let above = (unread - 1) as Count
+				if self.weights.get(mergeSlot(above)) != depth then break
+				taken = try (taken + 1) as Count otherwise panic("CodeBuilder: more nodes than leaves")
+				unread = above
+			end 'nodesAtDepth'
+			while places > taken 'leavesAtDepth'
+				unplaced = try (unplaced - 1) as ListCount otherwise panic("CodeBuilder: more places than leaves")
+				self.weights.set(mergeSlot(mergeListSlots + unplaced), value: depth)
+				places = (places - 1) as Count
+			end 'leavesAtDepth'
+			places = try (taken * 2) as Count otherwise panic("CodeBuilder: more nodes than leaves")
+			depth = depth + 1
+		end 'levels'
+		if self.weights.get(mergeSlot(mergeListSlots)) > (longest as SymbolFrequency) then return false
+		for i in 0 upto used 'assign'
+			self.lengths.set(self.symbolAt(i), value: try self.weights.get(mergeSlot(mergeListSlots + i)) as CodedLength otherwise panic("CodeBuilder: a code past the longest"))
+		end 'assign'
+		return true
+	end 'huffmanLengths'
+
+	// The list of the first length is the leaves; that of each later one is the leaves merged with the pairs of the list
+	// before. The first 2n - 2 items of the last list are the code: a leaf's length is the number of lists it is taken
+	// from, and a package taken from one list takes its two items from the list before.
+	function mergePackages(mutates self, used CodeSymbolCount, longest CodeLengthLimit)
+		var listStart = 0 as ListCount
+		var size = used as ListCount
+		for i in 0 upto used 'leaves'
+			self.weights.set(mergeSlot(i), value: self.weightAt(i))
+			self.marks.set(markSlot(0, item: i), value: leafMark)
+		end 'leaves'
+		for level in 1 upto longest 'levels'
+			let nextStart = mergeListSlots - listStart
+			let packages = size / 2
+			var leaf = 0 as ListCount
+			var package = 0 as ListCount
+			var out = 0 as ListCount
+			while leaf < used or package < packages 'merge'
+				var weight = 0 as SymbolFrequency
+				var mark = packageMark
+				var pairWeight = u64.max as SymbolFrequency
+				if package < packages 'pair'
+					let lower = self.weights.get(mergeSlot(listStart + package * 2))
+					let upper = self.weights.get(mergeSlot(listStart + package * 2 + 1))
+					pairWeight = lower + upper
+				end 'pair'
+				var leafWeight = u64.max as SymbolFrequency
+				if leaf < used then leafWeight = self.weightAt(leaf)
+				if leaf < used and leafWeight <= pairWeight 'takeLeaf'
+					weight = leafWeight
+					mark = leafMark
+					leaf = (leaf + 1) as ListCount
+				end 'takeLeaf' else 'takePackage'
+					weight = pairWeight
+					package = try (package + 1) as ListCount otherwise panic("CodeBuilder: a list past its room")
+				end 'takePackage'
+				self.weights.set(mergeSlot(nextStart + out), value: weight)
+				self.marks.set(markSlot(level, item: out), value: mark)
+				out = try (out + 1) as ListCount otherwise panic("CodeBuilder: a list past its room")
+			end 'merge'
+			size = out
+			listStart = nextStart as ListCount
+		end 'levels'
+		var take = try (used * 2 - 2) as Count otherwise panic("CodeBuilder: fewer than two symbols")
+		var level = longest as Count
+		while level > 0 'takeBack'
+			level = (level - 1) as Count
+			var leaves = 0 as Count
+			for item in 0 upto take 'count'
+				if self.marks.get(markSlot(level, item: item)) == leafMark then leaves = leaves + 1
+			end 'count'
+			for i in 0 upto leaves 'deepen'
+				let symbol = self.symbolAt(i)
+				let deeper = try (self.lengths.get(symbol) + 1) as CodedLength otherwise panic("CodeBuilder: a code past the longest")
+				self.lengths.set(symbol, value: deeper)
+			end 'deepen'
+			take = try ((take - leaves) * 2) as Count otherwise panic("CodeBuilder: more leaves than items")
+		end 'takeBack'
+	end 'mergePackages'
+end 'CodeBuilder'
+
+function mergeSlot(at Count) returns MergeSlot
+	return try at as MergeSlot otherwise panic("CodeBuilder: a list past its room")
+end 'mergeSlot'
+
+function markSlot(level Count, item Count) returns MarkSlot
+	return try (level * mergeListSlots + item) as MarkSlot otherwise panic("CodeBuilder: a list past its room")
+end 'markSlot'
+
+// The canonical codes of `lengths`: the codes of one length count upwards in symbol order, after the last of the length
+// below with a 0 appended.
+function assignCodes(lengths AlphabetLengths, symbols CodeSymbolCount, mutates codes AlphabetCodes)
+	var tallies = LengthTallies.create()
+	for symbol in 0 upto symbols 'tally'
+		let length = lengths.get(symbol as CodeSymbol)
+		tallies.set(length as LengthTallySlot, value: tallies.get(length as LengthTallySlot) + 1)
+	end 'tally'
+	var next = LengthTallies.create()
+	var code = 0 as CodeWord
+	tallies.set(0, value: 0)
+	for length in 1 upto 16 'firstCodes'
+		let below = (length - 1) as LengthTallySlot
+		code = (code + (tallies.get(below) as CodeWord)) shl 1
+		next.set(length as LengthTallySlot, value: code as SymbolFrequency)
+	end 'firstCodes'
+	for symbol in 0 upto symbols 'assign'
+		let slot = symbol as CodeSymbol
+		let length = lengths.get(slot)
+		if length == 0 'unused'
+			codes.set(slot, value: 0)
+			continue
+		end 'unused'
+		let taken = next.get(length as LengthTallySlot)
+		next.set(length as LengthTallySlot, value: (taken + 1) as SymbolFrequency)
+		codes.set(slot, value: reversedBits(taken as CodeWord, count: length) or ((length as CodeWord) shl codeLengthShift))
+	end 'assign'
+end 'assignCodes'
+
+function reversedBits(code CodeWord, count CodedLength) returns CodeWord
+	var left = code
+	var reversed = 0 as CodeWord
+	for _ in 0 upto count 'bits'
+		reversed = (reversed shl 1) or (left and 1)
+		left = left shr 1
+	end 'bits'
+	return reversed
+end 'reversedBits'

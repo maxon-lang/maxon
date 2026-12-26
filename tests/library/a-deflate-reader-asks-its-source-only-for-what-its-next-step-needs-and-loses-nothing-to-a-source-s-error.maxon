@@ -1,0 +1,82 @@
+// A DeflateReader over sources that give a stream in their own way: a byte at a time, with a `timedOut` before each byte, in
+// two halves, or whole. The content is the same, an error of the source goes through and loses nothing, a read gives what
+// is decoded before the source is asked again, and a source whose stream has ended is not asked for more.
+// with: deflate_streams
+// with: dribble
+typealias Reader = DeflateReader with Dribble
+
+function summary(content ByteArray) returns String
+	var sum = Crc32.create()
+	sum.update(content)
+	return "{content.count()} bytes of sum {sum.value() as Count}"
+end 'summary'
+
+/// Read to the end, a read again after each error of the source.
+function drain(name String, mutates reading Reader)
+	var content = ByteArray.create(0)
+	var errors = 0 as Count
+	while true 'reading'
+		let chunk = try reading.readSome(65536) otherwise (e) 'failed'
+			errors = try errors + 1 otherwise panic("fewer errors than a Count holds")
+			if errors > 10000 then return
+			continue
+		end 'failed'
+		if chunk.isEmpty() then break
+		content.append(chunk)
+	end 'reading'
+	let again = try reading.readSome(1) otherwise panic("a read after the end")
+	print("{name}: {summary(content)}, {errors} errors of {reading.source.failures}, {again.count()} after the end\n")
+end 'drain'
+
+function inItsOwnWay(stream ByteArray)
+	var trickle = Reader.over(Dribble.over(stream.clone(), piece: 1))
+	drain("a byte at a time", reading: trickle)
+	var timing = Dribble.over(stream.clone(), piece: 1)
+	timing.failEachPiece(StreamError.timedOut)
+	var timed = Reader.over(timing)
+	drain("a timeout before each byte", reading: timed)
+	var closing = Dribble.over(stream.clone(), piece: 100)
+	closing.failEachPiece(StreamError.closed)
+	var reader = Reader.over(closing)
+	let first = try reader.readSome(65536) otherwise (e) 'failed'
+		print("the source's error: {e.displayReason()}\n")
+		drain("and then", reading: reader)
+		return
+	end 'failed'
+	print("no error, {first.count()} bytes\n")
+end 'inItsOwnWay'
+
+function beforeItAsksAgain(stream ByteArray) throws StreamError
+	var halves = Reader.over(Dribble.over(stream.clone(), piece: 159))
+	let first = try halves.readSome(65536)
+	print("half the stream: content {not first.isEmpty()}, asks {halves.source.asks}\n")
+	var whole = Reader.over(Dribble.over(stream.clone(), piece: stream.count()))
+	var content = ByteArray.create(0)
+	while true 'reading'
+		let chunk = try whole.readSome(100)
+		if chunk.isEmpty() then break
+		content.append(chunk)
+	end 'reading'
+	print("the whole stream: {summary(content)}, asks {whole.source.asks}\n")
+	var followed = stream.clone()
+	followed.append("what follows the stream".toByteArray())
+	var trailing = Reader.over(Dribble.over(followed, piece: 1000))
+	let all = try trailing.readSome(65536)
+	let after = try trailing.readSome(65536)
+	print("bytes after the last block: {all.count()} then {after.count()}, asks {trailing.source.asks}\n")
+end 'beforeItAsksAgain'
+
+function main() returns ExitCode
+	let stream = fromHex("dd53596ec32010bd0a2740ddd31e87d863d98a0395a1757cfb32efcd44fde8092a1907cff29681ec696935e8dae7d4c235b5610ee55bb650f27ac4509b7c8673cf731b7bc5c13c626d96183649bd699f97554216cd8d3294b1ffce651d0d59e18856267d14d380d933952da43cb23acbad2152cbd73608833bb45ecb261d2086a4ecc83844aa97da8329a3282a0de42a35452a002123abb34857085ddc021e183014cd178cba2de53d1f4daa49f279f88ad40b023581a93a92356a0168966621489d6825da492c0d6470608d4b1ecbee86bd40973271e02a43233e3c6f517fac804bbc80ea744c3a20f209ba9870ff9d2982c48e80f85dfb7d56ecc5cc1d9b074020de2dbac2ddc31871e89825baf169778b0cceff8ba66b6333bfeeb717669ddada31730ab09b22a4ef437c787c7a7e797d3bbd7ffcb5338efff137f901")
+	inItsOwnWay(stream)
+	try beforeItAsksAgain(stream) otherwise return 1
+	return 0
+end 'main'
+
+//> a byte at a time: 1011 bytes of sum 531064740, 0 errors of 0, 0 after the end
+//> a timeout before each byte: 1011 bytes of sum 531064740, 318 errors of 318, 0 after the end
+//> the source's error: the stream was closed
+//> and then: 1011 bytes of sum 531064740, 3 errors of 4, 0 after the end
+//> half the stream: content true, asks 1
+//> the whole stream: 1011 bytes of sum 531064740, asks 1
+//> bytes after the last block: 1011 then 0, asks 1

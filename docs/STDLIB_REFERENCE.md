@@ -7481,7 +7481,7 @@ end 'CompressionError'
 |-------------------------|------|
 | `malformed(reason)` | The data breaks the rules of its format; `reason` says which |
 | `cutOff` | The data ends before its format says it does |
-| `checksum` | The content does not have the checksum that the data's trailer names |
+| `checksum` | A checksum that the data names, of the content or of a header, is not the one of what it covers |
 | `sizeDiffers` | The content's length is not the one that the data's trailer names |
 | `unsupported(feature)` | The data keeps to its format and needs `feature`, which is not provided |
 | `tooLarge` | The content is longer than the `most` that the caller allowed it |
@@ -7515,6 +7515,256 @@ end 'main'
 
 ```stdout
 cbf43926
+```
+
+### DeflateReader
+
+`DeflateReader with Source` gives the content of a raw DEFLATE stream (RFC 1951) that it reads from a
+[`ByteSource`](#bytesource). It is a `ByteSource` itself, so a [`StreamReader`](#streamreader) over it reads
+the content by lines or counts. A raw stream has no header, checksum or length of its own.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `DeflateReader.over(consumes source)` | `DeflateReader` | — | A reader of the stream that `source` gives. |
+| `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes of the content; empty only after all of it. |
+| `source` | field, `Source` | — | The source the reader reads. |
+
+- A fault of the stream is `StreamError.compressed` with a [`CompressionError`](#compressionerror):
+  `malformed` where the data breaks the format, `cutOff` where the source ends first. It is thrown once the
+  content before it has been read, and every later read throws it again.
+- An error of the source goes through unchanged and loses nothing: after a `timedOut`, a later `readSome`
+  goes on from where it was.
+- What is decoded is returned before the source is asked again, so a read waits for the source only when it
+  has nothing to give. A read after the last block asks the source for nothing.
+- Bytes of the source after the stream's last block may have been read already; the reader does not give them
+  back.
+- The reader holds a window of the last 32 KB of content and the chunk of the source it is in, whatever the
+  length of the stream.
+- A reader over a linear source, as a [`FileSource`](#filesource), is linear too: it is ended by ending the
+  field, `reader.source.close()`.
+
+```maxon
+typealias MemoryInflate = DeflateReader with BytesSource
+
+function main() returns ExitCode
+	let packed = ByteArray from [0x4b, 0x49, 0x4d, 0xcb, 0x49, 0x2c, 0x49, 0xd5, 0x51, 0x48, 0x41, 0x63, 0x00, 0x00]
+	var reader = MemoryInflate.over(BytesSource.over(packed.clone()))
+	var content = ByteArray.create(0)
+	while true 'reading'
+		let chunk = try reader.readSome(4096) otherwise (e) 'failed'
+			print("{e.displayReason()}\n")
+			return 1
+		end 'failed'
+		if chunk.isEmpty() then break
+		content.append(chunk)
+	end 'reading'
+	print("{String.from(content)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+deflate, deflate, deflate
+```
+
+### DeflateEffort
+
+How hard a compressor looks for repeats, which trades time for the size of its output. The same content at the
+same effort gives the same bytes on every host, however it is split into writes.
+
+```maxon
+enum DeflateEffort
+	quick
+	normal
+	smallest
+end 'DeflateEffort'
+```
+
+| `DeflateEffort` case | What the compressor does |
+|----------------------|--------------------------|
+| `quick` | Takes the first good repeat it finds |
+| `normal` | Looks at the next byte before it takes a repeat |
+| `smallest` | Does the same through far more of what came before |
+
+### DeflateWriter
+
+`DeflateWriter with Sink` is a [`ByteSink`](#bytesink) that compresses what is written to it and writes a raw
+DEFLATE stream (RFC 1951) to its own sink. A raw stream has no header, checksum or length of its own.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `DeflateWriter.over(consumes sink, effort DeflateEffort)` | `DeflateWriter` | — | A writer to `sink`. |
+| `writeBytes(content ArrayView with Byte)` | — | `StreamError` | Compress `content`, writing to the sink what of the stream is ready. |
+| `finish()` | `Sink` | `StreamError` | End the stream, write the rest of it and give the sink back. |
+| `abandon()` | — | — | Abandon the sink, leaving the stream without its end. |
+
+- A writer is linear: it is ended by `finish` or by `abandon`, and a writer that is left without either is
+  refused (`E3919`).
+- The sink that `finish` gives back is the caller's to end.
+- The writer keeps the first failure of its sink. Later `writeBytes` calls throw it again without writing to
+  the sink, and `finish` abandons the sink and throws it.
+- A `finish` whose own write fails abandons the sink and throws that error. Either way, a `finish` that throws
+  leaves neither a writer nor a sink to end.
+- The stream reaches the sink in chunks, so what was written may not be at the sink until `finish` returns.
+- The writer's memory is the 32 KB window, its tables and one chunk, whatever the length of the stream. Data
+  that does not compress grows by no more than 5 bytes in every 16 KB.
+
+```maxon
+typealias MemoryDeflate = DeflateWriter with BytesSink
+
+function packed(content ByteArray) returns ByteArray throws StreamError
+	var writer = MemoryDeflate.over(BytesSink.create(), effort: DeflateEffort.normal)
+	try writer.writeBytes(content) otherwise (e) 'unwritten'
+		writer.abandon()
+		throw e
+	end 'unwritten'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'packed'
+
+function main() returns ExitCode
+	let content = "deflate, deflate, deflate".toByteArray()
+	let small = try packed(content) otherwise return 1
+	print("{content.count()} bytes in {small.count()}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+25 bytes in 13
+```
+
+### Gzip
+
+`Gzip` is the gzip format (RFC 1952) over data held in memory. [`GzipReader`](#gzipreader) and
+[`GzipWriter`](#gzipwriter) are the same format over a source and a sink.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Gzip.compress(data ArrayView with Byte, effort DeflateEffort = DeflateEffort.normal)` | `ByteArray` | — | The gzip file of `data`: the bytes that a `GzipWriter` writes of it. |
+| `Gzip.decompress(data ArrayView with Byte, most Count)` | `ByteArray` | `CompressionError` | The content of the gzip file `data`, of `most` bytes at the most. |
+
+`decompress` reads every member of the file, as `GzipReader` does, and refuses content longer than `most`
+bytes as `tooLarge` without decompressing much past `most`. A small file can name a great deal of content,
+so choose `most` for data that is not trusted by what the program can hold, not by the size of the file.
+
+```maxon
+function main() returns ExitCode
+	let packed = Gzip.compress("to be, or not to be, to be, or not".toByteArray())
+	let content = try Gzip.decompress(packed, most: 1024) otherwise return 1
+	print("{String.from(content)}\n")
+	let refused = try Gzip.decompress(packed, most: 10) otherwise (e) 'refused'
+		print("{e.displayReason()}\n")
+		return 0
+	end 'refused'
+	print("{refused.count()}\n")
+	return 1
+end 'main'
+```
+
+```stdout
+to be, or not to be, to be, or not
+the decompressed content is longer than the most allowed
+```
+
+### GzipReader
+
+`GzipReader with Source` gives the content of a gzip file that it reads from a [`ByteSource`](#bytesource). It
+is a `ByteSource` itself, so a [`StreamReader`](#streamreader) over it reads the content by lines or counts.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `GzipReader.over(consumes source)` | `GzipReader` | — | A reader of the file that `source` gives. |
+| `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes of the content; empty only after all of it. |
+| `source` | field, `Source` | — | The source the reader reads. |
+
+- The members of a file that has several are read as one content. After a member only another member or the
+  end of the source may come, and a source that gives no member at all is cut off.
+- A header's extra field, name and comment are passed over, whatever their length, and a header CRC is checked
+  where the header has one.
+- A fault of the file is `StreamError.compressed` with a [`CompressionError`](#compressionerror): `malformed`
+  where it breaks the format or anything but a member follows one, `cutOff` where the source ends first,
+  `unsupported` for a compression method other than DEFLATE, and `checksum` or `sizeDiffers` where a header or a
+  trailer does not match. It is thrown once the content before it has been read, so the content of a member whose
+  trailer is wrong is read before the fault, and every later read throws it again.
+- An error of the source goes through unchanged and loses nothing: after a `timedOut`, a later `readSome`
+  goes on from where it was.
+- What is decoded is returned before the source is asked again, and after a member the content is returned
+  before the source is asked whether another one follows.
+- The reader holds a window of the last 32 KB of content and the chunk of the source it is in, whatever the
+  length of the file and the number of its members.
+- A reader over a linear source, as a [`FileSource`](#filesource), is linear too: it is ended by ending the
+  field, `reader.source.close()`.
+
+```maxon
+typealias Lines = StreamReader with (GzipReader with BytesSource)
+
+function main() returns ExitCode
+	let packed = Gzip.compress("first line\nsecond line\n".toByteArray())
+	var lines = Lines.over(GzipReader.over(BytesSource.over(packed.clone())))
+	while true 'reading'
+		let read = try lines.readLine() otherwise (e) 'failed'
+			print("{e.displayReason()}\n")
+			return 1
+		end 'failed'
+		match read 'read'
+			line(text) then print("read: {text}\n")
+			ended then break 'reading'
+		end 'read'
+	end 'reading'
+	return 0
+end 'main'
+```
+
+```stdout
+read: first line
+read: second line
+```
+
+### GzipWriter
+
+`GzipWriter with Sink` writes what is written to it as a gzip file of one member to its
+[`ByteSink`](#bytesink). It is a `ByteSink` itself.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `GzipWriter.over(consumes sink, effort DeflateEffort)` | `GzipWriter` | — | A writer to `sink`. |
+| `writeBytes(content ArrayView with Byte)` | — | `StreamError` | Compress `content`, writing to the sink what of the file is ready. |
+| `finish()` | `Sink` | `StreamError` | End the file, write the rest of it and give the sink back. Ends the writer. |
+| `abandon()` | — | — | Abandon the sink, leaving the file without its end. Ends the writer. |
+
+- The header holds no file name, no time and no operating system, so the same content gives the same bytes on
+  every host, however it is split into writes. Its byte on the compression says `quick` or `smallest`.
+- The header is written with the first output or by `finish`, not by `over`. A writer that is given no content
+  writes a valid file of an empty member.
+- The writer keeps the first failure of its sink: every later write throws it without writing to the sink, and
+  `finish` abandons the sink and throws it.
+
+```maxon
+typealias MemoryGzip = GzipWriter with BytesSink
+
+function main() returns ExitCode
+	var writer = MemoryGzip.over(BytesSink.create(), effort: DeflateEffort.smallest)
+	try writer.writeBytes("written in ".toByteArray()) otherwise (e) 'failed'
+		print("{e.displayReason()}\n")
+		writer.abandon()
+		return 1
+	end 'failed'
+	try writer.writeBytes("two pieces".toByteArray()) otherwise (e) 'failedAgain'
+		print("{e.displayReason()}\n")
+		writer.abandon()
+		return 1
+	end 'failedAgain'
+	let sink = try writer.finish() otherwise return 1
+	let packed = sink.finish()
+	let content = try Gzip.decompress(packed, most: 100) otherwise return 1
+	print("{String.from(content)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+written in two pieces
 ```
 
 ## Pem

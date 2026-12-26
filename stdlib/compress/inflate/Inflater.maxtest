@@ -1,0 +1,65 @@
+// "one stream one" and "and another, and another", each a raw DEFLATE stream, and bytes that follow the second.
+let firstStream = ByteArray from [0xcb, 0xcf, 0x4b, 0x55, 0x28, 0x2e, 0x29, 0x4a, 0x4d, 0xcc, 0x55, 0xc8, 0xcf, 0x4b, 0x05, 0x00]
+
+let secondStream = ByteArray from [0x4b, 0xcc, 0x4b, 0x51, 0x48, 0xcc, 0xcb, 0x2f, 0xc9, 0x48, 0x2d, 0xd2, 0x01, 0x32, 0xe0, 0x1c, 0x00]
+
+// What `decoder` gives until it asks for input or ends, and whether it ended.
+function decoded(mutates decoder Inflater) returns (String, bool)
+	var content = ByteArray.create(0)
+	while true 'decoding'
+		let step = try decoder.inflate(5) otherwise (e) 'faulted'
+			panic("decoded: {e.displayReason()}")
+		end 'faulted'
+		match consumes step 'step'
+			output(bytes) then content.append(bytes)
+			needsInput then return (String.from(content), false)
+			ended then return (String.from(content), true)
+		end 'step'
+	end 'decoding'
+	panic("decoded: the loop returns")
+end 'decoded'
+
+// The bytes of the input that the stream before them did not use, taken from the decoder.
+function unused(mutates decoder Inflater) returns ByteArray
+	var rest = ByteArray.create(0)
+	while decoder.holdsByte() 'held'
+		rest.push(decoder.takeByte())
+	end 'held'
+	return rest
+end 'unused'
+
+test 'an ended decoder keeps the bytes after its stream, and starts again on them'
+	var decoder = Inflater.create()
+	var input = firstStream.clone()
+	input.append("between".toByteArray())
+	input.append(secondStream.clone())
+	decoder.feed(input)
+	let first = decoded(decoder)
+	if first.0 != "one stream one" or not first.1 then panic("first stream: [{first.0}]")
+	var between = ByteArray.create(0)
+	for _ in 0 upto 7 'bytes'
+		between.push(decoder.takeByte())
+	end 'bytes'
+	if String.from(between) != "between" then panic("[{String.from(between)}] after the first stream")
+	decoder.restart()
+	let second = decoded(decoder)
+	if second.0 != "and another, and another" or not second.1 then panic("second stream: [{second.0}]")
+	if decoder.holdsByte() then panic("{unused(decoder).count()} bytes after the last stream")
+end 'an ended decoder keeps the bytes after its stream, and starts again on them'
+
+test 'a decoder fed a byte at a time holds only what follows the stream in the last byte fed'
+	var decoder = Inflater.create()
+	var content = ""
+	var fed = 0 as Count
+	while true 'feeding'
+		let part = decoded(decoder)
+		content = "{content}{part.0}"
+		if part.1 then break
+		var one = ByteArray.create(0)
+		one.push(try firstStream.get(fed) otherwise panic("the stream ends before it is used up"))
+		decoder.feed(one)
+		fed = try fed + 1 otherwise panic("fewer bytes than a Count holds")
+	end 'feeding'
+	if content != "one stream one" or fed != firstStream.count() then panic("[{content}] after {fed} bytes")
+	if decoder.holdsByte() then panic("bytes held after the stream")
+end 'a decoder fed a byte at a time holds only what follows the stream in the last byte fed'

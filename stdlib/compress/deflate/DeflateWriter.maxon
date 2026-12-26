@@ -1,0 +1,88 @@
+/// A sink that compresses what is written to it.
+/// @category Compression
+
+// Content is given to the compressor in slices of this size, so that what waits for the sink stays small however large a
+// write is.
+let writerSliceBytes = 65536
+
+// What has been compressed goes to the sink once it is this much.
+let writerChunkBytes = 65536
+
+typealias SinkFailure = core.Option with stream.StreamError
+
+/// Writes the content written to it as a raw DEFLATE stream (RFC 1951) to its sink. The writer is linear: `finish` ends
+/// the stream and gives the sink back, and `abandon` abandons the sink. The writer keeps the first failure of its sink,
+/// which every later write throws without writing to it.
+public type DeflateWriter uses Sink implements stream.ByteSink where Sink implements stream.ByteSink
+	var sink as Sink
+	var deflater as Deflater
+	// Compressed bytes that the sink has not been given.
+	var ready as ByteArray
+	var failure as SinkFailure
+
+	/// A writer to `sink`.
+	public static function over(consumes sink Sink, effort DeflateEffort) returns Self
+		return Self.framed(sink, effort: effort, header: ByteArray.create(0))
+	end 'over'
+
+	/// A writer whose stream follows `header`, which the sink is given with the first output, for a format that holds a
+	/// DEFLATE stream.
+	export static function framed(consumes sink Sink, effort DeflateEffort, consumes header ByteArray) returns Self
+		return Self{sink: sink, deflater: Deflater.create(effort), ready: header, failure: SinkFailure.none}
+	end 'framed'
+
+	/// Compress `content`, writing to the sink what of the stream is ready.
+	public function writeBytes(mutates self, content ArrayView with Byte) throws stream.StreamError
+		try self.requireSound()
+		var taken = 0 as Count
+		while taken < content.count() 'slices'
+			let left = (content.count() - taken) as Count
+			let past = (taken + (left if left < writerSliceBytes else writerSliceBytes)) as Count
+			self.deflater.write(try content.slice(taken, endIndex: past) otherwise panic("DeflateWriter: a slice outside the content"), into: self.ready)
+			taken = past
+			if self.ready.count() >= writerChunkBytes then try self.deliver()
+		end 'slices'
+	end 'writeBytes'
+
+	/// End the stream, write the rest of it and give the sink back. Where this or an earlier write of the sink failed, the
+	/// sink is abandoned and the failure thrown.
+	public function finish(destructs self) returns Sink throws stream.StreamError
+		return try self.finishBefore(ByteArray.create(0))
+	end 'finish'
+
+	/// `finish`, the stream followed by `trailer`.
+	export function finishBefore(destructs self, trailer ByteArray) returns Sink throws stream.StreamError
+		try self.requireSound() otherwise (e) 'failed'
+			self.sink.abandon()
+			throw e
+		end 'failed'
+		self.deflater.finish(self.ready)
+		self.ready.append(trailer.clone())
+		try self.sink.writeBytes(self.ready) otherwise (e) 'unwritten'
+			self.sink.abandon()
+			throw e
+		end 'unwritten'
+		return self.sink
+	end 'finishBefore'
+
+	/// Abandon the sink, leaving the stream without its end.
+	public function abandon(destructs self)
+		self.sink.abandon()
+	end 'abandon'
+
+	// Throw the failure that the sink has given before, where it has.
+	function requireSound() throws stream.StreamError
+		match self.failure 'earlier'
+			some(first) then throw first.clone()
+			none then return
+		end 'earlier'
+	end 'requireSound'
+
+	function deliver(mutates self) throws stream.StreamError
+		try self.sink.writeBytes(self.ready) otherwise (e) 'unwritten'
+			self.failure = SinkFailure.some(e)
+		end 'unwritten'
+		try self.requireSound()
+		self.ready.clear()
+	end 'deliver'
+end 'DeflateWriter'

@@ -1,0 +1,72 @@
+// `Gzip.decompress` gives content of `most` bytes and refuses a byte more as `tooLarge`, whether one member holds it or
+// several, and whatever the file says of its length: a small file of a great many zeros is refused without being
+// unpacked. The other faults of a file are the reader's, as CompressionError.
+// with: deflate_streams
+// with: gzip_streams
+typealias SmallSize = int(0 to 1000) implements Count
+
+typealias Blocks = int(0 to 100000) implements Count
+
+function outcome(file ByteArray, most Count) returns String
+	let content = try Gzip.decompress(file, most: most) otherwise (e) 'refused'
+		return e.displayReason()
+	end 'refused'
+	return "{content.count()} bytes"
+end 'outcome'
+
+function around(name String, file ByteArray, size SmallSize)
+	var line = "{name}:"
+	let below = try (size - 1) as Count otherwise 0
+	for most in [below, size as Count, (size + 1) as Count] 'mosts'
+		line = "{line} [{outcome(file, most: most)}]"
+	end 'mosts'
+	print("{line}\n")
+end 'around'
+
+/// A file whose one member is `blocks` blocks of 258 zeros and more, each a few bits long.
+function zeros(blocks Blocks) returns ByteArray
+	var bits = DeflateBits.create()
+	bits.block(true, kind: 1)
+	bits.fixedSymbol(0)
+	for _ in 0 upto blocks 'matches'
+		bits.fixedSymbol(285)
+		bits.fixedDistance(0)
+	end 'matches'
+	bits.fixedSymbol(256)
+	var file = memberHeader(0, extra: ByteArray.create(0), name: "", comment: "", crcError: 0)
+	file.append(bits.written())
+	var content = ByteArray.create(0)
+	content.resize(blocks * 258 + 1)
+	file.append(memberTrailer(content))
+	return file
+end 'zeros'
+
+function main() returns ExitCode
+	let empty = storedMember(ByteArray.create(0))
+	print("empty: [{outcome(empty, most: 0)}] [{outcome(empty, most: 1)}]\n")
+	let one = storedMember("twelve bytes".toByteArray())
+	around("one member", file: one, size: 12)
+	around("two members", file: joined([one.clone(), empty.clone(), storedMember("!".toByteArray())]), size: 13)
+	let many = zeros(20000)
+	print("zeros: {many.count()} bytes of file, [{outcome(many, most: 100)}] [{outcome(many, most: 1000000)}] [{outcome(many, most: 5160001)}]\n")
+	print("the most a count holds: {outcome(one, most: 18446744073709551615 as Count)}\n")
+	print("cut: {outcome(try one.slice(0, endIndex: 20).toArray() otherwise panic("a part of the file"), most: 100)}\n")
+	print("no file: {outcome(ByteArray.create(0), most: 100)}\n")
+	var wrong = one.clone()
+	try wrong.set(20, value: 0) otherwise panic("a byte of the content")
+	print("a changed byte: {outcome(wrong, most: 100)}\n")
+	print("no gzip: {outcome("plain".toByteArray(), most: 100)}\n")
+	return 0
+end 'main'
+
+//> empty: [0 bytes] [0 bytes]
+//> one member: [the decompressed content is longer than the most allowed] [12 bytes] [12 bytes]
+//> two members: [the decompressed content is longer than the most allowed] [13 bytes] [13 bytes]
+//> zeros: 32521 bytes of file, [the decompressed content is longer than the most allowed] [the decompressed content is longer than the most allowed] [5160001 bytes]
+//> the most a count holds: 12 bytes
+//> cut: the compressed data is cut off
+//> no file: the compressed data is cut off
+//> a changed byte: a checksum that the compressed data names does not match
+//> no gzip: the compressed data is malformed: the data does not start as a gzip file does
+
+// native-only: steps

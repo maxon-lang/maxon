@@ -1,0 +1,52 @@
+// The input of a decoder, read bit by bit. The next bit is the lowest of `bits`, of which `count` are read from the chunk;
+// what stands above them is zero or the input's own bits that follow, which a later read sets again.
+
+typealias InflateBitCount = int(0 to 63)
+
+typealias InflateTaken = int(0 to 65535)
+
+/// A position in the input's chunk.
+typealias InflateChunkAt = int(0 to i64.max) implements ElementIndex
+
+type InflateInput
+	var chunk as ByteArray
+	var position as InflateChunkAt
+	var bits as Word64
+	var count as InflateBitCount
+	/// Whether no chunk follows.
+	var ended as bool
+
+	static function create() returns Self
+		return Self{chunk: ByteArray.create(0), position: 0, bits: 0, count: 0, ended: false}
+	end 'create'
+
+	function feed(mutates self, consumes arrived ByteArray)
+		if self.position as Count < self.chunk.count() then panic("InflateInput.feed: the chunk before is not used up")
+		self.chunk = arrived
+		self.position = 0
+	end 'feed'
+
+	/// Read bytes until `wanted` bits are at hand, or give false with the chunk used up.
+	function fill(mutates self, wanted InflateBitCount) returns bool
+		while self.count < wanted 'reading'
+			if self.position as Count >= self.chunk.count() then return false
+			let byte = try self.chunk.get(self.position) otherwise panic("InflateInput.fill: inside the chunk")
+			self.bits = self.bits or (byte as Word64) shl self.count
+			self.count = try self.count + 8 otherwise panic("InflateInput.fill: under 64 bits")
+			self.position = try (self.position + 1) as InflateChunkAt otherwise panic("InflateInput.fill: a position in the chunk")
+		end 'reading'
+		return true
+	end 'fill'
+
+	/// The next `wanted` bits, the first lowest, which `fill` has put at hand.
+	function take(mutates self, wanted InflateBitCount) returns InflateTaken
+		let value = self.bits and ((1 as Word64) shl wanted) - 1
+		self.bits = self.bits shr wanted
+		self.count = try self.count - wanted otherwise panic("InflateInput.take: the bits are at hand")
+		return (value and 0xFFFF) as InflateTaken
+	end 'take'
+
+	function alignToByte(mutates self)
+		_ = self.take((self.count mod 8) as InflateBitCount)
+	end 'alignToByte'
+end 'InflateInput'

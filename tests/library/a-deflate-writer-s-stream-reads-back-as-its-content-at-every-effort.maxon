@@ -1,0 +1,120 @@
+// A DeflateWriter's stream reads back through a DeflateReader as what was written, at every effort: nothing, one byte, a long
+// run of zeros, prose, noise, content of several windows whose kinds change, and bytes whose values are as unequal as
+// Fibonacci's numbers. Zeros and prose become much smaller, and noise, whatever its length, grows by no more than the
+// headers of stored blocks: 5 bytes for every 16384 bytes and as many again.
+// with: deflate_contents
+//> empty: true true true
+//> one byte: true true true
+//> zeros: true true true, small: true true true
+//> prose: true true true, small: true true true
+//> mixed: true true true
+//> skewed: true true true
+//> noise of 1: true true true, bounded: true true true
+//> noise of 300: true true true, bounded: true true true
+//> noise of 16383: true true true, bounded: true true true
+//> noise of 16384: true true true, bounded: true true true
+//> noise of 16385: true true true, bounded: true true true
+//> noise of 65536: true true true, bounded: true true true
+//> noise of 250000: true true true, bounded: true true true
+typealias Efforts = Array with DeflateEffort
+
+typealias Divisor = int(1 to 1000) implements Count
+
+/// Whether the content reads back, and the length of its stream.
+function roundTrip(content ByteArray, effort DeflateEffort) returns (bool, Count) throws StreamError
+	let packed = try deflated(content, effort: effort)
+	let length = packed.count()
+	let back = try inflated(packed)
+	return (back == content, length)
+end 'roundTrip'
+
+function efforts() returns Efforts
+	return [DeflateEffort.quick, DeflateEffort.normal, DeflateEffort.smallest]
+end 'efforts'
+
+function show(name String, content ByteArray) throws StreamError
+	var line = "{name}:"
+	for effort in efforts() 'efforts'
+		let (same, _) = try roundTrip(content, effort: effort)
+		line = "{line} {same}"
+	end 'efforts'
+	print("{line}\n")
+end 'show'
+
+function showSmall(name String, content ByteArray, divisor Divisor) throws StreamError
+	var line = "{name}:"
+	var sizes = ""
+	for effort in efforts() 'efforts'
+		let (same, length) = try roundTrip(content, effort: effort)
+		line = "{line} {same}"
+		sizes = "{sizes} {length < content.count() / divisor}"
+	end 'efforts'
+	print("{line}, small:{sizes}\n")
+end 'showSmall'
+
+function showNoise(length Count) throws StreamError
+	let content = noise(length, seed: 1)
+	let most = try length + 5 * (length / 16384 + 1) + 1 otherwise panic("showNoise: a bound past a count")
+	var line = "noise of {length}:"
+	var bounds = ""
+	for effort in efforts() 'efforts'
+		let (same, packed) = try roundTrip(content, effort: effort)
+		line = "{line} {same}"
+		bounds = "{bounds} {packed <= most}"
+	end 'efforts'
+	print("{line}, bounded:{bounds}\n")
+end 'showNoise'
+
+/// Several windows whose content changes from noise to prose to zeros and back to what came before.
+function mixed() returns ByteArray
+	var content = noise(70000, seed: 2)
+	content.append(prose(90000))
+	content.append(zeroBytes(40000))
+	content.append(prose(30000))
+	content.append(noise(20000, seed: 2))
+	return content
+end 'mixed'
+
+/// Twenty byte values, each as often as the two before it together, in an order of the noise's.
+function skewed() returns ByteArray
+	var values = ByteArray.create(0)
+	var before = 0 as Count
+	var times = 1 as Count
+	for value in 0 upto 20 'values'
+		for _ in 0 upto times 'occurrences'
+			values.push(value as Byte)
+		end 'occurrences'
+		let next = try (before + times) as Count otherwise panic("skewed: more occurrences than a count holds")
+		before = times
+		times = next
+	end 'values'
+	let order = noise(try values.count() * 4 otherwise panic("skewed: an order past a count"), seed: 3)
+	for at in 0 upto values.count() 'shuffle'
+		let word = try order.readWord32(at * 4) otherwise panic("skewed: a place past the order")
+		let other = (word as Count) mod values.count()
+		let first = values.get(at)
+		let second = try values.get(other) otherwise panic("skewed: a place past the values")
+		values.set(at, value: second)
+		try values.set(other, value: first) otherwise panic("skewed: a place past the values")
+	end 'shuffle'
+	return values
+end 'skewed'
+
+function run() throws StreamError
+	try show("empty", content: ByteArray.create(0))
+	try show("one byte", content: "a".toByteArray())
+	try showSmall("zeros", content: zeroBytes(300000), divisor: 200)
+	try showSmall("prose", content: prose(200000), divisor: 3)
+	try show("mixed", content: mixed())
+	try show("skewed", content: skewed())
+	for length in [1 as Count, 300, 16383, 16384, 16385, 65536, 250000] 'lengths'
+		try showNoise(length)
+	end 'lengths'
+end 'run'
+
+function main() returns ExitCode
+	try run() otherwise return 1
+	return 0
+end 'main'
+
+// native-only: steps

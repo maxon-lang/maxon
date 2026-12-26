@@ -1,0 +1,250 @@
+// The decoding tables. A table is looked up by the next bits of the input, the first of them lowest: as many as its root
+// has, then, where the entry names a subtable, more of them in that. An entry is a word: bits 0-5 the bits that its symbol
+// takes, its code and the extra bits after it; bits 8-11 its code's; bit 12 a literal; bit 13 neither a literal nor a
+// length or a distance, and then bits 14-15 which; bits 16-31 the literal's byte, the base of a length or a distance, or
+// where the subtable starts. A subtable's entry states the bits that index it where the others state their symbol's.
+
+typealias InflateEntry = bits(32)
+
+typealias InflateTable = FixedArray with 2048 InflateEntry
+
+typealias InflateSlot = int(0 to 2047) implements ElementIndex
+
+// The root bits of each table. A table holds the largest that these roots can need, subtables included.
+let InflateLiteralRootBits = 10
+
+let InflateDistanceRootBits = 8
+
+let InflateLengthRootBits = 7
+
+let InflateLiteralRootMask = 1023
+
+let InflateDistanceRootMask = 255
+
+let InflateLengthRootMask = 127
+
+let InflateEntryBitsMask = 0x3F
+
+let InflateEntryCodeShift = 8
+
+let InflateEntryCodeMask = 0xF
+
+let InflateLiteralEntry = 0x1000 as InflateEntry
+
+let InflateSpecialEntry = 0x2000 as InflateEntry
+
+let InflateKindMask = 0xC000 as InflateEntry
+
+let InflateBlockEndKind = 0 as InflateEntry
+
+let InflateSubtableKind = 0x4000 as InflateEntry
+
+let InflateInvalidKind = 0x8000 as InflateEntry
+
+let InflatePayloadShift = 16
+
+// The lengths of the codes of the two alphabets of a block lie one after the other.
+typealias InflateCodeLengths = FixedArray with 320 deflateformat.DeflateCodeBits
+
+typealias InflateSymbolCount = int(0 to 320) implements ElementIndex
+
+typealias InflateSortedSymbols = FixedArray with 320 InflateSymbolCount
+
+typealias InflateLengthCounts = FixedArray with 16 InflateSymbolCount
+
+enum InflateAlphabet
+	literalLength
+	distance
+	codeLength
+end 'InflateAlphabet'
+
+// The scratch of a table's making.
+type InflateTableBuilder
+	var counts as InflateLengthCounts
+	var next as InflateLengthCounts
+	var sorted as InflateSortedSymbols
+
+	static function create() returns Self
+		return Self{counts: InflateLengthCounts.create(), next: InflateLengthCounts.create(), sorted: InflateSortedSymbols.create()}
+	end 'create'
+
+	/// Fill `table`, whose root is `rootBits` wide, for the canonical code whose symbols from 0 up to `symbols` have the
+	/// lengths from `first` on.
+	function build(mutates self, mutates table InflateTable, lengths InflateCodeLengths, first InflateSymbolCount, symbols InflateSymbolCount, alphabet InflateAlphabet, rootBits deflateformat.DeflateCodeBits) throws compresserror.CompressionError
+		self.counts.refill(0)
+		for symbol in 0 upto symbols 'counting'
+			let bits = try lengths.get(first + symbol) otherwise panic("InflateTableBuilder.build: the lengths hold every symbol")
+			self.addCount(bits)
+		end 'counting'
+		let used = try (symbols - self.countOf(0)) as InflateSymbolCount otherwise panic("InflateTableBuilder.build: no more symbols have a length of 0 than there are")
+		let rootSize = (1 shl rootBits) as Count
+		if used == 0 'noCodes'
+			if alphabet != InflateAlphabet.distance then throw compresserror.CompressionError.malformed("a code has no symbols")
+			// A block of literals alone needs no distance code; a match in it meets this at once.
+			for slot in 0 upto rootSize 'absent'
+				try table.set(slot as ElementIndex, value: InflateSpecialEntry or InflateInvalidKind) otherwise panic("InflateTableBuilder.build: the root fits its table")
+			end 'absent'
+			return
+		end 'noCodes'
+		let completeness = try self.checkCompleteness(used, alphabet: alphabet)
+		if completeness == InflateCompleteness.oneDistance 'halfUsed'
+			// The other bit of the one code stands for nothing.
+			for slot in 0 upto rootSize 'unused'
+				try table.set(slot as ElementIndex, value: InflateSpecialEntry or InflateInvalidKind or InflateEntryPerCodeBit) otherwise panic("InflateTableBuilder.build: the root fits its table")
+			end 'unused'
+		end 'halfUsed'
+		self.sortSymbols(lengths, first: first, symbols: symbols)
+		self.fill(table, alphabet: alphabet, used: used, rootBits: rootBits)
+	end 'build'
+
+	function countOf(bits deflateformat.DeflateCodeBits) returns InflateSymbolCount
+		return self.counts.get(bits as InflateCodeBitsSlot)
+	end 'countOf'
+
+	function addCount(mutates self, bits deflateformat.DeflateCodeBits)
+		let slot = bits as InflateCodeBitsSlot
+		self.counts.set(slot, value: try self.counts.get(slot) + 1 otherwise panic("InflateTableBuilder.addCount: no more codes than symbols"))
+	end 'addCount'
+
+	/// Refuse an over-full code, and an incomplete one but the distance code of one symbol of one bit.
+	function checkCompleteness(used InflateSymbolCount, alphabet InflateAlphabet) returns InflateCompleteness throws compresserror.CompressionError
+		var room = 1 as InflateCodeRoom
+		for bits in 1 to deflateformat.DeflateLongestCodeBits 'lengths'
+			let left = room * 2 - self.countOf(bits as deflateformat.DeflateCodeBits)
+			if left < 0 then throw compresserror.CompressionError.malformed("a code has more codes of a length than there is room for")
+			room = try left as InflateCodeRoom otherwise panic("InflateTableBuilder.checkCompleteness: no more room than patterns")
+		end 'lengths'
+		if room == 0 then return InflateCompleteness.complete
+		if alphabet == InflateAlphabet.distance and used == 1 and self.countOf(1) == 1 then return InflateCompleteness.oneDistance
+		throw compresserror.CompressionError.malformed("a code leaves some bit patterns unused")
+	end 'checkCompleteness'
+
+	/// Put the symbols that have a code into `sorted`, by their code's length and then by their value: the order of their codes.
+	function sortSymbols(mutates self, lengths InflateCodeLengths, first InflateSymbolCount, symbols InflateSymbolCount)
+		var start = 0 as InflateSymbolCount
+		for bits in 1 to deflateformat.DeflateLongestCodeBits 'lengths'
+			let slot = bits as InflateCodeBitsSlot
+			self.next.set(slot, value: start)
+			start = try start + self.counts.get(slot) otherwise panic("InflateTableBuilder.sortSymbols: no more codes than symbols")
+		end 'lengths'
+		for symbol in 0 upto symbols 'placing'
+			let bits = try lengths.get(first + symbol) otherwise panic("InflateTableBuilder.sortSymbols: the lengths hold every symbol")
+			if bits == 0 then continue
+			let slot = bits as InflateCodeBitsSlot
+			let at = self.next.get(slot)
+			try self.sorted.set(at, value: symbol as InflateSymbolCount) otherwise panic("InflateTableBuilder.sortSymbols: a place per symbol")
+			self.next.set(slot, value: try at + 1 otherwise panic("InflateTableBuilder.sortSymbols: no more codes than symbols"))
+		end 'placing'
+	end 'sortSymbols'
+
+	function fill(mutates self, mutates table InflateTable, alphabet InflateAlphabet, used InflateSymbolCount, rootBits deflateformat.DeflateCodeBits)
+		let rootSize = (1 shl rootBits) as Count
+		var bits = 1 as deflateformat.DeflateCodeBits
+		var reversed = 0 as Count
+		var subtablePrefix = rootSize as Count
+		var subtableStart = 0 as Count
+		var subtableBits = 0 as deflateformat.DeflateCodeBits
+		var filled = rootSize as Count
+		for index in 0 upto used 'codes'
+			while self.countOf(bits) == 0 'longer'
+				bits = try bits + 1 otherwise panic("InflateTableBuilder.fill: a code of every symbol")
+			end 'longer'
+			let symbol = self.sorted.get(index as ElementIndex)
+			let entry = inflateSymbolEntry(alphabet, symbol: symbol) + (bits as InflateEntry) * InflateEntryPerCodeBit
+			// The slots whose first bits are the code's stand this far apart.
+			let step = (1 shl bits) as Count
+			if bits <= rootBits 'inRoot'
+				var slot = reversed
+				while slot < rootSize 'every'
+					try table.set(slot as ElementIndex, value: entry) otherwise panic("InflateTableBuilder.fill: the root fits its table")
+					slot = (slot + step) as Count
+				end 'every'
+			end 'inRoot' else 'inSubtable'
+				let prefix = reversed and (rootSize - 1)
+				if prefix != subtablePrefix 'opening'
+					subtablePrefix = prefix
+					subtableStart = filled
+					subtableBits = self.subtableBitsFor(bits, rootBits: rootBits)
+					filled = filled + (1 shl subtableBits)
+					try table.set(prefix as ElementIndex, value: InflateSpecialEntry or InflateSubtableKind or (subtableStart as InflateEntry) shl InflatePayloadShift or subtableBits as InflateEntry) otherwise panic("InflateTableBuilder.fill: the root fits its table")
+				end 'opening'
+				var slot = reversed shr rootBits
+				while slot < (1 shl subtableBits) 'everyInSubtable'
+					try table.set(try subtableStart + slot otherwise panic("InflateTableBuilder.fill: a table holds its subtables"), value: entry) otherwise panic("InflateTableBuilder.fill: a table holds its subtables")
+					slot = (slot + (step shr rootBits)) as Count
+				end 'everyInSubtable'
+			end 'inSubtable'
+			let slotOfBits = bits as InflateCodeBitsSlot
+			self.counts.set(slotOfBits, value: try self.counts.get(slotOfBits) - 1 otherwise panic("InflateTableBuilder.fill: a code of this length is left"))
+			reversed = nextReversedCode(reversed, bits: bits)
+		end 'codes'
+	end 'fill'
+
+	/// The bits that index the subtable whose first code has `bits`: enough for every code that shares its root, which are
+	/// the next codes in order until they fill it.
+	function subtableBitsFor(bits deflateformat.DeflateCodeBits, rootBits deflateformat.DeflateCodeBits) returns deflateformat.DeflateCodeBits
+		var longest = bits
+		var room = (1 shl (try (bits - rootBits) as deflateformat.DeflateCodeBits otherwise panic("InflateTableBuilder.subtableBitsFor: a code longer than the root"))) as Count
+		while longest < deflateformat.DeflateLongestCodeBits 'widening'
+			let taken = self.countOf(longest)
+			if room <= taken then break
+			longest = (longest + 1) as deflateformat.DeflateCodeBits
+			room = try ((room - taken) * 2) as Count otherwise panic("InflateTableBuilder.subtableBitsFor: no more patterns than codes of the longest length")
+		end 'widening'
+		return try (longest - rootBits) as deflateformat.DeflateCodeBits otherwise panic("InflateTableBuilder.subtableBitsFor: a code longer than the root")
+	end 'subtableBitsFor'
+end 'InflateTableBuilder'
+
+// The patterns of a length that no shorter code has taken.
+typealias InflateCodeRoom = int(0 to 32768)
+
+enum InflateCompleteness
+	complete
+	oneDistance
+end 'InflateCompleteness'
+
+typealias InflateCodeBitsSlot = int(0 to 15) implements ElementIndex
+
+/// The bits of the code of an entry's symbol.
+function inflateCodeBits(entry InflateEntry) returns InflateBitCount
+	return ((entry shr InflateEntryCodeShift) and InflateEntryCodeMask) as InflateBitCount
+end 'inflateCodeBits'
+
+// The amount an entry grows for each bit of its code: the bit it takes and the bit of the code's length.
+let InflateEntryPerCodeBit = 0x101 as InflateEntry
+
+/// The entry of a symbol of `alphabet` without its code's bits.
+function inflateSymbolEntry(alphabet InflateAlphabet, symbol InflateSymbolCount) returns InflateEntry
+	return match alphabet 'alphabet'
+		literalLength gives inflateLiteralLengthEntry(symbol)
+		distance gives inflateDistanceEntry(symbol)
+		codeLength gives (symbol as InflateEntry) shl InflatePayloadShift
+	end 'alphabet'
+end 'inflateSymbolEntry'
+
+function inflateLiteralLengthEntry(symbol InflateSymbolCount) returns InflateEntry
+	if symbol < deflateformat.DeflateEndOfBlock then return InflateLiteralEntry or (symbol as InflateEntry) shl InflatePayloadShift
+	if symbol == deflateformat.DeflateEndOfBlock then return InflateSpecialEntry or InflateBlockEndKind
+	if symbol >= deflateformat.DeflateLiteralLengthSymbols then return InflateSpecialEntry or InflateInvalidKind
+	let code = symbol - (deflateformat.DeflateEndOfBlock + 1)
+	let base = deflateformat.DeflateLengthBases.get(code as ElementIndex)
+	let extra = deflateformat.DeflateLengthExtras.get(code as ElementIndex)
+	return (base as InflateEntry) shl InflatePayloadShift or extra as InflateEntry
+end 'inflateLiteralLengthEntry'
+
+function inflateDistanceEntry(symbol InflateSymbolCount) returns InflateEntry
+	if symbol >= deflateformat.DeflateDistanceSymbols then return InflateSpecialEntry or InflateInvalidKind
+	let base = deflateformat.DeflateDistanceBases.get(symbol as ElementIndex)
+	let extra = deflateformat.DeflateDistanceExtras.get(symbol as ElementIndex)
+	return (base as InflateEntry) shl InflatePayloadShift or extra as InflateEntry
+end 'inflateDistanceEntry'
+
+/// The code after `reversed`, a canonical code of `bits` bits written first bit lowest.
+function nextReversedCode(reversed Count, bits deflateformat.DeflateCodeBits) returns Count
+	var carry = (1 shl (try (bits - 1) as deflateformat.DeflateCodeBits otherwise panic("nextReversedCode: a code has a bit"))) as Count
+	while (reversed and carry) != 0 'carrying'
+		carry = carry shr 1
+	end 'carrying'
+	if carry == 0 then return 0
+	return try ((reversed and ((carry - 1) as Count)) + carry) as Count otherwise panic("nextReversedCode: a code")
+end 'nextReversedCode'

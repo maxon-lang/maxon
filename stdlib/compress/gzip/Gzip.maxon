@@ -1,0 +1,43 @@
+/// gzip files held whole in memory.
+/// @category Compression
+
+typealias GzipMemoryWriter = GzipWriter with stream.BytesSink
+
+// The most content that one step of `decompress` takes.
+let gzipStepBytes = 65536
+
+/// The gzip format (RFC 1952) over data held in memory.
+public type Gzip
+	/// The gzip file of `data`, the bytes that a `GzipWriter` writes of it.
+	public static function compress(data ArrayView with Byte, effort deflate.DeflateEffort = deflate.DeflateEffort.normal) returns ByteArray
+		var writer = GzipMemoryWriter.over(stream.BytesSink.create(), effort: effort)
+		try writer.writeBytes(data) otherwise panic("Gzip.compress: a BytesSink refuses no write")
+		let sink = try writer.finish() otherwise panic("Gzip.compress: a BytesSink refuses no write")
+		return sink.finish()
+	end 'compress'
+
+	/// The content of the gzip file `data`, of `most` bytes at the most: a longer content is `tooLarge`, found without
+	/// decompressing much past `most`.
+	public static function decompress(data ArrayView with Byte, most Count) returns ByteArray throws compresserror.CompressionError
+		var decoder = GzipDecoder.create()
+		decoder.feed(data.toArray())
+		decoder.endInput()
+		var content = ByteArray.create(0)
+		while true 'unpacking'
+			let room = try most - content.count() otherwise panic("Gzip.decompress: content past the most allowed")
+			// One byte past the room is asked for, which tells a content that fills it from a longer one.
+			let step = try decoder.inflate(((room + 1) if room < gzipStepBytes else gzipStepBytes) as stream.ReadCapacity)
+			match consumes step 'step'
+				output(bytes) then try gzipAppend(content, more: bytes, room: room as Count)
+				ended then return content
+				needsInput then panic("Gzip.decompress: a decoder whose input has ended asks for none")
+			end 'step'
+		end 'unpacking'
+		panic("Gzip.decompress: the loop returns")
+	end 'decompress'
+end 'Gzip'
+
+function gzipAppend(mutates content ByteArray, consumes more ByteArray, room Count) throws compresserror.CompressionError
+	if more.count() > room then throw compresserror.CompressionError.tooLarge
+	content.append(more)
+end 'gzipAppend'

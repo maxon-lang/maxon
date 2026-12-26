@@ -1,0 +1,55 @@
+// A GzipWriter keeps the first failure of its sink as a DeflateWriter does, whichever write fails, the one in `finish`
+// among them: later writes throw it without writing to the sink, and `finish` abandons the sink and throws it. `over`
+// writes nothing: the header goes with the first output, and a writer given no content writes it in `finish`.
+// with: deflate_contents
+// with: failing_sink
+typealias Writer = GzipWriter with FailingSink
+
+/// Write noise in pieces, whose stream is stored and so as long as they are, to a sink that fails at `failAt`.
+function failing(failAt WriteNumber)
+	var writer = Writer.over(FailingSink.failingAt(failAt), effort: DeflateEffort.quick)
+	var refusals = 0 as Count
+	var thrown = ""
+	for seed in 0 upto 6 'pieces'
+		try writer.writeBytes(noise(30000, seed: seed as ContentState)) otherwise (e) 'unwritten'
+			refusals = try (refusals + 1) as Count otherwise panic("failing: too many failures")
+			thrown = e.displayReason()
+		end 'unwritten'
+	end 'pieces'
+	let seen = "{refusals} refusals" if refusals == 0 else "{refusals} refusals: {thrown}"
+	let sink = try writer.finish() otherwise (e) 'unfinished'
+		print("failing at write {failAt}: {seen}, finish threw {e.displayReason()}\n")
+		return
+	end 'unfinished'
+	print("failing at write {failAt}: {seen}, finish gave the sink back after {sink.writes} writes\n")
+	sink.abandon()
+end 'failing'
+
+function main() returns ExitCode
+	for failAt in 1 to 4 'writes'
+		failing(failAt as WriteNumber)
+	end 'writes'
+	let unused = Writer.over(FailingSink.failingAt(1), effort: DeflateEffort.normal)
+	print("abandoning an unused writer\n")
+	unused.abandon()
+	let empty = Writer.over(FailingSink.failingAt(1), effort: DeflateEffort.normal)
+	let sink = try empty.finish() otherwise (e) 'unfinished'
+		print("an empty file: {e.displayReason()}\n")
+		return 0
+	end 'unfinished'
+	sink.abandon()
+	return 1
+end 'main'
+
+//> abandoned after 1 writes
+//> failing at write 1: 4 refusals: the stream failed: write 1, finish threw the stream failed: write 1
+//> abandoned after 2 writes
+//> failing at write 2: 2 refusals: the stream failed: write 2, finish threw the stream failed: write 2
+//> abandoned after 3 writes
+//> failing at write 3: 0 refusals, finish threw the stream failed: write 3
+//> failing at write 4: 0 refusals, finish gave the sink back after 3 writes
+//> abandoned after 3 writes
+//> abandoning an unused writer
+//> abandoned after 0 writes
+//> abandoned after 1 writes
+//> an empty file: the stream failed: write 1

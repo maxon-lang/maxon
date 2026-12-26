@@ -1,0 +1,63 @@
+// Every set of the optional parts of a header, each with the text flag and without, read whole and a byte at a time: a
+// header CRC that is right passes and one that is wrong is a fault. A reserved flag and a method other than DEFLATE are
+// faults of their own, and a name of any length is passed over.
+// with: deflate_streams
+// with: gzip_streams
+// with: dribble
+typealias DribbledGzip = StreamReader with (GzipReader with Dribble)
+
+function memberOf(flags GzipFlags, crcError Byte, name String, extra ByteArray) returns ByteArray
+	let content = "the content of the member".toByteArray()
+	var member = memberHeader(flags, extra: extra, name: name, comment: "a comment", crcError: crcError)
+	member.append(storedStream(content))
+	member.append(memberTrailer(content))
+	return member
+end 'memberOf'
+
+function byteByByte(file ByteArray) returns String
+	var reader = DribbledGzip.over(GzipReader.over(Dribble.over(file.clone(), piece: 1)))
+	let content = try reader.readToEnd() otherwise (e) 'faulted'
+		return e.displayReason()
+	end 'faulted'
+	return "{content.count()} bytes"
+end 'byteByByte'
+
+function main() returns ExitCode
+	let extra = "AB\u0002\u0000hi".toByteArray()
+	var passed = 0 as Count
+	var refused = 0 as Count
+	for flags in 0 upto 32 'sets'
+		let set = flags as GzipFlags
+		let right = memberOf(set, crcError: 0, name: "name", extra: extra)
+		if gzipOutcomeOf(right) == "25 bytes" and byteByByte(right) == "25 bytes" then passed = try passed + 1 otherwise panic("32 sets")
+		if (set and gzipHeaderCrcBit) == 0 then continue
+		let wrong = memberOf(set, crcError: 1, name: "name", extra: extra)
+		if byteByByte(wrong) == "a checksum that the compressed data names does not match" then refused = try refused + 1 otherwise panic("32 sets")
+	end 'sets'
+	print("{passed} of 32 sets read, {refused} wrong header CRCs refused\n")
+	var long = "a name"
+	while long.byteLength() < 70000 'longer'
+		long = "{long}{long}"
+	end 'longer'
+	print("a long name: {gzipOutcomeOf(memberOf(gzipNameBit or gzipHeaderCrcBit, crcError: 0, name: long, extra: extra))}\n")
+	print("an empty extra field: {gzipOutcomeOf(memberOf(gzipExtraBit or gzipNameBit, crcError: 0, name: "", extra: ByteArray.create(0)))}\n")
+	for flag in [32, 64, 128] 'reserved'
+		print("flag {flag}: {gzipOutcomeOf(memberOf(flag as GzipFlags, crcError: 0, name: "", extra: extra))}\n")
+	end 'reserved'
+	for method in [0, 7, 9] 'methods'
+		var other = storedMember("x".toByteArray())
+		try other.set(2, value: method as Byte) otherwise panic("the method's byte")
+		print("{gzipOutcomeOf(other)}\n")
+	end 'methods'
+	return 0
+end 'main'
+
+//> 32 of 32 sets read, 16 wrong header CRCs refused
+//> a long name: 25 bytes
+//> an empty extra field: 25 bytes
+//> flag 32: the compressed data is malformed: a member's header has a reserved flag set
+//> flag 64: the compressed data is malformed: a member's header has a reserved flag set
+//> flag 128: the compressed data is malformed: a member's header has a reserved flag set
+//> the compressed data needs compression method 0, which is not supported
+//> the compressed data needs compression method 7, which is not supported
+//> the compressed data needs compression method 9, which is not supported

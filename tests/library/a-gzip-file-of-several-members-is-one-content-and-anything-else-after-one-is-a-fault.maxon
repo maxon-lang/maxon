@@ -1,0 +1,73 @@
+// Members one after another are one content, an empty one among them or thousands of them. After a member only another
+// one or the end of the file may come, and a file of no member at all is cut off. A wrong checksum or length is a fault
+// given after all of the member's content, and again by each later read.
+// with: deflate_streams
+// with: gzip_streams
+typealias Reader = GzipReader with BytesSource
+
+function followed(file ByteArray, more ByteArray) returns String
+	var both = file.clone()
+	both.append(more.clone())
+	return gzipOutcomeOf(both)
+end 'followed'
+
+/// Every read of a file whose trailer is wrong: the content, then the fault twice.
+function reads(file ByteArray)
+	var reader = Reader.over(BytesSource.over(file.clone()))
+	var line = ""
+	for _ in 0 upto 4 'four'
+		let chunk = try reader.readSome(65536) otherwise (e) 'faulted'
+			line = "{line}[{e.displayReason()}]"
+			continue
+		end 'faulted'
+		line = "{line}[{chunk.count()} bytes]"
+	end 'four'
+	print("{line}\n")
+end 'reads'
+
+function main() returns ExitCode
+	let first = storedMember("one, ".toByteArray())
+	let second = storedMember("two".toByteArray())
+	let empty = storedMember(ByteArray.create(0))
+	let three = joined([first.clone(), empty.clone(), second.clone()])
+	let content = try gzipContentOf(three) otherwise return 1
+	print("{String.from(content)}\n")
+	print("zeros: {followed(three, more: ByteArray from [0, 0, 0, 0])}\n")
+	print("text: {followed(three, more: "garbage".toByteArray())}\n")
+	print("half a magic number: {followed(three, more: ByteArray from [0x1f])}\n")
+	print("a wrong second byte: {followed(three, more: ByteArray from [0x1f, 0])}\n")
+	print("a magic number alone: {followed(three, more: ByteArray from [0x1f, 0x8b])}\n")
+	print("no member: {gzipOutcomeOf(ByteArray.create(0))}\n")
+	print("no gzip file: {gzipOutcomeOf("plain text".toByteArray())}\n")
+	var many = ByteArray.create(0)
+	for _ in 0 upto 20000 'members'
+		many.append(empty.clone())
+	end 'members'
+	print("20000 empty members: {gzipOutcomeOf(many)}\n")
+	many.append(second.clone())
+	print("and one of content: {gzipOutcomeOf(many)}\n")
+	var sum = first.clone()
+	let sumAt = try sum.count() - 8 otherwise panic("a trailer")
+	try sum.set(sumAt, value: (try sum.get(sumAt) otherwise panic("a trailer")) xor 1) otherwise panic("a trailer")
+	reads(joined([sum, second.clone()]))
+	var length = first.clone()
+	let lengthAt = try length.count() - 4 otherwise panic("a trailer")
+	try length.set(lengthAt, value: 6) otherwise panic("a trailer")
+	reads(joined([length, second.clone()]))
+	return 0
+end 'main'
+
+//> one, two
+//> zeros: the compressed data is malformed: what follows a member is not another one
+//> text: the compressed data is malformed: what follows a member is not another one
+//> half a magic number: the compressed data is cut off
+//> a wrong second byte: the compressed data is malformed: what follows a member is not another one
+//> a magic number alone: the compressed data is cut off
+//> no member: the compressed data is cut off
+//> no gzip file: the compressed data is malformed: the data does not start as a gzip file does
+//> 20000 empty members: 0 bytes
+//> and one of content: 3 bytes
+//> [5 bytes][a checksum that the compressed data names does not match][a checksum that the compressed data names does not match][a checksum that the compressed data names does not match]
+//> [5 bytes][the decompressed content does not have the size that the data names][the decompressed content does not have the size that the data names][the decompressed content does not have the size that the data names]
+
+// native-only: steps

@@ -1,0 +1,92 @@
+// gzip files for tests: members built from their parts, and what a GzipReader gives of a file.
+
+export typealias GzipFlags = int(0 to 255) implements Count
+
+typealias GzipReaderOfBytes = GzipReader with BytesSource
+
+export let gzipTextFlag = 1 as GzipFlags
+
+export let gzipHeaderCrcBit = 2 as GzipFlags
+
+export let gzipExtraBit = 4 as GzipFlags
+
+export let gzipNameBit = 8 as GzipFlags
+
+export let gzipCommentBit = 16 as GzipFlags
+
+/// A raw DEFLATE stream of one stored block, of content that one block holds.
+export function storedStream(content ByteArray) returns ByteArray
+	let length = content.count()
+	let low = (length and 0xFF) as Byte
+	let high = ((length shr 8) and 0xFF) as Byte
+	var stream = ByteArray from [1, low, high, low xor 0xFF, high xor 0xFF]
+	stream.append(content.clone())
+	return stream
+end 'storedStream'
+
+/// The trailer of a member whose content is `content`.
+export function memberTrailer(content ByteArray) returns ByteArray
+	var sum = Crc32.create()
+	sum.update(content)
+	var trailer = ByteArray.create(0)
+	trailer.appendWord32(sum.value())
+	trailer.appendWord32((content.count() and 0xFFFFFFFF) as Word32)
+	return trailer
+end 'memberTrailer'
+
+/// A header with the optional parts that `flags` name, each as given, and a header CRC that `crcError` is added to.
+export function memberHeader(flags GzipFlags, extra ByteArray, name String, comment String, crcError Byte) returns ByteArray
+	var header = ByteArray from [0x1f, 0x8b, 8, flags as Byte, 1, 2, 3, 4, 0, 3]
+	if (flags and gzipExtraBit) != 0 'extra'
+		header.push((extra.count() and 0xFF) as Byte)
+		header.push(((extra.count() shr 8) and 0xFF) as Byte)
+		header.append(extra.clone())
+	end 'extra'
+	if (flags and gzipNameBit) != 0 then appendText(header, text: name)
+	if (flags and gzipCommentBit) != 0 then appendText(header, text: comment)
+	if (flags and gzipHeaderCrcBit) != 0 'checked'
+		var sum = Crc32.create()
+		sum.update(header)
+		header.push((sum.value() and 0xFF) as Byte)
+		header.push((((sum.value() shr 8) and 0xFF) as Byte) xor crcError)
+	end 'checked'
+	return header
+end 'memberHeader'
+
+function appendText(mutates header ByteArray, text String)
+	header.append(text.toByteArray())
+	header.push(0)
+end 'appendText'
+
+/// A member of no optional parts whose content is stored.
+export function storedMember(content ByteArray) returns ByteArray
+	var member = memberHeader(0, extra: ByteArray.create(0), name: "", comment: "", crcError: 0)
+	member.append(storedStream(content))
+	member.append(memberTrailer(content))
+	return member
+end 'storedMember'
+
+/// `parts`, one after another.
+export function joined(parts ByteArrayList) returns ByteArray
+	var whole = ByteArray.create(0)
+	for part in parts 'parts'
+		whole.append(part.clone())
+	end 'parts'
+	return whole
+end 'joined'
+
+export typealias ByteArrayList = Array with ByteArray
+
+/// The whole content of a gzip file.
+export function gzipContentOf(file ByteArray) returns ByteArray throws StreamError
+	var reader = StreamReader.over(GzipReaderOfBytes.over(BytesSource.over(file.clone())))
+	return try reader.readToEnd()
+end 'gzipContentOf'
+
+/// The content that a reader gives of a file as text, or why it gives no more.
+export function gzipOutcomeOf(file ByteArray) returns String
+	let content = try gzipContentOf(file) otherwise (e) 'faulted'
+		return e.displayReason()
+	end 'faulted'
+	return "{content.count()} bytes"
+end 'gzipOutcomeOf'

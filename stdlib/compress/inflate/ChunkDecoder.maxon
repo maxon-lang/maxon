@@ -1,0 +1,36 @@
+let InflateChunkBytes = 65536 as stream.ReadCapacity
+
+/// What a source of decompressed content reads through: a decoder that has no source of its own.
+export interface ChunkDecoder
+	/// The next chunk of the input, given when `inflate` has asked for it.
+	function feed(mutates self, consumes chunk ByteArray)
+	/// Say that no input follows.
+	function endInput(mutates self)
+	/// The next step, its output `most` bytes at the most.
+	function inflate(mutates self, most stream.ReadCapacity) returns InflateStep throws compresserror.CompressionError
+end 'ChunkDecoder'
+
+/// The next content that `decoder` gives, `decoder` fed from `source` where it asks; empty only once it has ended. An error
+/// of the source leaves the decoder as it was.
+export function readDecoded(mutates source Source, mutates decoder Decoder, most stream.ReadCapacity) uses Source, Decoder returns ByteArray throws stream.StreamError where Source implements stream.ByteSource, Decoder implements ChunkDecoder
+	while true 'reading'
+		let step = try decoder.inflate(most) otherwise (e) 'faulted'
+			throw stream.StreamError.compressed(e)
+		end 'faulted'
+		match consumes step 'step'
+			output(bytes) then return bytes
+			ended then return ByteArray.create(0)
+			needsInput then try feedFrom(source, decoder: decoder)
+		end 'step'
+	end 'reading'
+	panic("readDecoded: the loop returns")
+end 'readDecoded'
+
+function feedFrom(mutates source Source, mutates decoder Decoder) uses Source, Decoder throws stream.StreamError where Source implements stream.ByteSource, Decoder implements ChunkDecoder
+	let chunk = try source.readSome(InflateChunkBytes)
+	if chunk.isEmpty() 'over'
+		decoder.endInput()
+		return
+	end 'over'
+	decoder.feed(chunk)
+end 'feedFrom'

@@ -1,0 +1,257 @@
+// The output of a decoder: the last of the content that a match may reach back into, and after it the content decoded and
+// not yet given. `written` is where the next byte goes, `given` where the first byte not yet given stands. While no byte
+// has slid out `written` is the length of the content, and after it `written` is at least the farthest a match reaches, so
+// a distance is good where it is at most `written`.
+
+enum InflateStop
+	needsInput
+	full
+	blockEnd
+	badLiteral
+	badDistance
+	distanceTooFar
+end 'InflateStop'
+
+let InflateWindowBytes = 66048
+
+// The most that one step writes past where it starts: the longest match, rounded up to the words it is copied in.
+let InflateRoom = 272
+
+// The window slides when this much of it is written and given.
+let InflateSlideAt = 49152
+
+// The last place where a step may start.
+let InflateLastStart = InflateWindowBytes - InflateRoom
+
+typealias InflateStoredLength = int(0 to 65535)
+
+typealias InflateWindowAt = int(0 to 131072) implements ElementIndex
+
+typealias InflatePayload = int(0 to 65535)
+
+let InflateSlotMask = 2047
+
+// A byte repeated in every byte of a word.
+let InflateRepeatedByte = 0x0101010101010101
+
+let InflateWordBytes = 8
+
+let InflateByteBits = 8
+
+// A word read at the bits held leaves at least this many, the count's own bits above it kept: enough for a match.
+let InflateRefilledBits = 56
+
+let InflateByteMask = 0xFF
+
+let InflateLengthExtraMask = 0x1F
+
+let InflateDistanceExtraMask = 0x3FFF
+
+// The literals taken after a first one without reading more: with it they need no more bits than a read leaves.
+let InflateLiteralsFollowing = 2
+
+type InflateWindow
+	var bytes as ByteArray
+	var written as InflateWindowAt
+	var given as InflateWindowAt
+
+	static function create() returns Self
+		var bytes = ByteArray.create(InflateWindowBytes)
+		bytes.resize(InflateWindowBytes)
+		return Self{bytes: bytes, written: 0, given: 0}
+	end 'create'
+
+	function clear(mutates self)
+		self.written = 0
+		self.given = 0
+	end 'clear'
+
+	function pending() returns Count
+		return try (self.written - self.given) as Count otherwise panic("InflateWindow.pending: no more given than written")
+	end 'pending'
+
+	function hasRoom() returns bool
+		return self.written <= InflateLastStart
+	end 'hasRoom'
+
+	/// The next bytes not yet given, at most `most` of them.
+	function take(mutates self, most Count) returns ByteArray
+		let upTo = try (self.given + min(most, self.pending())) as InflateWindowAt otherwise panic("InflateWindow.take: no more taken than written")
+		let taken = inflateCopyOf(self.bytes, from: self.given as Count, upTo: upTo as Count)
+		self.given = upTo
+		return taken
+	end 'take'
+
+	/// Make room, once all has been given, by keeping only what a match may reach.
+	function slide(mutates self)
+		if self.written < InflateSlideAt then return
+		let from = (self.written - deflateformat.DeflateWindowBytes) as InflateWindowAt
+		var at = 0 as Count
+		while at < deflateformat.DeflateWindowBytes 'moving'
+			let word = try self.bytes.readWord64(from + at) otherwise panic("InflateWindow.slide: inside what is written")
+			try self.bytes.writeWord64(at, value: word) otherwise panic("InflateWindow.slide: inside the window")
+			at = at + InflateWordBytes
+		end 'moving'
+		self.written = deflateformat.DeflateWindowBytes
+		self.given = deflateformat.DeflateWindowBytes
+	end 'slide'
+
+	/// Copy bytes of a stored block of which `left` remain, and give what remains then.
+	function copyStored(mutates self, mutates input InflateInput, left InflateStoredLength) returns InflateStoredLength
+		var remaining = left
+		while remaining > 0 and input.count >= InflateByteBits and self.hasRoom() 'held'
+			try self.bytes.set(self.written, value: (input.take(InflateByteBits) and InflateByteMask) as Byte) otherwise panic("InflateWindow.copyStored: there is room")
+			self.written = try (self.written + 1) as InflateWindowAt otherwise panic("InflateWindow.copyStored: there is room")
+			remaining = (remaining - 1) as InflateStoredLength
+		end 'held'
+		if remaining == 0 or input.count >= InflateByteBits or not self.hasRoom() then return remaining
+		// The bits are used up, and what stood above them is passed over here.
+		input.bits = 0
+		let room = try (InflateLastStart - self.written) as Count otherwise panic("InflateWindow.copyStored: there is room")
+		let available = try (input.chunk.count() - input.position as Count) otherwise panic("InflateWindow.copyStored: the position is in the chunk")
+		let run = try min(remaining as Count, min(room, available)) as InflateWindowAt otherwise panic("InflateWindow.copyStored: a run that the window holds")
+		let source = input.position as Count
+		var done = 0 as InflateWindowAt
+		while done + InflateWordBytes <= run 'words'
+			let next = (source + done as Count) as Count
+			let word = try input.chunk.readWord64(next) otherwise panic("InflateWindow.copyStored: inside the chunk")
+			try self.bytes.writeWord64((self.written + done) as Count, value: word) otherwise panic("InflateWindow.copyStored: there is room")
+			done = done + InflateWordBytes
+		end 'words'
+		while done < run 'bytes'
+			let next = (source + done as Count) as Count
+			let byte = try input.chunk.get(next) otherwise panic("InflateWindow.copyStored: inside the chunk")
+			try self.bytes.set((self.written + done) as Count, value: byte) otherwise panic("InflateWindow.copyStored: there is room")
+			done = done + 1
+		end 'bytes'
+		input.position = try (source + run as Count) as InflateChunkAt otherwise panic("InflateWindow.copyStored: the run is in the chunk")
+		self.written = try (self.written + run) as InflateWindowAt otherwise panic("InflateWindow.copyStored: the run fits the window")
+		return try (remaining as Count - run) as InflateStoredLength otherwise panic("InflateWindow.copyStored: no more copied than remain")
+	end 'copyStored'
+
+	/// Decode symbols of a block whose codes are `literals` and `distances`. A symbol is taken only when all of its bits are
+	/// at hand, a match's with those of its distance. Away from the chunk's end the bits are read a word at a time.
+	function decodeSymbols(mutates self, mutates input InflateInput, literals InflateTable, distances InflateTable) returns InflateStop
+		var bits = input.bits
+		var count = input.count
+		var position = input.position
+		var at = self.written
+		let available = input.chunk.count()
+		var stop = InflateStop.needsInput
+		// The positions below this have a word of the chunk from them on.
+		let wordStarts = try (available - (InflateWordBytes - 1)) as Count otherwise 0
+		while true 'symbols'
+			if position < wordStarts as InflateChunkAt 'byWord'
+				bits = bits or (try input.chunk.readWord64(position as Count) otherwise panic("InflateWindow.decodeSymbols: inside the chunk")) shl count
+				position = try (position + ((63 - count) shr 3)) as InflateChunkAt otherwise panic("InflateWindow.decodeSymbols: a position in the chunk")
+				count = (count or InflateRefilledBits) as InflateBitCount
+			end 'byWord' else 'byByte'
+				while count < InflateRefilledBits and position < available 'reading'
+					let byte = input.chunk.get(position)
+					bits = bits or (byte as Word64) shl count
+					count = count + InflateByteBits
+					position = position + 1
+				end 'reading'
+			end 'byByte'
+			if at > InflateLastStart 'noRoom'
+				stop = InflateStop.full
+				break
+			end 'noRoom'
+			var entry = literals.get((bits and InflateLiteralRootMask) as InflateSlot)
+			if inflateLinks(entry) then entry = inflateLinked(literals, link: entry, bits: bits shr InflateLiteralRootBits)
+			let codeBits = inflateCodeBits(entry)
+			if codeBits > count then break
+			if (entry and InflateLiteralEntry) != 0 'literal'
+				bits = bits shr codeBits
+				count = count - codeBits
+				try self.bytes.set(at, value: ((entry shr InflatePayloadShift) and InflateByteMask) as Byte) otherwise panic("InflateWindow.decodeSymbols: there is room")
+				at = at + 1
+				// More literals as short as a root entry, from the bits already at hand.
+				for _ in 0 upto InflateLiteralsFollowing 'more'
+					let next = literals.get((bits and InflateLiteralRootMask) as InflateSlot)
+					if (next and InflateLiteralEntry) == 0 then break
+					let nextBits = inflateCodeBits(next)
+					if nextBits > count then break
+					bits = bits shr nextBits
+					count = count - nextBits
+					try self.bytes.set(at, value: ((next shr InflatePayloadShift) and InflateByteMask) as Byte) otherwise panic("InflateWindow.decodeSymbols: there is room")
+					at = at + 1
+				end 'more'
+				continue
+			end 'literal'
+			if (entry and InflateSpecialEntry) != 0 'special'
+				if (entry and InflateKindMask) == InflateBlockEndKind 'blockEnd'
+					bits = bits shr codeBits
+					count = count - codeBits
+					stop = InflateStop.blockEnd
+				end 'blockEnd' else 'invalid'
+					stop = InflateStop.badLiteral
+				end 'invalid'
+				break
+			end 'special'
+			let lengthBits = (entry and InflateEntryBitsMask) as InflateBitCount
+			if lengthBits > count then break
+			let rest = bits shr lengthBits
+			var distance = distances.get((rest and InflateDistanceRootMask) as InflateSlot)
+			if inflateLinks(distance) then distance = inflateLinked(distances, link: distance, bits: rest shr InflateDistanceRootBits)
+			let distanceCodeBits = inflateCodeBits(distance)
+			if lengthBits + distanceCodeBits > count then break
+			if (distance and InflateSpecialEntry) != 0 'noDistance'
+				stop = InflateStop.badDistance
+				break
+			end 'noDistance'
+			let distanceBits = (distance and InflateEntryBitsMask) as InflateBitCount
+			if lengthBits + distanceBits > count then break
+			let length = ((entry shr InflatePayloadShift) and 0xFFFF) as InflatePayload + (((bits and ((1 as Word64) shl lengthBits) - 1) shr codeBits) and InflateLengthExtraMask) as InflatePayload
+			let back = ((distance shr InflatePayloadShift) and 0xFFFF) as InflatePayload + (((rest and ((1 as Word64) shl distanceBits) - 1) shr distanceCodeBits) and InflateDistanceExtraMask) as InflatePayload
+			if back > at 'tooFar'
+				stop = InflateStop.distanceTooFar
+				break
+			end 'tooFar'
+			bits = rest shr distanceBits
+			count = try count - lengthBits - distanceBits otherwise panic("InflateWindow.decodeSymbols: the bits are at hand")
+			let from = (at - back) as InflateWindowAt
+			var done = 0 as Count
+			if back == 1 'run'
+				let byte = try self.bytes.get(from) otherwise panic("InflateWindow.decodeSymbols: inside the content")
+				let word = ((byte as Count) * InflateRepeatedByte) as Word64
+				while done < length 'repeating'
+					try self.bytes.writeWord64(at + done, value: word) otherwise panic("InflateWindow.decodeSymbols: there is room")
+					done = done + InflateWordBytes
+				end 'repeating'
+			end 'run' else 'copy'
+				// A match that overlaps itself is copied its distance at a time, each word's bytes past that written again.
+				let step = min(back, InflateWordBytes)
+				while done < length 'copying'
+					let word = try self.bytes.readWord64(from + done) otherwise panic("InflateWindow.decodeSymbols: inside the window")
+					try self.bytes.writeWord64(at + done, value: word) otherwise panic("InflateWindow.decodeSymbols: there is room")
+					done = done + step
+				end 'copying'
+			end 'copy'
+			at = try (at + length) as InflateWindowAt otherwise panic("InflateWindow.decodeSymbols: a match fits the window")
+		end 'symbols'
+		input.bits = bits
+		input.count = count
+		input.position = position
+		self.written = at
+		return stop
+	end 'decodeSymbols'
+end 'InflateWindow'
+
+/// Whether an entry of a table's root names a subtable.
+function inflateLinks(entry InflateEntry) returns bool
+	return (entry and InflateSpecialEntry) != 0 and (entry and InflateKindMask) == InflateSubtableKind
+end 'inflateLinks'
+
+/// The entry of a code longer than its table's root, in the subtable that `link` names: `bits` are those after the root's.
+function inflateLinked(table InflateTable, link InflateEntry, bits Word64) returns InflateEntry
+	let width = (link and InflateEntryBitsMask) as InflateBitCount
+	let slot = ((link shr InflatePayloadShift) as Word64) + (bits and ((1 as Word64) shl width) - 1)
+	return table.get((slot and InflateSlotMask) as InflateSlot)
+end 'inflateLinked'
+
+/// The bytes of `bytes` from `from` up to `upTo`, which the caller keeps inside it.
+function inflateCopyOf(bytes ByteArray, from Count, upTo Count) returns ByteArray
+	let run = try bytes.slice(from, endIndex: upTo) otherwise panic("inflateCopyOf: a run of the bytes")
+	return run.toArray()
+end 'inflateCopyOf'

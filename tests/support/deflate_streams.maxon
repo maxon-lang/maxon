@@ -1,0 +1,156 @@
+// DEFLATE streams for tests: one from hex, one written bit by bit, and the content that a DeflateReader gives of one.
+
+export typealias DeflateValue = int(0 to 65535)
+
+export typealias DeflateWidth = int(0 to 16)
+
+export typealias DeflateSymbolLengths = Array with DeflateWidth
+
+typealias DeflateReaderOfBytes = DeflateReader with BytesSource
+
+/// The bytes that pairs of hex digits, in lower case, name.
+export function fromHex(text String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var at = 0 as Count
+	let digits = text.toByteArray()
+	while at + 1 < digits.count() 'pairs'
+		let high = hexValue(digits.get(at))
+		let low = hexValue(digits.get(at + 1))
+		bytes.push(try (high * 16 + low) as Byte otherwise panic("fromHex: two digits make a byte"))
+		at = at + 2
+	end 'pairs'
+	return bytes
+end 'fromHex'
+
+function hexValue(digit Byte) returns Count
+	let value = digit as Count
+	if value >= 87 then return value - 87
+	return try (value - 48) as Count otherwise panic("hexValue: a digit")
+end 'hexValue'
+
+/// The whole content of a stream, read `most` bytes at a time at the most.
+export function contentOf(stream ByteArray, most ReadCapacity) returns ByteArray throws StreamError
+	var reader = DeflateReaderOfBytes.over(BytesSource.over(stream.clone()))
+	var content = ByteArray.create(0)
+	while true 'reading'
+		let chunk = try reader.readSome(most)
+		if chunk.isEmpty() then break
+		content.append(chunk)
+	end 'reading'
+	return content
+end 'contentOf'
+
+/// The content that a reader gives of a stream, or why it gives no more.
+export function outcomeOf(stream ByteArray) returns String
+	let content = try contentOf(stream, most: 65536) otherwise (e) 'faulted'
+		return e.displayReason()
+	end 'faulted'
+	return "{content.count()} bytes"
+end 'outcomeOf'
+
+// The code lengths 4 of the symbols 0 to 12 of the code of code lengths and 5 of those above make a complete code, in
+// which every length and every repeat can be written.
+let LongestFourBitSymbol = 12
+
+export type DeflateBits
+	var bytes as ByteArray
+	var held as Count
+	var count as Count
+
+	export static function create() returns Self
+		return Self{bytes: ByteArray.create(0), held: 0, count: 0}
+	end 'create'
+
+	/// Write the low `width` bits of `value`, the lowest first.
+	export function write(mutates self, value DeflateValue, width DeflateWidth)
+		for bit in 0 upto width 'bits'
+			let set = ((value shr bit) and 1) as Count
+			self.held = try self.held or (set shl self.count) otherwise panic("DeflateBits.write: under a byte held")
+			self.count = try self.count + 1 otherwise panic("DeflateBits.write: under a byte held")
+			if self.count == 8 then self.align()
+		end 'bits'
+	end 'write'
+
+	/// Write a Huffman code, which a stream holds its highest bit first.
+	export function code(mutates self, value DeflateValue, width DeflateWidth)
+		var left = width
+		while left > 0 'bits'
+			left = (left - 1) as DeflateWidth
+			self.write(((value shr left) and 1) as DeflateValue, width: 1)
+		end 'bits'
+	end 'code'
+
+	/// Fill the byte begun with zeros.
+	export function align(mutates self)
+		if self.count == 0 then return
+		self.bytes.push(try self.held as Byte otherwise panic("DeflateBits.align: a byte"))
+		self.held = 0
+		self.count = 0
+	end 'align'
+
+	/// The bytes written, the last one filled with zeros.
+	export function written(mutates self) returns ByteArray
+		self.align()
+		return self.bytes.clone()
+	end 'written'
+
+	/// Add whole bytes, at a byte's boundary.
+	export function append(mutates self, more ByteArray)
+		self.align()
+		self.bytes.append(more.clone())
+	end 'append'
+
+	/// The header of a block: whether it is the last, then its type.
+	export function block(mutates self, last bool, kind DeflateValue)
+		self.write(1 if last else 0, width: 1)
+		self.write(kind, width: 2)
+	end 'block'
+
+	/// A literal or length symbol in the fixed code.
+	export function fixedSymbol(mutates self, symbol DeflateValue)
+		if symbol < 144 'low'
+			self.code((0x30 + symbol) as DeflateValue, width: 8)
+		end 'low' else if symbol < 256 'high'
+			self.code((0x190 + symbol - 144) as DeflateValue, width: 9)
+		end 'high' else if symbol < 280 'short'
+			self.code((symbol - 256) as DeflateValue, width: 7)
+		end 'short' else 'last'
+			self.code((0xC0 + symbol - 280) as DeflateValue, width: 8)
+		end 'last'
+	end 'fixedSymbol'
+
+	/// A distance symbol in the fixed code.
+	export function fixedDistance(mutates self, symbol DeflateValue)
+		self.code(symbol, width: 5)
+	end 'fixedDistance'
+
+	/// A dynamic block's three counts, each as the header writes it, and the code of code lengths that `codeLength` writes.
+	export function dynamicCounts(mutates self, literals DeflateValue, distances DeflateValue)
+		self.write(literals, width: 5)
+		self.write(distances, width: 5)
+		self.write(15, width: 4)
+		for symbol in [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15] 'order'
+			self.write(4 if symbol <= LongestFourBitSymbol else 5, width: 3)
+		end 'order'
+	end 'dynamicCounts'
+
+	/// A symbol of the code of code lengths.
+	export function codeLength(mutates self, symbol DeflateValue)
+		if symbol <= LongestFourBitSymbol 'four'
+			self.code(symbol, width: 4)
+		end 'four' else 'five'
+			self.code(try (26 + symbol - 13) as DeflateValue otherwise panic("DeflateBits.codeLength: a symbol"), width: 5)
+		end 'five'
+	end 'codeLength'
+
+	/// A dynamic block's header for the codes whose lengths are given, each length written by itself.
+	export function dynamicHeader(mutates self, literals DeflateSymbolLengths, distances DeflateSymbolLengths)
+		self.dynamicCounts(try (literals.count() - 257) as DeflateValue otherwise panic("DeflateBits.dynamicHeader: at least 257 literals"), distances: try (distances.count() - 1) as DeflateValue otherwise panic("DeflateBits.dynamicHeader: a distance"))
+		for length in literals 'literals'
+			self.codeLength(length as DeflateValue)
+		end 'literals'
+		for length in distances 'distances'
+			self.codeLength(length as DeflateValue)
+		end 'distances'
+	end 'dynamicHeader'
+end 'DeflateBits'

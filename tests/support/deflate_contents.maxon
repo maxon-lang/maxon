@@ -1,0 +1,50 @@
+/// Content for the tests of compressors, the same on every host, and its compression into memory.
+export typealias ContentState = bits(64)
+
+/// Bytes that a compressor finds no repeats in: a linear congruential sequence's high bytes.
+export function noise(length Count, seed ContentState) returns ByteArray
+	var state = seed
+	var content = ByteArray.create(0)
+	for _ in 0 upto length 'bytes'
+		state = state * 6364136223846793005 + 1442695040888963407
+		content.push(((state shr 56) and 255) as Byte)
+	end 'bytes'
+	return content
+end 'noise'
+
+/// Words of a few in an order that does not repeat for long, at least `length` bytes of them.
+export function prose(length Count) returns ByteArray
+	let words = ["the ", "rays ", "of ", "light ", "which ", "differ ", "in ", "colour ", "are ", "refracted ", "by ", "a ", "prism, ", "and ", "so ", "it ", "appears.\n"]
+	var state = 7 as ContentState
+	var content = ByteArray.create(0)
+	while content.count() < length 'words'
+		state = state * 6364136223846793005 + 1442695040888963407
+		let word = try words.get(((state shr 33) as Count) mod 17) otherwise panic("prose: a word past the list")
+		content.append(word.toByteArray())
+	end 'words'
+	return content
+end 'prose'
+
+/// `length` zero bytes.
+export function zeroBytes(length Count) returns ByteArray
+	var content = ByteArray.create(0)
+	content.resize(length)
+	return content
+end 'zeroBytes'
+
+/// The DEFLATE stream of `content`, written in one write.
+export function deflated(content ArrayView with Byte, effort DeflateEffort) returns ByteArray throws StreamError
+	var writer = DeflateWriter.over(BytesSink.create(), effort: effort)
+	try writer.writeBytes(content) otherwise (e) 'unwritten'
+		writer.abandon()
+		throw e
+	end 'unwritten'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'deflated'
+
+/// The content of the DEFLATE stream `packed`.
+export function inflated(consumes packed ByteArray) returns ByteArray throws StreamError
+	var reader = StreamReader.over(DeflateReader.over(BytesSource.over(packed)))
+	return try reader.readToEnd()
+end 'inflated'

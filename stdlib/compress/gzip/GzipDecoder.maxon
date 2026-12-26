@@ -1,0 +1,210 @@
+// The members of a gzip file, one after another, decoded as one content by a decoder that has no source, as Inflater has
+// none. Its input is the Inflater's, from which the bytes around each DEFLATE stream are taken one at a time, so it can be
+// cut at any of them.
+
+typealias GzipFieldWidth = int(1 to 8)
+
+typealias GzipFieldRead = int(0 to 7)
+
+typealias GzipExtraLength = int(0 to 65535)
+
+enum GzipPhase
+	firstMagic
+	secondMagic
+	method
+	flags
+	timeAndOrigin
+	extraLength
+	extra
+	name
+	comment
+	headerCrc
+	body
+	trailer
+	failed
+end 'GzipPhase'
+
+type GzipDecoder implements inflate.ChunkDecoder
+	var deflated as inflate.Inflater
+	var phase as GzipPhase
+	// The flags of the member whose optional parts are still ahead.
+	var ahead as Byte
+	// The bytes of the field being read, the first lowest, and how many of them there are.
+	var field as Word64
+	var fieldRead as GzipFieldRead
+	var extraLeft as GzipExtraLength
+	var checksHeader as bool
+	var headerSum as crc32.Crc32
+	var contentSum as crc32.Crc32
+	// The content's length modulo 2^32.
+	var length as Word32
+	// Whether a member has ended, so that the input may end here.
+	var followsMember as bool
+	var inputEnded as bool
+	var fault as compresserror.CompressionError
+
+	static function create() returns Self
+		return Self{deflated: inflate.Inflater.create(), phase: GzipPhase.firstMagic, ahead: 0, field: 0, fieldRead: 0, extraLeft: 0, checksHeader: false, headerSum: crc32.Crc32.create(), contentSum: crc32.Crc32.create(), length: 0, followsMember: false, inputEnded: false, fault: compresserror.CompressionError.cutOff}
+	end 'create'
+
+	/// The next chunk of the input, given when `inflate` has asked for it.
+	function feed(mutates self, consumes chunk ByteArray)
+		self.deflated.feed(chunk)
+	end 'feed'
+
+	/// Say that no input follows.
+	function endInput(mutates self)
+		self.inputEnded = true
+		self.deflated.endInput()
+	end 'endInput'
+
+	/// Up to `most` bytes of the content. A fault of the file is thrown once the content before it has been given, and then
+	/// by every later call.
+	function inflate(mutates self, most stream.ReadCapacity) returns inflate.InflateStep throws compresserror.CompressionError
+		while true 'stepping'
+			if self.phase == GzipPhase.failed then throw self.fault.clone()
+			if self.phase == GzipPhase.body 'content'
+				let step = try self.deflated.inflate(most) otherwise (e) 'faulted'
+					self.fail(e)
+					continue
+				end 'faulted'
+				match consumes step 'step'
+					output(bytes) then return self.counted(bytes)
+					needsInput then return inflate.InflateStep.needsInput
+					ended then self.phase = GzipPhase.trailer
+				end 'step'
+				continue
+			end 'content'
+			if not self.deflated.holdsByte() 'short'
+				if not self.inputEnded then return inflate.InflateStep.needsInput
+				if self.phase == GzipPhase.firstMagic and self.followsMember then return inflate.InflateStep.ended
+				self.fail(compresserror.CompressionError.cutOff)
+				continue
+			end 'short'
+			try self.parse(self.deflated.takeByte()) otherwise (e) 'refused'
+				self.fail(e)
+			end 'refused'
+		end 'stepping'
+		panic("GzipDecoder.inflate: the loop returns")
+	end 'inflate'
+
+	function fail(mutates self, consumes cause compresserror.CompressionError)
+		self.fault = cause
+		self.phase = GzipPhase.failed
+	end 'fail'
+
+	function counted(mutates self, consumes bytes ByteArray) returns inflate.InflateStep
+		self.contentSum.update(bytes)
+		self.length = self.length + ((bytes.count() and gzipWordMask) as Word32)
+		return inflate.InflateStep.output(bytes)
+	end 'counted'
+
+	/// Read one byte of a header or a trailer.
+	function parse(mutates self, byte Byte) throws compresserror.CompressionError
+		if self.checksHeader and self.phase != GzipPhase.headerCrc then self.headerSum.add(byte)
+		match self.phase 'phase'
+			firstMagic then try self.readMagic(byte, expected: gzipFirstMagic, next: GzipPhase.secondMagic)
+			secondMagic then try self.readMagic(byte, expected: gzipSecondMagic, next: GzipPhase.method)
+			method then try self.readMethod(byte)
+			flags then try self.readFlags(byte)
+			timeAndOrigin then self.skipTimeAndOrigin(byte)
+			extraLength then self.readExtraLength(byte)
+			extra then self.skipExtra()
+			name then self.skipText(byte)
+			comment then self.skipText(byte)
+			headerCrc then try self.readHeaderCrc(byte)
+			trailer then try self.readTrailer(byte)
+			body panic("GzipDecoder.parse: the compressed stream is the inflater's")
+			failed panic("GzipDecoder.parse: a failed file is not parsed")
+		end 'phase'
+	end 'parse'
+
+	function readMagic(mutates self, byte Byte, expected Byte, next GzipPhase) throws compresserror.CompressionError
+		if byte != expected 'foreign'
+			if self.followsMember then throw compresserror.CompressionError.malformed("what follows a member is not another one")
+			throw compresserror.CompressionError.malformed("the data does not start as a gzip file does")
+		end 'foreign'
+		self.phase = next
+	end 'readMagic'
+
+	function readMethod(mutates self, byte Byte) throws compresserror.CompressionError
+		if byte != gzipDeflateMethod then throw compresserror.CompressionError.unsupported("compression method {byte as Count}")
+		self.phase = GzipPhase.flags
+	end 'readMethod'
+
+	function readFlags(mutates self, byte Byte) throws compresserror.CompressionError
+		if (byte and gzipReservedFlags) != 0 then throw compresserror.CompressionError.malformed("a member's header has a reserved flag set")
+		self.ahead = byte
+		self.checksHeader = (byte and gzipHeaderCrcFlag) != 0
+		if self.checksHeader 'checked'
+			self.headerSum.restart()
+			self.headerSum.update(ByteArray from [gzipFirstMagic, gzipSecondMagic, gzipDeflateMethod, byte])
+		end 'checked'
+		self.phase = GzipPhase.timeAndOrigin
+	end 'readFlags'
+
+	// Whether `byte` completes a field of `width` bytes, which `field` then holds.
+	function gathers(mutates self, byte Byte, width GzipFieldWidth) returns bool
+		if self.fieldRead == 0 then self.field = 0
+		self.field = self.field or ((byte as Word64) shl (self.fieldRead as Word64 * 8))
+		if self.fieldRead as Count + 1 < width as Count 'more'
+			self.fieldRead = try self.fieldRead + 1 otherwise panic("GzipDecoder: a field has at most eight bytes")
+			return false
+		end 'more'
+		self.fieldRead = 0
+		return true
+	end 'gathers'
+
+	function skipTimeAndOrigin(mutates self, byte Byte)
+		if self.gathers(byte, width: gzipTimeAndOriginBytes) then self.phase = self.nextPart()
+	end 'skipTimeAndOrigin'
+
+	function readExtraLength(mutates self, byte Byte)
+		if not self.gathers(byte, width: gzipExtraLengthBytes) then return
+		self.extraLeft = try self.field as GzipExtraLength otherwise panic("GzipDecoder: two bytes hold a length of two")
+		self.phase = GzipPhase.extra if self.extraLeft > 0 else self.nextPart()
+	end 'readExtraLength'
+
+	function skipExtra(mutates self)
+		self.extraLeft = try self.extraLeft - 1 otherwise panic("GzipDecoder: an extra field with bytes left")
+		if self.extraLeft == 0 then self.phase = self.nextPart()
+	end 'skipExtra'
+
+	// A name or a comment, of any length, which a zero byte ends.
+	function skipText(mutates self, byte Byte)
+		if byte == 0 then self.phase = self.nextPart()
+	end 'skipText'
+
+	function readHeaderCrc(mutates self, byte Byte) throws compresserror.CompressionError
+		if not self.gathers(byte, width: gzipHeaderCrcBytes) then return
+		if self.field != ((self.headerSum.value() as Word64) and 0xFFFF) then throw compresserror.CompressionError.checksum
+		self.checksHeader = false
+		self.phase = self.nextPart()
+	end 'readHeaderCrc'
+
+	// The next of the optional parts that the flags name, in the order the format has them.
+	function nextPart(mutates self) returns GzipPhase
+		if self.claims(gzipExtraFlag) then return GzipPhase.extraLength
+		if self.claims(gzipNameFlag) then return GzipPhase.name
+		if self.claims(gzipCommentFlag) then return GzipPhase.comment
+		if self.claims(gzipHeaderCrcFlag) then return GzipPhase.headerCrc
+		return GzipPhase.body
+	end 'nextPart'
+
+	function claims(mutates self, flag Byte) returns bool
+		if (self.ahead and flag) == 0 then return false
+		self.ahead = self.ahead and not flag
+		return true
+	end 'claims'
+
+	function readTrailer(mutates self, byte Byte) throws compresserror.CompressionError
+		if not self.gathers(byte, width: gzipTrailerBytes) then return
+		if (self.field and gzipWordMask) != (self.contentSum.value() as Word64) then throw compresserror.CompressionError.checksum
+		if (self.field shr gzipTrailerWordBits) != (self.length as Word64) then throw compresserror.CompressionError.sizeDiffers
+		self.deflated.restart()
+		self.contentSum.restart()
+		self.length = 0
+		self.followsMember = true
+		self.phase = GzipPhase.firstMagic
+	end 'readTrailer'
+end 'GzipDecoder'

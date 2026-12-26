@@ -1,0 +1,314 @@
+// A decoder of a DEFLATE stream (RFC 1951) that has no source: it is given the input in chunks and gives the output in
+// pieces. It asks for more input only where the bits it holds do not decide its next step, so a source that is a live
+// connection is never waited on for bytes that the stream does not need.
+
+/// What a call of `inflate` gave.
+export union InflateStep
+	/// The next bytes of the content, one at least.
+	output(bytes ByteArray)
+	/// The next step needs input that the decoder does not hold.
+	needsInput
+	/// The last block has ended and all of the content has been given.
+	ended
+end 'InflateStep'
+
+enum InflateState
+	blockHeader
+	storedLengths
+	storedBytes
+	symbolCounts
+	lengthCodeLengths
+	codeLengths
+	fixedSymbols
+	dynamicSymbols
+	ended
+	failed
+end 'InflateState'
+
+// What the decoding did last: `next` took a step, and each other says why there is no further one.
+enum InflatePause
+	next
+	needsInput
+	full
+	ended
+end 'InflatePause'
+
+export type Inflater implements ChunkDecoder
+	var state as InflateState
+	var input as InflateInput
+	var window as InflateWindow
+	var codes as InflateCodes
+	var lastBlock as bool
+	var storedLeft as InflateStoredLength
+	var header as InflateDynamicHeader
+	var fault as compresserror.CompressionError
+
+	export static function create() returns Self
+		return Self{state: InflateState.blockHeader, input: InflateInput.create(), window: InflateWindow.create(), codes: InflateCodes.create(), lastBlock: false, storedLeft: 0, header: InflateDynamicHeader.create(), fault: compresserror.CompressionError.cutOff}
+	end 'create'
+
+	/// Start on another stream, keeping the tables, the window and the input not yet used, which the stream starts at.
+	export function restart(mutates self)
+		self.state = InflateState.blockHeader
+		self.window.clear()
+		self.lastBlock = false
+	end 'restart'
+
+	/// The next chunk of the input, given when `inflate` has asked for it.
+	export function feed(mutates self, consumes chunk ByteArray)
+		self.input.feed(chunk)
+	end 'feed'
+
+	/// Say that no input follows: a stream that needs more is then cut off.
+	export function endInput(mutates self)
+		self.input.ended = true
+	end 'endInput'
+
+	/// Up to `most` bytes of the content. A fault of the stream is thrown once the content before it has been given, and then
+	/// by every later call.
+	export function inflate(mutates self, most stream.ReadCapacity) returns InflateStep throws compresserror.CompressionError
+		var pause = InflatePause.full
+		if self.window.pending() == 0 and self.state != InflateState.failed and self.state != InflateState.ended 'drained'
+			self.window.slide()
+			pause = self.advance()
+		end 'drained'
+		if self.window.pending() > 0 then return InflateStep.output(self.window.take(most as Count))
+		if self.state == InflateState.failed then throw self.fault.clone()
+		if self.state == InflateState.ended then return InflateStep.ended
+		if pause != InflatePause.needsInput then panic("Inflater.inflate: a decoder that is neither done nor short of input gives output")
+		if not self.input.ended then return InflateStep.needsInput
+		self.fail(compresserror.CompressionError.cutOff)
+		throw self.fault.clone()
+	end 'inflate'
+
+	/// Whether a byte of the input is left that no stream has used. Only between streams: before the first `inflate` of one,
+	/// or after `inflate` has given `ended`.
+	export function holdsByte() returns bool
+		return self.input.count >= 8 or self.input.position as Count < self.input.chunk.count()
+	end 'holdsByte'
+
+	/// The next byte of the input, which `holdsByte` says is there, for what surrounds a stream.
+	export function takeByte(mutates self) returns Byte
+		if not self.input.fill(8) then panic("Inflater.takeByte: no byte is left")
+		return (self.input.take(8) and 0xFF) as Byte
+	end 'takeByte'
+
+	function fail(mutates self, consumes cause compresserror.CompressionError)
+		self.fault = cause
+		self.state = InflateState.failed
+	end 'fail'
+
+	/// `decode`, a fault kept.
+	function advance(mutates self) returns InflatePause
+		return try self.decode() otherwise (e) 'faulted'
+			self.fail(e)
+			return InflatePause.ended
+		end 'faulted'
+	end 'advance'
+
+	/// Decode until the input runs out, the window has no room or the last block ends.
+	function decode(mutates self) returns InflatePause throws compresserror.CompressionError
+		var pause = InflatePause.next
+		while pause == InflatePause.next 'steps'
+			match self.state 'state'
+				blockHeader then pause = try self.readBlockHeader()
+				storedLengths then pause = try self.readStoredLengths()
+				storedBytes then pause = self.copyStored()
+				symbolCounts then pause = try self.readSymbolCounts()
+				lengthCodeLengths then pause = try self.readLengthCodeLengths()
+				codeLengths then pause = try self.readCodeLengths()
+				fixedSymbols then pause = try self.afterSymbols(self.window.decodeSymbols(self.input, literals: self.codes.fixedLiterals, distances: self.codes.fixedDistances))
+				dynamicSymbols then pause = try self.afterSymbols(self.window.decodeSymbols(self.input, literals: self.codes.literals, distances: self.codes.distances))
+				ended then pause = InflatePause.ended
+				failed then panic("Inflater.decode: a failed stream is not decoded")
+			end 'state'
+		end 'steps'
+		return pause
+	end 'decode'
+
+	function copyStored(mutates self) returns InflatePause
+		self.storedLeft = self.window.copyStored(self.input, left: self.storedLeft)
+		if self.storedLeft == 0 then return self.endBlock()
+		if self.window.hasRoom() then return InflatePause.needsInput
+		return InflatePause.full
+	end 'copyStored'
+
+	function afterSymbols(mutates self, stop InflateStop) returns InflatePause throws compresserror.CompressionError
+		return match stop 'stop'
+			needsInput gives InflatePause.needsInput
+			full gives InflatePause.full
+			blockEnd gives self.endBlock()
+			badLiteral throws compresserror.CompressionError.malformed("a symbol stands for no literal or length")
+			badDistance throws compresserror.CompressionError.malformed("a match has no distance that its block's distance code gives")
+			distanceTooFar throws compresserror.CompressionError.malformed("a match reaches back past the start of the content")
+		end 'stop'
+	end 'afterSymbols'
+
+	function endBlock(mutates self) returns InflatePause
+		if not self.lastBlock 'more'
+			self.state = InflateState.blockHeader
+			return InflatePause.next
+		end 'more'
+		self.input.alignToByte()
+		self.state = InflateState.ended
+		return InflatePause.ended
+	end 'endBlock'
+
+	function readBlockHeader(mutates self) returns InflatePause throws compresserror.CompressionError
+		if not self.input.fill(1 + deflateformat.DeflateBlockTypeBits) then return InflatePause.needsInput
+		self.lastBlock = self.input.take(1) != 0
+		let kind = self.input.take(deflateformat.DeflateBlockTypeBits)
+		if kind == deflateformat.DeflateBlockType.stored.rawValue 'stored'
+			self.input.alignToByte()
+			self.state = InflateState.storedLengths
+		end 'stored' else if kind == deflateformat.DeflateBlockType.fixed.rawValue 'fixed'
+			try self.codes.makeFixed()
+			self.state = InflateState.fixedSymbols
+		end 'fixed' else if kind == deflateformat.DeflateBlockType.dynamic.rawValue 'dynamic'
+			self.state = InflateState.symbolCounts
+		end 'dynamic' else 'reserved'
+			throw compresserror.CompressionError.malformed("a block has the reserved type")
+		end 'reserved'
+		return InflatePause.next
+	end 'readBlockHeader'
+
+	function readStoredLengths(mutates self) returns InflatePause throws compresserror.CompressionError
+		if not self.input.fill(2 * deflateformat.DeflateStoredLengthBits) then return InflatePause.needsInput
+		let length = self.input.take(deflateformat.DeflateStoredLengthBits)
+		let complement = self.input.take(deflateformat.DeflateStoredLengthBits)
+		if (length xor complement) != InflateStoredLengthMask then throw compresserror.CompressionError.malformed("a stored block's two lengths disagree")
+		self.storedLeft = length as InflateStoredLength
+		self.state = InflateState.storedBytes
+		return InflatePause.next
+	end 'readStoredLengths'
+
+	function readSymbolCounts(mutates self) returns InflatePause throws compresserror.CompressionError
+		if not self.input.fill(deflateformat.DeflateLiteralLengthCountBits + deflateformat.DeflateDistanceCountBits + deflateformat.DeflateCodeLengthCountBits) then return InflatePause.needsInput
+		let literalCount = self.input.take(deflateformat.DeflateLiteralLengthCountBits) + deflateformat.DeflateLiteralLengthSymbolsBase
+		let distanceCount = self.input.take(deflateformat.DeflateDistanceCountBits) + deflateformat.DeflateDistanceSymbolsBase
+		if literalCount > deflateformat.DeflateLiteralLengthSymbols then throw compresserror.CompressionError.malformed("a block has too many literal and length codes")
+		if distanceCount > deflateformat.DeflateDistanceSymbols then throw compresserror.CompressionError.malformed("a block has too many distance codes")
+		self.header.literalCount = literalCount as InflateSymbolCount
+		self.header.distanceCount = distanceCount as InflateSymbolCount
+		self.header.lengthCodeCount = try (self.input.take(deflateformat.DeflateCodeLengthCountBits) + deflateformat.DeflateCodeLengthSymbolsBase) as InflateSymbolCount otherwise panic("Inflater.readSymbolCounts: four bits count few codes")
+		self.header.read = 0
+		self.codes.lengths.refill(0)
+		self.state = InflateState.lengthCodeLengths
+		return InflatePause.next
+	end 'readSymbolCounts'
+
+	function readLengthCodeLengths(mutates self) returns InflatePause throws compresserror.CompressionError
+		while self.header.read < self.header.lengthCodeCount 'lengths'
+			if not self.input.fill(deflateformat.DeflateCodeLengthBits) then return InflatePause.needsInput
+			let symbol = try deflateformat.DeflateCodeLengthOrder.get(self.header.read as ElementIndex) otherwise panic("Inflater: a code length code per place in the order")
+			let bits = self.input.take(deflateformat.DeflateCodeLengthBits)
+			self.codes.lengths.set(symbol as InflateSymbolCount, value: (bits and deflateformat.DeflateLongestLengthCodeBits) as deflateformat.DeflateCodeBits)
+			self.header.read = self.header.read + 1
+		end 'lengths'
+		try self.codes.builder.build(self.codes.lengthCodes, lengths: self.codes.lengths, first: 0, symbols: deflateformat.DeflateCodeLengthSymbols, alphabet: InflateAlphabet.codeLength, rootBits: InflateLengthRootBits)
+		self.codes.lengths.refill(0)
+		self.header.read = 0
+		self.state = InflateState.codeLengths
+		return InflatePause.next
+	end 'readLengthCodeLengths'
+
+	function readCodeLengths(mutates self) returns InflatePause throws compresserror.CompressionError
+		let total = self.header.literalCount + self.header.distanceCount
+		while self.header.read < total 'lengths'
+			if not try self.readCodeLength(total) then return InflatePause.needsInput
+		end 'lengths'
+		let endBits = self.codes.lengths.get(deflateformat.DeflateEndOfBlock)
+		if endBits == 0 'noEnd'
+			throw compresserror.CompressionError.malformed("a block has no code that ends it")
+		end 'noEnd'
+		try self.codes.builder.build(self.codes.literals, lengths: self.codes.lengths, first: 0, symbols: self.header.literalCount, alphabet: InflateAlphabet.literalLength, rootBits: InflateLiteralRootBits)
+		try self.codes.builder.build(self.codes.distances, lengths: self.codes.lengths, first: self.header.literalCount, symbols: self.header.distanceCount, alphabet: InflateAlphabet.distance, rootBits: InflateDistanceRootBits)
+		self.state = InflateState.dynamicSymbols
+		return InflatePause.next
+	end 'readCodeLengths'
+
+	/// Read the next symbol of the code of code lengths and write the lengths it stands for.
+	function readCodeLength(mutates self, total Count) returns bool throws compresserror.CompressionError
+		_ = self.input.fill(InflateCodeLengthSymbolBits)
+		let entry = self.codes.lengthCodes.get((self.input.bits and InflateLengthRootMask) as InflateSlot)
+		let codeBits = inflateCodeBits(entry)
+		if codeBits > self.input.count then return false
+		let symbol = (entry shr InflatePayloadShift) as Count
+		var repeats = 1 as Count
+		var value = 0 as deflateformat.DeflateCodeBits
+		if symbol < deflateformat.DeflateRepeatPrevious 'length'
+			_ = self.input.take(codeBits)
+			value = symbol as deflateformat.DeflateCodeBits
+		end 'length' else 'repeat'
+			var base = deflateformat.DeflateRepeatZeroLongBase as Count
+			var extra = deflateformat.DeflateRepeatZeroLongBits as InflateBitCount
+			if symbol == deflateformat.DeflateRepeatPrevious 'previous'
+				base = deflateformat.DeflateRepeatPreviousBase
+				extra = deflateformat.DeflateRepeatPreviousBits
+			end 'previous' else if symbol == deflateformat.DeflateRepeatZeroShort 'short'
+				base = deflateformat.DeflateRepeatZeroShortBase
+				extra = deflateformat.DeflateRepeatZeroShortBits
+			end 'short'
+			if codeBits as Count + extra as Count > self.input.count as Count then return false
+			_ = self.input.take(codeBits)
+			repeats = base + self.input.take(extra) as Count
+			if symbol == deflateformat.DeflateRepeatPrevious 'copying'
+				if self.header.read == 0 then throw compresserror.CompressionError.malformed("a code length is repeated before there is one")
+				value = self.codes.lengths.get(self.header.read - 1)
+			end 'copying'
+		end 'repeat'
+		if self.header.read + repeats > total then throw compresserror.CompressionError.malformed("a repeat of code lengths passes the count of the codes")
+		for _ in 0 upto repeats 'writing'
+			try self.codes.lengths.set(self.header.read as ElementIndex, value: value) otherwise panic("Inflater: the lengths hold every symbol")
+			self.header.read = try self.header.read + 1 otherwise panic("Inflater: a repeat stays inside the count")
+		end 'writing'
+		return true
+	end 'readCodeLength'
+end 'Inflater'
+
+let InflateStoredLengthMask = 0xFFFF
+
+// The most bits a symbol of the code of code lengths takes with the count after it.
+let InflateCodeLengthSymbolBits = 14
+
+// What a dynamic block's header says of its codes, and how far the reading of it has got.
+type InflateDynamicHeader
+	var literalCount as InflateSymbolCount
+	var distanceCount as InflateSymbolCount
+	var lengthCodeCount as InflateSymbolCount
+	var read as InflateSymbolCount
+
+	static function create() returns Self
+		return Self{literalCount: 0, distanceCount: 0, lengthCodeCount: 0, read: 0}
+	end 'create'
+end 'InflateDynamicHeader'
+
+/// The tables of one decoder: those of its dynamic blocks, and the fixed code's, made when a block first needs them.
+type InflateCodes
+	var literals as InflateTable
+	var distances as InflateTable
+	var lengthCodes as InflateTable
+	var fixedLiterals as InflateTable
+	var fixedDistances as InflateTable
+	var lengths as InflateCodeLengths
+	var builder as InflateTableBuilder
+	var fixedMade as bool
+
+	static function create() returns Self
+		return Self{literals: InflateTable.create(), distances: InflateTable.create(), lengthCodes: InflateTable.create(), fixedLiterals: InflateTable.create(), fixedDistances: InflateTable.create(), lengths: InflateCodeLengths.create(), builder: InflateTableBuilder.create(), fixedMade: false}
+	end 'create'
+
+	function makeFixed(mutates self) throws compresserror.CompressionError
+		if self.fixedMade then return
+		for symbol in 0 upto deflateformat.DeflateFixedLiteralLengthSymbols 'literals'
+			let bits = deflateformat.DeflateFixedLiteralLengthBits.get(symbol as ElementIndex)
+			self.lengths.set(symbol as ElementIndex, value: bits)
+		end 'literals'
+		for symbol in 0 upto deflateformat.DeflateFixedDistanceSymbols 'distances'
+			self.lengths.set((deflateformat.DeflateFixedLiteralLengthSymbols + symbol) as ElementIndex, value: deflateformat.DeflateFixedDistanceCodeBits)
+		end 'distances'
+		try self.builder.build(self.fixedLiterals, lengths: self.lengths, first: 0, symbols: deflateformat.DeflateFixedLiteralLengthSymbols, alphabet: InflateAlphabet.literalLength, rootBits: InflateLiteralRootBits)
+		try self.builder.build(self.fixedDistances, lengths: self.lengths, first: deflateformat.DeflateFixedLiteralLengthSymbols, symbols: deflateformat.DeflateFixedDistanceSymbols, alphabet: InflateAlphabet.distance, rootBits: InflateDistanceRootBits)
+		self.fixedMade = true
+	end 'makeFixed'
+end 'InflateCodes'

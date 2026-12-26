@@ -1,0 +1,75 @@
+// A stream of one zero and then matches that each repeat it 258 times, whose source makes its bytes as they are asked
+// for: the reader gives some hundred megabytes of zeros while it holds no more than a window and a chunk, and the program
+// keeps only counts of them.
+// with: deflate_streams
+// native-only: steps
+
+// Eight matches are a whole number of bytes, so their bytes repeat.
+let MatchesInAUnit = 8
+
+let Units = 50803
+
+typealias PieceNumber = int(0 to 1000000)
+
+// The stream in pieces: what precedes the unit, the unit as often as it repeats but once, and what follows the second.
+type Repeated implements ByteSource
+	var start as ByteArray
+	var unit as ByteArray
+	var rest as ByteArray
+	var next as PieceNumber
+
+	static function create() returns Self
+		var bits = DeflateBits.create()
+		bits.block(true, kind: 1)
+		bits.fixedSymbol(0)
+		for _ in 0 upto 2 * MatchesInAUnit 'matches'
+			bits.fixedSymbol(285)
+			bits.fixedDistance(0)
+		end 'matches'
+		bits.fixedSymbol(256)
+		let two = bits.written()
+		var stream = BytesSource.over(two)
+		let start = try stream.readAt(0, most: 2) otherwise panic("a BytesSource is read")
+		let unit = try stream.readAt(2, most: 13) otherwise panic("a BytesSource is read")
+		let rest = try stream.readAt(15, most: 100) otherwise panic("a BytesSource is read")
+		return Self{start: start, unit: unit, rest: rest, next: 0}
+	end 'create'
+
+	/// Whole pieces up to `most` bytes, which is more than a piece has.
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		var bytes = ByteArray.create(0)
+		while self.next <= Units and bytes.count() + self.rest.count() <= most as Count 'pieces'
+			if self.next == 0 'first'
+				bytes.append(self.start.clone())
+			end 'first' else if self.next < Units 'repeating'
+				bytes.append(self.unit.clone())
+			end 'repeating' else 'last'
+				bytes.append(self.rest.clone())
+			end 'last'
+			self.next = (self.next + 1) as PieceNumber
+		end 'pieces'
+		return bytes
+	end 'readSome'
+end 'Repeated'
+
+typealias Reader = DeflateReader with Repeated
+
+function main() returns ExitCode
+	var reader = Reader.over(Repeated.create())
+	var total = 0 as Count
+	var others = 0 as Count
+	while true 'reading'
+		let chunk = try reader.readSome(65536) otherwise return 1
+		if chunk.isEmpty() then break
+		var at = 0 as Count
+		while at + 8 <= chunk.count() 'words'
+			if chunk.readWord64(at) != 0 then others = try others + 1 otherwise return 2
+			at = at + 8
+		end 'words'
+		total = try total + chunk.count() otherwise return 3
+	end 'reading'
+	print("{total} bytes, {others} words that are not zero\n")
+	return 0
+end 'main'
+
+//> 104857393 bytes, 0 words that are not zero

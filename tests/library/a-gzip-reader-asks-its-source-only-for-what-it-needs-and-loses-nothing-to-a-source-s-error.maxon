@@ -1,0 +1,113 @@
+// A GzipReader over sources that give a file in their own way: a byte at a time, with a `timedOut` before each byte, with
+// another error, or whole. The content is the same and an error of the source goes through and loses nothing. A member's
+// content is read before the source is asked whether another follows, and a file without end is taken from its source
+// only as far as it is read.
+// with: deflate_streams
+// with: gzip_streams
+// with: dribble
+typealias Reader = GzipReader with Dribble
+
+typealias ReaderOfEndless = GzipReader with Endless
+
+/// The header of a member, then one piece of its stream over and over.
+type Endless implements ByteSource
+	var header as ByteArray
+	var piece as ByteArray
+	export var asks as Count
+
+	static function of(consumes piece ByteArray) returns Self
+		return Self{header: memberHeader(0, extra: ByteArray.create(0), name: "", comment: "", crcError: 0), piece: piece, asks: 0}
+	end 'of'
+
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		self.asks = try self.asks + 1 otherwise panic("fewer asks than a Count holds")
+		if self.asks == 1 then return self.header.clone()
+		if self.piece.count() > most as Count then panic("Endless.readSome: a piece fits a read")
+		return self.piece.clone()
+	end 'readSome'
+end 'Endless'
+
+/// A block of zeros in the fixed code, and an empty stored block that ends it at a byte's boundary.
+function zerosPiece(matches Count) returns ByteArray
+	var bits = DeflateBits.create()
+	bits.block(false, kind: 1)
+	bits.fixedSymbol(0)
+	for _ in 0 upto matches 'matches'
+		bits.fixedSymbol(285)
+		bits.fixedDistance(0)
+	end 'matches'
+	bits.fixedSymbol(256)
+	bits.block(false, kind: 0)
+	bits.append(ByteArray from [0, 0, 0xFF, 0xFF])
+	return bits.written()
+end 'zerosPiece'
+
+/// Read to the end, a read again after each error of the source.
+function drained(name String, mutates reading Reader)
+	var content = ""
+	var errors = 0 as Count
+	while true 'reading'
+		let chunk = try reading.readSome(65536) otherwise 'failed'
+			errors = try errors + 1 otherwise panic("fewer errors than a Count holds")
+			if errors > 1000 then return
+			continue
+		end 'failed'
+		if chunk.isEmpty() then break
+		content = "{content}{String.from(chunk)}"
+	end 'reading'
+	print("{name}: \"{content}\", {errors} errors of {reading.source.failures}\n")
+end 'drained'
+
+function asksByRead(file ByteArray) throws StreamError
+	var reader = Reader.over(Dribble.over(file.clone(), piece: file.count()))
+	var line = ""
+	for _ in 0 upto 4 'four'
+		let chunk = try reader.readSome(65536)
+		line = "{line} {chunk.count()} bytes after {reader.source.asks} asks,"
+	end 'four'
+	print("whole:{line}\n")
+end 'asksByRead'
+
+function ownWay(file ByteArray)
+	var trickle = Reader.over(Dribble.over(file.clone(), piece: 1))
+	drained("a byte at a time", reading: trickle)
+	var timing = Dribble.over(file.clone(), piece: 1)
+	timing.failEachPiece(StreamError.timedOut)
+	var timed = Reader.over(timing)
+	drained("a timeout before each byte", reading: timed)
+	var closing = Dribble.over(file.clone(), piece: 7)
+	closing.failEachPiece(StreamError.closed)
+	var closed = Reader.over(closing)
+	let first = try closed.readSome(65536) otherwise (e) 'failed'
+		print("the source's error: {e.displayReason()}\n")
+		drained("and then", reading: closed)
+		return
+	end 'failed'
+	print("no error, {first.count()} bytes\n")
+end 'ownWay'
+
+function withoutEnd() throws StreamError
+	var reader = ReaderOfEndless.over(Endless.of(zerosPiece(100)))
+	var read = 0 as Count
+	while read < 1000000 'reading'
+		let chunk = try reader.readSome(4096)
+		if chunk.isEmpty() then break
+		read = (read + chunk.count()) as Count
+	end 'reading'
+	print("without end: {read} bytes read, {reader.source.asks} asks\n")
+end 'withoutEnd'
+
+function main() returns ExitCode
+	let file = joined([storedMember("first member, ".toByteArray()), storedMember("second member".toByteArray())])
+	ownWay(file)
+	try asksByRead(file) otherwise return 1
+	try withoutEnd() otherwise return 2
+	return 0
+end 'main'
+
+//> a byte at a time: "first member, second member", 0 errors of 0
+//> a timeout before each byte: "first member, second member", 74 errors of 74
+//> the source's error: the stream was closed
+//> and then: "first member, second member", 11 errors of 12
+//> whole: 14 bytes after 1 asks, 13 bytes after 1 asks, 0 bytes after 2 asks, 0 bytes after 2 asks,
+//> without end: 1000918 bytes read, 40 asks

@@ -1,0 +1,35 @@
+// A file of two members, one with every optional part, cut at every byte and with every bit flipped, one at a time: a cut
+// file is cut off unless whole members are left, and a changed one ends in content or in a fault, whatever it then says.
+// with: deflate_streams
+// with: gzip_streams
+function main() returns ExitCode
+	let content = "the first member's content, the first member's content".toByteArray()
+	var first = memberHeader(gzipExtraBit or gzipNameBit or gzipCommentBit or gzipHeaderCrcBit, extra: "AB\u0002\u0000hi".toByteArray(), name: "a.txt", comment: "c", crcError: 0)
+	first.append(fromHex("2bc9485548cb2c2a2e51c84dcd4d4a2d522f5648cecf2b49cd2bd15128c1290700"))
+	first.append(memberTrailer(content))
+	var file = first.clone()
+	file.append(storedMember("second".toByteArray()))
+	print("whole: {gzipOutcomeOf(file)}\n")
+	var others = ""
+	for length in 0 upto file.count() 'cuts'
+		let outcome = gzipOutcomeOf(file.slice(0, endIndex: length).toArray())
+		if outcome != "the compressed data is cut off" then others = "{others} {length}:{outcome}"
+	end 'cuts'
+	print("{file.count()} cuts, not cut off:{others}\n")
+	var ended = 0 as Count
+	var changed = file.clone()
+	for at in 0 upto file.count() 'bytes'
+		let byte = file.get(at)
+		for bit in 0 upto 8 'bits'
+			try changed.set(at, value: ((byte as Count) xor ((1 shl bit) as Count)) as Byte) otherwise panic("a byte of the file")
+			if not gzipOutcomeOf(changed).isEmpty() then ended = try ended + 1 otherwise panic("no more than the flips")
+		end 'bits'
+		try changed.set(at, value: byte) otherwise panic("a byte of the file")
+	end 'bytes'
+	print("{ended} flips ended\n")
+	return 0
+end 'main'
+
+//> whole: 60 bytes
+//> 98 cuts, not cut off: 69:54 bytes
+//> 784 flips ended

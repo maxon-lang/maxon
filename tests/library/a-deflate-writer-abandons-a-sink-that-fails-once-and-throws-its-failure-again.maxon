@@ -1,0 +1,55 @@
+// A DeflateWriter keeps the first failure of its sink: later writes throw it again without writing to the sink, and
+// `finish` abandons the sink and throws it. So it is whichever write of the sink fails, the one in `finish` among them.
+// Where no write fails, `finish` gives the sink back, and `abandon` abandons it.
+// with: deflate_contents
+// with: failing_sink
+//> abandoned after 1 writes
+//> failing at write 1: 8 refusals: the stream failed: write 1, finish threw the stream failed: write 1
+//> abandoned after 2 writes
+//> failing at write 2: 6 refusals: the stream failed: write 2, finish threw the stream failed: write 2
+//> abandoned after 3 writes
+//> failing at write 3: 3 refusals: the stream failed: write 3, finish threw the stream failed: write 3
+//> abandoned after 4 writes
+//> failing at write 4: 1 refusals: the stream failed: write 4, finish threw the stream failed: write 4
+//> abandoned after 5 writes
+//> failing at write 5: 0 refusals, finish threw the stream failed: write 5
+//> failing at write 6: 0 refusals, finish gave the sink back after 5 writes
+//> abandoned after 5 writes
+//> abandoning the writer
+//> abandoned after 0 writes
+
+/// Write noise in pieces, whose stream is stored and so as long as they are, to a sink that fails at `failAt`.
+function failing(failAt WriteNumber)
+	var writer = DeflateWriter.over(FailingSink.failingAt(failAt), effort: DeflateEffort.quick)
+	var refusals = 0 as Count
+	var thrown = ""
+	for seed in 0 upto 10 'pieces'
+		try writer.writeBytes(noise(30000, seed: seed as ContentState)) otherwise (e) 'unwritten'
+			refusals = try (refusals + 1) as Count otherwise panic("failing: too many failures")
+			thrown = e.displayReason()
+		end 'unwritten'
+	end 'pieces'
+	let seen = "{refusals} refusals" if refusals == 0 else "{refusals} refusals: {thrown}"
+	let sink = try writer.finish() otherwise (e) 'unfinished'
+		print("failing at write {failAt}: {seen}, finish threw {e.displayReason()}\n")
+		return
+	end 'unfinished'
+	print("failing at write {failAt}: {seen}, finish gave the sink back after {sink.writes} writes\n")
+	sink.abandon()
+end 'failing'
+
+function main() returns ExitCode
+	for failAt in 1 to 6 'writes'
+		failing(failAt as WriteNumber)
+	end 'writes'
+	var writer = DeflateWriter.over(FailingSink.failingAt(1), effort: DeflateEffort.normal)
+	try writer.writeBytes(prose(100)) otherwise 'unwritten'
+		writer.abandon()
+		return 1
+	end 'unwritten'
+	print("abandoning the writer\n")
+	writer.abandon()
+	return 0
+end 'main'
+
+// native-only: steps

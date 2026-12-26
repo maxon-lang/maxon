@@ -1,0 +1,69 @@
+// Files made by gzip(1) at two levels, by Python's gzip module and by Go's compress/gzip, one with every optional field
+// that Go writes. A StreamReader over a GzipReader reads lines, and a GzipReader reads through a StreamReader.
+// with: deflate_streams
+// with: gzip_streams
+typealias Lines = StreamReader with (GzipReader with BytesSource)
+
+typealias OverLines = GzipReader with (StreamReader with BytesSource)
+
+function summary(content ByteArray) returns String
+	var sum = Crc32.create()
+	sum.update(content)
+	return "{content.count()} bytes of sum {sum.value() as Count}"
+end 'summary'
+
+function show(name String, file String)
+	let content = try gzipContentOf(fromHex(file)) otherwise (e) 'faulted'
+		print("{name}: {e.displayReason()}\n")
+		return
+	end 'faulted'
+	print("{name}: {summary(content)}\n")
+end 'show'
+
+function firstLines(file String) throws StreamError
+	var lines = Lines.over(GzipReader.over(BytesSource.over(fromHex(file))))
+	for _ in 0 upto 2 'two'
+		match try lines.readLine() 'line'
+			line(text) then print("{text}\n")
+			ended then print("ended\n")
+		end 'line'
+	end 'two'
+	var rest = 0 as Count
+	while true 'rest'
+		match try lines.readLine() 'line'
+			line(_) then rest = try rest + 1 otherwise panic("fewer lines than a Count holds")
+			ended then break 'rest'
+		end 'line'
+	end 'rest'
+	print("{rest} lines more\n")
+end 'firstLines'
+
+function throughAStreamReader(file String) throws StreamError
+	var packed = OverLines.over(StreamReader.over(BytesSource.over(fromHex(file))))
+	let content = try packed.readSome(65536)
+	let after = try packed.readSome(65536)
+	print("through a StreamReader: {summary(content)}, then {after.count()}\n")
+end 'throughAStreamReader'
+
+function main() returns ExitCode
+	let byGzip = "1f8b080800f1536504036e6f7465732e74787400cbc9cc4b553054c84f5328c9485548afca2c5048cbcc4955c84d4c495548aa048b68186a72e580d41911a9ce9848752644aa3325529d1991eacc89546741581d005a6cc41840010000"
+	show("gzip -1", file: byGzip)
+	show("gzip -9", file: "1f8b080800f1536502036e6f7465732e74787400cbc9cc4b553054c84f5328c9485548afca2c5048cbcc4955c84d4c495548aa048b68186a72e580d41911a9ce9848752644aa3325529d1991eacc89546741581d005a6cc41840010000")
+	show("python", file: "1f8b080800f1536500ff707974686f6e2e74787400cb4d4c495548aa5428a82cc9c8cf532f5648afca2c50c8cd4f29cd49d551c8c523cb0500cd38ab4b3b000000")
+	show("go", file: "1f8b08000000000000000ac94855284aac2c56c84f53c8c94ccf285128cfc84cce5048c94c4b4b2d52c8cc5348cecfc92f2d820924e614e783445352d38b5253c1da8a52d38a12f3d233933273324b2af5b846ac91800100d455c9a84c010000")
+	let goFields = "1f8b081c00000000020006004142020068696f707469636b732e747874006f6620636f6c6f757273004acecfc92f2d2a56c84f5328c9c8cc5328c8492c492de6020c006416521517000000"
+	show("go with every field", file: goFields)
+	try firstLines(byGzip) otherwise return 1
+	try throughAStreamReader(goFields) otherwise return 2
+	return 0
+end 'main'
+
+//> gzip -1: 320 bytes of sum 415525978
+//> gzip -9: 320 bytes of sum 415525978
+//> python: 59 bytes of sum 1269512397
+//> go: 332 bytes of sum 2831766996
+//> go with every field: 23 bytes of sum 357701220
+//> line 1 of the gzip file made by gzip(1)
+//> line 2 of the gzip file made by gzip(1)
+//> 6 lines more
+//> through a StreamReader: 23 bytes of sum 357701220, then 0

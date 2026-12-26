@@ -1,0 +1,111 @@
+typealias CostTable = FixedArray with 441 SymbolFrequency
+
+typealias CostSlot = int(0 to 440) implements ElementIndex
+
+// The fewest bits that any complete code with no length past `longest` takes for symbols of Fibonacci's weights, by
+// every choice of how many of the heaviest still to place end at each depth.
+function fewestBits(symbols CodeSymbolCount, longest CodeLengthLimit, weights AlphabetFrequencies) returns SymbolFrequency
+	let impossible = u64.max as SymbolFrequency
+	var deeper = CostTable.create(value: impossible)
+	var depth = longest as Count
+	var here = CostTable.create(value: impossible)
+	while true 'depths'
+		for placed in 0 upto symbols 'placed'
+			var rest = 0 as SymbolFrequency
+			// The weights are least first, so the heaviest are placed from the last on.
+			for at in 0 upto symbols - placed 'rest'
+				rest = rest + weights.get(at as CodeSymbol)
+			end 'rest'
+			for open in 1 to symbols 'open'
+				var best = impossible
+				for taken in 0 to open 'taken'
+					if placed + taken > symbols then break
+					let done = (placed + taken) as Count
+					if done == symbols 'all'
+						if taken == open then best = 0
+						continue
+					end 'all'
+					if depth == longest then continue
+					var below = ((open - taken) * 2) as Count
+					if below == 0 then continue
+					let unplaced = try (symbols - done) as Count otherwise panic("more placed than symbols")
+					if below > unplaced then below = unplaced
+					let after = deeper.get(try (done * 21 + below) as CostSlot otherwise panic("a state past the table"))
+					if after == impossible then continue
+					var left = 0 as SymbolFrequency
+					for at in 0 upto unplaced 'left'
+						left = left + weights.get(at as CodeSymbol)
+					end 'left'
+					if left + after < best then best = left + after
+				end 'taken'
+				here.set(try (placed * 21 + open) as CostSlot otherwise panic("a state past the table"), value: best)
+			end 'open'
+		end 'placed'
+		if depth == 0 then return here.get(1)
+		depth = (depth - 1) as Count
+		deeper = here.clone()
+		here = CostTable.create(value: impossible)
+	end 'depths'
+	panic("fewestBits: the depths end at the root")
+end 'fewestBits'
+
+function fibonacciWeights(symbols CodeSymbolCount) returns AlphabetFrequencies
+	var weights = AlphabetFrequencies.create()
+	var before = 0 as SymbolFrequency
+	var weight = 1 as SymbolFrequency
+	for symbol in 0 upto symbols 'symbols'
+		weights.set(symbol as CodeSymbol, value: weight)
+		let next = before + weight
+		before = weight
+		weight = next
+	end 'symbols'
+	return weights
+end 'fibonacciWeights'
+
+// A code is complete where its codes' shares of the longest length's codes add to all of them.
+function checkCode(codes AlphabetCodes, symbols CodeSymbolCount, longest CodeLengthLimit)
+	var shares = 0 as SymbolFrequency
+	for symbol in 0 upto symbols 'symbols'
+		let length = codeLength(codes.get(symbol as CodeSymbol))
+		if (length as Count) > (longest as Count) then panic("symbol {symbol} has a code of {length} bits")
+		if length > 0 then shares = shares + ((1 as SymbolFrequency) shl ((try ((longest as Count) - (length as Count)) as Count otherwise panic("a code past the longest")) as SymbolFrequency))
+	end 'symbols'
+	if shares != (1 as SymbolFrequency) shl (longest as SymbolFrequency) then panic("the code holds {shares} shares")
+end 'checkCode'
+
+function checkFibonacci(symbols CodeSymbolCount, longest CodeLengthLimit)
+	let weights = fibonacciWeights(symbols)
+	var builder = CodeBuilder.create()
+	var codes = AlphabetCodes.create()
+	builder.build(weights, symbols: symbols, longest: longest, codes: codes)
+	checkCode(codes, symbols: symbols, longest: longest)
+	var bits = 0 as SymbolFrequency
+	for symbol in 0 upto symbols 'symbols'
+		let slot = symbol as CodeSymbol
+		bits = bits + weights.get(slot) * (codeLength(codes.get(slot)) as SymbolFrequency)
+	end 'symbols'
+	let fewest = fewestBits(symbols, longest: longest, weights: weights)
+	if bits != fewest then panic("{symbols} symbols take {bits} bits where {fewest} do")
+end 'checkFibonacci'
+
+test 'codes of Fibonacci frequencies keep the longest length, are complete and take the fewest bits'
+	checkFibonacci(10, longest: 15)
+	checkFibonacci(16, longest: 15)
+	checkFibonacci(17, longest: 15)
+	checkFibonacci(20, longest: 15)
+	checkFibonacci(8, longest: 7)
+	checkFibonacci(9, longest: 7)
+	checkFibonacci(19, longest: 7)
+end 'codes of Fibonacci frequencies keep the longest length, are complete and take the fewest bits'
+
+test 'an alphabet of fewer than two symbols in use has a complete code of two'
+	var builder = CodeBuilder.create()
+	var codes = AlphabetCodes.create()
+	var frequencies = AlphabetFrequencies.create()
+	builder.build(frequencies, symbols: 30, longest: 15, codes: codes)
+	checkCode(codes, symbols: 30, longest: 15)
+	frequencies.set(7, value: 100)
+	builder.build(frequencies, symbols: 30, longest: 15, codes: codes)
+	checkCode(codes, symbols: 30, longest: 15)
+	if codeLength(codes.get(7)) != 1 then panic("the symbol in use has a code of {codeLength(codes.get(7))} bits")
+end 'an alphabet of fewer than two symbols in use has a complete code of two'

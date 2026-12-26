@@ -1,0 +1,118 @@
+// Streams written here: matches at the farthest distance there is, through more content than a reader holds, so that they
+// reach across what it has moved down; and matches shorter and longer than their distance, which copy bytes that they
+// themselves write. Each read gives the content that the matches name, byte by byte.
+// with: deflate_streams
+typealias ShapeBases = Array with DeflateValue
+
+// A match as a stream writes it: its two symbols, the value and width of the bits after each, and what they name.
+type Match
+	let lengthSymbol as DeflateValue
+	let lengthExtra as DeflateValue
+	let lengthWidth as DeflateWidth
+	let distanceSymbol as DeflateValue
+	let distanceExtra as DeflateValue
+	let distanceWidth as DeflateWidth
+
+	static function of(length (DeflateValue, DeflateValue, DeflateWidth), distance (DeflateValue, DeflateValue, DeflateWidth)) returns Match
+		return Match{lengthSymbol: length.0, lengthExtra: length.1, lengthWidth: length.2, distanceSymbol: distance.0, distanceExtra: distance.1, distanceWidth: distance.2}
+	end 'of'
+
+	function writeTo(mutates bits DeflateBits)
+		bits.fixedSymbol(self.lengthSymbol)
+		bits.write(self.lengthExtra, width: self.lengthWidth)
+		bits.fixedDistance(self.distanceSymbol)
+		bits.write(self.distanceExtra, width: self.distanceWidth)
+	end 'writeTo'
+end 'Match'
+
+typealias PatternPlace = int(0 to 32767) implements Count
+
+function patternByte(at PatternPlace) returns Byte
+	return ((at * 7 + at / 251) and 255) as Byte
+end 'patternByte'
+
+/// A stored block of a window of bytes, then matches of the longest length at the distance of the window.
+function windowStream(matches Count) returns ByteArray
+	var bits = DeflateBits.create()
+	bits.block(false, kind: 0)
+	bits.align()
+	bits.write(32768, width: 16)
+	bits.write(32767, width: 16)
+	var stored = ByteArray.create(0)
+	for at in 0 upto 32768 'window'
+		stored.push(patternByte(at as PatternPlace))
+	end 'window'
+	bits.append(stored)
+	bits.block(true, kind: 1)
+	for _ in 0 upto matches 'matches'
+		// Length symbol 285 is 258, and distance symbol 29 is 24577 and 13 bits more.
+		Match.of((285, 0, 0), distance: (29, 8191, 13)).writeTo(bits)
+	end 'matches'
+	bits.fixedSymbol(256)
+	return bits.written()
+end 'windowStream'
+
+function acrossTheWindow(most ReadCapacity) throws StreamError
+	let content = try contentOf(windowStream(600), most: most)
+	var wrong = 0 as Count
+	for (at, byte) in content.enumerated() 'bytes'
+		if byte != patternByte(((at as Count) mod 32768) as PatternPlace) then wrong = try wrong + 1 otherwise panic("no more wrong than bytes")
+	end 'bytes'
+	print("window: {content.count()} bytes, {wrong} wrong\n")
+end 'acrossTheWindow'
+
+/// Nine literals, then matches of several lengths at each of the distances 1 to 9 and 13, `expected` getting the content.
+function overlapStream(mutates expected ByteArray) returns ByteArray
+	var bits = DeflateBits.create()
+	bits.block(true, kind: 1)
+	for letter in "abcdefghi".toByteArray() 'literals'
+		bits.fixedSymbol(letter as DeflateValue)
+		expected.push(letter)
+	end 'literals'
+	// (symbol, extra, width) of the lengths 3, 4, 10, 25, 130 and 258, and of the distances 1 to 9 and 13.
+	let lengthSymbols = [257 as DeflateValue, 258, 264, 270, 280, 285]
+	let lengthExtras = [0 as DeflateValue, 0, 0, 2, 15, 0]
+	let lengthWidths = [0 as DeflateWidth, 0, 0, 2, 4, 0]
+	let lengths = [3 as Count, 4, 10, 25, 130, 258]
+	let distanceSymbols = [0 as DeflateValue, 1, 2, 3, 4, 4, 5, 5, 6, 7]
+	let distanceExtras = [0 as DeflateValue, 0, 0, 0, 0, 1, 0, 1, 0, 0]
+	let distanceWidths = [0 as DeflateWidth, 0, 0, 0, 1, 1, 1, 1, 2, 2]
+	let distances = [1 as Count, 2, 3, 4, 5, 6, 7, 8, 9, 13]
+	for d in 0 upto distances.count() 'distances'
+		for l in 0 upto lengths.count() 'lengths'
+			let length = (try lengthSymbols.get(l) otherwise panic("a symbol"), try lengthExtras.get(l) otherwise panic("its extra"), try lengthWidths.get(l) otherwise panic("its width"))
+			let distance = (try distanceSymbols.get(d) otherwise panic("a symbol"), try distanceExtras.get(d) otherwise panic("its extra"), try distanceWidths.get(d) otherwise panic("its width"))
+			Match.of(length, distance: distance).writeTo(bits)
+			copy(expected, back: distances.get(d), length: lengths.get(l))
+		end 'lengths'
+	end 'distances'
+	bits.fixedSymbol(256)
+	return bits.written()
+end 'overlapStream'
+
+function copy(mutates content ByteArray, back Count, length Count)
+	for _ in 0 upto length 'copied'
+		let from = try content.count() - back otherwise panic("a distance inside the content")
+		content.push(try content.get(from) otherwise panic("inside the content"))
+	end 'copied'
+end 'copy'
+
+function overlapping(most ReadCapacity) throws StreamError
+	var expected = ByteArray.create(0)
+	let stream = overlapStream(expected)
+	let content = try contentOf(stream, most: most)
+	print("overlaps: {content.count()} of {expected.count()} bytes, equal {content.equals(expected)}\n")
+end 'overlapping'
+
+function main() returns ExitCode
+	try acrossTheWindow(1000000) otherwise return 1
+	try acrossTheWindow(1000) otherwise return 2
+	try overlapping(1000000) otherwise return 3
+	try overlapping(1) otherwise return 4
+	return 0
+end 'main'
+
+//> window: 187568 bytes, 0 wrong
+//> window: 187568 bytes, 0 wrong
+//> overlaps: 4309 of 4309 bytes, equal true
+//> overlaps: 4309 of 4309 bytes, equal true
