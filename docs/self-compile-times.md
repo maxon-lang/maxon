@@ -1712,6 +1712,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 00:20:55 | 92248708 | A foreign library's value that is lent is never replaced whole, and a C function may be lent a part of it | 460069 | 8744 | 7542 | 7415 | 21843236 | 1717.2 | 1805.3 | eric-pc x64-windows | Lint +61.8% since f6d02133 | 4535 | 106440 | 0.5 | 1.7 | 1.6 | 31929 | — | 217639692507 (index 93.929252, 5a61cfe0) |
 | 2026-12-26 00:28:14 | 65a148e5 | C calls the functions that a program gives it, for one call or kept, on x64-windows | 461205 | 8740 | 7536 | 7359 | 21916644 | 1696.0 | 1787.6 | eric-pc x64-windows | unsettled, Lint +63.8% since f6d02133 | 4602 | 106521 | 1.1 | 0.8 | 0.9 | 32398 | — | 218160646618 (index 93.952254, per 1000 lines) |
 | 2026-12-26 00:38:15 | 49baf5f1 | C calls the functions that a program gives it on x64-linux too, for one call or kept | 460979 | 8842 | 7883 | 7411 | 21937444 | 1700.9 | 1790.9 | eric-pc x64-windows | Lint +65.0% since f6d02133 | 4489 | 106528 | 3.3 | 2.3 | 0.6 | 32635 | — | 218269947055 (index 94.035599, per 1000 lines) |
+| 2026-12-26 00:43:14 | 1e2d86d4 | A library's code runs on the worker thread's stack, not on the green thread's that calls it | 461070 | 8757 | 7620 | 7348 | 21916580 | 1721.4 | 1813.9 | eric-pc x64-windows | Lint +63.1% since f6d02133 | 4491 | 106598 | 0.7 | 1.3 | 0.9 | 32255 | — | 217854598304 (index 93.859033, 49baf5f1) |
 
 ## Accepted rises
 
@@ -2583,6 +2584,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 00:20:55 | 92248708 | eric-pc x64-windows | 6 | 49605982 | 10747.7 | 14078 | 1118.0 | 1.998 | 2.22 | 1.87 | — | 32902438 | 2.000 |
 | 2026-12-26 00:28:14 | 65a148e5 | eric-pc x64-windows | 6 | 49616127 | 10749.0 | 14859 | 1116.9 | 1.998 | 2.94 | 1.96 | — | 32903072 | 2.000 |
 | 2026-12-26 00:38:15 | 49baf5f1 | eric-pc x64-windows | 6 | 49623002 | 10749.8 | 14203 | 1117.9 | 1.998 | 2.03 | 1.83 | — | 32905204 | 2.000 |
+| 2026-12-26 00:43:14 | 1e2d86d4 | eric-pc x64-windows | 6 | 49616926 | 10751.9 | 14015 | 1119.8 | 1.998 | 2.24 | 1.83 | — | 32905224 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
