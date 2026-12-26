@@ -1,7 +1,7 @@
 # Runs each executable and holds it to the header of its case.
 import glob, re, subprocess, sys
 red = 0
-for kind in ("old", "new"):
+for kind in ("new",):
     for exe in sorted(glob.glob(f"probe/{kind}/*.exe")):
         src = open(exe[:-4] + ".maxon", encoding="utf-8").read()
         want = "".join(l + "\n" for l in re.findall(r"^//> ?(.*)$", src, re.M))

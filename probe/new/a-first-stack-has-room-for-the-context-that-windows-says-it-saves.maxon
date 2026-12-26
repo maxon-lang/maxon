@@ -1,6 +1,7 @@
 // Windows writes the registers of a thread that faults onto its stack, and how many it saves goes by the processor. A program asks once how long
 // that is and starts its green threads on a stack with that much room under its limit, and as much above it on every host: 8 KiB for the
-// lengths that Windows gives with AVX2 and AVX-512, and 16 KiB with the tile registers of AMX.
+// lengths that Windows gives with AVX2 and AVX-512, and 16 KiB with the tile registers of AMX. Stacks that start larger for another
+// reason have the same room.
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 //> the system says a length: true, and a first stack is doubled for it: true
 //> 0 bytes: 8192, 4608 for a dispatch, 2656 above the limit
@@ -10,22 +11,28 @@
 //> 3585 bytes: 16384, 12800 for a dispatch, 2656 above the limit
 //> 11567 bytes: 16384, 12800 for a dispatch, 2656 above the limit
 //> 11777 bytes: 32768, 29184 for a dispatch, 2656 above the limit
+//> starting four times as large: 32768, 4608 for a dispatch, 27232 above the limit
 
 function main() returns ExitCode
 	// A program that waits has the scheduler, so main runs on a green thread.
 	sleepMs(0)
 	let says = savedContextBytes()
-	let own = stackDoublings()
+	let own = hostStackDoublings()
 	print("the system says a length: {says > 1232}, and a first stack is doubled for it: {own == stackDoublingsFor(says)}\n")
 	for bytes in [0 as Count, 1663, 3263, 3584, 3585, 11567, 11777] 'lengths'
-		__Raw.storeWord(__Raw.stackDoublingsAddress(), offset: 0, value: stackDoublingsFor(bytes))
-		// No green thread starts between the two stores.
-		let span = stackSpan(pageBytes * pageBytes, class: firstStackClass())
-		let first = spanBytes(span)
-		let above = __Raw.wrappingSub(spanEnd(span), right: stackLimit(span))
-		let room = dispatchRoom()
-		__Raw.storeWord(__Raw.stackDoublingsAddress(), offset: 0, value: own)
-		print("{bytes} bytes: {first}, {room} for a dispatch, {above} above the limit\n")
+		__Raw.storeWord(__Raw.hostStackDoublingsAddress(), offset: 0, value: stackDoublingsFor(bytes))
+		print("{bytes} bytes: {testFirstStack()}\n")
 	end 'lengths'
+	__Raw.storeWord(__Raw.hostStackDoublingsAddress(), offset: 0, value: 0)
+	__Raw.storeWord(__Raw.stackDoublingsAddress(), offset: 0, value: 2)
+	print("starting four times as large: {testFirstStack()}\n")
+	__Raw.storeWord(__Raw.stackDoublingsAddress(), offset: 0, value: 0)
+	__Raw.storeWord(__Raw.hostStackDoublingsAddress(), offset: 0, value: own)
 	return 0
 end 'main'
+
+// testFirstStack is what a first stack would be, by the two words that say so.
+function testFirstStack() returns String
+	let span = stackSpan(pageBytes * pageBytes, class: firstStackClass())
+	return "{spanBytes(span)}, {dispatchRoom()} for a dispatch, {__Raw.wrappingSub(spanEnd(span), right: stackLimit(span))} above the limit"
+end 'testFirstStack'
