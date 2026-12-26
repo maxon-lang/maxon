@@ -752,6 +752,9 @@ release's version as its heading when the release is cut.
   such as `.5`, `5.`, `1.e5`, `1.0e`, `_1.0`, `1._0` and `1.0e1_0`: `fromString` throws `ParseError.invalidFormat` and
   `bitsFromText` answers `malformed`, where 0.7.0 read each of them as a number.
   Fix: write a digit on each side of the point and after the `e`, with no `_` in the exponent: `0.5`, `5.0`, `1.0e10`.
+- `URL.parse` and `URL.resolve` throw `URLError.invalidEncoding` for a control byte, below 0x20 or 0x7F, in the text left
+  once the whitespace at its ends is trimmed, where a user name, a fragment, a path or a query could hold a line break.
+  Fix: percent-encode the byte, as `%0A` for a line feed.
 
 #### Streams
 

@@ -7325,7 +7325,7 @@ The head of a response, for a program that serves HTTP over a transport of its o
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `URL.parse(input String)` | `URL` | `URLError` | Parse an absolute URL or a relative reference. |
+| `URL.parse(input String)` | `URL` | `URLError` | Parse an absolute URL or a relative reference, with the whitespace at its ends left out. A control byte (below 0x20, or 0x7F) anywhere else is `invalidEncoding`, so no URL's text holds a line break. |
 | `URL.resolve(base URL, reference String)` | `URL` | `URLError` | Resolve `reference` against `base` (RFC 3986 section 5). The URL is the one its `toString()` parses to: a path that starts with two slashes and has no authority before it, which the text would name, is given `/.` before it (`/.//a`). |
 | `scheme` | `String` | — | A field: `""` for a relative reference. |
 | `path` | `String` | — | A field: always present, possibly empty. |
@@ -7359,7 +7359,7 @@ end 'URLError'
 | `invalidScheme` | The scheme does not start with a letter or has invalid characters |
 | `invalidHost` | A host outside RFC 3986's grammar: a character a host cannot hold (a space, say), an empty host before `:port`, an IP literal that is unclosed or an invalid IPv6 or IPvFuture address, or text between `]` and the port |
 | `invalidPort` | A port holding a non-digit, or above 65535 |
-| `invalidEncoding` | Malformed percent-encoding, such as `%GG` |
+| `invalidEncoding` | Malformed percent-encoding, such as `%GG`, or a control byte |
 | `relativeWithoutBase` | `resolve` was given a schemeless base |
 | `fieldNotPresent` | An accessor was called for a component the URL lacks |
 | `invalidPath` | A path that must open with `/` and opens with something else. No call throws it |

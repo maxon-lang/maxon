@@ -64,6 +64,7 @@ enum URLError implements Error
   emptyInput
   relativeWithoutBase
   fieldNotPresent
+  invalidPath
 end 'URLError'
 ```
 
@@ -655,6 +656,52 @@ end 'main'
 ```
 ```stdout
 invalidEncoding
+```
+
+<!-- test: url.a-control-byte-is-refused-anywhere -->
+A control byte is `invalidEncoding` in every part of a URL, and in a reference that is resolved; the whitespace at the
+ends of a text is left out as ever.
+```maxon
+function verdict(spelled String) returns String
+	let url = try URL.parse(spelled) otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return "[{url}]"
+end 'verdict'
+
+function main() returns ExitCode
+	for spelled in ["ht\ntp://h/", "http://a\r\nb@h/", "http://h\0/", "http://h/a\nb", "http://h/?q=\tz", "http://h/#a\rb", "http://h/#\u007f", "x:a\u0001", " http://h/\r\n", "\thttp://h/?q#f\n"] 'texts'
+		print("{verdict(spelled)}\n")
+	end 'texts'
+	let base = try URL.parse("http://h/a") otherwise return 1
+	for reference in ["b\nc", "#\r\nX: y", "//u\n@h/", "b\n"] 'references'
+		let resolved = try URL.resolve(base, reference: reference) otherwise (e) 'refused'
+			print("{e.name}\n")
+			continue 'references'
+		end 'refused'
+		print("[{resolved}]\n")
+	end 'references'
+	return 0
+end 'main'
+```
+```stdout
+invalidEncoding
+invalidEncoding
+invalidEncoding
+invalidEncoding
+invalidEncoding
+invalidEncoding
+invalidEncoding
+invalidEncoding
+[http://h/]
+[http://h/?q#f]
+invalidEncoding
+invalidEncoding
+invalidEncoding
+[http://h/b]
+```
+```exitcode
+0
 ```
 
 <!-- test: url.parse-err-colon-start -->

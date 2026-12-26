@@ -38,9 +38,13 @@ export function urlPartsOf(input String) returns UrlParts throws UrlSyntaxError
 	let trimmed = generalcategory.trimmedOfWhitespaceAndNewlines(input)
 	// 2. Empty check
 	if trimmed.isEmpty() then throw UrlSyntaxError.emptyInput
-	// 3. Validate percent-encoding
-	try urlValidatePercentEncoding(trimmed)
+	// 3. Refuse a control byte, which a URL's text would carry into a line of whatever writes it
 	let len = trimmed.byteLength()
+	for at in 0 upto len 'eachByte'
+		if urlByteIsControl(trimmed.byteAtOrPanic(at)) then throw UrlSyntaxError.invalidEncoding
+	end 'eachByte'
+	// 4. Validate percent-encoding
+	try urlValidatePercentEncoding(trimmed)
 	var pos = 0 as BytePos
 	// Result fields
 	var scheme = ""
@@ -48,7 +52,7 @@ export function urlPartsOf(input String) returns UrlParts throws UrlSyntaxError
 	var userinfo = UrlOptionalPart.none
 	var host = UrlOptionalPart.none
 	var port = UrlOptionalPort.none
-	// 4. Extract scheme
+	// 5. Extract scheme
 	// For the slices alone; the scans read `trimmed` directly. Asked once per parse rather than once
 	// per cut, because asking a string for its bytes allocates and copies.
 	let urlBytes = trimmed.addressableBytes()
@@ -74,7 +78,7 @@ export function urlPartsOf(input String) returns UrlParts throws UrlSyntaxError
 		scheme = rawScheme.toLower()
 		pos = try colonPos + 1 otherwise panic("out of range")
 	end 'hasScheme'
-	// 5. Check for authority ("//")
+	// 6. Check for authority ("//")
 	if (try pos + 1 otherwise panic("out of range")) < len 'checkAuth'
 		if trimmed.byteAtOrPanic(pos as Count) == UrlSlashByte 'slash1'
 			if trimmed.byteAtOrPanic(try pos + 1 otherwise panic("out of range")) == UrlSlashByte 'slash2'
@@ -101,16 +105,16 @@ export function urlPartsOf(input String) returns UrlParts throws UrlSyntaxError
 			end 'slash2'
 		end 'slash1'
 	end 'checkAuth'
-	// 6. Parse path: collect until '?', '#', or end
+	// 7. Parse path: collect until '?', '#', or end
 	let pathStart = pos
 	pos = urlFirstOfBytes(trimmed, from: pos, until: len as BytePos, bytes: PathEndBytes)
 	if pos > pathStart 'hasPath'
 		let pathSlice = try urlBytes.slice(pathStart, pos) otherwise panic("URL.parse: path slice — pathStart and pos within len")
 		path = String.init(pathSlice)
 	end 'hasPath'
-	// 7. Parse query
+	// 8. Parse query
 	let query = urlMarkedPart(trimmed, bytes: urlBytes, at: pos, len: len as BytePos, mark: QueryMarkByte, ends: QueryEndBytes)
-	// 8. Parse fragment
+	// 9. Parse fragment
 	let fragment = urlMarkedPart(trimmed, bytes: urlBytes, at: pos, len: len as BytePos, mark: FragmentMarkByte, ends: FragmentEndBytes)
 	return UrlParts.make(scheme, path: path, userinfo: userinfo, host: host, port: port, query: query, fragment: fragment)
 end 'urlPartsOf'
@@ -163,6 +167,10 @@ let FutureVersionSeparator = "."
 
 let NoExtraBytes = ""
 
+let FirstPrintableByte = 32 as Byte
+
+let DeleteByte = 127 as Byte
+
 let FutureExtraBytes = ":"
 
 let UnreservedMarkBytes = "-._~"
@@ -195,6 +203,11 @@ export type URLHostAuthority
 		return URLHostAuthority{host: host, port: port}
 	end 'create'
 end 'URLHostAuthority'
+
+/// Whether a byte is an ASCII control byte.
+export function urlByteIsControl(b Byte) returns bool
+	return b < FirstPrintableByte or b == DeleteByte
+end 'urlByteIsControl'
 
 export function urlHostAuthorityOf(authority String) returns URLHostAuthority throws UrlSyntaxError
 	if authority.isEmpty() then throw UrlSyntaxError.invalidHost
