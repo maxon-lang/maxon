@@ -76,7 +76,7 @@ def records(content):
         key, equals, value = content[m.end():end - 1].partition(b"=")
         if not key or not equals:
             raise TarError("BadExtendedHeader")
-        if key.startswith(b"GNU.sparse."):
+        if key.startswith(b"GNU.sparse.") or key.startswith(b"GNU.volume.") and key != b"GNU.volume.label":
             raise TarError("Unsupported")
         if key in (b"size", b"uid", b"gid"):
             if not re.fullmatch(rb"[0-9]+" if key == b"size" else rb"-?[0-9]+", value):
@@ -132,7 +132,7 @@ def read(archive):
         if stated is None or stated not in checksum(h).values():
             raise TarError("BadChecksum")
         flag = h[156:157]
-        if flag in b"SMDNX" and flag:
+        if flag in b"SMDNXAE" and flag:
             raise TarError("Unsupported")
         if flag == b"V":
             if pending:
@@ -206,7 +206,7 @@ def write(entries):
         devices = [e["dev_major"], e["dev_minor"]]
         is_link, is_device = kind in ("HardLink", "Symlink"), kind in ("CharDevice", "BlockDevice")
         mtime = canonical(e["mtime"])
-        if (not name or any(b"\0" in t for t in texts) or kind == "File" and name.endswith(b"/")
+        if (not name or any(b"\0" in t for t in texts) or kind != "Directory" and name.endswith(b"/")
                 or is_link != (link is not None) or link == b"" or (kind == "File") != (content is not None)
                 or any(is_device != (d is not None) for d in devices) or is_device and not all(0 <= d < 2**56 for d in devices)
                 or not 0 <= e["mode"] < 4096 or not all(LOW <= e[k] <= HIGH for k in ("uid", "gid")) or mtime is None):

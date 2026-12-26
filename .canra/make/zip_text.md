@@ -33,7 +33,9 @@ This spec defines the ZIP archive format of PKWARE's APPNOTE as pure functions o
 Section numbers in this spec, such as "4.3.7", are those of APPNOTE 6.3.4 and 6.3.9, which agree on every rule used here.
 
 **One reading only.** A ZIP archive states most facts twice: in the central directory and in front of each file. Many readers look at one of the two places and ignore the other, so one file can show two programs different contents.
-This spec reads both places and refuses an archive in which they disagree. For the same reason it refuses gaps in the directory, overlapping entries and a second end record.
+This spec reads both places and refuses an archive in which they disagree on the name, also the one in a usable Unicode Path field, on the method, the flags that change how an entry is read, the CRC-32 or the sizes.
+Nothing else in front of a file is compared: the version needed, the time and the other extra fields may differ, and a ZIP64 item there is read only for a size field that is all ones.
+For the same reason as above it refuses gaps in the directory, overlapping entries and a second end record.
 
 **Take only the parts you need.** `crc32`, `dos_time` and `check_names` stand alone. `read` needs `crc32` and a DEFLATE decoder (RFC 1951). `round_trip` needs `read` and a writer.
 
@@ -46,7 +48,7 @@ The inside of a DEFLATE stream is RFC 1951's matter.
 
 ## Types
 
-`Bytes` fields are written in test vectors as lower-case hex, two digits for each byte, in a field with `_hex` added to its name. An absent value is `null`; a field is never left out. Every `Int` is not negative, except `unix_mtime`.
+`Bytes` fields are written in test vectors as lower-case hex, two digits for each byte, in a field with `_hex` added to its name. An absent value is `null`; a field is never left out, except `link_target_hex` of a NameEntry. Every `Int` is not negative, except `unix_mtime`.
 
 ### ZipArchive
 
@@ -284,7 +286,7 @@ Without a locator, every field of the end record counts as it stands, also when 
 
 **Step 3: place the directory.**
 
-1. If the two entry counts differ: `BadStructure`.
+1. If the two entry counts, as step 2 leaves them, differ: `BadStructure`.
 2. The directory starts at `C = D - size`. If `C` is negative or less than the stated offset: `BadStructure`.
 3. `prefix = C - offset`. This is the number of bytes in front of the archive that its offsets do not count. It is added to the offset of every local header.
 4. With ZIP64 records: if `r + prefix` is not `z`: `BadStructure`.
@@ -315,11 +317,12 @@ After the last entry, the directory must end exactly at `D`, or one digital sign
 3. If the name or the extra field runs past the end of `archive`: `Truncated`.
 4. If the flag bits 0, 3, 5, 6 or 11, the method, or the bytes of the name differ from the directory: `HeaderMismatch`.
 5. If one of the two sizes is all ones, the local extra field must be a well-formed list with exactly one item 0x0001 of at least 16 bytes, else `BadStructure`. The item holds the uncompressed and then the compressed size (4.5.3). A size that is all ones is replaced by its value there.
-6. Compare the CRC-32 and the two sizes with the directory. With flag bit 3 set, a 0 in the local header states nothing and agrees with everything. Any other difference: `HeaderMismatch`.
-7. The data starts after the extra field and has the compressed size of the directory. If it runs past the end of `archive`: `Truncated`.
-8. With flag bit 3 set, a data descriptor follows the data. Try the forms 1, 2, 3 and 4 of the table in that order. The first form that fits into `archive` and holds exactly the CRC-32 and the sizes of the directory (and the signature, in forms 1 and 2) is the descriptor. If there is none: `HeaderMismatch`.
+6. Compare the CRC-32 and the two sizes with the directory. With flag bit 3 set, a value that is 0, for a size after the replacement of check 5, states nothing and agrees with everything. Any other difference: `HeaderMismatch`.
+7. Take each item 0x7075 of the local extra field that is usable by the conditions of step 4.8. In a malformed list, take the items before the one that runs past the end. Its name must equal `unicode_path` of the directory entry, or, where that is null, the name of the entry. Otherwise: `HeaderMismatch`. An item that is not usable, or that runs past the end, counts as absent.
+8. The data starts after the extra field and has the compressed size of the directory. If it runs past the end of `archive`: `Truncated`.
+9. With flag bit 3 set, a data descriptor follows the data. Try the forms 1, 2, 3 and 4 of the table in that order. The first form that fits into `archive` and holds exactly the CRC-32 and the sizes of the directory (and the signature, in forms 1 and 2) is the descriptor. If there is none: `HeaderMismatch`.
 
-Nothing else in the local header is compared: the version needed, the time, the date and the extra field may differ. The local extra field is looked at only in check 5.
+Nothing else in the local header is compared: the version needed, the time, the date and the other extra fields may differ. The local extra field is looked at only in checks 5 and 7.
 
 **Step 6: check the overlaps.** The extent of an entry runs from its local header to the end of its data, or of its data descriptor if it has one. If two extents share a byte, or an extent reaches past `C`: `Overlap`. Bytes that belong to no extent are allowed.
 
@@ -399,18 +402,18 @@ round_trip(entries: [NewEntry], comment: Bytes) -> ZipArchive | NewEntryError
 3. The name begins with `/`, or with an ASCII letter and `:`, or holds a backslash (0x5C). The format forbids these (4.4.17.1).
 4. `utf8` is true, and the name or the comment of the entry is not valid UTF-8.
 5. `extra` holds an item 0x0001, which only the writer can fill in, or two items with the ID 0x5455 or two with the ID 0x7075.
-6. The name, the comment of the entry, the archive comment, or `extra` as bytes (4 bytes more than its data for each item) is longer than 65,535 bytes.
+6. The name, the comment of the entry, the archive comment, or `extra` as bytes (4 bytes more than its data for each item, and with the item 0x0001 that the writer may have to add) is longer than 65,535 bytes.
 7. A number does not fit its field: 16 bits for `dos_date`, `dos_time`, `made_by` and an `id`, 32 bits for `external_attributes`.
 8. The finished archive holds more than one candidate for the end record (step 1 of `read`), as an archive comment can cause.
 
 **What the writer does.**
 
 1. It writes for each entry a local header and the data, and then the directory in the order of `entries` and the end record.
-2. It gives the local header the same flags, method and name as the directory entry. It writes the CRC-32 and the sizes in both, or sets flag bit 3 in both, writes zeros in the local header and adds a data descriptor of form 1 (form 2 when a size needs 8 bytes).
+2. It gives the local header the same flags, method and name as the directory entry. It writes the CRC-32 and the sizes in both, or sets flag bit 3 in both, writes zeros in the local header (also when a size needs 8 bytes) and adds a data descriptor of form 1 (form 2 when a size needs 8 bytes).
 3. It sets flag bit 11 exactly when `utf8` is true. It writes `extra` into the directory entry unchanged.
 4. For method 8 it may choose any valid DEFLATE stream for the content. For empty content it may also write no data at all.
 5. It sets "version needed" to 20 or more for method 8 and for directories, and to 45 or more where it uses ZIP64 (4.4.3.2).
-6. It uses ZIP64 where a value does not fit, and where a value would be all ones in its ordinary field: it then sets the field to all ones and writes the value in the ZIP64 record (4.4.1.4, 4.5.3). A local header gets both sizes in its ZIP64 item.
+6. It uses ZIP64 where a value does not fit, and where a value would be all ones in its ordinary field: it then sets the field to all ones and writes the value in the ZIP64 record (4.4.1.4, 4.5.3). A local header that states the sizes (without flag bit 3) then gets both in its ZIP64 item.
 7. It also writes the ZIP64 end record and the locator when the 20 bytes in front of the end record would otherwise begin with the locator's signature. The comment of the last entry can cause that, and `read` would take it for a locator.
 
 The result then has every field as given, with `extra` unchanged as long as no ZIP64 item is needed.
@@ -454,7 +457,7 @@ The result then has every field as given, with `extra` unchanged as long as no Z
 
 **MUST:**
 
-1. MUST return each entry in the order given, with the given fields unchanged.
+1. MUST return each entry in the order given, with the given fields unchanged, except that `extra` also holds the item 0x0001 where the writer had to add one.
 2. MUST return `InvalidEntry` for each case that the function lists, and MUST NOT write a changed entry instead.
 3. MUST write archives that `read` accepts.
 4. MUST write exactly one end record.
@@ -473,7 +476,7 @@ The result then has every field as given, with `extra` unchanged as long as no Z
 - **A 64-bit descriptor of an empty file** also holds the 32-bit form in its first bytes. The shorter form is found first, and the rest is a gap (`read-descriptor-empty-file`).
 - **A descriptor counts for the overlap.** In `read-err-overlap-descriptor` the first 12 bytes of the directory are also the entry's descriptor.
 - **Values near 2^64.** `offset + prefix` and the end of the data must not wrap around (`read-err-offset-overflow`, `read-err-size-overflow`).
-- **A stated size of 4 GiB in a file of 120 bytes** must not lead to an allocation of that size (`read-err-deflate-size-huge`).
+- **A stated size of 0xFFFFFFFE, almost 4 GiB, in a file of 115 bytes** must not lead to an allocation of that size (`read-err-deflate-size-huge`).
 - **A CRC-32 of 0** can be right (`read-crc-zero`) and can be wrong (`read-err-crc-stated-zero`).
 - **Dates of 0** are returned as numbers by `read` (`read-dates`). `dos_time` calls them `InvalidTime` (`dos-time-err-zero`), because the month is 0.
 - **Seconds** are even in this format. The stored values 30 and 31 would be 60 and 62, and are `InvalidTime` (`dos-time-err-second`).
@@ -491,9 +494,9 @@ The rule on more than one end record is shown only by a comment, because what an
 - **The CRC-32 in code** is normally done with a table of 256 values, or with processor instructions. Only the result counts.
 - **DEFLATE decoders** often read ahead. To find bytes left over, ask the decoder how many input bytes it used.
 - **Method 8 and `utf8` when writing.** Set `utf8` whenever the name is UTF-8 with bytes above 0x7F. Without the flag, readers take the name for code page 437 (Appendix D) or for the encoding of their system.
-- **Two names.** When `unicode_path` is not null, a program may use it instead of `name`. It then has to give `check_names` the name it uses: a safe `name` says nothing about `unicode_path`.
+- **Two names.** When `unicode_path` is not null, a program may use it instead of `name`. It then has to give `check_names` the name it uses: a safe `name` says nothing about `unicode_path`. A usable Unicode Path in a local header names the same bytes (step 5, check 7).
 - **What the time means.** Use `unix_mtime` when it is there; it is UTC. `dos_date` and `dos_time` have no zone and a step of 2 seconds.
-- **File modes.** When the upper byte of `made_by` is 3, the upper 16 bits of `external_attributes` are the Unix mode. Otherwise do not read them as a mode.
+- **File modes.** When the upper byte of `made_by` is 3, the upper 16 bits of `external_attributes` are the Unix mode. Take only the permission bits from it, without set-user-ID and set-group-ID. Whether an entry is a link or a directory is `kind` alone. Otherwise do not read these bits as a mode.
 {{names:notes}}
 - **Choices where the sources are silent or disagree:**
   - After the end record and its comment, only zero bytes may follow. libarchive pads its output with zeros when it writes to a pipe, so they are accepted. Any other byte is `NoEndRecord`: otherwise the end record of an inner archive, or bytes in a comment, could count as the end record too. The readers that were tried accept any bytes there. Vectors: `read-padding`, `read-padding-empty`, `read-err-trailing-byte`, `read-err-end-cut`, `read-comment-near-end-record`.
@@ -510,11 +513,13 @@ The rule on more than one end record is shown only by a comment, because what an
   - Two items with the ID 0x0001, 0x5455 or 0x7075 in one extra field are `BadStructure`: of two paths, Python and Info-ZIP take the last and 7-Zip the first, and of two ZIP64 items Go takes the last and others the first. Repeated items of other IDs are returned as they are. Vectors: `read-err-zip64-entry-repeated`, `read-err-extra-repeated`, `read-err-extra-repeated-time`, `read-extra-order`.
   - Up to 3 bytes after the last extra item are ignored, because alignment tools pad so. An item that runs past the end is `BadStructure`; Go and 7-Zip ignore it. Vectors: `read-extra-padding`, `read-err-extra-overrun`.
   - A local ZIP64 item must hold both sizes, as 4.5.3 says, also when only one is needed. Vectors: `read-zip64-entry-size`, `read-err-zip64-local-short`.
-  - The local extra field is not judged unless its ZIP64 sizes are needed, since nothing of it is returned. Vectors: `read-local-differs`, `read-local-extra-broken`, `read-err-zip64-local-no-field`.
+  - Of the local extra field only two things are judged: the ZIP64 sizes where they are needed, and a Unicode Path, because nothing else in it changes what the entry is. Vectors: `read-local-differs`, `read-local-extra-broken`, `read-err-zip64-local-no-field`, `read-zip64-local-plain-differs`.
+  - A usable Unicode Path in a local header must name what the directory names, because a program that reads local headers takes its name from there. Vectors: `read-unicode-path-local`, `read-unicode-path-local-only`, `read-err-unicode-path-local`, `read-err-unicode-path-local-only`.
+  - A Unicode Path in a local header that is stale or cannot be used is ignored, as 4.6.9 says. In a malformed local list the items before the broken one count, because a program can read them first. Vectors: `read-unicode-path-local-ignored`, `read-unicode-path-local-broken`, `read-err-unicode-path-local-before-broken`.
   - The local header must agree with the directory in the name, the method, the CRC-32 and the sizes. The format does not say what to do otherwise. Python compares only the name; Go and Java compare nothing. Vectors: `read-err-local-name`, `read-err-local-method`, `read-err-local-crc`, `read-err-local-csize`, `read-err-local-usize`, `read-err-local-zeros`.
   - Of the flags, the bits 0, 3, 5, 6 and 11 must agree, because they change how the entry is read. The others are hints for the decoder or have no meaning for methods 0 and 8. Vectors: `read-err-local-encrypted`, `read-err-central-encrypted`, `read-err-local-bit-3`, `read-err-central-bit-3`, `read-err-local-bit-5`, `read-err-local-bit-6`, `read-err-local-bit-11`, `read-flag-hints`.
   - With bit 3, 4.4.4 wants zeros in the local header. Values that are right are accepted, because writers leave them there; wrong ones are `HeaderMismatch`. Vectors: `read-descriptor-stated`, `read-err-descriptor-local-crc`, `read-err-descriptor-local-size`.
-  - All four forms of the data descriptor are accepted for every entry, because writers do not follow 4.3.9.2 on the size of the fields. The shorter form is tried first, so an entry never claims bytes it may not own. Vectors: `read-descriptor-sig64`, `read-descriptor-raw64`, `read-descriptor-empty-file`.
+  - All four forms of the data descriptor are accepted for every entry, because writers do not follow 4.3.9.2 on the size of the fields. The forms with the signature are tried first, and of each pair the shorter one first, so an entry does not claim bytes it may not own. Forms of both pairs can fit only when the CRC-32 is 0x08074b50, the number of the signature. Vectors: `read-descriptor-sig64`, `read-descriptor-raw64`, `read-descriptor-empty-file`.
   - A missing or different data descriptor is `HeaderMismatch`. Most readers that use the directory do not look at it. Vectors: `read-err-descriptor-missing`, `read-err-descriptor-crc`, `read-err-descriptor-csize`, `read-err-descriptor-usize`.
   - Overlapping entries are `Overlap`. They are the means of small archives that expand without limit. Go, Java and 7-Zip read them. Vectors: `read-err-overlap-same`, `read-err-overlap-inside`, `read-err-overlap-descriptor`.
   - Bytes between the entries are allowed, because 4.3.1 allows deleting entries, and signing tools put data before the directory. Vector: `read-gaps`.
@@ -535,6 +540,9 @@ The rule on more than one end record is shown only by a comment, because what an
   - The structure of the whole archive is checked before any content, so a reader that only lists entries finds the same errors up to that point. Vectors: `read-err-order-structure-first`, `read-err-order-contents`, `read-err-order-overlap-first`, `read-err-order-locals`, `read-err-order-disk`.
   - `dos_time` refuses impossible values instead of carrying over, as Go does. Vectors: `dos-time-err-zero`, `dos-time-err-day-30`, `dos-time-err-leap-2100`.
   - A writer refuses names that 4.4.17.1 forbids, but not other unsafe ones, such as `../x`: those are for `check_names`. Vectors: `round-trip-err-absolute`, `round-trip-err-drive`, `round-trip-err-backslash`, `round-trip-parent-name`.
+  - Refused although a writer may make them. The first is a count or a size kept modulo 2^16 or 2^32 without ZIP64 records: the true value would have to be guessed (`BadStructure`, `Truncated` or `HeaderMismatch`; vector `read-err-count-low`).
+  - The second is bytes after the archive, such as a code signature: the reason is that of the first choice above (`NoEndRecord`; vector `read-err-trailing-byte`). Data in front of an archive is still accepted.
+  - The third is a ZIP64 end record with extensible data behind a prefix that the offsets do not count: the record would have to be searched for (`BadStructure`; vector `read-err-zip64-prefix-extensible`).
 {{names:choices}}
 
 ## References

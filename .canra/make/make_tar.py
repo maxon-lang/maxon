@@ -459,6 +459,64 @@ refuse("device-of-file", a, ["kinds"], dev_major=1, dev_minor=3)
 refuse("no-device", device, ["kinds"], dev_minor=None)
 refuse("device-overflow", device, ["numbers", "limit"], dev_major=2**56)
 
+# Added after a review. They stand at the end of their lists, so that the ids above do not move.
+
+# Continued volumes of the pax format, and the Solaris types.
+bad("volume-continued", g((b"GNU.volume.filename", b"big"), (b"GNU.volume.size", b"11056"), (b"GNU.volume.offset", b"9184"))
+    + member(b"src/GNUFileParts/big.2", b"tail") + END, "Unsupported", ["unsupported", "volume", "pax", "global"])
+bad("volume-size", g((b"GNU.volume.size", b"11056")) + A + END, "Unsupported", ["unsupported", "volume", "pax", "global"])
+bad("type-a", member(b"n", b"0000000\0user::rw-\0", typeflag=b"A") + A + END, "Unsupported", ["unsupported", "solaris"])
+bad("type-e", member(b"n", b"attributes", typeflag=b"E") + A + END, "Unsupported", ["unsupported", "solaris"])
+
+# A field that is ignored for its value, and the fields that no record replaces.
+NEGATIVE = base256(-1, 12)
+bad("symlink-negative-field-size", header(b"s", b"2", NEGATIVE, linkname=b"t") + END, "BadNumber", ["numbers", "size", "kinds"])
+read("symlink-size-record-over-bad-field", x((b"size", b"0")) + header(b"s", b"2", b"x" * 12, linkname=b"t") + B + END,
+     [entry(b"s", kind="Symlink", link=b"t"), b], ["pax", "size", "numbers"])
+bad("mode-record-ignored", x((b"mode", b"7"), (b"devmajor", b"9")) + member(b"n", mode=b"000064x\0") + END, "BadNumber", ["pax", "numbers", "unknown-key"])
+
+# Records, extensions and labels.
+bad("dup-k", long_name(b"one\0", b"K") + long_name(b"two\0", b"K") + member(b"s", typeflag=b"2", linkname=b"t") + END,
+    "BadExtendedHeader", ["gnu", "order"])
+bad("k-global-linkpath", g((b"linkpath", b"p")) + long_name(b"far\0", b"K") + member(b"s", typeflag=b"2", linkname=b"t") + END,
+    "BadExtendedHeader", ["gnu", "pax", "global"])
+bad("empty-x-then-end", pax(b"") + END, "BadExtendedHeader", ["pax", "end", "edge"])
+bad("length-0", pax(b"0 path=abc\n") + A + END, "BadExtendedHeader", ["pax", "record", "limit"])
+bad("length-only-digits", pax(b"12") + A + END, "BadExtendedHeader", ["pax", "record"])
+bad("mtime-low", x((b"mtime", b"-9223372036854775809")) + A + END, "BadExtendedHeader", ["pax", "value", "time", "limit"])
+bad("mtime-two-points", x((b"mtime", b"1.2.3")) + A + END, "BadExtendedHeader", ["pax", "value", "time"])
+bad("mtime-letter", x((b"mtime", b"1.5x")) + A + END, "BadExtendedHeader", ["pax", "value", "time"])
+bad("global-bad-value", g((b"size", b"x")) + A + END, "BadExtendedHeader", ["pax", "value", "global"])
+bad("global-sparse", g((b"GNU.sparse.major", b"1")) + A + END, "Unsupported", ["unsupported", "sparse", "pax", "global"])
+read("old-format-pax-uname", x((b"uname", b"U"), (b"gname", b"G")) + member(b"n", **V7) + END, [entry(b"n", uname=b"U", gname=b"G")], ["pax", "old-format"])
+read("label-keeps-global", g((b"uname", b"G")) + LABEL + member(b"n") + END, [entry(b"n", uname=b"G")], ["pax", "label", "global"])
+bad("label-size-bad", header(b"VOL", b"V", b"0000000000x\0", **GNU) + A + END, "BadNumber", ["numbers", "size", "label"])
+
+# Numbers, checksum and sizes.
+bad("devmajor-bad", member(b"c", typeflag=b"3", devmajor=b"000000x\0") + END, "BadNumber", ["numbers", "kinds"])
+bad("checksum-then-junk", header(b"b", chksum=b"%06ox\0" % sums(header(b"b"))[0]) + END, "BadChecksum", ["checksum", "near-miss"])
+for key, block, tags in [("hardlink", header(b"h", b"1", linkname=b"a"), ["kinds"]), ("dirname", header(b"d/"), ["trailing-slash"]),
+                         ("char", header(b"c", b"3"), ["kinds"])]:
+    bad(key + "-size-record", x((b"size", b"5")) + block + pad(b"hello") + END, "BadSize", ["size", "pax"] + tags)
+read("hardlink-record-0", x((b"size", b"0")) + header(b"h", b"1", 5, linkname=b"a") + B + END,
+     [entry(b"h", kind="HardLink", link=b"a"), b], ["pax", "size", "kinds"])
+read("dirname-record-0", x((b"size", b"0")) + header(b"d/", b"0", 5) + B + END, [entry(b"d/", kind="Directory"), b], ["pax", "size", "trailing-slash"])
+read("unknown-type-slash", member(b"d/", b"hi", typeflag=b"Z") + B + END, [entry(b"d/", b"hi"), b], ["kinds", "unknown-type", "trailing-slash"])
+NUMBERS.append(("n-ff-alone", "parse_number", {"field_hex": "ff"}, {"result": -1}, ["base-256", "edge"]))
+
+# What a writer refuses.
+refuse("symlink-slash", sym, ["names", "trailing-slash"], name_hex=b"s/".hex())
+refuse("nul-in-gname", entry(b"a", gname=b"g\0"), ["names"])
+refuse("symlink-null", sym, ["kinds"], link_target_hex=None)
+refuse("gid-overflow", a, ["numbers", "limit"], gid=2**63)
+refuse("mode-negative", a, ["numbers", "limit"], mode=-1)
+refuse("no-major", device, ["kinds"], dev_major=None)
+refuse("major-of-file", a, ["kinds"], dev_major=0)
+refuse("minor-of-file", a, ["kinds"], dev_minor=0)
+refuse("major-negative", device, ["numbers", "limit"], dev_major=-1)
+refuse("minor-negative", device, ["numbers", "limit"], dev_minor=-1)
+refuse("minor-overflow", device, ["numbers", "limit"], dev_minor=2**56)
+
 GROUPS = [("read", "read-%03d", READ), ("read errors", "read-err-%03d", ERRORS), ("parse_number", "parse-number-%03d", NUMBERS),
           ("checksum", "checksum-%03d", SUMS), ("pax_record", "pax-record-%03d", RECORDS), ("round_trip", "round-trip-%03d", TRIPS),
           ("round_trip errors", "round-trip-err-%03d", REFUSED)]

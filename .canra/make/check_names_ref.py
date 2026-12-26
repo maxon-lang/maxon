@@ -21,7 +21,7 @@ def check_names(fmt, entries):
     links, earlier, out = [], [], []
     for kind, name, target in entries:
         is_link = kind == "Symlink" or (fmt == "tar" and kind == "HardLink")
-        target = target if is_link else None
+        target = (target or b"") if is_link else None
         both = name + (target or b"")
         comps = parts(name)
         low = [c.lower() for c in comps]  # bytes.lower folds ASCII only
@@ -38,7 +38,7 @@ def check_names(fmt, entries):
             found.add("Drive")
         if b"\0" in both:
             found.add("Nul")
-        for c in comps:
+        for c in comps + (parts(target) if kind == "HardLink" else []):
             stem = re.split(rb"[.:]", c, maxsplit=1)[0].rstrip(b" ")
             if DEVICE.fullmatch(stem):
                 found.add("DeviceName")

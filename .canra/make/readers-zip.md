@@ -21,6 +21,9 @@ Java's ZipFile does not check the CRC-32. `bsdtar -xO` prints zeros for the cont
 - **ZIP64 locator with 0 disks.** The plan: 1 in the total. 0 is accepted too: only Go and BusyBox refuse it.
 - **Digital signature record (4.3.13).** The plan: the directory's size must fit exactly. The format itself puts this record inside the directory, so one
   that fills the rest exactly is accepted. Go and unzip accept it.
+- **Unicode Path in a local header.** The plan: the local extra field is not judged. A usable Unicode Path there must now name what the directory
+  names: it is a second name of the file. Info-ZIP's zip writes the same field in both places, and its archives with non-ASCII names are accepted
+  (tried with names of two bytes a letter, also to a pipe and copied).
 - **Method 8 with no data at all** for empty content is accepted: 4.3.8 forbids data for empty files. Python and libarchive accept it, the others do not.
 - **round_trip has a second parameter**, the archive comment: otherwise the refusal of a comment that makes a second end record could not be tested.
 - **A writer refuses** names with a leading slash, a drive letter or a backslash: 4.4.17.1 is a "MUST NOT" for them.
@@ -41,7 +44,7 @@ For orientation: 4.4.5.1, 4.5.17 to 4.5.19 and 4.6.11 are only in 6.3.9.
 
 ## Vectors that no two readers confirm
 
-141 of the 162 `read` vectors are confirmed by two or more readers that share no code. These are not:
+169 of the 198 `read` vectors are confirmed by two or more readers that share no code. These are not:
 
 | Vector | Agrees | Why it stays |
 |---|---|---|
@@ -53,11 +56,19 @@ For orientation: 4.4.5.1, 4.5.17 to 4.5.19 and 4.6.11 are only in 6.3.9.
 | read-err-extra-repeated-time | none | Go takes the last time. No reader was seen to take the first, so this rests on treating the three IDs alike. |
 | read-err-comment-not-utf8 | java | 4.4.4 demands UTF-8 for the comment as for the name; the name's vector is confirmed. |
 | read-err-directory-content | go | 4.3.8. The readers either drop the content without a word or return it: two readings. |
+| read-err-zip64-disagree-count-here-record | unzip | 4.4.21: the count of one disk in the ZIP64 record contradicts the end record. The others look at one count. |
+| read-err-zip64-local-repeated | none | Two ZIP64 items: the same case as in the directory. |
+| read-err-zip64-local-broken | bsdtar | An extra list with an item that runs past the end is malformed, and here its sizes are needed. |
 | read-err-zip64-entry-repeated | go | Two readings: Go takes the last item and fails on the CRC-32, the others the first. |
 | read-err-zip64-local-short | java | 4.5.3: the local item MUST hold both sizes. The others read the one that is there or do not look. |
 | read-err-split-directory-disk | none | 4.4.20: the directory is on another disk. No reader looks at this field. |
 | read-err-split-entry | 7z | 4.4.13: the entry is on another disk. Only 7-Zip looks at this field. |
+| read-err-split-zip64-end-directory | unzip | The second disk number of the end record, with ZIP64 records present. |
 | read-err-split-zip64-directory | none | The same field in the ZIP64 end record. |
+| read-err-unicode-path-local | none | Two names: a program that takes the name from the local header sees another than one that reads the directory. |
+| read-err-unicode-path-local-before-broken | bsdtar | The same, with a broken item after the field. A program can read the field before it meets the broken item. |
+| read-err-unicode-path-local-only | none | The same, where only the local header has the field. |
+| read-err-descriptor-local-csize | bsdtar | The same for the compressed size. |
 | read-err-local-name | python | Two readings: a reader of the stream shows b.txt, a reader of the directory a.txt. unzip warns. |
 | read-err-local-bit-11 | none | The two headers give the name in two encodings. unzip warns. |
 | read-err-local-bit-5 | 7z | One header says the data is a patch, the other a file. |
@@ -154,8 +165,14 @@ ZIP64 end record exists, and there is none. Python, Go, Java, unzip, 7-Zip and B
 | read-name-empty | 1 entries | python go java java-stream unzip 7z busybox | **bsdtar, bsdtar-pipe** refuses (exit 1/1 bsdtar: Archive entry has empty or unreadable filename ... skipping. bsdtar: Error exit delayed from ) |
 | read-unicode-path-ignored | 3 entries | go java java-stream 7z bsdtar bsdtar-pipe busybox | **python** refuses (BadZipFile: Corrupt unicode path extra field (0x7075): invalid utf-8 bytes); **unzip** name ? |
 | read-unicode-path-short | 2 entries | go java java-stream unzip bsdtar bsdtar-pipe busybox | **python** refuses (BadZipFile: Corrupt unicode path extra field (0x7075)); **7z** name read-unicode-path-short |
+| read-unicode-path-local-broken | 1 entries | python go java java-stream unzip 7z busybox | **bsdtar, bsdtar-pipe** refuses (exit 1/1 bsdtar: Extra data overflow: Need 6 bytes but only found 5 bytes bsdtar: Error exit delayed from prev) |
 | read-mtime-negative | 1 entries | python java java-stream unzip 7z bsdtar bsdtar-pipe busybox | **go** time 4294967295 |
 | read-mtime-absent | 3 entries | python go java java-stream unzip 7z bsdtar-pipe busybox | **bsdtar** refuses (exit 1/1 bsdtar: Incomplete extended time field bsdtar: Error exit delayed from previous errors.) |
+| read-zip64-local-plain-differs | 1 entries | python go java java-stream unzip 7z bsdtar bsdtar-pipe | **busybox** refuses (exit 0/1 unzip: short read) |
+| read-zip64-local-more | 1 entries | python go java java-stream unzip 7z bsdtar bsdtar-pipe | **busybox** refuses (exit 0/1 unzip: short read) |
+| read-zip64-entry-disk | 1 entries | python go java-stream unzip 7z bsdtar bsdtar-pipe busybox | **java** refuses (ZipException: Invalid CEN header (invalid zip64 extra data field size)) |
+| read-symlink-mode-bits | 1 entries | python go java java-stream unzip 7z bsdtar busybox | **bsdtar-pipe** s is a File |
+| read-mode-not-link | 1 entries | python go java java-stream unzip 7z bsdtar-pipe busybox | **bsdtar** content empty |
 | read-local-extra-broken | 2 entries | python go java java-stream unzip 7z busybox | **bsdtar, bsdtar-pipe** refuses (exit 1/1 bsdtar: Extra data overflow: Need 65535 bytes but only found 1 bytes bsdtar: Error exit delayed from ) |
 | read-descriptor-sig64 | 2 entries | python go java unzip 7z bsdtar busybox | **java-stream** refuses (ZipException: invalid entry size (expected 0 but got 5 bytes)); **bsdtar-pipe** refuses (exit 0/1 a.txt: ZIP uncompressed data is wrong size (read 5, expected 0)\n: Unknown error -1 bsdtar: Error exi) |
 | read-descriptor-raw64 | 2 entries | python go java unzip 7z bsdtar busybox | **java-stream** refuses (ZipException: invalid entry size (expected 0 but got 5 bytes)); **bsdtar-pipe** refuses (exit 0/1 a.txt: ZIP uncompressed data is wrong size (read 5, expected 0)\n: Unknown error -1 bsdtar: Error exi) |
@@ -183,6 +200,7 @@ ZIP64 end record exists, and there is none. Python, Go, Java, unzip, 7-Zip and B
 | read-err-no-bytes | NoEndRecord | python go java unzip 7z busybox | **java-stream** reads no entries; **bsdtar, bsdtar-pipe** reads 0, content empty |
 | read-err-end-cut | NoEndRecord | python go java unzip 7z | **java-stream** reads 'a.txt': 68656c6c6f; **bsdtar, bsdtar-pipe, busybox** reads 1, content 68656c6c6f |
 | read-err-end-cut-comment | NoEndRecord | go java 7z | **python, java-stream** reads 'a.txt': 68656c6c6f; **unzip, bsdtar, bsdtar-pipe, busybox** reads 1, content 68656c6c6f |
+| read-err-empty-directory-size | BadStructure | python go unzip 7z | **java, java-stream** reads no entries; **bsdtar, bsdtar-pipe, busybox** reads 0, content empty |
 | read-err-trailing-byte | NoEndRecord | none | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **unzip, 7z, bsdtar, bsdtar-pipe, busybox** reads 1, content 68656c6c6f |
 | read-err-two-end-records | BadStructure | busybox | **python, go, java** reads no entries; **java-stream** reads 'a.txt': 68656c6c6f; **unzip** reads 0, content empty, with a warning; **7z, bsdtar-pipe** reads 1, content 68656c6c6f; **bsdtar** reads 0, content empty |
 | read-err-two-end-records-padding | BadStructure | busybox | **python, go** reads no entries; **java, java-stream** reads 'a.txt': 68656c6c6f; **unzip** reads 0, content empty, with a warning; **7z, bsdtar-pipe** reads 1, content 68656c6c6f; **bsdtar** reads 0, content empty |
@@ -211,6 +229,20 @@ ZIP64 end record exists, and there is none. Python, Go, Java, unzip, 7-Zip and B
 | read-err-zip64-record-size | BadStructure | python unzip 7z | **go, java, java-stream** reads 'a.txt': 68656c6c6f; **bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** refuses every ZIP64 end record or entry |
 | read-err-zip64-disagree | BadStructure | java unzip | **python, go, java-stream** reads 'a.txt': 68656c6c6f; **7z, bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
 | read-err-zip64-disagree-end | BadStructure | go java unzip 7z | **python, java-stream** reads 'a.txt': 68656c6c6f; **bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
+| read-err-zip64-disagree-count-here | BadStructure | unzip 7z | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
+| read-err-zip64-disagree-count | BadStructure | go java unzip 7z | **python, java-stream** reads 'a.txt': 68656c6c6f; **bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
+| read-err-zip64-disagree-size | BadStructure | java unzip 7z | **python, go, java-stream** reads 'a.txt': 68656c6c6f; **bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
+| read-err-zip64-disagree-offset | BadStructure | go java unzip 7z | **python, java-stream** reads 'a.txt': 68656c6c6f; **bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** refuses every ZIP64 end record or entry |
+| read-err-zip64-disagree-count-here-record | BadStructure | unzip | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **7z, bsdtar-pipe** reads 1, content 68656c6c6f; **bsdtar** reads 0, content empty; **busybox** reads it |
+| read-err-zip64-disagree-count-record | BadStructure | java unzip | **python, go, java-stream** reads 'a.txt': 68656c6c6f; **7z, bsdtar-pipe** reads 1, content 68656c6c6f; **bsdtar** reads 0, content empty; **busybox** reads it |
+| read-err-zip64-disagree-size-record | BadStructure | python java unzip | **go, java-stream** reads 'a.txt': 68656c6c6f; **7z, bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
+| read-err-zip64-disagree-offset-record | BadStructure | python java unzip bsdtar | **go, java-stream** reads 'a.txt': 68656c6c6f; **7z, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
+| read-err-zip64-gap | BadStructure | python 7z | **go, java, java-stream** reads 'a.txt': 68656c6c6f; **unzip, bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** refuses every ZIP64 end record or entry |
+| read-err-zip64-place-low | BadStructure | python go java 7z | **java-stream** reads 'a.txt': 68656c6c6f; **unzip, bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** refuses every ZIP64 end record or entry |
+| read-err-zip64-place-huge | BadStructure | python go java unzip 7z | **java-stream** reads 'a.txt': 68656c6c6f; **bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** refuses every ZIP64 end record or entry |
+| read-err-zip64-prefix-extensible | BadStructure | python go java unzip 7z bsdtar bsdtar-pipe | **java-stream** reads no entries; **busybox** refuses every ZIP64 end record or entry |
+| read-err-zip64-local-repeated | BadStructure | none | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **unzip, 7z, bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** refuses every ZIP64 end record or entry |
+| read-err-zip64-local-broken | BadStructure | bsdtar bsdtar-pipe | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **unzip, 7z** reads 1, content 68656c6c6f; **busybox** refuses every ZIP64 end record or entry |
 | read-err-zip64-entry-no-field | BadStructure | go 7z bsdtar | **python, java, java-stream** reads 'a.txt': 68656c6c6f; **unzip, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
 | read-err-zip64-entry-short | BadStructure | python go 7z bsdtar | **java** reads 'a.txt': 68656c6c6f504b0102140314; **java-stream** reads 'a.txt': 68656c6c6f; **unzip** reads 1, content 68656c6c6f, with a warning; **bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
 | read-err-zip64-entry-ambiguous | BadStructure | python go java 7z bsdtar | **java-stream** reads 'a.txt': 68656c6c6f; **unzip, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
@@ -221,6 +253,8 @@ ZIP64 end record exists, and there is none. Python, Go, Java, unzip, 7-Zip and B
 | read-err-split-disk | SplitArchive | unzip 7z | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **bsdtar, bsdtar-pipe, busybox** reads 1, content 68656c6c6f |
 | read-err-split-directory-disk | SplitArchive | none | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **unzip, 7z, bsdtar, bsdtar-pipe, busybox** reads 1, content 68656c6c6f |
 | read-err-split-entry | SplitArchive | 7z | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **unzip, bsdtar, bsdtar-pipe, busybox** reads 1, content 68656c6c6f |
+| read-err-split-entry-zip64 | SplitArchive | java 7z | **python, go, java-stream** reads 'a.txt': 68656c6c6f; **unzip, bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
+| read-err-split-zip64-end-directory | SplitArchive | unzip | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **7z, bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** reads it |
 | read-err-split-zip64-disks | SplitArchive | python go | **java, java-stream** reads 'a.txt': 68656c6c6f; **unzip, 7z, bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** refuses every ZIP64 end record or entry |
 | read-err-split-zip64-place | SplitArchive | python go unzip 7z | **java, java-stream** reads 'a.txt': 68656c6c6f; **bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** refuses every ZIP64 end record or entry |
 | read-err-split-zip64-record | SplitArchive | unzip 7z | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **bsdtar, bsdtar-pipe** reads 1, content 68656c6c6f; **busybox** refuses every ZIP64 end record or entry |
@@ -231,6 +265,13 @@ ZIP64 end record exists, and there is none. Python, Go, Java, unzip, 7-Zip and B
 | read-err-data-past-end | Truncated | python go java-stream unzip 7z bsdtar bsdtar-pipe busybox | **java** reads 'a.txt': 68656c6c6f504b0102140314 |
 | read-err-offset-overflow | Truncated | python go java unzip 7z bsdtar bsdtar-pipe | **java-stream** reads no entries; **busybox** refuses every ZIP64 end record or entry |
 | read-err-size-overflow | Truncated | python go java unzip 7z bsdtar bsdtar-pipe | **java-stream** reads 'a.txt': empty; **busybox** refuses every ZIP64 end record or entry |
+| read-err-local-at-directory | BadStructure | python go java unzip 7z bsdtar busybox | **java-stream** reads 'a.txt': 68656c6c6f; **bsdtar-pipe** reads 1, content 68656c6c6f |
+| read-err-data-ends-at-end | Overlap | python go java-stream unzip 7z bsdtar bsdtar-pipe | **java** reads 'a.txt': 68656c6c6f504b0102140314; **busybox** reads 1, content 68656c6c6f504b01021403140000000000c42864 |
+| read-err-local-name-into-directory | HeaderMismatch | python go java-stream unzip 7z bsdtar bsdtar-pipe | **java** reads 'a.txt': 0000000000; **busybox** reads 1, content 0000000000 |
+| read-err-unicode-path-local | HeaderMismatch | none | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **unzip** reads 1, content 68656c6c6f, with a warning; **7z, bsdtar, bsdtar-pipe, busybox** reads 1, content 68656c6c6f |
+| read-err-unicode-path-local-before-broken | HeaderMismatch | bsdtar bsdtar-pipe | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **unzip** reads 1, content 68656c6c6f, with a warning; **7z, busybox** reads 1, content 68656c6c6f |
+| read-err-unicode-path-local-only | HeaderMismatch | none | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **unzip** reads 1, content 68656c6c6f, with a warning; **7z, bsdtar, bsdtar-pipe, busybox** reads 1, content 68656c6c6f |
+| read-err-descriptor-local-csize | HeaderMismatch | bsdtar | **python, go, java, java-stream** reads 'a.txt': 68656c6c6f; **unzip, 7z, bsdtar-pipe, busybox** reads 1, content 68656c6c6f |
 | read-err-local-name | HeaderMismatch | python | **go, java** reads 'a.txt': 68656c6c6f; **java-stream** reads 'b.txt': 68656c6c6f; **unzip** reads 1, content 68656c6c6f, with a warning; **7z, bsdtar, bsdtar-pipe, busybox** reads 1, content 68656c6c6f |
 | read-err-local-method | HeaderMismatch | java-stream unzip 7z bsdtar bsdtar-pipe | **python, go, java** reads 'a.txt': 68656c6c6f; **busybox** reads 1, content cb48cdc9c9 |
 | read-err-local-encrypted | HeaderMismatch | java-stream 7z bsdtar bsdtar-pipe busybox | **python, go, java** reads 'a.txt': 68656c6c6f; **unzip** reads 1, content 68656c6c6f |

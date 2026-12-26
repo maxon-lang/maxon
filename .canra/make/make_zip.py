@@ -127,7 +127,8 @@ def build(entries, comment=b"", *, prefix=b"", adjusted=False, order=None, dir_t
           before_dir=b"", end=None, zip64=None, locator=True):
     """The archive. `order` lists the file order of the local headers. `end` replaces fields of the end
     record; a value that is a function gets the right value. `zip64` (a dict, may be empty) adds the
-    ZIP64 records and replaces fields of them; its key `ext` is the extensible data sector."""
+    ZIP64 records and replaces fields of them; its key `ext` is the extensible data sector
+    and `gap` is bytes between the record and the locator."""
     base = len(prefix) if adjusted else 0
     out, places = b"", {}
     for i in order or range(len(entries)):
@@ -151,11 +152,11 @@ def build(entries, comment=b"", *, prefix=b"", adjusted=False, order=None, dir_t
 
     right = dict(disk=0, dir_disk=0, here=len(entries), total=len(entries), size=len(directory), offset=start)
     if zip64 is not None:
-        ext = zip64.get("ext", b"")
+        ext, hole = zip64.get("ext", b""), zip64.get("gap", b"")
         r = fields(dict(right, sig=0x06064B50, rsize=44 + len(ext), ldisk=0, disks=1, place=base + len(out)),
-                   {k: v for k, v in zip64.items() if k != "ext"})
+                   {k: v for k, v in zip64.items() if k not in ("ext", "gap")})
         out += le("IQHHIIQQQQ", r["sig"], r["rsize"], UNIX | 45, 45, r["disk"], r["dir_disk"], r["here"],
-                  r["total"], r["size"], r["offset"]) + ext
+                  r["total"], r["size"], r["offset"]) + ext + hole
         if locator:
             out += le("IIQI", 0x07064B50, r["ldisk"], r["place"], r["disks"])
     r = fields(dict(right, length=len(comment)), end)
@@ -244,6 +245,13 @@ def make_read():
     good("unicode-path-ignored", [f(extra=[upath(n, b"b", crc=1)]), f("b", extra=[upath(b"b", b"c", version=2)]),
                                   f("c", extra=[upath(b"c", b"\xff")])], "unicode-path", "edge")
     good("unicode-path-short", [f(extra=[(0x7075, b"\1\0\0\0")]), f("b", extra=[upath(b"b", b"")])], "unicode-path", "edge")
+    good("unicode-path-local", [f(extra=[up], unicode_path=b"\xc3\xa9.txt", local_extra=extra_bytes([up]))],
+         "unicode-path", "local-header")
+    good("unicode-path-local-only", [f(extra=[], local_extra=extra_bytes([upath(n, n)]))], "unicode-path", "local-header", "edge")
+    stale = [upath(n, b"b", crc=1), upath(n, b"b", version=2), upath(n, b"\xff"), (0x7075, b"\1\0\0\0")]
+    good("unicode-path-local-ignored", [f(local_extra=extra_bytes(stale))], "unicode-path", "local-header", "edge")
+    good("unicode-path-local-broken", [f(local_extra=extra_bytes([upath(n, b"b")])[:-1])],
+         "unicode-path", "local-header", "edge")
     good("mtime", [f(extra=[utime(1, 1614834368)], mtime=1614834368)], "time", "extra")
     good("mtime-negative", [f(extra=[utime(3, -1)], mtime=-1)], "time", "extra", "edge")
     good("mtime-absent", [f(extra=[utime(2, 5)]), f("b", extra=[(0x5455, b"\1\0\0\0")]), f("c", extra=[(0x5455, b"")])],
@@ -252,6 +260,14 @@ def make_read():
     good("extra-padding", [f(extra=[(0x9999, b"\1")], pad=b"\0\0\0")], "extra", "edge")
     good("local-differs", [f(extra=[utime(1, 7)], mtime=7, local_extra=extra_bytes([utime(3, 9, 9)]),
                              local=dict(need=10, date=0, time=0))], "local-header")
+    good("zip64-local-plain-differs", [f(local=dict(usize=M32), local_extra=extra_bytes([z64(5, 4)]))],
+         "zip64", "local-header", "edge")
+    good("zip64-local-more", [f(local=dict(csize=M32, usize=M32), local_extra=extra_bytes([(1, le("QQQ", 5, 5, 0))]))],
+         "zip64", "local-header", "edge")
+    good("zip64-local-csize", [f(local=dict(csize=M32), local_extra=extra_bytes([z64(5, 5)]))], "zip64", "local-header")
+    good("zip64-entry-disk", [f(extra=[(1, le("I", 0))], central=dict(disk=M16))], "zip64", "edge")
+    good("symlink-mode-bits", [f("s", b"a.txt", kind="Symlink", attr=0o120755 << 16)], "symlink", "edge")
+    good("mode-not-link", [f(attr=0o160755 << 16)], "symlink", "near-miss")
     good("local-extra-broken", [f(local_extra=b"\x99\x99\xff\xff\0"), f("b")], "local-header", "edge")
     good("flag-hints", [deflated(local=dict(flags=6))], "flags", "edge")
     # ---- data descriptors
@@ -259,6 +275,7 @@ def make_read():
         good("descriptor-" + form, [deflated(desc=form), f("b")], "descriptor")
     good("descriptor-stated", [deflated(desc="sig32", local=dict(crc=zlib.crc32(HELLO), csize=7, usize=5)), f("b")],
          "descriptor", "edge")
+    good("descriptor-stated-partly", [deflated(desc="sig32", local=dict(usize=5)), f("b")], "descriptor", "edge")
     good("descriptor-stored", [f(desc="sig32"), f("b")], "descriptor", "stored")
     good("descriptor-zip64-local", [deflated(desc="sig64", local=dict(csize=M32, usize=M32), local_extra=extra_bytes([z64(0, 0)]))],
          "descriptor", "zip64")
@@ -299,6 +316,7 @@ def make_read_errors():
     bad("no-bytes", "NoEndRecord", None, "empty", archive=b"")
     bad("end-cut", "NoEndRecord", None, "truncated", archive=one[:-1])
     bad("end-cut-comment", "NoEndRecord", None, "truncated", "comment", archive=build([f()], b"comment")[:-1])
+    bad("empty-directory-size", "BadStructure", [], "directory", "empty", "edge", end=dict(size=5))
     bad("trailing-byte", "NoEndRecord", None, "near-miss", archive=one + b"\n")
     # ---- structure
     bad("two-end-records", "BadStructure", [f()], "end-record", comment=build([]))
@@ -329,6 +347,24 @@ def make_read_errors():
     bad("zip64-record-size", "BadStructure", [f()], "zip64", zip64=dict(rsize=45), end=all_ones())
     bad("zip64-disagree", "BadStructure", [f()], "zip64", zip64=dict(here=2, total=2))
     bad("zip64-disagree-end", "BadStructure", [f()], "zip64", zip64={}, end=dict(here=2, total=2))
+    for side, change in (("", "end"), ("-record", "zip64")):
+        for field, key, by in (("count-here", "here", 1), ("count", "total", 1), ("size", "size", -1), ("offset", "offset", -1)):
+            if change == "end" or field.startswith("count"):
+                ident = "zip64-disagree-" + field + side
+            else:
+                ident = "zip64-disagree-" + field + "-record"
+            kw = dict(zip64={})
+            kw[change] = {key: lambda v, by=by: v + by}
+            bad(ident, "BadStructure", [f()], "zip64", **kw)
+    bad("zip64-gap", "BadStructure", [f()], "zip64", zip64=dict(ext=b"", gap=bytes(4)), end=all_ones())
+    bad("zip64-place-low", "BadStructure", [f()], "zip64", zip64=dict(place=lambda v: v - 1), end=all_ones())
+    bad("zip64-place-huge", "BadStructure", [f()], "zip64", zip64=dict(place=M64), end=all_ones())
+    bad("zip64-prefix-extensible", "BadStructure", [f()], "zip64", "prefix", prefix=b"#!/bin/sh\n",
+        zip64=dict(ext=le("HI", 1, 4) + b"data"), end=all_ones())
+    bad("zip64-local-repeated", "BadStructure", [f(local=dict(csize=M32, usize=M32), local_extra=extra_bytes([z64(5, 5), z64(5, 5)]))],
+        "zip64", "local-header")
+    bad("zip64-local-broken", "BadStructure", [f(local=dict(csize=M32, usize=M32), local_extra=extra_bytes([z64(5, 5)]) + le("HH", 0x9999, 0xFFFF))],
+        "zip64", "local-header")
     bad("zip64-entry-no-field", "BadStructure", [f(central=dict(usize=M32))], "zip64")
     bad("zip64-entry-short", "BadStructure", [f(extra=[z64(5)], central=dict(usize=M32, csize=M32))], "zip64")
     bad("zip64-entry-ambiguous", "BadStructure", [deflated(extra=[z64(5, 7)], central=dict(csize=M32))], "zip64")
@@ -340,6 +376,8 @@ def make_read_errors():
     bad("split-disk", "SplitArchive", [f()], "split", end=dict(disk=1))
     bad("split-directory-disk", "SplitArchive", [f()], "split", end=dict(dir_disk=1))
     bad("split-entry", "SplitArchive", [f(central=dict(disk=1))], "split")
+    bad("split-entry-zip64", "SplitArchive", [f(extra=[(1, le("I", 1))], central=dict(disk=M16))], "split", "zip64")
+    bad("split-zip64-end-directory", "SplitArchive", [f()], "split", "zip64", zip64={}, end=dict(dir_disk=1))
     bad("split-zip64-disks", "SplitArchive", [f()], "split", "zip64", zip64=dict(disks=2), end=all_ones())
     bad("split-zip64-place", "SplitArchive", [f()], "split", "zip64", zip64=dict(ldisk=1), end=all_ones())
     bad("split-zip64-record", "SplitArchive", [f()], "split", "zip64", zip64=dict(disk=1), end=all_ones())
@@ -354,7 +392,17 @@ def make_read_errors():
     bad("size-overflow", "Truncated", [f(extra=[z64(M64, M64)], central=dict(csize=M32, usize=M32),
                                          local=dict(csize=M32, usize=M32), local_extra=extra_bytes([z64(M64, M64)]))],
         "truncated", "zip64")
+    bad("local-at-directory", "BadStructure", [f(central=dict(offset=len(f().local_bytes())))], "local-header", "edge")
+    bad("data-ends-at-end", "Overlap", [f(central=dict(csize=size - 35, usize=size - 35), local=dict(csize=size - 35, usize=size - 35))],
+        "truncated", "overlap", "edge")
     # ---- local header against directory
+    bad("local-name-into-directory", "HeaderMismatch", None, "local-header", "edge", archive=one[:26] + le("H", 40) + one[28:])
+    bad("unicode-path-local", "HeaderMismatch", [f(extra=[upath(b"a.txt", b"\xc3\xa9.txt")], local_extra=extra_bytes([upath(b"a.txt", b"a.txt")]))],
+        "local-header", "unicode-path")
+    bad("unicode-path-local-before-broken", "HeaderMismatch", [f(local_extra=extra_bytes([upath(b"a.txt", b"b.txt")]) + le("HH", 0x9999, 9))],
+        "local-header", "unicode-path")
+    bad("unicode-path-local-only", "HeaderMismatch", [f(local_extra=extra_bytes([upath(b"a.txt", b"b.txt")]))], "local-header", "unicode-path")
+    bad("descriptor-local-csize", "HeaderMismatch", [deflated(desc="sig32", local=dict(csize=4))], "descriptor")
     bad("local-name", "HeaderMismatch", [f(local=dict(name=b"b.txt"))], "local-header")
     bad("local-method", "HeaderMismatch", [deflated(local=dict(method=0))], "local-header")
     bad("local-encrypted", "HeaderMismatch", [f(local=dict(flags=1))], "local-header", "encryption")
@@ -397,6 +445,7 @@ def make_read_errors():
     bad("patched", "UnsupportedMethod", [f(flags=0x20)], "method")
     # ---- contents
     bad("deflate-cut", "BadDeflate", [f(stream="cut")], "deflate", "truncated")
+    bad("deflate-no-output-invalid", "BadDeflate", [f(content=b"", method=8, data=b"\xff\xff")], "deflate", "empty")
     bad("deflate-block-type", "BadDeflate", [f(stream="reserved")], "deflate")
     bad("deflate-distance", "BadDeflate", [f(stream="distance")], "deflate")
     bad("deflate-stored-length", "BadDeflate", [f(stream="length")], "deflate")
@@ -497,6 +546,9 @@ def make_round_trip():
     refuse("extra-repeated-path", [f(extra=[upath(b"a.txt", b"b"), upath(b"a.txt", b"b")])], "extra", "unicode-path")
     refuse("second-end-record", [f()], "comment", comment=build([], b"!"))
     refuse("date-range", [f(date=0x10000)], "limit")
+    refuse("time-range", [f(time=0x10000)], "limit")
+    refuse("made-by-range", [f(made_by=0x10000)], "limit")
+    refuse("extra-id-range", [f(extra=[(0x10000, b"")])], "limit")
     refuse("attributes-range", [f(attr=0x100000000)], "limit")
     refuse("second-entry", [f("a"), f("b", method=12)], "method")
 

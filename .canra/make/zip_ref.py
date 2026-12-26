@@ -166,16 +166,23 @@ def is_utf8(b):
         return False
 
 
-def items(b):
-    """The items of an extra field, or None when it is malformed."""
+def items(b, broken=False):
+    """The items of an extra field; when it is malformed, None, or the items before the broken one."""
     out, at = [], 0
     while len(b) - at >= 4:
         n = u(b, at + 2, 2)
         if at + 4 + n > len(b):
-            return None
+            return out if broken else None
         out.append((u(b, at, 2), b[at + 4:at + 4 + n]))
         at += 4 + n
     return out
+
+
+def unicode_name(field, name):
+    """The name a Unicode Path item holds, or None when it cannot be used."""
+    if len(field) >= 6 and field[0] == 1 and u(field, 1, 4) == crc32(name) and is_utf8(field[5:]):
+        return field[5:]
+    return None
 
 
 def end_records(a):
@@ -272,9 +279,7 @@ def read(a):
             "Symlink" if made_by >> 8 == 3 and attributes >> 16 & 0xF000 == 0xA000 else "File"
         if kind == "Directory" and usize:
             fail("BadStructure")
-        path, up = None, by_id.get(0x7075, b"")
-        if len(up) >= 6 and up[0] == 1 and u(up, 1, 4) == crc32(name) and is_utf8(up[5:]):
-            path = up[5:]
+        path = unicode_name(by_id.get(0x7075, b""), name)
         mtime, ut = None, by_id.get(0x5455, b"")
         if len(ut) >= 5 and ut[0] & 1:
             mtime = int.from_bytes(ut[1:5], "little", signed=True)
@@ -310,6 +315,11 @@ def read(a):
             csize = u(wide[0], 8, 8) if csize == ONES32 else csize
         for mine, right in ((u(a, h + 14, 4), w["crc32"]), (csize, e["csize"]), (usize, e["usize"])):
             if mine != right and not (e["flags"] & 8 and mine == 0):
+                fail("HeaderMismatch")
+        name = bytes.fromhex(w["name_hex"])
+        said = name if w["unicode_path_hex"] is None else bytes.fromhex(w["unicode_path_hex"])
+        for i, d in items(a[h + 30 + n:data], broken=True):
+            if i == 0x7075 and unicode_name(d, name) not in (None, said):
                 fail("HeaderMismatch")
         end = data + e["csize"]
         if end > len(a):
