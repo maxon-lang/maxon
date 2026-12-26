@@ -1,7 +1,7 @@
 // CModifier is one step of a declarator from its name outward: `*f[2]` is an array of pointers.
 union CModifier
-	pointer(qualifiers CQualifiers, kind CPointerKind)
-	array(length CArrayLength, qualifiers CQualifiers)
+	pointer(qualifiers CQualifiers, kind CPointerKind, said CAnnotations)
+	array(length CArrayLength, qualifiers CQualifiers, said CAnnotations)
 	function(list CParameterList)
 end 'CModifier'
 
@@ -119,6 +119,7 @@ extension CParser
 	function readPointer(mutates self, mutates read CDeclarator, isBlock bool) returns CModifier throws Stop
 		var qualifiers = CQualifiers.none()
 		var kind = CPointerKind.block if isBlock else CPointerKind.plain
+		var said = CAnnotations.create(0)
 		while true 'words'
 			let word = self.word()
 			if self.takeQualifier(word, qualifiers: qualifiers) then continue 'words'
@@ -129,9 +130,10 @@ extension CParser
 			if word == CWord.atomicWord then blame(read.effects.fault, why: "has an _Atomic pointer", place: self.place())
 			if word == CWord.shortPointerWord then kind = CPointerKind.short
 			if word != CWord.atomicWord and word != CWord.shortPointerWord and word != CWord.ignoredWord then break 'words'
+			self.noteNullability(said)
 			self.step()
 		end 'words'
-		return CModifier.pointer(qualifiers, kind: kind)
+		return CModifier.pointer(qualifiers, kind: kind, said: said)
 	end 'readPointer'
 
 	// readDirect reads a name or a declarator in parentheses, and the arrays and lists of parameters after it.
@@ -154,11 +156,14 @@ extension CParser
 			try self.refuse("a declaration has its name")
 		end 'none'
 		while true 'suffixes'
+			let open = cursor
 			if self.kind() == CTokenKind.leftBracket and not self.takesAttribute() 'array'
 				let modifier = try self.readArray(read)
 				read.modifiers.push(modifier)
+				self.claim(open, close: table.predecessor(cursor))
 			end 'array' else if self.kind() == CTokenKind.leftParen 'function'
 				read.modifiers.push(CModifier.function(try self.readParameters()))
+				self.claim(open, close: table.predecessor(cursor))
 			end 'function' else 'end'
 				return
 			end 'end'
@@ -188,24 +193,31 @@ extension CParser
 		let opened = self.place()
 		self.step()
 		var qualifiers = CQualifiers.none()
+		var said = CAnnotations.create(0)
 		while true 'words'
 			let word = self.word()
 			if self.takeQualifier(word, qualifiers: qualifiers) then continue 'words'
+			// clang's nullability of the pointer that the array stands for, which is said inside the brackets.
+			if self.nullabilityAt(cursor).isSome() 'nullability'
+				self.step()
+				continue 'words'
+			end 'nullability'
 			if word != CWord.staticWord then break 'words'
 			if unit.cTarget.isCl() then try self.refuse("cl has the length of an array")
+			keepAnnotation(said, one: CAnnotation.of(CAnnotationWord.staticLength))
 			self.step()
 		end 'words'
-		if self.takes(CTokenKind.rightBracket) then return CModifier.array(CArrayLength.unwritten, qualifiers: qualifiers)
+		if self.takes(CTokenKind.rightBracket) then return CModifier.array(CArrayLength.unwritten, qualifiers: qualifiers, said: said)
 		if self.kind() == CTokenKind.star and self.after() == CTokenKind.rightBracket 'star'
 			self.step()
 			self.step()
 			blame(read.effects.fault, why: "has an array of a length that is not a constant", place: opened)
-			return CModifier.array(CArrayLength.unwritten, qualifiers: qualifiers)
+			return CModifier.array(CArrayLength.unwritten, qualifiers: qualifiers, said: said)
 		end 'star'
 		let subject = "the length of '{self.textAt(read.nameAt.clone().unwrap())}'" if read.nameAt.isSome() else "the length of an array"
 		let length = try self.constant(subject)
 		try self.expect(CTokenKind.rightBracket, wanted: "the length of an array ends")
-		return CModifier.array(self.lengthFrom(length, subject: subject, place: opened), qualifiers: qualifiers)
+		return CModifier.array(self.lengthFrom(length, subject: subject, place: opened), qualifiers: qualifiers, said: said)
 	end 'readArray'
 
 	function lengthFrom(mutates self, length CConstant, subject String, place Place) returns CArrayLength
@@ -243,6 +255,12 @@ extension CParser
 		return list
 	end 'readParameters'
 
+	// startsParameterType is whether a declaration of a parameter may start at a token, as those after the `)` of a definition in the
+	// old style do.
+	function startsParameterType(at Count) returns bool
+		return self.startsType(at) or self.wordAt(at) == CWord.storageWord
+	end 'startsParameterType'
+
 	// isNameList is whether what stands next is `a, b)`, the names of a function in the old style. Of one name alone, `(a)`, it is not
 	// known whether it is a type that nothing declares, unless the body or the types of the names follow.
 	function isNameList() returns bool
@@ -251,7 +269,7 @@ extension CParser
 			at = table.successor(at)
 			if self.kindAt(at) == CTokenKind.rightParen 'end'
 				let next = table.successor(at)
-				return self.kindAt(next) == CTokenKind.leftBrace or self.startsType(next)
+				return self.kindAt(next) == CTokenKind.leftBrace or self.startsParameterType(next)
 			end 'end'
 			if self.kindAt(at) != CTokenKind.comma then return false
 			at = table.successor(at)
@@ -273,6 +291,8 @@ extension CParser
 	end 'readParameterTypes'
 
 	function readParameter(mutates self, mutates list CParameterList) throws Stop
+		let first = cursor
+		let spans = claimed.count()
 		let whole = try self.readSole(CNaming.either, storage: "a storage class of a parameter")
 		let read = whole.read.clone()
 		let declarator = whole.declarator.clone()
@@ -299,7 +319,11 @@ extension CParser
 		if scope > 0 and not unit.cTarget.isCl() then list.fault = eitherOf(list.fault, other: self.scopeFault(read.typeId, place: read.place))
 		list.fault = eitherOf(list.fault, other: self.lengthFault(written, place: declarator.place))
 		list.fault = eitherOf(list.fault, other: self.alignmentFault(passed, place: read.place))
-		list.parameters.push(CParameter.make(name, typeId: passed, written: written, writtenCount: types.lengthOf(written), place: declarator.place))
+		var said = saidAt(declarator, at: 0, specified: read.said)
+		keepAnnotations(said, more: self.salSaid(first, until: cursor, claimedSince: spans))
+		if effects.nonnull.everyPointer then keepAnnotation(said, one: CAnnotation.of(CAnnotationWord.nonnullAttribute))
+		claimed.truncate(spans)
+		list.parameters.push(CParameter.make(name, typeId: passed, written: written, writtenCount: types.lengthOf(written), place: declarator.place, annotations: said))
 	end 'readParameter'
 
 	// passedFault is why a parameter or a type with no name is not decided for its attributes.
@@ -405,8 +429,8 @@ extension CParser
 			at = table.predecessor(at)
 			let modifier = table.itemAt(declarator.modifiers, at: at).clone()
 			match consumes modifier 'modifier'
-				pointer(qualifiers, kind) then typeId = try self.pointerTo(typeId, qualifiers: qualifiers, kind: kind, place: declarator.place)
-				array(length, _) then typeId = try self.arrayOf(typeId, length: length, place: declarator.place)
+				pointer(qualifiers, kind, _) then typeId = try self.pointerTo(typeId, qualifiers: qualifiers, kind: kind, place: declarator.place)
+				array(length, _, _) then typeId = try self.arrayOf(typeId, length: length, place: declarator.place)
 				function(list) then typeId = try self.functionOf(typeId, list: list, effects: effects, place: declarator.place)
 			end 'modifier'
 		end 'modifiers'

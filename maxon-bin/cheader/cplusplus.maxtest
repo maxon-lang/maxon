@@ -1,0 +1,75 @@
+// What makes a header C++, which the reader refuses by name, and the definitions of the old style; and the C that writes the same
+// words where C has a use for them.
+
+function refusedAsCpp(word String, at String) returns String
+	return "refused: main.c:{at}: '{word}' is C++, not C: Maxon reads C headers; a header that keeps its C++ under `#ifdef __cplusplus` is read as C, and a C++ library is called through C of your own with `extern \"C\"`"
+end 'refusedAsCpp'
+
+function refusedAsKr(name String, at String) returns String
+	return "refused: main.c:{at}: '{name}' is a K&R definition, whose parameters are declared after its ')': Maxon reads definitions that declare them in the list"
+end 'refusedAsKr'
+
+test 'a linkage of C++ is refused'
+	declares("extern \"C\" int f(void);", gives: refusedAsCpp("extern \"C\"", at: "1:1"))
+	declares("int a(void);\nextern \"C\" \{\nint f(void);\n\}", gives: "int a(void)\n{refusedAsCpp("extern \"C\"", at: "2:1")}")
+	declares("static extern \"C++\" int f(void);", gives: refusedAsCpp("extern \"C++\"", at: "1:8"))
+end 'a linkage of C++ is refused'
+
+test 'a template of C++ is refused'
+	declares("template <class T> struct v \{ T x; \};", gives: refusedAsCpp("template", at: "1:1"))
+	declares("inline template <int N> int f(void);", gives: refusedAsCpp("template", at: "1:8"))
+end 'a template of C++ is refused'
+
+test 'a namespace of C++ is refused'
+	declares("namespace n \{ int f(void); \}", gives: refusedAsCpp("namespace", at: "1:1"))
+	declares("namespace \{ int f(void); \}", gives: refusedAsCpp("namespace", at: "1:1"))
+	declares("inline namespace v1 \{ \}", gives: refusedAsCpp("namespace", at: "1:8"))
+	declares("using namespace std;", gives: refusedAsCpp("using", at: "1:1"))
+end 'a namespace of C++ is refused'
+
+test 'a class of C++ is refused'
+	declares("class A;", gives: refusedAsCpp("class", at: "1:1"))
+	declares("class A \{ \};", gives: refusedAsCpp("class", at: "1:1"))
+	declares("int f(void);\nclass B : A \{ \};", gives: "int f(void)\n{refusedAsCpp("class", at: "2:1")}")
+	declares("struct s \{ class Inner \{ int x; \} i; \};", gives: refusedAsCpp("class", at: "1:12"))
+	declares("extern class A;", gives: refusedAsCpp("class", at: "1:8"))
+end 'a class of C++ is refused'
+
+test 'the access of a member of C++ is refused'
+	declares("struct s \{ public: int x; \};", gives: refusedAsCpp("public", at: "1:12"))
+	declares("struct s \{ int x; private: int y; \};", gives: refusedAsCpp("private", at: "1:19"))
+	declares("struct s \{ protected: int y; \};", gives: refusedAsCpp("protected", at: "1:12"))
+end 'the access of a member of C++ is refused'
+
+test 'the scope of C++ is refused'
+	declares("std::string f(void);", gives: refusedAsCpp("::", at: "1:4"))
+	declares("void f(std::string s);", gives: refusedAsCpp("::", at: "1:11"))
+	declares("::size_t f(void);", gives: refusedAsCpp("::", at: "1:1"))
+	declares("int A::f(void);", gives: refusedAsCpp("::", at: "1:6"))
+	declares("struct s \{ int A::x; \};", gives: refusedAsCpp("::", at: "1:17"))
+	declares("int a = A::b;", gives: refusedAsCpp("::", at: "1:10"))
+	declares("int x[A::n];", gives: refusedAsCpp("::", at: "1:8"))
+	declares("void f(int a); enum e \{ x = A::y \};", gives: "void f(int)\n{refusedAsCpp("::", at: "1:30")}")
+end 'the scope of C++ is refused'
+
+test 'the words of C++ are names of C'
+	declares("int class; int template; int namespace; int using; int public, private, protected;\nint f(void);", gives: "int f(void)")
+	declares("typedef struct \{ int class; int depth; \} Visual;\nint f(Visual *v);", gives: "int f(Visual *)")
+	declares("struct s \{ int class, template; int public : 3; \};\nint f(int class, int (*namespace)(int template));", gives: "int f(int, int (*)(int))")
+	declares("typedef int class; typedef int template; typedef int public;\nclass a; template b;\nstruct s \{ class c; public : 3; \};\nclass f(class);", gives: "class f(class)")
+	declares("#ifdef __cplusplus\nextern \"C\" \{\nclass A \{ public: int x; \};\nnamespace n \{ \}\n#endif\nint f(void);\n#ifdef __cplusplus\n\}\n#endif", gives: "int f(void)")
+	declares("static inline void g(void) \{ __asm__ (\"nop\" :: \"r\"(1)); \}\nint f(void);", gives: "void g(void) ! is an inline function, which the library may not have (1)\nint f(void)")
+	declaresOnWindows("[[gnu::unused]] int f(void);", gives: "refused: main.c:1:1: '[' where a declaration has its type", elsewhere: "int f(void)")
+end 'the words of C++ are names of C'
+
+test 'a definition in the old style is refused'
+	// What the definition declares stands, as that of any function whose body ends the reading.
+	let told = "int f() ! does not say what parameters it takes (1)"
+	declares("int f(a) int a; \{ return a; \}", gives: "{told}\n{refusedAsKr("f", at: "1:5")}")
+	declares("int g(void);\nint f(a, b)\nint a;\nchar *b;\n\{ return a; \}", gives: "int g(void)\nint f() ! does not say what parameters it takes (2)\n{refusedAsKr("f", at: "2:5")}")
+	declares("int f(a, b) register int a; char b; \{ \}", gives: "{told}\n{refusedAsKr("f", at: "1:5")}")
+	declares("static int *f(a) long a; \{ \}", gives: "int *f() ! is an inline function, which the library may not have (1)\n{refusedAsKr("f", at: "1:13")}")
+	declares("int f() \{ return 1; \} int g(void) \{ \}", gives: "int f() ! does not say what parameters it takes (1)\nint g(void)")
+	// A word that declares no parameter is not passed over with what follows it, up to the next body.
+	declares("int f() MISSING;\nint g(void) \{ \}", gives: "{told}\nrefused: main.c:1:9: 'MISSING' where a declaration ends")
+end 'a definition in the old style is refused'

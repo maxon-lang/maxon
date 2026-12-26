@@ -1,0 +1,90 @@
+// The user's own headers are those that a reading was given and those that they reach which are not of the C library. What they
+// declare is listed in the order in which the reading comes to it.
+
+export typealias CRecordIds = Array with CRecordId
+
+export typealias CEnumIds = Array with CEnumId
+
+export typealias CTypedefIds = Array with CTypedefId
+
+typealias CPlaces = Array with Place
+
+// CDeclaredCounts are how many records, enums and typedefs the headers declare.
+type CDeclaredCounts
+	var records as Count
+	var enums as Count
+	var typedefs as Count
+
+	static function none() returns CDeclaredCounts
+		return CDeclaredCounts{records: 0, enums: 0, typedefs: 0}
+	end 'none'
+
+	static function of(types CTypes) returns CDeclaredCounts
+		return CDeclaredCounts{records: types.records.count(), enums: types.enums.count(), typedefs: types.typedefs.count()}
+	end 'of'
+end 'CDeclaredCounts'
+
+// CPlacedItem is an item of a list by the places that the reading goes through to it: each #include from the header that was
+// given down, and then its own.
+type CPlacedItem
+	var chain as Tallies
+	var item as Count
+
+	static function make(consumes chain Tallies, item Count) returns CPlacedItem
+		return CPlacedItem{chain: chain, item: item}
+	end 'make'
+end 'CPlacedItem'
+
+typealias CPlacedItems = Array with CPlacedItem
+
+extension Sources
+	// isUsers is whether a place is in a header of the user's. A header that the reading was given is one wherever it stands, and
+	// another is one where it stands in none of the directories that hold the C library.
+	function isUsers(place Place, library GivenLibrary) returns bool
+		if place == noPlace then return false
+		let at = self.sourceOf(place)
+		let source = self.sourceAt(at)
+		if source.origin != SourceOrigin.file then return false
+		if given.contains(wordOf(at)) then return true
+		for directory in library.directories 'directories'
+			if source.path.startsWith(headerPath(directory, name: "")) then return false
+		end 'directories'
+		return true
+	end 'isUsers'
+
+	function chainOf(place Place) returns Tallies
+		var inward = Tallies.create(0)
+		var inner = place
+		while inner != noPlace 'files'
+			inward.push(inner as Count)
+			inner = self.entryOf(inner).includer
+		end 'files'
+		var chain = Tallies.create(0)
+		while not inward.isEmpty() 'outward'
+			chain.push(inward.pop())
+		end 'outward'
+		return chain
+	end 'chainOf'
+
+	// usersInOrder are the numbers of the places that are in the user's headers, in the order of the reading.
+	function usersInOrder(places CPlaces, library GivenLibrary) returns Tallies
+		var items = CPlacedItems.create(0)
+		for (at, place) in places.enumerated() 'places'
+			if self.isUsers(place, library: library) then items.push(CPlacedItem.make(self.chainOf(place), item: at as Count))
+		end 'places'
+		items.sortBy(function(a CPlacedItem, b CPlacedItem) gives chainOrder(a.chain, b: b.chain))
+		var numbers = Tallies.create(0)
+		for held in items 'items'
+			numbers.push(held.item)
+		end 'items'
+		return numbers
+	end 'usersInOrder'
+end 'Sources'
+
+function chainOrder(a Tallies, b Tallies) returns Ordering
+	for at in 0 upto min(a.count(), b.count()) 'places'
+		let order = table.countOrder(table.itemAt(a, at: at), b: table.itemAt(b, at: at))
+		if order != Ordering.equalTo then return order
+	end 'places'
+	return table.countOrder(a.count(), b: b.count())
+end 'chainOrder'

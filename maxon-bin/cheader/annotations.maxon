@@ -1,0 +1,229 @@
+// The words that a declaration says of a parameter or of its result: the macros of SAL, clang's words of nullability, the
+// attributes `nonnull` and `returns_nonnull`, and `static` in the length of an array. A word is kept only where the reading
+// knows which parameter or result it is said of.
+
+export enum CAnnotationWord
+	salIn = "_In_"
+	salInOpt = "_In_opt_"
+	salInZ = "_In_z_"
+	salInReads = "_In_reads_"
+	salInReadsBytes = "_In_reads_bytes_"
+	salInReadsOpt = "_In_reads_opt_"
+	salOut = "_Out_"
+	salOutOpt = "_Out_opt_"
+	salOutWrites = "_Out_writes_"
+	salOutWritesBytes = "_Out_writes_bytes_"
+	salOutWritesZ = "_Out_writes_z_"
+	salOutWritesOpt = "_Out_writes_opt_"
+	salInout = "_Inout_"
+	salInoutOpt = "_Inout_opt_"
+	salInoutUpdates = "_Inout_updates_"
+	salInoutUpdatesBytes = "_Inout_updates_bytes_"
+	salOutptr = "_Outptr_"
+	salOutptrOpt = "_Outptr_opt_"
+	salOutptrResultMaybeNull = "_Outptr_result_maybenull_"
+	salRetMaybeNull = "_Ret_maybenull_"
+	salRetNotNull = "_Ret_notnull_"
+	salRetZ = "_Ret_z_"
+	nullable = "_Nullable"
+	nonnullPointer = "_Nonnull"
+	nullUnspecified = "_Null_unspecified"
+	nonnullAttribute = "nonnull"
+	returnsNonnull = "returns_nonnull"
+	staticLength = "static"
+
+	// isSal is whether the word is a macro of MSVC's headers.
+	function isSal() returns bool
+		return match self 'word'
+			salIn or
+			salInOpt or
+			salInZ or
+			salInReads or
+			salInReadsBytes or
+			salInReadsOpt or
+			salOut or
+			salOutOpt or
+			salOutWrites or
+			salOutWritesBytes or
+			salOutWritesZ or
+			salOutWritesOpt or
+			salInout or
+			salInoutOpt or
+			salInoutUpdates or
+			salInoutUpdatesBytes or
+			salOutptr or
+			salOutptrOpt or
+			salOutptrResultMaybeNull or
+			salRetMaybeNull or
+			salRetNotNull or
+			salRetZ gives true
+			nullable or
+			nonnullPointer or
+			nullUnspecified or
+			nonnullAttribute or
+			returnsNonnull or
+			staticLength gives false
+		end 'word'
+	end 'isSal'
+end 'CAnnotationWord'
+
+// CAnnotation is a word, and the text of its arguments where it is a macro that was called with them.
+export type CAnnotation implements Cloneable
+	export let word as CAnnotationWord
+	export let argument as Option with String
+
+	static function of(word CAnnotationWord) returns CAnnotation
+		return CAnnotation{word: word, argument: Option.none}
+	end 'of'
+
+	static function make(word CAnnotationWord, consumes argument Option with String) returns CAnnotation
+		return CAnnotation{word: word, argument: argument}
+	end 'make'
+
+	function isSame(other CAnnotation) returns bool
+		if word != other.word or argument.isSome() != other.argument.isSome() then return false
+		return not argument.isSome() or argument.clone().unwrap() == other.argument.clone().unwrap()
+	end 'isSame'
+end 'CAnnotation'
+
+export typealias CAnnotations = Array with CAnnotation
+
+export typealias CParameterAnnotations = Array with CAnnotations
+
+// keepAnnotation adds one to those of a place, each once.
+function keepAnnotation(mutates said CAnnotations, one CAnnotation)
+	for held in said 'held'
+		if held.isSame(one) then return
+	end 'held'
+	said.push(one.clone())
+end 'keepAnnotation'
+
+function keepAnnotations(mutates said CAnnotations, more CAnnotations)
+	for one in more 'more'
+		keepAnnotation(said, one: one)
+	end 'more'
+end 'keepAnnotations'
+
+// joinedParameterAnnotations are what two declarations of a function say of its parameters together.
+function joinedParameterAnnotations(a CParameterAnnotations, b CParameterAnnotations) returns CParameterAnnotations
+	var joined = a.clone()
+	for (at, said) in b.enumerated() 'parameters'
+		if at >= joined.count() 'longer'
+			joined.push(said.clone())
+			continue 'parameters'
+		end 'longer'
+		var both = table.itemAt(joined, at: at as Count).clone()
+		keepAnnotations(both, more: said)
+		table.setItemAt(joined, at: at as Count, value: both)
+	end 'parameters'
+	return joined
+end 'joinedParameterAnnotations'
+
+// CSalMark is a macro of SAL that was expanded in the text, before the token at, which the expansion left nothing in place of.
+type CSalMark implements table.Keyed
+	var at as Count
+	var said as CAnnotation
+
+	static function make(at Count, consumes said CAnnotation) returns CSalMark
+		return CSalMark{at: at, said: said}
+	end 'make'
+
+	function sortKey() returns Count
+		return at
+	end 'sortKey'
+end 'CSalMark'
+
+typealias CSalMarks = Array with CSalMark
+
+// CTokenSpan is the tokens from from to until, whose marks are said of a place inside another one: a parameter of a function
+// type, or a length of an array.
+type CTokenSpan implements Cloneable
+	var from as Count
+	var until as Count
+
+	static function make(from Count, until Count) returns CTokenSpan
+		return CTokenSpan{from: from, until: until}
+	end 'make'
+end 'CTokenSpan'
+
+typealias CTokenSpans = Array with CTokenSpan
+
+// noteSal keeps a macro of SAL that is expanded in the text, at the next token of the output. One that an argument of another
+// macro holds is expanded before the output says where it stands, and is not kept.
+function noteSal(mutates r Reader, name CToken, firstArgument Count)
+	if r.isInDirective or r.effort.nesting > 0 then return
+	let word = try r.salWords.get(name.text as Count) otherwise return
+	r.salMarks.push(CSalMark.make(r.output.count(), said: CAnnotation.make(word, argument: argumentText(r, first: firstArgument))))
+end 'noteSal'
+
+// argumentText is the arguments of a call as the header writes them, or none where the macro takes none.
+function argumentText(r Reader, first Count) returns Option with String
+	if first == r.arguments.count() then return Option.none
+	var arguments = StringArray.create(0)
+	for at in first upto r.arguments.count() 'arguments'
+		let argument = table.itemAt(r.arguments, at: at).clone()
+		var text = ByteArray.create(0)
+		for i in argument.start upto argument.finish 'tokens'
+			let token = table.itemAt(r.argumentTokens, at: i).clone()
+			if i > argument.start and token.spaceBefore then text.push(' ')
+			r.spellings.appendTo(text, id: token.text)
+		end 'tokens'
+		arguments.push(String.from(text))
+	end 'arguments'
+	return Option.some(arguments.joined(separator: ", "))
+end 'argumentText'
+
+extension CParser
+	// nullabilityAt is the word of nullability at a token, which clang alone has.
+	function nullabilityAt(at Count) returns Option with CAnnotationWord
+		if not isClangAlone(unit.cTarget) or self.wordAt(at) != CWord.ignoredWord then return Option.none
+		let word = try CAnnotationWord.fromRawValue(self.textAt(at)) otherwise return Option.none
+		return Option.some(word) if word == CAnnotationWord.nullable or word == CAnnotationWord.nonnullPointer or word == CAnnotationWord.nullUnspecified else Option.none
+	end 'nullabilityAt'
+
+	// noteNullability keeps the word of nullability that stands next.
+	function noteNullability(mutates said CAnnotations)
+		let word = self.nullabilityAt(cursor)
+		if word.isSome() then keepAnnotation(said, one: CAnnotation.of(word.unwrap()))
+	end 'noteNullability'
+
+	// salSaid are the macros of SAL from the token from to the token until, but for those of a place inside, which claimed since
+	// claimedSince holds.
+	function salSaid(from Count, until Count, claimedSince Count) returns CAnnotations
+		var said = CAnnotations.create(0)
+		var at = table.firstPlace(unit.salMarks, key: from)
+		while at < unit.salMarks.count() 'marks'
+			let mark = table.itemAt(unit.salMarks, at: at).clone()
+			if mark.at > until then break 'marks'
+			at = table.successor(at)
+			if self.isClaimed(mark.at, since: claimedSince) then continue 'marks'
+			keepAnnotation(said, one: mark.said)
+		end 'marks'
+		return said
+	end 'salSaid'
+
+	function isClaimed(at Count, since Count) returns bool
+		for i in since upto claimed.count() 'spans'
+			let span = table.itemAt(claimed, at: i).clone()
+			if at >= span.from and at <= span.until then return true
+		end 'spans'
+		return false
+	end 'isClaimed'
+
+	// claim keeps the marks between the brackets at open and close for what stands in them.
+	function claim(mutates self, open Count, close Count)
+		claimed.push(CTokenSpan.make(table.successor(open), until: close))
+	end 'claim'
+end 'CParser'
+
+// saidAt are the words of the step at of a declarator, counted from its name, or those of the specifiers where the declarator
+// has no more steps: the pointer or the array that a parameter or a result is.
+function saidAt(declarator CDeclarator, at Count, specified CAnnotations) returns CAnnotations
+	if at == declarator.modifiers.count() then return specified.clone()
+	if at > declarator.modifiers.count() then return CAnnotations.create(0)
+	return match table.itemAt(declarator.modifiers, at: at) 'step'
+		pointer(_, _, said) gives said.clone()
+		array(_, _, said) gives said.clone()
+		function gives CAnnotations.create(0)
+	end 'step'
+end 'saidAt'

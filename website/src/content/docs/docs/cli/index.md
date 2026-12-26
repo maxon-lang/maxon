@@ -636,6 +636,12 @@ A header the reader cannot read to its end is refused with its place and message
 deeper, or takes more work, than the reader's bounds. What a message quotes of a header is cut where it is long, with a `?` for each
 control character and each byte that is not UTF-8, and so is a name of C that `--json` holds by itself. A cut ends in `...`.
 
+The headers are C. A word of C++ where C has no use for it is refused by name, saying that it is C++: `extern "C"`, `template<`,
+`namespace`, `using namespace`, `class` before a name and a `{`, `:` or `;`, `public:`, `private:` or `protected:` in the body of
+a record, and `::`. The same words as names of C are read, as a field `class` is, and so is what a header keeps under
+`#ifdef __cplusplus`. A library of C++ is called through C of your own with `extern "C"`. A K&R definition, one whose parameters
+are declared after its `)`, is refused by name too.
+
 **The answer for a function**, where a given header declares a function of its type, is one of four:
 
 | Answer | Meaning |

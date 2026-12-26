@@ -1,0 +1,183 @@
+// What the reader gives whoever writes declarations: what the own headers declare, in the order of their places, each macro of
+// theirs with what C gives it, and the shape of each record.
+
+function listed(cTarget CTarget, directories ast.StringList, headers ast.StringList, files StringArray) returns HeaderWithMacros
+	var settings = HeaderSettings.of(cTarget)
+	settings.directories = directories.clone()
+	let listing = readWithMacros(settings, headers: headers, files: MemoryFiles.of(files))
+	match listing.declarations.refusal 'refusal'
+		some(refusal) then panic("{cTarget.rawValue}: {refusal.describe()}")
+		none then return listing
+	end 'refusal'
+end 'listed'
+
+function listedMain(cTarget CTarget, text String) returns HeaderWithMacros
+	return listed(cTarget, directories: ast.StringList.create(0), headers: ast.StringList from ["main.c"], files: ["main.c", text.clone()])
+end 'listedMain'
+
+function typeText(d HeaderDeclarations, written CIntegerType) returns String
+	return match written 'type'
+		plain(integer) gives integer.text()
+		size gives "size_t"
+		named(typedef, integer) gives "{d.types.typedefAt(typedef).name} ({integer.text()})"
+	end 'type'
+end 'typeText'
+
+function valueText(d HeaderDeclarations, held COwnMacro) returns String
+	return match held.value 'value'
+		integer(value, written, isHex) gives "{held.name} = {value.toString()}{" hex" if isHex else ""} : {typeText(d, written: written)}"
+		floating(bits, isSingle) gives "{held.name} = {ast.floatText(bits)} : {"float" if isSingle else "double"}"
+		text(bytes) gives "{held.name} = '{bytes}' : string"
+		refused(why) gives "{held.name} ! {why}"
+		hasParameters gives "{held.name}() ! a macro with parameters"
+	end 'value'
+end 'valueText'
+
+function macrosText(listing HeaderWithMacros) returns String
+	var lines = StringArray.create(0)
+	for held in listing.macros 'macros'
+		lines.push(valueText(listing.declarations, held: held))
+	end 'macros'
+	return lines.joined(separator: "\n")
+end 'macrosText'
+
+function expectMacros(cTarget CTarget, text String, gives String)
+	let got = macrosText(listedMain(cTarget, text: text))
+	if got != gives then panic("{cTarget.rawValue}:\nexpected:\n{gives}\ngot:\n{got}")
+end 'expectMacros'
+
+function recordName(d HeaderDeclarations, id CRecordId) returns String
+	let held = d.types.recordAt(id)
+	if not held.tag.isEmpty() then return "{held.tag.clone()}"
+	return "({held.alias})"
+end 'recordName'
+
+function enumName(d HeaderDeclarations, id CEnumId) returns String
+	let held = d.types.enumAt(id)
+	if not held.tag.isEmpty() then return "{held.tag.clone()}"
+	return "({held.alias})"
+end 'enumName'
+
+// declaredText is the records, the enums, the typedefs and the macros of the own headers, a line each.
+function declaredText(listing HeaderWithMacros) returns String
+	var records = StringArray.create(0)
+	for record in listing.declarations.ownRecords() 'records'
+		records.push(recordName(listing.declarations, id: record))
+	end 'records'
+	var enums = StringArray.create(0)
+	for held in listing.declarations.ownEnums() 'enums'
+		enums.push(enumName(listing.declarations, id: held))
+	end 'enums'
+	var typedefs = StringArray.create(0)
+	for held in listing.declarations.ownTypedefs() 'typedefs'
+		typedefs.push("{listing.declarations.types.typedefAt(held).name}")
+	end 'typedefs'
+	var macros = StringArray.create(0)
+	for held in listing.macros 'macros'
+		macros.push("{held.name}")
+	end 'macros'
+	return "records: {records.joined(separator: " ")}\nenums: {enums.joined(separator: " ")}\ntypedefs: {typedefs.joined(separator: " ")}\nmacros: {macros.joined(separator: " ")}"
+end 'declaredText'
+
+test 'the lists are in the order of the places, and hold what nothing reaches'
+	let text = "#define FIRST 1\nstruct later;\ntypedef struct \{ int x; \} point;\nenum \{ anonymous = 1 \};\nenum color \{ red \};\nunion either \{ int a; char b; \};\nstruct later \{ point p; \};\ntypedef void (*callback)(void);\n#define SECOND 2\nstruct \{ int y; \} held;"
+	for cTarget in CTarget.allCases 'targets'
+		Expect.equal(declaredText(listedMain(cTarget, text: text)), expected: "records: (point) either later ()\nenums: () color\ntypedefs: point callback\nmacros: FIRST SECOND")
+	end 'targets'
+end 'the lists are in the order of the places, and hold what nothing reaches'
+
+// besideLibrary is a reading of one header of x64-linux whose C library is in `c`, with what tells that the directory holds one.
+function besideLibrary(directories ast.StringList, header String, files StringArray) returns HeaderWithMacros
+	var all = files.clone()
+	all.append(["c/gnu-versions.h", "", "c/gnu/stubs.h", stubs.clone()])
+	return listed(CTarget.x64Linux, directories: directories, headers: ast.StringList from [header.clone()], files: all)
+end 'besideLibrary'
+
+test 'the own headers are the given one and those it includes, but for the C library and its own'
+	let listing = besideLibrary(ast.StringList from ["inc", "c"], header: "main.c", files: ["main.c", "#include <stddef.h>\n#include <string.h>\n#include \"mine.h\"\n#include <other.h>\n#define MAIN 1\ntypedef int main_t;\nstruct main_s \{ int x; \};", "mine.h", "#define MINE 2\nenum mine_e \{ mine_a \};", "inc/other.h", "#define OTHER 3\ntypedef int other_t;", "c/string.h", "#define THEIRS 4\ntypedef int theirs_t;\nstruct theirs \{ int x; \};"])
+	Expect.equal(declaredText(listing), expected: "records: main_s\nenums: mine_e\ntypedefs: other_t main_t\nmacros: MINE OTHER MAIN")
+	Expect.isTrue(listing.declarations.isOwn(listing.declarations.types.typedefAt(table.itemAt(listing.declarations.ownTypedefs(), at: 0)).place))
+end 'the own headers are the given one and those it includes, but for the C library and its own'
+
+test 'a given header is its own wherever it stands'
+	let listing = besideLibrary(ast.StringList from ["c"], header: "c/zlib.h", files: ["c/zlib.h", "#include \"zconf.h\"\n#define Z_OK 0\ntypedef int gz;", "c/zconf.h", "#define MAX_WBITS 15\ntypedef int uInt;"])
+	Expect.equal(declaredText(listing), expected: "records: \nenums: \ntypedefs: gz\nmacros: Z_OK")
+end 'a given header is its own wherever it stands'
+
+test 'a macro is listed where the definition that stands is the one that an own header gave'
+	let listing = besideLibrary(ast.StringList from ["c"], header: "main.c", files: ["main.c", "#include <theirs.h>\n#define AGAIN 1\n#undef GONE\n#define SAME 4\n#define EMPTY\n#define GUARD_H\n#define KEPT 1\n#undef KEPT\n#define KEPT 2", "c/theirs.h", "#define AGAIN 1\n#define GONE 2\n#define SAME 4"])
+	Expect.equal(macrosText(listing), expected: "AGAIN = 1 : int\nSAME = 4 : int\nKEPT = 2 : int")
+end 'a macro is listed where the definition that stands is the one that an own header gave'
+
+test 'a macro of an integer has the type that C gives it'
+	let text = "typedef unsigned long DWORD;\nenum \{ seven = 7 \};\n#define I 42\n#define NEG (-3)\n#define HEX 0x10\n#define HEXNEG (-(0x1F))\n#define HEXSUF 0xFFu\n#define SUM (0x10 + 1)\n#define OCT 010\n#define U 0u\n#define L 1L\n#define UL 1ul\n#define LL 5LL\n#define ULL 5ULL\n#define CH 'a'\n#define SZ sizeof(int)\n#define SZEXPR (sizeof(long) * 2)\n#define SZCMP (sizeof(int) > 2)\n#define AL _Alignof(int)\n#define TD ((DWORD)-1)\n#define TDP (DWORD)(1 << 4)\n#define TDSUM ((DWORD)1 + 1)\n#define SHORT ((short)1)\n#define UCHAR ((unsigned char)300)\n#define E seven\n#define EXPR (I * 2 + seven)\n#define BIG 0x80000000\n#define CHOICE (I > 0 ? 1u : 2)"
+	let shared = "I = 42 : int\nNEG = -3 : int\nHEX = 16 hex : int\nHEXNEG = -31 hex : int\nHEXSUF = 255 hex : unsigned int\nSUM = 17 : int\nOCT = 8 : int\nU = 0 : unsigned int\nL = 1 : long\nUL = 1 : unsigned long\nLL = 5 : long long\nULL = 5 : unsigned long long\nCH = 97 : int\nSZ = 4 : size_t\n"
+	let after = "SZCMP = 1 : int\nAL = 4 : size_t\n"
+	let rest = "TDP = 16 : DWORD (unsigned long)\n"
+	let tail = "SHORT = 1 : short\nUCHAR = 44 : unsigned char\nE = 7 : int\nEXPR = 91 : int\nBIG = 2147483648 hex : unsigned int\nCHOICE = 1 : unsigned int"
+	for cTarget in CTarget.allCases 'targets'
+		let isCl = cTarget.isCl()
+		let longSize = "SZEXPR = 8 : size_t\n" if isCl else "SZEXPR = 16 : size_t\n"
+		let all = "TD = 4294967295 : DWORD (unsigned long)\n" if isCl else "TD = 18446744073709551615 : DWORD (unsigned long)\n"
+		let sum = "TDSUM = 2 : unsigned long\n"
+		expectMacros(cTarget, text: text, gives: "{shared}{longSize}{after}{all}{rest}{sum}{tail}")
+	end 'targets'
+end 'a macro of an integer has the type that C gives it'
+
+test 'a macro of a float or a string has its value'
+	let text = "#define F 1.5\n#define FNEG -2.5f\n#define FP (+.5)\n#define FE 1e3F\n#define S \"a\\tb\" \"c\"\n#define SP (\"x\")\n#define UTF u8\"\\303\\251\"\n#define EMPTYS \"\""
+	for cTarget in CTarget.allCases 'targets'
+		expectMacros(cTarget, text: text, gives: "F = 1.5 : double\nFNEG = -2.5 : float\nFP = 0.5 : double\nFE = 1000.0 : float\nS = 'a\tbc' : string\nSP = 'x' : string\nUTF = 'é' : string\nEMPTYS = '' : string")
+	end 'targets'
+end 'a macro of a float or a string has its value'
+
+test 'a macro that is no constant says why'
+	let text = "typedef int number;\ntypedef struct HWND__ *HWND;\nint f(void);\nint object;\n#define NUL ((void *)0)\n#define WINDOW ((HWND)0xffff)\n#define INVALID ((HWND)(long)-1)\n#define TEXT ((char *)\"x\")\n#define FN f\n#define VAR object\n#define TYPE number\n#define KEYWORD return\n#define WORD int\n#define WIDE L\"x\"\n#define WIDE16 u\"x\"\n#define ZERO \"a\\0b\"\n#define HIGH \"\\xff\"\n#define LONGD 1.0L\n#define HUGE 1e400\n#define LINE __LINE__\n#define MISSING undefined_name\n#define OVER (0x7fffffff + 1)\n#define NOTHING NOTHING\n#define CHAIN undefined_name + 1\n#define HALF 1.5 * 2\n#define CAST ((float)1)\n#define PARAM(x) (x)\n#define OPEN (1\n#define ALIAS PARAM"
+	let told = "NUL ! is a pointer\nWINDOW ! is a pointer\nINVALID ! is a pointer\nTEXT ! is a pointer\nFN ! names another declaration\nVAR ! names another declaration\nTYPE ! names another declaration\nKEYWORD ! is no constant: 'return' is declared nowhere before it\nWORD ! is no constant\nWIDE ! is a wide string\nWIDE16 ! is a wide string\nZERO ! is a string with a zero byte\nHIGH ! is a string of bytes that are not UTF-8\nLONGD ! is a long double\nHUGE ! has a value outside its type\nLINE ! depends on where it is used\nMISSING ! is no constant: 'undefined_name' is declared nowhere before it\nOVER ! is no constant: a constant whose value its type does not hold\nNOTHING ! is no constant: 'NOTHING' is declared nowhere before it\nCHAIN ! is no constant: 'undefined_name' is declared nowhere before it\nHALF ! is no constant: '1.5' is no integer\nCAST ! is no constant: a cast to float, which is no integer\nPARAM() ! a macro with parameters\nOPEN ! is no constant: a '(' in a constant with no ')' where its value ends\nALIAS ! is no constant: 'PARAM' is declared nowhere before it"
+	for cTarget in CTarget.allCases 'targets'
+		expectMacros(cTarget, text: text, gives: told)
+	end 'targets'
+end 'a macro that is no constant says why'
+
+// hiddenByLibrary is why a name is not known that a conditional on a macro of glibc, at line 3 of main.c, defines or takes away.
+function hiddenByLibrary(name String) returns String
+	return "is not known: the header asks for '{name}', which the conditional at main.c:3 may define: the header asks for '__GLIBC__', which the C library's own <errno.h> may define, where the reader has Maxon's: give the directory of the library's headers with --include=, or its value there with --safeffi-define=__GLIBC__=<value>"
+end 'hiddenByLibrary'
+
+test 'a macro that a condition with no answer defines or takes away is listed as not known'
+	let text = "#include <errno.h>\n#define E 1\n#ifdef __GLIBC__\n#define A 1\n#define F(x) x\n#define G\n#undef E\n#endif\n#define D 4"
+	expectMacros(CTarget.x64Linux, text: text, gives: "E ! {hiddenByLibrary("E")}\nA ! {hiddenByLibrary("A")}\nF ! {hiddenByLibrary("F")}\nD = 4 : int")
+end 'a macro that a condition with no answer defines or takes away is listed as not known'
+
+test 'a macro that rests on what a library may define has no value'
+	let text = "#include <errno.h>\n#ifdef __GLIBC__\n#define A 1\n#endif\n#define B A\n#define C (B + 1)\n#define D 4"
+	let why = "is not known: the header asks for 'A', which the conditional at main.c:2 may define: the header asks for '__GLIBC__', which the C library's own <errno.h> may define, where the reader has Maxon's: give the directory of the library's headers with --include=, or its value there with --safeffi-define=__GLIBC__=<value>"
+	expectMacros(CTarget.x64Linux, text: text, gives: "A ! {why}\nB ! {why}\nC ! {why}\nD = 4 : int")
+end 'a macro that rests on what a library may define has no value'
+
+function shapesText(cTarget CTarget, text String) returns String
+	let listing = listedMain(cTarget, text: text)
+	var lines = StringArray.create(0)
+	for id in listing.declarations.ownRecords() 'records'
+		let held = listing.declarations.types.recordAt(id)
+		let shape = match listing.declarations.types.shapeOf(id).unwrap() 'shape'
+			natural gives "natural"
+			packed gives "packed"
+			alignedPastFields gives "aligned past its fields"
+		end 'shape'
+		let tail = match held.tail 'tail'
+			some(field) gives " tail {field.name}"
+			none gives ""
+		end 'tail'
+		lines.push("{recordName(listing.declarations, id: id)} {shape}{tail}")
+	end 'records'
+	return lines.joined(separator: "\n")
+end 'shapesText'
+
+test 'a record has the shape of its layout'
+	let aligned = "#ifdef _MSC_VER\n#define ALIGNED __declspec(align(16))\n#else\n#define ALIGNED __attribute__((aligned(16)))\n#endif\n"
+	let text = "{aligned}struct natural \{ char c; int i; \};\n#pragma pack(1)\nstruct tight \{ char c; int i; \};\nstruct even \{ int a; int b; \};\n#pragma pack()\n#pragma pack(8)\nstruct wide \{ char c; int i; \};\n#pragma pack()\nstruct ALIGNED raised \{ int i; \};\nstruct over \{ char c; _Alignas(16) int i; \};\nunion either \{ char c; int i; double d[2]; \};\nstruct nested \{ struct natural n; char d; \};\nstruct tailed \{ int n; char data[]; \};"
+	for cTarget in CTarget.allCases 'targets'
+		Expect.equal(shapesText(cTarget, text: text), expected: "natural natural\ntight packed\neven packed\nwide natural\nraised aligned past its fields\nover aligned past its fields\neither natural\nnested natural\ntailed natural tail data")
+	end 'targets'
+end 'a record has the shape of its layout'

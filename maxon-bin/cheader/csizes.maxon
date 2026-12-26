@@ -1,5 +1,12 @@
 // The sizes and the alignments of types. A scalar's are those of ast.CType, the one source for C and for Maxon.
 
+// CRecordShape is how the layout of a record stands to the one that C gives its fields with no attribute and no packing.
+enum CRecordShape
+	natural
+	packed
+	alignedPastFields
+end 'CRecordShape'
+
 function exactLength(length CArrayLength) returns Count
 	return match length 'length'
 		exactly(count) gives count
@@ -131,6 +138,49 @@ extension CTypes
 		if not held.isDefined or held.undecided.isSome() then return Option.none
 		return Option.some(held.alignment)
 	end 'recordAlignment'
+
+	// naturalAlignmentOf is the alignment of a type with no attribute on a typedef that names it, or that of its elements.
+	function naturalAlignmentOf(id CTypeId) returns Option with Count
+		return match self.formOf(id) 'form'
+			array(element, _) gives self.naturalAlignmentOf(element)
+			record(record) gives self.recordAlignment(record)
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			enumeration gives self.scalarSize(id)
+			void or
+			function or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'naturalAlignmentOf'
+
+	// shapeOf is the shape of a record, or none where the reader has no layout of it.
+	function shapeOf(id CRecordId) returns Option with CRecordShape
+		let held = self.recordAt(id)
+		if not held.isDefined or held.undecided.isSome() then return Option.none
+		var members = held.fields.clone()
+		let fixed = members.count()
+		if held.tail.isSome() then members.push(held.tail.clone().unwrap())
+		var past = 0 as Count
+		var alignment = 1 as Count
+		for (at, member) in members.enumerated() 'members'
+			let natural = self.naturalAlignmentOf(member.typeId)
+			if not natural.isSome() then return Option.none
+			let own = natural.unwrap()
+			let offset = 0 as Count if held.isUnion else target.alignUp(past, alignment: own)
+			if member.offset != offset then return Option.some(CRecordShape.packed if member.offset < offset else CRecordShape.alignedPastFields)
+			alignment = max(alignment, own)
+			if at as Count == fixed then continue 'members'
+			let bytes = self.sizeOf(member.typeId)
+			if not bytes.isSome() then return Option.none
+			past = max(past, target.sum(offset, b: bytes.unwrap()))
+		end 'members'
+		let size = target.alignUp(past, alignment: alignment)
+		if held.alignment < alignment or held.size < size then return Option.some(CRecordShape.packed)
+		return Option.some(CRecordShape.alignedPastFields if held.alignment > alignment or held.size > size else CRecordShape.natural)
+	end 'shapeOf'
 end 'CTypes'
 
 // mostSize is the greatest size and the greatest length that the reader gives, far below 2^63, so that a sum of two is in range.

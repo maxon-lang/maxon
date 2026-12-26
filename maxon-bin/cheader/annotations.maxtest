@@ -1,0 +1,117 @@
+// The words that a declaration says of a parameter or of a result, kept where the reading knows which of them it is.
+
+// salWords are the macros of MSVC's headers that are kept, and whether each takes arguments.
+let salPlainWords = ["_In_", "_In_opt_", "_In_z_", "_Out_", "_Out_opt_", "_Inout_", "_Inout_opt_", "_Outptr_", "_Outptr_opt_", "_Outptr_result_maybenull_", "_Ret_maybenull_", "_Ret_notnull_", "_Ret_z_"]
+
+let salSizedWords = ["_In_reads_", "_In_reads_bytes_", "_In_reads_opt_", "_Out_writes_", "_Out_writes_bytes_", "_Out_writes_z_", "_Out_writes_opt_", "_Inout_updates_", "_Inout_updates_bytes_"]
+
+function salHeader() returns String
+	var lines = StringArray.create(0)
+	for word in salPlainWords 'plain'
+		lines.push("#define {word}")
+	end 'plain'
+	for word in salSizedWords 'sized'
+		lines.push("#define {word}(n)")
+	end 'sized'
+	return "{lines.joined(separator: "\n")}\n"
+end 'salHeader'
+
+function annotationText(words CAnnotations) returns String
+	var all = StringArray.create(0)
+	for word in words 'words'
+		let argument = match word.argument 'argument'
+			some(text) gives "({text})"
+			none gives ""
+		end 'argument'
+		all.push("{word.word.rawValue}{argument}")
+	end 'words'
+	return all.joined(separator: " ")
+end 'annotationText'
+
+// annotatedText is each function on a line of its own: what is said of its result, and of each parameter between brackets.
+function annotatedText(cTarget CTarget, text String) returns String
+	let d = declaredBy(cTarget, text: text)
+	match d.refusal 'refusal'
+		some(refusal) then return "refused: {refusal.describe()}"
+		none then break 'refusal'
+	end 'refusal'
+	var lines = StringArray.create(0)
+	for f in d.functions 'functions'
+		var parameters = StringArray.create(0)
+		for said in f.parameterAnnotations 'parameters'
+			parameters.push("[{annotationText(said)}]")
+		end 'parameters'
+		lines.push("{f.name} ({annotationText(f.resultAnnotations)}) {parameters.joined(separator: " ")}")
+	end 'functions'
+	return lines.joined(separator: "\n")
+end 'annotatedText'
+
+function expectAnnotated(cTarget CTarget, text String, gives String)
+	let got = annotatedText(cTarget, text: text)
+	if got != gives then panic("{cTarget.rawValue}: {started(text)}\nexpected:\n{gives}\ngot:\n{got}")
+end 'expectAnnotated'
+
+function annotatedEverywhere(text String, gives String)
+	for cTarget in CTarget.allCases 'targets'
+		expectAnnotated(cTarget, text: text, gives: gives)
+	end 'targets'
+end 'annotatedEverywhere'
+
+test 'each word of SAL is kept beside its parameter, with its arguments'
+	var parameters = StringArray.create(0)
+	var said = StringArray.create(0)
+	for (at, word) in salPlainWords.enumerated() 'plain'
+		parameters.push("{word} int *p{at}")
+		said.push("[{word}]")
+	end 'plain'
+	for (at, word) in salSizedWords.enumerated() 'sized'
+		parameters.push("{word}(n{at} + 1) int *s{at}")
+		said.push("[{word}(n{at} + 1)]")
+	end 'sized'
+	annotatedEverywhere("{salHeader()}void f({parameters.joined(separator: ", ")});", gives: "f () {said.joined(separator: " ")}")
+end 'each word of SAL is kept beside its parameter, with its arguments'
+
+test 'a word belongs to the parameter or the result that it stands on'
+	let sal = salHeader()
+	annotatedEverywhere("{sal}_Ret_maybenull_ int *f(void);", gives: "f (_Ret_maybenull_) ")
+	annotatedEverywhere("{sal}_Ret_z_ char *a(_In_ int *x), *b(int y);", gives: "a (_Ret_z_) [_In_]\nb (_Ret_z_) []")
+	annotatedEverywhere("{sal}void f(int a, _In_ int (*cb)(_Out_ int *x, int y), _Inout_ int *b);", gives: "f () [] [_In_] [_Inout_]")
+	annotatedEverywhere("{sal}void f(int (*cb)(_Out_ int *), int b);", gives: "f () [] []")
+	annotatedEverywhere("{sal}#define PIN _In_\nvoid f(PIN int *p, int *q);", gives: "f () [_In_] []")
+	annotatedEverywhere("{sal}#define DECLARE(n) void n(_In_ int *p, int *q)\nDECLARE(g);", gives: "g () [_In_] []")
+	annotatedEverywhere("{sal}#define ID(x) x\nvoid f(ID(_In_ int *a), int *b);", gives: "f () [] []")
+	annotatedEverywhere("{sal}#define _Pre_\nvoid f(_Pre_ int *p);", gives: "f () []")
+	annotatedEverywhere("{sal}typedef void F(_In_ int *);\nF f;", gives: "f () [_In_]")
+	annotatedEverywhere("{sal}void f(_In_ int *p, int *q);\nvoid f(int *p, _Out_ int *q);", gives: "f () [_In_] [_Out_]")
+	annotatedEverywhere("{sal}void f(_In_ _In_ int *p);", gives: "f () [_In_]")
+end 'a word belongs to the parameter or the result that it stands on'
+
+test 'the words of nullability of clang are kept on the pointer that the parameter is'
+	let text = "typedef int *id;\nvoid f(int * _Nullable a, int * _Nonnull * b, int * * _Nonnull c, char const * _Null_unspecified d, id _Nonnull e, int (* _Nullable cb)(int * _Nonnull x), int g[], _Nonnull id h);\nint * _Nullable r(void);\nint * _Nonnull * s(void);\nid _Nullable t(void);"
+	expectAnnotated(CTarget.arm64Macos, text: text, gives: "f () [_Nullable] [] [_Nonnull] [_Null_unspecified] [_Nonnull] [_Nullable] [] [_Nonnull]\nr (_Nullable) \ns () \nt (_Nullable) ")
+	expectAnnotated(CTarget.arm64Macos, text: "void f(int x[_Nonnull 4]);", gives: "f () []")
+end 'the words of nullability of clang are kept on the pointer that the parameter is'
+
+test 'the attributes nonnull and returns_nonnull are kept'
+	for cTarget in [CTarget.x64Linux, CTarget.arm64Linux, CTarget.arm64Macos] 'targets'
+		expectAnnotated(cTarget, text: "void f(int *a, int n, char *b) __attribute__((nonnull));", gives: "f () [nonnull] [] [nonnull]")
+		expectAnnotated(cTarget, text: "void f(int *a, int *b) __attribute__((__nonnull__(2)));", gives: "f () [] [nonnull]")
+		expectAnnotated(cTarget, text: "__attribute__((nonnull(1, 3))) void f(int *a, int *b, int *c);", gives: "f () [nonnull] [] [nonnull]")
+		expectAnnotated(cTarget, text: "void f(int *a __attribute__((nonnull)), int *b);", gives: "f () [nonnull] []")
+		// With indexes on a parameter it is said of the parameters of the function that the parameter points at.
+		expectAnnotated(cTarget, text: "void f(void (*cb)(int *) __attribute__((nonnull(1))), void (*held)(int *) __attribute__((nonnull)));", gives: "f () [] [nonnull]")
+		expectAnnotated(cTarget, text: "int *f(void) __attribute__((returns_nonnull));", gives: "f (returns_nonnull) ")
+		expectAnnotated(cTarget, text: "[[gnu::nonnull]] void f(int *a);", gives: "f () [nonnull]")
+		expectAnnotated(cTarget, text: "void f(int *a);\nvoid f(int *a) __attribute__((nonnull));", gives: "f () [nonnull]")
+		expectAnnotated(cTarget, text: "void f(int *a, int *b) __attribute__((nonnull(n)));", gives: "f () [] []")
+		// An attribute of the specifiers is said of each declarator, and one of a declarator of it alone.
+		expectAnnotated(cTarget, text: "__attribute__((nonnull(1))) void f(int *a, int *b), g(int *a, int *b) __attribute__((nonnull(2))), h(int *a, int *b);", gives: "f () [nonnull] []\ng () [nonnull] [nonnull]\nh () [nonnull] []")
+	end 'targets'
+end 'the attributes nonnull and returns_nonnull are kept'
+
+test 'the static of an array parameter is kept'
+	for cTarget in [CTarget.x64Linux, CTarget.arm64Linux, CTarget.arm64Macos] 'targets'
+		expectAnnotated(cTarget, text: "void f(int a[static 4], int b[4], int c[static 2][3]);", gives: "f () [static] [] [static]")
+	end 'targets'
+	expectAnnotated(CTarget.x64Windows, text: "void f(int a[static 4]);", gives: "refused: main.c:1:14: 'static' where cl has the length of an array")
+end 'the static of an array parameter is kept'

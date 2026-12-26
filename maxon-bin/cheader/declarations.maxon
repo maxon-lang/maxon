@@ -18,9 +18,12 @@ export type CFunction
 	// undecided is why the function is not to be compared, whatever its result and its parameters are: it is inline, it is declared
 	// twice in two ways, an attribute of it is not known, or its signature has a reason of its own.
 	export var undecided as Option with CUndecidedId
+	// The words that the declarations say of the result, and of each parameter at its place among them.
+	export let resultAnnotations as CAnnotations
+	export let parameterAnnotations as CParameterAnnotations
 
-	static function make(consumes name String, consumes symbol String, typeId CTypeId, signature CSignatureId, names CNamesId, place Place, isInline bool, consumes undecided Option with CUndecidedId) returns CFunction
-		return CFunction{name: name, symbol: symbol, typeId: typeId, signature: signature, names: names, place: place, isInline: isInline, isFound: true, undecided: undecided}
+	static function make(consumes name String, consumes symbol String, typeId CTypeId, signature CSignatureId, names CNamesId, place Place, isInline bool, consumes undecided Option with CUndecidedId, consumes resultAnnotations CAnnotations, consumes parameterAnnotations CParameterAnnotations) returns CFunction
+		return CFunction{name: name, symbol: symbol, typeId: typeId, signature: signature, names: names, place: place, isInline: isInline, isFound: true, undecided: undecided, resultAnnotations: resultAnnotations, parameterAnnotations: parameterAnnotations}
 	end 'make'
 end 'CFunction'
 
@@ -41,25 +44,62 @@ export type HeaderDeclarations
 	var unit as HeaderUnit
 	// reached is, for each header that was given, whether its reading comes to each file.
 	var reached as ReachedFiles
+	// declared counts what the headers declare, apart from what reading the value of a macro adds.
+	var declared as CDeclaredCounts
 
 	static function of(consumes unit HeaderUnit) returns HeaderDeclarations
-		let last = tokenOf(unit.tokens, at: unit.tokens.count()).place
-		var refusal = unit.refusal.clone()
 		var parser = CParser.make(unit)
-		try 'reading'
-			parser.readUnit()
-			if not refusal.isSome() then parser.checkPacks()
-		end 'reading' otherwise (stop) 'stopped'
-			// Tokens that end at a refusal may end inside a declaration, which is then not what is wrong.
-			let refused = match stop 'stop'
-				at or
-				ending gives stop.fault()
-			end 'stop'
-			if refused.place != last or not refusal.isSome() then refusal = Option.some(parser.unit.refusalAt(refused.place, why: refused.why))
-		end 'stopped'
-		parser.joinSymbols()
-		return HeaderDeclarations{reached: parser.unit.sources.reachedFiles(), cTarget: parser.unit.cTarget, types: parser.types, functions: parser.functions, givenNames: parser.givenNames, functionIds: parser.functionIds, refusal: refusal, unit: parser.unit}
+		let refusal = parser.readAll()
+		return HeaderDeclarations.made(parser, refusal: refusal)
 	end 'of'
+
+	static function made(consumes parser CParser, consumes refusal Option with HeaderRefusal) returns HeaderDeclarations
+		return HeaderDeclarations{declared: parser.declared, reached: parser.unit.sources.reachedFiles(), cTarget: parser.unit.cTarget, types: parser.types, functions: parser.functions, givenNames: parser.givenNames, functionIds: parser.functionIds, refusal: refusal, unit: parser.unit}
+	end 'made'
+
+	// isOwn is whether a place is in a header of the user's: one that was given, or one that such a header reaches which is not
+	// of the C library.
+	export function isOwn(place Place) returns bool
+		return unit.sources.isUsers(place, library: unit.library)
+	end 'isOwn'
+
+	// ownRecords, ownEnums and ownTypedefs are those that the user's headers declare, reached by a function or not, in the order
+	// in which the reading comes to them. A record that they name and do not define stands where it is first named.
+	export function ownRecords() returns CRecordIds
+		var places = CPlaces.create(0)
+		for i in 0 upto declared.records 'records'
+			places.push(types.recordAt(try i as CRecordId otherwise panic("cheader: a record past its range")).place)
+		end 'records'
+		var ids = CRecordIds.create(0)
+		for number in unit.sources.usersInOrder(places, library: unit.library) 'users'
+			ids.push(try number as CRecordId otherwise panic("cheader: a record past its range"))
+		end 'users'
+		return ids
+	end 'ownRecords'
+
+	export function ownEnums() returns CEnumIds
+		var places = CPlaces.create(0)
+		for i in 0 upto declared.enums 'enums'
+			places.push(types.enumAt(try i as CEnumId otherwise panic("cheader: an enum past its range")).place)
+		end 'enums'
+		var ids = CEnumIds.create(0)
+		for number in unit.sources.usersInOrder(places, library: unit.library) 'users'
+			ids.push(try number as CEnumId otherwise panic("cheader: an enum past its range"))
+		end 'users'
+		return ids
+	end 'ownEnums'
+
+	export function ownTypedefs() returns CTypedefIds
+		var places = CPlaces.create(0)
+		for i in 0 upto declared.typedefs 'typedefs'
+			places.push(types.typedefAt(try i as CTypedefId otherwise panic("cheader: a typedef past its range")).place)
+		end 'typedefs'
+		var ids = CTypedefIds.create(0)
+		for number in unit.sources.usersInOrder(places, library: unit.library) 'users'
+			ids.push(try number as CTypedefId otherwise panic("cheader: a typedef past its range"))
+		end 'users'
+		return ids
+	end 'ownTypedefs'
 
 	export function functionNamed(name String) returns Option with CFunctionId
 		let id = try functionIds.get(name) otherwise return Option.none
@@ -110,3 +150,48 @@ end 'HeaderDeclarations'
 export function readDeclarations(consumes settings HeaderSettings, headers ast.StringList, consumes files HeaderFiles) returns HeaderDeclarations
 	return HeaderDeclarations.of(readHeaders(settings, headers: headers, files: files))
 end 'readDeclarations'
+
+// HeaderWithMacros is a reading and the macros of the user's headers.
+type HeaderWithMacros
+	export var declarations as HeaderDeclarations
+	export var macros as COwnMacros
+
+	static function make(consumes declarations HeaderDeclarations, consumes macros COwnMacros) returns HeaderWithMacros
+		return HeaderWithMacros{declarations: declarations, macros: macros}
+	end 'make'
+end 'HeaderWithMacros'
+
+// readWithMacros is readDeclarations with the value of each macro of the user's headers, which a reading that ends in a refusal
+// has none of.
+function readWithMacros(consumes settings HeaderSettings, headers ast.StringList, consumes files HeaderFiles) returns HeaderWithMacros
+	var r = Reader.new(settings, files: files)
+	r.listsMacros = true
+	let stopped = readInto(r, headers: headers)
+	let listed = CListedMacros.create(0) if stopped.isSome() else listMacros(r)
+	var parser = CParser.make(HeaderUnit.of(r, refusal: stopped))
+	let refusal = parser.readAll()
+	let macros = COwnMacros.create(0) if refusal.isSome() else parser.valuesOf(listed)
+	return HeaderWithMacros.make(HeaderDeclarations.made(parser, refusal: refusal), macros: macros)
+end 'readWithMacros'
+
+extension CParser
+	// readAll reads the declarations of the unit, and gives what ended the reading before the end of the headers.
+	function readAll(mutates self) returns Option with HeaderRefusal
+		let last = tokenOf(unit.tokens, at: unit.tokens.count()).place
+		var refusal = unit.refusal.clone()
+		try 'reading'
+			self.readUnit()
+			if not refusal.isSome() then self.checkPacks()
+		end 'reading' otherwise (stop) 'stopped'
+			// Tokens that end at a refusal may end inside a declaration, which is then not what is wrong.
+			let refused = match stop 'stop'
+				at or
+				ending gives stop.fault()
+			end 'stop'
+			if refused.place != last or not refusal.isSome() then refusal = Option.some(unit.refusalAt(refused.place, why: refused.why))
+		end 'stopped'
+		self.joinSymbols()
+		declared = CDeclaredCounts.of(types)
+		return refusal
+	end 'readAll'
+end 'CParser'

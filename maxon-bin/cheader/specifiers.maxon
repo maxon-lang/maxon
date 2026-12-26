@@ -27,9 +27,13 @@ type CSpecifiers
 	// isUnknown is whether the type is one of the library's, whose name is the typedef that is declared.
 	var isUnknown as bool
 	var place as Place
+	// said are the words of nullability among them, and first and finish the tokens that they are.
+	var said as CAnnotations
+	var first as Count
+	var finish as Count
 
-	static function start(place Place) returns CSpecifiers
-		return CSpecifiers{typeId: 0, storage: CStorage.none, isInline: false, effects: CAttributes.none(), alone: Option.none, beforeBraces: Option.none, madeRecord: Option.none, madeEnum: Option.none, isNamedTag: false, isUnknown: false, place: place}
+	static function start(place Place, first Count) returns CSpecifiers
+		return CSpecifiers{typeId: 0, storage: CStorage.none, isInline: false, effects: CAttributes.none(), alone: Option.none, beforeBraces: Option.none, madeRecord: Option.none, madeEnum: Option.none, isNamedTag: false, isUnknown: false, place: place, said: CAnnotations.create(0), first: first, finish: first}
 	end 'start'
 end 'CSpecifiers'
 
@@ -259,7 +263,7 @@ extension CParser
 	// field.
 	function readSpecifiers(mutates self, isMember bool) returns CSpecifiers throws Stop
 		try self.deepen()
-		var read = CSpecifiers.start(self.place())
+		var read = CSpecifiers.start(self.place(), first: cursor)
 		var soFar = CReadWords.none()
 		var goesOn = true
 		var isAtStart = true
@@ -278,10 +282,11 @@ extension CParser
 			end 'alignas'
 			goesOn = try self.readSpecifier(read, soFar: soFar, isMember: isMember)
 		end 'words'
-		if not soFar.typeId.isSome() then soFar.typeId = Option.some(try self.countedType(soFar.counted, place: read.place))
+		if not soFar.typeId.isSome() then soFar.typeId = Option.some(try self.countedType(soFar.counted, place: read.place, isMember: isMember))
 		var whole = soFar.typeId.clone().unwrap()
 		if soFar.isAtomic then whole = try self.noMaxonType("_Atomic {types.textOf(whole)}", place: read.place)
 		read.typeId = try self.qualified(whole, more: soFar.qualifiers)
+		read.finish = cursor
 		unit.effort.rise()
 		return read
 	end 'readSpecifiers'
@@ -291,13 +296,13 @@ extension CParser
 		let word = self.word()
 		return match word 'word'
 			typedefWord gives try self.takeStorage(read, storage: CStorage.typedefName)
-			externWord gives try self.takeStorage(read, storage: CStorage.external)
+			externWord gives try self.takeExtern(read)
 			staticWord gives try self.takeStorage(read, storage: CStorage.internal)
 			inlineWord gives self.takeInline(read)
 			storageWord or
 			functionWord or
-			ignoredWord or
 			defaultConventionWord gives self.pass()
+			ignoredWord gives self.passIgnored(read)
 			otherConventionWord gives self.takeOtherCall(read)
 			atomicWord gives try self.takeAtomic(soFar)
 			typeofWord gives try self.takeTypeof(soFar)
@@ -344,11 +349,22 @@ extension CParser
 		return true
 	end 'pass'
 
+	function passIgnored(mutates self, mutates read CSpecifiers) returns bool
+		self.noteNullability(read.said)
+		return self.pass()
+	end 'passIgnored'
+
 	function takeStorage(mutates self, mutates read CSpecifiers, storage CStorage) returns bool throws Stop
 		if read.storage != CStorage.none then try self.refuse("a declaration has one storage class")
 		read.storage = storage
 		return self.pass()
 	end 'takeStorage'
+
+	function takeExtern(mutates self, mutates read CSpecifiers) returns bool throws Stop
+		let next = table.successor(cursor)
+		if self.kindAt(next) == CTokenKind.string then try self.refuseCpp("extern {self.textAt(next)}", at: cursor)
+		return try self.takeStorage(read, storage: CStorage.external)
+	end 'takeExtern'
 
 	function takeInline(mutates self, mutates read CSpecifiers) returns bool
 		read.isInline = true
@@ -476,8 +492,9 @@ extension CParser
 
 	// countedType is the type of the words that were counted. With none, the declaration has no type: what stands there is a word
 	// that nothing declares.
-	function countedType(mutates self, counted CTypeWords, place Place) returns CTypeId throws Stop
+	function countedType(mutates self, counted CTypeWords, place Place, isMember bool) returns CTypeId throws Stop
 		if counted.isEmpty() 'none'
+			try self.checkCpp(isMember)
 			if self.kind() == CTokenKind.name and self.word() == CWord.other and not self.hasMeaning(cursor) then throw Stop.at(self.place(), why: self.unknownText(cursor))
 			throw Stop.at(self.place(), why: "{self.shownAt(cursor)} where a declaration has its type")
 		end 'none'
@@ -591,6 +608,8 @@ extension CParser
 			packed then all.packed = faultAt(name, place: place)
 			transparent then all.transparent = faultAt(name, place: place)
 			inlined then all.isInline = true
+			nonnull then self.setNonnull(all, hasOperand: hasOperand)
+			returnsNonnull then all.returnsNonnull = true
 			aligned then try self.readAlignment(all, hasOperand: hasOperand, place: place)
 			mode then self.setMode(all, hasOperand: hasOperand, place: place)
 			otherCall then all.call(name, place: place)
@@ -599,6 +618,24 @@ extension CParser
 		end 'effect'
 		if self.kind() == CTokenKind.leftParen then try self.skipGroup()
 	end 'readOneAttribute'
+
+	// setNonnull reads the indexes of `nonnull(1, 2)`, where the reader reads each as a number: of another operand nothing is kept.
+	function setNonnull(mutates all CAttributes, hasOperand bool)
+		if not hasOperand 'every'
+			all.nonnull.everyPointer = true
+			return
+		end 'every'
+		var indexes = Counts.create(0)
+		var at = table.successor(cursor)
+		while self.kindAt(at) == CTokenKind.number 'indexes'
+			let index = try integerLiteral(unit.spellings, token: tokenOf(unit.tokens, at: at), cTarget: unit.cTarget) otherwise return
+			indexes.push(index.value)
+			at = table.successor(at)
+			if self.kindAt(at) == CTokenKind.comma then at = table.successor(at)
+		end 'indexes'
+		if self.kindAt(at) != CTokenKind.rightParen then return
+		all.nonnull.indexes.append(indexes)
+	end 'setNonnull'
 
 	function setMode(mutates all CAttributes, hasOperand bool, place Place)
 		all.mode = faultAt("mode", place: place)

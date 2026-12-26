@@ -1,0 +1,383 @@
+// The macros that the user's headers define, each with what C gives the target for its name at the end of the headers. The
+// preprocessor expands them when the reading ends, and the reader of declarations then evaluates what each expanded to, with every
+// declaration known. They are listed only where a reading asks, since that takes a run of the preprocessor for each.
+
+// CIntegerType is the type that C gives an integer constant of a macro.
+union CIntegerType implements Cloneable
+	plain(integer CInteger)
+	// size is `size_t`.
+	size
+	// named is a type that a cast of the whole constant writes by a typedef.
+	named(typedef CTypedefId, integer CInteger)
+end 'CIntegerType'
+
+union CMacroValue implements Cloneable
+	// integer is the value of an integer constant. isHex is whether the macro's body writes one hexadecimal literal.
+	integer(value ast.I128, written CIntegerType, isHex bool)
+	// floating is a floating constant's value, by the bits of a double.
+	floating(bits Count, isSingle bool)
+	// text is the bytes of a string of UTF-8 with no zero.
+	text(bytes String)
+	// refused is why the macro is no constant that a program can have, after the name of the macro.
+	refused(why String)
+	hasParameters
+end 'CMacroValue'
+
+// COwnMacro is a macro of a header of the user's, at the place of the definition that stands at the end of the headers.
+type COwnMacro implements Cloneable
+	export let name as String
+	export let place as Place
+	export let value as CMacroValue
+
+	static function make(consumes name String, place Place, consumes value CMacroValue) returns COwnMacro
+		return COwnMacro{name: name, place: place, value: value}
+	end 'make'
+end 'COwnMacro'
+
+typealias COwnMacros = Array with COwnMacro
+
+// COwnDefine is a `#define` of a file that was read: where it stands, and the macro that it made or kept, or 0 for one in a
+// conditional with no answer, which makes none.
+type COwnDefine implements Cloneable
+	var name as SpellingId
+	var handle as MacroHandle
+	var place as Place
+
+	static function make(name SpellingId, handle MacroHandle, place Place) returns COwnDefine
+		return COwnDefine{name: name, handle: handle, place: place}
+	end 'make'
+end 'COwnDefine'
+
+typealias COwnDefines = Array with COwnDefine
+
+// CMacroBody is what the preprocessor makes of the name of a macro at the end of the headers.
+union CMacroBody implements Cloneable
+	parameters
+	expanded(tokens CTokens, isHex bool)
+	unknown(why String)
+	// placeDependent is one that asks for where it is used, as `__LINE__` does.
+	placeDependent
+end 'CMacroBody'
+
+type CListedMacro implements Cloneable
+	var name as String
+	var place as Place
+	var body as CMacroBody
+
+	static function make(consumes name String, place Place, consumes body CMacroBody) returns CListedMacro
+		return CListedMacro{name: name, place: place, body: body}
+	end 'make'
+end 'CListedMacro'
+
+typealias CListedMacros = Array with CListedMacro
+
+// noteDefine keeps a `#define` of a file for a reading that lists macros: the macro is listed where it stands at the end.
+function noteDefine(mutates r Reader, name SpellingId, handle MacroHandle, place Place)
+	if r.listsMacros and r.origin() == SourceOrigin.file then r.ownDefines.push(COwnDefine.make(name, handle: handle, place: place))
+end 'noteDefine'
+
+// listMacros expands each macro of the user's headers, where the definition that stands is the one that such a header gave, or
+// where it is not known which stands. An object-like macro with no body is no constant and is not listed.
+function listMacros(mutates r Reader) returns CListedMacros
+	var newest = table.IntMap.new() as table.IntMap with Count
+	for (at, define) in r.ownDefines.enumerated() 'defines'
+		let stands = r.unsettled.has(define.name as Count) or r.macros.named(define.name) == define.handle
+		if stands and r.sources.isUsers(define.place, library: r.library) then newest.insert(define.name as Count, value: at as Count)
+	end 'defines'
+	var defines = COwnDefines.create(0)
+	var places = CPlaces.create(0)
+	for (at, define) in r.ownDefines.enumerated() 'newest'
+		let standing = try newest.get(define.name as Count) otherwise continue 'newest'
+		if standing != at as Count then continue 'newest'
+		defines.push(define.clone())
+		places.push(define.place)
+	end 'newest'
+	var listed = CListedMacros.create(0)
+	r.isInDirective = true
+	for number in r.sources.usersInOrder(places, library: r.library) 'macros'
+		let define = table.itemAt(defines, at: number).clone()
+		var isFunction = false
+		if define.handle > 0 'made'
+			let macro = r.macros.at(define.handle).clone()
+			isFunction = macro.form == MacroForm.function
+			if not isFunction and macro.bodyStart == macro.bodyEnd then continue 'macros'
+		end 'made'
+		var body = CMacroBody.parameters
+		if r.unsettled.has(define.name as Count) 'unsettled'
+			body = CMacroBody.unknown("is not known: {shownText(unansweredOf(r, name: define.name).why, most: mostMessageBytes)}")
+		end 'unsettled' else if not isFunction 'object'
+			body = expandListed(r, name: define.name, macro: r.macros.at(define.handle).clone(), place: define.place)
+		end 'object'
+		listed.push(CListedMacro.make(r.spellings.textOf(define.name), place: define.place, body: body))
+	end 'macros'
+	r.isInDirective = false
+	return listed
+end 'listMacros'
+
+// expandListed is what the name of a macro stands for on a line of its own.
+function expandListed(mutates r Reader, name SpellingId, macro Macro, place Place) returns CMacroBody
+	let contexts = r.contexts.count()
+	let builtIns = r.builtInValues
+	r.metUnsettled = false
+	// `__LINE__` in the body is read as one of a directive at the macro's own place.
+	r.directivePlace = place
+	r.lastPlace = place
+	r.line.clear()
+	r.line.push(CToken.make(CTokenKind.name, spaceBefore: false, text: name, place: place, use: 0))
+	try 'expanding'
+		expandLine(r, from: 0)
+	end 'expanding' otherwise (stop) 'stopped'
+		// A Stop leaves the expansions that it stood in.
+		while r.contexts.count() > contexts 'contexts'
+			popContext(r)
+		end 'contexts'
+		r.arguments.clear()
+		r.argumentTokens.clear()
+		r.effort.riseTo(0)
+		r.pendingSpace = false
+		let fault = match stop 'stop'
+			at or
+			ending gives stop.fault()
+		end 'stop'
+		let why = "is not known: {shownText(fault.why, most: mostMessageBytes)}" if r.metUnsettled else "is no constant: {shownText(fault.why, most: mostMessageBytes)}"
+		return CMacroBody.unknown(why)
+	end 'stopped'
+	if r.builtInValues != builtIns then return CMacroBody.placeDependent
+	return CMacroBody.expanded(r.expanded.clone(), isHex: isHexBody(r, macro: macro))
+end 'expandListed'
+
+// isHexBody is whether the body of a macro is one hexadecimal literal, with its suffix, a sign or parentheses.
+function isHexBody(r Reader, macro Macro) returns bool
+	var literals = 0 as Count
+	var isHex = false
+	for index in macro.bodyStart as Count upto macro.bodyEnd as Count 'items'
+		let item = try r.macros.items.get(index) otherwise panic("cheader: an item past its macro's body")
+		if item.kind == CTokenKind.leftParen or item.kind == CTokenKind.rightParen or item.kind == CTokenKind.plus or item.kind == CTokenKind.minus then continue 'items'
+		literals = table.successor(literals)
+		let text = r.spellings.textOf(item.text)
+		isHex = item.kind == CTokenKind.number and (text.startsWith("0x") or text.startsWith("0X"))
+	end 'items'
+	return literals == 1 and isHex
+end 'isHexBody'
+
+// signBit is the bit of a double that says it is negative.
+let signBit = 9223372036854775808 as Count
+
+// largestFloatBits are the bits of the double that is the largest float of C.
+let largestFloatBits = 5183643170566569984 as Count
+
+extension CParser
+	// valuesOf is each listed macro with its value.
+	function valuesOf(mutates self, listed CListedMacros) returns COwnMacros
+		var all = COwnMacros.create(0)
+		for held in listed 'macros'
+			let value = match held.body 'body'
+				parameters gives CMacroValue.hasParameters
+				unknown(why) gives CMacroValue.refused(why.clone())
+				placeDependent gives CMacroValue.refused("depends on where it is used")
+				expanded(tokens, isHex) gives self.valueOfTokens(tokens, isHex: isHex)
+			end 'body'
+			all.push(COwnMacro.make(held.name.clone(), place: held.place, value: value))
+		end 'macros'
+		return all
+	end 'valuesOf'
+
+	// valueOfTokens reads the tokens of an expansion after those of the headers, where the constants and the types of a program
+	// are read.
+	function valueOfTokens(mutates self, tokens CTokens, isHex bool) returns CMacroValue
+		if tokens.isEmpty() then return CMacroValue.refused("is no constant")
+		// A body with braces may declare, or complete, a type.
+		for token in tokens 'braces'
+			if token.kind == CTokenKind.leftBrace then return CMacroValue.refused("is no constant")
+		end 'braces'
+		let start = unit.tokens.count()
+		unit.tokens.append(tokens.clone())
+		var from = start
+		var until = unit.tokens.count()
+		while self.isGrouped(from, until: until) 'parentheses'
+			from = table.successor(from)
+			until = table.predecessor(until)
+		end 'parentheses'
+		let value = self.classified(from, until: until, isHex: isHex)
+		unit.tokens.truncate(start)
+		return value
+	end 'valueOfTokens'
+
+	// isGrouped is whether the tokens are one group in parentheses.
+	function isGrouped(from Count, until Count) returns bool
+		if target.sum(from, b: 1) >= until or self.kindAt(from) != CTokenKind.leftParen then return false
+		var depth = 0 as Count
+		for at in from upto until 'tokens'
+			let kind = self.kindAt(at)
+			if kind == CTokenKind.leftParen then depth = table.successor(depth)
+			if kind == CTokenKind.rightParen 'closing'
+				depth = table.predecessor(depth)
+				if depth == 0 then return target.sum(at, b: 1) == until
+			end 'closing'
+		end 'tokens'
+		return false
+	end 'isGrouped'
+
+	function classified(mutates self, from Count, until Count, isHex bool) returns CMacroValue
+		if from >= until then return CMacroValue.refused("is no constant")
+		if self.areStrings(from, until: until) then return self.stringValue(from, until: until)
+		return match self.floatValue(from, until: until) 'float'
+			some(value) gives value.clone()
+			none gives self.integerValue(from, until: until, isHex: isHex)
+		end 'float'
+	end 'classified'
+
+	function areStrings(from Count, until Count) returns bool
+		for at in from upto until 'tokens'
+			if self.kindAt(at) != CTokenKind.string then return false
+		end 'tokens'
+		return true
+	end 'areStrings'
+
+	function stringValue(from Count, until Count) returns CMacroValue
+		var bytes = ByteArray.create(0)
+		for token in from upto until 'strings'
+			let text = self.textAt(token)
+			var at = 1 as Count
+			if text.startsWith("u8\"") 'utf8'
+				at = 3
+			end 'utf8' else if not text.startsWith("\"") 'wide'
+				return CMacroValue.refused("is a wide string")
+			end 'wide'
+			let closing = table.predecessor(text.byteLength())
+			while at < closing 'characters'
+				let b = text.byteAt(at)
+				if b >= firstNonAscii 'raw'
+					bytes.push(b)
+					at = table.successor(at)
+					continue 'characters'
+				end 'raw'
+				let character = characterUnit(text, at: at, width: 8)
+				if character.length == 0 then return CMacroValue.refused("has an escape whose value the reader does not know")
+				bytes.push(try character.value as Byte otherwise panic("cheader: a unit of a string past a byte"))
+				at = target.sum(at, b: character.length)
+			end 'characters'
+		end 'strings'
+		if bytes.contains(0) then return CMacroValue.refused("is a string with a zero byte")
+		let value = String.from(bytes)
+		if not isUtf8(value) then return CMacroValue.refused("is a string of bytes that are not UTF-8")
+		return CMacroValue.text(value)
+	end 'stringValue'
+
+	// floatValue is the value of a floating constant, under any signs and parentheses, or none where the tokens hold none.
+	function floatValue(from Count, until Count) returns Option with CMacroValue
+		var at = from
+		var closing = until
+		var isNegative = false
+		while at < closing 'around'
+			if self.kindAt(at) == CTokenKind.minus 'minus'
+				isNegative = not isNegative
+				at = table.successor(at)
+			end 'minus' else if self.kindAt(at) == CTokenKind.plus 'plus'
+				at = table.successor(at)
+			end 'plus' else if self.isGrouped(at, until: closing) 'group'
+				at = table.successor(at)
+				closing = table.predecessor(closing)
+			end 'group' else 'literal'
+				break 'around'
+			end 'literal'
+		end 'around'
+		if target.sum(at, b: 1) != closing or self.kindAt(at) != CTokenKind.number then return Option.none
+		let text = self.textAt(at)
+		if not isFloatText(text) then return Option.none
+		return Option.some(floatingValue(text, isNegative: isNegative))
+	end 'floatValue'
+
+	function integerValue(mutates self, from Count, until Count, isHex bool) returns CMacroValue
+		if target.sum(from, b: 1) == until and self.kindAt(from) == CTokenKind.name 'name'
+			if self.wordAt(from) != CWord.other then return CMacroValue.refused("is no constant")
+			if self.isDeclaration(from) then return CMacroValue.refused("names another declaration")
+		end 'name'
+		usedSize = false
+		castToPointer = false
+		let rules = ConstantRules.constant(unit.cTarget)
+		var value = CMacroValue.refused("is no constant")
+		try 'reading'
+			let read = self.constantAt(from, rules: rules.clone())
+			if read.next == until then value = CMacroValue.integer(read.number.value.clone(), written: self.typeOfConstant(from, until: until, integer: read.number.integer, rules: rules), isHex: isHex)
+		end 'reading' otherwise (stop) 'stopped'
+			if castToPointer then return CMacroValue.refused("is a pointer")
+			let fault = match stop 'stop'
+				at or
+				ending gives stop.fault()
+			end 'stop'
+			return CMacroValue.refused("is no constant: {shownText(fault.why, most: mostMessageBytes)}")
+		end 'stopped'
+		return value
+	end 'integerValue'
+
+	// isDeclaration is whether the name at a token is one that a typedef, a function or an object declares.
+	function isDeclaration(at Count) returns bool
+		let meaning = try meanings.get(self.spellingAt(at)) otherwise return false
+		return match meaning 'meaning'
+			typedefName or
+			functionName or
+			object gives true
+			enumerator or
+			unsure gives false
+		end 'meaning'
+	end 'isDeclaration'
+
+	// typeOfConstant is the type of an integer constant that has been read: the one of a cast of the whole of it, which C does
+	// not promote, `size_t` where a `sizeof` gave it, or else the promoted type of the value.
+	function typeOfConstant(mutates self, from Count, until Count, integer CInteger, consumes rules ConstantRules) returns CIntegerType throws Stop
+		if self.kindAt(from) == CTokenKind.leftParen and self.startsType(table.successor(from)) 'cast'
+			let read = try self.typeInside(table.successor(from))
+			let operand = try self.unaryAt(table.successor(read.next), level: ConstantLevel.start(rules))
+			if operand.next == until 'whole'
+				let cast = self.integerOf(read.typeId)
+				if not cast.isSome() then return CIntegerType.plain(integer)
+				return match types.typedefOf(read.typeId) 'typedef'
+					some(typedef) gives CIntegerType.named(typedef, integer: cast.unwrap())
+					none gives CIntegerType.plain(cast.unwrap())
+				end 'typedef'
+			end 'whole'
+		end 'cast'
+		return CIntegerType.size if usedSize and integer == self.sizeType() else CIntegerType.plain(integer)
+	end 'typeOfConstant'
+end 'CParser'
+
+function isUtf8(text String) returns bool
+	var at = 0 as Count
+	while at < text.byteLength() 'characters'
+		let width = utf8SequenceWidth(text, pos: at as BytePos) as Count
+		if width == 0 then return false
+		at = target.sum(at, b: width)
+	end 'characters'
+	return true
+end 'isUtf8'
+
+function isFloatText(text String) returns bool
+	if text.startsWith("0x") or text.startsWith("0X") then return text.contains(".") or text.contains("p") or text.contains("P")
+	return text.contains(".") or text.contains("e") or text.contains("E")
+end 'isFloatText'
+
+// floatingValue is the value of a floating constant of this text. One with an `f` is a float, which C rounds to from the
+// digits: one that lies where rounding through a double could choose another float is refused.
+function floatingValue(text String, isNegative bool) returns CMacroValue
+	if text.startsWith("0x") or text.startsWith("0X") then return CMacroValue.refused("is a hexadecimal floating constant")
+	let last = text.byteAt(table.predecessor(text.byteLength()))
+	if last == 'l' or last == 'L' then return CMacroValue.refused("is a long double")
+	let isSingle = last == 'f' or last == 'F'
+	let digits = text.sliceBytes(0, endPos: table.predecessor(text.byteLength())).clone() if isSingle else text.clone()
+	for i in 0 upto digits.byteLength() 'bytes'
+		let b = digits.byteAt(i)
+		if not (b >= '0' and b <= '9') and b != '.' and b != 'e' and b != 'E' and b != '+' and b != '-' then return CMacroValue.refused("has a suffix that the reader does not know")
+	end 'bytes'
+	var bits = 0 as Count
+	match ast.floatFromText(digits) 'read'
+		bits(read) then bits = read
+		overflow then return CMacroValue.refused("has a value outside its type")
+	end 'read'
+	if isSingle 'single'
+		if bits > largestFloatBits then return CMacroValue.refused("has a value outside its type")
+		if bits > 0 and ast.floatSingleNearest(table.predecessor(bits)) != ast.floatSingleNearest(table.successor(bits)) then return CMacroValue.refused("is a float that the reader does not round")
+		bits = ast.floatSingleNearest(bits)
+	end 'single'
+	return CMacroValue.floating(bits or signBit if isNegative else bits, isSingle: isSingle)
+end 'floatingValue'

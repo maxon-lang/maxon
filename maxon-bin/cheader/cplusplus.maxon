@@ -1,0 +1,50 @@
+// What a header holds that C has no use for, which is told as C++. A word of C++ where C has a use for it is read as C.
+
+function cppText(word String) returns String
+	return "'{word}' is C++, not C: Maxon reads C headers; a header that keeps its C++ under `#ifdef __cplusplus` is read as C, and a C++ library is called through C of your own with `extern \"C\"`"
+end 'cppText'
+
+extension CParser
+	// isScopeAt is whether `::` stands at a token.
+	function isScopeAt(at Count) returns bool
+		if self.kindAt(at) != CTokenKind.colon or self.kindAt(table.successor(at)) != CTokenKind.colon then return false
+		return not tokenOf(unit.tokens, at: table.successor(at)).spaceBefore
+	end 'isScopeAt'
+
+	function refuseCpp(word String, at Count) throws Stop
+		throw Stop.at(self.placeAt(at), why: cppText(word))
+	end 'refuseCpp'
+
+	// checkScope refuses a `::` at a token.
+	function checkScope(at Count) throws Stop
+		if self.isScopeAt(at) then try self.refuseCpp("::", at: at)
+	end 'checkScope'
+
+	// checkCpp refuses what stands next where a declaration has no type: a word of C++ that nothing declares, with what C++
+	// writes after it. isMember is whether a record's body is read.
+	function checkCpp(isMember bool) throws Stop
+		try self.checkScope(cursor)
+		if self.kind() != CTokenKind.name then return
+		try self.checkScope(table.successor(cursor))
+		if self.hasMeaning(cursor) then return
+		let text = self.textAt(cursor)
+		let after = self.after()
+		let isCpp = match text 'word'
+			"template" gives after == CTokenKind.less
+			"namespace" gives after == CTokenKind.name or after == CTokenKind.leftBrace
+			"using" gives self.wordAt(table.successor(cursor)) == CWord.other and after == CTokenKind.name and self.textAt(table.successor(cursor)) == "namespace"
+			"class" gives after == CTokenKind.name and self.opensClass(table.successor(table.successor(cursor)))
+			"public" or
+			"private" or
+			"protected" gives isMember and after == CTokenKind.colon
+			default gives false
+		end 'word'
+		if isCpp then try self.refuseCpp(text, at: cursor)
+	end 'checkCpp'
+
+	// opensClass is whether the token after `class` and a name is one that C++ writes there.
+	function opensClass(at Count) returns bool
+		let kind = self.kindAt(at)
+		return kind == CTokenKind.leftBrace or kind == CTokenKind.colon or kind == CTokenKind.semicolon
+	end 'opensClass'
+end 'CParser'

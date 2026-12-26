@@ -16,6 +16,7 @@ extension CParser
 	end 'readUnit'
 
 	function readDeclaration(mutates self) throws Stop
+		claimed.clear()
 		if self.word() == CWord.asmWord then throw Stop.at(self.place(), why: "an 'asm' outside a function, which may give a symbol another name")
 		let read = try self.readSpecifiers(false)
 		if self.kind() == CTokenKind.semicolon 'bare'
@@ -57,6 +58,7 @@ extension CParser
 
 	// readDeclared reads one declarator of a declaration with what follows it, and is whether that is the body of a function.
 	function readDeclared(mutates self, read CSpecifiers, isFirst bool) returns bool throws Stop
+		let first = cursor
 		var declarator = try self.readDeclarator(CNaming.named)
 		var effects = read.effects.clone()
 		effects.join(declarator.effects)
@@ -76,24 +78,50 @@ extension CParser
 			if self.takes(CTokenKind.equal) then try self.skipInitializer()
 			return false
 		end 'object'
-		try self.declareFunction(at, read: read, declarator: declarator, typeId: typeId, effects: effects, label: label)
+		let result = self.resultSaid(read, declarator: declarator, first: first, effects: effects)
+		try self.declareFunction(at, read: read, declarator: declarator, typeId: typeId, effects: effects, label: label, result: result)
 		if not isFirst then return false
-		return try self.skipBody(types.signatureAt(signature.clone().unwrap()).hasPrototype)
+		return try self.skipBody(types.signatureAt(signature.clone().unwrap()).hasPrototype, declarator: declarator)
 	end 'readDeclared'
 
-	// skipBody steps over the body of a function, with the types of its parameters before it where they are in the old style.
-	function skipBody(mutates self, hasPrototype bool) returns bool throws Stop
+	// resultSaid is what a declaration says of the result of a function: in the words before the declarator and in it up to
+	// the name, on the pointer that the result is, and by `returns_nonnull`.
+	function resultSaid(read CSpecifiers, declarator CDeclarator, first Count, effects CAttributes) returns CAnnotations
+		var said = saidAt(declarator, at: 1, specified: read.said)
+		keepAnnotations(said, more: self.salSaid(read.first, until: read.finish, claimedSince: 0))
+		keepAnnotations(said, more: self.salSaid(first, until: declarator.nameAt.clone().unwrap(), claimedSince: 0))
+		if effects.returnsNonnull then keepAnnotation(said, one: CAnnotation.of(CAnnotationWord.returnsNonnull))
+		return said
+	end 'resultSaid'
+
+	// parametersSaid are the words that the parameters of a signature carry, and `nonnull` of the whole declaration on those that
+	// it names.
+	function parametersSaid(signature CSignatureId, nonnull CNonnull) returns CParameterAnnotations
+		var all = CParameterAnnotations.create(0)
+		for (at, parameter) in types.signatureAt(signature).parameters.enumerated() 'parameters'
+			var said = parameter.annotations.clone()
+			let isPointer = types.pointedAt(types.resolved(parameter.typeId).typeId).isSome()
+			if isPointer and nonnull.names(target.sum(at as Count, b: 1)) then keepAnnotation(said, one: CAnnotation.of(CAnnotationWord.nonnullAttribute))
+			all.push(said)
+		end 'parameters'
+		return all
+	end 'parametersSaid'
+
+	// skipBody steps over the body of a function. A definition in the old style, whose parameters are declared after its `)`, is
+	// refused.
+	function skipBody(mutates self, hasPrototype bool, declarator CDeclarator) returns bool throws Stop
 		if self.kind() == CTokenKind.leftBrace 'body'
 			try self.skipGroup()
 			return true
 		end 'body'
 		if hasPrototype or self.kind() == CTokenKind.semicolon or self.kind() == CTokenKind.comma then return false
+		if not self.startsParameterType(cursor) then try self.refuse("a declaration ends")
 		while self.kind() != CTokenKind.leftBrace 'types'
 			if self.kind() == CTokenKind.end or self.kind() == CTokenKind.pack then try self.refuse("a function has its body")
 			self.step()
 		end 'types'
-		try self.skipGroup()
-		return true
+		let name = self.textAt(declarator.nameAt.clone().unwrap())
+		throw Stop.at(declarator.place, why: "'{name}' is a K&R definition, whose parameters are declared after its ')': Maxon reads definitions that declare them in the list")
 	end 'skipBody'
 
 	// skipInitializer steps over the value of an object, up to the `,` or `;` after it.
@@ -102,6 +130,7 @@ extension CParser
 			try self.skipConstant()
 			if self.kind() == CTokenKind.comma or self.kind() == CTokenKind.semicolon then return
 			if self.kind() != CTokenKind.colon then try self.refuse("the value of an object ends")
+			try self.checkScope(cursor)
 			self.step()
 		end 'tokens'
 	end 'skipInitializer'
@@ -289,7 +318,7 @@ extension CParser
 		return fault
 	end 'functionFault'
 
-	function declareFunction(mutates self, at Count, read CSpecifiers, declarator CDeclarator, typeId CTypeId, effects CAttributes, label Option with String) throws Stop
+	function declareFunction(mutates self, at Count, read CSpecifiers, declarator CDeclarator, typeId CTypeId, effects CAttributes, label Option with String, consumes result CAnnotations) throws Stop
 		let name = self.textAt(at)
 		let before = self.meaningOf(at)
 		let known = match before 'before'
@@ -305,7 +334,8 @@ extension CParser
 		var reason = types.signatureAt(signature).undecided.clone()
 		if fault.isSome() then reason = Option.some(self.note(CUndecidedKind.declaration, subject: name, why: fault.clone().unwrap().why, place: fault.clone().unwrap().place))
 		let written = symbol.clone().unwrap() if symbol.isSome() else label.clone().unwrap() if label.isSome() else name.clone()
-		var made = CFunction.make(name.clone(), symbol: written, typeId: typeId, signature: signature, names: givenNames.start(types.signatureAt(signature).parameters), place: declarator.place, isInline: isInline, undecided: reason)
+		let parameters = self.parametersSaid(signature, nonnull: effects.nonnull)
+		var made = CFunction.make(name.clone(), symbol: written, typeId: typeId, signature: signature, names: givenNames.start(types.signatureAt(signature).parameters), place: declarator.place, isInline: isInline, undecided: reason, resultAnnotations: result, parameterAnnotations: parameters)
 		made.isFound = symbol.isSome()
 		if known.isSome() 'again'
 			self.declareAgain(known.clone().unwrap(), made: made, hasLabel: label.isSome())

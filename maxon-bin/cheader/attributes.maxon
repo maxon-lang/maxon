@@ -12,12 +12,38 @@ enum CAttributeEffect
 	// otherType is a type, a layout, a parameter or a symbol that the reader does not follow.
 	otherType
 	transparent
+	// nonnull and returnsNonnull change nothing that a declaration says of types, and are kept as annotations.
+	nonnull
+	returnsNonnull
 	unknown
 end 'CAttributeEffect'
 
+typealias Counts = Array with Count
+
+// CNonnull is what the attributes `nonnull` name: each parameter that is a pointer, or those at the indexes, counted from 1.
+type CNonnull implements Cloneable
+	// everyPointer is that of a `nonnull` with no index. One on a parameter is then said of the parameter; with indexes it is
+	// said of the parameters of the function that the parameter points at.
+	var everyPointer as bool
+	var indexes as Counts
+
+	static function none() returns CNonnull
+		return CNonnull{everyPointer: false, indexes: Counts.create(0)}
+	end 'none'
+
+	function join(mutates self, other CNonnull)
+		everyPointer = everyPointer or other.everyPointer
+		indexes.append(other.indexes.clone())
+	end 'join'
+
+	function names(index Count) returns bool
+		return everyPointer or indexes.contains(index)
+	end 'names'
+end 'CNonnull'
+
 // harmlessAttributes are those of gcc and clang that change nothing that a declaration says. The list is closed, as each below is:
 // an attribute that is on none leaves its declaration undecided, since a compiler that ignores it may be older than the header.
-let harmlessAttributes = "abi_tag access acquire_capability acquire_shared_capability alias alloc_align alloc_size always_inline analyzer_noreturn annotate argument_with_type_tag artificial assert_capability assume_aligned availability capability cf_audited_transfer cf_consumed cf_returns_not_retained cf_returns_retained cf_unknown_transfer cold const constructor convergent counted_by counted_by_or_null deprecated designated_init destructor diagnose_as_builtin diagnose_if disable_tail_calls enum_extensibility error externally_visible fd_arg fd_arg_read fd_arg_write flag_enum flatten format format_arg guarded_by hot ifunc leaf lifetimebound lockable malloc may_alias maybe_unused no_builtin no_icf no_instrument_function no_profile_instrument_function no_reorder no_sanitize no_sanitize_address no_sanitize_memory no_sanitize_thread no_sanitize_undefined no_split_stack no_stack_protector no_thread_safety_analysis noclone nodebug nodiscard noescape noinline noipa nonnull nonstring noplt noreturn nothrow not_tail_called ns_consumed ns_returns_not_retained ns_returns_retained nullable null_terminated_string_arg objc_bridge objc_bridge_mutable objc_bridge_related optimize optnone ownership_holds ownership_returns ownership_takes pure release_capability requires_capability returns_nonnull returns_twice section selectany sentinel simd sized_by sized_by_or_null stack_protect swift_async swift_async_error swift_attr swift_bridge swift_bridged_typedef swift_error swift_name swift_newtype swift_private swift_wrapper symver target tls_model try_acquire_capability type_tag_for_datatype type_visibility unavailable unsafe_buffer_usage unused used visibility warn_if_not_aligned warn_unused warn_unused_result warning weak weak_import zero_call_used_regs"
+let harmlessAttributes = "abi_tag access acquire_capability acquire_shared_capability alias alloc_align alloc_size always_inline analyzer_noreturn annotate argument_with_type_tag artificial assert_capability assume_aligned availability capability cf_audited_transfer cf_consumed cf_returns_not_retained cf_returns_retained cf_unknown_transfer cold const constructor convergent counted_by counted_by_or_null deprecated designated_init destructor diagnose_as_builtin diagnose_if disable_tail_calls enum_extensibility error externally_visible fd_arg fd_arg_read fd_arg_write flag_enum flatten format format_arg guarded_by hot ifunc leaf lifetimebound lockable malloc may_alias maybe_unused no_builtin no_icf no_instrument_function no_profile_instrument_function no_reorder no_sanitize no_sanitize_address no_sanitize_memory no_sanitize_thread no_sanitize_undefined no_split_stack no_stack_protector no_thread_safety_analysis noclone nodebug nodiscard noescape noinline noipa nonstring noplt noreturn nothrow not_tail_called ns_consumed ns_returns_not_retained ns_returns_retained nullable null_terminated_string_arg objc_bridge objc_bridge_mutable objc_bridge_related optimize optnone ownership_holds ownership_returns ownership_takes pure release_capability requires_capability returns_twice section selectany sentinel simd sized_by sized_by_or_null stack_protect swift_async swift_async_error swift_attr swift_bridge swift_bridged_typedef swift_error swift_name swift_newtype swift_private swift_wrapper symver target tls_model try_acquire_capability type_tag_for_datatype type_visibility unavailable unsafe_buffer_usage unused used visibility warn_if_not_aligned warn_unused warn_unused_result warning weak weak_import zero_call_used_regs"
 
 // The conventions of i386, which are the target's one here: gcc and clang say so and pass over them.
 let sameCallAttributes = "cdecl fastcall force_align_arg_pointer stdcall thiscall"
@@ -47,6 +73,8 @@ function attributeEffect(name String, cTarget CTarget) returns CAttributeEffect
 		"mode" gives CAttributeEffect.mode
 		"gnu_inline" gives CAttributeEffect.inlined
 		"transparent_union" gives CAttributeEffect.transparent
+		"nonnull" gives CAttributeEffect.nonnull
+		"returns_nonnull" gives CAttributeEffect.returnsNonnull
 		"ms_abi" gives CAttributeEffect.otherCall
 		"sysv_abi" gives CAttributeEffect.nothing if not cTarget.isCl() else CAttributeEffect.otherCall
 		default gives listedEffect(name)
@@ -109,9 +137,11 @@ type CAttributes implements Cloneable
 	var convention as String
 	var isInline as bool
 	var fault as MaybeFault
+	var nonnull as CNonnull
+	var returnsNonnull as bool
 
 	static function none() returns CAttributes
-		return CAttributes{packed: Option.none, aligned: Option.none, alignment: Option.none, ofBody: Option.none, isByWord: false, mode: Option.none, width: Option.none, transparent: Option.none, otherCall: Option.none, convention: "", isInline: false, fault: Option.none}
+		return CAttributes{packed: Option.none, aligned: Option.none, alignment: Option.none, ofBody: Option.none, isByWord: false, mode: Option.none, width: Option.none, transparent: Option.none, otherCall: Option.none, convention: "", isInline: false, fault: Option.none, nonnull: CNonnull.none(), returnsNonnull: false}
 	end 'none'
 
 	// join takes up what another place says.
@@ -128,6 +158,8 @@ type CAttributes implements Cloneable
 		otherCall = eitherOf(otherCall, other: other.otherCall)
 		isInline = isInline or other.isInline
 		fault = eitherOf(fault, other: other.fault)
+		nonnull.join(other.nonnull)
+		returnsNonnull = returnsNonnull or other.returnsNonnull
 	end 'join'
 
 	function raise(mutates self, n Count)
