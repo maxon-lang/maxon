@@ -751,9 +751,14 @@
 		return hostEnded(child)
 	end 'relayExited'
 
+	// exitCame is whether the child has exited, whether or not its reaper has relayed the status.
+	function exitCame(wait Count) returns bool
+		return endedNow(wait) or hostEnded(wordAt(wait, offset: waitChildOffset))
+	end 'exitCame'
+
 	// statusAwaited waits, at a run's deadline, for the STATUS of a child that its pidfd says has exited and whose reaper has not relayed
-	// it: the exit came before the deadline, though the relay alone would say that the child runs. It returns at once for a child that
-	// runs, and for one whose status a tracer holds (childOver), which no relay brings. Go's Process.pidWait (os/exec_unix.go) goes on in
+	// it: the exit came before the deadline, though the relay alone would say that the child runs. It returns at once
+	// for one whose status a tracer holds (childOver), which no relay brings. Go's Process.pidWait (os/exec_unix.go) goes on in
 	// the same way from the exit that it sees (blockUntilWaitable) to the wait4 that gives the status, with no bound, since Go reaps the
 	// child itself. The reaper here is another process, which may be stopped, so this wait has the bound of an end of a tree
 	// (treeEndDeadline). Past it the exit is certain and its status unknown, which is what a lost status says (markLost), and it stays
@@ -761,7 +766,6 @@
 	// one hold of the look at the child, so no STATUS is read between them.
 	function statusAwaited(wait Count)
 		let child = wordAt(wait, offset: waitChildOffset)
-		if endedNow(wait) or not hostEnded(child) then return
 		if lookedUntil(__Raw.codeAddress("exitLooked"), subject: wait, deadline: treeEndDeadline(), greenThread: greenWalk()) then return
 		mutexLock(wait, offset: waitLookLockOffset)
 		if not relayExited(wait, child: child) then markLost(wait, child: child)

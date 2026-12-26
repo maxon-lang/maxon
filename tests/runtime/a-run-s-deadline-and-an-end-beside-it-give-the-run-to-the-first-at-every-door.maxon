@@ -1,17 +1,25 @@
-// An end of a run that its caller asked for before the run's deadline (a RunEnd's) is the run's end, though its deadline comes while that
-// end waits to be made and finds the child exited, with a process that holds its output. A collected run, a fed run and a streaming child
-// whose caller keeps the deadline answer it alike: the run was ended, and no output is held. The child leaves a process that holds its
-// output and exits. The test holds the lock of the run's end, for which the RunEnd's end then waits, and the deadline's behind it, and
-// lets go once both wait, so that no speed of the machine decides an answer. A trial whose deadline comes before the RunEnd's end waits
-// says nothing, and is made again with twice the time.
+// A run says what was so when its deadline came, at every door: a collected run, a fed run and a streaming child whose caller keeps the
+// deadline. Its child has exited and left a process that holds its output, and an end of its tree comes at the deadline. A RunEnd that
+// was asked for before the deadline is the run's end, and no output is held. One that comes after the deadline changes nothing, though it
+// ends the holder before the deadline's own end does: the output was held. Nor does another end of the tree that is under way when the
+// deadline comes. The test puts them in order: it holds the lock of the run's end, for which the RunEnd waits and the deadline behind it,
+// or, as the other end that is under way, the deadline alone; or it holds the deadline once it has ended the streams
+// (testHoldDeadlineEnd) until the RunEnd is made. So no speed of the machine decides an answer: a trial whose deadline comes before all
+// is set says nothing, and is made again with twice the time.
 // model-gap: files
 // with: runtime/members
 // with: runtime/watches
 // unsupported-targets: wasm32-wasi
 // deadline-ms: 60000
-//> a collected run: ended by the RunEnd
-//> a fed run: ended by the RunEnd
-//> a streaming child: ended by the RunEnd
+//> a collected run, a RunEnd before the deadline: ended by the RunEnd
+//> a fed run, a RunEnd before the deadline: ended by the RunEnd
+//> a streaming child, a RunEnd before the deadline: ended by the RunEnd
+//> a collected run, a RunEnd after the deadline: its output was held
+//> a fed run, a RunEnd after the deadline: its output was held
+//> a streaming child, a RunEnd after the deadline: its output was held
+//> a collected run, another end under way at the deadline: its output was held
+//> a fed run, another end under way at the deadline: its output was held
+//> a streaming child, another end under way at the deadline: its output was held
 
 let LeaverWord = "leaver"
 
@@ -42,6 +50,12 @@ enum Door
 	streamed
 end 'Door'
 
+enum Order
+	runEndFirst
+	deadlineFirst
+	otherEndUnderWay
+end 'Order'
+
 // The record that a run's green thread shares with main: what it is to run, and what the run came to.
 let RunDoorOffset = 0 as Count
 
@@ -59,6 +73,9 @@ let CameToExit = 2 as Count
 
 let CameToHeld = 3 as Count
 
+// The output was held, and the wait after its read did not give the child's exit.
+let CameToHeldAndEnd = 4 as Count
+
 function main() returns ExitCode
 	if servedAsMember() then return 0
 	let args = CommandLine.args()
@@ -67,11 +84,17 @@ function main() returns ExitCode
 		sleep(HolderLifeMs)
 		return 0
 	end 'holder'
-	print("a collected run: {answerOf(Door.collected)}\n")
-	print("a fed run: {answerOf(Door.fed)}\n")
-	print("a streaming child: {answerOf(Door.streamed)}\n")
+	answers(Order.runEndFirst, name: "a RunEnd before the deadline")
+	answers(Order.deadlineFirst, name: "a RunEnd after the deadline")
+	answers(Order.otherEndUnderWay, name: "another end under way at the deadline")
 	return 0
 end 'main'
+
+function answers(order Order, name String)
+	print("a collected run, {name}: {answerOf(Door.collected, order: order)}\n")
+	print("a fed run, {name}: {answerOf(Door.fed, order: order)}\n")
+	print("a streaming child, {name}: {answerOf(Door.streamed, order: order)}\n")
+end 'answers'
 
 function own() returns Executable
 	return Executable.path(try FilePath.from(ownPath()) otherwise panic("this program has no path"))
@@ -110,20 +133,21 @@ function leaverArguments(port String) returns StringArray
 	#endif
 end 'leaverArguments'
 
-function answerOf(door Door) returns String
+function answerOf(door Door, order Order) returns String
 	var deadlineMs = FirstDeadlineMs
 	while true 'trials'
-		let cameTo = trial(door, deadlineMs: deadlineMs)
+		let cameTo = trial(door, order: order, deadlineMs: deadlineMs)
 		if cameTo == CameToEnd then return "ended by the RunEnd"
 		if cameTo == CameToExit then return "its child's exit"
 		if cameTo == CameToHeld then return "its output was held"
+		if cameTo == CameToHeldAndEnd then return "its output was held, and a wait after it was ended by the RunEnd"
 		deadlineMs = __Raw.wrappingAdd(deadlineMs, right: deadlineMs)
 	end 'trials'
 	panic("the trials end only with an answer")
 end 'answerOf'
 
-// trial makes one run and gives what it came to, or unset where its deadline may have come before the RunEnd's end waited.
-function trial(door Door, deadlineMs Count) returns Count
+// trial makes one run and gives what it came to, or unset where its deadline may have come before all was set (isOrdered).
+function trial(door Door, order Order, deadlineMs Count) returns Count
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let rendezvous = rendezvousOpen()
@@ -145,21 +169,8 @@ function trial(door Door, deadlineMs Count) returns Count
 	let child = childHold(word) if word != noHandle else 0
 	var isJudged = false
 	if child != 0 'runs'
-		let wait = waitOf(wordAt(child, offset: childRunOffset))
-		mutexLock(wait, offset: waitEndLockOffset)
-		if monotonicNanos() < earliestDeadline 'judged'
-			watchUntil(__Raw.codeAddress("settledOrLate"), argument: wait)
-			let ending = startHelper(__Raw.codeAddress("runEndMain"), argument: word)
-			watchUntil(__Raw.codeAddress("oneEndWaits"), argument: wait)
-			isJudged = monotonicNanos() < earliestDeadline
-			watchUntil(__Raw.codeAddress("twoEndsWait"), argument: wait)
-			mutexUnlock(wait, offset: waitEndLockOffset)
-			childDrop(child)
-			_ = greenAwait(ending)
-		end 'judged' else 'late'
-			mutexUnlock(wait, offset: waitEndLockOffset)
-			childDrop(child)
-		end 'late'
+		isJudged = isOrdered(waitOf(wordAt(child, offset: childRunOffset)), word: word, order: order, earliestDeadline: earliestDeadline)
+		childDrop(child)
 	end 'runs'
 	disconnected(comer)
 	_ = greenAwait(runner)
@@ -169,6 +180,54 @@ function trial(door Door, deadlineMs Count) returns Count
 	free(record)
 	return cameTo if isJudged else unset
 end 'trial'
+
+// isOrdered puts an end of the run's tree and the run's deadline in an order, once the run has seen its child's exit, and says whether
+// all was set before the deadline.
+function isOrdered(wait Count, word Count, order Order, earliestDeadline Count) returns bool
+	mutexLock(wait, offset: waitEndLockOffset)
+	if monotonicNanos() >= earliestDeadline 'late'
+		mutexUnlock(wait, offset: waitEndLockOffset)
+		return false
+	end 'late'
+	watchUntil(__Raw.codeAddress("settledOrLate"), argument: wait)
+	match order 'order'
+		runEndFirst then return isRunEndFirst(wait, word: word, earliestDeadline: earliestDeadline)
+		deadlineFirst then return isDeadlineFirst(wait, word: word, earliestDeadline: earliestDeadline)
+		otherEndUnderWay then return isOtherEndUnderWay(wait, earliestDeadline: earliestDeadline)
+	end 'order'
+end 'isOrdered'
+
+function isRunEndFirst(wait Count, word Count, earliestDeadline Count) returns bool
+	let ending = startHelper(__Raw.codeAddress("runEndMain"), argument: word)
+	watchUntil(__Raw.codeAddress("oneEndWaits"), argument: wait)
+	let isFirst = monotonicNanos() < earliestDeadline
+	watchUntil(__Raw.codeAddress("twoEndsWait"), argument: wait)
+	mutexUnlock(wait, offset: waitEndLockOffset)
+	_ = greenAwait(ending)
+	return isFirst
+end 'isRunEndFirst'
+
+function isDeadlineFirst(wait Count, word Count, earliestDeadline Count) returns bool
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: 0, add: testHoldDeadlineEnd)
+	let isSet = monotonicNanos() < earliestDeadline
+	mutexUnlock(wait, offset: waitEndLockOffset)
+	if isSet 'held'
+		if not awaitHeld(testHoldDeadlineEnd) then panic("the run's deadline ended the tree with no hold")
+		_ = subprocessEndRunTree(word)
+	end 'held'
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	return isSet
+end 'isDeadlineFirst'
+
+// isOtherEndUnderWay has the test itself be the other end, whose lock it holds.
+function isOtherEndUnderWay(wait Count, earliestDeadline Count) returns bool
+	let isSet = monotonicNanos() < earliestDeadline
+	watchUntil(__Raw.codeAddress("oneEndWaits"), argument: wait)
+	_ = endTree(wait, names: false)
+	endGiven(wait, state: endJudged(wait))
+	return isSet
+end 'isOtherEndUnderWay'
 
 // childWord is the word of the one child that the handle table holds, or noHandle.
 function childWord() returns Count
@@ -277,9 +336,10 @@ function streamedCameTo(port String, deadlineMs Count) returns Count
 	_ = child.endAtDeadline()
 	var output = try child.takeStdout() otherwise panic("the streaming child's output was taken")
 	let isHeld = isOutputHeld(output)
-	let cameTo = CameToHeld if isHeld else waitCameTo(child)
+	let cameTo = waitCameTo(child)
 	child.release()
-	return cameTo
+	if not isHeld then return cameTo
+	return CameToHeld if cameTo == CameToExit else CameToHeldAndEnd
 end 'streamedCameTo'
 
 function isOutputHeld(mutates output ChildOutputReader) returns bool

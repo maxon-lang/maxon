@@ -1181,8 +1181,7 @@
 	// is ended and both output streams with what their pipes hold, and where the child had exited by then, a stream whose pipe a process
 	// still held is held (outputHeld), which its read answers. It gives subprocessEndTree's answers, but endTreeAfterExit for a tree it
 	// ended where the child had exited by then, which no later poll tells from a child that the end ended, unless an end of the child's
-	// run came first (endedByRunEnd); and -1 for an attached child
-	// too, whose collect keeps its own deadline.
+	// run came first (deadlineJudged); and -1 for an attached child too, whose collect keeps its own deadline.
 	function subprocessEndAtDeadline(handle Count) returns Count
 		let child = streamingHold(handle)
 		if child == 0 'none'
@@ -1190,9 +1189,9 @@
 			return noHandle
 		end 'none'
 		let wait = childWait(child)
-		let exited = exitedByDeadline(wait)
-		deadlineEnd(wait, afterExit: exited)
-		var answer = endTreeAfterExit if exited and not endedByRunEnd(wait) else 0
+		let finds = deadlineJudged(wait)
+		deadlineEnd(wait, finds: finds)
+		var answer = endTreeAfterExit if finds == DeadlineFinds.childExited else 0
 		if wordAt(wait, offset: waitSurvivedOffset) != 0 then answer = treeNotEnded(endRefusalOf(wait))
 		childDrop(child)
 		return answer
@@ -1214,12 +1213,14 @@
 	// subprocessEndTree's answer for it: 0, -3 or -4 for a tree still running after the bound, or -1 for a kill that the system refused,
 	// which leaves the end as it was, and for a run whose wait has given its result.
 	function endTreeOf(wait Count, endsRun bool) returns Count
+		if endsRun then _ = __Raw.compareExchange(wait, offset: waitRunEndedOffset, expected: unset, desired: runEndAsked)
 		let state = endClaim(wait)
 		if state == endClosed 'closed'
 			setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
 			return noHandle
 		end 'closed'
 		let makesRunEnd = endsRun and state != endMade
+		if endsRun and not makesRunEnd then _ = __Raw.compareExchange(wait, offset: waitRunEndedOffset, expected: runEndAsked, desired: unset)
 		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
 		// The run's end is said before the kill, so a wait that the kill wakes reads it.
 		if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedTree)
@@ -1227,7 +1228,7 @@
 			let refused = endAttempted(wait, state: state)
 			if refused != 0 'refused'
 				// Taken back before the end is given back: a run that no end was made of ends as it would have.
-				if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEnded)
+				if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEnded if runEnded != runEndAsked else unset)
 				endGiven(wait, state: state)
 				setLastError(systemFailure(failureStepProgram, code: win32CodeOf(refused)))
 				return noHandle

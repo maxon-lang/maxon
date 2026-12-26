@@ -771,8 +771,8 @@
 
 	// What ended a run before its child and its output did (waitCutOffset), which only the green thread that waits for the run writes, so
 	// that a run has one end: nothing; its deadline while the child ran, which the run answers as a timeout (or the tree's survival); its
-	// deadline after the child's exit, while an output stream had not ended, which the run answers as its output held (or the tree's
-	// survival); or the cancel of the coroutine that waits for it (cancelEnd).
+	// deadline after the child's exit, which the run answers as its output held where an output stream had not ended (or as the tree's
+	// survival), and else as the exit; or the cancel of the coroutine that waits for it (cancelEnd).
 	let cutByNothing = 0 as Count
 
 	let cutBeforeExit = 1 as Count
@@ -809,14 +809,15 @@
 	// runVerdict is the one answer of a run that every wait for it gives (subprocessWaitCollect, osRunCommandLine,
 	// subprocessWaitExit), read once the wait has come back. A deadline after the exit whose end left part of the tree running answers
 	// the tree's survival over the output it found held: a process that outlived the end is the failure the caller must act on, and the
-	// held stream is one of its effects. An end of the child's run is the answer over a cancel beside it, whose answer says that no
-	// process was ended.
+	// held stream is one of its effects. What the deadline found is the answer over an end of the child's run that came after it
+	// (deadlineJudged). An end of the child's run is the answer over a cancel beside it, whose answer says that no process was ended.
 	function runVerdict(wait Count) returns Count
 		let survived = wordAt(wait, offset: waitSurvivedOffset) != 0
 		if expiredBeforeExit(wait) then return verdictTreeSurvived if survived else verdictTimedOut
 		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
-		if runEnded == runEndedSurvived then return verdictRunEndSurvived
-		if runEnded == runEndedTree then return verdictRunEnded
+		let cutAfter = wordAt(wait, offset: waitCutOffset) == cutAfterExit
+		if not cutAfter and runEnded == runEndedSurvived then return verdictRunEndSurvived
+		if not cutAfter and runEnded == runEndedTree then return verdictRunEnded
 		if wordAt(wait, offset: waitCutOffset) == cutByCancel then return verdictCancelled
 		if survived then return verdictTreeSurvived
 		if runStatusLost(wait) then return verdictLost
@@ -849,6 +850,9 @@
 	let runEndedTree = 1 as Count
 
 	let runEndedSurvived = 2 as Count
+
+	// An end of the child's run that is asked for and waits to be made (endClaim), so that a deadline that comes meanwhile comes after it.
+	let runEndAsked = 3 as Count
 
 	// endClaim makes the caller the one green thread that ends the child's tree or reads what its end left, parked until no other is, and
 	// gives the state it took the end in, endNotMade, endMade or endIncomplete; or gives endClosed, and takes nothing, once the attached
@@ -890,7 +894,9 @@
 	// endRun is the end that a run's deadline makes once it has said so in the wait (deadlineEnd), and says whether the tree has ended. It
 	// is made where none has been or the last left part of the tree running (endAttempted), and where the end made was the one at the
 	// child's exit (exitEndMade): a run that reaches its deadline after that end was held by a process the end did not end.
-	function endRun(wait Count) returns bool
+	// Where the deadline found the child exited, it takes back the mark of an end of the child's run that came since (deadlineJudged), so
+	// that a later wait gives the exit too.
+	function endRun(wait Count, afterExit bool) returns bool
 		let state = endClaim(wait)
 		if state == endClosed then panic("a deadline ends the tree of a run whose wait has given its result")
 		if state != endMade 'owed'
@@ -899,6 +905,9 @@
 		end 'owed' else if exitEndMade(wait) 'exited'
 			_ = endTree(wait, names: false)
 		end 'exited'
+		// The mark of an end that was made changes under the claim alone. One that is only asked for settles its own (endTreeOf).
+		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
+		if afterExit and (runEnded == runEndedTree or runEnded == runEndedSurvived) then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: unset)
 		let judged = endJudged(wait)
 		endGiven(wait, state: judged)
 		return judged == endMade
@@ -1198,16 +1207,43 @@
 		return true
 	end 'childSettled'
 
-	// exitedByDeadline is childSettled asked as a run's deadline comes, and the one place that says which of the two came first; an exit
-	// that an end of the child's run made is that end's all the same (endedByRunEnd). On Linux
-	// the child may have exited and its reaper not have said so yet, which a deadline, unlike any other look, waits for (statusAwaited).
-	// Elsewhere this process asks the system for the child's exit itself, which has the status with it.
-	function exitedByDeadline(wait Count) returns bool
+	// DeadlineFinds is what a run's deadline finds as it comes: its child running, its child exited, or an end of the child's run
+	// (subprocessEndRunTree) that came first and has the run's answer, whatever became of the child.
+	enum DeadlineFinds
+		childRunning
+		childExited
+		runEnded
+	end 'DeadlineFinds'
+
+	// deadlineJudged decides who ended a run whose deadline has come, once for that deadline and in one place for every wait and for a
+	// deadline that the caller keeps: what comes later, an end of the child's run too, changes nothing of it. The exit is looked at
+	// before the end of the run, whose mark comes before its kill, so an exit with no mark after it is the child's own. Only then is the
+	// status waited for. On Linux the child may have exited and its reaper not have said so yet, which a deadline, unlike any other look,
+	// waits for (statusAwaited). Elsewhere this process asks the system for the child's exit itself, which has the status with it. Go's
+	// exec.Cmd.Wait gives the exit that it finds, and the context's error only for a kill that it made.
+	function deadlineJudged(wait Count) returns DeadlineFinds
 		#if os(Linux)
-			if not isReaped(wait) then statusAwaited(wait)
+			let hasExited = exitCame(wait)
+		#else
+			let hasExited = childSettled(wait)
 		#endif
-		return childSettled(wait)
-	end 'exitedByDeadline'
+		if runEndCame(wait) then return DeadlineFinds.runEnded
+		if not hasExited then return DeadlineFinds.childRunning
+		#if os(Linux)
+			statusAwaited(wait)
+			if not childSettled(wait) then return DeadlineFinds.childRunning
+		#endif
+		return DeadlineFinds.childExited
+	end 'deadlineJudged'
+
+	// runEndCame is whether an end of the child's run has been asked for or made. One that is asked for or under way is waited out first,
+	// since one that the system refuses, or that finds the tree ended, takes its mark back (endTreeOf). Another end under way is not: the
+	// streams of a run are what they were when its deadline came, not once that end has killed what held them.
+	function runEndCame(wait Count) returns bool
+		if __Raw.loadAcquire(wait, offset: waitRunEndedOffset) == unset then return false
+		endAwaited(wait)
+		return __Raw.loadAcquire(wait, offset: waitRunEndedOffset) != unset
+	end 'runEndCame'
 
 	// exitSeenSettled is childSettled that takes nothing of the child (childExitSeen): its status stays for a wait for it or a poll to take,
 	// which reaps it (childExited), and its pid stays its own until then or its release.
@@ -1342,8 +1378,8 @@
 	// settle and the end of each output stream kick. An event that was taken by an earlier wait is not there again, and a wake says
 	// nothing of the run (runReached does), which is asked before every wait, and a deadline ends the run only where it had passed before
 	// that look (looked): what the run had come to by then may be taken after the timer, and Go's exec.Cmd.Wait reports a process that
-	// had exited by its context's end so too. A deadline that finds the child exited (exitedByDeadline) ends a wait for the exit as the exit
-	// does. A cancel of the green thread cancelledWith (noGreen for none) ends the wait.
+	// had exited by its context's end so too. A deadline that finds the child exited (deadlineJudged) ends a wait for the exit as the exit
+	// does, and leaves its finding in the wait (cutAfterExit) for the wait for the output. A cancel of the green thread cancelledWith (noGreen for none) ends the wait.
 	//
 	// A deadline that has ended the run ends the wait, which it says, though the child's status may not be had: a tracer that has not
 	// collected the child's end holds it, or the child outlived the end of its tree. The status is looked for once, by childSettled,
@@ -1378,8 +1414,15 @@
 			let status = eventWaitAttached(entryOfKey(key), deadline: park, parent: cancelledWith)
 			if status == eventReady or (status == eventExpired and look == WaitLook.again) then continue 'run'
 			if status != eventExpired then return false
-			if until != untilOutputEnded and exitedByDeadline(wait) then return true
-			deadlineEnd(wait, afterExit: until == untilOutputEnded)
+			var finds = DeadlineFinds.childExited
+			if until != untilOutputEnded 'exit'
+				finds = deadlineJudged(wait)
+				if finds == DeadlineFinds.childExited then __Raw.storeWord(wait, offset: waitCutOffset, value: cutAfterExit)
+				if finds != DeadlineFinds.childRunning and childSettled(wait) then return true
+			end 'exit' else if wordAt(wait, offset: waitCutOffset) != cutAfterExit and runEndCame(wait) 'ended'
+				finds = DeadlineFinds.runEnded
+			end 'ended'
+			deadlineEnd(wait, finds: finds)
 			_ = childSettled(wait)
 			return true
 		end 'run'
@@ -1449,7 +1492,8 @@
 	// holds. The wait for the run's exit is woken for it (endTreeOf), and gives the run's end. A wait for the output goes on: the end closes
 	// the streams once it has read what they hold (closeRunEnds).
 	function runEndHeld(wait Count) returns bool
-		return __Raw.loadAcquire(wait, offset: waitRunEndedOffset) != unset and statusHeld(wait)
+		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
+		return runEnded != unset and runEnded != runEndAsked and statusHeld(wait)
 	end 'runEndHeld'
 
 	// endOutlived is whether an end of the run that came during the wait for it, its deadline's or the one its caller asked for, left
@@ -1742,21 +1786,24 @@
 		eventUserFree(progress)
 	end 'awaitChild'
 
-	// deadlineEnd is what a run's deadline does, once: it says in the wait whether the child had exited by then, ends the child's tree
-	// (endRun) and both output streams with what their pipes hold (settleOutputs), and says in the wait whether part of the tree was
-	// still running after (waitSurvivedOffset). Before the exit the tree is ended first, so that the streams take the dump the end asks
-	// for and what the child wrote as it ended, and a stream a process holds is no failure: the run answers its timeout. After the exit
-	// the streams are ended first, at the deadline itself: one whose pipe a process still held then is held, which ending the tree first
-	// would hide where the holder is in it. This is Go's ErrWaitDelay, with the run's deadline in place of WaitDelay. An end of the
-	// child's run that came first ended the output with no error, whenever the child exited (endedByRunEnd).
-	function deadlineEnd(wait Count, afterExit bool)
-		__Raw.storeWord(wait, offset: waitCutOffset, value: cutAfterExit if afterExit else cutBeforeExit)
+	// deadlineEnd is what a run's deadline does, once, by what it found (deadlineJudged): it says in the wait whether the child had
+	// exited by then, ends the child's tree (endRun) and both output streams with what their pipes hold (settleOutputs), and says in
+	// the wait whether part of the tree was still running after (waitSurvivedOffset). Before the exit the tree is ended first, so that
+	// the streams take the dump the end asks for and what the child wrote as it ended, and a stream a process holds is no failure: the
+	// run answers its timeout. After the exit the streams are ended first, at the deadline itself: one whose pipe a process still held
+	// then is held, which ending the tree first would hide where the holder is in it. This is Go's ErrWaitDelay, with the run's
+	// deadline in place of WaitDelay. An end of the child's run that came first ends the output with no error, whenever the child
+	// exited, and has the run's answer. A test holds the deadline between the end of the streams and that of the tree
+	// (testHoldDeadlineEnd).
+	function deadlineEnd(wait Count, finds DeadlineFinds)
+		if finds != DeadlineFinds.runEnded or not settled(wait) then __Raw.storeWord(wait, offset: waitCutOffset, value: cutAfterExit if finds == DeadlineFinds.childExited else cutBeforeExit)
 		var complete as bool
-		if afterExit and not endedByRunEnd(wait) 'exited'
+		if finds == DeadlineFinds.childExited 'exited'
 			settleOutputs(wait, endedBy: streamEndedAtDeadline)
-			complete = endRun(wait)
+			endHold(true, hold: testHoldDeadlineEnd)
+			complete = endRun(wait, afterExit: true)
 		end 'exited' else 'running'
-			complete = endRun(wait)
+			complete = endRun(wait, afterExit: false)
 			settleOutputs(wait, endedBy: streamEndedPlain)
 		end 'running'
 		if complete 'complete'
@@ -1765,14 +1812,6 @@
 			outlivedNoted(wait)
 		end 'survived'
 	end 'deadlineEnd'
-
-	// endedByRunEnd is whether an end of the child's run (subprocessEndRunTree) came before the run's deadline, once the end that is under
-	// way or asked for has been made. It is that end's run then, whatever the deadline finds of the child, for every wait and for a
-	// deadline that the caller keeps (runVerdict, subprocessEndAtDeadline).
-	function endedByRunEnd(wait Count) returns bool
-		endAwaited(wait)
-		return __Raw.loadAcquire(wait, offset: waitRunEndedOffset) != unset
-	end 'endedByRunEnd'
 
 	// cancelEnd is what a cancel of the coroutine that waits for a run does, once: it ends the wait and leaves the child's tree running, its
 	// end at the exit (exitEnd) not made. Both output streams end with what their pipes hold (settleOutputs) and the input is closed

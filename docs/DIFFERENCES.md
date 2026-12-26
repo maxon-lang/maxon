@@ -2608,7 +2608,7 @@
   `treeNotEnded` where part of the tree still ran after the end), and every wait of a streaming child after it answers -6, or -7
   where part of the tree still ran, which the library reports as `timeout` and `treeNotEnded` with the time the wait took where a
   deadline's carry its bound, whenever a deadline comes after it: a collect, a wait, `runChildFedAfterLine` and
-  `subprocessEndAtDeadline` let an end that is asked for or under way be made, and then leave the run to it (`endedByRunEnd`); one that finds the tree ended already, by the caller's `subprocessEndTree` or a deadline, leaves the
+  `subprocessEndAtDeadline` let an end that is asked for or under way be made, and then leave the run to it (`deadlineJudged`); one that finds the tree ended already, by the caller's `subprocessEndTree` or a deadline, leaves the
   run's answer to that end, and where an end left part of the tree running, whichever is asked for next makes it again and answers
   what that one came to. The library's `RunEnd` service is what makes it (`docs/STDLIB_REFERENCE.md`). **The tree on Windows is what the run's outer job
   holds**: the child is created, through the job list of its start, in a job that lets nothing leave it, which ends its members when this program's one
