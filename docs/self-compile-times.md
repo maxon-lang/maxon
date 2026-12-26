@@ -1710,6 +1710,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 23:54:31 | 34e662c5 | The reference and the guide say what a closure owns of what it only reads | 459359 | 8768 | 7431 | 7357 | 21814180 | 1693.5 | 1781.1 | eric-pc x64-windows | Lint +60.4% since f6d02133 | 4443 | 106440 | 2.0 | 4.0 | 2.0 | 31624 | — | 216667886085 (index 93.656645, ece80b11) |
 | 2026-12-26 00:18:32 | 5a61cfe0 | A foreign type takes `uses`, and each instance of it is opened and ended by itself | 459451 | 8709 | 7460 | 7302 | 21817252 | 1718.8 | 1803.9 | eric-pc x64-windows | Lint +59.2% since f6d02133 | 4454 | 106440 | 0.5 | 1.4 | 1.3 | 31391 | — | 216773888566 (index 93.663229, 34e662c5) |
 | 2026-12-26 00:20:55 | 92248708 | A foreign library's value that is lent is never replaced whole, and a C function may be lent a part of it | 460069 | 8744 | 7542 | 7415 | 21843236 | 1717.2 | 1805.3 | eric-pc x64-windows | Lint +61.8% since f6d02133 | 4535 | 106440 | 0.5 | 1.7 | 1.6 | 31929 | — | 217639692507 (index 93.929252, 5a61cfe0) |
+| 2026-12-26 00:28:14 | 65a148e5 | C calls the functions that a program gives it, for one call or kept, on x64-windows | 461205 | 8740 | 7536 | 7359 | 21916644 | 1696.0 | 1787.6 | eric-pc x64-windows | unsettled, Lint +63.8% since f6d02133 | 4602 | 106521 | 1.1 | 0.8 | 0.9 | 32398 | — | 218160646618 (index 93.952254, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2579,6 +2580,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 23:54:31 | 34e662c5 | eric-pc x64-windows | 6 | 49588384 | 10746.6 | 14031 | 1118.0 | 1.998 | 2.21 | 1.86 | — | 32888713 | 2.000 |
 | 2026-12-26 00:18:32 | 5a61cfe0 | eric-pc x64-windows | 6 | 49588384 | 10746.8 | 14156 | 1119.0 | 1.998 | 2.18 | 1.85 | — | 32888713 | 2.000 |
 | 2026-12-26 00:20:55 | 92248708 | eric-pc x64-windows | 6 | 49605982 | 10747.7 | 14078 | 1118.0 | 1.998 | 2.22 | 1.87 | — | 32902438 | 2.000 |
+| 2026-12-26 00:28:14 | 65a148e5 | eric-pc x64-windows | 6 | 49616127 | 10749.0 | 14859 | 1116.9 | 1.998 | 2.94 | 1.96 | — | 32903072 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
