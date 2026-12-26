@@ -1,17 +1,21 @@
 // A server's answer to a GET of a small body on a kept connection allocates nothing of the library's own: the request is read
 // into the buffer the connection keeps from one answer to the next, the answer is written into the buffer its Wire keeps and
 // leaves in one send, and a request read whole is answered at once, its head deadline never armed and its head never held.
-// What it allocates, counted in the server's process with the client in a child (this program run as `client <port> <n>`),
-// is boxes the compiler and the runtime have yet to place, exactly 7 an answer, until they do (a union stored in the
-// connection's state and taken out and put back, WireSlot and ConnTimer, is its payload's box, a case without a payload,
-// as BodyFraming.none, OwnHandle.spent and the handler's StatusCode.ok and HttpFieldValue.plainText, is the executable's
-// one box of its case or its payload's 0, an array nothing is put in, as the request's empty body, is the shared empty array,
-// and the tuple HttpAnswered.apart gives is moved apart in slots, so none of them costs anything):
-// - a union a function too large to copy returns: FieldLine.field (1), HeadParse.parsed (1);
+// What it allocates, counted in the server's process with the client in a child (this program run as
+// `client <port> <n> <fields>`), is boxes the compiler and the runtime have yet to place, exactly 6 an answer to a request of
+// one field, until they do (a union stored in the connection's state and taken out and put back, WireSlot and ConnTimer, is
+// its payload's box, a case without a payload, as BodyFraming.none, OwnHandle.spent and the handler's StatusCode.ok and
+// HttpFieldValue.plainText, is the executable's one box of its case or its payload's 0, an array nothing is put in, as the
+// request's empty body, is the shared empty array, and the tuple HttpAnswered.apart gives is moved apart in slots, so none of
+// them costs anything):
+// - a union a function too large to copy returns: HeadParse.parsed (1);
 // - what the handler is handed and gives back, each a record of its own: the head's copy of its bytes (1, its box and its
 //   bytes one allocation, runtime/arrays.maxon's arrayNewWith), its copy of its field ranges out of the HeadFields the
 //   connection reads every head into (1, their box and elements one allocation as well), the RequestHead (1), the
 //   HttpExchange (1) and the HttpAnswered (1).
+// A field line costs none, however many a request has: the answers to 7 fields count as those to 1, and the answers to 20 as
+// those to 10. Those two count one more, the buffer of the head's copy of its field ranges, which past 232 bytes of them is an
+// allocation of its own (arrayRoom).
 // A read's ReadInto.read (1) and the one-word union of the connection's handle each message makes, OwnHandle.held (1), are
 // costs of a read and of a delivery, not of an answer, and the socket's arm, the posted message's box and its word (2, the
 // re-armed readable's own case counts them), one of a wait for more: here all the answers counted come of one read in one
@@ -22,13 +26,16 @@
 // acknowledgement of those before it (Nagle's algorithm), which the server's kernel delays, and comes in an edge of its own.
 // The count is of two runs of the child, the second of twice the requests, so what a connection costs once, its serve and
 // accept, its buffers' first growth, its one read and delivery, the one arm after its last answer, its close and the wait for
-// the child, falls out. The two bounds that keep the order: the twice run's requests, 27 bytes each, fit the connection's one
-// read of ReadChunkBytes (16384), and its answers, 130 bytes each, fit any loopback buffer, so no send waits.
+// the child, falls out. The two bounds that keep the order: the twice run's requests, at most 141 bytes each, fit the
+// connection's one read of ReadChunkBytes (16384), and its answers, 130 bytes each, fit any loopback buffer, so no send waits.
 // Windows's sockets arm and send through AFD poll records of their own (runtime/windows_poll.maxon), whose count is not
 // this one's and has not been taken.
 // unsupported-targets: x64-windows, wasm32-wasi
 // native-only: streams
-//> allocations per kept answer: 7
+//> allocations per kept answer: 6
+//> with 7 fields: 6
+//> with 10 fields: 7
+//> with 20 fields: 7
 let Greeting = "Hello, world!"
 
 let Requests = 50 as Count
@@ -47,13 +54,18 @@ type Hello implements HttpHandler
 	end 'handle'
 end 'Hello'
 
-// client sends n requests on one connection, says so in the one line it prints, and then reads the n answers.
-function client(port NetworkPort, n Count)
+// client sends n requests of `fields` field lines each on one connection, says so in the one line it prints, and then reads
+// the n answers.
+function client(port NetworkPort, n Count, fields Count)
 	var c = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("the client connects")
 	try c.setReadDeadline(5000) otherwise panic("a read deadline is set")
+	var request = "GET / HTTP/1.1\r\nHost: a\r\n"
+	for i in 1 upto fields 'field'
+		request = "{request}a: 1\r\n"
+	end 'field'
 	var requests = ""
 	for i in 0 upto n 'each'
-		requests = "{requests}GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+		requests = "{requests}{request}\r\n"
 	end 'each'
 	_ = try c.send(requests) otherwise panic("the requests are sent")
 	print("sent\n")
@@ -72,12 +84,13 @@ function answerLength() returns Count
 end 'answerLength'
 
 // served is how many boxes the server's process allocated while it served a child's n requests, sent before it served.
-function served(me FilePath, n Count) returns Count
+function served(me FilePath, n Count, fields Count) returns Count
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("the server binds")
 	var argv = StringArray.create(0)
 	argv.push("client")
 	argv.push("{server.port()}")
 	argv.push("{n}")
+	argv.push("{fields}")
 	var child = try StreamingSubprocess.spawn(Executable.path(me.clone()), arguments: argv) otherwise panic("the client starts")
 	var output = try child.takeStdout() otherwise panic("the client's output is taken")
 	let sent = match consumes try output.readLine() otherwise panic("the client's line is read") 'sent'
@@ -103,18 +116,25 @@ function digits(text String) returns Count
 	return v
 end 'digits'
 
+// perAnswer is how many boxes one answer to a request of `fields` field lines allocates.
+function perAnswer(me FilePath, fields Count) returns Count
+	let once = served(me, n: Requests, fields: fields)
+	let twice = served(me, n: Requests * 2, fields: fields)
+	return try ((try twice - once otherwise 0) + Requests / 2) / Requests otherwise 0
+end 'perAnswer'
+
 function main() returns ExitCode
 	let args = CommandLine.args()
-	if args.count() > 3 and args.get(1) == "client" 'client'
+	if args.count() > 4 and args.get(1) == "client" 'client'
 		let port = try digits(args.get(2)) as NetworkPort otherwise return 2
-		client(port, n: digits(args.get(3)))
+		client(port, n: digits(args.get(3)), fields: digits(args.get(4)))
 		return 0
 	end 'client'
 	let me = try Process.executablePath() otherwise return 2
-	_ = served(me, n: Requests)
-	let once = served(me, n: Requests)
-	let twice = served(me, n: Requests * 2)
-	let each = try ((try twice - once otherwise 0) + Requests / 2) / Requests otherwise 0
-	print("allocations per kept answer: {each}\n")
+	_ = served(me, n: Requests, fields: 1)
+	print("allocations per kept answer: {perAnswer(me, fields: 1)}\n")
+	for fields in [7, 10, 20] 'more'
+		print("with {fields} fields: {perAnswer(me, fields: fields)}\n")
+	end 'more'
 	return 0
 end 'main'

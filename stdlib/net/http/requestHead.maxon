@@ -429,43 +429,23 @@ interface FieldSink
 	function reset(mutates self)
 end 'FieldSink'
 
-union SectionLine
-	empty(through Count)
-	line(lineEnd Count)
-	unfinished(part RequestPart)
-end 'SectionLine'
+// sectionLineAt is headLineAt for a line of a field section, whose whole line is held to the cap as well: the bytes before its
+// line feed, and for the empty line that ends the section its line feed with them.
+function sectionLineAt(bytes ByteArray, line Count, lineEnd Count, capFrom Count, maxHead Count) returns RequestPart
+	let read = headLineAt(bytes, line: line, lineEnd: lineEnd, capFrom: capFrom, cap: maxHead)
+	if read != RequestPart.whole then return read
+	var counted = lineEnd
+	if isEmptyLine(line, lineEnd: lineEnd) then counted = try lineEnd + 1 otherwise panic("out of range")
+	return RequestPart.headTooLarge if (try counted - capFrom otherwise panic("out of range")) > maxHead else RequestPart.whole
+end 'sectionLineAt'
 
-function nextSectionLine(bytes ByteArray, at Count, capFrom Count, maxHead Count) returns SectionLine
-	if isCrlfAt(bytes, at: at) 'empty'
-		let through = try at + 2 otherwise panic("out of range")
-		if (try through - capFrom otherwise panic("out of range")) > maxHead then return SectionLine.unfinished(RequestPart.headTooLarge)
-		return SectionLine.empty(through)
-	end 'empty'
-	let lineEnd = lineEndFrom(bytes, at: at)
-	let read = headLineAt(bytes, line: at, lineEnd: lineEnd, capFrom: capFrom, cap: maxHead)
-	if read != RequestPart.whole then return SectionLine.unfinished(read)
-	if (try lineEnd - capFrom otherwise panic("out of range")) > maxHead then return SectionLine.unfinished(RequestPart.headTooLarge)
-	return SectionLine.line(lineEnd)
-end 'nextSectionLine'
+// isEmptyLine is whether a whole line, which ends in CRLF, holds nothing before it.
+function isEmptyLine(line Count, lineEnd Count) returns bool
+	return lineEnd == (try line + 1 otherwise panic("out of range"))
+end 'isEmptyLine'
 
-function finishedSection(mutates line Count, through Count) returns RequestPart
-	line = through
-	return RequestPart.whole
-end 'finishedSection'
-
-// fieldSectionEnd scans the wire lines of a field section from `line` up to its ending empty CRLF line, enforcing `maxHead`
-// from `capFrom` on the wire bytes before unfolding. Once whole, `line` is past the empty line.
-function fieldSectionEnd(bytes ByteArray, mutates line Count, capFrom Count, maxHead Count) returns RequestPart
-	var next = line
-	while true 'lines'
-		match nextSectionLine(bytes, at: next, capFrom: capFrom, maxHead: maxHead) 'step'
-			empty(through) then return finishedSection(line, through: through)
-			line(lineEnd) then next = try lineEnd + 1 otherwise panic("out of range")
-			unfinished(part) then return part
-		end 'step'
-	end 'lines'
-end 'fieldSectionEnd'
-
+// A field section whose wire lines are read to the empty line that ends them and hold a fold, or what reading one without a
+// fold found.
 union FieldSectionRead
 	done(part RequestPart)
 	folded
@@ -473,42 +453,54 @@ end 'FieldSectionRead'
 
 // scanFieldSection reads the field lines from `line` up to the empty line that ends them, a head's or a chunked body's
 // trailers' (RFC 9112 §5, §7.1.2), keeping each in `fields`: the bytes from `capFrom` to the end of each line are at most
-// `maxHead` and the lines at most `maxFields`, each past it a 431. A continuation fold stops the walk and leaves `line` at
-// the folded line so the caller can unfold the section.
+// `maxHead` and the lines at most `maxFields`, each past it a 431. From a continuation fold on, the lines are held to their
+// endings and `maxHead` alone, for the caller to unfold the section and read it again. Once the empty line has come, `line`
+// is past it.
 function scanFieldSection(bytes ByteArray, mutates line Count, capFrom Count, maxHead Count, maxFields Count, mutates fields Sink) uses Sink returns FieldSectionRead where Sink implements FieldSink
 	var next = line
+	var folded = false
 	while true 'lines'
-		var lineEnd = 0 as Count
-		match nextSectionLine(bytes, at: next, capFrom: capFrom, maxHead: maxHead) 'step'
-			empty(through) then return FieldSectionRead.done(finishedSection(line, through: through))
-			line(found) then lineEnd = found
-			unfinished(part) then return FieldSectionRead.done(part)
-		end 'step'
-		if next > line and isWhitespace(try bytes.get(next) otherwise panic("bytes: index out of range")) 'fold'
-			line = next
-			return FieldSectionRead.folded
-		end 'fold'
-		if fields.lines() >= maxFields then return FieldSectionRead.done(RequestPart.headTooLarge)
-		match fieldLineOf(bytes, line: next, lineEnd: lineEnd) 'field'
-			field(nameEnd, valueStart, valueEnd) then fields.keep(bytes, line: next, nameEnd: nameEnd, valueStart: valueStart, valueEnd: valueEnd)
-			malformed then return FieldSectionRead.done(RequestPart.malformed)
-		end 'field'
-		next = try lineEnd + 1 otherwise panic("out of range")
+		let lineEnd = lineEndFrom(bytes, at: next)
+		let read = sectionLineAt(bytes, line: next, lineEnd: lineEnd, capFrom: capFrom, maxHead: maxHead)
+		if read != RequestPart.whole then return FieldSectionRead.done(read)
+		let after = try lineEnd + 1 otherwise panic("out of range")
+		if isEmptyLine(next, lineEnd: lineEnd) 'ending'
+			line = after
+			if folded then return FieldSectionRead.folded
+			return FieldSectionRead.done(RequestPart.whole)
+		end 'ending'
+		if next > line and isWhitespace(try bytes.get(next) otherwise panic("bytes: index out of range")) then folded = true
+		if not folded 'unfolded'
+			let kept = keepFieldLine(bytes, line: next, lineEnd: lineEnd, maxFields: maxFields, fields: fields)
+			if kept != RequestPart.whole then return FieldSectionRead.done(kept)
+		end 'unfolded'
+		next = after
 	end 'lines'
 end 'scanFieldSection'
 
-// readWireFieldSection reads a wire field section in one walk straight over `bytes`; only when a continuation fold appears
-// does it scan to the wire end, copy `bytes[sliceFrom ..< through]` into `kept`, unfold it, and re-read from `kept`.
+// keepFieldLine reads an unfolded field line, from `line` to the CRLF that ends at `lineEnd`, into `fields`: a name of token
+// bytes up to its colon, so no leading whitespace and no whitespace before the colon, and a value of a field's bytes alone,
+// the whitespace around it left out. Each step of it gives a word, so a line costs no allocation.
+function keepFieldLine(bytes ByteArray, line Count, lineEnd Count, maxFields Count, mutates fields Sink) uses Sink returns RequestPart where Sink implements FieldSink
+	if fields.lines() >= maxFields then return RequestPart.headTooLarge
+	let stop = try lineEnd - 1 otherwise panic("out of range")
+	let nameEnd = tokenEnd(bytes, start: line, upTo: stop)
+	if not isRunEndedBy(bytes, runStart: line, at: nameEnd, stop: stop, delimiter: Colon) then return RequestPart.malformed
+	// The CR at `stop` is no whitespace, so the scan ends there at the latest.
+	let valueStart = pastWhitespace(bytes, at: try nameEnd + 1 otherwise panic("out of range"))
+	let valueEnd = beforeWhitespace(bytes, start: valueStart, upTo: stop)
+	if not isFieldContentRun(bytes, start: valueStart, upTo: valueEnd) then return RequestPart.malformed
+	fields.keep(bytes, line: line, nameEnd: nameEnd, valueStart: valueStart, valueEnd: valueEnd)
+	return RequestPart.whole
+end 'keepFieldLine'
+
+// readWireFieldSection reads a wire field section in one walk straight over `bytes`; only where it holds a continuation
+// fold does it copy `bytes[sliceFrom ..< through]` into `kept`, unfold it, and re-read from `kept`.
 function readWireFieldSection(bytes ByteArray, sliceFrom Count, fieldsStart Count, capFrom Count, maxHead Count, maxFields Count, mutates through Count, mutates kept ByteArray, mutates unfolded bool, mutates fields Sink) uses Sink returns RequestPart where Sink implements FieldSink
-	var section = RequestPart.whole
-	var folded = false
 	match scanFieldSection(bytes, line: through, capFrom: capFrom, maxHead: maxHead, maxFields: maxFields, fields: fields) 'scan'
-		folded then folded = true
-		done(part) then section = part
+		done(part) then return part
+		folded then break
 	end 'scan'
-	if not folded then return section
-	let wire = fieldSectionEnd(bytes, line: through, capFrom: capFrom, maxHead: maxHead)
-	if wire != RequestPart.whole then return wire
 	kept = try bytes.slice(sliceFrom as ElementIndex, endIndex: through as ElementIndex).toArray() otherwise panic("readWireFieldSection: the section lies in what has come")
 	let fieldsFrom = try fieldsStart - sliceFrom otherwise panic("readWireFieldSection: the fields lie in the slice")
 	unfoldFields(kept, from: fieldsFrom)
@@ -555,33 +547,22 @@ function isRunEndedBy(bytes ByteArray, runStart Count, at Count, stop Count, del
 	return at != runStart and at != stop and (try bytes.get(at) otherwise panic("bytes: index out of range")) == delimiter
 end 'isRunEndedBy'
 
-// A field line read in place: where its name ends and its value starts and ends, its whitespace left out, or that it is
-// malformed.
-union FieldLine
-	field(nameEnd Count, valueStart Count, valueEnd Count)
-	malformed
-end 'FieldLine'
+// beforeWhitespace is the least index at or after `start` from which `upTo` is reached over spaces and tabs alone.
+function beforeWhitespace(bytes ByteArray, start Count, upTo Count) returns Count
+	var at = upTo
+	while at > start and isWhitespace(try bytes.get(at - 1) otherwise panic("bytes: index out of range")) 'space'
+		at = at - 1
+	end 'space'
+	return at
+end 'beforeWhitespace'
 
-// fieldLineOf reads an unfolded field line from `line` to the CRLF that ends at `lineEnd`, a head's or a chunked body's
-// trailer's (RFC 9112 §5, §7.1.2): a name of token bytes up to its colon, so no leading whitespace and no whitespace before
-// the colon, and a value of a field's bytes alone.
-function fieldLineOf(bytes ByteArray, line Count, lineEnd Count) returns FieldLine
-	let stop = try lineEnd - 1 otherwise panic("out of range")
-	let nameEnd = tokenEnd(bytes, start: line, upTo: stop)
-	if not isRunEndedBy(bytes, runStart: line, at: nameEnd, stop: stop, delimiter: Colon) then return FieldLine.malformed
-	var valueStart = try (nameEnd + 1) as Count otherwise panic("out of range")
-	while valueStart < stop and isWhitespace(try bytes.get(valueStart) otherwise panic("bytes: index out of range")) 'leadingSpace'
-		valueStart = valueStart + 1
-	end 'leadingSpace'
-	var valueEnd = stop as Count
-	while valueEnd > valueStart and isWhitespace(try bytes.get(valueEnd - 1) otherwise panic("bytes: index out of range")) 'trailingSpace'
-		valueEnd = valueEnd - 1
-	end 'trailingSpace'
-	for v in valueStart upto valueEnd 'value'
-		if not isFieldContentByte(try bytes.get(v) otherwise panic("bytes: index out of range")) then return FieldLine.malformed
+// isFieldContentRun is whether every byte from `start` before `upTo` may be in a field's value.
+function isFieldContentRun(bytes ByteArray, start Count, upTo Count) returns bool
+	for at in start upto upTo 'value'
+		if not isFieldContentByte(try bytes.get(at) otherwise panic("bytes: index out of range")) then return false
 	end 'value'
-	return FieldLine.field(nameEnd, valueStart: valueStart, valueEnd: valueEnd)
-end 'fieldLineOf'
+	return true
+end 'isFieldContentRun'
 
 // lineEndFrom is the index of the first line feed at or after at, or the count where there is none.
 function lineEndFrom(bytes ByteArray, at Count) returns Count
@@ -703,11 +684,7 @@ function memberOf(bytes ByteArray, mutates at Count, upTo Count) returns (Count,
 		comma = comma + 1
 	end 'member'
 	at = try comma + 1 otherwise panic("out of range")
-	var stop = comma
-	while stop > start and isWhitespace(try bytes.get(stop - 1) otherwise panic("bytes: index out of range")) 'trailing'
-		stop = stop - 1
-	end 'trailing'
-	return (start, stop)
+	return (start, beforeWhitespace(bytes, start: start, upTo: comma))
 end 'memberOf'
 
 // noteList reads the members of a field that is a comma-separated list, and counts its empty ones, a list of codings' apart.
