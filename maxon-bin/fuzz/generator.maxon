@@ -270,8 +270,8 @@ type Generator
 	var heldSin as bool
 	// inMain is set while the statements of main are written, which run: nothing is sure to call another function.
 	var inMain as bool
-	// hasHolders is whether the program has the code that `holders` runs.
-	var hasHolders as bool
+	// sections are the functions that main calls of the parts that only some seeds take, in the order it calls them.
+	var sections as StringList
 	// tries is how many try blocks with a handler enclose the statement being written, in its own function, when a block is the
 	// nearest cover of what fails there: it is 0 while an operand of a try expression is written (ownedUnderTry).
 	var tries as Count
@@ -279,8 +279,6 @@ type Generator
 	var zeros as StringList
 	// lazily is set while the argument of a lazy parameter is written, which holds no try (E3984).
 	var lazily as bool
-	// idles is whether main calls the seed's `idle` (idleLines).
-	var idles as bool
 	// sinning is set while the statement that is a targeted program's one sin is written.
 	var sinning as bool
 	var recent as Count
@@ -292,7 +290,7 @@ type Generator
 		tys.push(Ty.make(Kind.kBool, name: "", args: project.CountList.create(0), src: "bool"))
 		tys.push(Ty.make(Kind.kString, name: "", args: project.CountList.create(0), src: "String"))
 		tys.push(Ty.make(Kind.kByte, name: "", args: project.CountList.create(0), src: "Small"))
-		return Generator{rng: Rand.new(seed), tys: tys, tyIndex: TyIndex.new(), records: RecordList.create(0), unions: UnionList.create(0), fns: FnList.create(0), lazyFns: LazyFnList.create(0), aliases: project.CountList.create(0), out: StringList.create(0), indent: 0, labels: 0, names: 0, scopes: Scopes.create(0), vars: VarList.create(0), store: PlaceList.create(0), hasRet: false, ret: 0, loop: 0, budget: 0, guards: StringList.create(0), pendingInit: project.CountList.create(0), carelessPercent: 0, arraysOnly: false, sharing: false, sinsLeft: 0, heldSin: false, inMain: false, hasHolders: false, tries: 0, zeros: StringList.create(0), lazily: false, idles: hasIdle(seed), sinning: false, recent: 0, recentOK: false}
+		return Generator{rng: Rand.new(seed), tys: tys, tyIndex: TyIndex.new(), records: RecordList.create(0), unions: UnionList.create(0), fns: FnList.create(0), lazyFns: LazyFnList.create(0), aliases: project.CountList.create(0), out: StringList.create(0), indent: 0, labels: 0, names: 0, scopes: Scopes.create(0), vars: VarList.create(0), store: PlaceList.create(0), hasRet: false, ret: 0, loop: 0, budget: 0, guards: StringList.create(0), pendingInit: project.CountList.create(0), carelessPercent: 0, arraysOnly: false, sharing: false, sinsLeft: 0, heldSin: false, inMain: false, sections: StringList.create(0), tries: 0, zeros: StringList.create(0), lazily: false, sinning: false, recent: 0, recentOK: false}
 	end 'new'
 
 	function tyAt(t Count) returns borrowed Ty
@@ -2924,10 +2922,13 @@ type Generator
 		fns.push(Fn.make(name, params: params, hasRet: hasFnRet, ret: fnRet, recv: ""))
 	end 'writeFunction'
 
-	function runsHolders(mutates self, consumes lines StringList)
-		out.append(lines)
-		hasHolders = true
-	end 'runsHolders'
+	// takes has main call the function name of a part where a seed draws one, and adds its declarations to parts. It comes
+	// before start, which writes main.
+	function takes(mutates self, name String, consumes drawn Option with StringList, mutates parts StringList)
+		if not drawn.isSome() then return
+		parts.append(drawn.unwrap())
+		sections.push(name.clone())
+	end 'takes'
 
 	function mainFunction(mutates self)
 		scopes = Scopes.create(0)
@@ -2942,8 +2943,9 @@ type Generator
 		self.line("crowd()")
 		self.line("folded()")
 		self.line("doubles()")
-		if hasHolders then self.line("{holdersName}()")
-		if idles then self.line("idle()")
+		for section in sections.clone() 'sections'
+			self.line("{section}()")
+		end 'sections'
 		self.preamble()
 		while budget > 0 'body'
 			self.stmt(3)

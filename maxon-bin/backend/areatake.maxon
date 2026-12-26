@@ -16,10 +16,14 @@ type TakePlaces implements InstrRewriter
 	// graph has the block that the function is entered by as its node 0, in the place of the block numbered 0, and entry is that block.
 	var graph as ir.Graph
 	var entry as Count
-	// returning is by node whether it ends the frame, and returnCount how many of those that the entry reaches do.
-	var returning as BoolList
-	var returnCount as Count
-	// seen is by node whether the walk from the take has come by it, and waiting the nodes that it has yet to go on from.
+	// from and to are the nodes that each edge leaves and enters, and ways are by node those that its edges enter.
+	var from as project.CountList
+	var to as project.CountList
+	var ways as table.Csr
+	// reached is by node whether the entry's edges lead to it, and endings are the nodes among those that end the frame.
+	var reached as BoolList
+	var endings as project.CountList
+	// seen is by node whether the walk from the take has come by it, and waiting the nodes that a walk has yet to go on from.
 	var seen as BoolList
 	var waiting as project.CountList
 	// readsFlags and passesFlags are by block what findFlagsLiveIn says of it.
@@ -33,47 +37,92 @@ type TakePlaces implements InstrRewriter
 	var givesHere as bool
 
 	static function new() returns TakePlaces
-		return TakePlaces{graph: ir.Graph.new(), entry: 0, returning: BoolList.create(0), returnCount: 0, seen: BoolList.create(0), waiting: project.CountList.create(0), readsFlags: BoolList.create(0), passesFlags: BoolList.create(0), block: 0, due: false, giving: BoolList.create(0), givesHere: false}
+		return TakePlaces{graph: ir.Graph.new(), entry: 0, from: project.CountList.create(0), to: project.CountList.create(0), ways: table.Csr.new(), reached: BoolList.create(0), endings: project.CountList.create(0), seen: BoolList.create(0), waiting: project.CountList.create(0), readsFlags: BoolList.create(0), passesFlags: BoolList.create(0), block: 0, due: false, giving: BoolList.create(0), givesHere: false}
 	end 'new'
 
 	// choose finds the block of fn that takes the area whose address the blocks of readers read, and gives whether that is another one than
-	// the prologue's.
-	function choose(mutates self, fn MirFunction, readers project.CountList) returns bool
+	// the prologue's. Leaves and enters are by edge of fn the blocks that it leaves and enters, and returning are those that end the frame.
+	function choose(mutates self, fn MirFunction, readers project.CountList, leaves project.CountList, enters project.CountList, returning project.CountList, verifies bool) returns bool
 		entry = fn.orderAt(0) as Count
 		if readers.isEmpty() or readers.contains(entry) then return false
-		self.findGraph(fn)
+		self.findWays(fn.blocks.count(), leaves: leaves, enters: enters, returning: returning)
+		return self.takesInBody(fn, readers: readers, verifies: verifies)
+	end 'choose'
+
+	// takesInBody is choose once the ways are found.
+	function takesInBody(mutates self, fn MirFunction, readers project.CountList, verifies bool) returns bool
+		let follow = self.returnsFollow(fn.blocks.count(), readers: readers)
+		if follow and not verifies then return false
+		let takes = self.dominates(fn, readers: readers)
+		if follow and takes then panic("backend: {fn.symbol}: block {block} takes the area, though every return follows a read of its address")
+		return takes
+	end 'takesInBody'
+
+	// findWays finds the edges between the nodes, of which there are count, and what the entry reaches by them.
+	function findWays(mutates self, count Count, leaves project.CountList, enters project.CountList, returning project.CountList)
+		from.clear()
+		for b in leaves 'leaves'
+			from.push(self.nodeOf(b))
+		end 'leaves'
+		to.clear()
+		for b in enters 'enters'
+			to.push(self.nodeOf(b))
+		end 'enters'
+		ways.build(from, targets: to, nodes: count)
+		ir.resetFlags(seen, n: count)
+		table.setItemAt(seen, at: 0, value: true)
+		self.walkFrom(0)
+		let room = exchange(reached, value: BoolList.create(0))
+		reached = exchange(seen, value: room)
+		endings.clear()
+		for b in returning 'returns'
+			if table.itemAt(reached, at: self.nodeOf(b)) then endings.push(self.nodeOf(b))
+		end 'returns'
+	end 'findWays'
+
+	// returnsFollow is whether each of the returns follows a block of readers. The block that takes the area dominates these, so each
+	// return then follows it too, and the prologue takes the area. That needs no dominators.
+	function returnsFollow(mutates self, count Count, readers project.CountList) returns bool
+		ir.resetFlags(seen, n: count)
+		for b in readers 'readers'
+			let n = self.nodeOf(b)
+			if not table.itemAt(reached, at: n) or table.itemAt(seen, at: n) then continue 'readers'
+			table.setItemAt(seen, at: n, value: true)
+			self.walkFrom(n)
+		end 'readers'
+		return self.returnsSeen() == endings.count()
+	end 'returnsFollow'
+
+	function returnsSeen() returns Count
+		var count = 0 as Count
+		for r in endings 'endings'
+			if table.itemAt(seen, at: r) then count = table.successor(count)
+		end 'endings'
+		return count
+	end 'returnsSeen'
+
+	// dominates finds the dominators, and from them the block that takes the area, as choose gives it.
+	function dominates(mutates self, fn MirFunction, readers project.CountList) returns bool
+		graph.clearEdges()
+		for i in 0 upto from.count() 'edges'
+			graph.addEdge(from.get(i), dest: table.itemAt(to, at: i))
+		end 'edges'
+		graph.build(fn.blocks.count())
 		var at = Option.none as Option with Count
 		for b in readers 'readers'
 			let n = self.nodeOf(b)
-			if not graph.reachedAt(n) then continue 'readers'
+			if not table.itemAt(reached, at: n) then continue 'readers'
 			at = Option.some(graph.commonDominatorOf(at.unwrap(), other: n) if at.isSome() else n)
 		end 'readers'
 		if not at.isSome() then return false
 		return self.settle(fn, first: at.unwrap())
-	end 'choose'
+	end 'dominates'
 
 	// nodeOf is the node of block b, and the block of node b.
 	function nodeOf(b Count) returns Count
 		if b == entry then return 0
 		return entry if b == 0 else b
 	end 'nodeOf'
-
-	function findGraph(mutates self, fn MirFunction)
-		graph.clearEdges()
-		ir.resetFlags(returning, n: fn.blocks.count())
-		for b in 0 upto fn.blocks.count() 'blocks'
-			let n = self.nodeOf(b)
-			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
-				if fn.refAt(k) == MRef.edge then graph.addEdge(n, dest: self.nodeOf(fn.edgeAt(fn.edgeOf(k)).target as Count))
-				if fn.kindAt(k) == MKind.frameTeardown then table.setItemAt(returning, at: n, value: true)
-			end 'instrs'
-		end 'blocks'
-		graph.build(fn.blocks.count())
-		returnCount = 0
-		for n in graph.order 'returns'
-			if table.itemAt(returning, at: n) then returnCount = table.successor(returnCount)
-		end 'returns'
-	end 'findGraph'
 
 	// settle goes up the dominators from the node first until control never comes back to the one it stands at, no return is reached both
 	// past it and round it, and nothing reads the flags that it is entered with, which a take writes. It gives false at the entry, and
@@ -83,7 +132,8 @@ type TakePlaces implements InstrRewriter
 		var knowsFlags = false
 		var n = first
 		while n != 0 'up'
-			let past = self.walkFrom(n)
+			self.walkFrom(n)
+			let past = self.joinOf(n)
 			if past != n 'joins'
 				n = past
 				continue 'up'
@@ -98,43 +148,47 @@ type TakePlaces implements InstrRewriter
 		return false
 	end 'settle'
 
-	// walkFrom goes on over what the node n reaches, and gives the last node that dominates it and each return come by.
-	function walkFrom(mutates self, n Count) returns Count
-		var at = n
+	// walkFrom has seen what the edges of the node n lead to.
+	function walkFrom(mutates self, n Count)
 		self.waitForNext(n)
 		while waiting.count() > 0 'ways'
 			let next = waiting.pop()
 			if table.itemAt(seen, at: next) then continue 'ways'
 			table.setItemAt(seen, at: next, value: true)
-			if table.itemAt(returning, at: next) then at = graph.commonDominatorOf(at, other: next)
 			self.waitForNext(next)
 		end 'ways'
-		return at
 	end 'walkFrom'
 
 	function waitForNext(mutates self, n Count)
-		for e in graph.succ.rowStart(n) upto graph.succ.rowEnd(n) 'next'
-			waiting.push(graph.succ.entryAt(e))
+		for e in ways.rowStart(n) upto ways.rowEnd(n) 'next'
+			waiting.push(ways.entryAt(e))
 		end 'next'
 	end 'waitForNext'
+
+	// joinOf is the last node that dominates the node n and each return seen.
+	function joinOf(n Count) returns Count
+		var at = n
+		for r in endings 'endings'
+			if table.itemAt(seen, at: r) then at = graph.commonDominatorOf(at, other: r)
+		end 'endings'
+		return at
+	end 'joinOf'
 
 	// place has the block of node n take the area, and its return and those after it give it back, unless these are all.
 	function place(mutates self, fn MirFunction, n Count) returns bool
 		table.setItemAt(seen, at: n, value: true)
 		ir.resetFlags(giving, n: fn.blocks.count())
-		var count = 0 as Count
-		for r in graph.order 'returns'
-			if not table.itemAt(returning, at: r) or not table.itemAt(seen, at: r) then continue 'returns'
-			table.setItemAt(giving, at: self.nodeOf(r), value: true)
-			count = table.successor(count)
-		end 'returns'
+		for r in endings 'endings'
+			if table.itemAt(seen, at: r) then table.setItemAt(giving, at: self.nodeOf(r), value: true)
+		end 'endings'
 		block = self.nodeOf(n)
-		return count < returnCount
+		return self.returnsSeen() < endings.count()
 	end 'place'
 
-	function enter(mutates self, fn MirFunction, b Count)
+	function enter(mutates self, fn MirFunction, b Count) returns bool
 		due = b == block
 		givesHere = table.itemAt(giving, at: b)
+		return due or givesHere
 	end 'enter'
 
 	function keeps(mutates self, fn MirFunction, k Count, x MInstr) returns bool

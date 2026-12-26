@@ -255,10 +255,12 @@ end 'noteDependency'
 function bareLookup(mutates r Resolver, p ast.Project, name String) returns LookupResult
 	if r.compilerWritten and not ast.isReservedName(name) then return compilerLookup(r, p: p, name: name)
 	meetTestName(r, name: name)
-	var memberSlot as Count
-	if r.members.find(name, slot: memberSlot) then return LookupResult.hit(r.members.valueAt(memberSlot).clone())
-	var fileSlot as Count
-	if r.fileAliases.find(name, slot: fileSlot) then return LookupResult.hit(r.fileAliases.valueAt(fileSlot).clone())
+	if let ofType = try (r.members.get(name)).clone() 'member'
+		return LookupResult.hit(ofType)
+	end 'member'
+	if let ofFile = try (r.fileAliases.get(name)).clone() 'file'
+		return LookupResult.hit(ofFile)
+	end 'file'
 	match consumes ast.declaredBare(p, module: r.modID, name: name) 'own'
 		some(ref) then return LookupResult.hit(ref)
 		none then break
@@ -270,12 +272,11 @@ function bareLookup(mutates r Resolver, p ast.Project, name String) returns Look
 			none then break
 		end 'runtime'
 	end 'tested'
-	var stdSlot as Count
-	if p.stdlib.names.find(name, slot: stdSlot) 'std'
+	if let ofLibrary = try p.stdlib.names.get(name) 'std'
 		if not p.moduleAt(ownIdx).tier.isLibrary and programDeclares(r, p: p, name: name) then return LookupResult.miss()
 		let packaged = scriptlibLookup(r, p: p, name: name)
 		if packaged.found then return packaged
-		return LookupResult.hit(ast.DeclRef.make(diag.stdlibID, ordinal: p.stdlib.names.valueAt(stdSlot)))
+		return LookupResult.hit(ast.DeclRef.make(diag.stdlibID, ordinal: ofLibrary))
 	end 'std'
 	if r.extended != "" 'extension'
 		let memberName = ast.nestedAliasName(r.extended, name: name)

@@ -125,7 +125,8 @@ which no copy is made), `calls <callee>` or `calls through <operation>` (it call
 that is no leaf may still be copied where its call makes the copy cheap. The build uses no build cache, the runtime's included, so every module is
 compiled and explained; `--emit-ir` likewise.
 `--verify-ir` checks the IR of every function with the IR verifier (see "The IR" in COMPILER.md) as lowered and again in SSA form, before code is made, and holds
-the register allocation of every function to its invariants (spilling's to `verifyPressure`, colouring's to `checkColouring`), holds every instruction that reads the flags to those the instruction
+the register allocation of every function to its invariants (spilling's to `verifyPressure`, colouring's to `checkColouring`), holds where the objects of its frame lie to what a walk of every block in each round
+gives (`differsIn`), holds every instruction that reads the flags to those the instruction
 before it wrote for it, through spilling, colouring and encoding, and stops the compile
 with an internal error naming the rules the first broken function breaks. It also holds every function to the ownership of its values, as lowered, after
 each pass of the optimizer that changed it and after the checks of `--sanitize` are written in: a value that owns memory is dropped, moved or handed on

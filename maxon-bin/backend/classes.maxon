@@ -338,7 +338,8 @@ type ClassLegalizer implements InstrRewriter
 		return ClassLegalizer{}
 	end 'new'
 
-	function enter(mutates self, fn MirFunction, b Count)
+	function enter(mutates self, fn MirFunction, b Count) returns bool
+		return true
 	end 'enter'
 
 	function keeps(mutates self, fn MirFunction, k Count, x MInstr) returns bool
@@ -352,8 +353,8 @@ end 'ClassLegalizer'
 
 // InstrRewriter is a pass that writes other instructions in the place of each of a function's.
 interface InstrRewriter
-	// enter is that block b of fn starts, whose instructions come next.
-	function enter(mutates self, fn MirFunction, b Count)
+	// enter is that block b of fn starts, whose instructions come next, and gives whether any of them may not stay as it is.
+	function enter(mutates self, fn MirFunction, b Count) returns bool
 	// keeps is whether the instruction x, which was at k and comes next, stays as it is.
 	function keeps(mutates self, fn MirFunction, k Count, x MInstr) returns bool
 	// rewrite writes what takes the place of the instruction x, which was at k.
@@ -361,38 +362,53 @@ interface InstrRewriter
 end 'InstrRewriter'
 
 // rewriteInstrs lays the instructions of fn out again as by writes them, block by block in the layout's order, with their spans and
-// the anchors of its debug list.
+// the anchors of its debug list. Those that stay move in runs.
 function rewriteInstrs(mutates fn MirFunction, mutates moves MirMoves, mutates by R) uses R where R implements InstrRewriter
 	moves.begin(fn)
-	var old = exchange(fn.instrs, value: MInstrList.create(0))
+	var old = exchange(fn.instrs, value: exchange(moves.spare, value: MInstrList.create(0)))
 	fn.instrs.reserve(old.count())
 	var oldSpans = ir.SpanList.create(0)
 	if fn.keepsSpans then oldSpans = exchange(fn.spans, value: ir.SpanList.create(0))
 	var walk = LayoutWalk.start(fn)
-	if walk.inBlock(fn) then by.enter(fn, b: walk.block(fn))
 	var k = 0 as Count
-	for x in old.drain() 'instrs'
-		while walk.endsAt(fn, k: k) 'blocks'
-			walk.next(fn, k: k, written: fn.instrs.count())
-			if walk.inBlock(fn) then by.enter(fn, b: walk.block(fn))
-		end 'blocks'
-		if fn.keepsSpans 'anchored'
-			fn.pos = try oldSpans.get(k) otherwise panic("oldSpans: index out of range")
-			moves.reach(k, to: fn.instrs.count())
-		end 'anchored'
-		if by.keeps(fn, k: k, x: x) 'kept'
-			fn.instrs.push(x)
-			if fn.keepsSpans then fn.spans.push(fn.pos)
-		end 'kept' else 'written'
-			by.rewrite(fn, k: k, x: x)
-		end 'written'
-		k = table.successor(k)
-	end 'instrs'
-	walk.finish(fn, k: k, written: fn.instrs.count())
+	// The old instructions from here up to k stay, and are not written yet.
+	var from = 0 as Count
+	while walk.inBlock(fn) 'blocks'
+		if not by.enter(fn, b: walk.block(fn)) then k = walk.until
+		while k < walk.until 'instrs'
+			let x = table.itemAt(old, at: k)
+			if not by.keeps(fn, k: k, x: x) 'written'
+				moveRun(fn, moves: moves, old: old, oldSpans: oldSpans, from: from, to: k)
+				from = table.successor(k)
+				if fn.keepsSpans 'anchored'
+					fn.pos = table.itemAt(oldSpans, at: k)
+					moves.reach(k, to: fn.instrs.count())
+				end 'anchored'
+				by.rewrite(fn, k: k, x: x.clone())
+			end 'written'
+			k = table.successor(k)
+		end 'instrs'
+		walk.next(fn, k: k, written: addCounts(fn.instrs.count(), b: try k - from otherwise panic("backend: a run that ends before it starts")))
+	end 'blocks'
+	moveRun(fn, moves: moves, old: old, oldSpans: oldSpans, from: from, to: k)
+	if k != old.count() then panic("backend: {fn.symbol}: instruction {k} lies past the last block of the layout")
+	old.clear()
+	moves.spare = old
 	fn.pos = ir.noSpan
 	var laid = exchange(fn.spans, value: oldSpans)
 	moves.apply(fn, spans: laid)
 end 'rewriteInstrs'
+
+// moveRun puts the old instructions from up to to at the end of fn's as they are.
+function moveRun(mutates fn MirFunction, mutates moves MirMoves, old MInstrList, oldSpans ir.SpanList, from Count, to Count)
+	if fn.keepsSpans 'anchored'
+		for k in from upto to 'reached'
+			moves.reach(k, to: addCounts(fn.instrs.count(), b: k - from))
+		end 'reached'
+		fn.spans.append((try oldSpans.slice(from, endIndex: to) otherwise panic("backend: a run past the spans")).toArray())
+	end 'anchored'
+	fn.instrs.append((try old.slice(from, endIndex: to) otherwise panic("backend: a run past the instructions")).toArray())
+end 'moveRun'
 
 // mixesClasses is whether some operand of fn has a register of another class than it names.
 function mixesClasses(fn MirFunction) returns bool

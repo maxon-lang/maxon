@@ -29,6 +29,27 @@ end 'tables'
 
 typealias CountToCount = IntMap with Count
 
+// misses is whether every lookup of key, which m holds no value for, says so: a map with no slots as one whose probe ends
+// at an empty slot.
+function misses(mutates m CountToCount, key Count) returns bool
+	var slot as Count
+	if m.has(key) or m.find(key, slot: slot) then return false
+	if m.copied(key).isSome() or m.remove(key).isSome() then return false
+	if m.getOr(key, fallback: 7) != 7 then return false
+	return (try m.get(key) otherwise 7 as Count) == 7
+end 'misses'
+
+test 'every lookup of a key that a map holds no value for misses, and one of a key it holds gives that key\'s value'
+	var m = CountToCount.new()
+	if not misses(m, key: 1) then panic("a map that never held an entry gave one")
+	m.insert(1, value: 2 as Count)
+	if not misses(m, key: 3) then panic("a map gave a value for a key it holds none of")
+	var slot as Count
+	if not m.find(1, slot: slot) or m.keyAt(slot) != 1 or m.valueAt(slot) != 2 then panic("find missed a held key")
+	if not m.has(1) or m.expect(1, what: "value") != 2 or m.getOr(1, fallback: 7) != 2 then panic("a lookup missed a held key")
+	if m.copied(1).unwrap() != 2 or (try m.get(1) otherwise 7 as Count) != 2 then panic("a copy or a get missed a held key")
+end 'every lookup of a key that a map holds no value for misses, and one of a key it holds gives that key\'s value'
+
 // spread is i times by, which puts the keys of a map in an order that its table does not hold them in.
 function spread(i Count, by Count) returns Count
 	return try i * by otherwise panic("a test key past a word")

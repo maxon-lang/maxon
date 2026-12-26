@@ -215,50 +215,54 @@ export type StringMap uses V
 		return occupiedSlots(states, entries: len)
 	end 'inTableOrder'
 
-	// find is whether the map holds key, and gives the slot that holds it, which valueAt reads, when it does.
-	export function find(key String, sets slot Count) returns bool
+	// slotOf is the slot that holds key, and fails where none does: the probe of every lookup. It gives the slot as its result,
+	// where a `sets` argument would be a slot of the caller's frame, lent at every call.
+	function slotOf(key String) returns Count throws MapMiss
 		let cap = states.count()
-		slot = cap
-		if cap == 0 then return false
+		if cap == 0 then throw MapMiss.keyNotFound
 		let mask = cap - 1
 		var idx = textHash(key) and mask
 		for _ in 0 upto cap 'probe'
 			let st = try states.get(idx) otherwise panic("states: index out of range")
-			if st == SlotState.empty then return false
+			if st == SlotState.empty then throw MapMiss.keyNotFound
 			if st == SlotState.occupied and (try keys.get(idx) otherwise panic("keys: index out of range")) == key 'hit'
-				slot = idx
-				return true
+				return idx
 			end 'hit'
 			idx = (try idx + 1 otherwise 0 as Count) and mask
 		end 'probe'
-		return false
+		throw MapMiss.keyNotFound
+	end 'slotOf'
+
+	// find is whether the map holds key, and gives the slot that holds it, which valueAt reads, when it does.
+	export function find(key String, sets slot Count) returns bool
+		slot = states.count()
+		slot = try self.slotOf(key) otherwise return false
+		return true
 	end 'find'
 
+	// The slot is read, though its being there is the answer: the probe has no effect, and lint refuses a discard of its result
+	// (E3064).
 	export function has(key String) returns bool
-		var slot as Count
-		return self.find(key, slot: slot)
+		let slot = try self.slotOf(key) otherwise return false
+		return slot < states.count()
 	end 'has'
 
 	// get lends the value of key where it lies, which the map still owns, and fails with keyNotFound where it holds none; a
 	// caller that keeps the value copies it, .clone().
 	export function get(key String) returns borrowed V throws MapMiss
-		var slot as Count
-		if not self.find(key, slot: slot) then throw MapMiss.keyNotFound
-		return vals.lendSlot(slot)
+		return vals.lendSlot(try self.slotOf(key))
 	end 'get'
 
 	// copied is a copy of the value of key, or none, for a caller that keeps it as an Option; a reader is lent it by get.
 	export function copied(key String) returns Option with V where V implements Copyable
-		var slot as Count
-		if self.find(key, slot: slot) then return Option.some(vals.lendSlot(slot).clone())
-		return Option.none
+		let slot = try self.slotOf(key) otherwise return Option.none
+		return Option.some(vals.lendSlot(slot).clone())
 	end 'copied'
 
 	// getOr lends the value of key where it lies, or fallback, which the caller lent, where the map holds none.
 	export function getOr(key String, fallback V) returns borrowed V
-		var slot as Count
-		if self.find(key, slot: slot) then return vals.lendSlot(slot)
-		return fallback
+		let slot = try self.slotOf(key) otherwise return fallback
+		return vals.lendSlot(slot)
 	end 'getOr'
 
 	function grow(mutates self, newCap Count) where V implements Droppable
@@ -317,14 +321,11 @@ export type StringMap uses V
 	end 'insert'
 
 	export function remove(mutates self, key String) returns Option with V where V implements Droppable
-		var slot as Count
-		if self.find(key, slot: slot) 'hit'
-			let removed = try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value")
-			len = try len - 1 otherwise 0 as Count
-			self.closeHole(slot)
-			return Option.some(removed)
-		end 'hit'
-		return Option.none
+		let slot = try self.slotOf(key) otherwise return Option.none
+		let removed = try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value")
+		len = try len - 1 otherwise 0 as Count
+		self.closeHole(slot)
+		return Option.some(removed)
 	end 'remove'
 
 	// closeHole empties slot, whose value is taken, after moving up every entry of the run of slots after it that a probe
@@ -407,58 +408,61 @@ export type IntMap uses V
 		return occupiedSlots(states, entries: len)
 	end 'inTableOrder'
 
-	// find is whether the map holds key, and gives the slot that holds it, which valueAt reads, when it does.
-	export function find(key Count, sets slot Count) returns bool
+	// slotOf is the slot that holds key, and fails where none does: the probe of every lookup. It gives the slot as its result,
+	// where a `sets` argument would be a slot of the caller's frame, lent at every call.
+	function slotOf(key Count) returns Count throws MapMiss
 		let cap = states.count()
-		slot = cap
-		if cap == 0 then return false
+		if cap == 0 then throw MapMiss.keyNotFound
 		let mask = cap - 1
 		var idx = wordHash(key) and mask
 		for _ in 0 upto cap 'probe'
 			let st = try states.get(idx) otherwise panic("states: index out of range")
-			if st == SlotState.empty then return false
+			if st == SlotState.empty then throw MapMiss.keyNotFound
 			if st == SlotState.occupied and (try keys.get(idx) otherwise panic("keys: index out of range")) == key 'hit'
-				slot = idx
-				return true
+				return idx
 			end 'hit'
 			idx = (try idx + 1 otherwise 0 as Count) and mask
 		end 'probe'
-		return false
+		throw MapMiss.keyNotFound
+	end 'slotOf'
+
+	// find is whether the map holds key, and gives the slot that holds it, which valueAt reads, when it does.
+	export function find(key Count, sets slot Count) returns bool
+		slot = states.count()
+		slot = try self.slotOf(key) otherwise return false
+		return true
 	end 'find'
 
+	// The slot is read, though its being there is the answer: the probe has no effect, and lint refuses a discard of its result
+	// (E3064).
 	export function has(key Count) returns bool
-		var slot as Count
-		return self.find(key, slot: slot)
+		let slot = try self.slotOf(key) otherwise return false
+		return slot < states.count()
 	end 'has'
 
 	// expect is the value of key, lent where it lies, for a caller to whom a missing key is a broken invariant: what names
 	// what the map should have held, for the panic.
 	export function expect(key Count, what String) returns borrowed V
-		var slot as Count
-		if not self.find(key, slot: slot) then panic("table: no {what} was recorded for key {key}")
+		let slot = try self.slotOf(key) otherwise panic("table: no {what} was recorded for key {key}")
 		return vals.lendSlot(slot)
 	end 'expect'
 
 	// get lends the value of key where it lies, which the map still owns, and fails with keyNotFound where it holds none; a
 	// caller that keeps the value copies it, .clone().
 	export function get(key Count) returns borrowed V throws MapMiss
-		var slot as Count
-		if not self.find(key, slot: slot) then throw MapMiss.keyNotFound
-		return vals.lendSlot(slot)
+		return vals.lendSlot(try self.slotOf(key))
 	end 'get'
 
 	// copied is a copy of the value of key, or none, for a caller that keeps it as an Option; a reader is lent it by get.
 	export function copied(key Count) returns Option with V where V implements Copyable
-		var slot as Count
-		if self.find(key, slot: slot) then return Option.some(vals.lendSlot(slot).clone())
-		return Option.none
+		let slot = try self.slotOf(key) otherwise return Option.none
+		return Option.some(vals.lendSlot(slot).clone())
 	end 'copied'
 
 	// getOr lends the value of key where it lies, or fallback, which the caller lent, where the map holds none.
 	export function getOr(key Count, fallback V) returns borrowed V
-		var slot as Count
-		if self.find(key, slot: slot) then return vals.lendSlot(slot)
-		return fallback
+		let slot = try self.slotOf(key) otherwise return fallback
+		return vals.lendSlot(slot)
 	end 'getOr'
 
 	function grow(mutates self, newCap Count) where V implements Droppable
@@ -517,14 +521,11 @@ export type IntMap uses V
 	end 'insert'
 
 	export function remove(mutates self, key Count) returns Option with V where V implements Droppable
-		var slot as Count
-		if self.find(key, slot: slot) 'hit'
-			let removed = try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value")
-			len = try len - 1 otherwise 0 as Count
-			self.closeHole(slot)
-			return Option.some(removed)
-		end 'hit'
-		return Option.none
+		let slot = try self.slotOf(key) otherwise return Option.none
+		let removed = try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value")
+		len = try len - 1 otherwise 0 as Count
+		self.closeHole(slot)
+		return Option.some(removed)
 	end 'remove'
 
 	// closeHole empties slot, whose value is taken, after moving up every entry of the run of slots after it that a probe

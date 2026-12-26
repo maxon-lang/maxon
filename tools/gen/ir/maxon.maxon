@@ -988,18 +988,19 @@ function emitMaxonPoolMoves(mutates w String, t Table)
 end 'emitMaxonPoolMoves'
 
 // emitMaxonRenames writes what a pass that renames registers or slots asks of each operation: every register it reads
-// replaced by the one a table gives, and the slot it names replaced.
+// replaced by the one a table gives, and the slot it names replaced. A rename of reads is a method: a caller passes an
+// element of a list where it lies, where a `mutates` parameter would have it lend a slot of its frame that holds the
+// element's address.
 function emitMaxonRenames(mutates w String, t Table)
 	for term in [false, true] 'records'
-		let fn = "renameTermReads" if term else "renameInstrReads"
-		let v = "t" if term else "x"
 		let rec = "Term" if term else "Instr"
 		let what = "a block has no terminator" if term else "an instruction has no opcode"
-		let doc = "// renameTermReads replaces each register r that a terminator reads, its value and the arguments of its edges, with\n// names[r].\n" if term else "// renameInstrReads replaces each register r that an instruction reads, in its fields and in args, with names[r].\n"
-		let pools = "mutates args RegList, cases CaseList" if term else "mutates args RegList"
-		w = "{w}{doc}function {fn}(mutates {v} {rec}, {pools}, names RegList)\n"
-		emitDispatch(w, t: t, sel: "{v}.{selectorOf(term)}", list: opsOf(t, term: term), arm: Arm.renames(v.clone()))
-		w = "{w}\tpanic(\"ir: {what}\")\nend '{fn}'\n\n"
+		let doc = "// renameReads replaces each register r that the terminator reads, its value and the arguments of its edges in argPool, with\n// names[r].\n" if term else "// renameReads replaces each register r that the instruction reads, in its fields and in argPool, with names[r].\n"
+		let pools = "mutates argPool RegList, cases CaseList" if term else "mutates argPool RegList"
+		var method = "{doc}function renameReads(mutates self, {pools}, names RegList)\n"
+		emitDispatch(method, t: t, sel: "self.{selectorOf(term)}", list: opsOf(t, term: term), arm: Arm.renames("self"))
+		method = "{method}\tpanic(\"ir: {what}\")\nend 'renameReads'\n"
+		w = "{w}extension {rec}\n{indented(method)}end '{rec}'\n\n"
 	end 'records'
 	w = "{w}// setInstrSlot makes an instruction that names a slot name the slot slot instead.\nfunction setInstrSlot(mutates x Instr, slot Count)\n"
 	emitMaxonOperandSets(w, t: t, kind: Kind.slot, fn: "setInstrSlot", param: "slot", named: "slot")

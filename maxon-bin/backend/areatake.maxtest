@@ -82,7 +82,7 @@ function caseCode(arch ast.TargetArch, blocks CaseBlocks) returns HomeCode
 		end 'handsOn'
 		writeEnd(c, ends: block.ends)
 	end 'each'
-	c.settle()
+	_ = c.settle()
 	return c
 end 'caseCode'
 
@@ -174,7 +174,12 @@ test 'the prologue takes the area where a return follows both with it and withou
 	let start = CaseBlock.plain(BlockEnd.splits(2, other: 3))
 	expectTake("the usual way", blocks: [start.clone(), ending.clone(), CaseBlock.plain(BlockEnd.fails)], taking: "", giving: "")
 	expectTake("two ways that need it", blocks: [start, ending.clone(), ending], taking: "", giving: "")
+	expectTake("two returns behind one use", blocks: [CaseBlock.plain(BlockEnd.goes(2)), CaseBlock.using(BlockEnd.splits(3, other: 4)), CaseBlock.plain(BlockEnd.returns), CaseBlock.plain(BlockEnd.returns)], taking: "", giving: "")
 end 'the prologue takes the area where a return follows both with it and without, and where each return follows it'
+
+test 'a block that nothing goes to has no say on where the area is taken'
+	expectTake("a use that no way leads to", blocks: [CaseBlock.plain(BlockEnd.splits(2, other: 3)), CaseBlock.using(BlockEnd.returns), CaseBlock.plain(BlockEnd.returns), CaseBlock.using(BlockEnd.goes(3))], taking: " 2", giving: " 2")
+end 'a block that nothing goes to has no say on where the area is taken'
 
 test 'no loop takes the area again, and no take comes between a comparison and what reads its flags'
 	expectTake("a loop", blocks: besideReturn([CaseBlock.plain(BlockEnd.goes(3)), CaseBlock.using(BlockEnd.splits(3, other: 4)), CaseBlock.plain(BlockEnd.returns)]), taking: " 2", giving: " 4")
@@ -234,3 +239,25 @@ test 'a read of the address of an area that may not be taken, a second take and 
 	expectPanicOfSecondRun(returnsWithOption, expected: "ends the frame, which is taken there and not without")
 	expectPanicOfSecondRun(takesTwiceOption, expected: "takes the area, which is taken there and not without")
 end 'a read of the address of an area that may not be taken, a second take and a return with the area taken end the compile'
+
+let takesPastReadsOption = "takes-an-area-though-every-return-follows-a-read"
+
+// takesPast is whether a function whose two returns each follow a read takes its area in its body, with another edge entered in the ways
+// that the dominators are of than control goes along where planted.
+function takesPast(planted bool) returns bool
+	let ending = CaseBlock.plain(BlockEnd.returns)
+	let c = caseCode(ast.TargetArch.x64, blocks: [CaseBlock.plain(BlockEnd.splits(2, other: 3)), ending.clone(), ending])
+	var takes = TakePlaces.new()
+	takes.findWays(c.code.fn.blocks.count(), leaves: [0, 1, 1], enters: [1, 2, 3], returning: [2, 3])
+	if planted then table.setItemAt(takes.from, at: 2, value: 2)
+	return takes.takesInBody(c.code.fn, readers: [2, 3], verifies: true)
+end 'takesPast'
+
+test 'a take in the body of a function each of whose returns follows a read of its area ends the compile that verifies'
+	if startedWith(takesPastReadsOption) 'child'
+		if takesPast(true) then panic("a take that every return follows is let through")
+		return
+	end 'child'
+	if takesPast(false) then panic("the area is taken in the body")
+	expectPanicOfSecondRun(takesPastReadsOption, expected: "block 2 takes the area, though every return follows a read of its address")
+end 'a take in the body of a function each of whose returns follows a read of its area ends the compile that verifies'

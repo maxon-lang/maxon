@@ -474,6 +474,28 @@ function joinedArea(arch ast.TargetArch) returns String
 	return c.done(c.box, areas: wordInArea(c, n: 1))
 end 'joinedArea'
 
+// testedByBranch tests an address by a branch of arm64 that reads it itself, after a call where held.
+function testedByBranch(form Arm64Form, held bool) returns String
+	var c = AddrCode.make(ast.TargetArch.arm64)
+	c.address(c.kept, n: 1)
+	if held then c.call(0)
+	let taken = c.fn.addBlock()
+	let edge = c.fn.addEdge(taken, args: MRegList.create(0))
+	c.fn.emit(newArm64Referring(form, a: c.kept, b: noMReg, ref: MRef.edge, aux: edge))
+	_ = c.goOn()
+	mirReturn(c.fn, value: c.box)
+	c.fn.writeBlock(taken)
+	return c.done(c.box, areas: noAreas() if held else wordInArea(c, n: 1))
+end 'testedByBranch'
+
+test 'an address that a branch reads itself is held to the rules as in any other use'
+	var found = ""
+	for form in [Arm64Form.cbz, Arm64Form.cbnz] 'forms'
+		found = "{found}{form.name}: {testedByBranch(form, held: true)}, {testedByBranch(form, held: false)}; "
+	end 'forms'
+	expectText(found, expected: "cbz: heldOverCall 2 by 1, otherHome 2 by 1; cbnz: heldOverCall 2 by 1, otherHome 2 by 1; ")
+end 'an address that a branch reads itself is held to the rules as in any other use'
+
 test 'an access of the frame where an object lies in an area is refused, however its address is made'
 	expectFaults("written by the frame pointer and passed on from the area", given: twoHomes, expected: "otherHome 1 by 1, otherHome 4 by 4")
 	expectFaults("the words beside it", given: besideArea, expected: "")
@@ -566,3 +588,46 @@ end 'a call of the system is given no address either, and what it leaves is foll
 test 'a fault names its rule and its instructions'
 	Expect.equal(AddressFault.make(AddressRule.stored, block: 2, at: 7, madeAt: 3).text(), expected: "block 2, instruction 7: the stack address that instruction 3 makes is stored")
 end 'a fault names its rule and its instructions'
+
+// returnsOnX64Option and returnsOnArm64Option have the test below, in a second process of this executable, compile a leaf with
+// no slot, no frame box and no callees to ask for, which returns the address of its own frame record. That ends the process.
+let returnsOnX64Option = "returns-the-frame-without-a-slot-x64"
+
+let returnsOnArm64Option = "returns-the-frame-without-a-slot-arm64"
+
+test 'a function with no frame object that returns an address of its frame is refused when its registers are given'
+	if startedWith(returnsOnX64Option) 'x64'
+		_ = leafCode(ast.Target.linuxX64(), given: LeafGives.frameRecord)
+		return
+	end 'x64'
+	if startedWith(returnsOnArm64Option) 'arm64'
+		_ = leafCode(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), given: LeafGives.frameRecord)
+		return
+	end 'arm64'
+	expectPanicOfSecondRun(returnsOnX64Option, expected: "backend: export::leaf: block 1, instruction 4: the stack address that instruction 2 makes is returned")
+	expectPanicOfSecondRun(returnsOnArm64Option, expected: "backend: export::leaf: block 1, instruction 4: the stack address that instruction 2 makes is returned")
+end 'a function with no frame object that returns an address of its frame is refused when its registers are given'
+
+// writesWhereAnObjectLay has requireHomes hold a function of architecture arch that makes no address of its stack and writes,
+// from its frame pointer, the place of an object that lies in an area.
+function writesWhereAnObjectLay(arch ast.TargetArch)
+	var c = AddrCode.make(arch)
+	c.store(c.fp, disp: c.objectAt(1), src: c.two)
+	mirReturn(c.fn, value: c.box)
+	c.fn.endBlock()
+	c.fn.areaObjects.push(AreaObject.make(FrameObject.make(c.objectAt(1), bytes: 8), offset: 0))
+	// The check looks for an object only where the words that the frame keeps reach past it.
+	c.fn.fixedSlots = 3
+	var walk = AddressWalk.new()
+	requireHomes(walk, fn: c.fn, convs: Conventions.make(ast.Target.make(arch, system: ast.TargetSystem.linux)))
+end 'writesWhereAnObjectLay'
+
+let writesInAreaOption = "writes-the-frame-where-an-object-lies-in-the-area"
+
+test 'a function that makes no address of its stack is still held to the objects that lie in its area'
+	if startedWith(writesInAreaOption) 'child'
+		writesWhereAnObjectLay(ast.TargetArch.x64)
+		return
+	end 'child'
+	expectPanicOfSecondRun(writesInAreaOption, expected: "backend: addresses: block 0, instruction 1: the stack address that instruction 1 makes names the frame for an object that lies in an area")
+end 'a function that makes no address of its stack is still held to the objects that lie in its area'

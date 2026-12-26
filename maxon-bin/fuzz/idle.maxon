@@ -3,6 +3,9 @@
 // that `fix` leaves without the try is accepted, and so must this one be but for the try itself (E3944). It draws from a stream of
 // its own, so that the rest of a program is what its seed makes without it.
 
+// idleName is the function that runs the code.
+let idleName = "idle"
+
 // idleSeedOffset keeps the stream of the idle handlers apart from those of the program's other parts.
 let idleSeedOffset = 350377 as Count
 
@@ -44,30 +47,16 @@ enum IdleTaker
 	given
 end 'IdleTaker'
 
-// hasIdle is whether the program of the seed has an `idle`.
-function hasIdle(seed Count) returns bool
-	var rng = idleStream(seed)
-	return drawsIdle(rng)
-end 'hasIdle'
-
-function idleStream(seed Count) returns Rand
-	return Rand.new((seed mod maxWord) + idleSeedOffset)
-end 'idleStream'
-
-function drawsIdle(mutates rng Rand) returns bool
-	return rng.pick(idleSeedsIn) == 0
-end 'drawsIdle'
-
-// idleLines are the declarations of `idle`, none on a seed whose program has none.
-function idleLines(seed Count) returns StringList
-	var rng = idleStream(seed)
-	if not drawsIdle(rng) then return StringList.create(0)
+// drawIdle is the declarations of the code, `idle` among them, on the seeds that take one.
+function drawIdle(seed Count) returns Option with StringList
+	var rng = Rand.new((seed mod maxWord) + idleSeedOffset)
+	if rng.pick(idleSeedsIn) != 0 then return Option.none
 	var out = ["{kwTypealias} IdleCounts = Array {kwWith} Count", ""]
 	out.append(["{kwFunction} idleQuiet()", "{tabs(1)}{printedText("idle")}", "{kwEnd} 'idleQuiet'", ""])
 	idleOperated(out, rng: rng)
 	idleCovered(out, rng: rng)
 	out.append(idleStoreLines(rng))
-	out.append(["{kwFunction} idle()", "{tabs(1)}{kwVar} held = IdleCounts.create(0)", "{tabs(1)}held.push({rng.pick(10)})"])
+	out.append(["{kwFunction} {idleName}()", "{tabs(1)}{kwVar} held = IdleCounts.create(0)", "{tabs(1)}held.push({rng.pick(10)})"])
 	let trips = rng.atLeast(2, extra: 3)
 	match chosen(rng, from: IdleShape.allCases) 'shape'
 		emptied then idleEmptied(out, rng: rng, trips: trips)
@@ -75,9 +64,9 @@ function idleLines(seed Count) returns StringList
 		gated then idleGated(out, rng: rng, trips: trips)
 	end 'shape'
 	out.append(["{tabs(1)}{printed("held.count()")}", "{tabs(1)}{printed("idleOperated()")}", "{tabs(1)}{printed("idleCovered(IdleCounts.filled(4, value: 1))")}"])
-	out.append(["{tabs(1)}{kwVar} shelf = IdleShelf.make()", "{tabs(1)}idleStored(shelf, like: IdleCursor.make())", "{kwEnd} 'idle'", ""])
-	return out
-end 'idleLines'
+	out.append(["{tabs(1)}{kwVar} shelf = IdleShelf.make()", "{tabs(1)}idleStored(shelf, like: IdleCursor.make())", "{kwEnd} '{idleName}'", ""])
+	return Option.some(out)
+end 'drawIdle'
 
 // idleTry writes the try in the form given, whose handler runs the statement never.
 function idleTry(mutates out StringList, depth Count, form IdleForm, never String)

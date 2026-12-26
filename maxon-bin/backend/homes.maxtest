@@ -50,12 +50,32 @@ type HomeCode
 		return mirAdd(code.fn, left: r, right: word)
 	end 'indexed'
 
+	// passOn passes the address of object n to a call and goes on to the block next, which it starts.
+	function passOn(mutates self, n Count, next MBlockID)
+		let at = self.addressOf(n)
+		self.pass(at)
+		self.goOn(next)
+	end 'passOn'
+
+	// goOn goes to the block next, which it starts.
+	function goOn(mutates self, next MBlockID)
+		mirJump(code.fn, target: next, args: MRegList.create(0))
+		code.fn.writeBlock(next)
+	end 'goOn'
+
 	// splitTo goes to the block target with an argument where the word is 0, and else to the block other with none.
 	function splitTo(mutates self, target MBlockID, arg MReg, other MBlockID)
 		mirCmpImm(code.fn, value: word, imm: 0)
 		mirBranch(code.fn, cond: MCond.equal, target: target, args: MRegList from [arg])
 		mirJump(code.fn, target: other, args: MRegList.create(0))
 	end 'splitTo'
+
+	// splitBy goes to the block target with args by a branch of arm64 that reads r itself, and else to the block other with none.
+	function splitBy(mutates self, form Arm64Form, r MReg, target MBlockID, args MRegList, other MBlockID)
+		let edge = code.fn.addEdge(target, args: args)
+		code.fn.emit(newArm64Referring(form, a: r, b: noMReg, ref: MRef.edge, aux: edge))
+		mirJump(code.fn, target: other, args: MRegList.create(0))
+	end 'splitBy'
 
 	// enter goes to a block with an argument and starts it, and gives the parameter there.
 	function enter(mutates self, target MBlockID, with MReg) returns MReg
@@ -70,20 +90,13 @@ type HomeCode
 		return self.loaded(r, disp: 0)
 	end 'readPastCall'
 
-	// settle gives the objects their homes, in the function as it is written.
-	function settle(mutates self)
+	// settle gives the objects their homes, in the function as it is written, which a walk of every block in each round must give too.
+	function settle(mutates self) returns FrameHomes
 		var homes = FrameHomes.new()
 		var moves = MirMoves.new()
-		settleHomes(homes, fn: code.fn, moves: moves, objects: objects.clone())
-	end 'settle'
-
-	// chosen are the homes that the walk chooses for the function, which is not written over.
-	function chosen(mutates self) returns FrameHomes
-		code.fn.endBlock()
-		var homes = FrameHomes.new()
-		homes.choose(code.fn, objects: objects.clone())
+		settleHomes(homes, fn: code.fn, moves: moves, objects: objects.clone(), verifies: true)
 		return homes
-	end 'chosen'
+	end 'settle'
 
 	// homes ends the case with the return of a value and gives the home of each object, the nth of the frame first, and the faults
 	// of the allocated code.
@@ -94,7 +107,7 @@ type HomeCode
 
 	// settled is homes of a case that has its return.
 	function settled(mutates self) returns String
-		self.settle()
+		_ = self.settle()
 		let convs = Conventions.make(ast.Target.make(code.fn.arch, system: ast.TargetSystem.linux))
 		let areas = framedAreas(code.fn)
 		let lies = self.places()
@@ -149,6 +162,24 @@ let missesAccessOption = "settles-a-missed-access"
 
 let unsettledWalkOption = "looks-at-the-uses-of-an-unsettled-walk"
 
+test 'a look at the uses that still changes what the walk knows ends the compile'
+	if startedWith(unsettledWalkOption) 'child'
+		var c = HomeCode.make(ast.TargetArch.x64, count: 2)
+		let at = c.addressOf(1)
+		let copied = mirGpr(c.code.fn)
+		c.code.fn.emit(newCopy(copied, src: at))
+		mirReturn(c.code.fn, value: c.word)
+		c.code.fn.endBlock()
+		var homes = chosenHomes(c, whole: true)
+		homes.facts.give(copied, address: Option.none)
+		homes.lookAtUses(c.code.fn, whole: true)
+		return
+	end 'child'
+	expectPanicOfSecondRun(unsettledWalkOption, expected: "the walk for its homes ended before it was settled")
+end 'a look at the uses that still changes what the walk knows ends the compile'
+
+let movesAccessOption = "moves-an-access-as-it-is"
+
 test 'a function that returns the address of an object of its own is refused, since neither home outlives it'
 	if startedWith(returnsAddressOption) 'child'
 		var c = HomeCode.make(ast.TargetArch.x64, count: 2)
@@ -164,9 +195,7 @@ test 'an access from the frame pointer to an object that lies in the area is ref
 		var c = HomeCode.make(ast.TargetArch.x64, count: 2)
 		let at = c.addressOf(1)
 		c.pass(at)
-		var homes = FrameHomes.new()
-		var moves = MirMoves.new()
-		settleHomes(homes, fn: c.code.fn, moves: moves, objects: c.objects.clone())
+		let homes = c.settle()
 		c.code.store(c.code.fp, disp: c.code.objectAt(1), src: c.word)
 		c.code.fn.endBlock()
 		homes.holdFrame(c.code.fn)
@@ -175,20 +204,23 @@ test 'an access from the frame pointer to an object that lies in the area is ref
 	expectPanicOfSecondRun(missesAccessOption, expected: "reaches the frame -16 from its pointer, where no object that stays lies")
 end 'an access from the frame pointer to an object that lies in the area is refused once the homes are settled'
 
-test 'a look at the uses that still changes what the walk knows ends the compile'
-	if startedWith(unsettledWalkOption) 'child'
+test 'an access that a block keeps which is moved as it is, though its object lies in the area, is refused'
+	if startedWith(movesAccessOption) 'child'
 		var c = HomeCode.make(ast.TargetArch.x64, count: 2)
-		let at = c.addressOf(1)
-		let copied = mirGpr(c.code.fn)
-		c.code.fn.emit(newCopy(copied, src: at))
+		let next = c.code.fn.addBlock()
+		c.passOn(1, next: next)
+		c.code.store(c.code.fp, disp: c.code.objectAt(1), src: c.word)
 		mirReturn(c.code.fn, value: c.word)
-		var homes = c.chosen()
-		homes.facts.give(copied, address: Option.none)
-		homes.lookAtUses(c.code.fn)
+		c.code.fn.endBlock()
+		var homes = FrameHomes.new()
+		var moves = MirMoves.new()
+		homes.choose(c.code.fn, objects: c.objects.clone(), whole: false)
+		table.setItemAt(homes.busy, at: next as Count, value: false)
+		writeHomes(homes, fn: c.code.fn, moves: moves, verifies: true)
 		return
 	end 'child'
-	expectPanicOfSecondRun(unsettledWalkOption, expected: "the walk for its homes ended before it was settled")
-end 'a look at the uses that still changes what the walk knows ends the compile'
+	expectPanicOfSecondRun(movesAccessOption, expected: "reaches the frame -16 from its pointer, where no object that stays lies")
+end 'an access that a block keeps which is moved as it is, though its object lies in the area, is refused'
 
 // distanceHeld holds over a call how far one object lies from another, whose address it passes on.
 function distanceHeld(arch ast.TargetArch) returns String
@@ -255,6 +287,58 @@ test 'an address held over a call is made again after it where its place is know
 	expectFaults("known", given: heldKnown, expected: "frame, frame")
 	expectFaults("not known", given: heldIndexed, expected: "frame, area")
 end 'an address held over a call is made again after it where its place is known, and else the object lies in the area'
+
+// testedPastCall makes the address of an object, known or not, calls with that of another one, and goes on to a block that has no other
+// use of the first than a branch that reads it itself, which passes it on as well where passes. The layout has that block first where
+// early.
+function testedPastCall(form Arm64Form, passes bool, early bool, known bool) returns String
+	var c = HomeCode.make(ast.TargetArch.arm64, count: 3)
+	let blocks = addBlocks(c.code.fn, count: 3)
+	let making = table.itemAt(blocks, at: 0)
+	let testing = table.itemAt(blocks, at: 1)
+	let taken = table.itemAt(blocks, at: 2)
+	let other = c.code.fn.addBlock()
+	let at = mirGpr(c.code.fn)
+	mirJump(c.code.fn, target: making, args: MRegList.create(0))
+	for block in MBlockIDs from [testing, making] if early else MBlockIDs from [making, testing] 'blocks'
+		c.code.fn.writeBlock(block)
+		if block == testing 'tests'
+			c.splitBy(form, r: at, target: taken, args: MRegList from [at] if passes else MRegList.create(0), other: other)
+			continue 'blocks'
+		end 'tests'
+		let made = at if known else mirGpr(c.code.fn)
+		c.code.address(made, n: 2)
+		if not known then c.code.fn.emit(newArm64Target(Arm64Form.addRegReg, a: at, b: made, c: c.word, aux: 0, imm: 0))
+		let passed = c.addressOf(0)
+		c.pass(passed)
+		mirJump(c.code.fn, target: testing, args: MRegList.create(0))
+	end 'blocks'
+	c.code.fn.writeBlock(taken)
+	var result = c.word
+	if passes 'given'
+		let given = c.code.fn.addParam(RegClass.gpr)
+		result = c.loaded(given, disp: 0)
+	end 'given'
+	mirReturn(c.code.fn, value: result)
+	c.code.fn.writeBlock(other)
+	mirReturn(c.code.fn, value: c.word)
+	return c.settled()
+end 'testedPastCall'
+
+test 'an address that a branch reads itself is followed to it as to any other use'
+	var found = ""
+	for form in [Arm64Form.cbz, Arm64Form.cbnz] 'forms'
+		for passes in [false, true] 'passes'
+			for early in [false, true] 'layouts'
+				for known in [true, false] 'known'
+					let homes = testedPastCall(form, passes: passes, early: early, known: known)
+					if homes != ("area, frame, frame" if known else "area, frame, area") then found = "{found}\n{form.name}, passes {passes}, early {early}, known {known}: {homes}"
+				end 'known'
+			end 'layouts'
+		end 'passes'
+	end 'forms'
+	expectText(found, expected: "")
+end 'an address that a branch reads itself is followed to it as to any other use'
 
 // joinedOnes passes to a block the address of one of two objects, or of none, and calls with it.
 function joinedOnes(arch ast.TargetArch) returns String
@@ -441,7 +525,7 @@ test 'an object past the immediate of arm64 is named by its two additions togeth
 	c.code.op(X64Form.leaRegBaseDisp, arm64: Arm64Form.addRegImm, a: at, b: high, c: noMReg, aux: 0, imm: 16 + 8 * 600 - 4096)
 	c.pass(at)
 	mirReturn(c.code.fn, value: c.word)
-	c.settle()
+	_ = c.settle()
 	if c.code.fn.areaObjects.count() != 1 or not areaPlaceOf(c.code.fn, disp: 16 + 8 * 600).isSome() then panic("another object than the one named lies in the area")
 end 'an object past the immediate of arm64 is named by its two additions together'
 
@@ -517,7 +601,7 @@ test 'an address that a loop moves on has no known place in blocks that the layo
 		for passes in 1 upto 8 'passes'
 			var c = HomeCode.make(ast.TargetArch.x64, count: 2)
 			let last = movedOnLate(c, moves: moves, passes: passes)
-			let homes = c.chosen()
+			let homes = c.settle()
 			if homes.addressIn(last).isSome() then found = "{found} {moves}/{passes}"
 		end 'passes'
 	end 'moves'
@@ -565,3 +649,163 @@ end 'wordOrAddress'
 test 'what may be an address or a word that is none is not made again as the address'
 	expectFaults("a word or an address", given: wordOrAddress, expected: "frame, area")
 end 'what may be an address or a word that is none is not made again as the address'
+
+// givenRoundLoop gives a loop a word, whose block copies what it is given, and has another block give it the address of an object as it goes
+// round again. A block between them reads the copy after a call.
+function givenRoundLoop(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let head = c.code.fn.addBlock()
+	let given = enterLoop(c, head: head, first: c.word)
+	let copied = mirGpr(c.code.fn)
+	c.code.fn.emit(newCopy(copied, src: given))
+	c.pass(c.word)
+	let back = c.code.fn.addBlock()
+	c.goOn(back)
+	let read = c.loaded(copied, disp: 0)
+	let last = c.code.fn.addBlock()
+	c.goOn(last)
+	let next = c.addressOf(1)
+	closeLoop(c, head: head, next: next, tested: read, again: MCond.equal)
+	return c.homes(read)
+end 'givenRoundLoop'
+
+// joinedRoundLoop gives a loop the address of one object, and as it goes round again that of another one, which it passes on by way of a
+// block that the layout has before it.
+function joinedRoundLoop(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 3)
+	let first = c.addressOf(0)
+	let second = c.addressOf(2)
+	let blocks = addBlocks(c.code.fn, count: 2)
+	let back = table.itemAt(blocks, at: 0)
+	let head = table.itemAt(blocks, at: 1)
+	mirJump(c.code.fn, target: head, args: MRegList from [first])
+	c.code.fn.writeBlock(back)
+	let given = c.code.fn.addParam(RegClass.gpr)
+	c.pass(given)
+	let at = c.enter(head, with: second)
+	let read = c.loaded(at, disp: 0)
+	closeLoop(c, head: back, next: at, tested: read, again: MCond.equal)
+	return c.homes(read)
+end 'joinedRoundLoop'
+
+test 'an address that a loop is first given as it goes round again is followed, and so is the other of two'
+	expectFaults("a word at first", given: givenRoundLoop, expected: "frame, area")
+	expectFaults("another address at first", given: joinedRoundLoop, expected: "area, frame, area")
+end 'an address that a loop is first given as it goes round again is followed, and so is the other of two'
+
+// chosenHomes are the homes that a walk chooses for a case, of every block in each round where whole.
+function chosenHomes(c HomeCode, whole bool) returns FrameHomes
+	var homes = FrameHomes.new()
+	homes.choose(c.code.fn, objects: c.objects.clone(), whole: whole)
+	return homes
+end 'chosenHomes'
+
+// differing is in what homes differ from those of a walk of every block, or that they do not.
+function differing(homes FrameHomes, all FrameHomes, c HomeCode) returns String
+	return match homes.differsIn(all, fn: c.code.fn) 'differs'
+		some(what) gives what.clone()
+		none gives "nothing"
+	end 'differs'
+end 'differing'
+
+// writtenAndPassed writes a function that writes an object by its address and passes that on, and gives the register that holds it.
+function writtenAndPassed(mutates c HomeCode) returns MReg
+	let at = c.addressOf(1)
+	c.code.store(at, disp: 0, src: c.word)
+	c.pass(at)
+	mirReturn(c.code.fn, value: c.word)
+	c.code.fn.endBlock()
+	return at
+end 'writtenAndPassed'
+
+test 'homes that differ from those of a walk of every block are told apart'
+	var c = HomeCode.make(ast.TargetArch.x64, count: 2)
+	let at = writtenAndPassed(c)
+	let all = chosenHomes(c, whole: true)
+	expectText(differing(chosenHomes(c, whole: false), all: all, c: c), expected: "nothing")
+	var home = chosenHomes(c, whole: false)
+	table.setItemAt(home.facts.leaves, at: 0, value: false)
+	var names = chosenHomes(c, whole: false)
+	table.setItemAt(names.busy, at: 0, value: false)
+	var address = chosenHomes(c, whole: false)
+	address.facts.give(at, address: Option.none)
+	var reads = chosenHomes(c, whole: false)
+	table.setItemAt(reads.near, at: vregIndex(at), value: false)
+	var further = chosenHomes(c, whole: false)
+	further.far = true
+	var physical = chosenHomes(c, whole: false)
+	physical.fixed.clear()
+	var found = ""
+	for homes in [home, names, address, reads, further, physical] 'planted'
+		found = "{found}{differing(homes, all: all, c: c)}; "
+	end 'planted'
+	expectText(found, expected: "the home of object 0; whether block 0 names an address; the address in register {at}; the reads of register {at}; whether an address is read past its stretch; what physical registers are set to; ")
+end 'homes that differ from those of a walk of every block are told apart'
+
+let differsOption = "settles-homes-that-differ"
+
+test 'homes that differ from those of a walk of every block end the compile that verifies'
+	if startedWith(differsOption) 'child'
+		var c = HomeCode.make(ast.TargetArch.x64, count: 2)
+		_ = writtenAndPassed(c)
+		var homes = chosenHomes(c, whole: false)
+		requireWhole(homes, fn: c.code.fn)
+		homes.far = true
+		requireWhole(homes, fn: c.code.fn)
+		return
+	end 'child'
+	expectPanicOfSecondRun(differsOption, expected: "its homes and those of a walk of every block differ in whether an address is read past its stretch")
+end 'homes that differ from those of a walk of every block end the compile that verifies'
+
+let pastLastBlockOption = "rewrites-an-instruction-past-the-last-block"
+
+test 'an instruction past the last block of the layout ends the compile when the instructions are written again'
+	if startedWith(pastLastBlockOption) 'child'
+		var c = HomeCode.make(ast.TargetArch.x64, count: 1)
+		mirReturn(c.code.fn, value: c.word)
+		c.code.fn.endBlock()
+		c.code.store(c.memory, disp: 0, src: c.word)
+		var legalizer = ClassLegalizer.new()
+		var moves = MirMoves.new()
+		rewriteInstrs(c.code.fn, moves: moves, by: legalizer)
+		return
+	end 'child'
+	expectPanicOfSecondRun(pastLastBlockOption, expected: "lies past the last block of the layout")
+end 'an instruction past the last block of the layout ends the compile when the instructions are written again'
+
+test 'what moves with the instructions round it keeps its span, and an anchor stays with its instruction'
+	var c = HomeCode.make(ast.TargetArch.x64, count: 2)
+	c.code.fn.keepsSpans = true
+	let next = c.code.fn.addBlock()
+	let last = c.code.fn.addBlock()
+	c.passOn(1, next: next)
+	let sum = c.indexed(c.word)
+	let other = c.indexed(sum)
+	c.goOn(last)
+	c.code.store(c.code.fp, disp: c.code.objectAt(1), src: other)
+	let kept = c.indexed(other)
+	mirReturn(c.code.fn, value: kept)
+	c.code.fn.spans.clear()
+	for k in 0 upto c.code.fn.instrs.count() 'spans'
+		c.code.fn.spans.push(k as ir.Word)
+	end 'spans'
+	c.code.fn.anchorBlock = [next as Count, last as Count]
+	c.code.fn.anchorOffset = [1, 1]
+	let before = spanDefining(c.code.fn, r: kept)
+	let second = spanDefining(c.code.fn, r: other)
+	_ = c.settle()
+	if spanDefining(c.code.fn, r: kept) != before or spanDefining(c.code.fn, r: other) != second then panic("an instruction has another one's span")
+	for i in 0 upto c.code.fn.anchorBlock.count() 'anchors'
+		let k = addCounts(c.code.fn.blockFirst(table.itemAt(c.code.fn.anchorBlock, at: i)), b: table.itemAt(c.code.fn.anchorOffset, at: i))
+		let anchored = c.code.fn.spanAt(k)
+		if anchored != (second if i == 0 else before) then panic("anchor {i} lies at the instruction of span {anchored}")
+	end 'anchors'
+end 'what moves with the instructions round it keeps its span, and an anchor stays with its instruction'
+
+// spanDefining is the span of the instruction that defines r.
+function spanDefining(fn MirFunction, r MReg) returns ir.Word
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if fn.instrAt(k).a == r and defines(fn.instrAt(k)) then return fn.spanAt(k)
+	end 'instrs'
+	panic("no instruction defines register {r}")
+end 'spanDefining'

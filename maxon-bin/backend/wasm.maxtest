@@ -322,3 +322,19 @@ test 'wasm a program is linked into a component that holds its module, which exp
 		if not hex.contains(Hex.encode(name.toByteArray())) then panic("the module does not export {name}")
 	end 'exports'
 end 'wasm a program is linked into a component that holds its module, which exports run, cabi_realloc and its memory'
+
+// The checker refuses the call before a link, so only a unit made by hand reaches the link with one.
+test 'wasm a link whose code reaches a runtime entry that the target lacks is refused, naming the entry'
+	let entry = ir.rtSymbol(ir.Rt.rtEntry)
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.compiled)
+	u.defineFunction(entry, instance: false)
+	u.asm.loadSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtOsProcessId))
+	u.asm.ret()
+	var own = UnitList.create(0)
+	own.push(u)
+	var shares = table.Shares.make(Option.none)
+	let linked = link(LinkUnits.make(freeze(UnitList.create(0)), own: own), entry: entry, choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi), stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
+	let refusal = "'{entry}' reaches the runtime entry 'rt.os.processId', which the runtime of the target has no implementation of"
+	if not linked.refused.contains(refusal) then panic("the link refuses: {linked.refused.joined(separator: "; ")}")
+end 'wasm a link whose code reaches a runtime entry that the target lacks is refused, naming the entry'

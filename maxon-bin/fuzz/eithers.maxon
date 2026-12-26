@@ -1,0 +1,146 @@
+// The code of some programs, which `eithers` runs, that gives back one of two records as borrowed. A chooser small enough to
+// be inlined picks, after a loop, between a record of its caller's frame and one lent to that caller; what it gives goes into a
+// second such choice, and a call comes between that choice and the read. A register then holds the address of a frame's record
+// on some ways and another address on the others, which the backend keeps right over the call. A native run alone judges that.
+// It draws from a stream of its own, so that the rest of a program is what its seed makes without it.
+
+// eithersName is the function that runs the code.
+let eithersName = "eithers"
+
+let eithersSeedOffset = 433494437 as Count
+
+// eithersSeedsIn is how many seeds take one such code.
+let eithersSeedsIn = 3 as Count
+
+// Whether the backend meets the case hangs on where the blocks of a walk lie, so a program that takes such code takes several
+// walks.
+let eitherWalksLeast = 3 as Count
+
+let eitherWalksExtra = 4 as Count
+
+// eitherRuns is how many numbers from 0 each walk is run with, which its choices and its branches turn on.
+let eitherRuns = 30 as Count
+
+// The most early returns of a chooser, which has one at least.
+let eitherEarlyReturns = 2 as Count
+
+// How often a chooser panics past its loop and picks no record there, and how often the second choice is between what the
+// first gave and the walk's own record. The homes of a walk hang on both, so they are drawn more often than their fellows.
+let eitherRefusesPercent = 60 as Count
+
+let eitherOnwardPercent = 70 as Count
+
+// How often a walk has a branch before its choices or after its second one, and how often the call after that one is a
+// recursion and not a print.
+let eitherSidePercent = 30 as Count
+
+let eitherDeepPercent = 50 as Count
+
+// The bounds that a chooser halves its number down to are eitherStopLeast and those above it.
+let eitherStopLeast = 2 as Count
+
+let eitherStops = 9 as Count
+
+// EitherEnding is what a chooser does with the number that its loop left, before it gives its other record.
+enum EitherEnding
+	picks
+	refuses
+	picksOrRefuses
+end 'EitherEnding'
+
+// EitherBetween is what a walk does between its two choices, which puts blocks between them.
+enum EitherBetween
+	branch
+	branches
+	loop
+end 'EitherBetween'
+
+// EitherRead is how a walk reads what its second choice gave.
+enum EitherRead
+	summed
+	printed
+	printedThenSummed
+end 'EitherRead'
+
+// drawEithers is the declarations of the code, `eithers` among them, on the seeds that take one.
+function drawEithers(seed Count) returns Option with StringList
+	var rng = Rand.new((seed mod maxWord) + eithersSeedOffset)
+	if rng.pick(eithersSeedsIn) != 0 then return Option.none
+	var out = eitherDeclarations()
+	var runs = StringList.create(0)
+	for walk in 0 upto rng.atLeast(eitherWalksLeast, extra: eitherWalksExtra) 'walks'
+		eitherDeclared(out, lines: eitherChooser(rng, name: "eitherFirst{walk}"))
+		eitherDeclared(out, lines: eitherChooser(rng, name: "eitherSecond{walk}"))
+		eitherDeclared(out, lines: eitherWalk(rng, walk: walk))
+		runs.push(printed("eitherWalk{walk}(lent, n: n)"))
+	end 'walks'
+	let body = joined(["{kwLet} lent = EitherSpot.of(500, y: 600)"], after: labelled("{kwFor} n {kwIn} 0 {kwUpto} {eitherRuns}", label: "runs", body: runs))
+	eitherDeclared(out, lines: block("{kwFunction} {eithersName}()", label: eithersName, body: body))
+	return Option.some(out)
+end 'drawEithers'
+
+function eitherDeclared(mutates out StringList, lines StringList)
+	out.append(lines.clone())
+	out.push("")
+end 'eitherDeclared'
+
+// eitherDeclarations are the record of the choices and what the walks call: eitherDeep calls itself, so that it is not inlined.
+function eitherDeclarations() returns StringList
+	var out = StringList.create(0)
+	eitherDeclared(out, lines: ["{kwTypealias} EitherNum = int(0 {kwTo} 1000000)"])
+	var members = ["{kwVar} x {kwAs} EitherNum", "{kwVar} y {kwAs} EitherNum", ""] as StringList
+	members.append(block("{kwStatic} {kwFunction} of(x EitherNum, y EitherNum) {kwReturns} EitherSpot", label: "of", body: ["{kwReturn} EitherSpot{openBrace}x: x, y: y{closeBrace}"]))
+	eitherDeclared(out, lines: block("{kwType} EitherSpot", label: "EitherSpot", body: members))
+	eitherDeclared(out, lines: block("{kwFunction} eitherPlus(a EitherNum, b EitherNum) {kwReturns} EitherNum", label: "eitherPlus", body: ["{kwReturn} {kwTry} a + b {kwOtherwise} 0"]))
+	eitherDeclared(out, lines: block("{kwFunction} eitherDeep(n EitherNum) {kwReturns} EitherNum", label: "eitherDeep", body: ["{kwIf} n > 0 {kwThen} {kwReturn} eitherPlus(eitherDeep(n - 1), b: 1)", "{kwReturn} 0"]))
+	return out
+end 'eitherDeclarations'
+
+// eitherChooser is a function that gives one of its two records, early by the number it is given or after a loop.
+function eitherChooser(mutates rng Rand, name String) returns StringList
+	var body = StringList.create(0)
+	for _ in 0 upto rng.atLeast(1, extra: eitherEarlyReturns) 'early'
+		let test = chosen(rng, from: ["==", ">", "<"])
+		let bound = rng.pick(eitherRuns)
+		body.push("{kwIf} n {test} {bound} {kwThen} {kwReturn} {chosen(rng, from: ["first", "other"])}")
+	end 'early'
+	let stop = rng.atLeast(eitherStopLeast, extra: eitherStops)
+	body.push("{kwVar} k = n")
+	body.append(labelled("{kwWhile} k > {stop}", label: "halve", body: ["k = k / 2"]))
+	let ending = EitherEnding.refuses if rng.chance(eitherRefusesPercent) else chosen(rng, from: EitherEnding.allCases)
+	if ending != EitherEnding.refuses then body.push("{kwIf} k == {rng.atLeast(1, extra: stop)} {kwThen} {kwReturn} first")
+	// The loop leaves no number past its bound.
+	if ending != EitherEnding.picks then body.push("{kwIf} k == {table.successor(stop)} {kwThen} panic({quoted("not halved")})")
+	body.push("{kwReturn} other")
+	return block("{kwFunction} {name}(first EitherSpot, other EitherSpot, n EitherNum) {kwReturns} {kwBorrowed} EitherSpot", label: name, body: body)
+end 'eitherChooser'
+
+// eitherBranch is a branch on the number that a walk is given, which adds to its total.
+function eitherBranch(mutates rng Rand, label String) returns StringList
+	let condition = "{kwIf} n > {rng.pick(eitherRuns)}"
+	return labelled(condition, label: label, body: ["total = eitherPlus(total, b: {rng.pick(100)})"])
+end 'eitherBranch'
+
+// eitherWalk is a function that chooses between a record it holds and the one it is lent, and chooses again from what that gave.
+function eitherWalk(mutates rng Rand, walk Count) returns StringList
+	var body = ["{kwLet} own = EitherSpot.of(n, y: n)", "{kwVar} total = n"] as StringList
+	let deeper = "total = eitherPlus(total, b: eitherDeep(2))"
+	if rng.chance(eitherSidePercent) then body.append(eitherBranch(rng, label: "before"))
+	let both = chosen(rng, from: ["own, other: given", "given, other: own"])
+	body.push("{kwLet} p = eitherFirst{walk}({both}, n: n)")
+	match chosen(rng, from: EitherBetween.allCases) 'between'
+		branch then body.append(eitherBranch(rng, label: "more"))
+		branches then body.append(joined(eitherBranch(rng, label: "more"), after: eitherBranch(rng, label: "most")))
+		loop then body.append(labelled("{kwFor} i {kwIn} 0 {kwUpto} 3", label: "turns", body: ["total = eitherPlus(total, b: i {kwAs} EitherNum)"]))
+	end 'between'
+	let again = "p, other: own" if rng.chance(eitherOnwardPercent) else chosen(rng, from: ["own, other: p", "p, other: given", "given, other: p"])
+	body.push("{kwLet} s = eitherSecond{walk}({again}, n: n)")
+	body.push(deeper.clone() if rng.chance(eitherDeepPercent) else printed("n"))
+	if rng.chance(eitherSidePercent) then body.append(eitherBranch(rng, label: "after"))
+	let read = chosen(rng, from: EitherRead.allCases)
+	if read != EitherRead.summed then body.push("{printCall}\"{braced("s.x")},{braced("s.y")}\\n\"{printClose}")
+	if read == EitherRead.printedThenSummed then body.push(deeper.clone())
+	let returned = "total" if read == EitherRead.printed else "eitherPlus(total, b: eitherPlus(s.x, b: s.y))"
+	body.push("{kwReturn} {returned}")
+	return block("{kwFunction} eitherWalk{walk}(given EitherSpot, n EitherNum) {kwReturns} EitherNum", label: "eitherWalk{walk}", body: body)
+end 'eitherWalk'

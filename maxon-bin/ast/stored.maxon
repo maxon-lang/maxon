@@ -133,23 +133,14 @@ end 'StoredWalk'
 // built where it is read, and the raw values it builds (rawValuesRead) or whose numbers it runs (rawNumbersRead). The
 // built-ins' defaults, constants and raw values are values with no code of their own.
 export function storedCodeAt(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID, mutates out StoredCodeList)
-	var call as Count
-	if typing.calls.find(site as Count, slot: call) then omittedDefaults(p, ms: ms, info: typing.calls.valueAt(call), out: out)
+	// Each `try` is for the lookup in its argument alone, which lends the record straight to the call: `if let` binds no borrow.
+	try omittedDefaults(p, ms: ms, info: typing.calls.get(site as Count), out: out) otherwise ignore
 	rawNumbersRead(p, ms: ms, tree: tree, typing: typing, site: site, out: out)
-	var hook as Count
-	if typing.hooks.find(site as Count, slot: hook) then omittedDefaults(p, ms: ms, info: typing.hooks.valueAt(hook), out: out)
-	var loop as Count
-	if typing.iterations.find(site as Count, slot: loop) 'loop'
-		if typing.iterations.valueAt(loop).hasFactory then omittedDefaults(p, ms: ms, info: typing.iterations.valueAt(loop).factory, out: out)
-		omittedDefaults(p, ms: ms, info: typing.iterations.valueAt(loop).current, out: out)
-		omittedDefaults(p, ms: ms, info: typing.iterations.valueAt(loop).advance, out: out)
-	end 'loop'
-	var literal as Count
-	if typing.structLits.find(site as Count, slot: literal) and not typing.castLiterals.has(site as Count) then leftFields(p, ms: ms, lit: typing.structLits.valueAt(literal), out: out)
-	var name as Count
-	if typing.names.find(site as Count, slot: name) and typing.names.valueAt(name).kind == NameKind.nameConst then constantRead(p, ms: ms, typing: typing, site: site, ref: typing.names.valueAt(name).decl, out: out)
-	var member as Count
-	if typing.members.find(site as Count, slot: member) then rawValuesRead(p, ms: ms, tree: tree, typing: typing, site: site, info: typing.members.valueAt(member), out: out)
+	try omittedDefaults(p, ms: ms, info: typing.hooks.get(site as Count), out: out) otherwise ignore
+	try iterationDefaults(p, ms: ms, iteration: typing.iterations.get(site as Count), out: out) otherwise ignore
+	try leftFields(p, ms: ms, typing: typing, site: site, lit: typing.structLits.get(site as Count), out: out) otherwise ignore
+	try constantRead(p, ms: ms, typing: typing, site: site, name: typing.names.get(site as Count), out: out) otherwise ignore
+	try rawValuesRead(p, ms: ms, tree: tree, typing: typing, site: site, info: typing.members.get(site as Count), out: out) otherwise ignore
 end 'storedCodeAt'
 
 // readsRawValues is whether a member of the kind answers with a raw value, or a field of one.
@@ -239,17 +230,19 @@ end 'RawRead'
 // rawReadAt is the read that site makes of a raw value, if it makes one: a member read, a value or a case that goes where a
 // number or a text does (Typing.rawReads), or a lookup by raw value, which compares each case's.
 function rawReadAt(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID) returns Option with RawRead
-	var member as Count
-	if typing.members.find(site as Count, slot: member) 'member'
-		let info = typing.members.valueAt(member)
-		if readsRawValues(info.kind) then return Option.some(RawRead.make(info.ownerTy, named: namedRawCase(p, ms: ms, tree: tree, typing: typing, site: site)))
-		if info.kind == MemberKind.memberEnumCase and isNumberConstant(ms.types, reads: p.types, t: nodeType(typing, node: site)) then return Option.some(RawRead.make(info.ownerTy, named: Option.some(info.enumCase)))
-	end 'member'
-	if typing.rawReads.has(site as Count) then return Option.some(RawRead.make(contentType(ms.types, reads: p.types, t: nodeType(typing, node: site)), named: Option.none))
-	var call as Count
-	if not typing.calls.find(site as Count, slot: call) or typing.calls.valueAt(call).intrinsic != Intrinsic.intrEnumFromRawValue then return Option.none
-	return Option.some(RawRead.make(funcEntry(ms.funcs, funcReads: p.funcs, f: typing.calls.valueAt(call).fn).ownerTy, named: Option.none))
+	let info = try typing.members.get(site as Count) otherwise return unmemberedRawRead(p, ms: ms, typing: typing, site: site)
+	if readsRawValues(info.kind) then return Option.some(RawRead.make(info.ownerTy, named: namedRawCase(p, ms: ms, tree: tree, typing: typing, site: site)))
+	if info.kind == MemberKind.memberEnumCase and isNumberConstant(ms.types, reads: p.types, t: nodeType(typing, node: site)) then return Option.some(RawRead.make(info.ownerTy, named: Option.some(info.enumCase)))
+	return unmemberedRawRead(p, ms: ms, typing: typing, site: site)
 end 'rawReadAt'
+
+// unmemberedRawRead is rawReadAt of a site that is no member read of a raw value.
+function unmemberedRawRead(p Project, ms ModuleState, typing Typing, site NodeID) returns Option with RawRead
+	if typing.rawReads.has(site as Count) then return Option.some(RawRead.make(contentType(ms.types, reads: p.types, t: nodeType(typing, node: site)), named: Option.none))
+	let call = try typing.calls.get(site as Count) otherwise return Option.none
+	if call.intrinsic != Intrinsic.intrEnumFromRawValue then return Option.none
+	return Option.some(RawRead.make(funcEntry(ms.funcs, funcReads: p.funcs, f: call.fn).ownerTy, named: Option.none))
+end 'unmemberedRawRead'
 
 // rawNumbersRead are the expressions that the read of a raw value at site runs where the raw values are numbers (rawNumberRuns).
 function rawNumbersRead(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID, mutates out StoredCodeList)
@@ -278,6 +271,13 @@ function omittedDefaults(p Project, ms ModuleState, info CallInfo, mutates out S
 	end 'params'
 end 'omittedDefaults'
 
+// iterationDefaults are omittedDefaults of each call of the iteration protocol that a for makes.
+function iterationDefaults(p Project, ms ModuleState, iteration IterationInfo, mutates out StoredCodeList)
+	if iteration.hasFactory then omittedDefaults(p, ms: ms, info: iteration.factory, out: out)
+	omittedDefaults(p, ms: ms, info: iteration.current, out: out)
+	omittedDefaults(p, ms: ms, info: iteration.advance, out: out)
+end 'iterationDefaults'
+
 // parameterDefault is the default of the parameter at place, which the call info leaves out.
 export function parameterDefault(p Project, ms ModuleState, info CallInfo, place Count) returns StoredCode
 	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn)
@@ -289,9 +289,10 @@ export function parameterDefault(p Project, ms ModuleState, info CallInfo, place
 	return code
 end 'parameterDefault'
 
-// leftFields are the defaults of the fields that the record literal lit leaves out, each with its type's parameters bound to
-// the literal's type arguments. An array's literal and a tuple's have no fields.
-function leftFields(p Project, ms ModuleState, lit StructLitInfo, mutates out StoredCodeList)
+// leftFields are the defaults of the fields that the record literal lit at site leaves out, each with its type's parameters
+// bound to the literal's type arguments. An array's literal and a tuple's have no fields, a cast one's included.
+function leftFields(p Project, ms ModuleState, typing Typing, site NodeID, lit StructLitInfo, mutates out StoredCodeList)
+	if typing.castLiterals.has(site as Count) then return
 	if typeKind(ms.types, reads: p.types, t: lit.ty) == TypeKind.builtinArray then return
 	let origin = typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
 	let declaring = typeEntry(ms.types, reads: p.types, t: origin).decl.module
@@ -361,11 +362,12 @@ function isValueRead(tree Tree, typing Typing, e NodeID) returns bool
 	return (k != NodeKind.nameExpr and k != NodeKind.memberExpr) or typing.names.has(e as Count) or typing.members.has(e as Count)
 end 'isValueRead'
 
-// constantRead is the value of the constant ref that site reads, where the read builds it.
-function constantRead(p Project, ms ModuleState, typing Typing, site NodeID, ref DeclRef, mutates out StoredCodeList)
-	if verifiesReads(p.views) then holdConstantToShown(p, ref: ref)
-	if ref.module == diag.stdlibID or not (try tablesOf(p, ms: ms, module: ref.module).lentConst(ref.ordinal) otherwise return).mayBeBuilt() then return
-	out.push(constantCode(p, ms: ms, typing: typing, site: site, ref: ref))
+// constantRead is the value of the constant that name, the read at site, names, where it names one and the read builds it.
+function constantRead(p Project, ms ModuleState, typing Typing, site NodeID, name NameInfo, mutates out StoredCodeList)
+	if name.kind != NameKind.nameConst then return
+	if verifiesReads(p.views) then holdConstantToShown(p, ref: name.decl)
+	if name.decl.module == diag.stdlibID or not (try tablesOf(p, ms: ms, module: name.decl.module).lentConst(name.decl.ordinal) otherwise return).mayBeBuilt() then return
+	out.push(constantCode(p, ms: ms, typing: typing, site: site, ref: name.decl))
 end 'constantRead'
 
 // constantCode is the value of the constant ref as site reads it. A constant that is one for each instance of its generic type
