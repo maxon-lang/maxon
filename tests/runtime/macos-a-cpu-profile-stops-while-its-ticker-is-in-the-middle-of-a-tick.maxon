@@ -1,0 +1,97 @@
+// The stop of a CPU profile on macOS does not wait for a ticker that is about to signal a thread. The next profile starts meanwhile and
+// gives the thread its mark, and the old profile's last signal, which comes after, is no sample of the new one, whose own ticker starts once the
+// old one is gone. A program of one processor has none left for the test beside the start that waits, and
+// says what each row must say.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> the profile has stopped while its ticker is held: yes
+//> the thread has the mark of the next one meanwhile: yes
+//> the next profile starts once the ticker is let go: yes
+//> the samples of the next one: 0
+//> the last ticker ends: yes
+
+let testFirst = "held.mxcpu"
+
+let testSecond = "next.mxcpu"
+
+let testRate = 1000 as Count
+
+let testContextOffset = 0 as Count
+
+let testEndOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+let testLooksNanos = 8000000000 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		if procCount(schedulerOfThread()) < 3 'few'
+			testSay(true, met: true, starts: true, samples: 0, ends: true)
+			return 0
+		end 'few'
+		testStopped()
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testSay(stopped bool, met bool, starts bool, samples Count, ends bool)
+		reportIs("the profile has stopped while its ticker is held", ok: stopped)
+		reportIs("the thread has the mark of the next one meanwhile", ok: met)
+		reportIs("the next profile starts once the ticker is let go", ok: starts)
+		print("the samples of the next one: {samples}\n")
+		reportIs("the last ticker ends", ok: ends)
+	end 'testSay'
+
+	function testStopped()
+		let scheduler = schedulerOfThread()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		sourcedCpuProfileBegun(testFirst, rate: testRate)
+		let worker = lotStarted(__Raw.codeAddress("testWorks"), argument: words, count: 1)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: testLooksNanos) then panic("the green thread never ran")
+		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		testHoldsChange(scheduler, clear: 0, add: testHoldTick)
+		awaitTickHeld(scheduler, thread: thread)
+		var length as Count
+		_ = cpuProfileEnded(testFirst, length: length)
+		let stopped = testHeld(scheduler, bits: testTickHeld)
+		let starter = lotStarted(__Raw.codeAddress("testStartsNext"), argument: 0, count: 1)
+		let met = lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(thread, right: contextProfileMarkOffset), was: openToProfiles), withinNanos: testLooksNanos) and testHeld(scheduler, bits: testTickHeld)
+		testHoldsChange(scheduler, clear: testHoldTick or testTickHeld, add: 0)
+		let starts = lotAwaited(starter, count: 1) == 1
+		__Raw.storeRelease(words, offset: testEndOffset, value: set)
+		_ = lotAwaited(worker, count: 1)
+		let ticker = __Raw.loadWord(cpuProfileMade(scheduler), offset: cpuProfileTickerOffset)
+		var nextLength as Count
+		let file = cpuProfileEnded(testSecond, length: nextLength)
+		let samples = recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: nextLength), tag: mxcpuRecSample)
+		testSay(stopped, met: met, starts: starts, samples: samples, ends: lookUntil(UnsignalledState.goneFromContext(ticker, number: threadNumber(ticker)), withinNanos: testLooksNanos))
+		fileRemoved(testFirst)
+		fileRemoved(testSecond)
+	end 'testStopped'
+
+	// testStartsNext starts the second profile, which has no tick.
+	function testStartsNext(g Count) returns Count
+		cpuProfileBegun(testSecond)
+		return 0
+	end 'testStartsNext'
+
+	// testWorks computes on a thread of its own.
+	function testWorks(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		_ = schedPin()
+		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
+		while __Raw.loadAcquire(words, offset: testEndOffset) == unset 'works'
+			procyield(100)
+		end 'works'
+		_ = schedUnpin()
+		return 0
+	end 'testWorks'
+#endif

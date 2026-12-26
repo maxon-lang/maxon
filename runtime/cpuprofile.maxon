@@ -9,10 +9,10 @@
 // - The ring has one end that the handlers move, under the spin word, and one that the writer alone moves, which never takes the word.
 // - A thread is sampled for the profile whose mark its own word holds (contextProfileMarkOffset). The start and the stop give every thread its
 //   word and its source (everyThreadMeets), a thread that is born meanwhile looks itself (joinProfiles), and one that ends is out of every
-//   profile first (leaveProfiles). A signal counts where the mark is the running profile's: one that comes late, past a stop or in a later
-//   profile, finds another there or none, and is no sample.
+//   profile first (leaveProfiles). A signal counts where the mark is the running profile's. One that comes late is no sample: past a stop it
+//   finds no profile's mark, and in a later profile it is not of the thread's timer (profileSignalCounts) or is older than the profile (tickCounts).
 // - On Linux each such thread has a timer of its processor time, which sends it SIGPROF, and ITIMER_PROF samples a thread that the system
-//   refused one (linux_cputimer.maxon).
+//   refused one (linux_cputimer.maxon). On macOS a thread of the runtime's own signals each that uses a processor (macos_cputicker.maxon).
 //
 // Nothing but startCpuProfile and stopCpuProfile names the rest, so a program that calls neither keeps the look of a thread's birth and end alone.
 
@@ -65,7 +65,18 @@
 	// cpuProfileCountOffset is how many profiles were started.
 	let cpuProfileCountOffset = 136 as Count
 
-	let cpuProfileBytes = 144 as Count
+	// The words of macOS's ticker: the context of its thread, noThread before the first, the note that ends its wait, and how many times a
+	// second the clock ticks that its policy counts in.
+	let cpuProfileTickerOffset = 144 as Count
+
+	let cpuProfileTickOffset = 152 as Count
+
+	let cpuProfileTickHertzOffset = 160 as Count
+
+	// cpuProfileTallyOffset is the table that a test has the ticker count in, by thread (tallied), and 0 otherwise.
+	let cpuProfileTallyOffset = 168 as Count
+
+	let cpuProfileBytes = 176 as Count
 
 	let noCpuProfile = 0 as Count
 
@@ -141,6 +152,9 @@
 		// The writer comes after the mark, which it takes away where a write fails.
 		setProfileRate(scheduler, profile: profile, rate: rate)
 		startProfileWriter(scheduler, profile: profile)
+		#if os(macOS)
+			startProfileTicker(scheduler, profile: profile)
+		#endif
 		mutexUnlock(profile, offset: cpuProfileMutexOffset)
 		return CpuProfileStart.started
 	end 'startCpuProfile'
@@ -155,6 +169,9 @@
 		let profile = profileLocked(scheduler, runs: set)
 		if profile == noCpuProfile then return CpuProfileStop.noneRan
 		setProfileRate(scheduler, profile: profile, rate: noProfileRate)
+		#if os(macOS)
+			stopProfileTicker(profile)
+		#endif
 		__Raw.storeWord(profile, offset: cpuProfileEndedOffset, value: monotonicNanos())
 		notewakeup(profile, offset: cpuProfileWakeOffset)
 		enterBlocking()
@@ -255,6 +272,9 @@
 		#if os(Linux)
 			endCpuTimer(context)
 		#endif
+		#if os(macOS)
+			leaveTicker(context)
+		#endif
 		return 0
 	end 'threadProfileMet'
 
@@ -330,7 +350,14 @@
 	// walk: a call into the system writes the thread's record of one where it finds none.
 	function profileSignalled(signalContext Count) returns Count
 		let context = __Raw.threadContext()
-		if __Raw.loadAcquire(context, offset: contextProfileMarkOffset) <= openToProfiles then return 0
+		#if os(macOS)
+			let sent = tickTaken(context)
+		#endif
+		let mark = __Raw.loadAcquire(context, offset: contextProfileMarkOffset)
+		if mark <= openToProfiles then return 0
+		#if os(macOS)
+			if not tickCounts(context, sent: sent, mark: mark) then return 0
+		#endif
 		#if os(Linux)
 			if not profileSignalCounts(context, signalContext: signalContext) and not testHeld(schedulerOf(context), bits: testHoldAnyProfileSource) then return 0
 		#endif
@@ -509,23 +536,27 @@
 		return 0
 	end 'sampleCallers'
 
-	// startProfileWriter starts the writer's thread. The context of the last one is used again once that thread is gone from it, which it
-	// soon is: all that it does past its note is to end.
+	// startProfileWriter starts the writer's thread.
 	function startProfileWriter(scheduler Count, profile Count)
-		let code = __Raw.codeAddress("profileWriterMain")
-		var writer = __Raw.loadWord(profile, offset: cpuProfileWriterOffset)
-		if writer == noThread 'first'
-			writer = newRuntimeThread(scheduler, code: code)
-			__Raw.storeWord(profile, offset: cpuProfileWriterOffset, value: writer)
-		end 'first' else 'again'
-			while __Raw.loadAcquire(writer, offset: contextEndOffset) != threadEndGone 'leaving'
-				osyield()
-			end 'leaving'
-			renewThread(writer)
-			__Raw.storeWord(writer, offset: contextStartCodeOffset, value: code)
-		end 'again'
-		startRuntimeThread(scheduler, thread: writer)
+		startRuntimeThread(scheduler, thread: profileThread(scheduler, profile: profile, offset: cpuProfileWriterOffset, code: __Raw.codeAddress("profileWriterMain")))
 	end 'startProfileWriter'
+
+	// profileThread is the context for the next thread of the runtime's own that a word of the profile's names. The context of the last one is
+	// used again once that thread is gone from it, which it soon is: the stop has told it to end.
+	function profileThread(scheduler Count, profile Count, offset Count, code Count) returns Count
+		var thread = __Raw.loadWord(profile, offset: offset)
+		if thread == noThread 'first'
+			thread = newRuntimeThread(scheduler, code: code)
+			__Raw.storeWord(profile, offset: offset, value: thread)
+			return thread
+		end 'first'
+		while __Raw.loadAcquire(thread, offset: contextEndOffset) != threadEndGone 'leaving'
+			osyield()
+		end 'leaving'
+		renewThread(thread)
+		__Raw.storeWord(thread, offset: contextStartCodeOffset, value: code)
+		return thread
+	end 'profileThread'
 
 	// profileWriterMain is the writer, Go's profileWriter on a thread of its own: it writes what the ring holds every profileWritePeriod until
 	// the stop asks, or a write fails, then the end record, and closes the file. It is on no list of the threads that run green threads, so

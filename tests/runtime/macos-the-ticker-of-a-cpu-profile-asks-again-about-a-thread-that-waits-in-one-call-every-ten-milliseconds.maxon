@@ -1,0 +1,114 @@
+// The ticker of a CPU profile on macOS asks the system about a thread in a call, and where the thread has used nothing since asks no more for ten
+// milliseconds while it finds the thread in the same call; code outside any call makes it ask anew.
+// A thread in a sleep of the runtime's own, as an idle one is, which has the profile's mark too, is asked about not even once.
+// A thread that waits is not sampled, though its calls are owed samples: those stay owed. The test looks as the ticker does, at the times
+// it names, at a thread in a read of an empty pipe. And the deadlines of the ticks stand a period apart,
+// however late one ends: those that have passed by then are left out.
+// with: runtime/looks
+// with: runtime/lots
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> a tick meets a thread that sleeps: no
+//> a tick meets it once it is awake: yes
+//> asked at the first tick: waits, until 11000000
+//> not asked while the answer holds: waits, until 11000000
+//> asked as it ends: waits, until 21000000
+//> asked in another call: waits, until 22000000
+//> owed three periods: waits, until 23000000
+//> they are still owed: 3
+//> owed them, and has run since: waits, until 0
+//> a thread that computes: runs, until 0
+//> in time: 200
+//> late by less than a period: 200
+//> late by two and a half: 400
+//> as another comes: 300
+
+let testMillis = 1000000 as Count
+
+// The mark of no profile that runs, which the ticker of the test has.
+let testMark = 0x101F4 as Count
+
+let testContextOffset = 0 as Count
+
+let testPipeOffset = 8 as Count
+
+let testByteOffset = 16 as Count
+
+let testWordsBytes = 24 as Count
+
+// Where the two ends of a pipe stand in the word that the system writes them in.
+let testReadEndMask = 0xFFFFFFFF as Count
+
+let testWriteEndShift = 32 as Count
+
+let testWaitsNanos = 8000000000 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		testAsks()
+		print("in time: {tickAfter(100, period: 100, now: 110)}\n")
+		print("late by less than a period: {tickAfter(100, period: 100, now: 199)}\n")
+		print("late by two and a half: {tickAfter(100, period: 100, now: 350)}\n")
+		print("as another comes: {tickAfter(100, period: 100, now: 200)}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testAsks()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		if __Raw.callImport1("pipe", arg1: __Raw.wrappingAdd(words, right: testPipeOffset)) != 0 then panic("no pipe was made")
+		let ends = __Raw.loadWord(words, offset: testPipeOffset)
+		let reader = lotStarted(__Raw.codeAddress("testReads"), argument: words, count: 1)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: testWaitsNanos) then panic("the green thread never ran")
+		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		if not lookUntil(UnsignalledState.threadWaits(thread), withinNanos: testWaitsNanos) then panic("the thread never waited")
+		__Raw.storeRelease(thread, offset: contextAsleepOffset, value: set)
+		__Raw.storeRelease(thread, offset: contextProfileMarkOffset, value: testMark)
+		testTick("a tick meets a thread that sleeps", thread: thread)
+		__Raw.storeRelease(thread, offset: contextAsleepOffset, value: unset)
+		testTick("a tick meets it once it is awake", thread: thread)
+		__Raw.storeWord(thread, offset: contextWaitUntilOffset, value: 0)
+		testLook("asked at the first tick", thread: thread, due: testMillis)
+		testLook("not asked while the answer holds", thread: thread, due: 11 * testMillis - 1)
+		testLook("asked as it ends", thread: thread, due: 11 * testMillis)
+		__Raw.storeWord(thread, offset: contextWaitSpOffset, value: 0)
+		testLook("asked in another call", thread: thread, due: 12 * testMillis)
+		__Raw.storeWord(thread, offset: contextWaitSpOffset, value: 0)
+		__Raw.storeWord(thread, offset: contextOwedOffset, value: 3 * testMillis)
+		testLook("owed three periods", thread: thread, due: 13 * testMillis)
+		print("they are still owed: {__Raw.loadWord(thread, offset: contextOwedOffset) / testMillis}\n")
+		__Raw.storeWord(thread, offset: contextWaitSpOffset, value: 0)
+		__Raw.storeWord(thread, offset: contextUsedOffset, value: 0)
+		testLook("owed them, and has run since", thread: thread, due: 14 * testMillis)
+		__Raw.storeRelease(thread, offset: contextProfileMarkOffset, value: openToProfiles)
+		if sysWrite(ends shr testWriteEndShift, data: __Raw.wrappingAdd(words, right: testPipeOffset), length: 1) != 1 then panic("the pipe was not written")
+		_ = lotAwaited(reader, count: 1)
+		// The test's own thread is in no call as it looks at itself.
+		testLook("a thread that computes", thread: __Raw.threadContext(), due: 15 * testMillis)
+	end 'testAsks'
+
+	// testTick is a whole tick, in which only the thread has the mark.
+	function testTick(name String, thread Count)
+		_ = cpuProfileMade(schedulerOfThread())
+		tickThreads(schedulerOfThread(), mark: testMark, due: 0, period: testMillis)
+		print("{name}: {"yes" if __Raw.loadWord(thread, offset: contextTickMarkOffset) == testMark else "no"}\n")
+	end 'testTick'
+
+	function testLook(name String, thread Count, due Count)
+		var owed as bool
+		let runs = usesProcessor(thread, profile: cpuProfileMade(schedulerOfThread()), mark: testMark, due: due, period: testMillis, owed: owed)
+		print("{name}: {"runs" if runs else "waits"}, until {__Raw.loadWord(thread, offset: contextWaitUntilOffset)}\n")
+	end 'testLook'
+
+	function testReads(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		let ends = __Raw.loadWord(words, offset: testPipeOffset)
+		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
+		enterBlocking()
+		let got = __Raw.callImport3("read", arg1: ends and testReadEndMask, arg2: __Raw.wrappingAdd(words, right: testByteOffset), arg3: 1)
+		exitBlocking()
+		if got != 1 then panic("the read of the pipe gave {got}")
+		return 0
+	end 'testReads'
+#endif

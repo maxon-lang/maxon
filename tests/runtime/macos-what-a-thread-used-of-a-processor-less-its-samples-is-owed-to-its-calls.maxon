@@ -1,0 +1,94 @@
+// The ticker of a CPU profile on macOS samples a thread in a call as the processor time that it has used, less a period for each sample that it took
+// outside its calls, comes to a period. The samples may be ahead of the use for a while. Neither is more than ten periods ahead of the other, and a
+// thread that the ticker of the next profile meets owes and is owed nothing. A signal outside a call is a sample where the thread takes it soon after the tick, and
+// none where it takes it later, as a thread does that had no processor.
+// One in a call is a sample however late it comes, and one from before the profile began is none at all. The test has the system say what times it likes, in microseconds,
+// at a period of a thousand.
+// with: runtime/looks
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> 400 used: owed 400, sampled 0, more
+//> 700 more: owed 1100, sampled 0, more
+//> nothing: owed 1100, sampled 0, no more
+//> 2500 and two samples: owed 1600, sampled 0, more
+//> 600 and three samples: owed 0, sampled 800, more
+//> 500 later: owed 0, sampled 300, more
+//> 900 later: owed 600, sampled 0, more
+//> 50000: owed 10000, sampled 0, more
+//> forty samples: owed 0, sampled 10000, no more
+//> met anew: owed 0, sampled 0
+//> taken at once: a sample, sampled 1000
+//> taken late: no sample, sampled 1000
+//> not the ticker's: a sample, sampled 1000
+//> late in a call: a sample, sampled 1000
+//> of the last profile: no sample, sampled 1000
+//> of the last profile, in a call: no sample, sampled 1000
+
+let testPeriod = 1000000 as Count
+
+// A profile's mark holds its rate alone in its lowest bits.
+let testMark = 1000 as Count
+
+let testMicro = 1000 as Count
+
+let testLateNanos = 1000000 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		testOwed()
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testOwed()
+		let used = keep(wordBytes)
+		__Raw.storeWord(used, offset: 0, value: 0)
+		let context = __Raw.threadContext()
+		meetThread(context, mark: testMark)
+		__Raw.storeWord(context, offset: contextUsedOffset, value: 0)
+		testUsed("400 used", used: used, samples: 0, micros: 400)
+		testUsed("700 more", used: used, samples: 0, micros: 700)
+		testUsed("nothing", used: used, samples: 0, micros: 0)
+		testUsed("2500 and two samples", used: used, samples: 2, micros: 2500)
+		testUsed("600 and three samples", used: used, samples: 3, micros: 600)
+		testUsed("500 later", used: used, samples: 0, micros: 500)
+		testUsed("900 later", used: used, samples: 0, micros: 900)
+		testUsed("50000", used: used, samples: 0, micros: 50000)
+		testUsed("forty samples", used: used, samples: 40, micros: 0)
+		meetThread(context, mark: testMark)
+		print("met anew: {testDebts(context)}\n")
+		testTaken("taken at once", sent: monotonicNanos() and tickTimeMask)
+		testTaken("taken late", sent: __Raw.wrappingSub(monotonicNanos(), right: testLateNanos) and tickTimeMask)
+		testTaken("not the ticker's", sent: unset)
+		let late = __Raw.wrappingSub(monotonicNanos(), right: testLateNanos)
+		testTaken("late in a call", sent: late or tickOwed)
+		__Raw.storeWord(cpuProfileMade(schedulerOfThread()), offset: cpuProfileStartedOffset, value: monotonicNanos())
+		testTaken("of the last profile", sent: late and tickTimeMask)
+		testTaken("of the last profile, in a call", sent: late or tickOwed)
+	end 'testOwed'
+
+	// testUsed has the test's own thread take so many samples outside a call, and then the system say that it used so much more.
+	function testUsed(name String, used Count, samples Count, micros Count)
+		let context = __Raw.threadContext()
+		for _ in 0 upto samples 'samples'
+			while not tickCounts(context, sent: monotonicNanos() and tickTimeMask, mark: testMark) 'late'
+				procyield(1)
+			end 'late'
+		end 'samples'
+		let nanos = try micros * testMicro otherwise panic("the test's times are small")
+		let more = settleUse(context, profile: cpuProfileMade(schedulerOfThread()), used: __Raw.wrappingAdd(__Raw.atomicAdd(used, offset: 0, value: nanos), right: nanos), period: testPeriod)
+		print("{name}: {testDebts(context)}, {"more" if more else "no more"}\n")
+	end 'testUsed'
+
+	function testTaken(name String, sent Count)
+		let context = __Raw.threadContext()
+		let counts = tickCounts(context, sent: sent, mark: testMark)
+		print("{name}: {"a sample" if counts else "no sample"}, sampled {__Raw.loadWord(context, offset: contextSampledOffset) / testMicro}\n")
+	end 'testTaken'
+
+	function testDebts(context Count) returns String
+		return "owed {__Raw.loadWord(context, offset: contextOwedOffset) / testMicro}, sampled {__Raw.loadWord(context, offset: contextSampledOffset) / testMicro}"
+	end 'testDebts'
+#endif

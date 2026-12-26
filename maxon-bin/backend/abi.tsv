@@ -381,8 +381,17 @@ const	contextMovingOffset	74	words	runtime	-	where a thread's context holds how 
 const	contextMoveChecksOffset	75	words	runtime	-	where a thread's context holds how many checks have come to rt.moreStack since a move, where MAXON_MOVE_STACKS has the stacks move at one check of so many.
 const	contextAsleepOffset	76	words	runtime	-	where a thread's context on macOS holds 1 while the thread is in a wait of the runtime's own: a sema's sleep, timed or not, a take of the event queue that waits, the monitor's wait on its timer and sleepMicros's sleep. The thread itself writes it, right before and right after the kernel's call (markAsleep, markAwake), a context that a new thread takes starts unmarked (renewThread), and another thread reads it to leave a sleeper unsignalled.
 const	contextCpuTimerOffset	77	words	runtime	-	where a thread's context on Linux holds the thread's id in the low half and, in the high half, the id plus 1 of its timer of processor time, 0 where it has none (giveCpuTimer, takeCpuTimer). The whole word is 0 while no thread that runs green threads has the context. Any thread changes it, by a compare-exchange that names what it found, so that a timer has one owner: the word, or whoever put it in or took it out.
-const	contextProfileMarkOffset	78	words	runtime	-	where a thread's context holds the mark of the CPU profile that samples the thread (Go's m.profilehz), openToProfiles while none does, or 0 where none may: the thread is not born yet or has left (joinProfiles, leaveProfiles), or is the runtime's own. The thread that starts or stops a profile changes it as well as the thread itself (profileMet), but never from 0; its handler reads it.
-const	contextBytes	79	words	runtime backend model	-	the size of a thread's context.
+const	contextProfileMarkOffset	78	words	runtime	-	where a thread's context holds the mark of the CPU profile that samples the thread (Go's m.profilehz), openToProfiles while none does, or 0 where none may: the thread is not born yet or has left (joinProfiles, leaveProfiles), or is the runtime's own. The thread that starts or stops a profile changes it as well as the thread itself (profileMet), but never from 0; its handler reads it, and on macOS the ticker does while it holds the thread (contextTickHoldOffset).
+const	contextTickHoldOffset	79	words	runtime	-	where a thread's context on macOS holds 1 while the ticker of the CPU profile looks at the thread or signals it, or while the thread itself, which ends, takes itself out of the ticker's reach (leaveTicker).
+const	contextWaitPcOffset	80	words	runtime	-	where a thread's context on macOS holds the return address of the call in which the ticker of the CPU profile last asked the system about the thread. The ticker alone writes this word and the next four, and holds the thread meanwhile.
+const	contextWaitSpOffset	81	words	runtime	-	where a thread's context on macOS holds the stack pointer of that call.
+const	contextWaitUntilOffset	82	words	runtime	-	where a thread's context on macOS holds until when the ticker need not ask about the thread again while it stands in that call, and 0 where it is to ask at the next tick.
+const	contextUsedOffset	83	words	runtime	-	where a thread's context on macOS holds the processor time, in nanoseconds, that the thread had used when the system was last asked.
+const	contextOwedOffset	84	words	runtime	-	where a thread's context on macOS holds the processor time that it had used by then and had no sample for.
+const	contextSampledOffset	85	words	runtime	-	where a thread's context on macOS holds the time of the samples that the thread took outside its calls, a period each, and that the ticker has not yet taken from what the thread used. The thread's handler adds to it as the ticker takes from it.
+const	contextTickAtOffset	86	words	runtime	-	where a thread's context on macOS holds when the ticker found the thread's mark for the signal of its that is on its way to the thread, with the lowest bit set where the thread was in a call (tickOwed), and 0 where none is. The handler takes it.
+const	contextTickMarkOffset	87	words	runtime	-	where a thread's context on macOS holds the mark of the profile whose ticker has met the thread (meetThread), and 0 where none has since the thread was born.
+const	contextBytes	88	words	runtime backend model	-	the size of a thread's context.
 
 # A slot: what the runtime writes or reads a system's handle through (writeSlot, readSlot). The standard streams' slots are
 # g.stdin, g.stdout and g.stderr, which the entry stub defines and stores the handle of in the first word.
@@ -888,6 +897,8 @@ bit	schedTestHoldsOffset	testBreakProfileClose	2	0	has the close of a CPU profil
 bit	schedTestHoldsOffset	testRefuseProfileClose	2	1	has the close of a CPU profile's file answer EIO once the file is closed (profileFileClosed), while it stands, as a file system that kept a write's failure for it does, which no test can cause.
 bit	schedTestHoldsOffset	testHoldNoProfileSource	2	2	has a CPU profile take no signal of the system's: a thread gets no timer of its processor time and ITIMER_PROF is not set, so that its samples are of the SIGPROFs that the test sends.
 bit	schedTestHoldsOffset	testHoldAnyProfileSource	2	3	has the handler of SIGPROF on Linux take one of any source for a sample, while it stands (profileSignalled), for a test whose own timer of processor time sends it, on a thread that the profile has given none.
+bit	schedTestHoldsOffset	testHoldTick	2	4	holds the ticker of the CPU profile on macOS once it has found that a thread is to be sampled and before it sends SIGPROF, with the thread held (contextTickHoldOffset), until the test clears testTickHeld.
+bit	schedTestHoldsOffset	testTickHeld	2	5	set by the ticker testHoldTick holds, and cleared by the test to let it send the signal.
 bit	schedTestHoldsOffset	testHoldOwnMeet	2	6	holds a thread that runs code of a test's as it goes over to a CPU profile itself at its birth, or leaves them at its end, at each of the steps whose bit is set (profileStep), until the test clears testOwnMeetHeld: a start or a stop then falls into that step, which no timing reaches for certain.
 bit	schedTestHoldsOffset	testOwnMeetHeld	2	7	set by the thread testHoldOwnMeet holds.
 bit	schedTestHoldsOffset	testHoldWalkMeet	2	8	holds the start or the stop of a CPU profile that a test's thread makes as testHoldOwnMeet holds the thread itself, where it has set the scheduler's mark and at the other steps where it stands at a thread that runs code of a test's, until the test clears testWalkMeetHeld.
@@ -2480,8 +2491,14 @@ const	macosMcontextNeonStateOffset	0x120	plain	target	-	where an mcontext64 hold
 const	processorElsewhere	0	plain	runtime sampler	-	what profileLeaveProcessor gives of a calling thread that is on another processor than the one it is to leave.
 const	processorLeft	1	plain	runtime sampler	-	what profileLeaveProcessor gives of a calling thread that it took off its processor.
 const	processorOnly	2	plain	runtime sampler	-	what profileLeaveProcessor gives of a calling thread that may run on no other processor, which it leaves where it is.
-const	macosThreadBasicInfoFlavor	3	plain	sampler	-	THREAD_BASIC_INFO: what thread_info reads of a thread, its times and its run state.
-const	macosThreadBasicInfoWords	10	plain	sampler	-	THREAD_BASIC_INFO_COUNT: the size of THREAD_BASIC_INFO in 32-bit words.
+const	macosThreadBasicInfoFlavor	3	plain	runtime sampler	-	THREAD_BASIC_INFO: what thread_info reads of a thread, its times and its run state.
+const	macosThreadBasicInfoWords	10	plain	runtime sampler	-	THREAD_BASIC_INFO_COUNT: the size of THREAD_BASIC_INFO in 32-bit words.
+const	macosThreadBasicInfoUserOffset	0	plain	runtime	-	where a struct thread_basic_info holds user_time, the processor time used outside the kernel: 32 bits of seconds, then 32 of microseconds.
+const	macosThreadBasicInfoSystemOffset	8	plain	runtime	-	where it holds system_time, the processor time used in the kernel, likewise.
+const	macosThreadBasicInfoStateOffset	24	plain	runtime	-	where a struct thread_basic_info holds run_state, 32 bits, after two times of 8 bytes, the use of the processor and the policy.
+const	macosThreadStateRunning	1	plain	runtime	-	TH_STATE_RUNNING: the run_state of a thread that runs, or that would if it had a processor.
+const	macosTimeConstraintPolicyFlavor	2	plain	runtime	-	THREAD_TIME_CONSTRAINT_POLICY: the flavor by which thread_policy_set makes a thread a real-time one.
+const	macosTimeConstraintPolicyWords	4	plain	runtime	-	THREAD_TIME_CONSTRAINT_POLICY_COUNT: the size of a struct thread_time_constraint_policy in 32-bit words: its period, its computation and its constraint in ticks of mach_absolute_time, and whether it is preemptible.
 
 # kqueue: a struct kevent, and the user event that the event queue's wait is broken off and an event entry signalled by.
 const	macosKeventBytes	32	plain	runtime	-	the size of a struct kevent: ident, filter (16 bits), flags (16 bits), fflags (32 bits), data and udata.
@@ -2672,6 +2689,7 @@ import	macos	pthread_key_create	-	-
 import	macos	pthread_setspecific	-	-
 import	macos	pthread_self	-	-
 import	macos	pthread_kill	-	-
+import	macos	pthread_mach_thread_np	-	-
 import	macos	pthread_join	-	-
 import	macos	pthread_sigmask	-	-
 import	macos	pthread_mutex_init	-	-
@@ -2742,6 +2760,7 @@ import	macos	mach_task_self	-	-
 import	macos	task_for_pid	-	-
 import	macos	task_threads	-	-
 import	macos	thread_info	-	-
+import	macos	thread_policy_set	-	-
 import	macos	thread_suspend	-	-
 import	macos	thread_resume	-	-
 import	macos	thread_get_state	-	-

@@ -1,0 +1,87 @@
+// The samples that the ticker of a CPU profile on macOS has taken of the code that runs in a green thread, in a behaviour of a service and in
+// the iterations of a parallel loop each have the function that ran there among their frames.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> a green thread is in its samples: yes
+//> a service is in its samples: yes
+//> a parallel loop is in its samples: yes
+
+let testPath = "named.mxcpu"
+
+let testRate = 1000 as Count
+
+// Some 40 ticks for each, of which a busy system lets a part be.
+let testNanos = 40000000 as Count
+
+let testLeast = 5 as Count
+
+let testIterations = 4 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		testNamed()
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	service Computes has stopPolicy Drain
+		static function create() returns Self
+			return Self{}
+		end 'create'
+
+		export function computes() returns bool
+			return testInService()
+		end 'computes'
+	end 'Computes'
+
+	function testNamed()
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		_ = lotAwaited(lotStarted(__Raw.codeAddress("testInGreen"), argument: 0, count: 1), count: 1)
+		let computes = spawn Computes.create()
+		_ = await try computes.computes() otherwise panic("the mailbox has room")
+		computes.stop()
+		parallel _ in 0 upto testIterations 'iterations'
+			testInLoop()
+		end 'iterations'
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let beside = [__Raw.codeAddress("testInGreen"), __Raw.codeAddress("testInService"), __Raw.codeAddress("testInLoop")]
+		reportIs("a green thread is in its samples", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testInGreen"), beside: beside) >= testLeast)
+		reportIs("a service is in its samples", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testInService"), beside: beside) >= testLeast)
+		reportIs("a parallel loop is in its samples", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testInLoop"), beside: beside) >= testLeast)
+		fileRemoved(testPath)
+	end 'testNamed'
+
+	// testInGreen, testInService and testInLoop compute, each in its own place. The call past testComputes keeps its frame record.
+	function testInGreen(_ Count) returns Count
+		testComputes()
+		_ = monotonicNanos()
+		return 0
+	end 'testInGreen'
+
+	function testInService() returns bool
+		testComputes()
+		_ = monotonicNanos()
+		return true
+	end 'testInService'
+
+	function testInLoop()
+		testComputes()
+		_ = monotonicNanos()
+	end 'testInLoop'
+
+	function testComputes()
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: testNanos)
+		while monotonicNanos() < until 'computes'
+			procyield(100)
+		end 'computes'
+	end 'testComputes'
+#endif

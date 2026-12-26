@@ -21,8 +21,8 @@ let testWorkers = 3 as Count
 // Main computes this long on each side of its send, at 100 samples a second of each thread 30 samples.
 let testComputeNanos = 300000000 as Count
 
-// How often a computing thread sends itself a SIGPROF on macOS, where no source sends one.
-let testSendNanos = 10000000 as Count
+// How long a computing green thread goes on between two looks at the word that ends it.
+let testLookNanos = 10000000 as Count
 
 function main() returns ExitCode
 	#if os(Linux) or os(macOS)
@@ -47,8 +47,9 @@ function main() returns ExitCode
 		fileRemoved(testPath)
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
 		let past = __Raw.wrappingAdd(file, right: length)
-		reportIs("the computing green threads are sampled", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testWorks")) != 0)
-		reportIs("the send of main's thread is sampled", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testSends")) != 0)
+		let beside = [__Raw.codeAddress("testSends"), __Raw.codeAddress("testComputes"), __Raw.codeAddress("testWorks")]
+		reportIs("the computing green threads are sampled", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testWorks"), beside: beside) != 0)
+		reportIs("the send of main's thread is sampled", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testSends"), beside: beside) != 0)
 		reportIs("the method of the library says that there was time for its pause", ok: paused)
 	#endif
 	return 0
@@ -65,18 +66,9 @@ end 'main'
 	function testComputes(nanos Count)
 		let start = monotonicNanos()
 		var now = start
-		#if os(macOS)
-			var sentAt = start
-		#endif
 		while __Raw.wrappingSub(now, right: start) < nanos 'computes'
 			__Raw.spinPause()
 			now = monotonicNanos()
-			#if os(macOS)
-				if __Raw.wrappingSub(now, right: sentAt) >= testSendNanos 'send'
-					signalOwnThread(profileSignal)
-					sentAt = now
-				end 'send'
-			#endif
 		end 'computes'
 	end 'testComputes'
 
@@ -85,7 +77,7 @@ end 'main'
 		// Each on a thread of its own.
 		_ = schedPin()
 		while __Raw.loadAcquire(stop, offset: 0) == unset 'works'
-			testComputes(testSendNanos)
+			testComputes(testLookNanos)
 		end 'works'
 		_ = schedUnpin()
 		return 0

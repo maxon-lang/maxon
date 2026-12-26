@@ -1,0 +1,86 @@
+// A thread that ends while the ticker of a CPU profile on macOS has found it to be sampled and has not sent the signal yet is not gone before
+// it is sent, so that no signal goes to a pthread that has ended; it ends once the ticker lets it go, and leaves
+// its record to the next thread as one that no ticker has met.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> the thread has given its mark up: yes
+//> it is not gone while the ticker holds it: yes
+//> it is gone once the ticker has let it go: yes
+//> no ticker has met the next thread of its record: yes
+//> the profile is whole: yes
+
+let testPath = "ends.mxcpu"
+
+let testRate = 1000 as Count
+
+let testContextOffset = 0 as Count
+
+let testEndOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+let testLooksNanos = 8000000000 as Count
+
+// A thread that waited for nothing would be gone long before.
+let testLeavesNanos = 50000000 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		testEnded()
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testEnded()
+		let scheduler = schedulerOfThread()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		// Main holds its own thread, so that the green thread that ends runs on another, since main's never ends.
+		_ = schedPin()
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		let ender = lotStarted(__Raw.codeAddress("testEnds"), argument: words, count: 1)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: testLooksNanos) then panic("the green thread never ran")
+		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		let number = threadNumber(thread)
+		let mark = __Raw.loadAcquire(thread, offset: contextProfileMarkOffset)
+		if mark <= openToProfiles then panic("the thread never met the profile")
+		testHoldsChange(scheduler, clear: 0, add: testHoldTick)
+		awaitTickHeld(scheduler, thread: thread)
+		__Raw.storeRelease(words, offset: testEndOffset, value: set)
+		reportIs("the thread has given its mark up", ok: lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(thread, right: contextProfileMarkOffset), was: mark), withinNanos: testLooksNanos))
+		let gone = UnsignalledState.goneFromContext(thread, number: number)
+		reportIs("it is not gone while the ticker holds it", ok: not lookUntil(gone, withinNanos: testLeavesNanos))
+		testHoldsChange(scheduler, clear: testHoldTick or testTickHeld, add: 0)
+		reportIs("it is gone once the ticker has let it go", ok: lookUntil(gone, withinNanos: testLooksNanos))
+		// Another thread may have the record already, and this one's ticker may have met it.
+		let left = __Raw.loadWord(thread, offset: contextTickMarkOffset) == noProfileMark and __Raw.loadWord(thread, offset: contextTickAtOffset) == unset
+		reportIs("no ticker has met the next thread of its record", ok: left or not isGone(thread, number: number))
+		_ = lotAwaited(ender, count: 1)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		reportIs("the profile is whole", ok: recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), tag: mxcpuRecEnd) == 1)
+		_ = schedUnpin()
+		fileRemoved(testPath)
+	end 'testEnded'
+
+	function isGone(thread Count, number Count) returns bool
+		return threadNumber(thread) == number and __Raw.loadAcquire(thread, offset: contextEndOffset) == threadEndGone
+	end 'isGone'
+
+	// testEnds computes until main says so, and ends pinned, as its thread does then.
+	function testEnds(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		_ = schedPin()
+		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
+		while __Raw.loadAcquire(words, offset: testEndOffset) == unset 'computes'
+			procyield(100)
+		end 'computes'
+		return 0
+	end 'testEnds'
+#endif

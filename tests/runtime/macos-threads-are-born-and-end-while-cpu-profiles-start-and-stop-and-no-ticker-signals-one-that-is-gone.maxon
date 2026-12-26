@@ -1,0 +1,92 @@
+// Threads are born, on the records of those that ended, compute and end, while a thread starts and stops CPU profiles on macOS one after the
+// other. A start gives its mark to every thread that it finds, as each may be leaving the profiles, and its ticker looks a thousand times a second
+// at those that have it: a signal or a question for a thread that has ended would end the program. Each profile has a sample before it stops, so
+// its ticker was at work beside the births and ends.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// deadline-ms: 60000
+//> the profiles that were sampled: 40
+//> threads were born and ended beside them: yes
+//> no thread has a mark of theirs after the last stop: yes
+
+let testPath = "beside.mxcpu"
+
+let testRate = 1000 as Count
+
+let testRounds = 40 as Count
+
+let testLot = 8 as Count
+
+let testNanos = 300000 as Count
+
+let testOverOffset = 0 as Count
+
+let testBytes = 8 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		testBeside()
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testBeside()
+		// Main holds its own thread, so that each green thread that ends runs on another, since main's never ends.
+		_ = schedPin()
+		let words = keep(testBytes)
+		__Raw.storeWord(words, offset: testOverOffset, value: unset)
+		let starter = lotStarted(__Raw.codeAddress("testStarts"), argument: words, count: 1)
+		var ended = 0 as Count
+		while __Raw.loadAcquire(words, offset: testOverOffset) == unset 'beside'
+			ended = __Raw.wrappingAdd(ended, right: lotAwaited(lotStarted(__Raw.codeAddress("testEnds"), argument: 0, count: testLot), count: testLot))
+		end 'beside'
+		let sampled = __Raw.wrappingSub(__Raw.loadAcquire(words, offset: testOverOffset), right: 1)
+		_ = lotAwaited(starter, count: 1)
+		print("the profiles that were sampled: {sampled}\n")
+		reportIs("threads were born and ended beside them", ok: ended >= testRounds)
+		reportIs("no thread has a mark of theirs after the last stop", ok: testUnmarked())
+		_ = schedUnpin()
+	end 'testBeside'
+
+	// testStarts says at its end how many of its profiles had a sample, plus one.
+	function testStarts(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		let profile = cpuProfileMade(schedulerOfThread())
+		var sampled = 0 as Count
+		for _ in 0 upto testRounds 'rounds'
+			sourcedCpuProfileBegun(testPath, rate: testRate)
+			awaitWritten(profile, was: mxcpuHeaderBytes)
+			var length as Count
+			let file = cpuProfileEnded(testPath, length: length)
+			if recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), tag: mxcpuRecSample) > 0 then sampled = __Raw.wrappingAdd(sampled, right: 1)
+			fileRemoved(testPath)
+		end 'rounds'
+		__Raw.storeRelease(words, offset: testOverOffset, value: __Raw.wrappingAdd(sampled, right: 1))
+		return 0
+	end 'testStarts'
+
+	function testUnmarked() returns bool
+		var thread = __Raw.loadAcquire(schedulerOfThread(), offset: schedAllThreadsOffset)
+		while thread != noThread 'threads'
+			if __Raw.loadAcquire(thread, offset: contextProfileMarkOffset) > openToProfiles then return false
+			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+		end 'threads'
+		return true
+	end 'testUnmarked'
+
+	// testEnds computes for a part of a tick, and ends pinned, as its thread does then.
+	function testEnds(_ Count) returns Count
+		_ = schedPin()
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: testNanos)
+		while monotonicNanos() < until 'computes'
+			procyield(100)
+		end 'computes'
+		return 0
+	end 'testEnds'
+#endif

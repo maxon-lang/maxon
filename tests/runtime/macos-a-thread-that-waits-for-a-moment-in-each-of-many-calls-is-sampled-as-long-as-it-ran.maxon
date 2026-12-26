@@ -1,0 +1,99 @@
+// A thread that reads a pipe that another fills waits for a moment in each read. From the wake that ends such a wait the system says that the thread
+// runs, though it has no processor yet, for about as long as it then does run, and longer on a loaded machine. A CPU profile on macOS samples it by the
+// processor time that it used all the same: a sample for each period of it, whatever the machine does.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// deadline-ms: 60000
+//> the samples of the reader are its processor time, within a fifth: yes
+
+let testPath = "waits.mxcpu"
+
+let testRate = 1000 as Count
+
+// The processor time that the reader uses, of which it is given a small part of each second.
+let testNanos = 150000000 as Count
+
+let testBlockBytes = 65536 as Count
+
+// How much the writer computes before each block, in which the reader waits.
+let testWriterWork = 200 as Count
+
+let testPipeOffset = 0 as Count
+
+let testWordsBytes = 8 as Count
+
+// Where the two ends of a pipe stand in the word that the system writes them in.
+let testReadEndMask = 0xFFFFFFFF as Count
+
+let testWriteEndShift = 32 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		testProfiled()
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testProfiled()
+		let words = keep(testWordsBytes)
+		if __Raw.callImport1("pipe", arg1: __Raw.wrappingAdd(words, right: testPipeOffset)) != 0 then panic("no pipe was made")
+		ticksTallied()
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		let writer = lotStarted(__Raw.codeAddress("testWrites"), argument: words, count: 1)
+		let reader = lotStarted(__Raw.codeAddress("testReads"), argument: words, count: 1)
+		_ = lotAwaited(reader, count: 1)
+		_ = lotAwaited(writer, count: 1)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let samples = samplesThrough(first, past: past, code: __Raw.codeAddress("testReads"), beside: [__Raw.codeAddress("testWrites")])
+		let wanted = testNanos / (nanosPerSecond / testRate)
+		let within = wanted / 5
+		let ok = samples >= __Raw.wrappingSub(wanted, right: within) and samples <= __Raw.wrappingAdd(wanted, right: within)
+		reportIs("the samples of the reader are its processor time, within a fifth", ok: ok)
+		if not ok 'missed'
+			print("{samples} samples for {wanted} periods\n")
+			printTicks(testRate)
+		end 'missed'
+		fileRemoved(testPath)
+	end 'testProfiled'
+
+	// testReads reads until its thread has used its time, and closes its end, at which the writer's next write fails.
+	function testReads(g Count) returns Count
+		let pipe = __Raw.loadWord(greenArgument(g, index: 0), offset: testPipeOffset) and testReadEndMask
+		let block = keep(testBlockBytes)
+		_ = schedPin()
+		let until = __Raw.wrappingAdd(threadCpuTime(), right: testNanos)
+		while threadCpuTime() < until 'reads'
+			enterBlocking()
+			let got = __Raw.callImport3("read", arg1: pipe, arg2: block, arg3: testBlockBytes)
+			exitBlocking()
+			if got == 0 or got > testBlockBytes then panic("a read of the pipe gave {got}")
+		end 'reads'
+		_ = schedUnpin()
+		closeFd(pipe)
+		return 0
+	end 'testReads'
+
+	function testWrites(g Count) returns Count
+		let pipe = __Raw.loadWord(greenArgument(g, index: 0), offset: testPipeOffset) shr testWriteEndShift
+		let block = keep(testBlockBytes)
+		_ = schedPin()
+		var got = testBlockBytes
+		while got != 0 and got <= testBlockBytes 'writes'
+			procyield(testWriterWork)
+			enterBlocking()
+			got = __Raw.callImport3("write", arg1: pipe, arg2: block, arg3: testBlockBytes)
+			exitBlocking()
+		end 'writes'
+		_ = schedUnpin()
+		return 0
+	end 'testWrites'
+#endif

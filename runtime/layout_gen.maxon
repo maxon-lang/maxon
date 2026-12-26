@@ -570,11 +570,38 @@ let contextAsleepOffset = 608 as Count
 // contextCpuTimerOffset is where a thread's context on Linux holds the thread's id in the low half and, in the high half, the id plus 1 of its timer of processor time, 0 where it has none (giveCpuTimer, takeCpuTimer). The whole word is 0 while no thread that runs green threads has the context. Any thread changes it, by a compare-exchange that names what it found, so that a timer has one owner: the word, or whoever put it in or took it out.
 let contextCpuTimerOffset = 616 as Count
 
-// contextProfileMarkOffset is where a thread's context holds the mark of the CPU profile that samples the thread (Go's m.profilehz), openToProfiles while none does, or 0 where none may: the thread is not born yet or has left (joinProfiles, leaveProfiles), or is the runtime's own. The thread that starts or stops a profile changes it as well as the thread itself (profileMet), but never from 0; its handler reads it.
+// contextProfileMarkOffset is where a thread's context holds the mark of the CPU profile that samples the thread (Go's m.profilehz), openToProfiles while none does, or 0 where none may: the thread is not born yet or has left (joinProfiles, leaveProfiles), or is the runtime's own. The thread that starts or stops a profile changes it as well as the thread itself (profileMet), but never from 0; its handler reads it, and on macOS the ticker does while it holds the thread (contextTickHoldOffset).
 let contextProfileMarkOffset = 624 as Count
 
+// contextTickHoldOffset is where a thread's context on macOS holds 1 while the ticker of the CPU profile looks at the thread or signals it, or while the thread itself, which ends, takes itself out of the ticker's reach (leaveTicker).
+let contextTickHoldOffset = 632 as Count
+
+// contextWaitPcOffset is where a thread's context on macOS holds the return address of the call in which the ticker of the CPU profile last asked the system about the thread. The ticker alone writes this word and the next four, and holds the thread meanwhile.
+let contextWaitPcOffset = 640 as Count
+
+// contextWaitSpOffset is where a thread's context on macOS holds the stack pointer of that call.
+let contextWaitSpOffset = 648 as Count
+
+// contextWaitUntilOffset is where a thread's context on macOS holds until when the ticker need not ask about the thread again while it stands in that call, and 0 where it is to ask at the next tick.
+let contextWaitUntilOffset = 656 as Count
+
+// contextUsedOffset is where a thread's context on macOS holds the processor time, in nanoseconds, that the thread had used when the system was last asked.
+let contextUsedOffset = 664 as Count
+
+// contextOwedOffset is where a thread's context on macOS holds the processor time that it had used by then and had no sample for.
+let contextOwedOffset = 672 as Count
+
+// contextSampledOffset is where a thread's context on macOS holds the time of the samples that the thread took outside its calls, a period each, and that the ticker has not yet taken from what the thread used. The thread's handler adds to it as the ticker takes from it.
+let contextSampledOffset = 680 as Count
+
+// contextTickAtOffset is where a thread's context on macOS holds when the ticker found the thread's mark for the signal of its that is on its way to the thread, with the lowest bit set where the thread was in a call (tickOwed), and 0 where none is. The handler takes it.
+let contextTickAtOffset = 688 as Count
+
+// contextTickMarkOffset is where a thread's context on macOS holds the mark of the profile whose ticker has met the thread (meetThread), and 0 where none has since the thread was born.
+let contextTickMarkOffset = 696 as Count
+
 // contextBytes is the size of a thread's context.
-let contextBytes = 632 as Count
+let contextBytes = 704 as Count
 
 // slotHandleOffset is where a slot holds its handle, the word the fault stub loads as the handle of standard error.
 let slotHandleOffset = 0 as Count
@@ -4704,6 +4731,30 @@ let processorLeft = 1 as Count
 // processorOnly is what profileLeaveProcessor gives of a calling thread that may run on no other processor, which it leaves where it is.
 let processorOnly = 2 as Count
 
+// macosThreadBasicInfoFlavor is THREAD_BASIC_INFO: what thread_info reads of a thread, its times and its run state.
+let macosThreadBasicInfoFlavor = 3 as Count
+
+// macosThreadBasicInfoWords is THREAD_BASIC_INFO_COUNT: the size of THREAD_BASIC_INFO in 32-bit words.
+let macosThreadBasicInfoWords = 10 as Count
+
+// macosThreadBasicInfoUserOffset is where a struct thread_basic_info holds user_time, the processor time used outside the kernel: 32 bits of seconds, then 32 of microseconds.
+let macosThreadBasicInfoUserOffset = 0 as Count
+
+// macosThreadBasicInfoSystemOffset is where it holds system_time, the processor time used in the kernel, likewise.
+let macosThreadBasicInfoSystemOffset = 8 as Count
+
+// macosThreadBasicInfoStateOffset is where a struct thread_basic_info holds run_state, 32 bits, after two times of 8 bytes, the use of the processor and the policy.
+let macosThreadBasicInfoStateOffset = 24 as Count
+
+// macosThreadStateRunning is TH_STATE_RUNNING: the run_state of a thread that runs, or that would if it had a processor.
+let macosThreadStateRunning = 1 as Count
+
+// macosTimeConstraintPolicyFlavor is THREAD_TIME_CONSTRAINT_POLICY: the flavor by which thread_policy_set makes a thread a real-time one.
+let macosTimeConstraintPolicyFlavor = 2 as Count
+
+// macosTimeConstraintPolicyWords is THREAD_TIME_CONSTRAINT_POLICY_COUNT: the size of a struct thread_time_constraint_policy in 32-bit words: its period, its computation and its constraint in ticks of mach_absolute_time, and whether it is preemptible.
+let macosTimeConstraintPolicyWords = 4 as Count
+
 // macosKeventBytes is the size of a struct kevent: ident, filter (16 bits), flags (16 bits), fflags (32 bits), data and udata.
 let macosKeventBytes = 32 as Count
 
@@ -6946,6 +6997,12 @@ let testHoldNoProfileSource = 288230376151711748 as Count
 
 // testHoldAnyProfileSource is a bit of schedTestHoldsOffset: has the handler of SIGPROF on Linux take one of any source for a sample, while it stands (profileSignalled), for a test whose own timer of processor time sends it, on a thread that the profile has given none.
 let testHoldAnyProfileSource = 288230376151711752 as Count
+
+// testHoldTick is a bit of schedTestHoldsOffset: holds the ticker of the CPU profile on macOS once it has found that a thread is to be sampled and before it sends SIGPROF, with the thread held (contextTickHoldOffset), until the test clears testTickHeld.
+let testHoldTick = 288230376151711760 as Count
+
+// testTickHeld is a bit of schedTestHoldsOffset: set by the ticker testHoldTick holds, and cleared by the test to let it send the signal.
+let testTickHeld = 288230376151711776 as Count
 
 // testHoldOwnMeet is a bit of schedTestHoldsOffset: holds a thread that runs code of a test's as it goes over to a CPU profile itself at its birth, or leaves them at its end, at each of the steps whose bit is set (profileStep), until the test clears testOwnMeetHeld: a start or a stop then falls into that step, which no timing reaches for certain.
 let testHoldOwnMeet = 288230376151711808 as Count

@@ -10420,6 +10420,32 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   timer that the thread's word names, so not one that comes before the start has written the id, `ITIMER_PROF`'s on a thread that has no
   timer, any other on either. Linux counts `ITIMER_PROF`'s time by its ticks,
   so a thread on it is sampled less often on a machine that is shared.
+- **What sends SIGPROF on macOS** (`macos_cputicker.maxon`). A thread of the runtime's own, the ticker, that starts and ends with
+  the profile. Go has `setitimer` do it, but macOS gives that signal to whichever thread enters the system next, which charges work to the wait
+  after it (golang/go#57722). The ticker has every signal blocked and macOS's real-time policy, and its deadlines stand a period apart
+  however late it wakes; one that passes while a tick lasts is left out. At each tick it looks at every thread that runs green threads and
+  has the profile's mark. One in a sleep of the runtime's own (`contextAsleepOffset`), as an idle
+  thread is, gets no signal and no question.
+- **A thread in a call, on macOS,** is sampled by what it used. `thread_info` gives its processor time, and its calls are owed that time less a
+  period for each sample that it took (`settleUse`). It is signalled once they are owed a period and the system says that it runs, so a call that waits
+  is never broken off. The system's word that it runs does not do alone: it holds from the wake that makes a thread ready, before it has a processor, so
+  a thread that reads a pipe was said to run for twice as long as it ran. What is owed stops at ten periods, so that no run of samples
+  tells of a call that is over. A thread that had used nothing since the last question is not asked about for 10 ms while it stands in that call; its time
+  is still owed.
+- **A thread in no call, on macOS,** is signalled at each tick without a question, and its handler judges by the time
+  that the signal took (`tickCounts`). A thread that has a processor takes it within 0.3 ms, but for a few; one that is ready takes it once it has a processor again,
+  milliseconds later, and that is no sample. So on a Mac with more work than processors the total is about the time used, as on Linux.
+- **What the ticker costs.** With 16 threads that compute or stand in reads, it takes up to 1% of one processor at the usual 100 samples a
+  second, and up to 4.3% at 1000. An idle thread costs it a look at the thread's word: a thousand of them, with nothing else to look at,
+  take up to 1.6% at 100 samples a second and up to 3.8% at 1000.
+- **A thread that ends beside the ticker.** The ticker holds a thread (`contextTickHoldOffset`) while it reads the mark, asks and signals, and
+  passes over one that it finds held. A thread takes its mark away, takes the hold and gives it back before it ends, so whichever of the two had the hold
+  first, no signal and no question goes to a pthread that has ended. A start or a stop that goes over the threads meanwhile takes no hold and
+  gives no mark to a thread that has none. The thread waits for two calls of the ticker's at most, which wait for
+  nothing, and the ticker never waits for a thread. A system that refuses the ticker one of the calls ends the program, since it would be
+  such a pthread.
+- **The last signal of a ticker.** A stop does not wait for the ticker, so a signal of its may come once the next profile has given the thread its
+  mark. Each signal carries the time at which the ticker looked at the thread, and one from before the profile began is no sample (`tickCounts`).
 - **The walk** (`sampleStack`). The place, then the stopped function's own return where no frame record holds it (`ownReturn`), then
   the return of each frame record, 64 addresses at most. Returns are written as they lie on the stack, a changed one as the one it had. A thread
   in the system's code or on its own stack for a green thread is sampled by its system record, at the call. A stop in `rt.asyncPreempt` or
@@ -10434,7 +10460,8 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   of how many were lost goes in before the next that does.
 - **The writer** is on no list of the threads that run green threads, so the deadlock check, the exit and the dump's freeze do not know it. It writes
   every 100 ms and when the stop asks, blocks SIGPROF and SIGXFSZ, and ends with the profile, whose next start uses its record again once the
-  thread is gone. A write that fails ends the profile: the marks go, the file is cut to its whole records with an end that says aborted where
+  thread is gone, as it does the ticker's, for which the stop does not wait. A write that fails ends the profile: the marks go, the file is
+  cut to its whole records with an end that says aborted where
   the system takes one, and the stop gives the error. A close that a signal breaks off is no failure, since the file is closed and has every
   record. A program that ends while its profile runs, by a panic, a fault or an exit, leaves the file with no end record, which `MxcpuData`
   reads as cut, with the samples that are whole.

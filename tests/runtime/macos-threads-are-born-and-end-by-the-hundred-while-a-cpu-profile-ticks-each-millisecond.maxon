@@ -1,0 +1,64 @@
+// Threads end and start, on the records of those that ended, beside a ticker of a CPU profile on macOS that looks at each of them a thousand
+// times a second: a signal or a question for a thread that has ended would end the program.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// deadline-ms: 60000
+//> the green threads that ended with their threads: 600
+//> as many threads ended: yes
+//> some were sampled: yes
+
+let testPath = "born.mxcpu"
+
+let testRate = 1000 as Count
+
+let testRounds = 60 as Count
+
+let testLot = 10 as Count
+
+let testNanos = 300000 as Count
+
+let testEndsNanos = 8000000000 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		testBorn()
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testBorn()
+		// Main holds its own thread, so that each green thread that ends runs on another, since main's never ends.
+		_ = schedPin()
+		let ended = keep(wordBytes)
+		__Raw.storeWord(ended, offset: 0, value: 0)
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		var done = 0 as Count
+		for _ in 0 upto testRounds 'rounds'
+			done = __Raw.wrappingAdd(done, right: lotAwaited(lotStarted(__Raw.codeAddress("testEnds"), argument: ended, count: testLot), count: testLot))
+		end 'rounds'
+		print("the green threads that ended with their threads: {done}\n")
+		reportIs("as many threads ended", ok: __Raw.loadAcquire(ended, offset: 0) == testRounds * testLot)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		reportIs("some were sampled", ok: samplesThrough(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), code: __Raw.codeAddress("testEnds")) > 0)
+		_ = schedUnpin()
+		fileRemoved(testPath)
+	end 'testBorn'
+
+	// testEnds computes for a part of a tick, and ends pinned, as its thread does then.
+	function testEnds(g Count) returns Count
+		_ = schedPin()
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: testNanos)
+		while monotonicNanos() < until 'computes'
+			procyield(100)
+		end 'computes'
+		_ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: 0, value: 1)
+		return 0
+	end 'testEnds'
+#endif

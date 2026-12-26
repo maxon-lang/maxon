@@ -62,6 +62,8 @@
 		threadLeftSystem(id Count)
 		// A signal's handler stands at its hold: it takes no lock (handlerHold), so its mark wakes nobody.
 		handlerHeld(mark Count)
+		// The thread of a context on macOS is in a call that waits: the system says so to who asks, and tells nobody as the wait begins.
+		threadWaits(thread Count)
 	end 'UnsignalledState'
 
 	// lookUntil looks until the state has come, for at most withinNanos, and is whether it has. The clock is read before each look, so that
@@ -120,6 +122,7 @@
 			goneFromContext(thread, number) gives __Raw.loadAcquire(thread, offset: contextEndOffset) == threadEndGone or threadNumber(thread) != number
 			threadLeftSystem(id) gives hasThreadLeft(id)
 			handlerHeld(mark) gives testHeld(schedulerOfThread(), bits: mark)
+			threadWaits(thread) gives isWaiting(thread)
 		end 'state'
 	end 'hasCome'
 
@@ -281,6 +284,17 @@
 		export function isExiting(pid Count) returns bool
 			panic("the exit of process {pid} under way is told apart on macOS alone")
 		end 'isExiting'
+	#endif
+
+	#if os(macOS)
+		function isWaiting(thread Count) returns bool
+			var used as Count
+			return recordedCall(thread) and not threadUse(__Raw.loadAcquire(thread, offset: contextThreadOffset), used: used)
+		end 'isWaiting'
+	#else
+		function isWaiting(thread Count) returns bool
+			panic("the system tells of the wait of thread {thread} on macOS alone")
+		end 'isWaiting'
 	#endif
 
 	#if os(macOS)
