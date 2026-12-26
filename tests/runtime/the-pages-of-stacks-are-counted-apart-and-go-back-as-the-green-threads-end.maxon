@@ -1,6 +1,7 @@
 // The pages that the stacks of green threads take are counted apart from the ones of the program's boxes, which decide how many free pages a
 // release leaves. As the green threads end, all but what the processors cache goes back to the page heap: a page that several stacks
 // share goes once the last of them is free, whichever of them end first.
+// with: runtime/watches
 // unsupported-targets: wasm32-wasi
 //> with 2000 green threads parked the stacks have at least 500 pages, the boxes no more than 64 besides
 //> with every other one ended the stacks have as many
@@ -22,6 +23,7 @@ function main() returns ExitCode
 	// The machine model has a green thread start with a stack that no page is shared by.
 	if stackDoublings() != 0 then __Raw.storeWord(__Raw.stackDoublingsAddress(), offset: 0, value: 1)
 	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: 0, add: testWatch)
 	let pages = runningPages()
 	let own = testCount(pages, offset: pagesStacksOffset)
 	let list = alloc(testGreens * wordBytes)
@@ -57,9 +59,7 @@ function testStart(list Count)
 		greenReady(g)
 	end 'start'
 	for i in 0 upto testGreens 'parks'
-		while __Raw.loadAcquire(__Raw.loadWord(list, offset: i * wordBytes), offset: greenStatusOffset) != greenWaiting 'parked'
-			greenYield()
-		end 'parked'
+		awaitParked(__Raw.loadWord(list, offset: i * wordBytes))
 	end 'parks'
 end 'testStart'
 
