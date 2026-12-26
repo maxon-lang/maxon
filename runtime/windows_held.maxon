@@ -38,6 +38,9 @@
 
 	let fileReadAttributesAccess = 0x80 as Count
 
+	// FILE_WRITE_DATA (ntifs.h).
+	let fileWriteDataAccess = 0x2 as Count
+
 	// FILE_INFORMATION_CLASS values (wdm.h): FileBasicInformation, FileRenameInformation, FileDispositionInformation and
 	// FileDispositionInformationEx.
 	let fileInformationBasic = 4 as Count
@@ -150,6 +153,15 @@
 		return true
 	end 'heldEntry'
 
+	// openedAndClosed is the NTSTATUS of an open or a making of the entry of a name itself (heldEntryStatus), whose handle is
+	// closed at once.
+	function openedAndClosed(directory Count, name String, access Count, disposition Count, options Count) returns Count
+		var handle = 0 as Count
+		let status = heldEntryStatus(directory, name: name, access: access, disposition: disposition, options: options, handleAddress: __Raw.addressOf(handle))
+		if ntSuccess(status) then _ = closeFileHandle(handle, writes: false)
+		return status
+	end 'openedAndClosed'
+
 	// heldDirectoryOf ends an open of a directory with the handle of what was opened, which anything else than a directory
 	// refuses.
 	function heldDirectoryOf(handle Count, record Count, errorAddress Count) returns Count
@@ -244,9 +256,7 @@
 	// The new directory takes the access rules that its parent gives, whether or not ownerOnly asks for fewer, as a directory
 	// that Windows extracts into has those of what it lies in.
 	function atCreateDirectory(directory Count, name String, ownerOnly bool, errorAddress Count)
-		var handle = 0 as Count
-		let status = heldEntryStatus(directory, name: name, access: fileGenericRead, disposition: ntFileCreate, options: ntDirectoryFile, handleAddress: __Raw.addressOf(handle))
-		if ntSuccess(status) then _ = closeFileHandle(handle, writes: false)
+		let status = openedAndClosed(directory, name: name, access: fileGenericRead, disposition: ntFileCreate, options: ntDirectoryFile)
 		endWithStatus(errorAddress, status: status, errorCase: createStatusFailureOf(status))
 	end 'atCreateDirectory'
 
@@ -258,6 +268,39 @@
 		succeed(errorAddress)
 		return recordModeWord(record)
 	end 'atMode'
+
+	function atIdentity(directory Count, name String, errorAddress Count) returns Count
+		let record = __Raw.frameBuffer(statRecordBytes)
+		var handle as Count
+		if not heldEntry(directory, name: name, access: fileReadAttributesAccess or synchronizeAccess, record: record, errorAddress: errorAddress, handle: handle) then return 0
+		let identity = identityOfOpen(handle, errorCase: heldFailed, errorAddress: errorAddress)
+		_ = closeFileHandle(handle, writes: false)
+		return identity
+	end 'atIdentity'
+
+	// atReadLink reads the text through the handle of the entry itself, as osReadLink reads a path's.
+	function atReadLink(directory Count, name String, errorAddress Count) returns String
+		let record = __Raw.frameBuffer(statRecordBytes)
+		var handle as Count
+		if not heldEntry(directory, name: name, access: fileReadAttributesAccess or synchronizeAccess, record: record, errorAddress: errorAddress, handle: handle) then return noString()
+		var win32 = 0 as Count
+		let text = linkTextOfHandle(handle, win32Address: __Raw.addressOf(win32))
+		_ = closeFileHandle(handle, writes: false)
+		if win32 == win32NotAReparsePoint 'notALink'
+			failWith(errorAddress, errorCase: heldOtherKind)
+			return text
+		end 'notALink'
+		endWithError(errorAddress, osError: win32, table: heldFailures())
+		return text
+	end 'atReadLink'
+
+	// atIsWritableByThisUserAlone says yes: a directory that a program makes takes the access rules of the one that holds it
+	// (atCreateDirectory), so who may write in it is what its parent's rules say, which whoever chose the parent has decided,
+	// and Windows has no mode to read that would say it.
+	function atIsWritableByThisUserAlone(directory Count, errorAddress Count) returns bool
+		succeed(errorAddress)
+		return true
+	end 'atIsWritableByThisUserAlone'
 
 	// A directory link and a junction are links, not directories (recordKind), so deleteFile takes them and deleteDirectory
 	// refuses them.
@@ -396,6 +439,21 @@
 	function atExchange(directory Count, name String, other Count, otherName String, errorAddress Count)
 		failWith(errorAddress, errorCase: heldUnsupported)
 	end 'atExchange'
+
+	// atRequireReplaceable opens the entry itself, a link among them, with DELETE, which a move takes, and FILE_WRITE_DATA,
+	// which an image in use refuses though it grants DELETE, shares everything with the entry's other holders, and changes
+	// nothing. STATUS_SHARING_VIOLATION is heldBusy: a program or a library is loaded from the file, which the file system
+	// tells by MmFlushImageSection with MmFlushForWrite, so that it can be moved and not deleted; or another handle of it
+	// shares no delete, so that it cannot be moved either, or shares no write, which is refused with them since the status is
+	// the same. STATUS_ACCESS_DENIED is that of a read-only file, or of access rules that give no write, before anything else
+	// is judged: the open is made again with DELETE alone, which a handle that shares no delete refuses and an image does not,
+	// so that an image that is read-only too is not told. The other statuses are heldStatusFailureOf's. The sources are the
+	// documentation of MmFlushImageSection (ntifs.h) and the fastfat sample's create.c, recalled and not checked against them.
+	function atRequireReplaceable(directory Count, name String, errorAddress Count)
+		var status = openedAndClosed(directory, name: name, access: deleteAccess or fileWriteDataAccess or synchronizeAccess, disposition: ntFileOpen, options: 0)
+		if status == ntStatusAccessDenied then status = openedAndClosed(directory, name: name, access: deleteAccess or synchronizeAccess, disposition: ntFileOpen, options: 0)
+		endWithStatus(errorAddress, status: status, errorCase: heldStatusFailureOf(status))
+	end 'atRequireReplaceable'
 
 	// atCreateLink is File.createLink's too, whose path is made the NT path of the file it names and opened with no root.
 	function atCreateLink(directory Count, path String, target String, inWorkingDirectory bool, errorAddress Count)

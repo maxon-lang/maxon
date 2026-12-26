@@ -175,6 +175,12 @@ no copy and no drop: a handle is released by its `close()` alone, which the comp
 (`E3919`). Programs use them through the library types (`File`, `Directory`, `TcpClient`, `TcpListener`);
 names beginning with `__` are reserved for the compiler and the library.
 
+A directory that the library holds open refuses a call with a `__HeldDirectoryError`:
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `__HeldDirectoryError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. A directory that is not empty is `alreadyExists`, and what no other case of it says is `failed`. |
+
 ### The library tier
 
 The raw surface the library is written against belongs to the library tier: a source file in the `stdlib/`, `runtime/` or `maxon-bin/` found

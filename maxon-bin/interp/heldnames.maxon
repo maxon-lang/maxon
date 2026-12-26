@@ -4,6 +4,9 @@
 // The mode of a directory that its owner alone may use.
 let madeOwnerDirectoryPermissions = 0x1C0 as Count
 
+// The write bits of a mode for the group and for others.
+let sharedWritePermissions = 0x12 as Count
+
 // The places of the entries' arguments: the directory and the name of one entry of it, then what a call takes besides, the
 // other side of a move or an exchange among it.
 let heldDirectoryArg = 0 as Count
@@ -412,6 +415,64 @@ function exchangedEntries(mutates vm Vm, move Move) returns MoveAnswer throws Ha
 	vm.machine.files.exchanged(move.directory, firstName: move.name, second: move.other, secondName: move.otherName, at: at)
 	return MoveAnswer.done
 end 'exchangedEntries'
+
+function entryAtRequireReplaceable(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match consumes try calledEntry(vm, f: f, x: x, row: "rt.at.requireReplaceable") 'entry'
+		node(n) then try replaceableNode(vm, f: f, x: x, n: n)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'entry'
+end 'entryAtRequireReplaceable'
+
+// replaceableNode answers for a node that a name was found to hold as the move of it would: the machine runs no program from
+// its files, and its process's handles share every access, so a node that may not be changed is all that is refused.
+function replaceableNode(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Halt
+	let refusal = try changeRefusal(vm, row: "rt.at.requireReplaceable", n: n, fileOnly: false)
+	try endedHeld(vm, f: f, x: x, refused: refusal)
+end 'replaceableNode'
+
+// giveIdentity ends an entry that gives the identity of a node: a node's row is never reused, so its digits are one. The
+// machine's files are one device.
+function giveIdentity(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Halt
+	try succeed(vm, f: f, x: x)
+	let identity = newBytesAppended(vm, buf: "{n}".toByteArray())
+	giveRef(vm, x: x, o: identity)
+end 'giveIdentity'
+
+function entryAtIdentity(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match consumes try calledEntry(vm, f: f, x: x, row: "rt.at.identity") 'entry'
+		node(n) then try giveIdentity(vm, f: f, x: x, n: n)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'entry'
+end 'entryAtIdentity'
+
+function entryAtOwnIdentity(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let n = heldNode(vm, f: f, x: x, index: heldDirectoryArg)
+	try giveIdentity(vm, f: f, x: x, n: n)
+end 'entryAtOwnIdentity'
+
+function entryAtReadLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match consumes try calledEntry(vm, f: f, x: x, row: "rt.at.readLink") 'entry'
+		node(n) then try giveLinkText(vm, f: f, x: x, n: n)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'entry'
+end 'entryAtReadLink'
+
+function giveLinkText(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Halt
+	if not vm.machine.files.isLink(n) 'other'
+		try refusedHeld(vm, f: f, x: x, refusal: Refusal.wrongKind)
+		return
+	end 'other'
+	try succeed(vm, f: f, x: x)
+	giveText(vm, x: x, text: vm.machine.files.linkTarget(n))
+end 'giveLinkText'
+
+// entryAtIsWritableByThisUserAlone: the machine's processes are one user, who owns every node, so a POSIX machine asks the
+// mode alone, and a Windows one says yes as the runtime there does.
+function entryAtIsWritableByThisUserAlone(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let n = heldNode(vm, f: f, x: x, index: heldDirectoryArg)
+	try succeed(vm, f: f, x: x)
+	giveFlag(vm, x: x, b: vm.machine.files.windowsMachine() or (vm.machine.files.nodeAt(n).permissions and sharedWritePermissions) == 0)
+end 'entryAtIsWritableByThisUserAlone'
 
 function entryAtClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	_ = heldNode(vm, f: f, x: x, index: heldDirectoryArg)

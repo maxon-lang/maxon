@@ -1,6 +1,7 @@
 // Every call of a held directory on each kind of entry, and what it leaves at the name, natively and under the interpreter.
 // openDirectory, openFile and mode follow no link; the calls that make a name find a link there taken; deleteFile removes a
 // link and not what it names; moveNew never replaces; and a handle keeps its directory however the paths to it change.
+// identity and readLink are of the entry itself, and an identity is the same by name, by an open handle and after a move.
 // The interpreter does not follow a link of a Windows machine.
 // tier: stdlib/system/directory
 // with: library/held_answers
@@ -23,6 +24,10 @@
 //> a file put at a free name: alreadyExists, file another's
 //> a directory removed while held: createFile notFound, mode notFound
 //> createLink past a file: notFound, over a link to nothing: alreadyExists, to a name with a separator: notFound
+//> identity: f done, file file; d done, directory; lf done, link f; ld done, link d; dl done, link nowhere; m notFound, nothing
+//> readLink: f otherKind, file file; d otherKind, directory; lf holds f, link f; ld holds d, link d; dl holds nowhere, link nowhere; m notFound, nothing
+//> identity by an open file: true, by a new file: true, by a held directory: true, after a move: true, of a link and its file: false
+//> writable by this user alone: true
 
 typealias ByteMemory = __ManagedMemory with Byte
 
@@ -35,6 +40,8 @@ enum HeldCall
 	mode
 	deleteFile
 	deleteDirectory
+	identity
+	readLink
 end 'HeldCall'
 
 function readAndClose(consumes opened __ManagedFile) returns String
@@ -115,8 +122,50 @@ function answered(held __HeldDirectory, call HeldCall, name String) returns Stri
 		mode gives modeKindOf(held, name: name)
 		deleteFile gives deletedFile(held, name: name)
 		deleteDirectory gives deletedDirectory(held, name: name)
+		identity gives identified(held, name: name)
+		readLink gives linkRead(held, name: name)
 	end 'call'
 end 'answered'
+
+function identified(held __HeldDirectory, name String) returns String
+	_ = try held.identity(name) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "done"
+end 'identified'
+
+function linkRead(held __HeldDirectory, name String) returns String
+	let text = try held.readLink(name) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "holds {text}"
+end 'linkRead'
+
+function identityOf(held __HeldDirectory, name String) returns __FileIdentity
+	return try held.identity(name) otherwise panic("no identity of the name")
+end 'identityOf'
+
+function identities()
+	let base = plant()
+	let held = hold(base.clone())
+	var opened = try held.openFile("f") otherwise panic("cannot open f")
+	let openedIdentity = try opened.ownIdentity() otherwise panic("no identity of the open f")
+	try opened.close() otherwise panic("cannot close f")
+	var made = try held.createFile("new", executable: false) otherwise panic("cannot make a file")
+	let madeIdentity = try made.ownIdentity() otherwise panic("no identity of the new file")
+	try made.close() otherwise panic("cannot close the new file")
+	let inner = try held.openDirectory("d") otherwise panic("cannot open d")
+	let innerIdentity = try inner.ownIdentity() otherwise panic("no identity of the held d")
+	release(inner)
+	let before = identityOf(held, name: "d")
+	let answer = moved(held, name: "d", to: held, other: "m")
+	if answer != "done" then panic("moveNew of d answered {answer}")
+	print("identity by an open file: {openedIdentity == identityOf(held, name: "f")}, by a new file: {madeIdentity == identityOf(held, name: "new")}, by a held directory: {innerIdentity == before}, after a move: {identityOf(held, name: "m") == before}, of a link and its file: {identityOf(held, name: "lf") == openedIdentity}\n")
+	let alone = try held.isWritableByThisUserAlone() otherwise panic("cannot ask who may write")
+	print("writable by this user alone: {alone}\n")
+	release(held)
+	_ = Directory.removeTree(base)
+end 'identities'
 
 // onEvery writes a call's answer at each kind of entry and what the name holds afterwards, each in a tree of its own.
 function onEvery(call HeldCall)
@@ -222,5 +271,9 @@ function main() returns ExitCode
 	moves()
 	races()
 	links()
+	for call in [HeldCall.identity, HeldCall.readLink] 'reads'
+		onEvery(call)
+	end 'reads'
+	identities()
 	return 0
 end 'main'

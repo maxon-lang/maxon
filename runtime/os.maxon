@@ -720,6 +720,28 @@ end 'endWithCase'
 	function atClose(directory Count, errorAddress Count)
 		endWithCase(errorAddress, osError: closeFileHandle(directory, writes: false), errorCase: heldFailed)
 	end 'atClose'
+
+	// identityByteArray is a new byte array of the identity of a file that is at an address.
+	function identityByteArray(identity Count) returns Count
+		let bytes = bytesWithOwnBox()
+		copyBytes(identity, target: collectionExtend(bytes, count: fileIdentityBytes, elementBytes: byteBytes), count: fileIdentityBytes)
+		return bytes
+	end 'identityByteArray'
+
+	// identityOfOpen ends an entry that asks the identity of what an fd or a HANDLE has open, with errorCase where the system
+	// does not tell it.
+	function identityOfOpen(handle Count, errorCase Count, errorAddress Count) returns Count
+		let identity = __Raw.frameBuffer(fileIdentityBytes)
+		let osError = logFileIdentity(handle, identity: identity)
+		endWithCase(errorAddress, osError: osError, errorCase: errorCase)
+		if osError != 0 then return 0
+		return identityByteArray(identity)
+	end 'identityOfOpen'
+
+	// atOwnIdentity is the identity of a held directory itself (rt.at.ownIdentity).
+	function atOwnIdentity(directory Count, errorAddress Count) returns Count
+		return identityOfOpen(directory, errorCase: heldFailed, errorAddress: errorAddress)
+	end 'atOwnIdentity'
 #endif
 
 // noString is what an entry that returns a string gives when it failed: a literal, which nothing frees.
@@ -778,12 +800,15 @@ end 'pushEntryPath'
 	end 'dropListing'
 #endif
 
-// A file's identity is a word of its device (on Windows its volume's serial number) and a word of its inode (its file index).
+// A file's identity is a word of its device (on Windows its volume's serial number) and two words of its number there: its
+// inode and 0, or on Windows the low and the high half of its file id. Windows' FILE_ID_INFO has this layout.
 let identityDeviceOffset = 0 as Count
 
 let identityInodeOffset = 8 as Count
 
-let fileIdentityBytes = 16 as Count
+let identityInodeHighOffset = 16 as Count
+
+let fileIdentityBytes = 24 as Count
 
 function sameIdentity(first Count, second Count) returns bool
 	return bytesEqual(first, other: second, count: fileIdentityBytes)
@@ -1361,15 +1386,24 @@ let nanosPerFileTimeStep = 100 as Count
 		return file
 	end 'openLogFile'
 
-	// logFileIdentity writes the identity of the file of a HANDLE, its volume's serial number and its file index
-	// (GetFileInformationByHandle), as two words at identity, and gives the Win32 error, read before exitBlocking, or 0.
+	// FileIdInfo, of which GetFileInformationByHandleEx fills a FILE_ID_INFO: the volume's serial number and the file id.
+	let fileIdInfo = 18 as Count
+
+	// logFileIdentity writes the identity of the file of a HANDLE at identity, and gives the Win32 error, read before
+	// exitBlocking, or 0. It takes the file id of FileIdInfo, which is 128 bits on ReFS, and where the file system gives
+	// none, the file index of GetFileInformationByHandle.
 	function logFileIdentity(file Count, identity Count) returns Count
 		let info = allocUncounted(byHandleInformationBytes)
 		enterBlocking()
-		let win32 = handleInformation(file, information: info)
+		var win32 = win32ErrorUnless(__Raw.callImport4("GetFileInformationByHandleEx", arg1: file, arg2: fileIdInfo, arg3: identity, arg4: fileIdentityBytes))
+		let indexed = win32 != 0
+		if indexed then win32 = handleInformation(file, information: info)
 		exitBlocking()
-		__Raw.storeWord(identity, offset: identityDeviceOffset, value: __Raw.loadWord32(info, offset: byHandleVolumeSerialOffset))
-		__Raw.storeWord(identity, offset: identityInodeOffset, value: (((__Raw.loadWord32(info, offset: byHandleFileIndexHighOffset) as Word64) shl 32) as Count) or __Raw.loadWord32(info, offset: byHandleFileIndexLowOffset))
+		if indexed 'index'
+			__Raw.storeWord(identity, offset: identityDeviceOffset, value: __Raw.loadWord32(info, offset: byHandleVolumeSerialOffset))
+			__Raw.storeWord(identity, offset: identityInodeOffset, value: (((__Raw.loadWord32(info, offset: byHandleFileIndexHighOffset) as Word64) shl 32) as Count) or __Raw.loadWord32(info, offset: byHandleFileIndexLowOffset))
+			__Raw.storeWord(identity, offset: identityInodeHighOffset, value: 0)
+		end 'index'
 		freeUncounted(info)
 		return win32
 	end 'logFileIdentity'
@@ -1593,7 +1627,7 @@ let nanosPerFileTimeStep = 100 as Count
 
 	// fileIdentitiesUnique is whether the file system of an open file gives each of its files an identity of its own (logFileIdentity):
 	// NTFS on a disk of the machine. A share names its server's file system, so the device is asked for too. ReFS has 128-bit ids, of
-	// which the file index is a part.
+	// which logFileIdentity has only a part where the system gives no FileIdInfo.
 	function fileIdentitiesUnique(file Count) returns bool
 		let information = allocUncounted(volumeInformationBytes)
 		var unique = false
@@ -2261,9 +2295,8 @@ end 'osPathFrom'
 		return modeKindSocket if tag == ioReparseTagAfUnix else modeKindIrregular
 	end 'recordKind'
 
-	// osReadLink is the text a symbolic link or a mount point holds, its substitute name, as Go's os.Readlink reads it: a
-	// relative link's as it is, and an absolute one's without the object manager's prefix (linkText). A path that is no
-	// reparse point, or one of another tag, is notALink.
+	// osReadLink is the text a symbolic link or a mount point holds (linkTextOfHandle). A path that is no reparse point, or
+	// one of another tag, is notALink.
 	function osReadLink(path String, errorAddress Count) returns String
 		var win32 = 0 as Count
 		let handle = openWide(widePathOf(path), access: noAccess, disposition: openExisting, flags: fileFlagOpenReparsePoint or fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
@@ -2271,19 +2304,29 @@ end 'osPathFrom'
 			endWithError(errorAddress, osError: win32, table: linkFailures())
 			return noString()
 		end 'refused'
+		let text = linkTextOfHandle(handle, win32Address: __Raw.addressOf(win32))
+		_ = closeFileHandle(handle, writes: false)
+		if win32 == win32NotAReparsePoint 'notALink'
+			failWith(errorAddress, errorCase: linkNotALink)
+			return text
+		end 'notALink'
+		endWithError(errorAddress, osError: win32, table: linkFailures())
+		return text
+	end 'osReadLink'
+
+	// linkTextOfHandle is the text of the reparse point of an open handle, which it leaves open: a symbolic link's or a mount
+	// point's substitute name, as Go's os.Readlink reads it, a relative link's as it is and an absolute one's without the
+	// object manager's prefix (linkText). It stores at win32Address 0 with the text, and otherwise the Win32 error, which is
+	// win32NotAReparsePoint for what is no link, and gives no string.
+	function linkTextOfHandle(handle Count, win32Address Count) returns String
 		let buffer = allocUncounted(maximumReparseDataBytes)
 		var returned = 0 as Count
 		enterBlocking()
-		win32 = win32ErrorUnless(__Raw.callImport8("DeviceIoControl", arg1: handle, arg2: fsctlGetReparsePoint, arg3: 0, arg4: 0, arg5: buffer, arg6: maximumReparseDataBytes, arg7: __Raw.addressOf(returned), arg8: 0))
+		let win32 = win32ErrorUnless(__Raw.callImport8("DeviceIoControl", arg1: handle, arg2: fsctlGetReparsePoint, arg3: 0, arg4: 0, arg5: buffer, arg6: maximumReparseDataBytes, arg7: __Raw.addressOf(returned), arg8: 0))
 		exitBlocking()
-		_ = closeFileHandle(handle, writes: false)
+		__Raw.storeWord(win32Address, offset: 0, value: win32)
 		if win32 != 0 'unread'
 			freeUncounted(buffer)
-			if win32 == win32NotAReparsePoint 'notALink'
-				failWith(errorAddress, errorCase: linkNotALink)
-				return noString()
-			end 'notALink'
-			endWithError(errorAddress, osError: win32, table: linkFailures())
 			return noString()
 		end 'unread'
 		let tag = dword(__Raw.loadWord(buffer, offset: 0))
@@ -2296,16 +2339,15 @@ end 'osPathFrom'
 			names = __Raw.wrappingAdd(buffer, right: reparseMountPointPathOffset)
 		end 'mountPoint' else 'other'
 			freeUncounted(buffer)
-			failWith(errorAddress, errorCase: linkNotALink)
+			__Raw.storeWord(win32Address, offset: 0, value: win32NotAReparsePoint)
 			return noString()
 		end 'other'
 		let start = __Raw.wrappingAdd(names, right: __Raw.loadWord16(buffer, offset: reparseSubstituteOffsetOffset))
 		let units = __Raw.loadWord16(buffer, offset: reparseSubstituteLengthOffset) / wideUnitBytes
 		let text = linkText(start, units: units, relative: relative)
 		freeUncounted(buffer)
-		succeed(errorAddress)
 		return text
-	end 'osReadLink'
+	end 'linkTextOfHandle'
 
 	// linkText is the UTF-8 of a link's substitute name of units UTF-16 units at start, as osReadLink gives it: an absolute
 	// one starts with the object manager's prefix, which is dropped before a drive (`C:\x`), and which with a share's `UNC`

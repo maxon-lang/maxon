@@ -24,14 +24,14 @@ type Stage
 	var tree as DirectoryCursor
 	let old as directory.__HeldDirectory
 
-	// Make a private directory in `held`, whose path is `base`. A refusal leaves nothing.
-	static function begin(consumes held directory.__HeldDirectory, base filepath.FilePath, mutates steps S) uses S returns Stage throws ExtractError where S implements ExtractionSteps
+	// Make a private directory in `held`, whose path is `base`, for an extraction into `into`. A refusal leaves nothing.
+	static function begin(consumes held directory.__HeldDirectory, base filepath.FilePath, into filepath.FilePath, mutates steps S) uses S returns Stage throws ExtractError where S implements ExtractionSteps
 		var source = random.Random.create()
 		let name = "{StagePrefix}{hex.Hex.encode(source.bytes(StageNameBytes))}"
 		let path = base.join(name)
 		let made = try madePrivate(steps, within: held, name: name) otherwise (e) 'unmade'
 			try held.close() otherwise ignore
-			throw e.of(path)
+			throw e.of(path, into: into)
 		end 'unmade'
 		return Stage{path: path, name: name, into: DirectoryCursor.over(held), held: made.held, tree: DirectoryCursor.over(made.parts.tree), old: made.parts.old}
 	end 'begin'
@@ -96,14 +96,21 @@ union StageError implements Error
 	refused(cause __HeldDirectoryError)
 	partLeft(cause __HeldDirectoryError)
 
-	// What an extraction throws for it, where the private directory was to be at `path`.
-	function of(path filepath.FilePath) returns ExtractError
+	// What an extraction into `into` throws for it, where the private directory was to be at `path`.
+	function of(path filepath.FilePath, into filepath.FilePath) returns ExtractError
 		return match self 'e'
-			refused(cause) gives ExtractError.uncreated(path.clone(), failure: cause.failure())
-			partLeft(cause) gives ExtractError.uncleared(path.clone(), reason: ExtractError.uncreated(path.clone(), failure: cause.failure()).displayReason())
+			refused(cause) gives unmadeBecause(cause, path: path, into: into)
+			partLeft(cause) gives ExtractError.uncleared(path.clone(), reason: unmadeBecause(cause, path: path, into: into).displayReason())
 		end 'e'
 	end 'of'
 end 'StageError'
+
+// Of the calls that make a private directory only the tried move is refused as `unsupported`, where the file system has no
+// move to a free name alone.
+function unmadeBecause(cause __HeldDirectoryError, path filepath.FilePath, into filepath.FilePath) returns ExtractError
+	if cause == __HeldDirectoryError.unsupported then return ExtractError.unfitFileSystem(into.clone())
+	return ExtractError.uncreated(path.clone(), failure: cause.failure())
+end 'unmadeBecause'
 
 function madePrivate(mutates steps S, within directory.__HeldDirectory, name String) uses S returns PrivateDirectory throws StageError where S implements ExtractionSteps
 	try madeDirectory(steps, step: ExtractionStep.makePrivate, held: within, name: name) otherwise (e) 'unmade'

@@ -8302,7 +8302,7 @@ end 'ExistingFiles'
 | `ExistingFiles` case | A file or a link at the name of an entry |
 |----------------------|------------------------------------------|
 | `refuse` | It stops the extraction, `ExtractError.inTheWay`, before anything has changed |
-| `replace` | The archive's takes its place, as a new file: the old one's mode and owner are not carried over, and another name of it keeps the old content |
+| `replace` | The archive's takes its place, as a new file: the old one's mode and owner are not carried over, and another name of it keeps the old content. A program that runs from the old file runs on. Windows lets no such file be removed, so there it stops the extraction, `ExtractError.uncreated` with `busy`, before anything has changed |
 | `keep` | It stays, and the archive's is left out |
 
 A link is replaced or kept itself, and what it leads to is never touched. Three things hold for every case:
@@ -8339,6 +8339,7 @@ union ExtractError implements Error
 	linkLeaves(path ArchivePath, target String)
 	targetMissing(path ArchivePath, target ArchivePath)
 	uncreated(path FilePath, failure FileFailure)
+	unfitFileSystem(path FilePath)
 	tooLarge
 	tooManyEntries
 	unrestored(stage FilePath, reason String)
@@ -8356,11 +8357,12 @@ end 'ExtractError'
 | `behindLink(path, link)` | The entry `path` is at the name of the archive's symbolic link `link`, or below it, so that it would be written through the link | Refuse the archive: no sound one has such an entry |
 | `linkLeaves(path, target)` | The target of the symbolic link `path` may lead out of the directory: it is absolute, begins with a drive, has a `..` behind a name or more of them than the link is deep, or is empty. On Windows it is also one with a `\` or with a name that Windows would read as something else | Refuse the archive, or make it with a link that stays inside |
 | `targetMissing(path, target)` | The hard link `path` names `target`, which is no file and no symbolic link that the archive has before it. A file of that name in the directory is not taken for it | Make the archive with the file in it, before its hard link |
-| `uncreated(path, failure)` | The system refused to make, to look at or to move what is at `path`. `failed` is a full disk among others, a system that lets the process make no symbolic link, and a directory that is on another file system than the one it lies in, or on one that cannot move a file without replacing another | As `failure` says: `busy` is a file that another program holds. A directory on another file system can be extracted into itself |
+| `uncreated(path, failure)` | The system refused to make, to look at or to move what is at `path`. `failed` is a full disk among others, a system that lets the process make no symbolic link, and a directory that is on another file system than the one it lies in | As `failure` says: `busy` is a file that another program holds and, under `replace` on Windows, one that a program or a library is loaded from: end that program. A directory on another file system can be extracted into itself |
+| `unfitFileSystem(path)` | The file system of `path`, the directory that was to be extracted into, cannot move a file without replacing another, as NFS cannot by its documentation. An extraction moves every file into place so, which is why what another program puts at a name meanwhile is never written over. It is found before the archive is read | Extract into a directory of another file system, and copy from there |
 | `tooLarge` | The archive unpacks to more bytes than `ArchiveLimits.bytes` | Refuse it, or allow more |
 | `tooManyEntries` | The archive has more entries than `ArchiveLimits.entries` | Refuse it, or allow more |
 | `unrestored(stage, reason)` | Moving the files into place failed, and so did putting back what had been moved. `reason` says both, for a message | Move the old files that are not at their names back from the directory `stage`, which no later extraction uses or removes |
-| `leftover(stage)` | Everything is extracted, but the directory `stage`, with the files that were replaced, could not be removed. On Windows a program that runs from a replaced file is a cause | Delete `stage` once the program has ended |
+| `leftover(stage)` | Everything is extracted, but the directory `stage`, with the files that were replaced, could not be removed. On Windows a program that runs from a replaced file is a cause: one that started while the extraction ran, or one whose file is read-only | Delete `stage` once the program has ended |
 | `uncleared(stage, reason)` | The extraction failed, for `reason`, and the directory is as it was but for the directory `stage`, which holds what was unpacked and could not be removed | As for the failure that `reason` tells, and delete `stage` |
 
 | Member | Returns | Description |

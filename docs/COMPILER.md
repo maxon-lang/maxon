@@ -7213,9 +7213,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   directory whose names the machine does not all hold. A Windows machine does not follow links, since Windows follows a
   directory link and a file link by rules of their own, and its links are of those two kinds, decided as each is made:
   `File.delete` refuses a directory link and `Directory.delete` removes one. `createLink` there stores `\` for each `/` of a
-  target, and stops the run at a drive-relative or prefixed target and at a link on the way to what a target names. There
-  `exchange` is `unsupported`, and `moveNew` of a directory below which the process holds a file or a directory open, as
-  `File.rename` of one, is `accessDenied`.
+  target, and stops the run at a drive-relative or prefixed target and at a link on the way to what a target names. No program
+  is loaded from a file of the machine and its handles share every access, so `requireReplaceable` refuses only what a move
+  would. A node's identity is its row, which is never reused, and `isWritableByThisUserAlone` asks a POSIX machine's mode
+  alone, since its processes are one user who owns every node. There `exchange` is `unsupported`, and `moveNew` of a directory
+  below which the process holds a file or a directory open, as `File.rename` of one, is `accessDenied`.
   What it holds open is one table of descriptors (`maxon-bin/interp/descriptors.maxon`), shared by its files, its held
   directories and its loopback sockets: a word is a row from 1 that is never given again, `descriptorOf(vm, word, kind)` is the one check of every word an entry is
   handed, and a word of the other kind or of a closed socket is an interpreter panic. Its environment is the run's own table
@@ -9669,7 +9671,7 @@ park's subject.
 
 **A wait for a file's lock** that the program itself holds is a park and no call into the system (`runtime/filelocks.maxon`, Go's
 `filelock_fcntl.go`): `checkDead` counts a thread in a blocking call as running, so a wait made there would never be reported. A file
-opened to be locked has a record with the identity of its file (device and inode, or volume serial and file index), so that two
+opened to be locked has a record with the identity of its file (device and inode, or volume serial and file id), so that two
 paths and a link to one file are one lock, and the path as written. The table of file locks, made by the first lock
 (`schedFileLocksOffset`), is as the semaphores' (`runtime/sema.maxon`): roots found by the identity, each a runtime lock and a list of the
 files that something asks for or holds, and a file has the counts of its holds, tries and waits by kind, and its queue. A root's lock is
@@ -9679,7 +9681,7 @@ held over no system call, allocation, park or wake.
 fails, or that is to park without one (below), asks the file system next (`fileIdentitiesUnique`): only where each file is known to have an identity of its own can the table say
 whose lock the wait is for. That is ext2, ext3, ext4, xfs, btrfs, tmpfs and f2fs on Linux (`fstatfs`), a local APFS or HFS+ volume
 on macOS (`fstatfs`) and a local NTFS volume on Windows (`NtQueryVolumeInformationFile`). On any other, and for a file whose identity cannot be
-read or whose inode or index is 0, the wait is a blocking call into the system, and no deadlock with it is reported. overlayfs is not of the list:
+read or whose inode or id is 0, the wait is a blocking call into the system, and no deadlock with it is reported. overlayfs is not of the list:
 over two btrfs subvolumes, or a lower layer without unique inodes, it gives two files one identity, and `fstatfs` shows no layer. Two cloned
 NTFS volumes, a driver that calls its file system NTFS while its file indexes are not unique, and a tmpfs with 32-bit inode numbers once they have
 wrapped break the rule unseen (`docs/STDLIB_REFERENCE.md`, `FileLock`). On a file
@@ -10039,8 +10041,9 @@ makes once for the process (the table of the sinks, by `keptOnce`; the system's 
 with the claim's mutex), which the scheduler's record holds
 elsewhere, are in a record of their own (`makeOnceRecord`, `runtime/wasi.maxon`), the holder of a sink's lock is that one thread, and
 `logStream` joins no stream. `logOpenFile` is `Logger.file`'s sink: the file opened to append, made where it is not there, shared by
-the file's identity (device and inode by `fstat` on Linux and macOS, volume serial and file index by `GetFileInformationByHandle` on
-Windows, as Go's `os.SameFile` reads them), so two paths of one file are one sink, one descriptor and one lock; it is never ended,
+the file's identity (device and inode by `fstat` on Linux and macOS; on Windows volume serial and file id by
+`GetFileInformationByHandleEx`'s `FileIdInfo`, or where the file system gives none the file index by `GetFileInformationByHandle`,
+as Go's `os.SameFile` reads it), so two paths of one file are one sink, one descriptor and one lock; it is never ended,
 and the system closes it at exit. `logOpenRootFile` opens a sink of its own, which `logEnd` ends and closes. A log file is opened
 as Go's `O_APPEND|O_CREATE` opens it, sharing reading, writing and deleting on Windows as every open of a file does, and stays
 off the Linux writers' list: that list guards the run of a file the process wrote and closed while a cloned child still held it,

@@ -14,6 +14,8 @@
 		mode
 		deleteFile
 		deleteDirectory
+		identity
+		readLink
 	end 'HeldCall'
 
 	// Every name that plant makes or that a call of these may make, each under the planted directory.
@@ -198,8 +200,24 @@
 			mode gives modeKindOf(held, name: name)
 			deleteFile gives deletedFile(held, name: name)
 			deleteDirectory gives deletedDirectory(held, name: name)
+			identity gives identified(held, name: name)
+			readLink gives linkRead(held, name: name)
 		end 'call'
 	end 'answered'
+
+	function identified(held __HeldDirectory, name String) returns String
+		_ = try held.identity(name) otherwise (e) 'refused'
+			return e.name.clone()
+		end 'refused'
+		return "done"
+	end 'identified'
+
+	function linkRead(held __HeldDirectory, name String) returns String
+		_ = try held.readLink(name) otherwise (e) 'refused'
+			return e.name.clone()
+		end 'refused'
+		return "done"
+	end 'linkRead'
 
 	function openedDirectory(held __HeldDirectory, name String) returns String
 		let inner = try held.openDirectory(name) otherwise (e) 'refused'
@@ -266,7 +284,9 @@
 		return match call 'call'
 			openDirectory or
 			openFile or
-			mode gives core.Option.none
+			mode or
+			identity or
+			readLink gives core.Option.none
 			createFile gives core.Option.some("file made")
 			createDirectory gives core.Option.some("directory")
 			createLink gives core.Option.some("link there")
@@ -329,6 +349,8 @@
 		judgeAll(HeldCall.mode, file: "regular", directory: "directory", linkToFile: "symbolicLink", linkToDirectory: "symbolicLink", dangling: "symbolicLink", missing: "notFound")
 		judgeAll(HeldCall.deleteFile, file: "done", directory: "otherKind", linkToFile: "done", linkToDirectory: "done", dangling: "done", missing: "notFound")
 		judgeAll(HeldCall.deleteDirectory, file: "otherKind", directory: "notEmpty", linkToFile: "otherKind", linkToDirectory: "otherKind", dangling: "otherKind", missing: "notFound")
+		judgeAll(HeldCall.identity, file: "done", directory: "done", linkToFile: "done", linkToDirectory: "done", dangling: "done", missing: "notFound")
+		judgeAll(HeldCall.readLink, file: "otherKind", directory: "otherKind", linkToFile: "done", linkToDirectory: "done", dangling: "done", missing: "notFound")
 		#if not os(Windows)
 			judge(HeldCall.openFile, name: "p", expected: "otherKind")
 			judge(HeldCall.mode, name: "p", expected: "namedPipe")
@@ -347,7 +369,7 @@
 		let before = everything(base)
 		let planted = entryCount(base)
 		let held = hold(base.clone())
-		let calls = [HeldCall.openDirectory, HeldCall.openFile, HeldCall.createFile, HeldCall.createDirectory, HeldCall.createLink, HeldCall.mode, HeldCall.deleteFile, HeldCall.deleteDirectory]
+		let calls = [HeldCall.openDirectory, HeldCall.openFile, HeldCall.createFile, HeldCall.createDirectory, HeldCall.createLink, HeldCall.mode, HeldCall.deleteFile, HeldCall.deleteDirectory, HeldCall.identity, HeldCall.readLink]
 		var names = ["", ".", "..", "d/inner", "d/", "/", "f\0"]
 		#if os(Windows)
 			// The native calls would make each of these, and no other program could open some of them.
@@ -637,6 +659,8 @@
 			judgeJunction(HeldCall.createLink, expected: "alreadyExists")
 			judgeJunction(HeldCall.mode, expected: "irregular")
 			judgeJunction(HeldCall.deleteDirectory, expected: "otherKind")
+			judgeJunction(HeldCall.identity, expected: "done")
+			judgeJunction(HeldCall.readLink, expected: "done")
 			judgeJunction(HeldCall.deleteFile, expected: "done")
 			let base = plantJunction()
 			requireOpening(base, name: "j", expected: "done")
@@ -671,25 +695,132 @@
 			_ = Directory.removeTree(base)
 		end 'deleteFile removes a read-only file'
 
-		test 'deleteFile of an executable that a process runs is busy'
-			let base = plantPlain()
+		// runningCopy runs a copy of the shell made at path, which waits for a line of its input that none writes.
+		function runningCopy(path filepath.FilePath) returns subprocess.StreamingSubprocess
 			let spelled = try Process.environmentVariable("ComSpec") otherwise panic("ComSpec is not set")
 			let shell = try filepath.FilePath.from(spelled) otherwise panic("ComSpec is no path")
-			let copy = base.join("running.exe")
 			let image = try File.readBinary(shell) otherwise panic("cannot read the shell")
-			try File.writeBinary(copy, content: image) otherwise panic("cannot copy the shell")
-			// The shell waits for a line of its input, which none writes.
-			var child = try subprocess.StreamingSubprocess.spawn(subprocess.Executable.path(copy.clone()), arguments: StringArray.create(0)) otherwise panic("the copy of the shell does not start")
+			try File.writeBinary(path, content: image) otherwise panic("cannot copy the shell")
+			return try subprocess.StreamingSubprocess.spawn(subprocess.Executable.path(path.clone()), arguments: StringArray.create(0)) otherwise panic("the copy of the shell does not start")
+		end 'runningCopy'
+
+		function endChild(consumes child subprocess.StreamingSubprocess)
+			var ending = child
+			try ending.kill() otherwise panic("the child cannot be killed")
+			_ = try ending.wait(WaitDeadline.within(toolDeadlineMs)) otherwise panic("the child did not end")
+			ending.release()
+		end 'endChild'
+
+		test 'deleteFile of an executable that a process runs is busy'
+			let base = plantPlain()
+			let copy = base.join("running.exe")
+			let child = runningCopy(copy)
 			let held = hold(base.clone())
 			let answer = answered(held, call: HeldCall.deleteFile, name: "running.exe")
 			release(held)
-			try child.kill() otherwise panic("the shell cannot be killed")
-			_ = try child.wait(WaitDeadline.within(toolDeadlineMs)) otherwise panic("the shell did not end")
-			child.release()
+			endChild(child)
 			if answer != "busy" then panic("deleteFile of a running executable answered {answer}")
 			if not File.exists(copy) then panic("the running executable is gone")
 			_ = Directory.removeTree(base, waitForBusy: Directory.afterRunWait)
 		end 'deleteFile of an executable that a process runs is busy'
+
+		// requireReplaceableAnswer holds what requireReplaceable says of a name to an answer.
+		function requireReplaceableAnswer(held __HeldDirectory, name String, expected String)
+			var answer = "done"
+			try held.requireReplaceable(name) otherwise (e) 'refused'
+				answer = e.name.clone()
+			end 'refused'
+			if answer != expected then panic("requireReplaceable of '{name}' answered {answer} where {expected} was expected")
+		end 'requireReplaceableAnswer'
+
+		test 'requireReplaceable of an executable that a process runs is busy, and of a link to it is done'
+			let base = plantPlain()
+			let copy = base.join("running.exe")
+			let child = runningCopy(copy)
+			let linked = linksMade()
+			if linked then link(base.join("to-running"), target: "running.exe")
+			let held = hold(base.clone())
+			requireReplaceableAnswer(held, name: "running.exe", expected: "busy")
+			if linked then requireReplaceableAnswer(held, name: "to-running", expected: "done")
+			release(held)
+			endChild(child)
+			if not File.exists(copy) then panic("the running executable is gone")
+			_ = Directory.removeTree(base, waitForBusy: Directory.afterRunWait)
+		end 'requireReplaceable of an executable that a process runs is busy, and of a link to it is done'
+
+		// holder has PowerShell hold the file at path open to read, sharing what `share`, a FileShare, names, until it is
+		// ended. It gives the child once the file is open.
+		function holder(path filepath.FilePath, share String) returns subprocess.StreamingSubprocess
+			let quoted = path.path.replace("'", with: "''")
+			let script = "$f = [System.IO.File]::Open('{quoted}', 'Open', 'Read', '{share}'); [Console]::Out.WriteLine('held'); [Console]::In.ReadLine()"
+			var child = try subprocess.StreamingSubprocess.spawn(subprocess.Executable.name("powershell.exe"), arguments: ["-NoProfile", "-NonInteractive", "-Command", script]) otherwise panic("PowerShell does not start")
+			var output = try child.takeStdout() otherwise panic("PowerShell's output cannot be read")
+			let said = try output.readLine() otherwise panic("PowerShell's output cannot be read")
+			let word = match said 'said'
+				line(text) gives text.clone()
+				ended gives "nothing"
+			end 'said'
+			if word != "held" then panic("PowerShell did not open {path.path} sharing {share}: it said '{word}'")
+			return child
+		end 'holder'
+
+		// requireHeld is requireReplaceableAnswer of the file f of a planted directory while another program holds it.
+		function requireHeld(base filepath.FilePath, share String, expected String)
+			let child = holder(base.join("f"), share: share)
+			let held = hold(base.clone())
+			requireReplaceableAnswer(held, name: "f", expected: expected)
+			release(held)
+			endChild(child)
+		end 'requireHeld'
+
+		test 'requireReplaceable of a file that another program holds is busy unless it shares the deleting and the writing'
+			let base = plantPlain()
+			requireHeld(base, share: "None", expected: "busy")
+			requireHeld(base, share: "ReadWrite", expected: "busy")
+			requireHeld(base, share: "Read, Delete", expected: "busy")
+			requireHeld(base, share: "ReadWrite, Delete", expected: "done")
+			if textAt(base.join("f")) != "file" then panic("the file was changed")
+			_ = Directory.removeTree(base, waitForBusy: Directory.afterRunWait)
+		end 'requireReplaceable of a file that another program holds is busy unless it shares the deleting and the writing'
+
+		test 'requireReplaceable of a read-only file is done, and busy where it is held without sharing the deleting'
+			let base = plantPlain()
+			let kept = base.join("f")
+			tool("attrib", arguments: ["+R", kept.path.clone()])
+			let held = hold(base.clone())
+			requireReplaceableAnswer(held, name: "f", expected: "done")
+			release(held)
+			requireHeld(base, share: "ReadWrite", expected: "busy")
+			let info = try File.info(kept) otherwise panic("no info of the file")
+			if not info.isReadOnly or textAt(kept) != "file" then panic("the file was changed")
+			_ = Directory.removeTree(base, waitForBusy: Directory.afterRunWait)
+		end 'requireReplaceable of a read-only file is done, and busy where it is held without sharing the deleting'
+
+		test 'requireReplaceable of a link, a junction or a directory is done, and of a name that is not there notFound'
+			let base = plantJunction()
+			let linked = linksMade()
+			if linked 'links'
+				link(base.join("lf"), target: "f")
+				link(base.join("ld"), target: "d")
+				link(base.join("dl"), target: "nowhere")
+			end 'links'
+			let before = everything(base)
+			let held = hold(base.clone())
+			for name in ["f", "j", "d", "e"] 'planted'
+				requireReplaceableAnswer(held, name: name, expected: "done")
+			end 'planted'
+			if linked 'linkedNames'
+				for name in ["lf", "ld", "dl"] 'links'
+					requireReplaceableAnswer(held, name: name, expected: "done")
+				end 'links'
+			end 'linkedNames'
+			requireReplaceableAnswer(held, name: "m", expected: "notFound")
+			requireReplaceableAnswer(held, name: "d\\inner", expected: "invalidName")
+			release(held)
+			requireAll(everything(base), expected: before, what: "requireReplaceable")
+			if described(base, name: "j") != "junction" then panic("the junction was changed")
+			_ = Directory.removeTree(base)
+		end 'requireReplaceable of a link, a junction or a directory is done, and of a name that is not there notFound'
 
 		// createLinkIn makes a link of name under base, through a held directory of base.
 		function createLinkIn(base filepath.FilePath, name String, target String)
@@ -817,6 +948,173 @@
 			requireAll(everything(base), expected: before, what: "exchange")
 			_ = Directory.removeTree(base)
 		end 'exchange is unsupported and moves nothing'
+	#endif
+
+	function identityIn(held __HeldDirectory, name String) returns file.__FileIdentity
+		return try held.identity(name) otherwise (e) 'refused'
+			panic("identity of {name}: {e.name}")
+		end 'refused'
+	end 'identityIn'
+
+	function identityOfDirectory(held __HeldDirectory) returns file.__FileIdentity
+		return try held.ownIdentity() otherwise (e) 'refused'
+			panic("ownIdentity of a held directory: {e.name}")
+		end 'refused'
+	end 'identityOfDirectory'
+
+	// identityOfOpen is the identity of an open file, which it closes.
+	function identityOfOpen(consumes opened file.__ManagedFile) returns file.__FileIdentity
+		var open = opened
+		let identity = try open.ownIdentity() otherwise panic("no identity of an open file")
+		try open.close() otherwise panic("cannot close")
+		return identity
+	end 'identityOfOpen'
+
+	function requireSame(found file.__FileIdentity, expected file.__FileIdentity, what String)
+		if found != expected then panic("{what} is another identity")
+	end 'requireSame'
+
+	test 'each entry has an identity of its own, a link s not that of what it names'
+		let base = plantWhereLinked()
+		let held = hold(base.clone())
+		var names = ["f", "d", "e"]
+		if linksMade() 'linked'
+			for name in ["lf", "ld", "dl"] 'links'
+				names.push(name.clone())
+			end 'links'
+		end 'linked'
+		for (at, first) in names.enumerated() 'firsts'
+			let identity = identityIn(held, name: first)
+			requireSame(identityIn(held, name: first), expected: identity, what: "{first} asked again")
+			for (other, second) in names.enumerated() 'seconds'
+				if other != at and identityIn(held, name: second) == identity then panic("{first} and {second} have one identity")
+			end 'seconds'
+			if identityOfDirectory(held) == identity then panic("{first} has the identity of the directory that holds it")
+		end 'firsts'
+		release(held)
+		_ = Directory.removeTree(base)
+	end 'each entry has an identity of its own, a link s not that of what it names'
+
+	test 'what a handle has open has the identity of its entry, however it was made'
+		let base = plantPlain()
+		let held = hold(base.clone())
+		let opened = try held.openFile("f") otherwise panic("cannot open f")
+		requireSame(identityOfOpen(opened), expected: identityIn(held, name: "f"), what: "f, open to read")
+		var made = try held.createFile("made", executable: false) otherwise panic("cannot make a file")
+		let madeIdentity = try made.ownIdentity() otherwise panic("no identity of the new file")
+		try made.close() otherwise panic("cannot close")
+		requireSame(identityIn(held, name: "made"), expected: madeIdentity, what: "a file that createFile made")
+		let inner = try held.openDirectory("d") otherwise panic("cannot open d")
+		requireSame(identityOfDirectory(inner), expected: identityIn(held, name: "d"), what: "d, held")
+		release(inner)
+		let again = hold(base.join("d"))
+		requireSame(identityOfDirectory(again), expected: identityIn(held, name: "d"), what: "d, held by its path")
+		release(again)
+		release(held)
+		_ = Directory.removeTree(base)
+	end 'what a handle has open has the identity of its entry, however it was made'
+
+	test 'a move keeps the identity of a file, a directory and a link'
+		let base = plantWhereLinked()
+		let held = hold(base.clone())
+		var names = ["f", "d"]
+		if linksMade() then names.push("lf")
+		for name in names 'names'
+			let before = identityIn(held, name: name)
+			let answer = moved(held, name: name, to: held, other: "m")
+			if answer != "done" then panic("moveNew of {name} answered {answer}")
+			requireSame(identityIn(held, name: "m"), expected: before, what: "{name}, moved")
+			let back = moved(held, name: "m", to: held, other: name)
+			if back != "done" then panic("moveNew of {name} back answered {back}")
+		end 'names'
+		var opened = try held.openFile("f") otherwise panic("cannot open f")
+		let before = try opened.ownIdentity() otherwise panic("no identity of f")
+		let away = moved(held, name: "f", to: held, other: "m")
+		if away != "done" then panic("moveNew of the open f answered {away}")
+		requireSame(identityOfOpen(opened), expected: before, what: "an open file that has moved")
+		release(held)
+		_ = Directory.removeTree(base)
+	end 'a move keeps the identity of a file, a directory and a link'
+
+	#if os(Linux) or os(macOS)
+		test 'an exchange keeps each identity with its entry'
+			let base = plant()
+			let held = hold(base.clone())
+			let fileIdentity = identityIn(held, name: "f")
+			let directoryIdentity = identityIn(held, name: "d")
+			let answer = exchanged(held, name: "f", with: held, other: "d")
+			if answer != "done" then panic("exchange answered {answer}")
+			requireSame(identityIn(held, name: "d"), expected: fileIdentity, what: "the file, exchanged")
+			requireSame(identityIn(held, name: "f"), expected: directoryIdentity, what: "the directory, exchanged")
+			release(held)
+			_ = Directory.removeTree(base)
+		end 'an exchange keeps each identity with its entry'
+	#endif
+
+	function requireLinkText(held __HeldDirectory, name String, expected String)
+		let text = try held.readLink(name) otherwise (e) 'refused'
+			panic("readLink of {name}: {e.name}")
+		end 'refused'
+		if text != expected then panic("{name} holds '{text}' where '{expected}' was expected")
+	end 'requireLinkText'
+
+	test 'readLink gives the text of a link of the held directory, as File.readLink gives a path s'
+		if not linksMade() then return
+		let base = plant()
+		link(base.join("deep"), target: "d/inner")
+		let held = hold(base.clone())
+		requireLinkText(held, name: "lf", expected: "f")
+		requireLinkText(held, name: "ld", expected: "d")
+		requireLinkText(held, name: "dl", expected: "nowhere")
+		requireLinkText(held, name: "deep", expected: targetOf(base.join("deep")))
+		release(held)
+		_ = Directory.removeTree(base)
+	end 'readLink gives the text of a link of the held directory, as File.readLink gives a path s'
+
+	function requireWritableAlone(held __HeldDirectory, expected bool, what String)
+		let alone = try held.isWritableByThisUserAlone() otherwise (e) 'refused'
+			panic("isWritableByThisUserAlone of {what}: {e.name}")
+		end 'refused'
+		if alone != expected then panic("isWritableByThisUserAlone of {what} answered {alone}")
+	end 'requireWritableAlone'
+
+	#if os(Linux) or os(macOS)
+		function runsAsRoot() returns bool
+			let made = try subprocess.MxSubprocess.run(subprocess.Executable.name("id"), arguments: ["-u"], deadline: toolDeadlineMs) otherwise panic("cannot run id")
+			if not made.succeeded() then panic("id failed: {made.stderr}")
+			return made.stdout == "0\n"
+		end 'runsAsRoot'
+
+		test 'a directory is writable by this user alone where the user owns it and no group or other write bit is set, asked of the handle'
+			let base = plantPlain()
+			let path = base.join("d")
+			tool("chmod", arguments: ["700", path.path.clone()])
+			let held = hold(path.clone())
+			requireWritableAlone(held, expected: true, what: "a directory of mode 700")
+			for (mode, alone) in [("755", true), ("770", false), ("702", false), ("1777", false), ("750", true)] 'modes'
+				tool("chmod", arguments: [mode.clone(), path.path.clone()])
+				requireWritableAlone(held, expected: alone, what: "a directory of mode {mode}")
+			end 'modes'
+			// Only root gives a file away, and only another user finds a directory of root's.
+			var others = filepath.FilePath.spelledAs("/usr")
+			if runsAsRoot() 'root'
+				tool("chown", arguments: ["65534", path.path.clone()])
+				others = path.clone()
+			end 'root'
+			let another = hold(others.clone())
+			requireWritableAlone(another, expected: false, what: "a directory of another user")
+			release(another)
+			release(held)
+			_ = Directory.removeTree(base)
+		end 'a directory is writable by this user alone where the user owns it and no group or other write bit is set, asked of the handle'
+	#else
+		test 'every directory is writable by this user alone, by the access rules it takes from its parent'
+			let base = plantPlain()
+			let held = hold(base.clone())
+			requireWritableAlone(held, expected: true, what: "a directory")
+			release(held)
+			_ = Directory.removeTree(base)
+		end 'every directory is writable by this user alone, by the access rules it takes from its parent'
 	#endif
 
 	function requireFailure(cause __HeldDirectoryError, why file.FileFailure)

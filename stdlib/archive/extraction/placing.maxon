@@ -107,8 +107,30 @@ function isThereAtLook(held directory.__HeldDirectory, mutates steps S, entry En
 	try steps.before(ExtractionStep.look, name: entry.name) otherwise (e) 'refused'
 		throw NameRefusal.refused(e)
 	end 'refused'
-	return try isThere(held, name: entry.name, isDirectory: entry.isDirectory(), existing: existing)
+	let isFound = try isThere(held, name: entry.name, isDirectory: entry.isDirectory(), existing: existing)
+	#if os(Windows)
+		if isFound and not entry.isDirectory() and existing == ExistingFiles.replace then try requireReplaceableThere(held, steps: steps, name: entry.name)
+	#endif
+	return isFound
 end 'isThereAtLook'
+
+#if os(Windows)
+	// Refuse a file that could be moved aside and then not removed, as one that a program runs from: the move into place would
+	// meet it only as the private directory is removed. A file that another program holds for a moment is asked again, as the
+	// move asks, and one that has gone is left to the move.
+	function requireReplaceableThere(held directory.__HeldDirectory, mutates steps S, name String) uses S throws NameRefusal where S implements ExtractionSteps
+		var wait = directory.BusyWait.momentary()
+		while true 'asking'
+			try held.requireReplaceable(name) otherwise (e) 'refused'
+				if e == __HeldDirectoryError.notFound then return
+				if not passes(e, isDirectory: false) or not wait.paused(steps.pauser()) then throw NameRefusal.refused(e)
+				continue 'asking'
+			end 'refused'
+			return
+		end 'asking'
+		panic("requireReplaceableThere: the loop returns")
+	end 'requireReplaceableThere'
+#endif
 
 // The third step, and what undoes it.
 type Placer

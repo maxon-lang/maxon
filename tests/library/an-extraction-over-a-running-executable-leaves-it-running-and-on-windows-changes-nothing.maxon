@@ -1,11 +1,13 @@
-// An extraction that replaces the executable of a running process puts the new file in place, and the process runs on. Windows
-// lets the old one be moved and not deleted, so there the extraction ends as `leftover`, whose directory holds the old one.
+// An extraction over the executable of a running process leaves the process running. Linux and macOS put the new file in
+// place. Windows lets a running executable be moved and not deleted, so there the extraction is refused as busy before
+// anything changes: the old file stays whole, and no private directory is left.
 // with: tar_blocks
 // with: library/extractions
 // native-only: executable
 // unsupported-targets: wasm32-wasi
-//> the new file: new
-//> everything else: true
+//> the answer is this system's: true
+//> the file is the one it answers for: true
+//> nothing else changed: true
 //> the process ran on: true
 
 let WaitVerb = "wait"
@@ -16,6 +18,15 @@ function isWindows() returns bool
 	return FilePath.separator() == "\\"
 end 'isWindows'
 
+function namesIn(directory FilePath) returns String
+	var names = StringArray.create(0)
+	for entry in try Directory.list(directory) otherwise panic("cannot list {directory.path}") 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	return names.joined(" ")
+end 'namesIn'
+
 function replacedWhileRunning(place FilePath)
 	let into = place.join("into")
 	let running = into.join("running.exe")
@@ -25,8 +36,10 @@ function replacedWhileRunning(place FilePath)
 	var child = try StreamingSubprocess.spawn(Executable.path(running.clone()), arguments: [WaitVerb]) otherwise panic("the copy does not start")
 	var reader = TarOfBytes.over(BytesSource.over(tarArchive([tarBlocks("running.exe", flag: "0", content: b"new", link: "")])))
 	let answer = extractionOf(reader, into: into, limits: ArchiveLimits.create(1000), existing: ExistingFiles.replace)
-	print("the new file: {textOf(running)}\n")
-	print("everything else: {answer == ("leftover" if isWindows() else "done") and textOf(into.join("stays")) == "stays"}\n")
+	print("the answer is this system's: {answer == ("uncreated running.exe busy" if isWindows() else "done")}\n")
+	let left = try File.readBinary(running) otherwise panic("cannot read the file at the name")
+	print("the file is the one it answers for: {left == (image if isWindows() else b"new")}\n")
+	print("nothing else changed: {namesIn(into) == "inside running.exe stays" and textOf(into.join("stays")) == "stays"}\n")
 	let ended = try child.hasEnded() otherwise panic("the copy cannot be asked")
 	print("the process ran on: {not ended}\n")
 	try child.kill() otherwise panic("the copy cannot be killed")

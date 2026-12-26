@@ -258,6 +258,7 @@
 			linkLeaves(path, target) gives "linkLeaves {path.text} {target}"
 			targetMissing(path, target) gives "targetMissing {path.text} {target.text}"
 			uncreated(path, failure) gives "uncreated {path.path} {failure.name}"
+			unfitFileSystem(path) gives "unfitFileSystem {path.path}"
 			tooLarge gives "tooLarge"
 			tooManyEntries gives "tooManyEntries"
 			unrestored(_, reason) gives "unrestored {reason}"
@@ -513,18 +514,22 @@
 		end 'readContent'
 	end 'EndlessArchive'
 
+	// Extract an archive that goes on without an end into the filled place `base`, hold the answer, how often the reader was
+	// called and that the place is as it was, and remove the place.
+	function requireEndlessRefused(base filepath.FilePath, isOneFile bool, consumes steps ScriptedSteps, limits ArchiveLimits, existing ExistingFiles, expected String, calls Count)
+		var reader = EndlessArchive.of(isOneFile)
+		var scripts = steps
+		let answer = answered(reader, steps: scripts, into: base.join("into"), limits: limits, existing: existing)
+		requireText(answer, expected: expected, what: "the answer")
+		if reader.given != calls then panic("{reader.given} calls of the reader where {calls} were expected")
+		requireText(picture(base), expected: FilledPicture, what: "the place")
+		remove(base)
+	end 'requireEndlessRefused'
+
 	test 'an archive that goes on without an end stops at the first byte or entry past the limit'
 		for isOneFile in [true, false] 'kinds'
-			let base = filled()
-			var reader = EndlessArchive.of(isOneFile)
-			var steps = ScriptedSteps.plain()
-			let answer = answered(reader, steps: steps, into: base.join("into"), limits: ArchiveLimits.create(100_000), existing: ExistingFiles.replace)
-			requireText(answer, expected: "tooLarge" if isOneFile else "tooManyEntries", what: "the answer")
 			// The entry, and chunks of 1000 bytes: the name takes one byte of the limit, so the hundredth is past it.
-			let expected = 1 + 100 if isOneFile else 100_001
-			if reader.given != expected then panic("{reader.given} calls of the reader where {expected} were expected")
-			requireText(picture(base), expected: FilledPicture, what: "the place")
-			remove(base)
+			requireEndlessRefused(filled(), isOneFile: isOneFile, steps: ScriptedSteps.plain(), limits: ArchiveLimits.create(100_000), existing: ExistingFiles.replace, expected: "tooLarge" if isOneFile else "tooManyEntries", calls: 1 + 100 if isOneFile else 100_001)
 		end 'kinds'
 	end 'an archive that goes on without an end stops at the first byte or entry past the limit'
 
@@ -724,13 +729,9 @@
 
 	test 'a file system that has no move to a free name alone is refused before the archive is read'
 		let base = filled()
-		var reader = EndlessArchive.of(false)
-		var steps = ScriptedSteps.refusing([Refusal.make(ExtractionStep.tryMove, nth: 1, cause: __HeldDirectoryError.unsupported)])
-		let answer = answered(reader, steps: steps, into: base.join("into"), limits: ArchiveLimits.create(AmpleLimits), existing: ExistingFiles.refuse)
-		if not answer.startsWith("uncreated {StagePrefix}") or not answer.endsWith(" failed") then panic("{answer}")
-		if reader.given != 0 then panic("the archive was read")
-		requireText(picture(base), expected: FilledPicture, what: "the place")
-		remove(base)
+		let unfit = "unfitFileSystem {base.join("into").path.replace("\\", with: "/")}"
+		let steps = ScriptedSteps.refusing([Refusal.make(ExtractionStep.tryMove, nth: 1, cause: __HeldDirectoryError.unsupported)])
+		requireEndlessRefused(base, isOneFile: false, steps: steps, limits: ArchiveLimits.create(AmpleLimits), existing: ExistingFiles.refuse, expected: unfit, calls: 0)
 	end 'a file system that has no move to a free name alone is refused before the archive is read'
 
 	// Extract `listed` into `into` of a place that has `into/sub/g` too, while another program does `deed` before the `nth` call of a

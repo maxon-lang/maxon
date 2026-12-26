@@ -533,6 +533,7 @@
 	function storeIdentity(stat Count, identity Count)
 		__Raw.storeWord(identity, offset: identityDeviceOffset, value: statDevice(stat))
 		__Raw.storeWord(identity, offset: identityInodeOffset, value: __Raw.loadWord(stat, offset: statInodeOffset))
+		__Raw.storeWord(identity, offset: identityInodeHighOffset, value: 0)
 	end 'storeIdentity'
 
 	// executableText is the full path of the running executable (os.maxon): the name that its file has now (presentImagePath),
@@ -600,24 +601,33 @@
 	// osReadLink is the text a symbolic link holds: EINVAL, a path that is no link, is notALink.
 	function osReadLink(path String, errorAddress Count) returns String
 		let cPath = cPathOf(path)
-		let buffer = allocUncounted(pathRoomBytes)
-		let length = readLinkCall(cPath, buffer: buffer, room: pathRoomBytes)
+		var errno = 0 as Count
+		let text = linkTextAt(cPath, directory: atCwd(), errnoAddress: __Raw.addressOf(errno))
 		freeUncounted(cPath)
+		if errno == einval 'notALink'
+			failWith(errorAddress, errorCase: linkNotALink)
+			return text
+		end 'notALink'
+		endWithError(errorAddress, osError: errno, table: linkFailures())
+		return text
+	end 'osReadLink'
+
+	// linkTextAt is the text of the link at a zero-terminated path taken from a directory, with 0 stored at errnoAddress, or no
+	// string with the errno.
+	function linkTextAt(cPath Count, directory Count, errnoAddress Count) returns String
+		let buffer = allocUncounted(pathRoomBytes)
+		let length = readLinkCall(cPath, buffer: buffer, room: pathRoomBytes, directory: directory)
 		if failed(length) 'refused'
 			freeUncounted(buffer)
-			if errnoOf(length) == einval 'notALink'
-				failWith(errorAddress, errorCase: linkNotALink)
-				return noString()
-			end 'notALink'
-			endWithError(errorAddress, osError: errnoOf(length), table: linkFailures())
+			__Raw.storeWord(errnoAddress, offset: 0, value: errnoOf(length))
 			return noString()
 		end 'refused'
 		let text = __Raw.stringRoom(length)
 		copyBytes(buffer, target: text, count: length)
 		freeUncounted(buffer)
-		succeed(errorAddress)
+		__Raw.storeWord(errnoAddress, offset: 0, value: 0)
 		return stringOfRoom(text, length: length)
-	end 'osReadLink'
+	end 'linkTextAt'
 
 	// isDotName is whether the zero-terminated name of a directory entry is `.` or `..`, which a listing leaves out.
 	function isDotName(name Count) returns bool
@@ -726,6 +736,9 @@
 // no link there. Where one errno has two meanings, a look made after the refusal chooses between them; no look comes before a
 // use.
 #if os(Linux) or os(macOS)
+	// The write bits of a mode for the group and for others.
+	let modeSharedWriteBits = 0x12 as Count
+
 	// heldFailureOf is the case of __HeldDirectoryError that an errno of a call of these is, where the call gives it no
 	// meaning of its own.
 	function heldFailureOf(errno Count) returns Count
@@ -853,16 +866,57 @@
 		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: createLinkFailureOf(osErrorOf(result)))
 	end 'atCreateLink'
 
-	function atMode(directory Count, name String, errorAddress Count) returns Count
+	// heldStat fills a struct stat of the entry of a name of a directory itself, and gives its errno, or 0.
+	function heldStat(directory Count, name String, stat Count) returns Count
 		let cName = cPathOf(name)
-		let stat = newStat()
 		let result = statCString(cName, stat: stat, followLinks: false, directory: directory)
+		freeUncounted(cName)
+		return osErrorOf(result)
+	end 'heldStat'
+
+	function atMode(directory Count, name String, errorAddress Count) returns Count
+		let stat = newStat()
+		let errno = heldStat(directory, name: name, stat: stat)
 		let mode = statMode(stat)
 		freeUncounted(stat)
-		freeUncounted(cName)
-		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: heldFailureOf(osErrorOf(result)))
-		return 0 if failed(result) else posixModeWord(mode)
+		endWithCase(errorAddress, osError: errno, errorCase: heldFailureOf(errno))
+		return 0 if errno != 0 else posixModeWord(mode)
 	end 'atMode'
+
+	function atIdentity(directory Count, name String, errorAddress Count) returns Count
+		let stat = newStat()
+		let errno = heldStat(directory, name: name, stat: stat)
+		let identity = __Raw.frameBuffer(fileIdentityBytes)
+		storeIdentity(stat, identity: identity)
+		freeUncounted(stat)
+		endWithCase(errorAddress, osError: errno, errorCase: heldFailureOf(errno))
+		if errno != 0 then return 0
+		return identityByteArray(identity)
+	end 'atIdentity'
+
+	function atReadLink(directory Count, name String, errorAddress Count) returns String
+		let cName = cPathOf(name)
+		var errno = 0 as Count
+		let text = linkTextAt(cName, directory: directory, errnoAddress: __Raw.addressOf(errno))
+		freeUncounted(cName)
+		if errno == einval 'notALink'
+			failWith(errorAddress, errorCase: heldOtherKind)
+			return text
+		end 'notALink'
+		endWithCase(errorAddress, osError: errno, errorCase: heldFailureOf(errno))
+		return text
+	end 'atReadLink'
+
+	// atIsWritableByThisUserAlone asks the fd: its owner is the effective user, and neither its group nor others may write in
+	// it. A POSIX access list of Linux shows in the group's bits, its mask; macOS's access lists are not asked.
+	function atIsWritableByThisUserAlone(directory Count, errorAddress Count) returns bool
+		let stat = newStat()
+		let errno = osErrorOf(statFd(directory, stat: stat))
+		let alone = statOwner(stat) == effectiveUser() and (statMode(stat) and modeSharedWriteBits) == 0
+		freeUncounted(stat)
+		endWithCase(errorAddress, osError: errno, errorCase: heldFailureOf(errno))
+		return errno == 0 and alone
+	end 'atIsWritableByThisUserAlone'
 
 	// macOS refuses an unlink of a directory with EPERM, which a look then tells from a file that may not be removed. Linux
 	// answers EISDIR.
