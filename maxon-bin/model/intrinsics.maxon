@@ -129,10 +129,8 @@ function passesCheck(mutates m Machine, bytes Count, askedDepth Count) returns b
 	if wanted > limit then return true
 	let record = stackWord(m)
 	let span = m.loadWord(ir.wrapAdd(record, b: stackRecordSpanOffset))
-	let class = span mod stackClassUnit
-	let held = try stackClassUnit shl class otherwise panic("model: a stack of a class past memory")
-	let lowest = ir.wrapAdd(ir.wrapSub(span, b: ir.wrapAdd(class, b: held)), b: stackUnderLimitBytes)
-	if span != 0 and (held < stackReserveBytes or wanted > lowest) 'grows'
+	let lowest = ir.wrapAdd(spanLow(span), b: stackUnderLimitBytes)
+	if span != 0 and (spanBytes(span) < stackReserveBytes or wanted > lowest) 'grows'
 		m.gap(GapKind.growth, what: stackLeft)
 		return false
 	end 'grows'
@@ -258,6 +256,15 @@ function doorOut(mutates m Machine, start Count)
 	m.thread.pc = code
 end 'doorOut'
 
+// spanBytes and spanLow are the size and the lowest address of the stack of a span, as the runtime's functions of these names have them.
+function spanBytes(span Count) returns Count
+	return try stackClassUnit shl (span mod stackClassUnit) otherwise panic("model: a stack of a class past memory")
+end 'spanBytes'
+
+function spanLow(span Count) returns Count
+	return ir.wrapSub(span, b: ir.wrapAdd(span mod stackClassUnit, b: spanBytes(span)))
+end 'spanLow'
+
 // doorAlignment is the alignment of the stack pointer at a call.
 let doorAlignment = 16 as Count
 
@@ -266,9 +273,9 @@ function doorLeaves(mutates m Machine, context Count, frame Count)
 	let green = m.loadWord(ir.wrapAdd(context, b: contextGreenOffset))
 	if m.halted() or green == 0 then return
 	let switched = ir.wrapAdd(green, b: greenSwitchOffset)
-	let base = m.loadWord(ir.wrapAdd(switched, b: switchStackBaseOffset))
-	let low = m.loadWord(ir.wrapAdd(switched, b: switchStackLowOffset))
-	if m.halted() or frame >= base or frame < low then return
+	// Another thread may have the green thread go over to another stack meanwhile: the word is that of one stack or the other, and nothing rests on which.
+	let span = m.loadAs(ir.wrapAdd(switched, b: stackRecordSpanOffset), width: ir.RawWidth.width64, how: AccessClass.relaxed)
+	if m.halted() or frame >= ir.wrapSub(span, b: span mod stackClassUnit) or frame < spanLow(span) then return
 	let worker = ir.wrapAdd(context, b: contextSwitchOffset)
 	let kept = m.loadWord(ir.wrapAdd(worker, b: switchSpOffset))
 	let workerFp = m.loadWord(ir.wrapAdd(worker, b: switchRbpOffset))

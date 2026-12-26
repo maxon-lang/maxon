@@ -378,8 +378,9 @@ A green thread's stack is known by several words, which nobody writes at once. W
   stack (`maxon-bin/backend/workerstack.maxon`);
 - **a suspended thread's reader** finds the same as a handler would, on another thread: the monitor's stop on Windows, and on every system the
   debugger and the profiler, which hold the thread anywhere and read its registers, its records and its stack (`maxon-bin/debugger`);
-- **another processor** reads while the thread runs: a dump, of a green thread that by its status is on no thread. Only this one needs the
-  order of the stores to hold for others (`__Raw.storeRelease`, as on arm64).
+- **another processor** reads while the thread runs: a dump, of a green thread that by its status is on no thread, and a handler on a thread
+  that has just parked the green thread and names it still, which another thread may run by then (`leaveGreen`). Only these need the
+  order of the stores to hold for others (`__Raw.storeRelease`, as on arm64), and for them no order makes one of two words.
 
 So whatever takes more than one store has a state between that is the old one, the new one, or says that there is nothing to tell. A
 word that is added to one of these groups goes into the table, and where a handler or a suspended thread's reader looks at it, into
@@ -388,8 +389,8 @@ there.
 
 | The words | Written by | Who reads them | What is seen between two stores |
 |---|---|---|---|
-| the bounds of the stack, `switchStackLowOffset` and `switchStackBaseOffset` of the switch record | `stackIs`: a growth, a shrink, a start | a door, in a handler too; the debugger, for whose stack a frame is on | nothing: the end is 0, so the bounds hold no address, until both are of the new stack. A mix would hold what lies between two stacks |
-| the span, `stackRecordSpanOffset`, and the bounds | `stackIs` | a stop, a walk, by the span alone (`switchedStackSpan`) | each is whole. Nobody reads both |
+| the bounds of the stack, `switchStackLowOffset` and `switchStackBaseOffset` of the switch record | `stackIs`: a growth, a shrink, a start | the thread itself, for its wipe and, on Windows, in the handler of its fault; the debugger, for whose stack a frame is on | nothing: the end is 0, so the bounds hold no address, until both are of the new stack. A mix would hold what lies between two stacks. That helps who has the thread stand still. A reader that runs beside the stores on another processor can load one word before them and the other after, so a door reads the span |
+| the span, `stackRecordSpanOffset`, and the bounds | `stackIs` | a door, a stop, a walk, by the span alone (`switchedStackSpan`) | each is whole. Nobody reads both |
 | the green thread's stack, `greenStackOffset`, and its record | `giveStack`, `stackMoved` | a dump on another processor, the debugger | written last by a start, so the record is whole where there is a stack. A dump reads the status before it, so a green thread that left its thread has the stack that it left on |
 | the place where a thread left the green thread's stack, the system record's `sp`, `fp` and `pc` | the doors | a handler's walk and stop (`recordedCall`), the debugger's walk, the dump | `pc` is written last and cleared first, and tells that there is one. A handler's own door finds `sp` set and leaves all three alone |
 | the same, the stack, its bounds and the place of a changed return, as a stack moves | `stackMoved` | the same | `pc` is 0 from before the first of them changes until after the last, so nothing is told of the green thread's calls. For a stop and a dump, `contextMovingOffset` says so as well |
@@ -399,7 +400,7 @@ there.
 | the word for the running stack and the word of its limit (x64) | `rt.stackSwitch`, the doors, the entries from C and from the system | the entry checks, `rt.runningStackRecord` | no check, no take and no stop is in the code between the two (`maxon-bin/backend/stackrecord.maxon`). A handler puts its own record in use and gives both words back as it found them; no reader of a suspended thread looks at them |
 | the record of an entry from C | `emitX64EnterFromC`, `emitArm64EnterFromC` | the code under the entry | nobody: the word for the running stack names the record once it is whole |
 | the area's top, end, block and kept block | a function's take and give, the crossings, the slow path, a park (`shrinkStack`) | the code of that stack alone | nobody: a handler has an area of its own (`contextHandlerRecordOffset`), an entry from C too, and no debugger, dump or monitor reads them. A stop between the load of the top and its store leaves a take half done, and what runs meanwhile on the stack gives back all that it takes |
-| the green thread that a thread runs, `contextGreenOffset`, and the green thread's stack | `execute`, `leaveGreen`, `finished` | a door, the monitor, the debugger | named after a start has given it its stack, and no longer named before its end gives the stack up: so the bounds of a green thread that a context names are of a stack that is its own |
+| the green thread that a thread runs, `contextGreenOffset`, and the green thread's stack | `execute`, `leaveGreen`, `finished` | a door, the monitor, the debugger | named after a start has given it its stack, and no longer named before its end gives the stack up. After a park it is named for a few instructions more than its status says that it runs, since the dump relies on a thread naming each one that runs: another thread may run it meanwhile, on another stack too. So whoever goes by the name asks for the stack by one word, the span, which is that of a stack of the green thread's and may be of one that this thread never stood on |
 | `greenShrinkAtOffset` and `greenShrinkRestOffset` | a growth, a park | the parks of the green thread alone | nobody |
 | the guard, the root and the areas of a thread's own stack | `startThread`, `rt.threadStart`, the entry | a handler on that thread, the debugger | on Linux they are written before the thread is made; on macOS by the thread before the context is its own, without which a handler has an area in its own frame. The main thread sets its handlers after them |
 

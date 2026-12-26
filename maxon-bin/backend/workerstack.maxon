@@ -11,6 +11,11 @@
 // That the thread's context names a green thread does not say it: a signal's handler, and execute once a green thread has switched back,
 // run with it named, off its stack.
 //
+// The bounds come of one word, the span (abi.tsv, stackRecordSpanOffset). A thread names the green thread that it has just parked until it
+// has emptied its word (runtime's leaveGreen), and another thread may run that one by then and have it go over to another stack: a door in
+// a signal's handler that read both ends could take one of each, and a signal's stack between the two for the green thread's. The word
+// is not emptied before the status says that the green thread waits, for the dump relies on a thread naming each one that runs.
+//
 // A door reads the thread's context, so it is for the threads of the runtime alone. In a process that C's own start-up began, as the
 // worker of a foreign library is on Linux, the thread pointer is libc's, and what it leads to is no context: neither the worker's own
 // code nor the stubs that call C there may use a door, which the link holds (rolereach.maxon).
@@ -196,12 +201,18 @@ function emitX64DoorOut(mutates u CodeUnit, symbol String, system ast.TargetSyst
 	u.asm.bind(recorded)
 	u.asm.load(doorGreen, base: doorScratch, disp: imm32Of(contextGreenOffset))
 	u.asm.jumpIfZero(doorGreen, label: placed)
-	u.asm.load(doorWorker, base: doorGreen, disp: imm32Of(greenSwitchOffset + switchStackBaseOffset))
-	u.asm.cmp(rbp, right: doorWorker)
-	u.asm.jcc(MCond.aboveEqual, label: here)
-	u.asm.load(doorWorker, base: doorGreen, disp: imm32Of(greenSwitchOffset + switchStackLowOffset))
-	u.asm.cmp(rbp, right: doorWorker)
-	u.asm.jcc(MCond.below, label: here)
+	u.asm.load(doorWorker, base: doorGreen, disp: imm32Of(greenSwitchOffset + stackRecordSpanOffset))
+	// The frame lies on the stack where the bytes from it to the stack's end are at least one and at most the stack's size: one less than
+	// they are has no bit left once it is shifted down by the size's. A shift counts by the low bits of its register, which are the class.
+	u.asm.mov(doorSpare, src: rcx)
+	u.asm.mov(rcx, src: doorWorker)
+	u.asm.andImm(doorWorker, imm: negatedImm32(stackClassUnit))
+	u.asm.sub(doorWorker, src: rbp)
+	u.asm.subImm(doorWorker, imm: 1)
+	u.asm.shrImm(doorWorker, imm: stackClassShift)
+	u.asm.shrCl(doorWorker)
+	u.asm.mov(rcx, src: doorSpare)
+	u.asm.jumpIfNotZero(doorWorker, label: here)
 	u.asm.lea(doorWorker, base: doorScratch, disp: imm32Of(contextSwitchOffset))
 	emitX64LoadStackWord(u, system: system, dst: doorScratch)
 	u.asm.store(rbp, disp: negatedImm32(x64DoorWordBelow()), src: doorScratch)
@@ -353,12 +364,13 @@ function emitArm64DoorOut(mutates u CodeUnit, symbol String, system ast.TargetSy
 	u.asm.bind(recorded)
 	u.asm.arm64Load(arm64DoorFrom, base: arm64DoorThread, disp: arm64Disp(contextGreenOffset))
 	u.asm.arm64BranchIfZero(arm64DoorFrom, label: placed)
-	u.asm.arm64Load(arm64DoorWord, base: arm64DoorFrom, disp: arm64Disp(greenSwitchOffset + switchStackBaseOffset))
-	u.asm.arm64Cmp(arm64FramePointer, right: arm64DoorWord)
-	u.asm.arm64BranchIf(MCond.aboveEqual, label: placed)
-	u.asm.arm64Load(arm64DoorWord, base: arm64DoorFrom, disp: arm64Disp(greenSwitchOffset + switchStackLowOffset))
-	u.asm.arm64Cmp(arm64FramePointer, right: arm64DoorWord)
-	u.asm.arm64BranchIf(MCond.below, label: placed)
+	u.asm.arm64Load(arm64DoorWord, base: arm64DoorFrom, disp: arm64Disp(greenSwitchOffset + stackRecordSpanOffset))
+	encodeArm64AndRegMask(u.asm.code, dest: arm64DoorTo, src: arm64DoorWord, imm: -stackClassUnit)
+	u.asm.arm64Sub(arm64DoorTo, left: arm64DoorTo, right: arm64FramePointer)
+	u.asm.arm64AddImm(arm64DoorTo, src: arm64DoorTo, value: -1)
+	u.asm.arm64ShrImm(arm64DoorTo, src: arm64DoorTo, shift: stackClassShift)
+	encodeArm64LsrvRegReg(u.asm.code, dest: arm64DoorTo, left: arm64DoorTo, right: arm64DoorWord)
+	u.asm.arm64BranchIfNotZero(arm64DoorTo, label: placed)
 	u.asm.arm64AddImm(arm64DoorFrom, src: arm64DoorThread, value: arm64Disp(contextSwitchOffset))
 	u.asm.arm64Load(arm64DoorTo, base: arm64DoorFrom, disp: arm64Disp(switchSpOffset))
 	u.asm.arm64Load(arm64DoorWord, base: arm64DoorTo, disp: 0)

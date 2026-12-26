@@ -157,6 +157,11 @@ let hostStack = "test.hostStack"
 
 let hostStackBytes = 65536
 
+// The stack that the program starts on is a green thread's of this class for the door, hostStackAbove at most above the stack pointer.
+let hostStackClass = 5
+
+let hostStackAbove = 32768
+
 // hostTopBytes is what the worker's stack holds above the stack pointer its switch kept, and hostWorkerFrame and hostSwitchReturn are the
 // frame pointer that the switch kept and the return it pushed, which the frame record of a door on that stack holds.
 let hostTopBytes = 256
@@ -276,10 +281,10 @@ function hostCallProgram() returns CodeUnit
 	emitMainContext(u, unpublished: fail)
 	u.asm.andImm(rsp, imm: -x64StackAlignment)
 	u.asm.leaSymbol(rcx, symbol: hostGreen)
-	u.asm.lea(rax, base: rsp, disp: hostStackBytes)
-	u.asm.store(rcx, disp: imm32Of(greenSwitchOffset + switchStackBaseOffset), src: rax)
-	u.asm.lea(rax, base: rsp, disp: -hostStackBytes)
-	u.asm.store(rcx, disp: imm32Of(greenSwitchOffset + switchStackLowOffset), src: rax)
+	u.asm.lea(rax, base: rsp, disp: hostStackAbove)
+	u.asm.andImm(rax, imm: -stackClassUnit)
+	u.asm.addImm(rax, imm: hostStackClass)
+	u.asm.store(rcx, disp: imm32Of(greenSwitchOffset + stackRecordSpanOffset), src: rax)
 	u.asm.leaSymbol(rdx, symbol: hostStack)
 	u.asm.lea(rdx, base: rdx, disp: hostStackBytes - hostTopBytes)
 	u.asm.movImm(rax, imm: hostSwitchReturn)
@@ -392,12 +397,11 @@ function arm64HostCallProgram() returns CodeUnit
 	encodeArm64MsrTpidr(u.asm.code, src: x11)
 	u.asm.arm64Address(x12, symbol: hostGreen)
 	u.asm.arm64Mov(x13, src: sp)
-	u.asm.arm64MovImm(x14, value: hostStackBytes)
+	u.asm.arm64MovImm(x14, value: hostStackAbove)
 	u.asm.arm64Add(x13, left: x13, right: x14)
-	u.asm.arm64Store(x12, disp: arm64Disp(greenSwitchOffset + switchStackBaseOffset), src: x13)
-	u.asm.arm64Sub(x13, left: x13, right: x14)
-	u.asm.arm64Sub(x13, left: x13, right: x14)
-	u.asm.arm64Store(x12, disp: arm64Disp(greenSwitchOffset + switchStackLowOffset), src: x13)
+	encodeArm64AndRegMask(u.asm.code, dest: x13, src: x13, imm: -stackClassUnit)
+	u.asm.arm64AddImm(x13, src: x13, value: hostStackClass)
+	u.asm.arm64Store(x12, disp: arm64Disp(greenSwitchOffset + stackRecordSpanOffset), src: x13)
 	u.asm.arm64Store(x11, disp: arm64Disp(contextGreenOffset), src: x12)
 	u.asm.arm64Address(x13, symbol: hostStack)
 	u.asm.arm64MovImm(x14, value: hostStackBytes - hostTopBytes)

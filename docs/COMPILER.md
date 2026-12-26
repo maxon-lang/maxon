@@ -9015,6 +9015,8 @@ signal's, a thread with no context, and every call of a program without the sche
 against the bounds of the green thread's stack, and by nothing that it writes itself, so the answer holds wherever a handler lands,
 and not by whether the context names a green thread: `execute` reads the clock for the run log before it clears that word, and the
 preemption signal's handler reads one on the signal's stack.
+It reads the bounds as one word, the span of the stack: a thread names the green thread that it has just parked for a few instructions
+more, in which another thread may run that one and move its stack, and an end of each stack would hold what lies between the two.
 A site puts the host convention's arguments in their registers, and those past them from its stack pointer up, and names the code and
 the count of the words on the stack in two more registers (`rax` and `r11`, `x9` and `x10`); the door copies those words, for which it
 needs no signature. It keeps for its caller what the internal convention keeps and the system's does not, xmm6 to xmm15 by System V.
@@ -10050,10 +10052,10 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   listing the record stands for. `rt.fatalTraceback` is a row of `schedulerSwaps` (`maxon-bin/ir/linkswaps.maxon`), so a
   program without the scheduler links none of the scheduler through it.
 - **What a walk trusts.** A frame record is aligned, inside the stack and above the last one, or the list ends there. The lowest
-  address read is the frame record that the list starts from; for a fault it is the higher of the faulting stack pointer and the
-  stack's floor, since the stack pointer of a stack overflow is in the guard. On Windows the floor is the lowest address
-  committed: the listing's own frame record on the thread's own stack, where the handler stays, and on a green thread's, which
-  the handler leaves, the `StackLimit` that the door kept in its switch record.
+  address read is the frame record that the list starts from; for a fault on a thread's own stack it is the higher of the faulting
+  stack pointer and the stack's floor, since the stack pointer of a stack overflow is in the guard. On Windows that floor is the
+  listing's own frame record: the stack is committed down to there, since the handler stays on it. A green thread's stack has no
+  guard and is committed whole, so all of it may be read (`failingStart`).
 - **A stop inside the stack switch.** `rt.stackSwitch` loads the stack pointer of the stack it goes on before that stack's frame
   pointer and, on arm64, before its return address. Where the stopped code is in it and its stack pointer is the one of the
   switch record it goes on from (the context's `contextSwitchToOffset`), a walk takes that record's frame pointer, and the word at
