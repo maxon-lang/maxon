@@ -1,0 +1,421 @@
+// `release preflight`: every outcome of every row, over doors that start nothing. A test scripts the answers that differ from a
+// releasable tree's, and `preflightReleasable` answers every other command as such a tree does.
+
+let preflightTestCommit = "1111111111111111111111111111111111111111"
+
+let preflightTestHead = "git rev-parse HEAD"
+
+let preflightTestShort = "git rev-parse --short HEAD"
+
+let preflightTestStatus = "git status --porcelain"
+
+let preflightTestSite = "./tools/gate.sh site --check"
+
+let preflightTestTags = "git tag --list v[0-9]* --no-contains HEAD --sort=-v:refname"
+
+let preflightTestLog = "git log --format=%h %s v1.1.0..HEAD -- vscode-extension :(exclude)vscode-extension/CHANGELOG.md"
+
+let preflightTestShellcheck = "shellcheck --shell=sh website/public/install.sh"
+
+let preflightTestAuth = "gh auth status"
+
+let preflightTestBuild = "./tools/gate.sh program tools/ci"
+
+let preflightTestToken = "gh auth token"
+
+let preflightTestAsk = "/repo/bin/ci verdict status maxon-lang/maxon 1111111111111111111111111111111111111111"
+
+let preflightTestVersion = "./maxon-bin/.maxon/maxon version"
+
+let preflightTestRun = "https://github.com/maxon-lang/maxon/actions/runs/7"
+
+let preflightTestNotes = "## 1.2.0 — 2026-12-26\n\n- a change\n"
+
+function preflightReleasable(mutates processes ScriptedProcesses)
+	processes.on(preflightTestHead, stdout: "{preflightTestCommit}\n")
+	processes.on(preflightTestShort, stdout: "1111111\n")
+	processes.on(preflightTestStatus)
+	processes.on(preflightTestSite)
+	processes.on(preflightTestTags, stdout: "v1.1.0\n")
+	processes.on(preflightTestLog)
+	processes.on(preflightTestShellcheck)
+	processes.on(preflightTestAuth)
+	processes.on(preflightTestBuild, stdout: "fetched the seed\n/repo/bin/ci\n", stderr: "building\n")
+	processes.on(preflightTestToken, stdout: "gho_of_gh\n")
+	processes.on(preflightTestAsk, stdout: "success {preflightTestRun}\n")
+	processes.on(preflightTestVersion, stdout: "maxon 1.2.0 (abc1234 2026-12-26) (x64-linux)\n")
+end 'preflightReleasable'
+
+function preflightPosix() returns PreflightHost
+	return PreflightHost.make(PreflightSystem.posix, tokenSet: false)
+end 'preflightPosix'
+
+// The verb in a repository whose RELEASE_NOTES.md is `notes`, none where it has no such file.
+function preflightIn(mutates processes ScriptedProcesses, args StringArray, host PreflightHost, notes Option with String, mutates terminal RecordedTerminal) returns ExitCode
+	let repository = TestRepository.make()
+	match notes 'written'
+		some(text) then repository.write("RELEASE_NOTES.md", text: text)
+		none then break
+	end 'written'
+	let status = runPreflight(args, root: repository.path(), host: host, processes: processes, terminal: terminal)
+	repository.remove()
+	return status
+end 'preflightIn'
+
+// The run of 1.2.0 where the commands already scripted answer as they are and every other as for a releasable tree.
+function preflightOf(mutates processes ScriptedProcesses, mutates terminal RecordedTerminal) returns ExitCode
+	preflightReleasable(processes)
+	return preflightIn(processes, args: ["1.2.0"], host: preflightPosix(), notes: Option.some(preflightTestNotes.clone()), terminal: terminal)
+end 'preflightOf'
+
+let preflightReleasableRows = ["PASS     worktree-clean            nothing uncommitted\n", "PASS     website-docs-sync         the site's generated pages and the installers' generated blocks match their sources\n", "PASS     extension-gate            the VS Code extension is a 'skip' for this release\n", "PASS     release-notes-entry       RELEASE_NOTES.md has an entry for 1.2.0\n", "PASS     install-sh-shellcheck     website/public/install.sh is clean\n", "PASS     ci-green                  ci.yml is green at this commit\n", "PASS     compiler-version          maxon 1.2.0 (abc1234 2026-12-26) (x64-linux)\n"]
+
+// The output down to the summary where the row of the name is as given, with what is under it, and every other passes.
+function preflightOutputWith(outcome String, name String, reason String, below String) returns String
+	var output = "release: 1.2.0 at 1111111\n\n"
+	for row in preflightReleasableRows 'rows'
+		if row.contains(" {name} ") 'changed'
+			output = "{output}{padded(outcome, width: outcomeWidth)} {padded(name, width: rowNameWidth)} {reason}\n{below}"
+		end 'changed' else 'kept'
+			output = "{output}{row}"
+		end 'kept'
+	end 'rows'
+	return "{output}\n"
+end 'preflightOutputWith'
+
+function preflightExpectRow(mutates processes ScriptedProcesses, outcome String, name String, reason String, below String) throws TestFailure
+	var terminal = RecordedTerminal.make()
+	_ = preflightOf(processes, terminal: terminal)
+	try Expect.startsWith(terminal.output, needle: preflightOutputWith(outcome, name: name, reason: reason, below: below))
+end 'preflightExpectRow'
+
+// The row of a command that does not run: of one that is not found, and of one that is lost.
+function preflightExpectUnrun(command String, outcome String, name String, reason String) throws TestFailure
+	var missing = ScriptedProcesses.make()
+	missing.onMissing(command)
+	try preflightExpectRow(missing, outcome: outcome, name: name, reason: reason, below: "         release: {command} was not found\n")
+	var lost = ScriptedProcesses.make()
+	lost.onFailure(command, reason: "no answer within its deadline")
+	try preflightExpectRow(lost, outcome: outcome, name: name, reason: reason, below: "         no answer within its deadline\n")
+end 'preflightExpectUnrun'
+
+test 'a releasable tree passes every row, each question asked once'
+	var processes = ScriptedProcesses.make()
+	var terminal = RecordedTerminal.make()
+	let status = preflightOf(processes, terminal: terminal)
+	Expect.equal(terminal.output, expected: "release: 1.2.0 at 1111111\n\n{preflightReleasableRows.joined(separator: "")}\nrelease: 7 passed, 0 failed, 0 skipped\n")
+	Expect.equal(terminal.errors, expected: "")
+	Expect.equal(status, expected: 0)
+	Expect.equal(processes.commands(), expected: [preflightTestHead, preflightTestShort, preflightTestStatus, preflightTestSite, preflightTestTags, preflightTestLog, preflightTestShellcheck, preflightTestAuth, preflightTestBuild, preflightTestToken, preflightTestAsk, preflightTestVersion].joined(separator: "\n"))
+	try processes.script.expectAllGiven()
+end 'a releasable tree passes every row, each question asked once'
+
+test 'no failure stops the rows after it, and the summary names each'
+	var processes = ScriptedProcesses.make()
+	processes.on(preflightTestStatus, stdout: " M README.md\n")
+	processes.on(preflightTestSite, stderr: "drift\n", status: 1)
+	processes.on(preflightTestTags, stderr: "fatal: broken\n", status: 128)
+	processes.on(preflightTestShellcheck, stdout: "SC2034\n", status: 1)
+	processes.on(preflightTestAsk, stdout: "failure {preflightTestRun}\n")
+	processes.on(preflightTestVersion, stdout: "maxon dev (abc1234 2026-12-26) (x64-linux)\n")
+	preflightReleasable(processes)
+	var terminal = RecordedTerminal.make()
+	let status = preflightIn(processes, args: ["1.2.0"], host: preflightPosix(), notes: Option.some("## 1.1.0\n- old\n"), terminal: terminal)
+	Expect.contains(terminal.output, needle: "\nrelease: 0 passed, 7 failed, 0 skipped\n")
+	Expect.equal(terminal.errors, expected: "release: FAILED — worktree-clean website-docs-sync extension-gate release-notes-entry install-sh-shellcheck ci-green compiler-version\n")
+	Expect.equal(status, expected: 1)
+end 'no failure stops the rows after it, and the summary names each'
+
+test 'a skipped row is named and is no failure'
+	var processes = ScriptedProcesses.make()
+	processes.onMissing(preflightTestShellcheck)
+	processes.on(preflightTestAuth, status: 1)
+	var terminal = RecordedTerminal.make()
+	let status = preflightOf(processes, terminal: terminal)
+	Expect.contains(terminal.output, needle: "\nrelease: 5 passed, 0 failed, 2 skipped\nrelease: SKIPPED tested nothing and is not a pass — install-sh-shellcheck ci-green\n")
+	Expect.equal(status, expected: 0)
+end 'a skipped row is named and is no failure'
+
+test 'uncommitted changes fail worktree-clean, which lists them'
+	var processes = ScriptedProcesses.make()
+	processes.on(preflightTestStatus, stdout: " M README.md\n?? notes.txt\n")
+	try preflightExpectRow(processes, outcome: "FAIL", name: "worktree-clean", reason: "uncommitted changes — the tag carries the committed tree, not this one", below: "          M README.md\n         ?? notes.txt\n")
+end 'uncommitted changes fail worktree-clean, which lists them'
+
+test 'a tree that git cannot list is not a clean one'
+	var processes = ScriptedProcesses.make()
+	processes.on(preflightTestStatus, stderr: "fatal: index file corrupt\n", status: 128)
+	try preflightExpectRow(processes, outcome: "FAIL", name: "worktree-clean", reason: "git could not list the uncommitted changes", below: "         fatal: index file corrupt\n")
+end 'a tree that git cannot list is not a clean one'
+
+let preflightSiteFailed = "./tools/gate.sh site --check failed: website.yml's build fails on this and its deploy then skips"
+
+test 'a site check that fails shows what it said on both streams'
+	var processes = ScriptedProcesses.make()
+	processes.on(preflightTestSite, stdout: "built bin/sitesync", stderr: "docs/a.md drifted\nsitesync: 1 output(s) no longer match\n", status: 1)
+	try preflightExpectRow(processes, outcome: "FAIL", name: "website-docs-sync", reason: preflightSiteFailed, below: "         built bin/sitesync\n         docs/a.md drifted\n         sitesync: 1 output(s) no longer match\n")
+end 'a site check that fails shows what it said on both streams'
+
+test 'a site check that does not run fails its row'
+	try preflightExpectUnrun(preflightTestSite, outcome: "FAIL", name: "website-docs-sync", reason: preflightSiteFailed)
+end 'a site check that does not run fails its row'
+
+test 'Windows runs the gate by its PowerShell launcher and the compiler with its suffix, and the gate may wait for its lock'
+	var processes = ScriptedProcesses.make()
+	let gate = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/gate.ps1"
+	processes.on("{gate} site --check")
+	processes.on("{gate} program tools/ci", stdout: "C:\\repo\\bin\\ci.exe\r\n")
+	processes.on("C:\\repo\\bin\\ci.exe verdict status maxon-lang/maxon {preflightTestCommit}", stdout: "success {preflightTestRun}\r\n")
+	processes.on("./maxon-bin/.maxon/maxon.exe version", stdout: "maxon 1.2.0 (abc1234 2026-12-26) (x64-windows)\r\n")
+	preflightReleasable(processes)
+	var terminal = RecordedTerminal.make()
+	_ = preflightIn(processes, args: ["1.2.0"], host: PreflightHost.make(PreflightSystem.windows, tokenSet: false), notes: Option.some(preflightTestNotes.clone()), terminal: terminal)
+	Expect.contains(terminal.output, needle: "\nrelease: 7 passed, 0 failed, 0 skipped\n")
+	var gates = 0 as Count
+	for request in processes.requests 'requests'
+		if request.program != "powershell.exe" then continue 'requests'
+		Expect.equal(request.deadline, expected: preflightGateDeadlineMs)
+		gates = try gates + 1 otherwise panic("a count of two")
+	end 'requests'
+	Expect.equal(gates, expected: 2)
+	Expect.contains(processes.commands(), needle: "./maxon-bin/.maxon/maxon.exe version")
+end 'Windows runs the gate by its PowerShell launcher and the compiler with its suffix, and the gate may wait for its lock'
+
+// The answers of the extension gate at a first release, whose CHANGELOG is as given.
+function preflightFirstRelease(mutates processes ScriptedProcesses, changelog String)
+	processes.on(preflightTestTags)
+	processes.on("git ls-tree --name-only HEAD -- vscode-extension/package.json", stdout: "vscode-extension/package.json\n")
+	processes.on("git show HEAD:vscode-extension/package.json", stdout: "\{\"version\":\"2026.12.0\"\}\n")
+	processes.on("git ls-tree --name-only HEAD -- vscode-extension/CHANGELOG.md", stdout: "vscode-extension/CHANGELOG.md\n")
+	processes.on("git show HEAD:vscode-extension/CHANGELOG.md", stdout: changelog)
+end 'preflightFirstRelease'
+
+test 'an extension that this release publishes passes the gate'
+	var processes = ScriptedProcesses.make()
+	preflightFirstRelease(processes, changelog: "## 2026.12.0\n")
+	try preflightExpectRow(processes, outcome: "PASS", name: "extension-gate", reason: "the VS Code extension is a 'publish' for this release", below: "")
+end 'an extension that this release publishes passes the gate'
+
+test 'an extension that cannot be published fails the gate, which says why'
+	var processes = ScriptedProcesses.make()
+	preflightFirstRelease(processes, changelog: "## Unreleased\n")
+	try preflightExpectRow(processes, outcome: "FAIL", name: "extension-gate", reason: "the extension changed and cannot be published as it stands", below: "         release: no prior release tag; the first release publishes the extension\n         release: the newest heading of vscode-extension/CHANGELOG.md is `## Unreleased`, not `## 2026.12.0`.\n           Rename `## Unreleased` to `## 2026.12.0`.\n")
+end 'an extension that cannot be published fails the gate, which says why'
+
+test 'an extension gate that cannot decide fails with what stopped it'
+	var processes = ScriptedProcesses.make()
+	processes.on(preflightTestTags, stderr: "fatal: bad revision\n", status: 128)
+	try preflightExpectRow(processes, outcome: "FAIL", name: "extension-gate", reason: "the extension changed and cannot be published as it stands", below: "         fatal: bad revision\n")
+end 'an extension gate that cannot decide fails with what stopped it'
+
+// The release-notes row where RELEASE_NOTES.md is as given.
+function preflightExpectNotes(notes Option with String, outcome String, reason String, below String) throws TestFailure
+	var processes = ScriptedProcesses.make()
+	preflightReleasable(processes)
+	var terminal = RecordedTerminal.make()
+	_ = preflightIn(processes, args: ["1.2.0"], host: preflightPosix(), notes: notes.clone(), terminal: terminal)
+	try Expect.startsWith(terminal.output, needle: preflightOutputWith(outcome, name: "release-notes-entry", reason: reason, below: below))
+end 'preflightExpectNotes'
+
+test 'a version with no entry in the release notes fails its row, which shows why'
+	let reason = "RELEASE_NOTES.md has no entry for 1.2.0"
+	try preflightExpectNotes(Option.some("## 1.1.0\n\n- old\n"), outcome: "FAIL", reason: reason, below: "         release: RELEASE_NOTES.md has no entry for 1.2.0 — write one before releasing\n           `release notes --commits-since` lists what has landed since the last release.\n")
+	try preflightExpectNotes(Option.some("## Unreleased \n\n## 1.2.0\n\n- it\n"), outcome: "FAIL", reason: reason, below: "         release: RELEASE_NOTES.md still has '## Unreleased' — rename it to '## 1.2.0 — YYYY-MM-DD' before releasing\n")
+	let none = Option.none as Option with String
+	try preflightExpectNotes(none, outcome: "FAIL", reason: reason, below: "         release: RELEASE_NOTES.md does not exist\n")
+end 'a version with no entry in the release notes fails its row, which shows why'
+
+test 'a heading that is the version alone heads its entry'
+	try preflightExpectNotes(Option.some("## 1.2.0\n\n- it\n"), outcome: "PASS", reason: "RELEASE_NOTES.md has an entry for 1.2.0", below: "")
+end 'a heading that is the version alone heads its entry'
+
+test 'with no shellcheck the install script is not tested'
+	var processes = ScriptedProcesses.make()
+	processes.onMissing(preflightTestShellcheck)
+	try preflightExpectRow(processes, outcome: "SKIPPED", name: "install-sh-shellcheck", reason: "shellcheck is not on PATH — install-script.yml runs it at the tag", below: "")
+end 'with no shellcheck the install script is not tested'
+
+test 'a shellcheck that refuses the install script, or does not run, fails its row'
+	var refused = ScriptedProcesses.make()
+	refused.on(preflightTestShellcheck, stdout: "In install.sh line 3:\nSC2086\n", status: 1)
+	try preflightExpectRow(refused, outcome: "FAIL", name: "install-sh-shellcheck", reason: "shellcheck refuses website/public/install.sh", below: "         In install.sh line 3:\n         SC2086\n")
+	var lost = ScriptedProcesses.make()
+	lost.onFailure(preflightTestShellcheck, reason: "spawn failed")
+	try preflightExpectRow(lost, outcome: "FAIL", name: "install-sh-shellcheck", reason: "shellcheck refuses website/public/install.sh", below: "         spawn failed\n")
+end 'a shellcheck that refuses the install script, or does not run, fails its row'
+
+function preflightExpectCi(mutates processes ScriptedProcesses, outcome String, reason String, below String) throws TestFailure
+	try preflightExpectRow(processes, outcome: outcome, name: "ci-green", reason: reason, below: below)
+end 'preflightExpectCi'
+
+test 'a gh that can answer nothing skips the verdict, and tools/ci is not built'
+	var missing = ScriptedProcesses.make()
+	missing.onMissing(preflightTestAuth)
+	try preflightExpectCi(missing, outcome: "SKIPPED", reason: "the GitHub CLI (gh) is not on PATH", below: "")
+	Expect.isFalse(missing.commands().contains(preflightTestBuild), message: "tools/ci was built")
+	var unsigned = ScriptedProcesses.make()
+	unsigned.on(preflightTestAuth, stderr: "not logged in\n", status: 1)
+	try preflightExpectCi(unsigned, outcome: "SKIPPED", reason: "gh is on PATH but not authenticated — run: gh auth login", below: "")
+end 'a gh that can answer nothing skips the verdict, and tools/ci is not built'
+
+let preflightUnbuilt = "tools/ci, which reads ci.yml's verdict, could not be built"
+
+test 'a tools/ci that is not built skips the verdict, showing what the gate said'
+	var refused = ScriptedProcesses.make()
+	refused.on(preflightTestBuild, stderr: "error E3005\n", status: 1)
+	try preflightExpectCi(refused, outcome: "SKIPPED", reason: preflightUnbuilt, below: "         error E3005\n")
+	var silent = ScriptedProcesses.make()
+	silent.on(preflightTestBuild)
+	try preflightExpectCi(silent, outcome: "SKIPPED", reason: preflightUnbuilt, below: "")
+	try preflightExpectUnrun(preflightTestBuild, outcome: "SKIPPED", name: "ci-green", reason: preflightUnbuilt)
+end 'a tools/ci that is not built skips the verdict, showing what the gate said'
+
+let preflightUnread = "ci.yml's verdict on this commit could not be read from GitHub"
+
+test 'a verdict that cannot be read is skipped, showing why'
+	var refused = ScriptedProcesses.make()
+	refused.on(preflightTestAsk, stdout: "success {preflightTestRun}\n", stderr: "ci verdict: GET answered HTTP 403\n", status: 1)
+	try preflightExpectCi(refused, outcome: "SKIPPED", reason: preflightUnread, below: "         ci verdict: GET answered HTTP 403\n")
+	try preflightExpectUnrun(preflightTestAsk, outcome: "SKIPPED", name: "ci-green", reason: preflightUnread)
+end 'a verdict that cannot be read is skipped, showing why'
+
+test 'a commit with no verdict is skipped'
+	var processes = ScriptedProcesses.make()
+	processes.on(preflightTestAsk)
+	try preflightExpectCi(processes, outcome: "SKIPPED", reason: "no ci.yml verdict at this commit yet — a run of it on main or release/* publishes one when it ends", below: "")
+end 'a commit with no verdict is skipped'
+
+// The verdict row where `ci verdict status` says `said`.
+function preflightExpectVerdict(said String, outcome String, reason String) throws TestFailure
+	var processes = ScriptedProcesses.make()
+	processes.on(preflightTestAsk, stdout: said)
+	try preflightExpectCi(processes, outcome: outcome, reason: reason, below: "")
+end 'preflightExpectVerdict'
+
+test 'each state of the verdict has its row, and a word no reader maps fails'
+	try preflightExpectVerdict("success {preflightTestRun}\n", outcome: "PASS", reason: "ci.yml is green at this commit")
+	try preflightExpectVerdict("failure {preflightTestRun}\n", outcome: "FAIL", reason: "ci.yml is red at this commit — {preflightTestRun}")
+	try preflightExpectVerdict("pending {preflightTestRun}\n", outcome: "SKIPPED", reason: "ci.yml is undecided at this commit while its lanes that got no runner are re-run — {preflightTestRun}")
+	try preflightExpectVerdict("error {preflightTestRun}\n", outcome: "FAIL", reason: "ci.yml is undecided at this commit and no re-run will follow: re-run the failed jobs or push again — {preflightTestRun}")
+	try preflightExpectVerdict("neutral {preflightTestRun}\n", outcome: "FAIL", reason: "ci.yml's verdict at this commit is 'neutral', which no reader maps — {preflightTestRun}")
+	try preflightExpectVerdict("successful\n", outcome: "FAIL", reason: "ci.yml's verdict at this commit is 'successful', which no reader maps — ")
+end 'each state of the verdict has its row, and a word no reader maps fails'
+
+// The environment that the run of `host` hands tools/ci.
+function preflightAskedEnvironment(mutates processes ScriptedProcesses, host PreflightHost) returns Option with String
+	preflightReleasable(processes)
+	var terminal = RecordedTerminal.make()
+	_ = preflightIn(processes, args: ["1.2.0"], host: host, notes: Option.some(preflightTestNotes.clone()), terminal: terminal)
+	for request in processes.requests 'requests'
+		if request.commandText() != preflightTestAsk then continue 'requests'
+		let token = try request.environment.get("GH_TOKEN") otherwise return Option.none
+		return Option.some(token.clone())
+	end 'requests'
+	panic("tools/ci was not asked")
+end 'preflightAskedEnvironment'
+
+test 'tools/ci is handed gh\'s token where the environment sets none'
+	var processes = ScriptedProcesses.make()
+	let handed = preflightAskedEnvironment(processes, host: preflightPosix())
+	Expect.isTrue(handed.holds("gho_of_gh"), message: "tools/ci was not handed gh's token")
+end 'tools/ci is handed gh\'s token where the environment sets none'
+
+test 'a token that the environment sets is inherited, and gh\'s is not asked for'
+	var processes = ScriptedProcesses.make()
+	let handed = preflightAskedEnvironment(processes, host: PreflightHost.make(PreflightSystem.posix, tokenSet: true))
+	Expect.isFalse(handed.isSome(), message: "a token was set over the environment's")
+	Expect.isFalse(processes.commands().contains(preflightTestToken), message: "gh was asked for a token")
+end 'a token that the environment sets is inherited, and gh\'s is not asked for'
+
+test 'where gh gives no token tools/ci is asked with none set'
+	var refused = ScriptedProcesses.make()
+	refused.on(preflightTestToken, stdout: "half", status: 1)
+	Expect.isFalse(preflightAskedEnvironment(refused, host: preflightPosix()).isSome(), message: "a refused token was handed on")
+	var empty = ScriptedProcesses.make()
+	empty.on(preflightTestToken, stdout: "\n")
+	Expect.isFalse(preflightAskedEnvironment(empty, host: preflightPosix()).isSome(), message: "an empty token was handed on")
+	var lost = ScriptedProcesses.make()
+	lost.onFailure(preflightTestToken, reason: "spawn failed")
+	Expect.isFalse(preflightAskedEnvironment(lost, host: preflightPosix()).isSome(), message: "a token came of nothing")
+end 'where gh gives no token tools/ci is asked with none set'
+
+function preflightExpectCompiler(mutates processes ScriptedProcesses, outcome String, reason String, below String) throws TestFailure
+	try preflightExpectRow(processes, outcome: outcome, name: "compiler-version", reason: reason, below: below)
+end 'preflightExpectCompiler'
+
+test 'a tree with no compiler, or with one that cannot report its version, fails the version row'
+	var missing = ScriptedProcesses.make()
+	missing.onMissing(preflightTestVersion)
+	try preflightExpectCompiler(missing, outcome: "FAIL", reason: "no compiler at ./maxon-bin/.maxon/maxon — build one on this branch before releasing", below: "")
+	var broken = ScriptedProcesses.make()
+	broken.on(preflightTestVersion, stdout: "maxon 1.2.0 (abc1234)\n", stderr: "panic: broken\n", status: 70)
+	try preflightExpectCompiler(broken, outcome: "FAIL", reason: "./maxon-bin/.maxon/maxon could not report its version", below: "         panic: broken\n")
+	var lost = ScriptedProcesses.make()
+	lost.onFailure(preflightTestVersion, reason: "spawn failed")
+	try preflightExpectCompiler(lost, outcome: "FAIL", reason: "./maxon-bin/.maxon/maxon could not report its version", below: "         spawn failed\n")
+end 'a tree with no compiler, or with one that cannot report its version, fails the version row'
+
+let preflightOldNumberNotes = "         The number comes from the ref AT BUILD TIME: a vX.Y.Z tag or a release/X.Y.Z branch\n         gives it and anything else gives 'dev', so a branch cut after the last build still\n         reports the old number. Rebuild on the release branch, then run this again.\n"
+
+test 'a compiler of another version fails, the version being a whole word of its answer'
+	for reported in ["maxon dev (abc1234 2026-12-26) (x64-linux)", "maxon 1.2.0-rc1 (abc1234)", "maxon 11.2.0 (abc1234)", "maxon 1.2.01 (abc1234)"] 'answers'
+		var processes = ScriptedProcesses.make()
+		processes.on(preflightTestVersion, stdout: "{reported}\n")
+		try preflightExpectCompiler(processes, outcome: "FAIL", reason: "the compiler reports '{reported}'", below: preflightOldNumberNotes)
+	end 'answers'
+	var last = ScriptedProcesses.make()
+	last.on(preflightTestVersion, stdout: "maxon 1.2.0\n")
+	try preflightExpectCompiler(last, outcome: "PASS", reason: "maxon 1.2.0", below: "")
+end 'a compiler of another version fails, the version being a whole word of its answer'
+
+test 'a repository whose commit git cannot name stops before any row'
+	for command in [preflightTestHead, preflightTestShort] 'commands'
+		var processes = ScriptedProcesses.make()
+		processes.on(command, stderr: "fatal: not a git repository\n", status: 128)
+		var terminal = RecordedTerminal.make()
+		let status = preflightOf(processes, terminal: terminal)
+		Expect.equal(terminal.errors, expected: "fatal: not a git repository\n", message: command)
+		Expect.equal(terminal.output, expected: "", message: command)
+		Expect.equal(status, expected: 1, message: command)
+	end 'commands'
+end 'a repository whose commit git cannot name stops before any row'
+
+// What a command line that asks about no version gives: the terminal of a run that starts nothing.
+function preflightUnasked(args StringArray, status ExitCode) returns RecordedTerminal throws TestFailure
+	var processes = ScriptedProcesses.make()
+	var terminal = RecordedTerminal.make()
+	try Expect.equal(preflightIn(processes, args: args, host: preflightPosix(), notes: Option.some(preflightTestNotes.clone()), terminal: terminal), expected: status)
+	return terminal
+end 'preflightUnasked'
+
+function preflightExpectRefused(args StringArray, errors String) throws TestFailure
+	let terminal = try preflightUnasked(args, status: 2)
+	try Expect.equal(terminal.errors, expected: errors)
+	try Expect.equal(terminal.output, expected: "")
+end 'preflightExpectRefused'
+
+test 'a command line with no version, a word that is none or an unknown flag is refused'
+	let noVersion = "release: pass the version about to be tagged, e.g. release preflight 0.2.2\n"
+	try preflightExpectRefused(StringArray.create(0), errors: noVersion)
+	try preflightExpectRefused([""], errors: noVersion)
+	try preflightExpectRefused(["1.2"], errors: "release: \"1.2\" is not a version — pass X.Y.Z, e.g. 0.2.2\n")
+	try preflightExpectRefused(["1.2.0", "--dry-run", "--help"], errors: "release: unknown argument '--dry-run' (see --help)\n")
+end 'a command line with no version, a word that is none or an unknown flag is refused'
+
+test 'the usage says what the verb writes'
+	for flag in ["-h", "--help"] 'flags'
+		let terminal = try preflightUnasked([flag.clone(), "--dry-run"], status: 0)
+		Expect.startsWith(terminal.output, needle: "release preflight <X.Y.Z>\n")
+		Expect.contains(terminal.output, needle: "publishes, commits and tags nothing")
+		Expect.contains(terminal.output, needle: "builds programs into bin/")
+	end 'flags'
+end 'the usage says what the verb writes'
+
+test 'a version may be written as its tag, and the last one given is asked about'
+	var processes = ScriptedProcesses.make()
+	preflightReleasable(processes)
+	var terminal = RecordedTerminal.make()
+	let status = preflightIn(processes, args: ["9.9.9", "v1.2.0"], host: preflightPosix(), notes: Option.some(preflightTestNotes.clone()), terminal: terminal)
+	Expect.startsWith(terminal.output, needle: "release: 1.2.0 at 1111111\n")
+	Expect.equal(status, expected: 0)
+end 'a version may be written as its tag, and the last one given is asked about'
