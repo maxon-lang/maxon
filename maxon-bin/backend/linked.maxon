@@ -155,18 +155,21 @@ export type LinkedSection
 	// askedDepth is where the image holds the word of the depth that the section's check asks for beside checkedBytes, 0 for a check
 	// that asks for its frame alone.
 	export var askedDepth as Count
+	// asksDepth says that the section's function asks for its whole depth, which the map of the code marks on its row.
+	export var asksDepth as bool
 	export var finish as Count
 	export var source as SectionSource
 	export var walk as CodeWalk
 
 	static function make(start Count, finish Count, consumes source SectionSource, consumes walk CodeWalk) returns LinkedSection
-		return LinkedSection{start: start, entry: start, body: start, checkedBytes: 0, askedDepth: 0, finish: finish, source: source, walk: walk}
+		return LinkedSection{start: start, entry: start, body: start, checkedBytes: 0, askedDepth: 0, asksDepth: false, finish: finish, source: source, walk: walk}
 	end 'make'
 
 	// checked is a section of code that is entered at entry, has its body at body and asks its stack for bytes between, and for the depth
 	// in the word at askedDepth where that is not 0.
-	static function checked(consumes section LinkedSection, entry Count, body Count, bytes Count, askedDepth Count) returns LinkedSection
+	static function checked(consumes section LinkedSection, entry Count, body Count, bytes Count, askedDepth Count, asksDepth bool) returns LinkedSection
 		var made = section
+		made.asksDepth = asksDepth
 		made.checkedBytes = bytes
 		made.askedDepth = askedDepth
 		made.entry = entry
@@ -305,7 +308,7 @@ function describeParts(links LinkUnitList, units LinkUnits, symbols SymbolIds, d
 		parts.addCounted(liveTexts(l, offsets: units.at(u).data.strings, image: image))
 		parts.addNames(units.at(u))
 	end 'units'
-	for rt in [ir.Rt.rtCodeMap, ir.Rt.rtSampledCodeMap, ir.Rt.rtWaitNames, ir.Rt.rtCodeStart, ir.Rt.rtCodeEnd, ir.Rt.rtTraceFacts] as ir.RtList 'tables'
+	for rt in [ir.Rt.rtCodeMap, ir.Rt.rtWaitNames, ir.Rt.rtCodeStart, ir.Rt.rtCodeEnd, ir.Rt.rtTraceFacts] as ir.RtList 'tables'
 		let symbol = ir.rtSymbol(rt)
 		addAddress(parts, links: links, symbols: symbols, defined: defined, image: image, places: places, symbol: symbol, id: lookupSymbol(symbols, symbol: symbol))
 	end 'tables'
@@ -387,8 +390,8 @@ function addLiveSections(mutates parts LinkedParts, l LinkUnit, u CodeUnit, unit
 			askedDepth = addressIn(parts.depthWords, unit: unit, key: named).unwrap()
 		end 'whole'
 		match section.kind 'kind'
-			compiled then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.irFunction(named, unit: unit), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes, askedDepth: askedDepth))
-			routine then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.routine(named, steps: placedSteps(l, u: u, s: s, codeStart: codeStart)), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes, askedDepth: askedDepth))
+			compiled then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.irFunction(named, unit: unit), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes, askedDepth: askedDepth, asksDepth: section.asksDepth))
+			routine then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.routine(named, steps: placedSteps(l, u: u, s: s, codeStart: codeStart)), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes, askedDepth: askedDepth, asksDepth: section.asksDepth))
 			intrinsic then addIntrinsicParts(parts, l: l, u: u, s: s, symbol: symbol, codeStart: codeStart)
 		end 'kind'
 	end 'sections'

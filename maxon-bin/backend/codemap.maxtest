@@ -136,31 +136,40 @@ test 'the code of the entry stub is opaque but its doors to the worker stack and
 end 'the code of the entry stub is opaque but its doors to the worker stack and the slow paths of an area, its routines without a frame and the crossings of an area are leaves and its others keep a frame record'
 
 // mapOf is the map of a link that keeps every section of the unit.
-function mapOf(u CodeUnit, arch ast.TargetArch, leafRows bool) returns CodeMap
+function mapOf(u CodeUnit, arch ast.TargetArch) returns CodeMap
 	var links = LinkUnitList.create(0)
 	links.push(newLinkUnit(u))
 	for s in 0 upto links.get(0).liveCode.count() 'live'
 		try links.get(0).liveCode.set(s, value: true) otherwise panic("a section past the unit's")
 	end 'live'
 	let sizes = layOut(links, arch: arch)
-	return CodeMap.of(links, wanted: true, leafRows: leafRows, codeBytes: sizes.code)
+	return CodeMap.of(links, wanted: true, codeBytes: sizes.code)
 end 'mapOf'
 
+// rowText is what the row at a place of the map says.
+function rowText(map CodeMap, row Count) returns String
+	let byte = (try map.says.get(row) otherwise panic("a row past the map")) as Count
+	if byte == mapRowByte(codeOutside, pushes: 0, prologue: 0, asks: false) then return "outside"
+	let (walk, asks) = CodeWalk.ofByte(byte)
+	return "{walkText(walk)}{" asks" if asks else ""}"
+end 'rowText'
+
 // kindsOf are the kinds of the rows of the map of the unit, which holds each row to starting past the one before it and the map to the
-// room that its rows take.
-function kindsOf(u CodeUnit, leafRows bool) returns String
-	let map = mapOf(u, arch: ast.TargetArch.x64, leafRows: leafRows)
+// room that its header, its page index and its rows take.
+function kindsOf(u CodeUnit) returns String
+	let map = mapOf(u, arch: ast.TargetArch.x64)
 	var kinds = StringArray.create(0)
 	var before = Option.none as Option with Count
-	for row in map.rows 'rows'
-		let start = row shr codeRowStartShift
+	for row in 0 upto map.starts.count() 'rows'
+		let start = table.itemAt(map.starts, at: row)
 		if before.isSome() and start <= before.unwrap() then panic("a row starts at {start}, not past the row before it")
 		before = Option.some(start)
-		kinds.push("outside" if (row and codeRowKindMask) == codeOutside else walkText(CodeWalk.ofRow(row)))
+		kinds.push(rowText(map, row: row))
 	end 'rows'
-	if (try map.rows.first() otherwise panic("a map of no row")) shr codeRowStartShift != 0 then panic("the first row does not start at the code's first byte")
-	let room = try codeMapFirstRowOffset + map.rows.count() * wordBytes otherwise panic("a map past memory")
-	if map.bytes() != room then panic("the map takes {map.bytes()} bytes for {map.rows.count()} rows")
+	if table.itemAt(map.starts, at: 0) != 0 then panic("the first row does not start at the code's first byte")
+	// The code takes less than a page, so the index holds its page's entry and the one past it.
+	let room = codeMapPagesOffset + (2 shl codeMapPageEntryShift) + map.starts.count() * 3
+	if map.bytes() != room then panic("the map takes {map.bytes()} bytes for {map.starts.count()} rows")
 	return kinds.joined(separator: ", ")
 end 'kindsOf'
 
@@ -177,6 +186,74 @@ test 'the map has one row for neighbours of one kind, a row for each leaf that p
 	u.preemptible = true
 	writeFunction(u, fn: codedFunction(ast.TargetArch.x64, saved: 0, wide: false))
 	writeFunction(u, fn: codedFunction(ast.TargetArch.x64, saved: short, wide: false))
-	table.assertEqStr(kindsOf(u, leafRows: false), expected: "opaque, leaf 0 0, leaf 1 1, leaf 1 1, leaf 0 0, program, outside", label: "the kinds of the rows")
-	table.assertEqStr(kindsOf(u, leafRows: true), expected: "opaque, leaf 0 0, leaf 1 1, leaf 1 1, leaf 0 0, program leaf 0 0, program leaf 1 1, outside", label: "with a row for each program function that is a leaf")
+	table.assertEqStr(kindsOf(u), expected: "opaque, leaf 0 0, leaf 1 1, leaf 1 1, leaf 0 0, program leaf 0 0, program leaf 1 1, outside", label: "the kinds of the rows")
 end 'the map has one row for neighbours of one kind, a row for each leaf that pushes and a last row where the code ends'
+
+// writableWalks are the cases of every walk that a byte of the map says, each leaf with each count of pushes that a byte holds, with a
+// push of one byte among them and without.
+function writableWalks() returns Array with CodeWalk
+	var walks = [CodeWalk.program, CodeWalk.framed, CodeWalk.framedLeaf, CodeWalk.opaque] as Array with CodeWalk
+	for pushes in 0 upto table.successor(codeRowMostPushes) 'pushes'
+		let long = try pushes * codeRowLongPushBytes otherwise panic("pushes past memory")
+		walks.push(CodeWalk.leaf(pushes, prologue: long))
+		walks.push(CodeWalk.programLeaf(pushes, prologue: long))
+		if pushes == 0 then continue 'pushes'
+		walks.push(CodeWalk.leaf(pushes, prologue: table.predecessor(long)))
+		walks.push(CodeWalk.programLeaf(pushes, prologue: table.predecessor(long)))
+	end 'pushes'
+	return walks
+end 'writableWalks'
+
+test 'every byte that the writer of the map can make reads back as itself'
+	var made = StringArray.create(0)
+	for walk in writableWalks() 'walks'
+		for asks in [false, true] 'asking'
+			if asks and (walk.isLeaf() or walk.equals(CodeWalk.framedLeaf)) then continue 'asking'
+			let byte = walk.byte(asks)
+			let (read, asked) = CodeWalk.ofByte(byte)
+			table.assertEqStr(walkText(read), expected: walkText(walk), label: "the byte {byte}")
+			if asked != asks then panic("the byte {byte} of {walkText(walk)} reads that it asks: {asked}")
+			if read.byte(asked) != byte then panic("the byte {byte} is made again as another")
+			if made.contains("{byte}") then panic("two cases make the byte {byte}")
+			made.push("{byte}")
+		end 'asking'
+	end 'walks'
+	if mapRowByte(codeOutside, pushes: 0, prologue: 0, asks: false) != 0 then panic("the byte of codeOutside is not 0")
+end 'every byte that the writer of the map can make reads back as itself'
+
+// expectUnwritable holds the writer to a panic that names what a byte cannot say, which made has it asked in a second run.
+function expectUnwritable(option String, made (Count, Count, Count, bool), expected String)
+	if startedWith(option) 'child'
+		let (kind, pushes, prologue, asks) = made
+		print("{mapRowByte(kind, pushes: pushes, prologue: prologue, asks: asks)}")
+		return
+	end 'child'
+	expectPanicOfSecondRun(option, expected: expected)
+end 'expectUnwritable'
+
+test 'a leaf of more pushes than a byte says is refused by name'
+	expectUnwritable("six-pushes", made: (codeLeaf, 6, 12, false), expected: "backend: a leaf of 6 pushes, past the {codeRowMostPushes} that a byte of the map of the code says")
+end 'a leaf of more pushes than a byte says is refused by name'
+
+test 'a prologue that its pushes do not give is refused by name'
+	expectUnwritable("short-prologue", made: (codeProgramLeaf, 2, 2, false), expected: "backend: a leaf of 2 pushes in 2 bytes, which a byte of the map of the code cannot say")
+	expectUnwritable("long-prologue", made: (codeLeaf, 0, 1, false), expected: "backend: a leaf of 0 pushes in 1 bytes, which a byte of the map of the code cannot say")
+end 'a prologue that its pushes do not give is refused by name'
+
+test 'an eighth kind of code is refused by name'
+	expectUnwritable("eighth-kind", made: (7, 0, 0, false), expected: "backend: kind 7 of code, which the map of the code has no byte for")
+end 'an eighth kind of code is refused by name'
+
+test 'a byte of the eighth kind is refused by name when it is read'
+	if startedWith("eighth-kind-read") 'child'
+		let (walk, _) = CodeWalk.ofByte(7)
+		print(walkText(walk))
+		return
+	end 'child'
+	expectPanicOfSecondRun("eighth-kind-read", expected: "backend: a byte of the map of the code of kind 7, which no section of code is")
+end 'a byte of the eighth kind is refused by name when it is read'
+
+test 'pushes of code that keeps a frame record, and a leaf that asks for its whole depth, are refused by name'
+	expectUnwritable("framed-pushes", made: (codeFramed, 1, 1, false), expected: "backend: code that keeps a frame record said to be of 1 pushes in 1 bytes")
+	expectUnwritable("asking-leaf", made: (codeProgramLeaf, 0, 0, true), expected: "backend: a leaf asks for its whole depth, which its byte of the map of the code has no bit to say")
+end 'pushes of code that keeps a frame record, and a leaf that asks for its whole depth, are refused by name'

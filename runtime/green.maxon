@@ -1398,46 +1398,34 @@ function countStop(scheduler Count, finding Count, start Count, now Count)
 	countPreempt(scheduler, offset: preemptCountStopNanosOffset, value: __Raw.wrappingSub(now, right: start))
 end 'countStop'
 
-// codeRowAt is the row of the link's map of the code (abi.tsv, codeMap...) that an address is in: the last that starts at or before it,
-// Go's findfunc. An address below the code is past every row's start once the code's is taken from it, so it finds the last row, as one
-// past the code does, which is of codeOutside. A row that only the walk of a sample tells apart is given as one of the kind that its code
-// is to a stop: codeProgramLeaf as codeProgram, and codeFramedLeaf as codeFramed. It takes no lock and allocates nothing: a signal's
-// handler asks.
+// codeRowAt is the row of the link's map of the code (abi.tsv, codeMap...) that an address is in, by its index: the last that starts at
+// or before it, Go's findfunc. An address outside the code, below it or past its end, is in the last row, of codeOutside. It takes no lock
+// and allocates nothing: a signal's handler asks.
 function codeRowAt(address Count) returns Count
-	let row = mapRowOf(__Raw.codeMapAddress(), address: address)
-	let kind = row and codeRowKindMask
-	if kind == codeProgramLeaf then return rowOfKind(row, kind: codeProgram)
-	if kind == codeFramedLeaf then return rowOfKind(row, kind: codeFramed)
-	return row
+	return mapRowOf(__Raw.codeMapAddress(), address: address)
 end 'codeRowAt'
 
-// rowOfKind is a row of the map of the code, of code of another kind from the same start.
-function rowOfKind(row Count, kind Count) returns Count
-	return shiftedUp(row shr codeRowStartShift, bits: codeRowStartShift) or kind
-end 'rowOfKind'
-
-// sampledRowAt is codeRowAt for the walk of a sample of CPU time, which needs to know of code that keeps no frame record that it keeps
-// none, and where it starts. The link writes such rows only where live code names __Raw.sampledCodeMapAddress, as this alone does, so
-// the map of a program that samples nothing has none of them.
-function sampledRowAt(address Count) returns Count
-	return mapRowOf(__Raw.sampledCodeMapAddress(), address: address)
-end 'sampledRowAt'
-
-// mapRowOf is the row of a map of the code that an address is in, as codeRowAt says.
+// mapRowOf is the row of a map of the code that an address is in, as codeRowAt says. The page index gives the rows that start in the
+// page of the address, so the search is of those alone, and where none of them starts at or before the address it is the row before the
+// page's first, which began in an earlier page.
 function mapRowOf(map Count, address Count) returns Count
 	let at = __Raw.wrappingSub(address, right: codeFirst(map))
-	var low = 0 as Count
-	var high = __Raw.loadWord(map, offset: codeMapRowsOffset)
-	// The first row starts at 0, so low is always a row that starts at or before the address.
-	while __Raw.wrappingAdd(low, right: 1) < high 'search'
+	if at >= mapCodeBytes(map) then return __Raw.wrappingSub(mapRows(map), right: 1)
+	let page = at shr codeMapPageShift
+	let within = __Raw.wrappingSub(at, right: shiftedUp(page, bits: codeMapPageShift))
+	let starts = mapRowStarts(map)
+	var low = mapPageFirstRow(map, page: page)
+	var high = mapPageFirstRow(map, page: __Raw.wrappingAdd(page, right: 1))
+	// Every row below low starts at or before the address, and the first row starts at the code's first byte, so low ends past the first.
+	while low < high 'search'
 		let middle = __Raw.wrappingAdd(low, right: high) shr 1
-		if codeMapRow(map, index: middle) shr codeRowStartShift <= at 'after'
-			low = middle
+		if mapStartLow(starts, row: middle) <= within 'after'
+			low = __Raw.wrappingAdd(middle, right: 1)
 		end 'after' else 'before'
 			high = middle
 		end 'before'
 	end 'search'
-	return codeMapRow(map, index: low)
+	return __Raw.wrappingSub(low, right: 1)
 end 'mapRowOf'
 
 // codeFirst is the address of the code's first byte, which the starts of the map's rows count from.
@@ -1445,32 +1433,115 @@ function codeFirst(map Count) returns Count
 	return __Raw.wrappingSub(map, right: __Raw.loadWord(map, offset: codeMapCodeBelowOffset))
 end 'codeFirst'
 
-// codeMapRowShift is what an index of the map's rows is shifted up by: a row is a word.
-let codeMapRowShift = 3 as Count
+function mapRows(map Count) returns Count
+	return __Raw.loadWord(map, offset: codeMapRowsOffset)
+end 'mapRows'
 
-function codeMapRow(map Count, index Count) returns Count
-	return __Raw.loadWord(__Raw.wrappingAdd(map, right: shiftedUp(index, bits: codeMapRowShift)), offset: codeMapFirstRowOffset)
-end 'codeMapRow'
+function mapCodeBytes(map Count) returns Count
+	return __Raw.loadWord(map, offset: codeMapCodeBytesOffset)
+end 'mapCodeBytes'
 
-// mapRowStart is the address that the code of a row of the map starts at, and codeEndOf the address past the code, where the last row, of
-// codeOutside, starts.
+// mapLastPage is the page of the code that the last row starts in, where the code ends.
+function mapLastPage(map Count) returns Count
+	return mapCodeBytes(map) shr codeMapPageShift
+end 'mapLastPage'
+
+// mapPageFirstRow is the first row of a map of the code that starts in a page of the code or past it, for a page up to one past the
+// last, whose is the count of rows.
+function mapPageFirstRow(map Count, page Count) returns Count
+	return __Raw.loadWord32(__Raw.wrappingAdd(map, right: shiftedUp(page, bits: codeMapPageEntryShift)), offset: codeMapPagesOffset)
+end 'mapPageFirstRow'
+
+// mapRowStarts is the address of the low bits of the rows' starts of a map of the code, past the page index, which has an entry for each
+// page up to the last and one past it.
+function mapRowStarts(map Count) returns Count
+	let entries = __Raw.wrappingAdd(mapLastPage(map), right: 2)
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(map, right: codeMapPagesOffset), right: shiftedUp(entries, bits: codeMapPageEntryShift))
+end 'mapRowStarts'
+
+// mapStartLow is the low bits of the start of a row, those below its page, from the address of the rows' (mapRowStarts).
+function mapStartLow(starts Count, row Count) returns Count
+	return __Raw.loadWord16(__Raw.wrappingAdd(starts, right: shiftedUp(row, bits: codeMapRowStartShift)), offset: 0)
+end 'mapStartLow'
+
+// mapRowFields is the byte of a row of a map of the code, past the rows' starts: what its code is to a stop (rowKind, rowPushes,
+// rowPrologueBytes, rowAsks).
+function mapRowFields(map Count, row Count) returns Count
+	let bytes = __Raw.wrappingAdd(mapRowStarts(map), right: shiftedUp(mapRows(map), bits: codeMapRowStartShift))
+	return __Raw.loadByte(__Raw.wrappingAdd(bytes, right: row), offset: 0) as Count
+end 'mapRowFields'
+
+// mapRowStart is the address that the code of a row of a map of the code starts at. The row's page is the last whose first row is at or
+// before it, which a search of the page index finds, and the low bits of its start are its own.
 function mapRowStart(map Count, row Count) returns Count
-	return __Raw.wrappingAdd(codeFirst(map), right: row shr codeRowStartShift)
+	var low = 0 as Count
+	var high = __Raw.wrappingAdd(mapLastPage(map), right: 1)
+	// The first page's first row is 0, and the entry past the last page's is past every row.
+	while __Raw.wrappingAdd(low, right: 1) < high 'search'
+		let middle = __Raw.wrappingAdd(low, right: high) shr 1
+		if mapPageFirstRow(map, page: middle) <= row 'at'
+			low = middle
+		end 'at' else 'past'
+			high = middle
+		end 'past'
+	end 'search'
+	let start = __Raw.wrappingAdd(shiftedUp(low, bits: codeMapPageShift), right: mapStartLow(mapRowStarts(map), row: row))
+	return __Raw.wrappingAdd(codeFirst(map), right: start)
 end 'mapRowStart'
 
+// codeEndOf is the address past the code, where the last row, of codeOutside, starts.
 function codeEndOf(map Count) returns Count
-	return mapRowStart(map, row: codeMapRow(map, index: __Raw.wrappingSub(__Raw.loadWord(map, offset: codeMapRowsOffset), right: 1)))
+	return __Raw.wrappingAdd(codeFirst(map), right: mapCodeBytes(map))
 end 'codeEndOf'
 
-// codeKindAt is what the code at an address is to a stop: one of codeProgram, codeFramed, codeLeaf and codeOpaque, or codeOutside where
-// the image has no code there.
+// codeFieldsAt is the byte of the row of the map of the code that an address is in.
+function codeFieldsAt(address Count) returns Count
+	let map = __Raw.codeMapAddress()
+	return mapRowFields(map, row: mapRowOf(map, address: address))
+end 'codeFieldsAt'
+
+// rowKind is the kind of code that a row's byte says, one of codeOutside to codeFramedLeaf.
+function rowKind(fields Count) returns Count
+	return fields and codeRowKindMask
+end 'rowKind'
+
+// rowPushes is the count of registers that the leaf of a row's byte pushes, 0 for code that keeps a frame record.
+function rowPushes(fields Count) returns Count
+	return 0 if not keepsNoRecord(rowKind(fields)) else (fields shr codeRowPushesShift) and codeRowPushesMask
+end 'rowPushes'
+
+// rowPrologueBytes is the bytes that the pushes of a row's byte take, from the row's start, which is the function's where it pushes.
+function rowPrologueBytes(fields Count) returns Count
+	let long = try rowPushes(fields) * codeRowLongPushBytes otherwise panic("a count of pushes past a word")
+	return long if (fields and codeRowShortPush) == 0 else __Raw.wrappingSub(long, right: 1)
+end 'rowPrologueBytes'
+
+// rowAsks is whether a row's byte says that the function of its code asks for its whole depth (codeRowAsks).
+function rowAsks(fields Count) returns bool
+	return not keepsNoRecord(rowKind(fields)) and (fields and codeRowAsks) != 0
+end 'rowAsks'
+
+// keepsNoRecord is whether the code of a row of a kind keeps no frame record at any instruction: its return lies where its pushes put
+// it, or in the link register.
+function keepsNoRecord(kind Count) returns bool
+	return kind == codeLeaf or kind == codeProgramLeaf or kind == codeFramedLeaf
+end 'keepsNoRecord'
+
+// codeKindAt is what the code at an address is to a stop: one of codeProgram to codeFramedLeaf, or codeOutside where the image has no
+// code there.
 function codeKindAt(address Count) returns Count
-	return codeRowAt(address) and codeRowKindMask
+	return rowKind(codeFieldsAt(address))
 end 'codeKindAt'
+
+// isProgramKind is whether code of a kind is the program's or the library's, which the monitor may stop a green thread at any
+// instruction of, leaf or not.
+function isProgramKind(kind Count) returns bool
+	return kind == codeProgram or kind == codeProgramLeaf
+end 'isProgramKind'
 
 // preemptibleAt is whether the monitor may stop a green thread at an address: at any instruction of the program's code.
 function preemptibleAt(address Count) returns bool
-	return codeKindAt(address) == codeProgram
+	return isProgramKind(codeKindAt(address))
 end 'preemptibleAt'
 
 // resumeSlot is the word rt.asyncPreempt resumes through for a green thread stopped with a stack pointer: the word below
@@ -1523,20 +1594,22 @@ end 'resumeAt'
 	// Code of the system may hold anything in the frame pointer, and a call into it runs on the worker's stack, so a thread that has a
 	// record of a call is followed from it (contextSystemRecordOffset), and one that is in the system's code with none not at all.
 	function stopAtReturn(context Count, g Count, instruction Count, stackPointer Count, framePointer Count, link Count) returns bool
-		var row = codeRowAt(instruction)
+		let map = __Raw.codeMapAddress()
+		let row = mapRowOf(map, address: instruction)
+		var fields = mapRowFields(map, row: row)
 		var place = noReturnSlot
 		var frame = framePointer
 		var low = stackPointer
 		if recordedCall(context) 'called'
 			let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
-			row = codeRowAt(__Raw.loadWord(record, offset: systemRecordPcOffset))
+			fields = codeFieldsAt(__Raw.loadWord(record, offset: systemRecordPcOffset))
 			frame = __Raw.loadWord(record, offset: systemRecordFpOffset)
 			low = __Raw.loadWord(record, offset: systemRecordSpOffset)
-		end 'called' else if (row and codeRowKindMask) != codeOutside 'image'
+		end 'called' else if rowKind(fields) != codeOutside 'image'
 			#if arch(arm64)
 				if codeKindAt(__Raw.loadWord(link, offset: 0)) == codeOpaque then return false
 			#endif
-			place = changeableReturn(row, start: mapRowStart(__Raw.codeMapAddress(), row: row), instruction: instruction, stackPointer: stackPointer)
+			place = changeableReturn(fields, start: mapRowStart(map, row: row), instruction: instruction, stackPointer: stackPointer)
 			#if arch(arm64)
 				if place == returnSlotLink 'linked'
 					// A leaf's one call is the entry check's of rt.moreStack. The instruction before it has put the return in the register that
@@ -1546,14 +1619,14 @@ end 'resumeAt'
 				end 'linked'
 			#endif
 		end 'image'
-		if (row and codeRowKindMask) == codeOpaque or (row and codeRowKindMask) == codeOutside then return false
+		if rowKind(fields) == codeOpaque or rowKind(fields) == codeOutside then return false
 		let span = switchedStackSpan(g)
 		var high = spanEnd(span)
 		while true 'returns'
 			if place == noReturnSlot and not nextFrameRecord(g, frame: frame, low: low, high: high, slot: place) then return false
 			let returned = __Raw.loadWord(place, offset: 0)
 			let kind = codeKindAt(returned)
-			if kind == codeProgram 'program'
+			if isProgramKind(kind) 'program'
 				// The stack pointer that the return leaves, or on arm64 one below it.
 				let left = stackPointer if place == link else __Raw.wrappingAdd(place, right: wordBytes)
 				if not stopHasRoom(span, stackPointer: left) then return false
@@ -1591,36 +1664,30 @@ end 'resumeAt'
 
 	// ownReturn is where the return of the function that a stop is in lies: the address of the word of its stack that holds it,
 	// returnSlotLink where arm64's link register holds it, or noReturnSlot where its frame record does. The stop is at instruction,
-	// in code of the image, with stackPointer; row is the map's row of instruction, which is not of codeOpaque nor codeOutside, as
-	// sampledRowAt gives it, without which some code that keeps no frame record is taken for code that keeps one. It
-	// reads the row, the map, the instructions and its arguments alone, writes nothing, allocates nothing and takes no lock, so a
+	// in code of the image, with stackPointer; row is the map's row of instruction (codeRowAt), of neither codeOpaque nor codeOutside. It
+	// reads the map, the instructions and its arguments alone, writes nothing, allocates nothing and takes no lock, so a
 	// signal's handler may ask it. Whether that return may be changed is for who changes it (stopAtReturn).
 	function ownReturn(row Count, instruction Count, stackPointer Count) returns Count
 		let map = __Raw.codeMapAddress()
+		let fields = mapRowFields(map, row: row)
 		let start = mapRowStart(map, row: row)
 		#if arch(arm64)
-			return arm64ReturnAt(row, start: start, codeEnd: codeEndOf(map), instruction: instruction, stackPointer: stackPointer)
+			return arm64ReturnAt(fields, start: start, codeEnd: codeEndOf(map), instruction: instruction, stackPointer: stackPointer)
 		#else
-			return x64ReturnAt(row, start: start, codeEnd: codeEndOf(map), instruction: instruction, stackPointer: stackPointer)
+			return x64ReturnAt(fields, start: start, codeEnd: codeEndOf(map), instruction: instruction, stackPointer: stackPointer)
 		#endif
 	end 'ownReturn'
 
-	// keepsNoRecord is whether the code of a row of a kind keeps no frame record at any instruction: its return lies where its pushes put
-	// it, or in the link register.
-	function keepsNoRecord(kind Count) returns bool
-		return kind == codeLeaf or kind == codeProgramLeaf or kind == codeFramedLeaf
-	end 'keepsNoRecord'
-
-	// changeableReturn is ownReturn at the stops whose function's own return stopAtReturn changes: in a function that keeps no frame
-	// record, at a return, and on x64 about the two instructions that make a record. Elsewhere it gives noReturnSlot, and the chain of
-	// frame records from the frame pointer finds a return further out. The row starts at start.
-	function changeableReturn(row Count, start Count, instruction Count, stackPointer Count) returns Count
+	// changeableReturn is ownReturn at the stops whose function's own return stopAtReturn changes: in a function of the runtime's that
+	// keeps no frame record, at a return, and on x64 about the two instructions that make a record. To these stops a leaf of the
+	// program's is program code and one that the compiler writes is framed code. Elsewhere it gives noReturnSlot, and the chain of
+	// frame records from the frame pointer finds a return further out. The row, whose byte is fields, starts at start.
+	function changeableReturn(fields Count, start Count, instruction Count, stackPointer Count) returns Count
 		#if arch(arm64)
-			let kind = row and codeRowKindMask
-			if keepsNoRecord(kind) or __Raw.loadWord32(instruction, offset: 0) == arm64Return then return returnSlotLink
+			if rowKind(fields) == codeLeaf or __Raw.loadWord32(instruction, offset: 0) == arm64Return then return returnSlotLink
 			return noReturnSlot
 		#else
-			return x64OwnReturn(row, start: start, instruction: instruction, stackPointer: stackPointer)
+			return x64OwnReturn(fields, start: start, instruction: instruction, stackPointer: stackPointer, leaf: rowKind(fields) == codeLeaf)
 		#endif
 	end 'changeableReturn'
 
@@ -1651,9 +1718,10 @@ end 'resumeAt'
 
 		let arm64InstructionBytes = 4 as Count
 
-		// arm64ReturnAt is ownReturn for a row that starts at start, in code that ends at codeEnd.
-		function arm64ReturnAt(row Count, start Count, codeEnd Count, instruction Count, stackPointer Count) returns Count
-			let place = changeableReturn(row, start: start, instruction: instruction, stackPointer: stackPointer)
+		// arm64ReturnAt is ownReturn for a row of the byte fields that starts at start, in code that ends at codeEnd.
+		function arm64ReturnAt(fields Count, start Count, codeEnd Count, instruction Count, stackPointer Count) returns Count
+			if keepsNoRecord(rowKind(fields)) then return returnSlotLink
+			let place = changeableReturn(fields, start: start, instruction: instruction, stackPointer: stackPointer)
 			if place != noReturnSlot then return place
 			if arm64RecordGivenBack(start, instruction: instruction) or arm64RecordAhead(start, codeEnd: codeEnd, instruction: instruction) then return returnSlotLink
 			return noReturnSlot
@@ -1740,20 +1808,20 @@ end 'resumeAt'
 		let x64SignBit = 0x80 as Count
 
 		// x64OwnReturn is the address of the word that holds the return of the function an instruction is in, whose row of the map is
-		// given with the address it starts at, or noReturnSlot where the chain of frame records tells it. The chain would not do before a
-		// function has its record: in one that the handler of a Windows exception calls it starts at whatever the system left in rbp.
-		// mov rbp, rsp is the prologue's where push rbp is before it: a door points rbp at a record that it copied in its body.
-		function x64OwnReturn(row Count, start Count, instruction Count, stackPointer Count) returns Count
+		// given by its byte, fields, and the address it starts at, or noReturnSlot where the chain of frame records tells it. leaf says
+		// that the function is taken to keep no frame record. The chain would not do before a function has its record: in one that the
+		// handler of a Windows exception calls it starts at whatever the system left in rbp. mov rbp, rsp is the prologue's where
+		// push rbp is before it: a door points rbp at a record that it copied in its body.
+		function x64OwnReturn(fields Count, start Count, instruction Count, stackPointer Count, leaf bool) returns Count
 			let code = __Raw.loadByte(instruction, offset: 0)
 			if code == x64Return or code == x64PushFrame then return stackPointer
-			let kind = row and codeRowKindMask
-			if not keepsNoRecord(kind) 'framed'
+			if not leaf 'framed'
 				if instruction == start or (__Raw.loadWord32(instruction, offset: 0) and x64PointFrameMask) != x64PointFrame then return noReturnSlot
 				if __Raw.loadByte(__Raw.wrappingSub(instruction, right: 1), offset: 0) != x64PushFrame then return noReturnSlot
 				return __Raw.wrappingAdd(stackPointer, right: wordBytes)
 			end 'framed'
-			var pushed = (row shr codeRowPushesShift) and codeRowPushesMask
-			if __Raw.wrappingSub(instruction, right: start) < ((row shr codeRowPrologueShift) and codeRowPrologueMask) 'pushing'
+			var pushed = rowPushes(fields)
+			if __Raw.wrappingSub(instruction, right: start) < rowPrologueBytes(fields) 'pushing'
 				pushed = __Raw.wrappingSub(pushed, right: x64StackMovesFrom(instruction, first: x64PushFirst))
 			end 'pushing' else 'pushed'
 				let popping = x64StackMovesFrom(instruction, first: x64PopFirst)
@@ -1762,12 +1830,13 @@ end 'resumeAt'
 			return __Raw.wrappingAdd(stackPointer, right: frameWordsBytes(pushed))
 		end 'x64OwnReturn'
 
-		// x64ReturnAt is ownReturn for a row that starts at start, in code that ends at codeEnd: x64OwnReturn's answers, the stack pointer
-		// in an entry check that lies in a row of its function's, and at a jump that a routine makes on to another, its frame given back.
-		function x64ReturnAt(row Count, start Count, codeEnd Count, instruction Count, stackPointer Count) returns Count
-			let place = x64OwnReturn(row, start: start, instruction: instruction, stackPointer: stackPointer)
+		// x64ReturnAt is ownReturn for a row of the byte fields that starts at start, in code that ends at codeEnd: x64OwnReturn's answers,
+		// the stack pointer in an entry check that lies in a row of its function's, and at a jump that a routine makes on to another, its
+		// frame given back.
+		function x64ReturnAt(fields Count, start Count, codeEnd Count, instruction Count, stackPointer Count) returns Count
+			let place = x64OwnReturn(fields, start: start, instruction: instruction, stackPointer: stackPointer, leaf: keepsNoRecord(rowKind(fields)))
 			if place != noReturnSlot then return place
-			if (row and codeRowKindMask) == codeFramed and x64JumpsOn(start, instruction: instruction) then return stackPointer
+			if rowKind(fields) == codeFramed and x64JumpsOn(start, instruction: instruction) then return stackPointer
 			if x64InCheck(start, codeEnd: codeEnd, instruction: instruction) then return stackPointer
 			return noReturnSlot
 		end 'x64ReturnAt'

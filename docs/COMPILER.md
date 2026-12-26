@@ -9167,8 +9167,7 @@ are a `Count`:
 | `__Raw.calledByCAddress()` | on macOS, the address of `rt.calledByC`, the stub's routine by which a function of the system's calls one of the runtime's (see "The record of the running stack"); on any other system E3104 |
 | `__Raw.preemptHandlerAddress()`, `signalReturnAddress()` | on Linux and macOS, the address of the stub's handler of the preemption signal, `rt.preemptHandler`, and of the restorer it returns through, `rt.sigreturn`; on Windows E3104 |
 | `__Raw.profileHandlerAddress()` | on Linux and macOS, the address of `rt.profileHandler`, the stub's handler of SIGPROF, which calls `profileSignalled` with the signal's context (see "A CPU profile"); on Windows E3104 |
-| `__Raw.codeMapAddress()` | the address of the link's map of the code, `g.codeMap`, which says where a green thread may be stopped and where else a function's return lies (see "Green threads") |
-| `__Raw.sampledCodeMapAddress()` | the address of the same map, `g.sampledCodeMap`, as the walk of a sample of CPU time names it: live code that does has the link give each program function and compiler routine with no frame record a row of its own (`sampledRowAt`) |
+| `__Raw.codeMapAddress()` | the address of the link's map of the code, `g.codeMap`, which says where a green thread may be stopped and where a function's return lies (see "Green threads") |
 | `__Raw.waitNamesAddress()` | the address of the link's table of the names of the green threads by the code they start in, `g.waitNames` (see "Green threads") |
 | `__Raw.calleeStackDepth()` | the most that the calls of the function it is written in may have taken once they have come back, of the stack below its stack pointer in the low half of the word and of the stack's area above its room in the high half (`CodeSection.areaBytes`): a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a routine's by its steps, a stub's own) through the sections its symbol fixups name but for those of its entry check, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link, naming the cycle and the function whose depth was asked for. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them. The inliner copies nothing into a function that reads it, neither a leaf nor a body, so what a callee held stays below that function's frame, where the wipe reaches it. A function that reads it asks for its whole depth at its entry (see "Entry checks") |
 | `__Raw.askWholeStack()` | nothing but that: the function it is written in asks for its whole depth at its entry, as one that reads `calleeStackDepth` does, so that nothing it calls grows the stack or links a block of its area. It reads the word and drops the value |
@@ -9551,26 +9550,29 @@ is a function of a program's module, or of a test of the runtime, and not when i
 drop or copy routine, whichever module's unit carries it, or the stub (`CodeWalk.program` of `CodeSection.walk`, set by
 `ast.preemptibleFunction` for a function, and kept in the build cache). The leaf inliner holds to the same rule: it copies no leaf of the runtime's own source into a preemptible function
 (`opt.Preemptible`), whose copy would make that code preemptible.
-Code outside the image, a DLL's, never is. When live code names the map, as `g.codeMap` or `g.sampledCodeMap`, the link
-writes after the data of every unit the map of the code (`maxon-bin/backend/codemap.maxon`): the count of rows, how far below the map the code starts,
-then a word for each run of the code of one kind, in the order of the code, and a last one where the code ends. A row's kind says
-that the monitor may stop a green thread there (`codeProgram`), or where the function returns: through its frame record
-(`codeFramed`), above the registers it has pushed on x64 and in x30 on arm64 (`codeLeaf`, whose row holds the count of the pushes and
-their bytes, so a leaf that pushes has a row of its own), or that nothing says it (`codeOpaque`, the stub's code). The encoder gives a
-function its kind as it writes the prologue. An entry check that the link keeps (see "Entry checks") is a leaf that
+Code outside the image, a DLL's, never is. When live code names the map (`__Raw.codeMapAddress`), the link writes after the
+data of every unit the map of the code (`maxon-bin/backend/codemap.maxon`), which has a row for each run of the code of one
+kind, in the order of the code, and a last one, of `codeOutside`, where the code ends. It is a header of three words (the count
+of rows, how far below the map the code starts, and how many bytes the code takes), a page index of one 4-byte entry for each
+64 KiB of the code and one past the last, the index of the first row that starts in that page or later, so that the rows of a
+page are a range, the low 16 bits of each row's start, and a byte for each row. A row's byte holds its kind in the low three
+bits, the count of the registers that a leaf pushes (up to five) in the next three, and one bit that says that one of the pushes
+takes a single byte (rbx), from which the bytes of the prologue follow; on a row that is no leaf the low bit of the count says that
+the function asks for its whole depth. The kind says that the monitor may stop a green thread there (`codeProgram`), or where the
+function returns: through its frame record (`codeFramed`), above the registers it has pushed on x64 and in x30 on arm64
+(`codeLeaf`, so a leaf that pushes has a row of its own), or that nothing says it (`codeOpaque`, the stub's code). The encoder
+gives a function its kind as it writes the prologue. An entry check that the link keeps (see "Entry checks") is a leaf that
 pushes nothing, a row of its own, except in a function with a frame where a green thread may be stopped, which is one row
-whole. A function where a green thread may be stopped that keeps no frame record and calls nothing is program code to a
-stop, like the rest, and a routine that the compiler writes with no record (an entry of the table of an interface value,
-and the routines through which a table calls a method that takes its receiver another way) is framed code. Only where
-live code names the map as the walk of a sample does (`__Raw.sampledCodeMapAddress`, `sampledRowAt`) has each of them
-rows of its own kind, `codeProgramLeaf` with a leaf's pushes and bytes, its check's among them, and `codeFramedLeaf`. Any
-other program has no such row, so its map is that of its program and framed code. A function that asks for its whole
-depth keeps a record always, since it takes the room of its calls at its entry. The link stops the compiler where code
-that the map says keeps a record makes none, or one that asks makes none. `codeRowAt` (`runtime/green.maxon`) searches
-the rows with an address by halves and gives a `codeProgramLeaf` row as one of `codeProgram` and a `codeFramedLeaf` row
-as one of `codeFramed`; an
-address outside the image finds the last row, `codeOutside`. `tests/runtime/stack-switch.maxon` switches between two stacks by hand, reads the map, and stops
-on both systems a thread of its own, which holds no processor and so is never stopped by the monitor.
+whole. A function where a green thread may be stopped that keeps no frame record and calls nothing has a row of
+`codeProgramLeaf`, and a routine that the compiler writes with no record (an entry of the table of an interface value, and the
+routines through which a table calls a method that takes its receiver another way) has a row of `codeFramedLeaf`: to a stop the
+first is program code and the second framed code, and only who asks for the function's own return takes either for a leaf. A
+function that asks for its whole depth keeps a record always, since it takes the room of its calls at its entry. The link stops
+the compiler where code that the map says keeps a record makes none, or one that asks makes none, and at a row that a byte
+cannot say. `codeRowAt` (`runtime/green.maxon`) finds the row of an address: the page of the address, then a search by halves of
+that page's rows alone, or the row before the page's first where none of them starts at or before it; an address outside the
+image finds the last row, `codeOutside`. `tests/runtime/stack-switch.maxon` switches between two stacks by hand, reads the map,
+and stops on both systems a thread of its own, which holds no processor and so is never stopped by the monitor.
 
 **Entry checks.** A function starts with a check that its stack has room for it (`maxon-bin/backend/stackcheck.maxon`), as Go's
 do: it compares the stack pointer with the limit that the record of the stack in use holds, and where the stack is too short
@@ -9711,7 +9713,7 @@ growth, so it doubles the first stack eleven times (`g.stackDoublings`).
   file that `MAXON_MOVE_COUNT_FILE` names (`writeMoveCount`). The gate's step `moved stacks` runs a few named cases so at every check, and
   the nightly run all of `tests/runtime` and `tests/run` at every 13th.
 - **The mode and a function that asks for its whole depth.** No growth comes while such a function runs, so the mode makes no move then: a
-  check walks its callers, and the map of the code says which asked (`underAsked`, `codeRowAsks`). The checks and the takes under it
+  check walks its callers, and the map of the code says which asked (`underAsked`, `rowAsks`). The checks and the takes under it
   come to the runtime all the same, which a real run's do not, and keep registers below what the function's calls take, words of a key among
   them. So in this mode `rt.stackWipe` goes 16 KiB further down (`movedWipeBytes`), and a run of the mode says nothing of whether a depth
   falls short.
@@ -9723,14 +9725,14 @@ runtime, the time the system takes to run the thread aside: a long entry runs to
 nothing.
 
 - **Where a stopped function's return lies.** `ownReturn` says it for any instruction of the image's code that is not the
-  stub's: the word of the stack that holds it, x30, or nowhere but the function's frame record. It reads the map's row, as
-  `sampledRowAt` gives it, and the instructions; it writes nothing and takes no lock, so a signal's handler may ask it.
+  stub's: the word of the stack that holds it, x30, or nowhere but the function's frame record. It reads the map's row
+  (`codeRowAt`) and the instructions; it writes nothing and takes no lock, so a signal's handler may ask it.
   Where a function has no record yet, or no longer, the instructions say so: on arm64 in the growth of its stack, from its
   first instruction to the one that points x29 at the record, and from the one after its `ldp x29, x30`; on x64 in an entry
   check and the growth before it, at `push rbp`, `mov rbp, rsp` and `ret`, and at a jump that a routine makes on to another
-  with its frame given back. A routine that the compiler writes with no frame record has a `codeFramedLeaf` row in the map
-  of a program that samples, where the answer is x30 or the word at the stack pointer, as of any leaf. In another program's
-  map it is framed code, whose only stops are those to change a return, which find the return one further out.
+  with its frame given back. A routine that the compiler writes with no frame record has a `codeFramedLeaf` row, where the
+  answer is x30 or the word at the stack pointer, as of any leaf. To the stops that change a return it is framed code, which
+  find the return one further out.
 - **Finding the return to change.** `stopAtReturn` takes less of that: at a `ret`, above a leaf's pushes or in x30, and else
   the chain of frame records; on x64 the two instructions that make a record are read from the code. A thread that has a system record, in a DLL's or
   libSystem's code or in a function on the worker's stack, is judged and followed by the record alone (`stopFinding`), so an ask that lands in

@@ -2493,29 +2493,41 @@ let codeMapRowsOffset = 0 as Count
 // codeMapCodeBelowOffset is where the map of the code holds how far below the map the code's first byte is, which the starts of the rows count from.
 let codeMapCodeBelowOffset = 8 as Count
 
-// codeMapFirstRowOffset is where the first row of the map of the code is, a word each: its kind, its pushes, its prologue and its start, from the low bits up.
-let codeMapFirstRowOffset = 16 as Count
+// codeMapCodeBytesOffset is where the map of the code holds how many bytes the code takes, where its last row starts.
+let codeMapCodeBytesOffset = 16 as Count
 
-// codeRowKindMask is the bits of a row that hold its kind.
-let codeRowKindMask = 15 as Count
+// codeMapPagesOffset is where the page index of the map of the code is: for each page of the code, from the first to that of the last row, the index of the first row that starts in the page or past it, and after the last page's the count of rows, so that the rows that start in a page are a range.
+let codeMapPagesOffset = 24 as Count
 
-// codeRowPushesShift is where in a row the count of the registers that a codeLeaf pushes, which it does before anything else and undoes right before its return, starts: the word above them is its return on x64. 0 in every other row and on arm64.
-let codeRowPushesShift = 4 as Count
+// codeMapPageShift is how far a place in the code is shifted down for its page: a page of the map of the code is 64 KiB of it, and the low bits of a row's start are those below the page.
+let codeMapPageShift = 16 as Count
 
-// codeRowPushesMask is the bits of the count of pushes of a row, once shifted down.
-let codeRowPushesMask = 15 as Count
+// codeMapPageEntryShift is how far a page is shifted up for the place of its entry in the page index of the map of the code, whose numbers are of 4 bytes.
+let codeMapPageEntryShift = 2 as Count
 
-// codeRowAsks is the bit of a row of the map of the code, among those of the count of pushes, which only a codeLeaf has, that says that the function of the code asks for its whole depth (CodeSection.asksDepth), so that nothing under it moves the stack.
-let codeRowAsks = 16 as Count
+// codeMapRowStartShift is how far a row is shifted up for the place of the low bits of its start in the map of the code, which are 2 bytes.
+let codeMapRowStartShift = 1 as Count
 
-// codeRowPrologueShift is where in a row the bytes that a codeLeaf's pushes take starts, from the row's start, which is the function's where it pushes. 0 in every other row.
-let codeRowPrologueShift = 8 as Count
+// codeRowKindMask is the bits of a row's byte that hold its kind, one of codeOutside to codeFramedLeaf: of the numbers that the bits hold, 7 is free.
+let codeRowKindMask = 7 as Count
 
-// codeRowPrologueMask is the bits of a row's prologue, once shifted down.
-let codeRowPrologueMask = 255 as Count
+// codeRowPushesShift is where in a row's byte the count of the registers that a codeLeaf or a codeProgramLeaf pushes, which it does before anything else and undoes right before its return, starts: the word above them is its return on x64. 0 on arm64.
+let codeRowPushesShift = 3 as Count
 
-// codeRowStartShift is where in a row its start, which counts from the code's first byte, starts: the bits from there up, so that the rows are in the order of their words too.
-let codeRowStartShift = 16 as Count
+// codeRowPushesMask is the bits of the count of pushes of a row's byte, once shifted down.
+let codeRowPushesMask = 7 as Count
+
+// codeRowMostPushes is the most registers that a row's byte says a leaf pushes: rbx and r12 to r15, which are all the registers that maxon's convention has an x64 call keep and no function keeps its frame pointer in.
+let codeRowMostPushes = 5 as Count
+
+// codeRowAsks is the bit of a row's byte, the low one of the count of pushes, which only a leaf has, that says that the function of the code asks for its whole depth (CodeSection.asksDepth), so that nothing under it moves the stack.
+let codeRowAsks = 8 as Count
+
+// codeRowShortPush is the bit of a row's byte that says that one of the registers that the leaf pushes takes a push of one byte, rbx, where the others' pushes take two: the bytes that the pushes take follow from the two.
+let codeRowShortPush = 64 as Count
+
+// codeRowLongPushBytes is the bytes of a push of r12 to r15 on x64, where a push of rbx takes one less (codeRowShortPush).
+let codeRowLongPushBytes = 2 as Count
 
 // codeOutside is the kind of an address outside the image's code, a DLL's or libSystem's among them.
 let codeOutside = 0 as Count
@@ -2532,10 +2544,10 @@ let codeLeaf = 3 as Count
 // codeOpaque is the kind of code whose return nothing says the place of: the entry stub's code, rt.asyncPreempt, rt.returnPreempt and rt.stackSwitch among it.
 let codeOpaque = 4 as Count
 
-// codeProgramLeaf is the kind of code of the program's or the library's that keeps no frame record and calls nothing: its return lies where a codeLeaf's does. The monitor may stop a green thread at any instruction of it, as of codeProgram, which every reader of a row's kind takes it for (codeRowAt); only the walk of a sample tells the two apart (sampledRowAt), and only the map of a program that has one has such rows.
+// codeProgramLeaf is the kind of code of the program's or the library's that keeps no frame record and calls nothing: its return lies where a codeLeaf's does. To a stop of a green thread it is codeProgram, and only who asks for the function's own return (ownReturn) takes it for a leaf.
 let codeProgramLeaf = 5 as Count
 
-// codeFramedLeaf is the kind of code that the compiler writes for itself and that keeps no frame record and calls nothing, the entries of the table of an interface value and the routines through which a table calls a method that takes its receiver another way: its return lies where a codeLeaf's that pushes nothing does. To every reader of a row's kind it is codeFramed (codeRowAt); only the walk of a sample tells the two apart (sampledRowAt), and only the map of a program that has one has such rows.
+// codeFramedLeaf is the kind of code that the compiler writes for itself and that keeps no frame record and calls nothing, the entries of the table of an interface value and the routines through which a table calls a method that takes its receiver another way: its return lies where a codeLeaf's that pushes nothing does. To a stop of a green thread it is codeFramed, and only who asks for the function's own return (ownReturn) takes it for a leaf.
 let codeFramedLeaf = 6 as Count
 
 // preemptCountAsksOffset is where the counts hold how many times the monitor asked a green thread to stop, an ask again among them (preemptOne).

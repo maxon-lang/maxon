@@ -1,7 +1,7 @@
 // A stop at any instruction of code that keeps no frame record finds the return of that code (ownReturn): in the link register on arm64 and
 // at the stack pointer on x64. The compiler writes such code too, the entries of the table of an interface value and the routines through
-// which a table calls a method that takes its receiver another way, and the map says of them only to the walk of a sample (sampledRowAt)
-// that they keep none: to every other reader they are code with a frame record. A function that asks for its whole depth at its entry
+// which a table calls a method that takes its receiver another way, and the map marks them as such: to a
+// stop they are code with a frame record. A function that asks for its whole depth at its entry
 // keeps a record, having taken the room of its calls, so no leaf of the program's asks. The test reads each box's table and follows its
 // entries, to the jump or the return that ends each, and asks at each instruction.
 // with: runtime/instructions
@@ -10,7 +10,7 @@
 //> a String receiver moved: the caller at each instruction
 //> an array receiver moved by its address: the caller at each instruction
 //> a frozen receiver: the caller at each instruction
-//> to every reader but a sample they keep a frame record: yes
+//> to a stop they are code with a frame record: yes
 //> a function that asks for its whole depth and calls nothing keeps a record, and has no row of a leaf: yes
 
 interface TestMarked
@@ -123,10 +123,9 @@ function main() returns ExitCode
 	print("a String receiver moved: {testSaid(testRoutine(marks))}\n")
 	print("an array receiver moved by its address: {testSaid(testRoutine(grow))}\n")
 	print("a frozen receiver: {testSaid(testRoutine(frozenReceiver))}\n")
-	print("to every reader but a sample they keep a frame record: {testFramed([markedTable, shapeTable, marks, grow, frozenReceiver])}\n")
+	print("to a stop they are code with a frame record: {testFramed([markedTable, shapeTable, marks, grow, frozenReceiver])}\n")
 	let asking = __Raw.codeAddress("testAsking")
-	let row = sampledRowAt(asking) and codeRowKindMask
-	print("a function that asks for its whole depth and calls nothing keeps a record, and has no row of a leaf: {"yes" if preemptibleAt(asking) and row == codeProgram else "no"}\n")
+	print("a function that asks for its whole depth and calls nothing keeps a record, and has no row of a leaf: {"yes" if preemptibleAt(asking) and codeKindAt(asking) == codeProgram else "no"}\n")
 	return 0
 end 'main'
 
@@ -153,7 +152,7 @@ end 'testMethodEntry'
 
 // testAt is what is wrong at an instruction of code that keeps no frame record, "" where nothing is.
 function testAt(instruction Count) returns String
-	let place = ownReturn(sampledRowAt(instruction), instruction: instruction, stackPointer: testStack)
+	let place = ownReturn(codeRowAt(instruction), instruction: instruction, stackPointer: testStack)
 	if place == testExpected() then return ""
 	if place == noReturnSlot then return "its record, which it has not"
 	return "the word at {place:x}"
@@ -193,7 +192,10 @@ typealias TestAddresses = Array with Count
 
 function testFramed(addresses TestAddresses) returns String
 	for address in addresses 'addresses'
-		if codeKindAt(address) != codeFramed or preemptibleAt(address) then return "no, the code at {address:x} is of the kind {codeKindAt(address)}"
+		if codeKindAt(address) != codeFramedLeaf or preemptibleAt(address) then return "no, the code at {address:x} is of the kind {codeKindAt(address)}"
+		let fields = codeFieldsAt(address)
+		let start = mapRowStart(__Raw.codeMapAddress(), row: codeRowAt(address))
+		if changeableReturn(fields, start: start, instruction: address, stackPointer: testStack) != noReturnSlot then return "no, a stop takes the return at {address:x} from no record"
 	end 'addresses'
 	return "yes"
 end 'testFramed'

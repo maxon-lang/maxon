@@ -1,22 +1,23 @@
 // The link's map of the code against the code itself: a stop of a green thread writes over the word that the map says is a return, so
-// for every live section of an image, on each architecture, what the map says of the stack is read back out of the instructions.
+// for every live section of an image, on each architecture, what the map says of the stack is read back out of the instructions, and
+// what the runtime's own search reads from the map is held to what the link gave its writer (tests/support/runtime/codemap_reader.maxon).
 
 // twiceSource is a function of a program's that calls nothing, which the program that names its address keeps.
 let twiceSource = "\ntypealias Small = int(0 to 100)\n\nfunction twice(n Small) returns Small\n\treturn (n + n) mod 100\nend 'twice'\n"
 
 // mappedSource is a test of the runtime that names the map and reaches its functions of text, of bytes and of hashing, leaves with
-// pushes and without among them, and that names the map as the walk of a sample does too.
+// pushes and without among them.
 function mappedSource() returns String
-	return "function main() returns ExitCode\n\tlet text = \"a needle in the text, and another needle past it\"\n\tlet bytes = text.replace(\"needle\", with: \"thread\").toByteArray()\n\tif preemptibleAt(__Raw.codeAddress(\"alloc\")) or sampledRowAt(__Raw.codeAddress(\"alloc\")) == 0 or not text.contains(\"another\") or bytes.count() == 0 then return 1\n\tgreenYield()\n\tvar all = 0 as Count\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"bytesEqual\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"fillBytes\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"bytesAreSimple\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"zeroRange\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"strFindByte\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"hashWords\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"twice\"))\n\tif all == 0 then return 1\n\treturn 0\nend 'main'\n{twiceSource}"
+	return "function main() returns ExitCode\n\tlet text = \"a needle in the text, and another needle past it\"\n\tlet bytes = text.replace(\"needle\", with: \"thread\").toByteArray()\n\tif preemptibleAt(__Raw.codeAddress(\"alloc\")) or not text.contains(\"another\") or bytes.count() == 0 then return 1\n\tgreenYield()\n\tvar all = 0 as Count\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"bytesEqual\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"fillBytes\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"bytesAreSimple\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"zeroRange\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"strFindByte\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"hashWords\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"twice\"))\n\tif all == 0 then return 1\n\treturn 0\nend 'main'\n{twiceSource}"
 end 'mappedSource'
 
-// unsampledHelloSource and unsampledSleepingSource are programs that name the map as no walk of a sample does: one that prints a line, which has no green
-// thread and so no map, and one with a green thread that sleeps and a function that calls nothing.
-let unsampledHelloSource = "function main() returns ExitCode\n\tprint(\"hello\\n\")\n\treturn 0\nend 'main'\n"
+// helloMapSource is a program that prints a line, which has no green thread and so no map, and sleepingMapSource one with a green thread
+// that sleeps and a function that calls nothing.
+let helloMapSource = "function main() returns ExitCode\n\tprint(\"hello\\n\")\n\treturn 0\nend 'main'\n"
 
-function unsampledSleepingSource() returns String
+function sleepingMapSource() returns String
 	return "function main() returns ExitCode\n\tsleep(1)\n\treturn 0 if __Raw.codeAddress(\"twice\") != 0 else 1\nend 'main'\n{twiceSource}"
-end 'unsampledSleepingSource'
+end 'sleepingMapSource'
 
 // linkedImageOf is the image of the test of the runtime that source is, linked in memory for machine.
 function linkedImageOf(source String, machine ast.Target, label String) returns backend.Linked
@@ -60,7 +61,8 @@ type CodeImage
 	var code as Count
 	var codeEnd as Count
 	var bytes as ByteArray
-	var rows as project.CountList
+	// map is the image's data from the map of the code on, which the map is the end of.
+	var map as ByteArray
 
 	static function of(linked backend.Linked) returns CodeImage
 		let code = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
@@ -68,23 +70,217 @@ type CodeImage
 		let map = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtCodeMap))
 		let segments = linked.segments()
 		if past(code, address: map) != wordAt(segments, address: target.sum(map, b: backend.codeMapCodeBelowOffset)) then panic("the map does not say where the code starts")
-		var rows = project.CountList.create(0)
-		for i in 0 upto wordAt(segments, address: target.sum(map, b: backend.codeMapRowsOffset)) 'rows'
-			rows.push(wordAt(segments, address: target.sum(map, b: try backend.codeMapFirstRowOffset + i * ast.wordBytes otherwise panic("a row past memory"))))
-		end 'rows'
-		return CodeImage{linked: linked.clone(), code: code, codeEnd: codeEnd, bytes: loadedBytes(segments, address: code, count: past(code, address: codeEnd)), rows: rows}
+		return CodeImage{linked: linked.clone(), code: code, codeEnd: codeEnd, bytes: loadedBytes(segments, address: code, count: past(code, address: codeEnd)), map: bytesFrom(segments, address: map)}
+	end 'of'
+end 'CodeImage'
+
+// bytesFrom are the bytes of the image from address on to the end of the segment that holds it.
+function bytesFrom(segments backend.LoadSegments, address Count) returns ByteArray
+	for segment in segments 'segments'
+		let segmentEnd = target.sum(segment.address, b: segment.bytes.count())
+		if address >= segment.address and address < segmentEnd then return loadedBytes(segments, address: address, count: past(address, address: segmentEnd))
+	end 'segments'
+	panic("no segment of the image holds {address:x}")
+end 'bytesFrom'
+
+// MapAnswer is what the runtime's search reads at a place of the code: where its row starts, in bytes from the code's first, and what
+// the row says.
+type MapAnswer
+	var start as Count
+	var kind as Count
+	var pushes as Count
+	var prologue as Count
+	var asks as bool
+
+	static function of(line String) returns MapAnswer
+		let words = line.split(" ")
+		if words.count() != 5 then panic("the reader of the map says {line}")
+		return MapAnswer{start: figureOf(words, at: 0), kind: figureOf(words, at: 1), pushes: figureOf(words, at: 2), prologue: figureOf(words, at: 3), asks: words.get(4) == "true"}
 	end 'of'
 
-	// rowAt is the row that the search rule of the map finds for an offset of the code.
-	function rowAt(offset Count) returns Count
-		var found = try rows.first() otherwise panic("a map of no row")
-		for row in rows 'rows'
-			if row shr backend.codeRowStartShift > offset then break 'rows'
-			found = row
-		end 'rows'
-		return found
-	end 'rowAt'
-end 'CodeImage'
+	// says is what the row says beside where it starts.
+	function says() returns String
+		return "{kind} {pushes} {prologue}"
+	end 'says'
+
+	function text() returns String
+		return "{start} {self.says()} {asks}"
+	end 'text'
+end 'MapAnswer'
+
+typealias MapAnswers = Array with MapAnswer
+
+function figureOf(words StringArray, at Count) returns Count
+	let word = try words.get(at) otherwise panic("the reader of the map says no word {at}")
+	return try Count.fromDigits(word) otherwise panic("the reader of the map says {word}, which is no count")
+end 'figureOf'
+
+// MapReading is what the runtime's search reads of a map: how many rows it has, how many bytes its code, the most rows that start in
+// one page, and an answer for each place asked about, in their order.
+type MapReading
+	var rows as Count
+	var codeBytes as Count
+	var mostRowsOfAPage as Count
+	var answers as MapAnswers
+
+	static function of(rows Count, codeBytes Count, mostRowsOfAPage Count, consumes answers MapAnswers) returns MapReading
+		return MapReading{rows: rows, codeBytes: codeBytes, mostRowsOfAPage: mostRowsOfAPage, answers: answers}
+	end 'of'
+end 'MapReading'
+
+let readerName = "codemap-reader"
+
+// readMap is what the runtime's search reads from map at places, in bytes from the code's first, by tests/support/runtime/codemap_reader.maxon
+// compiled for this host, which holds the search to every byte of the code besides.
+function readMap(map ByteArray, places project.CountList, label String) returns MapReading
+	var made = TestDirectory.make("code-map", of: "reader-{label}")
+	_ = switchedProbe(made, name: readerName, source: readText(treeAt("tests/support/runtime/codemap_reader.maxon")), switches: ast.RuntimeSwitches.none(), what: "code map: the reader")
+	var asked = ByteArray.create(try (places.count() + 2) * ast.wordBytes + map.count() otherwise panic("more places than memory"))
+	target.writeLittle(asked, at: 0, width: ast.wordBytes, value: map.count())
+	for i in 0 upto map.count() 'map'
+		try asked.set(target.sum(ast.wordBytes, b: i), value: map.get(i)) otherwise panic("a byte past the file")
+	end 'map'
+	var at = target.sum(ast.wordBytes, b: map.count())
+	target.writeLittle(asked, at: at, width: ast.wordBytes, value: places.count())
+	for place in places 'places'
+		at = target.sum(at, b: ast.wordBytes)
+		target.writeLittle(asked, at: at, width: ast.wordBytes, value: place)
+	end 'places'
+	let file = FilePath.joinedSpelling(made.path, name: "asked")
+	try File.writeBinary(try FilePath.from(file) otherwise panic("{file} is not a path"), content: asked) otherwise panic("cannot write {file}")
+	let out = ranProgram(stagedExecutable(made.path, name: readerName, target: hostTarget()), environment: StringArray.create(0), arguments: [file.clone()] as StringArray, what: "code map: the reader of {label}")
+	if target.shellExitCodeOf(out.status) != 0 then panic("code map: the runtime's search of the map of {label} fails: {out.stderr}")
+	made.ended()
+	let lines = out.stdout.lines()
+	if lines.count() != target.sum(places.count(), b: 1) then panic("code map: the reader of {label} says {lines.count()} lines for {places.count()} places")
+	let head = (try lines.get(0) otherwise panic("no line")).split(" ")
+	var answers = MapAnswers.create(0)
+	for i in 1 upto lines.count() 'answers'
+		answers.push(MapAnswer.of(lines.get(i)))
+	end 'answers'
+	return MapReading.of(figureOf(head, at: 0), codeBytes: figureOf(head, at: 1), mostRowsOfAPage: figureOf(head, at: 2), answers: answers)
+end 'readMap'
+
+// checkAddresses are the places of a section's entry check that are asked about, none for a section without one.
+function checkPlaces(image CodeImage, section backend.LinkedSection) returns project.CountList
+	var places = project.CountList.create(0)
+	if section.body == section.start then return places
+	for address in [section.start, section.entry, table.predecessor(section.body)] 'check'
+		places.push(past(image.code, address: address))
+	end 'check'
+	return places
+end 'checkPlaces'
+
+// bodyPlaces are the first and the last byte of a section's body.
+function bodyPlaces(image CodeImage, section backend.LinkedSection) returns project.CountList
+	return [past(image.code, address: section.body), table.predecessor(past(image.code, address: section.finish))] as project.CountList
+end 'bodyPlaces'
+
+// isData is whether a linked part is data, which the map says nothing of.
+function isData(section backend.LinkedSection) returns bool
+	return match section.source 'source'
+		irFunction gives false
+		routine gives false
+		intrinsic gives false
+		data gives true
+	end 'source'
+end 'isData'
+
+// placesOf are the places of the image's code that are asked about: of each section its check's and its body's, and the byte past
+// the code, last.
+function placesOf(image CodeImage) returns project.CountList
+	var places = project.CountList.create(0)
+	for section in image.linked.sections() 'sections'
+		if isData(section) then continue 'sections'
+		places.append(checkPlaces(image, section: section))
+		places.append(bodyPlaces(image, section: section))
+	end 'sections'
+	places.push(past(image.code, address: image.codeEnd))
+	return places
+end 'placesOf'
+
+// SectionAnswers are what the runtime's search reads of one section: at the places of its check and at those of its body.
+type SectionAnswers
+	var check as MapAnswers
+	var body as MapAnswers
+
+	static function of(consumes check MapAnswers, consumes body MapAnswers) returns SectionAnswers
+		return SectionAnswers{check: check, body: body}
+	end 'of'
+end 'SectionAnswers'
+
+typealias SectionAnswersList = Array with SectionAnswers
+
+// answersBySection shares a reading of placesOf among the sections that it asked about, in their order.
+function answersBySection(image CodeImage, reading MapReading) returns SectionAnswersList
+	var shared = SectionAnswersList.create(0)
+	var next = 0 as Count
+	for section in image.linked.sections() 'sections'
+		if isData(section) then continue 'sections'
+		var check = MapAnswers.create(0)
+		for _ in 0 upto checkPlaces(image, section: section).count() 'check'
+			check.push((try reading.answers.get(next) otherwise panic("a section past the reading")).clone())
+			next = table.successor(next)
+		end 'check'
+		var body = MapAnswers.create(0)
+		for _ in 0 upto bodyPlaces(image, section: section).count() 'body'
+			body.push((try reading.answers.get(next) otherwise panic("a section past the reading")).clone())
+			next = table.successor(next)
+		end 'body'
+		shared.push(SectionAnswers.of(check, body: body))
+	end 'sections'
+	return shared
+end 'answersBySection'
+
+// rowSaysOf is what a row of code of walk says beside where it starts and whether its function asks for its whole depth.
+function rowSaysOf(walk backend.CodeWalk) returns String
+	return match walk 'walk'
+		program gives "{backend.codeProgram} 0 0"
+		programLeaf(pushes, prologue) gives "{backend.codeProgramLeaf} {pushes} {prologue}"
+		framed gives "{backend.codeFramed} 0 0"
+		framedLeaf gives "{backend.codeFramedLeaf} 0 0"
+		leaf(pushes, prologue) gives "{backend.codeLeaf} {pushes} {prologue}"
+		opaque gives "{backend.codeOpaque} 0 0"
+	end 'walk'
+end 'rowSaysOf'
+
+// checkWalk is what the map says of the entry check of a section of walk: the function has pushed nothing yet, and a check of a
+// function of the program's with a frame lies in that function's own row.
+function checkWalk(walk backend.CodeWalk) returns backend.CodeWalk
+	if not walk.isProgram() then return backend.CodeWalk.leaf(0, prologue: 0)
+	return backend.CodeWalk.programLeaf(0, prologue: 0) if walk.isLeaf() else backend.CodeWalk.program
+end 'checkWalk'
+
+// expectReadBack holds what the runtime's search reads of every section of the image to what the link gave the map's writer: the
+// kind, the pushes, their bytes and the asking, a row of its own for a leaf that pushes, and no kind of code past the code. It gives
+// how many functions of the program's are leaves, each of which has been held to its row.
+function expectReadBack(image CodeImage, reading MapReading, label String) returns Count
+	if reading.codeBytes != past(image.code, address: image.codeEnd) then panic("{label}: the map says the code is {reading.codeBytes} bytes")
+	var programLeaves = 0 as Count
+	let answers = answersBySection(image, reading: reading)
+	var i = 0 as Count
+	for section in image.linked.sections() 'sections'
+		if isData(section) then continue 'sections'
+		let shared = try answers.get(i) otherwise panic("a section past the answers")
+		i = table.successor(i)
+		let walk = section.walk.clone()
+		let asks = not walk.isLeaf() and section.asksDepth
+		for answer in shared.check 'check'
+			let says = checkWalk(walk)
+			let asked = asks and not says.isLeaf()
+			if answer.says() != rowSaysOf(says) or answer.asks != asked then panic("{label}: the entry check of the section at {past(image.code, address: section.start)} reads {answer.text()}, and the writer was given {rowSaysOf(says)} {asked}")
+		end 'check'
+		let start = past(image.code, address: section.body)
+		for answer in shared.body 'body'
+			if answer.says() != rowSaysOf(walk) or answer.asks != asks then panic("{label}: the section at {start} reads {answer.text()}, and the writer was given {rowSaysOf(walk)} {asks}")
+			if answer.pushes != 0 and answer.start != start then panic("{label}: the row of the leaf that pushes at {start} starts at {answer.start}")
+		end 'body'
+		if walk.isProgram() and walk.isLeaf() then programLeaves = table.successor(programLeaves)
+	end 'sections'
+	let past = try reading.answers.get(table.predecessor(reading.answers.count())) otherwise panic("no answer past the code")
+	if past.text() != "{reading.codeBytes} {backend.codeOutside} 0 0 false" then panic("{label}: the byte past the code reads {past.text()}")
+	return programLeaves
+end 'expectReadBack'
 
 // The instructions by which x64's code moves the stack pointer, which a leaf uses in its prologue and its epilogue alone: the pushes and
 // the pops, whose REX prefix adds only the high registers, the frame record of a prologue, and the ends of a frame.
@@ -227,8 +423,8 @@ type WalkedCode
 		if not compiled then self.refuse("a green thread may be stopped in a routine")
 	end 'holdProgram'
 
-	// holdProgramLeaf holds a function that a green thread may be stopped in to what a leaf does to the stack, as the walk of a
-	// sample takes it.
+	// holdProgramLeaf holds a function that a green thread may be stopped in to what a leaf does to the stack, as who asks for
+	// its own return takes it.
 	function holdProgramLeaf(mutates self, pushes Count, prologue Count, compiled bool, arch ast.TargetArch)
 		self.holdProgram(compiled)
 		self.holdLeaf(pushes, prologue: prologue, compiled: compiled, arch: arch)
@@ -351,9 +547,6 @@ type WalkCounts
 	end 'addLeaf'
 end 'WalkCounts'
 
-// rowSays is a row's bits but its start.
-let rowSays = 0xFFFF as Count
-
 // intrinsicWalk is what the map says of code that is written by hand: nothing, but of the doors to the worker's stack and of the slow
 // path of an area, which have a frame record as compiled code has, and of the crossings to the block that an area keeps, which are leaves.
 function intrinsicWalk(name String) returns backend.CodeWalk
@@ -361,44 +554,18 @@ function intrinsicWalk(name String) returns backend.CodeWalk
 	return backend.CodeWalk.framed if ir.isWorkerStackDoor(name) or backend.isAreaSlowPath(name) else backend.CodeWalk.opaque
 end 'intrinsicWalk'
 
-// rowKind is a row's bits that say its kind.
-let rowKind = 0xF as Count
-
-// holdCheck holds the entry check that a section keeps to its row of the map: a stop outside the program's code finds the return of a
-// function in its check as that of a leaf that pushes nothing.
-function holdCheck(image CodeImage, section backend.LinkedSection, name String, mutates counts WalkCounts)
-	if section.body == section.start then return
-	for address in [section.start, section.entry, table.predecessor(section.body)] 'check'
-		let row = image.rowAt(past(image.code, address: address))
-		let walk = section.walk.clone()
-		var says = backend.CodeWalk.leaf(0, prologue: 0)
-		if walk.isProgram() then says = backend.CodeWalk.programLeaf(0, prologue: 0) if walk.isLeaf() else backend.CodeWalk.program
-		if (row and rowSays) != says.row(0) then panic("{name}: the map's row of its entry check is {row:x}")
-	end 'check'
-	counts.checks = table.successor(counts.checks)
-end 'holdCheck'
-
-// wholeDepthMark is the mark in a row of a function that asks for its whole depth, 0 where the row has none, and holds it to the function's
-// check: one that asks so has the mark, and a mark without such a check is of a function whose check the link left out.
-function wholeDepthMark(section backend.LinkedSection, walk backend.CodeWalk, row Count, name String) returns Count
-	if walk.isLeaf() then return 0
-	let marked = (row and backend.codeRowAsks) != 0
-	let checked = section.body != section.start
-	if marked != (section.askedDepth != 0) and (checked or not marked) then panic("{name}: the map's row is {row:x}, and the depth that its check asks for is at {section.askedDepth}")
-	return backend.codeRowAsks if marked else 0
-end 'wholeDepthMark'
-
-// holdSection holds a live section of code to its row of the map, and the instructions of its body to what the row says.
-function holdSection(image CodeImage, section backend.LinkedSection, name String, compiled bool, intrinsic bool, arch ast.TargetArch, mutates counts WalkCounts)
-	holdCheck(image, section: section, name: name, counts: counts)
+// holdSection holds the instructions of a live section of code to what the map says of it, which its answers are.
+function holdSection(image CodeImage, section backend.LinkedSection, answers SectionAnswers, name String, compiled bool, intrinsic bool, arch ast.TargetArch, mutates counts WalkCounts)
+	if section.body != section.start then counts.checks = table.successor(counts.checks)
 	let start = past(image.code, address: section.body)
 	let finish = past(image.code, address: section.finish)
-	for at in [start, table.predecessor(finish)] 'ends'
-		let row = image.rowAt(at)
-		let apart = row shr backend.codeRowStartShift != start
+	for answer in answers.body 'ends'
+		let apart = answer.start != start
 		let walk = section.walk.clone()
-		if (row and rowSays) != (walk.row(0) or wholeDepthMark(section, walk: walk, row: row, name: name)) then panic("{name}: the map's row of its byte {past(start, address: at)} is {row:x}")
-		if apart and (row and rowSays) shr 4 != 0 then panic("{name}: the map's row of a leaf that pushes does not start where the function does")
+		// A mark without a check that asks is of a function whose check the link left out.
+		let checked = section.body != section.start
+		if not walk.isLeaf() and answer.asks != (section.askedDepth != 0) and (checked or not answer.asks) then panic("{name}: the map's row says {answer.text()}, and the depth that its check asks for is at {section.askedDepth}")
+		if apart and (answer.pushes != 0 or answer.asks) then panic("{name}: the map's row of a leaf that pushes does not start where the function does")
 	end 'ends'
 	let code = (try image.bytes.slice(start, endIndex: finish) otherwise panic("{name} is past the code")).toArray()
 	var walked = WalkedCode.make("{arch.name}: {name}", code: code)
@@ -411,22 +578,29 @@ function holdSection(image CodeImage, section backend.LinkedSection, name String
 		opaque then walked.holdOpaque(intrinsic)
 	end 'walk'
 	counts.add(section.walk)
-	if intrinsic and section.walk.row(0) != intrinsicWalk(name).row(0) then walked.refuse("the map says of code written by hand what it does not do")
+	if intrinsic and rowSaysOf(section.walk) != rowSaysOf(intrinsicWalk(name)) then walked.refuse("the map says of code written by hand what it does not do")
 end 'holdSection'
 
 test 'the map of a linked image says of each function what its instructions do to the stack, on x64 and on arm64'
 	for machine in mappedMachines() 'machines'
 		let image = CodeImage.of(linkedImageOf(mappedSource(), machine: machine, label: "mapped"))
+		let reading = readMap(image.map, places: placesOf(image), label: "mapped-{machine.name()}")
+		let programLeaves = expectReadBack(image, reading: reading, label: machine.name())
+		if programLeaves == 0 then panic("{machine.name()}: the image has no function of the program's that is a leaf")
+		let answers = answersBySection(image, reading: reading)
+		var i = 0 as Count
 		var counts = WalkCounts.none()
 		for section in image.linked.sections() 'sections'
+			if isData(section) then continue 'sections'
+			let shared = try answers.get(i) otherwise panic("a section past the answers")
+			i = table.successor(i)
 			match section.source 'source'
-				irFunction(name, _) then holdSection(image, section: section, name: name, compiled: true, intrinsic: false, arch: machine.arch, counts: counts)
-				routine(name, _) then holdSection(image, section: section, name: name, compiled: false, intrinsic: false, arch: machine.arch, counts: counts)
-				intrinsic(name) then holdSection(image, section: section, name: name, compiled: false, intrinsic: true, arch: machine.arch, counts: counts)
-				data then continue 'sections'
+				irFunction(name, _) then holdSection(image, section: section, answers: shared, name: name, compiled: true, intrinsic: false, arch: machine.arch, counts: counts)
+				routine(name, _) then holdSection(image, section: section, answers: shared, name: name, compiled: false, intrinsic: false, arch: machine.arch, counts: counts)
+				intrinsic(name) then holdSection(image, section: section, answers: shared, name: name, compiled: false, intrinsic: true, arch: machine.arch, counts: counts)
+				data then panic("a part of data among the code")
 			end 'source'
 		end 'sections'
-		if (image.rowAt(past(image.code, address: image.codeEnd)) and rowSays) != 0 then panic("{machine.name()}: the byte past the code is in it")
 		if counts.program == 0 or counts.framed == 0 or counts.leaves == 0 or counts.opaque == 0 then panic("{machine.name()}: the image has no code of some kind")
 		if counts.programLeaves == 0 then panic("{machine.name()}: the image has no function of the program's that is a leaf")
 		if counts.checks == 0 then panic("{machine.name()}: the image has no entry check")
@@ -439,38 +613,122 @@ function mappedMachines() returns ast.TargetList
 	return [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] as ast.TargetList
 end 'mappedMachines'
 
-// programLeafRows is how many rows of an image's map are of program functions that are leaves, none where it has no map.
-function programLeafRows(linked backend.Linked) returns Count
-	// The link gives no bytes to the map of a program that names none.
+// isMapped is whether the image holds a map of the code: the link gives no bytes to the map of a program that names none.
+function isMapped(linked backend.Linked) returns bool
 	let map = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtCodeMap))
-	var mapped = false
 	for segment in linked.segments() 'segments'
-		if map >= segment.address and map < target.sum(segment.address, b: segment.bytes.count()) then mapped = true
+		if map >= segment.address and map < target.sum(segment.address, b: segment.bytes.count()) then return true
 	end 'segments'
-	if not mapped then return 0
-	let kind = backend.CodeWalk.programLeaf(0, prologue: 0).row(0) and rowKind
-	var rows = 0 as Count
-	for row in CodeImage.of(linked).rows 'rows'
-		if (row and rowKind) == kind then rows = table.successor(rows)
-	end 'rows'
-	return rows
-end 'programLeafRows'
+	return false
+end 'isMapped'
 
-// expectFoldedLeaves holds an image that has program functions that are leaves to a map with no row of one.
-function expectFoldedLeaves(linked backend.Linked, of String)
-	var leaves = 0 as Count
-	for section in linked.sections() 'sections'
-		if section.walk.isProgram() and section.walk.isLeaf() then leaves = table.successor(leaves)
-	end 'sections'
-	if leaves == 0 then panic("the image of {of} has no program function that is a leaf")
-	let rows = programLeafRows(linked)
-	if rows != 0 then panic("{rows} rows of program leaves in the map of {of}")
-end 'expectFoldedLeaves'
+// expectLeafRows holds the map of an image to a row of each of its program functions that are leaves.
+function expectLeafRows(linked backend.Linked, label String)
+	let image = CodeImage.of(linked)
+	let reading = readMap(image.map, places: placesOf(image), label: label)
+	if expectReadBack(image, reading: reading, label: label) == 0 then panic("the image of {label} has no program function that is a leaf")
+end 'expectLeafRows'
 
-// The programs that sample are held to their rows above; one machine serves here, as the link decides the rows alike for each.
-test 'the map of a program that does not name it as the walk of a sample does has no row of a program function that is a leaf'
+// One machine serves here: the link decides the rows alike for each.
+test 'the map of each program has a row of each program function that is a leaf, and a program without a scheduler has no map'
 	let machine = ast.Target.linuxX64()
-	let hello = linkedImageOf(unsampledHelloSource, machine: machine, label: "hello")
-	if programLeafRows(hello) != 0 then panic("{programLeafRows(hello)} rows of program leaves in the map of a program that prints")
-	expectFoldedLeaves(linkedImageOf(unsampledSleepingSource(), machine: machine, label: "sleeping"), of: "a program that sleeps")
-end 'the map of a program that does not name it as the walk of a sample does has no row of a program function that is a leaf'
+	if isMapped(linkedImageOf(helloMapSource, machine: machine, label: "hello")) then panic("a program that prints has a map of the code")
+	expectLeafRows(linkedImageOf(sleepingMapSource(), machine: machine, label: "sleeping"), label: "sleeping")
+end 'the map of each program has a row of each program function that is a leaf, and a program without a scheduler has no map'
+
+// MadeRow is a row that a test gives the writer, and what the search reads of its bytes.
+type MadeRow
+	var at as Count
+	var walk as backend.CodeWalk
+	var asks as bool
+
+	static function of(at Count, consumes walk backend.CodeWalk, asks bool) returns MadeRow
+		return MadeRow{at: at, walk: walk, asks: asks}
+	end 'of'
+
+	function answer() returns String
+		return "{at} {rowSaysOf(walk)} {asks}"
+	end 'answer'
+end 'MadeRow'
+
+typealias MadeRows = Array with MadeRow
+
+// The bytes of a page of the code (abi.tsv, codeMapPageShift).
+let pageBytes = 65536 as Count
+
+// readMade is what the search reads at places of the map of rows over codeBytes of code, the map as the writer lays it out.
+function readMade(rows MadeRows, codeBytes Count, places project.CountList, label String) returns MapReading
+	var map = backend.CodeMap.create()
+	for row in rows 'rows'
+		map.add(row.walk.clone(), at: row.at, asks: row.asks)
+	end 'rows'
+	map.close(codeBytes)
+	var data = ByteArray.create(map.bytes())
+	map.write(data, at: 0, codeBelow: 0x10000000)
+	return readMap(data, places: places, label: label)
+end 'readMade'
+
+// expectMapFound holds the search to finding at each place the row that holds it, the last that starts at or before it, or the last row
+// of all, of codeOutside, past the code.
+function expectMapFound(rows MadeRows, codeBytes Count, places project.CountList, label String) returns MapReading
+	let reading = readMade(rows, codeBytes: codeBytes, places: places, label: label)
+	if reading.rows != target.sum(rows.count(), b: 1) then panic("{label}: the map has {reading.rows} rows for {rows.count()} and the last")
+	var i = 0 as Count
+	for place in places 'places'
+		var holds = "{codeBytes} {backend.codeOutside} 0 0 false"
+		if place < codeBytes 'inside'
+			for row in rows 'rows'
+				if row.at <= place then holds = row.answer()
+			end 'rows'
+		end 'inside'
+		let answer = try reading.answers.get(i) otherwise panic("a place past the answers")
+		if answer.text() != holds then panic("{label}: the byte {place} reads {answer.text()}, not {holds}")
+		i = table.successor(i)
+	end 'places'
+	return reading
+end 'expectMapFound'
+
+// The rows of one function after another: a cluster of small ones in the first page, a function longer than 64 KiB, one longer than
+// two pages, over which no row starts in two pages, a row at a page's first byte and one that ends at a page's last.
+test 'the search of the map finds the row of each byte across the edges of pages, over pages that no row starts in, and past the code'
+	var rows = MadeRows.create(0)
+	rows.push(MadeRow.of(0, walk: backend.CodeWalk.program, asks: false))
+	rows.push(MadeRow.of(10, walk: backend.CodeWalk.leaf(1, prologue: 1), asks: false))
+	let cluster = 40 as Count
+	for i in 0 upto cluster 'cluster'
+		let walk = backend.CodeWalk.framed if i mod 2 == 0 else backend.CodeWalk.framedLeaf
+		rows.push(MadeRow.of(target.sum(100, b: target.product(i, b: 7)), walk: walk, asks: false))
+	end 'cluster'
+	rows.push(MadeRow.of(1000, walk: backend.CodeWalk.opaque, asks: false))
+	// Longer than a page: the next row starts past it in the second page.
+	rows.push(MadeRow.of(pageBytes + 4000, walk: backend.CodeWalk.programLeaf(2, prologue: 3), asks: false))
+	// Longer than two pages: no row starts in the third or the fourth.
+	rows.push(MadeRow.of(pageBytes + 4010, walk: backend.CodeWalk.program, asks: true))
+	rows.push(MadeRow.of(4 * pageBytes + 10, walk: backend.CodeWalk.opaque, asks: false))
+	// At a page's first byte.
+	rows.push(MadeRow.of(5 * pageBytes, walk: backend.CodeWalk.framedLeaf, asks: false))
+	// At a page's last byte, and one at the next's first.
+	rows.push(MadeRow.of(6 * pageBytes - 1, walk: backend.CodeWalk.leaf(5, prologue: 9), asks: false))
+	rows.push(MadeRow.of(6 * pageBytes, walk: backend.CodeWalk.leaf(4, prologue: 8), asks: false))
+	let codeBytes = 6 * pageBytes + 100
+	var places = project.CountList.create(0)
+	for row in rows 'rows'
+		if row.at > 0 then places.push(table.predecessor(row.at))
+		places.push(row.at)
+		places.push(table.successor(row.at))
+	end 'rows'
+	for page in 0 upto 7 'pages'
+		places.push(page * pageBytes)
+		places.push(page * pageBytes + pageBytes - 1)
+	end 'pages'
+	for past in [codeBytes - 1, codeBytes, codeBytes + 1, codeBytes + pageBytes, codeBytes * 1000] as project.CountList 'past'
+		places.push(past)
+	end 'past'
+	let reading = expectMapFound(rows, codeBytes: codeBytes, places: places, label: "pages")
+	if reading.mostRowsOfAPage != cluster + 3 then panic("the first page has {reading.mostRowsOfAPage} rows")
+	// Code that ends at a page's edge has its last row in a page that holds no byte of it.
+	var edge = MadeRows.create(0)
+	edge.push(MadeRow.of(0, walk: backend.CodeWalk.framed, asks: false))
+	edge.push(MadeRow.of(2 * pageBytes - 1, walk: backend.CodeWalk.leaf(0, prologue: 0), asks: false))
+	_ = expectMapFound(edge, codeBytes: 2 * pageBytes, places: [0, pageBytes, 2 * pageBytes - 2, 2 * pageBytes - 1, 2 * pageBytes, 2 * pageBytes + 1] as project.CountList, label: "edge")
+end 'the search of the map finds the row of each byte across the edges of pages, over pages that no row starts in, and past the code'
