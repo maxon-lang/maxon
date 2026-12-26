@@ -718,8 +718,14 @@ release's version as its heading when the release is cut.
   as the exit does (`outputHeld` where a process still holds the output), where 0.7.0 answered a `timeout`; a reaper that
   reports nothing for five seconds more makes the answer `statusLost`. Where the reaper was ended or stopped from outside
   and the child has exited, an end of the run's tree answers `treeNotEnded`, since nothing says that the tree has ended,
-  where 0.7.0 answered that it had.
+  where 0.7.0 answered that it had. A reaper that is stopped once it has reported the exit holds up no wait and no release
+  for more than five seconds, where 0.7.0 waited until it went on.
   Fix: handle `outputHeld`, `statusLost` and `treeNotEnded` beside `timeout` where a run's deadline is handled.
+- A `RunEnd` that ends a run before the run's deadline is the run's end for a fed run (`runChildFedAfterLine`) and for a
+  streaming child that `endAtDeadline` ends, as it is for a collected run: the fed run's `ending` is `deadline`, and a read
+  of the child's output reaches its end. 0.7.0 could answer the child's exit, a kill's among them, or `outputHeld` where the
+  deadline came as the `RunEnd` was ending the tree.
+  Fix: handle the `deadline` ending of a fed run that a `RunEnd` ends, whenever its deadline comes.
 - On Linux a child is given the open-file limit that its parent started with only while the parent's limit still reads as
   its start raised it, so a limit set since from outside (`prlimit`) is the child's, where 0.7.0 replaced it.
   Fix: a child that needs one limit sets it itself, or is started through a shell that does (`ulimit -S -n`).

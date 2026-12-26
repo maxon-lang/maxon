@@ -363,8 +363,8 @@ end 'OutputDestination'
 /// carries none. `deadlineFired()` is true for a deadline's and false for a start's,
 /// and `timedOut()` is false for both.
 ///
-/// `statusLost` is a child that ended while another process took its exit status, so a wait or a collect
-/// has no status to report. It carries the output as `timeout` does; the fields are empty where the layer
+/// `statusLost` is a child that ended with an exit status that this program cannot have, as where another process took it, so a
+/// wait or a collect has no status to report. It carries the output as `timeout` does; the fields are empty where the layer
 /// that threw was not collecting output. Whether the status is available depends on whether the child
 /// finished dying before the process holding it, such as a debugger's stub, let it go. On Linux it is also a run whose
 /// reaper (the runtime's process that holds the run's tree, named `maxon-reaper`) was ended from outside before it relayed the
@@ -426,7 +426,7 @@ public union MxSubprocessError implements Error
 			treeNotEnded(cause, _, _, osError) gives "{cause.displayReason()}, but the child's process tree could not be fully ended: os error {osError}"
 			detachRefused(osError) gives "runDetached: the process could not leave the job this program runs in, because that job does not allow breakaway (os error {osError}); run the program outside that job or allow breakaway on it"
 			inputTooLarge gives "stdin payload too large"
-			statusLost gives "the child ended, and its exit status went to another process, so it is not available"
+			statusLost gives "the child ended, and its exit status is not available: another process took it, or the one that holds it did not report it"
 			outputHeld(streams, _, _, _, _) gives streams.heldReason()
 		end 'e'
 	end 'displayReason'
@@ -874,6 +874,7 @@ public type Configuration
 	/// caller; from a green thread the spawn yields to the scheduler so
 	/// other green threads make progress while the child runs. A cancel of the
 	/// coroutine that runs it ends the wait with `ioFailed` and leaves the child running.
+	/// On Linux the answer may come some seconds later than the deadline, as `StreamingSubprocess.wait` says.
 	public function run() returns MxCollectedOutput throws MxSubprocessError
 		return try MxSubprocess.runConfiguration(self)
 	end 'run'
@@ -1735,8 +1736,8 @@ public type StreamingSubprocess is noncopyable
 	/// `async` coroutines of the same strand included, keep running meanwhile. Returns how the child ended on
 	/// success; throws `MxSubprocessError.timeout` if the deadline fires (the runtime forcibly terminates
 	/// the child's whole process tree in that case), `MxSubprocessError.treeNotEnded` if the kill could not
-	/// fully end that tree, `MxSubprocessError.statusLost` for a child whose exit status went to another
-	/// process (with empty output fields), or `MxSubprocessError.ioFailed` on a wait error (e.g. the
+	/// fully end that tree, `MxSubprocessError.statusLost` for a child whose exit status is not to be
+	/// had (with empty output fields), or `MxSubprocessError.ioFailed` on a wait error (e.g. the
 	/// runtime can no longer locate the handle), and where its coroutine is cancelled (`p.cancel()`) while it
 	/// waits: the child runs on and may be waited for again. Both deadline errors carry empty output fields: a
 	/// streaming child's bytes belong to the caller draining the streams, and this layer never sees them.
@@ -1751,6 +1752,9 @@ public type StreamingSubprocess is noncopyable
 	/// run with a deadline (`Subprocess.run`, `MxSubprocess.run`) throws `timeout` the same way and leaves the child to its reaper.
 	/// A `RunEnd` that could not end the whole tree ends a wait beside it with `treeNotEnded`, and a later `wait` throws it too;
 	/// `pollExit` gives the exit code once it can be had. `endAtDeadline` ends a wait beside it as the wait's own deadline would.
+	/// On Linux the wait may return later than its deadline where the child had exited by then: it gives the run's `maxon-reaper` up
+	/// to 5 seconds to report the child's status, and up to 5 more to reap the child, which only a reaper that is stopped from outside
+	/// or starved of its processor uses up. A child that is not reaped by then keeps its id until the reaper goes on.
 	/// A wait that has the child's exit, whatever it gives, lets go of the
 	/// child, as Go's `Process.Wait` does, on every host: once it returns `details` and `openProcess` throw `notFound`, `hasEnded`
 	/// answers true, `waitExit` and another `wait` give its exit again, and the run holds no handle of the child and has left no status
@@ -2027,7 +2031,7 @@ public type StreamingSubprocess is noncopyable
 
 	/// Parks the calling green thread until the child has ended or `deadline` has passed, as `ProcessHandle.waitExit` does of any
 	/// process, with these differences: how an ended child ended is always the child's own on every host, as `wait` reports it,
-	/// `unsupported` only where the child's status went to another process; and it reaps the child, since the status is that of the
+	/// `unsupported` only where the child's status is lost (`MxSubprocessError.statusLost`); and it reaps the child, since the status is that of the
 	/// child's own `wait()`, which `waitExit` calls once the child has ended. A deadline kills nothing, unlike `wait`'s. Throws `notFound` once the child is released, and what
 	/// `ProcessHandle.waitExit` throws.
 	///
@@ -2082,7 +2086,7 @@ public type StreamingSubprocess is noncopyable
 		return try opened.notifyExit(message)
 	end 'notifyExit'
 
-	// endStatus is what `wait` gives for a child that has ended, or `unsupported` where its status went to another process. It
+	// endStatus is what `wait` gives for a child that has ended, or `unsupported` where its status is lost. It
 	// throws what a cancelled `waitExit` throws where a cancel ends its wait: a traced child's status waits for its tracer. A wait
 	// that throws may have the status all the same, as the one a `RunEnd` ended has, so the poll says what became of it.
 	function endStatus() returns core.Reading with process.TerminationStatus throws process.ProcessError
@@ -2113,7 +2117,7 @@ union DeadlineEnd
 	deadline(tree process.TreeEnd)
 end 'DeadlineEnd'
 
-/// What `pollExit` found: the child is still running, its status went to another process, or how it ended.
+/// What `pollExit` found: the child is still running, it has ended and its status is lost, or how it ended.
 public union ExitPoll
 	running
 	reapedElsewhere

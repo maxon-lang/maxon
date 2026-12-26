@@ -1,0 +1,304 @@
+// An end of a run that its caller asked for before the run's deadline (a RunEnd's) is the run's end, though its deadline comes while that
+// end waits to be made and finds the child exited, with a process that holds its output. A collected run, a fed run and a streaming child
+// whose caller keeps the deadline answer it alike: the run was ended, and no output is held. The child leaves a process that holds its
+// output and exits. The test holds the lock of the run's end, for which the RunEnd's end then waits, and the deadline's behind it, and
+// lets go once both wait, so that no speed of the machine decides an answer. A trial whose deadline comes before the RunEnd's end waits
+// says nothing, and is made again with twice the time.
+// model-gap: files
+// with: runtime/members
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// deadline-ms: 60000
+//> a collected run: ended by the RunEnd
+//> a fed run: ended by the RunEnd
+//> a streaming child: ended by the RunEnd
+
+let LeaverWord = "leaver"
+
+let AnchorLine = "anchor"
+
+let FeedLine = "go"
+
+let CameLine = "came"
+
+let ChildCode = 7 as ExitCode
+
+// The holder runs until an end ends it, that of its run, in whose tree it is.
+let HolderLifeMs = 600000 as Milliseconds
+
+#if not os(Windows)
+	let LeaverSteps = "echo anchor; read line; sleep 600 & \"$0\" say \"$1\" came; exit 7"
+#endif
+
+let FirstDeadlineMs = 500 as Count
+
+let HolderWord = "holder"
+
+let HolderDeadlineMs = 60000 as WaitDeadlineMs
+
+enum Door
+	collected
+	fed
+	streamed
+end 'Door'
+
+// The record that a run's green thread shares with main: what it is to run, and what the run came to.
+let RunDoorOffset = 0 as Count
+
+let RunDeadlineOffset = 8 as Count
+
+let RunPortOffset = 16 as Count
+
+let RunCameToOffset = 24 as Count
+
+let RunBytes = 32 as Count
+
+let CameToEnd = 1 as Count
+
+let CameToExit = 2 as Count
+
+let CameToHeld = 3 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let args = CommandLine.args()
+	if args.count() > 2 and args.get(1) == LeaverWord then return leaver(args.get(2))
+	if args.count() > 1 and args.get(1) == HolderWord 'holder'
+		sleep(HolderLifeMs)
+		return 0
+	end 'holder'
+	print("a collected run: {answerOf(Door.collected)}\n")
+	print("a fed run: {answerOf(Door.fed)}\n")
+	print("a streaming child: {answerOf(Door.streamed)}\n")
+	return 0
+end 'main'
+
+function own() returns Executable
+	return Executable.path(try FilePath.from(ownPath()) otherwise panic("this program has no path"))
+end 'own'
+
+// leaver is the child on Windows, as the shell is elsewhere: it reads the line that its run writes it first, so that the run has its record
+// of the child once the child comes to the test.
+function leaver(port String) returns ExitCode
+	print("{AnchorLine}\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise LineOrEnd.ended
+	var holder = Configuration.create(own(), deadline: HolderDeadlineMs)
+	holder.arguments = [HolderWord.clone()]
+	holder.standardInput = InputSource.none
+	holder.standardOutput = OutputDestination.inherit
+	holder.standardError = OutputDestination.inherit
+	let started = try holder.runDetached() otherwise panic("the holder did not start")
+	started.close()
+	tellTest(port, line: CameLine)
+	return ChildCode
+end 'leaver'
+
+function leaverProgram() returns Executable
+	#if os(Windows)
+		return own()
+	#else
+		return Executable.path(try FilePath.from("/bin/sh") otherwise panic("the shell has no path"))
+	#endif
+end 'leaverProgram'
+
+function leaverArguments(port String) returns StringArray
+	#if os(Windows)
+		return [LeaverWord.clone(), port.clone()]
+	#else
+		return ["-c", LeaverSteps.clone(), ownPath(), port.clone()]
+	#endif
+end 'leaverArguments'
+
+function answerOf(door Door) returns String
+	var deadlineMs = FirstDeadlineMs
+	while true 'trials'
+		let cameTo = trial(door, deadlineMs: deadlineMs)
+		if cameTo == CameToEnd then return "ended by the RunEnd"
+		if cameTo == CameToExit then return "its child's exit"
+		if cameTo == CameToHeld then return "its output was held"
+		deadlineMs = __Raw.wrappingAdd(deadlineMs, right: deadlineMs)
+	end 'trials'
+	panic("the trials end only with an answer")
+end 'answerOf'
+
+// trial makes one run and gives what it came to, or unset where its deadline may have come before the RunEnd's end waited.
+function trial(door Door, deadlineMs Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let rendezvous = rendezvousOpen()
+	let record = alloc(RunBytes)
+	let doorWord = match door 'door'
+		collected gives 0 as Count
+		fed gives 1 as Count
+		streamed gives 2 as Count
+	end 'door'
+	__Raw.storeWord(record, offset: RunDoorOffset, value: doorWord)
+	__Raw.storeWord(record, offset: RunDeadlineOffset, value: deadlineMs)
+	__Raw.storeWord(record, offset: RunPortOffset, value: decimalOf(portOfRendezvous(rendezvous)))
+	__Raw.storeWord(record, offset: RunCameToOffset, value: unset)
+	let earliestDeadline = runDeadline(deadlineMs)
+	let runner = startHelper(__Raw.codeAddress("runMain"), argument: record)
+	// The run comes itself once it has answered, where its deadline ended the child before that came.
+	let comer = comerMet(rendezvous)
+	let word = childWord()
+	let child = childHold(word) if word != noHandle else 0
+	var isJudged = false
+	if child != 0 'runs'
+		let wait = waitOf(wordAt(child, offset: childRunOffset))
+		mutexLock(wait, offset: waitEndLockOffset)
+		if monotonicNanos() < earliestDeadline 'judged'
+			watchUntil(__Raw.codeAddress("settledOrLate"), argument: wait)
+			let ending = startHelper(__Raw.codeAddress("runEndMain"), argument: word)
+			watchUntil(__Raw.codeAddress("oneEndWaits"), argument: wait)
+			isJudged = monotonicNanos() < earliestDeadline
+			watchUntil(__Raw.codeAddress("twoEndsWait"), argument: wait)
+			mutexUnlock(wait, offset: waitEndLockOffset)
+			childDrop(child)
+			_ = greenAwait(ending)
+		end 'judged' else 'late'
+			mutexUnlock(wait, offset: waitEndLockOffset)
+			childDrop(child)
+		end 'late'
+	end 'runs'
+	disconnected(comer)
+	_ = greenAwait(runner)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	rendezvousClose(rendezvous)
+	let cameTo = __Raw.loadWord(record, offset: RunCameToOffset)
+	free(record)
+	return cameTo if isJudged else unset
+end 'trial'
+
+// childWord is the word of the one child that the handle table holds, or noHandle.
+function childWord() returns Count
+	let table = handleTable()
+	for slot in 0 upto __Raw.loadWord(table, offset: tableUsedOffset) 'slots'
+		let generation = __Raw.loadWord(slotAddress(table, slot: slot), offset: slotGenerationOffset)
+		// A slot that is in use has an odd generation.
+		if generation mod 2 == 0 then continue 'slots'
+		let word = wordOf(slot, generation: generation)
+		let child = childHold(word)
+		if child != 0 'child'
+			childDrop(child)
+			return word
+		end 'child'
+	end 'slots'
+	return noHandle
+end 'childWord'
+
+// How many wait for the end of a run's tree, which the test holds.
+function endWaiters(wait Count) returns Count
+	return __Raw.loadAcquire(wait, offset: waitEndLockOffset) shr mutexWaiterShift
+end 'endWaiters'
+
+// settledOrLate is whether the run has seen its child's exit, or its deadline came before that and waits for the end.
+function settledOrLate(wait Count) returns Count
+	return set if settled(wait) or endWaiters(wait) > 0 else unset
+end 'settledOrLate'
+
+function oneEndWaits(wait Count) returns Count
+	return set if endWaiters(wait) > 0 else unset
+end 'oneEndWaits'
+
+function twoEndsWait(wait Count) returns Count
+	return set if endWaiters(wait) > 1 else unset
+end 'twoEndsWait'
+
+function runEndMain(g Count) returns Count
+	return subprocessEndRunTree(greenArgument(g, index: 0))
+end 'runEndMain'
+
+function runMain(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	let deadlineMs = try __Raw.loadWord(record, offset: RunDeadlineOffset) as WaitDeadlineMs otherwise panic("the run has no deadline")
+	let port = "{__Raw.loadWord(record, offset: RunPortOffset)}"
+	let door = __Raw.loadWord(record, offset: RunDoorOffset)
+	var cameTo = unset
+	if door == 0 'collected'
+		cameTo = collectedCameTo(port, deadlineMs: deadlineMs)
+	end 'collected' else if door == 1 'fed'
+		cameTo = fedCameTo(port, deadlineMs: deadlineMs)
+	end 'fed' else 'streamed'
+		cameTo = streamedCameTo(port, deadlineMs: __Raw.loadWord(record, offset: RunDeadlineOffset))
+	end 'streamed'
+	__Raw.storeWord(record, offset: RunCameToOffset, value: cameTo)
+	tellTest(port, line: "answered")
+	return 0
+end 'runMain'
+
+function cameToOf(error MxSubprocessError) returns Count
+	return match error 'error'
+		timeout gives CameToEnd
+		outputHeld gives CameToHeld
+		treeNotEnded or
+		statusLost or
+		executableNotFound or
+		foundRelativeToWorkingDirectory or
+		spawnFailed or
+		busy or
+		ioFailed or
+		detachRefused or
+		inputTooLarge panic("the run failed: {error.displayReason()}")
+	end 'error'
+end 'cameToOf'
+
+function collectedCameTo(port String, deadlineMs WaitDeadlineMs) returns Count
+	var configuration = Configuration.create(leaverProgram(), deadline: deadlineMs)
+	configuration.arguments = leaverArguments(port)
+	configuration.standardInput = InputSource.bytes("{FeedLine}\n")
+	_ = try configuration.run() otherwise (e) 'ended'
+		return cameToOf(e)
+	end 'ended'
+	return CameToExit
+end 'collectedCameTo'
+
+function fedCameTo(port String, deadlineMs WaitDeadlineMs) returns Count
+	let outcome = try runChildFedAfterLine(leaverProgram(), argv: leaverArguments(port), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: deadlineMs, anchor: AnchorLine, feed: FeedLine) otherwise (e) 'failed'
+		return cameToOf(e)
+	end 'failed'
+	return match outcome 'outcome'
+		outputHeld gives CameToHeld
+		ran(report) gives match report.ending 'ending'
+			deadline gives CameToEnd
+			ended or
+			reapedElsewhere gives CameToExit
+			waitFailed panic("the wait of the fed run failed")
+		end 'ending'
+	end 'outcome'
+end 'fedCameTo'
+
+// streamedCameTo keeps the deadline itself (endAtDeadline). Its output is read once the run has ended.
+function streamedCameTo(port String, deadlineMs Count) returns Count
+	let deadline = runDeadline(deadlineMs)
+	var child = try StreamingSubprocess.spawn(leaverProgram(), arguments: leaverArguments(port)) otherwise panic("the streaming child did not start")
+	try child.writeStdin("{FeedLine}\n") otherwise panic("the streaming child took no line")
+	greenSleep(leftUntil(deadline, now: monotonicNanos()))
+	_ = child.endAtDeadline()
+	var output = try child.takeStdout() otherwise panic("the streaming child's output was taken")
+	let isHeld = isOutputHeld(output)
+	let cameTo = CameToHeld if isHeld else waitCameTo(child)
+	child.release()
+	return cameTo
+end 'streamedCameTo'
+
+function isOutputHeld(mutates output ChildOutputReader) returns bool
+	_ = try output.readToEnd() otherwise (e) 'unread'
+		return match e 'error'
+			outputHeld gives true
+			timedOut or
+			closed or
+			failed or
+			secure or
+			compressed gives false
+		end 'error'
+	end 'unread'
+	return false
+end 'isOutputHeld'
+
+function waitCameTo(child StreamingSubprocess) returns Count
+	_ = try child.wait() otherwise (e) 'ended'
+		return cameToOf(e)
+	end 'ended'
+	return CameToExit
+end 'waitCameTo'

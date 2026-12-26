@@ -2607,7 +2607,8 @@
   the end of the child's run: a collect of the child after it answers as a deadline's would (`timedOut`, or
   `treeNotEnded` where part of the tree still ran after the end), and every wait of a streaming child after it answers -6, or -7
   where part of the tree still ran, which the library reports as `timeout` and `treeNotEnded` with the time the wait took where a
-  deadline's carry its bound; one that finds the tree ended already, by the caller's `subprocessEndTree` or a deadline, leaves the
+  deadline's carry its bound, whenever a deadline comes after it: a collect, a wait, `runChildFedAfterLine` and
+  `subprocessEndAtDeadline` let an end that is asked for or under way be made, and then leave the run to it (`endedByRunEnd`); one that finds the tree ended already, by the caller's `subprocessEndTree` or a deadline, leaves the
   run's answer to that end, and where an end left part of the tree running, whichever is asked for next makes it again and answers
   what that one came to. The library's `RunEnd` service is what makes it (`docs/STDLIB_REFERENCE.md`). **The tree on Windows is what the run's outer job
   holds**: the child is created, through the job list of its start, in a job that lets nothing leave it, which ends its members when this program's one
@@ -2669,7 +2670,9 @@
   asks the reaper on the same pair to say once no process of the tree runs, and parks until it does or the bound passes; macOS has
   no such word of a process group and looks again every millisecond. A run whose status was read is let go by a shutdown of its end of the pair for writing; the reaper answers
   again whether it has a child left and exits at once where it has none, which the program waits for, so when the call that lets go
-  of a waited run returns, if the run left no descendant running, no process of it remains. A run released before (`release()` of a
+  of a waited run returns, if the run left no descendant running, no process of it remains. No wait for an answer of the reaper is
+  longer than five seconds: a run whose reaper is stopped once it has reported the child's status gives that status and is let go, and
+  the reaper reaps the child and exits when it goes on, the child's id naming the ended child until then. A run released before (`release()` of a
   child that still runs) closes its end, and the reaper reaps the child when it ends; a close that leaves the status unread on the
   program's side reads as a reset of the pair, which is the release too. The
   run's child is a child of the reaper, not of the program: `getppid`, `/proc` and `ps` name the reaper (`maxon-reaper`, set by
@@ -2819,7 +2822,7 @@
   (`StreamingInput`: `pipe`, `none`, `inherit`), `standardOutput` (`StreamingOutput`: `pipe`, `inherit`), `standardError`
   (`StreamingErrorOutput`: `pipe`, `ontoOutput`, `inherit`) and `platformOptions` (`PlatformOptions`, as `Configuration` takes it) are this compiler's, an addition beyond the old compiler: a stream that is not a pipe
   cannot be taken (`takeStdout`, `takeStderr` throw `ioFailed` naming where it goes), reads as at its end, and `ChildPump` leaves it
-  unread. A status that went to another process (`statusLost`, `reapedElsewhere`) is
+  unread. A status that is lost (`statusLost`, `reapedElsewhere`) is
   given only for a Linux run whose reaper was ended from outside before it relayed the child's status (the status went to the next
   subreaper), or did not relay it within five seconds of a deadline that came after the exit, where maxon gives them only where its own debugger or test harness reaps a child, which nothing of its library or
   spec tests does (they name them only in arms of a match); the program waits for no other child's status. `subprocessKill` and

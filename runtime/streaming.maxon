@@ -52,7 +52,7 @@
 
 	let pollNoSuchChildAnswer = 0xFFFFFFFFFFFFFFFB as Count
 
-	// What a wait and a poll answer for a child whose status went to another process (-4, runStatusLost).
+	// What a wait and a poll answer for a child whose status is lost (-4, runStatusLost).
 	let reapedElsewhereAnswer = 0xFFFFFFFFFFFFFFFC as Count
 
 	// Where the kind of an end starts in the word of it, past every exit code, which on Windows is a whole DWORD.
@@ -524,12 +524,13 @@
 	// ms milliseconds (0 for none) have passed, which ends the run as its deadline (deadlineEnd: the tree, and the output streams with
 	// what their pipes hold): it gives -2 then, and -3 where part of the tree still ran after the bound, which an end at a deadline that
 	// the caller keeps (subprocessEndAtDeadline) and that comes during the wait gives too, after the exit as well. Its own deadline
-	// waits for no status: where the child's was not to be had once the tree was ended (waitForRun), the child is left for a later
-	// wait, poll or release. It waits for no output stream, which is the caller's to read. A child whose run's end ended its tree
-	// gives -6, or -7 where part of it still ran, to this wait and every later one. A cancel of the calling coroutine ends the wait
-	// and gives -8, unless the child had exited or an end had ended its tree by then (cancelJudged). It gives -1 for a word that
-	// names no live streaming child, for a wait that another is parked in and for a child that was released while it waited. The child
-	// may be waited for again, and gives the word of its end again.
+	// waits for the status of a child that has exited by then, on Linux at most treeEndBoundMs, and gives the word of its end, -4 where
+	// the status is lost (exitedByDeadline). It waits for none that a tracer holds: where the child's was not to be had once the tree was
+	// ended (waitForRun), the child is left for a later wait, poll or release. It waits for no output stream, which is the caller's to
+	// read. A child whose run's end ended its tree gives -6, or -7 where part of it still ran, to this wait and every later one. A
+	// cancel of the calling coroutine ends the wait and gives -8, unless the child had exited or an end had ended its tree by then
+	// (cancelJudged). It gives -1 for a word that names no live streaming child, for a wait that another is parked in and for a child
+	// that was released while it waited. The child may be waited for again, and gives the word of its end again.
 	function subprocessWaitExit(handle Count, ms Count) returns Count
 		let child = streamingHold(handle)
 		if child == 0 'none'
@@ -634,7 +635,8 @@
 		closeRunEnds(wait)
 		eventKeyed(__Raw.loadAcquire(wait, offset: waitProcessKeyOffset), evicts: true)
 		// A wait for the exit of a child whose status is lost parks on the child's own entry, which markLost evicts where it comes later.
-		eventKeyed(__Raw.loadAcquire(wait, offset: waitLostKeyOffset), evicts: true)
+		let lost = __Raw.loadAcquire(wait, offset: waitLostKeyOffset)
+		if entryOfKey(lost) != noEntry then eventKeyed(lost, evicts: true)
 		let settledEntry = entryOfWord(wait, offset: waitProgressKeyOffset)
 		eventKeyed(__Raw.loadAcquire(wait, offset: waitProgressKeyOffset), evicts: true)
 		awaitNoUsers(child)

@@ -24,8 +24,6 @@ let AnchorLine = "anchor"
 
 let FeedLine = "go"
 
-let LeavesLine = "leaves"
-
 // The child reads the line that its run writes it first, so the run has its record of the child once the child comes to the test.
 let LeaverSteps = "echo anchor; read line; sleep 600 & \"$0\" await \"$1\" leaves; exit 7"
 
@@ -100,12 +98,12 @@ function trial(door Door, relay Relay, deadlineMs Count) returns Count
 	let earliestDeadline = runDeadline(deadlineMs)
 	let runner = startHelper(__Raw.codeAddress("runMain"), argument: record)
 	// The run comes itself once it has answered, where its deadline ended the child before that came.
-	let comer = memberMet(rendezvous, step: "the child of the run, or the run's answer")
+	let comer = comerMet(rendezvous)
 	var slot = 0 as Count
 	let child = childFrom(handleTable(), from: __Raw.addressOf(slot))
 	var isHeld = false
 	if child == 0 'answered'
-		memberLetGo(comer)
+		disconnected(comer)
 	end 'answered' else 'runs'
 		let run = wordAt(child, offset: childRunOffset)
 		let pid = wordAt(waitOf(run), offset: waitPidOffset)
@@ -117,7 +115,7 @@ function trial(door Door, relay Relay, deadlineMs Count) returns Count
 			isHeld = heldAtDeadline(run, leaver: leaver, reaper: reaper, reaperPid: reaperPid, comer: comer, relay: relay, earliestDeadline: earliestDeadline)
 			if not isHeld then _ = osProcessSignalOpen(reaper, number: continueSignal)
 		end 'own' else 'late'
-			memberLetGo(comer)
+			disconnected(comer)
 		end 'late'
 		childDrop(child)
 		testHoldsChange(scheduler, clear: everyHold, add: 0)
@@ -145,7 +143,7 @@ function heldAtDeadline(run Count, leaver Count, reaper Count, reaperPid Count, 
 	let scheduler = schedulerOfThread()
 	_ = osProcessSignalOpen(reaper, number: stopSignal)
 	let isStopped = lookUntil(UnsignalledState.stoppedNotOurs(reaperPid), withinNanos: leftUntil(earliestDeadline, now: monotonicNanos()))
-	memberLetGo(comer)
+	disconnected(comer)
 	if not isStopped or not lookUntil(UnsignalledState.exitOver(leaver), withinNanos: leftUntil(earliestDeadline, now: monotonicNanos())) then return false
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldLooked)
 	if relay == Relay.never then testHoldsChange(scheduler, clear: 0, add: testShortTreeEnd)

@@ -1198,7 +1198,8 @@
 		return true
 	end 'childSettled'
 
-	// exitedByDeadline is childSettled asked as a run's deadline comes, and the one place that says which of the two came first. On Linux
+	// exitedByDeadline is childSettled asked as a run's deadline comes, and the one place that says which of the two came first; an exit
+	// that an end of the child's run made is that end's all the same (endedByRunEnd). On Linux
 	// the child may have exited and its reaper not have said so yet, which a deadline, unlike any other look, waits for (statusAwaited).
 	// Elsewhere this process asks the system for the child's exit itself, which has the status with it.
 	function exitedByDeadline(wait Count) returns bool
@@ -1386,11 +1387,13 @@
 	end 'runAwaited'
 
 	// runParkBound is the deadline of one park of a wait for a run: the wait's own, or a slice from now where a thread that this one is to
-	// let go waits for others of the child, whose ends no event may tell (traceRunStalls). On macOS it is that of a park for the child's
+	// let go waits for others of the child, whose ends no event may tell (traceRunStalls), or where nothing watches a child whose status
+	// is lost (lostUnwatched). On macOS it is that of a park for the child's
 	// exit (exitParkBound).
 	function runParkBound(wait Count, deadline Count, slice Count) returns Count
 		#if os(Linux)
-			if traceRunStalls(wait) then return slicedUntil(deadline, slice: slice)
+			let isUnwatched = __Raw.loadAcquire(wait, offset: waitLostKeyOffset) == lostUnwatched and not settled(wait)
+			if isUnwatched or traceRunStalls(wait) then return slicedUntil(deadline, slice: slice)
 		#endif
 		#if os(macOS)
 			if not isReaped(wait) then return exitParkBound(wordAt(wait, offset: waitPidOffset), deadline: deadline, slice: slice)
@@ -1472,10 +1475,10 @@
 	end 'runWaitKicked'
 
 	// exitKeyOf is the key of the entry that the wait for a run's child parks on (waitForRun): the run's, or the child's own once the
-	// run's status is lost (markLost).
+	// run's status is lost and the child is watched (markLost).
 	function exitKeyOf(wait Count) returns Count
 		let lost = __Raw.loadAcquire(wait, offset: waitLostKeyOffset)
-		if lost != noEntry then return lost
+		if entryOfKey(lost) != noEntry then return lost
 		return __Raw.loadAcquire(wait, offset: waitProcessKeyOffset)
 	end 'exitKeyOf'
 
@@ -1744,11 +1747,12 @@
 	// still running after (waitSurvivedOffset). Before the exit the tree is ended first, so that the streams take the dump the end asks
 	// for and what the child wrote as it ended, and a stream a process holds is no failure: the run answers its timeout. After the exit
 	// the streams are ended first, at the deadline itself: one whose pipe a process still held then is held, which ending the tree first
-	// would hide where the holder is in it. This is Go's ErrWaitDelay, with the run's deadline in place of WaitDelay.
+	// would hide where the holder is in it. This is Go's ErrWaitDelay, with the run's deadline in place of WaitDelay. An end of the
+	// child's run that came first ended the output with no error, whenever the child exited (endedByRunEnd).
 	function deadlineEnd(wait Count, afterExit bool)
 		__Raw.storeWord(wait, offset: waitCutOffset, value: cutAfterExit if afterExit else cutBeforeExit)
 		var complete as bool
-		if afterExit 'exited'
+		if afterExit and not endedByRunEnd(wait) 'exited'
 			settleOutputs(wait, endedBy: streamEndedAtDeadline)
 			complete = endRun(wait)
 		end 'exited' else 'running'
@@ -1761,6 +1765,14 @@
 			outlivedNoted(wait)
 		end 'survived'
 	end 'deadlineEnd'
+
+	// endedByRunEnd is whether an end of the child's run (subprocessEndRunTree) came before the run's deadline, once the end that is under
+	// way or asked for has been made. It is that end's run then, whatever the deadline finds of the child, for every wait and for a
+	// deadline that the caller keeps (runVerdict, subprocessEndAtDeadline).
+	function endedByRunEnd(wait Count) returns bool
+		endAwaited(wait)
+		return __Raw.loadAcquire(wait, offset: waitRunEndedOffset) != unset
+	end 'endedByRunEnd'
 
 	// cancelEnd is what a cancel of the coroutine that waits for a run does, once: it ends the wait and leaves the child's tree running, its
 	// end at the exit (exitEnd) not made. Both output streams end with what their pipes hold (settleOutputs) and the input is closed

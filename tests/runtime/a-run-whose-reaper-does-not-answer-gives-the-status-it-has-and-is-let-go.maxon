@@ -1,0 +1,141 @@
+// On Linux a run reads its child's status from the run's reaper, a process of its own, and then asks it to reap the child. A reaper that
+// is stopped by then answers nothing: the run gives the status that it has, and the reaper reaps the child once it goes on. So it is for
+// a wait, a collected run and a release, none of which waits past its bound, the short one here (testShortTreeEnd). An answer that comes
+// after the bound is passed by, as an end of the tree finds. And a run whose reaper was killed gives a lost status where the program has
+// no descriptor left to watch the child by.
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/looks
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> a wait beside a stopped reaper: exited with 7
+//> an end of the tree once the reaper goes on: the process tree ended
+//> a release beside a stopped reaper returned, and once the reaper went on the child and the reaper were reaped
+//> a collected run beside a stopped reaper: exited with 7
+//> a run of a killed reaper at the limit of open files: its status is lost
+
+let LeavesLine = "leaves"
+
+let LeaverSteps = "\"$0\" await \"$1\" leaves; exit 7"
+
+// The bound of a look for a state whose absence only the runner's deadline is to end.
+let UnboundedNanos = 600000 * nanosPerMilli
+
+let LimitBytes = 16 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	streamed(rendezvous)
+	collected(rendezvous)
+	atTheLimit(rendezvous)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+function holds(hold Count)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: hold)
+end 'holds'
+
+function awaitState(state UnsignalledState)
+	_ = lookUntil(state, withinNanos: UnboundedNanos)
+end 'awaitState'
+
+function stopReaper(reaper Count)
+	_ = signalProcess(reaper, signal: stopSignal)
+	awaitState(UnsignalledState.stoppedNotOurs(reaper))
+end 'stopReaper'
+
+function leaverGone(rendezvous Count, wait Count)
+	memberLetGo(heldMember(rendezvous, line: LeavesLine, step: "the child of the run"))
+	awaitState(UnsignalledState.statusRelayed(runOfWait(wait)))
+end 'leaverGone'
+
+function streamed(rendezvous Count)
+	let shell = Executable.path(try FilePath.from("/bin/sh") otherwise panic("the shell has no path"))
+	var child = try StreamingSubprocess.spawn(shell, arguments: ["-c", LeaverSteps.clone(), ownPath(), portOfRendezvous(rendezvous)]) otherwise panic("the child did not start")
+	var slot = 0 as Count
+	let record = childFrom(handleTable(), from: __Raw.addressOf(slot))
+	if record == 0 then panic("the run has no record of its child")
+	let wait = childWait(record)
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	let pid = wordAt(wait, offset: waitPidOffset)
+	leaverGone(rendezvous, wait: wait)
+	childDrop(record)
+	stopReaper(reaper)
+	holds(testShortTreeEnd)
+	let status = try child.wait() otherwise (e) 'failed'
+		panic("the wait failed: {e.displayReason()}")
+	end 'failed'
+	print("a wait beside a stopped reaper: {status.description()}\n")
+	holds(0)
+	_ = signalProcess(reaper, signal: continueSignal)
+	print("an end of the tree once the reaper goes on: {child.endTree().displayReason()}\n")
+	stopReaper(reaper)
+	holds(testShortTreeEnd)
+	child.release()
+	holds(0)
+	_ = signalProcess(reaper, signal: continueSignal)
+	awaitState(UnsignalledState.reapedByAnother(pid))
+	awaitState(UnsignalledState.reapedByAnother(reaper))
+	print("a release beside a stopped reaper returned, and once the reaper went on the child and the reaper were reaped\n")
+end 'streamed'
+
+function collected(rendezvous Count)
+	let run = scriptRun(LeaverSteps, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let wait = runWaitOf(run)
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	leaverGone(rendezvous, wait: wait)
+	stopReaper(reaper)
+	holds(testShortTreeEnd)
+	let result = runCollected(run, ms: noDeadline)
+	holds(0)
+	if subprocessResultStatusKind(result) != resultExited then panic("the collected run answered the kind {subprocessResultStatusKind(result)}")
+	print("a collected run beside a stopped reaper: exited with {subprocessResultStatusCode(result)}\n")
+	subprocessResultRelease(result)
+	_ = signalProcess(reaper, signal: continueSignal)
+	awaitState(UnsignalledState.reapedByAnother(reaper))
+end 'collected'
+
+function atTheLimit(rendezvous Count)
+	holds(testWatch)
+	let run = scriptRun(LeaverSteps, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let wait = runWaitOf(run)
+	let member = heldMember(rendezvous, line: LeavesLine, step: "the child of the run at the limit")
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	let collector = startHelper(__Raw.codeAddress("collectorMain"), argument: run)
+	awaitReadWaits(entryOfWord(wait, offset: waitProcessKeyOffset))
+	let given = alloc(LimitBytes)
+	fileLimit(0, old: given)
+	// The standard streams alone are below it: a new descriptor finds no number, and a poll, which the limit bounds too, may ask one.
+	let lowered = alloc(LimitBytes)
+	__Raw.storeWord(lowered, offset: 0, value: standardStreams)
+	__Raw.storeWord(lowered, offset: wordBytes, value: __Raw.loadWord(given, offset: wordBytes))
+	fileLimit(lowered, old: 0)
+	_ = signalProcess(reaper, signal: killSignal)
+	watchUntil(__Raw.codeAddress("statusWasLost"), argument: wait)
+	memberLetGo(member)
+	let result = greenAwait(collector)
+	fileLimit(given, old: 0)
+	free(lowered)
+	free(given)
+	holds(0)
+	let kind = subprocessResultStatusKind(result)
+	print("a run of a killed reaper at the limit of open files: {"its status is lost" if kind == resultReapedElsewhere else "the kind {kind}"}\n")
+	subprocessResultRelease(result)
+end 'atTheLimit'
+
+function collectorMain(g Count) returns Count
+	return runCollected(greenArgument(g, index: 0), ms: noDeadline)
+end 'collectorMain'
+
+function statusWasLost(wait Count) returns Count
+	return set if __Raw.loadAcquire(wait, offset: waitLostKeyOffset) != noEntry else unset
+end 'statusWasLost'
+
+// fileLimit gives the program the limits of open files at one address, and stores those that it had at another, 0 for neither.
+function fileLimit(new Count, old Count)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitNofile, arg3: new, arg4: old)) then panic("the limit of open files was refused")
+end 'fileLimit'
