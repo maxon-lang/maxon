@@ -100,9 +100,9 @@ Remove a file, a directory with everything under it, or a directory link.
 
 **Returns:** The paths that could not be removed; empty when everything is gone. A path nothing is at removes nothing and reports nothing.
 
-A directory link (a symbolic link on POSIX, a junction or directory symbolic link on Windows) is removed as an entry: what it points at is never entered, listed or removed. An entry the process may not list or delete is reported and the walk goes on, so one stuck entry does not hide the rest; a directory holding a reported entry is itself reported only through that entry. A directory refused as `busy`, another process's working directory, is reported itself, and the entries under it are removed all the same.
+A directory link (a symbolic link on POSIX, a junction or directory symbolic link on Windows) is removed as an entry: what it points at is never entered, listed or removed. An entry the process may not list or delete is reported and the walk goes on, so one stuck entry does not hide the rest; a directory holding a reported entry is itself reported only through that entry. A volume mounted at the path or below it is never entered: the directory it is mounted at is reported. On Windows a directory refused as `busy`, another process's working directory, is reported itself, and the entries under it are removed all the same.
 
-With `WaitDeadline.within(ms)`, an entry whose removal is refused as `busy` is waited for: a file another process holds open without sharing its deletion (`FileAccessError.busy`), or a directory that is another process's working directory (`DirectoryDeleteError.busy`). After the pass, each entry that stayed is asked once more, at once and then at pauses that start at 1 ms and double up to 100 ms, and once the busy entries are gone the directories that stayed only because of them are removed. The wait ends at once when an entry stays for any other reason — access denied, a directory that cannot be listed or deleted — and it ends when the deadline passes, which covers the whole call: no pause runs past it. The answer is what stays at return.
+With `WaitDeadline.within(ms)`, an entry whose removal is refused as `busy` is waited for: a file another process holds open without sharing its deletion (`FileDeleteError.busy`), or a directory that is another process's working directory (`DirectoryDeleteError.busy`). After the pass, each entry that stayed is asked once more, at once and then at pauses that start at 1 ms and double up to 100 ms, and once the busy entries are gone the directories that stayed only because of them are removed. The wait ends at once when an entry stays for any other reason — access denied, a directory that cannot be listed or deleted — and it ends when the deadline passes, which covers the whole call: no pause runs past it. The answer is what stays at return.
 
 ### Directory.removeContents
 
@@ -644,16 +644,14 @@ end 'main'
 42
 ```
 
-<!-- test: delete-refuses-an-existing-file-as-failed-and-leaves-it -->
+<!-- test: delete-refuses-an-existing-file-as-not-a-directory-and-leaves-it -->
 ```maxon
 function main() returns ExitCode
 	let file = FilePath from "test_delete_file_8a4f.txt"
 	try File.writeText(file, content: "x") otherwise return 1
 	var answeredAsExpected = false
 	try Directory.delete(file) otherwise (refusal) 'refused'
-		if refusal == DirectoryDeleteError.deleteFailed 'asFailed'
-			answeredAsExpected = true
-		end 'asFailed'
+		answeredAsExpected = refusal == DirectoryDeleteError.notADirectory
 	end 'refused'
 	let survived = File.exists(file)
 	try File.delete(file) otherwise ignore
@@ -692,9 +690,9 @@ end 'main'
 42
 ```
 
-<!-- test: delete-refuses-a-dangling-link-as-failed-and-leaves-it -->
+<!-- test: delete-refuses-a-dangling-link-as-is-link-and-leaves-it -->
 <!-- unsupported-targets: x64-windows -->
-A symbolic link whose target is gone is still an entry at its path, so `Directory.delete` of it is `deleteFailed`
+A symbolic link whose target is gone is still an entry at its path, so `Directory.delete` of it is `isLink`
 and the link stays: nothing resolves through it, and only a lookup that does not follow links finds it.
 ```maxon
 let linkToolTimeoutMs = 30000 as WaitDeadlineMs
@@ -719,13 +717,11 @@ function main() returns ExitCode
 	end 'couldNotLink'
 	var answeredAsExpected = false
 	try Directory.delete(link) otherwise (refusal) 'refused'
-		if refusal == DirectoryDeleteError.deleteFailed 'asFailed'
-			answeredAsExpected = true
-		end 'asFailed'
+		answeredAsExpected = refusal == DirectoryDeleteError.isLink
 	end 'refused'
 	let entries = try Directory.list(base) otherwise return 7
 	let kept = entries.count()
-	try File.delete(link) otherwise return 3
+	try Link.delete(link) otherwise return 3
 	try Directory.delete(base) otherwise return 4
 	if not answeredAsExpected 'wrongAnswer'
 		return 5
@@ -740,12 +736,12 @@ end 'main'
 42
 ```
 
-<!-- test: delete-refuses-a-link-of-any-kind-as-failed-and-leaves-it -->
+<!-- test: delete-refuses-a-link-of-any-kind-as-is-link-and-leaves-it -->
 <!-- unsupported-targets: wasm32-wasi -->
-`Directory.delete` of a link is `deleteFailed`, whether it names a file, a directory or nothing: the link stays, and so does
+`Directory.delete` of a link is `isLink`, whether it names a file, a directory or nothing: the link stays, and so does
 what it names, an empty directory among it. On Windows a junction is such a link too; a symbolic link there takes an elevated or
-a developer's process, and the case says on standard error where it could make none. A file, or a link to one, spelled with a
-separator at its end is `notFound`. The case prints only what differs from that.
+a developer's process, and any other holds the junctions alone. A file, or a link to one, spelled with a separator at its end is
+`notFound`. The case prints only what differs from that.
 ```maxon
 let linkToolDeadlineMs = 30000 as WaitDeadlineMs
 
@@ -785,7 +781,6 @@ end 'symbolicLink'
 function plantSymbolicLinks(base FilePath, mutates links FilePathArray)
 	if not symbolicLink(base.join("file-link"), target: base.join("file"), toDirectory: false) 'unmade'
 		#if os(Windows)
-			printError("no symbolic link was made: the process is neither elevated nor a developer's\n")
 			return
 		#else
 			panic("no symbolic link")
@@ -813,7 +808,7 @@ function judge(link FilePath)
 		answer = refusal.name.clone()
 	end 'refused'
 	let there = entryThere(link)
-	if answer != "deleteFailed" or not there then print("{link.filename()}: Directory.delete answered {answer}, the link there {there}\n")
+	if answer != "isLink" or not there then print("{link.filename()}: Directory.delete answered {answer}, the link there {there}\n")
 end 'judge'
 
 // A separator at the end asks for a directory, and after a file or a link to one there is none.
@@ -879,14 +874,13 @@ whose target is gone nothing is there (`notFound`). The case prints only what di
 #endif
 
 // Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
-// is held to notPermitted and the lack is said on standard error.
+// is held to notPermitted, and the case holds what needs no link.
 function mayLink() returns bool
 	#if os(Windows)
 		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
 		var made = true
-		try File.createLink(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
-			if e != FileCreateLinkError.notPermitted then print("File.createLink is refused as {e.name}\n")
-			printError("no symbolic link was made: the process is neither elevated nor in Developer Mode\n")
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
 			made = false
 		end 'refused'
 		_ = Directory.removeTree(probe)
@@ -897,7 +891,7 @@ function mayLink() returns bool
 end 'mayLink'
 
 function linked(link FilePath, target String)
-	try File.createLink(link, target: target) otherwise (e) 'refused'
+	try Link.create(link, target: target) otherwise (e) 'refused'
 		panic("no link {link.path}: {e.name}")
 	end 'refused'
 end 'linked'
@@ -991,7 +985,7 @@ end 'main'
 <!-- test: delete-judges-the-kind-of-an-entry-that-another-process-holds -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 An entry of the kind that a delete does not take is refused as that, held or not: a directory that another process works in is
-`accessDenied` to `File.delete`, and a file held open without delete sharing is `deleteFailed` to `Directory.delete`. The call
+`isDirectory` to `File.delete`, and a file held open without delete sharing is `notADirectory` to `Directory.delete`. The call
 that takes the kind is `busy`. Only Windows refuses to delete what another process holds.
 ```maxon
 let holderEndMs = 30000 as WaitDeadlineMs
@@ -1048,8 +1042,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-a directory a process works in: File.delete accessDenied, Directory.delete busy
-a file another process holds: File.delete busy, Directory.delete deleteFailed
+a directory a process works in: File.delete isDirectory, Directory.delete busy
+a file another process holds: File.delete busy, Directory.delete notADirectory
 ```
 ```exitcode
 0
@@ -1059,7 +1053,7 @@ a file another process holds: File.delete busy, Directory.delete deleteFailed
 <!-- unsupported-targets: x64-windows -->
 Whether a path names an entry is the file system's answer, not a comparison of spellings: on a volume that
 folds case, a spelling of an existing file in other letters names that file, so `Directory.delete` of it is
-`deleteFailed` and the file stays. On a volume that does not fold case the spelling names nothing, and the
+`notADirectory` and the file stays. On a volume that does not fold case the spelling names nothing, and the
 answer is `notFound`.
 ```maxon
 let testToolTimeoutMs = 30000 as WaitDeadlineMs
@@ -1087,7 +1081,7 @@ function main() returns ExitCode
 	end 'couldNotCreate'
 	try File.writeText(file, content: "x") otherwise return 2
 	let foldsCase = hostFindsAnEntryAt(otherCase)
-	let expected = DirectoryDeleteError.deleteFailed if foldsCase else DirectoryDeleteError.notFound
+	let expected = DirectoryDeleteError.notADirectory if foldsCase else DirectoryDeleteError.notFound
 	var answeredAsExpected = false
 	try Directory.delete(otherCase) otherwise (refusal) 'refused'
 		answeredAsExpected = refusal == expected
@@ -1128,14 +1122,13 @@ the directory that the path leads to. The case prints only what differs from tha
 #endif
 
 // Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
-// is held to notPermitted and the lack is said on standard error.
+// is held to notPermitted, and the case holds what needs no link.
 function mayLink() returns bool
 	#if os(Windows)
 		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
 		var made = true
-		try File.createLink(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
-			if e != FileCreateLinkError.notPermitted then print("File.createLink is refused as {e.name}\n")
-			printError("no symbolic link was made: the process is neither elevated nor in Developer Mode\n")
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
 			made = false
 		end 'refused'
 		_ = Directory.removeTree(probe)
@@ -1146,7 +1139,7 @@ function mayLink() returns bool
 end 'mayLink'
 
 function linked(link FilePath, target String)
-	try File.createLink(link, target: target) otherwise (e) 'refused'
+	try Link.create(link, target: target) otherwise (e) 'refused'
 		panic("no link {link.path}: {e.name}")
 	end 'refused'
 end 'linked'
@@ -1477,6 +1470,201 @@ end 'main'
 ```
 ```exitcode
 42
+```
+
+<!-- test: remove-tree-removes-each-kind-of-link-as-one-entry -->
+<!-- unsupported-targets: wasm32-wasi -->
+A link in a tree goes as one entry, whether it leads to a file, to a directory outside the tree or above it, to nothing or to
+itself, and on Windows so does a junction. What a link leads to outside the tree stays. The case prints only what differs from
+that.
+```maxon
+// Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
+// is held to notPermitted, and the case holds what needs no link.
+function mayLink() returns bool
+	#if os(Windows)
+		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
+		var made = true
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
+			made = false
+		end 'refused'
+		_ = Directory.removeTree(probe)
+		return made
+	#else
+		return true
+	#endif
+end 'mayLink'
+
+function linked(link FilePath, target FilePath)
+	try Link.create(link, target: target.path) otherwise (e) 'refused'
+		panic("no link {link.path}: {e.name}")
+	end 'refused'
+end 'linked'
+
+// planted makes the tree with links in it and in a directory below it.
+function planted(tree FilePath, outside FilePath, links bool)
+	let below = tree.join("below")
+	try Directory.createAll(below) otherwise panic("no directory {below.path}")
+	try File.writeText(below.join("inner"), content: "goes") otherwise panic("no file in {below.path}")
+	for holder in [tree.clone(), below.clone()] 'holders'
+		#if os(Windows)
+			for (name, target) in [("junction", outside.clone()), ("junction-to-empty", outside.join("empty")), ("broken-junction", outside.join("missing")), ("junction-loop", holder.join("junction-loop"))] 'junctions'
+				try Link.createJunction(holder.join(name), target: target) otherwise (e) 'refused'
+					panic("no junction {name}: {e.name}")
+				end 'refused'
+			end 'junctions'
+		#endif
+		if not links then continue 'holders'
+		linked(holder.join("to-file"), target: outside.join("file"))
+		linked(holder.join("to-directory"), target: outside)
+		linked(holder.join("to-empty"), target: outside.join("empty"))
+		linked(holder.join("to-the-tree"), target: tree)
+		linked(holder.join("broken"), target: outside.join("missing"))
+		linked(holder.join("loop"), target: holder.join("loop"))
+	end 'holders'
+end 'planted'
+
+function judge(unremoved FilePathArray, how String)
+	for path in unremoved 'each'
+		print("{how} left {path.filename()}\n")
+	end 'each'
+end 'judge'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("tree-of-links-*") otherwise return 1
+	let tree = base.join("tree")
+	let outside = base.join("outside")
+	try Directory.createAll(outside.join("empty")) otherwise return 2
+	try File.writeText(outside.join("file"), content: "kept") otherwise return 3
+	let links = mayLink()
+	planted(tree, outside: outside, links: links)
+	judge(Directory.removeContents(tree), how: "removeContents")
+	let left = try Directory.list(tree) otherwise return 4
+	if not left.isEmpty() then print("removeContents left {left.count()} entries\n")
+	planted(tree, outside: outside, links: links)
+	judge(Directory.removeTree(tree), how: "removeTree")
+	if Directory.exists(tree) then print("the tree is there\n")
+	let text = try File.readText(outside.join("file")) otherwise "(unread)"
+	if text != "kept" then print("the file outside the tree holds '{text}'\n")
+	if not Directory.isDirectory(outside.join("empty")) then print("the empty directory outside the tree is gone\n")
+	if not Directory.removeTree(base).isEmpty() then return 5
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: remove-tree-leaves-a-mounted-volume-and-answers-it -->
+<!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
+A volume mounted inside a tree is no part of it, and neither is one mounted at the path itself: `Directory.removeTree` does not go
+into it, answers it as not removed, and removes everything beside it. No wait outlasts it, since nothing is about to let it go.
+`Directory.removeContents` leaves one inside the directory too, and empties the directory that a volume is mounted at, which is the
+one it is asked for. The volumes are empty ones in memory that the case mounts on directories of its own, in a namespace of its
+own that ends with it. A host that refuses the namespace or a mount holds nothing here.
+```maxon
+// native-only: foreignProgram
+let toolDeadlineMs = 60000 as WaitDeadlineMs
+
+let longWaitMs = 20000
+
+let childMark = "in-a-namespace-of-its-own"
+
+// What the child says first once its volumes are mounted: without it, the host refused the namespace or a mount, and the child
+// ended with refusedCode, as unshare does.
+let mountedLine = "mounted"
+
+let refusedCode = 1 as ExitCode
+
+function planted(path FilePath, content String)
+	let holder = try path.parent() otherwise panic("{path.path} has no directory")
+	try Directory.createAll(holder) otherwise panic("{holder.path} cannot be made")
+	try File.writeText(path, content: content) otherwise panic("{path.path} cannot be written")
+end 'planted'
+
+function textAt(path FilePath) returns String
+	return try File.readText(path) otherwise (e) 'unread'
+		return e.name.clone()
+	end 'unread'
+end 'textAt'
+
+// judge says what a removal did where it did not answer the volume alone and leave it whole.
+function judge(unremoved FilePathArray, volume FilePath, how String)
+	if unremoved.count() != 1 or unremoved.get(0).path != volume.path 'other'
+		for path in unremoved 'each'
+			print("{how} left {path.path}\n")
+		end 'each'
+		print("{how} answered {unremoved.count()} entries, not the volume alone\n")
+	end 'other'
+	if textAt(volume.join("file")) != "kept" or textAt(volume.join("below").join("file")) != "kept" then print("{how} went into the volume\n")
+end 'judge'
+
+// mountedAt mounts an empty volume in memory at a directory and puts two files in it.
+function mountedAt(volume FilePath) returns bool
+	try Directory.createAll(volume) otherwise panic("{volume.path} cannot be made")
+	let ran = try Subprocess.run(Executable.name("mount"), arguments: ["-t", "tmpfs", "none", volume.path.clone()], deadline: toolDeadlineMs) otherwise return false
+	if not ran.succeeded() 'refused'
+		printError(ran.stderr)
+		return false
+	end 'refused'
+	planted(volume.join("file"), content: "kept")
+	planted(volume.join("below").join("file"), content: "kept")
+	return true
+end 'mountedAt'
+
+function inNamespace(base FilePath) returns ExitCode
+	let tree = base.join("tree")
+	let below = tree.join("below")
+	let volume = below.join("volume")
+	let root = base.join("root")
+	if not mountedAt(volume) or not mountedAt(root) then return refusedCode
+	print("{mountedLine}\n")
+	var refused = "nothing"
+	try Directory.delete(volume) otherwise (e) 'kept'
+		refused = e.name.clone()
+	end 'kept'
+	if refused != "busy" then print("Directory.delete of the volume answered {refused}\n")
+	judge(Directory.removeContents(tree), volume: volume, how: "removeContents")
+	if File.exists(tree.join("beside")) or File.exists(below.join("beside")) then print("removeContents left a file beside the volume\n")
+	planted(below.join("beside"), content: "goes")
+	judge(Directory.removeTree(tree), volume: volume, how: "removeTree")
+	if File.exists(below.join("beside")) then print("removeTree left a file beside the volume\n")
+	let started = Clock.nowMs()
+	judge(Directory.removeTree(tree, waitForBusy: WaitDeadline.within(longWaitMs)), volume: volume, how: "the waiting removeTree")
+	if Clock.elapsedMs(started) >= longWaitMs then print("the waiting removeTree waited for the volume\n")
+	judge(Directory.removeTree(root), volume: root, how: "removeTree of a volume")
+	if not Directory.removeContents(root).isEmpty() or File.exists(root.join("file")) then print("removeContents of a volume left its content\n")
+	return 0
+end 'inNamespace'
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 2 then return inNamespace(try FilePath.from(arguments.get(2)) otherwise return 2)
+	let me = try Process.executablePath() otherwise return 3
+	let base = try Directory.createTemporary("tree-of-a-volume-*") otherwise return 4
+	for name in ["beside", "below/beside"] 'entries'
+		planted(base.join("tree").join(name), content: "goes")
+	end 'entries'
+	if let ran = try Subprocess.run(Executable.name("unshare"), arguments: ["-Urm", me.path.clone(), childMark.clone(), base.path.clone()], deadline: toolDeadlineMs) 'started'
+		if ran.stdout.startsWith("{mountedLine}\n") 'mounted'
+			print(ran.stdout.replace("{mountedLine}\n", with: ""))
+			if not ran.succeeded() then print("the child ended with {ran.status.description()}: {ran.stderr}\n")
+		end 'mounted' else 'unmounted'
+			if ran.status.description() != "exited with {refusedCode}" then print("the child mounted nothing and ended with {ran.status.description()}: {ran.stderr}\n")
+		end 'unmounted'
+	end 'started' else (e) 'unstarted'
+		if e.name != "executableNotFound" then print("unshare is refused as {e.name}\n")
+	end 'unstarted'
+	if not Directory.removeTree(base).isEmpty() then return 5
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
 ```
 
 <!-- test: remove-tree-reports-what-it-cannot-remove -->

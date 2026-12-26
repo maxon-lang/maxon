@@ -61,8 +61,8 @@ enum StuckAnswer
 	gone
 end 'StuckAnswer'
 
-// `heldDirectory` is a directory refused as busy, on Windows another process's working directory, whose entries a delete may
-// still remove; `busy` is a file.
+// `heldDirectory` is a directory of Windows that another process holds, as its working directory, whose entries a delete may still
+// remove; `busy` is a file.
 enum EntryDeletion
 	deleted
 	filled
@@ -100,12 +100,11 @@ extension Directory
 		return filepath.FilePath.spelledAs(spelled)
 	end 'currentPath'
 
-	/// Remove an empty directory: one that still holds an entry throws `notEmpty`, and a file or a link at `path` throws
-	/// `deleteFailed` and stays, a link to a directory and a junction among them, which `File.delete` removes, and on Windows so
-	/// does a folder that a volume is mounted in, which no delete removes. A path that ends
-	/// in a separator names the directory it leads to: an empty directory is removed, a link to a directory throws
-	/// `deleteFailed` and stays with its target, and after a file, a link to one or a link whose target is gone nothing is
-	/// there (`notFound`).
+	/// Remove an empty directory: one that still holds an entry throws `notEmpty`. A file throws `notADirectory`, and a link of
+	/// any kind, one to a directory and a junction among them, `isLink`: both stay, and `File.delete` and `Link.delete` delete
+	/// them. On Windows a folder that a volume is mounted in throws `deleteFailed`, and no delete removes it. A path that ends in
+	/// a separator names the directory it leads to: an empty directory is removed, a link to a directory throws `deleteFailed`
+	/// and stays with its target, and after a file, a link to one or a link whose target is gone nothing is there (`notFound`).
 	public static function delete(path filepath.FilePath) throws DirectoryDeleteError
 		try __Builtins.directoryDelete(path.path)
 	end 'delete'
@@ -215,9 +214,10 @@ extension Directory
 	end 'temporaryName'
 
 	/// Remove `path` and everything below it, and answer the entries that could not be removed; an empty answer means
-	/// nothing is left. A path that does not exist answers empty. A link is removed as one entry and never followed. On
-	/// Windows a volume mounted in a folder stays and is answered. A directory refused as `busy`, another process's working
-	/// directory, is answered, and the entries under it are removed all the same. `waitForBusy` `none` removes in one pass;
+	/// nothing is left. A path that does not exist answers empty. A link is removed as one entry and never followed. A volume
+	/// mounted at `path` or below it stays with all it holds, and the directory it is mounted at is answered: `removeContents`
+	/// of that directory empties it. On Windows a directory refused as `busy`, another process's working directory, is
+	/// answered, and the entries under it are removed all the same. `waitForBusy` `none` removes in one pass;
 	/// `within(ms)` asks an entry refused as `busy` again, at growing pauses, until it goes or the deadline, which covers
 	/// the whole call, passes. Any other reason an entry stays ends the wait at once. A path that ends in a separator names
 	/// the directory it leads to: a link to a directory so spelled is answered and nothing is removed, and after a file, a
@@ -227,7 +227,8 @@ extension Directory
 	end 'removeTree'
 
 	/// Remove everything inside the directory `path` and keep the directory, answering the entries that
-	/// could not be removed and waiting for busy entries as `removeTree` does.
+	/// could not be removed, a directory below it that a volume is mounted at among them, and waiting for busy entries as
+	/// `removeTree` does.
 	public static function removeContents(path filepath.FilePath, waitForBusy WaitDeadline = WaitDeadline.none) returns filepath.FilePathArray
 		return Directory.removeReporting(path, scope: RemovalScope.contents, waitForBusy: waitForBusy)
 	end 'removeContents'
@@ -332,17 +333,19 @@ extension Directory
 		unremoved.push(directory.clone())
 	end 'removeHeldDirectory'
 
-	// Deleted as a file first, and as a directory once `File.delete` refuses it: a link goes in the first call
+	// Deleted as a file or a link first, and as a directory once that is refused: a link goes in the first call
 	// as one entry, so the walk never enters a link and removes nothing outside the tree. `Directory.delete`
 	// refuses a busy file as no directory, so the file's own refusal decides there.
 	static function deleteOneEntry(entry filepath.FilePath) returns EntryDeletion
-		try File.delete(entry) otherwise (asFile) 'notAFile'
-			if asFile == FileAccessError.notFound then return EntryDeletion.deleted
+		try file.deleteFileOrLink(entry) otherwise (asFile) 'notAFile'
+			if asFile == FileDeleteError.notFound then return EntryDeletion.deleted
 			try Directory.delete(entry) otherwise (asDirectory) 'notADirectory'
 				return match asDirectory 'why'
 					notFound gives EntryDeletion.deleted
 					notEmpty gives EntryDeletion.filled
-					busy gives EntryDeletion.heldDirectory
+					busy gives Directory.busyDirectory()
+					isLink or
+					notADirectory or
 					deleteFailed gives Directory.refusedDeletion(entry, asFile: asFile)
 				end 'why'
 			end 'notADirectory'
@@ -350,8 +353,20 @@ extension Directory
 		return EntryDeletion.deleted
 	end 'deleteOneEntry'
 
-	static function refusedDeletion(entry filepath.FilePath, asFile FileAccessError) returns EntryDeletion
-		if asFile == FileAccessError.busy then return EntryDeletion.busy
+	// busyDirectory is what a directory refused as busy is. On Windows another process holds it, and so says nothing of what is in
+	// it. Linux and macOS refuse one for no process: a volume is mounted there, or it is the root, which the refusal says whether
+	// or not it holds an entry (vfs_rmdir, fs/namei.c; rmdirat_internal, bsd/vfs/vfs_syscalls.c), and what a volume holds is no
+	// part of the tree.
+	static function busyDirectory() returns EntryDeletion
+		#if os(Windows)
+			return EntryDeletion.heldDirectory
+		#else
+			return EntryDeletion.refused
+		#endif
+	end 'busyDirectory'
+
+	static function refusedDeletion(entry filepath.FilePath, asFile FileDeleteError) returns EntryDeletion
+		if asFile == FileDeleteError.busy then return EntryDeletion.busy
 		return EntryDeletion.deleted if Directory.holdsNoEntry(entry) else EntryDeletion.refused
 	end 'refusedDeletion'
 

@@ -13,7 +13,7 @@ File I/O operations using the `File` type. All File methods take a `FilePath` pa
 
 ### Error Types
 
-Reading, deleting and inspecting a file throw one error type, `FileAccessError`; writing and
+Reading and inspecting a file throw one error type, `FileAccessError`; deleting, writing and
 renaming throw types of their own:
 
 ```maxon
@@ -182,14 +182,14 @@ end 'main'
 
 ### File.delete
 
-Delete a file at the given path.
+Delete the file at the given path. A link is deleted by `Link.delete` and a directory by `Directory.delete`.
 
-**Signature:** `static function delete(path FilePath) throws FileAccessError`
+**Signature:** `static function delete(path FilePath) throws FileDeleteError`
 
 **Parameters:**
 - `path`: File path
 
-**Throws:** `FileAccessError` — `notFound`, `accessDenied`, `busy` or `failed`
+**Throws:** `FileDeleteError` — `notFound`, `accessDenied`, `busy`, `isLink`, `isDirectory` or `failed`
 
 **Example:**
 
@@ -441,7 +441,7 @@ end 'endedCleanly'
 function deleteTheCopy(copy FilePath) returns bool
 	while true 'eachAttempt'
 		try File.delete(copy) otherwise (e) 'refused'
-			if e == FileAccessError.notFound 'nothingToDelete'
+			if e == FileDeleteError.notFound 'nothingToDelete'
 				return true
 			end 'nothingToDelete'
 			if not CopyDeleteWaitsForTheImage 'noWaitingHere'
@@ -1200,8 +1200,8 @@ end 'main'
 <!-- test: create-text-at-a-dangling-link-throws-already-exists -->
 <!-- unsupported-targets: wasm32-wasi -->
 A symbolic link holds its name whether or not what it names is there, so an exclusive create at one is `alreadyExists` and makes
-nothing where the link points. Windows makes one only for an elevated or a developer's process, so the case says on standard error
-where it could make none. A junction is no substitute: Windows refuses every create at one, as at a directory, with access denied.
+nothing where the link points. Windows makes one only for an elevated or a developer's process, and any other holds nothing here.
+A junction is no substitute: Windows refuses every create at one, as at a directory, with access denied.
 ```maxon
 let linkToolDeadlineMs = 30000 as WaitDeadlineMs
 
@@ -1238,9 +1238,7 @@ function main() returns ExitCode
 	#if os(Windows)
 		if ranTool("cmd", arguments: ["/c", "mklink", link.path.clone(), target.path.clone()]) 'planted'
 			answered(link, target: target)
-		end 'planted' else 'unplanted'
-			printError("no symbolic link was made: the process is neither elevated nor a developer's\n")
-		end 'unplanted'
+		end 'planted'
 	#else
 		if not ranTool("ln", arguments: ["-s", target.path.clone(), link.path.clone()]) then return 2
 		answered(link, target: target)
@@ -1255,11 +1253,11 @@ end 'main'
 ```stdout
 ```
 
-<!-- test: delete-removes-a-link-of-any-kind-and-not-what-it-names -->
+<!-- test: delete-refuses-a-link-of-any-kind-as-is-link-and-leaves-it -->
 <!-- unsupported-targets: wasm32-wasi -->
-`File.delete` removes a link as one entry, whether it names a file, a directory or nothing, and what it names stays as it was. On
-Windows a junction is such a link too; a symbolic link there takes an elevated or a developer's process, and the case says on
-standard error where it could make none. A file, or a link to one, spelled with a separator at its end is `notFound`, and
+`File.delete` of a link is `isLink`, whether it names a file, a directory or nothing: the link stays, and so does what it names.
+`Link.delete` then deletes it. On Windows a junction is such a link too; a symbolic link there takes an elevated or a developer's
+process, and any other holds the junctions alone. A file, or a link to one, spelled with a separator at its end is `notFound`, and
 stays. The case prints only what differs from that.
 ```maxon
 let linkToolDeadlineMs = 30000 as WaitDeadlineMs
@@ -1298,7 +1296,6 @@ end 'symbolicLink'
 function plantSymbolicLinks(base FilePath, mutates links FilePathArray)
 	if not symbolicLink(base.join("file-link"), target: base.join("file"), toDirectory: false) 'unmade'
 		#if os(Windows)
-			printError("no symbolic link was made: the process is neither elevated nor a developer's\n")
 			return
 		#else
 			panic("no symbolic link")
@@ -1321,10 +1318,15 @@ end 'entryThere'
 function judge(link FilePath)
 	var answer = "done"
 	try File.delete(link) otherwise (e) 'refused'
-		answer = e.name.clone()
+		answer = "{e.name}, {e.failure().name}"
 	end 'refused'
 	let there = entryThere(link)
-	if answer != "done" or there then print("{link.filename()}: File.delete answered {answer}, the link there {there}\n")
+	if answer != "isLink, failed" or not there then print("{link.filename()}: File.delete answered {answer}, the link there {there}\n")
+	var unlinked = "done"
+	try Link.delete(link) otherwise (e) 'kept'
+		unlinked = e.name.clone()
+	end 'kept'
+	if unlinked != "done" or entryThere(link) then print("{link.filename()}: Link.delete answered {unlinked}, the link there {entryThere(link)}\n")
 end 'judge'
 
 // A separator at the end asks for a directory, which a file and a link to one are not.
@@ -1375,7 +1377,7 @@ end 'main'
 <!-- test: delete-of-a-path-that-ends-in-a-separator-deletes-nothing -->
 <!-- unsupported-targets: wasm32-wasi -->
 A path that ends in a separator names the directory it leads to, never the link or the file before the separator, and
-`File.delete` of one deletes nothing: a directory there, through a link or a junction too, is `accessDenied`, and after a
+`File.delete` of one deletes nothing: a directory there, through a link or a junction too, is `isDirectory`, and after a
 file, a link to one or a link whose target is gone nothing is there (`notFound`). The case prints only what differs from that.
 ```maxon
 #if os(Windows)
@@ -1389,14 +1391,13 @@ file, a link to one or a link whose target is gone nothing is there (`notFound`)
 #endif
 
 // Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
-// is held to notPermitted and the lack is said on standard error.
+// is held to notPermitted, and the case holds what needs no link.
 function mayLink() returns bool
 	#if os(Windows)
 		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
 		var made = true
-		try File.createLink(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
-			if e != FileCreateLinkError.notPermitted then print("File.createLink is refused as {e.name}\n")
-			printError("no symbolic link was made: the process is neither elevated nor in Developer Mode\n")
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
 			made = false
 		end 'refused'
 		_ = Directory.removeTree(probe)
@@ -1407,7 +1408,7 @@ function mayLink() returns bool
 end 'mayLink'
 
 function linked(link FilePath, target String)
-	try File.createLink(link, target: target) otherwise (e) 'refused'
+	try Link.create(link, target: target) otherwise (e) 'refused'
 		panic("no link {link.path}: {e.name}")
 	end 'refused'
 end 'linked'
@@ -1453,8 +1454,8 @@ function main() returns ExitCode
 	try File.writeText(file, content: "kept") otherwise return 2
 	planted(base.join("empty"))
 	filled(base.join("filled"))
-	judge(base.join("empty"), wanted: "accessDenied")
-	judge(base.join("filled"), wanted: "accessDenied")
+	judge(base.join("empty"), wanted: "isDirectory")
+	judge(base.join("filled"), wanted: "isDirectory")
 	judge(file, wanted: "notFound")
 	#if os(Windows)
 		junction(base.join("junction-to-empty"), target: base.join("empty"))
@@ -1462,8 +1463,8 @@ function main() returns ExitCode
 		planted(base.join("gone"))
 		junction(base.join("dangling-junction"), target: base.join("gone"))
 		try Directory.delete(base.join("gone")) otherwise return 3
-		judge(base.join("junction-to-empty"), wanted: "accessDenied")
-		judge(base.join("junction-to-filled"), wanted: "accessDenied")
+		judge(base.join("junction-to-empty"), wanted: "isDirectory")
+		judge(base.join("junction-to-filled"), wanted: "isDirectory")
 		judge(base.join("dangling-junction"), wanted: "notFound")
 	#endif
 	if mayLink() 'links'
@@ -1471,8 +1472,8 @@ function main() returns ExitCode
 		linked(base.join("link-to-filled"), target: "filled")
 		linked(base.join("file-link"), target: "file")
 		linked(base.join("dangling-link"), target: "nowhere")
-		judge(base.join("link-to-empty"), wanted: "accessDenied")
-		judge(base.join("link-to-filled"), wanted: "accessDenied")
+		judge(base.join("link-to-empty"), wanted: "isDirectory")
+		judge(base.join("link-to-filled"), wanted: "isDirectory")
 		judge(base.join("file-link"), wanted: "notFound")
 		judge(base.join("dangling-link"), wanted: "notFound")
 	end 'links'
@@ -1492,7 +1493,7 @@ end 'main'
 
 <!-- test: create-link-is-read-back-and-read-through -->
 <!-- unsupported-targets: wasm32-wasi -->
-`File.createLink` stores its target as given: a relative one is read from the link's directory, an absolute one as it is, and
+`Link.create` stores its target as given: a relative one is read from the link's directory, an absolute one as it is, and
 one that names nothing makes a link all the same. On Windows each `/` of the target is written `\`, without which the link
 would lead nowhere. The case prints only what differs from that.
 ```maxon
@@ -1504,14 +1505,13 @@ would lead nowhere. The case prints only what differs from that.
 #endif
 
 // Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
-// is held to notPermitted and the lack is said on standard error.
+// is held to notPermitted, and the case holds what needs no link.
 function mayLink() returns bool
 	#if os(Windows)
 		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
 		var made = true
-		try File.createLink(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
-			if e != FileCreateLinkError.notPermitted then print("File.createLink is refused as {e.name}\n")
-			printError("no symbolic link was made: the process is neither elevated nor in Developer Mode\n")
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
 			made = false
 		end 'refused'
 		_ = Directory.removeTree(probe)
@@ -1526,7 +1526,7 @@ function expect(said String, wanted String)
 end 'expect'
 
 function described(link FilePath) returns String
-	let stored = try File.readLink(link) otherwise "(unread)"
+	let stored = try Link.target(link) otherwise "(unread)"
 	let through = try File.readText(link) otherwise "(nothing)"
 	let mode = try File.linkMode(link) otherwise panic("no mode of the link")
 	return "{link.filename()}: {mode.kind.name}, holds {stored.replace(link.path.replace(link.filename(), with: ""), with: "BASE/")}, reads {through}"
@@ -1539,9 +1539,9 @@ function main() returns ExitCode
 	let relative = base.join("relative")
 	let absolute = base.join("absolute")
 	let dangling = base.join("dangling")
-	try File.createLink(relative, target: "target") otherwise return 3
-	try File.createLink(absolute, target: base.join("target").path) otherwise return 4
-	try File.createLink(dangling, target: "nowhere/at all") otherwise return 5
+	try Link.create(relative, target: "target") otherwise return 3
+	try Link.create(absolute, target: base.join("target").path) otherwise return 4
+	try Link.create(dangling, target: "nowhere/at all") otherwise return 5
 	expect(described(relative), wanted: "relative: symbolicLink, holds target, reads kept")
 	expect(described(absolute), wanted: "absolute: symbolicLink, holds BASE/target, reads kept")
 	expect(described(dangling), wanted: "dangling: symbolicLink, holds {storedOfSlashes}, reads (nothing)")
@@ -1562,14 +1562,13 @@ An entry at the path of the link, a dangling link included, is `alreadyExists`, 
 what differs from that.
 ```maxon
 // Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
-// is held to notPermitted and the lack is said on standard error.
+// is held to notPermitted, and the case holds what needs no link.
 function mayLink() returns bool
 	#if os(Windows)
 		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
 		var made = true
-		try File.createLink(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
-			if e != FileCreateLinkError.notPermitted then print("File.createLink is refused as {e.name}\n")
-			printError("no symbolic link was made: the process is neither elevated nor in Developer Mode\n")
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
 			made = false
 		end 'refused'
 		_ = Directory.removeTree(probe)
@@ -1585,7 +1584,7 @@ end 'expect'
 
 function answered(path FilePath) returns String
 	var answer = "made"
-	try File.createLink(path, target: "other") otherwise (e) 'refused'
+	try Link.create(path, target: "other") otherwise (e) 'refused'
 		answer = "{e.name}, {e.failure().name}"
 	end 'refused'
 	let mode = try File.linkMode(path) otherwise panic("no entry at the path")
@@ -1602,9 +1601,9 @@ function main() returns ExitCode
 	expect(answered(existing), wanted: "file: alreadyExists, alreadyExists; still a regular")
 	expect(answered(directory), wanted: "directory: alreadyExists, alreadyExists; still a directory")
 	if mayLink() 'linked'
-		try File.createLink(dangling, target: "nowhere") otherwise return 4
+		try Link.create(dangling, target: "nowhere") otherwise return 4
 		expect(answered(dangling), wanted: "dangling: alreadyExists, alreadyExists; still a symbolicLink")
-		let stored = try File.readLink(dangling) otherwise return 6
+		let stored = try Link.target(dangling) otherwise return 6
 		expect(stored, wanted: "nowhere")
 		if File.exists(base.join("nowhere")) then print("the dangling link's target was made\n")
 	end 'linked'
@@ -1626,7 +1625,7 @@ A path whose parent is missing or is a file is `notFound`, and an empty target o
 makes nothing.
 ```maxon
 function answered(path FilePath, target String) returns String
-	try File.createLink(path, target: target) otherwise (e) 'refused'
+	try Link.create(path, target: target) otherwise (e) 'refused'
 		return "{e.name}, {e.failure().name}"
 	end 'refused'
 	return "made"
@@ -1657,17 +1656,970 @@ entries 1
 0
 ```
 
-<!-- test: create-link-is-refused-where-there-is-no-link-call -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
-`File.createLink` has no implementation on wasm32-wasi, so a program that reaches it is refused at the call.
+<!-- test: link-create-of-a-missing-directory-works-once-it-is-made -->
+<!-- unsupported-targets: wasm32-wasi -->
+A link of Windows is of a file or of a directory, by what its target is as the link is made. `directoryIfMissing` makes one of a
+directory where nothing is there yet, so that it leads into the directory once that is made; where the target is a file it
+changes nothing. The case prints only what differs from that.
+```maxon
+// native-only: outsideMachine on windows
+// Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
+// is held to notPermitted, and the case holds what needs no link.
+function mayLink() returns bool
+	#if os(Windows)
+		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
+		var made = true
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
+			made = false
+		end 'refused'
+		_ = Directory.removeTree(probe)
+		return made
+	#else
+		return true
+	#endif
+end 'mayLink'
+
+function expect(said String, wanted String)
+	if said != wanted then print("'{said}' where '{wanted}' was expected\n")
+end 'expect'
+
+function textAt(path FilePath) returns String
+	return try File.readText(path) otherwise (e) 'unread'
+		return e.name.clone()
+	end 'unread'
+end 'textAt'
+
+function namesIn(directory FilePath) returns String
+	let entries = try Directory.list(directory) otherwise (e) 'unlisted'
+		return e.name.clone()
+	end 'unlisted'
+	var names = StringArray.create(0)
+	for entry in entries 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	return names.joined(" ")
+end 'namesIn'
+
+function main() returns ExitCode
+	if not mayLink() then return 0
+	let base = try Directory.createTemporary("link-early-*") otherwise return 1
+	let later = base.join("later")
+	try File.writeText(base.join("file"), content: "a file") otherwise return 2
+	try Link.create(base.join("relative"), target: "later", directoryIfMissing: true) otherwise return 3
+	try Link.create(base.join("absolute"), target: later.path, directoryIfMissing: true) otherwise return 4
+	try Link.create(base.join("to-file"), target: "file", directoryIfMissing: true) otherwise return 5
+	for name in ["relative", "absolute"] 'broken'
+		if not Link.exists(base.join(name)) or Directory.exists(base.join(name)) then print("{name} does not start as a broken link\n")
+	end 'broken'
+	try Directory.createAll(later) otherwise return 6
+	for name in ["relative", "absolute"] 'links'
+		try File.writeText(base.join(name).join(name), content: name) otherwise return 7
+	end 'links'
+	for (link, name) in [("relative", "absolute"), ("absolute", "relative")] 'crossed'
+		expect(textAt(base.join(link).join(name)), wanted: name)
+	end 'crossed'
+	expect(namesIn(base.join("relative")), wanted: namesIn(later))
+	expect(textAt(base.join("to-file")), wanted: "a file")
+	if not Directory.removeTree(base).isEmpty() then return 8
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: link-create-without-the-privilege-is-not-permitted -->
+<!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi -->
+Windows makes a symbolic link only for an elevated process or in Developer Mode. Without either `Link.create` is
+`notPermitted` and leaves nothing at the path: no junction is made in the link's place, though one takes no privilege. A process
+that may make links makes all three.
+```maxon
+// answered is what Link.create answers with what it leaves at the path.
+function answered(link FilePath, target String, directoryIfMissing bool) returns String
+	var answer = "made"
+	try Link.create(link, target: target, directoryIfMissing: directoryIfMissing) otherwise (e) 'refused'
+		answer = e.name.clone()
+	end 'refused'
+	let mode = try File.linkMode(link) otherwise return "{answer}, nothing there"
+	return "{answer}, a {mode.kind.name} there"
+end 'answered'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("link-privilege-*") otherwise return 1
+	let directory = base.join("directory")
+	try Directory.createAll(directory) otherwise return 2
+	var answers = StringArray.create(0)
+	answers.push(answered(base.join("to-directory"), target: directory.path, directoryIfMissing: false))
+	answers.push(answered(base.join("to-nothing"), target: base.join("missing").path, directoryIfMissing: true))
+	answers.push(answered(base.join("to-no-file"), target: "missing", directoryIfMissing: false))
+	let permitted = answers.get(0) == "made, a symbolicLink there"
+	let wanted = "made, a symbolicLink there" if permitted else "notPermitted, nothing there"
+	for answer in answers 'answers'
+		if answer != wanted then print("Link.create: {answer}, where the process {"may" if permitted else "may not"} make a link\n")
+	end 'answers'
+	try Link.createJunction(base.join("junction"), target: directory) otherwise (e) 'unmade'
+		print("Link.createJunction is refused as {e.name}\n")
+	end 'unmade'
+	if not Directory.removeTree(base).isEmpty() then return 3
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: link-exists-of-a-broken-link-and-of-a-loop -->
+<!-- unsupported-targets: wasm32-wasi -->
+`Link.exists` and `Link.target` are of the link itself, so one whose target is gone and one that leads back to itself are links
+as any other, and give the text of one step. A file, a directory and nothing are none. The case prints only what differs from
+that.
+```maxon
+// Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
+// is held to notPermitted, and the case holds what needs no link.
+function mayLink() returns bool
+	#if os(Windows)
+		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
+		var made = true
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
+			made = false
+		end 'refused'
+		_ = Directory.removeTree(probe)
+		return made
+	#else
+		return true
+	#endif
+end 'mayLink'
+
+function expect(path FilePath, wanted String)
+	var said = "exists {Link.exists(path)}, "
+	if let text = try Link.target(path) 'read'
+		said = "{said}holds {text}"
+	end 'read' else (e) 'refused'
+		said = "{said}{e.name}, {e.failure().name}"
+	end 'refused'
+	if said != wanted then print("{path.filename()}: {said}, where '{wanted}' was expected\n")
+end 'expect'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("link-exists-*") otherwise return 1
+	try File.writeText(base.join("file"), content: "kept") otherwise return 2
+	try Directory.createAll(base.join("directory")) otherwise return 3
+	expect(base.join("file"), wanted: "exists false, notALink, failed")
+	expect(base.join("directory"), wanted: "exists false, notALink, failed")
+	expect(base.join("missing"), wanted: "exists false, notFound, notFound")
+	expect(base.join("file\0x"), wanted: "exists false, notFound, notFound")
+	expect(base.join("file").join("below"), wanted: "exists false, notFound, notFound")
+	if mayLink() 'links'
+		for (name, target) in [("to-file", "file"), ("to-directory", "directory"), ("broken", "nowhere"), ("loop", "loop"), ("there", "back"), ("back", "there")] 'each'
+			try Link.create(base.join(name), target: target) otherwise return 4
+			expect(base.join(name), wanted: "exists true, holds {target}")
+		end 'each'
+	end 'links'
+	if not Directory.removeTree(base).isEmpty() then return 5
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: link-delete-leaves-what-the-link-leads-to -->
+<!-- unsupported-targets: wasm32-wasi -->
+`Link.delete` deletes a link, whether it leads to a file, a directory, nothing or itself, and what it leads to stays as it was.
+A file and a directory, empty or not, are `notALink` and stay, and where nothing is it is `notFound`. The case prints only what
+differs from that.
+```maxon
+// Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
+// is held to notPermitted, and the case holds what needs no link.
+function mayLink() returns bool
+	#if os(Windows)
+		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
+		var made = true
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
+			made = false
+		end 'refused'
+		_ = Directory.removeTree(probe)
+		return made
+	#else
+		return true
+	#endif
+end 'mayLink'
+
+function entryThere(path FilePath) returns bool
+	_ = try File.linkMode(path) otherwise return false
+	return true
+end 'entryThere'
+
+function expect(path FilePath, wanted String, left bool)
+	var answer = "done"
+	try Link.delete(path) otherwise (e) 'refused'
+		answer = "{e.name}, {e.failure().name}"
+	end 'refused'
+	let there = entryThere(path)
+	if answer != wanted or there != left then print("{path.filename()}: Link.delete answered {answer}, the entry there {there}\n")
+end 'expect'
+
+function expectKept(path FilePath)
+	let text = try File.readText(path) otherwise "(unread)"
+	if text != "kept" then print("{path.filename()} holds '{text}'\n")
+end 'expectKept'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("link-delete-*") otherwise return 1
+	let filled = base.join("filled")
+	let empty = base.join("empty")
+	try File.writeText(base.join("file"), content: "kept") otherwise return 2
+	try Directory.createAll(filled) otherwise return 3
+	try Directory.createAll(empty) otherwise return 3
+	try File.writeText(filled.join("inner"), content: "kept") otherwise return 4
+	#if os(Windows)
+		for (name, target) in [("junction", filled.clone()), ("junction-to-empty", empty.clone()), ("broken-junction", base.join("nowhere"))] 'junctions'
+			try Link.createJunction(base.join(name), target: target) otherwise return 5
+			expect(base.join(name), wanted: "done", left: false)
+		end 'junctions'
+	#endif
+	if mayLink() 'links'
+		for (name, target) in [("to-file", "file"), ("to-filled", "filled"), ("to-empty", "empty"), ("broken", "nowhere"), ("loop", "loop")] 'each'
+			try Link.create(base.join(name), target: target) otherwise return 6
+			expect(base.join(name), wanted: "done", left: false)
+		end 'each'
+	end 'links'
+	expect(base.join("file"), wanted: "notALink, failed", left: true)
+	expect(filled, wanted: "notALink, failed", left: true)
+	expect(empty, wanted: "notALink, failed", left: true)
+	expect(base.join("missing"), wanted: "notFound, notFound", left: false)
+	expect(base.join("file").join("below"), wanted: "notFound, notFound", left: false)
+	expectKept(base.join("file"))
+	expectKept(filled.join("inner"))
+	if not Directory.isDirectory(empty) then print("the empty directory is gone\n")
+	if entryThere(base.join("nowhere")) then print("a broken link's target was made\n")
+	if not Directory.removeTree(base).isEmpty() then return 7
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: each-kind-of-entry-has-one-type-whose-delete-takes-it -->
+<!-- unsupported-targets: wasm32-wasi -->
+A file, a directory and a link are each taken by the `delete` of one type, `File`, `Directory` and `Link`, and by no other's: a
+link is `isLink` to `File.delete` and `Directory.delete`, a directory `isDirectory` to `File.delete`, a file `notADirectory` to
+`Directory.delete`, and both `notALink` to `Link.delete`. What a delete refuses stays, and what a link leads to stays when the link
+goes. A path that ends in a separator names the directory it leads to, so there no answer is `isLink`: a link to a directory is
+`deleteFailed` to `Directory.delete`, and where no directory is every delete is `notFound`. The case prints only what differs from
+that.
+```maxon
+// Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
+// is held to notPermitted, and the case holds what needs no link.
+function mayLink() returns bool
+	#if os(Windows)
+		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
+		var made = true
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
+			made = false
+		end 'refused'
+		_ = Directory.removeTree(probe)
+		return made
+	#else
+		return true
+	#endif
+end 'mayLink'
+
+enum Deleter
+	link
+	file
+	directory
+end 'Deleter'
+
+let done = "done"
+
+function deletedAsLink(path FilePath) returns String
+	try Link.delete(path) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return done.clone()
+end 'deletedAsLink'
+
+function deletedAsFile(path FilePath) returns String
+	try File.delete(path) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return done.clone()
+end 'deletedAsFile'
+
+function deletedAsDirectory(path FilePath) returns String
+	try Directory.delete(path) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return done.clone()
+end 'deletedAsDirectory'
+
+function deletedBy(deleter Deleter, path FilePath) returns String
+	return match deleter 'deleter'
+		link gives deletedAsLink(path)
+		file gives deletedAsFile(path)
+		directory gives deletedAsDirectory(path)
+	end 'deleter'
+end 'deletedBy'
+
+function linkModeAt(path FilePath) returns String
+	let mode = try File.linkMode(path) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return mode.kind.name.clone()
+end 'linkModeAt'
+
+function entryThere(path FilePath) returns bool
+	return linkModeAt(path) != "notFound"
+end 'entryThere'
+
+function targetAt(path FilePath) returns String
+	return try Link.target(path) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+end 'targetAt'
+
+function linkedAt(path FilePath) returns String
+	try Link.create(path, target: "other") otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "made"
+end 'linkedAt'
+
+function joinedAt(path FilePath, target FilePath) returns String
+	try Link.createJunction(path, target: target) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "made"
+end 'joinedAt'
+
+function expect(subject String, said String, wanted String)
+	if said != wanted then print("{subject}: {said}, where {wanted} was expected\n")
+end 'expect'
+
+// The answers of the calls that delete nothing: whether a link is there, its text, whether a file or a directory is, and its kind.
+function judgeLooks(entry FilePath, link bool, target String, file bool, directory bool, kind String)
+	let name = entry.filename()
+	expect("Link.exists of {name}", said: "{Link.exists(entry)}", wanted: "{link}")
+	expect("Link.target of {name}", said: targetAt(entry), wanted: target)
+	expect("File.exists of {name}", said: "{File.exists(entry)}", wanted: "{file}")
+	expect("Directory.exists of {name}", said: "{Directory.exists(entry)}", wanted: "{directory}")
+	expect("File.linkMode of {name}", said: linkModeAt(entry), wanted: kind)
+end 'judgeLooks'
+
+// A link takes no name that is there.
+function judgeTaken(entry FilePath, elsewhere FilePath)
+	#if os(Windows)
+		let junctionAnswer = "alreadyExists"
+	#else
+		let junctionAnswer = "unsupported"
+	#endif
+	let kind = linkModeAt(entry)
+	expect("Link.create at {entry.filename()}", said: linkedAt(entry), wanted: "alreadyExists")
+	expect("Link.createJunction at {entry.filename()}", said: joinedAt(entry, target: elsewhere), wanted: junctionAnswer)
+	expect("{entry.filename()} once it was not replaced", said: linkModeAt(entry), wanted: kind)
+end 'judgeTaken'
+
+function wantedOf(deleter Deleter, link String, file String, directory String) returns String
+	return match deleter 'deleter'
+		link gives link.clone()
+		file gives file.clone()
+		directory gives directory.clone()
+	end 'deleter'
+end 'wantedOf'
+
+// The deletes that refuse the entry are asked first, each of which leaves it, and then the one that takes it.
+function judgeDeletes(path FilePath, entry FilePath, link String, file String, directory String)
+	let spelled = path.path.replace("{entry.path.replace(entry.filename(), with: "")}", with: "")
+	for deleter in Deleter.allCases 'refusals'
+		let wanted = wantedOf(deleter, link: link, file: file, directory: directory)
+		if wanted == done then continue 'refusals'
+		expect("{deleter.name} delete of {spelled}", said: deletedBy(deleter, path: path), wanted: wanted)
+		if not entryThere(entry) then print("the {deleter.name} delete of {spelled} left nothing there\n")
+	end 'refusals'
+	for deleter in Deleter.allCases 'takes'
+		if wantedOf(deleter, link: link, file: file, directory: directory) != done then continue 'takes'
+		expect("{deleter.name} delete of {spelled}", said: deletedBy(deleter, path: path), wanted: done)
+		if entryThere(entry) then print("{spelled} is there after the {deleter.name} delete\n")
+	end 'takes'
+end 'judgeDeletes'
+
+function spelled(entry FilePath, separators String) returns FilePath
+	return try FilePath.from("{entry.path}{separators}") otherwise panic("{entry.path}{separators} is no path")
+end 'spelled'
+
+// The entry by its path with one separator and with two after it: no spelling is a link's, and no link goes.
+function judgeSeparated(entry FilePath, link String, file String, directory String)
+	for separators in ["/", "//"] 'spellings'
+		let path = spelled(entry, separators: separators)
+		expect("Link.exists of {entry.filename()}{separators}", said: "{Link.exists(path)}", wanted: "false")
+		expect("Link.target of {entry.filename()}{separators}", said: targetAt(path), wanted: link)
+		judgeDeletes(path, entry: entry, link: link, file: file, directory: directory)
+	end 'spellings'
+end 'judgeSeparated'
+
+function judgeLink(entry FilePath, target FilePath, elsewhere FilePath, file bool, directory bool, kind String)
+	judgeLooks(entry, link: true, target: target.path, file: file, directory: directory, kind: kind)
+	judgeTaken(entry, elsewhere: elsewhere)
+	if directory 'leads'
+		judgeSeparated(entry, link: "notALink", file: "isDirectory", directory: "deleteFailed")
+	end 'leads' else 'ends'
+		judgeSeparated(entry, link: "notFound", file: "notFound", directory: "notFound")
+	end 'ends'
+	judgeDeletes(entry, entry: entry, link: done, file: "isLink", directory: "isLink")
+end 'judgeLink'
+
+// The look past the separator that ends a loop's path finds no end, which is no answer that nothing is there; a directory's delete
+// has learned before it that no directory is.
+function judgeLoop(entry FilePath, elsewhere FilePath, kind String)
+	judgeLooks(entry, link: true, target: entry.path, file: false, directory: false, kind: kind)
+	judgeTaken(entry, elsewhere: elsewhere)
+	judgeSeparated(entry, link: "failed", file: "failed", directory: "notFound")
+	judgeDeletes(entry, entry: entry, link: done, file: "isLink", directory: "isLink")
+end 'judgeLoop'
+
+function madeDirectory(path FilePath)
+	try Directory.createAll(path) otherwise panic("no directory {path.path}")
+end 'madeDirectory'
+
+function linkTo(target FilePath, at FilePath) returns FilePath
+	try Link.create(at, target: target.path) otherwise (e) 'unmade'
+		panic("no link {at.path}: {e.name}")
+	end 'unmade'
+	return at.clone()
+end 'linkTo'
+
+function judgeLinks(base FilePath)
+	let file = base.join("file")
+	let filled = base.join("filled")
+	let empty = base.join("empty")
+	let missing = base.join("missing")
+	judgeLink(linkTo(file, at: base.join("link-to-file")), target: file, elsewhere: empty, file: true, directory: false, kind: "symbolicLink")
+	judgeLink(linkTo(filled, at: base.join("link-to-filled")), target: filled, elsewhere: empty, file: true, directory: true, kind: "symbolicLink")
+	judgeLink(linkTo(empty, at: base.join("link-to-empty")), target: empty, elsewhere: empty, file: true, directory: true, kind: "symbolicLink")
+	judgeLink(linkTo(missing, at: base.join("broken-link")), target: missing, elsewhere: empty, file: false, directory: false, kind: "symbolicLink")
+	judgeLoop(linkTo(base.join("loop"), at: base.join("loop")), elsewhere: empty, kind: "symbolicLink")
+end 'judgeLinks'
+
+#if os(Windows)
+	function junctionTo(target FilePath, at FilePath) returns FilePath
+		try Link.createJunction(at, target: target) otherwise (e) 'unmade'
+			panic("no junction {at.path}: {e.name}")
+		end 'unmade'
+		return at.clone()
+	end 'junctionTo'
+
+	function judgeJunctions(base FilePath)
+		let filled = base.join("filled")
+		let empty = base.join("empty")
+		let missing = base.join("missing")
+		judgeLink(junctionTo(filled, at: base.join("junction-to-filled")), target: filled, elsewhere: empty, file: true, directory: true, kind: "junction")
+		judgeLink(junctionTo(empty, at: base.join("junction-to-empty")), target: empty, elsewhere: empty, file: true, directory: true, kind: "junction")
+		judgeLink(junctionTo(missing, at: base.join("broken-junction")), target: missing, elsewhere: empty, file: false, directory: false, kind: "junction")
+		judgeLoop(junctionTo(base.join("junction-loop"), at: base.join("junction-loop")), elsewhere: empty, kind: "junction")
+	end 'judgeJunctions'
+#endif
+
+function judgeUnlinked(base FilePath)
+	let file = base.join("file")
+	let filled = base.join("filled")
+	let empty = base.join("empty")
+	judgeLooks(file, link: false, target: "notALink", file: true, directory: false, kind: "regular")
+	judgeTaken(file, elsewhere: empty)
+	judgeSeparated(file, link: "notFound", file: "notFound", directory: "notFound")
+	judgeDeletes(file, entry: file, link: "notALink", file: done, directory: "notADirectory")
+	for directory in [filled.clone(), empty.clone()] 'directories'
+		judgeLooks(directory, link: false, target: "notALink", file: true, directory: true, kind: "directory")
+		judgeTaken(directory, elsewhere: empty)
+	end 'directories'
+	judgeSeparated(filled, link: "notALink", file: "isDirectory", directory: "notEmpty")
+	judgeDeletes(filled, entry: filled, link: "notALink", file: "isDirectory", directory: "notEmpty")
+	judgeDeletes(empty, entry: empty, link: "notALink", file: "isDirectory", directory: done)
+	madeDirectory(empty)
+	judgeDeletes(spelled(empty, separators: "/"), entry: empty, link: "notALink", file: "isDirectory", directory: done)
+end 'judgeUnlinked'
+
+function expectKept(path FilePath)
+	let text = try File.readText(path) otherwise "(unread)"
+	if text != "kept" then print("{path.filename()} holds '{text}'\n")
+end 'expectKept'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("one-delete-*") otherwise return 1
+	let inner = base.join("filled").join("inner")
+	madeDirectory(base.join("filled"))
+	madeDirectory(base.join("empty"))
+	try File.writeText(base.join("file"), content: "kept") otherwise return 2
+	try File.writeText(inner, content: "kept") otherwise return 3
+	if mayLink() then judgeLinks(base)
+	#if os(Windows)
+		judgeJunctions(base)
+	#endif
+	expectKept(base.join("file"))
+	expectKept(inner)
+	if not Directory.isDirectory(base.join("empty")) then print("the empty directory that links led to is gone\n")
+	if entryThere(base.join("missing")) then print("the target of a broken link was made\n")
+	judgeUnlinked(base)
+	expectKept(inner)
+	if not Directory.removeTree(base).isEmpty() then return 4
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: a-path-that-ends-in-a-separator-is-no-link -->
+<!-- unsupported-targets: wasm32-wasi -->
+A path that ends in a separator names the directory it leads to, never the link before the separator. `Link.exists` of one is
+false. Where a directory is there, through a link or a junction too, `Link.target` and `Link.delete` are `notALink`,
+`File.delete` is `isDirectory` and `Directory.delete` `notEmpty` of a directory that holds an entry and `deleteFailed` of a link.
+After a file, a link to one or a broken link each is `notFound`. Nothing is deleted. The case prints only what differs from that.
+```maxon
+// Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
+// is held to notPermitted, and the case holds what needs no link.
+function mayLink() returns bool
+	#if os(Windows)
+		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
+		var made = true
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
+			made = false
+		end 'refused'
+		_ = Directory.removeTree(probe)
+		return made
+	#else
+		return true
+	#endif
+end 'mayLink'
+
+function entryThere(path FilePath) returns bool
+	_ = try File.linkMode(path) otherwise return false
+	return true
+end 'entryThere'
+
+function targetAnswer(path FilePath) returns String
+	return try Link.target(path) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+end 'targetAnswer'
+
+function deleteAnswer(path FilePath) returns String
+	try Link.delete(path) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "done"
+end 'deleteAnswer'
+
+function fileAnswer(path FilePath) returns String
+	try File.delete(path) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "done"
+end 'fileAnswer'
+
+function directoryAnswer(path FilePath) returns String
+	try Directory.delete(path) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "done"
+end 'directoryAnswer'
+
+// The entry is asked about by its path with one separator and with two after it, and stays.
+function judge(entry FilePath, wanted String, asFile String = "notFound", asDirectory String = "notFound")
+	for separators in ["/", "//"] 'spellings'
+		let path = try FilePath.from("{entry.path}{separators}") otherwise panic("{entry.path}{separators} is no path")
+		let said = "exists {Link.exists(path)}, target {targetAnswer(path)}, delete {deleteAnswer(path)}, File.delete {fileAnswer(path)}, Directory.delete {directoryAnswer(path)}, there {entryThere(entry)}"
+		let expected = "exists false, target {wanted}, delete {wanted}, File.delete {asFile}, Directory.delete {asDirectory}, there true"
+		if said != expected then print("{entry.filename()}{separators}: {said}, where '{expected}' was expected\n")
+	end 'spellings'
+end 'judge'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("link-separated-*") otherwise return 1
+	let file = base.join("file")
+	let directory = base.join("directory")
+	try File.writeText(file, content: "kept") otherwise return 2
+	try Directory.createAll(directory) otherwise return 3
+	try File.writeText(directory.join("inner"), content: "kept") otherwise return 3
+	judge(directory, wanted: "notALink", asFile: "isDirectory", asDirectory: "notEmpty")
+	judge(file, wanted: "notFound")
+	#if os(Windows)
+		try Link.createJunction(base.join("junction"), target: directory) otherwise return 4
+		try Link.createJunction(base.join("broken-junction"), target: base.join("nowhere")) otherwise return 4
+		judge(base.join("junction"), wanted: "notALink", asFile: "isDirectory", asDirectory: "deleteFailed")
+		judge(base.join("broken-junction"), wanted: "notFound")
+	#endif
+	if mayLink() 'links'
+		try Link.create(base.join("to-directory"), target: directory.path) otherwise return 5
+		try Link.create(base.join("to-file"), target: file.path) otherwise return 5
+		try Link.create(base.join("broken"), target: base.join("nowhere").path) otherwise return 5
+		judge(base.join("to-directory"), wanted: "notALink", asFile: "isDirectory", asDirectory: "deleteFailed")
+		judge(base.join("to-file"), wanted: "notFound")
+		judge(base.join("broken"), wanted: "notFound")
+	end 'links'
+	let root = "/"
+	let rootPath = try FilePath.from(root) otherwise return 6
+	if Link.exists(rootPath) or targetAnswer(rootPath) != "notALink" then print("the root is a link: {Link.exists(rootPath)}, {targetAnswer(rootPath)}\n")
+	if not Directory.removeTree(base).isEmpty() then return 7
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: replacing-a-link-leaves-nothing-aside -->
+<!-- unsupported-targets: wasm32-wasi -->
+`replaceWhole` and `File.replace` put a file in the place of a link, whether it leads to a file, nothing or itself, and leave
+nothing else beside it: what the link led to stays as it was. Windows refuses a rename over a junction, so there the link is moved
+aside first and deleted. The case prints only what differs from that.
+```maxon
+// Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
+// is held to notPermitted, and the case holds what needs no link.
+function mayLink() returns bool
+	#if os(Windows)
+		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
+		var made = true
+		try Link.create(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != LinkCreateError.notPermitted then print("Link.create is refused as {e.name}\n")
+			made = false
+		end 'refused'
+		_ = Directory.removeTree(probe)
+		return made
+	#else
+		return true
+	#endif
+end 'mayLink'
+
+function textAt(path FilePath) returns String
+	return try File.readText(path) otherwise (e) 'unread'
+		return e.name.clone()
+	end 'unread'
+end 'textAt'
+
+// The directory holds the link alone, so whatever a replacement leaves shows in its listing.
+function judge(holder FilePath, how String)
+	let entries = try Directory.list(holder) otherwise panic("{holder.path} is not listed")
+	if entries.count() != 1 then print("{how}: {entries.count()} entries are beside the link's name, not 1\n")
+	let path = holder.join("name")
+	if Link.exists(path) then print("{how}: a link is still there\n")
+	if textAt(path) != "new" then print("{how}: the name holds {textAt(path)}\n")
+end 'judge'
+
+function replacedWhole(holder FilePath, how String)
+	try replaceWhole(holder.join("name"), bytes: "new".toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter) otherwise (e) 'unreplaced'
+		print("{how}: replaceWhole is refused as {e}\n")
+	end 'unreplaced'
+	judge(holder, how: how)
+	if not Directory.removeContents(holder).isEmpty() then print("{how}: the directory is not emptied\n")
+end 'replacedWhole'
+
+function linked(holder FilePath, target FilePath)
+	try Link.create(holder.join("name"), target: target.path) otherwise (e) 'unmade'
+		panic("no link to {target.path}: {e.name}")
+	end 'unmade'
+end 'linked'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("replace-link-*") otherwise return 1
+	let holder = base.join("holder")
+	let kept = base.join("kept")
+	let missing = base.join("missing")
+	try Directory.createAll(holder) otherwise return 2
+	try File.writeText(kept, content: "kept") otherwise return 3
+	#if os(Windows)
+		try Link.createJunction(holder.join("name"), target: missing) otherwise return 4
+		replacedWhole(holder, how: "a broken junction")
+	#endif
+	if mayLink() 'links'
+		for (target, how) in [(kept.clone(), "a link to a file"), (missing.clone(), "a broken link"), (holder.join("name"), "a loop")] 'each'
+			linked(holder, target: target)
+			replacedWhole(holder, how: how)
+			linked(holder, target: target)
+			try File.replace(holder.join("name"), content: "new".toByteArray(), guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter) otherwise (e) 'unreplaced'
+				print("{how}: File.replace is refused as {e}\n")
+			end 'unreplaced'
+			judge(holder, how: "{how}, by File.replace")
+			if not Directory.removeContents(holder).isEmpty() then return 5
+		end 'each'
+	end 'links'
+	if textAt(kept) != "kept" then print("the file that a link led to holds {textAt(kept)}\n")
+	if File.exists(missing) then print("the target of a broken link was made\n")
+	if not Directory.removeTree(base).isEmpty() then return 6
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: a-junction-is-made-read-and-deleted -->
+<!-- unsupported-targets: wasm32-wasi -->
+On Windows `Link.createJunction` makes a junction to a directory, with no privilege: `Link.exists` is true of it, `Link.target`
+gives the directory's full path, `File.linkMode` its kind, and `Link.delete` deletes it and leaves the directory. The directory
+need not be there, and `.`, `..`, `/` and separators at the end of its path are resolved, since a junction holds a full path as
+the system reads it. Linux and macOS have no junctions, and nothing is made. The case prints only what differs from that.
+```maxon
+function expect(said String, wanted String)
+	if said != wanted then print("'{said}' where '{wanted}' was expected\n")
+end 'expect'
+
+function answered(junction FilePath, target FilePath) returns String
+	try Link.createJunction(junction, target: target) otherwise (e) 'refused'
+		return "{e.name}, {e.failure().name}"
+	end 'refused'
+	return "made"
+end 'answered'
+
+function described(junction FilePath, base FilePath) returns String
+	let mode = try File.linkMode(junction) otherwise return "nothing there"
+	let text = try Link.target(junction) otherwise (e) 'unread'
+		return "{mode.kind.name}, {e.name}"
+	end 'unread'
+	return "{mode.kind.name}, exists {Link.exists(junction)}, holds {text.replace(base.path, with: "BASE")}"
+end 'described'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("junction-made-*") otherwise return 1
+	let directory = base.join("directory")
+	try Directory.createAll(directory) otherwise return 2
+	try File.writeText(directory.join("inner"), content: "kept") otherwise return 3
+	let spellings = [(directory.path.clone(), "directory"), ("{base.path}/./gone/../directory", "directory"), ("{directory.path}//", "directory"), (base.join("missing").path.clone(), "missing")]
+	for (spelling, name) in spellings 'spellings'
+		let junction = base.join("junction")
+		let answer = answered(junction, target: try FilePath.from(spelling) otherwise panic("{spelling} is no path"))
+		#if os(Windows)
+			expect(answer, wanted: "made")
+			expect(described(junction, base: base), wanted: "junction, exists true, holds BASE\\{name}")
+			try Link.delete(junction) otherwise (e) 'undeleted'
+				print("the junction to {name}: Link.delete answered {e.name}\n")
+			end 'undeleted'
+		#else
+			expect(answer, wanted: "unsupported, failed")
+		#endif
+		expect(described(junction, base: base), wanted: "nothing there")
+	end 'spellings'
+	expect(try File.readText(directory.join("inner")) otherwise "(unread)", wanted: "kept")
+	if Directory.exists(base.join("missing")) then print("the junction's missing directory was made\n")
+	if not Directory.removeTree(base).isEmpty() then return 4
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: a-junction-leads-into-its-directory -->
+<!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi -->
+What is read and written through a junction is in the directory it leads to, one made after the junction among them.
 ```maxon
 function main() returns ExitCode
-	try File.createLink(FilePath from "link", target: "target") otherwise return 1
+	let base = try Directory.createTemporary("junction-followed-*") otherwise return 1
+	let directory = base.join("directory")
+	let later = base.join("later")
+	try Directory.createAll(directory) otherwise return 2
+	try File.writeText(directory.join("inner"), content: "through") otherwise return 2
+	try Link.createJunction(base.join("junction"), target: directory) otherwise return 3
+	try Link.createJunction(base.join("early"), target: later) otherwise return 3
+	print("read {try File.readText(base.join("junction").join("inner")) otherwise "nothing"}\n")
+	print("before the directory is made: {Directory.exists(base.join("early"))}\n")
+	try Directory.createAll(later) otherwise return 4
+	try File.writeText(base.join("early").join("inner"), content: "early") otherwise return 5
+	print("after: {Directory.exists(base.join("early"))}, {try File.readText(later.join("inner")) otherwise "nothing"}\n")
+	if not Directory.removeTree(base).isEmpty() then return 6
+	return 0
+end 'main'
+```
+```stdout
+read through
+before the directory is made: false
+after: true, early
+```
+```exitcode
+0
+```
+
+<!-- test: a-junction-refuses-a-target-it-cannot-hold -->
+<!-- unsupported-targets: wasm32-wasi -->
+A junction holds a full path to a directory on a local drive. A relative path, a path of the network or of a device, one that holds
+a NUL, which is no path and not the one before the NUL, a file, and the root of a volume by its GUID, which would mount the volume,
+are `invalidTarget`. An entry at the junction's own path is
+`alreadyExists` and stays, and a path with no parent, or with a separator at its end, is `notFound`. A refusal makes nothing. The
+case prints only what differs from that; Linux and macOS have no junctions, so there every answer is `unsupported`.
+```maxon
+// The nil GUID names no volume: a junction that were made to its root all the same would lead nowhere.
+let volumeOfNone = "\\\\?\\Volume\{00000000-0000-0000-0000-000000000000\}"
+
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("{text} is no path")
+end 'pathOf'
+
+function answered(junction FilePath, target FilePath) returns String
+	try Link.createJunction(junction, target: target) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "made"
+end 'answered'
+
+function expect(junction FilePath, target FilePath, wanted String)
+	#if os(Windows)
+		let expected = wanted.clone()
+	#else
+		let expected = "unsupported"
+	#endif
+	let said = answered(junction, target: target)
+	if said != expected then print("{junction.path} to {target.path:q}: {said}, where {expected} was expected\n")
+end 'expect'
+
+function kindAt(path FilePath) returns String
+	let mode = try File.linkMode(path) otherwise return "nothing"
+	return mode.kind.name.clone()
+end 'kindAt'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("junction-refused-*") otherwise return 1
+	let directory = base.join("directory")
+	let file = base.join("file")
+	let junction = base.join("junction")
+	try Directory.createAll(directory) otherwise return 2
+	try File.writeText(file, content: "kept") otherwise return 3
+	let untakenTargets = ["directory", ".\\directory", "\\directory", "C:directory", "", "\\\\server\\share\\directory", "\\\\?\\UNC\\server\\share\\directory", "\\\\.\\pipe\\directory", volumeOfNone, "{volumeOfNone}\\", "{volumeOfNone}\\\\", file.path.clone(), "{file.path}/below/.."]
+	var refused = FilePathArray.create(0)
+	for target in untakenTargets 'spelled'
+		refused.push(pathOf(target))
+	end 'spelled'
+	refused.push(base.join("directory\0x"))
+	for target in refused 'targets'
+		expect(junction, target: target, wanted: "invalidTarget")
+		if kindAt(junction) != "nothing" then print("a {kindAt(junction)} was left by the target {target.path:q}\n")
+	end 'targets'
+	for taken in [file.clone(), directory.clone()] 'taken'
+		let kind = kindAt(taken)
+		expect(taken, target: directory, wanted: "alreadyExists")
+		if kindAt(taken) != kind then print("{taken.filename()} is a {kindAt(taken)} now\n")
+	end 'taken'
+	expect(base.join("missing").join("junction"), target: directory, wanted: "notFound")
+	expect(file.join("junction"), target: directory, wanted: "notFound")
+	expect(try FilePath.from("{junction.path}/") otherwise return 4, target: directory, wanted: "notFound")
+	expect(junction, target: directory, wanted: "made")
+	expect(junction, target: base.join("other"), wanted: "alreadyExists")
+	#if os(Windows)
+		let held = try Link.target(junction) otherwise return 5
+		if held != directory.path then print("a taken junction holds {held}\n")
+		try Link.delete(junction) otherwise return 6
+	#endif
+	let entries = try Directory.list(base) otherwise return 7
+	if entries.count() != 2 then print("{entries.count()} entries are left, not 2\n")
+	if not Directory.removeTree(base).isEmpty() then return 8
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: a-link-behind-a-closed-directory-is-access-denied -->
+<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+Of a link in a directory that the process may not search `Link.exists` is false, `Link.target`, `Link.delete` and `File.delete` are
+`accessDenied`, and `Directory.delete` is `deleteFailed`. The case asks the host whether the closing binds this process, since it does not bind the superuser.
+```maxon
+// native-only: foreignProgram
+let toolDeadlineMs = 30000 as WaitDeadlineMs
+
+function succeeds(tool String, arguments StringArray) returns bool
+	let ran = try Subprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: toolDeadlineMs) otherwise panic("{tool} did not run")
+	return ran.succeeded()
+end 'succeeds'
+
+function answers(link FilePath) returns String
+	var target = ""
+	if let text = try Link.target(link) 'read'
+		target = "holds {text}"
+	end 'read' else (e) 'unread'
+		target = "{e.name}, {e.failure().name}"
+	end 'unread'
+	var asFile = "done"
+	try File.delete(link) otherwise (e) 'keptAsFile'
+		asFile = "{e.name}, {e.failure().name}"
+	end 'keptAsFile'
+	var asDirectory = "done"
+	try Directory.delete(link) otherwise (e) 'keptAsDirectory'
+		asDirectory = e.name.clone()
+	end 'keptAsDirectory'
+	var deleted = "done"
+	try Link.delete(link) otherwise (e) 'kept'
+		deleted = "{e.name}, {e.failure().name}"
+	end 'kept'
+	return "exists {Link.exists(link)}, target {target}, File.delete {asFile}, Directory.delete {asDirectory}, delete {deleted}"
+end 'answers'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("link-closed-*") otherwise return 1
+	let closed = base.join("closed")
+	try Directory.createAll(closed) otherwise return 2
+	try Link.create(closed.join("link"), target: "nowhere") otherwise return 3
+	if not succeeds("chmod", arguments: ["000", closed.path.clone()]) then return 4
+	let binds = not succeeds("test", arguments: ["-x", closed.path.clone()])
+	let said = answers(closed.join("link"))
+	if not succeeds("chmod", arguments: ["755", closed.path.clone()]) then return 5
+	let wanted = "exists false, target accessDenied, accessDenied, File.delete accessDenied, accessDenied, Directory.delete deleteFailed, delete accessDenied, accessDenied" if binds else "exists false, target holds nowhere, File.delete isLink, failed, Directory.delete isLink, delete done"
+	if said != wanted then print("the closing binds {binds}: {said}\n")
+	if Link.exists(closed.join("link")) != binds then print("the link is there {not binds}\n")
+	if not Directory.removeTree(base).isEmpty() then return 6
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: link-is-refused-where-there-is-no-link-call -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`Link` has no implementation on wasm32-wasi, so a program that reaches a call of it is refused at the call.
+```maxon
+function main() returns ExitCode
+	let link = FilePath from "link"
+	try Link.create(link, target: "target") otherwise return 1
+	try Link.createJunction(link, target: FilePath from "directory") otherwise return 2
+	_ = try Link.target(link) otherwise return 3
+	if Link.exists(link) then return 4
+	try Link.delete(link) otherwise return 5
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:11: 'File.createLink' lowers to the runtime entry 'rt.at.createLink', which has no wasm32-wasi implementation
+error E3104: <fragment>:4:11: 'Link.create' lowers to the runtime entry 'rt.at.createLink', which has no wasm32-wasi implementation
+error E3104: <fragment>:5:11: 'Link.createJunction' lowers to the runtime entry 'rt.os.createJunction', which has no wasm32-wasi implementation
+error E3104: <fragment>:6:15: 'Link.target' lowers to the runtime entry 'rt.os.readLink', which has no wasm32-wasi implementation
+error E3104: <fragment>:7:10: 'Link.exists' lowers to the runtime entry 'rt.os.linkExists', which has no wasm32-wasi implementation
+error E3104: <fragment>:8:11: 'Link.delete' lowers to the runtime entry 'rt.os.deleteLink', which has no wasm32-wasi implementation
 ```
 
 <!-- test: an-archive-file-is-refused-where-there-are-no-file-calls -->

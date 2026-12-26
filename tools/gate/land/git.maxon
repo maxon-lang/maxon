@@ -739,9 +739,8 @@ type Repo
 		for path in try self.paths(sys.untrackedListing) 'added'
 			if untracked.contains(path) or not try self.holds(path, commit: onto) then continue 'added'
 			let added = try sys.pathOf(sys.inRoot(dir, path: path))
-			try File.delete(added) otherwise (e) 'undeleted'
-				return Option.some("cannot remove {path}: {e.name}")
-			end 'undeleted'
+			let undeleted = undeletedEntry(added)
+			if undeleted.isSome() then return Option.some("cannot remove {path}: {undeleted.unwrap()}")
 		end 'added'
 		if (try self.trackedChanges()) != "" then return Option.some("tracked files still differ from their commit")
 		return Option.none
@@ -856,3 +855,19 @@ function words(text String, then String) returns StringArray
 	all.push(then.clone())
 	return all
 end 'words'
+
+// undeletedEntry deletes an entry that a checkout made, a file or a symbolic link, and is what refused it where something did.
+function undeletedEntry(path FilePath) returns Option with String
+	try File.delete(path.clone()) otherwise (e) 'undeleted'
+		#if not bootstrap(true)
+			if e == FileDeleteError.isLink 'link'
+				try Link.delete(path) otherwise (kept) 'kept'
+					return Option.some(kept.name.clone())
+				end 'kept'
+				return Option.none
+			end 'link'
+		#endif
+		return Option.some(e.name.clone())
+	end 'undeleted'
+	return Option.none
+end 'undeletedEntry'

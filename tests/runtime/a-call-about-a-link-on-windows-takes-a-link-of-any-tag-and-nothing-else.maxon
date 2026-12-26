@@ -1,0 +1,93 @@
+// Link.exists, Link.target and Link.delete judge an entry of Windows by its class: a junction and a link of a third party's tag are
+// links, though the latter holds no text, and a file, a directory and a mounted volume are none and stay. A link that another
+// holds without sharing its deletion is busy, and a file so held is no link still. What has no reparse points, as a volume of FAT32
+// and here the null device, is none either.
+//
+// Where the entries lead: `junction` and `held` to a directory that the test makes beside them; `folder` and `mounted` to a folder
+// and to the root of a volume that is not there (volumeOfNone); `unknown` nowhere, no system knowing its tag.
+// with: runtime/windowsentries
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> a file: exists false, target notALink, delete notALink, there true
+//> a directory: exists false, target notALink, delete notALink, there true
+//> a mounted volume: exists false, target notALink, delete notALink, there true
+//> a junction: exists true, target its target, delete done, there false
+//> a junction to a folder of a volume by GUID: exists true, target its target, delete done, there false
+//> a link of an unknown tag: exists true, target failed, delete done, there false
+//> a junction that another holds: exists true, target its target, delete busy, there true
+//> a file that another holds: exists false, target notALink, delete notALink, there true
+//> no longer held: exists true, target its target, delete done, there false
+//> the null device: exists false, target notALink
+//> the junctions' directory still holds its file: true
+
+function deleteNamed(path String) returns String
+	var refused = 0 as Count
+	osDeleteLink(path, errorAddress: __Raw.addressOf(refused))
+	if refused == 0 then return "done"
+	if refused == linkNotALink + 1 then return "notALink"
+	if refused == linkBusy + 1 then return "busy"
+	return "refused with case {itoa(refused - 1, unsigned: true)}"
+end 'deleteNamed'
+
+function told(label String, path String, target String)
+	let exists = osLinkExists(path)
+	let text = linkTextNamed(path, target: target)
+	let deleted = deleteNamed(path)
+	write(standardOutputStream, text: "{label}: exists {exists}, target {text}, delete {deleted}, there {osEntryExists(path)}\n")
+end 'told'
+
+// heldAlone opens the entry at a path itself to read and shares it with no one.
+function heldAlone(path String) returns Count
+	let wide = widePathOf(path)
+	var name as Count
+	var units as Count
+	if not ntPathOf(wide, name: name, units: units) then panic("{path} has no path of the system's")
+	freeUncounted(wide)
+	let block = __Raw.frameBuffer(ntOpenBytes)
+	storeObjectName(block, root: 0, name: name, units: units, flags: objectCaseInsensitive)
+	let status = ntCreateFileCall(ntdllFunction("NtCreateFile"), block: block, access: fileGenericRead, attributes: fileAttributeNormal, share: noSharing, disposition: ntFileOpen, options: ntEntryOptions)
+	freeUncounted(name)
+	if not ntSuccess(status) then panic("{path} could not be held: status {itoa(status, unsigned: true)}")
+	return __Raw.loadWord(block, offset: openHandleOffset)
+end 'heldAlone'
+
+function main() returns ExitCode
+	let base = scratchOf("link-class")
+	let target = "{base}\\target"
+	let kept = "{target}\\kept"
+	let file = "{base}\\file"
+	let junction = "{base}\\junction"
+	let folder = "{base}\\folder"
+	let mounted = "{base}\\mounted"
+	let unknown = "{base}\\unknown"
+	let held = "{base}\\held"
+	let ofFolder = "{volumeOfNone}folder"
+	directoryMade(target)
+	fileMade(kept)
+	fileMade(file)
+	reparsePointTo(junction, target: target)
+	reparsePointTo(folder, target: ofFolder)
+	reparsePointTo(mounted, target: volumeOfNone)
+	unknownLinkMade(unknown)
+	reparsePointTo(held, target: target)
+	told("a file", path: file, target: "")
+	told("a directory", path: target, target: "")
+	told("a mounted volume", path: mounted, target: volumeOfNone)
+	told("a junction", path: junction, target: target)
+	told("a junction to a folder of a volume by GUID", path: folder, target: ofFolder)
+	told("a link of an unknown tag", path: unknown, target: "")
+	let holder = heldAlone(held)
+	told("a junction that another holds", path: held, target: target)
+	_ = closeFileHandle(holder, writes: false)
+	let fileHolder = heldAlone(file)
+	told("a file that another holds", path: file, target: "")
+	_ = closeFileHandle(fileHolder, writes: false)
+	told("no longer held", path: held, target: target)
+	write(standardOutputStream, text: "the null device: exists {osLinkExists("NUL")}, target {linkTextNamed("NUL", target: "")}\n")
+	write(standardOutputStream, text: "the junctions' directory still holds its file: {osExists(kept)}\n")
+	mountPointCut(mounted)
+	fileCut(file)
+	fileCut(kept)
+	directoryCut(target)
+	directoryCut(base)
+	return 0
+end 'main'

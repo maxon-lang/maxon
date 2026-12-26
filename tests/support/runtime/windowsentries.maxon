@@ -39,7 +39,7 @@
 
 	export function fileCut(path String)
 		var refused = 0 as Count
-		osDelete(path, errorAddress: __Raw.addressOf(refused))
+		osDelete(path, takesLink: false, errorAddress: __Raw.addressOf(refused))
 		if refused != 0 then panic("{path} could not be deleted")
 	end 'fileCut'
 
@@ -82,6 +82,15 @@
 	// reparsePointTo makes a mount point at a path that leads to an absolute target, a drive's or one behind `\\?\`: a mounted
 	// volume where that is exactly a volume's root by GUID, and a junction otherwise.
 	export function reparsePointTo(path String, target String)
+		var bytes as Count
+		let data = mountPointData(target, bytes: bytes)
+		reparsePointMade(path, data: data, bytes: bytes)
+		freeUncounted(data)
+	end 'reparsePointTo'
+
+	// mountPointData is the reparse data of a mount point that leads to an absolute target, in a new buffer of bytes bytes, which
+	// the caller frees with freeUncounted.
+	export function mountPointData(target String, sets bytes Count) returns Count
 		let text = wideOf(target)
 		let targetUnits = wideLength(text)
 		let substitute = allocUncounted(unitOffset(__Raw.wrappingAdd(targetUnits, right: linkFormGrowthUnits)))
@@ -90,13 +99,34 @@
 		let ofVolume = units <= __Raw.stringLength(volumeRootForm) and spells(substitute, units: units, at: 0, form: volumePrefix)
 		let isRoot = ofVolume or units <= __Raw.wrappingAdd(devicePrefixUnits, right: driveRootUnits)
 		if isRoot and not leadsNowhere(target) then panic("{target} is the root of a volume that is there, where no entry of a test leads")
-		let bytes = mountPointReparseBytes(units, printUnits: 0)
+		bytes = mountPointReparseBytes(units, printUnits: 0)
 		let data = allocUncounted(bytes)
 		storeMountPointReparse(data, substitute: substitute, substituteUnits: units, print: substitute, printUnits: 0)
 		freeUncounted(substitute)
-		reparsePointMade(path, data: data, bytes: bytes)
-		freeUncounted(data)
-	end 'reparsePointTo'
+		return data
+	end 'mountPointData'
+
+	// unknownTag has the bit of a tag that stands for another name, and not that of a tag of Microsoft's: its data starts with the
+	// GUID of its owner (REPARSE_GUID_DATA_BUFFER), which is followed by a word here.
+	let unknownTag = 0x20000713 as Count
+
+	let ownerGuidOffset = 8 as Count
+
+	let ownerGuidWord = 0x713713713713 as Count
+
+	let unknownDataBytes = 32 as Count
+
+	let unknownDataLength = 8 as Count
+
+	// unknownLinkMade makes a link of a third party's tag, which leads nowhere, no system knowing its tag.
+	export function unknownLinkMade(path String)
+		let data = __Raw.frameBuffer(unknownDataBytes)
+		fillWords(data, bytes: unknownDataBytes, word: 0)
+		__Raw.storeWord32(data, offset: 0, value: unknownTag)
+		__Raw.storeWord16(data, offset: reparseDataLengthOffset, value: unknownDataLength)
+		__Raw.storeWord(data, offset: ownerGuidOffset, value: ownerGuidWord)
+		reparsePointMade(path, data: data, bytes: unknownDataBytes)
+	end 'unknownLinkMade'
 
 	// mountPointCut takes the reparse data of a mount point away through a handle of the entry itself, and then deletes the
 	// empty directory that is left, which leads nowhere: no delete of the runtime takes a mounted volume.

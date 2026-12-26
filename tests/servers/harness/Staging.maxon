@@ -32,7 +32,14 @@ public function removeDirectory(path FilePath)
 	end 'unremoved'
 end 'removeDirectory'
 
+// removeFile removes a file or a link, and never what the link leads to.
 public function removeFile(path FilePath)
+	if Link.exists(path) 'link'
+		try Link.delete(path) otherwise (e) 'linkUnremoved'
+			panic("the gate could not run — could not remove the link {path.path}: {e.name}")
+		end 'linkUnremoved'
+		return
+	end 'link'
 	try File.delete(path) otherwise (e) 'unremoved'
 		panic("the gate could not run — could not remove {path.path}: {e.name}")
 	end 'unremoved'
@@ -164,6 +171,9 @@ let RefusalWithNoClassMeaning = "a refusal the standard library names no class f
 
 let EntryInsideStaysMeaning = "an entry inside it stays"
 
+// The last ask looks at what an entry is before it deletes it as that.
+let ReplacedMeanwhileMeaning = "another kind of entry took its place as it was asked"
+
 let HeldEntriesWording = "it lists"
 
 let NoHeldEntryListedWording = "it lists none"
@@ -277,6 +287,7 @@ function waitEndedByAnEntry(asked StuckEntryArray) returns bool
 end 'waitEndedByAnEntry'
 
 function lastAskOf(entry FilePath) returns LastAsk
+	if Link.exists(entry) then return lastAskOfALink(entry)
 	if Directory.isDirectory(entry) then return lastAskOfADirectory(entry)
 	return lastAskOfAFile(entry)
 end 'lastAskOf'
@@ -285,11 +296,19 @@ end 'lastAskOf'
 // report's waited-for verdict turns false the day the two differ.
 function lastAskOfAFile(entry FilePath) returns LastAsk
 	try File.delete(entry) otherwise (refusal) 'refused'
-		if refusal == FileAccessError.notFound then return LastAsk.gone
-		return LastAsk.refused(refusal.name, meaning: fileRefusalMeaning(refusal), waitable: refusal == FileAccessError.busy)
+		if refusal == FileDeleteError.notFound then return LastAsk.gone
+		return LastAsk.refused(refusal.name, meaning: fileRefusalMeaning(refusal), waitable: refusal == FileDeleteError.busy)
 	end 'refused'
 	return LastAsk.removed
 end 'lastAskOfAFile'
+
+function lastAskOfALink(entry FilePath) returns LastAsk
+	try Link.delete(entry) otherwise (refusal) 'refused'
+		if refusal == LinkError.notFound then return LastAsk.gone
+		return LastAsk.refused(refusal.name, meaning: linkRefusalMeaning(refusal), waitable: refusal == LinkError.busy)
+	end 'refused'
+	return LastAsk.removed
+end 'lastAskOfALink'
 
 function lastAskOfADirectory(entry FilePath) returns LastAsk
 	try Directory.delete(entry) otherwise (refusal) 'refused'
@@ -312,19 +331,33 @@ function heldEntriesOf(directory FilePath) returns String
 	return " ({HeldEntriesWording} {names.joined(separator: ", ")})"
 end 'heldEntriesOf'
 
-function fileRefusalMeaning(refusal FileAccessError) returns String
+function fileRefusalMeaning(refusal FileDeleteError) returns String
 	return match refusal 'meaning'
 		accessDenied gives AccessDeniedMeaning
 		busy gives BusyMeaning
+		isLink or
+		isDirectory gives ReplacedMeanwhileMeaning
 		failed gives RefusalWithNoClassMeaning
 		notFound panic("{NothingFoundIsNoRefusalReason}")
 	end 'meaning'
 end 'fileRefusalMeaning'
 
+function linkRefusalMeaning(refusal LinkError) returns String
+	return match refusal 'meaning'
+		accessDenied gives AccessDeniedMeaning
+		busy gives BusyMeaning
+		notALink gives ReplacedMeanwhileMeaning
+		failed gives RefusalWithNoClassMeaning
+		notFound panic("{NothingFoundIsNoRefusalReason}")
+	end 'meaning'
+end 'linkRefusalMeaning'
+
 function directoryRefusalMeaning(refusal DirectoryDeleteError, directory FilePath) returns String
 	return match refusal 'meaning'
 		notEmpty gives "{EntryInsideStaysMeaning}{heldEntriesOf(directory)}"
 		busy gives BusyMeaning
+		isLink or
+		notADirectory gives ReplacedMeanwhileMeaning
 		deleteFailed gives RefusalWithNoClassMeaning
 		notFound panic("{NothingFoundIsNoRefusalReason}")
 	end 'meaning'

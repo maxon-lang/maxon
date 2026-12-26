@@ -92,9 +92,6 @@ let osArrayLimit = 0x100000000
 
 	let win32DirNotEmpty = 145
 
-	// win32NotADirectory is ERROR_DIRECTORY, RemoveDirectoryW's refusal of what is no directory.
-	let win32NotADirectory = 267
-
 	// win32AlreadyExists is ERROR_ALREADY_EXISTS, which MoveFileExW without MOVEFILE_REPLACE_EXISTING fails with where the
 	// destination is there, and which CreateFileW leaves as the last error of an OPEN_ALWAYS that opened a file that was there.
 	let win32AlreadyExists = 183
@@ -133,7 +130,7 @@ let pathUnavailable = 0
 
 let variableUnset = 1
 
-// A file access failure's cases, which the errors of a read of a file, of a delete and of an info share.
+// A file access failure's cases, which the errors of a read of a file and of an info share.
 let fileAccessNotFound = 0
 
 let fileAccessDenied = 1
@@ -141,6 +138,19 @@ let fileAccessDenied = 1
 let fileAccessBusy = 2
 
 let fileAccessFailed = 3
+
+// The cases of FileDeleteError, by their position in the enum.
+let fileDeleteNotFound = 0
+
+let fileDeleteAccessDenied = 1
+
+let fileDeleteBusy = 2
+
+let fileDeleteIsLink = 3
+
+let fileDeleteIsDirectory = 4
+
+let fileDeleteFailed = 5
 
 let writeFailed = 0
 
@@ -178,6 +188,10 @@ let directoryDeleteFailed = 2
 
 let directoryDeleteBusy = 3
 
+let directoryDeleteIsLink = 4
+
+let directoryDeleteNotADirectory = 5
+
 // The cases of __ManagedDirectoryError that a resolve of a path fails with, by their position in the enum.
 let managedDirectoryNotFound = 0
 
@@ -185,14 +199,16 @@ let managedDirectoryAccessDenied = 1
 
 let managedDirectoryResolveFailed = 10
 
-// The cases of FileLinkError, by their position in the enum.
+// The cases of LinkError, by their position in the enum.
 let linkNotFound = 0
 
 let linkAccessDenied = 1
 
 let linkNotALink = 2
 
-let linkFailed = 3
+let linkBusy = 3
+
+let linkFailed = 4
 
 // The cases of __HeldDirectoryError, by their position in the enum.
 let heldNotFound = 0
@@ -288,6 +304,22 @@ function takenByDelete(class EntryClass, deletion Deletion) returns bool
 	end 'deletion'
 end 'takenByDelete'
 
+// wrongKindCase is the case of a delete's error for an entry of a class that the deletion does not take, or for a path that
+// ends in a separator and leads to a directory. isLink is no case of such a path, since no delete of it takes the link.
+function wrongKindCase(deletion Deletion, class EntryClass, separated bool) returns FailureCase
+	return match deletion 'deletion'
+		file or
+		fileOrLink gives fileDeleteIsLink if class == entryClassLink and not separated else fileDeleteIsDirectory
+		directory gives directoryDeleteFailed if separated else noDirectoryCase(class)
+		link gives linkNotALink
+	end 'deletion'
+end 'wrongKindCase'
+
+function noDirectoryCase(class EntryClass) returns FailureCase
+	if class == entryClassLink then return directoryDeleteIsLink
+	return directoryDeleteFailed if class == entryClassMountedVolume else directoryDeleteNotADirectory
+end 'noDirectoryCase'
+
 // The bits of a POSIX st_mode, the same on Linux and macOS: the type in posixModeTypeMask and the permission bits, with
 // set-user-ID, set-group-ID and sticky, in posixModePermissionMask.
 let posixModeTypeMask = 0xF000
@@ -361,6 +393,90 @@ end 'posixModeKind'
 		var kind as ModeKind
 		return pathEntryAt(path, followLinks: false, kind: kind)
 	end 'osEntryExists'
+
+	// A path that ends in a separator names the directory it leads to, never the link or the file before the separator.
+	function endsInSeparator(path String) returns bool
+		let length = __Raw.stringLength(path)
+		return length != 0 and isPathSeparator(__Raw.loadByte(__Raw.stringBytes(path), offset: __Raw.wrappingSub(length, right: 1)) as Count)
+	end 'endsInSeparator'
+
+	// The calls about the link at a path itself, over each system's linkAt and linkTextAtPath. A path that ends in a separator
+	// names no link, and no call of the system is handed one, since the systems differ in whether it is the link before the
+	// separator.
+	function osLinkExists(path String) returns bool
+		return not endsInSeparator(path) and linkAt(path)
+	end 'osLinkExists'
+
+	// osReadLink is the text that a link holds. What is no link, a mounted volume among them, is notALink, and a link of a tag of
+	// Windows that holds no text fails.
+	function osReadLink(path String, errorAddress Count) returns String
+		if endsInSeparator(path) 'separated'
+			endSeparated(path, deletion: Deletion.link, errorAddress: errorAddress)
+			return noString()
+		end 'separated'
+		var osError = 0 as Count
+		let text = linkTextAtPath(path, osErrorAddress: __Raw.addressOf(osError))
+		if osError == notALinkError 'notALink'
+			failWith(errorAddress, errorCase: linkNotALink)
+			return text
+		end 'notALink'
+		endWithError(errorAddress, osError: osError, table: linkFailures())
+		return text
+	end 'osReadLink'
+
+	// notTakenError is what a system's deletedEntryError gives for an entry that the deletion does not take, past every error of a
+	// system.
+	let notTakenError = 0x100000000
+
+	// osDelete deletes a file, and where takesLink a link of any kind as well, as one entry and never what it leads to.
+	function osDelete(path String, takesLink bool, errorAddress Count)
+		deletedAt(path, deletion: Deletion.fileOrLink if takesLink else Deletion.file, errorAddress: errorAddress)
+	end 'osDelete'
+
+	// osDeleteDirectory removes an empty directory.
+	function osDeleteDirectory(path String, errorAddress Count)
+		deletedAt(path, deletion: Deletion.directory, errorAddress: errorAddress)
+	end 'osDeleteDirectory'
+
+	// osDeleteLink deletes a link of any kind and never what it leads to.
+	function osDeleteLink(path String, errorAddress Count)
+		deletedAt(path, deletion: Deletion.link, errorAddress: errorAddress)
+	end 'osDeleteLink'
+
+	// deletedAt deletes the entry itself that a path names where the deletion takes it, over each system's deletedEntryError. A
+	// path that a separator ends names the directory it leads to, which the delete of a directory alone takes: any other looks
+	// and deletes nothing.
+	function deletedAt(path String, deletion Deletion, errorAddress Count)
+		let separated = endsInSeparator(path)
+		if separated and deletion != Deletion.directory 'looks'
+			endSeparated(path, deletion: deletion, errorAddress: errorAddress)
+			return
+		end 'looks'
+		var class as EntryClass
+		let osError = deletedEntryError(path, deletion: deletion, class: class)
+		if osError != notTakenError 'answered'
+			endWithError(errorAddress, osError: osError, table: deletionFailures(deletion))
+			return
+		end 'answered'
+		if separated 'separated'
+			endSeparated(path, deletion: deletion, errorAddress: errorAddress)
+			return
+		end 'separated'
+		failWith(errorAddress, errorCase: wrongKindCase(deletion, class: class, separated: false) as Count)
+	end 'deletedAt'
+
+	// endSeparated ends the refusal of a path that ends in a separator, by what the path leads to. A directory's delete comes here
+	// from an entry before the separator that is no directory, so where the look sees none past it, a loop of links among them,
+	// nothing is there.
+	function endSeparated(path String, deletion Deletion, errorAddress Count)
+		let led = ledDirectoryError(path)
+		if led == 0 'directory'
+			failWith(errorAddress, errorCase: wrongKindCase(deletion, class: entryClassDirectory, separated: true) as Count)
+			return
+		end 'directory'
+		let nothing = deletion == Deletion.directory and failureOf(led) != failureAccessDenied
+		endWithError(errorAddress, osError: nothingThereError if nothing else led, table: deletionFailures(deletion))
+	end 'endSeparated'
 #endif
 
 // The bits of the attributes word that osFileStat gives, which lowering reads FileInfo's flags from.
@@ -455,6 +571,8 @@ let infoNotReportedFlag = 4
 
 	// win32NotAReparsePoint is ERROR_NOT_A_REPARSE_POINT: the path names something that is no link.
 	let win32NotAReparsePoint = 4390
+
+	let notALinkError = win32NotAReparsePoint
 
 	// win32ReparseTagInvalid is ERROR_REPARSE_TAG_INVALID, which linkTextOfHandle gives for a link that holds no text it knows.
 	let win32ReparseTagInvalid = 4393
@@ -573,6 +691,10 @@ function fileAccessFailures() returns Count
 	return failureCases(fileAccessNotFound, accessDenied: fileAccessDenied, busy: fileAccessBusy, alreadyExists: fileAccessFailed, other: fileAccessFailed)
 end 'fileAccessFailures'
 
+function fileDeleteFailures() returns Count
+	return failureCases(fileDeleteNotFound, accessDenied: fileDeleteAccessDenied, busy: fileDeleteBusy, alreadyExists: fileDeleteFailed, other: fileDeleteFailed)
+end 'fileDeleteFailures'
+
 function writeFailures() returns Count
 	return failureCases(writeNotFound, accessDenied: writeAccessDenied, busy: writeBusy, alreadyExists: writeAlreadyExists, other: writeFailed)
 end 'writeFailures'
@@ -588,7 +710,7 @@ function resolveFailures() returns Count
 end 'resolveFailures'
 
 function linkFailures() returns Count
-	return failureCases(linkNotFound, accessDenied: linkAccessDenied, busy: linkFailed, alreadyExists: linkFailed, other: linkFailed)
+	return failureCases(linkNotFound, accessDenied: linkAccessDenied, busy: linkBusy, alreadyExists: linkFailed, other: linkFailed)
 end 'linkFailures'
 
 function listFailures() returns Count
@@ -600,6 +722,15 @@ end 'listFailures'
 function directoryDeleteFailures() returns Count
 	return failureCases(directoryDeleteNotFound, accessDenied: directoryDeleteFailed, busy: directoryDeleteBusy, alreadyExists: directoryDeleteNotEmpty, other: directoryDeleteFailed)
 end 'directoryDeleteFailures'
+
+function deletionFailures(deletion Deletion) returns Count
+	return match deletion 'deletion'
+		file or
+		fileOrLink gives fileDeleteFailures()
+		directory gives directoryDeleteFailures()
+		link gives linkFailures()
+	end 'deletion'
+end 'deletionFailures'
 
 // urlSchemeEnd is where the '://' of the text of a FilePath starts, or length where it holds none and is a path itself.
 function urlSchemeEnd(source Count, length Count) returns Count
@@ -1308,6 +1439,13 @@ let nanosPerFileTimeStep = 100 as Count
 		return systemWidePath(wideOfBytes(source, length: pathExtentOf(source, length: length)))
 	end 'widePathOfBytes'
 
+	// spelledWidePath is a new zero-terminated UTF-16 copy of a path as it is spelled, for a caller that judges its form, which
+	// the caller frees with freeUncounted: the empty path where it holds a NUL, as widePathOfBytes makes it.
+	function spelledWidePath(path String) returns Count
+		let bytes = __Raw.stringBytes(path)
+		return wideOfBytes(bytes, length: pathExtentOf(bytes, length: __Raw.stringLength(path)))
+	end 'spelledWidePath'
+
 	// systemWidePath is a zero-terminated UTF-16 path in the form that Win32 takes: the path itself, or a new one that it is
 	// freed for, which the caller frees with freeUncounted. A path that Windows cannot resolve goes as it is, for the call
 	// that uses it to report its own error.
@@ -2002,69 +2140,64 @@ end 'osPathFrom'
 		return named != 0 and named < longPathUnits
 	end 'handlePath'
 
-	// osDelete deletes what a path names where that is no directory: a file, or as one entry a link of any kind. A path that a
-	// separator ends names the directory it leads to, which is no file: it is looked at and nothing is deleted.
-	function osDelete(path String, errorAddress Count)
-		let widePath = widePathOf(path)
-		var win32 as Count
-		if cutLastSeparators(widePath) 'separated'
-			win32 = ledDirectoryError(widePath)
-			if win32 == 0 then win32 = win32AccessDenied
-		end 'separated' else 'entry'
-			win32 = deletedEntry(widePath, deletion: Deletion.fileOrLink)
-		end 'entry'
-		freeUncounted(widePath)
-		endWithError(errorAddress, osError: win32, table: fileAccessFailures())
-	end 'osDelete'
+	// nothingThereError is a Win32 error that says that nothing is at a path.
+	let nothingThereError = win32PathNotFound
 
-	// osDeleteDirectory removes an empty directory, which a link to one is not. The separators that end a path are cut before
-	// the open, since Windows follows a link before one; a refusal of such a path is then notFound where it names no directory.
-	function osDeleteDirectory(path String, errorAddress Count)
+	// deletedEntryError is deletedEntry of a path, the separators that end it cut, since Windows follows a link before one.
+	function deletedEntryError(path String, deletion Deletion, sets class EntryClass) returns Count
 		let widePath = widePathOf(path)
-		let separated = cutLastSeparators(widePath)
-		var win32 = deletedEntry(widePath, deletion: Deletion.directory)
-		if win32 != 0 and separated and saysNotThere(ledDirectoryError(widePath)) then win32 = win32PathNotFound
+		cutLastSeparators(widePath)
+		let win32 = deletedEntry(widePath, deletion: deletion, class: class)
 		freeUncounted(widePath)
-		endWithError(errorAddress, osError: win32, table: directoryDeleteFailures())
-	end 'osDeleteDirectory'
+		return win32
+	end 'deletedEntryError'
 
-	// cutLastSeparators cuts the separators that end a wide path, never its root's, and is whether it ended in one.
-	function cutLastSeparators(widePath Count) returns bool
+	// cutLastSeparators cuts the separators that end a wide path, never its root's.
+	function cutLastSeparators(widePath Count)
 		let units = wideLength(widePath)
-		if units == 0 or not isPathSeparator(unitAt(widePath, index: units - 1)) then return false
+		if units == 0 or not isPathSeparator(unitAt(widePath, index: units - 1)) then return
 		let spelled = allocUncounted(unitOffset(units))
 		_ = storeUnitsFrom(spelled, at: 0, path: widePath, from: 0, units: units)
 		backslashed(spelled, units: units)
 		storeUnit(widePath, index: unitsBeforeLastSeparators(spelled, units: units), value: 0)
 		freeUncounted(spelled)
-		return true
 	end 'cutLastSeparators'
 
-	// ledDirectoryError looks at a wide path that a separator ended, cut, through every link: 0 where it leads to a directory,
-	// win32PathNotFound where it names anything else, and otherwise the error of the look.
-	function ledDirectoryError(widePath Count) returns Count
+	// ledDirectoryError looks at a path that a separator ends, the separators cut, through every link: 0 where it leads to a
+	// directory, win32PathNotFound where it names anything else, and otherwise the error of the look.
+	function ledDirectoryError(path String) returns Count
 		let record = __Raw.frameBuffer(statRecordBytes)
+		let widePath = widePathOf(path)
+		cutLastSeparators(widePath)
 		let win32 = statAt(widePath, followSurrogates: true, record: record)
+		freeUncounted(widePath)
 		if win32 != 0 then return win32
 		return 0 if recordKind(record) == modeKindDirectory else win32PathNotFound
 	end 'ledDirectoryError'
 
 	// deletedEntry deletes the entry that a wide path names, itself and never what a link names, and gives the Win32 error or
-	// 0. It opens the entry as a held directory's delete does (openedForDelete), judges that handle and disposes through it, so
-	// the kind judged is the kind deleted. The open is NtCreateFile's: CreateFileW asks SYNCHRONIZE besides, which a file that
-	// its directory lets the caller delete may refuse.
-	function deletedEntry(widePath Count, deletion Deletion) returns Count
+	// 0, or notTakenError with the class of an entry that the deletion does not take. It opens the entry as a held directory's
+	// delete does (openedForDelete), judges that handle and disposes through it, so the kind judged is the kind deleted. The
+	// open is NtCreateFile's: CreateFileW asks SYNCHRONIZE besides, which a file that its directory lets the caller delete may
+	// refuse.
+	function deletedEntry(widePath Count, deletion Deletion, sets class EntryClass) returns Count
 		var name as Count
 		var units as Count
-		if not ntPathOf(widePath, name: name, units: units) then return win32PathNotFound
+		if not ntPathOf(widePath, name: name, units: units) 'unnamed'
+			class = entryClassFile
+			return win32PathNotFound
+		end 'unnamed'
 		let record = __Raw.frameBuffer(statRecordBytes)
 		var handle as Count
 		var win32 as Count
 		let status = openedForDelete(0, name: name, units: units, record: record, handle: handle, win32: win32)
 		freeUncounted(name)
-		if not ntSuccess(status) then return refusedDeleteError(widePath, deletion: deletion, win32: win32ErrorOfStatus(status))
-		if win32 != 0 then return win32
-		win32 = disposedEntry(handle, record: record, deletion: deletion)
+		if not ntSuccess(status) then return refusedDeleteError(widePath, deletion: deletion, win32: win32ErrorOfStatus(status), class: class)
+		if win32 != 0 'unread'
+			class = entryClassFile
+			return win32
+		end 'unread'
+		win32 = disposedEntry(handle, record: record, deletion: deletion, class: class)
 		_ = closeFileHandle(handle, writes: false)
 		return win32
 	end 'deletedEntry'
@@ -2073,20 +2206,23 @@ end 'osPathFrom'
 	// that another process holds refuses such an open as a sharing violation whichever its class, which a look tells. Where the
 	// look is refused its error is given, never the violation: a caller goes into a directory that is busy, and what no look
 	// tells may be a link or a mounted volume.
-	function refusedDeleteError(widePath Count, deletion Deletion, win32 Count) returns Count
+	function refusedDeleteError(widePath Count, deletion Deletion, win32 Count, sets class EntryClass) returns Count
+		class = entryClassFile
 		if win32 != win32SharingViolation then return win32
 		let record = __Raw.frameBuffer(statRecordBytes)
 		let unread = statAt(widePath, followSurrogates: false, record: record)
 		if unread != 0 then return unread
 		var kind as ModeKind
-		return win32 if takenByDelete(entryOfRecord(record, kind: kind), deletion: deletion) else wrongKindError(deletion)
+		class = entryOfRecord(record, kind: kind)
+		return win32 if takenByDelete(class, deletion: deletion) else notTakenError
 	end 'refusedDeleteError'
 
-	// disposedEntry has the entry of a handle, whose stat record is record, deleted where the deletion takes it, and gives 0 or
-	// the Win32 error of the refusal.
-	function disposedEntry(handle Count, record Count, deletion Deletion) returns Count
+	// disposedEntry has the entry of a handle, whose stat record is record and whose class it sets, deleted where the deletion
+	// takes it, and gives 0, notTakenError or the Win32 error of the refusal.
+	function disposedEntry(handle Count, record Count, deletion Deletion, sets class EntryClass) returns Count
 		var kind as ModeKind
-		if not takenByDelete(entryOfRecord(record, kind: kind), deletion: deletion) then return wrongKindError(deletion)
+		class = entryOfRecord(record, kind: kind)
+		if not takenByDelete(class, deletion: deletion) then return notTakenError
 		let status = removedThrough(handle, record: record)
 		if ntSuccess(status) then return 0
 		// An image is no directory, and no link to one.
@@ -2099,12 +2235,6 @@ end 'osPathFrom'
 	function win32ErrorOfStatus(status Count) returns Count
 		return dword(__Raw.callHost1(ntdllFunction("RtlNtStatusToDosError"), arg1: status))
 	end 'win32ErrorOfStatus'
-
-	// wrongKindError refuses an entry that the deletion does not take, as DeleteFileW refuses a directory and RemoveDirectoryW
-	// anything else.
-	function wrongKindError(deletion Deletion) returns Count
-		return win32NotADirectory if deletion == Deletion.directory else win32AccessDenied
-	end 'wrongKindError'
 
 	// secondsFrom1601To1970 is how many seconds a FILETIME's 1601 is before the Unix epoch.
 	let secondsFrom1601To1970 = 11644473600
@@ -2369,9 +2499,7 @@ end 'osPathFrom'
 	// it followed, as Go's lstatNolog reads it.
 	function osFileMode(path String, followLinks bool, errorAddress Count) returns Count
 		let record = __Raw.frameBuffer(statRecordBytes)
-		let length = __Raw.stringLength(path)
-		let closed = length != 0 and isPathSeparator(__Raw.loadByte(__Raw.stringBytes(path), offset: __Raw.wrappingSub(length, right: 1)) as Count)
-		if not statRecord(path, followSurrogates: followLinks or closed, record: record, errorAddress: errorAddress) then return 0
+		if not statRecord(path, followSurrogates: followLinks or endsInSeparator(path), record: record, errorAddress: errorAddress) then return 0
 		return recordModeWord(record)
 	end 'osFileMode'
 
@@ -2417,24 +2545,24 @@ end 'osPathFrom'
 		return modeKindSocket if tag == ioReparseTagAfUnix else modeKindIrregular
 	end 'unlinkedKind'
 
-	// osReadLink is the text a symbolic link or a junction holds (linkTextOfHandle). A path that is no link, a mounted volume
-	// among them, is notALink, and a link of another tag, which holds no text, fails.
-	function osReadLink(path String, errorAddress Count) returns String
-		var win32 = 0 as Count
-		let handle = openWide(widePathOf(path), access: noAccess, disposition: openExisting, flags: fileFlagOpenReparsePoint or fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
-		if handle == invalidHandle 'refused'
-			endWithError(errorAddress, osError: win32, table: linkFailures())
-			return noString()
-		end 'refused'
-		let text = linkTextOfHandle(handle, win32Address: __Raw.addressOf(win32))
+	// linkAt is whether the entry at a path itself is a link of any tag.
+	function linkAt(path String) returns bool
+		let record = __Raw.frameBuffer(statRecordBytes)
+		let widePath = widePathOf(path)
+		let win32 = statAt(widePath, followSurrogates: false, record: record)
+		freeUncounted(widePath)
+		var kind as ModeKind
+		return win32 == 0 and entryOfRecord(record, kind: kind) == entryClassLink
+	end 'linkAt'
+
+	// linkTextAtPath is linkTextOfHandle of the entry at a path itself, with the open's Win32 error where that is refused.
+	function linkTextAtPath(path String, osErrorAddress Count) returns String
+		let handle = openWide(widePathOf(path), access: noAccess, disposition: openExisting, flags: fileFlagOpenReparsePoint or fileFlagBackupSemantics, win32Address: osErrorAddress)
+		if handle == invalidHandle then return noString()
+		let text = linkTextOfHandle(handle, win32Address: osErrorAddress)
 		_ = closeFileHandle(handle, writes: false)
-		if win32 == win32NotAReparsePoint 'notALink'
-			failWith(errorAddress, errorCase: linkNotALink)
-			return text
-		end 'notALink'
-		endWithError(errorAddress, osError: win32, table: linkFailures())
 		return text
-	end 'osReadLink'
+	end 'linkTextAtPath'
 
 	// linkTextOfHandle is the text of the link of an open handle, which it leaves open: a symbolic link's or a junction's
 	// substitute name, as Go's os.Readlink reads it, a relative link's as it is and an absolute one's as a path that can be
@@ -2468,7 +2596,8 @@ end 'osPathFrom'
 	end 'linkTextOfHandle'
 
 	// reparseDataOfHandle fills a buffer of maximumReparseDataBytes with the reparse data of an open handle, and gives the Win32
-	// error or 0. It waits on an event of its own, not on the handle as DeviceIoControl does by itself: the handle of a held
+	// error or 0. An entry of a file system that has no such data, or of a device, is win32NotAReparsePoint as any other is that
+	// has none, so that no caller takes that refusal for a failed read. It waits on an event of its own, not on the handle as DeviceIoControl does by itself: the handle of a held
 	// directory's look is no synchronous one and refuses a wait (heldEntryStatus), and the system would write into the buffer
 	// after the call had returned.
 	function reparseDataOfHandle(handle Count, buffer Count) returns Count
@@ -2485,7 +2614,7 @@ end 'osPathFrom'
 			closeHandle(event)
 		end 'waitable'
 		exitBlocking()
-		return win32
+		return win32NotAReparsePoint if lacksReparsePointsByWin32(win32) else win32
 	end 'reparseDataOfHandle'
 
 	// findFirst is the search handle of the first file a zero-terminated UTF-16 pattern names, its record at findData, or

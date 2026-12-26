@@ -2102,18 +2102,22 @@ function deleteAll(paths ast.StringList) returns Deletion
 	return done
 end 'deleteAll'
 
-// removalOf deletes the entry at path as a file and, where the system refuses that, as an empty directory, as Go's os.Remove
-// does: a link goes as a file, as one entry, and what it names stays.
+// removalOf deletes the entry at path as a file or a link and, where the system refuses that, as an empty directory, as Go's
+// os.Remove does: a link goes as one entry, and what it names stays.
 function removalOf(path String) returns EntryRemoval
 	let at = try FilePath.from(path) otherwise return EntryRemoval.kept(ast.notAPathReason)
-	try File.delete(at.clone()) otherwise (asFile) 'notAFile'
-		if asFile == FileAccessError.notFound then return EntryRemoval.gone
+	try table.deleteFileOrLink(at.clone()) otherwise (asFile) 'notAFile'
+		if asFile.failure() == FileFailure.notFound then return EntryRemoval.gone
 		try Directory.delete(at) otherwise (asDirectory) 'notADirectory'
 			return match asDirectory 'why'
 				notFound gives EntryRemoval.gone
 				notEmpty gives EntryRemoval.kept(filledDirectoryReason)
+				#if not bootstrap(true)
+					isLink or
+					notADirectory or
+				#endif
 				busy or
-				deleteFailed gives EntryRemoval.kept(ast.accessRefusal(asFile, act: "delete"))
+				deleteFailed gives EntryRemoval.kept(ast.accessRefusal(asFile.failure(), act: "delete"))
 			end 'why'
 		end 'notADirectory'
 	end 'notAFile'

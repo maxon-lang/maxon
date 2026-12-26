@@ -39,15 +39,15 @@
 		#if os(Windows)
 			let base = try Directory.createTemporary("held-privilege-*") otherwise panic("no temporary directory")
 			var made = true
-			try File.createLink(base.join("probe"), target: "nowhere") otherwise (e) 'refused'
-				if e != file.FileCreateLinkError.notPermitted then panic("File.createLink was refused as {e.name}")
+			try file.Link.create(base.join("probe"), target: "nowhere") otherwise (e) 'refused'
+				if e != file.LinkCreateError.notPermitted then panic("Link.create was refused as {e.name}")
 				made = false
 			end 'refused'
 			if not made 'unprivileged'
 				let held = hold(base.clone())
 				let answer = createdLink(held, name: "held-probe")
 				release(held)
-				if answer != "notPermitted" then panic("createLink answered {answer} where File.createLink answered notPermitted")
+				if answer != "notPermitted" then panic("createLink answered {answer} where Link.create answered notPermitted")
 				if File.exists(base.join("held-probe")) then panic("a refused link left an entry")
 				printError("no symbolic link was made: the process is neither elevated nor in Developer Mode\n")
 			end 'unprivileged'
@@ -88,7 +88,7 @@
 	end 'writeText'
 
 	function link(path filepath.FilePath, target String)
-		try File.createLink(path, target: target) otherwise panic("cannot link {path.path}")
+		try file.Link.create(path, target: target) otherwise panic("cannot link {path.path}")
 	end 'link'
 
 	function runTool(executable subprocess.Executable, arguments StringArray) returns String
@@ -137,7 +137,7 @@
 	end 'textAt'
 
 	function targetOf(path filepath.FilePath) returns String
-		return try File.readLink(path) otherwise panic("cannot read the link {path.path}")
+		return try file.Link.target(path) otherwise panic("cannot read the link {path.path}")
 	end 'targetOf'
 
 	function everything(base filepath.FilePath) returns StringArray
@@ -515,7 +515,7 @@
 		if not linksMade() then return
 		let base = plant()
 		let held = hold(base.join("ld"))
-		try File.delete(base.join("ld")) otherwise panic("cannot delete the link ld")
+		try file.Link.delete(base.join("ld")) otherwise panic("cannot delete the link ld")
 		link(base.join("ld"), target: "e")
 		if answered(held, call: HeldCall.mode, name: "inner") != "regular" then panic("the directory held is not d")
 		release(held)
@@ -787,7 +787,7 @@
 		end 'identity tells a file whose access list grants nothing, and requireReplaceable and moveNew take it'
 
 		function linkReadByPath(path filepath.FilePath) returns String
-			return try File.readLink(path) otherwise (e) 'refused'
+			return try file.Link.target(path) otherwise (e) 'refused'
 				return e.name.clone()
 			end 'refused'
 		end 'linkReadByPath'
@@ -801,7 +801,7 @@
 			bindAccessLists()
 			// The open by a path asks to wait for the entry too, which only the entry's own list gives.
 			let byPath = linkReadByPath(path.clone())
-			if byPath != "accessDenied" then panic("File.readLink of a link that grants nothing: {byPath}")
+			if byPath != "accessDenied" then panic("Link.target of a link that grants nothing: {byPath}")
 			let held = hold(base.clone())
 			requireLinkText(held, name: "lf", expected: "f")
 			for (call, expected) in [(HeldCall.mode, "symbolicLink"), (HeldCall.identity, "done"), (HeldCall.deleteFile, "done")] 'calls'
@@ -1051,7 +1051,7 @@
 			release(held)
 		end 'createLinkIn'
 
-		// requireLink makes a link to target both by a held directory and by File.createLink, and holds what readLink gives
+		// requireLink makes a link to target both by a held directory and by Link.create, and holds what readLink gives
 		// back and what is read through each.
 		function requireLink(base filepath.FilePath, name String, target String, stored String, through String)
 			createLinkIn(base, name: "held-{name}", target: target)
@@ -1278,7 +1278,7 @@
 		if text != expected then panic("{name} holds '{text}' where '{expected}' was expected")
 	end 'requireLinkText'
 
-	test 'readLink gives the text of a link of the held directory, as File.readLink gives a path s'
+	test 'readLink gives the text of a link of the held directory, as Link.target gives a path s'
 		if not linksMade() then return
 		let base = plant()
 		link(base.join("deep"), target: "d/inner")
@@ -1289,7 +1289,7 @@
 		requireLinkText(held, name: "deep", expected: targetOf(base.join("deep")))
 		release(held)
 		_ = Directory.removeTree(base)
-	end 'readLink gives the text of a link of the held directory, as File.readLink gives a path s'
+	end 'readLink gives the text of a link of the held directory, as Link.target gives a path s'
 
 	function requireWritableAlone(held __HeldDirectory, expected bool, what String)
 		let alone = try held.isWritableByThisUserAlone() otherwise (e) 'refused'

@@ -34,10 +34,11 @@ end 'NativeNewFileWrite'
 /// left there.
 public function replaceWhole(path filepath.FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep) throws ReplaceError
 	var writing = NativeNewFileWrite.make()
-	try replaceWholeWith(writing, path: path, bytes: bytes, mode: mode, sweep: sweep)
+	var renaming = NativeTargetRename.make()
+	try replaceWholeWith(writing, renaming: renaming, path: path, bytes: bytes, mode: mode, sweep: sweep)
 end 'replaceWhole'
 
-function replaceWholeWith(mutates writing T, path filepath.FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep) uses T throws ReplaceError where T implements NewFileWrite
+function replaceWholeWith(mutates writing T, mutates renaming R, path filepath.FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep) uses T, R throws ReplaceError where T implements NewFileWrite, R implements TargetRename
 	for attempt in 0 upto besideAttempts 'names'
 		let beside = besideAttempt(path, sweep: sweep, attempt: attempt)
 		let fresh = beside.path(BesideRole.written)
@@ -45,15 +46,16 @@ function replaceWholeWith(mutates writing T, path filepath.FilePath, bytes ByteA
 			if nameTaken(e) then continue 'names'
 			throw e
 		end 'unwritten'
-		let displaced = try renameInto(fresh.clone(), to: path, aside: beside.path(BesideRole.aside), keepsEarlier: false) otherwise (e) 'unrenamed'
-			try File.delete(fresh) otherwise ignore
+		let displaced = try renameIntoWith(renaming, from: fresh.clone(), to: path, aside: beside.path(BesideRole.aside), keepsEarlier: false, pausing: directory.sleepsFor) otherwise (e) 'unrenamed'
+			try file.deleteFileOrLink(fresh) otherwise ignore
 			if nameTaken(e) then continue 'names'
 			throw e
 		end 'unrenamed'
 		match displaced 'displaced'
 			nothingThere or
 			renamedOver then return
-			movedAside(aside) then try File.delete(aside) otherwise ignore
+			// What was at the target may have been a link, which File.delete refuses.
+			movedAside(aside) then try file.deleteFileOrLink(aside) otherwise ignore
 		end 'displaced'
 		return
 	end 'names'
@@ -96,7 +98,7 @@ public function writeNewFile(path filepath.FilePath, bytes ByteArray, mode FileP
 	end 'unopened'
 	try writer.writeAll(bytes) otherwise (e) 'unwritten'
 		try File.delete(path) otherwise (cleanup) 'kept'
-			if cleanup != FileAccessError.notFound then throw ReplaceError.unwritten(FileWriteError.partialFileLeft)
+			if cleanup != FileDeleteError.notFound then throw ReplaceError.unwritten(FileWriteError.partialFileLeft)
 		end 'kept'
 		throw ReplaceError.unwritten(e)
 	end 'unwritten'
@@ -191,7 +193,7 @@ function moveAside(mutates renaming T, path filepath.FilePath, aside filepath.Fi
 		throw claimRefusal(e)
 	end 'unclaimed'
 	try renaming.rename(path, to: aside, pausing: pausing) otherwise (e) 'unmoved'
-		try File.delete(aside.clone()) otherwise ignore
+		try file.deleteFileOrLink(aside.clone()) otherwise ignore
 		throw e
 	end 'unmoved'
 end 'moveAside'
@@ -222,12 +224,9 @@ function renameRefused(e FileRenameError, to filepath.FilePath) returns ReplaceE
 	return ReplaceError.unrenamed(e)
 end 'renameRefused'
 
-// holdsFile is whether a file that is not a directory is at path, or a symbolic link or a junction that names none:
-// File.exists follows a link, and a rename replaces one whose target is gone, so a caller that keeps the earlier entry needs
-// it moved aside.
+// holdsFile is whether a file that is not a directory is at path, or a link that names none: File.exists follows a link, and a
+// rename replaces one whose target is gone, so a caller that keeps the earlier entry needs it moved aside.
 function holdsFile(path filepath.FilePath) returns bool
 	if Directory.isDirectory(path.clone()) then return false
-	if File.exists(path.clone()) then return true
-	let mode = try File.linkMode(path.clone()) otherwise return false
-	return mode.kind == file.FileKind.symbolicLink or mode.kind == file.FileKind.junction
+	return File.exists(path.clone()) or file.Link.exists(path.clone())
 end 'holdsFile'

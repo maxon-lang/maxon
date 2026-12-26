@@ -1875,7 +1875,7 @@ function main() returns ExitCode
 	let accessed = info.accessedTime
 	let dir = info.isDirectory // bool
 	let ro = info.isReadOnly // bool
-	try File.delete(path) otherwise ignore // throws FileAccessError
+	try File.delete(path) otherwise ignore // throws FileDeleteError
 	print("{text} {there} {size} {dir} {ro}\n")
 	return 0
 end 'main'

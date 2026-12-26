@@ -236,3 +236,21 @@ test 'an older git is said once, with what it said, and its watch asks nothing'
 	let said = watch.said.joined(separator: "\n")
 	if watch.said.count() != 1 or not said.startsWith("NOTE: \"git version 2.37.7\" is not git 2.38 or newer: ") then panic("the watch said \"{said}\"")
 end 'an older git is said once, with what it said, and its watch asks nothing'
+
+// git checks a symbolic link out as an entry of its own. Windows makes a junction with no privilege.
+test 'an entry that a checkout made is deleted, a link as itself'
+	let base = try Directory.createTemporary("gate-undeleted-*") otherwise panic("no temporary directory")
+	let file = base.join("file")
+	let link = base.join("link")
+	try File.writeText(file, content: "kept") otherwise panic("{file.path} cannot be written")
+	#if os(Windows)
+		try Link.createJunction(link, target: base) otherwise panic("{link.path} cannot be made")
+	#else
+		try Link.create(link, target: ".") otherwise panic("{link.path} cannot be made")
+	#endif
+	let ofLink = undeletedEntry(link)
+	if ofLink.isSome() or Link.exists(link) or not File.exists(file) then panic("the link was not deleted alone: {ofLink}")
+	if undeletedEntry(file).isSome() or File.exists(file) then panic("the file was not deleted")
+	if not undeletedEntry(base).isSome() or not Directory.exists(base) then panic("a directory was deleted")
+	_ = Directory.removeTree(base)
+end 'an entry that a checkout made is deleted, a link as itself'

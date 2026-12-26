@@ -405,10 +405,14 @@ function renameEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, rep
 	try errorWord(vm, f: f, x: x, word: renameCases().word(refused))
 end 'renameEntry'
 
+// deleteLinkArg is the place of rt.os.delete's argument that says whether a link is deleted as well.
+let deleteLinkArg = 1
+
 function entryOsDelete(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try pathArg(vm, f: f, x: x, index: 0)
-	let refused = try deletedFile(vm, row: "rt.os.delete", text: path)
-	try errorWord(vm, f: f, x: x, word: accessCases().word(refused))
+	let takesLink = argNum(vm, f: f, x: x, i: deleteLinkArg) != 0
+	let refused = try deletedFile(vm, row: "rt.os.delete", text: path, takesLink: takesLink)
+	try errorWord(vm, f: f, x: x, word: fileDeleteWord(refused))
 end 'entryOsDelete'
 
 // The places of rt.os.fileStat's arguments that it stores what it found at, and the bits of its attributes word.
@@ -496,20 +500,6 @@ function entryOsFileMode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	giveNum(vm, x: x, n: vm.machine.files.modeWord(found.unwrap()))
 end 'entryOsFileMode'
 
-// entryOsReadLink is the text a symbolic link holds: any other node is notALink, as readlink's EINVAL is.
-function entryOsReadLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let path = try pathArg(vm, f: f, x: x, index: 0)
-	let reach = try reached(vm, row: "rt.os.readLink", text: path, last: LastLink.kept)
-	let found = try reachedNode(vm, f: f, x: x, reach: reach, cases: linkCases())
-	if not found.isSome() then return
-	let n = found.unwrap()
-	if not vm.machine.files.isLink(n) 'other'
-		try errorWord(vm, f: f, x: x, word: caseWord(ast.errorLinkNotALink))
-		return
-	end 'other'
-	giveText(vm, x: x, text: vm.machine.files.linkTarget(n))
-end 'entryOsReadLink'
-
 // The places of rt.os.setTimes's arguments that hold the seconds of the time last read and of the time last written.
 let setTimesAccessedArg = 1
 
@@ -557,7 +547,7 @@ end 'entryOsCreateDirectory'
 function entryOsDeleteDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try pathArg(vm, f: f, x: x, index: 0)
 	let refused = try deletedDirectory(vm, row: "rt.os.deleteDirectory", text: path)
-	try errorWord(vm, f: f, x: x, word: directoryDeleteCases().word(refused))
+	try errorWord(vm, f: f, x: x, word: directoryDeleteWord(refused))
 end 'entryOsDeleteDirectory'
 
 function entryOsList(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt

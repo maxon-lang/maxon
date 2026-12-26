@@ -297,9 +297,15 @@ test 'a whole write outside a cache removes the files that ended processes of it
 	_ = Directory.removeTree(dir)
 end 'a whole write outside a cache removes the files that ended processes of its space left beside its target, and a write in a cache leaves them to the trim'
 
+// newWritten is a whole write of "new" over target through writing, by the system's own renames.
+function newWritten(mutates writing T, target filepath.FilePath, sweep BesideSweep) uses T throws ReplaceError where T implements NewFileWrite
+	var renaming = NativeTargetRename.make()
+	try replaceWholeWith(writing, renaming: renaming, path: target, bytes: "new".toByteArray(), mode: FilePermission.normal, sweep: sweep)
+end 'newWritten'
+
 // refusalThrough is the refusal of a whole write of target through writing, which must be refused.
 function refusalThrough(mutates writing T, target filepath.FilePath, sweep BesideSweep) uses T returns ReplaceError where T implements NewFileWrite
-	try replaceWholeWith(writing, path: target.clone(), bytes: "new".toByteArray(), mode: FilePermission.normal, sweep: sweep) otherwise (e) 'refused'
+	try newWritten(writing, target: target, sweep: sweep) otherwise (e) 'refused'
 		return e
 	end 'refused'
 	panic("a write that must be refused replaced {target.path}")
@@ -446,7 +452,7 @@ test 'a whole write whose new name is taken takes another name'
 	let target = dir.join("output")
 	written(target.clone(), text: "old", mode: FilePermission.normal)
 	var writing = TakenOnce.make()
-	try replaceWholeWith(writing, path: target.clone(), bytes: "new".toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter) otherwise (e) 'refused'
+	try newWritten(writing, target: target, sweep: BesideSweep.byWriter) otherwise (e) 'refused'
 		panic("a taken name failed the write of {target.path}: {e}")
 	end 'refused'
 	if writing.made.path == writing.refused.path then panic("the taken name {writing.refused.path} is tried again")
@@ -553,9 +559,9 @@ test 'a refused rename after the earlier file was kept aside puts the earlier fi
 	_ = Directory.removeTree(dir)
 end 'a refused rename after the earlier file was kept aside puts the earlier file back'
 
-// plantedDanglingFileLink makes link a symbolic link to target, which is not there, and is false where the process may make
+// plantedFileLink makes link a symbolic link to the file target, which need not be there, and is false where the process may make
 // none, as on Windows one that is neither elevated nor a developer's.
-function plantedDanglingFileLink(link filepath.FilePath, target filepath.FilePath) returns bool
+function plantedFileLink(link filepath.FilePath, target filepath.FilePath) returns bool
 	#if os(Windows)
 		let tool = "cmd"
 		let arguments = ["/c", "mklink", link.path.clone(), target.path.clone()]
@@ -565,12 +571,12 @@ function plantedDanglingFileLink(link filepath.FilePath, target filepath.FilePat
 	#endif
 	let ran = try subprocess.MxSubprocess.run(subprocess.Executable.name(tool.clone()), arguments: arguments, deadline: childWaitMs) otherwise panic("{tool} does not run")
 	return ran.succeeded()
-end 'plantedDanglingFileLink'
+end 'plantedFileLink'
 
 test 'a link whose target is gone is kept aside as the earlier file'
 	let dir = scratchOf("danglinglink")
 	let target = dir.join("output")
-	if not plantedDanglingFileLink(target, target: dir.join("gone")) 'unplanted'
+	if not plantedFileLink(target, target: dir.join("gone")) 'unplanted'
 		printError("no symbolic link was made: the process is neither elevated nor a developer's, so nothing is tested\n")
 		_ = Directory.removeTree(dir)
 		return
@@ -591,6 +597,47 @@ test 'a link whose target is gone is kept aside as the earlier file'
 	expectFileText(target, expected: "new")
 	_ = Directory.removeTree(dir)
 end 'a link whose target is gone is kept aside as the earlier file'
+
+// RefusedOver refuses a rename over a target and makes every other, as Windows does where a program runs from the target or a
+// junction is there.
+type RefusedOver implements TargetRename
+	var target as filepath.FilePath
+
+	static function make(target filepath.FilePath) returns RefusedOver
+		return Self{target: target.clone()}
+	end 'make'
+
+	function rename(mutates self, from filepath.FilePath, to filepath.FilePath, pausing directory.BusyPauser) throws FileRenameError
+		if to.path == target.path then throw FileRenameError.accessDenied
+		try directory.renameWhileBusy(from.clone(), to: to.clone(), pausing: pausing)
+	end 'rename'
+end 'RefusedOver'
+
+test 'a link moved aside by a whole write goes, and what it leads to stays'
+	let dir = scratchOf("linkaside")
+	let holder = dir.join("holder")
+	let target = holder.join("output")
+	let kept = dir.join("kept")
+	written(kept.clone(), text: "kept", mode: FilePermission.normal)
+	for named in [kept.clone(), dir.join("gone")] 'targets'
+		try Directory.createAll(holder.clone()) otherwise panic("{holder.path} cannot be made")
+		if not plantedFileLink(target, target: named) 'unplanted'
+			printError("no symbolic link was made: the process is neither elevated nor a developer's, so nothing is tested\n")
+			break 'targets'
+		end 'unplanted'
+		var writing = NativeNewFileWrite.make()
+		var renaming = RefusedOver.make(target)
+		try replaceWholeWith(writing, renaming: renaming, path: target.clone(), bytes: "new".toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byDirectoryOwner) otherwise (e) 'refused'
+			panic("the whole write over a link to {named.path} was refused as {e}")
+		end 'refused'
+		expectFileText(target, expected: "new")
+		let entries = try Directory.list(holder.clone()) otherwise panic("{holder.path} cannot be listed")
+		if entries.count() != 1 then panic("{holder.path} holds {entries.count()} entries, not the target alone")
+		_ = Directory.removeTree(holder.clone())
+	end 'targets'
+	expectFileText(kept, expected: "kept")
+	_ = Directory.removeTree(dir)
+end 'a link moved aside by a whole write goes, and what it leads to stays'
 
 // A file at the aside name is another writer's, which neither move aside of renameInto touches.
 test 'a move aside never overwrites the file at its aside name, whether the earlier file is kept or renamed over'

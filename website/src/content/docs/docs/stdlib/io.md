@@ -23,14 +23,12 @@ and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard o
 | `File.writeBinary(path FilePath, content ArrayView with Byte, mode FilePermission = .normal)` | — | `FileWriteError` | Create or truncate, then write. A `ByteArray` is given as a whole view, and a slice of one writes just that slice. |
 | `File.replace(path FilePath, content ArrayView with Byte, guarantee FileGuarantee, sweep BesideSweep)` | — | `FileReplaceError` | Create a missing file or replace an existing file in one rename. Choose [atomic or durable replacement](#fileguarantee), and say [who removes](#besidesweep) the files that ended writers left beside it. |
 | `File.exists(path FilePath)` | `bool` | — | True when a file or a directory exists at `path`. A link is followed, as Go's `os.Stat` follows it: one whose target is gone is false, and `File.linkMode` asks about the link itself. |
-| `File.delete(path FilePath)` | — | `FileAccessError` | Delete a file, or a link of any kind, one to a directory, a junction and one whose target is gone among them: the link goes and what it names stays. A directory is `accessDenied`, and so is, on Windows, a folder that a volume is mounted in, which no delete removes. A path that ends in a separator (`a/`, on Windows also `a\`) names the directory it leads to, never the file or the link before the separator, and nothing is deleted: a directory there, through a link or a junction too, is `accessDenied`; after a file, a link to one or a link whose target is gone nothing is at the path as spelled (`notFound`), so take the separator off to remove the entry. On Windows an executable that a process runs, or ran a moment ago, is `busy`: Windows releases an ended process's image a moment after the process's end, with no signal of it, so `Directory.removeTree(path, waitForBusy:)` removes one that has just run. |
+| `File.delete(path FilePath)` | — | `FileDeleteError` | Delete a file. A link of any kind, one to a directory, a junction and one whose target is gone among them, is `isLink` and stays with what it leads to: [`Link.delete`](#link) deletes it. A directory is `isDirectory`, and so is, on Windows, a folder that a volume is mounted in, which no delete removes. A path that ends in a separator (`a/`, on Windows also `a\`) names the directory it leads to, never the file or the link before the separator, and nothing is deleted: a directory there, through a link or a junction too, is `isDirectory`; after a file, a link to one or a link whose target is gone nothing is at the path as spelled (`notFound`), so take the separator off to name the entry. Linux and macOS have no call that deletes a file and no link, so there a link that another program puts at `path` as the call looks at it is deleted, and never what it leads to. On Windows an executable that a process runs, or ran a moment ago, is `busy`: Windows releases an ended process's image a moment after the process's end, with no signal of it, so `Directory.removeTree(path, waitForBusy:)` removes one that has just run. |
 | `File.rename(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file, replacing any existing destination in one step, so a reader of `to` never sees a partly written file. |
 | `File.renameNew(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file to a destination that must not exist. An existing `to` is `alreadyExists` and is left as it was. The check for a taken name is the system's own, so of several processes renaming onto one path exactly one succeeds. Where the file system has no exclusive rename, the move of a file is a link and an unlink, so a file that another program puts at `from` in between is removed; a directory takes no link, so there its move is `failed`, as on Linux and macOS is a move of a directory below itself. |
 | `File.info(path FilePath)` | `FileInfo` | `FileAccessError` | Size, timestamps and attributes, from one OS call. |
 | `File.mode(path FilePath)` | `FileMode` | `FileAccessError` | The kind (a `FileKind`) and the permission bits (`FilePermissions`) of the file, of what a symbolic link or a junction names, as Go's `os.Stat` reads them. |
 | `File.linkMode(path FilePath)` | `FileMode` | `FileAccessError` | The same, of a symbolic link or a junction itself, as Go's `os.Lstat` reads them. |
-| `File.createLink(path FilePath, target String)` | — | `FileCreateLinkError` | Make a symbolic link at `path` that holds `target` as it is written: a relative target is read from the link's directory, and one that names nothing makes a link all the same. An entry at `path`, a dangling link included, is `alreadyExists` and is left as it was. An empty target, or one with a NUL byte, is `invalidTarget`, and a file system that has no symbolic links is `unsupported`. On Windows each `/` of `target` is written `\`, since a link's text with a `/` leads nowhere there; the link is a directory link where the target, taken from the link's own directory, names a directory as the link is made, and a file link otherwise, a dangling one included; `File.delete` removes a link of either kind, and `Directory.delete` neither (`deleteFailed`). Making a link there needs an elevated process or Developer Mode (Settings, System, For developers), and is `notPermitted` without either; on Linux and macOS a link in an immutable directory is `notPermitted`. Refused on `wasm32-wasi` with E3104 ([Target support](/docs/stdlib/#target-support)). |
-| `File.readLink(path FilePath)` | `String` | `FileLinkError` | The text a symbolic link holds, as Go's `os.Readlink` reads it; on Windows a junction's too, and an absolute one as a path that can be opened, without the `\??\` it is stored after (`C:\…`, `\\server\share\…`), and for a folder of a volume by its GUID `\\?\Volume{…}\…`. A path that is no link throws `notALink`, on Windows a folder that a volume is mounted in among them. A link of Windows that holds no text the system reads, such as one that WSL makes, is `failed`. |
 | `File.setTimes(path FilePath, accessedTime: Timestamp, modifiedTime: Timestamp)` | — | `FileAccessError` | Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`. |
 
 ### Types
@@ -72,7 +70,7 @@ about 292 years from 1970.
 
 `FilePermission` is `normal` (0666) or `executable` (0755 on Unix).
 
-Reading, deleting and inspecting a file throw `FileAccessError`; writing and renaming throw enums of their own. They share these cases:
+Reading and inspecting a file throw `FileAccessError`; deleting, writing and renaming throw enums of their own. They share these cases:
 
 | `FileAccessError` case | Thrown when |
 |------------------------|-------------|
@@ -87,46 +85,20 @@ file that is not there, and the file named by the bytes before the NUL is left a
 | Error enum | Cases |
 |------------|-------|
 | `FileAccessError` | `notFound`, `accessDenied`, `busy`, `failed` |
+| `FileDeleteError` | `notFound`, `accessDenied`, `busy`, `isLink`, `isDirectory`, `failed` |
 | `FileWriteError` | `failed`, `notFound`, `accessDenied`, `alreadyExists`, `busy`, `partialFileLeft` |
 | `FileRenameError` | `failed`, `notFound`, `accessDenied`, `busy`, `alreadyExists` |
-| `FileCreateLinkError` | `notFound`, `accessDenied`, `alreadyExists`, `unsupported`, `notPermitted`, `invalidTarget`, `failed` |
 
 `alreadyExists` reports a name collision during exclusive creation or rename. `partialFileLeft` reports
-that cleanup of a file the operation created failed. Every one of these enums has
+that cleanup of a file the operation created failed. `isLink` and `isDirectory` report an entry that is no file,
+which `Link.delete` or `Directory.delete` deletes. Every one of these enums has
 `failure()`, which returns the cause as a `FileFailure` — `notFound`, `accessDenied`, `alreadyExists`, `busy`
-or `failed` (`partialFileLeft`, `unsupported`, `notPermitted` and `invalidTarget` give `failed`) — so one `match` handles the causes of any file operation.
+or `failed` (`partialFileLeft`, `isLink` and `isDirectory` give `failed`) — so one `match` handles the causes of any
+file operation.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `FileAccessError.failure()`, `FileWriteError.failure()`, `FileRenameError.failure()`, `FileReplaceError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. |
-
-### FileCreateLinkError
-
-```maxon
-enum FileCreateLinkError implements Error
-	notFound
-	accessDenied
-	alreadyExists
-	unsupported
-	notPermitted
-	invalidTarget
-	failed
-end 'FileCreateLinkError'
-```
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `FileCreateLinkError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. |
-
-| `FileCreateLinkError` case | Why no link was made |
-|----------------------------|----------------------|
-| `notFound` | A directory on the way to `path` is missing, or is a file |
-| `accessDenied` | The process may not write in the directory or search the way to it |
-| `alreadyExists` | An entry is at `path`, a dangling link among them |
-| `unsupported` | The file system has no symbolic links |
-| `notPermitted` | The system refuses the process the operation |
-| `invalidTarget` | The target is empty or holds a NUL byte, which no link holds |
-| `failed` | Any other refusal |
+| `FileAccessError.failure()`, `FileDeleteError.failure()`, `FileWriteError.failure()`, `FileRenameError.failure()`, `FileReplaceError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. |
 
 ```maxon
 function main() returns ExitCode
@@ -384,6 +356,104 @@ end 'FileLockAttempt'
 
 What `FileLock.tryAcquire` found: the lock, or that another holds a lock that keeps it out.
 
+## Link
+
+`Link` makes, reads, finds and deletes links in the file system. Every method is static, takes a [FilePath](#filepath) and is of
+the link itself, never of what it leads to; the `File` methods that read and write follow a link, and
+`File.linkMode` tells its kind. A link is a symbolic link, and on Windows also a junction and any other entry that stands for
+another path, such as one that WSL makes. A hard link is no link: it is a second name of a file. Nor is a folder that a volume
+is mounted in, a shortcut (`.lnk`) or an alias of Finder.
+
+| Method | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Link.create(path FilePath, target String, directoryIfMissing bool = false)` | — | `LinkCreateError` | Make a symbolic link at `path` that holds `target` as it is written: a relative target is read from the link's directory, and one that names nothing makes a link all the same. An entry at `path`, a broken link included, is `alreadyExists` and is left as it was. An empty target, or one with a NUL byte, is `invalidTarget`, and a file system that has no symbolic links is `unsupported`. On Windows each `/` of `target` is written `\`, since a link's text with a `/` leads nowhere there, and a link is a directory link or a file link by what the target, taken from the link's own directory, is as the link is made; where nothing is there, or it cannot be looked at, it is a file link, and with `directoryIfMissing` a directory link, which leads into the directory once that is made. Making a link there needs an elevated process or Developer Mode (Settings, System, For developers), and is `notPermitted` without either; on Linux and macOS a link in an immutable directory is `notPermitted`. |
+| `Link.createJunction(path FilePath, target FilePath)` | — | `LinkCreateError` | Make a junction at `path` to the directory `target`, on Windows, where it takes no privilege. A junction holds only a full path to a directory on a local drive: a relative path, a path of the network, an entry that is there and is no directory, and the root of a volume by its GUID (`\\?\Volume{…}\`), which would mount the volume, are `invalidTarget`. The directory need not be there, and a `.` or `..` in its path is resolved. An entry at `path` is `alreadyExists`. A volume that has no junctions (FAT32, exFAT) is `unsupported`, as Linux and macOS are. A failure leaves nothing at `path`. |
+| `Link.target(path FilePath)` | `String` | `LinkError` | The text that the link at `path` holds, one step of the way, as Go's `os.Readlink` reads it. A relative text is read from the link's own directory; `resolvedPhysically()` of the [path](#filepath) goes the whole way. On Windows an absolute text comes as a path that can be opened, without the `\??\` it is stored after (`C:\…`, `\\server\share\…`), and for a folder of a volume by its GUID `\\?\Volume{…}\…`. A link of Windows that holds no text the system reads, such as one that WSL makes, is `failed`. |
+| `Link.exists(path FilePath)` | `bool` | — | Whether `path` itself is a link, one whose target is gone or that leads back to itself among them. It is false where the path may not be looked at. |
+| `Link.delete(path FilePath)` | — | `LinkError` | Delete the link at `path`, of any kind; what it leads to stays. Anything else is `notALink` and stays. Linux and macOS have no call that deletes a link alone, so there a file that another program puts at `path` between the look at the entry and the delete is deleted; Windows judges and deletes the entry through one handle. |
+
+A path that ends in a separator names the directory it leads to, never the link before the separator: `Link.exists` of it is
+false, and `Link.target` and `Link.delete` are `notALink` where a directory is there, through a link or a junction too, and
+`notFound` where anything else or nothing is. Take the separator off to name the link.
+
+On `wasm32-wasi` every call of `Link` is refused with `E3104` ([Target support](/docs/stdlib/#target-support)).
+
+### LinkError
+
+What `Link.target` and `Link.delete` throw.
+
+```maxon
+enum LinkError implements Error
+	notFound
+	accessDenied
+	notALink
+	busy
+	failed
+end 'LinkError'
+```
+
+| `LinkError` case | Meaning |
+|------------------|---------|
+| `notFound` | Nothing is at `path`, or a directory on its way is missing or is a file |
+| `accessDenied` | The system refuses the process the entry |
+| `notALink` | What is at `path` is no link: a file, a directory, or on Windows a folder that a volume is mounted in |
+| `busy` | Another process holds the link in a way that excludes this operation |
+| `failed` | Any other failure |
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `LinkError.failure()` | `FileFailure` | The cause of the error as a [`FileFailure`](#filefailure): `failed` for `notALink`. |
+
+### LinkCreateError
+
+What `Link.create` and `Link.createJunction` throw.
+
+```maxon
+enum LinkCreateError implements Error
+	notFound
+	accessDenied
+	alreadyExists
+	unsupported
+	notPermitted
+	invalidTarget
+	failed
+end 'LinkCreateError'
+```
+
+| `LinkCreateError` case | Why no link was made |
+|------------------------|----------------------|
+| `notFound` | A directory on the way to `path` is missing, or is a file |
+| `accessDenied` | The process may not write in the directory or search the way to it |
+| `alreadyExists` | An entry is at `path`, a broken link among them |
+| `unsupported` | The file system has no links of the kind, or the system has no junctions |
+| `notPermitted` | The system refuses the process the operation |
+| `invalidTarget` | No link of the kind holds the target: for a symbolic link an empty text or one with a NUL byte |
+| `failed` | Any other refusal |
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `LinkCreateError.failure()` | `FileFailure` | The cause of the error as a [`FileFailure`](#filefailure): `failed` for `unsupported`, `notPermitted` and `invalidTarget`. |
+
+```maxon
+function main() returns ExitCode
+	let dir = try Directory.createTemporary("links-*") otherwise panic("no temporary directory")
+	let notes = dir.join("notes.txt")
+	let latest = dir.join("latest")
+	try File.writeText(notes, content: "hello") otherwise panic("cannot write {notes.path}")
+	try Link.create(latest, target: "notes.txt") otherwise (e) 'refused'
+		print("no link: {e.name}\n")
+		return 1
+	end 'refused'
+	let text = try File.readText(latest) otherwise ""
+	let target = try Link.target(latest) otherwise panic("just made")
+	print("{text} {target} {Link.exists(latest)} {Link.exists(notes)}\n")
+	try Link.delete(latest) otherwise panic("the link stays")
+	print("{Link.exists(latest)} {File.exists(notes)}\n")
+	_ = Directory.removeTree(dir)
+	return 0
+end 'main'
+```
+
 ## FilePath
 
 `FilePath` is a filesystem path. On Linux and macOS `/` is the one separator and `\` is a byte of a name, which
@@ -502,10 +572,10 @@ Every method takes a [FilePath](#filepath) of any length on Windows, as `File` d
 | `Directory.temporary()` | `FilePath` | `TemporaryDirectoryError` | The directory of temporary files, as Go's `os.TempDir` names it: on Windows what `GetTempPathW` gives, elsewhere `TMPDIR`, or `/tmp` where it is unset or empty. Throws `unnamed` where the system names none. |
 | `Directory.createAll(path FilePath)` | — | `DirectoryCreateError` | Create the directory and any missing parents, as Go's `os.MkdirAll` does. A directory that is there already is no error, and neither is one that another creator makes while this call runs. Throws `notADirectory(path)` where an entry that is not a directory is at `path` or at a parent it runs through, and `createFailed(path)` where the system refuses a directory. The root and a relative path of one name have no parent to make. |
 | `Directory.createTemporary(pattern String, parent FilePath = FilePath.empty())` | `FilePath` | `TemporaryDirectoryError` | Create a new directory in `parent` and answer its path, as Go's `os.MkdirTemp` does: the name is `pattern` with a part no other directory of `parent` has put at the last `*` of the pattern, or after it where there is none, a part of one width (its process id, clock reading and attempt zero-padded), so every name one pattern makes has one length, and the directory is made by one exclusive call, so two callers never get one. An empty `parent`, the default, is `Directory.temporary()`. Throws `badPattern` for a pattern with a path separator (`/`, and `\` on Windows), and `createFailed` where no directory can be made: a `parent` that is missing or is not a directory, a refusal of the system, or 10000 names all taken. |
-| `Directory.delete(path FilePath)` | — | `DirectoryDeleteError` | Remove an empty directory. A directory that still holds an entry throws `notEmpty`. One that another process holds, on Windows as its working directory, throws `busy`. A file or a link at `path` throws `deleteFailed` and stays, a dangling link, a link to a directory and a junction among them, which `File.delete` removes. So does, on Windows, a folder that a volume is mounted in, which no delete removes. `notFound` means nothing is at `path`. A path that ends in a separator names the directory it leads to: an empty directory is removed, a link or a junction to a directory is `deleteFailed` and stays with its target, and after a file, a link to one or a link whose target is gone nothing is there (`notFound`: take the separator off to reach the entry). |
+| `Directory.delete(path FilePath)` | — | `DirectoryDeleteError` | Remove an empty directory. A directory that still holds an entry throws `notEmpty`. One that another process holds, on Windows as its working directory, throws `busy`. A file at `path` throws `notADirectory`, and a link, a dangling link, a link to a directory and a junction among them, `isLink`: each stays, and `File.delete` and [`Link.delete`](#link) delete them. On Windows a folder that a volume is mounted in throws `deleteFailed`, and no delete removes it. `notFound` means nothing is at `path`. A path that ends in a separator names the directory it leads to: an empty directory is removed, a link or a junction to a directory is `deleteFailed` and stays with its target, and after a file, a link to one or a link whose target is gone nothing is there (`notFound`: take the separator off to reach the entry). |
 | `Directory.afterRunWait` | `WaitDeadline` | — | A `public static let`: `WaitDeadline.within(2000)`, the bound for removing what a program has just run or been. `Directory.removeTree(path, waitForBusy: Directory.afterRunWait)` asks an entry refused as `busy` again until it goes or 2 seconds have passed, and any other reason an entry stays ends the wait at once, as `waitForBusy` documents below. On Windows a process's image stays busy to a delete for a moment after the process has ended, with no signal of its release, so removing the executable of a child that has just exited needs it; a POSIX host unlinks a file that is held open, so there it seldom does. |
-| `Directory.removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove `path` and everything below it, and answer the entries that could not be removed; an empty answer means nothing is left, and a path that does not exist answers empty. A symbolic link or junction is removed as one entry, and what it points at stays as it was. On Windows a volume mounted in a folder below `path` stays as it is, its content too, and is answered. A path that ends in a separator names the directory it leads to: such a directory is removed, a link or a junction to one is answered and nothing is removed, and after a file, a link to one or a link whose target is gone nothing is at the path, so the answer is empty. A directory refused as `busy`, another process's working directory, is answered, and the entries under it are removed all the same. With `waitForBusy` `none`, the removal is one pass. With `within(timeoutMs)` (`WaitDeadline`, see [Subprocess](#subprocess)), an entry refused as `busy` — on Windows, a file a process holds open without sharing its deletion, or a directory that is a process's working directory — is asked again, at once and then after pauses that start at 1 ms and double up to 100 ms, and once the busy entries are gone the directories that stayed only for them are removed. Any other reason an entry stays ends the wait at once. The deadline covers the whole call, and the answer is what stays at return. A POSIX host unlinks a file that is held open, so there the wait seldom applies. |
-| `Directory.removeContents(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove everything inside the directory `path` and keep the directory, answering what could not be removed and waiting for busy entries as `removeTree` does. A link or a junction to a directory at `path`, with a separator at its end or without one, has the directory it leads to emptied. |
+| `Directory.removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove `path` and everything below it, and answer the entries that could not be removed; an empty answer means nothing is left, and a path that does not exist answers empty. A symbolic link or junction is removed as one entry, and what it points at stays as it was. On every system a volume mounted at `path` or below it stays as it is, its content too, and the directory it is mounted at is answered: `removeContents` of that directory empties it. A path that ends in a separator names the directory it leads to: such a directory is removed, a link or a junction to one is answered and nothing is removed, and after a file, a link to one or a link whose target is gone nothing is at the path, so the answer is empty. On Windows a directory refused as `busy`, another process's working directory, is answered, and the entries under it are removed all the same. With `waitForBusy` `none`, the removal is one pass. With `within(timeoutMs)` (`WaitDeadline`, see [Subprocess](#subprocess)), an entry refused as `busy` — on Windows, a file a process holds open without sharing its deletion, or a directory that is a process's working directory — is asked again, at once and then after pauses that start at 1 ms and double up to 100 ms, and once the busy entries are gone the directories that stayed only for them are removed. Any other reason an entry stays ends the wait at once. The deadline covers the whole call, and the answer is what stays at return. A POSIX host unlinks a file that is held open, so there the wait seldom applies. |
+| `Directory.removeContents(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove everything inside the directory `path` and keep the directory, answering what could not be removed, the directory of a volume mounted below `path` among it, and waiting for busy entries as `removeTree` does. A volume mounted at `path` itself is emptied. A link or a junction to a directory at `path`, with a separator at its end or without one, has the directory it leads to emptied. |
 | `Directory.currentPath()` | `FilePath` | `PathResolveError` | The working directory. `notFound` for one that has been removed, `accessDenied` for one the process may not look up, `failed` for any other refusal. |
 
 ```maxon
@@ -522,6 +592,8 @@ enum DirectoryDeleteError implements Error
 	notEmpty
 	deleteFailed
 	busy
+	isLink
+	notADirectory
 end 'DirectoryDeleteError'
 ```
 
@@ -529,8 +601,10 @@ end 'DirectoryDeleteError'
 |------------|------|-------------|
 | `DirectoryDeleteError` | `notFound` | Nothing exists at `path` |
 | `DirectoryDeleteError` | `notEmpty` | The directory still holds an entry |
-| `DirectoryDeleteError` | `deleteFailed` | `path` holds a file, a link (a dangling one included) or, on Windows, a mounted volume, or the removal fails for any other reason |
+| `DirectoryDeleteError` | `deleteFailed` | `path` ends in a separator and leads to a directory through a link, or holds, on Windows, a mounted volume, or the removal fails for any other reason |
 | `DirectoryDeleteError` | `busy` | Another process holds the directory: on Windows, its working directory or an open handle that does not share deletion; on Linux and macOS, `EBUSY`, as for a mount point |
+| `DirectoryDeleteError` | `isLink` | `path` holds a link of any kind, a dangling one included |
+| `DirectoryDeleteError` | `notADirectory` | `path` holds a file |
 | `DirectoryCreateError` | `notADirectory(path)` | An entry that is not a directory is at `path`, or at a parent that `createAll` had to make through |
 | `DirectoryCreateError` | `createFailed(path)` | The system refused to make the directory at `path`, and no other creator made it |
 | `TemporaryDirectoryError` | `unnamed` | The system names no directory of temporary files |
@@ -582,7 +656,7 @@ cache's reads and the placing of a build's output wait this way.
 | `paused(mutates self, pausing BusyPauser = sleepsFor)` | `bool` | Whether the wait had time for another pause; `pausing` has been called with it then, and the pause is cut to what is left of the bound. |
 | `renameWhileBusy(from FilePath, to FilePath, pausing BusyPauser = sleepsFor)` | — | `File.rename`, asked again while it is refused as `busy` for as long as a `BusyWait.momentary()` has time. Throws the `FileRenameError` of any other refusal at once, and that of a refusal still `busy` once the wait is over. |
 | `renameNewWhileBusy(from FilePath, to FilePath, pausing BusyPauser = sleepsFor)` | — | `File.renameNew`, asked again as `renameWhileBusy` asks. |
-| `deleteWhileBusy(path FilePath, pausing BusyPauser = sleepsFor)` | — | `File.delete`, asked again as `renameWhileBusy` asks. A file that a running program has mapped as its image is `busy` for as long as the program runs, so a caller whose file may be one asks once. |
+| `deleteWhileBusy(path FilePath, pausing BusyPauser = sleepsFor)` | — | `File.delete`, asked again as `renameWhileBusy` asks, which throws `FileDeleteError`: a link (`isLink`) or a directory (`isDirectory`) is refused at once. A file that a running program has mapped as its image is `busy` for as long as the program runs, so a caller whose file may be one asks once. |
 | `sleepsFor(pauseMs DurationMs)` | — | Sleeps for `pauseMs`, the default `BusyPauser` of every wait. |
 
 | Type | Definition |

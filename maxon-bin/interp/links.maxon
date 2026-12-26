@@ -1,0 +1,134 @@
+// The entries of the library's Link over the machine's files: the text of a link, whether one is there, its delete, and the
+// junction, which a Windows machine alone has. A path that ends in a separator names no link, on any machine.
+
+let linkTextRow = "rt.os.readLink"
+
+let linkExistsRow = "rt.os.linkExists"
+
+let linkDeleteRow = "rt.os.deleteLink"
+
+let junctionRow = "rt.os.createJunction"
+
+// The places of rt.os.createJunction's arguments: the junction's own path and its target.
+let junctionPathArg = 0 as Count
+
+let junctionTargetArg = 1 as Count
+
+function entryOsReadLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let path = try pathArg(vm, f: f, x: x, index: 0)
+	match consumes try spelledLook(vm, row: linkTextRow, text: path) 'look'
+		node(n) then try giveTextOfLink(vm, f: f, x: x, path: path, n: n)
+		refused(refusal) then try errorWord(vm, f: f, x: x, word: linkWord(Option.some(refusal)))
+	end 'look'
+end 'entryOsReadLink'
+
+function giveTextOfLink(mutates vm Vm, f ir.IrFunction, x ir.Instr, path String, n Count) throws Halt
+	let refused = noLinkRefusal(vm, path: path, n: n)
+	try errorWord(vm, f: f, x: x, word: linkWord(refused))
+	if not refused.isSome() then giveText(vm, x: x, text: vm.machine.files.linkTarget(n))
+end 'giveTextOfLink'
+
+// noLinkRefusal is the refusal of the node that a look at a path found, or none where the path names a link.
+function noLinkRefusal(vm Vm, path String, n Count) returns Option with Refusal
+	if endsWithSeparator(path) or not vm.machine.files.isLink(n) then return Option.some(Refusal.isNoLink)
+	return Option.none
+end 'noLinkRefusal'
+
+function entryOsLinkExists(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let path = try pathArg(vm, f: f, x: x, index: 0)
+	match consumes try spelledLook(vm, row: linkExistsRow, text: path) 'look'
+		node(n) then giveFlag(vm, x: x, b: not endsWithSeparator(path) and vm.machine.files.isLink(n))
+		refused(_) then giveFlag(vm, x: x, b: false)
+	end 'look'
+end 'entryOsLinkExists'
+
+function entryOsDeleteLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let path = try pathArg(vm, f: f, x: x, index: 0)
+	let refused = try deletedLink(vm, row: linkDeleteRow, text: path)
+	try errorWord(vm, f: f, x: x, word: linkWord(refused))
+end 'entryOsDeleteLink'
+
+// deletedLink deletes the link at a path, or gives the refusal: what is there and is no link is isNoLink.
+function deletedLink(mutates vm Vm, row String, text String) returns Option with Refusal throws Halt
+	var n = 0 as Count
+	match consumes try spelledLook(vm, row: row, text: text) 'look'
+		node(at) then n = at
+		refused(refusal) then return Option.some(refusal)
+	end 'look'
+	if not endsWithSeparator(text) and deleteOpenRefusal(vm, n: n).holds(Refusal.denied) then return Option.some(Refusal.denied)
+	let other = noLinkRefusal(vm, path: text, n: n)
+	if other.isSome() then return other
+	let refused = try changeRefusal(vm, row: row, n: n, fileOnly: false)
+	if refused.isSome() then return refused
+	return deletedNode(vm, n: n)
+end 'deletedLink'
+
+function entryOsCreateJunction(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	if not vm.machine.files.windowsMachine() 'none'
+		try failWith(vm, f: f, x: x, errorCase: ast.errorHeldUnsupported)
+		return
+	end 'none'
+	let path = try pathArg(vm, f: f, x: x, index: junctionPathArg)
+	let target = try pathArg(vm, f: f, x: x, index: junctionTargetArg)
+	let held = try heldByJunction(vm, target: target)
+	if not held.isSome() 'unheld'
+		try refusedHeld(vm, f: f, x: x, refusal: Refusal.wrongKind)
+		return
+	end 'unheld'
+	match consumes try linkName(vm, row: junctionRow, path: path) 'into'
+		at(directory, name) then try linkPut(vm, f: f, x: x, directory: directory, name: name, kind: NodeKind.junction, text: held.unwrap(), leads: LinkLead.directory)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'into'
+end 'entryOsCreateJunction'
+
+// heldByJunction is the text that a junction of the machine holds for a target, a full path of its drive with `.` and `..` folded
+// as the runtime has them (junctionName, runtime/windows_held.maxon), or none for a target that no junction holds, an entry that
+// is there and is no directory among them.
+function heldByJunction(mutates vm Vm, target String) returns Option with String throws Halt
+	match consumes junctionTarget(target) 'target'
+		refused then return Option.none
+		unmodelled then throw unmodelled(vm, why: HaltReason.outsideMachine, row: junctionRow, reached: Option.some("a junction of a Windows machine to {target}"))
+		drive(path) then return try drivePathHeld(vm, path: path)
+	end 'target'
+end 'heldByJunction'
+
+function drivePathHeld(mutates vm Vm, path String) returns Option with String throws Halt
+	let rootEnd = table.successor(drivePrefixBytes)
+	let names = namesOf(path, from: rootEnd, folded: true)
+	let text = "{path.sliceBytes(0, endPos: rootEnd)}{names.joined(windowsSeparator)}"
+	match consumes try reached(vm, row: junctionRow, text: text) 'look'
+		node(n) then return Option.some(text) if vm.machine.files.isDirectory(n) else Option.none
+		refused(_) then return Option.some(text)
+	end 'look'
+end 'drivePathHeld'
+
+// A JunctionTarget is what the text of a target says to a junction, before anything is looked up: a full path of a drive, a
+// target that no junction holds, or one that a junction holds and the machine does not model, a path behind a prefix.
+union JunctionTarget
+	drive(path String)
+	refused
+	unmodelled
+end 'JunctionTarget'
+
+// The start of a volume's name by GUID behind a prefix, and the bytes of the volume's root by it, the separator last.
+let volumeNameStart = "volume\{"
+
+let volumeRootBytes = 45 as Count
+
+// junctionTarget holds the rules of the runtime's junctionName and heldByJunction that a target's text alone decides. A volume's
+// root by GUID is refused, since it would mount the volume.
+function junctionTarget(target String) returns JunctionTarget
+	if target.contains("\0") then return JunctionTarget.refused
+	let stored = target.replace("/", with: "\\")
+	if not isPrefixed(stored) then return JunctionTarget.drive(stored) if isDrivePath(stored) else JunctionTarget.refused
+	let named = stored.sliceBytes(devicePrefixBytes, endPos: stored.byteLength()).clone()
+	if isDrivePath(named) then return JunctionTarget.unmodelled
+	if not named.toLower().startsWith(volumeNameStart) or named.byteLength() <= volumeRootBytes then return JunctionTarget.refused
+	let folder = named.sliceBytes(volumeRootBytes, endPos: named.byteLength()).clone()
+	return JunctionTarget.refused if folder.replace("\\", with: "") == "" else JunctionTarget.unmodelled
+end 'junctionTarget'
+
+// isDrivePath is whether a text whose separators are `\` is a full path of a drive.
+function isDrivePath(path String) returns bool
+	return startsWithDriveName(path) and path.sliceBytes(drivePrefixBytes, endPos: path.byteLength()).startsWith("\\")
+end 'isDrivePath'

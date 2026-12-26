@@ -80,7 +80,75 @@ function reportFlag(mutates net Net, entry ir.Rt, path String)
 	net.b.writeAnswer(flag)
 end 'reportFlag'
 
-test 'the rows of a look follow a link, and linkMode and readLink answer for the link itself'
+// linkDeleted deletes the link at a path and reports the error word.
+function linkDeleted(mutates net Net, path String)
+	let at = net.b.text(path)
+	_ = net.entry(ir.Rt.rtOsDeleteLink, args: ir.regs1(at), kind: ir.IrKind.kindScalar)
+	net.reportError()
+end 'linkDeleted'
+
+// The error words of LinkError's cases that the machine's links are refused with.
+let notALinkWord = ast.errorLinkNotALink + 1
+
+let linkNotFoundWord = ast.errorLinkNotFound + 1
+
+// expectOverLinks holds what main prints over the links that runOverLinks makes.
+function expectOverLinks(p ast.Project, main ir.IrFunction, names ast.StringList, targets ast.StringList, wanted String)
+	let out = runOverLinks(p, main: main, names: names, targets: targets)
+	if out != wanted then panic("{out}, not {wanted}")
+end 'expectOverLinks'
+
+test 'the rows of a link are of the link itself, and of none where a separator ends the path'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	var net = Net.over(Fn.main(p))
+	for path in ["link", "dangling", "loop", "d", "link/", "d/", "dangling/", "file", "missing", "/", "/tmp"] 'asked'
+		reportFlag(net, entry: ir.Rt.rtOsLinkExists, path: path)
+	end 'asked'
+	for path in ["link/", "d/", "dangling/", "file", "missing", "/", "/tmp", "link", "dangling", "loop", "d", "link"] 'deleted'
+		linkDeleted(net, path: path)
+	end 'deleted'
+	reportFlag(net, entry: ir.Rt.rtOsExists, path: "file")
+	let refusals = "{linkNotFoundWord} {notALinkWord} {linkNotFoundWord} {notALinkWord} {linkNotFoundWord} {notALinkWord} {notALinkWord}"
+	expectOverLinks(p, main: net.b.idle(), names: ["link", "dangling", "loop", "d"], targets: ["file", "gone", "loop", "."], wanted: "1 1 1 1 0 0 0 0 0 0 0 {refusals} 0 0 0 0 {linkNotFoundWord} 1 ")
+end 'the rows of a link are of the link itself, and of none where a separator ends the path'
+
+function junctionMade(mutates net Net, path String, target String)
+	let at = net.b.text(path)
+	let leads = net.b.text(target)
+	_ = net.entry(ir.Rt.rtOsCreateJunction, args: ir.regs2(at, b: leads), kind: ir.IrKind.kindScalar)
+	net.reportError()
+end 'junctionMade'
+
+test 'a POSIX machine has no junctions'
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	var net = Net.over(Fn.main(p))
+	junctionMade(net, path: "junction", target: "C:\\work")
+	expectOutput("posix", out: runMain(p, main: net.b.idle()), wanted: "{ast.errorHeldUnsupported + 1} ")
+end 'a POSIX machine has no junctions'
+
+test 'a junction of a Windows machine is a link that holds a full path'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var p = ir.irProject(target: ast.Target.windowsX64())
+	var net = Net.over(Fn.main(p))
+	junctionMade(net, path: "junction", target: "C:/work/./gone/..")
+	reportGiven(net, entry: ir.Rt.rtOsReadLink, argument: "junction", given: true)
+	let junction = net.b.text("junction")
+	reportMode(net, path: junction)
+	reportFlag(net, entry: ir.Rt.rtOsLinkExists, path: "junction")
+	junctionMade(net, path: "junction", target: "C:\\work")
+	junctionMade(net, path: "other", target: "work")
+	junctionMade(net, path: "other", target: "\\\\?\\Volume\{00000000-0000-0000-0000-000000000000\}\\")
+	junctionMade(net, path: "other\\", target: "C:\\work")
+	linkDeleted(net, path: "junction")
+	reportFlag(net, entry: ir.Rt.rtOsLinkExists, path: "junction")
+	let junctionWord = 8 * 4096 + 0x10000
+	let taken = ast.errorHeldAlreadyExists + 1
+	let otherKind = ast.errorHeldOtherKind + 1
+	expectOutput("windows", out: runMain(p, main: net.b.idle()), wanted: "0 0 C:\\work {junctionWord}/0 1 {taken} {otherKind} {otherKind} {ast.errorHeldNotFound + 1} 0 0 ")
+end 'a junction of a Windows machine is a link that holds a full path'
+
+test 'the rows of a look follow a link, and linkMode and Link.target answer for the link itself'
 	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
 	var p = ir.irProject(target: ast.Target.linuxX64())
 	var net = Net.over(Fn.main(p))
@@ -98,13 +166,9 @@ test 'the rows of a look follow a link, and linkMode and readLink answer for the
 	for refused in ["file", "d/", "missing", "link/"] 'refused'
 		reportGiven(net, entry: ir.Rt.rtOsReadLink, argument: refused, given: false)
 	end 'refused'
-	let out = runOverLinks(p, main: net.b.idle(), names: ["link", "dangling", "d"], targets: ["file", "gone", "."])
 	// A kind is its word from the twelfth bit: 0 a file, 1 a directory, 2 a link, whose Linux mode is every access bit.
 	let fileWord = 0x1A4
 	let linkWord = 2 * 4096 + 0x1FF
 	let directoryWord = 4096 + 0x1ED
-	let notALink = ast.errorLinkNotALink + 1
-	let notFound = ast.errorLinkNotFound + 1
-	let wanted = "{fileWord}/0 {linkWord}/0 {directoryWord}/0 0 one 1 0 1 0 file 0 gone {notALink} {notALink} {notFound} {notFound} "
-	if out != wanted then panic("{out}, not {wanted}")
-end 'the rows of a look follow a link, and linkMode and readLink answer for the link itself'
+	expectOverLinks(p, main: net.b.idle(), names: ["link", "dangling", "d"], targets: ["file", "gone", "."], wanted: "{fileWord}/0 {linkWord}/0 {directoryWord}/0 0 one 1 0 1 0 file 0 gone {notALinkWord} {notALinkWord} {linkNotFoundWord} {linkNotFoundWord} ")
+end 'the rows of a look follow a link, and linkMode and Link.target answer for the link itself'

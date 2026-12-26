@@ -1,0 +1,30 @@
+// failureOf is why deleteFileOrLink deleted nothing at a path, or none where it deleted what was there.
+function failureOf(path FilePath) returns Option with FileFailure
+	try deleteFileOrLink(path) otherwise (e) 'kept'
+		return Option.some(e.failure())
+	end 'kept'
+	return Option.none
+end 'failureOf'
+
+test 'a file and a link are deleted, the link and not what it leads to, and a directory stays'
+	let base = try Directory.createTemporary("table-removal-*") otherwise panic("no temporary directory")
+	let file = base.join("file")
+	let directory = base.join("directory")
+	let inner = directory.join("inner")
+	madeDirectory(directory)
+	for path in [file.clone(), inner.clone()] 'files'
+		try File.writeText(path, content: "kept") otherwise panic("{path.path} cannot be written")
+	end 'files'
+	for target in [directory.clone(), base.join("gone")] 'targets'
+		let link = base.join("link")
+		madeDirectory(target)
+		plantedLink(link, target: target)
+		if target.filename() == "gone" then try Directory.delete(target) otherwise panic("{target.path} cannot be deleted")
+		if failureOf(link).isSome() then panic("the link to {target.path} was not deleted")
+		if not failureOf(link).holds(FileFailure.notFound) then panic("the link to {target.path} is still there")
+	end 'targets'
+	if not File.exists(inner) then panic("the delete of a link reached what it leads to")
+	if failureOf(file).isSome() or File.exists(file) then panic("the file was not deleted")
+	if not failureOf(directory).isSome() or not File.exists(inner) then panic("a directory was deleted")
+	_ = Directory.removeTree(base)
+end 'a file and a link are deleted, the link and not what it leads to, and a directory stays'

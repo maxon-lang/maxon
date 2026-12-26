@@ -1,6 +1,6 @@
 /// File reading, writing, and manipulation operations.
 /// @category System
-/// Error for reading, deleting and inspecting a file
+/// Error for reading and inspecting a file
 extension FileAccessError
 	public function failure() returns FileFailure
 		return match self 'cause'
@@ -11,6 +11,21 @@ extension FileAccessError
 		end 'cause'
 	end 'failure'
 end 'FileAccessError'
+
+/// Error for deleting a file: `isLink` is a link at the path, which `Link.delete` deletes, and `isDirectory` a directory, which
+/// `Directory.delete` deletes once it is empty.
+extension FileDeleteError
+	public function failure() returns FileFailure
+		return match self 'cause'
+			notFound gives FileFailure.notFound
+			accessDenied gives FileFailure.accessDenied
+			busy gives FileFailure.busy
+			isLink or
+			isDirectory or
+			failed gives FileFailure.failed
+		end 'cause'
+	end 'failure'
+end 'FileDeleteError'
 
 /// Error for file write operations
 extension FileWriteError
@@ -127,54 +142,6 @@ export function fileModeOfWord(word Count) returns FileMode
 	return FileMode.make(kind, permissions: FilePermissions.bits(bits))
 end 'fileModeOfWord'
 
-/// Why `File.createLink` made no link: `unsupported` is a file system that has no symbolic links, `notPermitted` a refusal of
-/// the operation itself (on Windows, a process that is neither elevated nor in Developer Mode; on Linux and macOS, an immutable
-/// directory), and `invalidTarget` a text that no link holds, an empty one or one with a NUL byte.
-public enum FileCreateLinkError implements Error
-	notFound
-	accessDenied
-	alreadyExists
-	unsupported
-	notPermitted
-	invalidTarget
-	failed
-
-	public function failure() returns FileFailure
-		return match self 'cause'
-			notFound gives FileFailure.notFound
-			accessDenied gives FileFailure.accessDenied
-			alreadyExists gives FileFailure.alreadyExists
-			unsupported or
-			notPermitted or
-			invalidTarget or
-			failed gives FileFailure.failed
-		end 'cause'
-	end 'failure'
-end 'FileCreateLinkError'
-
-function createLinkErrorOf(cause __HeldDirectoryError) returns FileCreateLinkError
-	return match cause 'cause'
-		notFound gives FileCreateLinkError.notFound
-		accessDenied gives FileCreateLinkError.accessDenied
-		alreadyExists gives FileCreateLinkError.alreadyExists
-		unsupported gives FileCreateLinkError.unsupported
-		notPermitted gives FileCreateLinkError.notPermitted
-		notEmpty or
-		busy or
-		otherKind or
-		invalidName or
-		failed gives FileCreateLinkError.failed
-	end 'cause'
-end 'createLinkErrorOf'
-
-// isLinkTarget is whether a symbolic link holds the text, which every call that makes one asks before the system is asked.
-export function isLinkTarget(target String) returns bool
-	return not target.isEmpty() and not target.contains("\0")
-end 'isLinkTarget'
-
-// The directory of a call of atCreateLink that takes a path of the working directory, which the call does not read.
-let UnreadDirectory = 0 as Count
-
 let FileReadFailedReason = "reading the file failed"
 
 // What one read is given room for, so that a count a caller passes, however large, is never allocated whole.
@@ -260,6 +227,12 @@ function openForWriting(path __ManagedMemory with Byte, mode FilePermission) ret
 	end 'perm'
 end 'openForWriting'
 
+// deleteFileOrLink is File.delete for the library's own calls that clear away what is at a path: a link there is deleted as a
+// file is, in one step and never what it leads to, so isLink is never its answer.
+export function deleteFileOrLink(path filepath.FilePath) throws FileDeleteError
+	try __Builtins.fileDelete(path.path, true)
+end 'deleteFileOrLink'
+
 /// Static file operations.
 extension File
 	/// The whole file as text, read to its end: bytes appended while it is read are included.
@@ -323,13 +296,14 @@ extension File
 		try __Builtins.fileRenameNew(from.path, to.path)
 	end 'renameNew'
 
-	/// Delete a file, or a link of any kind, one to a directory, a junction and one whose target is gone among them: the
-	/// link goes and what it names stays. A directory is `accessDenied`, and so is, on Windows, a folder that a volume is
-	/// mounted in. A path that ends in a separator names the directory it leads to, never the file or the link before the
-	/// separator, and nothing is deleted: a directory there, through a link too, is `accessDenied`, and anything else is
-	/// `notFound`, so take the separator off to remove the entry.
-	public static function delete(path filepath.FilePath) throws FileAccessError
-		try __Builtins.fileDelete(path.path)
+	/// Delete a file. A link of any kind, broken or not, is `isLink` and stays with what it leads to: `Link.delete` deletes it.
+	/// A directory is `isDirectory`, and so is, on Windows, a folder that a volume is mounted in. A path that ends in a
+	/// separator names the directory it leads to, never the file or the link before the separator, and nothing is deleted: a
+	/// directory there, through a link too, is `isDirectory`, and anything else is `notFound`, so take the separator off to name
+	/// the entry. Linux and macOS have no call that deletes a file and no link, so a link that another program puts at `path` as
+	/// the call looks at it is deleted, and never what it leads to.
+	public static function delete(path filepath.FilePath) throws FileDeleteError
+		try __Builtins.fileDelete(path.path, false)
 	end 'delete'
 
 	/// Whether a file or a directory is at `path`, what a link names where `path` is one, as Go's `os.Stat` reads it: a link
@@ -342,23 +316,6 @@ extension File
 	public static function info(path filepath.FilePath) returns FileInfo throws FileAccessError
 		return try __Builtins.fileInfo(path.path)
 	end 'info'
-
-	/// Make a symbolic link at `path` that holds `target` as given: a relative one is read from the directory of the link,
-	/// and one that names nothing makes a link all the same. An entry at `path`, a dangling link included, is
-	/// `alreadyExists`. On Windows each `/` of `target` is written `\`, and the link is a directory link where the target
-	/// names a directory as the link is made, and a file link otherwise.
-	public static function createLink(path filepath.FilePath, target String) throws FileCreateLinkError
-		if not isLinkTarget(target) then throw FileCreateLinkError.invalidTarget
-		try __Builtins.atCreateLink(UnreadDirectory, path.path, target, true) otherwise (e) 'refused'
-			throw createLinkErrorOf(e)
-		end 'refused'
-	end 'createLink'
-
-	/// The text a symbolic link holds, and on Windows a junction, an absolute one as a path that can be opened. A path that is no
-	/// link is `notALink`, on Windows a folder that a volume is mounted in among them.
-	public static function readLink(path filepath.FilePath) returns String throws FileLinkError
-		return try __Builtins.fileReadLink(path.path)
-	end 'readLink'
 
 	/// Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`.
 	public static function setTimes(path filepath.FilePath, accessedTime Timestamp, modifiedTime Timestamp) throws FileAccessError
@@ -389,7 +346,7 @@ extension File
 		let writer = try FileWriter.openNew(path)
 		try writer.writeAllText(content) otherwise (e) 'unwritten'
 			try File.delete(path) otherwise (cleanup) 'kept'
-				if cleanup == FileAccessError.notFound then throw e
+				if cleanup == FileDeleteError.notFound then throw e
 				throw FileWriteError.partialFileLeft
 			end 'kept'
 			throw e

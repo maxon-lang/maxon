@@ -106,7 +106,7 @@
 
 	function linkPutInstead(path filepath.FilePath, target String)
 		moveAway(path)
-		try File.createLink(path, target: target) otherwise panic("cannot link {path.path}")
+		try file.Link.create(path, target: target) otherwise panic("cannot link {path.path}")
 	end 'linkPutInstead'
 
 	function directoryPutInstead(path filepath.FilePath)
@@ -222,7 +222,7 @@
 		test 'a file added by the path of a link is the file that the link names'
 			let root = planted()
 			let out = root.join("out.tar")
-			try File.createLink(root.join("to-z"), target: "tree/z") otherwise panic("cannot link to-z")
+			try file.Link.create(root.join("to-z"), target: "tree/z") otherwise panic("cannot link to-z")
 			var writer = written(out)
 			writer.addFile(root.join("to-z"), at: archiveentry.ArchivePath from "z")
 			try testing.Expect.equal(faultOf(writer, path: out), expected: "finished")
@@ -274,6 +274,32 @@
 		try testing.Expect.isTrue(File.exists(root.join("moved")))
 		removePlace(root)
 	end 'abandon leaves what another program put at the path'
+
+	// A junction's full path means nothing where an archive is unpacked. Windows alone makes one.
+	test 'an archive of a tree refuses a junction by name'
+		let root = temporary()
+		let tree = root.join("tree")
+		makeAll(tree)
+		makeAll(root.join("elsewhere"))
+		var answer = "made"
+		try file.Link.createJunction(tree.join("j"), target: root.join("elsewhere")) otherwise (e) 'refused'
+			answer = e.name.clone()
+		end 'refused'
+		let out = root.join("out.tar")
+		var writer = written(out)
+		writer.addTree(tree, at: archiveentry.ArchivePath from "tree")
+		let outcome = outcomeOf(writer, path: out)
+		#if os(Windows)
+			try testing.Expect.equal(answer, expected: "made")
+			let physical = try tree.resolvedPhysically() otherwise panic("cannot resolve the tree")
+			try testing.Expect.equal(outcome, expected: "not supported: adding {physical.join("j").path:q}, which is a junction: an archive holds no junction, whose full path would mean nothing where it is unpacked, left false")
+			try file.Link.delete(tree.join("j")) otherwise panic("cannot delete the junction")
+		#else
+			try testing.Expect.equal(answer, expected: "unsupported")
+			try testing.Expect.equal(outcome, expected: "finished")
+		#endif
+		removePlace(root)
+	end 'an archive of a tree refuses a junction by name'
 
 	test 'a finish that fails leaves what another program put at the path'
 		let root = temporary()

@@ -68,6 +68,16 @@ function wrongTiers(home ast.Home, checks TierChecks) returns ast.StringList
 	return wrong
 end 'wrongTiers'
 
+// expectTiers fails unless each check holds, once the links that a test made and then the rest of its scratch directory are removed.
+function expectTiers(home ast.Home, checks TierChecks, base FilePath, links FilePathArray = FilePathArray.create(0))
+	let wrong = wrongTiers(home, checks: checks)
+	for link in links 'links'
+		table.removedLink(link)
+	end 'links'
+	_ = Directory.removeTree(base)
+	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+end 'expectTiers'
+
 // corpusHeld are the directories of the corpus and the spec tests of home, where it has them.
 function corpusHeld(home ast.Home) returns ast.StringList
 	var held = ast.StringList.create(0)
@@ -252,9 +262,7 @@ test 'a support file is a source below the support directory of the home corpus,
 	checks.push(TierCheck.make(sourceMade(checkout, relative: "tests/support/library/s.maxon"), expected: "a support file (library)", what: "the home's own for the library's tests"))
 	checks.push(TierCheck.make(sourceMade(checkout, relative: "tests/run/support/s.maxon"), expected: "ordinary", what: "a directory called support elsewhere in the corpus"))
 	checks.push(TierCheck.make(sourceMade(base, relative: "scratch/tests/support/s.maxon"), expected: "ordinary", what: "a scratch directory's"))
-	let wrong = wrongTiers(home, checks: checks)
-	_ = Directory.removeTree(base)
-	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+	expectTiers(home, checks: checks, base: base)
 end 'a support file is a source below the support directory of the home corpus, in the tier of the directory of it that it lies below'
 
 // A test of the home is decided by the file's physical place: a link to a test of the home is that test wherever the link lies.
@@ -269,11 +277,7 @@ test 'a file link that resolves into the tests of the home is a test of them'
 	var checks = TierChecks.create(0)
 	checks.push(TierCheck.make(toRuntime.clone(), expected: "a test of the runtime", what: "a file link to a test of the runtime"))
 	checks.push(TierCheck.make(toLibrary.clone(), expected: "a test of the library", what: "a file link to a test of the library"))
-	let wrong = wrongTiers(home, checks: checks)
-	try File.delete(toRuntime) otherwise panic("the link {toRuntime.path} cannot be removed")
-	try File.delete(toLibrary) otherwise panic("the link {toLibrary.path} cannot be removed")
-	_ = Directory.removeTree(base)
-	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+	expectTiers(home, checks: checks, base: base, links: [toRuntime, toLibrary])
 end 'a file link that resolves into the tests of the home is a test of them'
 
 // A link inside the tests of the home that leads out of them names a place that is no test of the home: its spelling decides nothing.
@@ -296,13 +300,7 @@ test 'a link inside the tests of the home that resolves out of them is ordinary'
 	checks.push(TierCheck.make(runtimeFile.clone(), expected: "ordinary", what: "a file link out of the runtime's tests"))
 	checks.push(TierCheck.make(libraryFile.clone(), expected: "ordinary", what: "a file link out of the library's tests"))
 	checks.push(TierCheck.make(belowDir(checkout, relative: "tests/runtime/r.maxon"), expected: "a test of the runtime", what: "a test beside the links"))
-	let wrong = wrongTiers(home, checks: checks)
-	table.removedLink(runtimeOut)
-	table.removedLink(libraryOut)
-	try File.delete(runtimeFile) otherwise panic("the link {runtimeFile.path} cannot be removed")
-	try File.delete(libraryFile) otherwise panic("the link {libraryFile.path} cannot be removed")
-	_ = Directory.removeTree(base)
-	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+	expectTiers(home, checks: checks, base: base, links: [runtimeOut, libraryOut, runtimeFile, libraryFile])
 end 'a link inside the tests of the home that resolves out of them is ordinary'
 
 let uncHostPrefix = "\\\\localhost\\"
@@ -327,7 +325,5 @@ test 'a network alias of a test of the home is ordinary'
 	checks.push(TierCheck.make(uncAliasOf(belowDir(checkout, relative: "tests/runtime/r.maxon")), expected: "ordinary", what: "a network alias of a test of the runtime"))
 	checks.push(TierCheck.make(uncAliasOf(belowDir(checkout, relative: "tests/library/l.maxon")), expected: "ordinary", what: "a network alias of a test of the library"))
 	checks.push(TierCheck.make(belowDir(checkout, relative: "tests/runtime/r.maxon"), expected: "a test of the runtime", what: "the drive path"))
-	let wrong = wrongTiers(home, checks: checks)
-	_ = Directory.removeTree(base)
-	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+	expectTiers(home, checks: checks, base: base)
 end 'a network alias of a test of the home is ordinary'

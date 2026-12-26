@@ -860,35 +860,52 @@ release's version as its heading when the release is cut.
   Fix: none needed. A program that relied on the refusal checks the attribute itself before it writes.
 - On Windows `File.createText` and `FileWriter.openNew` at a symbolic link whose target is gone throw `alreadyExists`, as they
   do on Linux and macOS, where 0.7.0 made the file that the link names.
-  Fix: delete the link first, or create the file at the path that it names (`File.readLink`).
+  Fix: delete the link first, or create the file at the path that it names (`Link.target`).
+- `File.readLink` and `FileLinkError` are gone: `Link.target(path)` gives the text of a link and throws `LinkError`, which has the
+  case `busy` besides. A path that ends in a separator names no link on any system: `Link.target` of `link/` throws `notALink`
+  where the link leads to a directory, and `notFound` where it does not.
+  Fix: write `Link.target` for `File.readLink` (`E3004`) and `LinkError` for `FileLinkError` (`E3011`), add a `busy` arm to each
+  `match` on it (`E2026`), and take the separator off a path to read the link itself.
 - `FileKind` has the case `junction`, and on Windows `File.linkMode` of a junction is `FileKind.junction`, not
   `irregular`.
   Fix: add a `junction` arm to each `match` on a `FileKind` (`E2026`), and test for `junction` where the program took
   `irregular` for a junction.
-- On Windows a volume mounted in a folder is no link and no delete removes it: `File.readLink` of the folder throws
-  `notALink`, where 0.7.0 gave the volume's name (`\??\Volume{…}\`), and `Directory.delete` of it throws `deleteFailed`, where
+- On Windows a volume mounted in a folder is no link and no delete removes it: `Link.target` of the folder throws
+  `notALink`, where `File.readLink` of 0.7.0 gave the volume's name (`\??\Volume{…}\`), and `Directory.delete` of it throws `deleteFailed`, where
   0.7.0 removed the folder. `Directory.removeTree` of a tree that holds one leaves it and answers it, where 0.7.0 removed
   the folder too.
   Fix: take the volume off its folder first (`mountvol <folder> /D`), and then delete the folder. Where `File.readLink` told
   whether a volume is mounted, compare `File.linkMode(path).kind` with `FileKind.irregular`, which such a folder is.
-- On Windows `File.readLink` of a link or a junction to a folder of a volume by its GUID gives a path that can be opened,
-  `\\?\Volume{…}\…`, where 0.7.0 gave `\??\Volume{…}\…`, which Windows' calls do not take. A link that holds no text the system
+- On Linux and macOS `Directory.removeTree` and `Directory.removeContents` leave a volume mounted inside the tree with all it holds
+  and answer the directory it is mounted at. 0.7.0 answered that directory too, but **deleted every file of the volume**.
+  `Directory.removeTree` of a directory that a volume is mounted at answers it and deletes nothing, where 0.7.0 emptied the volume,
+  and a call that waits for busy entries does not wait for one.
+  Fix: to empty a volume call `Directory.removeContents` with the directory it is mounted at; to remove that directory unmount the
+  volume first.
+- On Windows `Link.target` of a link or a junction to a folder of a volume by its GUID gives a path that can be opened,
+  `\\?\Volume{…}\…`, where `File.readLink` of 0.7.0 gave `\??\Volume{…}\…`, which Windows' calls do not take. A link that holds no text the system
   reads, such as one that WSL makes, throws `failed`, where 0.7.0 threw `notALink`.
   Fix: use the text as it is, and remove code that wrote `\\?\` for its `\??\`. Match `failed` where such a link is met.
-- On Windows `File.delete` removes a link to a directory, a symbolic link or a junction, as it removes every link on Linux and
-  macOS, where 0.7.0 threw `accessDenied`, and `Directory.delete` of one throws `deleteFailed` and leaves it, where 0.7.0 removed
-  it.
-  Fix: remove a link with `File.delete`, and keep `Directory.delete` for a directory.
+- `File.delete` deletes only files and `Directory.delete` only empty directories, on every system: a link of any kind, a junction
+  and one whose target is gone among them, throws `isLink` from both and stays, and `Link.delete` deletes it. 0.7.0's
+  `File.delete` removed a link, but on Windows threw `accessDenied` for a link to a directory and a junction, which its
+  `Directory.delete` removed there; for any other link `Directory.delete` threw `deleteFailed`.
+  `File.delete` and `deleteWhileBusy` throw `FileDeleteError` (`notFound`, `accessDenied`, `busy`, `isLink`, `isDirectory`,
+  `failed`), where 0.7.0 threw `FileAccessError`, and a directory there is `isDirectory`, not `accessDenied`. A file given to
+  `Directory.delete` is `notADirectory`, not `deleteFailed`. `DirectoryDeleteError` has the cases `isLink` and `notADirectory`.
+  Fix: delete a link with `Link.delete(path)`, whose error is a `LinkError`. Where a program may meet either, call `File.delete`
+  and, on `isLink`, `Link.delete`. Write `FileDeleteError` for the `FileAccessError` of a delete (`E3005`), and add the new cases
+  to each `match` on the error of a delete (`E2026`).
 - `File.delete` and `Directory.delete` of a path that ends in a separator (`a/`, on Windows also `a\`) answer for the directory
   it leads to, never for the file or the link before the separator, on every system. `File.delete` deletes nothing: a directory
-  there, through a link or a junction too, is `accessDenied`, and anything else is `notFound`. `Directory.delete` removes an
+  there, through a link or a junction too, is `isDirectory`, and anything else is `notFound`. `Directory.delete` removes an
   empty directory, throws `deleteFailed` for a link to a directory and removes neither, and throws `notFound` after a file, a
   link to one or a link whose target is gone. So `Directory.removeTree` of a link to a directory so spelled answers it and
   removes nothing. On Windows 0.7.0 threw `failed` from `File.delete` and `deleteFailed` from `Directory.delete` for `file\`,
   and for `link\` or `junction\` to a directory threw `accessDenied` from `File.delete` and removed the link with
   `Directory.delete`. On Linux 0.7.0 `File.delete` of `link/` threw `notFound`, and `removeTree` of it answered that nothing was
   left.
-  Fix: take the separator off to delete the entry itself, and match `accessDenied` where `File.delete` is given a directory.
+  Fix: take the separator off to name the entry itself, and match `isDirectory` where `File.delete` is given a directory.
 - On Linux and macOS `File.renameNew` of a directory below itself (`d` to `d/new`) throws `failed`, as `File.rename` does, where
   0.7.0 threw `accessDenied` (`notFound` on Linux for `d/new/`), and so does one of a directory on a file system that has no
   exclusive rename.
@@ -1059,10 +1076,14 @@ release's version as its heading when the release is cut.
 
 ### Added
 
-- `File.createLink(path, target: text)` makes a symbolic link that holds `text` as written. A name that is taken is
-  `alreadyExists` in its `FileCreateLinkError`, and a file system without links `unsupported`. On Windows each `/` of the
-  target is written `\`, the link is a directory link where the target names a directory as it is made, and making one
-  needs an elevated process or Developer Mode (`notPermitted`). On `wasm32-wasi` a call of it is `E3104`.
+- `Link` handles links in the file system. `Link.create(path, target: text)` makes a symbolic link that holds `text` as
+  written, and `Link.createJunction(path, target: directory)` a junction on Windows, which takes no privilege (`unsupported` on
+  Linux and macOS). `Link.target(path)` gives the text a link holds, `Link.exists(path)` whether the path itself is a link,
+  broken or not, and `Link.delete(path)` deletes the link and never what it leads to. A name that is taken is `alreadyExists`
+  in their `LinkCreateError`, a file system without links `unsupported`, and a target that no link holds `invalidTarget`. On
+  Windows each `/` of a symbolic link's target is written `\`; the link is a directory link where the target names a directory
+  as it is made, or where `directoryIfMissing: true` is given and nothing is there, and making one needs an elevated process or
+  Developer Mode (`notPermitted`). On `wasm32-wasi` a call of any of them is `E3104`.
 - `TarReader with Source` reads a tar archive from any `ByteSource`, a `.tar.gz` file through a `GzipReader`, and
   `TarWriter with Sink` writes one to any `ByteSink`. Their entries are `ArchiveEntry` values whose names are
   `ArchivePath`s, and their faults `ArchiveError`.

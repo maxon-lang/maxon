@@ -491,9 +491,13 @@ function movedTo(mutates vm Vm, source String, dest String, replace bool = true)
 	return try moved(vm, row: testRow, source: source, dest: dest, replace: replace) otherwise panic("a move of {source} halted")
 end 'movedTo'
 
-function fileDeleted(mutates vm Vm, path String) returns Option with Refusal
-	return try deletedFile(vm, row: testRow, text: path) otherwise panic("a delete of {path} halted")
+function fileDeleted(mutates vm Vm, path String, takesLink bool = false) returns Option with Refusal
+	return try deletedFile(vm, row: testRow, text: path, takesLink: takesLink) otherwise panic("a delete of {path} halted")
 end 'fileDeleted'
+
+function linkIsDeleted(mutates vm Vm, path String) returns Option with Refusal
+	return try deletedLink(vm, row: testRow, text: path) otherwise panic("a delete of the link {path} halted")
+end 'linkIsDeleted'
 
 function directoryDeleted(mutates vm Vm, path String) returns Option with Refusal
 	return try deletedDirectory(vm, row: testRow, text: path) otherwise panic("a directory delete of {path} halted")
@@ -632,7 +636,8 @@ test 'a delete, a rename and a directory delete act on the link itself'
 	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
 	var vm = linkTreeVm()
 	linked(vm, directory: ".", name: "link", target: "file")
-	expectDone(fileDeleted(vm, path: "link"), what: "a delete of a link")
+	expectRefused(fileDeleted(vm, path: "link"), wanted: Refusal.isLink, what: "a file delete of a link")
+	expectDone(fileDeleted(vm, path: "link", takesLink: true), what: "a delete of a link")
 	expectReach(lookedAt(vm, path: "link"), wanted: Refusal.noEntry, what: "a deleted link")
 	expectText(vm, path: "file", wanted: "one")
 	linked(vm, directory: ".", name: "link", target: "file")
@@ -651,9 +656,10 @@ test 'a delete, a rename and a directory delete act on the link itself'
 	linked(vm, directory: ".", name: "taken", target: "gone")
 	expectRefused(movedTo(vm, source: "file", dest: "taken", replace: false), wanted: Refusal.exists, what: "an exclusive rename onto a dangling link")
 	linked(vm, directory: ".", name: "d", target: "dir/sub")
-	expectRefused(directoryDeleted(vm, path: "d"), wanted: Refusal.wrongKind, what: "a directory delete of a link to an empty directory")
+	expectRefused(directoryDeleted(vm, path: "d"), wanted: Refusal.isLink, what: "a directory delete of a link to an empty directory")
 	expectRefused(movedTo(vm, source: "dir", dest: "d"), wanted: Refusal.notDirectory, what: "a directory renamed onto a link to one")
-	expectDone(fileDeleted(vm, path: "d"), what: "a delete of a link to a directory")
+	expectRefused(fileDeleted(vm, path: "d"), wanted: Refusal.isLink, what: "a file delete of a link to a directory")
+	expectDone(fileDeleted(vm, path: "d", takesLink: true), what: "a delete of a link to a directory")
 	_ = nodeOf(vm, path: "dir/sub")
 end 'a delete, a rename and a directory delete act on the link itself'
 
@@ -721,7 +727,11 @@ test 'a separator after a name asks for a directory, as each Linux call answers 
 	expectRefused(fileDeleted(vm, path: "loop/"), wanted: Refusal.tooManyLinks, what: "a delete of loop/")
 	expectSameNode(vm, path: "d", wanted: "dir")
 	expectText(vm, path: "dir/inner", wanted: "two")
-	for path in ["file", "link", "empty", "empty/", "empty//", "d/", "d//", "dangling", "loop"] 'kinds'
+	expectRefused(directoryDeleted(vm, path: "file"), wanted: Refusal.isFile, what: "a directory delete of a file")
+	for path in ["link", "empty", "d", "dangling", "loop"] 'links'
+		expectRefused(directoryDeleted(vm, path: path), wanted: Refusal.isLink, what: "a directory delete of {path}")
+	end 'links'
+	for path in ["empty/", "empty//", "d/", "d//"] 'kinds'
 		expectRefused(directoryDeleted(vm, path: path), wanted: Refusal.wrongKind, what: "a directory delete of {path}")
 	end 'kinds'
 	for path in ["file/", "file//", "link/", "dangling/", "dangling//", "loop/"] 'missing'
@@ -810,6 +820,62 @@ test 'a move onto a node below the source or above it is refused as Linux refuse
 	expectRefused(movedTo(vm, source: "dir", dest: "dir/inner", replace: false), wanted: Refusal.exists, what: "an exclusive rename of dir onto dir/inner")
 	expectText(vm, path: "dir/inner", wanted: "two")
 end 'a move onto a node below the source or above it is refused as Linux refuses it'
+
+// The root is closed to the program, as to a user's process.
+test 'a directory delete of a file or a link in a directory that takes no write is refused as each system refuses it'
+	for (system, ofFile, ofLink) in [(ast.TargetSystem.linux, Refusal.denied, Refusal.denied), (ast.TargetSystem.macos, Refusal.isFile, Refusal.isLink)] 'systems'
+		if not hostHoldsPathRules(system) then return
+		var vm = posixVm(system)
+		let at = calendarReading(vm)
+		_ = vm.machine.files.make(vm.machine.files.root, name: "closed-file", kind: NodeKind.file, executable: false, at: at)
+		_ = vm.machine.files.madeLink(vm.machine.files.root, name: "closed-link", target: "work", at: at)
+		expectRefused(directoryDeleted(vm, path: "/closed-file"), wanted: ofFile, what: "a directory delete of a file in the root")
+		expectRefused(directoryDeleted(vm, path: "/closed-link"), wanted: ofLink, what: "a directory delete of a link in the root")
+		expectRefused(directoryDeleted(vm, path: "/work"), wanted: Refusal.denied, what: "a directory delete of a directory in the root")
+		expectRefused(fileDeleted(vm, path: "/closed-link"), wanted: Refusal.isLink, what: "a file delete of a link in the root")
+		expectRefused(fileDeleted(vm, path: "/work"), wanted: Refusal.isDirectory, what: "a file delete of a directory in the root")
+		expectRefused(fileDeleted(vm, path: "/closed-file"), wanted: Refusal.denied, what: "a file delete of a file in the root")
+	end 'systems'
+end 'a directory delete of a file or a link in a directory that takes no write is refused as each system refuses it'
+
+// Windows opens the entry for deletion before anything judges it, and refuses that, by the access check first: a directory there
+// that a process works in is denied, not busy.
+test 'a Windows machine refuses every delete of an entry that the program may not delete before it says what the entry is'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var vm = posixVm(ast.TargetSystem.windows)
+	let at = calendarReading(vm)
+	_ = vm.machine.files.make(vm.machine.files.root, name: "closed-file", kind: NodeKind.file, executable: false, at: at)
+	_ = vm.machine.files.madeLink(vm.machine.files.root, name: "closed-junction", target: "C:\\work", at: at, kind: NodeKind.junction)
+	for path in ["C:\\closed-file", "C:\\closed-junction", "C:\\maxon"] 'entries'
+		expectEveryDeleteDenied(vm, path: path)
+	end 'entries'
+	let held = nodeOf(vm, path: "C:\\maxon")
+	vm.machine.processStarted(held)
+	expectEveryDeleteDenied(vm, path: "C:\\maxon")
+end 'a Windows machine refuses every delete of an entry that the program may not delete before it says what the entry is'
+
+function expectEveryDeleteDenied(mutates vm Vm, path String)
+	expectRefused(directoryDeleted(vm, path: path), wanted: Refusal.denied, what: "a directory delete of {path}")
+	expectRefused(fileDeleted(vm, path: path), wanted: Refusal.denied, what: "a file delete of {path}")
+	expectRefused(linkIsDeleted(vm, path: path), wanted: Refusal.denied, what: "a link delete of {path}")
+end 'expectEveryDeleteDenied'
+
+// The working and the temporary directory are the program's own, which their access lists let it delete although the root that
+// holds them takes no write.
+test 'a Windows machine judges the kind of the program\'s own directory in the root, and busy before notEmpty'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var vm = posixVm(ast.TargetSystem.windows)
+	written(vm, path: "file", content: "one")
+	written(vm, path: "C:\\Temp\\file", content: "one")
+	for (path, removal) in [("C:\\work", Refusal.busy), (".", Refusal.busy), ("C:\\Temp", Refusal.notEmpty)] 'own'
+		expectRefused(fileDeleted(vm, path: path), wanted: Refusal.isDirectory, what: "a file delete of {path}")
+		expectRefused(linkIsDeleted(vm, path: path), wanted: Refusal.isNoLink, what: "a link delete of {path}")
+		expectRefused(directoryDeleted(vm, path: path), wanted: removal, what: "a directory delete of {path}")
+	end 'own'
+	expectRefused(movedTo(vm, source: "C:\\work", dest: "C:\\Temp\\work"), wanted: Refusal.busy, what: "a move of the working directory")
+	expectDone(fileDeleted(vm, path: "C:\\Temp\\file"), what: "a delete in the temporary directory")
+	expectDone(directoryDeleted(vm, path: "C:\\Temp"), what: "a delete of the empty temporary directory")
+end 'a Windows machine judges the kind of the program\'s own directory in the root, and busy before notEmpty'
 
 // longPath is a path of so many bytes that names the file `file` of the working directory.
 function longPath(bytes Count) returns String
@@ -911,7 +977,21 @@ test 'a link s target of the longest path s length is refused'
 	expectOutput("links", out: runMain(p, main: net.b.idle()), wanted: "0 {ast.errorHeldInvalidName + 1} ")
 end 'a link s target of the longest path s length is refused'
 
-// The stored form is the runtime's own, which a program reads back with readLink.
+// The runtime's rules for a target (junctionName and heldByJunction): it holds a full path of a drive, and refuses the root of a
+// volume by GUID, which would mount the volume. What it holds behind a prefix the machine does not model.
+test 'a Windows machine s junction holds a full path of a drive and refuses the targets that no junction holds'
+	let volume = "\\\\?\\Volume\{0123abcd-0000-0000-0000-00000000000f\}"
+	for (target, said) in [("C:/a/b", "C:\\a\\b"), ("c:\\", "c:\\"), ("C:a", "refused"), ("C:", "refused"), ("a", "refused"), ("\\a", "refused"), ("", "refused"), ("C:\\a\0b", "refused"), ("//s/sh/d", "refused"), ("\\\\?\\UNC\\s\\sh", "refused"), ("\\\\.\\pipe\\a", "refused"), (volume.clone(), "refused"), ("{volume}\\", "refused"), ("{volume}\\\\", "refused"), ("{volume}\\a", "unmodelled"), ("\\\\?\\C:\\a", "unmodelled"), ("\\\\.\\C:\\a", "unmodelled")] 'targets'
+		let answer = match consumes junctionTarget(target) 'target'
+			drive(path) gives path
+			refused gives "refused"
+			unmodelled gives "unmodelled"
+		end 'target'
+		if answer != said then panic("{target} is {answer}, not {said}")
+	end 'targets'
+end 'a Windows machine s junction holds a full path of a drive and refuses the targets that no junction holds'
+
+// The stored form is the runtime's own, which a program reads back with Link.target.
 test 'a Windows machine s link holds its target with a backslash for each slash'
 	for (target, stored) in [("a/b", "a\\b"), ("..\\b", "..\\b"), ("/a", "\\a"), ("C:/a", "C:\\a"), ("//s/sh", "\\\\s\\sh")] 'targets'
 		let written = windowsStoredTarget(target)
@@ -922,3 +1002,156 @@ test 'a Windows machine s link holds its target with a backslash for each slash'
 		if windowsStoredTarget(target).isSome() then panic("{target} is modelled")
 	end 'unmodelled'
 end 'a Windows machine s link holds its target with a backslash for each slash'
+
+// windowsLinked makes a link of a Windows machine's working directory, as a call that makes one leaves it.
+function windowsLinked(mutates vm Vm, name String, target String, leads LinkLead, kind NodeKind = NodeKind.symbolicLink)
+	let at = calendarReading(vm)
+	_ = vm.machine.files.madeLink(vm.working, name: name, target: target, at: at, kind: kind, leads: leads)
+end 'windowsLinked'
+
+function junctionTo(mutates vm Vm, name String, target String)
+	windowsLinked(vm, name: name, target: target, leads: LinkLead.directory, kind: NodeKind.junction)
+end 'junctionTo'
+
+// expectHaltsPastJunction expects a look at a path of a Windows machine to halt whose one link is the junction `self` to a target.
+function expectHaltsPastJunction(target String, path String, fragment String)
+	var vm = linkTreeVm(ast.TargetSystem.windows)
+	junctionTo(vm, name: "self", target: target)
+	expectLookHalts(vm, path: path, fragment: fragment)
+end 'expectHaltsPastJunction'
+
+test 'a Windows machine follows a junction and an absolute link'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var vm = linkTreeVm(ast.TargetSystem.windows)
+	junctionTo(vm, name: "junction", target: "C:\\work\\dir")
+	windowsLinked(vm, name: "sub-link", target: "c:\\WORK\\dir\\sub", leads: LinkLead.directory)
+	windowsLinked(vm, name: "file-link", target: "C:\\work\\junction\\inner", leads: LinkLead.file)
+	expectText(vm, path: "junction\\inner", wanted: "two")
+	expectText(vm, path: "file-link", wanted: "two")
+	expectSameNode(vm, path: "junction", wanted: "dir")
+	expectSameNode(vm, path: "junction\\sub", wanted: "sub-link")
+	// Windows folds `..` from the path's text before it meets the junction.
+	expectSameNode(vm, path: "junction\\..\\file", wanted: "file")
+	expectWrittenThrough(vm, path: "junction\\made", held: "dir\\made")
+	if listingOf(vm, path: "junction").count() != 3 then panic("a listing through a junction is not its directory's")
+	junctionTo(vm, name: "early", target: "C:\\work\\after")
+	windowsLinked(vm, name: "dangling", target: "C:\\work\\new", leads: LinkLead.file)
+	for path in ["early", "early\\name", "dangling"] 'missing'
+		expectReach(lookedAt(vm, path: path), wanted: Refusal.noEntry, what: "a look at {path}")
+	end 'missing'
+	madeAt(vm, path: "after")
+	expectSameNode(vm, path: "early", wanted: "after")
+	expectWrittenThrough(vm, path: "dangling", held: "new")
+end 'a Windows machine follows a junction and an absolute link'
+
+// A link is a cycle only where the walk meets it again before it leaves the link's own text.
+test 'a Windows machine refuses a cycle of links and no path that passes one link again'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var vm = linkTreeVm(ast.TargetSystem.windows)
+	junctionTo(vm, name: "self", target: "C:\\work")
+	expectSameNode(vm, path: throughSelf(31), wanted: "file")
+	windowsLinked(vm, name: "loop", target: "C:\\work\\loop", leads: LinkLead.file)
+	junctionTo(vm, name: "there", target: "C:\\work\\back")
+	junctionTo(vm, name: "back", target: "C:\\work\\self\\there")
+	junctionTo(vm, name: "deeper", target: "C:\\work\\deeper\\name")
+	for i in 0 upto 40 'ring'
+		junctionTo(vm, name: "r{i}", target: "C:\\work\\r{(i + 1) mod 40}")
+	end 'ring'
+	for path in ["loop", "loop\\name", "there", "back\\name", "deeper", "r0"] 'cycles'
+		expectReach(lookedAt(vm, path: path), wanted: Refusal.tooManyLinks, what: "a look at {path}")
+	end 'cycles'
+	expectRefused(fileDeleted(vm, path: "loop"), wanted: Refusal.isLink, what: "a file delete of a cycle's link")
+	expectDone(linkIsDeleted(vm, path: "loop"), what: "a delete of a cycle's link")
+	expectReach(lookedAt(vm, path: "loop"), wanted: Refusal.noEntry, what: "a look at the deleted link")
+end 'a Windows machine refuses a cycle of links and no path that passes one link again'
+
+test 'a Windows machine halts past thirty-one links that hold no cycle'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var vm = linkTreeVm(ast.TargetSystem.windows)
+	var target = "C:\\work\\file"
+	for i in 1 to 32 'links'
+		windowsLinked(vm, name: "c{i}", target: target, leads: LinkLead.file)
+		target = "C:\\work\\c{i}"
+	end 'links'
+	expectSameNode(vm, path: "c31", wanted: "file")
+	expectLookHalts(vm, path: "c32", fragment: "32 links of a Windows machine along C:\\work\\c32")
+	expectDone(fileDeleted(vm, path: "file"), what: "a delete of what the links lead to")
+	expectHaltsPastJunction("C:\\work", path: "self\\{throughSelf(31)}\\none", fragment: "32 links of a Windows machine along")
+end 'a Windows machine halts past thirty-one links that hold no cycle'
+
+// Each link's text passes twice through the link before it, so that the walk would pass 2^40 links.
+test 'a Windows machine halts at once where links double the links that a walk passes'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var vm = linkTreeVm(ast.TargetSystem.windows)
+	junctionTo(vm, name: "d0", target: "C:\\work")
+	for i in 1 to 40 'doubled'
+		junctionTo(vm, name: "d{i}", target: "C:\\work\\d{i - 1}\\d{i - 1}")
+	end 'doubled'
+	expectSameNode(vm, path: "d3\\file", wanted: "file")
+	junctionTo(vm, name: "late", target: "C:\\work\\d40\\late")
+	for path in ["d40\\file", "late"] 'long'
+		expectLookHalts(vm, path: path, fragment: "1024 links of a Windows machine along C:\\work\\{path}")
+		withdrawHalt(vm)
+	end 'long'
+end 'a Windows machine halts at once where links double the links that a walk passes'
+
+test 'a Windows machine halts at a link whose text it does not follow, and at no call on the link itself'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	for target in ["dir", "..\\work\\dir", "\\work\\dir", "C:\\work\\.\\dir", "C:\\work\\dir\\sub\\..", "C:\\work\\\\dir", "C:\\work\\dir\\", "D:\\work\\dir", "\\\\s\\share\\dir"] 'targets'
+		var vm = linkTreeVm(ast.TargetSystem.windows)
+		windowsLinked(vm, name: "link", target: target, leads: LinkLead.directory)
+		_ = try reached(vm, row: testRow, text: "link", last: LastLink.kept) otherwise panic("a look at the link to {target} itself halted")
+		expectDone(movedTo(vm, source: "link", dest: "moved"), what: "a rename of the link to {target}")
+		expectLookHalts(vm, path: "moved\\inner", fragment: "a link of a Windows machine at C:\\work\\moved\\inner to {target}")
+	end 'targets'
+end 'a Windows machine halts at a link whose text it does not follow, and at no call on the link itself'
+
+test 'a Windows machine follows a link to the kind that it was made for alone'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var vm = linkTreeVm(ast.TargetSystem.windows)
+	windowsLinked(vm, name: "relative", target: "dir", leads: LinkLead.unheld)
+	for (target, directoryIfMissing, wanted) in [("C:\\work\\dir", false, LinkLead.directory), ("C:\\work\\file", true, LinkLead.file), ("C:\\work\\none", false, LinkLead.file), ("C:\\work\\none", true, LinkLead.directory), ("dir", true, LinkLead.unheld), ("C:\\Windows\\none", true, LinkLead.unheld), ("C:\\work\\relative", true, LinkLead.unheld)] 'made'
+		let leads = leadAtMaking(vm, row: testRow, target: target, directoryIfMissing: directoryIfMissing)
+		if leads != wanted then panic("a link to {target} is made for {leads.name}, not {wanted.name}")
+		if vm.halted.isSome() or vm.fatal != fatalNone then panic("the look at {target} ended the run")
+	end 'made'
+	windowsLinked(vm, name: "to-file", target: "C:\\work\\later", leads: LinkLead.file)
+	junctionTo(vm, name: "to-directory", target: "C:\\work\\later")
+	expectWriteHalts(vm, path: "to-directory", fragment: "a file at C:\\work\\to-directory")
+	madeAt(vm, path: "later")
+	expectSameNode(vm, path: "to-directory", wanted: "later")
+	expectLookHalts(vm, path: "to-file\\name", fragment: "a directory at C:\\work\\to-file\\name")
+	expectHaltsPastJunction("C:\\work\\file", path: "self", fragment: "a file at C:\\work\\self")
+end 'a Windows machine follows a link to the kind that it was made for alone'
+
+function expectWriteHalts(mutates vm Vm, path String, fragment String)
+	_ = try writeFile(vm, row: testRow, text: path, content: ByteArray.create(0), executable: false) otherwise 'halted'
+		expectHaltedOutside(vm, fragment: fragment)
+		withdrawHalt(vm)
+		return
+	end 'halted'
+	panic("a write of {path} did not halt")
+end 'expectWriteHalts'
+
+// GetCurrentDirectoryW gives the path that the start spelled.
+test 'a Windows machine halts at a start in a directory that a link leads to'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var vm = linkTreeVm(ast.TargetSystem.windows)
+	junctionTo(vm, name: "junction", target: "C:\\work\\dir")
+	_ = try entered(vm, row: testRow, text: "dir") otherwise panic("a start in a directory halted")
+	_ = try entered(vm, row: testRow, text: "junction") otherwise 'halted'
+		expectHaltedOutside(vm, fragment: "a working directory of a Windows machine through a link, C:\\work\\junction")
+		return
+	end 'halted'
+	panic("a start in a junction's directory did not halt")
+end 'a Windows machine halts at a start in a directory that a link leads to'
+
+test 'a Windows machine follows a full path of its drive alone'
+	let files = MachineFiles.starting(ast.TargetSystem.windows)
+	for target in ["C:\\", "C:\\work", "C:\\work\\...\\a b"] 'followed'
+		if not files.followsText(target) then panic("{target} is not followed")
+	end 'followed'
+	for target in ["", "C:", "C:work", "work", "..", "\\work", "D:\\work", "C:\\.", "C:\\work\\..", "C:\\work\\.\\a", "C:\\work\\", "C:\\work\\\\a", "\\\\s\\share\\a", "\\\\?\\C:\\work"] 'halted'
+		if files.followsText(target) then panic("{target} is followed")
+	end 'halted'
+end 'a Windows machine follows a full path of its drive alone'

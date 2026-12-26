@@ -778,9 +778,12 @@ entry	OsWriteTextMode	rt.os.writeTextMode	Os	call	change	-	other	-	-	-	wasi	(pat
 entry	OsWriteBinaryModeSpan	rt.os.writeBinaryModeSpan	Os	call	change	-	other	-	-	-	wasi	(path String, content span, executable, error): the bytes of the span written as osWriteBinaryMode writes
 entry	OsRename	rt.os.rename	Os	call	change	-	other	-	-	-	wasi	(from String, to String, through, error): replaces what is at to, requesting write-through on Windows when through is set
 entry	OsRenameNew	rt.os.renameNew	Os	call	change	-	other	-	-	-	wasi	(from String, to String, error): fails alreadyExists where something is at to, by the system's own check
-entry	OsDelete	rt.os.delete	Os	call	change	-	other	-	-	-	wasi	(path String, error)
+entry	OsDelete	rt.os.delete	Os	call	change	-	other	-	-	-	wasi	(path String, takesLink bool, error): deletes the file at the path, and where takesLink the link; anything else stays
 entry	OsFileMode	rt.os.fileMode	Os	call	change	-	other	-	-	-	wasi	(path String, followLinks bool, error) -> word: bits 0 to 11 the permission bits, bits 12 to 15 the kind (0 regular, 1 directory, 2 symbolic link, 3 named pipe, 4 socket, 5 device, 6 character device, 7 irregular, 8 junction) and bit 16 whether the system has no permission bits, which leaves bits 0 to 11 0
-entry	OsReadLink	rt.os.readLink	Os	call	change	-	other	fresh	-	-	wasi	(path String, error) -> String: the text a symbolic link or a junction holds, which the error's notALink case is where the path is no link, a mounted volume among them
+entry	OsReadLink	rt.os.readLink	Os	call	change	-	other	fresh	-	-	wasi	(path String, error) -> String: the text a symbolic link or a junction holds, which the error's notALink case is where the path is no link, a mounted volume among them; a path that ends in a separator names no link
+entry	OsLinkExists	rt.os.linkExists	Os	call	change	-	other	-	-	-	wasi	(path String) -> bool: whether the path itself is a link of any kind, a broken one among them, which one that ends in a separator is not
+entry	OsDeleteLink	rt.os.deleteLink	Os	call	change	-	other	-	-	-	wasi	(path String, error): deletes the link at the path and never what it leads to; anything else is notALink and stays
+entry	OsCreateJunction	rt.os.createJunction	Os	call	change	-	other	-	-	-	wasi	(path String, target String, error): makes a junction to a directory on Windows, with a __HeldDirectoryError's case: a target that no junction holds, one that is not a full path to a directory on a local drive or that is the root of a volume by GUID, is otherKind; unsupported on Linux and macOS
 entry	OsFileStat	rt.os.fileStat	Os	call	change	-	other	-	-	-	wasi	(path String, size, created, createdNanos, accessed, accessedNanos, modifiedNanos, attributes, error) -> modified: each time as the Unix seconds of the word, a signed count, and the nanoseconds past them, which are as fine as the file system gives (Windows' multiples of 100); the attributes as a word whose bit 0 is whether the path is a directory, bit 1 whether it is read-only and bit 2 whether the system does not report when the file was made, which leaves `created` and `createdNanos` 0
 entry	OsSetTimes	rt.os.setTimes	Os	call	change	-	other	-	-	-	wasi	(path String, accessed, accessedNanos, modified, modifiedNanos, error): sets the times a file was last read and written, each the Unix seconds of a signed word and the nanoseconds past them, to the file system's own resolution, of what a symbolic link names, and fails failed for a time past what the file system holds
 entry	OsIsDirectory	rt.os.isDirectory	Os	call	change	-	other	-	-	-	wasi	(path String) -> bool
@@ -796,7 +799,7 @@ entry	AtOpenDirectory	rt.at.openDirectory	Os	call	change	-	other	-	-	-	wasi	(dir
 entry	AtOpenFile	rt.at.openFile	Os	call	change	-	other	-	-	-	wasi	(directory, name String, error) -> handle: the regular file of that name open to read, a __ManagedFile's box; anything else, a link among them, is otherKind, and a FIFO is never waited for
 entry	AtCreateFile	rt.at.createFile	Os	call	change	-	other	-	-	-	wasi	(directory, name String, executable, error) -> handle: a file that must not be there (alreadyExists), made and opened to write in one step with the normal or the executable mode (Windows has no executable mode), a __ManagedFile's box
 entry	AtCreateDirectory	rt.at.createDirectory	Os	call	change	-	other	-	-	-	wasi	(directory, name String, ownerOnly, error): makes the directory of that name, of mode 0700 where ownerOnly and 0777 otherwise, both narrowed by the umask (on Windows of the access rules that its parent gives, whatever ownerOnly says)
-entry	AtCreateLink	rt.at.createLink	Os	call	change	-	other	-	-	-	wasi	(directory, path String, target String, inWorkingDirectory, error): makes a symbolic link that holds target as given at path, of the working directory where inWorkingDirectory is set and of the directory otherwise; an entry that is there is alreadyExists, and a file system that has no links unsupported; on Windows each `/` of target is written as `\`, the link is a directory link where the target names a directory as it is made, and a process that may make no link gets notPermitted
+entry	AtCreateLink	rt.at.createLink	Os	call	change	-	other	-	-	-	wasi	(directory, path String, target String, inWorkingDirectory, directoryIfMissing, error): makes a symbolic link that holds target as given at path, of the working directory where inWorkingDirectory is set and of the directory otherwise; an entry that is there is alreadyExists, and a file system that has no links unsupported; on Windows each `/` of target is written as `\`, the link is a directory link where the target names a directory as it is made, or where directoryIfMissing is set and nothing is found there, and a process that may make no link gets notPermitted
 entry	AtMode	rt.at.mode	Os	call	change	-	other	-	-	-	wasi	(directory, name String, error) -> word: OsFileMode's word of the entry of that name itself, a link's own where it is one
 entry	AtDeleteFile	rt.at.deleteFile	Os	call	change	-	other	-	-	-	wasi	(directory, name String, error): removes the entry of that name, a file or a link of any kind; a directory is otherKind
 entry	AtDeleteDirectory	rt.at.deleteDirectory	Os	call	change	-	other	-	-	-	wasi	(directory, name String, error): removes the empty directory of that name; a file or a link is otherKind and one that holds an entry notEmpty
@@ -1524,9 +1527,12 @@ function	OsWriteTextMode	osWriteTextMode(path String, content String, executable
 function	OsWriteBinaryModeSpan	osWriteBinaryModeSpan(path String, content Count, at Count, count Count, executable Bool, errorAddress Count)
 function	OsRename	osRename(source String, destination String, through Count, errorAddress Count)
 function	OsRenameNew	osRenameNew(source String, destination String, errorAddress Count)
-function	OsDelete	osDelete(path String, errorAddress Count)
+function	OsDelete	osDelete(path String, takesLink Bool, errorAddress Count)
 function	OsFileMode	osFileMode(path String, followLinks Bool, errorAddress Count) Count
 function	OsReadLink	osReadLink(path String, errorAddress Count) String
+function	OsLinkExists	osLinkExists(path String) Bool
+function	OsDeleteLink	osDeleteLink(path String, errorAddress Count)
+function	OsCreateJunction	osCreateJunction(path String, target String, errorAddress Count)
 function	OsFileStat	osFileStat(path String, size Count, created Count, createdNanos Count, accessed Count, accessedNanos Count, modifiedNanos Count, attributes Count, errorAddress Count) Count
 function	OsSetTimes	osSetTimes(path String, accessed Count, accessedNanos Count, modified Count, modifiedNanos Count, errorAddress Count)
 function	OsIsDirectory	osIsDirectory(path String) Bool
@@ -1539,7 +1545,7 @@ function	AtOpenDirectory	atOpenDirectory(directory Count, name String, errorAddr
 function	AtOpenFile	atOpenFile(directory Count, name String, errorAddress Count) Count
 function	AtCreateFile	atCreateFile(directory Count, name String, executable Bool, errorAddress Count) Count
 function	AtCreateDirectory	atCreateDirectory(directory Count, name String, ownerOnly Bool, errorAddress Count)
-function	AtCreateLink	atCreateLink(directory Count, path String, target String, inWorkingDirectory Bool, errorAddress Count)
+function	AtCreateLink	atCreateLink(directory Count, path String, target String, inWorkingDirectory Bool, directoryIfMissing Bool, errorAddress Count)
 function	AtMode	atMode(directory Count, name String, errorAddress Count) Count
 function	AtDeleteFile	atDeleteFile(directory Count, name String, errorAddress Count)
 function	AtDeleteDirectory	atDeleteDirectory(directory Count, name String, errorAddress Count)

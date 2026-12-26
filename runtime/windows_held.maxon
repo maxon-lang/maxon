@@ -1,4 +1,4 @@
-// The held directory (rt.at) and File.createLink on Windows, Go's os.Root there (os/root_windows.go over
+// The held directory (rt.at), Link.create and Link.createJunction on Windows, Go's os.Root there (os/root_windows.go over
 // internal/syscall/windows' at_windows.go and symlink_windows.go). Each call opens the one name relative to the directory's
 // handle with FILE_OPEN_REPARSE_POINT, so that no link there is followed, looks at what that handle is, and does nothing
 // through a handle of the wrong kind. OBJ_DONT_REPARSE is not asked for: it refuses the open of a link that is to be read,
@@ -80,6 +80,11 @@
 
 	// FSCTL_SET_REPARSE_POINT (Go's reparse_windows.go).
 	let fsctlSetReparsePoint = 0x000900A4 as Count
+
+	// DRIVE_REMOTE, GetDriveTypeW's answer for a letter that stands for a share, and the room of a drive's root, zero-terminated.
+	let driveRemote = 4 as Count
+
+	let driveRootBytes = 8 as Count
 
 	// SE_CREATE_SYMBOLIC_LINK_PRIVILEGE (wdm.h).
 	let createSymbolicLinkPrivilege = 35 as Count
@@ -311,7 +316,7 @@
 		return identity
 	end 'atIdentity'
 
-	// atReadLink reads the text through the handle of the entry itself, as osReadLink reads a path's.
+	// atReadLink reads the text through the handle of the entry itself, as linkTextAtPath reads a path's.
 	function atReadLink(directory Count, name String, errorAddress Count) returns String
 		let record = __Raw.frameBuffer(statRecordBytes)
 		var handle as Count
@@ -393,9 +398,8 @@
 	end 'openedForDelete'
 
 	// unreadRecord fills the stat record of an entry whose handle reads no attributes, as far as entryOfRecord reads it, and gives
-	// the Win32 error or 0. The handle still tells a directory from what is none, and gives the reparse data. An entry of a
-	// file system that has none is no link. Any other error of either is the record's: no entry whose class is not known is
-	// deleted.
+	// the Win32 error or 0. The handle still tells a directory from what is none, and gives the reparse data. Any error
+	// of either but that there is none is the record's: no entry whose class is not known is deleted.
 	function unreadRecord(handle Count, record Count) returns Count
 		let information = __Raw.frameBuffer(standardInformationBytes)
 		let win32 = standardInformation(handle, information: information)
@@ -403,7 +407,7 @@
 		fillWords(record, bytes: statRecordBytes, word: 0)
 		if __Raw.loadByte(information, offset: standardDirectoryOffset) != 0 then __Raw.storeWord(record, offset: statRecordAttributesOffset, value: fileAttributeDirectory)
 		let unread = reparseTold(handle, record: record)
-		return 0 if unread == win32NotAReparsePoint or lacksReparsePointsByWin32(unread) else unread
+		return 0 if unread == win32NotAReparsePoint else unread
 	end 'unreadRecord'
 
 	// setInformation is NtSetInformationFile of a handle, in the blocking bracket.
@@ -536,33 +540,131 @@
 		endWithStatus(errorAddress, status: status, errorCase: heldStatusFailureOf(status))
 	end 'atRequireReplaceable'
 
-	// atCreateLink is File.createLink's too, whose path is made the NT path of the file it names and opened with no root.
-	function atCreateLink(directory Count, path String, target String, inWorkingDirectory bool, errorAddress Count)
-		if not inWorkingDirectory 'held'
-			let name = wideOf(path)
-			linkMade(directory, name: name, units: wideLength(name), target: target, errorAddress: errorAddress)
-			freeUncounted(name)
-			return
-		end 'held'
-		// A name that a separator follows is no name for a new link, as POSIX's symlinkat answers, where Windows would make a
-		// directory link of it.
-		let length = __Raw.stringLength(path)
-		if length != 0 and isPathSeparator(__Raw.loadByte(__Raw.stringBytes(path), offset: __Raw.wrappingSub(length, right: 1)) as Count) 'separated'
-			failWith(errorAddress, errorCase: heldAlreadyExists if osEntryExists(path) else heldNotFound)
-			return
-		end 'separated'
-		let wide = widePathOf(path)
+	// atCreateLink is Link.create's too, whose path is made the NT path of the file it names and opened with no root.
+	function atCreateLink(directory Count, path String, target String, inWorkingDirectory bool, directoryIfMissing bool, errorAddress Count)
 		var name as Count
 		var units as Count
-		let resolved = ntPathOf(wide, name: name, units: units)
-		freeUncounted(wide)
-		if not resolved 'unresolved'
-			failWith(errorAddress, errorCase: heldNotFound)
-			return
-		end 'unresolved'
-		linkMade(0, name: name, units: units, target: target, errorAddress: errorAddress)
+		if inWorkingDirectory 'whole'
+			if not newLinkName(path, name: name, units: units, errorAddress: errorAddress) then return
+			linkMade(0, name: name, units: units, target: target, directoryIfMissing: directoryIfMissing, errorAddress: errorAddress)
+		end 'whole' else 'held'
+			name = wideOf(path)
+			linkMade(directory, name: name, units: wideLength(name), target: target, directoryIfMissing: directoryIfMissing, errorAddress: errorAddress)
+		end 'held'
 		freeUncounted(name)
 	end 'atCreateLink'
+
+	// newLinkName sets name to ntPathOf of the path that a new link is asked for at, which the caller frees with freeUncounted.
+	// Where the path is none for a link it is false, the entry ended with why. A name that a separator follows is none, as
+	// POSIX's symlinkat answers, where Windows would make a directory link of it.
+	function newLinkName(path String, sets name Count, sets units Count, errorAddress Count) returns bool
+		if endsInSeparator(path) 'separated'
+			name = 0
+			units = 0
+			failWith(errorAddress, errorCase: heldAlreadyExists if osEntryExists(path) else heldNotFound)
+			return false
+		end 'separated'
+		let wide = widePathOf(path)
+		let resolved = ntPathOf(wide, name: name, units: units)
+		freeUncounted(wide)
+		if not resolved then failWith(errorAddress, errorCase: heldNotFound)
+		return resolved
+	end 'newLinkName'
+
+	// osCreateJunction makes a junction to the directory that a full path names, as `mklink /J` does: a directory that carries
+	// the mount point's reparse data (linkedAt), whose name the system reads as it stands, so `.`, `..` and `/` are resolved
+	// first. The directory need not be there.
+	function osCreateJunction(path String, target String, errorAddress Count)
+		var substitute as Count
+		var substituteUnits as Count
+		if not junctionName(target, name: substitute, units: substituteUnits) 'unheld'
+			failWith(errorAddress, errorCase: heldOtherKind)
+			return
+		end 'unheld'
+		var name as Count
+		var units as Count
+		if newLinkName(path, name: name, units: units, errorAddress: errorAddress) 'placed'
+			let status = junctionMade(name, units: units, substitute: substitute, substituteUnits: substituteUnits)
+			endWithStatus(errorAddress, status: status, errorCase: createLinkStatusFailureOf(status))
+			freeUncounted(name)
+		end 'placed'
+		freeUncounted(substitute)
+	end 'osCreateJunction'
+
+	// junctionName sets name to the new substitute name of a junction to a target, which the caller frees with freeUncounted. It
+	// gives false, with no name, for a target that no junction holds: a path that is not full, one of a share or of a drive that
+	// stands for one, an entry that is there and leads to no directory, what heldByJunction refuses, and one too long.
+	function junctionName(target String, sets name Count, sets units Count) returns bool
+		let text = spelledWidePath(target)
+		let textUnits = wideLength(text)
+		backslashed(text, units: textUnits)
+		let form = linkFormOf(text, units: textUnits)
+		if form != linkDrive and form != linkDevice 'partial'
+			name = 0
+			units = 0
+			freeUncounted(text)
+			return false
+		end 'partial'
+		var resolvedUnits as Count
+		let resolved = ntPathOf(text, name: name, units: resolvedUnits)
+		freeUncounted(text)
+		units = 0
+		if not resolved then return false
+		units = unitsBeforeLastSeparators(name, units: resolvedUnits)
+		storeUnit(name, index: units, value: 0)
+		let held = heldByJunction(name, units: units) and mountPointReparseBytes(units, printUnits: units) <= maximumReparseDataBytes and not onRemoteDrive(name) and not leadsToNoDirectory(name)
+		if held then return true
+		freeUncounted(name)
+		name = 0
+		return false
+	end 'junctionName'
+
+	// onRemoteDrive is whether an NT path is of a drive's letter that stands for a share, which a junction does not lead to.
+	function onRemoteDrive(name Count) returns bool
+		let drive = unitAt(name, index: devicePrefixUnits)
+		if not isDrivePrefix(drive, colon: unitAt(name, index: devicePrefixUnits + 1)) then return false
+		let root = __Raw.frameBuffer(driveRootBytes)
+		storeUnit(root, index: 0, value: drive)
+		storeUnit(root, index: 1, value: driveColonByte)
+		storeUnit(root, index: 2, value: backslashByte)
+		storeUnit(root, index: driveRootUnits, value: 0)
+		enterBlocking()
+		let kind = dword(__Raw.callImport1("GetDriveTypeW", arg1: root))
+		exitBlocking()
+		return kind == driveRemote
+	end 'onRemoteDrive'
+
+	// leadsToNoDirectory is whether an NT path names an entry that is there and that leads, every link followed, to no directory.
+	function leadsToNoDirectory(name Count) returns bool
+		let look = win32NameOf(name)
+		var kind as ModeKind
+		let there = entryAt(look, followLinks: true, kind: kind)
+		freeUncounted(look)
+		return there and kind != modeKindDirectory
+	end 'leadsToNoDirectory'
+
+	// win32NameOf is a new copy of a zero-terminated NT path as Win32 takes it, with `\\?\` for its `\??\`, which the caller
+	// frees with freeUncounted.
+	function win32NameOf(name Count) returns Count
+		let units = wideLength(name)
+		let copy = allocUncounted(unitOffset(__Raw.wrappingAdd(units, right: 1)))
+		_ = storeUnitsFrom(copy, at: 0, path: name, from: 0, units: __Raw.wrappingAdd(units, right: 1))
+		storeUnit(copy, index: 1, value: backslashByte)
+		return copy
+	end 'win32NameOf'
+
+	// junctionMade makes a junction that holds a substitute name at a whole NT path, and gives the NTSTATUS.
+	function junctionMade(name Count, units Count, substitute Count, substituteUnits Count) returns Count
+		let print = allocUncounted(unitOffset(substituteUnits))
+		let printUnits = storePrintName(substitute, units: substituteUnits, form: linkDevice, into: print)
+		let bytes = mountPointReparseBytes(substituteUnits, printUnits: printUnits)
+		let data = allocUncounted(bytes)
+		storeMountPointReparse(data, substitute: substitute, substituteUnits: substituteUnits, print: print, printUnits: printUnits)
+		freeUncounted(print)
+		let status = linkedAt(0, name: name, units: units, data: data, bytes: bytes, toDirectory: true)
+		freeUncounted(data)
+		return status
+	end 'junctionMade'
 
 	// ntPathOf is a new zero-terminated NT path of the file that a zero-terminated UTF-16 path names, `\??\` and the full path
 	// Windows resolves it to, which the caller frees with freeUncounted. It gives false, with no path, for a path that names
@@ -588,11 +690,7 @@
 	// linkMade makes a symbolic link that holds target at the name of units units relative to the handle root, 0 for a whole
 	// NT path, as Go's os.Symlink writes it: each `/` as `\`, which no link is followed by, and a drive-relative target as
 	// the absolute path it names now, as CreateSymbolicLinkW takes it.
-	function linkMade(root Count, name Count, units Count, target String, errorAddress Count)
-		if units > ntNameUnitsMost 'long'
-			failWith(errorAddress, errorCase: heldInvalidName)
-			return
-		end 'long'
+	function linkMade(root Count, name Count, units Count, target String, directoryIfMissing bool, errorAddress Count)
 		var text = wideOf(target)
 		backslashed(text, units: wideLength(text))
 		var form = linkFormOf(text, units: wideLength(text))
@@ -607,7 +705,7 @@
 			form = linkFormOf(text, units: wideLength(text))
 		end 'volumeRelative'
 		var toDirectory as bool
-		if not lookedAtTarget(root, name: name, units: units, target: text, form: form, toDirectory: toDirectory) 'unplaced'
+		if not lookedAtTarget(root, name: name, units: units, target: text, form: form, directoryIfMissing: directoryIfMissing, toDirectory: toDirectory) 'unplaced'
 			freeUncounted(text)
 			failWith(errorAddress, errorCase: heldFailed)
 			return
@@ -638,8 +736,9 @@
 
 	// lookedAtTarget sets whether what a target names, taken from the link's own directory, is a directory: the one look that
 	// follows links, for the link's kind alone, a directory link or a file link (Go's os.Symlink). A target that names
-	// nothing makes a file link. It gives false where the target is taken from a directory that has no path.
-	function lookedAtTarget(root Count, name Count, units Count, target Count, form Count, sets toDirectory bool) returns bool
+	// nothing, or that may not be looked at, is what directoryIfMissing says. It gives false where the target is taken from a
+	// directory that has no path.
+	function lookedAtTarget(root Count, name Count, units Count, target Count, form Count, directoryIfMissing bool, sets toDirectory bool) returns bool
 		toDirectory = false
 		var base = 0 as Count
 		var baseUnits = 0 as Count
@@ -655,7 +754,9 @@
 		storeUnit(look, index: storeLookPath(form, target: target, units: targetUnits, base: base, baseUnits: baseUnits, into: look), value: 0)
 		freeUncounted(base)
 		let system = systemWidePath(look)
-		toDirectory = directoryAt(system)
+		var kind as ModeKind
+		let there = entryAt(system, followLinks: true, kind: kind)
+		toDirectory = kind == modeKindDirectory if there else directoryIfMissing
 		freeUncounted(system)
 		return true
 	end 'lookedAtTarget'
@@ -687,12 +788,14 @@
 		return true
 	end 'linkDirectory'
 
-	// linkedAt makes the link and sets its reparse data, a directory link where toDirectory, and gives the NTSTATUS, as Go's
-	// Symlinkat does (at_windows.go): the placeholder is shared with no one, and where its data is refused it is removed
-	// through its handle. The privilege of a symbolic link is enabled for this thread alone before the placeholder is made
-	// (Go's withPrivilege), not at a refusal, so that there is one create whichever of the two calls judges it. A process that may
-	// not enable it goes on, since Developer Mode asks none. No test tells whether a link needed the privilege.
+	// linkedAt makes the link and sets its reparse data, of a directory link or a junction where toDirectory, and gives the
+	// NTSTATUS, as Go's Symlinkat does (at_windows.go): the placeholder is shared with no one, and where its data is refused it is
+	// removed through its handle. The privilege of a symbolic link, which a junction does not need, is enabled for this thread
+	// alone before the placeholder is made (Go's withPrivilege), not at a refusal, so that there is one create whichever of the two
+	// calls judges it. A process that may not enable it goes on, since Developer Mode asks none. No test tells whether a link
+	// needed the privilege.
 	function linkedAt(root Count, name Count, units Count, data Count, bytes Count, toDirectory bool) returns Count
+		if units > ntNameUnitsMost then return ntStatusNameTooLong
 		let create = ntdllFunction("NtCreateFile")
 		let control = ntdllFunction("NtFsControlFile")
 		let acquire = ntdllFunction("RtlAcquirePrivilege")

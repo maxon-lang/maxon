@@ -1117,7 +1117,7 @@
 - **SHA-1 and file metadata the library adds**: `sha1(data)` and `Digest.createSha1()` (`stdlib/crypto/sha2/Sha1.maxon`),
   marked as for working with what names things by it (git's object names, old protocols) and never for security, on the SHA-2
   module's one block machinery (`BlockHash`: one Digest, one padding, one one-shot path; the processor's SHA instructions
-  where it has them, software rounds otherwise); and `File.mode`, `File.linkMode`, `File.readLink` and `File.setTimes` (see "The OS" in SUBSET.md), which maxon does not have.
+  where it has them, software rounds otherwise); and `File.mode`, `File.linkMode`, `File.setTimes` and `Link` (see "The OS" in SUBSET.md), which maxon does not have.
 - **`Option` is a library type the old compiler lacks.** `stdlib/core/Option.maxon`, this compiler's own: `union Option uses T` with the
   cases `some(value T)` and `none`, `isSome()`, and `unwrap()`, which gives the value up and panics on `none`. It is the
   compiler's own option, moved out of `maxon-bin/table` so that every program has it. maxon's library and specs declare no `Option`,
@@ -3348,10 +3348,10 @@
   its bytes reached the file learns it from the close as well as from the write. The file is closed whether or not the close
   throws, and a close is never made again (Linux's `EINTR` is reported, as Go reports it). A call of a close is written with
   `try`, which `maxon fix` writes in maxon's code.
-- **A read, a delete and a look at a file throw one error, `FileAccessError`.** maxon has an enum for each of the three, all
-  of the same four cases. Here `File.readText`, `readBinary`, `openRead`, `delete`, `info`, `mode`, `linkMode` and `setTimes`,
+- **A read of a file and a look at it throw one error, `FileAccessError`.** maxon has an enum for each of the two, both
+  of the same four cases. Here `File.readText`, `readBinary`, `openRead`, `info`, `mode`, `linkMode` and `setTimes`,
   `FileSource.open` and `close`, and `FileStamp.of` throw `FileAccessError` (`notFound`, `accessDenied`, `busy`, `failed`), as
-  Go has one `*PathError` for every operation on a path; a write and a rename keep enums of their own, whose cases differ.
+  Go has one `*PathError` for every operation on a path; a delete, a write and a rename have enums of their own, whose cases differ.
 - **`Timestamp` is a record of seconds and nanoseconds, not a count of whole seconds.** maxon's is `int(0 to u64.max)`, whole
   Unix seconds. Here, as Go's `time.Time` holds a moment, it is `Timestamp{seconds, nanos}`: `seconds` a signed `UnixSeconds`
   (a time before 1970 is kept, where maxon's runtime reads it as 0 on Windows) and `nanos` a `NanosOfSecond`, 0 to 999,999,999,
@@ -3374,10 +3374,12 @@
   record serves only a system paging file, which refuses even a read of its attributes. A reparse point that is no link is
   reported as itself, as Go's `os.Stat` reports it. `File.exists`, `Directory.exists` and `Directory.isDirectory` read the same, so
   a link whose target is gone is not there, where maxon's `GetFileAttributesW` answers for the link.
-- **On Windows `File.delete` removes a link of any kind and `Directory.delete` removes none, as on Linux and macOS.** maxon's
-  call `DeleteFileW` and `RemoveDirectoryW`, to which a link to a directory and a junction are directories to remove. Here
-  both deletes open the entry itself, judge that handle and dispose through it, so the kind judged is the kind deleted. A
-  read-only entry is still deleted, and a running executable is `busy`.
+- **A file, an empty directory and a link are each deleted by one type's `delete` alone,** `File`, `Directory` and `Link`, on every
+  system. maxon's `File.delete` is the system's own delete of a file, which removes a link too, and on Windows its
+  `Directory.delete` is `RemoveDirectoryW`, to which a link to a directory and a junction are directories to remove. Here each delete
+  refuses the other two kinds by name: `FileDeleteError` has the cases `isLink` and `isDirectory`, `DirectoryDeleteError` the cases
+  `isLink` and `notADirectory`, and `LinkError` the case `notALink`. On Windows each opens the entry itself, judges that handle
+  and disposes through it, so the kind judged is the kind deleted. A read-only entry is still deleted, and a running executable is `busy`.
 - **A delete of a path that ends in a separator answers for the directory the path leads to,** on every system. maxon gives the
   system's delete the path as spelled, so what it does to a link or a file so spelled is the system's own. Here `File.delete` of
   such a path deletes nothing, and `Directory.delete` cuts the separators before its call, so neither acts through a link.

@@ -13,30 +13,9 @@
 //> a mounted volume: a mounted volume, irregular; linkMode irregular, held irregular; text notALink, held otherKind
 //> a link of an unknown tag: a link, irregular; linkMode irregular, held irregular; text failed, held failed
 //> followed, the junction is a directory true, the mounted volume is there false
-//> the mounted volume: File.delete accessDenied true, Directory.delete deleteFailed true, held deleteFile otherKind true, held deleteDirectory otherKind true, there true
-//> the junction: Directory.delete deleteFailed true, held deleteDirectory otherKind true, File.delete done true, there false, its directory's file there true
+//> the mounted volume: File.delete isDirectory true, Link.delete notALink true, Directory.delete deleteFailed true, held deleteFile otherKind true, held deleteDirectory otherKind true, there true
+//> the junction: File.delete isLink true, Directory.delete isLink true, held deleteDirectory otherKind true, Link.delete done true, there false, its directory's file there true
 //> held deleteFile of a junction done true, there false, and of the link of an unknown tag done true, there false
-
-// unknownTag has the bit of a tag that stands for another name, and not that of a tag of Microsoft's: its data starts with the
-// GUID of its owner (REPARSE_GUID_DATA_BUFFER), which is followed by a word here.
-let unknownTag = 0x20000713 as Count
-
-let ownerGuidOffset = 8 as Count
-
-let ownerGuidWord = 0x713713713713 as Count
-
-let unknownDataBytes = 32 as Count
-
-let unknownDataLength = 8 as Count
-
-function unknownLinkMade(path String)
-	let data = __Raw.frameBuffer(unknownDataBytes)
-	fillWords(data, bytes: unknownDataBytes, word: 0)
-	__Raw.storeWord32(data, offset: 0, value: unknownTag)
-	__Raw.storeWord16(data, offset: reparseDataLengthOffset, value: unknownDataLength)
-	__Raw.storeWord(data, offset: ownerGuidOffset, value: ownerGuidWord)
-	reparsePointMade(path, data: data, bytes: unknownDataBytes)
-end 'unknownLinkMade'
 
 // heldTextNamed is linkTextNamed of the entry of a name of a held directory.
 function heldTextNamed(directory Count, name String, target String) returns String
@@ -84,21 +63,25 @@ function main() returns ExitCode
 	told("a mounted volume", base: base, directory: directory, name: "mounted", target: volumeOfNone)
 	told("a link of an unknown tag", base: base, directory: directory, name: "unknown", target: "")
 	write(standardOutputStream, text: "followed, the junction is a directory {osIsDirectory(junction)}, the mounted volume is there {osExists(mounted)}\n")
-	osDelete(mounted, errorAddress: refusal)
-	let asFile = refused == fileAccessDenied + 1
+	osDelete(mounted, takesLink: false, errorAddress: refusal)
+	let asFile = refused == fileDeleteIsDirectory + 1
+	osDeleteLink(mounted, errorAddress: refusal)
+	let asLink = refused == linkNotALink + 1
 	osDeleteDirectory(mounted, errorAddress: refusal)
 	let asDirectory = refused == directoryDeleteFailed + 1
 	atDeleteFile(directory, name: "mounted", errorAddress: refusal)
 	let heldAsFile = refused == heldOtherKind + 1
 	atDeleteDirectory(directory, name: "mounted", errorAddress: refusal)
 	let heldAsDirectory = refused == heldOtherKind + 1
-	write(standardOutputStream, text: "the mounted volume: File.delete accessDenied {asFile}, Directory.delete deleteFailed {asDirectory}, held deleteFile otherKind {heldAsFile}, held deleteDirectory otherKind {heldAsDirectory}, there {osEntryExists(mounted)}\n")
+	write(standardOutputStream, text: "the mounted volume: File.delete isDirectory {asFile}, Link.delete notALink {asLink}, Directory.delete deleteFailed {asDirectory}, held deleteFile otherKind {heldAsFile}, held deleteDirectory otherKind {heldAsDirectory}, there {osEntryExists(mounted)}\n")
+	osDelete(junction, takesLink: false, errorAddress: refusal)
+	let judgedLink = refused == fileDeleteIsLink + 1
 	osDeleteDirectory(junction, errorAddress: refusal)
-	let asEmpty = refused == directoryDeleteFailed + 1
+	let asEmpty = refused == directoryDeleteIsLink + 1
 	atDeleteDirectory(directory, name: "junction", errorAddress: refusal)
 	let heldAsEmpty = refused == heldOtherKind + 1
-	osDelete(junction, errorAddress: refusal)
-	write(standardOutputStream, text: "the junction: Directory.delete deleteFailed {asEmpty}, held deleteDirectory otherKind {heldAsEmpty}, File.delete done {refused == 0}, there {osEntryExists(junction)}, its directory's file there {osExists(kept)}\n")
+	osDeleteLink(junction, errorAddress: refusal)
+	write(standardOutputStream, text: "the junction: File.delete isLink {judgedLink}, Directory.delete isLink {asEmpty}, held deleteDirectory otherKind {heldAsEmpty}, Link.delete done {refused == 0}, there {osEntryExists(junction)}, its directory's file there {osExists(kept)}\n")
 	atDeleteFile(directory, name: "folder", errorAddress: refusal)
 	let folderGone = refused == 0
 	atDeleteFile(directory, name: "unknown", errorAddress: refusal)

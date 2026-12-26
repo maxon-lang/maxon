@@ -85,7 +85,15 @@ test 'a rename or a delete that the system refuses for any reason but busy is th
 	let root = try Directory.createTemporary("directory-not-busy-*") otherwise panic("no temporary directory")
 	if refusedRename(root) != FileRenameError.notFound then panic("the rename of a missing file was not refused as missing")
 	if refusedRenameNew(root) != FileRenameError.notFound then panic("the rename of a missing file to a new name was not refused as missing")
-	if refusedDelete(root) != FileAccessError.notFound then panic("the delete of a missing file was not refused as missing")
+	if refusedDelete(root.join("missing")) != FileDeleteError.notFound then panic("the delete of a missing file was not refused as missing")
+	if refusedDelete(root) != FileDeleteError.isDirectory then panic("the delete of a directory was not refused as one")
+	let link = root.join("link")
+	#if os(Windows)
+		try file.Link.createJunction(link, target: root.join("missing")) otherwise panic("no junction {link.path}")
+	#else
+		try file.Link.create(link, target: "missing") otherwise panic("no link {link.path}")
+	#endif
+	if refusedDelete(link) != FileDeleteError.isLink then panic("the delete of a link was not refused as one")
 	_ = Directory.removeTree(root)
 end 'a rename or a delete that the system refuses for any reason but busy is thrown at once, without a pause'
 
@@ -103,11 +111,11 @@ function refusedRenameNew(root filepath.FilePath) returns FileRenameError
 	panic("the rename of a missing file to a new name was made")
 end 'refusedRenameNew'
 
-function refusedDelete(root filepath.FilePath) returns FileAccessError
-	try deleteWhileBusy(root.join("missing"), pausing: neverPauses) otherwise (e) 'refused'
+function refusedDelete(path filepath.FilePath) returns FileDeleteError
+	try deleteWhileBusy(path, pausing: neverPauses) otherwise (e) 'refused'
 		return e
 	end 'refused'
-	panic("the delete of a missing file was made")
+	panic("the delete of {path.path} was made")
 end 'refusedDelete'
 
 function stringInDirectoryAnchor(anchored string.GraphemeIndex)

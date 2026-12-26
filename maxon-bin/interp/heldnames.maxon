@@ -21,6 +21,8 @@ let heldTargetArg = 2 as Count
 
 let heldWorkingArg = 3 as Count
 
+let heldIfMissingArg = 4 as Count
+
 let heldOtherDirectoryArg = 2 as Count
 
 let heldOtherNameArg = 3 as Count
@@ -32,6 +34,9 @@ function heldCaseOf(refusal Refusal) returns Count
 		noEntry or
 		notDirectory gives ast.errorHeldNotFound
 		isDirectory or
+		isFile or
+		isLink or
+		isNoLink or
 		wrongKind gives ast.errorHeldOtherKind
 		denied gives ast.errorHeldAccessDenied
 		exists gives ast.errorHeldAlreadyExists
@@ -192,12 +197,12 @@ union NewName
 	refused(refusal Refusal)
 end 'NewName'
 
-// linkName is the name that File.createLink's path asks for, taken from the working directory. An entry there, a link among
-// them, is taken, and symlinkat finds no place for a new name that a separator follows.
-function linkName(mutates vm Vm, path String) returns NewName throws Halt
-	match consumes try located(vm, row: "rt.at.createLink", text: path, last: LastLink.entry) 'place'
+// linkName is the name that the path of a new link asks for, taken from the working directory. An entry there, a link among
+// them, is taken, and symlinkat finds no place for a new name that a separator follows, which a Windows machine's walk drops.
+function linkName(mutates vm Vm, row String, path String) returns NewName throws Halt
+	match consumes try located(vm, row: row, text: path, last: LastLink.entry) 'place'
 		found(_, _) then return NewName.refused(Refusal.exists)
-		absent(directory, name, separated) then return newName(directory, name: name, separated: separated)
+		absent(directory, name, _) then return newName(directory, name: name, separated: endsWithSeparator(path))
 		refused(refusal) then return NewName.refused(refusal)
 	end 'place'
 end 'linkName'
@@ -217,7 +222,7 @@ function entryAtCreateLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 		return
 	end 'unread'
 	// The working directory's call reads no directory word.
-	let into = try linkName(vm, path: name) if argNum(vm, f: f, x: x, i: heldWorkingArg) != 0 else NewName.at(heldNode(vm, f: f, x: x, index: heldDirectoryArg), name: name.clone())
+	let into = try linkName(vm, row: "rt.at.createLink", path: name) if argNum(vm, f: f, x: x, i: heldWorkingArg) != 0 else NewName.at(heldNode(vm, f: f, x: x, index: heldDirectoryArg), name: name.clone())
 	match consumes into 'into'
 		at(directory, made) then try linkedAt(vm, f: f, x: x, directory: directory, name: made, target: target)
 		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
@@ -225,30 +230,41 @@ function entryAtCreateLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 end 'entryAtCreateLink'
 
 function linkedAt(mutates vm Vm, f ir.IrFunction, x ir.Instr, directory Count, name String, target String) throws Halt
+	var stored = target.clone()
+	var leads = LinkLead.unheld
+	if vm.machine.files.windowsMachine() and not makingRefusal(vm, directory: directory, name: name).isSome() 'windows'
+		match consumes windowsStoredTarget(target) 'stored'
+			some(text) then stored = text
+			none then throw unmodelled(vm, why: HaltReason.outsideMachine, row: "rt.at.createLink", reached: Option.some("a symbolic link of a Windows machine to {target}"))
+		end 'stored'
+		leads = leadAtMaking(vm, row: "rt.at.createLink", target: stored, directoryIfMissing: argNum(vm, f: f, x: x, i: heldIfMissingArg) != 0)
+	end 'windows'
+	try linkPut(vm, f: f, x: x, directory: directory, name: name, kind: NodeKind.symbolicLink, text: stored, leads: leads)
+end 'linkedAt'
+
+// linkPut ends an entry that makes a link of a kind, which holds text, under a name of a directory.
+function linkPut(mutates vm Vm, f ir.IrFunction, x ir.Instr, directory Count, name String, kind NodeKind, text String, leads LinkLead) throws Halt
 	let refusal = makingRefusal(vm, directory: directory, name: name)
 	if not refusal.isSome() 'makes'
-		var stored = target.clone()
-		if vm.machine.files.windowsMachine() 'windows'
-			match consumes windowsStoredTarget(target) 'stored'
-				some(text) then stored = text
-				none then throw unmodelled(vm, why: HaltReason.outsideMachine, row: "rt.at.createLink", reached: Option.some("a symbolic link of a Windows machine to {target}"))
-			end 'stored'
-		end 'windows'
 		let at = calendarReading(vm)
-		_ = vm.machine.files.madeLink(directory, name: name, target: stored, at: at)
+		_ = vm.machine.files.madeLink(directory, name: name, target: text, at: at, kind: kind, leads: leads)
 	end 'makes'
 	try endedHeld(vm, f: f, x: x, refused: refusal)
-end 'linkedAt'
+end 'linkPut'
 
 // windowsStoredTarget is the text that a Windows machine's link holds for a target, as the runtime writes it
 // (runtime/windows_held.maxon), or none for a form that the machine does not model: a drive-relative one, which the runtime
 // makes absolute, and one behind a prefix.
 function windowsStoredTarget(target String) returns Option with String
 	let stored = target.replace("/", with: "\\")
-	if stored.startsWith("\\\\?\\") or stored.startsWith("\\\\.\\") or stored.startsWith("\\??\\") then return Option.none
-	if startsWithDriveName(stored) and not stored.sliceBytes(drivePrefixBytes, endPos: stored.byteLength()).startsWith("\\") then return Option.none
+	if isPrefixed(stored) or (startsWithDriveName(stored) and not isDrivePath(stored)) then return Option.none
 	return Option.some(stored)
 end 'windowsStoredTarget'
+
+// isPrefixed is whether a text whose separators are `\` is a path behind one of the prefixes that Windows takes as they are.
+function isPrefixed(path String) returns bool
+	return path.startsWith("\\\\?\\") or path.startsWith("\\\\.\\") or path.startsWith("\\??\\")
+end 'isPrefixed'
 
 function startsWithDriveName(path String) returns bool
 	return path.byteLength() >= drivePrefixBytes and isAsciiLetter(path.byteAtOrPanic(0)) and path.byteAtOrPanic(1) == driveColonByte
@@ -275,7 +291,9 @@ end 'entryAtDeleteFile'
 
 // unlinked removes a node that a name was found to hold, which a directory is not.
 function unlinked(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Halt
-	var refusal = try changeRefusal(vm, row: "rt.at.deleteFile", n: n, fileOnly: true)
+	try contentOf(vm, row: "rt.at.deleteFile", n: n)
+	var refusal = deleteOpenRefusal(vm, n: n)
+	if not refusal.isSome() then refusal = try changeRefusal(vm, row: "rt.at.deleteFile", n: n, fileOnly: true)
 	if not refusal.isSome() then refusal = deletedNode(vm, n: n)
 	try endedHeld(vm, f: f, x: x, refused: refusal)
 end 'unlinked'
@@ -288,8 +306,8 @@ function entryAtDeleteDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 end 'entryAtDeleteDirectory'
 
 function removedIfDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Halt
-	var refusal = Option.some(Refusal.wrongKind)
-	if vm.machine.files.isDirectory(n) then refusal = removedDirectory(vm, n: n)
+	var refusal = deleteOpenRefusal(vm, n: n)
+	if not refusal.isSome() then refusal = removedDirectory(vm, n: n) if vm.machine.files.isDirectory(n) else Option.some(Refusal.wrongKind)
 	try endedHeld(vm, f: f, x: x, refused: refusal)
 end 'removedIfDirectory'
 
@@ -347,6 +365,11 @@ function movedNew(mutates vm Vm, move Move) returns MoveAnswer throws Halt
 		node(n) then source = n
 		refused(refusal) then return MoveAnswer.refused(refusal)
 	end 'source'
+	if vm.machine.files.windowsMachine() 'opened'
+		try contentOf(vm, row: "rt.at.moveNew", n: source)
+		let opened = deleteOpenRefusal(vm, n: source)
+		if opened.isSome() then return answerOf(opened)
+	end 'opened'
 	if vm.machine.files.removed(move.other) then return MoveAnswer.refused(Refusal.noEntry)
 	if vm.machine.files.nameTooLong(move.otherName) then return MoveAnswer.refused(Refusal.nameTooLong)
 	if vm.machine.files.entryOf(move.other, name: move.otherName).isSome() then return MoveAnswer.refused(Refusal.exists)

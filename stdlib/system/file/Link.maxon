@@ -1,0 +1,107 @@
+/// Why `Link.create` or `Link.createJunction` made no link: `unsupported` is a file system that has none of its kind, or for a
+/// junction a system that has none, `notPermitted` a refusal of the operation itself (on Windows, of a symbolic link by a
+/// process that is neither elevated nor in Developer Mode; on Linux and macOS, an immutable directory), and `invalidTarget` a
+/// target that no link of the kind holds.
+public enum LinkCreateError implements Error
+	notFound
+	accessDenied
+	alreadyExists
+	unsupported
+	notPermitted
+	invalidTarget
+	failed
+
+	public function failure() returns FileFailure
+		return match self 'cause'
+			notFound gives FileFailure.notFound
+			accessDenied gives FileFailure.accessDenied
+			alreadyExists gives FileFailure.alreadyExists
+			unsupported or
+			notPermitted or
+			invalidTarget or
+			failed gives FileFailure.failed
+		end 'cause'
+	end 'failure'
+end 'LinkCreateError'
+
+/// Error for reading and deleting a link
+extension LinkError
+	public function failure() returns FileFailure
+		return match self 'cause'
+			notFound gives FileFailure.notFound
+			accessDenied gives FileFailure.accessDenied
+			busy gives FileFailure.busy
+			notALink or
+			failed gives FileFailure.failed
+		end 'cause'
+	end 'failure'
+end 'LinkError'
+
+// otherKind is a junction's target that no junction holds: the runtime gives it for nothing else here.
+function createErrorOf(cause __HeldDirectoryError) returns LinkCreateError
+	return match cause 'cause'
+		notFound gives LinkCreateError.notFound
+		accessDenied gives LinkCreateError.accessDenied
+		alreadyExists gives LinkCreateError.alreadyExists
+		unsupported gives LinkCreateError.unsupported
+		notPermitted gives LinkCreateError.notPermitted
+		otherKind gives LinkCreateError.invalidTarget
+		notEmpty or
+		busy or
+		invalidName or
+		failed gives LinkCreateError.failed
+	end 'cause'
+end 'createErrorOf'
+
+// isLinkTarget is whether a symbolic link holds the text, which every call that makes one asks before the system is asked.
+export function isLinkTarget(target String) returns bool
+	return not target.isEmpty() and not target.contains("\0")
+end 'isLinkTarget'
+
+// The directory of a call of atCreateLink that takes a path of the working directory, which the call does not read.
+let UnreadDirectory = 0 as Count
+
+/// Links in the file system: a symbolic link, and on Windows a junction and any other entry that stands for another path. Each
+/// call is of the link itself and never of what it leads to. A path that ends in a separator names the directory it leads to,
+/// so it is no link. A hard link is a second name of a file, and none either.
+public type Link
+	/// Make a symbolic link at `path` that holds `target` as given: a relative one is read from the directory of the link,
+	/// and one that names nothing makes a link all the same. An entry at `path`, a broken link included, is
+	/// `alreadyExists`. On Windows each `/` of `target` is written `\`, and the link is a directory link where the target
+	/// names a directory as the link is made, and a file link where it names a file; where nothing is there, or it cannot be
+	/// looked at, `directoryIfMissing` makes it a directory link, which works once the directory is made.
+	public static function create(path filepath.FilePath, target String, directoryIfMissing bool = false) throws LinkCreateError
+		if not isLinkTarget(target) then throw LinkCreateError.invalidTarget
+		try __Builtins.atCreateLink(UnreadDirectory, path.path, target, true, directoryIfMissing) otherwise (e) 'refused'
+			throw createErrorOf(e)
+		end 'refused'
+	end 'create'
+
+	/// Make a junction at `path` to the directory `target`, which need not be there, on Windows, where it takes no privilege. A
+	/// junction holds only a full path to a directory on a local drive: a relative path, a path of the network, an entry that
+	/// is there and is no directory, and the root of a volume by its GUID, which would mount the volume, are `invalidTarget`.
+	/// Linux and macOS have no junctions, nor has a volume of FAT32 or exFAT: `unsupported`.
+	public static function createJunction(path filepath.FilePath, target filepath.FilePath) throws LinkCreateError
+		try __Builtins.createJunction(path.path, target.path) otherwise (e) 'refused'
+			throw createErrorOf(e)
+		end 'refused'
+	end 'createJunction'
+
+	/// The text that the link at `path` holds, one step of the way, an absolute one of Windows as a path that can be opened. A
+	/// relative text is read from the link's own directory; `FilePath.resolvedPhysically` goes the whole way. A path that is
+	/// no link is `notALink`, on Windows a folder that a volume is mounted in among them.
+	public static function target(path filepath.FilePath) returns String throws LinkError
+		return try __Builtins.linkTarget(path.path)
+	end 'target'
+
+	/// Whether the path itself is a link, broken or not.
+	public static function exists(path filepath.FilePath) returns bool
+		return __Builtins.linkExists(path.path)
+	end 'exists'
+
+	/// Delete the link at `path`, never what it leads to. Anything else is `notALink` and stays. Linux and macOS have no call
+	/// that deletes a link alone, so a file that another program puts at `path` as the call looks at it is deleted.
+	public static function delete(path filepath.FilePath) throws LinkError
+		try __Builtins.linkDelete(path.path)
+	end 'delete'
+end 'Link'

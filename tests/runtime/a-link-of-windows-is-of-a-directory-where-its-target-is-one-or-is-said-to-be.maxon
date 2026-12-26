@@ -1,0 +1,54 @@
+// The kind of a symbolic link of Windows, of a file or of a directory, is what its target is as the link is made. Where nothing is
+// there, or it cannot be looked at, as a loop of links cannot, it is what Link.create's directoryIfMissing says. Windows makes a
+// symbolic link only for an elevated process or in Developer Mode: without either the refusal is held to notPermitted, and the
+// lack is said on standard error. No entry leads out of the test's own directory.
+// with: runtime/windowsentries
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> links of the kind of their targets, or none permitted: true
+
+// ofDirectory makes a link and is whether it is a directory link, or none where the system makes none for this process.
+function ofDirectory(path String, target String, directoryIfMissing bool) returns bool
+	var refused = 0 as Count
+	atCreateLink(0, path: path, target: target, inWorkingDirectory: true, directoryIfMissing: directoryIfMissing, errorAddress: __Raw.addressOf(refused))
+	if refused != 0 then panic("{path} was refused with case {itoa(refused - 1, unsigned: true)}")
+	let record = __Raw.frameBuffer(statRecordBytes)
+	let wide = widePathOf(path)
+	let win32 = statAt(wide, followSurrogates: false, record: record)
+	freeUncounted(wide)
+	if win32 != 0 then panic("{path} was made and is not there")
+	osDeleteLink(path, errorAddress: __Raw.addressOf(refused))
+	if refused != 0 then panic("{path} could not be deleted")
+	return (__Raw.loadWord(record, offset: statRecordAttributesOffset) and fileAttributeDirectory) != 0
+end 'ofDirectory'
+
+function kindsHold(base String) returns bool
+	let link = "{base}\\link"
+	let ofMissing = not ofDirectory(link, target: "missing", directoryIfMissing: false) and ofDirectory(link, target: "missing", directoryIfMissing: true)
+	let ofLoop = not ofDirectory(link, target: "loop", directoryIfMissing: false) and ofDirectory(link, target: "loop", directoryIfMissing: true)
+	let ofFile = not ofDirectory(link, target: "file", directoryIfMissing: false) and not ofDirectory(link, target: "{base}\\file", directoryIfMissing: true)
+	let ofOwnDirectory = ofDirectory(link, target: "directory", directoryIfMissing: false) and ofDirectory(link, target: "{base}/directory", directoryIfMissing: true)
+	if not ofMissing or not ofLoop or not ofFile or not ofOwnDirectory then write(standardOutputStream, text: "of a missing target {ofMissing}, of a loop {ofLoop}, of a file {ofFile}, of a directory {ofOwnDirectory}\n")
+	return ofMissing and ofLoop and ofFile and ofOwnDirectory
+end 'kindsHold'
+
+function main() returns ExitCode
+	let base = scratchOf("link-kind")
+	directoryMade("{base}\\directory")
+	fileMade("{base}\\file")
+	var refused = 0 as Count
+	let refusal = __Raw.addressOf(refused)
+	atCreateLink(0, path: "{base}\\loop", target: "loop", inWorkingDirectory: true, directoryIfMissing: false, errorAddress: refusal)
+	var held = refused == heldNotPermitted + 1
+	if refused == 0 'permitted'
+		held = kindsHold(base)
+		osDeleteLink("{base}\\loop", errorAddress: refusal)
+		if refused != 0 then panic("the loop could not be deleted")
+	end 'permitted' else 'lacking'
+		write(standardErrorStream, text: "no symbolic link was made: the process is neither elevated nor in Developer Mode\n")
+	end 'lacking'
+	write(standardOutputStream, text: "links of the kind of their targets, or none permitted: {held}\n")
+	fileCut("{base}\\file")
+	directoryCut("{base}\\directory")
+	directoryCut(base)
+	return 0
+end 'main'

@@ -585,7 +585,7 @@ owner, the group and the access list that a new one directly in `into` gets, and
 below it would give, by its set-group-ID bit or its default access list, nor those of a file it replaces.
 
 On Windows a symbolic link is a directory link or a file link by what its target names as the link is made
-([`File.createLink`](/docs/stdlib/io/#file)), and an extraction makes its links before anything is in `into`. So a link whose
+([`Link.create`](/docs/stdlib/io/#link)), and an extraction makes its links before anything is in `into`. So a link whose
 target is a directory only in `into`, and not in the archive, is a file link, which does not lead into it.
 
 ```maxon
