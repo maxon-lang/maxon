@@ -1831,6 +1831,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 20:02:02 | 1bab2118 | The TLS specs run from their Canra vectors | 494397 | 8919 | 8382 | 8449 | 24791908 | 1859.9 | 1956.2 | eric-pc x64-windows | busy machine | 5189 | 116799 | 3.7 | 4.0 | 0.2 | 24543 | — | 242788041229 (index 97.168687, f2fdf06d) |
 | 2026-12-26 20:04:26 | 0ba0793a | A read that leaves two loops stays behind the check of its index | 494533 | 9180 | 8405 | 8401 | 24797604 | 1862.3 | 1958.5 | eric-pc x64-windows | Lint +16.4% since 96e129da | 5114 | 116806 | 1.1 | 1.8 | 0.7 | 24803 | — | 242312488058 (index 97.257068, f2fdf06d) |
 | 2026-12-26 20:10:49 | 252dce5f | The zip case that reads through a link runs natively alone on Windows | 494533 | 9078 | 8416 | 8220 | 24797604 | 1863.7 | 1958.9 | eric-pc x64-windows | Lint +15.5% since 96e129da | 4963 | 116806 | 4.5 | 0.4 | 0.3 | 24595 | — | 242403428714 (index 97.463672, 0ba0793a) |
+| 2026-12-26 20:12:07 | ee4c6be5 | `safeffi generate` offers the address as it is for every pointer to decide, and marks a text that C gives a callback | 494580 | 9161 | 8630 | 8362 | 24799460 | 1865.4 | 1958.9 | eric-pc x64-windows | Lint +16.2% since 96e129da | 4974 | 116806 | 0.6 | 0.7 | 0.9 | 24759 | — | 242701916841 (index 97.579353, 252dce5f) |
 
 ## Accepted rises
 
@@ -2821,6 +2822,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 20:02:02 | 1bab2118 | eric-pc x64-windows | 6 | 50668018 | 10951.9 | 14796 | 1138.3 | 1.998 | 2.28 | 1.82 | — | 33276272 | 2.000 |
 | 2026-12-26 20:04:26 | 0ba0793a | eric-pc x64-windows | 6 | 50668800 | 10952.0 | 15421 | 1130.8 | 1.998 | 2.26 | 1.86 | — | 33276272 | 2.000 |
 | 2026-12-26 20:10:49 | 252dce5f | eric-pc x64-windows | 6 | 50668800 | 10952.0 | 15062 | 1134.0 | 1.998 | 2.00 | 1.80 | — | 33276272 | 2.000 |
+| 2026-12-26 20:12:07 | ee4c6be5 | eric-pc x64-windows | 6 | 50668800 | 10952.0 | 14984 | 1134.4 | 1.998 | 2.38 | 1.82 | — | 33276272 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
