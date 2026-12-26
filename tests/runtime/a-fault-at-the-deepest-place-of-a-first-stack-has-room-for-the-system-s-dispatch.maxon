@@ -4,6 +4,7 @@
 // main has, while main looks how far down the system wrote and says so on standard error.
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 // with: runtime/frames
+// with: runtime/looks
 // with: runtime/lots
 // expect-exit: 2
 // expect-stderr: bytes below the frame that faulted, of
@@ -17,6 +18,9 @@ let testStep = 64 as Count
 
 // testOwn is more than a frame of testDeep takes, below its frame record.
 let testOwn = 256 as Count
+
+// testFaultNanos bounds the wait for the fault, within the runner's 10 seconds.
+let testFaultNanos = 8000 * nanosPerMilli
 
 let testPattern = 0xA5A5A5A5A5A5A5A5 as Count
 
@@ -34,9 +38,8 @@ function main() returns ExitCode
 	let shared = alloc(testRecordBytes)
 	exitClaimLock(scheduler)
 	let lot = lotStarted(__Raw.codeAddress("testDeep"), argument: shared, count: 1)
-	while not bitsSet(scheduler, offset: schedExitClaimOffset, bits: mutexSleeping) 'faulting'
-		sleepMs(1)
-	end 'faulting'
+	let claim = __Raw.wrappingAdd(scheduler, right: schedExitClaimOffset)
+	if not lookUntil(UnsignalledState.asleepOnRuntimeLock(claim, sleepers: 1), withinNanos: testFaultNanos) then panic("the fault never waited for the exit claim")
 	let frame = __Raw.loadWord(shared, offset: testFrameOffset)
 	let deepest = __Raw.wrappingAdd(__Raw.loadWord(shared, offset: testLowOffset), right: dispatchRoomBytes)
 	if frame < deepest or frame >= __Raw.wrappingAdd(deepest, right: testStep) then panic("the frame that faulted is not the deepest")
