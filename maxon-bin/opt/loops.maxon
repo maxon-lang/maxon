@@ -210,8 +210,9 @@ function markLoops(loops ir.GraphLoops, s Count, mutates marks Array with bool)
 	end 'up'
 end 'markLoops'
 
-// mustRunSeg is the nearest segment that dominates every segment of loop l with an edge out of it or back to its header:
-// a segment that dominates it runs on every iteration that goes on or leaves. An edge from a segment s that movedLoop
+// mustRunSeg is the nearest segment that dominates every segment of loop l with an edge out of it or back to its header, or to
+// that of a loop inside it, which may go round for ever and never reach what follows it: a segment that dominates it runs on
+// every iteration. An edge from a segment s that movedLoop
 // marks with l plus 1 to the segment movedFail[s] is a guard's that moved out of the loop, never taken in it.
 function mustRunSeg(l Count, analysis Analysis, facts LoopFacts, movedLoop Array with Count, movedFail Array with Count) returns Count
 	let head = facts.loops.headerAt(l)
@@ -223,7 +224,7 @@ function mustRunSeg(l Count, analysis Analysis, facts LoopFacts, movedLoop Array
 		for e in analysis.flow.graph.succ.rowStart(s) upto analysis.flow.graph.succ.rowEnd(s) 'succs'
 			let t = analysis.flow.graph.succ.entryAt(e)
 			let moved = (try movedLoop.get(s) otherwise panic("movedLoop: index out of range")) == mark and (try movedFail.get(s) otherwise panic("movedFail: index out of range")) == t
-			if not moved and (t == head or not facts.loops.holds(l, node: t)) 'way'
+			if not moved and (t == head or not facts.loops.holds(l, node: t) or goesRound(s, to: t, facts: facts)) 'way'
 				if not found 'first'
 					at = s
 					found = true
@@ -235,3 +236,9 @@ function mustRunSeg(l Count, analysis Analysis, facts LoopFacts, movedLoop Array
 	end 'members'
 	return at
 end 'mustRunSeg'
+
+// goesRound is whether an edge from segment s to segment to goes back to the header of a loop that holds s.
+function goesRound(s Count, to Count, facts LoopFacts) returns bool
+	let header = facts.headerOfAt(to)
+	return header != ir.noLoop and facts.loops.holds(loopIndex(header), node: s)
+end 'goesRound'

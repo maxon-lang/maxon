@@ -80,7 +80,7 @@ export type Licm
 	var home as Array with Count
 	// By register: the loop plus 1 whose preheader reads the header of the box it holds, or 0.
 	var witness as Array with Count
-	// By instruction: the segment it runs first in for the must-run test (the header of the loop it last left), the loop
+	// By instruction: the segment it runs first in for the must-run test (runsFrom of the loop it last left), the loop
 	// plus 1 that it last left, and its place plus 1 in order when it left that one.
 	var runsAt as Array with Count
 	var target as Array with Count
@@ -119,6 +119,10 @@ export type Licm
 	var chainStart as Array with Count
 	var chainBlock as Array with Count
 	var mustSeg as Count
+	// The segment that what leaves the loop being decided now runs with: the loop's header, or, once a check or a guard has
+	// left, the one it goes on to, as its failure passes over what comes after it in the preheader. A loop around then sees a
+	// read as run only where that check has passed.
+	var runsFrom as Count
 	// By register: how many times the instructions and terminators read it.
 	var readCount as Array with Count
 	var regs as ir.RegList
@@ -129,7 +133,7 @@ export type Licm
 	let arch as ast.TargetArch
 
 	export static function new(arch ast.TargetArch) returns Licm
-		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, carried: false, carryLoop: Array.create(0), carryKey: Array.create(0), carrySlot: Array.create(0), carryOwn: Array.create(0), carryOwnSlot: Array.create(0), carryDead: Array.create(0), keyPlace: ir.noReg, loopWord: ir.RegList.create(0), editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
+		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, carried: false, carryLoop: Array.create(0), carryKey: Array.create(0), carrySlot: Array.create(0), carryOwn: Array.create(0), carryOwnSlot: Array.create(0), carryDead: Array.create(0), keyPlace: ir.noReg, loopWord: ir.RegList.create(0), editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, runsFrom: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
 	end 'new'
 
 	// hoist moves what is invariant out of the loops of f and says whether anything moved. f is in SSA form and keeps the
@@ -194,6 +198,7 @@ export type Licm
 		let head = facts.loops.headerAt(l)
 		let mark = table.successor(l)
 		self.findMustSeg(l, analysis: analysis, facts: facts)
+		runsFrom = head
 		try guardFirst.set(l, value: guardBlock.count()) otherwise panic("guardFirst: index out of range")
 		chain = 0
 		keyPlace = self.carriablePlace(f, l: l, tagged: true, analysis: analysis, facts: facts)
@@ -291,6 +296,7 @@ export type Licm
 		end 'notGuard'
 		let cont = ifTrue if contTrue else ifFalse
 		let fail = ifFalse if contTrue else ifTrue
+		runsFrom = analysis.flow.segBaseAt(ir.blockIndex(cont))
 		let last = table.predecessor(analysis.flow.segBaseAt(table.successor(b)))
 		try guardSegLoop.set(last, value: table.successor(l)) otherwise panic("guardSegLoop: index out of range")
 		try guardSegFail.set(last, value: analysis.flow.segBaseAt(ir.blockIndex(fail))) otherwise panic("guardSegFail: index out of range")
@@ -363,10 +369,12 @@ export type Licm
 		if not movable or foldsIntoAccess(f, flow: analysis.flow, reads: readCount, k: k, arch: arch) or not self.invariant(f, x: x, l: l, analysis: analysis, facts: facts) 'stays'
 			return false
 		end 'stays'
+		// A check ends its segment, and the next one is what it goes on to.
+		if m == Motion.check then runsFrom = table.successor(try runsAt.get(k) otherwise panic("runsAt: index out of range"))
 		let mark = table.successor(l)
 		try target.set(k, value: mark) otherwise panic("target: index out of range")
 		try chainOf.set(k, value: chain) otherwise panic("chainOf: index out of range")
-		try runsAt.set(k, value: facts.loops.headerAt(l)) otherwise panic("runsAt: index out of range")
+		try runsAt.set(k, value: runsFrom) otherwise panic("runsAt: index out of range")
 		order.push(k)
 		leftNext.push(noChain)
 		chainAppend(leftFirst, tail: leftLast, next: leftNext, at: l, link: order.count())

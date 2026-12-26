@@ -1,0 +1,119 @@
+// ReadGuards holds loop-invariant code motion, under --verify-ir, to moving no read and no division past what guards it: the
+// branches and the checks whose outcome the code went on by before it ran. A read past its bounds check reaches outside the
+// array, and nothing else in the IR shows it, since the check still runs, only later. A guard may move too, ahead of what it
+// guards.
+//
+// It sees a guard by the register it decides on: a branch's condition, a bounds check's index, any other check's result.
+// Constants are left out, which the pass copies to where it moves their readers, and so are an access whose proof is in no
+// branch or check of the IR, and a read that is safe anywhere.
+
+// guardKinds is how many kinds of guard a register can be of, each a remainder of a guard's key.
+let guardKinds = 4 as Count
+
+let branchedFalse = 0 as Count
+
+let branchedTrue = 1 as Count
+
+let indexChecked = 2 as Count
+
+let resultChecked = 3 as Count
+
+type ReadGuards
+	// By read or division: the register it gives, and where its guards end in keys, which begin where the last one's end.
+	var reads as ir.RegList
+	var ends as Array with Count
+	var keys as Array with Count
+	var constants as Array with Count
+	var now as Array with Count
+
+	static function new() returns ReadGuards
+		return ReadGuards{reads: ir.RegList.create(0), ends: Array.create(0), keys: Array.create(0), constants: Array.create(0), now: Array.create(0)}
+	end 'new'
+
+	// learn notes what guards each read and division of f, of which flow is built.
+	function learn(mutates self, f ir.IrFunction, flow ir.Flow)
+		reads.clear()
+		ends.clear()
+		keys.clear()
+		ir.constantDefinitions(f, defAt: constants)
+		for s in 0 upto flow.segCount() 'segs'
+			if not flow.graph.reachedAt(s) then continue 'segs'
+			now.clear()
+			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
+				if not isGuarded(f, defs: flow.defs, x: f.instrAt(k)) then continue 'instrs'
+				if now.isEmpty() then self.guardsOf(f, flow: flow, s: s)
+				keys.append(now.clone())
+				reads.push(f.instrAt(k).dst)
+				ends.push(keys.count())
+			end 'instrs'
+		end 'segs'
+	end 'learn'
+
+	// passed is what is wrong with f, which the pass changed since learn and of which flow is built, or none: a read or a
+	// division that something it learned to guard it no longer does.
+	function passed(mutates self, f ir.IrFunction, flow ir.Flow) returns Option with String
+		var start = 0 as Count
+		for i in 0 upto reads.count() 'reads'
+			let from = start
+			start = table.itemAt(ends, at: i)
+			let r = try reads.get(i) otherwise panic("opt: a guarded read past the list")
+			if from == start or not flow.defs.definedAt(ir.regIndex(r)) then continue 'reads'
+			now.clear()
+			self.guardsOf(f, flow: flow, s: flow.defs.segAt(ir.regIndex(r)))
+			for at in from upto start 'guards'
+				let key = table.itemAt(keys, at: at)
+				if not now.contains(key) then return Option.some("%{r} runs before the {guardText(key)} that guards it")
+			end 'guards'
+		end 'reads'
+		return Option.none
+	end 'passed'
+
+	// guardsOf puts in now the key of each guard that segment s runs only past.
+	function guardsOf(mutates self, f ir.IrFunction, flow ir.Flow, s Count)
+		var at = s
+		while flow.graph.idomAt(at) != at 'up'
+			let above = flow.graph.idomAt(at)
+			match self.guardOn(f, flow: flow, from: above, to: at) 'guard'
+				some(key) then now.push(key)
+				none then break
+			end 'guard'
+			at = above
+		end 'up'
+	end 'guardsOf'
+
+	// guardOn is the key of the guard at the end of segment from whose one outcome leads to segment to, or none.
+	function guardOn(f ir.IrFunction, flow ir.Flow, from Count, to Count) returns Option with Count
+		if flow.graph.pred.rowEnd(to) != table.successor(flow.graph.pred.rowStart(to)) then return Option.none
+		if flow.endsInFailure(from) 'check'
+			if to != table.successor(from) then return Option.none
+			let x = f.instrAt(table.predecessor(flow.segEndAt(from)))
+			if x.op == ir.Opcode.opBounds then return self.keyOf(ir.boundsIndex(x), kind: indexChecked)
+			return self.keyOf(x.dst, kind: resultChecked)
+		end 'check'
+		let t = f.blockAt(flow.segBlockAt(from)).term.clone()
+		if t.kind != ir.TermKind.termBranch then return Option.none
+		let onTrue = flow.segBaseAt(ir.blockIndex(ir.branchIfTrue(t))) == to
+		return self.keyOf(ir.branchCond(t), kind: branchedTrue if onTrue else branchedFalse)
+	end 'guardOn'
+
+	function keyOf(r ir.Reg, kind Count) returns Option with Count
+		if r == ir.noReg or table.itemAt(constants, at: ir.regIndex(r)) != ir.notConstant then return Option.none
+		return Option.some(try ir.regIndex(r) * guardKinds + kind otherwise panic("opt: a register past memory"))
+	end 'keyOf'
+end 'ReadGuards'
+
+// isGuarded is whether x is a read or a division that may move no further than its guards: not a slot's or a lent place's,
+// which is there to read anywhere, nor an array's buffer, which moves with a read of the array's length.
+function isGuarded(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns bool
+	let m = motionOf(x)
+	if m == Motion.divides then return true
+	return m == Motion.read and x.dst != ir.noReg and x.op != ir.Opcode.opLoadSlot and x.op != ir.Opcode.opBuffer and not readsLentPlace(f, defs: defs, x: x)
+end 'isGuarded'
+
+function guardText(key Count) returns String
+	let r = ir.regOf(key / guardKinds)
+	let kind = key mod guardKinds
+	if kind == indexChecked then return "bounds check of %{r}"
+	if kind == resultChecked then return "check that gives %{r}"
+	return "branch on %{r}"
+end 'guardText'

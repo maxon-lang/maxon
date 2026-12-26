@@ -444,3 +444,29 @@ test 'the word is loaded once, before a guard on its key and the payload that fo
 		if unpacked == loaded or f.blockAt(loaded).term.kind != ir.TermKind.termBranch then panic("{label}: no guard is between the load of the word and the payload")
 	end 'places'
 end 'the word is loaded once, before a guard on its key and the payload that follows it'
+
+// The inner loop's condition does not change, so where it holds the loop goes round for ever: what follows it never runs, and
+// its condition may be all that proves the read there. A program shows it only by not ending.
+test 'a read after a loop that may never end stays in the loop around both'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: 7)
+	let array = c.bp.loadedParam(c.block(0), param: 0)
+	let spins = c.bp.loadedParam(c.block(0), param: 1)
+	// The outer loop is rotated: it leaves at its end, so what runs in it runs on every iteration that ends.
+	c.jump(0, to: 1, args: ir.regs1(c.zero))
+	let i = c.bp.param(c.block(1))
+	c.jump(1, to: 2, args: ir.RegList.create(0))
+	c.bp.b.terminate(c.block(2), t: ir.newBranch(spins, ifTrue: c.block(3), ifFalse: c.block(4)))
+	c.jump(3, to: 2, args: ir.RegList.create(0))
+	let read = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+	c.bp.b.emit(c.block(4), i: ir.newLength(read, src: array, of: ir.Collection.collectionArray))
+	let next = c.added(4, left: i, right: read)
+	c.below(4, value: next, body: 5, exit: 6)
+	c.jump(5, to: 1, args: ir.regs1(next))
+	var f = c.found(6, result: i)
+	var licm = Licm.new(ast.TargetArch.x64)
+	_ = licm.hoist(f, analysis: c.analysis, facts: c.facts)
+	let (reads, _) = definingPlace(f, r: read)
+	let (adds, _) = definingPlace(f, r: next)
+	if reads != adds then panic("licm: a read left a loop past a loop inside it that may never end")
+end 'a read after a loop that may never end stays in the loop around both'

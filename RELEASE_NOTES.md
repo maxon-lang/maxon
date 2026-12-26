@@ -1211,6 +1211,9 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- A read of an array element at an index that does not change inside two nested loops could run before the check of that
+  index, and so reach outside the array: a program that should panic in its `otherwise panic(...)` ended in an invalid memory
+  access. A read after an inner loop that never ends could run before that loop. 0.7.0 has both faults.
 - A `try` over one awaited send takes the send's failure and the reply's as one error. `try await` of a conditional or a
   `match` of sends, and `if let v = try await h.load() 'got' ... else (e) 'failed'`, were `E3991`: they take one error too.
 - `if let _ = try h.save() 'sent'` was `E3213`. The `_` drops the reply, as `_ =` does.
