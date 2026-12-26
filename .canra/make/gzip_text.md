@@ -6,7 +6,7 @@ keywords = ["gzip", "gz", "tar-gz", "rfc1952", "deflate", "crc32", "compression"
 
 [api]
 functions = ["read", "crc32", "round_trip"]
-types = ["Member", "GzipError"]
+types = ["Member", "RoundTrip", "GzipError"]
 
 [references]
 items = [
@@ -41,7 +41,7 @@ It checks every check value that the file holds, the CRC of a header too, and it
 
 ## Types
 
-`Bytes` fields are written in test vectors as lower-case hex, two digits for each byte, in a field with `_hex` added to its name. An absent value is `null`; a field is never left out.
+`Bytes` fields are written in test vectors as lower-case hex, two digits for each byte, in a field with `_hex` added to its name. An `Int` is not negative. `Int?` is an `Int` or `null`, and so with `Bytes?`. An absent value is `null`; a field is never left out.
 
 ### Member
 
@@ -61,11 +61,19 @@ type Member = {
 A field that is there and empty is not the same as an absent one: it is `""` in a test vector, not `null`.
 In a test vector the result of `read` is `{"members": [...]}`, and a member has the fields `text`, `mtime`, `xfl`, `os`, `extra_hex`, `name_hex`, `comment_hex` and `content_hex`.
 
+### RoundTrip
+
+```pseudocode
+type RoundTrip = {
+  content: Bytes,   // what the written file holds
+}
+```
+
 ### GzipError
 
 ```pseudocode
 type GzipError =
-  | NotGzip             // the input does not begin with the bytes 1f 8b
+  | NotGzip             // one of the first two bytes is there and is not 1f, then 8b
   | UnsupportedMethod   // the compression method of a member is not 8
   | ReservedFlag        // a reserved bit of the flags byte is set
   | HeaderCrcMismatch   // the CRC in a header is not that of the header
@@ -116,7 +124,7 @@ The bits of FLG (2.3.1), from the lowest:
 | 5, 6, 7 | 0x20, 0x40, 0x80 | reserved | must be zero |
 
 **The other fields** (2.3.1). MTIME is in seconds since 1970 UTC, and 0 means that there is no time stamp. With method 8, XFL 2 says that the writer compressed as much as it could, and XFL 4 that it compressed fast.
-OS names the file system the content came from, for example 0 (FAT), 3 (Unix), 7 (Macintosh), 11 (NTFS) and 255 (unknown). `read` returns these numbers as they are, listed in the RFC or not.
+OS names the type of file system on which the content was compressed, for example 0 (FAT), 3 (Unix), 7 (Macintosh), 11 (NTFS) and 255 (unknown). `read` returns these numbers as they are, listed in the RFC or not.
 
 **Text.** The name and the comment are ISO 8859-1 (Latin-1), one byte a character (2.3.1). Neither can hold a zero byte. The RFC asks that a line of the comment ends with a single line feed (10). `read` returns both as the bytes of the file.
 
@@ -157,7 +165,7 @@ read(data: Bytes, limit: Int?) -> [Member] | GzipError
 12. The next member, if there is one, begins with the next byte, at step 1.
 
 **What step 10 needs from DEFLATE.** A stream ends itself, with a block that is marked as the last, so the data carries no length for it. Each member has a stream of its own: a distance cannot reach into the content of an earlier member.
-The unused bits of the last byte of the stream are ignored. The limit is passed by the first byte of content that goes beyond it, and that error comes before a fault that stands later in the input.
+The unused bits of the last byte of the stream are ignored. The limit is passed by the first byte or match that goes beyond it, as `inflate` says, and that error comes before a fault that stands later in the input.
 
 ### crc32
 
@@ -184,7 +192,7 @@ crc32(data: Bytes) -> Int
 ### round_trip
 
 ```pseudocode
-round_trip(data: Bytes) -> { content: Bytes }
+round_trip(data: Bytes) -> RoundTrip
 ```
 
 **Parameters:**
@@ -196,11 +204,11 @@ round_trip(data: Bytes) -> { content: Bytes }
 **Returns:** A library's writer makes a gzip file from `data`. `read` of that file, with `limit` equal to the length of `data`, returns a list of one member, and the result is the `content` of that member. It equals `data`.
 A library offers the writer; `round_trip` is how the vectors test it, because two right writers can make different bytes.
 
-**What the writer MUST hold to** (2.3.1.2):
+**What the writer MUST hold to** (2.3.1.2). The vectors see only what `read` refuses or returns, not every rule:
 
 1. It writes ID1 0x1f, ID2 0x8b and CM 8.
 2. It leaves the reserved bits of FLG zero.
-3. It sets a flag exactly when it writes the field of the flag. A CRC16 that it writes is right (2.3.1).
+3. It sets each of FEXTRA, FNAME, FCOMMENT and FHCRC exactly when it writes the field of that flag. A CRC16 that it writes is right (2.3.1).
 4. It writes the CRC-32 of the content and its length modulo 2^32 in the trailer.
 5. It writes a DEFLATE stream that canra/deflate accepts: what a writer of such a stream must hold to is said there.
 6. It writes one member and nothing after it.
@@ -219,7 +227,7 @@ It MAY leave the other fields of the header at their defaults: OS 255, and 0 for
 4. MUST return every member by itself, in order, also an empty one.
 5. MUST return `name`, `comment` and `extra` byte for byte, and MUST NOT decode, shorten or refuse one because of what it says.
 6. MUST stop decoding when the content would become longer than the limit, and MUST NOT hold more output than the limit allows.
-7. MUST NOT take ISIZE for the length of a content: it is not checked before the content is decoded, and it is only the length modulo 2^32.
+7. MUST NOT take ISIZE for the length of a content: it is not checked before the content is decoded (`read-err-size-over-limit`), and it is only the length modulo 2^32.
 8. MUST return no members when it returns an error.
 
 **SHOULD:**
@@ -252,7 +260,7 @@ It MAY leave the other fields of the header at their defaults: OS 255, and 0 for
 - **The limit** can be reached exactly, also before an empty member (`read-limit-members-exact`). One byte more in a later member is `ContentTooLong` (`read-err-limit-used-up`).
 - **Sizes over 4 GiB.** ISIZE holds the length modulo 2^32, so a member of 2^32 + 5 bytes states 5. This is right, and `read` accepts it.
   No test vector shows it, because the vector would need more than 4 GiB of content.
-- **A long extra field.** XLEN is an unsigned number up to 65,535. The vectors stop at 300, because a much longer field does not fit a line of this file.
+- **A long extra field.** XLEN is an unsigned number up to 65,535. The sound vectors stop at 300, because a much longer field does not fit a line of this file; a file that states 65,535 and is cut short is `Truncated` (`read-err-cut-in-extra-longest`).
 
 ## Implementation Notes
 

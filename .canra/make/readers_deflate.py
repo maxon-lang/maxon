@@ -219,6 +219,10 @@ DIFFERENCES = [
     ("Asked for one byte more than the limit, zlib reads on after that byte, without needing room, and meets the bad "
      "header of the next block.",
      {"zlib": ids("limit-before-block-type")}),
+    ("Symbol 16 with no code length before it is refused as soon as its code is read, before its two extra bits.",
+     {"go": ids("cut-repeat-nothing-before")}),
+    ("The missing extra bits of a length are not noticed before the distance code, which is empty, is used.",
+     {"fflate": ids("cut-length-extra-no-distance-code")}),
     ("There is no limit that stops the reading, so a fault after it is what is reported.",
      {"fflate": ids("limit-before-block-type limit-before-distance limit-before-cut limit-before-stored-cut")}),
 ]

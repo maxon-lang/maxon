@@ -34,7 +34,7 @@ A file of 2^32 + 5 zero bytes, made with `gzip -1`, ends with the size field `05
 
 ## RFC 1952
 
-The text of the RFC could not be fetched here (the network refuses the host): the section numbers and what they say are from knowledge.
+Each cited section was compared with the text of the RFC, as zlib's sources carry it (doc/rfc1952.txt).
 
 ## Bytes after the last member, and no bytes
 
@@ -63,7 +63,7 @@ with 5 bytes of content.
 
 ## Vectors that no two readers confirm
 
-103 of the 103 `read` vectors are confirmed by two or more readers that share no code. There is no other one.
+106 of the 106 `read` vectors are confirmed by two or more readers that share no code. There is no other one.
 
 ## Header fields that one reader alone states
 
@@ -120,7 +120,7 @@ libdeflate alone says `LIBDEFLATE_INSUFFICIENT_SPACE` when the room it was given
 | BadDeflate | gzip | exit 1, invalid compressed data--crc error; exit 1, invalid compressed data--format violated |
 | BadDeflate | libdeflate | LIBDEFLATE_BAD_DATA |
 | CrcMismatch | zlib | incorrect data check |
-| CrcMismatch | python | BadGzipFile: CRC check failed 0x0 != 0x3610a686; BadGzipFile: CRC check failed 0x3610a687 != 0x3610a686; BadGzipFile: CRC check failed 0xb610a686 != 0x3610a686 |
+| CrcMismatch | python | BadGzipFile: CRC check failed 0x0 != 0x3610a686; BadGzipFile: CRC check failed 0x1 != 0x0; BadGzipFile: CRC check failed 0x3610a687 != 0x3610a686; BadGzipFile: CRC check failed 0xb610a686 != 0x3610a686 |
 | CrcMismatch | java | ZipException: Corrupt GZIP trailer |
 | CrcMismatch | go | gzip: invalid checksum |
 | CrcMismatch | gzip | exit 1, invalid compressed data--crc error; exit 1, invalid compressed data--crc error invalid compressed data--length error |

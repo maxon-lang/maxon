@@ -507,7 +507,7 @@ A file of 2^32 + 5 zero bytes, made with `gzip -1`, ends with the size field `05
 
 ## RFC 1952
 
-The text of the RFC could not be fetched here (the network refuses the host): the section numbers and what they say are from knowledge.
+Each cited section was compared with the text of the RFC, as zlib's sources carry it (doc/rfc1952.txt).
 """
 
 

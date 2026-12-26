@@ -62,12 +62,16 @@ exactly when the spec does, as far as they can tell the two from a bad stream. l
   - libdeflate: `inflate-err-cut-at-limit-stored` `inflate-err-cut-at-limit-match` `inflate-err-distance-past-start-and-limit`
 - Asked for one byte more than the limit, zlib reads on after that byte, without needing room, and meets the bad header of the next block.
   - zlib: `inflate-err-limit-before-block-type`
+- Symbol 16 with no code length before it is refused as soon as its code is read, before its two extra bits.
+  - go: `inflate-err-cut-repeat-nothing-before`
+- The missing extra bits of a length are not noticed before the distance code, which is empty, is used.
+  - fflate: `inflate-err-cut-length-extra-no-distance-code`
 - There is no limit that stops the reading, so a fault after it is what is reported.
   - fflate: `inflate-err-limit-before-block-type` `inflate-err-limit-before-distance` `inflate-err-limit-before-cut` `inflate-err-limit-before-stored-cut`
 
 ## Vectors that fewer than two unrelated readers confirm
 
-147 of the 148 `inflate` vectors are confirmed by two or more of the four readers. These are not:
+151 of the 152 `inflate` vectors are confirmed by two or more of the four readers. These are not:
 
 | Vector | Agrees | Why it stays |
 |---|---|---|
@@ -121,3 +125,5 @@ exactly when the spec does, as far as they can tell the two from a bad stream. l
 | inflate-err-cut-at-limit-stored | Truncated | zlib go fflate | **libdeflate** finds the output too long |
 | inflate-err-cut-at-limit-match | Truncated | zlib go fflate | **libdeflate** finds the output too long |
 | inflate-err-no-bytes | Truncated | zlib go libdeflate | **fflate** accepts it (content length 0) |
+| inflate-err-cut-repeat-nothing-before | Truncated | zlib libdeflate fflate | **go** refuses (corrupt) |
+| inflate-err-cut-length-extra-no-distance-code | Truncated | zlib go libdeflate | **fflate** refuses (code 3 invalid distance) |

@@ -234,6 +234,8 @@ def make_read_errors():
     bad("crc-and-size-wrong", M(crc=crc ^ 0x80000000, size=6).bytes(), "CrcMismatch", "trailer", "order")
     bad("size-one-more", M(size=6).bytes(), "SizeMismatch", "trailer")
     bad("size-one-less", M(size=4).bytes(), "SizeMismatch", "trailer")
+    bad("size-over-limit", M(size=9999).bytes(), "SizeMismatch", "trailer", "limit", "order", limit=5)
+    bad("crc-of-empty", M("empty", crc=1).bytes(), "CrcMismatch", "trailer")
     bad("size-of-empty", M("empty", size=1).bytes(), "SizeMismatch", "trailer")
 
     # after a member
@@ -256,6 +258,7 @@ def make_read_errors():
     bad("cut-in-fixed-fields", full.cut("fixed", 5), "Truncated", "truncated")
     bad("cut-before-data", M().cut("deflate"), "Truncated", "truncated")
     bad("cut-in-extra-length", full.cut("xlen", 1), "Truncated", "truncated", "extra")
+    bad("cut-in-extra-longest", M(extra=bytes(0xFFFF)).cut("extra", 2), "Truncated", "truncated", "extra", "edge")
     bad("cut-in-extra", full.cut("extra", 3), "Truncated", "truncated", "extra")
     bad("cut-in-name", full.cut("name0"), "Truncated", "truncated", "name")
     bad("cut-in-comment", full.cut("comment0"), "Truncated", "truncated", "comment")

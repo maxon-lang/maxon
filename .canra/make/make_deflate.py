@@ -387,6 +387,7 @@ def make_stored():
     good("stored-padding-ones", S().stored(HELLO, True, pad=1), "stored", "padding", "edge")
     good("stored-after-fixed", S().fixed(b"he").stored(b"llo", True), "stored", "blocks")
     good("stored-after-fixed-padding-ones", S().fixed(0x90).stored(b"llo", True, pad=1), "stored", "padding", "edge")
+    good("stored-header-ends-byte", S().fixed(0x90, 0x91, 0x92).stored(b"A", True), "stored", "padding", "edge")
     good("stored-all-bytes", S().stored(bytes(range(256)), True), "stored", "literal")
     good("stored-max", S().stored(b"a" * STORED_MAX, True), "stored", "limit",
          data=Runs((bytes.fromhex("01ffff0000"), 1), (b"a", STORED_MAX)))
@@ -655,6 +656,16 @@ def make_cuts():
 
     for n in (16, 17, 18):
         cut("cut-repeat-%d-bits" % n, "cl%d-extra" % n, repeats, "dynamic", "repeat")
+
+    cut("cut-repeat-nothing-before", "cl16-extra",
+        lambda k: shifted(k).dynamic(b"A", cl=[(16, 3), (18, 62), 2, 2, (18, 138), (18, 51), 2, 2, 0], hlit=258, hdist=1,
+                                     final=True), "dynamic", "repeat", "precedence", where="before")
+    cut("cut-distance-lengths-no-end-code", "cl",
+        lambda k: shifted(k).dynamic(b"AB", lit={65: 1, 66: 1}, dist={0: 1, 29: 1}, final=True, end=False),
+        "dynamic", "precedence", where="before")
+    cut("cut-length-extra-no-distance-code", "length-extra",
+        lambda k: shifted(k).dynamic(b"AB", Len(265, 1), lit={65: 2, 66: 2, EOB: 2, 265: 2}, final=True, end=False),
+        "dynamic", "match", "empty-code", "precedence", where="before")
 
     def match(k):
         return shifted(k).fixed(*prefill(40), Len(281, 5), Dist(10, 9), final=True)

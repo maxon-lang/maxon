@@ -90,7 +90,7 @@ The content of the stream is the content of its blocks, one after the other.
 
 ### Stored blocks (3.2.4)
 
-The rest of the current byte is skipped. Then follow, from a byte boundary: LEN (2 bytes, least significant first), NLEN (2 bytes, the ones' complement of LEN) and LEN bytes of content.
+The unread bits of the current byte are skipped; when the block header ends on a byte boundary, there are none and nothing is skipped. Then follow: LEN (2 bytes, least significant first), NLEN (2 bytes, the ones' complement of LEN) and LEN bytes of content.
 
 ### Compressed blocks (3.2.5)
 
@@ -196,7 +196,7 @@ For each block:
 
 For a **stored block**:
 
-2. Skip to the next byte boundary. The skipped bits may have any value.
+2. Skip to the next byte boundary. When the block header ends on one, nothing is skipped. The skipped bits may have any value.
 3. **LEN and NLEN**, 4 bytes, one item. If NLEN is not `65535 - LEN`: `StoredLengthMismatch`.
 4. **Each content byte** is an item. If the byte is there and the content would become longer than `limit`: `ContentTooLong`.
 
@@ -234,7 +234,8 @@ round_trip(data: Bytes) -> RoundTrip
 |---|---|---|---|
 | `data` | Bytes | yes | The content to write |
 
-**Returns:** A compressor writes a stream for `data`. `inflate` reads it with `limit = length(data)`. The result holds the content that `inflate` returns, which MUST be `data`, and `used` MUST be the length of the whole stream. There are no errors.
+**Returns:** A compressor writes a stream for `data`. `inflate` reads it with `limit = length(data)`. The result holds the content that `inflate` returns, which MUST be `data`. The `used` that `inflate` returns MUST be the length of the whole stream; the result does not show it, so whoever runs the vectors checks it and counts another value as a failure. There are no errors.
+The vectors cannot see every rule below: a stream that breaks one, and that `inflate` still reads, passes them.
 
 Which stream the compressor writes is its own choice. The stream MUST hold to all of these:
 
@@ -245,7 +246,7 @@ Which stream the compressor writes is its own choice. The stream MUST hold to al
 5. The symbols 286 and 287 and the distance symbols 30 and 31 do not occur (3.2.6).
 6. A dynamic block has at most 286 literal/length lengths and 30 distance lengths (3.2.5, 3.2.7).
 7. The codes are those of 3.2.2. No code of the two alphabets of symbols is longer than 15 bits, and no code of the code-length alphabet longer than 7 bits (3.2.7).
-8. The code-length code is complete. The literal/length code has a code for 256 and is complete, or is a single code of one bit for 256. The distance code is complete, or a single code of one bit, or empty in a block without matches (3.2.7).
+8. The code-length code is complete. The literal/length code has a code for 256 and is complete, or is a single code of one bit for 256. The distance code is complete, or a single code of one bit, or empty in a block without matches (3.2.7). For the code-length code this is stricter than the RFC, which says nothing of incomplete ones; see Implementation Notes.
 9. Symbol 16 is not the first code-length symbol, and no repeat goes past the last length (3.2.7).
 
 ## Behavioral Contracts
@@ -276,9 +277,10 @@ Which stream the compressor writes is its own choice. The stream MUST hold to al
 
 - **No data** is `Truncated` (`inflate-err-no-bytes`). The shortest stream for empty content is 2 bytes, `03 00` (`inflate-fixed-empty`).
 - **Empty blocks** may stand anywhere: stored (`inflate-flush`, which is how a compressor flushes its output), fixed (`inflate-empty-block-first`) or dynamic with the code for 256 alone (`inflate-dynamic-only-end-not-final`).
+- **A stored block whose header ends exactly on a byte boundary** has no bits to skip: LEN is in the next byte (`inflate-stored-header-ends-byte`).
 - **Bits that carry nothing** may have any value: before LEN (`inflate-stored-padding-ones`) and behind the last block in its byte (`inflate-last-bits-ones`).
 - **Bytes behind the stream** are no part of it, also when they are a stream themselves (`inflate-bytes-after`, `inflate-second-stream-after`).
-- **A match may overlap its own output**: distance 1 repeats one byte (`inflate-overlap-1`, `inflate-overlap-2`, `inflate-overlap-3`, `inflate-overlap-by-one`, `inflate-distance-equals-length`).
+- **A match may overlap its own output**: distance 1 repeats one byte (`inflate-overlap-1`, `inflate-overlap-2`, `inflate-overlap-3`, `inflate-overlap-by-one`). A distance equal to the length copies each byte once (`inflate-distance-equals-length`).
 - **A match may cross blocks**, also into a stored block (`inflate-distance-previous-block`, `inflate-distance-into-stored`, `inflate-distance-across-stored`, `inflate-mixed-blocks`).
 - **The farthest distances.** A distance equal to the length of the content is right (`inflate-distance-at-start`, `inflate-distance-32768-at-start`), one more is not (`inflate-err-distance-past-start`, `inflate-err-distance-32768-past-start`).
 - **The empty distance code** serves a block of literals only (`inflate-dynamic-no-distance-code`, `inflate-dynamic-no-distance-codes-30`). A match in such a block is an error at once after the extra bits of its length, also when the data ends there (`inflate-err-match-without-distance-code-at-end`).
@@ -288,7 +290,8 @@ Which stream the compressor writes is its own choice. The stream MUST hold to al
   When the next content byte of a stored block is missing, or a match is cut short, the answer is `Truncated`, not `ContentTooLong` (`inflate-err-cut-at-limit-stored`, `inflate-err-cut-at-limit-match`).
 - **The limit and a later fault.** Once the limit is passed, what follows does not matter (`inflate-err-limit-before-block-type`, `inflate-err-limit-before-cut`). A fault that comes first wins (`inflate-err-stored-length-before-limit`, `inflate-err-symbol-before-limit`).
 - **A distance that is too far and a match that is too long** at once are `InvalidDistance` (`inflate-err-distance-past-start-and-limit`).
-- **A fault in an item that is cut short is not seen.** The answer is `Truncated` also when the bits that are there already show the fault (`inflate-err-cut-counts-too-many`, `inflate-err-cut-lengths-code-bad`, `inflate-err-cut-distance-extra-too-far`).
+- **A fault in an item that is cut short is not seen.** The answer is `Truncated` also when the bits that are there already show the fault (`inflate-err-cut-counts-too-many`, `inflate-err-cut-lengths-code-bad`, `inflate-err-cut-repeat-nothing-before`, `inflate-err-cut-distance-extra-too-far`).
+  The codes of a dynamic block are checked only after the last length (`inflate-err-cut-distance-lengths-no-end-code`), and the missing distance code only after the extra bits of the length (`inflate-err-cut-length-extra-no-distance-code`).
 
 ## Implementation Notes
 
@@ -312,12 +315,13 @@ Which stream the compressor writes is its own choice. The stream MUST hold to al
     Vectors: `inflate-err-31-distance-codes`, `inflate-err-32-distance-codes`, `inflate-err-287-literal-codes`, `inflate-err-288-literal-codes`.
   - The symbols 286, 287, 30 and 31 of the fixed codes are `InvalidSymbol`. libdeflate and fflate read 286 and 287 as lengths, and fflate reads 31 as a distance. Vectors: `inflate-err-literal-286`, `inflate-err-literal-287`, `inflate-err-distance-30`, `inflate-err-distance-31`.
   - Symbol 284 with extra bits 31 is accepted as 258, although the table of 3.2.5 ends the range of 284 at 257: all four readers accept it. Vector: `inflate-length-284-extra-31`.
-  - The bits of the last byte behind the last block are not looked at, as all four readers do not. Vector: `inflate-last-bits-ones`.
+  - The bits of the last byte behind the last block are not looked at; none of the four readers looks at them. Vector: `inflate-last-bits-ones`.
   - Bytes behind the stream are no error, because wrappers such as gzip and ZIP put their own data there or know where the stream ends; `used` lets the caller decide. Vectors: `inflate-bytes-after`, `inflate-bytes-after-stored`.
   - A NLEN that is not the complement of LEN is `StoredLengthMismatch`. 3.2.4 defines NLEN and names no consequence; fflate does not look at it. Vectors: `inflate-err-stored-nlen`, `inflate-err-stored-nlen-high-bit`, `inflate-err-stored-nlen-equals-len`.
   - No data is `Truncated`: a stream has at least one block. fflate returns empty content. Vector: `inflate-err-no-bytes`.
   - The limit is compared when content would be written: byte by byte in a stored block, and for a match as a whole, after its distance is checked. So the answer does not depend on a stated length that the data does not bear out.
     libdeflate compares the whole length before it looks at the bytes of the block or at the distance. Vectors: `inflate-err-cut-at-limit-stored`, `inflate-err-cut-at-limit-match`, `inflate-err-distance-past-start-and-limit`.
+  - Symbol 16 with no code length before it is judged together with its extra bits, so a stream cut between the two is `Truncated`. Go refuses it before it reads them. Vectors: `inflate-err-repeat-nothing-before`, `inflate-err-cut-repeat-nothing-before`.
   - A passed limit ends the reading, so it wins over every later fault. zlib, asked for one byte more than the limit, can still meet a bad header of the next block; fflate has no limit that stops it. Vectors: `inflate-err-limit-before-block-type`, `inflate-err-limit-before-distance`, `inflate-err-limit-before-cut`.
 
 ## References
@@ -349,6 +353,7 @@ length(result.content) == N and hex(sha256(result.content)) == '<64 hex digits>'
 {"id": "inflate-stored-padding-ones", "function": "inflate", "input": {"args": {"data_hex": "f90500faff68656c6c6f", "limit": null}}, "expected": {"result": {"content_hex": "68656c6c6f", "used": 10}}, "tags": ["stored", "padding", "edge"]}
 {"id": "inflate-stored-after-fixed", "function": "inflate", "input": {"args": {"data_hex": "ca4805040300fcff6c6c6f", "limit": null}}, "expected": {"result": {"content_hex": "68656c6c6f", "used": 11}}, "tags": ["stored", "blocks"]}
 {"id": "inflate-stored-after-fixed-padding-ones", "function": "inflate", "input": {"args": {"data_hex": "9a00c80300fcff6c6c6f", "limit": null}}, "expected": {"result": {"content_hex": "906c6c6f", "used": 10}}, "tags": ["stored", "padding", "edge"]}
+{"id": "inflate-stored-header-ends-byte", "function": "inflate", "input": {"args": {"data_hex": "9a307112200100feff41", "limit": null}}, "expected": {"result": {"content_hex": "90919241", "used": 10}}, "tags": ["stored", "padding", "edge"]}
 {"id": "inflate-stored-all-bytes", "function": "inflate", "input": {"args": {"data_hex": "010001fffe000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", "limit": null}}, "expected": {"result": {"content_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", "used": 261}}, "tags": ["stored", "literal"]}
 {"id": "inflate-stored-max", "function": "inflate", "input": {"args": {"data_runs": [["01ffff0000", 1], ["61", 65535]], "limit": null}}, "expected": {"assertion": "length(result.content) == 65535 and hex(sha256(result.content)) == '6e1bebca6a8229364a162a72ef064826c4cd7457bf54f190ef782bd9deff3e42' and result.used == 65540"}, "tags": ["stored", "limit"]}
 {"id": "inflate-flush", "function": "inflate", "input": {"args": {"data_hex": "ca48cdc9c907000000ffff0300", "limit": null}}, "expected": {"result": {"content_hex": "68656c6c6f", "used": 13}}, "tags": ["stored", "blocks", "empty"]}
@@ -486,6 +491,9 @@ length(result.content) == N and hex(sha256(result.content)) == '<64 hex digits>'
 {"id": "inflate-err-cut-repeat-16-bits", "function": "inflate", "input": {"args": {"data_hex": "0540b70900000c4adfd3", "limit": null}}, "expected": {"error": "Truncated"}, "tags": ["reject", "truncated", "dynamic", "repeat"]}
 {"id": "inflate-err-cut-repeat-17-bits", "function": "inflate", "input": {"args": {"data_hex": "0540b70900000c4adf", "limit": null}}, "expected": {"error": "Truncated"}, "tags": ["reject", "truncated", "dynamic", "repeat"]}
 {"id": "inflate-err-cut-repeat-18-bits", "function": "inflate", "input": {"args": {"data_hex": "0540b70900000c4adfd3ffff", "limit": null}}, "expected": {"error": "Truncated"}, "tags": ["reject", "truncated", "dynamic", "repeat"]}
+{"id": "inflate-err-cut-repeat-nothing-before", "function": "inflate", "input": {"args": {"data_hex": "9a306102a001b0200100000050", "limit": null}}, "expected": {"error": "Truncated"}, "tags": ["reject", "truncated", "dynamic", "repeat", "precedence"]}
+{"id": "inflate-err-cut-distance-lengths-no-end-code", "function": "inflate", "input": {"args": {"data_hex": "9a3061c204404177200000000000a48dff2923", "limit": null}}, "expected": {"error": "Truncated"}, "tags": ["reject", "truncated", "dynamic", "precedence"]}
+{"id": "inflate-err-cut-length-extra-no-distance-code", "function": "inflate", "input": {"args": {"data_hex": "9a3061c284098026c0900400000040dbf4ff28abe0", "limit": null}}, "expected": {"error": "Truncated"}, "tags": ["reject", "truncated", "dynamic", "match", "empty-code", "precedence"]}
 {"id": "inflate-err-cut-literal", "function": "inflate", "input": {"args": {"data_hex": "4b4c", "limit": null}}, "expected": {"error": "Truncated"}, "tags": ["reject", "truncated", "symbol"]}
 {"id": "inflate-err-cut-before-end-code", "function": "inflate", "input": {"args": {"data_hex": "9a306102608949", "limit": null}}, "expected": {"error": "Truncated"}, "tags": ["reject", "truncated", "symbol"]}
 {"id": "inflate-err-cut-end-code", "function": "inflate", "input": {"args": {"data_hex": "4b4c02", "limit": null}}, "expected": {"error": "Truncated"}, "tags": ["reject", "truncated", "symbol"]}
