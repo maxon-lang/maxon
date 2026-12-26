@@ -1,0 +1,362 @@
+// HeaderSettings is what a reading starts from.
+type HeaderSettings
+	var cTarget as CTarget
+	// predefined is the compiler's own list of macros, as lines of `#define`: a name that it lacks is undefined.
+	var predefined as String
+	// defines are the macros of the command line, as lines of `#define` and `#undef`.
+	var defines as String
+	// directories are where a header that is not beside the one that includes it is looked for, in order.
+	var directories as ast.StringList
+	// bringsStandard is whether Maxon's own standard headers are read, each of which wins over a file of its name. With them a
+	// condition that asks for a name of the target's C library is refused.
+	var bringsStandard as bool
+
+	static function make(cTarget CTarget, consumes predefined String) returns HeaderSettings
+		return HeaderSettings{cTarget: cTarget, predefined: predefined, defines: "", directories: ast.StringList.create(0), bringsStandard: true}
+	end 'make'
+
+	// of starts from what the target's compiler defines itself.
+	static function of(cTarget CTarget) returns HeaderSettings
+		return HeaderSettings.make(cTarget, predefined: predefinedMacros(cTarget))
+	end 'of'
+end 'HeaderSettings'
+
+// PackAction is what a `#pragma pack` does. The stack that it works on is the reader's of the declarations.
+type PackAction
+	var kind as PackKind
+	var name as Option with String
+	// alignment is the new packing, or none for the target's own.
+	var alignment as Option with PackAlignment
+
+	static function make(kind PackKind, consumes name Option with String, alignment Option with PackAlignment) returns PackAction
+		return PackAction{kind: kind, name: name, alignment: alignment.clone()}
+	end 'make'
+end 'PackAction'
+
+enum PackKind
+	// set is `pack(n)`, and `pack()` where the alignment is none.
+	set
+	// push and pop set the alignment too where they name one.
+	push
+	pop
+end 'PackKind'
+
+typealias PackAlignment = int(1 to 16)
+
+typealias PackActions = Array with PackAction
+
+// MacroUse is one expansion of a macro.
+type MacroUse
+	// macro is the name of the macro.
+	var macro as SpellingId
+	// place is where the name stands, and use the expansion that wrote it, or 0 where the file did.
+	var place as Place
+	var use as UseId
+	// closePlace and closeUse are those of the call's `)`, or of the name where the macro takes no arguments.
+	var closePlace as Place
+	var closeUse as UseId
+
+	static function make(name CToken, close CToken) returns MacroUse
+		return MacroUse{macro: name.text, place: name.place, use: name.use, closePlace: close.place, closeUse: close.use}
+	end 'make'
+end 'MacroUse'
+
+typealias MacroUses = Array with MacroUse
+
+// HeaderUnit is what reading headers gives: their tokens in order after preprocessing, those of every header in one stream, up to the
+// refusal where one ended the reading. A string's or a character's text is as it is written, and adjacent strings are apart.
+type HeaderUnit
+	var cTarget as CTarget
+	var tokens as CTokens
+	var packs as PackActions
+	var spellings as Spellings
+	var sources as Sources
+	var refusal as Option with HeaderRefusal
+	var macroUses as MacroUses
+	var macros as MacroTable
+
+	static function of(consumes r Reader, consumes refusal Option with HeaderRefusal) returns HeaderUnit
+		return HeaderUnit{cTarget: r.cTarget, tokens: r.output, packs: r.packs, spellings: r.spellings, sources: r.sources, refusal: refusal, macroUses: r.macroUses, macros: r.macros}
+	end 'of'
+
+	function textOf(token CToken) returns String
+		return spellings.textOf(token.text)
+	end 'textOf'
+
+	function useOf(token CToken) returns Option with MacroUse
+		return Option.none if token.use == 0 else Option.some(table.itemAt(macroUses, at: table.predecessor(token.use as Count)).clone())
+	end 'useOf'
+
+	// placeInFile is where the file writes what gave a token: the token itself, or the name of the outermost macro it came from.
+	function placeInFile(token CToken) returns Place
+		var place = token.place
+		var use = token.use
+		while use > 0 'uses'
+			let made = table.itemAt(macroUses, at: table.predecessor(use as Count))
+			place = made.place
+			use = made.use
+		end 'uses'
+		return place
+	end 'placeInFile'
+
+	// macroNamed is where the macro is defined that name stands for at the end of the headers, or none.
+	function macroNamed(name String) returns Option with HeaderPosition
+		let handle = match spellings.find(name) 'spelling'
+			some(id) gives macros.named(id)
+			none gives 0
+		end 'spelling'
+		if handle == 0 then return Option.none
+		let macro = macros.at(handle)
+		return match macro.form 'form'
+			object or
+			function gives Option.some(sources.position(macro.place))
+			builtIn gives Option.none
+		end 'form'
+	end 'macroNamed'
+
+	function refusalAt(place Place, why String) returns HeaderRefusal
+		return refusedAt(sources, place: place, why: why)
+	end 'refusalAt'
+end 'HeaderUnit'
+
+function refusedAt(sources Sources, place Place, why String) returns HeaderRefusal
+	let position = sources.position(place)
+	return HeaderRefusal.refused(position.file.clone(), line: position.line, column: position.column, message: why.clone())
+end 'refusedAt'
+
+// Group is a conditional that is open: an `#if`, `#ifdef` or `#ifndef` whose `#endif` is still to come.
+type Group
+	var place as Place
+	// outerIsLive is whether the group stands in text that is read, isLive whether its current part is, and isTaken whether one of
+	// its parts was.
+	var outerIsLive as bool
+	var isLive as bool
+	var isTaken as bool
+	var hasElse as bool
+
+	static function make(place Place, outerIsLive bool, isLive bool) returns Group
+		return Group{place: place, outerIsLive: outerIsLive, isLive: isLive, isTaken: isLive, hasElse: false}
+	end 'make'
+end 'Group'
+
+typealias Groups = Array with Group
+
+// OpenFile is a file that is being read.
+type OpenFile
+	var source as Count
+	var lexed as Lexed
+	// firstGroup is how many conditionals were open where the file was entered.
+	var firstGroup as Count
+	// directory is 1 past the directory of the search that the file was found in, or 0.
+	var directory as Count
+	// A `#line` says that the line after shiftedFrom is shiftedTo.
+	var shiftedFrom as Count
+	var shiftedTo as Count
+
+	static function make(source Count, base Count, firstGroup Count, directory Count) returns OpenFile
+		return OpenFile{source: source, lexed: Lexed.at(base), firstGroup: firstGroup, directory: directory, shiftedFrom: 0, shiftedTo: 1}
+	end 'make'
+end 'OpenFile'
+
+typealias OpenFiles = Array with OpenFile
+
+typealias PlaceList = Array with Count
+
+typealias FoundSources = table.StringMap with (Option with Count)
+
+typealias SeenIdentities = table.StringMap with bool
+
+// Reader is the state of the preprocessor. It is the machine of C11's 6.10.3.4 as gcc and clang build it, which cl shares: a stack
+// of contexts, each the rest of a macro's expansion, over the file. A macro is disabled while its context is on the stack, and its
+// name, met then, is painted.
+type Reader
+	var cTarget as CTarget
+	var settings as HeaderSettings
+	var files as HeaderFiles
+	var spellings as Spellings
+	var macros as MacroTable
+	// undefined is 1 for each spelling that an `#undef` named.
+	var undefined as Words32
+	// parameterOf is 1 past the number of the parameter that each spelling names in the definition that is read, or 0.
+	var parameterOf as Words32
+	var sources as Sources
+	// found is 1 past the source at each path that was asked for, or 0 for one with no file.
+	var found as FoundSources
+	var once as SeenIdentities
+	var onceSources as PlaceList
+	var file as OpenFile
+	var below as OpenFiles
+	var isInFile as bool
+	var presumedFile as String
+	var presumedBelow as ast.StringList
+	var groups as Groups
+	// line is the tokens of the directive that is read, and expanded those that its macros gave.
+	var line as CTokens
+	var expanded as CTokens
+	var isInDirective as bool
+	var isInCondition as bool
+	var directivePlace as Place
+	var lastPlace as Place
+	// pool holds the tokens of the contexts, the top one's last.
+	var pool as CTokens
+	var top as Context
+	var contexts as Contexts
+	// pendingSpace is whether an expansion that left nothing had a space before it, which the next token takes.
+	var pendingSpace as bool
+	// arguments holds the tokens of the arguments of the calls that are being expanded, the innermost's last.
+	var arguments as Arguments
+	var argumentTokens as CTokens
+	var nesting as Count
+	var macroUses as MacroUses
+	var usePlace as Place
+	var tokensOfUse as Count
+	var tokensMade as Count
+	var tokensInAll as Count
+	var includes as Count
+	var bytesRead as Count
+	var counter as Count
+	var isPredefining as bool
+	var output as CTokens
+	var packs as PackActions
+	var answers as AnswerTable
+
+	static function new(consumes settings HeaderSettings, consumes files HeaderFiles) returns Reader
+		let cTarget = settings.cTarget
+		var r = Reader{cTarget: cTarget, settings: settings, files: files, spellings: Spellings.new(), macros: MacroTable.new(), undefined: Words32.create(0), parameterOf: Words32.create(0), sources: Sources.new(), found: FoundSources.new(), once: SeenIdentities.new(), onceSources: PlaceList.create(0), file: OpenFile.make(0, base: 0, firstGroup: 0, directory: 0), below: OpenFiles.create(0), isInFile: false, presumedFile: "", presumedBelow: ast.StringList.create(0), groups: Groups.create(0), line: CTokens.create(0), expanded: CTokens.create(0), isInDirective: false, isInCondition: false, directivePlace: noPlace, lastPlace: noPlace, pool: CTokens.create(0), top: Context.none(), contexts: Contexts.create(0), pendingSpace: false, arguments: Arguments.create(0), argumentTokens: CTokens.create(0), nesting: 0, macroUses: MacroUses.create(0), usePlace: noPlace, tokensOfUse: 0, tokensMade: 0, tokensInAll: 0, includes: 0, bytesRead: 0, counter: 0, isPredefining: false, output: CTokens.create(0), packs: PackActions.create(0), answers: AnswerTable.new()}
+		for builtIn in BuiltIn.allCases 'builtIns'
+			if not builtIn.isKnownIn(cTarget) then continue 'builtIns'
+			let name = r.spellings.internText(builtIn.rawValue)
+			r.macros.add(Macro.bare(name, place: noPlace, form: MacroForm.builtIn, builtIn: builtIn))
+		end 'builtIns'
+		return r
+	end 'new'
+
+	function nextCounter(mutates self) returns Count
+		let value = counter
+		counter = table.successor(counter)
+		return value
+	end 'nextCounter'
+
+	function isUndefined(name SpellingId) returns bool
+		return (try undefined.get(name as Count) otherwise 0) > 0
+	end 'isUndefined'
+
+	function useAt(use UseId) returns borrowed MacroUse
+		return try macroUses.get(table.predecessor(use as Count)) otherwise panic("cheader: a use past the unit's")
+	end 'useAt'
+
+	// presumedLine is the line that a `#line` gives to a place of the open file.
+	function presumedLine(place Place) returns Count
+		let physical = sources.lineOf(place)
+		return try physical - file.shiftedFrom + file.shiftedTo - 1 otherwise panic("cheader: a line before the '#line' that moved it")
+	end 'presumedLine'
+
+	function positionText(place Place) returns String
+		let position = sources.position(place)
+		return "{position.file}:{position.line}"
+	end 'positionText'
+
+	// token makes the token that the file's lexer read last.
+	function token(mutates self) returns CToken
+		let id = spellings.intern(sources.textOf(file.source), start: file.lexed.start, finish: file.lexed.finish)
+		lastPlace = file.lexed.place()
+		return CToken.make(file.lexed.kind, spaceBefore: file.lexed.spaceBefore, text: id, place: lastPlace, use: 0)
+	end 'token'
+
+	// count counts n tokens that a macro makes, before they are made.
+	function count(mutates self, n Count) throws Stop
+		tokensOfUse = target.sum(tokensOfUse, b: n)
+		if tokensOfUse > mostTokensOfOneUse then throw Stop.at(usePlace, why: "a macro that makes more than {mostTokensOfOneUse} tokens")
+		tokensMade = target.sum(tokensMade, b: n)
+		if tokensMade > mostMadeTokens then throw Stop.at(usePlace, why: "macros that make more than {mostMadeTokens} tokens in all")
+	end 'count'
+
+	function countInAll(mutates self, n Count) throws Stop
+		tokensInAll = target.sum(tokensInAll, b: n)
+		if tokensInAll > mostTokens then throw Stop.at(lastPlace, why: "more than {mostTokens} tokens in all")
+	end 'countInAll'
+end 'Reader'
+
+// readHeaders reads headers in order as one file of C that includes each would, up to the first thing that the reader does not know.
+function readHeaders(consumes settings HeaderSettings, headers ast.StringList, consumes files HeaderFiles) returns HeaderUnit
+	var r = Reader.new(settings, files: files)
+	try 'reading'
+		readTexts(r)
+		for header in headers 'headers'
+			readHeader(r, path: header)
+		end 'headers'
+	end 'reading' otherwise (stop) 'stopped'
+		let refusal = match stop 'stop'
+			at(place, why) gives refusedAt(r.sources, place: place, why: why)
+		end 'stop'
+		return HeaderUnit.of(r, refusal: Option.some(refusal))
+	end 'stopped'
+	return HeaderUnit.of(r, refusal: Option.none)
+end 'readHeaders'
+
+// readTexts reads the macros of the compiler and those of the command line.
+function readTexts(mutates r Reader) throws Stop
+	let predefined = addText(r, name: "<predefined>", text: r.settings.predefined.clone())
+	r.isPredefining = true
+	try enterSource(r, source: predefined, directory: 0)
+	try readOpenFile(r)
+	r.isPredefining = false
+	let defines = addText(r, name: "<command line>", text: r.settings.defines.clone())
+	try enterSource(r, source: defines, directory: 0)
+	try readOpenFile(r)
+end 'readTexts'
+
+function addText(mutates r Reader, name String, text String) returns Count
+	return r.sources.add(Source.make(name.clone(), identity: name.clone(), clean: CleanText.of(text.toByteArray()), size: text.byteLength()))
+end 'addText'
+
+function readHeader(mutates r Reader, path String) throws Stop
+	let answer = try sourceAt(r, path: path, place: r.lastPlace)
+	match consumes answer 'answer'
+		found(source) then try includeSource(r, source: source, directory: 0, place: r.lastPlace)
+		missing then try refuseHeader(r, path: path, why: "there is no such file")
+		refused(why) then try refuseHeader(r, path: path, why: why)
+	end 'answer'
+	try readOpenFile(r)
+end 'readHeader'
+
+// refuseHeader refuses a header of the command line, which no place of a file names, at its own start.
+function refuseHeader(mutates r Reader, path String, why String) throws Stop
+	let empty = addText(r, name: path, text: "")
+	throw Stop.at(r.sources.enter(empty), why: why.clone())
+end 'refuseHeader'
+
+// readOpenFile reads the open file and those it includes to its end.
+function readOpenFile(mutates r Reader) throws Stop
+	while true 'tokens'
+		let token = try nextToken(r)
+		if token.kind == CTokenKind.end then return
+		if token.kind == CTokenKind.stray then throw Stop.at(token.place, why: noTokenText(r, token: token))
+		if token.kind == CTokenKind.name 'name'
+			// gcc and clang leave these two as names, and cl expands them to nothing.
+			if token.text == KnownWord.variadicArguments.id() or token.text == KnownWord.variadicOption.id() then throw Stop.at(token.place, why: "'{r.spellings.textOf(token.text)}' outside a macro")
+			let isOperator = try readOperator(r, name: token, builtIn: r.macros.builtInOf(token.text))
+			if isOperator then continue 'tokens'
+		end 'name'
+		try r.countInAll(1)
+		r.output.push(token)
+	end 'tokens'
+end 'readOpenFile'
+
+function noTokenText(r Reader, token CToken) returns String
+	return "'{shortened(r.spellings.textOf(token.text))}' is no token of C"
+end 'noTokenText'
+
+// mostShownBytes is how much of a text a message shows.
+let mostShownBytes = 40 as Count
+
+// shortened is text without the bytes that a line of a message cannot show, and cut where it is long.
+function shortened(text String) returns String
+	var out = ByteArray.create(0)
+	for at in 0 upto text.byteLength() 'bytes'
+		if out.count() == mostShownBytes then return "{String.from(out)}..."
+		let b = text.byteAt(at)
+		out.push(b if b >= ' ' and b < 0x7F else 63 as Byte)
+	end 'bytes'
+	return String.from(out)
+end 'shortened'

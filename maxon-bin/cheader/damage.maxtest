@@ -1,0 +1,61 @@
+// Damaged copies of three headers: whatever a header holds, reading it for any target ends with its tokens or with a refusal at a
+// place in it, and soon. The damage comes from a fixed seed, so every run reads the same copies.
+
+let damagedCopies = 2000 as Count
+
+let headerDamageSeed = 1009 as Count
+
+// damagingTexts are what a damage puts in: the starts and ends that C pairs, and what joins lines and tokens.
+let damagingTexts = ["\"", "'", "/*", "*/", "//", "\\\n", "\\", "#", "##", "(", ")", "\n", ",", "...", "#if 1\n", "\n#endif\n", "\n#else\n", "\n#define ", "\n#undef ", "\n#include \"", "defined", "__VA_ARGS__", "__VA_OPT__(", "_Pragma(\"", "\n#pragma pack(", "0x", "1e+", "R\"(", "%:", "??/\n"]
+
+function part(text ByteArray, from Count, past Count) returns ByteArray
+	return (try text.slice(from, endIndex: past) otherwise panic("damage test: a part past the text")).toArray()
+end 'part'
+
+// damaged is a copy with one kind of damage: cut short, bytes changed, one of the texts put in, a part left out, or a part twice.
+function damaged(text ByteArray, kind Count, mutates random table.DamageRandom) returns ByteArray
+	if kind == 0 then return table.cutShort(text, random: random)
+	if kind == 1 then return table.bytesChanged(text, random: random)
+	let at = random.below(text.count())
+	let length = random.below(min(target.sum(1, b: try text.count() - at otherwise panic("damage test: a place past the text")), 200))
+	let past = target.sum(at, b: length)
+	var copy = ByteArray.create(0)
+	copy.append(part(text, from: 0, past: at))
+	if kind == 2 'text'
+		copy.append(table.itemAt(damagingTexts, at: random.below(damagingTexts.count())).toByteArray())
+		copy.append(part(text, from: at, past: text.count()))
+		return copy
+	end 'text'
+	if kind == 3 then copy.append(part(text, from: at, past: past))
+	copy.append(part(text, from: past, past: text.count()))
+	if kind == 3 then copy.append(part(text, from: at, past: past))
+	return copy
+end 'damaged'
+
+test 'every damaged copy of a header ends in its tokens or in a refusal'
+	let headers = [table.supportFile("cheader/records.c"), table.supportFile("cheader/headers.c"), table.supportFile("cheader/syntax.h")]
+	var random = table.DamageRandom.seeded(headerDamageSeed)
+	var read = 0 as Count
+	var refused = 0 as Count
+	for i in 0 upto damagedCopies 'copies'
+		let header = table.itemAt(headers, at: i mod headers.count())
+		let copy = damaged(header, kind: (i / headers.count()) mod 5, random: random)
+		var files = MemoryFiles.new()
+		files.held.insert("main.c", value: copy)
+		let unit = readHeaders(HeaderSettings.of(table.itemAt(CTarget.allCases, at: i mod CTarget.allCases.count())), headers: ["main.c"], files: files)
+		match unit.refusal 'refusal'
+			some(refusal) then refused = target.sum(refused, b: refusedPlaces(refusal))
+			none then read = target.sum(read, b: 1)
+		end 'refusal'
+	end 'copies'
+	Expect.equal(target.sum(read, b: refused), expected: damagedCopies)
+	// Both happen, so the damage reaches the reader's insides.
+	Expect.equal(read > 100 and refused > 100, expected: true)
+end 'every damaged copy of a header ends in its tokens or in a refusal'
+
+// refusedPlaces is 1 for a refusal at a place of a file with a reason.
+function refusedPlaces(refusal HeaderRefusal) returns Count
+	return match refusal 'refusal'
+		refused(file, line, column, message) gives 1 if not (file.isEmpty() or line == 0 or column == 0 or message.isEmpty()) else 0
+	end 'refusal'
+end 'refusedPlaces'

@@ -352,7 +352,7 @@ end 'makeRunPath'
 
 // withRunPath is the forward library with the command that needs the library of the system made one that names a run path.
 function withRunPath(runPath String) returns ByteArray
-	var bytes = checkedBytes(machoForwardLibrary)
+	var bytes = table.supportFile("objects/{machoForwardLibrary}")
 	makeRunPath(bytes, command: loadCommandOf(bytes, installName: machoSystemLibrary), runPath: runPath)
 	return bytes
 end 'withRunPath'
@@ -384,17 +384,17 @@ test 'what a library needs is looked for by its last name in DYLD_FALLBACK_LIBRA
 	let row = copyOf(machoRowLibrary, directory: fallback, name: machoRowLibrary)
 	let kept = copyOf(machoNeededByForward, directory: fallback, name: machoNeededByForward)
 	let gone = "/gone/{machoNeededByForward}"
-	forwardNeeding(own, bytes: checkedBytes(machoForwardLibrary), needed: gone)
+	forwardNeeding(own, bytes: table.supportFile("objects/{machoForwardLibrary}"), needed: gone)
 	let found = onMacForward(own, total: "total", places: [fallback.clone()])
 	mustPass(found, saying: "  re-exports @rpath/{machoRowLibrary} ({row})\n  needs {gone} ({kept})\n")
 	// A file that is no library where the name says is passed over.
 	let beside = "@loader_path/t.dylib"
 	textNamed(own, name: "t.dylib")
 	let other = copyOf(machoNeededByForward, directory: fallback, name: "t.dylib")
-	forwardNeeding(own, bytes: checkedBytes(machoForwardLibrary), needed: beside)
+	forwardNeeding(own, bytes: table.supportFile("objects/{machoForwardLibrary}"), needed: beside)
 	mustPass(onMacForward(own, total: "total", places: [fallback.clone()]), saying: "  needs {beside} ({other})\n")
 	let systems = "/usr/lib/t.dylib"
-	forwardNeeding(own, bytes: checkedBytes(machoForwardLibrary), needed: systems)
+	forwardNeeding(own, bytes: table.supportFile("objects/{machoForwardLibrary}"), needed: systems)
 	mustRefuse(onMacForward(own, total: "total", places: ["/usr/lib", fallback.clone()]), saying: "  needs {systems}, which was not read: '{other}' was found, and macOS may hold")
 	made.ended()
 end
@@ -447,7 +447,7 @@ test '@executable_path, in a needed name or a run path, is the directory of the 
 	let app = made.madeBelow("app")
 	_ = copyOf(machoRowLibrary, directory: libs, name: machoRowLibrary)
 	let spelled = "@executable_path/t.dylib"
-	forwardNeeding(libs, bytes: checkedBytes(machoForwardLibrary), needed: spelled)
+	forwardNeeding(libs, bytes: table.supportFile("objects/{machoForwardLibrary}"), needed: spelled)
 	let inApp = copyOf(machoNeededByForward, directory: app, name: "t.dylib")
 	mustPass(onMacForward(app, total: "total", places: [libs.clone()]), saying: "  needs {spelled} ({inApp})\n")
 	let row = copyOf(machoRowLibrary, directory: app, name: machoRowLibrary)
@@ -523,7 +523,7 @@ test '@executable_path and @loader_path in a search variable of dyld are the dir
 	let override = onMac(machoNeededByForward, total: "total", file: program, places: StringArray.create(0), overrides: ["@executable_path/../libs"])
 	mustPass(override, saying: "{machoNeededByForward} ({listed}): 1 of 1 function found\n")
 	// A needed name, in DYLD_FALLBACK_LIBRARY_PATH: `@loader_path` is where the library that needs it was found.
-	forwardNeeding(libs, bytes: checkedBytes(machoForwardLibrary), needed: "/gone/t.dylib")
+	forwardNeeding(libs, bytes: table.supportFile("objects/{machoForwardLibrary}"), needed: "/gone/t.dylib")
 	_ = copyOf(machoNeededByForward, directory: further, name: "t.dylib")
 	let beyond = FilePath.joinedSpelling(FilePath.joinedSpelling(FilePath.joinedSpelling(app, name: "../libs"), name: "../further"), name: "t.dylib")
 	let fallback = onMac(machoForwardLibrary, total: "total", file: program, places: ["@executable_path/../libs", "@loader_path/../further"], overrides: StringArray.create(0))
@@ -534,7 +534,7 @@ end
 test 'a Mach-O library that needs a bare name finds it where the system looks, and not beside itself'
 	var made = TestDirectory.make("safeffi", of: "bare-need")
 	let own = made.madeBelow("own")
-	var bytes = checkedBytes(machoForwardLibrary)
+	var bytes = table.supportFile("objects/{machoForwardLibrary}")
 	overwrite(bytes, name: "@rpath/{machoNeededByForward}", with: machoNeededByForward)
 	_ = libraryWritten(own, name: machoForwardLibrary, bytes: bytes)
 	_ = copyOf(machoNeededByForward, directory: own, name: machoNeededByForward)
@@ -559,7 +559,7 @@ end 'forwardNeeding'
 
 // rowNeeding are the bytes of the row library with its need of the system's library spelled needed.
 function rowNeeding(needed String) returns ByteArray
-	var bytes = checkedBytes(machoRowLibrary)
+	var bytes = table.supportFile("objects/{machoRowLibrary}")
 	overwrite(bytes, name: machoSystemLibrary, with: needed)
 	return bytes
 end 'rowNeeding'
@@ -571,13 +571,9 @@ function libraryWritten(dir String, name String, consumes bytes ByteArray) retur
 	return path
 end 'libraryWritten'
 
-function checkedBytes(library String) returns ByteArray
-	return try File.readBinary(FilePath.init("{checkedLibraries}/{library}")) otherwise panic("safeffi test: {library} cannot be read")
-end 'checkedBytes'
-
 // copyOf is a checked-in library put into a directory as name.
 function copyOf(library String, directory String, name String) returns String
-	return libraryWritten(directory, name: name, bytes: checkedBytes(library))
+	return libraryWritten(directory, name: name, bytes: table.supportFile("objects/{library}"))
 end 'copyOf'
 
 // findingsOf are the findings of a type that declares libraries and functions in a file that is beside no library, on a Linux
@@ -630,7 +626,7 @@ test 'a --library= file for another processor beside the right one, or one named
 end
 
 test 'a --library= file that is damaged or not there is an error, whether or not another answers'
-	var bytes = checkedBytes("total.dll")
+	var bytes = table.supportFile("objects/total.dll")
 	bytes.truncate(700)
 	var made = TestDirectory.make("safeffi", of: "damaged")
 	let cut = libraryWritten(made.path, name: "total.dll", bytes: bytes)
@@ -715,18 +711,18 @@ function expectPassed(passed ByteArray, of String)
 	let first = made.madeBelow("first")
 	_ = libraryWritten(first, name: "libtotal.so", bytes: passed.clone())
 	let second = made.madeBelow("second")
-	let wanted = libraryWritten(second, name: "libtotal.so", bytes: checkedBytes("libtotal-elf-x64.so"))
+	let wanted = libraryWritten(second, name: "libtotal.so", bytes: table.supportFile("objects/libtotal-elf-x64.so"))
 	let findings = linuxFindings(["libtotal.so"], functions: ["total"], places: [first.clone(), second.clone()])
 	mustRead(saidBy(findings), wanted: "libtotal.so ({wanted}): 1 of 1 function found\n")
 	made.ended()
 end
 
 test 'a Linux search goes past a library of another processor to the next directory'
-	expectPassed(checkedBytes("libtotal-elf-arm64.so"), of: "passed")
+	expectPassed(table.supportFile("objects/libtotal-elf-arm64.so"), of: "passed")
 end
 
 test 'a Linux search goes past a 32-bit library to the next directory'
-	var narrow = checkedBytes("libtotal-elf-x64.so")
+	var narrow = table.supportFile("objects/libtotal-elf-x64.so")
 	try narrow.set(elfClassByte, value: elfClassOfNarrowWords) otherwise panic("safeffi test: a place past the library")
 	expectPassed(narrow, of: "narrow-passed")
 end
@@ -817,7 +813,7 @@ end 'dynamicEntryAt'
 // needingCopy is a checked-in ELF library as one that gives itself no name and needs a library of the name needed, which is no
 // longer than its own: the entry of its own name becomes one of tag, DT_NEEDED, and needed is written over that name.
 function needingCopy(library String, needed String, tag Count = target.elfDynamicNeeded) returns ByteArray
-	var bytes = checkedBytes(library)
+	var bytes = table.supportFile("objects/{library}")
 	overwrite(bytes, name: library, with: needed)
 	writeWord(bytes, at: dynamicEntryAt(bytes, tag: elfOwnNameTag), value: tag)
 	return bytes
@@ -894,9 +890,9 @@ end
 
 test 'a needed library of another processor or class is one that was not found'
 	var made = TestDirectory.make("safeffi", of: "wrong-kind")
-	var narrow = checkedBytes(elfX64Total)
+	var narrow = table.supportFile("objects/{elfX64Total}")
 	try narrow.set(elfClassByte, value: elfClassOfNarrowWords) otherwise panic("safeffi test: a place past the library")
-	for (name, wrong, reason) in [("processor", checkedBytes(elfArm64Total), "' holds nothing for x64-linux"), ("class", narrow, "it is a 32-bit ELF file for x64")] 'kinds'
+	for (name, wrong, reason) in [("processor", table.supportFile("objects/{elfArm64Total}"), "' holds nothing for x64-linux"), ("class", narrow, "it is a 32-bit ELF file for x64")] 'kinds'
 		let own = made.madeBelow("{name}-own")
 		let first = made.madeBelow("{name}-first")
 		let system = made.madeBelow("{name}-system")
@@ -1157,7 +1153,7 @@ test 'DYLD_LIBRARY_PATH does not stand for the path of a framework'
 	let declared = onMac("@executable_path/Foo.framework/Foo", total: "total", file: file, places: none, overrides: [v.clone()])
 	mustPass(declared, saying: "({FilePath.joinedSpelling(own, name: "Foo.framework/Foo")}): 1 of 1 function found\n")
 	let spelled = "@loader_path/Foo.framework/Foo"
-	forwardNeeding(own, bytes: checkedBytes(machoForwardLibrary), needed: spelled)
+	forwardNeeding(own, bytes: table.supportFile("objects/{machoForwardLibrary}"), needed: spelled)
 	let needing = onMac(machoForwardLibrary, total: "total", file: file, places: none, overrides: [v.clone()])
 	mustPass(needing, saying: "  needs {spelled} ({FilePath.joinedSpelling(own, name: "Foo.framework/Foo")})\n")
 	made.ended()
@@ -1372,10 +1368,10 @@ end 'expectNotSearched'
 test 'dlsym of a Mach-O handle does not search an upward or a delayed-init dependency'
 	var made = TestDirectory.make("safeffi", of: "unsearched")
 	let needed = "@rpath/{machoNeededByForward}"
-	var upward = checkedBytes(machoForwardLibrary)
+	var upward = table.supportFile("objects/{machoForwardLibrary}")
 	writeWord(upward, at: loadCommandOf(upward, installName: needed).start, value: lcLoadUpwardDylib)
 	expectNotSearched(made, name: "upward", bytes: upward)
-	var delayed = checkedBytes(machoForwardLibrary)
+	var delayed = table.supportFile("objects/{machoForwardLibrary}")
 	let command = loadCommandOf(delayed, installName: needed)
 	// The name moves past the flags, into the padding that the command ends with.
 	let name = withNul(needed)

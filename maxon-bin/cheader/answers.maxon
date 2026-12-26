@@ -1,0 +1,123 @@
+// What `__has_attribute` and its sisters answer, asked of the compilers themselves: gcc 13.5 on x64 Linux and clang 21.1.5 for the two
+// arm64 targets. A name that is not here was not asked, and has no answer.
+
+// AnswerRow is the answer that each compiler gives for each of the names, which spaces part.
+type AnswerRow
+	var question as BuiltIn
+	var x64Linux as Count
+	var arm64Linux as Count
+	var arm64Macos as Count
+	var names as String
+
+	static function make(question BuiltIn, x64Linux Count, arm64Linux Count, arm64Macos Count, consumes names String) returns AnswerRow
+		return AnswerRow{question: question, x64Linux: x64Linux, arm64Linux: arm64Linux, arm64Macos: arm64Macos, names: names}
+	end 'make'
+
+	function answerIn(cTarget CTarget) returns Count
+		return match cTarget 'cTarget'
+			// cl gives `__has_c_attribute` 0 for every name in C17.
+			x64Windows gives 0 if question == BuiltIn.hasCAttribute else notAsked
+			x64Linux gives x64Linux
+			arm64Linux gives arm64Linux
+			arm64Macos gives arm64Macos
+		end 'cTarget'
+	end 'answerIn'
+end 'AnswerRow'
+
+typealias AnswerRows = Array with AnswerRow
+
+// notAsked stands in a row for a compiler that does not have the question.
+let notAsked = 1 as Count
+
+typealias Answers = table.StringMap with Count
+
+// AnswerTable holds the answers of a target, by the question and the name, once one is asked for.
+type AnswerTable
+	var answers as Answers
+
+	static function new() returns AnswerTable
+		return AnswerTable{answers: Answers.new()}
+	end 'new'
+
+	function answer(mutates self, question BuiltIn, asked String, cTarget CTarget) returns Option with Count
+		if answers.isEmpty() then self.fill(cTarget)
+		return answers.copied(answerKey(question, name: plainName(asked) if question != BuiltIn.hasBuiltin else asked.clone()))
+	end 'answer'
+
+	function fill(mutates self, cTarget CTarget)
+		for row in answerRows() 'rows'
+			let answer = row.answerIn(cTarget)
+			for name in row.names.split(" ") 'names'
+				answers.insert(answerKey(row.question, name: name), value: answer)
+			end 'names'
+		end 'rows'
+	end 'fill'
+end 'AnswerTable'
+
+function answerKey(question BuiltIn, name String) returns String
+	return "{question.rawValue} {name}"
+end 'answerKey'
+
+// plainName is the name of an attribute without the two underscores that may stand on each side of it and of its scope.
+function plainName(name String) returns String
+	let scoped = table.cutAtByte(name, byte: 58, from: 0)
+	return match scoped 'scope'
+		some(cut) gives "{withoutUnderscores(cut.before)}:{withoutUnderscores(cut.after)}"
+		none gives withoutUnderscores(name)
+	end 'scope'
+end 'plainName'
+
+function withoutUnderscores(name String) returns String
+	let from = 1 as Count if name.startsWith(":__") else 0 as Count
+	let isWrapped = name.byteLength() > target.sum(from, b: 4) and name.sliceBytes(from, endPos: target.sum(from, b: 2)) == "__" and name.endsWith("__")
+	if not isWrapped then return name.clone()
+	return "{name.sliceBytes(0, endPos: from)}{name.sliceBytes(target.sum(from, b: 2), endPos: try name.byteLength() - 2 otherwise 0)}"
+end 'withoutUnderscores'
+
+function answerRows() returns AnswerRows
+	var rows = AnswerRows.create(0)
+	rows.push(AnswerRow.make(BuiltIn.hasAttribute, x64Linux: 0, arm64Linux: 0, arm64Macos: 0, names: "__x aarch64_sve_vector_bits align altivec analyzer_suppress arc_weakref_unavailable assume_nonnull attr attribute bidi_indexable calling_convention coldcall dllexport dllimport ended_by error_code expected_throw func_simd hidden hot_patch hybrid_patchable indexable init_seg int_conversion kernel launder long_call mustprogress mutex no_common nonsense null_terminated_string_arg nullability objc_nonruntime_protocol optimize_for_size print private_extern prof ptrauth_struct reproducible restrict riscv_vector_cc rva same_size same_size_as signal simd_type single stack_alignment strong strub syscall_linkage terminated_by unsafe_indexable unsequenced uuid vector_pcs vsx warn_if_unused weak_external x xnu_data_size xnu_returns_data_pointer xnu_usage_semantics"))
+	rows.push(AnswerRow.make(BuiltIn.hasAttribute, x64Linux: 0, arm64Linux: 1, arm64Macos: 1, names: "aarch64_sve_pcs aarch64_vector_pcs abi_tag acquire_capability acquire_handle address_space always_destroy analyzer_noreturn annotate argument_with_type_tag assert_capability availability blocks btf_decl_tag btf_type_tag callback carries_dependency cf_audited_transfer cf_consumed cf_returns_not_retained cf_returns_retained cfi_canonical_jump_table clang_builtin_alias code_align convergent counted_by counted_by_or_null cpu_dispatch cpu_specific device diagnose_as_builtin diagnose_if disable_sanitizer_instrumentation disable_tail_calls enable_if enforce_tcb enforce_tcb_leaf enum_extensibility exclusive_locks_required ext_vector_type flag_enum format_matches guarded_by guarded_var ibaction iboutlet init_priority internal_linkage launch_bounds lifetime_capture_by lifetimebound lockable lto_visibility_public m68k_rtd mig_server_routine minsize musttail neon_polyvector_type neon_vector_type no_builtin no_destroy no_randomize_layout no_sanitize_memory no_speculative_load_hardening no_thread_safety_analysis nodebug noduplicate noescape nomerge nonallocating nonblocking nosvm not_tail_called ns_consumed ns_consumes_self ns_error_domain ns_returns_autoreleased ns_returns_not_retained ns_returns_retained objc_boxable objc_bridge objc_bridge_mutable objc_bridge_related objc_class_stub objc_designated_initializer objc_direct objc_exception objc_externally_retained objc_gc objc_independent_class objc_method_family objc_nonlazy_class objc_ownership objc_precise_lifetime objc_requires_property_definitions objc_requires_super objc_returns_inner_pointer objc_runtime_name objc_runtime_visible objc_subclassing_restricted opencl_unroll_hint optnone overloadable ownership_holds ownership_returns ownership_takes param_typestate pascal pcs preferred_name preferred_type preserve_all preserve_most preserve_none pt_guarded_by ptrauth_vtable_pointer randomize_layout regcall reinitializes release_capability require_constant_initialization requires_capability scoped_lockable selectany shared sized_by sized_by_or_null speculative_load_hardening standalone_debug suppress swift_async swift_async_context swift_async_error swift_async_name swift_attr swift_bridge swift_bridged_typedef swift_context swift_error swift_error_result swift_indirect_result swift_name swift_newtype swift_objc_members swift_private swift_wrapper swiftasynccall swiftcall target_version test_typestate trivial_abi try_acquire_capability type_tag_for_datatype type_visibility unsafe_buffer_usage vectorcall weak_import work_group_size_hint xray_always_instrument xray_log_args xray_never_instrument"))
+	rows.push(AnswerRow.make(BuiltIn.hasAttribute, x64Linux: 0, arm64Linux: 20230206, arm64Macos: 20230206, names: "external_source_symbol"))
+	rows.push(AnswerRow.make(BuiltIn.hasAttribute, x64Linux: 1, arm64Linux: 0, arm64Macos: 0, names: "access callee_pop_aggregate_return cf_check copy designated_init externally_visible fd_arg fd_arg_read fd_arg_write fentry_name fentry_section force_align_arg_pointer function_return gcc_struct indirect_branch indirect_return interrupt ms_hook_prologue no_caller_saved_registers no_icf no_reorder no_sanitize_undefined no_stack_limit nocf_check nodirect_extern_access noipa noplt optimize scalar_storage_order simd stack_protect strict_flex_array symver tainted_args warn_if_not_aligned"))
+	rows.push(AnswerRow.make(BuiltIn.hasAttribute, x64Linux: 1, arm64Linux: 1, arm64Macos: 1, names: "alias aligned alloc_align alloc_size always_inline artificial assume assume_aligned cdecl cleanup cold common const constructor destructor error fastcall flatten format format_arg gnu_inline hot ifunc leaf malloc may_alias mode ms_abi ms_struct naked no_address_safety_analysis no_instrument_function no_profile_instrument_function no_sanitize no_sanitize_address no_sanitize_thread no_split_stack no_stack_protector nocommon noinline nonnull nonstring nothrow objc_root_class packed patchable_function_entry pure regparm retain returns_nonnull returns_twice section sentinel stdcall sysv_abi target target_clones thiscall tls_model transparent_union unavailable uninitialized unused used vector_size visibility warn_unused warn_unused_result warning weak weakref zero_call_used_regs"))
+	rows.push(AnswerRow.make(BuiltIn.hasAttribute, x64Linux: 201904, arm64Linux: 1, arm64Macos: 1, names: "deprecated"))
+	rows.push(AnswerRow.make(BuiltIn.hasAttribute, x64Linux: 201910, arm64Linux: 1, arm64Macos: 1, names: "fallthrough"))
+	rows.push(AnswerRow.make(BuiltIn.hasAttribute, x64Linux: 202003, arm64Linux: 0, arm64Macos: 0, names: "nodiscard"))
+	rows.push(AnswerRow.make(BuiltIn.hasAttribute, x64Linux: 202202, arm64Linux: 1, arm64Macos: 1, names: "noreturn"))
+	rows.push(AnswerRow.make(BuiltIn.hasBuiltin, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 0, names: "__has_builtin"))
+	rows.push(AnswerRow.make(BuiltIn.hasBuiltin, x64Linux: 0, arm64Linux: 0, arm64Macos: 0, names: "_Generic _InterlockedExchange __builtin_fclose __builtin_get_vtable_pointer __builtin_is_constant_evaluated __builtin_ms_va_list __builtin_nullptr __builtin_source_location __builtin_stdc_rotate_left __builtin_tgmath __builtin_va_list __builtin_zero_non_value_bits __cpuid __cpuidex __debugbreak __is_identifier __is_same __is_trivially_copyable __make_integer_seq __mulh __noop __readgsqword __type_pack_element __typeof__ __umulh __underlying_type __va_opt__ __va_start _byteswap_ulong name nonsense typeof x"))
+	rows.push(AnswerRow.make(BuiltIn.hasBuiltin, x64Linux: 0, arm64Linux: 1, arm64Macos: 1, names: "__builtin_COLUMN __builtin_FILE_NAME __builtin___memccpy_chk __builtin___strlcat_chk __builtin___strlcpy_chk __builtin_addc __builtin_addcll __builtin_addressof __builtin_allow_runtime_check __builtin_annotation __builtin_arm_dmb __builtin_arm_rbit __builtin_assume __builtin_available __builtin_bit_cast __builtin_bitreverse32 __builtin_bitreverse64 __builtin_bitreverse8 __builtin_char_memchr __builtin_clzg __builtin_complex __builtin_counted_by_ref __builtin_ctzg __builtin_debugtrap __builtin_dump_struct __builtin_launder __builtin_memcpy_inline __builtin_memset_inline __builtin_nondeterministic_value __builtin_os_log_format __builtin_popcountg __builtin_preserve_access_index __builtin_ptrauth_sign_constant __builtin_readcyclecounter __builtin_readsteadycounter __builtin_reduce_add __builtin_rotateleft16 __builtin_rotateleft32 __builtin_rotateleft64 __builtin_rotateleft8 __builtin_rotateright32 __builtin_rotateright64 __builtin_subc __builtin_subcll __builtin_unpredictable __builtin_va_arg __builtin_verbose_trap __builtin_wcslen __c11_atomic_init __c11_atomic_load __c11_atomic_thread_fence __is_target_arch __is_target_environment __is_target_os __is_target_variant_environment __is_target_variant_os __is_target_vendor __scoped_atomic_load __sync_swap"))
+	rows.push(AnswerRow.make(BuiltIn.hasBuiltin, x64Linux: 0, arm64Linux: 201802, arm64Macos: 201802, names: "__builtin_operator_delete __builtin_operator_new"))
+	rows.push(AnswerRow.make(BuiltIn.hasBuiltin, x64Linux: 1, arm64Linux: 0, arm64Macos: 0, names: "__builtin_add_overflow_p __builtin_apply __builtin_bswap128 __builtin_clear_padding __builtin_cpu_init __builtin_exit __builtin_has_attribute __builtin_ia32_pause __builtin_ia32_rdtsc __builtin_mul_overflow_p __builtin_puts __builtin_shuffle __builtin_speculation_safe_value __builtin_sub_overflow_p isinf"))
+	rows.push(AnswerRow.make(BuiltIn.hasBuiltin, x64Linux: 1, arm64Linux: 1, arm64Macos: 1, names: "__atomic_add_fetch __atomic_always_lock_free __atomic_compare_exchange __atomic_compare_exchange_n __atomic_exchange_n __atomic_fetch_add __atomic_is_lock_free __atomic_load __atomic_load_n __atomic_store_n __atomic_test_and_set __atomic_thread_fence __builtin_FILE __builtin_FUNCTION __builtin_LINE __builtin___clear_cache __builtin___fprintf_chk __builtin___memcpy_chk __builtin___memmove_chk __builtin___mempcpy_chk __builtin___memset_chk __builtin___printf_chk __builtin___snprintf_chk __builtin___sprintf_chk __builtin___stpcpy_chk __builtin___stpncpy_chk __builtin___strcat_chk __builtin___strcpy_chk __builtin___strncat_chk __builtin___strncpy_chk __builtin___vsnprintf_chk __builtin___vsprintf_chk __builtin_abort __builtin_abs __builtin_add_overflow __builtin_alloca __builtin_alloca_with_align __builtin_assume_aligned __builtin_bswap16 __builtin_bswap32 __builtin_bswap64 __builtin_calloc __builtin_choose_expr __builtin_classify_type __builtin_clz __builtin_clzl __builtin_clzll __builtin_constant_p __builtin_convertvector __builtin_copysign __builtin_cpu_supports __builtin_ctz __builtin_ctzl __builtin_ctzll __builtin_dynamic_object_size __builtin_expect __builtin_expect_with_probability __builtin_extract_return_addr __builtin_fabs __builtin_fabsf __builtin_fabsl __builtin_ffs __builtin_ffsl __builtin_ffsll __builtin_fma __builtin_fpclassify __builtin_frame_address __builtin_free __builtin_huge_val __builtin_huge_valf __builtin_huge_vall __builtin_inf __builtin_inff __builtin_isfinite __builtin_isgreater __builtin_isinf __builtin_isinf_sign __builtin_isnan __builtin_isnormal __builtin_issignaling __builtin_isunordered __builtin_longjmp __builtin_malloc __builtin_memchr __builtin_memcmp __builtin_memcpy __builtin_memmove __builtin_memset __builtin_mul_overflow __builtin_nan __builtin_nanf __builtin_nans __builtin_object_size __builtin_offsetof __builtin_parity __builtin_popcount __builtin_popcountl __builtin_popcountll __builtin_prefetch __builtin_printf __builtin_realloc __builtin_return_address __builtin_sadd_overflow __builtin_setjmp __builtin_shufflevector __builtin_signbit __builtin_smul_overflow __builtin_sqrt __builtin_strcat __builtin_strchr __builtin_strcmp __builtin_strcpy __builtin_strlen __builtin_strncmp __builtin_sub_overflow __builtin_trap __builtin_types_compatible_p __builtin_uadd_overflow __builtin_umul_overflow __builtin_umull_overflow __builtin_umulll_overflow __builtin_unreachable __builtin_va_copy __builtin_va_end __builtin_va_start __sync_bool_compare_and_swap __sync_fetch_and_add __sync_lock_test_and_set __sync_synchronize __sync_val_compare_and_swap malloc printf"))
+	rows.push(AnswerRow.make(BuiltIn.hasCAttribute, x64Linux: 0, arm64Linux: 0, arm64Macos: 0, names: "assume carries_dependency clang::fallthrough clang::lifetimebound clang::nonsense gnu::nonsense likely no_unique_address nonsense reproducible unlikely unsequenced unused x"))
+	rows.push(AnswerRow.make(BuiltIn.hasCAttribute, x64Linux: 0, arm64Linux: 1, arm64Macos: 1, names: "clang::musttail clang::noescape clang::unsafe_buffer_usage msvc::noinline"))
+	rows.push(AnswerRow.make(BuiltIn.hasCAttribute, x64Linux: 1, arm64Linux: 0, arm64Macos: 0, names: "gnu::access"))
+	rows.push(AnswerRow.make(BuiltIn.hasCAttribute, x64Linux: 1, arm64Linux: 1, arm64Macos: 1, names: "gnu::aligned gnu::deprecated gnu::fallthrough gnu::format gnu::nonnull gnu::noreturn gnu::packed gnu::unused gnu::warn_unused_result"))
+	rows.push(AnswerRow.make(BuiltIn.hasCAttribute, x64Linux: 201904, arm64Linux: 201904, arm64Macos: 201904, names: "deprecated"))
+	rows.push(AnswerRow.make(BuiltIn.hasCAttribute, x64Linux: 201910, arm64Linux: 201910, arm64Macos: 201910, names: "fallthrough"))
+	rows.push(AnswerRow.make(BuiltIn.hasCAttribute, x64Linux: 202003, arm64Linux: 202003, arm64Macos: 202003, names: "nodiscard"))
+	rows.push(AnswerRow.make(BuiltIn.hasCAttribute, x64Linux: 202106, arm64Linux: 202106, arm64Macos: 202106, names: "maybe_unused"))
+	rows.push(AnswerRow.make(BuiltIn.hasCAttribute, x64Linux: 202202, arm64Linux: 202202, arm64Macos: 202202, names: "_Noreturn noreturn"))
+	rows.push(AnswerRow.make(BuiltIn.hasDeclspecAttribute, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 0, names: "align allocate allocator code_seg deprecated dllexport dllimport empty_bases guard intrin_type jitintrinsic naked no_init_all no_sanitize_address noalias noinline nonsense noreturn nothrow novtable process property restrict safebuffers selectany spectre thread uuid x"))
+	rows.push(AnswerRow.make(BuiltIn.hasFeature, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 0, names: "address_sanitizer arithmetic_fence array_and_scalar_static_cast attribute_availability_visionos attribute_availability_xros attribute_ext_vector_type_boolean attribute_objc_direct bounds_attributes bounds_safety bounds_safety_attributes c_binary_literals c_countof c_fixed_enum c_generic_selection_with_controlling_type c_nullptr c_typeof cfi_sanitizer coverage_sanitizer cxx_abi_relative_vtable cxx_alignas cxx_alignof cxx_atomic cxx_attributes cxx_binary_literals cxx_constexpr cxx_decltype cxx_defaulted_functions cxx_delegating_constructors cxx_deleted_functions cxx_exceptions cxx_explicit_conversions cxx_fixed_enum cxx_lambdas cxx_noexcept cxx_nullptr cxx_override_control cxx_raw_string_literals cxx_rtti cxx_rvalue_references cxx_static_assert cxx_strong_enums cxx_thread_local cxx_unstable cxx_variadic_templates dataflow_sanitizer datasizeof define_target_os_macros embed ext_vector_type_boolean feature fixed_point gnu_asm gnu_asm_constexpr_strings gnu_asm_goto_with_outputs gnu_asm_goto_with_outputs_full has_nothrow_assign hwaddress_sanitizer is_empty is_enum is_trivially_assignable leak_sanitizer macho_retain matrix_types matrix_types_scalar_division memory_sanitizer module modules nonnull_pointer nonsense numerical_stability_sanitizer objc_arc objc_arc_weak objc_array_literals objc_boxed_expressions objc_class_property objc_default_synthesize_properties objc_dictionary_literals objc_fixed_enum objc_generics objc_generics_variance objc_instancetype objc_kindof objc_modules overloadable_unmarked pragma_clang_attribute_external_declaration pragma_clang_attribute_namespaces ptrauth_calls ptrauth_intrinsics ptrauth_qualifier ptrauth_returns realtime_sanitizer safe_stack shadow_call_stack speculative_load_hardening statement_attributes_with_gnu_syntax swiftasynccc swiftcc thread_sanitizer typed_memory_operations undefined_behavior_sanitizer underlying_type warn_unused_result x xray_instrument"))
+	rows.push(AnswerRow.make(BuiltIn.hasFeature, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 1, names: "blocks"))
+	rows.push(AnswerRow.make(BuiltIn.hasFeature, x64Linux: notAsked, arm64Linux: 1, arm64Macos: 1, names: "assume_nonnull attribute_analyzer_noreturn attribute_availability attribute_availability_app_extension attribute_availability_driverkit attribute_availability_in_templates attribute_availability_swift attribute_availability_tvos attribute_availability_watchos attribute_availability_with_message attribute_availability_with_replacement attribute_availability_with_strict attribute_cf_consumed attribute_cf_returns_not_retained attribute_cf_returns_on_parameters attribute_cf_returns_retained attribute_deprecated_with_message attribute_deprecated_with_replacement attribute_diagnose_if_objc attribute_ns_consumed attribute_ns_consumes_self attribute_ns_returns_not_retained attribute_ns_returns_retained attribute_objc_ivar_unused attribute_objc_method_family attribute_overloadable attribute_unavailable_with_message attribute_unused_on_fields c_alignas c_alignof c_atomic c_generic_selections c_static_assert c_thread_local clang_atomic_attributes enumerator_attributes nullability nullability_nullable_result nullability_on_arrays objc_arc_fields objc_bool objc_nonfragile_abi objc_protocol_qualifier_mangling objc_subscripting objc_weak_class ownership_holds ownership_returns ownership_takes tls"))
+	rows.push(AnswerRow.make(BuiltIn.hasExtension, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 0, names: "address_sanitizer arithmetic_fence array_and_scalar_static_cast attribute_availability_visionos attribute_availability_xros attribute_ext_vector_type_boolean attribute_objc_direct bounds_attributes bounds_safety bounds_safety_attributes c_binary_literals c_nullptr c_typeof cfi_sanitizer coverage_sanitizer cxx_abi_relative_vtable cxx_alignas cxx_alignof cxx_atomic cxx_attributes cxx_constexpr cxx_decltype cxx_defaulted_functions cxx_delegating_constructors cxx_deleted_functions cxx_exceptions cxx_explicit_conversions cxx_lambdas cxx_noexcept cxx_nullptr cxx_override_control cxx_raw_string_literals cxx_rtti cxx_rvalue_references cxx_static_assert cxx_strong_enums cxx_thread_local cxx_unstable cxx_variadic_templates dataflow_sanitizer datasizeof embed ext_vector_type_boolean feature fixed_point gnu_asm_constexpr_strings has_nothrow_assign hwaddress_sanitizer is_empty is_enum is_trivially_assignable leak_sanitizer macho_retain matrix_types memory_sanitizer module modules nonnull_pointer nonsense numerical_stability_sanitizer objc_arc objc_arc_weak objc_array_literals objc_boxed_expressions objc_class_property objc_default_synthesize_properties objc_dictionary_literals objc_fixed_enum objc_generics objc_generics_variance objc_instancetype objc_kindof objc_modules ptrauth_calls ptrauth_intrinsics ptrauth_qualifier ptrauth_returns realtime_sanitizer safe_stack shadow_call_stack speculative_load_hardening thread_sanitizer typed_memory_operations undefined_behavior_sanitizer underlying_type warn_unused_result x xray_instrument"))
+	rows.push(AnswerRow.make(BuiltIn.hasExtension, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 1, names: "blocks define_target_os_macros"))
+	rows.push(AnswerRow.make(BuiltIn.hasExtension, x64Linux: notAsked, arm64Linux: 1, arm64Macos: 1, names: "assume_nonnull attribute_analyzer_noreturn attribute_availability attribute_availability_app_extension attribute_availability_driverkit attribute_availability_in_templates attribute_availability_swift attribute_availability_tvos attribute_availability_watchos attribute_availability_with_message attribute_availability_with_replacement attribute_availability_with_strict attribute_cf_consumed attribute_cf_returns_not_retained attribute_cf_returns_on_parameters attribute_cf_returns_retained attribute_deprecated_with_message attribute_deprecated_with_replacement attribute_diagnose_if_objc attribute_ns_consumed attribute_ns_consumes_self attribute_ns_returns_not_retained attribute_ns_returns_retained attribute_objc_ivar_unused attribute_objc_method_family attribute_overloadable attribute_unavailable_with_message attribute_unused_on_fields c_alignas c_alignof c_atomic c_countof c_fixed_enum c_generic_selection_with_controlling_type c_generic_selections c_static_assert c_thread_local clang_atomic_attributes cxx_binary_literals cxx_fixed_enum enumerator_attributes gnu_asm gnu_asm_goto_with_outputs gnu_asm_goto_with_outputs_full matrix_types_scalar_division nullability nullability_nullable_result nullability_on_arrays objc_arc_fields objc_bool objc_nonfragile_abi objc_protocol_qualifier_mangling objc_subscripting objc_weak_class overloadable_unmarked ownership_holds ownership_returns ownership_takes pragma_clang_attribute_external_declaration pragma_clang_attribute_namespaces statement_attributes_with_gnu_syntax swiftasynccc swiftcc tls"))
+	rows.push(AnswerRow.make(BuiltIn.targetArch, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 0, names: "arm arm64_32 arm64e armv7 armv7k i386 ppc x86_64"))
+	rows.push(AnswerRow.make(BuiltIn.targetArch, x64Linux: notAsked, arm64Linux: 1, arm64Macos: 1, names: "aarch64 arm64"))
+	rows.push(AnswerRow.make(BuiltIn.targetOs, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 0, names: "bridgeos driverkit ios tvos visionos watchos windows xros"))
+	rows.push(AnswerRow.make(BuiltIn.targetOs, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 1, names: "darwin macos macosx"))
+	rows.push(AnswerRow.make(BuiltIn.targetOs, x64Linux: notAsked, arm64Linux: 1, arm64Macos: 0, names: "linux"))
+	rows.push(AnswerRow.make(BuiltIn.targetVendor, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 0, names: "pc"))
+	rows.push(AnswerRow.make(BuiltIn.targetVendor, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 1, names: "apple"))
+	rows.push(AnswerRow.make(BuiltIn.targetVendor, x64Linux: notAsked, arm64Linux: 1, arm64Macos: 0, names: "unknown"))
+	rows.push(AnswerRow.make(BuiltIn.targetEnvironment, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 0, names: "exclavecore exclavekit macabi musl simulator"))
+	rows.push(AnswerRow.make(BuiltIn.targetEnvironment, x64Linux: notAsked, arm64Linux: 1, arm64Macos: 0, names: "gnu"))
+	rows.push(AnswerRow.make(BuiltIn.targetVariantOs, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 0, names: "ios macos"))
+	rows.push(AnswerRow.make(BuiltIn.targetVariantEnvironment, x64Linux: notAsked, arm64Linux: 0, arm64Macos: 0, names: "macabi"))
+	return rows
+end 'answerRows'

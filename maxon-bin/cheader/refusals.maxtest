@@ -1,0 +1,50 @@
+// Refusals that the texts of the other files do not reach.
+
+test 'what depends on the day of the compile is refused'
+	everywhere("char d[] = __DATE__;", gives: "refused: main.c:1:12: '__DATE__' depends on the day of the compile")
+	everywhere("#define NOW __TIME__\nchar t[] = NOW;", gives: "refused: main.c:1:13: '__TIME__' depends on the day of the compile")
+	everywhere("#ifdef __DATE__\ndated\n#endif", gives: "dated")
+end 'what depends on the day of the compile is refused'
+
+test 'a variadic option needs parentheses'
+	everywhere("#define F(...) __VA_OPT__ x\n", gives: "refused: main.c:1:16: a '__VA_OPT__' with no '(' after it")
+	everywhere("#define F(...) __VA_OPT__\n", gives: "refused: main.c:1:16: a '__VA_OPT__' with no '(' after it")
+end 'a variadic option needs parentheses'
+
+test 'a pragma that the reader knows in one spelling only is refused in the others'
+	everywhere("#pragma pack(push 8)\n", gives: "refused: main.c:1:9: a #pragma pack whose parts no ',' stands between")
+	byTarget("#pragma pack(pop, 4)\n", gives: ["#pack pop,,4", "refused: main.c:1:9: a #pragma pack that pops and sets a number, which gcc does not take", "refused: main.c:1:9: a #pragma pack that pops and sets a number, which gcc does not take", "#pack pop,,4"])
+	onWindows("#define P pack\n#pragma P (1)\n", gives: "refused: main.c:2:9: a pragma whose name is the macro 'P'", elsewhere: "refused: main.c:2:9: a pragma 'P', which the reader does not know")
+	everywhere("_Pragma(\"pack(1) /*\")\n", gives: "refused: main.c:1:1: a '_Pragma' whose string holds what is no token")
+	everywhere("#define O _Pragma(\"once\")\nO\n", gives: "refused: main.c:1:11: a pragma 'once' made by a macro")
+end 'a pragma that the reader knows in one spelling only is refused in the others'
+
+test 'a constant that a declaration gives nothing for is refused by name'
+	constantEverywhere("OTHER + 1", gives: "refused: main.c:1:1: 'OTHER', which has no value here")
+	constantEverywhere("''", gives: "refused: main.c:1:1: a character constant with no character")
+	constantEverywhere("(int)", gives: "refused: main.c:1:5: the end of the constant where a constant has an operand")
+end 'a constant that a declaration gives nothing for is refused by name'
+
+test 'a token that is no character constant has no character'
+	let unit = readText(CTarget.x64Linux, text: "12")
+	let number = try characterAt(unit.spellings, token: table.itemAt(unit.tokens, at: 0), rules: ConstantRules.constant(CTarget.x64Linux)) otherwise (stop) 'stopped'
+		match stop 'stop'
+			at(place, why) then Expect.equal("{place}: {why}", expected: "{table.itemAt(unit.tokens, at: 0).place}: '12' is no character constant")
+		end 'stop'
+		return
+	end 'stopped'
+	panic("12 is the character {number.value.toString()}")
+end 'a token that is no character constant has no character'
+
+test 'every built-in macro of the reader has the answer of the list of the names that compilers hold'
+	for builtIn in BuiltIn.allCases 'names'
+		if builtIn == BuiltIn.none then continue 'names'
+		for cTarget in CTarget.allCases 'targets'
+			let isListed = builtinName(builtIn.rawValue, target: cTarget)
+			var settings = HeaderSettings.of(cTarget)
+			settings.bringsStandard = false
+			let got = outcome(readHeaders(settings, headers: ["main.c"], files: MemoryFiles.of(["main.c", "#ifdef {builtIn.rawValue}\nyes\n#endif"])))
+			if got != ("yes" if isListed else "") then panic("{cTarget.rawValue}: {builtIn.rawValue} gives {got}")
+		end 'targets'
+	end 'names'
+end 'every built-in macro of the reader has the answer of the list of the names that compilers hold'

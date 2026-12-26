@@ -1,0 +1,282 @@
+// Lexed is the place in a text that is read next, and the token read last.
+type Lexed
+	// base is the place of the text's first byte in the unit.
+	var base as Count
+	var kind as CTokenKind
+	var start as Count
+	// finish is past the token, where the next is looked for.
+	var finish as Count
+	var spaceBefore as bool
+	// lineStart is whether nothing but blanks and comments stands before the token on its line.
+	var lineStart as bool
+
+	static function at(base Count) returns Lexed
+		return Lexed{base: base, kind: CTokenKind.end, start: 0, finish: 0, spaceBefore: false, lineStart: true}
+	end 'at'
+
+	function place() returns Place
+		return self.placeOf(start)
+	end 'place'
+
+	function placeOf(offset Count) returns Place
+		return try target.sum(base, b: offset) as Place otherwise panic("cheader: a text past the places of its unit")
+	end 'placeOf'
+
+	// next reads the token at finish. Within a line, as a directive is read, the line's end is kind end, and is not passed.
+	function next(mutates self, text ByteArray, withinLine bool) throws Stop
+		try self.skipBlanks(text, withinLine: withinLine)
+		start = finish
+		if finish >= text.count() 'ended'
+			kind = CTokenKind.end
+			return
+		end 'ended'
+		let b = text.get(finish)
+		if b == '\n' 'line'
+			kind = CTokenKind.end
+		end 'line' else if isNameStart(b) 'name'
+			try self.readName(text)
+		end 'name' else if isDigit(b) or (b == '.' and isDigit(byteOrZero(text, at: table.successor(finish)))) 'number'
+			self.readNumber(text)
+		end 'number' else if b == '"' or b == '\'' 'literal'
+			self.readLiteral(text, quoteAt: finish)
+		end 'literal' else if b >= firstNonAscii 'foreign'
+			kind = CTokenKind.stray
+			while byteOrZero(text, at: finish) >= firstNonAscii 'run'
+				finish = table.successor(finish)
+			end 'run'
+		end 'foreign' else 'mark'
+			let mark = punctuatorAt(text, at: finish)
+			kind = mark.kind
+			finish = target.sum(finish, b: mark.length as Count)
+		end 'mark'
+	end 'next'
+
+	function skipBlanks(mutates self, text ByteArray, withinLine bool) throws Stop
+		spaceBefore = false
+		lineStart = finish == 0 and not withinLine
+		while finish < text.count() 'blanks'
+			let b = text.get(finish)
+			if b == '\n' 'line'
+				if withinLine then return
+				lineStart = true
+				spaceBefore = true
+				finish = table.successor(finish)
+				continue 'blanks'
+			end 'line'
+			if isBlank(b) 'blank'
+				spaceBefore = true
+				finish = table.successor(finish)
+				continue 'blanks'
+			end 'blank'
+			if b != '/' then return
+			let after = byteOrZero(text, at: table.successor(finish))
+			if after == '/' 'lineComment'
+				finish = lineEnd(text, at: finish)
+			end 'lineComment' else if after == '*' 'comment'
+				finish = try commentEnd(text, at: finish + 2) otherwise throw Stop.at(self.placeOf(finish), why: "a comment with no end")
+			end 'comment' else 'mark'
+				return
+			end 'mark'
+			spaceBefore = true
+		end 'blanks'
+	end 'skipBlanks'
+
+	function readName(mutates self, text ByteArray) throws Stop
+		while isNameByte(byteOrZero(text, at: finish)) 'name'
+			finish = table.successor(finish)
+		end 'name'
+		kind = CTokenKind.name
+		let quote = byteOrZero(text, at: finish)
+		if quote != '"' and quote != '\'' then return
+		let prefix = byteOrZero(text, at: start)
+		let length = try finish - start otherwise panic("cheader: a name that ends before its start")
+		let isUtf8 = length == 2 and prefix == 'u' and byteOrZero(text, at: table.successor(start)) == '8'
+		if quote == '"' and length > 0 and byteOrZero(text, at: table.predecessor(finish)) == 'R' and (length == 1 or isLiteralPrefix(prefix, length: table.predecessor(length)) or (length == 3 and prefix == 'u')) then throw Stop.at(self.place(), why: "a raw string")
+		if not isUtf8 and not isLiteralPrefix(prefix, length: length) then return
+		self.readLiteral(text, quoteAt: finish)
+		if isUtf8 and quote == '\'' then kind = CTokenKind.stray
+	end 'readName'
+
+	// readNumber reads a preprocessing number, which takes in more than C's numbers. What follows one with no space between and can
+	// be a part of a name or a digit separator makes the whole stray, since the compilers part them differently.
+	function readNumber(mutates self, text ByteArray)
+		kind = CTokenKind.number
+		while true 'number'
+			let b = byteOrZero(text, at: finish)
+			if b == '$' or b >= firstNonAscii then kind = CTokenKind.stray
+			if not isNameByte(b) and b != '.' and b < firstNonAscii then break 'number'
+			finish = table.successor(finish)
+			let sign = byteOrZero(text, at: finish)
+			if (sign == '+' or sign == '-') and (b == 'e' or b == 'E' or b == 'p' or b == 'P') then finish = table.successor(finish)
+		end 'number'
+		if byteOrZero(text, at: finish) == '\'' and isNameByte(byteOrZero(text, at: table.successor(finish))) then kind = CTokenKind.stray
+	end 'readNumber'
+
+	// readLiteral reads a string or a character constant whose opening quote is at quoteAt. One with no end is stray with the rest
+	// of its line, in which a comment starts nothing.
+	function readLiteral(mutates self, text ByteArray, quoteAt Count)
+		let quote = byteOrZero(text, at: quoteAt)
+		kind = CTokenKind.string if quote == '"' else CTokenKind.character
+		finish = try literalEnd(text, at: table.successor(quoteAt), quote: quote) otherwise 'unclosed'
+			kind = CTokenKind.stray
+			finish = lineEnd(text, at: quoteAt)
+			return
+		end 'unclosed'
+	end 'readLiteral'
+
+	// nextHeaderName reads the name of a header where one stands next in the line, in which a backslash and `//` are parts of it, and
+	// says whether it did.
+	function nextHeaderName(mutates self, text ByteArray) returns bool throws Stop
+		try self.skipBlanks(text, withinLine: true)
+		let open = byteOrZero(text, at: finish)
+		if open != '<' and open != '"' then return false
+		let close = 62 as Byte if open == '<' else 34 as Byte
+		var at = table.successor(finish)
+		while at < text.count() 'name'
+			let b = text.get(at)
+			if b == '\n' then return false
+			at = at + 1
+			if b == close 'closed'
+				start = finish
+				finish = at
+				kind = CTokenKind.headerName
+				return true
+			end 'closed'
+		end 'name'
+		return false
+	end 'nextHeaderName'
+end 'Lexed'
+
+let firstNonAscii = 0x80 as Byte
+
+function isDigit(b Byte) returns bool
+	return b >= '0' and b <= '9'
+end 'isDigit'
+
+function isNameStart(b Byte) returns bool
+	return (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or b == '_' or b == '$'
+end 'isNameStart'
+
+function isNameByte(b Byte) returns bool
+	return isNameStart(b) or isDigit(b)
+end 'isNameByte'
+
+function isLiteralPrefix(first Byte, length Count) returns bool
+	return length == 1 and (first == 'L' or first == 'u' or first == 'U')
+end 'isLiteralPrefix'
+
+// lineEnd is the offset of the line end at or after at, or of the text's end.
+function lineEnd(text ByteArray, at Count) returns Count
+	var next = at
+	while next < text.count() 'line'
+		if text.get(next) == '\n' then break 'line'
+		next = next + 1
+	end 'line'
+	return next
+end 'lineEnd'
+
+enum NoEnd implements Error
+	other
+end 'NoEnd'
+
+// commentEnd is the offset past the end of the comment that holds at.
+function commentEnd(text ByteArray, at Count) returns Count throws NoEnd
+	var next = at
+	while next < text.count() 'comment'
+		let b = text.get(next)
+		next = next + 1
+		if b == '*' and byteOrZero(text, at: next) == '/' then return next + 1
+	end 'comment'
+	throw NoEnd.other
+end 'commentEnd'
+
+// literalEnd is the offset past the quote that closes the literal that holds at, which has none where its line ends first.
+function literalEnd(text ByteArray, at Count, quote Byte) returns Count throws NoEnd
+	var next = at
+	while next < text.count() 'literal'
+		let b = text.get(next)
+		if b == '\n' then throw NoEnd.other
+		next = next + 1
+		if b == quote then return next
+		if b == '\\' and byteOrZero(text, at: next) != '\n' then next = next + 1
+	end 'literal'
+	throw NoEnd.other
+end 'literalEnd'
+
+type Mark
+	var kind as CTokenKind
+	var length as MarkLength
+
+	static function make(kind CTokenKind, length MarkLength) returns Mark
+		return Mark{kind: kind, length: length}
+	end 'make'
+end 'Mark'
+
+typealias MarkLength = int(1 to 4)
+
+// punctuatorAt is the longest punctuator at at, or a stray byte.
+function punctuatorAt(text ByteArray, at Count) returns Mark
+	let b = byteOrZero(text, at: at)
+	let second = byteOrZero(text, at: table.successor(at))
+	let third = byteOrZero(text, at: target.sum(at, b: 2))
+	match b 'byte'
+		'[' then return Mark.make(CTokenKind.leftBracket, length: 1)
+		']' then return Mark.make(CTokenKind.rightBracket, length: 1)
+		'(' then return Mark.make(CTokenKind.leftParen, length: 1)
+		')' then return Mark.make(CTokenKind.rightParen, length: 1)
+		'{' then return Mark.make(CTokenKind.leftBrace, length: 1)
+		'}' then return Mark.make(CTokenKind.rightBrace, length: 1)
+		'~' then return Mark.make(CTokenKind.tilde, length: 1)
+		'?' then return Mark.make(CTokenKind.question, length: 1)
+		';' then return Mark.make(CTokenKind.semicolon, length: 1)
+		',' then return Mark.make(CTokenKind.comma, length: 1)
+		'.' then return Mark.make(CTokenKind.ellipsis, length: 3) if second == '.' and third == '.' else Mark.make(CTokenKind.dot, length: 1)
+		'*' then return withEqual(CTokenKind.star, assigned: CTokenKind.starEqual, second: second)
+		'/' then return withEqual(CTokenKind.slash, assigned: CTokenKind.slashEqual, second: second)
+		'^' then return withEqual(CTokenKind.caret, assigned: CTokenKind.caretEqual, second: second)
+		'=' then return withEqual(CTokenKind.equal, assigned: CTokenKind.equalEqual, second: second)
+		'!' then return withEqual(CTokenKind.bang, assigned: CTokenKind.bangEqual, second: second)
+		'+' then return Mark.make(CTokenKind.plusPlus, length: 2) if second == '+' else withEqual(CTokenKind.plus, assigned: CTokenKind.plusEqual, second: second)
+		'&' then return Mark.make(CTokenKind.ampersandAmpersand, length: 2) if second == '&' else withEqual(CTokenKind.ampersand, assigned: CTokenKind.ampersandEqual, second: second)
+		'|' then return Mark.make(CTokenKind.barBar, length: 2) if second == '|' else withEqual(CTokenKind.bar, assigned: CTokenKind.barEqual, second: second)
+		'-' then return minusMark(second)
+		'#' then return Mark.make(CTokenKind.hashHash, length: 2) if second == '#' else Mark.make(CTokenKind.hashMark, length: 1)
+		':' then return Mark.make(CTokenKind.rightBracket, length: 2) if second == '>' else Mark.make(CTokenKind.colon, length: 1)
+		'%' then return percentMark(second, third: third, fourth: byteOrZero(text, at: target.sum(at, b: 3)))
+		'<' then return lessMark(second, third: third)
+		'>' then return greaterMark(second, third: third)
+		default then return Mark.make(CTokenKind.stray, length: 1)
+	end 'byte'
+	panic("cheader: a byte that starts no mark")
+end 'punctuatorAt'
+
+function withEqual(plain CTokenKind, assigned CTokenKind, second Byte) returns Mark
+	return Mark.make(assigned, length: 2) if second == '=' else Mark.make(plain, length: 1)
+end 'withEqual'
+
+function minusMark(second Byte) returns Mark
+	if second == '-' then return Mark.make(CTokenKind.minusMinus, length: 2)
+	if second == '>' then return Mark.make(CTokenKind.arrow, length: 2)
+	return withEqual(CTokenKind.minus, assigned: CTokenKind.minusEqual, second: second)
+end 'minusMark'
+
+function percentMark(second Byte, third Byte, fourth Byte) returns Mark
+	if second == '>' then return Mark.make(CTokenKind.rightBrace, length: 2)
+	if second == ':' and third == '%' and fourth == ':' then return Mark.make(CTokenKind.hashHash, length: 4)
+	if second == ':' then return Mark.make(CTokenKind.hashMark, length: 2)
+	return withEqual(CTokenKind.percent, assigned: CTokenKind.percentEqual, second: second)
+end 'percentMark'
+
+function lessMark(second Byte, third Byte) returns Mark
+	if second == ':' then return Mark.make(CTokenKind.leftBracket, length: 2)
+	if second == '%' then return Mark.make(CTokenKind.leftBrace, length: 2)
+	if second == '<' and third == '=' then return Mark.make(CTokenKind.shiftLeftEqual, length: 3)
+	if second == '<' then return Mark.make(CTokenKind.shiftLeft, length: 2)
+	return withEqual(CTokenKind.less, assigned: CTokenKind.lessEqual, second: second)
+end 'lessMark'
+
+function greaterMark(second Byte, third Byte) returns Mark
+	if second == '>' and third == '=' then return Mark.make(CTokenKind.shiftRightEqual, length: 3)
+	if second == '>' then return Mark.make(CTokenKind.shiftRight, length: 2)
+	return withEqual(CTokenKind.greater, assigned: CTokenKind.greaterEqual, second: second)
+end 'greaterMark'

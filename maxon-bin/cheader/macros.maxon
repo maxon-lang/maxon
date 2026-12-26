@@ -1,0 +1,386 @@
+enum MacroForm
+	object
+	function
+	// builtIn is a name whose meaning the compiler computes at each use.
+	builtIn
+end 'MacroForm'
+
+// ItemRole is what an item of a macro's body does when the macro is expanded.
+enum ItemRole
+	plain
+	parameter
+	// stringized is `#` and its parameter.
+	stringized
+	// option is `__VA_OPT__(`, and stringizedOption that after a `#`; optionEnd is its `)`.
+	option
+	stringizedOption
+	optionEnd
+end 'ItemRole'
+
+type BodyItem
+	var kind as CTokenKind
+	var role as ItemRole
+	var spaceBefore as bool
+	// pastes is whether `##` stands after the item.
+	var pastes as bool
+	// followsComma is whether the item is the variadic parameter of `, ## __VA_ARGS__`, which pastes nothing.
+	var followsComma as bool
+	var text as SpellingId
+	var place as Place
+	// index is a parameter's number, and for an option how many items its contents are.
+	var index as Word32
+
+	static function plain(token CToken) returns BodyItem
+		return BodyItem{kind: token.kind, role: ItemRole.plain, spaceBefore: token.spaceBefore, pastes: false, followsComma: false, text: token.text, place: token.place, index: 0}
+	end 'plain'
+
+	static function made(token CToken, role ItemRole, index Count, spaceBefore bool) returns BodyItem
+		var item = BodyItem.plain(token)
+		item.role = role
+		item.index = try index as Word32 otherwise panic("cheader: a macro of more items than bytes")
+		item.spaceBefore = spaceBefore
+		return item
+	end 'made'
+
+	function same(other BodyItem) returns bool
+		return kind == other.kind and role == other.role and spaceBefore == other.spaceBefore and pastes == other.pastes and text == other.text and index == other.index
+	end 'same'
+end 'BodyItem'
+
+typealias BodyItems = Array with BodyItem
+
+enum Variadic
+	none
+	standard
+	// named is gcc's `rest...`.
+	named
+end 'Variadic'
+
+type Macro
+	var name as SpellingId
+	var place as Place
+	var form as MacroForm
+	var builtIn as BuiltIn
+	var variadic as Variadic
+	var usesOption as bool
+	// disabled is whether an expansion of the macro is being rescanned.
+	var disabled as bool
+	// predefined is whether the compiler's own list defines the macro.
+	var predefined as bool
+	// The body is the items from bodyStart until bodyEnd, and the parameters the spellings from parameterStart on. A variadic
+	// macro's last parameter is the variadic one.
+	var bodyStart as Word32
+	var bodyEnd as Word32
+	var parameterStart as Word32
+	var parameterCount as Word32
+
+	static function bare(name SpellingId, place Place, form MacroForm, builtIn BuiltIn) returns Macro
+		return Macro{name: name, place: place, form: form, builtIn: builtIn, variadic: Variadic.none, usesOption: false, disabled: false, predefined: false, bodyStart: 0, bodyEnd: 0, parameterStart: 0, parameterCount: 0}
+	end 'bare'
+
+	// isWritten is whether a `#define` made the macro.
+	function isWritten() returns bool
+		return form == MacroForm.object or form == MacroForm.function
+	end 'isWritten'
+
+	function itemCount() returns Count
+		return try (bodyEnd as Count) - bodyStart as Count otherwise panic("cheader: a macro's body ends before its start")
+	end 'itemCount'
+end 'Macro'
+
+typealias Macros = Array with Macro
+
+// MacroHandle is 1 past the place of a macro in its table, or 0 for none. A macro that is redefined or undefined keeps its
+// place, since a token may have been made by it.
+typealias MacroHandle = int(0 to u32.max)
+
+type PushedMacro
+	var macro as MacroHandle
+	// below is the state pushed before for the same name, as 1 past its place, or 0.
+	var below as Word32
+
+	static function make(macro MacroHandle, below Word32) returns PushedMacro
+		return PushedMacro{macro: macro, below: below}
+	end 'make'
+end 'PushedMacro'
+
+typealias PushedMacros = Array with PushedMacro
+
+type MacroTable
+	var macros as Macros
+	var items as BodyItems
+	var parameters as Words32
+	// current is the macro that each spelling names now, by its id, as far as one was ever defined.
+	var current as Words32
+	var pushed as PushedMacros
+	var lastPushed as Words32
+
+	static function new() returns MacroTable
+		return MacroTable{macros: Macros.create(0), items: BodyItems.create(0), parameters: Words32.create(0), current: Words32.create(0), pushed: PushedMacros.create(0), lastPushed: Words32.create(0)}
+	end 'new'
+
+	function named(name SpellingId) returns MacroHandle
+		return try current.get(name as Count) otherwise 0
+	end 'named'
+
+	function at(handle MacroHandle) returns borrowed Macro
+		return try macros.get(table.predecessor(handle as Count)) otherwise panic("cheader: a macro past its table")
+	end 'at'
+
+	// builtInOf is the built-in that a name stands for, or none.
+	function builtInOf(name SpellingId) returns BuiltIn
+		let handle = self.named(name)
+		return BuiltIn.none if handle == 0 else self.at(handle).builtIn
+	end 'builtInOf'
+
+	function setNamed(mutates self, name SpellingId, handle MacroHandle)
+		setWord(current, at: name as Count, value: handle as Word32)
+	end 'setNamed'
+
+	// add makes macro what its name stands for.
+	function add(mutates self, consumes macro Macro)
+		let name = macro.name
+		macros.push(macro)
+		self.setNamed(name, handle: try macros.count() as MacroHandle otherwise panic("cheader: more macros than bytes"))
+	end 'add'
+
+	function setDisabled(mutates self, handle MacroHandle, disabled bool)
+		let place = table.predecessor(handle as Count)
+		var macro = table.itemAt(macros, at: place).clone()
+		macro.disabled = disabled
+		table.setItemAt(macros, at: place, value: macro)
+	end 'setDisabled'
+
+	function push(mutates self, name SpellingId)
+		pushed.push(PushedMacro.make(self.named(name), below: try lastPushed.get(name as Count) otherwise 0))
+		setWord(lastPushed, at: name as Count, value: try pushed.count() as Word32 otherwise panic("cheader: more pushed macros than bytes"))
+	end 'push'
+
+	// pop gives the name what it stood for at the last push that no pop took, and says whether there was one.
+	function pop(mutates self, name SpellingId) returns bool
+		let last = try lastPushed.get(name as Count) otherwise 0
+		if last == 0 then return false
+		let state = table.itemAt(pushed, at: table.predecessor(last as Count)).clone()
+		self.setNamed(name, handle: state.macro)
+		setWord(lastPushed, at: name as Count, value: state.below)
+		return true
+	end 'pop'
+
+	// same is whether two macros say the same, as a redefinition must: C counts whether space stands between two tokens, not how
+	// much.
+	function same(a Macro, b Macro) returns bool
+		let count = a.itemCount()
+		if a.form != b.form or a.variadic != b.variadic or a.parameterCount != b.parameterCount or b.itemCount() != count then return false
+		for i in 0 upto a.parameterCount as Count 'parameters'
+			if self.parameterOf(a, index: i) != self.parameterOf(b, index: i) then return false
+		end 'parameters'
+		for i in 0 upto count 'items'
+			if not self.itemOf(a, index: i).same(self.itemOf(b, index: i)) then return false
+		end 'items'
+		return true
+	end 'same'
+
+	function parameterOf(macro Macro, index Count) returns SpellingId
+		return table.itemAt(parameters, at: target.sum(macro.parameterStart as Count, b: index))
+	end 'parameterOf'
+
+	function itemOf(macro Macro, index Count) returns borrowed BodyItem
+		return try items.get(target.sum(macro.bodyStart as Count, b: index)) otherwise panic("cheader: an item past its macro's body")
+	end 'itemOf'
+end 'MacroTable'
+
+// setWord sets a word of a list that is indexed by spellings and grows to those it is asked to hold.
+function setWord(mutates words Words32, at Count, value Word32)
+	if at >= words.count() then words.resize(target.product(table.successor(at), b: 2))
+	table.setItemAt(words, at: at, value: value)
+end 'setWord'
+
+// defineMacro defines the macro that the tokens of line, a `#define` without its name, say.
+function defineMacro(mutates r Reader, line CTokens, place Place) throws Stop
+	let head = tokenAt(line, at: 0, past: place)
+	if head.kind != CTokenKind.name then throw Stop.at(head.place, why: "a #define with no name of a macro")
+	try checkNameIsFree(r, name: head)
+	var macro = Macro.bare(head.text, place: head.place, form: MacroForm.object, builtIn: BuiltIn.none)
+	macro.predefined = r.isPredefining
+	macro.parameterStart = wordOf(r.macros.parameters.count())
+	macro.bodyStart = wordOf(r.macros.items.count())
+	let open = tokenAt(line, at: 1, past: place)
+	var at = 1 as Count
+	if open.kind == CTokenKind.leftParen and not open.spaceBefore 'function'
+		at = try readParameters(r, line: line, macro: macro, place: place)
+	end 'function' else if open.kind == CTokenKind.stray and not open.spaceBefore 'stray'
+		throw Stop.at(open.place, why: noTokenText(r, token: open))
+	end 'stray' else if open.kind != CTokenKind.end and not open.spaceBefore 'glued'
+		throw Stop.at(open.place, why: "no space between the name of a macro and its body")
+	end 'glued'
+	try readBody(r, line: line, from: at, macro: macro)
+	for i in 0 upto macro.parameterCount as Count 'forget'
+		setWord(r.parameterOf, at: r.macros.parameterOf(macro, index: i) as Count, value: 0)
+	end 'forget'
+	macro.bodyEnd = wordOf(r.macros.items.count())
+	let held = r.macros.named(head.text)
+	if held > 0 and r.macros.at(held).isWritten() 'redefined'
+		if not r.macros.same(r.macros.at(held), b: macro) 'different'
+			let first = "by the compiler" if r.macros.at(held).predefined else "at {r.positionText(r.macros.at(held).place)}"
+			throw Stop.at(head.place, why: "'{r.spellings.textOf(head.text)}' is defined {first}, and otherwise here")
+		end 'different'
+		r.macros.items.truncate(macro.bodyStart as Count)
+		r.macros.parameters.truncate(macro.parameterStart as Count)
+		return
+	end 'redefined'
+	r.macros.add(macro)
+end 'defineMacro'
+
+function wordOf(count Count) returns Word32
+	return try count as Word32 otherwise panic("cheader: a count past the bytes of a unit")
+end 'wordOf'
+
+function tokenAt(tokens CTokens, at Count, past Place) returns CToken
+	return CToken.ending(past) if at >= tokens.count() else table.itemAt(tokens, at: at).clone()
+end 'tokenAt'
+
+// checkNameIsFree refuses the names that a header may neither define nor undefine.
+function checkNameIsFree(r Reader, name CToken) throws Stop
+	let builtIn = r.macros.builtInOf(name.text)
+	let isKnown = name.text == KnownWord.defined.id() or name.text == KnownWord.variadicArguments.id() or name.text == KnownWord.variadicOption.id()
+	if isKnown or builtIn.isDefinedIn(r.cTarget) or builtinName(r.spellings.textOf(name.text), target: r.cTarget) then throw Stop.at(name.place, why: "'{r.spellings.textOf(name.text)}' is the compiler's own name")
+end 'checkNameIsFree'
+
+// readParameters reads the parameters of a macro whose `(` is token 1 of line, and gives the place past its `)`.
+function readParameters(mutates r Reader, line CTokens, mutates macro Macro, place Place) returns Count throws Stop
+	macro.form = MacroForm.function
+	var at = 2 as Count
+	var token = tokenAt(line, at: at, past: place)
+	if token.kind == CTokenKind.rightParen then return 3
+	while true 'parameters'
+		token = tokenAt(line, at: at, past: place)
+		at = table.successor(at)
+		if token.kind == CTokenKind.ellipsis 'variadic'
+			macro.variadic = Variadic.standard
+			token.text = KnownWord.variadicArguments.id()
+		end 'variadic' else if token.kind != CTokenKind.name 'wrong'
+			throw Stop.at(token.place, why: "a parameter of a macro that is no name")
+		end 'wrong' else if token.text == KnownWord.variadicArguments.id() or token.text == KnownWord.variadicOption.id() 'reserved'
+			throw Stop.at(token.place, why: "'{r.spellings.textOf(token.text)}' is the compiler's own name")
+		end 'reserved'
+		if (try r.parameterOf.get(token.text as Count) otherwise 0) != 0 then throw Stop.at(token.place, why: "two parameters of one name")
+		r.macros.parameters.push(token.text as Word32)
+		macro.parameterCount = wordOf(table.successor(macro.parameterCount as Count))
+		setWord(r.parameterOf, at: token.text as Count, value: macro.parameterCount)
+		var after = tokenAt(line, at: at, past: place)
+		at = table.successor(at)
+		if after.kind == CTokenKind.ellipsis and macro.variadic == Variadic.none 'named'
+			if r.cTarget.isCl() then throw Stop.at(after.place, why: "a named variadic parameter, which cl does not have")
+			macro.variadic = Variadic.named
+			after = tokenAt(line, at: at, past: place)
+			at = table.successor(at)
+		end 'named'
+		if after.kind == CTokenKind.rightParen then return at
+		if after.kind != CTokenKind.comma or macro.variadic != Variadic.none then throw Stop.at(after.place, why: "the parameters of a macro do not end in ')'")
+	end 'parameters'
+	return at
+end 'readParameters'
+
+// readBody reads the items of a macro's body, which are the tokens of line from from on.
+function readBody(mutates r Reader, line CTokens, from Count, mutates macro Macro) throws Stop
+	let bodyStart = r.macros.items.count()
+	var at = from
+	var spaceBefore = false
+	// option is 1 past the place of the option whose contents are read, or 0, and depth how many parentheses are open in it.
+	var option = 0 as Count
+	var depth = 0 as Count
+	while at < line.count() 'body'
+		let token = line.get(at).clone()
+		at = at + 1
+		let isFirst = r.macros.items.count() == bodyStart
+		spaceBefore = token.spaceBefore and not isFirst
+		if token.kind == CTokenKind.hashHash 'paste'
+			let isLast = at == line.count() or (option > 0 and depth == 0 and table.itemAt(line, at: at).kind == CTokenKind.rightParen)
+			if isFirst or isLast or option == r.macros.items.count() then throw Stop.at(token.place, why: "a '##' with nothing on one side")
+			let last = table.predecessor(r.macros.items.count())
+			var item = table.itemAt(r.macros.items, at: last).clone()
+			if item.pastes or item.followsComma then throw Stop.at(token.place, why: "a second '##' at one place")
+			item.pastes = true
+			table.setItemAt(r.macros.items, at: last, value: item)
+			continue 'body'
+		end 'paste'
+		var optionRole = ItemRole.plain
+		var optionName = token.clone()
+		if token.kind == CTokenKind.hashMark and macro.form == MacroForm.function 'stringize'
+			let operand = tokenAt(line, at: at, past: token.place)
+			at = table.successor(at)
+			if let parameter = try parameterNumber(r, token: operand) 'parameter'
+				r.macros.items.push(BodyItem.made(operand, role: ItemRole.stringized, index: parameter, spaceBefore: spaceBefore))
+				continue 'body'
+			end 'parameter'
+			if operand.text != KnownWord.variadicOption.id() then throw Stop.at(token.place, why: "a '#' with no parameter of the macro after it")
+			optionRole = ItemRole.stringizedOption
+			optionName = operand
+		end 'stringize'
+		if token.kind == CTokenKind.name 'name'
+			if let parameter = try parameterNumber(r, token: token) 'parameter'
+				var item = BodyItem.made(token, role: ItemRole.parameter, index: parameter, spaceBefore: spaceBefore)
+				item.followsComma = macro.variadic != Variadic.none and target.sum(parameter, b: 1) == macro.parameterCount as Count and pastesComma(r.macros.items, bodyStart: bodyStart)
+				r.macros.items.push(item)
+				continue 'body'
+			end 'parameter'
+			if token.text == KnownWord.variadicArguments.id() then throw Stop.at(token.place, why: "'__VA_ARGS__' in a macro without '...'")
+			if token.text == KnownWord.variadicOption.id() 'option'
+				// cl loses the space that a comment makes here, but not that of a blank.
+				if r.cTarget.isCl() and spaceBefore and r.sources.byteBefore(token.place) == '/' then throw Stop.at(token.place, why: "a comment before '__VA_OPT__'")
+				optionRole = ItemRole.option
+			end 'option'
+		end 'name'
+		if optionRole != ItemRole.plain 'opened'
+			option = try openOption(r, open: tokenAt(line, at: at, past: optionName.place), name: optionName, macro: macro, role: optionRole, spaceBefore: spaceBefore, option: option)
+			at = table.successor(at)
+			continue 'body'
+		end 'opened'
+		if option > 0 and token.kind == CTokenKind.leftParen then depth = table.successor(depth)
+		if option > 0 and token.kind == CTokenKind.rightParen 'closing'
+			if depth == 0 'closed'
+				closeOption(r.macros.items, option: option, closing: token)
+				option = 0
+				continue 'body'
+			end 'closed'
+			depth = depth - 1
+		end 'closing'
+		r.macros.items.push(BodyItem.made(token, role: ItemRole.plain, index: 0, spaceBefore: spaceBefore))
+	end 'body'
+	if option > 0 then throw Stop.at(table.itemAt(r.macros.items, at: option - 1).place, why: "a '__VA_OPT__(' with no ')'")
+end 'readBody'
+
+enum NoParameter implements Error
+	other
+end 'NoParameter'
+
+// parameterNumber is the number, from 0 on, of the parameter that token names.
+function parameterNumber(r Reader, token CToken) returns Count throws NoParameter
+	if token.kind != CTokenKind.name then throw NoParameter.other
+	let held = (try r.parameterOf.get(token.text as Count) otherwise 0) as Count
+	return try held - 1 otherwise throw NoParameter.other
+end 'parameterNumber'
+
+function pastesComma(items BodyItems, bodyStart Count) returns bool
+	if items.count() == bodyStart then return false
+	let last = try items.last() otherwise return false
+	return last.pastes and last.kind == CTokenKind.comma and last.role == ItemRole.plain
+end 'pastesComma'
+
+// openOption starts the option of name, which open follows, and gives the count of the items up to it.
+function openOption(mutates r Reader, open CToken, name CToken, mutates macro Macro, role ItemRole, spaceBefore bool, option Count) returns Count throws Stop
+	if macro.variadic != Variadic.standard then throw Stop.at(name.place, why: "'__VA_OPT__' in a macro without '...'")
+	if option > 0 then throw Stop.at(name.place, why: "a '__VA_OPT__' inside another")
+	if open.kind != CTokenKind.leftParen then throw Stop.at(name.place, why: "a '__VA_OPT__' with no '(' after it")
+	macro.usesOption = true
+	r.macros.items.push(BodyItem.made(name, role: role, index: 0, spaceBefore: spaceBefore))
+	return r.macros.items.count()
+end 'openOption'
+
+function closeOption(mutates items BodyItems, option Count, closing CToken)
+	let place = table.predecessor(option)
+	var open = table.itemAt(items, at: place).clone()
+	open.index = wordOf(try items.count() - option otherwise panic("cheader: an option that ends before its start"))
+	table.setItemAt(items, at: place, value: open)
+	items.push(BodyItem.made(closing, role: ItemRole.optionEnd, index: 0, spaceBefore: false))
+end 'closeOption'

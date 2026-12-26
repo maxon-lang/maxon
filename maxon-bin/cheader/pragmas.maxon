@@ -1,0 +1,199 @@
+// harmlessPragmas are the pragmas that change neither a declaration nor a layout nor a symbol, by their first word, and by their
+// first two for those of a compiler. A compiler that does not know one passes over it. The list is closed: any other is refused.
+let harmlessPragmas = ["alloca", "auto_inline", "bss_seg", "code_seg", "comment", "component", "const_seg", "data_seg", "deprecated", "error_messages", "execution_character_set", "fenv_access", "float_control", "fp_contract", "function", "ident", "inline_depth", "intrinsic", "managed", "mark", "message", "nv_diag_suppress", "nv_diagnostic", "omp", "optimize", "prefast", "region", "endregion", "runtime_checks", "section", "strict_gs_check", "unmanaged", "warning", "STDC FP_CONTRACT", "STDC FENV_ACCESS", "STDC CX_LIMITED_RANGE", "GCC diagnostic", "GCC error", "GCC ivdep", "GCC optimize", "GCC poison", "GCC pop_options", "GCC push_options", "GCC system_header", "GCC unroll", "GCC visibility", "GCC warning", "clang arc_cf_code_audited", "clang assume_nonnull", "clang deprecated", "clang diagnostic", "clang fp", "clang loop", "clang optimize", "clang system_header", "clang unsafe_buffer_usage"]
+
+// readPragmaDirective reads a `#pragma` into the reader's line, and does it.
+function readPragmaDirective(mutates r Reader, place Place) throws Stop
+	try readRest(r)
+	let name = tokenAt(r.line, at: 0, past: place)
+	// cl expands the name of a pragma too, as no other compiler does.
+	if r.cTarget.isCl() and name.kind == CTokenKind.name and r.macros.named(name.text) > 0 then throw Stop.at(name.place, why: "a pragma whose name is the macro '{r.spellings.textOf(name.text)}'")
+	try readPragma(r, place: place, isInMacro: false)
+end 'readPragmaDirective'
+
+// readPragma does the pragma that the reader's line holds.
+function readPragma(mutates r Reader, place Place, isInMacro bool) throws Stop
+	if r.line.isEmpty() then return
+	let first = table.itemAt(r.line, at: 0).clone()
+	let name = r.spellings.textOf(first.text)
+	if name == "pack" 'pack'
+		try readPack(r, name: first)
+		return
+	end 'pack'
+	if name == "once" or name == "push_macro" or name == "pop_macro" 'state'
+		// The compilers do these where they read them, which for one that a macro makes is not where its tokens stand.
+		if isInMacro then throw Stop.at(first.place, why: "a pragma '{name}' made by a macro")
+		if name == "once" 'once'
+			try closeFile(r, name: first)
+		end 'once' else 'macro'
+			try readMacroState(r, name: first, isPush: name == "push_macro")
+		end 'macro'
+		return
+	end 'state'
+	let second = tokenAt(r.line, at: 1, past: first.place)
+	let both = "{name} {r.spellings.textOf(second.text)}"
+	let links = name == "comment" and r.cTarget.isCl() and r.spellings.textOf(tokenAt(r.line, at: 2, past: first.place).text) == "linker"
+	if (links and not isHarmlessOption(r.spellings.textOf(tokenAt(r.line, at: 4, past: first.place).text))) or not (harmlessPragmas.contains(name) or harmlessPragmas.contains(both)) 'unknown'
+		let isPair = name == "GCC" or name == "clang" or name == "STDC"
+		let shown = "comment(linker)" if links else both if isPair else name
+		throw Stop.at(first.place, why: "a pragma '{shortened(shown)}', which the reader does not know")
+	end 'unknown'
+end 'readPragma'
+
+// isHarmlessOption is whether a linker option, in its quotes, leaves each symbol to the function of its name: it asks for one, or says
+// what stands in for one that no library has. An `/export:` can give a function the name of another.
+function isHarmlessOption(option String) returns bool
+	let lower = option.toLower()
+	return lower.startsWith("\"/include:") or lower.startsWith("\"/alternatename:")
+end 'isHarmlessOption'
+
+function closeFile(mutates r Reader, name CToken) throws Stop
+	if r.line.count() > 1 then throw Stop.at(table.itemAt(r.line, at: 1).place, why: "more than '#pragma once' takes")
+	let source = r.file.source
+	let identity = r.sources.sourceAt(source).identity.clone()
+	if r.once.has(identity) then return
+	r.once.insert(identity, value: true)
+	r.onceSources.push(source)
+end 'closeFile'
+
+// readMacroState reads `push_macro("NAME")` or `pop_macro("NAME")`.
+function readMacroState(mutates r Reader, name CToken, isPush bool) throws Stop
+	let text = r.spellings.textOf(name.text)
+	let operand = tokenAt(r.line, at: 2, past: name.place)
+	let isCall = r.line.count() == 4 and table.itemAt(r.line, at: 1).kind == CTokenKind.leftParen and table.itemAt(r.line, at: 3).kind == CTokenKind.rightParen
+	if not isCall or operand.kind != CTokenKind.string then throw Stop.at(name.place, why: "a pragma '{text}' with no string in parentheses")
+	let written = r.spellings.textOf(operand.text)
+	let macro = written.sliceBytes(1, endPos: table.predecessor(written.byteLength())).clone()
+	var lexed = Lexed.at(1)
+	let bytes = macro.toByteArray()
+	try lexed.next(bytes, withinLine: true) otherwise throw Stop.at(operand.place, why: "no name of a macro")
+	if not written.startsWith("\"") or lexed.kind != CTokenKind.name or lexed.start > 0 or lexed.finish != bytes.count() then throw Stop.at(operand.place, why: "no name of a macro")
+	var token = operand.clone()
+	token.text = r.spellings.internText(macro)
+	try checkNameIsFree(r, name: token)
+	if isPush 'push'
+		r.macros.push(token.text)
+	end 'push' else 'pop'
+		_ = r.macros.pop(token.text)
+	end 'pop'
+end 'readMacroState'
+
+// readPack reads a `pack`, whose action goes into the stream at its place.
+function readPack(mutates r Reader, name CToken) throws Stop
+	if not r.cTarget.packIsExpanded() 'names'
+		for token in r.line 'tokens'
+			if token.kind == CTokenKind.name and r.macros.named(token.text) > 0 then throw Stop.at(token.place, why: "the macro '{r.spellings.textOf(token.text)}' in a #pragma pack, which gcc does not expand")
+		end 'tokens'
+	end 'names'
+	try expandLine(r, from: 1)
+	let action = try packAction(r, tokens: r.expanded, name: name)
+	match action 'action'
+		some(found) then r.packs.push(found.clone())
+		none then return
+	end 'action'
+	let text = try table.predecessor(r.packs.count()) as SpellingId otherwise panic("cheader: more packs than their bound")
+	try r.countInAll(1)
+	r.output.push(CToken.make(CTokenKind.pack, spaceBefore: false, text: text, place: name.place, use: name.use))
+end 'readPack'
+
+// packAction reads the tokens after `pack`: `()`, `(n)`, `(show)`, `(push)`, `(push, n)`, `(push, name)`, `(push, name, n)` and the
+// same with pop. It is none for `(show)`, which does nothing.
+function packAction(r Reader, tokens CTokens, name CToken) returns Option with PackAction throws Stop
+	let count = tokens.count()
+	let isCall = count > 1 and tokenAt(tokens, at: 0, past: name.place).kind == CTokenKind.leftParen and tokenAt(tokens, at: table.predecessor(max(count, 1)), past: name.place).kind == CTokenKind.rightParen
+	if not isCall then throw Stop.at(name.place, why: "a #pragma pack with no parentheses")
+	if count == 2 then return Option.some(PackAction.make(PackKind.set, name: Option.none, alignment: Option.none))
+	let first = tokenAt(tokens, at: 1, past: name.place)
+	if first.kind == CTokenKind.number 'set'
+		if count > 3 then throw Stop.at(name.place, why: "a #pragma pack of more than a number")
+		return Option.some(PackAction.make(PackKind.set, name: Option.none, alignment: Option.some(try packAlignment(r, token: first))))
+	end 'set'
+	let word = r.spellings.textOf(first.text)
+	if word == "show" and count == 3 then return Option.none
+	if word != "push" and word != "pop" then throw Stop.at(first.place, why: "a #pragma pack of '{shortened(word)}'")
+	let kind = PackKind.push if word == "push" else PackKind.pop
+	var label = Option.none as Option with String
+	var alignment = Option.none as Option with PackAlignment
+	var at = 2 as Count
+	while target.sum(at, b: 1) < count 'parts'
+		let part = tokenAt(tokens, at: table.successor(at), past: name.place)
+		if tokenAt(tokens, at: at, past: name.place).kind != CTokenKind.comma then throw Stop.at(name.place, why: "a #pragma pack whose parts no ',' stands between")
+		if part.kind == CTokenKind.name and at == 2 'label'
+			label = Option.some(r.spellings.textOf(part.text))
+		end 'label' else if part.kind == CTokenKind.number and target.sum(at, b: 3) == count 'number'
+			alignment = Option.some(try packAlignment(r, token: part))
+		end 'number' else 'wrong'
+			throw Stop.at(part.place, why: "a #pragma pack that says more than a name and a number")
+		end 'wrong'
+		at = target.sum(at, b: 2)
+	end 'parts'
+	if kind == PackKind.pop and alignment.isSome() and not r.cTarget.packIsExpanded() then throw Stop.at(name.place, why: "a #pragma pack that pops and sets a number, which gcc does not take")
+	return Option.some(PackAction.make(kind, name: label, alignment: alignment))
+end 'packAction'
+
+function packAlignment(r Reader, token CToken) returns PackAlignment throws Stop
+	let number = try numberAt(r.spellings, token: token, rules: ConstantRules.constant(r.cTarget))
+	if number.isIn(1) then return 1
+	if number.isIn(2) then return 2
+	if number.isIn(4) then return 4
+	if number.isIn(8) then return 8
+	if number.isIn(16) then return 16
+	throw Stop.at(token.place, why: "a #pragma pack of a number other than 1, 2, 4, 8 and 16")
+end 'packAlignment'
+
+// readOperator does the built-in operator that a name in the text is, and is false where the name is none.
+function readOperator(mutates r Reader, name CToken, builtIn BuiltIn) returns bool throws Stop
+	if builtIn == BuiltIn.none then return false
+	let text = r.spellings.textOf(name.text)
+	let isInMacro = name.use > 0 or r.contexts.count() > 0
+	if builtIn != BuiltIn.pragma and builtIn != BuiltIn.microsoftPragma 'question'
+		if r.cTarget.isCl() and not builtIn.isDefinedIn(r.cTarget) then return false
+		throw Stop.at(name.place, why: "'{text}' outside an #if")
+	end 'question'
+	if (try nextToken(r)).kind != CTokenKind.leftParen then throw Stop.at(name.place, why: "a '{text}' with no '(' after it")
+	var tokens = CTokens.create(0)
+	var depth = 0 as Count
+	while true 'operand'
+		let token = try nextToken(r)
+		if token.kind == CTokenKind.end then throw Stop.at(name.place, why: "a '{text}(' with no ')'")
+		if token.kind == CTokenKind.rightParen and depth == 0 then break 'operand'
+		if token.kind == CTokenKind.leftParen then depth = table.successor(depth)
+		if token.kind == CTokenKind.rightParen then depth = table.predecessor(depth)
+		tokens.push(token)
+	end 'operand'
+	if builtIn == BuiltIn.pragma 'string'
+		let operand = tokenAt(tokens, at: 0, past: name.place)
+		if tokens.count() != 1 or operand.kind != CTokenKind.string then throw Stop.at(name.place, why: "a '_Pragma' of what is not one string")
+		tokens = try pragmaTokens(r, operand: operand, name: name)
+	end 'string'
+	r.line = tokens
+	try readPragma(r, place: name.place, isInMacro: isInMacro)
+	return true
+end 'readOperator'
+
+// pragmaTokens are the tokens in the string of a `_Pragma`, each at the operator's place.
+function pragmaTokens(mutates r Reader, operand CToken, name CToken) returns CTokens throws Stop
+	let written = r.spellings.textOf(operand.text)
+	var text = ByteArray.create(0)
+	var at = 0 as Count
+	while written.byteAt(at) != '"' 'prefix'
+		at = table.successor(at)
+	end 'prefix'
+	at = table.successor(at)
+	let last = table.predecessor(written.byteLength())
+	while at < last 'bytes'
+		let after = written.byteAt(table.successor(at))
+		if written.byteAt(at) == '\\' and (after == '"' or after == '\\') then at = table.successor(at)
+		text.push(written.byteAt(at))
+		at = table.successor(at)
+	end 'bytes'
+	var tokens = CTokens.create(0)
+	var lexed = Lexed.at(1)
+	while true 'tokens'
+		try lexed.next(text, withinLine: true) otherwise throw Stop.at(name.place, why: "a '_Pragma' whose string holds what is no token")
+		if lexed.kind == CTokenKind.end then break 'tokens'
+		let id = r.spellings.intern(text, start: lexed.start, finish: lexed.finish)
+		tokens.push(CToken.make(lexed.kind, spaceBefore: lexed.spaceBefore, text: id, place: name.place, use: name.use))
+	end 'tokens'
+	return tokens
+end 'pragmaTokens'

@@ -1,0 +1,435 @@
+// Context is the rest of an expansion: the tokens of the reader's pool from next until finish.
+type Context
+	var start as Count
+	var next as Count
+	var finish as Count
+	// macro is the macro whose expansion it is, or 0, which is disabled until the context is left.
+	var macro as MacroHandle
+	// isBarrier is whether nothing after the context is read before it is left: an argument, or the line of a directive.
+	var isBarrier as bool
+	// spaceAfter is whether the expansion ended in a space that the next token takes.
+	var spaceAfter as bool
+
+	static function none() returns Context
+		return Context{start: 0, next: 0, finish: 0, macro: 0, isBarrier: false, spaceAfter: false}
+	end 'none'
+
+	static function of(start Count, finish Count, macro MacroHandle, spaceAfter bool) returns Context
+		return Context{start: start, next: start, finish: finish, macro: macro, isBarrier: macro == 0, spaceAfter: spaceAfter}
+	end 'of'
+end 'Context'
+
+typealias Contexts = Array with Context
+
+// Argument is the tokens of one argument of a call, and those that its own expansion gives where that was asked for, both as
+// places of the reader's argumentTokens.
+type Argument
+	var start as Count
+	var finish as Count
+	var isExpanded as bool
+	var expandedStart as Count
+	var expandedFinish as Count
+
+	static function of(start Count, finish Count) returns Argument
+		return Argument{start: start, finish: finish, isExpanded: false, expandedStart: 0, expandedFinish: 0}
+	end 'of'
+
+	// hasTokens is whether anything is left of the argument once it is expanded.
+	function hasTokens() returns bool
+		return expandedStart < expandedFinish
+	end 'hasTokens'
+end 'Argument'
+
+typealias Arguments = Array with Argument
+
+// Call is what a macro is expanded with: its arguments, from first on in the reader's list, and the use that its tokens name.
+type Call
+	var macro as Macro
+	var use as UseId
+	var first as Count
+	// isOmitted is whether the call gives no variadic argument at all, not even an empty one.
+	var isOmitted as bool
+
+	static function make(consumes macro Macro, first Count) returns Call
+		return Call{macro: macro, use: 0, first: first, isOmitted: false}
+	end 'make'
+end 'Call'
+
+// Joint is how the next item of a body meets what stands before it.
+type Joint
+	// pastes is whether a `##` stands between, and leftIsEmpty whether what stands before the `##` is nothing.
+	var pastes as bool
+	var leftIsEmpty as bool
+	// space is whether an item that gave nothing had a space before it.
+	var space as bool
+
+	static function start() returns Joint
+		return Joint{pastes: false, leftIsEmpty: false, space: false}
+	end 'start'
+end 'Joint'
+
+// nextToken is the next token after every expansion, or one of kind end where the open file, or the barrier on top, has none.
+function nextToken(mutates r Reader) returns CToken throws Stop
+	while true 'expansions'
+		var token = try fetch(r, inArguments: false)
+		if token.kind != CTokenKind.name or token.painted then return token
+		let handle = r.macros.named(token.text)
+		if handle == 0 then return token
+		let outermost = 1 as Count if r.isInDirective else 0 as Count
+		if token.use == 0 and r.contexts.count() == outermost 'begins'
+			r.tokensOfUse = 0
+			r.usePlace = token.place
+		end 'begins'
+		let macro = r.macros.at(handle).clone()
+		if macro.form == MacroForm.builtIn 'builtIn'
+			if macro.builtIn.isValue() then return try valueOf(r, builtIn: macro.builtIn, name: token)
+			let asksForFile = macro.builtIn == BuiltIn.hasInclude or macro.builtIn == BuiltIn.hasIncludeNext
+			if asksForFile and r.nesting > 0 then throw Stop.at(token.place, why: "'{r.spellings.textOf(token.text)}' in an argument of a macro")
+			return token
+		end 'builtIn'
+		if macro.disabled 'painted'
+			token.painted = true
+			return token
+		end 'painted'
+		if not (try expand(r, name: token, handle: handle, macro: macro)) then return token
+	end 'expansions'
+	panic("cheader: an expansion with no end")
+end 'nextToken'
+
+// fetch is the next token with no expansion: the top context's, or the file's where no context is left. Contexts that are at their
+// end are left on the way.
+function fetch(mutates r Reader, inArguments bool) returns CToken throws Stop
+	while r.contexts.count() > 0 'contexts'
+		if r.top.next < r.top.finish 'held'
+			var token = table.itemAt(r.pool, at: r.top.next).clone()
+			r.top.next = table.successor(r.top.next)
+			if r.pendingSpace then token.spaceBefore = true
+			r.pendingSpace = false
+			return token
+		end 'held'
+		if r.top.isBarrier then return CToken.ending(r.lastPlace)
+		popContext(r)
+	end 'contexts'
+	var token = try fileToken(r, inArguments: inArguments)
+	if r.pendingSpace then token.spaceBefore = true
+	r.pendingSpace = false
+	return token
+end 'fetch'
+
+// pushContext puts the tokens of the pool from start on over what is read.
+function pushContext(mutates r Reader, start Count, macro MacroHandle, spaceAfter bool)
+	if macro > 0 then r.macros.setDisabled(macro, disabled: true)
+	let finish = r.pool.count()
+	r.contexts.push(exchange(r.top, value: Context.of(start, finish: finish, macro: macro, spaceAfter: spaceAfter)))
+end 'pushContext'
+
+function popContext(mutates r Reader)
+	if r.top.macro > 0 then r.macros.setDisabled(r.top.macro, disabled: false)
+	if r.top.spaceAfter then r.pendingSpace = true
+	r.pool.truncate(r.top.start)
+	r.top = try r.contexts.pop() otherwise panic("cheader: a context is left that was not entered")
+end 'popContext'
+
+// expand puts what a macro makes at name on top of what is read, or gives false where name is that of a macro with parameters and
+// no `(` follows.
+function expand(mutates r Reader, name CToken, handle MacroHandle, consumes macro Macro) returns bool throws Stop
+	var call = Call.make(macro, first: r.arguments.count())
+	let firstToken = r.argumentTokens.count()
+	var close = name.clone()
+	if call.macro.form == MacroForm.function 'function'
+		if not (try takeOpening(r)) then return false
+		close = try readArguments(r, name: name, call: call)
+	end 'function'
+	r.macroUses.push(MacroUse.make(name, close: close))
+	call.use = try r.macroUses.count() as UseId otherwise panic("cheader: more macro uses than their bound")
+	try expandArguments(r, call: call)
+	let start = r.pool.count()
+	let items = call.macro.itemCount()
+	try r.count(target.sum(items, b: 1))
+	let joint = try substitute(r, call: call, from: 0, until: items)
+	r.arguments.truncate(call.first)
+	r.argumentTokens.truncate(firstToken)
+	if start < r.pool.count() 'spaced'
+		var first = table.itemAt(r.pool, at: start).clone()
+		first.spaceBefore = name.spaceBefore
+		table.setItemAt(r.pool, at: start, value: first)
+	end 'spaced' else 'empty'
+		if name.spaceBefore then r.pendingSpace = true
+	end 'empty'
+	pushContext(r, start: start, macro: handle, spaceAfter: joint.space)
+	return true
+end 'expand'
+
+// takeOpening is whether a `(` is next, and passes it where it is. A directive or the end of the file on the way is no `(`.
+function takeOpening(mutates r Reader) returns bool throws Stop
+	while r.contexts.count() > 0 'contexts'
+		if r.top.next < r.top.finish 'held'
+			if table.itemAt(r.pool, at: r.top.next).kind != CTokenKind.leftParen then return false
+			r.top.next = table.successor(r.top.next)
+			return true
+		end 'held'
+		if r.top.isBarrier then return false
+		popContext(r)
+	end 'contexts'
+	let held = r.file.lexed.clone()
+	try r.file.lexed.next(r.sources.textOf(r.file.source), withinLine: false)
+	if r.file.lexed.kind == CTokenKind.leftParen then return true
+	r.file.lexed = held
+	return false
+end 'takeOpening'
+
+// readArguments reads the arguments of a call up to its `)`, which it gives.
+function readArguments(mutates r Reader, name CToken, mutates call Call) returns CToken throws Stop
+	let expected = call.macro.parameterCount as Count
+	let isVariadic = call.macro.variadic != Variadic.none
+	r.pendingSpace = false
+	var start = r.argumentTokens.count()
+	let firstStart = start
+	var depth = 0 as Count
+	var given = 1 as Count
+	while true 'arguments'
+		var token = try fetch(r, inArguments: true)
+		if token.kind == CTokenKind.end then throw Stop.at(name.place, why: "a call of the macro '{r.spellings.textOf(name.text)}' with no ')'")
+		try r.count(1)
+		if token.kind == CTokenKind.leftParen then depth = table.successor(depth)
+		if token.kind == CTokenKind.rightParen 'closing'
+			if depth == 0 'closed'
+				r.arguments.push(Argument.of(start, finish: r.argumentTokens.count()))
+				try checkArguments(r, name: name, call: call, given: given, isEmpty: r.argumentTokens.count() == firstStart)
+				return token
+			end 'closed'
+			depth = depth - 1
+		end 'closing'
+		if token.kind == CTokenKind.comma and depth == 0 and not (isVariadic and given == expected) 'next'
+			r.arguments.push(Argument.of(start, finish: r.argumentTokens.count()))
+			start = r.argumentTokens.count()
+			given = table.successor(given)
+			continue 'arguments'
+		end 'next'
+		if token.kind == CTokenKind.name and not token.painted 'name'
+			let handle = r.macros.named(token.text)
+			if handle > 0 then token.painted = r.macros.at(handle).disabled
+		end 'name'
+		r.argumentTokens.push(token)
+	end 'arguments'
+	panic("cheader: a call with no end")
+end 'readArguments'
+
+function checkArguments(mutates r Reader, name CToken, mutates call Call, given Count, isEmpty bool) throws Stop
+	let expected = call.macro.parameterCount as Count
+	let isVariadic = call.macro.variadic != Variadic.none
+	if expected == 0 and given == 1 and isEmpty then return
+	if isVariadic and expected == 1 and isEmpty then call.isOmitted = true
+	if given == expected then return
+	if isVariadic and target.sum(given, b: 1) == expected 'omitted'
+		call.isOmitted = true
+		r.arguments.push(Argument.of(0, finish: 0))
+		return
+	end 'omitted'
+	throw Stop.at(name.place, why: "{given} arguments for the macro '{r.spellings.textOf(name.text)}', which takes {expected}")
+end 'checkArguments'
+
+// expandArguments expands each argument that the macro's body uses other than beside `#` and `##`.
+function expandArguments(mutates r Reader, call Call) throws Stop
+	if call.macro.usesOption 'option'
+		let counted = r.counter
+		try expandArgument(r, call: call, index: table.predecessor(call.macro.parameterCount as Count))
+		// gcc expands the argument once more to see whether it is empty, and so counts twice.
+		if r.cTarget.isGcc() and r.counter != counted then throw Stop.at(r.usePlace, why: "'__COUNTER__' in a variadic argument that '__VA_OPT__' asks about")
+	end 'option'
+	// gcc expands what an option leaves out too, which moves '__COUNTER__'.
+	let leavesOut = call.macro.usesOption and not r.cTarget.isGcc() and not variadicOf(r, call: call).hasTokens()
+	var pasted = false
+	var at = call.macro.bodyStart as Count
+	while at < call.macro.bodyEnd as Count 'items'
+		let role = table.itemAt(r.macros.items, at: at).role
+		let pastes = table.itemAt(r.macros.items, at: at).pastes
+		let index = table.itemAt(r.macros.items, at: at).index as Count
+		at = table.successor(at)
+		if leavesOut and (role == ItemRole.option or role == ItemRole.stringizedOption) then at = target.sum(at, b: index)
+		if role == ItemRole.parameter and not pasted and not pastes then try expandArgument(r, call: call, index: index)
+		pasted = pastes
+	end 'items'
+end 'expandArguments'
+
+// variadicOf is the last argument of a call.
+function variadicOf(r Reader, call Call) returns borrowed Argument
+	return try r.arguments.get(target.sum(call.first, b: table.predecessor(call.macro.parameterCount as Count))) otherwise panic("cheader: a variadic macro with no argument")
+end 'variadicOf'
+
+function expandArgument(mutates r Reader, call Call, index Count) throws Stop
+	let place = target.sum(call.first, b: index)
+	var argument = table.itemAt(r.arguments, at: place).clone()
+	if argument.isExpanded then return
+	argument.isExpanded = true
+	argument.expandedStart = r.argumentTokens.count()
+	if r.nesting == mostNesting then throw Stop.at(r.usePlace, why: "macro calls more than {mostNesting} deep inside the arguments of macros")
+	r.nesting = table.successor(r.nesting)
+	let start = r.pool.count()
+	try r.count(try argument.finish - argument.start otherwise panic("cheader: an argument that ends before its start"))
+	for at in argument.start upto argument.finish 'tokens'
+		r.pool.push(table.itemAt(r.argumentTokens, at: at).clone())
+	end 'tokens'
+	let pending = r.pendingSpace
+	r.pendingSpace = false
+	pushContext(r, start: start, macro: 0, spaceAfter: false)
+	while true 'expanded'
+		let token = try nextToken(r)
+		if token.kind == CTokenKind.end then break 'expanded'
+		if r.isInCondition and r.cTarget.isCl() and token.text == KnownWord.defined.id() then throw Stop.at(token.place, why: "'defined' in an argument of a macro")
+		r.argumentTokens.push(token)
+	end 'expanded'
+	popContext(r)
+	r.pendingSpace = pending
+	r.nesting = table.predecessor(r.nesting)
+	argument.expandedFinish = r.argumentTokens.count()
+	table.setItemAt(r.arguments, at: place, value: argument)
+end 'expandArgument'
+
+// substitute writes the items of a macro's body from from until until to the pool, with the call's arguments in the places of the
+// parameters, and gives how the next item would meet them.
+function substitute(mutates r Reader, call Call, from Count, until Count) returns Joint throws Stop
+	var joint = Joint.start()
+	var at = from
+	while at < until 'items'
+		let item = r.macros.itemOf(call.macro, index: at).clone()
+		at = at + 1
+		let start = r.pool.count()
+		if item.role == ItemRole.parameter 'parameter'
+			if item.followsComma 'comma'
+				if call.isOmitted then try r.pool.pop() otherwise panic("cheader: a comma that was not written")
+				joint.pastes = false
+			end 'comma'
+			let argument = table.itemAt(r.arguments, at: target.sum(call.first, b: item.index as Count)).clone()
+			let isRaw = item.pastes or item.followsComma or joint.pastes
+			let first = argument.start if isRaw else argument.expandedStart
+			let last = argument.finish if isRaw else argument.expandedFinish
+			try r.count(try last - first otherwise panic("cheader: an argument that ends before its start"))
+			for i in first upto last 'tokens'
+				var token = table.itemAt(r.argumentTokens, at: i).clone()
+				if i == first then token.spaceBefore = item.spaceBefore
+				try writeToken(r, token: token, joint: joint, call: call)
+			end 'tokens'
+			meet(joint, item: item, isEmpty: first == last)
+			continue 'items'
+		end 'parameter'
+		if item.role == ItemRole.option or item.role == ItemRole.stringizedOption 'option'
+			let last = target.sum(at, b: item.index as Count)
+			let isTaken = variadicOf(r, call: call).hasTokens()
+			let closing = r.macros.itemOf(call.macro, index: last).clone()
+			if isTaken then _ = try substitute(r, call: call, from: at, until: last)
+			let isEmpty = item.role == ItemRole.option and r.pool.count() == start
+			try joinOption(r, option: item, start: start, joint: joint, call: call)
+			var whole = closing
+			whole.spaceBefore = item.spaceBefore
+			meet(joint, item: whole, isEmpty: isEmpty)
+			at = target.sum(last, b: 1)
+			continue 'items'
+		end 'option'
+		var token = CToken.make(item.kind, spaceBefore: item.spaceBefore, text: item.text, place: item.place, use: call.use)
+		if item.role == ItemRole.stringized 'stringized'
+			let argument = table.itemAt(r.arguments, at: target.sum(call.first, b: item.index as Count)).clone()
+			let text = try stringOf(r, isInPool: false, start: argument.start, finish: argument.finish)
+			token = try stringToken(r, text: text, item: item, call: call)
+		end 'stringized'
+		try writeToken(r, token: token, joint: joint, call: call)
+		meet(joint, item: item, isEmpty: false)
+	end 'items'
+	return joint
+end 'substitute'
+
+// meet moves joint past an item that has been written, or that was empty.
+function meet(mutates joint Joint, item BodyItem, isEmpty bool)
+	if isEmpty and item.spaceBefore and not joint.pastes then joint.space = true
+	joint.leftIsEmpty = isEmpty and (not joint.pastes or joint.leftIsEmpty)
+	joint.pastes = item.pastes
+end 'meet'
+
+// writeToken puts a token after what the pool holds, or pastes it to the last where joint says so.
+function writeToken(mutates r Reader, consumes token CToken, mutates joint Joint, call Call) throws Stop
+	var written = token
+	if joint.pastes and not joint.leftIsEmpty 'pasted'
+		let left = try r.pool.pop() otherwise panic("cheader: nothing stands before a '##'")
+		written = try pasted(r, left: left, right: written, call: call)
+	end 'pasted'
+	if joint.space then written.spaceBefore = true
+	joint.space = false
+	// Only the first token of an item meets what stands before it.
+	joint.pastes = false
+	joint.leftIsEmpty = false
+	r.pool.push(written)
+end 'writeToken'
+
+// joinOption ends an option whose contents are in the pool from start on: it makes a string of them where it stands after a `#`, and
+// pastes the first to what stands before the option where a `##` does.
+function joinOption(mutates r Reader, option BodyItem, start Count, mutates joint Joint, call Call) throws Stop
+	if option.role == ItemRole.stringizedOption 'stringized'
+		let text = try stringOf(r, isInPool: true, start: start, finish: r.pool.count())
+		r.pool.truncate(start)
+		let token = try stringToken(r, text: text, item: option, call: call)
+		try writeToken(r, token: token, joint: joint, call: call)
+		return
+	end 'stringized'
+	if r.pool.count() == start then return
+	var first = try r.pool.remove(start) otherwise panic("cheader: an option's first token is not in the pool")
+	first.spaceBefore = option.spaceBefore
+	let rest = table.itemsFrom(r.pool, from: start)
+	r.pool.truncate(start)
+	try writeToken(r, token: first, joint: joint, call: call)
+	r.pool.append(rest)
+end 'joinOption'
+
+// textUnit is how many bytes of a string or a pasted name count as a token against the bounds: a macro can double them.
+let textUnit = 16 as Count
+
+// pasted is the token that left and right make as one text.
+function pasted(mutates r Reader, left CToken, right CToken, call Call) returns CToken throws Stop
+	var text = ByteArray.create(0)
+	r.spellings.appendTo(text, id: left.text)
+	r.spellings.appendTo(text, id: right.text)
+	try r.count(text.count() / textUnit)
+	let kind = try soleToken(text) otherwise throw Stop.at(left.place, why: "a '##' of '{shortened(r.spellings.textOf(left.text))}' and '{shortened(r.spellings.textOf(right.text))}', which is no token")
+	var token = CToken.make(kind, spaceBefore: left.spaceBefore, text: 0, place: left.place, use: call.use)
+	token.text = r.spellings.intern(text, start: 0, finish: text.count())
+	return token
+end 'pasted'
+
+enum NotOneToken implements Error
+	other
+end 'NotOneToken'
+
+// soleToken is the kind of the token that is the whole of text.
+function soleToken(text ByteArray) returns CTokenKind throws NotOneToken
+	var lexed = Lexed.at(1)
+	try lexed.next(text, withinLine: true) otherwise throw NotOneToken.other
+	if lexed.kind == CTokenKind.end or lexed.kind == CTokenKind.stray or lexed.start > 0 or lexed.finish != text.count() then throw NotOneToken.other
+	return lexed.kind
+end 'soleToken'
+
+// stringOf is the text of the string that `#` makes of the pool's tokens, or of the arguments', from start until finish.
+function stringOf(mutates r Reader, isInPool bool, start Count, finish Count) returns ByteArray throws Stop
+	var text = ByteArray from ['"']
+	for at in start upto finish 'tokens'
+		let token = table.itemAt(r.pool, at: at).clone() if isInPool else table.itemAt(r.argumentTokens, at: at).clone()
+		try r.count(target.sum(1, b: r.spellings.lengthOf(token.text) / textUnit))
+		if at > start and token.spaceBefore then text.push(' ')
+		if token.kind == CTokenKind.string or token.kind == CTokenKind.character 'escaped'
+			var held = ByteArray.create(0)
+			r.spellings.appendTo(held, id: token.text)
+			for b in held 'bytes'
+				if b == '"' or b == '\\' then text.push('\\')
+				text.push(b)
+			end 'bytes'
+		end 'escaped' else 'plain'
+			r.spellings.appendTo(text, id: token.text)
+		end 'plain'
+	end 'tokens'
+	text.push('"')
+	return text
+end 'stringOf'
+
+function stringToken(mutates r Reader, text ByteArray, item BodyItem, call Call) returns CToken throws Stop
+	let kind = try soleToken(text) otherwise throw Stop.at(r.usePlace, why: "a '#' of tokens that make no string")
+	let id = r.spellings.intern(text, start: 0, finish: text.count())
+	return CToken.make(kind, spaceBefore: item.spaceBefore, text: id, place: item.place, use: call.use)
+end 'stringToken'

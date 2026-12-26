@@ -1,0 +1,110 @@
+// FileAnswer is what the caller finds at a path. The identity tells one file from another however its path is spelled, for
+// `#pragma once`.
+union FileAnswer
+	file(bytes ByteArray, identity String)
+	missing
+	tooLarge
+	unreadable(why String)
+end 'FileAnswer'
+
+// HeaderFiles is where the headers come from. A path is a header as the caller named it, or a directory, `/` and the name that an
+// `#include` gives; a directory or a device at a path is missing. A file of more than most bytes is tooLarge.
+interface HeaderFiles
+	function read(path String, most Count) returns FileAnswer
+end 'HeaderFiles'
+
+// LineStarts are the offsets in a file's text at which its lines start, ascending.
+typealias LineStarts = Array with Count
+
+// CleanText is the text of a file after C's first two phases: without a byte order mark and carriage returns, and with each line
+// that ends in a backslash joined to the next. A line starts where one was joined too, so that places count the file's own lines.
+type CleanText
+	var bytes as ByteArray
+	var lineStarts as LineStarts
+	var fault as Option with TextFault
+
+	static function of(raw ByteArray) returns CleanText
+		var clean = CleanText{bytes: ByteArray.create(raw.count(), zeroed: false), lineStarts: LineStarts from [0], fault: Option.none}
+		clean.read(raw)
+		return clean
+	end 'of'
+
+	function read(mutates self, raw ByteArray)
+		if startsWithBytes(raw, bytes: [0xFF, 0xFE]) or startsWithBytes(raw, bytes: [0xFE, 0xFF]) 'wide'
+			self.refuse("the file is UTF-16, not text of one byte a character")
+			return
+		end 'wide'
+		var at = 3 as Count if startsWithBytes(raw, bytes: [0xEF, 0xBB, 0xBF]) else 0 as Count
+		while at < raw.count() 'bytes'
+			let b = raw.get(at)
+			at = at + 1
+			if b > '\\' 'plain'
+				bytes.push(b)
+				continue 'bytes'
+			end 'plain'
+			if b == '\\' 'splice'
+				let past = spliceEnd(raw, at: at)
+				if past == at 'plain'
+					bytes.push(b)
+				end 'plain' else 'joined'
+					lineStarts.push(bytes.count())
+					at = past
+				end 'joined'
+				continue 'bytes'
+			end 'splice'
+			if b == '\r' 'return'
+				if byteOrZero(raw, at: at) == '\n' then continue 'bytes'
+				self.refuse("a carriage return with no line feed after it")
+				return
+			end 'return'
+			if b == 0 or b == endOfText 'binary'
+				self.refuse("a byte {b}, which no text holds")
+				return
+			end 'binary'
+			bytes.push(b)
+			if b == '\n' then lineStarts.push(bytes.count())
+		end 'bytes'
+	end 'read'
+
+	function refuse(mutates self, why String)
+		fault = Option.some(TextFault.make(bytes.count(), why: why.clone()))
+	end 'refuse'
+end 'CleanText'
+
+// endOfText is Control-Z, at which cl ends a file.
+let endOfText = 26 as Byte
+
+type TextFault
+	var offset as Count
+	var why as String
+
+	static function make(offset Count, consumes why String) returns TextFault
+		return TextFault{offset: offset, why: why}
+	end 'make'
+end 'TextFault'
+
+function byteOrZero(bytes ByteArray, at Count) returns Byte
+	return try bytes.get(at) otherwise 0
+end 'byteOrZero'
+
+function startsWithBytes(text ByteArray, bytes ByteArray) returns bool
+	for (i, b) in bytes.enumerated() 'bytes'
+		if (try text.get(i) otherwise return false) != b then return false
+	end 'bytes'
+	return true
+end 'startsWithBytes'
+
+// spliceEnd is the offset past the line end that a backslash before at joins, or at where it joins none. Every compiler takes a
+// backslash with blanks after it as one that ends its line.
+function spliceEnd(raw ByteArray, at Count) returns Count
+	var next = at
+	while isBlank(byteOrZero(raw, at: next)) 'blanks'
+		next = table.successor(next)
+	end 'blanks'
+	if byteOrZero(raw, at: next) == '\r' then next = table.successor(next)
+	return table.successor(next) if byteOrZero(raw, at: next) == '\n' else at
+end 'spliceEnd'
+
+function isBlank(b Byte) returns bool
+	return b == ' ' or b == '\t' or b == '\x0B' or b == '\x0C'
+end 'isBlank'

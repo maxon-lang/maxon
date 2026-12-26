@@ -1,0 +1,147 @@
+// ConditionNames is what a name is in an #if, after its macros: 0, whatever it is, but nothing where the reader does not know.
+type ConditionNames implements ConstantNames
+	// unknown is why a token of the condition has no answer, by its number.
+	var unknown as table.IntMap with String
+
+	static function new() returns ConditionNames
+		return ConditionNames{unknown: table.IntMap.new()}
+	end 'new'
+
+	function castAt(mutates self, tokens CTokens, at Count) returns Option with CastType throws Stop
+		return Option.none
+	end 'castAt'
+
+	function valueAt(mutates self, tokens CTokens, at Count, isAsked bool) returns Option with NamedValue throws Stop
+		if isAsked and unknown.has(at) then throw Stop.at(table.itemAt(tokens, at: at).place, why: (try unknown.get(at) otherwise panic("cheader: a reason that is not held")).clone())
+		return Option.some(NamedValue.make(CNumber.of(0, integer: CInteger.signedLongLong), next: table.successor(at)))
+	end 'valueAt'
+end 'ConditionNames'
+
+// readCondition reads the rest of an #if or #elif, and is its answer.
+function readCondition(mutates r Reader, place Place) returns bool throws Stop
+	try readConditionLine(r)
+	openLine(r, from: 0)
+	r.isInCondition = true
+	var tokens = CTokens.create(0)
+	var known = ConditionNames.new()
+	while true 'tokens'
+		let token = try nextToken(r)
+		if token.kind == CTokenKind.end then break 'tokens'
+		if token.kind == CTokenKind.name and token.text == KnownWord.defined.id() 'defined'
+			let operand = try readDefined(r, name: token)
+			match definedAnswer(r, name: operand.text) 'answer'
+				some(isDefined) then tokens.push(numberToken(r, value: isDefined, place: token.place))
+				none then pushUnknown(tokens, names: known, token: operand, why: libraryText(r, name: operand.text))
+			end 'answer'
+			continue 'tokens'
+		end 'defined'
+		let builtIn = r.macros.builtInOf(token.text) if token.kind == CTokenKind.name else BuiltIn.none
+		if builtIn == BuiltIn.hasInclude or builtIn == BuiltIn.hasIncludeNext 'include'
+			let isFound = try readHasInclude(r, name: token, isNext: builtIn == BuiltIn.hasIncludeNext)
+			tokens.push(numberToken(r, value: isFound, place: token.place))
+			continue 'tokens'
+		end 'include'
+		if builtIn != BuiltIn.none 'question'
+			let asked = try readQuestion(r, name: token)
+			match questionAnswer(r, builtIn: builtIn, asked: asked) 'answer'
+				some(answer) then tokens.push(CToken.make(CTokenKind.number, spaceBefore: true, text: r.spellings.internText("{answer}"), place: token.place, use: 0))
+				none then pushUnknown(tokens, names: known, token: token, why: "'{r.spellings.textOf(token.text)}({shortened(asked)})', whose answer the reader does not know")
+			end 'answer'
+			continue 'tokens'
+		end 'question'
+		if token.kind == CTokenKind.name and r.macros.named(token.text) == 0 and not definedAnswer(r, name: token.text).holds(false) 'library'
+			pushUnknown(tokens, names: known, token: token, why: libraryText(r, name: token.text))
+			continue 'tokens'
+		end 'library'
+		tokens.push(token)
+	end 'tokens'
+	r.isInCondition = false
+	popContext(r)
+	if tokens.isEmpty() then throw Stop.at(place, why: "an #if with no condition")
+	var names = known as ConstantNames
+	let answer = try constantAt(r.spellings, tokens: tokens, at: 0, rules: ConstantRules.condition(r.cTarget), names: names)
+	if answer.next < tokens.count() then throw Stop.at(table.itemAt(tokens, at: answer.next).place, why: "a condition that does not end before '{shortened(r.spellings.textOf(table.itemAt(tokens, at: answer.next).text))}'")
+	return not answer.number.isZero()
+end 'readCondition'
+
+function pushUnknown(mutates tokens CTokens, mutates names ConditionNames, token CToken, why String)
+	names.unknown.insert(tokens.count(), value: why.clone())
+	tokens.push(CToken.make(CTokenKind.name, spaceBefore: true, text: token.text, place: token.place, use: token.use))
+end 'pushUnknown'
+
+function numberToken(r Reader, value bool, place Place) returns CToken
+	return CToken.make(CTokenKind.number, spaceBefore: true, text: KnownWord.one.id() if value else KnownWord.zero.id(), place: place, use: 0)
+end 'numberToken'
+
+// readConditionLine reads a condition's tokens into the reader's line, with the name after `__has_include(` as one token.
+function readConditionLine(mutates r Reader) throws Stop
+	r.line.clear()
+	while true 'line'
+		try advance(r, withinLine: true)
+		if r.file.lexed.kind == CTokenKind.end then return
+		let token = r.token()
+		r.line.push(token.clone())
+		if token.kind != CTokenKind.leftParen or r.line.count() < 2 then continue 'line'
+		let before = table.itemAt(r.line, at: r.line.count() - 2)
+		let builtIn = r.macros.builtInOf(before.text) if before.kind == CTokenKind.name else BuiltIn.none
+		if builtIn != BuiltIn.hasInclude and builtIn != BuiltIn.hasIncludeNext then continue 'line'
+		let isNamed = try r.file.lexed.nextHeaderName(r.sources.textOf(r.file.source))
+		if not isNamed then continue 'line'
+		let name = r.token()
+		r.line.push(name)
+	end 'line'
+end 'readConditionLine'
+
+// readDefined reads the operand of a `defined`, a name with parentheses or without, whose macro is not expanded.
+function readDefined(mutates r Reader, name CToken) returns CToken throws Stop
+	var operand = try fetch(r, inArguments: false)
+	let isOpen = operand.kind == CTokenKind.leftParen
+	if isOpen then operand = try fetch(r, inArguments: false)
+	if operand.kind != CTokenKind.name then throw Stop.at(name.place, why: "a 'defined' with no name after it")
+	if isOpen and (try fetch(r, inArguments: false)).kind != CTokenKind.rightParen then throw Stop.at(name.place, why: "a 'defined(' with no ')' after its name")
+	return operand
+end 'readDefined'
+
+function readHasInclude(mutates r Reader, name CToken, isNext bool) returns bool throws Stop
+	let text = r.spellings.textOf(name.text)
+	if (try fetch(r, inArguments: false)).kind != CTokenKind.leftParen then throw Stop.at(name.place, why: "a '{text}' with no '(' after it")
+	var tokens = CTokens.create(0)
+	while true 'operand'
+		let token = try nextToken(r)
+		if token.kind == CTokenKind.end then throw Stop.at(name.place, why: "a '{text}(' with no ')'")
+		if token.kind == CTokenKind.rightParen then break 'operand'
+		tokens.push(token)
+	end 'operand'
+	let first = tokenAt(tokens, at: 0, past: name.place)
+	let isWhole = first.kind == CTokenKind.headerName and tokens.count() == 1
+	let written = r.spellings.textOf(first.text) if isWhole else try madeHeaderName(r, tokens: tokens, place: first.place)
+	let header = try headerNamed(r, text: written, place: first.place)
+	let found = try findHeader(r, header: header, isNext: isNext, place: first.place)
+	return match found 'found'
+		at(_, _) gives true
+		missing gives false
+	end 'found'
+end 'readHasInclude'
+
+// readQuestion reads the operand of `__has_attribute` or one of its sisters.
+function readQuestion(mutates r Reader, name CToken) returns String throws Stop
+	let text = r.spellings.textOf(name.text)
+	if (try fetch(r, inArguments: false)).kind != CTokenKind.leftParen then throw Stop.at(name.place, why: "a '{text}' with no '(' after it")
+	var asked = ""
+	while true 'operand'
+		let token = try nextToken(r)
+		if token.kind == CTokenKind.end then throw Stop.at(name.place, why: "a '{text}(' with no ')'")
+		if token.kind == CTokenKind.rightParen then break 'operand'
+		if token.kind != CTokenKind.name and token.kind != CTokenKind.colon then throw Stop.at(token.place, why: "a '{text}' of what is no name")
+		asked = "{asked}{r.spellings.textOf(token.text)}"
+	end 'operand'
+	return asked
+end 'readQuestion'
+
+// questionAnswer is what the compiler answers, or none where that was not asked.
+function questionAnswer(mutates r Reader, builtIn BuiltIn, asked String) returns Option with Count
+	// To cl `__has_attribute` and `__has_builtin` are names like any other, whose call is 0 in a condition, and no name has a scope.
+	if r.cTarget.isCl() and asked.contains(":") then return Option.none
+	if r.cTarget.isCl() and builtIn != BuiltIn.hasCAttribute then return Option.some(0)
+	return r.answers.answer(builtIn, asked: asked, cTarget: r.cTarget)
+end 'questionAnswer'

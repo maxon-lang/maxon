@@ -1,0 +1,126 @@
+// What the package's tests read headers with: files in memory, and the tokens of a unit as text. An expected text comes from the
+// target's compiler: cl 19.52 with /std:c17 and /Zc:preprocessor on x64-windows, gcc 13.5 on x64-linux, and clang 21.1.5 on the arm64
+// targets. A header that they read and the reader refuses is an expected refusal.
+
+typealias HeldFiles = table.StringMap with ByteArray
+
+// MemoryFiles holds the files of a test by path. A path is one file however `.` and `..` spell it.
+type MemoryFiles implements HeaderFiles
+	var held as HeldFiles
+
+	static function new() returns MemoryFiles
+		return MemoryFiles{held: HeldFiles.new()}
+	end 'new'
+
+	// of are files given as a name and a text in turn.
+	static function of(files StringArray) returns MemoryFiles
+		var memory = MemoryFiles.new()
+		for at in 0 upto files.count() / 2 'files'
+			let name = table.itemAt(files, at: at * 2)
+			memory.held.insert(name.clone(), value: table.itemAt(files, at: at * 2 + 1).toByteArray())
+		end 'files'
+		return memory
+	end 'of'
+
+	function read(path String, most Count) returns FileAnswer
+		let plain = plainPath(path)
+		if plain == "locked.h" then return FileAnswer.unreadable("it is locked")
+		let bytes = try (held.get(plain)).clone() otherwise return FileAnswer.missing
+		if bytes.count() > most then return FileAnswer.tooLarge
+		return FileAnswer.file(bytes, identity: plain)
+	end 'read'
+end 'MemoryFiles'
+
+function plainPath(path String) returns String
+	var parts = StringArray.create(0)
+	for part in path.split("/") 'parts'
+		if part == "." or part.isEmpty() then continue 'parts'
+		if part == ".." and not parts.isEmpty() 'up'
+			_ = parts.pop()
+			continue 'parts'
+		end 'up'
+		parts.push(part.clone())
+	end 'parts'
+	return parts.joined(separator: "/")
+end 'plainPath'
+
+function readFiles(cTarget CTarget, files StringArray) returns HeaderUnit
+	return readHeaders(HeaderSettings.of(cTarget), headers: ast.StringList from [table.itemAt(files, at: 0).clone()], files: MemoryFiles.of(files))
+end 'readFiles'
+
+// readText reads a header of this text, `main.c`.
+function readText(cTarget CTarget, text String) returns HeaderUnit
+	return readFiles(cTarget, files: ["main.c", text.clone()])
+end 'readText'
+
+// written is a unit's tokens with a blank between two, a pack action as `#pack push,name,8`, and its refusal after them.
+function written(unit HeaderUnit) returns String
+	var words = StringArray.create(0)
+	for token in unit.tokens 'tokens'
+		words.push(packText(table.itemAt(unit.packs, at: token.text as Count)) if token.kind == CTokenKind.pack else unit.textOf(token))
+	end 'tokens'
+	return words.joined(separator: " ")
+end 'written'
+
+function packText(action PackAction) returns String
+	let kind = match action.kind 'kind'
+		set gives "set"
+		push gives "push"
+		pop gives "pop"
+	end 'kind'
+	let name = match action.name 'name'
+		some(text) gives text.clone()
+		none gives ""
+	end 'name'
+	let alignment = match action.alignment 'alignment'
+		some(n) gives "{n}"
+		none gives ""
+	end 'alignment'
+	return "#pack {kind},{name},{alignment}"
+end 'packText'
+
+// outcome is a unit as a test compares it: its tokens, or its refusal where it has one.
+function outcome(unit HeaderUnit) returns String
+	return match unit.refusal 'refusal'
+		some(refusal) gives "refused: {refusal.describe()}"
+		none gives written(unit)
+	end 'refusal'
+end 'outcome'
+
+function expectFiles(cTarget CTarget, files StringArray, gives String)
+	let got = outcome(readFiles(cTarget, files: files))
+	if got != gives then panic("{cTarget.rawValue}: {started(files.joined(separator: " | "))}\nexpected: {started(gives)}\ngot:      {started(got)}")
+end 'expectFiles'
+
+// started is as much of a text as a failure shows.
+function started(text String) returns String
+	return text.sliceBytes(0, endPos: min(text.byteLength(), 400)).clone()
+end 'started'
+
+// filesByTarget expects the outcomes on x64-windows, x64-linux, arm64-linux and arm64-macos of files, a name and a text in turn.
+function filesByTarget(files StringArray, gives StringArray)
+	for (at, cTarget) in CTarget.allCases.enumerated() 'targets'
+		expectFiles(cTarget, files: files, gives: table.itemAt(gives, at: at as Count))
+	end 'targets'
+end 'filesByTarget'
+
+function filesOnWindows(files StringArray, gives String, elsewhere String)
+	filesByTarget(files, gives: [gives.clone(), elsewhere.clone(), elsewhere.clone(), elsewhere.clone()])
+end 'filesOnWindows'
+
+function filesEverywhere(files StringArray, gives String)
+	filesOnWindows(files, gives: gives, elsewhere: gives)
+end 'filesEverywhere'
+
+// byTarget is filesByTarget for one text, `main.c`.
+function byTarget(text String, gives StringArray)
+	filesByTarget(["main.c", text.clone()], gives: gives)
+end 'byTarget'
+
+function onWindows(text String, gives String, elsewhere String)
+	filesOnWindows(["main.c", text.clone()], gives: gives, elsewhere: elsewhere)
+end 'onWindows'
+
+function everywhere(text String, gives String)
+	filesEverywhere(["main.c", text.clone()], gives: gives)
+end 'everywhere'

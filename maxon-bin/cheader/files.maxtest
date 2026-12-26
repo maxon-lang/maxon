@@ -1,0 +1,145 @@
+// The bytes of a file before they are tokens, and how a header is found.
+
+// expectBytes reads `main.c` of these bytes between two texts, on each target.
+function expectBytes(before String, bytes ByteArray, after String, gives String)
+	var whole = before.toByteArray()
+	whole.append(bytes.clone())
+	whole.append(after.toByteArray())
+	for cTarget in CTarget.allCases 'targets'
+		var files = MemoryFiles.new()
+		files.held.insert("main.c", value: whole.clone())
+		let got = outcome(readHeaders(HeaderSettings.of(cTarget), headers: ["main.c"], files: files))
+		if got != gives then panic("{cTarget.rawValue}: {started(before)}\nexpected: {gives}\ngot:      {got}")
+	end 'targets'
+end 'expectBytes'
+
+test 'a file that is no text of one byte a character is refused at the byte'
+	expectBytes("", bytes: [0xFF, 0xFE], after: "i\0n\0t\0", gives: "refused: main.c:1:1: the file is UTF-16, not text of one byte a character")
+	expectBytes("", bytes: [0xFE, 0xFF], after: "\0i\0n\0t", gives: "refused: main.c:1:1: the file is UTF-16, not text of one byte a character")
+	expectBytes("int a;\n b", bytes: [0], after: "c", gives: "refused: main.c:2:3: a byte 0, which no text holds")
+	expectBytes("// a comment ", bytes: [0], after: "\nx", gives: "refused: main.c:1:14: a byte 0, which no text holds")
+	expectBytes("int a;\n", bytes: [26], after: "int b;", gives: "refused: main.c:2:1: a byte 26, which no text holds")
+	expectBytes("int a;", bytes: [13], after: "int b;", gives: "refused: main.c:1:7: a carriage return with no line feed after it")
+	expectBytes("int a;\r\n#define F(x) x\\\r\n+1\r\nF(2)", bytes: [13], after: "", gives: "refused: main.c:4:5: a carriage return with no line feed after it")
+end 'a file that is no text of one byte a character is refused at the byte'
+
+test 'a byte order mark of UTF-8 is no part of the text, and bytes past ASCII stay in strings and comments'
+	expectBytes("", bytes: [0xEF, 0xBB, 0xBF], after: "#define A 1\nA", gives: "1")
+	expectBytes("#define caf", bytes: [0xC3, 0xA9], after: " 1\nint a;", gives: "refused: main.c:1:12: '??' is no token of C")
+	expectBytes("", bytes: [0xC3, 0xA9], after: "a b", gives: "refused: main.c:1:1: '??' is no token of C")
+	expectBytes("\"caf", bytes: [0xC3, 0xA9], after: "\" // caf\u00e9\nb", gives: "\"caf\u00e9\" b")
+	expectBytes("#define S(x) #x\nS(", bytes: [0xC3, 0xA9], after: ")", gives: "\"\u00e9\"")
+end 'a byte order mark of UTF-8 is no part of the text, and bytes past ASCII stay in strings and comments'
+
+test 'a header that is not there is refused with its name and the option that finds it'
+	filesEverywhere(["main.c", "int a;\n#include \"gone.h\"\n"], gives: "refused: main.c:2:10: the header \"gone.h\" is not beside the file that includes it and in no directory that --include= gives")
+	filesEverywhere(["main.c", "#include <gone/x.h>\n"], gives: "refused: main.c:1:10: the header <gone/x.h> is in no directory that --include= gives")
+	filesEverywhere(["main.c", "#define H <gone.h>\n#include H\n"], gives: "refused: main.c:1:11: the header <gone.h> is in no directory that --include= gives")
+	filesEverywhere(["main.c", "#if 0\n#include \"gone.h\"\n#endif\nx"], gives: "x")
+	filesEverywhere(["main.c", "#include \"\"\n"], gives: "refused: main.c:1:10: an empty name of a header")
+end 'a header that is not there is refused with its name and the option that finds it'
+
+test 'a header that is there and is not read is refused with the reason, and never looked for further'
+	filesEverywhere(["main.c", "int a;\n#include \"locked.h\"\n"], gives: "refused: main.c:2:10: 'locked.h': it is locked")
+	filesEverywhere(["main.c", "#if __has_include(\"locked.h\")\n#endif\n"], gives: "refused: main.c:1:19: 'locked.h': it is locked")
+end 'a header that is there and is not read is refused with the reason, and never looked for further'
+
+// readWith reads main.c with these settings changed.
+function readWith(cTarget CTarget, defines String, directories ast.StringList, files StringArray) returns HeaderUnit
+	var settings = HeaderSettings.of(cTarget)
+	settings.defines = defines.clone()
+	settings.directories = directories.clone()
+	return readHeaders(settings, headers: ["main.c"], files: MemoryFiles.of(files))
+end 'readWith'
+
+function expectWith(defines String, directories ast.StringList, files StringArray, gives String)
+	for cTarget in CTarget.allCases 'targets'
+		let got = outcome(readWith(cTarget, defines: defines, directories: directories, files: files))
+		if got != gives then panic("{cTarget.rawValue}: {files.joined(separator: " | ")}\nexpected: {gives}\ngot:      {got}")
+	end 'targets'
+end 'expectWith'
+
+test 'a header is looked for beside the file that asks and then in the directories in order'
+	let files = ["main.c", "#include \"a.h\"\n#include <a.h>\n#include \"b.h\"\n#include <b.h>\n", "a.h", "own", "one/a.h", "first", "two/a.h", "second", "two/b.h", "b"]
+	expectWith("", directories: ["one", "two"], files: files, gives: "own first b b")
+	expectWith("", directories: ["two", "one"], files: files, gives: "own second b b")
+	expectWith("", directories: ast.StringList.create(0), files: files, gives: "refused: main.c:2:10: the header <a.h> is in no directory that --include= gives")
+end 'a header is looked for beside the file that asks and then in the directories in order'
+
+test 'a header of quotes is beside each file that includes the asking one for cl alone'
+	filesOnWindows(["main.c", "#include \"sub/a.h\"\n", "sub/a.h", "#include \"b.h\"\n", "b.h", "beside main"], gives: "beside main", elsewhere: "refused: sub/a.h:1:10: the header \"b.h\" is not beside the file that includes it and in no directory that --include= gives")
+	filesEverywhere(["main.c", "#include \"sub/a.h\"\n", "sub/a.h", "#include \"b.h\"\n", "b.h", "beside main", "sub/b.h", "beside a"], gives: "beside a")
+end 'a header of quotes is beside each file that includes the asking one for cl alone'
+
+test 'include_next goes on after the directory of its file, on every target but Windows'
+	let files = ["main.c", "#include <a.h>\n", "one/a.h", "1\n#include_next <a.h>\n", "two/a.h", "2\n#include_next <a.h>\n", "three/a.h", "3"]
+	for cTarget in CTarget.allCases 'targets'
+		let got = outcome(readWith(cTarget, defines: "", directories: ["one", "two", "three"], files: files))
+		let expected = "refused: one/a.h:2:2: a directive '#include_next', which cl does not have" if cTarget.isCl() else "1 2 3"
+		if got != expected then panic("{cTarget.rawValue}: {got}")
+	end 'targets'
+end 'include_next goes on after the directory of its file, on every target but Windows'
+
+test 'a header that Maxon brings wins over a file of its name'
+	filesEverywhere(["main.c", "#include <stdbool.h>\n#include \"stdbool.h\"\nbool", "stdbool.h", "wrong"], gives: "_Bool")
+	expectWith("", directories: ["one"], files: ["main.c", "#include <stdbool.h>\ntrue", "one/stdbool.h", "wrong"], gives: "1")
+end 'a header that Maxon brings wins over a file of its name'
+
+test 'pragma once closes a file however its path is spelled'
+	filesEverywhere(["main.c", "#include \"a.h\"\n#include \"./a.h\"\n#include \"sub/../a.h\"\n", "a.h", "#pragma once\nx\n"], gives: "x")
+	filesEverywhere(["main.c", "#include \"a.h\"\n#include \"a.h\"\n", "a.h", "#if 0\n#pragma once\n#endif\nx\n"], gives: "x x")
+	filesEverywhere(["main.c", "#include \"a.h\"\n#include \"a.h\"\n", "a.h", "x\n#pragma once\n"], gives: "x")
+	filesEverywhere(["main.c", "#include \"a.h\"\n", "a.h", "#pragma once more\n"], gives: "refused: a.h:1:14: more than '#pragma once' takes")
+end 'pragma once closes a file however its path is spelled'
+
+test 'two files of one text, which gcc takes for one after a pragma once, are refused on Linux'
+	filesByTarget(["main.c", "#include \"a.h\"\n#include \"b.h\"\n", "a.h", "#pragma once\nx\n", "b.h", "#pragma once\nx\n"], gives: ["x x", "refused: main.c:2:10: 'b.h' has the text of 'a.h', which a #pragma once closes: gcc takes the two for one file", "refused: main.c:2:10: 'b.h' has the text of 'a.h', which a #pragma once closes: gcc takes the two for one file", "x x"])
+end 'two files of one text, which gcc takes for one after a pragma once, are refused on Linux'
+
+test 'headers of one unit share their macros, and one that is closed is not read twice'
+	let unit = readHeaders(HeaderSettings.of(CTarget.x64Linux), headers: ["a.h", "b.h", "a.h"], files: MemoryFiles.of(["a.h", "#pragma once\n#define A 1\na\n", "b.h", "b A\n"]))
+	if outcome(unit) != "a b 1" then panic("three headers: {outcome(unit)}")
+	let missing = readHeaders(HeaderSettings.of(CTarget.x64Linux), headers: ["gone.h"], files: MemoryFiles.new())
+	if outcome(missing) != "refused: gone.h:1:1: there is no such file" then panic("no header: {outcome(missing)}")
+end 'headers of one unit share their macros, and one that is closed is not read twice'
+
+test 'the macros of the command line stand before the first header, and a fault in them is theirs'
+	expectWith("#define A 2\n#define F(x) x A\n", directories: ast.StringList.create(0), files: ["main.c", "F(1)"], gives: "1 2")
+	expectWith("#define A(\n", directories: ast.StringList.create(0), files: ["main.c", "A"], gives: "refused: <command line>:1:2: a parameter of a macro that is no name")
+end 'the macros of the command line stand before the first header, and a fault in them is theirs'
+
+test 'a name that the C library defines is asked for where a conditional reads it and nothing defines it'
+	let text = "#ifdef __GLIBC__\n#endif\nx"
+	filesByTarget(["main.c", text.clone()], gives: ["x", "refused: main.c:1:8: the header asks for '__GLIBC__', which belongs to a C library that the reader does not have: give it with --define=__GLIBC__=", "refused: main.c:1:8: the header asks for '__GLIBC__', which belongs to a C library that the reader does not have: give it with --define=__GLIBC__=", "x"])
+	expectWith("#undef __GLIBC__\n", directories: ast.StringList.create(0), files: ["main.c", text.clone()], gives: "x")
+	expectWith("#define __GLIBC__ 2\n", directories: ast.StringList.create(0), files: ["main.c", text.clone()], gives: "x")
+	filesEverywhere(["main.c", "__GLIBC__ x"], gives: "__GLIBC__ x")
+	filesEverywhere(["main.c", "#if 0 && __GLIBC__\n#endif\nx"], gives: "x")
+end 'a name that the C library defines is asked for where a conditional reads it and nothing defines it'
+
+function placeText(unit HeaderUnit, token CToken) returns String
+	let position = unit.sources.position(unit.placeInFile(token))
+	return "{position.file}:{position.line}:{position.column}"
+end 'placeText'
+
+// usesText names the macros a token came from, the innermost first.
+function usesText(unit HeaderUnit, token CToken) returns String
+	var names = StringArray.create(0)
+	var use = token.use
+	while use > 0 'uses'
+		let made = table.itemAt(unit.macroUses, at: table.predecessor(use as Count))
+		names.push(unit.spellings.textOf(made.macro))
+		use = made.use
+	end 'uses'
+	return names.joined(separator: " ")
+end 'usesText'
+
+test 'a token knows its place in its file and the macro use that it came from'
+	let unit = readText(CTarget.x64Linux, text: "#define A 1\n#define B(x) x A\nint a;\n  B(2);")
+	if outcome(unit) != "int a ; 2 1 ;" then panic("the tokens are {outcome(unit)}")
+	let one = table.itemAt(unit.tokens, at: 4)
+	if placeText(unit, token: one) != "main.c:4:3" then panic("a token of a macro stands at {placeText(unit, token: one)}")
+	if usesText(unit, token: one) != "A B" then panic("the uses are {usesText(unit, token: one)}")
+	let plain = table.itemAt(unit.tokens, at: 5)
+	if placeText(unit, token: plain) != "main.c:4:7" or unit.useOf(plain).isSome() then panic("a plain token stands at {placeText(unit, token: plain)}")
+end 'a token knows its place in its file and the macro use that it came from'

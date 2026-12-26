@@ -1,0 +1,172 @@
+// HeaderName is what an #include asks for.
+type HeaderName
+	var name as String
+	var isQuoted as bool
+
+	static function make(consumes name String, isQuoted bool) returns HeaderName
+		return HeaderName{name: name, isQuoted: isQuoted}
+	end 'make'
+end 'HeaderName'
+
+// SourceAnswer is what is at a path: a source of the unit, no file, or one that is not read.
+union SourceAnswer
+	found(source Count)
+	missing
+	refused(why String)
+end 'SourceAnswer'
+
+union FoundHeader
+	// directory is 1 past the directory of the search that holds the header, or 0.
+	at(source Count, directory Count)
+	missing
+end 'FoundHeader'
+
+// headerNamed reads the name of a header with its quotes or angle brackets.
+function headerNamed(r Reader, text String, place Place) returns HeaderName throws Stop
+	let isQuoted = text.startsWith("\"")
+	if not isQuoted and not text.startsWith("<") then throw Stop.at(place, why: "no name of a header")
+	let name = text.sliceBytes(1, endPos: table.predecessor(text.byteLength())).clone()
+	if name.isEmpty() then throw Stop.at(place, why: "an empty name of a header")
+	if name.contains("\\") and not r.cTarget.isCl() then throw Stop.at(place, why: "a backslash in the name of a header")
+	return HeaderName.make(name, isQuoted: isQuoted)
+end 'headerNamed'
+
+// findHeader looks a header up as the compiler does: one with quotes beside the file that asks first, and for cl beside each
+// file that includes it, then in the directories in order. isNext starts after the directory that the asking file was found in.
+function findHeader(mutates r Reader, header HeaderName, isNext bool, place Place) returns FoundHeader throws Stop
+	match standardSource(r, name: header.name) 'standard'
+		some(source) then return FoundHeader.at(source, directory: 0)
+		none then break 'standard'
+	end 'standard'
+	var directories = ast.StringList.create(0)
+	if header.isQuoted and not isNext 'beside'
+		directories.push(directoryOf(r.sources.pathOf(r.file.source)))
+		let parents = r.below.count() if r.cTarget.isCl() else 0 as Count
+		for above in 1 to parents 'above'
+			let parent = table.itemAt(r.below, at: try r.below.count() - above otherwise panic("cheader: more files than are open")).source
+			directories.push(directoryOf(r.sources.pathOf(parent)))
+		end 'above'
+	end 'beside'
+	let besides = directories.count()
+	let first = r.file.directory if isNext else 0 as Count
+	for at in first upto r.settings.directories.count() 'given'
+		directories.push(table.itemAt(r.settings.directories, at: at).clone())
+	end 'given'
+	for (at, directory) in directories.enumerated() 'directories'
+		let isWhole = directory.isEmpty() or isAbsolute(header.name, cTarget: r.cTarget)
+		let path = header.name.clone() if isWhole else "{directory}/{header.name}"
+		match try sourceAt(r, path: path, place: place) 'answer'
+			found(source) then return FoundHeader.at(source, directory: 0 if at < besides else target.sum(first, b: table.successor(at - besides)))
+			missing then continue 'directories'
+			refused(why) then throw Stop.at(place, why: "'{path}': {why}")
+		end 'answer'
+	end 'directories'
+	return FoundHeader.missing
+end 'findHeader'
+
+// standardSource is the source of a header that Maxon brings, whose path is its name in angle brackets.
+function standardSource(mutates r Reader, name String) returns Option with Count
+	if not r.settings.bringsStandard then return Option.none
+	let path = "<{name}>"
+	if let known = try (r.found.get(path)).clone() 'known'
+		return known
+	end 'known'
+	var source as Option with Count
+	match standardHeader(name, target: r.cTarget) 'text'
+		some(text) then source = Option.some(addText(r, name: path, text: text))
+		none then source = Option.none
+	end 'text'
+	r.found.insert(path, value: source.clone())
+	return source
+end 'standardSource'
+
+// sourceAt is what is at a path, which is asked for once.
+function sourceAt(mutates r Reader, path String, place Place) returns SourceAnswer throws Stop
+	if let known = try (r.found.get(path)).clone() 'known'
+		return match known 'source'
+			some(source) gives SourceAnswer.found(source)
+			none gives SourceAnswer.missing
+		end 'source'
+	end 'known'
+	r.includes = table.successor(r.includes)
+	if r.includes > mostIncludes then throw Stop.at(place, why: "more than {mostIncludes} headers looked for and read")
+	let answer = r.files.read(path, most: mostFileBytes)
+	match consumes answer 'answer'
+		file(bytes, identity) then return try readSource(r, path: path, bytes: bytes, identity: identity, place: place)
+		missing then r.found.insert(path.clone(), value: Option.none)
+		tooLarge then return SourceAnswer.refused("the file has more than {mostFileBytes} bytes")
+		unreadable(why) then return SourceAnswer.refused(why.clone())
+	end 'answer'
+	return SourceAnswer.missing
+end 'sourceAt'
+
+function readSource(mutates r Reader, path String, bytes ByteArray, consumes identity String, place Place) returns SourceAnswer throws Stop
+	if bytes.count() > mostFileBytes then return SourceAnswer.refused("the file has more than {mostFileBytes} bytes")
+	try countBytes(r, n: bytes.count(), place: place)
+	let source = r.sources.add(Source.make(path.clone(), identity: identity, clean: CleanText.of(bytes), size: bytes.count()))
+	r.found.insert(path.clone(), value: Option.some(source))
+	return SourceAnswer.found(source)
+end 'readSource'
+
+function countBytes(mutates r Reader, n Count, place Place) throws Stop
+	r.bytesRead = target.sum(r.bytesRead, b: n)
+	if r.bytesRead > mostBytes then throw Stop.at(place, why: "more than {mostBytes} bytes of headers in all")
+end 'countBytes'
+
+function directoryOf(path String) returns String
+	for back in 1 to path.byteLength() 'bytes'
+		let at = path.byteLength() - back
+		if path.byteAt(at) == '/' or path.byteAt(at) == '\\' then return path.sliceBytes(0, endPos: at).clone()
+	end 'bytes'
+	return ""
+end 'directoryOf'
+
+function isAbsolute(name String, cTarget CTarget) returns bool
+	if name.startsWith("/") then return true
+	return cTarget.isCl() and (name.startsWith("\\") or (name.byteLength() > 1 and name.byteAt(1) == ':'))
+end 'isAbsolute'
+
+// includeSource enters a header that an #include found, but not one that a `#pragma once` closes.
+function includeSource(mutates r Reader, source Count, directory Count, place Place) throws Stop
+	if r.once.has(r.sources.sourceAt(source).identity) then return
+	if r.cTarget.isGcc() or r.cTarget == CTarget.arm64Linux 'content'
+		for other in r.onceSources 'others'
+			if r.sources.haveOneText(other, b: source) then throw Stop.at(place, why: "'{r.sources.pathOf(source)}' has the text of '{r.sources.pathOf(other)}', which a #pragma once closes: gcc takes the two for one file")
+		end 'others'
+	end 'content'
+	r.includes = table.successor(r.includes)
+	if r.includes > mostIncludes then throw Stop.at(place, why: "more than {mostIncludes} headers looked for and read")
+	if target.sum(r.below.count(), b: 1) >= mostIncludeDepth then throw Stop.at(place, why: "headers that include each other more than {mostIncludeDepth} deep")
+	if table.itemAt(r.sources.entered, at: source) > 0 then try countBytes(r, n: r.sources.sourceAt(source).size, place: place)
+	try enterSource(r, source: source, directory: directory)
+end 'includeSource'
+
+// enterSource starts to read a source over the open file.
+function enterSource(mutates r Reader, source Count, directory Count) throws Stop
+	let base = r.sources.enter(source)
+	match r.sources.sourceAt(source).clean.fault 'fault'
+		some(found) then throw Stop.at(try target.sum(base as Count, b: found.offset) as Place otherwise panic("cheader: a fault past its file"), why: found.why.clone())
+		none then break 'fault'
+	end 'fault'
+	let opened = OpenFile.make(source, base: base as Count, firstGroup: r.groups.count(), directory: directory)
+	let outer = exchange(r.file, value: opened)
+	let outerName = exchange(r.presumedFile, value: r.sources.pathOf(source).clone())
+	r.lastPlace = base
+	if r.isInFile 'nested'
+		r.below.push(outer)
+		r.presumedBelow.push(outerName)
+	end 'nested'
+	r.isInFile = true
+end 'enterSource'
+
+// leaveFile goes back to the file that includes the open one, and is false where none does.
+function leaveFile(mutates r Reader) returns bool throws Stop
+	if r.groups.count() > r.file.firstGroup then throw Stop.at(r.groups.last().place, why: "a conditional with no #endif in its file")
+	if r.below.isEmpty() 'last'
+		r.isInFile = false
+		return false
+	end 'last'
+	r.file = r.below.pop()
+	r.presumedFile = try r.presumedBelow.pop() otherwise panic("cheader: a file is left that was not entered")
+	return true
+end 'leaveFile'

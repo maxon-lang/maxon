@@ -1,0 +1,173 @@
+// BuiltIn is a name whose meaning the compiler computes where it stands.
+enum BuiltIn
+	none = ""
+	line = "__LINE__"
+	file = "__FILE__"
+	date = "__DATE__"
+	time = "__TIME__"
+	timestamp = "__TIMESTAMP__"
+	counter = "__COUNTER__"
+	baseFile = "__BASE_FILE__"
+	fileName = "__FILE_NAME__"
+	includeLevel = "__INCLUDE_LEVEL__"
+	pragma = "_Pragma"
+	microsoftPragma = "__pragma"
+	hasInclude = "__has_include"
+	hasIncludeNext = "__has_include_next"
+	hasAttribute = "__has_attribute"
+	hasBuiltin = "__has_builtin"
+	hasCAttribute = "__has_c_attribute"
+	hasCppAttribute = "__has_cpp_attribute"
+	hasDeclspecAttribute = "__has_declspec_attribute"
+	hasFeature = "__has_feature"
+	hasExtension = "__has_extension"
+	hasWarning = "__has_warning"
+	hasEmbed = "__has_embed"
+	hasConstexprBuiltin = "__has_constexpr_builtin"
+	isIdentifier = "__is_identifier"
+	buildingModule = "__building_module"
+	targetArch = "__is_target_arch"
+	targetOs = "__is_target_os"
+	targetVendor = "__is_target_vendor"
+	targetEnvironment = "__is_target_environment"
+	targetVariantOs = "__is_target_variant_os"
+	targetVariantEnvironment = "__is_target_variant_environment"
+
+	// isDefinedIn is whether `#ifdef` finds the name defined. A name that is not may still mean something: cl's `_Pragma` and
+	// `__pragma`, and its `__has_attribute(x)`, which is 0.
+	function isDefinedIn(cTarget CTarget) returns bool
+		return builtinName(self.rawValue, target: cTarget)
+	end 'isDefinedIn'
+
+	// isKnownIn is whether the name means anything to the target's compiler.
+	function isKnownIn(cTarget CTarget) returns bool
+		if self.isDefinedIn(cTarget) then return true
+		return match self 'builtIn'
+			pragma or
+			microsoftPragma or
+			hasAttribute or
+			hasBuiltin gives cTarget.isCl()
+			none or
+			line or
+			file or
+			date or
+			time or
+			timestamp or
+			counter or
+			baseFile or
+			fileName or
+			includeLevel or
+			hasInclude or
+			hasIncludeNext or
+			hasCAttribute or
+			hasCppAttribute or
+			hasDeclspecAttribute or
+			hasFeature or
+			hasExtension or
+			hasWarning or
+			hasEmbed or
+			hasConstexprBuiltin or
+			isIdentifier or
+			buildingModule or
+			targetArch or
+			targetOs or
+			targetVendor or
+			targetEnvironment or
+			targetVariantOs or
+			targetVariantEnvironment gives false
+		end 'builtIn'
+	end 'isKnownIn'
+
+	// isValue is whether the name is a token by itself, with no operand in parentheses.
+	function isValue() returns bool
+		return match self 'builtIn'
+			line or
+			file or
+			date or
+			time or
+			timestamp or
+			counter or
+			baseFile or
+			fileName or
+			includeLevel gives true
+			none or
+			pragma or
+			microsoftPragma or
+			hasInclude or
+			hasIncludeNext or
+			hasAttribute or
+			hasBuiltin or
+			hasCAttribute or
+			hasCppAttribute or
+			hasDeclspecAttribute or
+			hasFeature or
+			hasExtension or
+			hasWarning or
+			hasEmbed or
+			hasConstexprBuiltin or
+			isIdentifier or
+			buildingModule or
+			targetArch or
+			targetOs or
+			targetVendor or
+			targetEnvironment or
+			targetVariantOs or
+			targetVariantEnvironment gives false
+		end 'builtIn'
+	end 'isValue'
+end 'BuiltIn'
+
+// valueOf is the token that a built-in which is a value stands for at name.
+function valueOf(mutates r Reader, builtIn BuiltIn, name CToken) returns CToken throws Stop
+	let held = r.spellings.textOf(name.text)
+	var kind = CTokenKind.number
+	var text = ""
+	match builtIn 'builtIn'
+		line then text = "{try lineValue(r, name: name)}"
+		counter then text = "{r.nextCounter()}"
+		includeLevel then text = "{r.below.count() + 1}"
+		file then text = r.presumedFile.clone()
+		date or
+		time or
+		timestamp then throw Stop.at(name.place, why: "'{held}' depends on the day of the compile")
+		baseFile or
+		fileName then throw Stop.at(name.place, why: "'{held}', which depends on how the compiler is called")
+		default panic("cheader: a built-in with an operand is read as a value")
+	end 'builtIn'
+	if builtIn == BuiltIn.file 'quoted'
+		kind = CTokenKind.string
+		text = quoted(text)
+	end 'quoted'
+	return CToken.make(kind, spaceBefore: name.spaceBefore, text: r.spellings.internText(text), place: name.place, use: name.use)
+end 'valueOf'
+
+// quoted is text as a string of C.
+function quoted(text String) returns String
+	var out = ByteArray from ['"']
+	for at in 0 upto text.byteLength() 'bytes'
+		let b = text.byteAt(at)
+		if b == '"' or b == '\\' then out.push('\\')
+		out.push(b)
+	end 'bytes'
+	out.push('"')
+	return String.from(out)
+end 'quoted'
+
+// lineValue is what `__LINE__` is at name. For one inside a macro call of more than one line the compilers differ: cl counts the
+// line it has read last, gcc the line of the outermost macro's name and clang that of its closing parenthesis, but both the
+// token's own line where the file itself writes it.
+function lineValue(r Reader, name CToken) returns Count throws Stop
+	if r.cTarget.isCl() 'cl'
+		if r.isInDirective and r.sources.lineOf(r.lastPlace) != r.sources.lineOf(r.directivePlace) then throw Stop.at(name.place, why: "'__LINE__' in a directive of more than one line")
+		return r.presumedLine(r.lastPlace)
+	end 'cl'
+	var place = name.place
+	var use = name.use
+	while use > 0 'uses'
+		let made = r.useAt(use).clone()
+		place = made.place if r.cTarget.isGcc() else made.closePlace
+		use = made.use if r.cTarget.isGcc() else made.closeUse
+	end 'uses'
+	if not r.cTarget.isGcc() and place != name.place and r.sources.startsLine(place) then throw Stop.at(name.place, why: "'__LINE__' in a macro call whose ')' starts a joined line")
+	return r.presumedLine(place)
+end 'lineValue'

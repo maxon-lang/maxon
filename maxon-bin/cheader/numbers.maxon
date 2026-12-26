@@ -1,0 +1,402 @@
+// CInteger is an integer type of C, each by its own name: `long` is another type than `int` where the two are as wide.
+enum CInteger
+	boolean
+	plainChar
+	signedChar
+	unsignedChar
+	signedShort
+	unsignedShort
+	signedInt
+	unsignedInt
+	signedLong
+	unsignedLong
+	signedLongLong
+	unsignedLongLong
+
+	function bits(cTarget CTarget) returns Count
+		return match self 'integer'
+			boolean gives 1
+			plainChar or
+			signedChar or
+			unsignedChar gives 8
+			signedShort or
+			unsignedShort gives 16
+			signedInt or
+			unsignedInt gives 32
+			signedLong or
+			unsignedLong gives cTarget.longBits()
+			signedLongLong or
+			unsignedLongLong gives 64
+		end 'integer'
+	end 'bits'
+
+	function isSigned(cTarget CTarget) returns bool
+		return match self 'integer'
+			plainChar gives cTarget.charIsSigned()
+			signedChar or
+			signedShort or
+			signedInt or
+			signedLong or
+			signedLongLong gives true
+			boolean or
+			unsignedChar or
+			unsignedShort or
+			unsignedInt or
+			unsignedLong or
+			unsignedLongLong gives false
+		end 'integer'
+	end 'isSigned'
+
+	// promoted is the type that a value of this one has in an expression.
+	function promoted() returns CInteger
+		return match self 'integer'
+			boolean or
+			plainChar or
+			signedChar or
+			unsignedChar or
+			signedShort or
+			unsignedShort or
+			signedInt gives CInteger.signedInt
+			unsignedInt or
+			signedLong or
+			unsignedLong or
+			signedLongLong or
+			unsignedLongLong gives self
+		end 'integer'
+	end 'promoted'
+
+	// unsigned is the unsigned type of a promoted one's rank.
+	function unsigned() returns CInteger
+		return match self 'integer'
+			signedInt or
+			unsignedInt gives CInteger.unsignedInt
+			signedLong or
+			unsignedLong gives CInteger.unsignedLong
+			signedLongLong or
+			unsignedLongLong gives CInteger.unsignedLongLong
+			default panic("cheader: a type that is not promoted has no place in arithmetic")
+		end 'integer'
+	end 'unsigned'
+
+	// joined is the type that C's usual conversions give two promoted types.
+	function joined(other CInteger, cTarget CTarget) returns CInteger
+		let higher = self if self.ordinal >= other.ordinal else other
+		if self.isSigned(cTarget) == other.isSigned(cTarget) then return higher
+		let signed = self if self.isSigned(cTarget) else other
+		let unsigned = other if self.isSigned(cTarget) else self
+		if unsigned.ordinal > signed.ordinal then return unsigned
+		return signed if signed.bits(cTarget) > unsigned.bits(cTarget) else signed.unsigned()
+	end 'joined'
+
+	// holds is whether the type has the value.
+	function holds(value ast.I128, cTarget CTarget) returns bool
+		return self.wrapped(value, cTarget: cTarget).eq(value)
+	end 'holds'
+
+	// wrapped is the value of the type that C's conversion makes of value: the one that differs from it by a multiple of the
+	// type's range.
+	function wrapped(value ast.I128, cTarget CTarget) returns ast.I128
+		if self == CInteger.boolean then return ast.I128.zero() if value.isZero() else ast.I128.one()
+		let width = self.bits(cTarget)
+		var low = value.lo
+		if width < 64 then low = low and (((1 as Count) shl width) - 1)
+		let whole = ast.I128.fromCount(low)
+		if not self.isSigned(cTarget) or (low shr (try width - 1 otherwise panic("cheader: a type of no width"))) == 0 then return whole
+		return whole.sub(powerOfTwo(width))
+	end 'wrapped'
+end 'CInteger'
+
+// CNumber is the value of an integer constant, and its type after promotion.
+type CNumber
+	var value as ast.I128
+	var integer as CInteger
+
+	static function exact(consumes value ast.I128, integer CInteger) returns CNumber
+		return CNumber{value: value, integer: integer}
+	end 'exact'
+
+	static function of(value Count, integer CInteger) returns CNumber
+		return CNumber.exact(ast.I128.fromCount(value), integer: integer)
+	end 'of'
+
+	// converted is value as a cast to type makes it, promoted.
+	static function converted(value ast.I128, integer CInteger, cTarget CTarget) returns CNumber
+		return CNumber.exact(integer.wrapped(value, cTarget: cTarget), integer: integer.promoted())
+	end 'converted'
+
+	function isZero() returns bool
+		return value.isZero()
+	end 'isZero'
+
+	function isIn(n Count) returns bool
+		return value.eq(ast.I128.fromCount(n))
+	end 'isIn'
+end 'CNumber'
+
+// ConstantRules are those of a constant of C, or of a condition of the preprocessor, where every type has 64 bits.
+type ConstantRules
+	var cTarget as CTarget
+	var isCondition as bool
+
+	static function constant(cTarget CTarget) returns ConstantRules
+		return ConstantRules{cTarget: cTarget, isCondition: false}
+	end 'constant'
+
+	static function condition(cTarget CTarget) returns ConstantRules
+		return ConstantRules{cTarget: cTarget, isCondition: true}
+	end 'condition'
+
+	// isClCondition is whether cl's own reading of a condition applies.
+	function isClCondition() returns bool
+		return isCondition and cTarget.isCl()
+	end 'isClCondition'
+end 'ConstantRules'
+
+// SuffixLength is what the suffix of a constant says of its width.
+enum SuffixLength
+	none
+	long
+	longLong
+	bits8
+	bits16
+	bits32
+	bits64
+end 'SuffixLength'
+
+type Suffix
+	var length as SuffixLength
+	var isUnsigned as bool
+
+	static function make(length SuffixLength, isUnsigned bool) returns Suffix
+		return Suffix{length: length, isUnsigned: isUnsigned}
+	end 'make'
+end 'Suffix'
+
+// numberAt is the value of a token that is a number.
+function numberAt(spellings Spellings, token CToken, rules ConstantRules) returns CNumber throws Stop
+	let text = spellings.textOf(token.text)
+	let shown = shortened(text)
+	if token.kind != CTokenKind.number then throw Stop.at(token.place, why: "'{shown}' is no number")
+	var base = 10 as Count
+	var at = 0 as Count
+	let second = text.byteAt(1) if text.byteLength() > 1 else 0 as Byte
+	if text.byteAt(0) == '0' and second != '.' and second != 'e' and second != 'E' 'prefixed'
+		base = 8
+		if second == 'x' or second == 'X' then base = 16
+		if second == 'b' or second == 'B' then base = 2
+		if base != 8 then at = 2
+	end 'prefixed'
+	let firstDigit = at
+	var value = 0 as Count
+	while at < text.byteLength() 'digits'
+		let digit = digitOf(text.byteAt(at))
+		if digit >= base then break 'digits'
+		value = try value * base + digit otherwise throw Stop.at(token.place, why: "'{shown}' needs more than 64 bits")
+		at = at + 1
+	end 'digits'
+	let rest = text.sliceBytes(at, endPos: text.byteLength()).clone()
+	if isFloatRest(rest, base: base) then throw Stop.at(token.place, why: "'{shown}' is no integer")
+	if at == firstDigit then throw Stop.at(token.place, why: "'{shown}' is no number of C")
+	let suffix = match suffixOf(rest, cTarget: rules.cTarget) 'suffix'
+		some(found) gives found.clone()
+		none throws Stop.at(token.place, why: "'{shown}' has a suffix that the reader does not know")
+	end 'suffix'
+	let found = match typeOf(value, isDecimal: base == 10, suffix: suffix, cTarget: rules.cTarget) 'integer'
+		some(integer) gives integer
+		none throws Stop.at(token.place, why: "'{shown}' has no type that holds it, or not the same one in each compiler")
+	end 'integer'
+	if not rules.isCondition then return CNumber.converted(ast.I128.fromCount(value), integer: found, cTarget: rules.cTarget)
+	let isUnsigned = not found.isSigned(rules.cTarget) if rules.cTarget.isCl() else suffix.isUnsigned or value > mostSigned
+	return CNumber.of(value, integer: CInteger.unsignedLongLong if isUnsigned else CInteger.signedLongLong)
+end 'numberAt'
+
+let mostSigned = 9223372036854775807 as Count
+
+let noDigit = 99 as Count
+
+// digitOf is the value of a digit up to 15, or noDigit, which no base reaches.
+function digitOf(b Byte) returns Count
+	if b >= '0' and b <= '9' then return (b as Count) - 48
+	if b >= 'a' and b <= 'f' then return (b as Count) - 87
+	if b >= 'A' and b <= 'F' then return (b as Count) - 55
+	return noDigit
+end 'digitOf'
+
+// isFloatRest is whether what stands after a number's digits makes it a floating one.
+function isFloatRest(rest String, base Count) returns bool
+	if rest.contains(".") then return true
+	let first = rest.byteAt(0) if not rest.isEmpty() else 0 as Byte
+	if base == 16 then return first == 'p' or first == 'P'
+	return base != 2 and (first == 'e' or first == 'E' or (base == 8 and first >= '8' and first <= '9' and rest.contains("e")))
+end 'isFloatRest'
+
+// suffixOf is what a suffix says, or none for one that the target's compiler does not take.
+function suffixOf(text String, cTarget CTarget) returns Option with Suffix
+	let lower = text.toLower()
+	if text != lower and text != text.toUpper() and lower.contains("ll") and not text.contains("ll") and not text.contains("LL") then return Option.none
+	if cTarget.isCl() and (text == lower or text == text.toUpper()) 'microsoft'
+		match lower 'suffix'
+			"i8" then return Option.some(Suffix.make(SuffixLength.bits8, isUnsigned: false))
+			"i16" then return Option.some(Suffix.make(SuffixLength.bits16, isUnsigned: false))
+			"i32" then return Option.some(Suffix.make(SuffixLength.bits32, isUnsigned: false))
+			"i64" then return Option.some(Suffix.make(SuffixLength.bits64, isUnsigned: false))
+			"ui8" then return Option.some(Suffix.make(SuffixLength.bits8, isUnsigned: true))
+			"ui16" then return Option.some(Suffix.make(SuffixLength.bits16, isUnsigned: true))
+			"ui32" then return Option.some(Suffix.make(SuffixLength.bits32, isUnsigned: true))
+			"ui64" then return Option.some(Suffix.make(SuffixLength.bits64, isUnsigned: true))
+			default then break 'suffix'
+		end 'suffix'
+	end 'microsoft'
+	return match lower 'plain'
+		"" gives Option.some(Suffix.make(SuffixLength.none, isUnsigned: false))
+		"u" gives Option.some(Suffix.make(SuffixLength.none, isUnsigned: true))
+		"l" gives Option.some(Suffix.make(SuffixLength.long, isUnsigned: false))
+		"ul" or
+		"lu" gives Option.some(Suffix.make(SuffixLength.long, isUnsigned: true))
+		"ll" gives Option.some(Suffix.make(SuffixLength.longLong, isUnsigned: false))
+		"ull" or
+		"llu" gives Option.some(Suffix.make(SuffixLength.longLong, isUnsigned: true))
+		default gives Option.none
+	end 'plain'
+end 'suffixOf'
+
+typealias CIntegers = Array with CInteger
+
+// typeOf is the first type of the list for its spelling that holds a constant. cl's list for a decimal one has `unsigned long`
+// before `long long`, as C89's has.
+function typeOf(value Count, isDecimal bool, suffix Suffix, cTarget CTarget) returns Option with CInteger
+	var types = CIntegers.create(0)
+	match suffix.length 'length'
+		none then types = wideFrom(CInteger.signedInt)
+		long then types = wideFrom(CInteger.signedLong)
+		longLong then types = wideFrom(CInteger.signedLongLong)
+		bits8 then types = CIntegers from [CInteger.signedChar, CInteger.unsignedChar]
+		bits16 then types = CIntegers from [CInteger.signedShort, CInteger.unsignedShort]
+		bits32 then types = CIntegers from [CInteger.signedInt, CInteger.unsignedInt]
+		bits64 then types = CIntegers from [CInteger.signedLongLong, CInteger.unsignedLongLong]
+	end 'length'
+	let isPlain = suffix.length == SuffixLength.none or suffix.length == SuffixLength.long
+	let isMicrosoft = not isPlain and suffix.length != SuffixLength.longLong
+	for integer in types 'types'
+		let isSigned = integer.isSigned(cTarget)
+		if suffix.isUnsigned and isSigned then continue 'types'
+		if not suffix.isUnsigned and not isSigned 'widened'
+			// A constant past its signed type is another one to cl where the suffix names the type.
+			if isMicrosoft or (cTarget.isCl() and suffix.length == SuffixLength.longLong) then return Option.none
+			if isDecimal and not (cTarget.isCl() and integer == CInteger.unsignedLong) then continue 'types'
+		end 'widened'
+		if integer.holds(ast.I128.fromCount(value), cTarget: cTarget) then return Option.some(integer)
+	end 'types'
+	return Option.none
+end 'typeOf'
+
+function wideFrom(first CInteger) returns CIntegers
+	var types = CIntegers.create(0)
+	for integer in CInteger.allCases 'types'
+		if integer.ordinal >= first.ordinal then types.push(integer)
+	end 'types'
+	return types
+end 'wideFrom'
+
+// characterAt is the value of a token that is a character constant.
+function characterAt(spellings Spellings, token CToken, rules ConstantRules) returns CNumber throws Stop
+	let text = spellings.textOf(token.text)
+	let shown = shortened(text)
+	if token.kind != CTokenKind.character then throw Stop.at(token.place, why: "'{shown}' is no character constant")
+	let first = text.byteAt(0)
+	let integer = characterType(first)
+	let width = 8 as Count if integer == CInteger.plainChar else rules.cTarget.wideCharBits() if first == 'L' else integer.bits(rules.cTarget)
+	let last = table.predecessor(text.byteLength())
+	var at = 1 as Count if first == '\'' else 2 as Count
+	var count = 0 as Count
+	var value = 0 as Count
+	while at < last 'units'
+		let unit = characterUnit(text, at: at, width: width)
+		if unit.length == 0 then throw Stop.at(token.place, why: "{shown} has a character or an escape whose value the reader does not know")
+		at = target.sum(at, b: unit.length)
+		count = target.sum(count, b: 1)
+		if count > 4 or (count > 1 and (integer != CInteger.plainChar or unit.value >= 0x80)) or (count == 2 and value >= 0x80) then throw Stop.at(token.place, why: "{shown} has more characters than have one value in each compiler")
+		value = target.sum(target.product(value, b: 256), b: unit.value) if count > 1 else unit.value
+	end 'units'
+	if count == 0 then throw Stop.at(token.place, why: "a character constant with no character")
+	if count > 1 and rules.isCondition and not rules.cTarget.charIsSigned() then throw Stop.at(token.place, why: "{shown} has more characters than have one sign in each compiler")
+	let isWide = first == 'L'
+	let held = CInteger.signedInt if count > 1 else wideType(rules.cTarget) if isWide else integer
+	let number = CNumber.converted(ast.I128.fromCount(value), integer: held, cTarget: rules.cTarget)
+	if not rules.isCondition then return number
+	return CNumber.converted(number.value, integer: CInteger.signedLongLong if held.isSigned(rules.cTarget) else CInteger.unsignedLongLong, cTarget: rules.cTarget)
+end 'characterAt'
+
+function characterType(first Byte) returns CInteger
+	if first == 'u' then return CInteger.unsignedShort
+	if first == 'U' or first == 'L' then return CInteger.unsignedInt
+	return CInteger.plainChar
+end 'characterType'
+
+// wideType is the type of `wchar_t`.
+function wideType(cTarget CTarget) returns CInteger
+	if cTarget.wideCharBits() == 16 then return CInteger.unsignedShort
+	return CInteger.signedInt if cTarget.wideCharIsSigned() else CInteger.unsignedInt
+end 'wideType'
+
+// CharacterUnit is one character of a literal: its value, and how many bytes spell it, 0 where the reader does not know it.
+type CharacterUnit
+	var value as Count
+	var length as Count
+
+	static function make(value Count, length Count) returns CharacterUnit
+		return CharacterUnit{value: value, length: length}
+	end 'make'
+end 'CharacterUnit'
+
+// characterUnit reads the character at at of a literal whose elements have width bits.
+function characterUnit(text String, at Count, width Count) returns CharacterUnit
+	let b = text.byteAt(at)
+	if b >= firstNonAscii then return CharacterUnit.make(0, length: 0)
+	if b != '\\' then return CharacterUnit.make(b as Count, length: 1)
+	let next = table.successor(at)
+	let kind = text.byteAt(next)
+	let limit = powerOfTwo(width).lo
+	if kind == 'x' 'hex'
+		var value = 0 as Count
+		var finish = table.successor(next)
+		let firstDigit = finish
+		while digitOf(text.byteAt(finish)) < 16 'digits'
+			value = target.sum(target.product(value, b: 16), b: digitOf(text.byteAt(finish)))
+			finish = table.successor(finish)
+			if value >= limit then return CharacterUnit.make(0, length: 0)
+		end 'digits'
+		let length = try finish - at otherwise panic("cheader: an escape that ends before its start")
+		return CharacterUnit.make(value, length: length if finish > firstDigit else 0)
+	end 'hex'
+	if digitOf(kind) < 8 'octal'
+		var value = 0 as Count
+		var finish = next
+		while digitOf(text.byteAt(finish)) < 8 and finish < target.sum(next, b: 3) 'digits'
+			value = target.sum(target.product(value, b: 8), b: digitOf(text.byteAt(finish)))
+			finish = table.successor(finish)
+		end 'digits'
+		let length = try finish - at otherwise panic("cheader: an escape that ends before its start")
+		return CharacterUnit.make(value, length: length if value < limit else 0)
+	end 'octal'
+	return match kind 'escape'
+		'\'' or
+		'"' or
+		'?' or
+		'\\' gives CharacterUnit.make(kind as Count, length: 2)
+		'a' gives CharacterUnit.make(7, length: 2)
+		'b' gives CharacterUnit.make(8, length: 2)
+		't' gives CharacterUnit.make(9, length: 2)
+		'n' gives CharacterUnit.make(10, length: 2)
+		'v' gives CharacterUnit.make(11, length: 2)
+		'f' gives CharacterUnit.make(12, length: 2)
+		'r' gives CharacterUnit.make(13, length: 2)
+		default gives CharacterUnit.make(0, length: 0)
+	end 'escape'
+end 'characterUnit'
+
+// powerOfTwo is 2 to the power of at most 64.
+function powerOfTwo(power Count) returns ast.I128
+	if power == 64 then return ast.I128.make(0, hi: 1)
+	return ast.I128.fromCount(try (1 as Count) shl power otherwise panic("cheader: a power past 64 bits"))
+end 'powerOfTwo'

@@ -200,3 +200,38 @@ export function contains(text String, fragment String) returns bool
 	end 'starts'
 	return false
 end 'contains'
+
+// supportFile is the bytes of a file under tests/support that a test of a module of this project reads.
+export function supportFile(name String) returns ByteArray
+	return try File.readBinary(FilePath.init("../../tests/support/{name}")) otherwise panic("the support file {name} cannot be read")
+end 'supportFile'
+
+// DamageRandom is the MINSTD generator, by which a test damages files the same way in every run.
+export type DamageRandom
+	var state as Count
+
+	export static function seeded(seed Count) returns DamageRandom
+		return DamageRandom{state: seed}
+	end 'seeded'
+
+	export function below(mutates self, bound Count) returns Count
+		state = try state * 48271 mod 2147483647 otherwise panic("damage test: a state past a count")
+		return try state mod bound otherwise panic("damage test: a choice out of nothing")
+	end 'below'
+end 'DamageRandom'
+
+export function cutShort(file ByteArray, mutates random DamageRandom) returns ByteArray
+	var copy = file.clone()
+	copy.truncate(random.below(file.count()))
+	return copy
+end 'cutShort'
+
+let mostChangedBytes = 8 as Count
+
+export function bytesChanged(file ByteArray, mutates random DamageRandom) returns ByteArray
+	var copy = file.clone()
+	for _ in 0 upto successor(random.below(mostChangedBytes)) 'changes'
+		try copy.set(random.below(copy.count()), value: try random.below(256) as Byte otherwise panic("damage test: a byte past its range")) otherwise panic("damage test: a change past the file")
+	end 'changes'
+	return copy
+end 'bytesChanged'

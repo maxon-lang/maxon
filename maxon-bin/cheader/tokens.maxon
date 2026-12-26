@@ -1,0 +1,236 @@
+// CTokenKind is what a token is: each punctuator has a kind of its own, which its digraph shares. A keyword is a name here.
+enum CTokenKind
+	name
+	number
+	character
+	string
+	leftBracket
+	rightBracket
+	leftParen
+	rightParen
+	leftBrace
+	rightBrace
+	dot
+	arrow
+	plusPlus
+	minusMinus
+	ampersand
+	star
+	plus
+	minus
+	tilde
+	bang
+	slash
+	percent
+	shiftLeft
+	shiftRight
+	less
+	greater
+	lessEqual
+	greaterEqual
+	equalEqual
+	bangEqual
+	caret
+	bar
+	ampersandAmpersand
+	barBar
+	question
+	colon
+	semicolon
+	ellipsis
+	equal
+	starEqual
+	slashEqual
+	percentEqual
+	plusEqual
+	minusEqual
+	shiftLeftEqual
+	shiftRightEqual
+	ampersandEqual
+	caretEqual
+	barEqual
+	comma
+	hashMark
+	hashHash
+	// pack is a `#pragma pack`, whose text is the place of its PackAction in the unit's packs.
+	pack
+	// headerName is `<...>` or `"..."` after #include and __has_include, which no unit holds.
+	headerName
+	// stray is what is no token of C: an unterminated literal with the rest of its line, or a character that starts nothing. A unit
+	// holds none.
+	stray
+	// end is past the last token.
+	end
+end 'CTokenKind'
+
+// SpellingId names a text, once for every place it is written.
+typealias SpellingId = int(0 to u32.max)
+
+// UseId names a macro use of a unit, and 0 none: a token that no macro made.
+typealias UseId = int(0 to u32.max)
+
+type CToken implements Cloneable
+	var kind as CTokenKind
+	var spaceBefore as bool
+	// painted is whether the token is the name of a macro in whose own expansion it was met, which is never expanded.
+	var painted as bool
+	var text as SpellingId
+	var place as Place
+	var use as UseId
+
+	static function make(kind CTokenKind, spaceBefore bool, text SpellingId, place Place, use UseId) returns CToken
+		return CToken{kind: kind, spaceBefore: spaceBefore, painted: false, text: text, place: place, use: use}
+	end 'make'
+
+	static function ending(place Place) returns CToken
+		return CToken.make(CTokenKind.end, spaceBefore: false, text: 0, place: place, use: 0)
+	end 'ending'
+end 'CToken'
+
+typealias CTokens = Array with CToken
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Words32 = Array with Word32
+
+// KnownWord is a name that the preprocessor itself knows, whose spelling id is its ordinal in every unit.
+enum KnownWord
+	empty = ""
+	zero = "0"
+	one = "1"
+	defined = "defined"
+	variadicArguments = "__VA_ARGS__"
+	variadicOption = "__VA_OPT__"
+
+	function id() returns SpellingId
+		return try self.ordinal as SpellingId otherwise panic("cheader: a known word past its range")
+	end 'id'
+end 'KnownWord'
+
+// Spellings holds each text of a unit once.
+type Spellings
+	var bytes as ByteArray
+	// starts is where each text starts in bytes, and at the end where the next one would.
+	var starts as Words32
+	// slots is an open-addressing table of the texts: 1 past a text's id, or 0.
+	var slots as Words32
+
+	static function new() returns Spellings
+		var spellings = Spellings{bytes: ByteArray.create(0), starts: Words32 from [0], slots: Words32.create(firstSpellingSlots)}
+		for word in KnownWord.allCases 'known'
+			if spellings.internText(word.rawValue) != word.id() then panic("cheader: a known word is not in its place")
+		end 'known'
+		return spellings
+	end 'new'
+
+	function count() returns Count
+		return table.predecessor(starts.count())
+	end 'count'
+
+	function textOf(id SpellingId) returns String
+		return String.from((try bytes.slice(self.startOf(id), endIndex: self.endOf(id)) otherwise panic("cheader: a spelling past the text")).toArray())
+	end 'textOf'
+
+	function lengthOf(id SpellingId) returns Count
+		return try self.endOf(id) - self.startOf(id) otherwise panic("cheader: a spelling that ends before its start")
+	end 'lengthOf'
+
+	function startOf(id SpellingId) returns Count
+		return table.itemAt(starts, at: id as Count) as Count
+	end 'startOf'
+
+	function endOf(id SpellingId) returns Count
+		return table.itemAt(starts, at: table.successor(id as Count)) as Count
+	end 'endOf'
+
+	function appendTo(mutates out ByteArray, id SpellingId)
+		for at in self.startOf(id) upto self.endOf(id) 'bytes'
+			out.push(table.itemAt(bytes, at: at))
+		end 'bytes'
+	end 'appendTo'
+
+	function internText(mutates self, text String) returns SpellingId
+		let held = text.toByteArray()
+		return self.intern(held, start: 0, finish: held.count())
+	end 'internText'
+
+	function intern(mutates self, text ByteArray, start Count, finish Count) returns SpellingId
+		let slot = self.slotOf(text, start: start, finish: finish)
+		let held = table.itemAt(slots, at: slot)
+		if held > 0 then return try table.predecessor(held as Count) as SpellingId otherwise panic("cheader: a spelling past its range")
+		let id = try self.count() as SpellingId otherwise panic("cheader: more spellings than bytes")
+		for at in start upto finish 'bytes'
+			bytes.push(table.itemAt(text, at: at))
+		end 'bytes'
+		starts.push(try bytes.count() as Word32 otherwise panic("cheader: spellings past their range"))
+		table.setItemAt(slots, at: slot, value: try table.successor(id as Count) as Word32 otherwise panic("cheader: a spelling past its range"))
+		if target.product(self.count(), b: 2) > slots.count() then self.grow()
+		return id
+	end 'intern'
+
+	// slotOf is the slot that holds a text, or the free one where it belongs.
+	function slotOf(text ByteArray, start Count, finish Count) returns Count
+		let mask = table.predecessor(slots.count())
+		var slot = spellingHash(text, start: start, finish: finish) and mask
+		while true 'probe'
+			let held = table.itemAt(slots, at: slot)
+			if held == 0 then return slot
+			let id = try table.predecessor(held as Count) as SpellingId otherwise panic("cheader: a spelling past its range")
+			if self.spells(id, text: text, start: start, finish: finish) then return slot
+			slot = table.successor(slot) and mask
+		end 'probe'
+		panic("cheader: a table of spellings with no free slot")
+	end 'slotOf'
+
+	// find is the id of a text that the unit holds.
+	function find(text String) returns Option with SpellingId
+		let wanted = text.toByteArray()
+		let held = table.itemAt(slots, at: self.slotOf(wanted, start: 0, finish: wanted.count()))
+		if held == 0 then return Option.none
+		return Option.some(try table.predecessor(held as Count) as SpellingId otherwise panic("cheader: a spelling past its range"))
+	end 'find'
+
+	function spells(id SpellingId, text ByteArray, start Count, finish Count) returns bool
+		let from = self.startOf(id)
+		if target.sum(self.endOf(id), b: start) != target.sum(finish, b: from) then return false
+		for at in start upto finish 'bytes'
+			if table.itemAt(bytes, at: target.sum(from, b: at - start)) != table.itemAt(text, at: at) then return false
+		end 'bytes'
+		return true
+	end 'spells'
+
+	function grow(mutates self)
+		let size = target.product(slots.count(), b: 2)
+		let mask = table.predecessor(size)
+		var grown = Words32.create(size)
+		for id in 0 upto self.count() 'texts'
+			let from = table.itemAt(starts, at: id) as Count
+			var slot = spellingHash(bytes, start: from, finish: table.itemAt(starts, at: target.sum(id, b: 1)) as Count) and mask
+			while table.itemAt(grown, at: slot) != 0 'probe'
+				slot = table.successor(slot) and mask
+			end 'probe'
+			table.setItemAt(grown, at: slot, value: try table.successor(id) as Word32 otherwise panic("cheader: a spelling past its range"))
+		end 'texts'
+		slots = grown
+	end 'grow'
+end 'Spellings'
+
+let firstSpellingSlots = 1024 as Count
+
+function spellingHash(text ByteArray, start Count, finish Count) returns Count
+	var hash = table.WordHash.start()
+	var word = 0 as Count
+	var held = 0 as Count
+	for at in start upto finish 'bytes'
+		word = try word * 256 + table.itemAt(text, at: at) as Count otherwise panic("cheader: more than eight bytes in a word")
+		held = table.successor(held)
+		if held == 7 'full'
+			hash.add(word)
+			word = 0
+			held = 0
+		end 'full'
+	end 'bytes'
+	hash.add(word)
+	hash.add(try finish - start otherwise panic("cheader: a text that ends before its start"))
+	return hash.finish()
+end 'spellingHash'

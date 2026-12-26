@@ -8,38 +8,8 @@ let damagedCopies = 4400 as Count
 
 let damageSeed = 1009 as Count
 
-// DamageRandom is the MINSTD generator.
-type DamageRandom
-	var state as Count
-
-	static function seeded(seed Count) returns DamageRandom
-		return DamageRandom{state: seed}
-	end 'seeded'
-
-	function below(mutates self, bound Count) returns Count
-		state = target.product(state, b: 48271) mod 2147483647
-		return try state mod bound otherwise panic("damage test: a choice out of nothing")
-	end 'below'
-end 'DamageRandom'
-
-function cutShort(file ByteArray, mutates random DamageRandom) returns ByteArray
-	var copy = file.clone()
-	copy.truncate(random.below(file.count()))
-	return copy
-end 'cutShort'
-
-let mostChangedBytes = 8 as Count
-
-function bytesChanged(file ByteArray, mutates random DamageRandom) returns ByteArray
-	var copy = file.clone()
-	for _ in 0 upto target.sum(1, b: random.below(mostChangedBytes)) 'changes'
-		try copy.set(random.below(copy.count()), value: try random.below(256) as Byte otherwise panic("damage test: a byte past its range")) otherwise panic("damage test: a change past the file")
-	end 'changes'
-	return copy
-end 'bytesChanged'
-
 // fieldPlace is a place that likely holds a field: an aligned one with a byte that is not zero, where one is met soon.
-function fieldPlace(file ByteArray, width Count, mutates random DamageRandom) returns Count
+function fieldPlace(file ByteArray, width Count, mutates random table.DamageRandom) returns Count
 	var place = 0 as Count
 	for _ in 0 upto 16 'tries'
 		let chosen = random.below(try file.count() - width otherwise panic("damage test: a file shorter than a field"))
@@ -50,7 +20,7 @@ function fieldPlace(file ByteArray, width Count, mutates random DamageRandom) re
 end 'fieldPlace'
 
 // extremeSet is a copy with one field, a count or an offset among them, set to an extreme, in either byte order.
-function extremeSet(file ByteArray, mutates random DamageRandom) returns ByteArray
+function extremeSet(file ByteArray, mutates random table.DamageRandom) returns ByteArray
 	let widths = [2 as Count, 4, 8]
 	let width = try widths.get(random.below(widths.count())) otherwise panic("damage test: no such width")
 	let extremes = [0 as Count, 1, 0x7FFF, 0xFFFF, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, file.count(), target.sum(file.count(), b: 1)]
@@ -92,7 +62,7 @@ test 'every damaged copy of a library answers or is refused, with names no longe
 	for name in damagedLibraries 'libraries'
 		libraries.push(fixture(name))
 	end 'libraries'
-	var random = DamageRandom.seeded(damageSeed)
+	var random = table.DamageRandom.seeded(damageSeed)
 	var answered = 0 as Count
 	var refused = 0 as Count
 	var outgrown = 0 as Count
@@ -103,9 +73,9 @@ test 'every damaged copy of a library answers or is refused, with names no longe
 		// Each library in turn takes each kind of damage.
 		let kind = (i / libraries.count()) mod 3
 		if kind == 0 'cut'
-			copy = cutShort(library, random: random)
+			copy = table.cutShort(library, random: random)
 		end 'cut' else if kind == 1 'bytes'
-			copy = bytesChanged(library, random: random)
+			copy = table.bytesChanged(library, random: random)
 		end 'bytes' else 'extreme'
 			copy = extremeSet(library, random: random)
 		end 'extreme'

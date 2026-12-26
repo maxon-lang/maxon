@@ -1,0 +1,386 @@
+enum DirectiveName
+	define = "define"
+	undefine = "undef"
+	include = "include"
+	includeNext = "include_next"
+	ifTrue = "if"
+	ifDefined = "ifdef"
+	ifUndefined = "ifndef"
+	elseIf = "elif"
+	elseIfDefined = "elifdef"
+	elseIfUndefined = "elifndef"
+	otherParts = "else"
+	endIf = "endif"
+	line = "line"
+	pragma = "pragma"
+	error = "error"
+	warning = "warning"
+	identify = "ident"
+end 'DirectiveName'
+
+// fileToken is the next token of the open file and of those it includes, with the directives on the way done, or one of kind end
+// at the end of the file that was opened first.
+function fileToken(mutates r Reader, inArguments bool) returns CToken throws Stop
+	while true 'tokens'
+		try advance(r, withinLine: false)
+		let kind = r.file.lexed.kind
+		if kind == CTokenKind.end 'ended'
+			let place = r.file.lexed.place()
+			if inArguments then return CToken.ending(place)
+			if not (try leaveFile(r)) then return CToken.ending(place)
+			continue 'tokens'
+		end 'ended'
+		if r.file.lexed.lineStart and kind == CTokenKind.hashMark 'directive'
+			let place = r.file.lexed.place()
+			if inArguments then throw Stop.at(place, why: "a directive inside the arguments of a macro")
+			r.isInDirective = true
+			r.directivePlace = place
+			try readDirective(r)
+			r.isInDirective = false
+			continue 'tokens'
+		end 'directive'
+		return r.token()
+	end 'tokens'
+	panic("cheader: a file with no end")
+end 'fileToken'
+
+function advance(mutates r Reader, withinLine bool) throws Stop
+	try r.file.lexed.next(r.sources.textOf(r.file.source), withinLine: withinLine)
+end 'advance'
+
+// readRest reads the tokens that are left of a directive's line into the reader's line.
+function readRest(mutates r Reader) throws Stop
+	r.line.clear()
+	while true 'line'
+		try advance(r, withinLine: true)
+		if r.file.lexed.kind == CTokenKind.end then return
+		let token = r.token()
+		r.line.push(token)
+	end 'line'
+end 'readRest'
+
+// expandLine puts what the macros of the reader's line make of its tokens from from on into the reader's expanded.
+function expandLine(mutates r Reader, from Count) throws Stop
+	openLine(r, from: from)
+	r.expanded.clear()
+	while true 'line'
+		let token = try nextToken(r)
+		if token.kind == CTokenKind.end then break 'line'
+		r.expanded.push(token)
+	end 'line'
+	popContext(r)
+end 'expandLine'
+
+function openLine(mutates r Reader, from Count)
+	let start = r.pool.count()
+	for at in from upto r.line.count() 'tokens'
+		r.pool.push(table.itemAt(r.line, at: at).clone())
+	end 'tokens'
+	pushContext(r, start: start, macro: 0, spaceAfter: false)
+end 'openLine'
+
+// refuseMore refuses what is left of a line that a directive has read to its end.
+function refuseMore(mutates r Reader, name String) throws Stop
+	try advance(r, withinLine: true)
+	if r.file.lexed.kind != CTokenKind.end then throw Stop.at(r.file.lexed.place(), why: "more than '#{name}' takes")
+end 'refuseMore'
+
+// directiveOf reads the name of a directive whose `#` has been read, and is none for a line that holds the `#` alone.
+function directiveOf(mutates r Reader) returns Option with CToken throws Stop
+	try advance(r, withinLine: true)
+	if r.file.lexed.kind == CTokenKind.end then return Option.none
+	return Option.some(r.token())
+end 'directiveOf'
+
+function readDirective(mutates r Reader) throws Stop
+	let read = try directiveOf(r)
+	let name = match read 'read'
+		some(token) gives token.clone()
+		none gives CToken.ending(noPlace)
+	end 'read'
+	if name.kind == CTokenKind.end then return
+	let text = r.spellings.textOf(name.text)
+	let directive = try DirectiveName.fromRawValue(text) otherwise throw Stop.at(name.place, why: "a directive '#{shortened(text)}', which the reader does not know")
+	match directive 'directive'
+		define then try readDefine(r, place: name.place)
+		undefine then try readUndefine(r, place: name.place)
+		include then try readInclude(r, place: name.place, isNext: false)
+		includeNext then try readInclude(r, place: name.place, isNext: true)
+		ifTrue or
+		ifDefined or
+		ifUndefined then try openGroup(r, directive: directive, place: name.place)
+		elseIf or
+		elseIfDefined or
+		elseIfUndefined or
+		otherParts or
+		endIf then try endPart(r, directive: directive, place: name.place)
+		line then try readLineDirective(r, place: name.place)
+		pragma then try readPragmaDirective(r, place: name.place)
+		error then throw Stop.at(name.place, why: try errorText(r))
+		warning then try readWarning(r, place: name.place)
+		identify then try readRest(r)
+	end 'directive'
+end 'readDirective'
+
+function readDefine(mutates r Reader, place Place) throws Stop
+	try readRest(r)
+	let line = exchange(r.line, value: CTokens.create(0))
+	try defineMacro(r, line: line, place: place)
+	r.line = line
+end 'readDefine'
+
+function readUndefine(mutates r Reader, place Place) throws Stop
+	try readRest(r)
+	let name = try soleName(r, directive: "undef", place: place)
+	try checkNameIsFree(r, name: name)
+	let handle = r.macros.named(name.text)
+	setWord(r.undefined, at: name.text as Count, value: 1)
+	if handle == 0 then return
+	if r.cTarget.isCl() and r.macros.at(handle).predefined then throw Stop.at(name.place, why: "an #undef of '{r.spellings.textOf(name.text)}', which cl defines itself")
+	r.macros.setNamed(name.text, handle: 0)
+end 'readUndefine'
+
+// soleName is the name that is the whole of the reader's line.
+function soleName(r Reader, directive String, place Place) returns CToken throws Stop
+	let name = tokenAt(r.line, at: 0, past: place)
+	if name.kind != CTokenKind.name then throw Stop.at(name.place, why: "an #{directive} with no name of a macro")
+	if r.line.count() > 1 then throw Stop.at(table.itemAt(r.line, at: 1).place, why: "more than '#{directive}' takes")
+	return name
+end 'soleName'
+
+function errorText(mutates r Reader) returns String throws Stop
+	try readRest(r)
+	var text = "#error"
+	for token in r.line 'tokens'
+		text = "{text} {r.spellings.textOf(token.text)}"
+		if text.byteLength() > mostErrorBytes then break 'tokens'
+	end 'tokens'
+	return text
+end 'errorText'
+
+let mostErrorBytes = 200 as Count
+
+function readWarning(mutates r Reader, place Place) throws Stop
+	if r.cTarget.isCl() then throw Stop.at(place, why: "a directive '#warning', which cl does not have")
+	try readRest(r)
+end 'readWarning'
+
+// readLineDirective reads a `#line`, which moves what `__LINE__` and `__FILE__` say and no place of the reader's.
+function readLineDirective(mutates r Reader, place Place) throws Stop
+	try readRest(r)
+	var number = tokenAt(r.line, at: 0, past: place)
+	var file = tokenAt(r.line, at: 1, past: place)
+	var count = r.line.count()
+	if number.kind == CTokenKind.name or file.kind == CTokenKind.name 'macros'
+		if r.cTarget.isCl() then throw Stop.at(place, why: "a #line made by a macro, which cl does not expand")
+		try expandLine(r, from: 0)
+		number = tokenAt(r.expanded, at: 0, past: place)
+		file = tokenAt(r.expanded, at: 1, past: place)
+		count = r.expanded.count()
+	end 'macros'
+	let line = lineNumberOf(r.spellings.textOf(number.text))
+	if number.kind != CTokenKind.number or line == 0 then throw Stop.at(number.place, why: "a #line whose number is not from 1 to {mostLineNumber} in plain digits")
+	if count > 2 or (count == 2 and file.kind != CTokenKind.string) then throw Stop.at(file.place, why: "a #line with more than a number and a file's name")
+	if count == 2 'named'
+		let text = r.spellings.textOf(file.text)
+		if not text.startsWith("\"") or text.contains("\\") then throw Stop.at(file.place, why: "a file's name in a #line that is no plain string")
+		r.presumedFile = text.sliceBytes(1, endPos: table.predecessor(text.byteLength())).clone()
+	end 'named'
+	r.file.shiftedFrom = r.sources.lineOf(r.file.lexed.place())
+	r.file.shiftedTo = line
+end 'readLineDirective'
+
+let mostLineNumber = 2147483647 as Count
+
+// lineNumberOf is the number that text spells in plain digits, or 0: the compilers read a number with a leading zero or an `x`
+// differently.
+function lineNumberOf(text String) returns Count
+	var number = 0 as Count
+	for at in 0 upto text.byteLength() 'digits'
+		let b = text.byteAt(at)
+		if not isDigit(b) or (number == 0 and b == '0') then return 0
+		number = target.sum(target.product(number, b: 10), b: try (b as Count) - 48 otherwise panic("cheader: a digit below 0"))
+		if number > mostLineNumber then return 0
+	end 'digits'
+	return number
+end 'lineNumberOf'
+
+// openGroup reads an #if, #ifdef or #ifndef in text that is read.
+function openGroup(mutates r Reader, directive DirectiveName, place Place) throws Stop
+	let isLive = try answerOf(r, directive: directive, place: place)
+	try pushGroup(r, place: place, outerIsLive: true, isLive: isLive)
+	if not isLive then try skipGroup(r)
+end 'openGroup'
+
+function pushGroup(mutates r Reader, place Place, outerIsLive bool, isLive bool) throws Stop
+	if r.groups.count() == target.sum(r.file.firstGroup, b: mostNesting) then throw Stop.at(place, why: "conditionals more than {mostNesting} deep")
+	r.groups.push(Group.make(place, outerIsLive: outerIsLive, isLive: isLive))
+end 'pushGroup'
+
+// answerOf reads the rest of a directive that asks, and is its answer.
+function answerOf(mutates r Reader, directive DirectiveName, place Place) returns bool throws Stop
+	if directive == DirectiveName.ifTrue or directive == DirectiveName.elseIf then return try readCondition(r, place: place)
+	try readRest(r)
+	let name = try soleName(r, directive: directive.rawValue, place: place)
+	let isDefined = try isDefinedName(r, name: name)
+	return isDefined if directive == DirectiveName.ifDefined or directive == DirectiveName.elseIfDefined else not isDefined
+end 'answerOf'
+
+function isDefinedName(r Reader, name CToken) returns bool throws Stop
+	return match definedAnswer(r, name: name.text) 'answer'
+		some(isDefined) gives isDefined
+		none throws Stop.at(name.place, why: libraryText(r, name: name.text))
+	end 'answer'
+end 'isDefinedName'
+
+// definedAnswer is whether name is a macro here, or none for one of the target's C library, which the reader does not have.
+function definedAnswer(r Reader, name SpellingId) returns Option with bool
+	let handle = r.macros.named(name)
+	if handle > 0 'held'
+		let macro = r.macros.at(handle)
+		return Option.some(macro.form != MacroForm.builtIn or macro.builtIn.isDefinedIn(r.cTarget))
+	end 'held'
+	let text = r.spellings.textOf(name)
+	if builtinName(text, target: r.cTarget) then return Option.some(true)
+	if r.settings.bringsStandard and libraryName(text, target: r.cTarget) and not r.isUndefined(name) then return Option.none
+	return Option.some(false)
+end 'definedAnswer'
+
+function libraryText(r Reader, name SpellingId) returns String
+	let text = r.spellings.textOf(name)
+	return "the header asks for '{text}', which belongs to a C library that the reader does not have: give it with --define={text}="
+end 'libraryText'
+
+// endPart reads the directive that ends a part of a conditional that was read.
+function endPart(mutates r Reader, directive DirectiveName, place Place) throws Stop
+	if not (try readPart(r, directive: directive, place: place)) then try skipGroup(r)
+end 'endPart'
+
+// readPart reads an #else, #endif or #elif with its sisters, and is whether the text after it is read.
+function readPart(mutates r Reader, directive DirectiveName, place Place) returns bool throws Stop
+	if r.groups.count() == r.file.firstGroup then throw Stop.at(place, why: "an #{directive.rawValue} with no #if in its file")
+	var group = try r.groups.pop() otherwise panic("cheader: a conditional that is not open is read")
+	// What stands after an #else and an #endif is no more than a comment to every compiler.
+	if directive == DirectiveName.endIf 'closed'
+		try readRest(r)
+		return group.outerIsLive
+	end 'closed'
+	if group.hasElse then throw Stop.at(place, why: "an #{directive.rawValue} after the #else of its #if")
+	if r.cTarget.isCl() and group.outerIsLive and (directive == DirectiveName.elseIfDefined or directive == DirectiveName.elseIfUndefined) then throw Stop.at(place, why: "a directive '#{directive.rawValue}', which cl does not read in C17")
+	if directive == DirectiveName.otherParts 'else'
+		group.hasElse = true
+		group.isLive = group.outerIsLive and not group.isTaken
+		try readRest(r)
+	end 'else' else if group.outerIsLive and not group.isTaken 'asked'
+		group.isLive = try answerOf(r, directive: directive, place: place)
+	end 'asked' else 'unasked'
+		group.isLive = false
+		try readRest(r)
+	end 'unasked'
+	if group.isLive then group.isTaken = true
+	let isLive = group.isLive
+	r.groups.push(group)
+	return isLive
+end 'readPart'
+
+// skipGroup passes the text that a conditional leaves out, up to the directive that ends it, which it reads. Only the directives of
+// conditionals are read there, and the literals and comments, which can hide one.
+function skipGroup(mutates r Reader) throws Stop
+	let depth = r.groups.count()
+	while true 'lines'
+		try advance(r, withinLine: false)
+		let lexed = r.file.lexed.clone()
+		if lexed.kind == CTokenKind.end 'ended'
+			throw Stop.at(table.itemAt(r.groups, at: table.predecessor(r.groups.count())).place, why: "a conditional with no #endif in its file")
+		end 'ended'
+		if not lexed.lineStart or lexed.kind != CTokenKind.hashMark 'text'
+			try skipLine(r)
+			continue 'lines'
+		end 'text'
+		try advance(r, withinLine: true)
+		if r.file.lexed.kind != CTokenKind.name 'other'
+			try skipLine(r)
+			continue 'lines'
+		end 'other'
+		let name = r.token()
+		let directive = try DirectiveName.fromRawValue(r.spellings.textOf(name.text)) otherwise 'unknown'
+			try skipLine(r)
+			continue 'lines'
+		end 'unknown'
+		if directive == DirectiveName.ifTrue or directive == DirectiveName.ifDefined or directive == DirectiveName.ifUndefined 'opened'
+			try pushGroup(r, place: name.place, outerIsLive: false, isLive: false)
+		end 'opened' else if isPart(directive) 'part'
+			if r.groups.count() > depth 'inner'
+				try readInnerPart(r, directive: directive, place: name.place)
+			end 'inner' else 'own'
+				let isRead = try readPart(r, directive: directive, place: name.place)
+				if isRead then return
+				continue 'lines'
+			end 'own'
+		end 'part'
+		try skipLine(r)
+	end 'lines'
+end 'skipGroup'
+
+function skipLine(mutates r Reader) throws Stop
+	while r.file.lexed.kind != CTokenKind.end 'line'
+		try advance(r, withinLine: true)
+	end 'line'
+end 'skipLine'
+
+function isPart(directive DirectiveName) returns bool
+	return directive == DirectiveName.elseIf or directive == DirectiveName.elseIfDefined or directive == DirectiveName.elseIfUndefined or directive == DirectiveName.otherParts or directive == DirectiveName.endIf
+end 'isPart'
+
+// readInnerPart reads a part of a conditional that stands whole in text that is left out.
+function readInnerPart(mutates r Reader, directive DirectiveName, place Place) throws Stop
+	var group = try r.groups.pop() otherwise panic("cheader: a conditional that is not open is read")
+	if directive == DirectiveName.endIf then return
+	if group.hasElse then throw Stop.at(place, why: "an #{directive.rawValue} after the #else of its #if")
+	if directive == DirectiveName.otherParts then group.hasElse = true
+	r.groups.push(group)
+end 'readInnerPart'
+
+function readInclude(mutates r Reader, place Place, isNext bool) throws Stop
+	if isNext and r.cTarget.isCl() then throw Stop.at(place, why: "a directive '#include_next', which cl does not have")
+	let directive = "include_next" if isNext else "include"
+	var name = noPlace
+	var text = ""
+	let isWritten = try r.file.lexed.nextHeaderName(r.sources.textOf(r.file.source))
+	if isWritten 'written'
+		let token = r.token()
+		name = token.place
+		text = r.spellings.textOf(token.text)
+		try refuseMore(r, name: directive)
+	end 'written' else 'made'
+		try readRest(r)
+		try expandLine(r, from: 0)
+		name = tokenAt(r.expanded, at: 0, past: place).place
+		text = try madeHeaderName(r, tokens: r.expanded, place: name)
+	end 'made'
+	let header = try headerNamed(r, text: text, place: name)
+	let found = try findHeader(r, header: header, isNext: isNext, place: name)
+	match consumes found 'found'
+		at(source, directory) then try includeSource(r, source: source, directory: directory, place: name)
+		missing then throw Stop.at(name, why: missingText(header))
+	end 'found'
+end 'readInclude'
+
+function missingText(header HeaderName) returns String
+	let given = "in no directory that --include= gives"
+	return "the header \"{header.name}\" is not beside the file that includes it and {given}" if header.isQuoted else "the header <{header.name}> is {given}"
+end 'missingText'
+
+// madeHeaderName is the text of a header's name that macros made: a string, or the tokens from `<` to `>`.
+function madeHeaderName(r Reader, tokens CTokens, place Place) returns String throws Stop
+	let first = tokenAt(tokens, at: 0, past: place)
+	if first.kind == CTokenKind.string and tokens.count() == 1 then return r.spellings.textOf(first.text)
+	var text = ByteArray.create(0)
+	for (i, token) in tokens.enumerated() 'tokens'
+		if i > 0 and token.spaceBefore then throw Stop.at(token.place, why: "a space in the name of a header that macros make")
+		r.spellings.appendTo(text, id: token.text)
+	end 'tokens'
+	let last = tokenAt(tokens, at: table.predecessor(max(tokens.count(), 1)), past: place)
+	if first.kind != CTokenKind.less or last.kind != CTokenKind.greater then throw Stop.at(place, why: "no name of a header")
+	return String.from(text)
+end 'madeHeaderName'
