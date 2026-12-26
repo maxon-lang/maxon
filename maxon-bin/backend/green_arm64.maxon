@@ -98,7 +98,7 @@ let arm64WipeContext = target.Arm64Register.x12
 let arm64WipeArea = target.Arm64Register.x13
 
 // emitArm64StackWipe writes rt.stackWipe: given the depths of its caller's calls (StackDepthWord), it zeroes the vector
-// and general registers the internal convention lets a call change, then the words below the stack pointer from the top down to the
+// and general registers the internal convention lets a call change, what rt.moreStack kept of them in the thread's block, then the words below the stack pointer from the top down to the
 // stack pointer less the stack's depth, and movedWipeBytes further in a run of MAXON_MOVE_STACKS, but not past the low end of the stack
 // (emitStackWipe), and then as much of the area above its
 // top as the area's depth.
@@ -130,18 +130,19 @@ function emitArm64StackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	encodeArm64UbfmRegReg(u.asm.code, dest: arm64ArgWord(), src: arm64ArgWord(), immr: 0, imms: stackDepthBits - 1)
 	u.asm.arm64Mov(arm64WipeCursor, src: target.Arm64Register.sp)
 	u.asm.arm64Sub(arm64WipeLow, left: arm64WipeCursor, right: arm64ArgWord())
+	let noBlock = u.asm.newLabel()
+	emitArm64LoadBlock(u, system: system, dst: arm64ArgWord())
+	u.asm.arm64BranchIfZero(arm64ArgWord(), label: noBlock)
+	for k in 0 upto moreStackKeptVectors(ast.TargetArch.arm64) 'kept'
+		encodeArm64StrQOff(u.asm.code, src: zeroed, base: arm64ArgWord(), disp: imm32Of(target.sum(threadBlockArgumentsOffset, b: target.product(k, b: vectorBytes))))
+	end 'kept'
+	u.asm.bind(noBlock)
 	let unmoved = u.asm.newLabel()
 	u.asm.arm64Load(arm64WipeCursor, base: arm64StackWord, disp: arm64Disp(stackRecordAreaEndOffset))
 	u.asm.arm64Load(arm64ArgWord(), base: arm64StackWord, disp: arm64Disp(stackRecordAreaTopOffset))
 	u.asm.arm64Cmp(arm64WipeCursor, right: arm64ArgWord())
 	u.asm.arm64BranchIf(MCond.aboveEqual, label: unmoved)
 	u.asm.arm64AddImm(arm64WipeLow, src: arm64WipeLow, value: -(movedWipeBytes as FullRangeInt))
-	// And what rt.moreStack kept in the thread's block for the last check, where the thread has one.
-	emitArm64LoadBlock(u, system: system, dst: arm64ArgWord())
-	u.asm.arm64BranchIfZero(arm64ArgWord(), label: unmoved)
-	for k in 0 upto threadBlockArgumentsBytes / vectorBytes 'kept'
-		encodeArm64StrQOff(u.asm.code, src: zeroed, base: arm64ArgWord(), disp: imm32Of(threadBlockArgumentsOffset + k * vectorBytes))
-	end 'kept'
 	u.asm.bind(unmoved)
 	u.asm.arm64Load(arm64WipeCursor, base: arm64StackWord, disp: arm64Disp(switchStackLowOffset))
 	u.asm.arm64Cmp(arm64WipeLow, right: arm64WipeCursor)

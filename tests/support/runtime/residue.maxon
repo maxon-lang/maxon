@@ -1,7 +1,7 @@
 // A scan for what a runtime entry leaves of secrets. A test makes a ResidueScan of the secrets' words and of the code of a
 // function of its own, which takes the context, calls the entry that the context's first word names and reads no secret
 // itself. The scan reads the stack below its caller's, the area above its caller's room, the vector registers and the registers that
-// rt.moreStack last kept in the thread's block, as it does at every check in a run of MAXON_MOVE_STACKS. The general registers that a call may
+// rt.moreStack last kept in the thread's block, as the stack grew. The general registers that a call may
 // change are not read, since no code of a program can read them as a call left them: that rt.stackWipe zeroes them is held
 // by the backend's tests of it (stackdepth.maxtest).
 
@@ -42,10 +42,13 @@
 			return residueFound(entry, context: context, secrets: secrets, secretWords: secretWords, scratch: scratch)
 		end 'found'
 
-		// control prints whether the entry, one that wipes nothing, leaves anything that the scan finds.
+		// control prints whether the entry, one that wipes nothing, leaves anything that the scan finds. Then the stack grows with words of the
+		// secrets in registers, which rt.moreStack keeps in the thread's block: so what an entry leaves is asked after a growth.
 		function control(name String, which Count)
 			let count = found(which)
 			print("{name} unwiped, words found {1 if count > 0 else 0}\n")
+			let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+			if g != noGreen then _ = residueGrown(g, span: switchedStackSpan(g), secret: __Raw.loadWord(secrets, offset: 0))
 		end 'control'
 
 		// report prints how many words the entry leaves.
@@ -58,6 +61,13 @@
 			free(scratch)
 		end 'dropped'
 	end 'ResidueScan'
+
+	// residueGrown calls itself until the stack of the running green thread has gone over from a span, with a word of the secrets as an argument
+	// at each call's check.
+	function residueGrown(g Count, span Count, secret Count) returns Count
+		if switchedStackSpan(g) != span then return 0
+		return __Raw.wrappingAdd(residueGrown(g, span: span, secret: secret), right: 1)
+	end 'residueGrown'
 
 	// residueRun sets where the free words of the area of a stack's record start and gives how many bytes of them there are: those past its
 	// top, or those of the block that it keeps for the next need.
@@ -98,13 +108,15 @@
 	// marker and what lies above it are its own frame, which the entry writes none of.
 	function residueScan(entry Count, context Count, secrets Count, secretWords Count, scratch Count) returns Count
 		var marker = 0 as Count
-		let bottom = __Raw.wrappingSub(__Raw.addressOf(marker), right: residueScanBytes)
 		__Raw.wipeStack(residueScanBytes)
 		_ = __Raw.callCode1(entry, arg1: context)
 		let registers = __Raw.storeVectorRegisters(__Raw.wrappingAdd(scratch, right: residueScanBytes))
+		// The call may have moved the stack, and a small one ends before the scan would.
+		let bottom = __Raw.wrappingSub(__Raw.addressOf(marker), right: residueScanBytes)
+		let low = __Raw.loadWord(__Raw.runningStackRecord(), offset: switchStackLowOffset)
 		var at = 0 as Count
 		while at < residueScanBytes 'copy'
-			__Raw.storeWord(scratch, offset: at, value: __Raw.loadWord(bottom, offset: at))
+			__Raw.storeWord(scratch, offset: at, value: 0 if __Raw.wrappingAdd(bottom, right: at) < low else __Raw.loadWord(bottom, offset: at))
 			at = __Raw.wrappingAdd(at, right: wordBytes)
 		end 'copy'
 		let block = __Raw.loadWord(__Raw.threadContext(), offset: contextBlockOffset)

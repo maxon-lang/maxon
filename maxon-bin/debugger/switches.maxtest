@@ -330,7 +330,8 @@
 	// walkStub takes the thread through the routine it stands at the start of, and holds the walk at each instruction that runs to the
 	// callers it had at the first, on the stack it had them on. A walk that differs joins wrong. So does a call at which the word for the
 	// running stack is not what it was at the first, or, of a signal's handler, is: the code it calls runs with the record of the thread's
-	// handlers in use, until x64's gives the word back; on arm64 the return from the signal does. It gives how many instructions ran.
+	// handlers in use. A routine is left with the word it was entered with, but on arm64 a handler that has called code: there the return
+	// from the signal gives the word back. It gives how many instructions ran.
 	function walkStub(mutates engine DebugEngine with PtraceHost, stop StubStop, mutates wrong StringArray) returns Count
 		let thread = engine.thread
 		let textBase = engine.frameWalk.textBase
@@ -339,19 +340,21 @@
 		let entered = engine.host.registers(thread).unwrap().stackPointer()
 		let record = runningRecord(engine)
 		var seen = CodePlaces.new()
+		var called = false
 		for _ in 0 upto mostStubSteps 'steps'
 			let registers = engine.host.registers(thread).unwrap()
 			let inside = functionNameAt(engine.reader, offset: minus(registers.pc, by: textBase)) == stop.name
 			let sp = registers.stackPointer()
 			let left = not inside and sp >= entered
-			let handles = stop.signal.isSome() and (not left or ast.Target.host().arch == ast.TargetArch.arm64)
+			let handles = stop.signal.isSome() and (not left or (called and ast.Target.host().arch == ast.TargetArch.arm64))
 			let now = runningRecord(engine)
 			if not inside and (now == 0 or (now != record) != handles) then wrong.push("the word for the running stack is {hexWord(now)} where {stop.name}, entered with {hexWord(record)}, {"is left" if left else "calls"}")
 			if left or (not inside and not stop.comesBack) then return seen.count()
-			if not inside 'called'
+			if not inside 'outside'
+				called = true
 				passCall(engine)
 				continue 'steps'
-			end 'called'
+			end 'outside'
 			if not seen.has(registers.pc) 'new'
 				seen.insert(registers.pc, value: true)
 				let found = engineWalk(engine)
