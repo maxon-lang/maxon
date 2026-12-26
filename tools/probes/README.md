@@ -41,7 +41,8 @@ compare with; it finds `runtime/` and `stdlib/` above its own path. `archives` t
   clang for Linux on x64, and clang for the two arm64 targets; no program of a target is run. `--write` writes the tables, and
   `--target=` asks one. Where two compilers answer a query differently, both answers stand in the table.
 - **`archives`**: `TarReader`, `TarWriter`, `GzipReader`, `GzipWriter`, `DeflateReader` and `DeflateWriter` give back what was
-  written, and take damaged data for no more than it is. "Archives and compressed streams" below.
+  written, and take damaged data for no more than it is; `Archive.extractFrom` does with a directory what a model of it
+  says, and a refusal leaves the directory as it was. "Archives and compressed streams" below.
 
 ## Archives and compressed streams
 
@@ -60,13 +61,24 @@ Each seed makes, from `SeededRandom`, and so the same on every host:
   and into a sink that fails; DEFLATE streams of an encoder of the probe's own (random codes of up to 15 bits, empty and
   longest stored blocks) and gzip files of one to a few members with every optional part of a header;
 - damage: cuts, changed, added and removed bytes, and for tar damage aimed at sizes, type flags, numbers, extended headers and
-  the order of blocks, most changed headers with their checksum put right.
+  the order of blocks, most changed headers with their checksum put right;
+- extraction: a tree in a new temporary directory, with files, directories, links that lead inside and outside, on Linux and
+  macOS now and then a named pipe, a marker
+  beside the directory that is extracted into and one behind a link in it, and a tar or `.tar.gz` archive of up to a dozen
+  entries, whose names are of a few letters, `.`, `..`, long and deep ones, so that they meet each other's and the tree's,
+  sometimes cut or changed. `Archive.extractFrom` extracts it with each rule of `ExistingFiles`, under limits about what is
+  needed. A refusal is a typed error that leaves the whole tree as it was. An extraction gives the tree that a model of the
+  probe's own gives (a map of paths, `extractmodel.maxon`), with no link of the archive leading out, and extracted again
+  with `replace` the same tree. Where the system makes no link, the trees hold none, and those seeds are counted.
 
 Every reading ends with entries or content, or with a typed error that stays; the same bytes read the same however the source
 gives them, in pieces or with timeouts; no call of a reader allocates past 256 KiB and 64 bytes for each byte it has been given;
 no process of the run holds more than 256 MiB, and none hangs past its deadline. Where `go` is on the `PATH`, the verb builds
 `tools/probes/goreference/` and Go's `archive/tar`, `compress/flate` and `compress/gzip` read the same data: sound data must
 read the same, and on damaged data a difference is no fault, but counted and printed by its kind.
+
+The verb prints whether it compares with Go. Where `go` is not on the `PATH` it says so and goes on, unless it is given
+`--require-go`, which fails it: the gate's `fuzz archives` gives it in CI, so that CI never passes without the comparison.
 
 The seeds run in a process for each processor. A failure names its seed and the command that repeats it,
 `bin/probes archives --seed=<seed> --count=1`, and `--in-process` runs the seeds in the one process that a debugger or a profiler

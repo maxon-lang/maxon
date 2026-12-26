@@ -42,8 +42,8 @@ root `AGENTS.md` says otherwise, this file wins for them.
   passes, and data the program owns. A reference that is not an owner's hold on its part (a declaration, a caller, an
   instance, an IR block) is a handle or an index, never a shared pointer. No dependency outside the repository, and no
   runtime-specific trick that the design depends on. The generators (`tools/gen/`) and the tools (`tools/gate/`, `tools/convert/`) are Maxon
-  programs; the only Go is the Go side of the benchmarks' comparisons (`bench/`, `tests/bench/go/`), idiomatic Go with no
-  dependency outside the standard library.
+  programs; the only Go is the Go side of the benchmarks' comparisons (`bench/`, `tests/bench/go/`) and, beside it,
+  `tools/probes/goreference`, a reader to compare with, used where Go is installed, idiomatic Go with no dependency outside the standard library.
 - **Generated code is allowed when its input is the source of truth** (for example the parser's dispatch generated
   from the grammar). The generator is a module of the Maxon program `tools/gen/` (`tools/gen/README.md`), its output is checked in
   and deterministic, and the gate regenerates it and fails if the checked-in file differs.

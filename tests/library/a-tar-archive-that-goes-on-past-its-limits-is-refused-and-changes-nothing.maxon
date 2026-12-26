@@ -1,0 +1,48 @@
+// Archives that unpack to far more than their limits allow, in bytes and in entries without an end: each extraction stops
+// at the limit, into a directory that is there and one that is missing, and changes nothing.
+// with: tar_blocks
+// with: library/extractions
+// with: library/hostile_archives
+// unsupported-targets: wasm32-wasi
+// native-only: outsideMachine on windows
+//> into: zeros tooLarge, empty files tooManyEntries after 200
+//> missing: zeros tooLarge, empty files tooManyEntries after 200
+
+// Empty files without an end.
+type EmptyFiles implements ArchiveReader
+	var given as Count
+
+	function next(mutates self) returns MaybeArchiveEntry throws ArchiveError
+		self.given = try self.given + 1 otherwise panic("the limit comes before")
+		return MaybeArchiveEntry.some(ArchiveEntry.create(try ArchivePath.from("d/{self.given}") otherwise panic("a sound name"), kind: ArchiveEntryKind.file(0)))
+	end 'next'
+
+	function readContent(mutates self, most ReadCapacity) returns ByteArray throws ArchiveError
+		return ByteArray.create(0)
+	end 'readContent'
+
+	static function create() returns EmptyFiles
+		return EmptyFiles{given: 0}
+	end 'create'
+end 'EmptyFiles'
+
+// Three times as many zero bytes as the limit allows, in an archive that is far below it.
+function bomb() returns ByteArray
+	var content = ByteArray.create(0)
+	content.growFilled(300_000, value: 0 as Byte)
+	return Gzip.compress(tarArchive([tarFile("before"), tarBlocks("zeros", flag: "0", content: content, link: "")]))
+end 'bomb'
+
+function main() returns ExitCode
+	let compressed = bomb()
+	var trial = HostileTrial.create()
+	for into in ["into", "missing"] 'places'
+		var unpacking = TarOfGzip.over(GzipBytes.over(BytesSource.over(compressed.clone())))
+		let bytes = trial.extraction(unpacking, name: "zeros", into: into, existing: ExistingFiles.replace)
+		var files = EmptyFiles.create()
+		let entries = trial.extraction(files, name: "empty files", into: into, existing: ExistingFiles.replace)
+		print("{into}: zeros {bytes}, empty files {entries} after {files.given}\n")
+	end 'places'
+	trial.end()
+	return 0
+end 'main'

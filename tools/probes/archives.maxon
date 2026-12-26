@@ -1,6 +1,6 @@
 // `archives`: tar, tar.gz, DEFLATE and gzip data made from seeds, written and read back by the library, then read cut and
-// changed. The seeds are shared among processes of this tool, one for each processor, so that a panic, a hang or memory
-// past the bound ends a process and not the run, and names its seed.
+// changed, and archives extracted into drawn trees. The seeds are shared among processes of this tool, one for each
+// processor, so that a panic, a hang or memory past the bound ends a process and not the run, and names its seed.
 
 let seedFlag = "seed"
 
@@ -8,6 +8,9 @@ let countFlag = "count"
 
 // inProcessSwitch has the seeds run in this process, which is how each process of a run is started.
 let inProcessSwitch = "in-process"
+
+// requireGoSwitch fails a run that cannot compare with Go's readers, for a place that is to have Go.
+let requireGoSwitch = "require-go"
 
 // referenceFlag names the built Go program to a process of a run.
 let referenceFlag = "reference"
@@ -39,18 +42,20 @@ let tallyWord = "tally"
 let doneWord = "done"
 
 function archivesUsage() returns StringArray
-	return ["  probes archives [--{seedFlag}={defaultSeed}] [--{countFlag}={defaultSeedCount}] [--{inProcessSwitch}]", "      Make tar, tar.gz, DEFLATE and gzip data from each of --{countFlag} seeds, write it and read it back, then read it cut", "      and changed. A reading ends with entries or a typed error: no panic and no hang, no call of a reader allocates past", "      {callAllowance / 1024} KiB and {allocatedPerByte} bytes for each byte it has been given, and no process holds more than {childPeakMost / bytesPerMebibyte} MiB. Where", "      `go` is on the PATH, Go's readers read the same data: sound data must read the same, and a difference on damaged", "      data is counted by its kind. The seeds run in a process for each processor, or with --{inProcessSwitch} in this one."]
+	return ["  probes archives [--{seedFlag}={defaultSeed}] [--{countFlag}={defaultSeedCount}] [--{inProcessSwitch}] [--{requireGoSwitch}]", "      Make tar, tar.gz, DEFLATE and gzip data from each of --{countFlag} seeds, write it and read it back, then read it cut", "      and changed, and extract an archive into a drawn tree, holding the tree to a model of the extraction. A reading ends with entries or a typed error: no panic and no hang, no call of a reader allocates past", "      {callAllowance / 1024} KiB and {allocatedPerByte} bytes for each byte it has been given, and no process holds more than {childPeakMost / bytesPerMebibyte} MiB. Where", "      `go` is on the PATH, Go's readers read the same data: sound data must read the same, and a difference on damaged", "      data is counted by its kind, and where `go` is not there --{requireGoSwitch} fails the run. The seeds run in a process for", "      each processor, or with --{inProcessSwitch} in this one."]
 end 'archivesUsage'
 
-// What one seed is run with: its name in a fault, what it found, and the counts and the cases for Go of all the seeds.
+// What one seed is run with: its name in a fault, what it found, the counts and the cases for Go of all the seeds, and
+// what the system holds the extractions' trees in.
 type SeedRun
 	var label as String
 	var faults as StringArray
 	var tally as Tally
 	var batch as ReferenceBatch
+	var host as HostFiles
 
-	static function create(consumes reference Option with FilePath) returns Self
-		return Self{label: "", faults: StringArray.create(0), tally: Tally.empty(), batch: ReferenceBatch.create(reference)}
+	static function create(consumes reference Option with FilePath) returns Self throws Failure
+		return Self{label: "", faults: StringArray.create(0), tally: Tally.empty(), batch: ReferenceBatch.create(reference), host: try measuredHost()}
 	end 'create'
 end 'SeedRun'
 
@@ -59,6 +64,7 @@ end 'SeedRun'
 enum ArchiveSubject
 	tar
 	streams
+	extraction
 end 'ArchiveSubject'
 
 function fuzzSeed(seed RandomDraw, mutates run SeedRun)
@@ -69,13 +75,14 @@ function fuzzSeed(seed RandomDraw, mutates run SeedRun)
 		match subject 'subject'
 			tar then fuzzTar(own, run: run)
 			streams then fuzzStreams(own, run: run)
+			extraction then fuzzExtraction(own, run: run)
 		end 'subject'
 	end 'subjects'
 end 'fuzzSeed'
 
 // runSeeds is a process of a run: it prints each seed before it tries it, what it found, and at the end its counts.
 function runSeeds(first Count, count Count, consumes reference Option with FilePath) returns ExitCode throws Failure
-	var run = SeedRun.create(reference)
+	var run = try SeedRun.create(reference)
 	var found = false
 	for offset in 0 upto count 'seeds'
 		let seed = sum(first, other: offset)
@@ -113,6 +120,17 @@ typealias ChildRuns = Array with ChildRun
 
 typealias Launches = Array with Launch
 
+// noteComparison says whether Go's readers read the data of a run too, and fails one that requires them where they do not.
+function noteComparison(isCompared bool, isRequired bool) throws Failure
+	if isCompared 'compared'
+		print("go is on the PATH: the data is compared with Go's readers\n")
+		return
+	end 'compared'
+	let missing = "go is not on the PATH: nothing is compared with Go's readers"
+	if isRequired then throw fail("{missing}, which --{requireGoSwitch} asks for")
+	print("{missing}\n")
+end 'noteComparison'
+
 function launched(consumes launch Launch) returns ChildEnd
 	return try launch.run() otherwise (e) 'unstarted'
 		return ChildEnd.unfinished(e.text(), stdout: "", stderr: "")
@@ -123,14 +141,15 @@ type Fuzzing implements Probing
 	var root as FilePath
 	var first as Count
 	var count as Count
+	var requiresGo as bool
 
-	static function make(consumes root FilePath, first Count, count Count) returns Self
-		return Self{root: root, first: first, count: count}
+	static function make(consumes root FilePath, first Count, count Count, requiresGo bool) returns Self
+		return Self{root: root, first: first, count: count, requiresGo: requiresGo}
 	end 'make'
 
 	function probe(mutates self, mutates work Work) throws Failure
 		let reference = try buildReference(self.root, directory: work.directory)
-		if not reference.isSome() then print("go is not on the PATH: nothing is compared with Go's readers\n")
+		try noteComparison(reference.isSome(), isRequired: self.requiresGo)
 		let launches = try self.launches(work, reference: reference)
 		var runs = ChildRuns.create(0)
 		for launch in launches 'starting'
@@ -249,8 +268,8 @@ function numberFlag(flags Flags, name String, fallback Count) returns Count thro
 end 'numberFlag'
 
 function archivesCommand(words StringArray) returns ExitCode throws Failure
-	let flags = try parseFlags(words, switches: [inProcessSwitch])
-	try flags.requireOnly([rootFlag, seedFlag, countFlag, inProcessSwitch, referenceFlag])
+	let flags = try parseFlags(words, switches: [inProcessSwitch, requireGoSwitch])
+	try flags.requireOnly([rootFlag, seedFlag, countFlag, inProcessSwitch, referenceFlag, requireGoSwitch])
 	try flags.requireNoArguments()
 	let first = try numberFlag(flags, name: seedFlag, fallback: defaultSeed)
 	let count = try numberFlag(flags, name: countFlag, fallback: defaultSeedCount)
@@ -262,8 +281,10 @@ function archivesCommand(words StringArray) returns ExitCode throws Failure
 			some(path) then reference = Option.some(try absolute(path))
 			none then break
 		end 'go'
+		// The processes of a run are not asked for Go: the one that started them was.
+		if flags.has(requireGoSwitch) then try noteComparison(reference.isSome(), isRequired: true)
 		return try runSeeds(first, count: count, reference: reference)
 	end 'here'
-	var fuzzing = Fuzzing.make(try absolute(flags.value(rootFlag, fallback: defaultRoot)), first: first, count: count)
+	var fuzzing = Fuzzing.make(try absolute(flags.value(rootFlag, fallback: defaultRoot)), first: first, count: count, requiresGo: flags.has(requireGoSwitch))
 	return try probed(fuzzing)
 end 'archivesCommand'

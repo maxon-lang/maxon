@@ -1,0 +1,140 @@
+// A tree on the disk as a writer walks it: through held directories, each opened from the one that holds it, so that what
+// another program puts at a name of the tree leads the walk nowhere else.
+
+// Between the names of an entry's path, on every host.
+let MemberSeparator = "/"
+
+// How many directories of the way down from the tree's directory stay open while the walk is below them. Deeper, only the
+// one where the walk stands is open besides, so that no depth of a tree runs the process out of handles.
+let MostKeptDirectories = 32
+
+typealias HeldDirectories = Array with directory.__HeldDirectory
+
+// What a walk takes of a directory: each entry, and for a directory also what it holds.
+type TreeItem
+	let name as String
+	// Where the item comes among those of its directory: the bytes of `name`, with the separator behind them for what a
+	// directory holds, whose entries' names all begin so.
+	let order as String
+	// Of the entry itself, a link's own.
+	let mode as file.FileMode
+	// Whether the item is what the directory `name` holds, and not the entry.
+	let isContents as bool
+
+	static function entry(name String, consumes mode file.FileMode) returns TreeItem
+		return TreeItem{name: name.clone(), order: name.clone(), mode: mode, isContents: false}
+	end 'entry'
+
+	static function contents(name String, consumes mode file.FileMode) returns TreeItem
+		return TreeItem{name: name.clone(), order: "{name}{MemberSeparator}", mode: mode, isContents: true}
+	end 'contents'
+end 'TreeItem'
+
+typealias TreeItems = Array with TreeItem
+
+type TreeCursor
+	// The directories of the way down, the tree's first, as many as are kept, and behind them the one where the walk stands,
+	// where that is below them and open.
+	var handles as HeldDirectories
+	// The names of the way, the first in the tree's directory.
+	var way as StringArray
+	// The path of the tree's directory, by which the directories are listed and the faults name their entries.
+	let root as filepath.FilePath
+
+	static function over(consumes held directory.__HeldDirectory, root filepath.FilePath) returns TreeCursor
+		var handles = HeldDirectories.create(0)
+		handles.push(held)
+		return TreeCursor{handles: handles, way: StringArray.create(0), root: root.clone()}
+	end 'over'
+
+	// The path of the entry `below` the tree's directory, that directory's own where `below` is empty.
+	function pathOf(below String) returns filepath.FilePath
+		return self.root.clone() if below.isEmpty() else self.root.join(below)
+	end 'pathOf'
+
+	// Open the directory where the walk stands, where it is not open, down from the last one that is kept.
+	function stand(mutates self) throws __HeldDirectoryError
+		if self.way.count() < MostKeptDirectories or self.handles.count() > MostKeptDirectories then return
+		for level in (MostKeptDirectories - 1) upto self.way.count() 'down'
+			let name = try self.way.get(level) otherwise panic("TreeCursor.stand: a level of the way")
+			let from = try self.handles.get(min(level, MostKeptDirectories)) otherwise panic("TreeCursor.stand: the level above is open")
+			let next = try from.openDirectory(name)
+			self.closeDeeper()
+			self.handles.push(next)
+		end 'down'
+	end 'stand'
+
+	// The directory where the walk stands, which `stand` has opened.
+	function standing() returns borrowed directory.__HeldDirectory
+		return try self.handles.last() otherwise panic("TreeCursor: the tree's directory is held until the end")
+	end 'standing'
+
+	// Go into the directory `name` of the one where the walk stands.
+	function enter(mutates self, name String) throws __HeldDirectoryError
+		let entered = try self.standing().openDirectory(name)
+		self.closeDeeper()
+		self.way.push(name.clone())
+		self.handles.push(entered)
+	end 'enter'
+
+	// Go back to the directory that holds the one where the walk stands.
+	function leave(mutates self)
+		if self.way.count() < MostKeptDirectories 'kept'
+			let left = try self.handles.pop() otherwise panic("TreeCursor.leave: the walk stands in a held directory")
+			try left.close() otherwise ignore
+		end 'kept' else 'deeper'
+			self.closeDeeper()
+		end 'deeper'
+		_ = try self.way.pop() otherwise panic("TreeCursor.leave: the walk has gone into a directory")
+	end 'leave'
+
+	function closeDeeper(mutates self)
+		if self.handles.count() <= MostKeptDirectories then return
+		let left = self.handles.pop()
+		try left.close() otherwise ignore
+	end 'closeDeeper'
+
+	// The items of the directory where the walk stands, `below` the tree's directory, in their order. The system lists a
+	// directory by its path alone, which another program may have led elsewhere since it was opened, so what is at the path
+	// is asked after to be the held directory still, and each name is then looked at in the held one.
+	function items(mutates steps S, below String) uses S returns TreeItems throws archiveentry.ArchiveError where S implements ReadingSteps
+		let path = self.pathOf(below)
+		steps.before(ReadingStep.listDirectory, name: below)
+		let listed = try Directory.list(path) otherwise (e) 'unlisted'
+			throw archiveentry.ArchiveError.file(path.clone(), failure: listFailureOf(e))
+		end 'unlisted'
+		try self.requireStandingAt(path)
+		var items = TreeItems.create(0)
+		for source in listed 'entries'
+			let name = source.filename()
+			let mode = try self.standing().mode(name) otherwise (e) 'unseen'
+				throw archiveentry.ArchiveError.file(source.clone(), failure: e.failure())
+			end 'unseen'
+			if mode.kind == file.FileKind.directory then items.push(TreeItem.contents(name, mode: mode.clone()))
+			items.push(TreeItem.entry(name, mode: mode))
+		end 'entries'
+		items.sortBy(function(first TreeItem, second TreeItem) gives first.order.compare(second.order))
+		return items
+	end 'items'
+
+	function requireStandingAt(path filepath.FilePath) throws archiveentry.ArchiveError
+		let held = try self.standing().ownIdentity() otherwise (e) 'untold'
+			throw archiveentry.ArchiveError.file(path.clone(), failure: e.failure())
+		end 'untold'
+		let there = try heldDirectory(path, source: path)
+		let found = try there.ownIdentity() otherwise (e) 'unfound'
+			try there.close() otherwise ignore
+			throw archiveentry.ArchiveError.file(path.clone(), failure: e.failure())
+		end 'unfound'
+		try there.close() otherwise ignore
+		// Another directory has taken the name of the one that is held.
+		if not found.equals(held) then throw archiveentry.ArchiveError.file(path.clone(), failure: file.FileFailure.failed)
+	end 'requireStandingAt'
+
+	// Close the handles.
+	function end(destructs self)
+		for held in self.handles.drain() 'handles'
+			try held.close() otherwise ignore
+		end 'handles'
+	end 'end'
+end 'TreeCursor'

@@ -1,0 +1,35 @@
+// A name that Windows alone would read as something else is refused there and is a file or a directory of that very name
+// elsewhere, and two names that differ in case are one on the file systems that fold it, each over a directory that is
+// missing and over one that holds files and a link outside, for each answer of ExistingFiles. A refused one changes
+// nothing, and none touches anything outside.
+// with: tar_blocks
+// with: library/extractions
+// with: library/hostile_archives
+// unsupported-targets: wasm32-wasi
+// native-only: outsideMachine on windows
+
+// A name that Windows reads as something else is refused there, and is a file or a directory of that name elsewhere.
+function refusedByWindows(mutates trial HostileTrial, name String)
+	let expected = "nameRefused {name}".replace("\\", with: "/") if FilePath.separator() == "\\" else "done"
+	let answer = answerOf(trial, name: name, parts: [tarFile("before"), tarFile(name)])
+	if answer != expected then panic("{name}: {answer} where {expected} was expected")
+end 'refusedByWindows'
+
+function foldsCase() returns bool
+	let place = newPlace()
+	newFile(place.join("Probe"), text: "x")
+	let folds = textOf(place.join("probe")) == "x"
+	_ = Directory.removeTree(place)
+	return folds
+end 'foldsCase'
+
+function main() returns ExitCode
+	var trial = HostileTrial.create()
+	for name in ["C:x", "NUL", "a.", "a ", "d/com1.txt", "x\\y"] 'windowsNames'
+		refusedByWindows(trial, name: name)
+	end 'windowsNames'
+	let twoCases = answerOf(trial, name: "two cases", parts: [tarFile("A"), tarFile("a")])
+	if twoCases != ("duplicate a" if foldsCase() else "done") then panic("two cases: {twoCases}")
+	trial.end()
+	return 0
+end 'main'

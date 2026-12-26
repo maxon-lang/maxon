@@ -1,0 +1,229 @@
+// The longest name and link target that a TarReader reads, as the archive states it, a directory's `/` among its bytes.
+// One byte more is `unsupported`, which stays, before the text is checked for UTF-8 or judged. A global record's value
+// speaks for every later entry that has no record of its own, and only an entry that takes it is held to it.
+// with: tar_blocks
+// with: tar_listing
+
+let longestRead = 65535
+
+let longByte = 0x6E as Byte
+
+function repeated(length Count, byte Byte) returns ByteArray
+	var bytes = ByteArray.create(0)
+	bytes.growFilled(length, value: byte)
+	return bytes
+end 'repeated'
+
+function typed(name String, flag String) returns ByteArray
+	return tarBlocks(name, flag: flag, content: ByteArray.create(0), link: "")
+end 'typed'
+
+function pax(key String, value ByteArray) returns ByteArray
+	return tarBlocks("PaxHeaders/x", flag: "x", content: tarRecord(key, value: value), link: "")
+end 'pax'
+
+function global(key String, value ByteArray) returns ByteArray
+	return tarBlocks("GlobalHead", flag: "g", content: tarRecord(key, value: value), link: "")
+end 'global'
+
+/// GNU tar's header of a long name, or of a long link target.
+function gnuLong(flag String, text ByteArray) returns ByteArray
+	var content = text.clone()
+	content.push(0)
+	return tarBlocks("././@LongLink", flag: flag, content: content, link: "")
+end 'gnuLong'
+
+/// What `entry` says, a long text by its length.
+function described(entry ArchiveEntry) returns String
+	let target = match entry.kind 'kind'
+		symbolicLink(text) gives " -> {shortened(text)}"
+		hardLink(path) gives " = {shortened(path.text)}"
+		file or
+		directory or
+		special gives ""
+	end 'kind'
+	return "{shortened(entry.path.text)}{target}"
+end 'described'
+
+function shortened(text String) returns String
+	if text.byteLength() <= 20 then return text.clone()
+	return "({text.byteLength()} bytes)"
+end 'shortened'
+
+/// Every entry and fault, up to the end or to the first fault that stays.
+function show(title String, archive ByteArray)
+	print("-- {title}\n")
+	var reader = TarReaderOfBytes.over(BytesSource.over(archive.clone()))
+	while true 'entries'
+		let given = try reader.next() otherwise (e) 'faulted'
+			print("{e.displayReason()}\n")
+			if refusesOneEntry(e) then continue
+			return
+		end 'faulted'
+		match consumes given 'given'
+			some(entry) then print("{described(entry)}\n")
+			none then break 'entries'
+		end 'given'
+	end 'entries'
+	print("end\n")
+end 'show'
+
+function bothSides(what String, archiveOf ArchiveMaker)
+	for length in [longestRead, longestRead + 1] 'lengths'
+		show("{what} of {length} bytes", archive: archiveOf(length))
+	end 'lengths'
+end 'bothSides'
+
+typealias ArchiveMaker = function(Count) returns ByteArray
+
+/// An archive of one entry, of the type `flag`, that the extended header `extension` speaks of.
+function spokenOf(extension ByteArray, flag String) returns ByteArray
+	return tarArchive([extension.clone(), typed("short", flag: flag)])
+end 'spokenOf'
+
+function recordName(length Count) returns ByteArray
+	return spokenOf(pax("path", value: repeated(length, byte: longByte)), flag: "0")
+end 'recordName'
+
+function gnuName(length Count) returns ByteArray
+	return spokenOf(gnuLong("L", text: repeated(length, byte: longByte)), flag: "0")
+end 'gnuName'
+
+function directoryName(length Count) returns ByteArray
+	var name = repeated(try length - 1 otherwise panic("a directory's name has its slash"), byte: longByte)
+	name.push('/')
+	return spokenOf(pax("path", value: name), flag: "5")
+end 'directoryName'
+
+function symlinkTarget(length Count) returns ByteArray
+	return spokenOf(pax("linkpath", value: repeated(length, byte: longByte)), flag: "2")
+end 'symlinkTarget'
+
+function hardTarget(length Count) returns ByteArray
+	return spokenOf(gnuLong("K", text: repeated(length, byte: longByte)), flag: "1")
+end 'hardTarget'
+
+function globalName(length Count) returns ByteArray
+	return tarArchive([global("path", value: repeated(length, byte: longByte)), typed("short", flag: "0"), typed("short", flag: "0")])
+end 'globalName'
+
+/// A global record's values, judged for the entries that take them and for no other.
+function globals()
+	let longest = repeated(longestRead + 1, byte: longByte)
+	show("a long global target that only files follow", archive: tarArchive([global("linkpath", value: longest), typed("a", flag: "0"), typed("b", flag: "0"), typed("s", flag: "2")]))
+	show("a long global name behind a record of the entry's own", archive: tarArchive([global("path", value: longest), pax("path", value: b"own"), typed("short", flag: "0"), typed("short", flag: "0")]))
+	show("one global name after another", archive: tarArchive([global("path", value: b"first"), typed("x", flag: "0"), typed("x", flag: "0"), pax("path", value: b"own"), typed("x", flag: "0"), typed("x", flag: "5"), global("path", value: b"second"), typed("x", flag: "0"), global("comment", value: b"c"), typed("x", flag: "0")]))
+	show("one global target of hard and symbolic links", archive: tarArchive([global("linkpath", value: b"t"), typed("h", flag: "1"), typed("s", flag: "2"), typed("h", flag: "1"), typed("s", flag: "2"), global("linkpath", value: b"u"), typed("h", flag: "1"), typed("s", flag: "2")]))
+	show("a global target that only a symbolic link can have", archive: tarArchive([global("linkpath", value: b"../up"), typed("h", flag: "1"), typed("s", flag: "2"), typed("h", flag: "1"), typed("s", flag: "2")]))
+	show("a global name that climbs", archive: tarArchive([global("path", value: b"../up"), typed("x", flag: "0"), typed("x", flag: "0"), global("path", value: b"sound"), typed("x", flag: "0")]))
+	// A plain file whose name ends in `/` is a directory, and a device is none.
+	show("a global name of the directory itself", archive: tarArchive([global("path", value: b"./"), typed("x", flag: "5"), typed("x", flag: "3"), typed("x", flag: "0"), typed("x", flag: "3"), pax("path", value: b"own"), typed("x", flag: "3")]))
+end 'globals'
+
+/// What a TarWriter writes of the longest name and target reads back.
+function written() returns ByteArray throws ArchiveError
+	var writer = TarWriterOfBytes.over(BytesSink.create())
+	let name = try ArchivePath.from(String.from(repeated(longestRead, byte: longByte))) otherwise panic("a long name is a name")
+	try writer.begin(ArchiveEntry.create(name.clone(), kind: ArchiveEntryKind.hardLink(name))) otherwise (e) 'refused'
+		writer.abandon()
+		throw e
+	end 'refused'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'written'
+
+typealias TarWriterOfBytes = TarWriter with BytesSink
+
+function main() returns ExitCode
+	bothSides("a name from a record", archiveOf: recordName)
+	bothSides("a GNU long name", archiveOf: gnuName)
+	bothSides("a directory's name", archiveOf: directoryName)
+	bothSides("a symbolic link's target", archiveOf: symlinkTarget)
+	bothSides("a hard link's target", archiveOf: hardTarget)
+	bothSides("a global name", archiveOf: globalName)
+	show("a long name of bytes that are no text", archive: tarArchive([pax("path", value: repeated(longestRead + 1, byte: 0xFF)), typed("short", flag: "0")]))
+	var climbs = b"../"
+	climbs.append(repeated(longestRead, byte: longByte))
+	show("a long name that climbs", archive: tarArchive([pax("path", value: climbs), typed("short", flag: "0")]))
+	globals()
+	show("what a writer wrote", archive: try written() otherwise return 1)
+	return 0
+end 'main'
+
+//> -- a name from a record of 65535 bytes
+//> (65535 bytes)
+//> end
+//> -- a name from a record of 65536 bytes
+//> not supported: an entry's name of more than 65535 bytes
+//> -- a GNU long name of 65535 bytes
+//> (65535 bytes)
+//> end
+//> -- a GNU long name of 65536 bytes
+//> not supported: an entry's name of more than 65535 bytes
+//> -- a directory's name of 65535 bytes
+//> (65534 bytes)
+//> end
+//> -- a directory's name of 65536 bytes
+//> not supported: an entry's name of more than 65535 bytes
+//> -- a symbolic link's target of 65535 bytes
+//> short -> (65535 bytes)
+//> end
+//> -- a symbolic link's target of 65536 bytes
+//> not supported: a symbolic link's target of more than 65535 bytes
+//> -- a hard link's target of 65535 bytes
+//> short = (65535 bytes)
+//> end
+//> -- a hard link's target of 65536 bytes
+//> not supported: a hard link's target of more than 65535 bytes
+//> -- a global name of 65535 bytes
+//> (65535 bytes)
+//> (65535 bytes)
+//> end
+//> -- a global name of 65536 bytes
+//> not supported: an entry's name of more than 65535 bytes
+//> -- a long name of bytes that are no text
+//> not supported: an entry's name of more than 65535 bytes
+//> -- a long name that climbs
+//> not supported: an entry's name of more than 65535 bytes
+//> -- a long global target that only files follow
+//> a
+//> b
+//> not supported: a symbolic link's target of more than 65535 bytes
+//> -- a long global name behind a record of the entry's own
+//> own
+//> not supported: an entry's name of more than 65535 bytes
+//> -- one global name after another
+//> first
+//> first
+//> own
+//> first
+//> second
+//> second
+//> end
+//> -- one global target of hard and symbolic links
+//> h = t
+//> s -> t
+//> h = t
+//> s -> t
+//> h = u
+//> s -> u
+//> end
+//> -- a global target that only a symbolic link can have
+//> "../up" is not a safe name
+//> s -> ../up
+//> "../up" is not a safe name
+//> s -> ../up
+//> end
+//> -- a global name that climbs
+//> "../up" is not a safe name
+//> "../up" is not a safe name
+//> sound
+//> end
+//> -- a global name of the directory itself
+//> "./" is not a safe name
+//> "./" is not a safe name
+//> own
+//> end
+//> -- what a writer wrote
+//> (65535 bytes) = (65535 bytes)
+//> end

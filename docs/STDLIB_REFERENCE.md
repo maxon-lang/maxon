@@ -172,6 +172,12 @@ no copy and no drop: a handle is released by its `close()` alone, which the comp
 (`E3919`). Programs use them through the library types (`File`, `Directory`, `TcpClient`, `TcpListener`);
 names beginning with `__` are reserved for the compiler and the library.
 
+A directory that the library holds open refuses a call with a `__HeldDirectoryError`:
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `__HeldDirectoryError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. A directory that is not empty is `alreadyExists`, and what no other case of it says is `failed`. |
+
 ### The library tier
 
 The raw surface the library is written against belongs to the library tier: a source file in the `stdlib/`, `runtime/` or `maxon-bin/` found
@@ -7990,9 +7996,155 @@ written in two pieces
 
 ## Archives
 
-Archives in the tar format, and tar.gz: the names and entries of an archive, why reading or writing one
-fails, the interface that a reader of an archive implements, and the reader and writer of tar, over any
-[`ByteSource`](#bytesource) or [`ByteSink`](#bytesink).
+Archives in the tar format, and tar.gz: [`Archive`](#archive) for the files of them on the disk, the names and
+entries of an archive, why reading or writing one fails, the interface that a reader of an archive
+implements, and the reader and writer of tar, over any [`ByteSource`](#bytesource) or
+[`ByteSink`](#bytesink).
+
+On `wasm32-wasi` the streaming types work on memory, and a call of `Archive`, or of what it gives, is `E3104`,
+as every file call is.
+
+### Archive
+
+`Archive` opens, lists, creates and extracts the archives in files.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Archive.open(path FilePath)` | `ArchiveFile` | `ArchiveError` | The archive in the file, whose format is told by its first bytes: a file that begins as a gzip file does is read as `.tar.gz`, and any other as tar, so a file that is neither fails at its first `next`. A file that cannot be opened or read is `ArchiveError.file`. |
+| `Archive.list(path FilePath)` | `ArchiveEntries` | `ArchiveError` | Every entry of the archive, without the content of its files. The whole archive is read and the file closed, and the first fault of it is thrown, `unsafePath` and `endMissing` among them. |
+| `Archive.create(path FilePath, format ArchiveFormat, effort DeflateEffort, modifiedTime Timestamp)` | `ArchiveFileWriter` | `ArchiveError` | A writer of a new archive file. `effort` and `modifiedTime` may be left out. |
+| `Archive.extract(path FilePath, into FilePath, limits ArchiveLimits, existing ExistingFiles)` | — | `ExtractError` | Extract the archive in a file into the directory `into`, made where it is not there. `existing` may be left out, and is `refuse`. |
+| `Archive.extractFrom(mutates reader R, into FilePath, limits ArchiveLimits, existing ExistingFiles) uses R where R implements ArchiveReader` | — | `ExtractError` | `extract` from any reader that stands before its first entry. The caller ends the reader. |
+
+`create` makes a file that is not there yet and never writes over one: where a file, a directory or a link is
+at `path`, it throws `ArchiveError.file` with `FileFailure.alreadyExists` and leaves it as it was. It throws
+`file` too where the file cannot be made, as on Windows for a last name that `ArchivePath.under` would refuse.
+`effort`, left out `DeflateEffort.normal`, is what gzip spends on a
+`tarGzip` file, and nothing for `tar`. `modifiedTime` is the time of every entry. Left out it is
+1980-01-01T00:00:00Z, whenever the program runs, so that the same input gives the same bytes.
+
+`list` holds every entry at once, and a small compressed file can name very many. Read an archive from a
+stranger with `open`, to stop where you choose.
+
+`extract` and `extractFrom` read and judge the whole archive before anything in `into` changes. Of an entry's
+permissions a file gets the owner's execute bit alone, and times are not set. Every entry has the mode, the
+owner, the group and the access list that a new one directly in `into` gets, and not those that a directory
+below it would give, by its set-group-ID bit or its default access list, nor those of a file it replaces.
+
+```maxon
+function pack(path FilePath, notes FilePath) throws ArchiveError
+	var writer = try Archive.create(path, format: ArchiveFormat.tarGzip, effort: DeflateEffort.smallest)
+	writer.addFile(notes, at: ArchivePath from "release/notes.txt")
+	writer.addBytes(b"0.1.0\n", at: ArchivePath from "release/version")
+	try writer.finish()
+end 'pack'
+
+function show(path FilePath) throws ArchiveError
+	for entry in try Archive.list(path) 'entries'
+		print("{entry.path.text}\n")
+	end 'entries'
+end 'show'
+
+function run(root FilePath) returns ExitCode
+	let notes = root.join("notes.txt")
+	try File.writeText(notes, content: "first\n") otherwise return 1
+	let path = root.join("release.tar.gz")
+	try pack(path, notes: notes) otherwise (e) 'unpacked'
+		print("{e.displayReason()}\n")
+		return 2
+	end 'unpacked'
+	try show(path) otherwise (e) 'unread'
+		print("{e.displayReason()}\n")
+		return 3
+	end 'unread'
+	return 0
+end 'run'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("archive-sample-*") otherwise return 4
+	let code = run(root)
+	_ = Directory.removeTree(root)
+	return code
+end 'main'
+```
+
+```stdout
+release/notes.txt
+release/version
+```
+
+### ArchiveFile
+
+An `ArchiveFile` is a tar archive or a `.tar.gz` file, open: an [`ArchiveReader`](#archivereader) that
+`Archive.open` gives. What an entry holds and what fails are as for a [`TarReader`](#tarreader). It is linear:
+it ends with `close`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `next()` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last. Content of the entry before that `readContent` has not given is passed over. |
+| `readContent(most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array once all of it has been given. |
+| `close()` | — | — | Close the file. |
+
+| Type | Description |
+|------|-------------|
+| `ArchiveEntries` | `Array with ArchiveEntry`: the entries of an archive, in the order in which the archive holds them |
+
+### ArchiveFileWriter
+
+An `ArchiveFileWriter` writes a new archive file, a tar archive or a `.tar.gz` file, as `Archive.create`
+makes it. It is linear: it ends with `finish` or `abandon`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `addFile(source FilePath, at ArchivePath, permission FilePermission)` | — | — | Add the file at `source`, or the one that a link there names, as the entry `at`. `permission` may be left out, as `FilePermission.normal`. |
+| `addBytes(content ArrayView with Byte, at ArchivePath, permission FilePermission)` | — | — | Add a file that holds `content` as the entry `at`. `permission` may be left out. |
+| `addDirectory(path ArchivePath)` | — | — | Add the directory `path`. |
+| `addLink(path ArchivePath, target String)` | — | — | Add the symbolic link `path` whose text is `target`, as it is given. |
+| `addTree(directory FilePath, at ArchivePath)` | — | — | Add `directory` as the entry `at`, and everything below it under that name. |
+| `addContents(directory FilePath)` | — | — | Add what is in `directory` at the top of the archive, with no entry for `directory` itself. |
+| `finish()` | — | `ArchiveError` | End the archive and close its file. Where an entry could not be added, or the end cannot be written, the file is deleted, as by `abandon`, and the first failure thrown. |
+| `abandon()` | — | — | Delete the file that the writer made. |
+
+The writer keeps its first failure, which `finish` throws. No entry is added after it, so the calls that add
+entries throw nothing:
+
+- `file(path, failure)`: a file, a directory or a link that was to be added could not be opened, listed or read,
+  or another program removed it or made something else of it while it was added. `path` is the one that failed.
+- `sizeDiffers`: a file added grew or shrank while it was read. Its size is taken first, and the content is
+  read in pieces.
+- `unsupported`: a device, a FIFO, a socket or another special file, a junction on Windows among them, in a
+  tree or given to `addFile`, which takes a regular file alone; and a name or a link's text that is not UTF-8
+  or has more than 65,535 bytes, a directory's name counted with the `/` that the archive states.
+- `unsafePath`: a link's text that is empty or holds a zero byte.
+- `unwritten`: a write of the archive's file, or its close, failed.
+
+The writer deletes a file only where its name, in the directory that held it as it was made, still is that file:
+what another program has put at `path` since stays, and so does the writer's file under a name that it has been
+given. Where the system refuses to delete an unfinished file, it stays.
+
+`addFile` follows the links of its path, which the program chose, and never waits for a FIFO.
+
+The same entries with the same content give the same bytes on every host and at every run: every entry has the
+writer's time, the owner is 0 with no names, and the permission bits are 0755 for a directory and for what may
+be executed and 0644 for every other entry.
+
+What `addTree` adds:
+
+- `directory`, or the directory that a link there names, as the entry `at`, and then everything below it, in
+  the order of the bytes of the entries' names.
+- A link below the directory as a link, never followed, with `/` for each separator of the host in its text.
+- Each directory below `directory` as it is opened from the one that holds it, and each file and link as it is read
+  there, so that nothing another program puts at a name leads out of the tree. An entry that has gone since its
+  directory was listed, or is of another kind by then, is `ArchiveError.file`, and a FIFO is never waited for.
+- On Windows, no entry whose name `ArchivePath.under` would refuse: such an entry is `ArchiveError.file`.
+- A file as executable where the host says that someone may execute it. Windows says so of no file: there,
+  add such a file with `addFile` and `FilePermission.executable`.
+- A file that has several names under each of them, with its content.
+- Not the archive's own file, wherever it lies below `directory`, under whatever name: it is left out.
+
+`addContents` adds what is in `directory`, or in the directory that a link there names: each entry at its own name
+at the top of the archive, with what is below it under that name, and no entry for `directory` itself. In all else
+it is as `addTree`. An empty directory adds nothing.
 
 ### ArchivePath
 
@@ -8134,6 +8286,7 @@ Why an archive could not be read or written.
 union ArchiveError implements Error
 	unread(error StreamError)
 	unwritten(error StreamError)
+	file(path FilePath, failure FileFailure)
 	malformed(reason String)
 	cutOff
 	endMissing
@@ -8147,7 +8300,8 @@ end 'ArchiveError'
 | `ArchiveError` case | When | What a program does |
 |---------------------|------|---------------------|
 | `unread(error)` | The archive's source refused a read | `StreamError.compressed` is damaged compressed data, which reading again does not mend. Any other case is a fault of the file or the connection, after which the whole read may be tried again |
-| `unwritten(error)` | The archive's sink refused a write, so what it holds is no archive | Abandon it, and write it again once the cause is gone |
+| `unwritten(error)` | The archive's sink refused a write, or the file of a new archive could not be closed, so what it holds is no archive | Abandon a writer that holds such a sink, and write the archive again once the cause is gone |
+| `file(path, failure)` | The file, directory or link at `path` could not be opened, made, listed or read: an archive that was to be opened or made, or what was to be added to one. `failure` is a [`FileFailure`](#filefailure): `alreadyExists` is a new archive's `path` that is taken, and `notFound` what is not there | Put right what is at `path`, and start again |
 | `malformed(reason)` | The archive breaks the rules of its format; `reason` says which | Refuse it, and fetch it again where it came over a connection |
 | `cutOff` | The archive ends inside a header or a content | Fetch it whole: the entries read so far are not all of it |
 | `endMissing` | The archive stops after an entry with no end mark, and `next` has given every entry that it holds | A program that takes such an archive matches this case and keeps them. Any other refuses it, since entries may be missing |
@@ -8155,6 +8309,90 @@ end 'ArchiveError'
 | `unsupported(feature)` | The archive, or what was to be written to it, needs `feature`, which is not provided | Make the archive without it |
 | `unsafePath(name)` | An entry's name, or a hard link's target, is no `ArchivePath`, or a symbolic link's target is empty or holds a zero byte. `name` is what the archive holds, or what was to be written to it | Refuse the archive: a reader goes on past the entry only so that a program can tell what else it holds. `name` is for a message alone: never join it to a path |
 | `sizeDiffers(path)` | The content written for the entry `path` is not of the size that the entry states | Abandon the archive, which is unusable, and give each entry the size of its content |
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | Renders any case as one line. |
+
+### ExistingFiles
+
+What an extraction does with what is already at the name of an archive's file or link.
+
+```maxon
+enum ExistingFiles
+	refuse
+	replace
+	keep
+end 'ExistingFiles'
+```
+
+| `ExistingFiles` case | What is at the name of a file or a link of the archive |
+|----------------------|------------------------------------------|
+| `refuse` | It stops the extraction, `ExtractError.inTheWay`, before anything has changed |
+| `replace` | The archive's takes the place of a file or a link, as a new file: the old one's mode, owner, group and access list are not carried over, and another name of it keeps the old content. A device, a FIFO or a socket stops the extraction, `ExtractError.inTheWay`. A program that runs from the old file runs on. Windows lets no such file be removed, so there it stops the extraction, `ExtractError.uncreated` with `busy`, before anything has changed |
+| `keep` | It stays, a device, a FIFO or a socket too, and the archive's is left out |
+
+A link, and on Windows a junction, is replaced or kept itself, and what it leads to is never touched. Three
+things hold for every case:
+
+- A directory at the name of a file is `inTheWay`, an empty one too.
+- What is no directory at the name of a directory is `inTheWay`. That includes a link or a Windows junction to a
+  directory, wherever it leads.
+- A directory of the archive goes into one that is there, whose other files stay.
+
+### ArchiveLimits
+
+The most that an extraction unpacks, since a small archive can hold a content of any size. What is counted is
+what has been unpacked, never what the archive claims, and the extraction stops before the first byte past the
+limit is written.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `ArchiveLimits.create(bytes FileSize, entries Count)` | `ArchiveLimits` | The limits of `bytes` bytes and `entries` entries. Both are allowed, and one more is not. `entries` may be left out, as 100000. |
+| `bytes` | field, `FileSize` | The most bytes: the contents of the files, the copy that is made for a hard link, and of each entry the whole name, as its `ArchivePath` spells it, and the target of its link, as often as entries repeat them. |
+| `entries` | field, `Count` | The most entries, one that only names a directory again among them. A directory that is made for an entry below it, and that no entry before it named, counts as one. |
+
+### ExtractError
+
+Why an archive could not be extracted. The directory is as it was, but for `unrestored` and `leftover`, and for
+what other programs put in it meanwhile, which stays, a file of the archive that one wrote in among it. A
+`FilePath` here is a place on the disk, and an `ArchivePath` a name of the archive.
+
+```maxon
+union ExtractError implements Error
+	archive(error ArchiveError)
+	inTheWay(path FilePath, kind FileKind)
+	nameRefused(path ArchivePath)
+	duplicate(path ArchivePath)
+	behindLink(path ArchivePath, link ArchivePath)
+	linkLeaves(path ArchivePath, target String)
+	targetMissing(path ArchivePath, target ArchivePath)
+	uncreated(path FilePath, failure FileFailure)
+	unfitFileSystem(path FilePath)
+	tooLarge
+	tooManyEntries
+	unrestored(stage FilePath, reason String)
+	leftover(stage FilePath)
+	uncleared(stage FilePath, reason String)
+end 'ExtractError'
+```
+
+| `ExtractError` case | When | What a program does |
+|---------------------|------|---------------------|
+| `archive(error)` | The archive could not be opened or read, or has a fault, or holds a device or a FIFO, which is `ArchiveError.unsupported` | As [`ArchiveError`](#archiveerror) says |
+| `inTheWay(path, kind)` | Something of the kind `kind` is at `path`, where the archive has a directory, or a file that does not replace it | Move it away, or extract somewhere else. At the name of a file, [`ExistingFiles.replace`](#existingfiles) takes the place of a file or a link, and `keep` leaves all but a directory |
+| `nameRefused(path)` | The host has no file of the name `path`: Windows would read it as something else, or it is too long | Extract on another host, or rename the entry in the archive |
+| `duplicate(path)` | The archive has more than one entry for the name `path`, or for names that the file system takes for one, as `A` and `a` on Windows and macOS, and in a directory of Linux that folds the case of its names. Only a directory may be named more than once, by the same name | Make the archive with one entry for each name |
+| `behindLink(path, link)` | The entry `path` is at the name of the archive's symbolic link `link`, or below it, so that it would be written through the link | Refuse the archive: no sound one has such an entry |
+| `linkLeaves(path, target)` | The target of the symbolic link `path` may lead out of the directory: it is absolute, begins with a drive, has a `..` behind a name or more of them than the link is deep, or is empty. On Windows it is also one with a `\` or with a name that Windows would read as something else | Refuse the archive, or make it with a link that stays inside |
+| `targetMissing(path, target)` | The hard link `path` names `target`, which is no file and no symbolic link that the archive has before it. A file of that name in the directory is not taken for it | Make the archive with the file in it, before its hard link |
+| `uncreated(path, failure)` | The system refused to make, to look at or to move what is at `path`. `failed` is a full disk among others, a system that lets the process make no symbolic link, and a directory that is on another file system than the one it lies in. `accessDenied` of a directory `.maxon-extract-...`, which is left as it is, says that another user may write in it: one put a directory of their own in the place of the private one that an extraction makes, or the file system lets all users write in every directory | As `failure` says: `busy` is a file that another program holds and, under `replace` on Windows, one that a program or a library is loaded from: end that program. A directory on another file system can be extracted into itself. Extract where no other user may write |
+| `unfitFileSystem(path)` | The file system of `path`, the directory that was to be extracted into, cannot move a file without replacing another, as NFS cannot by its documentation. An extraction moves every file into place so, which is why what another program puts at a name meanwhile is never written over. It is found before the archive is read | Extract into a directory of another file system, and copy from there |
+| `tooLarge` | The archive unpacks to more bytes than `ArchiveLimits.bytes` | Refuse it, or allow more |
+| `tooManyEntries` | The archive has more entries than `ArchiveLimits.entries` | Refuse it, or allow more |
+| `unrestored(stage, reason)` | Moving the files into place failed, and not all that had been moved could be put back. `reason` says for a message why it failed, and names what is not as it was and where in the directory `stage` it is: an old file whose name another program has taken meanwhile, which is never written over; a file that another program put in a directory of the archive, or at the name of one of its files, and whose place is gone; and an entry of the archive that could not be taken away, of which `stage` has nothing. On a file system that gives a moved file another identity, as FAT may on Windows, nothing is taken away, since nobody can tell there whose file is at a name | Move what is wanted out of `stage` before deleting it. No later extraction uses or removes it |
+| `leftover(stage)` | Everything is extracted, but the directory `stage`, with the files that were replaced, could not be removed. On Windows a program that runs from a replaced file is a cause: one that started while the extraction ran, or one whose file is read-only | Delete `stage` once the program has ended |
+| `uncleared(stage, reason)` | The extraction failed, and the directory is as it was but for the directory `stage`, which holds what was unpacked, and nothing else, and could not be removed. `reason` says for a message why the extraction failed, and which call of the removal the system refused and why | As for the failure that `reason` tells, and delete `stage` |
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -8208,10 +8446,17 @@ What fails:
 - `unsupported`: a sparse file (the reason says `sparse file` and names it), a volume of a split archive, an
   incremental listing, an extension of Solaris's tar, GNU tar's old form of long names, an extended header
   over 1 MiB, or a name or link target that is not UTF-8.
+- `unsupported` too for a name or a link's target of more than 65,535 bytes, as the archive states it, a
+  directory's `/` at its end included.
 - An error of the source is `unread` and loses nothing: after a `timedOut`, a later call goes on from where it
   was.
 - Behind the end mark the source is read to its end, and what it gives is dropped, before `next` gives `none`,
   so that a fault that the source finds there, a wrong checksum of a gzip file among them, is thrown first.
+- One call of `next` reads at most 16 MiB, 16,777,216 bytes, of the archive beyond the content of the entry
+  before, which it passes over: headers, `./` entries, volume labels, extended headers and what is behind the
+  end mark among them. Past that the archive is `malformed`. So `next` ends over a source that never does,
+  unless that source is inside the content of an entry whose stated size it has not reached. A call that
+  follows one that threw `unread` counts on from it.
 
 The reader holds what one call asks of the content, the chunk of the source it is in, and of the headers only
 what has arrived. A reader over a linear source, as a [`FileSource`](#filesource), is linear too: it is ended
@@ -8293,9 +8538,10 @@ into a file.
   that falls short of it is `sizeDiffers` from the next `begin`, or from `finish`.
 - After `sizeDiffers`, or a write that the sink refuses, `unwritten`, the archive is unusable: the sink is
   written to no more, and every later call throws that first failure.
-- `begin` refuses, writing nothing and leaving the writer as it was: a `special` entry, a name or link target
-  that is not UTF-8, and a file or a name too large for the format (`unsupported`); and a symbolic link's
-  target that is empty or holds a zero byte (`unsafePath`). Content before the first entry is `unsupported`.
+- `begin` refuses, writing nothing and leaving the writer as it was: a `special` entry, a file too large for
+  the format, and a name or link target that is not UTF-8 or has more than 65,535 bytes, a directory's `/` at
+  its end included (`unsupported`); and a symbolic link's target that is empty or holds a zero byte
+  (`unsafePath`). Content before the first entry is `unsupported`.
 
 ```maxon
 typealias Compressor = GzipWriter with BytesSink

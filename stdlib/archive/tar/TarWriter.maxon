@@ -20,16 +20,17 @@ public type TarWriter uses Sink where Sink implements stream.ByteSink
 	var encoder as tarformat.TarEncoder
 	// The entry last begun, whose content the encoder counts.
 	var path as WrittenPath
-	var failure as KeptFailure
+	var failure as archiveentry.KeptFailure
 
 	/// A writer to `sink`.
 	public static function over(consumes sink Sink) returns Self
-		return Self{sink: sink, encoder: tarformat.TarEncoder.create(), path: WrittenPath.none, failure: KeptFailure.none()}
+		return Self{sink: sink, encoder: tarformat.TarEncoder.create(), path: WrittenPath.none, failure: archiveentry.KeptFailure.none()}
 	end 'over'
 
 	/// Write what stands before the content of `entry`. Throws `sizeDiffers` where the entry before has less content than
-	/// its size; `unsupported` for a `special` entry, a name or target that is not UTF-8, a file or a name too large for
-	/// the format; and `unsafePath` for a symbolic link's target that is empty or holds a zero byte.
+	/// its size; `unsupported` for a `special` entry, a file too large for the format, a name or target that is not UTF-8
+	/// or has more than 65,535 bytes, a directory's name counted with the `/` that the archive states; and `unsafePath` for
+	/// a symbolic link's target that is empty or holds a zero byte.
 	public function begin(mutates self, entry archiveentry.ArchiveEntry) throws archiveentry.ArchiveError
 		try self.failure.requireSound()
 		try self.requireContent()
@@ -106,6 +107,8 @@ function tarEntryOf(entry archiveentry.ArchiveEntry) returns tarformat.TarEntry 
 		hardLink(target) then kind = tarformat.TarKind.hardLink(try textBytes(target.text, kind: EntryText.hardTarget))
 		special then throw archiveentry.ArchiveError.unsupported("writing a device or a FIFO")
 	end 'kind'
+	// With a directory's `/`, the name may be past the limit that its text is within.
+	try EntryText.name.requireWithinLimit(name.count())
 	let time = tarformat.TarTime.create(entry.modifiedTime.seconds as tarformat.TarNumber, nanoseconds: entry.modifiedTime.nanos as tarformat.TarNanoseconds)
 	return tarformat.TarEntry.create(name, kind: kind, mode: entry.writtenPermissions() as tarformat.TarMode, modified: time)
 end 'tarEntryOf'
@@ -116,6 +119,7 @@ function symbolicTargetBytes(target String) returns ByteArray throws archiveentr
 end 'symbolicTargetBytes'
 
 function textBytes(text String, kind EntryText) returns ByteArray throws archiveentry.ArchiveError
+	try kind.requireWithinLimit(text.byteLength())
 	let bytes = text.toByteArray()
 	if not json.utf8IsWellFormed(bytes) then throw kind.notUtf8()
 	return bytes

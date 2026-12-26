@@ -89,13 +89,33 @@ function refusals()
 	let unnamed = try ArchivePath.from(String.from(b"a\xff")) otherwise panic("bytes that are no text are a name")
 	begin(writer, entry: fileOf(unnamed, size: 0))
 	begin(writer, entry: fileOf(ArchivePath from "huge", size: 9_223_372_036_854_775_808))
-	var longName = ByteArray.create(0)
-	longName.growFilled(1_048_576, value: 0x6E)
-	let long = try ArchivePath.from(String.from(longName)) otherwise panic("a long name is a name")
-	begin(writer, entry: fileOf(long, size: 0))
+	begin(writer, entry: fileOf(nameOf(1_048_576), size: 0))
 	begin(writer, entry: symlinkTo("t"))
 	ended(writer)
 end 'refusals'
+
+function textOf(length Count) returns String
+	var bytes = ByteArray.create(0)
+	bytes.growFilled(length, value: 'n')
+	return String.from(bytes)
+end 'textOf'
+
+function nameOf(length Count) returns ArchivePath
+	return try ArchivePath.from(textOf(length)) otherwise panic("a long name is a name")
+end 'nameOf'
+
+/// Both sides of the longest name and link target that tar is written with. A directory's name is stated with its `/`.
+function longest()
+	print("-- the longest names and targets\n")
+	var writer = TarOfCounted.over(FailingSink.failingAt(neverFails))
+	for length in [65535, 65536] 'lengths'
+		begin(writer, entry: fileOf(nameOf(length), size: 0))
+		begin(writer, entry: ArchiveEntry.create(nameOf(length - 1), kind: ArchiveEntryKind.directory))
+		begin(writer, entry: symlinkTo(textOf(length)))
+		begin(writer, entry: ArchiveEntry.create(ArchivePath from "h", kind: ArchiveEntryKind.hardLink(nameOf(length))))
+	end 'lengths'
+	writer.abandon()
+end 'longest'
 
 function main() returns ExitCode
 	short()
@@ -103,6 +123,7 @@ function main() returns ExitCode
 	long()
 	contentOfADirectory()
 	refusals()
+	longest()
 	return 0
 end 'main'
 
@@ -136,7 +157,17 @@ end 'main'
 //> begin: not supported: a symbolic link's target that is not UTF-8
 //> begin: not supported: an entry's name that is not UTF-8
 //> begin: not supported: a file of 9223372036854775808 bytes
-//> begin: not supported: its extended header would be longer than 1048576 bytes
+//> begin: not supported: an entry's name of more than 65535 bytes
 //> begin: 1 bytes of name
 //> finished after 2 writes
 //> abandoned after 2 writes
+//> -- the longest names and targets
+//> begin: 65535 bytes of name
+//> begin: 65534 bytes of name
+//> begin: 1 bytes of name
+//> begin: 1 bytes of name
+//> begin: not supported: an entry's name of more than 65535 bytes
+//> begin: not supported: an entry's name of more than 65535 bytes
+//> begin: not supported: a symbolic link's target of more than 65535 bytes
+//> begin: not supported: a hard link's target of more than 65535 bytes
+//> abandoned after 4 writes

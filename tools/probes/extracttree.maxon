@@ -1,0 +1,217 @@
+// The trees of the extraction part of `archives` on the disk: what stands there before an extraction, what is there
+// after it, and what the system holds them in.
+
+// What stands in the directory before an extraction.
+union TreeItemKind
+	file(executable bool)
+	directory
+	link(target String)
+	fifo
+end 'TreeItemKind'
+
+type TreeItem
+	// Below the directory that is extracted into, the names joined by `/`.
+	var path as String
+	var kind as TreeItemKind
+
+	static function make(consumes path String, consumes kind TreeItemKind) returns Self
+		return Self{path: path, kind: kind}
+	end 'make'
+end 'TreeItem'
+
+typealias TreeItems = Array with TreeItem
+
+// What stands at the directory that an extraction is given.
+enum IntoShape
+	present
+	// Neither it nor, where `deeper`, the directory above it is there.
+	missing
+	deeper
+	// A link to a directory.
+	linked
+	file
+
+	// The path that the extraction is given, below the top of the tree.
+	function given() returns String
+		return match self 'shape'
+			deeper gives "new/into"
+			present or
+			missing or
+			linked or
+			file gives "into"
+		end 'shape'
+	end 'given'
+
+	// Where that directory lies, every link to it followed.
+	function holding() returns String
+		return match self 'shape'
+			linked gives "real"
+			present or
+			missing or
+			deeper or
+			file gives self.given()
+		end 'shape'
+	end 'holding'
+end 'IntoShape'
+
+// temporaryPlace is a new directory for one tree.
+function temporaryPlace() returns FilePath throws Failure
+	return try Directory.createTemporary("maxon-probes-extract-*") otherwise throw fail("cannot create a directory below the system's temporary directory")
+end 'temporaryPlace'
+
+// makeStart makes below `top` a marker file, a directory outside with a marker of its own, and the directory that is
+// extracted into, with `items` in it.
+function makeStart(top FilePath, shape IntoShape, items TreeItems, host HostFiles) throws Failure
+	try writeText(top.join("marker"), text: "beside the directory")
+	try makeDirectories(top.join("outside"))
+	try writeText(top.join("outside/kept"), text: "behind a link")
+	let holding = top.join(shape.holding())
+	match shape 'shape'
+		missing or
+		deeper then return
+		file then try writeText(holding, text: "no directory")
+		present or
+		linked then try makeDirectories(holding)
+	end 'shape'
+	if shape == IntoShape.file then return
+	if shape == IntoShape.linked then try makeLink(top.join(shape.given()), target: shape.holding())
+	for item in items 'items'
+		try makeItem(holding, item: item, host: host)
+	end 'items'
+end 'makeStart'
+
+function makeLink(path FilePath, target String) throws Failure
+	try File.createLink(path, target: target) otherwise throw fail("cannot link {path.path} to {target}")
+end 'makeLink'
+
+// Whether a directory is at `path`, which is made where nothing is.
+function madeDirectoryAt(path FilePath) returns bool throws Failure
+	let mode = try File.linkMode(path) otherwise 'nothing'
+		try makeDirectories(path)
+		return true
+	end 'nothing'
+	return mode.kind == FileKind.directory
+end 'madeDirectoryAt'
+
+function isTaken(path FilePath) returns bool
+	_ = try File.linkMode(path) otherwise return false
+	return true
+end 'isTaken'
+
+// makeItem makes one item of a drawn tree, with the directories above it, unless an item before it is in the way.
+function makeItem(into FilePath, item TreeItem, host HostFiles) throws Failure
+	var names = item.path.split("/")
+	let name = try names.pop() otherwise panic("makeItem: a path with no name")
+	var at = into.clone()
+	for above in names 'above'
+		at = at.join(above)
+		let isDirectory = try madeDirectoryAt(at)
+		if not isDirectory then return
+	end 'above'
+	let path = at.join(name)
+	if isTaken(path) then return
+	match item.kind 'kind'
+		directory then try makeDirectories(path)
+		file(executable) then try writeItem(path, text: "old {item.path}", executable: executable)
+		link(target) then try makeItemLink(path, target: target, host: host)
+		fifo then try makeItemFifo(path)
+	end 'kind'
+end 'makeItem'
+
+let fifoDeadlineMs = 30000 as WaitDeadlineMs
+
+// makeItemFifo makes a named pipe where the system has them as entries of a directory, which Windows does not.
+function makeItemFifo(path FilePath) throws Failure
+	#if not os(Windows)
+		let launch = Launch.make(Executable.name("mkfifo"), arguments: [path.path.clone()], deadline: fifoDeadlineMs)
+		let isMade = match try launch.run() 'ending'
+			finished(output) gives output.succeeded()
+			unfinished gives false
+		end 'ending'
+		if not isMade then throw fail("cannot make the named pipe {path.path}")
+	#endif
+end 'makeItemFifo'
+
+function writeItem(path FilePath, text String, executable bool) throws Failure
+	let mode = FilePermission.executable if executable else FilePermission.normal
+	try File.writeText(path, content: text, mode: mode) otherwise throw fail("cannot write {path.path}")
+end 'writeItem'
+
+function makeItemLink(path FilePath, target String, host HostFiles) throws Failure
+	if host.makesLinks then try makeLink(path, target: target)
+end 'makeItemLink'
+
+// What a picture shows of the permission bits of a mode.
+function bitsOf(mode FileMode) returns String
+	return match mode.permissions 'permissions'
+		bits(value) gives "{value:o}"
+		notReported gives "-"
+	end 'permissions'
+end 'bitsOf'
+
+function modeOf(path FilePath) returns FileMode throws Failure
+	return try File.linkMode(path) otherwise throw fail("cannot read the mode of {path.path}")
+end 'modeOf'
+
+// pictureOf is every file below `top`, no link followed.
+function pictureOf(top FilePath, foldsCase bool) returns FileTree throws Failure
+	var tree = FileTree.empty(foldsCase)
+	try pictureBelow(tree, directory: top, above: "")
+	return tree
+end 'pictureOf'
+
+function pictureBelow(mutates tree FileTree, directory FilePath, above String) throws Failure
+	let entries = try Directory.list(directory) otherwise throw fail("cannot list {directory.path}")
+	for path in entries 'entries'
+		let below = joinedName(above, name: path.filename())
+		let mode = try modeOf(path)
+		match mode.kind 'kind'
+			symbolicLink then tree.put(below, node: TreeNode.link(try linkTextAt(path), isMade: false))
+			directory then try pictureDirectory(tree, path: path, below: below, mode: mode)
+			regular then try pictureFile(tree, path: path, below: below, mode: mode)
+			namedPipe then tree.put(below, node: TreeNode.fifo)
+			socket or
+			device or
+			characterDevice or
+			irregular then throw fail("{path.path} is a {mode.kind.name}, which nothing here makes")
+		end 'kind'
+	end 'entries'
+end 'pictureBelow'
+
+function pictureDirectory(mutates tree FileTree, path FilePath, below String, mode FileMode) throws Failure
+	tree.put(below, node: TreeNode.directory(bitsOf(mode)))
+	try pictureBelow(tree, directory: path, above: below)
+end 'pictureDirectory'
+
+function pictureFile(mutates tree FileTree, path FilePath, below String, mode FileMode) throws Failure
+	let content = try File.readBinary(path) otherwise throw fail("cannot read {path.path}")
+	tree.put(below, node: TreeNode.file(bitsOf(mode), content: contentText(content)))
+end 'pictureFile'
+
+// The text of a link with `/` between its names, as an archive states it.
+function linkTextAt(path FilePath) returns String throws Failure
+	let text = try File.readLink(path) otherwise throw fail("cannot read the link {path.path}")
+	#if os(Windows)
+		return text.replace("\\", with: "/")
+	#else
+		return text
+	#endif
+end 'linkTextAt'
+
+// measuredHost asks the system that holds the temporary directory what the model has to know of it.
+function measuredHost() returns HostFiles throws Failure
+	let top = try temporaryPlace()
+	let plain = top.join("plain")
+	let executable = top.join("executable")
+	let directory = top.join("directory")
+	try writeText(plain, text: "")
+	try writeItem(executable, text: "", executable: true)
+	try makeDirectories(directory)
+	var makesLinks = true
+	try File.createLink(top.join("link"), target: "plain") otherwise 'refused'
+		makesLinks = false
+	end 'refused'
+	let host = HostFiles.make(File.exists(top.join("PLAIN")), makesLinks: makesLinks, plainBits: bitsOf(try modeOf(plain)), executableBits: bitsOf(try modeOf(executable)), directoryBits: bitsOf(try modeOf(directory)))
+	removeTree(top)
+	return host
+end 'measuredHost'

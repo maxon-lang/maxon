@@ -1,0 +1,95 @@
+// The file that an archive is written to, compressed on the way or not.
+
+typealias GzipToFile = gzip.GzipWriter with file.FileSink
+
+// How the bytes of the tar archive go into the file.
+union ArchiveFileOutput
+	plain(sink file.FileSink)
+	compressed(writer GzipToFile)
+end 'ArchiveFileOutput'
+
+type ArchiveFileSink implements stream.ByteSink
+	var output as ArchiveFileOutput
+	// The file written, for the message of a failure.
+	let path as filepath.FilePath
+	// The file itself, which is removed where the archive is not finished.
+	var made as MadeFile
+
+	// A sink to the file that it makes at `path`, where nothing may be.
+	static function create(path filepath.FilePath, format archiveentry.ArchiveFormat, effort deflate.DeflateEffort) returns Self throws archiveentry.ArchiveError
+		let holding = try directory.__HeldDirectory.open(holderOf(path)) otherwise (e) 'unheld'
+			throw archiveentry.ArchiveError.file(path.clone(), failure: e.failure())
+		end 'unheld'
+		let name = lastNameOf(path)
+		let content = try holding.createFile(name, executable: false) otherwise (e) 'uncreated'
+			try holding.close() otherwise ignore
+			throw archiveentry.ArchiveError.file(path.clone(), failure: e.failure())
+		end 'uncreated'
+		let identity = try content.ownIdentity() otherwise (e) 'untold'
+			// Nothing tells the file from another, so it is not removed.
+			try content.close() otherwise ignore
+			try holding.close() otherwise ignore
+			throw archiveentry.ArchiveError.file(path.clone(), failure: file.fileFailureOf(e))
+		end 'untold'
+		let sink = file.FileSink.over(file.FileWriter.adopting(content))
+		let output = match format 'format'
+			tar gives ArchiveFileOutput.plain(sink)
+			tarGzip gives ArchiveFileOutput.compressed(GzipToFile.over(sink, effort: effort))
+		end 'format'
+		return Self{output: output, path: path.clone(), made: MadeFile.make(holding, name: name, identity: identity)}
+	end 'create'
+
+	// Of the file that is written.
+	function identity() returns file.__FileIdentity
+		return self.made.identity.clone()
+	end 'identity'
+
+	function writeBytes(mutates self, content ArrayView with Byte) throws stream.StreamError
+		match self.output 'output'
+			plain(mutates sink) then try sink.writeBytes(content)
+			compressed(mutates writer) then try writer.writeBytes(content)
+		end 'output'
+	end 'writeBytes'
+
+	// Write what the compressor holds back, and close the file. It is closed where this throws too, and removed.
+	function close(destructs self) throws archiveentry.ArchiveError
+		var file = self.made
+		var held = self.output
+		try closeOutput(held, path: self.path) otherwise (e) 'unclosed'
+			file.remove()
+			throw e
+		end 'unclosed'
+		file.keep()
+	end 'close'
+
+	function abandon(destructs self)
+		var held = self.output
+		match consumes held 'output'
+			plain(sink) then sink.abandon()
+			compressed(writer) then writer.abandon()
+		end 'output'
+		var file = self.made
+		file.remove()
+	end 'abandon'
+end 'ArchiveFileSink'
+
+function closeOutput(consumes output ArchiveFileOutput, path filepath.FilePath) throws archiveentry.ArchiveError
+	var held = output
+	match consumes held 'output'
+		plain(sink) then try closeSink(sink, path: path)
+		compressed(writer) then try closeCompressed(writer, path: path)
+	end 'output'
+end 'closeOutput'
+
+function closeSink(consumes sink file.FileSink, path filepath.FilePath) throws archiveentry.ArchiveError
+	try sink.finish().close() otherwise (e) 'unclosed'
+		throw archiveentry.ArchiveError.unwritten(stream.StreamError.failed("closing {path.path:q} failed: {e.name}"))
+	end 'unclosed'
+end 'closeSink'
+
+function closeCompressed(consumes writer GzipToFile, path filepath.FilePath) throws archiveentry.ArchiveError
+	let sink = try writer.finish() otherwise (e) 'unended'
+		throw archiveentry.ArchiveError.unwritten(e)
+	end 'unended'
+	try closeSink(sink, path: path)
+end 'closeCompressed'

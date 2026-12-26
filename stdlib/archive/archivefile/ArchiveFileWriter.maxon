@@ -1,0 +1,295 @@
+/// A writer of a new archive file.
+/// @category Archive
+
+typealias TarToFile = tar.TarWriter with ArchiveFileSink
+
+// What one read of a file that is added to an archive asks for.
+let AddedChunkBytes = 65536 as stream.ReadCapacity
+
+/// Writes a new archive file, a tar archive or a `.tar.gz` file, entry by entry from files, from bytes and from a tree of a
+/// directory. `Archive.create` makes one. The same entries with the same content give the same bytes on every host: every
+/// entry has the writer's time, the owner is 0 with no names, and the permission bits are 0755 for a directory and for
+/// what may be executed and 0644 for every other entry.
+///
+/// The writer keeps its first failure, which `finish` throws. No entry is added after it, so the calls that add entries
+/// throw nothing. A name or a link's text that is not UTF-8 or has more than 65,535 bytes, a directory's name counted with
+/// the `/` that the archive states, is `unsupported`. The writer is linear: `finish` ends the archive, and `abandon` deletes the file.
+public type ArchiveFileWriter
+	var writer as TarToFile
+	// Of the file that is written, by which it is known under any name.
+	let ownFile as file.__FileIdentity
+	// The time of every entry.
+	let modifiedTime as Timestamp
+	var failure as archiveentry.KeptFailure
+
+	/// A writer of the file that it makes at `path`, where nothing may be: a file, a directory or a link there stays as it
+	/// is, and is `ArchiveError.file` with `alreadyExists`. A file that cannot be made is `file` too, as is, on Windows, a
+	/// last name that `ArchivePath.under` would refuse. `effort` is what gzip spends, and nothing for a tar archive.
+	export static function create(path filepath.FilePath, format archiveentry.ArchiveFormat, effort deflate.DeflateEffort, consumes modifiedTime Timestamp) returns ArchiveFileWriter throws archiveentry.ArchiveError
+		var sink = try ArchiveFileSink.create(path, format: format, effort: effort)
+		let ownFile = sink.identity()
+		return ArchiveFileWriter{writer: TarToFile.over(sink), ownFile: ownFile, modifiedTime: modifiedTime, failure: archiveentry.KeptFailure.none()}
+	end 'create'
+
+	/// Add the file at `source`, or the one that a link there names, as the entry `at`. Its size is taken first, and a
+	/// file that grows or shrinks while it is read is `sizeDiffers`. The content is read in pieces. What is no regular
+	/// file is `unsupported`, and a file that cannot be read is `ArchiveError.file`, as is one that another program makes
+	/// something else of while it is added. A FIFO is never waited for.
+	public function addFile(mutates self, source filepath.FilePath, at archiveentry.ArchivePath, permission FilePermission = FilePermission.normal)
+		var steps = NativeReadingSteps.make()
+		self.addFileWith(steps, source: source, at: at, permission: permission)
+	end 'addFile'
+
+	function addFileWith(mutates self, mutates steps S, source filepath.FilePath, at archiveentry.ArchivePath, permission FilePermission = FilePermission.normal) uses S where S implements ReadingSteps
+		try self.failure.requireSound() otherwise return
+		try self.writeNamedFile(steps, source: source, at: at, permission: permission) otherwise (e) 'failed'
+			_ = self.failure.keep(e)
+		end 'failed'
+	end 'addFileWith'
+
+	/// Add a file that holds `content` as the entry `at`.
+	public function addBytes(mutates self, content ArrayView with Byte, at archiveentry.ArchivePath, permission FilePermission = FilePermission.normal)
+		try self.failure.requireSound() otherwise return
+		try self.writeBytesEntry(content, at: at, permission: permission) otherwise (e) 'failed'
+			_ = self.failure.keep(e)
+		end 'failed'
+	end 'addBytes'
+
+	/// Add the directory `path`.
+	public function addDirectory(mutates self, path archiveentry.ArchivePath)
+		try self.failure.requireSound() otherwise return
+		try self.writeEntry(path, kind: archiveentry.ArchiveEntryKind.directory) otherwise (e) 'failed'
+			_ = self.failure.keep(e)
+		end 'failed'
+	end 'addDirectory'
+
+	/// Add the symbolic link `path` whose text is `target`, as it is given. An empty target, or one with a zero byte, is
+	/// `unsafePath`.
+	public function addLink(mutates self, path archiveentry.ArchivePath, target String)
+		try self.failure.requireSound() otherwise return
+		try self.writeEntry(path, kind: archiveentry.ArchiveEntryKind.symbolicLink(target.clone())) otherwise (e) 'failed'
+			_ = self.failure.keep(e)
+		end 'failed'
+	end 'addLink'
+
+	/// Add `directory`, or the directory that a link there names, as the entry `at`, and everything below it under that
+	/// name, in the order of the bytes of the entries' names. Each directory below it is opened from the one that holds it,
+	/// and each file and link is read there, so nothing that another program puts at a name leads out of the tree: an entry
+	/// that has gone since its directory was listed, or is of another kind by then, is `ArchiveError.file`, as is one that
+	/// cannot be read, and a FIFO is never waited for. A link below `directory` is added as a link, with `/` for each
+	/// separator of the host in its text, and is not followed. A file is executable in the archive where the host says that
+	/// someone may execute it, which Windows says of none. A file that has several names is added under each of them, with
+	/// its content. A device, a FIFO, a socket or another special file, a junction on Windows among them, is
+	/// `unsupported`, and on Windows an entry whose name `ArchivePath.under` would refuse is `file`. The archive's own file
+	/// is left out wherever it lies below `directory`, under whatever name.
+	public function addTree(mutates self, directory filepath.FilePath, at archiveentry.ArchivePath)
+		var steps = NativeReadingSteps.make()
+		self.addTreeWith(steps, directory: directory, at: at)
+	end 'addTree'
+
+	function addTreeWith(mutates self, mutates steps S, directory filepath.FilePath, at archiveentry.ArchivePath) uses S where S implements ReadingSteps
+		try self.failure.requireSound() otherwise return
+		try self.writeTree(steps, directory: directory, at: at) otherwise (e) 'failed'
+			_ = self.failure.keep(e)
+		end 'failed'
+	end 'addTreeWith'
+
+	/// Add what is in `directory`, or in the directory that a link there names: each entry at its own name at the top of the
+	/// archive, with what is below it under that name, and no entry for `directory` itself. An empty directory adds nothing.
+	/// In all else it is as `addTree`.
+	public function addContents(mutates self, directory filepath.FilePath)
+		try self.failure.requireSound() otherwise return
+		var steps = NativeReadingSteps.make()
+		try self.writeContents(steps, directory: directory, under: "") otherwise (e) 'failed'
+			_ = self.failure.keep(e)
+		end 'failed'
+	end 'addContents'
+
+	/// End the archive and close its file. Where an entry could not be added, or where the end cannot be written, the file
+	/// is deleted, as by `abandon`, and the first failure thrown.
+	public function finish(destructs self) throws archiveentry.ArchiveError
+		try self.failure.requireSound() otherwise (first) 'failed'
+			self.abandon()
+			throw first
+		end 'failed'
+		// A sink that fails to take the end or to close removes its file.
+		let sink = try self.writer.finish()
+		try sink.close()
+	end 'finish'
+
+	/// Delete the file that the writer made, where its name, in the directory that held it as it was made, still is that
+	/// file. What another program has put there since stays, and so does the file under a name that it has been given.
+	public function abandon(destructs self)
+		self.writer.abandon()
+	end 'abandon'
+
+	// The entry `path` of `kind`, whose content, where it is a file, follows.
+	function writeEntry(mutates self, path archiveentry.ArchivePath, consumes kind archiveentry.ArchiveEntryKind, consumes permissions file.FilePermissions = file.FilePermissions.notReported) throws archiveentry.ArchiveError
+		try self.writer.begin(archiveentry.ArchiveEntry.create(path.clone(), kind: kind, permissions: permissions, modifiedTime: self.modifiedTime.clone()))
+	end 'writeEntry'
+
+	function writeBytesEntry(mutates self, content ArrayView with Byte, at archiveentry.ArchivePath, permission FilePermission) throws archiveentry.ArchiveError
+		try self.writeEntry(at, kind: archiveentry.ArchiveEntryKind.file(content.count() as FileSize), permissions: permissionsOf(permission))
+		try self.writer.writeContent(content)
+	end 'writeBytesEntry'
+
+	function writeNamedFile(mutates self, mutates steps S, source filepath.FilePath, at archiveentry.ArchivePath, permission FilePermission) uses S throws archiveentry.ArchiveError where S implements ReadingSteps
+		let mode = try File.mode(source) otherwise (e) 'unseen'
+			throw archiveentry.ArchiveError.file(source.clone(), failure: e.failure())
+		end 'unseen'
+		if mode.kind != file.FileKind.regular then throw archiveentry.ArchiveError.unsupported("adding {source.path:q}, which is no regular file")
+		// The program chose the path, so a link there is followed. What it names is opened as a file of a tree is, which waits
+		// for no FIFO that has been put there since the look.
+		let named = try physicalPathOf(source)
+		let holder = try named.parent() otherwise panic("ArchiveFileWriter.writeNamedFile: a resolved file lies in a directory")
+		let holding = try heldDirectory(holder, source: source)
+		steps.before(ReadingStep.openFile, name: source.filename())
+		let opened = try holding.openFile(named.filename()) otherwise (e) 'unopened'
+			try holding.close() otherwise ignore
+			throw archiveentry.ArchiveError.file(source.clone(), failure: e.failure())
+		end 'unopened'
+		try holding.close() otherwise ignore
+		try self.writeFile(steps, opened: opened, source: source, at: at, permissions: permissionsOf(permission))
+	end 'writeNamedFile'
+
+	// The entry `at` with the content of the open file, which is at `source`.
+	function writeFile(mutates self, mutates steps S, consumes opened file.__ManagedFile, source filepath.FilePath, at archiveentry.ArchivePath, consumes permissions file.FilePermissions) uses S throws archiveentry.ArchiveError where S implements ReadingSteps
+		var content = file.FileSource.adopting(opened)
+		try self.writeContentOf(steps, content: content, source: source, at: at, permissions: permissions) otherwise (e) 'failed'
+			try content.close() otherwise ignore
+			throw e
+		end 'failed'
+		try content.close() otherwise ignore
+	end 'writeFile'
+
+	function writeContentOf(mutates self, mutates steps S, mutates content file.FileSource, source filepath.FilePath, at archiveentry.ArchivePath, consumes permissions file.FilePermissions) uses S throws archiveentry.ArchiveError where S implements ReadingSteps
+		let size = try content.file.size() otherwise (e) 'unsized'
+			throw archiveentry.ArchiveError.file(source.clone(), failure: file.fileFailureOf(e))
+		end 'unsized'
+		try self.writeEntry(at, kind: archiveentry.ArchiveEntryKind.file(size), permissions: permissions)
+		steps.before(ReadingStep.readContent, name: at.text)
+		var copied = 0 as FileSize
+		while true 'copying'
+			let chunk = try content.readSome(AddedChunkBytes) otherwise 'unread'
+				throw archiveentry.ArchiveError.file(source.clone(), failure: file.FileFailure.failed)
+			end 'unread'
+			if chunk.isEmpty() then break
+			// Content past the size is refused here, so `copied` never passes it.
+			try self.writer.writeContent(chunk)
+			copied = try copied + chunk.count() as FileSize otherwise panic("ArchiveFileWriter.writeContentOf: no more than the size is written")
+		end 'copying'
+		if copied != size then throw archiveentry.ArchiveError.sizeDiffers(at.clone())
+	end 'writeContentOf'
+
+	function writeTree(mutates self, mutates steps S, directory filepath.FilePath, at archiveentry.ArchivePath) uses S throws archiveentry.ArchiveError where S implements ReadingSteps
+		try self.writeEntry(at, kind: archiveentry.ArchiveEntryKind.directory)
+		try self.writeContents(steps, directory: directory, under: "{at.text}{MemberSeparator}")
+	end 'writeTree'
+
+	// Add what `directory` holds, and what is below that, as entries whose names begin with `under`: empty, or the name of
+	// an entry with the separator behind it.
+	function writeContents(mutates self, mutates steps S, directory filepath.FilePath, under String) uses S throws archiveentry.ArchiveError where S implements ReadingSteps
+		// As the file system names it, whole, so that each directory can be listed by a path below it.
+		let root = try physicalPathOf(directory)
+		let held = try heldDirectory(root, source: directory)
+		var cursor = TreeCursor.over(held, root: root)
+		try self.writeItems(steps, cursor: cursor, under: under, below: "") otherwise (e) 'failed'
+			cursor.end()
+			throw e
+		end 'failed'
+		cursor.end()
+	end 'writeContents'
+
+	// Add what the directory where `cursor` stands holds, `below` the tree's directory, as entries under `under`.
+	function writeItems(mutates self, mutates steps S, mutates cursor TreeCursor, under String, below String) uses S throws archiveentry.ArchiveError where S implements ReadingSteps
+		for item in try cursor.items(steps, below: below) 'items'
+			let path = item.name.clone() if below.isEmpty() else "{below}{MemberSeparator}{item.name}"
+			try cursor.stand() otherwise (e) 'unheld'
+				throw archiveentry.ArchiveError.file(cursor.pathOf(below), failure: e.failure())
+			end 'unheld'
+			if item.isContents 'contents'
+				steps.before(ReadingStep.openDirectory, name: path)
+				try cursor.enter(item.name) otherwise (e) 'unentered'
+					throw archiveentry.ArchiveError.file(cursor.pathOf(path), failure: e.failure())
+				end 'unentered'
+				try self.writeItems(steps, cursor: cursor, under: under, below: path)
+				cursor.leave()
+			end 'contents' else 'entry'
+				try self.writeMember(steps, cursor: cursor, item: item, below: path, at: pathUnder(under, below: path))
+			end 'entry'
+		end 'items'
+	end 'writeItems'
+
+	// The entry `at` of the item of the directory where `cursor` stands, which is `below` the tree's directory.
+	function writeMember(mutates self, mutates steps S, cursor TreeCursor, item TreeItem, below String, at archiveentry.ArchivePath) uses S throws archiveentry.ArchiveError where S implements ReadingSteps
+		match item.mode.kind 'kind'
+			regular then try self.writeTreeFile(steps, cursor: cursor, item: item, below: below, at: at)
+			directory then try self.writeEntry(at, kind: archiveentry.ArchiveEntryKind.directory)
+			symbolicLink then try self.writeTreeLink(steps, cursor: cursor, item: item, below: below, at: at)
+			namedPipe or
+			socket or
+			device or
+			characterDevice or
+			irregular then throw archiveentry.ArchiveError.unsupported("adding {cursor.pathOf(below).path:q}, which is a special file")
+		end 'kind'
+	end 'writeMember'
+
+	function writeTreeFile(mutates self, mutates steps S, cursor TreeCursor, item TreeItem, below String, at archiveentry.ArchivePath) uses S throws archiveentry.ArchiveError where S implements ReadingSteps
+		let source = cursor.pathOf(below)
+		steps.before(ReadingStep.openFile, name: below)
+		let opened = try cursor.standing().openFile(item.name) otherwise (e) 'unopened'
+			throw archiveentry.ArchiveError.file(source.clone(), failure: e.failure())
+		end 'unopened'
+		let identity = try opened.ownIdentity() otherwise (e) 'untold'
+			try opened.close() otherwise ignore
+			throw archiveentry.ArchiveError.file(source.clone(), failure: file.fileFailureOf(e))
+		end 'untold'
+		// The archive would be read into itself without an end.
+		if identity.equals(self.ownFile) 'own'
+			try opened.close() otherwise ignore
+			return
+		end 'own'
+		try self.writeFile(steps, opened: opened, source: source, at: at, permissions: item.mode.permissions.clone())
+	end 'writeTreeFile'
+
+	// The entry's text has `/` between its names, as every host writes it in an archive.
+	function writeTreeLink(mutates self, mutates steps S, cursor TreeCursor, item TreeItem, below String, at archiveentry.ArchivePath) uses S throws archiveentry.ArchiveError where S implements ReadingSteps
+		steps.before(ReadingStep.readLink, name: below)
+		let target = try cursor.standing().readLink(item.name) otherwise (e) 'unread'
+			throw archiveentry.ArchiveError.file(cursor.pathOf(below), failure: e.failure())
+		end 'unread'
+		try self.writeEntry(at, kind: archiveentry.ArchiveEntryKind.symbolicLink(filepath.FilePath.toSlash(target)))
+	end 'writeTreeLink'
+end 'ArchiveFileWriter'
+
+// The permissions of an entry of a file that its caller names executable or not.
+function permissionsOf(permission FilePermission) returns file.FilePermissions
+	return match permission 'permission'
+		normal gives file.FilePermissions.notReported
+		executable gives file.FilePermissions.bits(archiveentry.RunnablePermissionBits)
+	end 'permission'
+end 'permissionsOf'
+
+// The path of what `path` names, every link followed.
+function physicalPathOf(path filepath.FilePath) returns filepath.FilePath throws archiveentry.ArchiveError
+	return try path.resolvedPhysically() otherwise (e) 'unresolved'
+		throw archiveentry.ArchiveError.file(path.clone(), failure: resolveFailureOf(e))
+	end 'unresolved'
+end 'physicalPathOf'
+
+// The directory at `path`, held for the reading of `source`, which a fault names.
+function heldDirectory(path filepath.FilePath, source filepath.FilePath) returns directory.__HeldDirectory throws archiveentry.ArchiveError
+	return try directory.__HeldDirectory.open(path) otherwise (e) 'unheld'
+		throw archiveentry.ArchiveError.file(source.clone(), failure: e.failure())
+	end 'unheld'
+end 'heldDirectory'
+
+// The name of the entry that is `below` a walked directory, in an archive that holds what that directory holds under
+// `under`, as `writeContents` takes it.
+function pathUnder(under String, below String) returns archiveentry.ArchivePath throws archiveentry.ArchiveError
+	let text = "{under}{below}"
+	return try archiveentry.ArchivePath.from(text) otherwise throw archiveentry.ArchiveError.unsafePath(text.clone())
+end 'pathUnder'
+
+function arrayAnchor(anchored array.ArraySearchError)
+end 'arrayAnchor'

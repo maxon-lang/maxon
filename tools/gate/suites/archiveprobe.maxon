@@ -14,8 +14,23 @@ let archiveFuzzSeeds = "20000"
 
 let probesArchivesCommand = "archives"
 
-// runArchiveProbe builds the probes with the compiler of the run and has them try `seeds` seeds.
-function runArchiveProbe(suite Suite, seeds String) throws sys.Failure
+let probesRequireGoFlag = "--require-go"
+
+// Which of the two runs a step makes: the short one of a landing or the long one of CI's fuzz part.
+enum ArchiveRun
+	probe
+	fuzz
+end 'ArchiveRun'
+
+// runArchiveProbe builds the probes with the compiler of the run and has them try the run's seeds.
+function runArchiveProbe(suite Suite, run ArchiveRun) throws sys.Failure
 	let probes = try programs.program(suite.root, compiler: suite.compiler, source: programs.probesSource)
-	try suite.quiet(probes, args: [probesArchivesCommand, "--count={seeds}"])
+	let seeds = match run 'seeds'
+		probe gives archiveProbeSeeds
+		fuzz gives archiveFuzzSeeds
+	end 'seeds'
+	var args = [probesArchivesCommand, "--count={seeds}"]
+	// CI's runners have Go, so its long run does not pass without comparing with it.
+	if run == ArchiveRun.fuzz and (try Process.environmentVariable(continuousVariable) otherwise "") != "" then args.push(probesRequireGoFlag)
+	try suite.quiet(probes, args: args)
 end 'runArchiveProbe'

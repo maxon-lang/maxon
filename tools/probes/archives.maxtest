@@ -4,3 +4,160 @@ test 'a count of seeds that is no count of seeds is refused as usage'
 		if exit != exitUsage then panic("{words}: exit {exit}")
 	end 'refused'
 end 'a count of seeds that is no count of seeds is refused as usage'
+
+test 'a run that requires Go fails where there is none to compare with, and another run goes on'
+	for isRequired in [true, false] 'compared'
+		try noteComparison(true, isRequired: isRequired) otherwise panic("a run that compares fails")
+	end 'compared'
+	try noteComparison(false, isRequired: false) otherwise panic("a run that does not require Go fails without it")
+	var failed = false
+	try noteComparison(false, isRequired: true) otherwise 'required'
+		failed = true
+	end 'required'
+	if not failed then panic("a run that requires Go goes on without it")
+	// A process of a run is given no Go of its own to compare with.
+	let exit = exitOf(Verb.archives, words: ["--in-process", "--require-go", "--count=1"])
+	if exit != exitFailed then panic("--require-go with no Go: exit {exit}")
+end 'a run that requires Go fails where there is none to compare with, and another run goes on'
+
+// A system that makes links, and tells `a` from `A` unless it folds case.
+function modelHost(foldsCase bool) returns HostFiles
+	return HostFiles.make(foldsCase, makesLinks: true, plainBits: "644", executableBits: "755", directoryBits: "755")
+end 'modelHost'
+
+function listed(consumes entries HeldEntries) returns Listing
+	var listing = Listing.empty()
+	listing.entries = entries
+	return listing
+end 'listed'
+
+function heldFile(name String, content String) returns HeldEntry
+	return HeldEntry.make(name.clone(), kind: HeldKind.file(content.clone(), length: content.byteLength(), executable: false))
+end 'heldFile'
+
+function heldDirectory(name String) returns HeldEntry
+	return HeldEntry.make(name.clone(), kind: HeldKind.directory)
+end 'heldDirectory'
+
+function heldLink(name String, target String) returns HeldEntry
+	return HeldEntry.make(name.clone(), kind: HeldKind.symbolicLink(target.clone()))
+end 'heldLink'
+
+function heldHardLink(name String, target String) returns HeldEntry
+	return HeldEntry.make(name.clone(), kind: HeldKind.hardLink(target.clone()))
+end 'heldHardLink'
+
+// A directory `into` with a file `f`, a directory `d`, a link `l` that leads outside and a named pipe `p`.
+function modelTree() returns FileTree
+	var tree = FileTree.empty(false)
+	tree.put("into", node: TreeNode.directory("755"))
+	tree.put("into/f", node: TreeNode.file("644", content: "old"))
+	tree.put("into/d", node: TreeNode.directory("755"))
+	tree.put("into/l", node: TreeNode.link("../outside", isMade: false))
+	tree.put("into/p", node: TreeNode.fifo)
+	return tree
+end 'modelTree'
+
+// What the model says of an extraction into `into`: the refusals, or the tree's lines.
+function modelSays(consumes entries HeldEntries, into String, existing ExistingFiles) returns String
+	let verdict = verdictOf(listed(entries), tree: modelTree(), into: into, host: modelHost(false), limits: limitsOf(ampleLimit, entries: ampleLimit), existing: existing)
+	return match verdict 'verdict'
+		refused(refusals) gives refusalNames(refusals)
+		extracted(tree) gives tree.lines().joined(separator: "; ")
+	end 'verdict'
+end 'modelSays'
+
+function requireSays(found String, expected String)
+	if found != expected then panic("the model says\n{found}\nwhere this was expected\n{expected}")
+end 'requireSays'
+
+test 'the model keeps, replaces or refuses a file or a link at a taken name, replaces no named pipe, and merges a directory into a directory alone'
+	let old = "\"into\" dir 755; \"into/d\" dir 755; \"into/f\" file 644 old; \"into/l\" link \"../outside\"; \"into/p\" fifo"
+	for name in ["f", "l"] 'taken'
+		requireSays(modelSays([heldFile(name, content: "new")], into: "into", existing: ExistingFiles.refuse), expected: "inTheWay")
+		requireSays(modelSays([heldFile(name, content: "new")], into: "into", existing: ExistingFiles.keep), expected: old)
+	end 'taken'
+	requireSays(modelSays([heldFile("f", content: "new"), heldFile("l", content: "new")], into: "into", existing: ExistingFiles.replace), expected: "\"into\" dir 755; \"into/d\" dir 755; \"into/f\" file 644 new; \"into/l\" file 644 new; \"into/p\" fifo")
+	for existing in [ExistingFiles.refuse, ExistingFiles.replace] 'stopped'
+		requireSays(modelSays([heldFile("p", content: "new")], into: "into", existing: existing), expected: "inTheWay")
+	end 'stopped'
+	requireSays(modelSays([heldFile("p", content: "new")], into: "into", existing: ExistingFiles.keep), expected: old)
+	for existing in ExistingFiles.allCases 'rules'
+		requireSays(modelSays([heldDirectory("p")], into: "into", existing: existing), expected: "inTheWay")
+		requireSays(modelSays([heldFile("d", content: "new")], into: "into", existing: existing), expected: "inTheWay")
+		requireSays(modelSays([heldFile("f/g", content: "new")], into: "into", existing: existing), expected: "inTheWay")
+		requireSays(modelSays([heldFile("l/g", content: "new")], into: "into", existing: existing), expected: "inTheWay")
+		requireSays(modelSays([heldFile("g", content: "new")], into: "into/f", existing: existing), expected: "inTheWay")
+	end 'rules'
+	requireSays(modelSays([heldDirectory("d/e")], into: "into", existing: ExistingFiles.refuse), expected: "\"into\" dir 755; \"into/d\" dir 755; \"into/d/e\" dir 755; \"into/f\" file 644 old; \"into/l\" link \"../outside\"; \"into/p\" fifo")
+	requireSays(modelSays([heldFile("g", content: "new")], into: "new/into", existing: ExistingFiles.refuse), expected: "{old}; \"new\" dir 755; \"new/into\" dir 755; \"new/into/g\" file 644 new")
+end 'the model keeps, replaces or refuses a file or a link at a taken name, replaces no named pipe, and merges a directory into a directory alone'
+
+function requireNamed(entries HeldEntries, foldsCase bool, expected String)
+	let named = namedBy(listed(entries.clone()), host: modelHost(foldsCase), limits: limitsOf(ampleLimit, entries: ampleLimit))
+	requireSays(refusalNames(named.refusals), expected: expected)
+end 'requireNamed'
+
+test 'the model refuses names that meet or leave, and passes over the directory itself'
+	let one = heldFile("a", content: "1")
+	for entries in [[one.clone(), heldFile("./a/.", content: "2")], [heldFile("a/b", content: "1"), one.clone()], [one.clone(), heldFile("a/b", content: "2")]] 'twice'
+		requireNamed(entries, foldsCase: false, expected: "duplicate")
+	end 'twice'
+	for entries in [[heldLink("a", target: "x"), heldFile("a/b", content: "2")], [heldLink("a", target: "x"), heldDirectory("a")]] 'behind'
+		requireNamed(entries, foldsCase: false, expected: "behindLink")
+	end 'behind'
+	requireNamed([heldDirectory("a"), heldFile("a//b", content: "2"), heldDirectory("a"), heldDirectory("./")], foldsCase: false, expected: "")
+	let folded = [one.clone(), heldFile("A", content: "2")]
+	requireNamed(folded.clone(), foldsCase: false, expected: "")
+	for entries in [folded, [heldLink("a", target: "x"), heldFile("A/b", content: "2")]] 'folded'
+		requireNamed(entries, foldsCase: true, expected: "duplicate")
+	end 'folded'
+	for entries in [[heldHardLink("h", target: "f"), heldFile("f", content: "late")], [heldDirectory("d"), heldHardLink("h", target: "d")]] 'missing'
+		requireNamed(entries, foldsCase: false, expected: "targetMissing")
+	end 'missing'
+	for name in ["/a", "a/../b", "..", "."] 'unsafe'
+		requireNamed([heldFile(name, content: "1")], foldsCase: false, expected: "archive")
+	end 'unsafe'
+	for entry in [heldLink("l", target: ""), HeldEntry.make("s", kind: HeldKind.special)] 'unread'
+		requireNamed([entry.clone()], foldsCase: false, expected: "archive")
+	end 'unread'
+end 'the model refuses names that meet or leave, and passes over the directory itself'
+
+test 'the model refuses a name that is too long, of a link too, once the archive is read'
+	let name = "n".repeated(longestName + 1)
+	requireNamed([heldFile(name, content: "1")], foldsCase: false, expected: "nameRefused")
+	requireNamed([heldLink(name, target: "x")], foldsCase: false, expected: "nameRefused")
+	requireNamed([heldLink(name, target: "x"), heldFile("/a", content: "1")], foldsCase: false, expected: "archive")
+end 'the model refuses a name that is too long, of a link too, once the archive is read'
+
+test 'the model judges a link by its depth, and walks the links of the archive to where they lead'
+	for target in ["x", "../x", "./..//x", "../.."] 'stays'
+		if not staysInside(target, depth: 2) then panic("{target:q} leaves")
+	end 'stays'
+	for target in ["/x", "../../..", "a/../b", "c:x"] 'leaves'
+		if staysInside(target, depth: 2) then panic("{target:q} stays")
+	end 'leaves'
+	var tree = modelTree()
+	// Through a link that was there before, a link may lead anywhere.
+	tree.put("into/through", node: TreeNode.link("l/x", isMade: true))
+	tree.put("into/d/up", node: TreeNode.link("..", isMade: true))
+	tree.put("into/d/round", node: TreeNode.link("round", isMade: true))
+	requireSays(escapingLinks(tree, into: "into").joined(separator: ", "), expected: "")
+	tree.put("into/out", node: TreeNode.link("d/up/..", isMade: true))
+	requireSays(escapingLinks(tree, into: "into").joined(separator: ", "), expected: "into/out")
+end 'the model judges a link by its depth, and walks the links of the archive to where they lead'
+
+function counted() returns HeldEntries
+	return [heldFile("d/f", content: "12345"), heldHardLink("h", target: "d/f"), heldLink("s", target: "d/f"), heldDirectory("d")]
+end 'counted'
+
+test 'the model counts the whole name and the target of every entry, contents and copies, and each entry and each directory that no entry names'
+	let named = namedBy(listed(counted()), host: modelHost(false), limits: limitsOf(ampleLimit, entries: ampleLimit))
+	if named.bytes != 22 or named.entries != 5 then panic("{named.bytes} bytes and {named.entries} entries")
+	for short in [limitsOf(21, entries: 5), limitsOf(22, entries: 4)] 'short'
+		let refused = namedBy(listed(counted()), host: modelHost(false), limits: short)
+		if refused.refusals.isEmpty() then panic("{short.bytes} bytes and {short.entries} entries are enough")
+	end 'short'
+	let exact = namedBy(listed(counted()), host: modelHost(false), limits: limitsOf(22, entries: 5))
+	requireSays(refusalNames(exact.refusals), expected: "")
+end 'the model counts the whole name and the target of every entry, contents and copies, and each entry and each directory that no entry names'

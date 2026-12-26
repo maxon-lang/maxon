@@ -31,6 +31,10 @@ export union TarContentStep
 	ended
 end 'TarContentStep'
 
+/// Which of the global records of a name, or of a link's target, gave a value that an entry has, counted from 1, so that
+/// one who holds a value knows it from another; `none` where no global record gave it.
+export typealias TarGlobalRecord = core.Option with Count
+
 // What gathering a block came to: the block is whole, or more input may bring it, or the input ended before its first byte.
 enum TarGathered
 	whole
@@ -122,6 +126,8 @@ export type TarDecoder implements stream.ChunkFed
 	// Where in the archive the next byte lies, and where the header being judged does.
 	var offset as TarOffset
 	var headerOffset as TarOffset
+	// The bytes of entries' content and padding that `next` has passed over.
+	var passed as TarOffset
 	var gathered as ByteArray
 	// Of the content or extended header being read: the bytes yet to come, and those of its padding.
 	var remaining as TarSize
@@ -142,7 +148,7 @@ export type TarDecoder implements stream.ChunkFed
 
 	/// A decoder before the first byte of an archive.
 	export static function create() returns Self
-		return Self{phase: TarPhase.header, chunk: ByteArray.create(0), position: 0, inputEnded: false, offset: 0, headerOffset: 0, gathered: ByteArray.create(0), remaining: 0, padding: 0, extensionKind: TarExtension.pax, extensionName: ByteArray.create(0), extended: ByteArray.create(0), records: PaxValues.create(), hasRecords: false, longName: PaxBytes.none, longLink: PaxBytes.none, globals: PaxValues.create(), current: TarEntry.create(ByteArray.create(0), kind: TarKind.directory, mode: 0, modified: TarTime.ofSeconds(0)), loans: TarLoans.create(), ending: TarEnd.noZeroBlock, fault: TarFault.truncated(0)}
+		return Self{phase: TarPhase.header, chunk: ByteArray.create(0), position: 0, inputEnded: false, offset: 0, headerOffset: 0, passed: 0, gathered: ByteArray.create(0), remaining: 0, padding: 0, extensionKind: TarExtension.pax, extensionName: ByteArray.create(0), extended: ByteArray.create(0), records: PaxValues.create(), hasRecords: false, longName: PaxBytes.none, longLink: PaxBytes.none, globals: PaxValues.create(), current: TarEntry.create(ByteArray.create(0), kind: TarKind.directory, mode: 0, modified: TarTime.ofSeconds(0)), loans: TarLoans.create(), ending: TarEnd.noZeroBlock, fault: TarFault.truncated(0)}
 	end 'create'
 
 	/// The next chunk of the archive, given when a step has asked for it.
@@ -170,11 +176,31 @@ export type TarDecoder implements stream.ChunkFed
 		return self.current
 	end 'entry'
 
+	/// Where `globalName` is `some`, the name of the entry is a global record's.
+	export function globalName() returns TarGlobalRecord
+		return recordThatGave(self.loans.name, stated: self.globals.pathsStated)
+	end 'globalName'
+
+	/// Where `globalLinkTarget` is `some`, the target of the entry, a link, is a global record's.
+	export function globalLinkTarget() returns TarGlobalRecord
+		return recordThatGave(self.loans.linkTarget, stated: self.globals.linkPathsStated)
+	end 'globalLinkTarget'
+
+	/// The bytes of the archive that have been taken, less the content and padding of entries that `next` has passed over.
+	export function takenBesidesPassed() returns TarOffset
+		return try (self.offset - self.passed) as TarOffset otherwise panic("TarDecoder.takenBesidesPassed: what is passed over has been taken")
+	end 'takenBesidesPassed'
+
+	/// The bytes of the chunk that have not been taken.
+	export function held() returns Count
+		return try (self.chunk.count() - self.position) as Count otherwise panic("TarDecoder.held: inside the chunk")
+	end 'held'
+
 	/// Up to `most` bytes of the content of the last entry that `next` gave.
 	export function content(mutates self, most stream.ReadCapacity) returns TarContentStep throws TarFault
 		if self.phase == TarPhase.failed then throw self.fault.clone()
 		if self.phase != TarPhase.content or self.remaining == 0 then return TarContentStep.ended
-		let held = self.available()
+		let held = self.held()
 		if held == 0 'short'
 			if not self.inputEnded then return TarContentStep.needsInput
 			throw self.fail(TarFault.truncated(self.offset))
@@ -215,10 +241,6 @@ export type TarDecoder implements stream.ChunkFed
 		panic("TarDecoder.advance: the loop returns")
 	end 'advance'
 
-	function available() returns Count
-		return try (self.chunk.count() - self.position) as Count otherwise panic("TarDecoder.available: inside the chunk")
-	end 'available'
-
 	// Pass over the next `count` bytes of the chunk.
 	function skip(mutates self, count Count)
 		self.position = try (self.position + count) as ElementIndex otherwise panic("TarDecoder.skip: inside the chunk")
@@ -245,17 +267,19 @@ export type TarDecoder implements stream.ChunkFed
 	// Pass over what is left of a content and its padding, or give false with the chunk used up.
 	function drain(mutates self) returns bool
 		while self.remaining > 0 or self.padding > 0 'passing'
-			let held = self.available()
+			let held = self.held()
 			if held == 0 then return false
+			var count = held
 			if self.remaining > 0 'content'
-				let count = self.remaining as Count if held > self.remaining else held
-				self.skip(count)
+				if count > self.remaining then count = self.remaining as Count
 				self.spend(count)
 			end 'content' else 'fill'
-				let count = self.padding if held > self.padding else held
-				self.skip(count)
-				self.padding = try self.padding - count otherwise panic("TarDecoder.drain: no more than is left")
+				if count > self.padding then count = self.padding
+				self.padding = self.padding - count
 			end 'fill'
+			self.skip(count)
+			// The filling of an extended header is the archive's own, and no content of an entry.
+			if self.phase != TarPhase.extension then self.passed = try (self.passed + count) as TarOffset otherwise panic("TarDecoder.drain: no more than has been taken")
 		end 'passing'
 		return true
 	end 'drain'
@@ -263,7 +287,7 @@ export type TarDecoder implements stream.ChunkFed
 	// Take what the chunk has of the block. An input that ends inside a block is truncated.
 	function gatherBlock(mutates self) returns TarGathered throws TarFault
 		var count = try (tarBlockBytes - self.gathered.count()) as Count otherwise panic("TarDecoder.gatherBlock: a block at the most")
-		let held = self.available()
+		let held = self.held()
 		if count > held then count = held
 		if count > 0 'some'
 			let piece = self.take(count)
@@ -395,7 +419,7 @@ export type TarDecoder implements stream.ChunkFed
 	// The content of an extended header is read once all of it and its padding are there.
 	function readExtension(mutates self) returns MaybeTarStep throws TarFault
 		while self.remaining > 0 'gathering'
-			var count = self.available()
+			var count = self.held()
 			if count == 0 then return try self.awaitInput()
 			if count > self.remaining then count = self.remaining as Count
 			let piece = self.take(count)
@@ -512,6 +536,11 @@ export type TarDecoder implements stream.ChunkFed
 		self.loans = TarLoans.create()
 	end 'returnLoans'
 end 'TarDecoder'
+
+function recordThatGave(global bool, stated Count) returns TarGlobalRecord
+	if not global then return TarGlobalRecord.none
+	return TarGlobalRecord.some(stated)
+end 'recordThatGave'
 
 // The value in effect for a key, taken: that of the entry's extended header, else the global one, which `lent` then says
 // is to be given back.

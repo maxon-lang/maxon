@@ -1,0 +1,589 @@
+// What `Archive.extractFrom` has to do with an archive and a tree, said apart from the library: the names that the
+// archive makes, as a map, judged as the archive gives them, and then put into the tree, a map of paths, by the rule of
+// `ExistingFiles`. The extraction part of `archives` holds the library to it.
+
+// The longest name of an entry, in bytes, that a file system of a host takes.
+let longestName = 255 as Count
+
+// How many links of an archive one walk of a target follows before it takes it to go round.
+let linkHopsMost = 40 as Count
+
+// What an archive holds of one entry.
+union HeldKind
+	directory
+	// The content is as `contentText` gives it.
+	file(content String, length Count, executable bool)
+	symbolicLink(target String)
+	hardLink(target String)
+	special
+end 'HeldKind'
+
+type HeldEntry
+	var name as String
+	var kind as HeldKind
+
+	static function make(consumes name String, consumes kind HeldKind) returns Self
+		return Self{name: name, kind: kind}
+	end 'make'
+end 'HeldEntry'
+
+typealias HeldEntries = Array with HeldEntry
+
+// The entries of an archive, and whether it is read to its end with no fault behind them.
+type Listing
+	var entries as HeldEntries
+	var isWhole as bool
+
+	static function empty() returns Self
+		return Self{entries: HeldEntries.create(0), isWhole: true}
+	end 'empty'
+end 'Listing'
+
+// Why an extraction is refused: the cases of `ExtractError` that leave the tree as it was.
+enum ExtractRefusal implements Error
+	archive
+	duplicate
+	behindLink
+	targetMissing
+	linkLeaves
+	nameRefused
+	uncreated
+	inTheWay
+	tooLarge
+	tooManyEntries
+end 'ExtractRefusal'
+
+typealias ExtractRefusals = Array with ExtractRefusal
+
+function refusalNames(refusals ExtractRefusals) returns String
+	var names = StringArray.create(0)
+	for refusal in refusals 'refusals'
+		names.push(refusal.name)
+	end 'refusals'
+	return names.joined(separator: " or ")
+end 'refusalNames'
+
+// What the system that holds a tree does, which the model takes as it is.
+type HostFiles
+	// Whether `a` and `A` are one name.
+	let foldsCase as bool
+	let makesLinks as bool
+	// What a picture shows of the permission bits of a new file, a new executable file and a new directory.
+	let plainBits as String
+	let executableBits as String
+	let directoryBits as String
+
+	static function make(foldsCase bool, makesLinks bool, consumes plainBits String, consumes executableBits String, consumes directoryBits String) returns Self
+		return Self{foldsCase: foldsCase, makesLinks: makesLinks, plainBits: plainBits, executableBits: executableBits, directoryBits: directoryBits}
+	end 'make'
+end 'HostFiles'
+
+union TreeNode
+	directory(bits String)
+	file(bits String, content String)
+	// `isMade` is whether the model put the link there from an archive.
+	link(target String, isMade bool)
+	// A named pipe, for every entry that is no directory, no file and no link.
+	fifo
+
+	function shown() returns String
+		return match self 'node'
+			directory(bits) gives "dir {bits}"
+			file(bits, content) gives "file {bits} {content}"
+			link(target, _) gives "link {target:q}"
+			fifo gives "fifo"
+		end 'node'
+	end 'shown'
+
+	// The target of a link that the model put there from an archive.
+	function madeTarget() returns Option with String
+		return match self 'node'
+			link(target, isMade) gives Option.some(target.clone()) if isMade else Option.none
+			directory or
+			file or
+			fifo gives Option.none
+		end 'node'
+	end 'madeTarget'
+end 'TreeNode'
+
+typealias TreeNodes = Map with String, TreeNode
+
+// The files below a directory, each under its path from there, the names joined by `/`.
+type FileTree
+	var nodes as TreeNodes
+	var paths as StringArray
+	let foldsCase as bool
+
+	static function empty(foldsCase bool) returns Self
+		return Self{nodes: TreeNodes.create(), paths: StringArray.create(0), foldsCase: foldsCase}
+	end 'empty'
+
+	function keyOf(path String) returns String
+		if self.foldsCase then return path.toLower()
+		return path.clone()
+	end 'keyOf'
+
+	function find(path String) returns TreeNode throws MapError
+		return (try self.nodes.get(self.keyOf(path))).clone()
+	end 'find'
+
+	function put(mutates self, path String, consumes node TreeNode)
+		let key = self.keyOf(path)
+		if not self.nodes.contains(key) then self.paths.push(key.clone())
+		self.nodes.upsert(key, value: node)
+	end 'put'
+
+	// lines are each path and what is at it, in one order.
+	function lines() returns StringArray
+		var lines = StringArray.create(0)
+		for path in self.paths 'paths'
+			let node = try self.find(path) otherwise panic("FileTree.lines: a path with no node")
+			lines.push("{path:q} {node.shown()}")
+		end 'paths'
+		lines.sort()
+		return lines
+	end 'lines'
+end 'FileTree'
+
+function joinedName(above String, name String) returns String
+	if above.isEmpty() then return name.clone()
+	return "{above}/{name}"
+end 'joinedName'
+
+// The names that a text of an archive is of, those that are empty or `.` passed over, or none where it is no name below a
+// directory.
+function componentsOf(text String) returns Option with StringArray
+	if text.startsWith("/") or text.contains("\0") then return Option.none
+	var components = StringArray.create(0)
+	for part in text.split("/") 'parts'
+		if part.isEmpty() or part == "." then continue
+		if part == ".." then return Option.none
+		components.push(part.clone())
+	end 'parts'
+	return Option.some(components)
+end 'componentsOf'
+
+let driveColonByte = 58 as Byte
+
+// Whether a link `depth` directories deep that holds `target` stays below the top whatever real directories it is in: a
+// relative target, with `..` only at its front and no more of them than the link is deep, and no drive.
+function staysInside(target String, depth Count) returns bool
+	if target.startsWith("/") then return false
+	if target.byteLength() >= 2 and target.byteAtOrPanic(1) == driveColonByte and isAsciiLetter(target.byteAtOrPanic(0)) then return false
+	var climbed = 0 as Count
+	var named = false
+	for part in target.split("/") 'parts'
+		if part.isEmpty() or part == "." then continue
+		if part == ".." 'climbs'
+			if named then return false
+			climbed = sum(climbed, other: 1)
+		end 'climbs' else 'enters'
+			named = true
+		end 'enters'
+	end 'parts'
+	return climbed <= depth
+end 'staysInside'
+
+function isAsciiLetter(byte Byte) returns bool
+	return (byte >= "A".byteAtOrPanic(0) and byte <= "Z".byteAtOrPanic(0)) or (byte >= "a".byteAtOrPanic(0) and byte <= "z".byteAtOrPanic(0))
+end 'isAsciiLetter'
+
+// What a name that an archive makes is.
+union NamedKind
+	directory
+	file(content String, length Count, executable bool)
+	link(target String)
+end 'NamedKind'
+
+type NamedNode
+	var path as String
+	var name as String
+	var kind as NamedKind
+
+	static function make(consumes path String, consumes name String, consumes kind NamedKind) returns Self
+		return Self{path: path, name: name, kind: kind}
+	end 'make'
+end 'NamedNode'
+
+typealias NamedNodes = Array with NamedNode
+
+typealias NamedPaths = Map with String, Count
+
+// The names that an archive makes below the directory that it is extracted into, what they count against the limits, and
+// why the archive is refused where it is.
+type NamedArchive
+	// Each after its directory.
+	var nodes as NamedNodes
+	var byPath as NamedPaths
+	// The names that the file system holds, as it compares them.
+	var taken as NamedPaths
+	var bytes as Count
+	var entries as Count
+	var refusals as ExtractRefusals
+	let host as HostFiles
+
+	static function empty(host HostFiles) returns Self
+		return Self{nodes: NamedNodes.create(0), byPath: NamedPaths.create(), taken: NamedPaths.create(), bytes: 0, entries: 0, refusals: ExtractRefusals.create(0), host: host.clone()}
+	end 'empty'
+
+	function refuse(mutates self, refusal ExtractRefusal)
+		if not self.refusals.contains(refusal) then self.refusals.push(refusal)
+	end 'refuse'
+
+	// Whether the file system holds the name of `path` already, which it is given where not.
+	function takes(mutates self, path String) returns bool
+		let key = path.toLower() if self.host.foldsCase else path.clone()
+		if self.taken.contains(key) then return false
+		self.taken.upsert(key, value: 0)
+		return true
+	end 'takes'
+
+	function takenBy(at Count) returns ExtractRefusal
+		return match itemAt(self.nodes, at: at).kind 'kind'
+			link gives ExtractRefusal.behindLink
+			directory or
+			file gives ExtractRefusal.duplicate
+		end 'kind'
+	end 'takenBy'
+
+	function countBytes(mutates self, count Count)
+		self.bytes = sum(self.bytes, other: count)
+	end 'countBytes'
+
+	// A name that the archive has not named. A link is made once every other name is there.
+	function add(mutates self, path String, name String, consumes kind NamedKind) throws ExtractRefusal
+		let known = try self.byPath.get(path) otherwise 'new'
+			match kind 'kind'
+				directory or
+				file then try self.hold(path, name: name)
+				link then break
+			end 'kind'
+			self.byPath.upsert(path.clone(), value: self.nodes.count())
+			self.nodes.push(NamedNode.make(path.clone(), name: name.clone(), kind: kind))
+			return
+		end 'new'
+		throw self.takenBy(known)
+	end 'add'
+
+	// What the system says of a name that is made.
+	function hold(mutates self, path String, name String) throws ExtractRefusal
+		if name.byteLength() > longestName then throw ExtractRefusal.nameRefused
+		if not self.takes(path) then throw ExtractRefusal.duplicate
+	end 'hold'
+
+	// The directory `path`, made where the archive has not named it. A directory that no entry names counts as an entry.
+	function directory(mutates self, path String, name String, isNamed bool) throws ExtractRefusal
+		let known = try self.byPath.get(path) otherwise 'new'
+			if not isNamed then self.entries = sum(self.entries, other: 1)
+			try self.add(path, name: name, kind: NamedKind.directory)
+			return
+		end 'new'
+		match itemAt(self.nodes, at: known).kind 'kind'
+			directory then return
+			file or
+			link then throw self.takenBy(known)
+		end 'kind'
+	end 'directory'
+
+	function addLink(mutates self, path String, name String, depth Count, target String) throws ExtractRefusal
+		try self.add(path, name: name, kind: NamedKind.link(target.clone()))
+		if not staysInside(target, depth: depth) then throw ExtractRefusal.linkLeaves
+		self.countBytes(target.byteLength())
+	end 'addLink'
+
+	function addFile(mutates self, path String, name String, content String, length Count, executable bool) throws ExtractRefusal
+		try self.add(path, name: name, kind: NamedKind.file(content.clone(), length: length, executable: executable))
+		self.countBytes(length)
+	end 'addFile'
+
+	// A hard link is a second file or a second link of what the archive has at its target before it, and so costs the content
+	// or the target of that besides its own.
+	function addHardLink(mutates self, path String, name String, depth Count, target String) throws ExtractRefusal
+		self.countBytes(target.byteLength())
+		let source = try self.byPath.get(target) otherwise throw ExtractRefusal.targetMissing
+		match itemAt(self.nodes, at: source).kind.clone() 'kind'
+			directory then throw ExtractRefusal.targetMissing
+			link(held) then try self.addLink(path, name: name, depth: depth, target: held)
+			file(content, length, executable) then try self.addFile(path, name: name, content: content, length: length, executable: executable)
+		end 'kind'
+	end 'addHardLink'
+
+	// One entry. What a reader refuses of it comes first.
+	function addEntry(mutates self, entry HeldEntry) throws ExtractRefusal
+		let components = try namedComponents(entry.name)
+		var linked = ""
+		match entry.kind 'read'
+			symbolicLink(target) then try requireLinkText(target)
+			hardLink(target) then linked = try hardTarget(target)
+			directory or
+			file or
+			special then break
+		end 'read'
+		if components.isEmpty() 'itself'
+			// `./` is the directory itself, which a reader passes over.
+			let isItself = match entry.kind 'kind'
+				directory gives not entry.name.isEmpty()
+				file or
+				symbolicLink or
+				hardLink or
+				special gives false
+			end 'kind'
+			if isItself then return
+			throw ExtractRefusal.archive
+		end 'itself'
+		self.entries = sum(self.entries, other: 1)
+		// The whole name of every entry, of one that names a directory again too.
+		self.countBytes(components.joined(separator: "/").byteLength())
+		let depth = difference(components.count(), part: 1)
+		var above = ""
+		for i in 0 upto depth 'above'
+			let name = itemAt(components, at: i)
+			above = joinedName(above, name: name)
+			try self.directory(above, name: name, isNamed: false)
+		end 'above'
+		let name = itemAt(components, at: depth)
+		let path = joinedName(above, name: name)
+		match entry.kind 'kind'
+			directory then try self.directory(path, name: name, isNamed: true)
+			file(content, length, executable) then try self.addFile(path, name: name, content: content, length: length, executable: executable)
+			symbolicLink(target) then try self.addLink(path, name: name, depth: depth, target: target)
+			hardLink then try self.addHardLink(path, name: name, depth: depth, target: linked)
+			special then throw ExtractRefusal.archive
+		end 'kind'
+	end 'addEntry'
+
+	// The links, which are made once every file is there.
+	function makeLinks(mutates self)
+		let count = self.nodes.count()
+		for i in 0 upto count 'nodes'
+			let node = itemAt(self.nodes, at: i).clone()
+			match node.kind 'kind'
+				link then self.makeLink(node)
+				directory or
+				file then continue 'nodes'
+			end 'kind'
+		end 'nodes'
+	end 'makeLinks'
+
+	function makeLink(mutates self, node NamedNode)
+		if not self.host.makesLinks then self.refuse(ExtractRefusal.uncreated)
+		try self.hold(node.path, name: node.name) otherwise (refusal) 'refused'
+			self.refuse(refusal)
+		end 'refused'
+	end 'makeLink'
+end 'NamedArchive'
+
+function namedComponents(text String) returns StringArray throws ExtractRefusal
+	match componentsOf(text) 'name'
+		some(components) then return components.clone()
+		none then throw ExtractRefusal.archive
+	end 'name'
+end 'namedComponents'
+
+function requireLinkText(target String) throws ExtractRefusal
+	if target.isEmpty() or target.contains("\0") then throw ExtractRefusal.archive
+end 'requireLinkText'
+
+// The name that a hard link's target is of.
+function hardTarget(target String) returns String throws ExtractRefusal
+	let components = try namedComponents(target)
+	if components.isEmpty() then throw ExtractRefusal.archive
+	return components.joined(separator: "/")
+end 'hardTarget'
+
+// namedBy is what the archive of `listing` makes under `limits`. It stops at the first entry that it is refused at, whose
+// refusals are all that may be said of it.
+function namedBy(listing Listing, host HostFiles, limits ArchiveLimits) returns NamedArchive
+	var named = NamedArchive.empty(host)
+	for entry in listing.entries 'entries'
+		try named.addEntry(entry) otherwise (refusal) 'refused'
+			named.refuse(refusal)
+		end 'refused'
+		if named.entries > limits.entries then named.refuse(ExtractRefusal.tooManyEntries)
+		if named.bytes > limits.bytes as Count then named.refuse(ExtractRefusal.tooLarge)
+		if not named.refusals.isEmpty() then return named
+	end 'entries'
+	if not listing.isWhole 'faulted'
+		named.refuse(ExtractRefusal.archive)
+		return named
+	end 'faulted'
+	named.makeLinks()
+	return named
+end 'namedBy'
+
+// Whether what is at `path` of the tree stays, where the archive has a name of the kind `kind`.
+function staysAt(tree FileTree, path String, kind NamedKind, existing ExistingFiles) returns bool throws ExtractRefusal
+	let found = try tree.find(path) otherwise return false
+	match kind 'kind'
+		directory then return try directoryStays(found)
+		file or
+		link then return try otherStays(found, existing: existing)
+	end 'kind'
+end 'staysAt'
+
+// A directory of the archive goes into a directory alone.
+function directoryStays(found TreeNode) returns bool throws ExtractRefusal
+	match found 'found'
+		directory then return true
+		file or
+		link or
+		fifo then throw ExtractRefusal.inTheWay
+	end 'found'
+end 'directoryStays'
+
+// A file or a link of the archive takes the place of a file or a link alone, and leaves all but a directory where it is to.
+function otherStays(found TreeNode, existing ExistingFiles) returns bool throws ExtractRefusal
+	match found 'found'
+		directory then throw ExtractRefusal.inTheWay
+		file or
+		link then return try takenStays(existing)
+		fifo then return try fifoStays(existing)
+	end 'found'
+end 'otherStays'
+
+function fifoStays(existing ExistingFiles) returns bool throws ExtractRefusal
+	if existing != ExistingFiles.keep then throw ExtractRefusal.inTheWay
+	return true
+end 'fifoStays'
+
+function takenStays(existing ExistingFiles) returns bool throws ExtractRefusal
+	match existing 'existing'
+		refuse then throw ExtractRefusal.inTheWay
+		keep then return true
+		replace then return false
+	end 'existing'
+end 'takenStays'
+
+// put is the move of one name of the archive to `path` of the tree.
+function put(mutates tree FileTree, path String, kind NamedKind, host HostFiles, existing ExistingFiles) throws ExtractRefusal
+	let isStaying = try staysAt(tree, path: path, kind: kind, existing: existing)
+	if isStaying then return
+	match kind 'kind'
+		directory then tree.put(path, node: TreeNode.directory(host.directoryBits.clone()))
+		file(content, _, executable) then tree.put(path, node: TreeNode.file(host.executableBits.clone() if executable else host.plainBits.clone(), content: content.clone()))
+		link(target) then tree.put(path, node: TreeNode.link(target.clone(), isMade: true))
+	end 'kind'
+end 'put'
+
+// Whether what stands at `into`, or above it, is no directory.
+function isBarred(tree FileTree, into String) returns bool
+	var path = ""
+	for name in into.split("/") 'names'
+		path = joinedName(path, name: name)
+		let found = try tree.find(path) otherwise return false
+		match found 'found'
+			directory then continue 'names'
+			file or
+			link or
+			fifo then return true
+		end 'found'
+	end 'names'
+	return false
+end 'isBarred'
+
+// What an extraction has to come to.
+union ModelVerdict
+	// It is refused for one of `refusals` and the tree stays.
+	refused(refusals ExtractRefusals)
+	extracted(tree FileTree)
+end 'ModelVerdict'
+
+function refusedFor(refusal ExtractRefusal) returns ModelVerdict
+	return ModelVerdict.refused([refusal])
+end 'refusedFor'
+
+// verdictOf is what the extraction of `listing` into the directory `into` of `tree` has to come to. `into` is where the
+// directory lies, every link to it followed.
+function verdictOf(listing Listing, tree FileTree, into String, host HostFiles, limits ArchiveLimits, existing ExistingFiles) returns ModelVerdict
+	if isBarred(tree, into: into) then return refusedFor(ExtractRefusal.inTheWay)
+	let named = namedBy(listing, host: host, limits: limits)
+	if not named.refusals.isEmpty() then return ModelVerdict.refused(named.refusals.clone())
+	var after = tree.clone()
+	// The directories of `into` that are not there are made as the archive's are.
+	var above = ""
+	for name in into.split("/") 'names'
+		above = joinedName(above, name: name)
+		try put(after, path: above, kind: NamedKind.directory, host: host, existing: existing) otherwise (refusal) 'barred'
+			return refusedFor(refusal)
+		end 'barred'
+	end 'names'
+	for node in named.nodes 'nodes'
+		try put(after, path: joinedName(into, name: node.path), kind: node.kind, host: host, existing: existing) otherwise (refusal) 'taken'
+			return refusedFor(refusal)
+		end 'taken'
+	end 'nodes'
+	return ModelVerdict.extracted(after)
+end 'verdictOf'
+
+// Where a walk of a link's target comes to.
+union Followed
+	// Below the top, at the names `place`.
+	place(names StringArray)
+	// Below the top, at a file, at a link that was there before the extraction, or going round.
+	ended
+	outside
+end 'Followed'
+
+// followed walks `target` from the directory `from` of the directory `into` of `tree`, through the links that the archive
+// made.
+function followed(tree FileTree, into String, from StringArray, target String, hops Count) returns Followed
+	if target.startsWith("/") then return Followed.outside
+	var at = from.clone()
+	for part in target.split("/") 'parts'
+		if part.isEmpty() or part == "." then continue
+		if part == ".." 'climbs'
+			_ = try at.pop() otherwise return Followed.outside
+			continue
+		end 'climbs'
+		at.push(part.clone())
+		let found = try tree.find(joinedName(into, name: at.joined(separator: "/"))) otherwise continue 'parts'
+		match enteredAt(tree, into: into, at: at, node: found, hops: hops) 'through'
+			place(names) then at = names.clone()
+			ended then return Followed.ended
+			outside then return Followed.outside
+		end 'through'
+	end 'parts'
+	return Followed.place(at)
+end 'followed'
+
+// Where a walk that has come to `node`, at the names `at`, goes on from.
+function enteredAt(tree FileTree, into String, at StringArray, node TreeNode, hops Count) returns Followed
+	return match node 'node'
+		directory gives Followed.place(at.clone())
+		file or
+		fifo gives Followed.ended
+		link(target, isMade) gives followedLink(tree, into: into, at: at, target: target, hops: hops) if isMade else Followed.ended
+	end 'node'
+end 'enteredAt'
+
+function followedLink(tree FileTree, into String, at StringArray, target String, hops Count) returns Followed
+	if hops >= linkHopsMost then return Followed.ended
+	var above = at.clone()
+	_ = try above.pop() otherwise panic("followedLink: a link has a name")
+	return followed(tree, into: into, from: above, target: target, hops: sum(hops, other: 1))
+end 'followedLink'
+
+// escapingLinks are the links that the archive put into the directory `into` of `tree` and that lead out of it by another
+// way than a link that was there before.
+function escapingLinks(tree FileTree, into String) returns StringArray
+	var escaping = StringArray.create(0)
+	for path in tree.paths 'paths'
+		let node = try tree.find(path) otherwise panic("escapingLinks: a path with no node")
+		match node.madeTarget() 'made'
+			some(target) then noteEscaping(tree, into: into, path: path, target: target, escaping: escaping)
+			none then continue 'paths'
+		end 'made'
+	end 'paths'
+	return escaping
+end 'escapingLinks'
+
+function noteEscaping(tree FileTree, into String, path String, target String, mutates escaping StringArray)
+	// The names of the directory that the link lies in, below `into`.
+	var from = path.sliceBytes(into.byteLength() + 1, endPos: path.byteLength()).clone().split("/")
+	_ = try from.pop() otherwise panic("noteEscaping: a path has a name")
+	match followed(tree, into: into, from: from, target: target, hops: 0) 'leads'
+		outside then escaping.push(path.clone())
+		place or
+		ended then break
+	end 'leads'
+end 'noteEscaping'

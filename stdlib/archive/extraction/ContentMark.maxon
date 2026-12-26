@@ -1,0 +1,67 @@
+// What the content of a file is known by once it is written: its length and a hash of it, which only this process compares.
+
+// The hash is of blocks, so that it does not depend on the pieces that a content comes in. Those of a tar archive are multiples of
+// this length, which are hashed where they lie.
+let MarkBlockBytes = 512
+
+type ContentMark
+	var bytes as FileSize
+	var state as HashDigest
+	// What has come behind the last whole block.
+	var pending as ByteArray
+
+	static function empty() returns ContentMark
+		return ContentMark{bytes: 0, state: 0, pending: ByteArray.create(0)}
+	end 'empty'
+
+	// Begin again as the mark of nothing, with the room that is there.
+	function restart(mutates self)
+		self.bytes = 0
+		self.state = 0
+		self.pending.clear()
+	end 'restart'
+
+	function add(mutates self, chunk ByteArray)
+		self.bytes = try self.bytes + (chunk.count() as FileSize) otherwise panic("ContentMark.add: no file is as long")
+		var at = 0 as Count
+		while at < chunk.count() 'pieces'
+			if self.pending.isEmpty() and at + MarkBlockBytes <= chunk.count() 'whole'
+				self.state = __Builtins.hashBytes(chunk, at, MarkBlockBytes, self.state)
+				at = at + MarkBlockBytes
+				continue 'pieces'
+			end 'whole'
+			self.pending.push(chunk.get(at))
+			at = at + 1
+			if self.pending.count() == MarkBlockBytes 'filled'
+				self.state = self.hash()
+				self.pending.clear()
+			end 'filled'
+		end 'pieces'
+	end 'add'
+
+	// The hash of all that was added.
+	function hash() returns HashDigest
+		return __Builtins.hashBytes(self.pending, 0, self.pending.count(), self.state)
+	end 'hash'
+end 'ContentMark'
+
+// Whether the file `name` of `held` has a content of `length` bytes and the hash `hash`.
+function hasContent(held directory.__HeldDirectory, name String, length FileSize, hash HashDigest) returns bool throws __HeldDirectoryError
+	var content = file.FileSource.adopting(try held.openFile(name))
+	var mark = ContentMark.empty()
+	try markUpTo(mark, content: content, length: length) otherwise 'unread'
+		try content.close() otherwise ignore
+		throw __HeldDirectoryError.failed
+	end 'unread'
+	try content.close() otherwise ignore
+	return mark.bytes == length and mark.hash() == hash
+end 'hasContent'
+
+// Add the content to `mark` until it ends or is longer than `length`.
+function markUpTo(mutates mark ContentMark, mutates content file.FileSource, length FileSize) throws stream.StreamError
+	while mark.bytes <= length 'chunks'
+		let chunk = try content.readSome(ContentChunkBytes)
+		if chunk.isEmpty() then return
+		mark.add(chunk)
+	end 'chunks'
+end 'markUpTo'

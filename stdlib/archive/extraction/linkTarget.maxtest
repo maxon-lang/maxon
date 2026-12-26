@@ -1,0 +1,35 @@
+function requireJudged(target String, depth Count, rules filepath.PathRules, stays bool)
+	if linkStays(target, depth: depth, rules: rules) != stays then panic("'{target}' at the depth {depth} by the rules of {rules.name}: not {stays}")
+end 'requireJudged'
+
+function requireBoth(target String, depth Count, stays bool)
+	requireJudged(target, depth: depth, rules: filepath.PathRules.posix, stays: stays)
+	requireJudged(target, depth: depth, rules: filepath.PathRules.windows, stays: stays)
+end 'requireBoth'
+
+test 'a target stays with no more climbs at its front than the link is deep, and none behind a name'
+	requireBoth("x", depth: 0, stays: true)
+	requireBoth("./x//y/.", depth: 0, stays: true)
+	requireBoth(".", depth: 0, stays: true)
+	requireBoth("..", depth: 0, stays: false)
+	requireBoth("../x", depth: 1, stays: true)
+	requireBoth("./..//./../x", depth: 2, stays: true)
+	requireBoth("../../..", depth: 3, stays: true)
+	requireBoth("../../..", depth: 2, stays: false)
+	requireBoth("a/b/c/l/../x", depth: 9, stays: false)
+	requireBoth("../a/..", depth: 9, stays: false)
+end 'a target stays with no more climbs at its front than the link is deep, and none behind a name'
+
+test 'a target that is empty, absolute, holds a NUL or begins with a drive leaves on every host'
+	for target in ["", "/", "/etc/passwd", "//server/share", "a\0b", "C:", "c:x", "Z:\\x"] 'targets'
+		requireBoth(target, depth: 9, stays: false)
+	end 'targets'
+	requireJudged("1:x", depth: 0, rules: filepath.PathRules.posix, stays: true)
+end 'a target that is empty, absolute, holds a NUL or begins with a drive leaves on every host'
+
+test 'a name of a target that Windows would read as something else leaves there alone'
+	for target in ["\\x", "a\\..\\..\\b", "..\\x", "xx:y", ".. /x", "NUL", "d/a.", "..."] 'targets'
+		requireJudged(target, depth: 9, rules: filepath.PathRules.windows, stays: false)
+		requireJudged(target, depth: 9, rules: filepath.PathRules.posix, stays: true)
+	end 'targets'
+end 'a name of a target that Windows would read as something else leaves there alone'

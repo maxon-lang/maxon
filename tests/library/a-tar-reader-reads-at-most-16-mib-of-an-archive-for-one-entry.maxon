@@ -1,0 +1,235 @@
+// One call of a TarReader's `next` reads at most 16,777,216 bytes of the archive beyond the content of the entry before,
+// which it passes over: headers that bring no entry, such as `./`, a volume label and a global record, and what is behind
+// the end mark. Past that the archive is `malformed`, which stays, so that `next` ends over a source that never does. A
+// call that follows one that the source failed counts on from it, and what a call reads does not hang on the pieces in
+// which the source gives it.
+// with: tar_blocks
+// with: tar_listing
+// native-only: steps
+
+let reach = 16777216
+
+let blockLength = 512
+
+/// A source that gives `head` and then `unit` over and over, or ends there where the unit is empty, `piece` bytes at a time at the most, and fails every read
+/// whose number `timesOutEvery` divides. It stops the program once it has given four times the reach.
+type Endless implements ByteSource
+	var head as ByteArray
+	var unit as ByteArray
+	var headAt as ElementIndex
+	var unitAt as ElementIndex
+	var piece as ReadCapacity
+	var timesOutEvery as Count
+	var reads as Count
+	export var given as Count
+
+	static function of(consumes head ByteArray, consumes unit ByteArray, piece ReadCapacity, timesOutEvery Count) returns Self
+		return Self{head: head, unit: unit, headAt: 0, unitAt: 0, piece: piece, timesOutEvery: timesOutEvery, reads: 0, given: 0}
+	end 'of'
+
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		self.reads = try self.reads + 1 otherwise panic("Endless: the reads are counted")
+		if self.timesOutEvery > 0 'fails'
+			if self.reads mod self.timesOutEvery == 0 then throw StreamError.timedOut
+		end 'fails'
+		let wanted = self.piece if most > self.piece else most
+		var out = ByteArray.create(0)
+		while out.count() < wanted as Count 'filling'
+			let bytes = self.next(try (wanted as Count - out.count()) as Count otherwise panic("Endless: bytes are still wanted"))
+			// Only a source with no unit ends.
+			if bytes.isEmpty() then break
+			out.append(bytes)
+		end 'filling'
+		self.given = try self.given + out.count() otherwise panic("Endless: the bytes are counted")
+		if self.given > 4 * reach then panic("Endless: read over and over")
+		return out
+	end 'readSome'
+
+	// Up to `most` bytes of what stands next, of `head` while it has any left.
+	function next(mutates self, most Count) returns ByteArray
+		if self.headAt < self.head.count() 'leading'
+			let first = cut(self.head, start: self.headAt, most: most)
+			self.headAt = (self.headAt + first.count()) as ElementIndex
+			return first
+		end 'leading'
+		let bytes = cut(self.unit, start: self.unitAt, most: most)
+		let past = try (self.unitAt + bytes.count()) as ElementIndex otherwise panic("Endless: inside the unit")
+		self.unitAt = 0 if past == self.unit.count() else past
+		return bytes
+	end 'next'
+end 'Endless'
+
+// The bytes of `bytes` from `start`, `most` of them at the most.
+function cut(bytes ByteArray, start ElementIndex, most Count) returns ByteArray
+	let left = try (bytes.count() - start) as Count otherwise panic("cut: inside the bytes")
+	let past = try (start + (most if most < left else left)) as ElementIndex otherwise panic("cut: inside the bytes")
+	return (try bytes.slice(start, endIndex: past) otherwise panic("cut: inside the bytes")).toArray()
+end 'cut'
+
+typealias TarOfEndless = TarReader with Endless
+
+function zeros(count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	bytes.growFilled(count, value: 0)
+	return bytes
+end 'zeros'
+
+function file(name String, content ByteArray) returns ByteArray
+	return tarBlocks(name, flag: "0", content: content, link: "")
+end 'file'
+
+function typed(name String, flag String) returns ByteArray
+	return tarBlocks(name, flag: flag, content: ByteArray.create(0), link: "")
+end 'typed'
+
+/// The entries and faults of `reader`, up to the end or to the first fault of the archive, with the time-outs counted.
+function show(mutates reader R) uses R where R implements ArchiveReader
+	var timeOuts = 0 as Count
+	var ended = false
+	while true 'entries'
+		let given = try reader.next() otherwise (e) 'faulted'
+			let late = match e 'fault'
+				unread gives true
+				unwritten or
+				file or
+				malformed or
+				cutOff or
+				endMissing or
+				checksum or
+				unsupported or
+				unsafePath or
+				sizeDiffers gives false
+			end 'fault'
+			if late 'again'
+				timeOuts = try timeOuts + 1 otherwise panic("show: the time-outs are counted")
+				continue
+			end 'again'
+			print("{e.displayReason()}\n")
+			break
+		end 'faulted'
+		match consumes given 'given'
+			some(entry) then print("{entry.path.text}\n")
+			none then ended = true
+		end 'given'
+		if ended then break
+	end 'entries'
+	if ended then print("end\n")
+	if timeOuts > 0 then print("after time-outs\n")
+end 'show'
+
+/// What a source that never ends is read to: the fault, which the next call gives again with nothing more read.
+function endless(title String, consumes head ByteArray, consumes unit ByteArray, timesOutEvery Count)
+	print("-- {title}\n")
+	var reader = TarOfEndless.over(Endless.of(head, unit: unit, piece: 65536, timesOutEvery: timesOutEvery))
+	show(reader)
+	let asked = reader.source.given
+	show(reader)
+	if reader.source.given != asked then print("read on\n")
+end 'endless'
+
+/// What `archive` is read to, the source giving it whole and in pieces of 1000 bytes.
+function bounded(title String, archive ByteArray)
+	for piece in [65536, 1000] 'pieces'
+		print("-- {title}, {piece} bytes at a time\n")
+		var reader = TarOfEndless.over(Endless.of(archive.clone(), unit: zeros(0), piece: piece, timesOutEvery: 0))
+		show(reader)
+	end 'pieces'
+end 'bounded'
+
+/// `count` entries `./` and then a file.
+function behindDots(count Count) returns ByteArray
+	let dot = typed("./", flag: "5")
+	var out = ByteArray.create(0)
+	for _ in 0 upto count 'dots'
+		out.append(dot.clone())
+	end 'dots'
+	out.append(tarArchive([file("a", content: ByteArray.create(0))]))
+	return out
+end 'behindDots'
+
+/// A file and its end mark, and zeros up to `length` bytes in all.
+function paddedTo(length Count) returns ByteArray
+	var out = tarArchive([file("a", content: ByteArray.create(0))])
+	out.resize(length as ElementIndex)
+	return out
+end 'paddedTo'
+
+function main() returns ExitCode
+	let first = file("a", content: b"a")
+	var marked = first.clone()
+	marked.append(zeros(2 * blockLength))
+	endless("zeros behind the end mark", head: marked, unit: zeros(65536), timesOutEvery: 0)
+	endless("entries of the directory itself", head: first.clone(), unit: typed("./", flag: "5"), timesOutEvery: 0)
+	endless("global records", head: first.clone(), unit: tarBlocks("g", flag: "g", content: tarRecord("comment", value: b"c"), link: ""), timesOutEvery: 0)
+	endless("volume labels", head: first.clone(), unit: typed("label", flag: "V"), timesOutEvery: 0)
+	endless("a source that times out again and again", head: first.clone(), unit: typed("./", flag: "5"), timesOutEvery: 100)
+	// The header of `a` is the last block that the reach holds.
+	let dots = reach / blockLength - 1
+	bounded("headers up to the reach", archive: behindDots(dots))
+	bounded("one header more", archive: behindDots(dots + 1))
+	// The call behind `a` reads all that follows its header.
+	bounded("filling up to the reach", archive: paddedTo(blockLength + reach))
+	bounded("one byte more", archive: paddedTo(blockLength + reach + 1))
+	// GNU tar's records with -b 2048.
+	bounded("an archive of records of 1 MiB", archive: paddedTo(1048576))
+	bounded("content that is passed over", archive: tarArchive([file("big", content: zeros(reach + blockLength)), file("after", content: b"x")]))
+	return 0
+end 'main'
+
+//> -- zeros behind the end mark
+//> a
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> -- entries of the directory itself
+//> a
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> -- global records
+//> a
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> -- volume labels
+//> a
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> -- a source that times out again and again
+//> a
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> after time-outs
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> -- headers up to the reach, 65536 bytes at a time
+//> a
+//> end
+//> -- headers up to the reach, 1000 bytes at a time
+//> a
+//> end
+//> -- one header more, 65536 bytes at a time
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> -- one header more, 1000 bytes at a time
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> -- filling up to the reach, 65536 bytes at a time
+//> a
+//> end
+//> -- filling up to the reach, 1000 bytes at a time
+//> a
+//> end
+//> -- one byte more, 65536 bytes at a time
+//> a
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> -- one byte more, 1000 bytes at a time
+//> a
+//> the archive is malformed: more than 16777216 bytes in a row give no entry
+//> -- an archive of records of 1 MiB, 65536 bytes at a time
+//> a
+//> end
+//> -- an archive of records of 1 MiB, 1000 bytes at a time
+//> a
+//> end
+//> -- content that is passed over, 65536 bytes at a time
+//> big
+//> after
+//> end
+//> -- content that is passed over, 1000 bytes at a time
+//> big
+//> after
+//> end

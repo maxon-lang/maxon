@@ -16,9 +16,8 @@
 //   wasm32-wasi joins no stream.
 // - A file sink holds the system's fd or HANDLE in a slot of its own, written through writeSlot in the
 //   blocking bracket: the green thread that holds the lock may block in the kernel, and the monitor hands its processor to
-//   another thread meanwhile. Logger.file's records (logOpenFile) are shared by the file's identity, its device and inode
-//   (fstat) or its volume and file index (GetFileInformationByHandle), so two paths of one file give one record, one fd and
-//   one lock; they are never ended, and the system closes their files at exit. A record that a root opens (logOpenRootFile) is
+//   another thread meanwhile. Logger.file's records (logOpenFile) are shared by the file's identity (logFileIdentity),
+//   so two paths of one file give one record, one fd and one lock; they are never ended, and the system closes their files at exit. A record that a root opens (logOpenRootFile) is
 //   its own, which logEnd ends and whose file it closes.
 // - The lock of a custom writer's sink is held by code that works for a service, whose sends never park and whose stops of an
 //   owner wait for nobody, or by whoever finds the sink ended and runs no write. So no holder waits for a mailbox, a reply or the
@@ -48,20 +47,16 @@ let logSlotOffset = logKindOffset + wordBytes
 
 let logWriterOffset = logSlotOffset + wordBytes
 
+// The identity of a shared file sink's file (fileIdentityBytes).
 let logIdentityOffset = logWriterOffset + wordBytes
 
-let logIdentitySecondOffset = logIdentityOffset + wordBytes
-
-let logNextSharedOffset = logIdentitySecondOffset + wordBytes
+let logNextSharedOffset = logIdentityOffset + fileIdentityBytes
 
 // logFileSlotOffset is the slot a file sink writes its handle through, which its logSlotOffset names; a stream sink names its
 // stream's slot, so that one stream has one verdict and one carry.
 let logFileSlotOffset = logNextSharedOffset + wordBytes
 
 let logRecordBytes = logFileSlotOffset + slotBytes
-
-// logIdentityBytes is the identity of a file, two words, which each system's logFileIdentity writes.
-let logIdentityBytes = 16 as Count
 
 // The kinds of a sink: a standard stream, Logger.file's shared file, a root's own file, and a custom writer.
 let logKindStream = 0 as Count
@@ -237,7 +232,7 @@ end 'logStandardWrite'
 	function logOpenFile(path Count, errorAddress Count) returns Count
 		let handle = openLogFileOf(path, errorAddress: errorAddress)
 		if handle == noLogRecord then return 0
-		let identity = allocUncounted(logIdentityBytes)
+		let identity = allocUncounted(fileIdentityBytes)
 		let osError = logFileIdentity(handle, identity: identity)
 		if osError != 0 'unidentified'
 			freeUncounted(identity)
@@ -245,18 +240,16 @@ end 'logStandardWrite'
 			endWithError(errorAddress, osError: osError, table: openFailures())
 			return 0
 		end 'unidentified'
-		let first = __Raw.loadWord(identity, offset: 0)
-		let second = __Raw.loadWord(identity, offset: wordBytes)
-		freeUncounted(identity)
 		let table = logTable()
 		lock(table, offset: logTableLockOffset)
 		var record = __Raw.loadWord(table, offset: logTableSharedOffset)
 		while record != noLogRecord 'shared'
-			if __Raw.loadWord(record, offset: logIdentityOffset) == first and __Raw.loadWord(record, offset: logIdentitySecondOffset) == second then break 'shared'
+			if sameIdentity(fieldAt(record, offset: logIdentityOffset), second: identity) then break 'shared'
 			record = __Raw.loadWord(record, offset: logNextSharedOffset)
 		end 'shared'
 		if record != noLogRecord 'found'
 			unlock(table, offset: logTableLockOffset)
+			freeUncounted(identity)
 			_ = closeFileHandle(handle, writes: false)
 			succeed(errorAddress)
 			return record
@@ -264,8 +257,8 @@ end 'logStandardWrite'
 		record = keep(logRecordBytes)
 		__Raw.storeWord(record, offset: logKindOffset, value: logKindSharedFile)
 		logHoldFile(record, handle: handle)
-		__Raw.storeWord(record, offset: logIdentityOffset, value: first)
-		__Raw.storeWord(record, offset: logIdentitySecondOffset, value: second)
+		copyBytes(identity, target: fieldAt(record, offset: logIdentityOffset), count: fileIdentityBytes)
+		freeUncounted(identity)
 		listPush(table, head: logTableSharedOffset, item: record, link: logNextSharedOffset)
 		unlock(table, offset: logTableLockOffset)
 		succeed(errorAddress)

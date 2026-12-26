@@ -1,0 +1,191 @@
+// The public entry of a decoded one. A global record's name or link target comes with every later entry that it speaks
+// for, so what its bytes come to is judged once and kept.
+
+// Why the public reader does not give an entry that the archive holds.
+union TarRefusal implements Error
+	/// A name or a target that no public entry holds, which concerns this entry alone.
+	unsafe(name String)
+	/// A name or a target that is not read, which leaves the archive unusable.
+	unreadable(cause archiveentry.ArchiveError)
+end 'TarRefusal'
+
+// What the bytes of a name or of a link's target come to.
+union JudgedText
+	name(path archiveentry.ArchivePath)
+	link(kind archiveentry.ArchiveEntryKind)
+	// A name of the directory that the archive is extracted into: a directory of it is passed over, and nothing else has it.
+	itself(text String)
+	unsafe(text String)
+end 'JudgedText'
+
+// What a global record's value came to.
+type GlobalJudgement
+	var record as Count
+	var judged as JudgedText
+
+	static function create(record Count, consumes judged JudgedText) returns Self
+		return Self{record: record, judged: judged}
+	end 'create'
+end 'GlobalJudgement'
+
+typealias MaybeJudgement = core.Option with GlobalJudgement
+
+typealias MaybeJudged = core.Option with JudgedText
+
+// What makes public entries of decoded ones, with the last judgement of a global value of each kind.
+type EntryJudge
+	var name as MaybeJudgement
+	var symbolicTarget as MaybeJudgement
+	var hardTarget as MaybeJudgement
+
+	static function create() returns Self
+		return Self{name: MaybeJudgement.none, symbolicTarget: MaybeJudgement.none, hardTarget: MaybeJudgement.none}
+	end 'create'
+
+	// The entry of the public types that `entry` is, or `none` for the directory `./`. `nameRecord` and `targetRecord` say
+	// which global record gave the name and the link's target.
+	function publicEntryOf(mutates self, entry tarformat.TarEntry, nameRecord tarformat.TarGlobalRecord, targetRecord tarformat.TarGlobalRecord) returns archiveentry.MaybeArchiveEntry throws TarRefusal
+		// Before either is copied or judged, so that a refusal costs nothing of the text's length.
+		try requireReadableLengths(entry)
+		var judged = try self.judged(entry.name, kind: EntryText.name, record: nameRecord)
+		match consumes judged 'name'
+			name(path) then return try self.entryNamed(path, entry: entry, targetRecord: targetRecord)
+			itself(text) then try requireOfDirectory(entry.kind, name: text)
+			unsafe(text) then throw TarRefusal.unsafe(text)
+			link panic("EntryJudge.publicEntryOf: a name comes to no link")
+		end 'name'
+		return archiveentry.MaybeArchiveEntry.none
+	end 'publicEntryOf'
+
+	function entryNamed(mutates self, consumes path archiveentry.ArchivePath, entry tarformat.TarEntry, targetRecord tarformat.TarGlobalRecord) returns archiveentry.MaybeArchiveEntry throws TarRefusal
+		let kind = try self.publicKindOf(entry.kind, record: targetRecord)
+		let permissions = file.FilePermissions.bits(entry.mode as file.PermissionBits)
+		let modified = Timestamp.create(entry.modified.seconds as UnixSeconds, nanos: entry.modified.nanoseconds() as NanosOfSecond)
+		return archiveentry.MaybeArchiveEntry.some(archiveentry.ArchiveEntry.create(path, kind: kind, permissions: permissions, modifiedTime: modified))
+	end 'entryNamed'
+
+	function publicKindOf(mutates self, kind tarformat.TarKind, record tarformat.TarGlobalRecord) returns archiveentry.ArchiveEntryKind throws TarRefusal
+		match kind 'kind'
+			file(size) then return archiveentry.ArchiveEntryKind.file(size as FileSize)
+			directory then return archiveentry.ArchiveEntryKind.directory
+			symlink(target) then return try self.linkKindOf(target, kind: EntryText.symbolicTarget, record: record)
+			hardLink(target) then return try self.linkKindOf(target, kind: EntryText.hardTarget, record: record)
+			charDevice or
+			blockDevice or
+			fifo then return archiveentry.ArchiveEntryKind.special
+		end 'kind'
+	end 'publicKindOf'
+
+	function linkKindOf(mutates self, target ByteArray, kind EntryText, record tarformat.TarGlobalRecord) returns archiveentry.ArchiveEntryKind throws TarRefusal
+		var judged = try self.judged(target, kind: kind, record: record)
+		match consumes judged 'target'
+			link(held) then return held
+			unsafe(text) then throw TarRefusal.unsafe(text)
+			name or
+			itself then panic("EntryJudge.linkKindOf: a target comes to a link or is refused")
+		end 'target'
+	end 'linkKindOf'
+
+	// What `bytes` come to: what has been kept where `record` is the one that it was judged of.
+	function judged(mutates self, bytes ByteArray, kind EntryText, record tarformat.TarGlobalRecord) returns JudgedText throws TarRefusal
+		match record 'record'
+			some(number) then return try self.judgedOnce(bytes, kind: kind, record: number)
+			none then return try judgedText(bytes, kind: kind)
+		end 'record'
+	end 'judged'
+
+	// What the bytes of the global record `record` come to, judged where the slot of this kind holds another's.
+	function judgedOnce(mutates self, bytes ByteArray, kind EntryText, record Count) returns JudgedText throws TarRefusal
+		match kind 'slot'
+			name then return try keptOrJudged(self.name, record: record, bytes: bytes, kind: kind)
+			symbolicTarget then return try keptOrJudged(self.symbolicTarget, record: record, bytes: bytes, kind: kind)
+			hardTarget then return try keptOrJudged(self.hardTarget, record: record, bytes: bytes, kind: kind)
+		end 'slot'
+	end 'judgedOnce'
+end 'EntryJudge'
+
+function keptOrJudged(mutates kept MaybeJudgement, record Count, bytes ByteArray, kind EntryText) returns JudgedText throws TarRefusal
+	var known = keptFor(kept, record: record)
+	match consumes known 'known'
+		some(held) then return held
+		none then break
+	end 'known'
+	let judged = try judgedText(bytes, kind: kind)
+	kept = MaybeJudgement.some(GlobalJudgement.create(record, judged: judged.clone()))
+	return judged
+end 'keptOrJudged'
+
+// The kept judgement, where it is of the global record `record`.
+function keptFor(kept MaybeJudgement, record Count) returns MaybeJudged
+	match kept 'kept'
+		some(judgement) then return MaybeJudged.some(judgement.judged.clone()) if judgement.record == record else MaybeJudged.none
+		none then return MaybeJudged.none
+	end 'kept'
+end 'keptFor'
+
+function judgedText(bytes ByteArray, kind EntryText) returns JudgedText throws TarRefusal
+	if not json.utf8IsWellFormed(bytes) then throw TarRefusal.unreadable(kind.notUtf8())
+	let text = String.from(bytes.clone())
+	match kind 'kind'
+		name then return judgedName(text)
+		symbolicTarget then return judgedSymbolicTarget(text)
+		hardTarget then return judgedHardTarget(text)
+	end 'kind'
+end 'judgedText'
+
+function judgedSymbolicTarget(consumes text String) returns JudgedText
+	if not archiveentry.isLinkText(text) then return JudgedText.unsafe(text)
+	return JudgedText.link(archiveentry.ArchiveEntryKind.symbolicLink(text))
+end 'judgedSymbolicTarget'
+
+function judgedHardTarget(consumes text String) returns JudgedText
+	let path = try archiveentry.ArchivePath.from(text) otherwise return JudgedText.unsafe(text)
+	return JudgedText.link(archiveentry.ArchiveEntryKind.hardLink(path))
+end 'judgedHardTarget'
+
+function judgedName(consumes text String) returns JudgedText
+	let path = try archiveentry.ArchivePath.from(text) otherwise (e) 'noPath'
+		let namesItself = match e 'why'
+			empty gives not text.isEmpty()
+			absolute or
+			climbs or
+			holdsNul or
+			refusedByHost gives false
+		end 'why'
+		if namesItself then return JudgedText.itself(text)
+		return JudgedText.unsafe(text)
+	end 'noPath'
+	return JudgedText.name(path)
+end 'judgedName'
+
+function requireReadableLengths(entry tarformat.TarEntry) throws TarRefusal
+	try requireReadable(EntryText.name, count: entry.name.count())
+	match entry.kind 'kind'
+		symlink(target) then try requireReadable(EntryText.symbolicTarget, count: target.count())
+		hardLink(target) then try requireReadable(EntryText.hardTarget, count: target.count())
+		file or
+		directory or
+		charDevice or
+		blockDevice or
+		fifo then break
+	end 'kind'
+end 'requireReadableLengths'
+
+function requireReadable(kind EntryText, count Count) throws TarRefusal
+	try kind.requireWithinLimit(count) otherwise (e) 'long'
+		throw TarRefusal.unreadable(e)
+	end 'long'
+end 'requireReadable'
+
+// Refuse a name of the directory that is extracted into for what is no directory.
+function requireOfDirectory(kind tarformat.TarKind, name String) throws TarRefusal
+	match kind 'kind'
+		directory then return
+		file or
+		hardLink or
+		symlink or
+		charDevice or
+		blockDevice or
+		fifo then throw TarRefusal.unsafe(name.clone())
+	end 'kind'
+end 'requireOfDirectory'

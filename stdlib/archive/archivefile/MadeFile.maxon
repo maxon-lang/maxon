@@ -1,0 +1,49 @@
+// The file that a writer made, which it may have to remove again.
+
+// A path of one name lies in the working directory.
+let WorkingDirectory = "."
+
+// The file is known by the directory that held it when it was made, its name there, and its identity, so that a removal
+// takes nothing that another program has since put at the name or at a path that led to it.
+type MadeFile
+	let holding as directory.__HeldDirectory
+	let name as String
+	let identity as file.__FileIdentity
+
+	static function make(consumes holding directory.__HeldDirectory, name String, consumes identity file.__FileIdentity) returns MadeFile
+		return MadeFile{holding: holding, name: name.clone(), identity: identity}
+	end 'make'
+
+	// Let the file stay.
+	function keep(destructs self)
+		try self.holding.close() otherwise ignore
+	end 'keep'
+
+	// Remove the file where its name still holds it. What the system refuses leaves it: the caller is given the failure that
+	// made it unfinished.
+	function remove(destructs self)
+		try self.removeWhereNamed() otherwise ignore
+		self.keep()
+	end 'remove'
+
+	function removeWhereNamed() throws __HeldDirectoryError
+		let there = try self.holding.identity(self.name)
+		if there.equals(self.identity) then try self.holding.deleteFile(self.name)
+	end 'removeWhereNamed'
+end 'MadeFile'
+
+// The directory that holds the last name of `path`, as the path spells it.
+function holderOf(path filepath.FilePath) returns filepath.FilePath
+	let rootLength = filepath.FilePath.rootLengthOf(path.path)
+	let holder = try path.parent() otherwise filepath.FilePath.spelledAs(path.path.sliceBytes(0, endPos: rootLength as Count).clone())
+	return filepath.FilePath.spelledAs(WorkingDirectory) if holder.isEmpty() else holder
+end 'holderOf'
+
+// The last name of `path`, which is what stands after the root where there is no other name before it: a path that names a
+// drive's working directory has no separator there.
+function lastNameOf(path filepath.FilePath) returns String
+	let rootLength = filepath.FilePath.rootLengthOf(path.path)
+	let afterRoot = path.path.sliceBytes(rootLength as Count, endPos: path.path.byteLength()).clone()
+	let holder = try path.parent() otherwise return afterRoot
+	return afterRoot if holder.path.byteLength() == rootLength else path.filename()
+end 'lastNameOf'

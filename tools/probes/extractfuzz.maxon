@@ -1,0 +1,774 @@
+// The extraction part of `archives`: a drawn tree, and a drawn archive whose names meet each other's and the tree's,
+// sometimes cut or changed, extracted with each rule of `ExistingFiles` under limits about what is needed. A refusal has
+// to leave the tree as it was, and an extraction has to give the tree that the model of `extractmodel` gives.
+
+typealias PackedTar = TarReader with PackedSource
+
+// The bytes of an archive as a reader of an extraction takes them.
+union PackedBytes
+	plain(source ChunkedSource)
+	zipped(reader GzipOfChunks)
+end 'PackedBytes'
+
+type PackedSource implements ByteSource
+	var content as PackedBytes
+
+	static function over(consumes bytes ByteArray, isZipped bool) returns Self
+		let source = ChunkedSource.over(bytes, chunking: Chunking.whole(), seed: 0)
+		let content = PackedBytes.zipped(GzipOfChunks.over(source)) if isZipped else PackedBytes.plain(source)
+		return Self{content: content}
+	end 'over'
+
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		match self.content 'content'
+			plain(mutates source) then return try source.readSome(most)
+			zipped(mutates reader) then return try reader.readSome(most)
+		end 'content'
+	end 'readSome'
+end 'PackedSource'
+
+// The names that the trees and the archives are of, so that they meet.
+let meetingNames = ["a", "b", "A"]
+
+// Lengths about the longest name that a file system takes: of a tree, which holds no longer one, and of an archive.
+let treeNameLengths = [200 as Count, 254, 255]
+
+let entryNameLengths = [200 as Count, 255, 256, 300]
+
+let treeLongPercent = 5 as Percent
+
+let drawnDeepest = 8 as Count
+
+function drawnRepeatedName(mutates random SeededRandom, lengths Array with Count) returns String
+	return "n".repeated(picked(random, items: lengths))
+end 'drawnRepeatedName'
+
+function drawnTreeName(mutates random SeededRandom) returns String
+	if chance(random, percent: treeLongPercent) then return drawnRepeatedName(random, lengths: treeNameLengths)
+	let chosen = picked(random, items: meetingNames)
+	return chosen.clone()
+end 'drawnTreeName'
+
+// A component of an entry's name: now and then `.`, `..` or one about as long as a name may be.
+function drawnEntryComponent(mutates random SeededRandom) returns String
+	let roll = drawn(random, bound: percentWhole)
+	if roll == 0 then return ".."
+	if roll < 4 then return "."
+	if roll < 6 then return drawnRepeatedName(random, lengths: entryNameLengths)
+	let chosen = picked(random, items: meetingNames)
+	return chosen.clone()
+end 'drawnEntryComponent'
+
+// How many names a path is of: mostly few, now and then many.
+function drawnDepth(mutates random SeededRandom) returns Count
+	let roll = drawn(random, bound: percentWhole)
+	if roll < 40 then return 1
+	if roll < 75 then return 2
+	if roll < 92 then return 3
+	return sum(4, other: drawn(random, bound: difference(drawnDeepest, part: 3)))
+end 'drawnDepth'
+
+let dotPrefixPercent = 3 as Percent
+
+let doubledPercent = 2 as Percent
+
+function drawnEntryPlace(mutates random SeededRandom) returns String
+	var components = StringArray.create(0)
+	for _ in 0 upto drawnDepth(random) 'components'
+		components.push(drawnEntryComponent(random))
+	end 'components'
+	var name = components.joined(separator: "//" if chance(random, percent: doubledPercent) else "/")
+	if chance(random, percent: dotPrefixPercent) then name = "./{name}"
+	return name
+end 'drawnEntryPlace'
+
+let insideTargets = ["a", "b", "A", "a/b", "../a", "b/a"]
+
+let treeItemsMost = 5 as Count
+
+// The way up one directory. As many of them as a link is deep below the top or below the directory that is extracted into
+// lead there.
+let climb = "../"
+
+function drawnTreePath(mutates random SeededRandom) returns StringArray
+	var components = StringArray.create(0)
+	let most = sum(1, other: drawn(random, bound: 3))
+	for _ in 0 upto sum(1, other: drawn(random, bound: most)) 'components'
+		components.push(drawnTreeName(random))
+	end 'components'
+	return components
+end 'drawnTreePath'
+
+function drawnTreeItem(mutates random SeededRandom) returns TreeItem
+	let components = drawnTreePath(random)
+	var kind = TreeItemKind.directory
+	match drawn(random, bound: 20) 'kind'
+		0 to 5 then kind = TreeItemKind.file(chance(random, percent: 30))
+		6 to 9 then break
+		10 then kind = TreeItemKind.fifo
+		11 to 13 then kind = drawnInsideLink(random)
+		14 to 16 then kind = TreeItemKind.link("{climb.repeated(components.count())}outside")
+		17 to 18 then kind = TreeItemKind.link("{climb.repeated(components.count())}outside/kept")
+		default then kind = TreeItemKind.link("nowhere")
+	end 'kind'
+	return TreeItem.make(components.joined(separator: "/"), kind: kind)
+end 'drawnTreeItem'
+
+function drawnInsideLink(mutates random SeededRandom) returns TreeItemKind
+	let target = picked(random, items: insideTargets)
+	return TreeItemKind.link(target.clone())
+end 'drawnInsideLink'
+
+// A name that no archive is drawn with.
+let unmetName = "out"
+
+// drawnTree is the items of a tree, the first a link that leads outside, in the way of half the archives' names or of none.
+function drawnTree(mutates random SeededRandom) returns TreeItems
+	var first = unmetName
+	if chance(random, percent: 50) then first = picked(random, items: meetingNames).clone()
+	var items = [TreeItem.make(first, kind: TreeItemKind.link("../outside"))]
+	for _ in 0 upto drawn(random, bound: treeItemsMost) 'items'
+		items.push(drawnTreeItem(random))
+	end 'items'
+	return items
+end 'drawnTree'
+
+// An entry of a drawn archive, its content and the mode that its header states.
+type DrawnEntry
+	var held as HeldEntry
+	var content as ByteArray
+	var mode as Count
+
+	static function make(consumes held HeldEntry, consumes content ByteArray, mode Count) returns Self
+		return Self{held: held, content: content, mode: mode}
+	end 'make'
+end 'DrawnEntry'
+
+typealias DrawnEntries = Array with DrawnEntry
+
+let contentSizes = [0 as Count, 1, 2, 7, 40, 600]
+
+// A content of more than the piece that an extraction reads at once.
+let manyPiecesSize = 70000 as Count
+
+let manyPiecesPercent = 1 as Percent
+
+function drawnEntryContent(mutates random SeededRandom) returns ByteArray
+	var size = picked(random, items: contentSizes)
+	if chance(random, percent: manyPiecesPercent) then size = manyPiecesSize
+	return drawnContent(random, size: size)
+end 'drawnEntryContent'
+
+let driveTarget = "c:x"
+
+let absoluteTargets = ["/outside/kept", "//outside", "/"]
+
+let plainTargets = ["a", "b", "A", ".", "a/b", "./a", "b/./A", "a//b"]
+
+// The text of a symbolic link of an entry `depth` directories deep: most often one that stays, else one about the line.
+function drawnLinkText(mutates random SeededRandom, depth Count) returns String
+	let plain = picked(random, items: plainTargets)
+	let roll = drawn(random, bound: percentWhole)
+	if roll < 55 then return plain.clone()
+	if roll < 82 'climbs'
+		// One climb more than the link is deep leaves.
+		let way = climb.repeated(sum(1, other: drawn(random, bound: sum(depth, other: 1))))
+		return "{way}{plain}" if chance(random, percent: 70) else "{way}."
+	end 'climbs'
+	if roll < 86 then return "{plain}/../{plain}"
+	if roll < 90 'absolute'
+		let target = picked(random, items: absoluteTargets)
+		return target.clone()
+	end 'absolute'
+	if roll < 93 then return driveTarget
+	if roll < 95 then return ""
+	return drawnRepeatedName(random, lengths: entryNameLengths)
+end 'drawnLinkText'
+
+function drawnEarlierName(mutates random SeededRandom, earlier DrawnEntries) returns String
+	let entry = picked(random, items: earlier)
+	return entry.held.name.clone()
+end 'drawnEarlierName'
+
+// The names of the symbolic links among `earlier`.
+function linkNames(earlier DrawnEntries) returns StringArray
+	var names = StringArray.create(0)
+	for entry in earlier 'entries'
+		match entry.held.kind 'kind'
+			symbolicLink then names.push(entry.held.name.clone())
+			directory or
+			file or
+			hardLink or
+			special then continue 'entries'
+		end 'kind'
+	end 'entries'
+	return names
+end 'linkNames'
+
+// A name of its own, or one that meets an earlier entry: the same, below it, or below a link.
+function drawnEntryName(mutates random SeededRandom, earlier DrawnEntries) returns String
+	if earlier.isEmpty() then return drawnEntryPlace(random)
+	let roll = drawn(random, bound: percentWhole)
+	if roll < 6 then return drawnEarlierName(random, earlier: earlier)
+	if roll < 10 then return "{drawnEarlierName(random, earlier: earlier)}/{drawnEntryComponent(random)}"
+	if roll < 14 'linked'
+		let links = linkNames(earlier)
+		if not links.isEmpty() then return "{picked(random, items: links)}/{drawnEntryComponent(random)}"
+	end 'linked'
+	return drawnEntryPlace(random)
+end 'drawnEntryName'
+
+// The mode that a header states: the usual ones, or any.
+function drawnMode(mutates random SeededRandom) returns Count
+	if chance(random, percent: 30) then return drawn(random, bound: permissionValues)
+	return runnableBits if chance(random, percent: 30) else writtenPlainBits
+end 'drawnMode'
+
+let ownerExecuteBit = 0o100
+
+let runnableBits = 0o755
+
+// The kinds of entry of a drawn archive.
+enum DrawnKind
+	directory
+	file
+	symbolicLink
+	hardLink
+	special
+end 'DrawnKind'
+
+function drawnKind(mutates random SeededRandom) returns DrawnKind
+	var kind = DrawnKind.file
+	match drawn(random, bound: percentWhole) 'roll'
+		0 to 14 then kind = DrawnKind.directory
+		15 to 34 then kind = DrawnKind.symbolicLink
+		35 to 47 then kind = DrawnKind.hardLink
+		48 then kind = DrawnKind.special
+		default then break
+	end 'roll'
+	return kind
+end 'drawnKind'
+
+// A hard link with nothing before it to name ends every extraction, so a first entry is seldom one.
+let firstHardLinkPercent = 10 as Percent
+
+function drawnArchiveEntry(mutates random SeededRandom, earlier DrawnEntries) returns DrawnEntry
+	var name = drawnEntryName(random, earlier: earlier)
+	let mode = drawnMode(random)
+	var kind = drawnKind(random)
+	if kind == DrawnKind.hardLink and earlier.isEmpty() and not chance(random, percent: firstHardLinkPercent) then kind = DrawnKind.file
+	var content = ByteArray.create(0)
+	if kind == DrawnKind.file then content = drawnEntryContent(random)
+	let held = match kind 'kind'
+		directory gives HeldKind.directory
+		file gives HeldKind.file(contentText(content), length: content.count(), executable: (mode and ownerExecuteBit) != 0)
+		symbolicLink gives drawnSymbolicLink(random, name: name)
+		hardLink gives drawnHardLink(random, earlier: earlier)
+		special gives HeldKind.special
+	end 'kind'
+	return DrawnEntry.make(HeldEntry.make(name, kind: held), content: content, mode: mode)
+end 'drawnArchiveEntry'
+
+function drawnSymbolicLink(mutates random SeededRandom, name String) returns HeldKind
+	var depth = 0 as Count
+	match componentsOf(name) 'name'
+		some(components) then depth = components.count() - 1 if components.count() > 0 else 0 as Count
+		none then break
+	end 'name'
+	return HeldKind.symbolicLink(drawnLinkText(random, depth: depth))
+end 'drawnSymbolicLink'
+
+// The names of the entries among `earlier` that a hard link may name: all but the directories.
+function linkableNames(earlier DrawnEntries) returns StringArray
+	var names = StringArray.create(0)
+	for entry in earlier 'entries'
+		match entry.held.kind 'kind'
+			file or
+			symbolicLink or
+			hardLink then names.push(entry.held.name.clone())
+			directory or
+			special then continue 'entries'
+		end 'kind'
+	end 'entries'
+	return names
+end 'linkableNames'
+
+// Mostly to an earlier file or link, and else to any earlier entry or to a name of its own.
+function drawnHardLink(mutates random SeededRandom, earlier DrawnEntries) returns HeldKind
+	let names = linkableNames(earlier)
+	let roll = drawn(random, bound: percentWhole)
+	if roll < 10 or earlier.isEmpty() then return HeldKind.hardLink(drawnEntryPlace(random))
+	if roll < 20 or names.isEmpty() then return HeldKind.hardLink(drawnEarlierName(random, earlier: earlier))
+	return HeldKind.hardLink(picked(random, items: names).clone())
+end 'drawnHardLink'
+
+// How many entries a drawn archive has at the most: few more often than many.
+let drawnEntriesMost = 12 as Count
+
+// Names that are drawn so often alike refuse most archives of more than a few entries, so of some archives each entry is
+// drawn again while its names meet the others' in a way that has the archive refused.
+let tidyPercent = 60 as Percent
+
+let tidyTries = 6 as Count
+
+// The refusals that come of names that meet.
+let meetingRefusals = [ExtractRefusal.duplicate, ExtractRefusal.behindLink, ExtractRefusal.targetMissing]
+
+// Whether no names of `entries` meet so, by the model on a system that tells `a` from `A`: the same on every system, so
+// that what is drawn is.
+function isTidy(entries DrawnEntries) returns bool
+	let anywhere = HostFiles.make(false, makesLinks: true, plainBits: "", executableBits: "", directoryBits: "")
+	let named = namedBy(listingOfDrawn(entries), host: anywhere, limits: limitsOf(ampleLimit, entries: ampleLimit))
+	for refusal in meetingRefusals 'meeting'
+		if named.refusals.contains(refusal) then return false
+	end 'meeting'
+	return true
+end 'isTidy'
+
+// appendEntry draws one more entry, again where the archive is to be tidy and the entry's names meet the others'.
+function appendEntry(mutates random SeededRandom, mutates entries DrawnEntries, tidies bool)
+	for _ in 1 upto tidyTries 'tries'
+		let entry = drawnArchiveEntry(random, earlier: entries)
+		entries.push(entry)
+		if not tidies or isTidy(entries) then return
+		_ = entries.pop()
+	end 'tries'
+	entries.push(drawnArchiveEntry(random, earlier: entries))
+end 'appendEntry'
+
+function drawnArchive(mutates random SeededRandom) returns DrawnEntries
+	var entries = DrawnEntries.create(0)
+	let tidies = chance(random, percent: tidyPercent)
+	let most = sum(1, other: drawn(random, bound: drawnEntriesMost))
+	for _ in 0 upto sum(1, other: drawn(random, bound: most)) 'entries'
+		appendEntry(random, entries: entries, tidies: tidies)
+	end 'entries'
+	return entries
+end 'drawnArchive'
+
+// appendDrawn appends the header of a drawn entry and its content, with a pax header before it for a name or a target
+// that the header's field does not hold. `TarWriter` writes none of the names that a reader refuses, so the blocks are
+// made one by one.
+function appendDrawn(mutates made MadeTar, entry DrawnEntry)
+	let flag = match entry.held.kind 'flag'
+		directory gives directoryFlag
+		file gives fileFlag
+		symbolicLink gives symlinkFlag
+		hardLink gives hardLinkFlag
+		special gives fifoFlag
+	end 'flag'
+	var stated = entry.held.name.clone()
+	var link = ""
+	match entry.held.kind 'texts'
+		directory then stated = "{stated}/"
+		symbolicLink(target) then link = target.clone()
+		hardLink(target) then link = target.clone()
+		file or
+		special then break
+	end 'texts'
+	let name = stated.toByteArray()
+	let target = link.toByteArray()
+	var header = Header.of(fitted(name, most: tarNameWidth), flag: flag, size: entry.content.count(), magic: MagicForm.ustar)
+	header.link = fitted(target, most: tarNameWidth)
+	header.mode = signed(entry.mode)
+	var records = ByteArray.create(0)
+	if name.count() > tarNameWidth then records.append(paxRecordOf("path", value: name))
+	if target.count() > tarNameWidth then records.append(paxRecordOf("linkpath", value: target))
+	if not records.isEmpty() then made.appendExtension(paxFlag, content: records, magic: MagicForm.ustar)
+	made.append(header, content: entry.content)
+end 'appendDrawn'
+
+function archiveOf(entries DrawnEntries) returns MadeTar
+	var made = MadeTar.empty()
+	for entry in entries 'entries'
+		appendDrawn(made, entry: entry)
+	end 'entries'
+	// The end mark is two blocks of zeros.
+	made.bytes.resize(sum(made.bytes.count(), other: 2 * tarBlockLength) as ElementIndex)
+	return made
+end 'archiveOf'
+
+function listingOfDrawn(entries DrawnEntries) returns Listing
+	var listing = Listing.empty()
+	for entry in entries 'entries'
+		listing.entries.push(entry.held.clone())
+	end 'entries'
+	return listing
+end 'listingOfDrawn'
+
+// listingRead is what the reader gives of an archive that was cut or changed, up to its first fault. A file whose content
+// is cut short is among the entries, as far as it came.
+function listingRead(consumes bytes ByteArray, isZipped bool) returns Listing
+	var reader = PackedTar.over(PackedSource.over(bytes, isZipped: isZipped))
+	var listing = Listing.empty()
+	while listing.isWhole 'entries'
+		let next = try reader.next() otherwise 'faulted'
+			listing.isWhole = false
+			break 'entries'
+		end 'faulted'
+		match consumes next 'next'
+			some(entry) then listEntry(reader, entry: entry, listing: listing)
+			none then break 'entries'
+		end 'next'
+	end 'entries'
+	return listing
+end 'listingRead'
+
+function listEntry(mutates reader PackedTar, entry ArchiveEntry, mutates listing Listing)
+	var content = ByteArray.create(0)
+	while true 'content'
+		let bytes = try reader.readContent(wholeContentMost as ReadCapacity) otherwise 'cut'
+			listing.isWhole = false
+			break 'content'
+		end 'cut'
+		if bytes.isEmpty() then break 'content'
+		content.append(bytes)
+	end 'content'
+	let kind = match entry.kind 'kind'
+		file gives HeldKind.file(contentText(content), length: content.count(), executable: (permissionsOf(entry) and ownerExecuteBit) != 0)
+		directory gives HeldKind.directory
+		symbolicLink(target) gives HeldKind.symbolicLink(target.clone())
+		hardLink(target) gives HeldKind.hardLink(target.text.clone())
+		special gives HeldKind.special
+	end 'kind'
+	listing.entries.push(HeldEntry.make(entry.path.text.clone(), kind: kind))
+end 'listEntry'
+
+let damagedExtractionPercent = 15 as Percent
+
+let zippedExtractionPercent = 12 as Percent
+
+let damagedZipPercent = 50 as Percent
+
+// A limit that no drawn archive comes near.
+let ampleLimit = 1000000 as Count
+
+// Of a hundred limits, how many are ample, and how many ample or about what is needed.
+let amplePercent = 75 as Percent
+
+let aboutPercent = 95 as Percent
+
+// A limit for an archive that needs `needed`: ample, about that, or anything below it.
+function drawnLimit(mutates random SeededRandom, needed Count) returns Count
+	let roll = drawn(random, bound: percentWhole)
+	if roll < amplePercent as Count then return ampleLimit
+	if roll >= aboutPercent as Count then return drawn(random, bound: sum(needed, other: 1))
+	let about = sum(needed, other: drawn(random, bound: 5))
+	return difference(about, part: 2) if about >= 2 else 0 as Count
+end 'drawnLimit'
+
+function limitsOf(bytes Count, entries Count) returns ArchiveLimits
+	return ArchiveLimits.create(bytes as FileSize, entries: entries)
+end 'limitsOf'
+
+// One drawn extraction: what stands there, the archive as the library gets it and as the model does, and the limits.
+type ExtractionCase
+	var shape as IntoShape
+	var items as TreeItems
+	var bytes as ByteArray
+	var isZipped as bool
+	var listing as Listing
+	var limits as ArchiveLimits
+
+	static function make(shape IntoShape, consumes items TreeItems, consumes bytes ByteArray, isZipped bool, consumes listing Listing, consumes limits ArchiveLimits) returns Self
+		return Self{shape: shape, items: items, bytes: bytes, isZipped: isZipped, listing: listing, limits: limits}
+	end 'make'
+end 'ExtractionCase'
+
+function drawnShape(mutates random SeededRandom) returns IntoShape
+	let roll = drawn(random, bound: percentWhole)
+	if roll < 68 then return IntoShape.present
+	if roll < 78 then return IntoShape.missing
+	if roll < 86 then return IntoShape.deeper
+	if roll < 96 then return IntoShape.linked
+	return IntoShape.file
+end 'drawnShape'
+
+function drawnCase(mutates random SeededRandom, host HostFiles) returns ExtractionCase
+	var shape = drawnShape(random)
+	if shape == IntoShape.linked and not host.makesLinks then shape = IntoShape.present
+	let items = drawnTree(random)
+	let entries = drawnArchive(random)
+	let made = archiveOf(entries)
+	var bytes = made.bytes.clone()
+	let isDamaged = chance(random, percent: damagedExtractionPercent)
+	let isZipped = chance(random, percent: zippedExtractionPercent)
+	if isDamaged then bytes = damagedTar(bytes, headers: made.headers, random: random)
+	if isZipped 'zipped'
+		bytes = Gzip.compress(bytes, effort: drawnEffort(random))
+		var at = 0 as Count
+		if isDamaged and chance(random, percent: damagedZipPercent) then bytes = damagedBytes(bytes, random: random, at: at)
+	end 'zipped'
+	let listing = listingRead(bytes.clone(), isZipped: isZipped) if isDamaged else listingOfDrawn(entries)
+	// The limits come last of the draws: what is needed depends on the system, and nothing is to depend on them.
+	let needed = namedBy(listing, host: host, limits: limitsOf(ampleLimit, entries: ampleLimit))
+	let mostBytes = drawnLimit(random, needed: needed.bytes)
+	let limits = limitsOf(mostBytes, entries: drawnLimit(random, needed: needed.entries))
+	return ExtractionCase.make(shape, items: items, bytes: bytes, isZipped: isZipped, listing: listing, limits: limits)
+end 'drawnCase'
+
+// extractionOf extracts an archive, and gives the error where the library refuses it.
+function extractionOf(consumes bytes ByteArray, isZipped bool, into FilePath, limits ArchiveLimits, existing ExistingFiles) returns Option with ExtractError
+	var reader = PackedTar.over(PackedSource.over(bytes, isZipped: isZipped))
+	try Archive.extractFrom(reader, into: into, limits: limits, existing: existing) otherwise (e) 'refused'
+		return Option.some(e)
+	end 'refused'
+	return Option.none
+end 'extractionOf'
+
+// The model's word for why the library refused, or none for an error that no extraction here comes to: a tree is on the file
+// system of temporary files, which moves a file without replacing another, and no other program puts anything in it or in the
+// private directory, so that all that was moved can be put back.
+function givenRefusal(error ExtractError) returns Option with ExtractRefusal
+	return match error 'error'
+		archive gives Option.some(ExtractRefusal.archive)
+		duplicate gives Option.some(ExtractRefusal.duplicate)
+		behindLink gives Option.some(ExtractRefusal.behindLink)
+		targetMissing gives Option.some(ExtractRefusal.targetMissing)
+		linkLeaves gives Option.some(ExtractRefusal.linkLeaves)
+		nameRefused gives Option.some(ExtractRefusal.nameRefused)
+		uncreated gives Option.some(ExtractRefusal.uncreated)
+		inTheWay gives Option.some(ExtractRefusal.inTheWay)
+		tooLarge gives Option.some(ExtractRefusal.tooLarge)
+		tooManyEntries gives Option.some(ExtractRefusal.tooManyEntries)
+		unfitFileSystem or
+		unrestored or
+		leftover or
+		uncleared gives Option.none
+	end 'error'
+end 'givenRefusal'
+
+let shownDifferences = 4 as Count
+
+// The first lines of `one` that `other` does not have.
+function linesOnly(one StringArray, other StringArray) returns String
+	var only = StringArray.create(0)
+	for line in one 'lines'
+		if other.contains(line) then continue
+		only.push(line.clone())
+		if only.count() == shownDifferences then break 'lines'
+	end 'lines'
+	return only.joined(separator: ", ")
+end 'linesOnly'
+
+function differing(expected StringArray, found StringArray) returns String
+	return "expected alone [{linesOnly(expected, other: found)}], found alone [{linesOnly(found, other: expected)}]"
+end 'differing'
+
+// holdExtraction holds what an extraction into `into` did with the tree `before` to the model's verdict.
+function holdExtraction(answer Option with ExtractError, verdict ModelVerdict, before FileTree, after FileTree, into String, what String, mutates faults StringArray)
+	match answer 'answer'
+		some(error) then holdRefused(error, verdict: verdict, before: before, after: after, what: what, faults: faults)
+		none then holdDone(verdict, before: before, after: after, into: into, what: what, faults: faults)
+	end 'answer'
+end 'holdExtraction'
+
+function threwText(what String, error ExtractError) returns String
+	return "{what} threw \"{error.displayReason()}\""
+end 'threwText'
+
+function holdRefused(error ExtractError, verdict ModelVerdict, before FileTree, after FileTree, what String, mutates faults StringArray)
+	holdUntouched(error, before: before, after: after, what: what, faults: faults)
+	match givenRefusal(error) 'refusal'
+		some(refusal) then holdVerdict(refusal, verdict: verdict, threw: threwText(what, error: error), faults: faults)
+		none then break
+	end 'refusal'
+end 'holdRefused'
+
+function holdVerdict(refusal ExtractRefusal, verdict ModelVerdict, threw String, mutates faults StringArray)
+	match verdict 'verdict'
+		refused(refusals) then holdReason(refusal, refusals: refusals, threw: threw, faults: faults)
+		extracted then faults.push("{threw}, where the model extracts it")
+	end 'verdict'
+end 'holdVerdict'
+
+function holdReason(refusal ExtractRefusal, refusals ExtractRefusals, threw String, mutates faults StringArray)
+	if not refusals.contains(refusal) then faults.push("{threw}, where the model refuses it as {refusalNames(refusals)}")
+end 'holdReason'
+
+function holdDone(verdict ModelVerdict, before FileTree, after FileTree, into String, what String, mutates faults StringArray)
+	match verdict 'verdict'
+		refused(refusals) then faults.push("{what} extracted, where the model refuses it as {refusalNames(refusals)}: {differing(before.lines(), found: after.lines())}")
+		extracted(tree) then holdTree(tree, after: after, into: into, what: what, faults: faults)
+	end 'verdict'
+end 'holdDone'
+
+function holdTree(expected FileTree, after FileTree, into String, what String, mutates faults StringArray)
+	if expected.lines() != after.lines() then faults.push("{what} gave another tree than the model's: {differing(expected.lines(), found: after.lines())}")
+	for path in escapingLinks(expected, into: into) 'escaping'
+		faults.push("{what}: the link {path:q} leads out of the directory")
+	end 'escaping'
+end 'holdTree'
+
+// The lines of what is neither the directory `into`, nor in it, nor above it.
+function linesOutside(tree FileTree, into String) returns StringArray
+	var outside = FileTree.empty(tree.foldsCase)
+	for path in tree.paths 'paths'
+		if path == into or path.startsWith("{into}/") or into.startsWith("{path}/") then continue
+		outside.put(path, node: try tree.find(path) otherwise panic("linesOutside: a path with no node"))
+	end 'paths'
+	return outside.lines()
+end 'linesOutside'
+
+// What is held of an extraction that the model does not judge: a refusal leaves the tree, and no extraction touches what
+// is outside or leaves its private directory.
+function holdUnjudged(answer Option with ExtractError, before FileTree, after FileTree, into String, what String, mutates faults StringArray)
+	match answer 'answer'
+		some(error) then holdUntouched(error, before: before, after: after, what: what, faults: faults)
+		none then holdInside(before, after: after, into: into, what: what, faults: faults)
+	end 'answer'
+end 'holdUnjudged'
+
+function holdUntouched(error ExtractError, before FileTree, after FileTree, what String, mutates faults StringArray)
+	let threw = threwText(what, error: error)
+	if not givenRefusal(error).isSome() then faults.push("{threw}, which nothing in a sound system comes to")
+	if after.lines() != before.lines() then faults.push("{threw} and left the tree otherwise: {differing(before.lines(), found: after.lines())}")
+end 'holdUntouched'
+
+function holdInside(before FileTree, after FileTree, into String, what String, mutates faults StringArray)
+	if linesOutside(after, into: into) != linesOutside(before, into: into) then faults.push("{what} changed what is beside the directory")
+	for path in after.paths 'paths'
+		if path.contains(".maxon-extract-") then faults.push("{what} left the private directory {path:q}")
+	end 'paths'
+end 'holdInside'
+
+// Whether the model judges every name, or only those that every host takes as they are written: Windows and macOS read
+// some names that a changed archive may hold in a way of their own.
+#if os(Linux)
+	let judgesEveryName = true
+#else
+	let judgesEveryName = false
+#endif
+
+let hyphenByte = 45 as Byte
+
+let digitNineByte = 57 as Byte
+
+let underscoreByte = 95 as Byte
+
+function isPlainText(text String) returns bool
+	if text == driveTarget then return true
+	for i in 0 upto text.byteLength() 'bytes'
+		let byte = text.byteAtOrPanic(i)
+		// `-`, `.`, `/` and the digits are one run of bytes.
+		if not isAsciiLetter(byte) and (byte < hyphenByte or byte > digitNineByte) and byte != underscoreByte then return false
+	end 'bytes'
+	for part in text.split("/") 'parts'
+		if part.endsWith(".") and part != "." and part != ".." then return false
+	end 'parts'
+	return true
+end 'isPlainText'
+
+function isModelled(listing Listing) returns bool
+	if judgesEveryName then return true
+	for entry in listing.entries 'entries'
+		var target = ""
+		match entry.kind 'kind'
+			symbolicLink(text) then target = text.clone()
+			hardLink(text) then target = text.clone()
+			directory or
+			file or
+			special then break
+		end 'kind'
+		if not isPlainText(entry.name) or not isPlainText(target) then return false
+	end 'entries'
+	return true
+end 'isModelled'
+
+// The entries of an archive as a fault shows them.
+function shownListing(listing Listing) returns String
+	var lines = StringArray.create(0)
+	for entry in listing.entries 'entries'
+		let kind = match entry.kind 'kind'
+			directory gives "dir"
+			file(_, length, _) gives "file of {length}"
+			symbolicLink(target) gives "symlink to {target:q}"
+			hardLink(target) gives "hardlink to {target:q}"
+			special gives "special"
+		end 'kind'
+		lines.push("{entry.name:q} {kind}")
+	end 'entries'
+	if not listing.isWhole then lines.push("a fault")
+	return lines.joined(separator: ", ")
+end 'shownListing'
+
+function countAnswer(answer Option with ExtractError, mutates tally Tally)
+	match answer 'answer'
+		some(error) then countRefused(error, tally: tally)
+		none then tally.count("extractions done")
+	end 'answer'
+end 'countAnswer'
+
+function countRefused(error ExtractError, mutates tally Tally)
+	match givenRefusal(error) 'refusal'
+		some(refusal) then tally.count("extractions refused: {refusal.name}")
+		none then tally.count("extractions that came to no end")
+	end 'refusal'
+end 'countRefused'
+
+// checkExtraction extracts a case into its tree made anew with one rule, and a second time with `replace` where that
+// gave no error.
+function checkExtraction(one ExtractionCase, existing ExistingFiles, host HostFiles, mutates run SeedRun) throws Failure
+	let top = try temporaryPlace()
+	try makeStart(top, shape: one.shape, items: one.items, host: host)
+	let into = top.join(one.shape.given())
+	let holding = one.shape.holding()
+	let what = "extraction with {existing.name} into a {one.shape.name} directory"
+	let before = try pictureOf(top, foldsCase: host.foldsCase)
+	let verdict = verdictOf(one.listing, tree: before, into: holding, host: host, limits: one.limits, existing: existing)
+	let judged = isModelled(one.listing)
+	let found = run.faults.count()
+	let answer = extractionOf(one.bytes.clone(), isZipped: one.isZipped, into: into, limits: one.limits, existing: existing)
+	let after = try pictureOf(top, foldsCase: host.foldsCase)
+	if judged 'first'
+		holdExtraction(answer, verdict: verdict, before: before, after: after, into: holding, what: what, faults: run.faults)
+	end 'first' else 'other'
+		holdUnjudged(answer, before: before, after: after, into: holding, what: what, faults: run.faults)
+		run.tally.count("extractions that the model does not judge")
+	end 'other'
+	countAnswer(answer, tally: run.tally)
+	if not answer.isSome() 'done'
+		// The model's tree knows which links the archive made.
+		var first = after.clone()
+		match verdict 'verdict'
+			extracted(tree) then first = tree.clone()
+			refused then break
+		end 'verdict'
+		try checkSecond(one, top: top, first: first, firstPicture: after, existing: existing, host: host, faults: run.faults)
+	end 'done'
+	if run.faults.count() > found then run.faults.push("{what}: the archive was {shownListing(one.listing)}; the tree was {before.lines().joined(separator: ", ")}")
+	removeTree(top)
+end 'checkExtraction'
+
+// The same archive extracted a second time, with `replace`, gives the same tree, but where `keep` left a file that
+// `replace` then takes the place of.
+function checkSecond(one ExtractionCase, top FilePath, first FileTree, firstPicture FileTree, existing ExistingFiles, host HostFiles, mutates faults StringArray) throws Failure
+	let holding = one.shape.holding()
+	let what = "a second extraction with replace after one with {existing.name} into a {one.shape.name} directory"
+	let answer = extractionOf(one.bytes.clone(), isZipped: one.isZipped, into: top.join(one.shape.given()), limits: one.limits, existing: ExistingFiles.replace)
+	let after = try pictureOf(top, foldsCase: host.foldsCase)
+	if isModelled(one.listing) 'judged'
+		let verdict = verdictOf(one.listing, tree: first, into: holding, host: host, limits: one.limits, existing: ExistingFiles.replace)
+		holdExtraction(answer, verdict: verdict, before: firstPicture, after: after, into: holding, what: what, faults: faults)
+	end 'judged' else 'other'
+		holdUnjudged(answer, before: firstPicture, after: after, into: holding, what: what, faults: faults)
+	end 'other'
+	if existing == ExistingFiles.keep then return
+	if after.lines() != firstPicture.lines() then faults.push("{what} gave another tree: {differing(firstPicture.lines(), found: after.lines())}")
+end 'checkSecond'
+
+function checkExtractions(mutates random SeededRandom, mutates run SeedRun) throws Failure
+	let one = drawnCase(random, host: run.host)
+	if not run.host.makesLinks then run.tally.count("seeds extracted without links, which this system does not make")
+	let host = run.host.clone()
+	for existing in ExistingFiles.allCases 'rules'
+		try checkExtraction(one, existing: existing, host: host, run: run)
+	end 'rules'
+end 'checkExtractions'
+
+// fuzzExtraction is the extraction part of one seed.
+function fuzzExtraction(mutates random SeededRandom, mutates run SeedRun)
+	try checkExtractions(random, run: run) otherwise (e) 'stopped'
+		run.faults.push(e.text())
+	end 'stopped'
+end 'fuzzExtraction'

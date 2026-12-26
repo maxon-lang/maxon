@@ -1,0 +1,200 @@
+// What an extraction remembers of an archive: a node for each name that it makes, each below the node of its directory. It is
+// the plan of the look and of the move, and the one judge of what a name of the archive stands for: no listing is read.
+
+typealias NodeIndex = int(0 to i64.max) implements ElementIndex
+
+typealias NodeIndexArray = Array with NodeIndex
+
+// What a walk of the nodes in their order has found of each so far.
+typealias NodeMarks = Array with bool
+
+// The directory that holds the names of the first level, and the one node that is no name of the archive or of the path that
+// the program gave.
+let RootNode = 0 as NodeIndex
+
+union EntryNodeKind
+	directory
+	file(executable bool)
+	link(target String)
+end 'EntryNodeKind'
+
+type EntryNode
+	let name as String
+	let parent as NodeIndex
+	let kind as EntryNodeKind
+
+	static function make(consumes name String, parent NodeIndex, consumes kind EntryNodeKind) returns EntryNode
+		return EntryNode{name: name, parent: parent, kind: kind}
+	end 'make'
+
+	function isDirectory() returns bool
+		return match self.kind 'kind'
+			directory gives true
+			file or
+			link gives false
+		end 'kind'
+	end 'isDirectory'
+end 'EntryNode'
+
+// A name in a directory, as the map finds its node.
+type NodeName implements core.Hashable, core.Equatable
+	let parent as NodeIndex
+	let name as String
+
+	static function make(parent NodeIndex, consumes name String) returns NodeName
+		return NodeName{parent: parent, name: name}
+	end 'make'
+
+	function hash() returns core.HashValue
+		return self.name.hash() xor self.parent.hash()
+	end 'hash'
+
+	function equals(other NodeName) returns bool
+		return self.parent == other.parent and self.name == other.name
+	end 'equals'
+end 'NodeName'
+
+typealias EntryNodeArray = Array with EntryNode
+
+typealias NodesByName = map.Map with NodeName, NodeIndex
+
+// What the extraction made for a node, as it is known again. The identity, which a move keeps, is not enough: a file system may
+// give the number of a file that is gone to the next one, as ext4 does, so that a file which another program saved twice over one
+// of the archive has its number; and a program may write in a file without putting another in its place.
+type MadeEntry
+	let identity as file.__FileIdentity
+	// The content of a file, and of any other entry the mark of none.
+	let bytes as FileSize
+	let hash as HashDigest
+
+	static function make(consumes identity file.__FileIdentity, content ContentMark) returns MadeEntry
+		return MadeEntry{identity: identity, bytes: content.bytes, hash: content.hash()}
+	end 'make'
+end 'MadeEntry'
+
+typealias MaybeMade = core.Option with MadeEntry
+
+typealias MaybeMadeArray = Array with MaybeMade
+
+type EntryNodes
+	// Each node after the node of its directory.
+	var all as EntryNodeArray
+	// What was made for each node, or `none` until it is.
+	var entries as MaybeMadeArray
+	var byName as NodesByName
+	// The node of the directory that the archive's names are below: the root, or the last of the directories of the program's
+	// path that were not there.
+	var top as NodeIndex
+
+	static function make() returns EntryNodes
+		var all = EntryNodeArray.create(0)
+		all.push(EntryNode.make("", parent: RootNode, kind: EntryNodeKind.directory))
+		var entries = MaybeMadeArray.create(0)
+		entries.push(MaybeMade.none)
+		return EntryNodes{all: all, entries: entries, byName: NodesByName.create(), top: RootNode}
+	end 'make'
+
+	function count() returns NodeIndex
+		return self.all.count() as NodeIndex
+	end 'count'
+
+	function at(node NodeIndex) returns borrowed EntryNode
+		return try self.all.get(node) otherwise panic("EntryNodes: no node of an index that a push gave")
+	end 'at'
+
+	function find(parent NodeIndex, name String) returns NodeIndex throws map.MapError
+		return try self.byName.get(NodeName.make(parent, name: name.clone()))
+	end 'find'
+
+	function add(mutates self, parent NodeIndex, name String, consumes kind EntryNodeKind) returns NodeIndex
+		let added = self.count()
+		self.all.push(EntryNode.make(name.clone(), parent: parent, kind: kind))
+		self.entries.push(MaybeMade.none)
+		try self.byName.insert(NodeName.make(parent, name: name.clone()), value: added) otherwise panic("EntryNodes.add: the name has a node")
+		return added
+	end 'add'
+
+	// Remember what was made for `node`.
+	function noteMade(mutates self, node NodeIndex, consumes made MadeEntry)
+		try self.entries.set(node, value: MaybeMade.some(made)) otherwise panic("EntryNodes.noteMade: the node was added")
+	end 'noteMade'
+
+	// What was made for `node`, whose entry the extraction has made.
+	function madeOf(node NodeIndex) returns borrowed MadeEntry
+		match try self.entries.get(node) otherwise panic("EntryNodes.madeOf: the node was added") 'made'
+			some(made) then return made
+			none then panic("EntryNodes.madeOf: the entry was made")
+		end 'made'
+	end 'madeOf'
+
+	function identityOf(node NodeIndex) returns file.__FileIdentity
+		return self.madeOf(node).identity.clone()
+	end 'identityOf'
+
+	// Whether the entry `name` of `held` is what was made for `node`, and as it was made. What a directory holds is not asked.
+	function isMadeAt(held directory.__HeldDirectory, name String, node NodeIndex) returns bool throws __HeldDirectoryError
+		let made = self.madeOf(node)
+		if (try held.identity(name)) != made.identity then return false
+		match self.at(node).kind 'kind'
+			directory then return true
+			file then return try hasContent(held, name: name, length: made.bytes, hash: made.hash)
+			link(target) then return linkText(try held.readLink(name)) == linkText(target)
+		end 'kind'
+	end 'isMadeAt'
+
+	// The nodes from `node` up to the one below `above`, a directory that `node` lies below.
+	function pathUp(node NodeIndex, above NodeIndex) returns NodeIndexArray
+		var path = NodeIndexArray.create(0)
+		var at = node
+		while at != above 'upward'
+			path.push(at)
+			at = self.at(at).parent
+		end 'upward'
+		return path
+	end 'pathUp'
+
+	// The path of `node` from the directory `above`.
+	function spelledBelow(above NodeIndex, node NodeIndex) returns String
+		var upward = StringArray.create(0)
+		for at in self.pathUp(node, above: above) 'upward'
+			upward.push(self.at(at).name.clone())
+		end 'upward'
+		return reversed(upward).joined(NameSeparator)
+	end 'spelledBelow'
+
+	// The name of a node as the archive spells it.
+	function archivePath(node NodeIndex) returns archiveentry.ArchivePath
+		return try archiveentry.ArchivePath.from(self.spelledBelow(self.top, node: node)) otherwise panic("EntryNodes.archivePath: the name is of components that an ArchivePath had")
+	end 'archivePath'
+
+	// How many directories a node of the archive lies in, below the top.
+	function depth(node NodeIndex) returns Count
+		return self.pathUp(self.at(node).parent, above: self.top).count()
+	end 'depth'
+
+	// The target of a node that is a link.
+	function linkTarget(link NodeIndex) returns String
+		return match self.at(link).kind 'kind'
+			link(target) gives target.clone()
+			directory or
+			file panic("EntryNodes.linkTarget: the node is a link")
+		end 'kind'
+	end 'linkTarget'
+
+	// Where a node lies on the disk, for a message or an error alone.
+	function diskPath(base filepath.FilePath, node NodeIndex) returns filepath.FilePath
+		return base.join(self.spelledBelow(RootNode, node: node))
+	end 'diskPath'
+end 'EntryNodes'
+
+function isMarked(marks NodeMarks, node NodeIndex) returns bool
+	return try marks.get(node) otherwise panic("isMarked: a node comes after its directory")
+end 'isMarked'
+
+// The text of a link as an archive spells it: Windows keeps each `/` of it as a `\`, and no target there has a `\` of its own.
+function linkText(target String) returns String
+	return target.replace("\\", with: NameSeparator) if filepath.hostPathRules() == filepath.PathRules.windows else target.clone()
+end 'linkText'
+
+function arrayAnchor(anchored array.ArraySearchError)
+end 'arrayAnchor'

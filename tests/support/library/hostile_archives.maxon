@@ -1,0 +1,76 @@
+// The place that the tests of hostile archives extract into, and the holding of each extraction to what it may change: a
+// refused one nothing, and one that is done nothing outside the directory it was made into.
+// with: tar_blocks
+// with: library/extractions
+
+export let usualLimits = ArchiveLimits.create(100_000, entries: 200)
+
+export function tarFile(name String) returns ByteArray
+	return tarBlocks(name, flag: "0", content: b"hostile", link: "")
+end 'tarFile'
+
+export function tarLink(name String, target String) returns ByteArray
+	return tarBlocks(name, flag: "2", content: ByteArray.create(0), link: target)
+end 'tarLink'
+
+export function tarDirectory(name String) returns ByteArray
+	return tarBlocks(name, flag: "5", content: ByteArray.create(0), link: "")
+end 'tarDirectory'
+
+// The place with a link in the directory that leads outside.
+function hostilePlace() returns FilePath
+	let place = newPlace()
+	newLink(place.join("into/out"), target: "../outside")
+	return place
+end 'hostilePlace'
+
+/// A place that serves one extraction after another for as long as each is refused.
+export type HostileTrial
+	var place as FilePath
+	var picture as String
+
+	export static function create() returns HostileTrial
+		let place = hostilePlace()
+		let picture = pictureOf(place)
+		return HostileTrial{place: place, picture: picture}
+	end 'create'
+
+	/// Extract what `reader` gives into `into` of the place, and give the answer. `name` is for the panic of a place that
+	/// holds what it may not.
+	export function extraction(mutates self, mutates reader R, name String, into String, existing ExistingFiles) uses R returns String where R implements ArchiveReader
+		let answer = extractionOf(reader, into: self.place.join(into), limits: usualLimits, existing: existing)
+		if answer != "done" 'refused'
+			if pictureOf(self.place) != self.picture then panic("{name}: {answer}, and something changed: {pictureOf(self.place)}")
+			return answer
+		end 'refused'
+		if pictureOf(self.place.join("outside")) != "kept=kept" or textOf(self.place.join("marker")) != "marker" then panic("{name}: something outside was touched")
+		_ = Directory.removeTree(self.place)
+		self.place = hostilePlace()
+		self.picture = pictureOf(self.place)
+		return answer
+	end 'extraction'
+
+	export function end(destructs self)
+		_ = Directory.removeTree(self.place)
+	end 'end'
+end 'HostileTrial'
+
+/// Extract the archive of `parts` into a directory that is there and one that is missing, with each answer of
+/// ExistingFiles, and give the one answer that all have, `done` where it was not refused.
+export function answerOf(mutates trial HostileTrial, name String, parts ByteArrays) returns String
+	var only = ""
+	for into in ["into", "missing/deeper"] 'places'
+		for existing in everyAnswer 'answers'
+			var reader = TarOfBytes.over(BytesSource.over(tarArchive(parts)))
+			let answer = trial.extraction(reader, name: name, into: into, existing: existing)
+			if only.isEmpty() then only = answer.clone()
+			if answer != only then panic("{name}: {answer} and {only}")
+		end 'answers'
+	end 'places'
+	return only
+end 'answerOf'
+
+/// Print the one answer of `answerOf` behind the name of the case.
+export function refused(mutates trial HostileTrial, name String, parts ByteArrays)
+	print("{name}: {answerOf(trial, name: name, parts: parts)}\n")
+end 'refused'

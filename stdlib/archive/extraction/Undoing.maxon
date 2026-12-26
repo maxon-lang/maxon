@@ -1,0 +1,157 @@
+// What undoes the third step. Other programs work in the directory meanwhile, so a name is looked at before anything is moved
+// from it, and what was moved is looked at again, in the private directory, where no other program puts anything: the entry is the
+// extraction's only if its identity and its content are those of what the extraction made. What is another's goes back to its name,
+// and an old file goes back only where that writes over nothing.
+
+typealias NodeSet = set.Set with NodeIndex
+
+// What is at the name of an entry that was placed.
+enum Standing
+	nothing
+	ours
+	another
+end 'Standing'
+
+type Undoing
+	let base as filepath.FilePath
+	// The directories that were placed whole and are back in the tree.
+	var returned as NodeSet
+	// What stays undone: the old files that are in the private directory still, the new ones that are at their names still, and
+	// the files of other programs that were moved into the private directory and whose names were taken again.
+	var unput as StringArray
+	var untaken as StringArray
+	var strays as StringArray
+
+	static function make(base filepath.FilePath) returns Undoing
+		return Undoing{base: base.clone(), returned: NodeSet.create(), unput: StringArray.create(0), untaken: StringArray.create(0), strays: StringArray.create(0)}
+	end 'make'
+
+	// Undo `moves`, the last first. One that fails does not stop the rest.
+	function undo(mutates self, mutates stage Stage, nodes EntryNodes, mutates steps S, mutates moves MoveArray) uses S where S implements ExtractionSteps
+		while not moves.isEmpty() 'moves'
+			let move = moves.pop()
+			try self.undoMove(stage, nodes: nodes, steps: steps, move: move) otherwise 'refused'
+				self.note(move, nodes: nodes)
+			end 'refused'
+		end 'moves'
+	end 'undo'
+
+	function isComplete() returns bool
+		return self.unput.isEmpty() and self.untaken.isEmpty() and self.strays.isEmpty()
+	end 'isComplete'
+
+	// What is told of all that stays undone.
+	function reason() returns String
+		let old = "" if self.unput.isEmpty() else ", and not put back: {self.unput.joined(", ")}"
+		let new = "" if self.untaken.isEmpty() else ", and not taken away: {self.untaken.joined(", ")}"
+		return "{old}{new}{straysReason(self.strays)}"
+	end 'reason'
+
+	function note(mutates self, move Move, nodes EntryNodes)
+		let path = nodes.diskPath(self.base, node: move.node).path.clone()
+		match move.kind 'kind'
+			placed then self.untaken.push(path)
+			exchanged then self.unput.push("{path} ({placeInTree(nodes, node: move.node)})")
+			setAside(number) then self.unput.push("{path} ({OldName}/{number})")
+		end 'kind'
+	end 'note'
+
+	function undoMove(mutates self, mutates stage Stage, nodes EntryNodes, mutates steps S, move Move) uses S throws ExtractError where S implements ExtractionSteps
+		try goAboveThere(stage.into, nodes: nodes, node: move.node, base: self.base)
+		try stage.goAbove(nodes, node: move.node)
+		try self.movedBack(stage, nodes: nodes, steps: steps, move: move) otherwise (e) 'refused'
+			throw ExtractError.uncreated(nodes.diskPath(self.base, node: move.node), failure: e.failure())
+		end 'refused'
+	end 'undoMove'
+
+	function movedBack(mutates self, stage Stage, nodes EntryNodes, mutates steps S, move Move) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+		let name = nodes.at(move.node).name.clone()
+		match move.kind 'kind'
+			placed then try self.takenAway(stage, nodes: nodes, steps: steps, node: move.node, name: name)
+			exchanged then try self.exchangedBack(stage, nodes: nodes, steps: steps, node: move.node, name: name)
+			setAside(number) then try moved(steps, step: ExtractionStep.putBack, from: stage.old, name: "{number}", to: stage.into.here(), as: name, isDirectory: false)
+		end 'kind'
+	end 'movedBack'
+
+	// Take a new entry from its name, where it still is.
+	function takenAway(mutates self, stage Stage, nodes EntryNodes, mutates steps S, node NodeIndex, name String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+		let isDirectory = nodes.at(node).isDirectory()
+		if (try standing(stage, nodes: nodes, node: node, name: name)) != Standing.ours then return
+		let isMoved = try movedToTree(stage, steps: steps, step: ExtractionStep.unplace, name: name, isDirectory: isDirectory)
+		if not isMoved then return
+		let isMade = try nodes.isMadeAt(stage.tree.here(), name: name, node: node) otherwise (e) 'unread'
+			self.giveBack(stage, nodes: nodes, steps: steps, node: node, name: name)
+			throw e
+		end 'unread'
+		if not isMade 'another'
+			self.giveBack(stage, nodes: nodes, steps: steps, node: node, name: name)
+			return
+		end 'another'
+		if isDirectory then self.returned.insert(node)
+	end 'takenAway'
+
+	// Have the old file, which is in the tree, take its name again: from the new one where that is there still, by an exchange, so
+	// that the name is never without a file.
+	function exchangedBack(mutates self, stage Stage, nodes EntryNodes, mutates steps S, node NodeIndex, name String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+		let there = try standing(stage, nodes: nodes, node: node, name: name)
+		if there == Standing.another then throw __HeldDirectoryError.alreadyExists
+		let old = try stage.tree.here().identity(name)
+		let isExchanged = there == Standing.ours and (try movedToTree(stage, steps: steps, step: ExtractionStep.exchangeBack, name: name, isDirectory: false))
+		if not isExchanged 'free'
+			try moved(steps, step: ExtractionStep.putBack, from: stage.tree.here(), name: name, to: stage.into.here(), as: name, isDirectory: false)
+			return
+		end 'free'
+		let isMade = try nodes.isMadeAt(stage.tree.here(), name: name, node: node) otherwise false
+		if isMade then return
+		// What came is another's, or cannot be read to tell: it changes places with the old one again.
+		let isExchangedAgain = try movedToTree(stage, steps: steps, step: ExtractionStep.exchangeBack, name: name, isDirectory: false) otherwise false
+		if not isExchangedAgain 'free'
+			self.giveBack(stage, nodes: nodes, steps: steps, node: node, name: name)
+			return
+		end 'free'
+		if isAt(stage.tree.here(), name: name, identity: old) then throw __HeldDirectoryError.alreadyExists
+		self.strays.push(self.strayAt(nodes, node: node))
+	end 'exchangedBack'
+
+	// Move what another program had at the name of `node`, and is in the tree now, back to that name, if nothing has it.
+	function giveBack(mutates self, stage Stage, nodes EntryNodes, mutates steps S, node NodeIndex, name String) uses S where S implements ExtractionSteps
+		try moved(steps, step: ExtractionStep.giveBack, from: stage.tree.here(), name: name, to: stage.into.here(), as: name, isDirectory: true) otherwise 'taken'
+			self.strays.push(self.strayAt(nodes, node: node))
+		end 'taken'
+	end 'giveBack'
+
+	function strayAt(nodes EntryNodes, node NodeIndex) returns String
+		return "{nodes.diskPath(self.base, node: node).path} ({placeInTree(nodes, node: node)})"
+	end 'strayAt'
+end 'Undoing'
+
+function placeInTree(nodes EntryNodes, node NodeIndex) returns String
+	return "{TreeName}/{nodes.spelledBelow(RootNode, node: node)}"
+end 'placeInTree'
+
+// Move what is at the name in the directory to that name in the tree by the step `step`, which may have the two change places, and
+// give whether something was there.
+function movedToTree(stage Stage, mutates steps S, step ExtractionStep, name String, isDirectory bool) uses S returns bool throws __HeldDirectoryError where S implements ExtractionSteps
+	try moved(steps, step: step, from: stage.into.here(), name: name, to: stage.tree.here(), as: name, isDirectory: isDirectory) otherwise (e) 'refused'
+		if e == __HeldDirectoryError.notFound then return false
+		throw e
+	end 'refused'
+	return true
+end 'movedToTree'
+
+// What is at the name of `node` in the directory, by its identity alone: only what is in the tree can be read and then moved with
+// no change between. Where the file system gives a moved entry another identity nobody can tell, and the entry is left where it is.
+function standing(stage Stage, nodes EntryNodes, node NodeIndex, name String) returns Standing throws __HeldDirectoryError
+	if not stage.keepsIdentities then throw __HeldDirectoryError.failed
+	let there = try stage.into.here().identity(name) otherwise (e) 'unread'
+		if e == __HeldDirectoryError.notFound then return Standing.nothing
+		throw e
+	end 'unread'
+	return Standing.ours if nodes.madeOf(node).identity == there else Standing.another
+end 'standing'
+
+// Whether the entry `name` of `held` is that of `identity`. One that cannot be read is taken for another.
+function isAt(held directory.__HeldDirectory, name String, identity file.__FileIdentity) returns bool
+	let there = try held.identity(name) otherwise return false
+	return there == identity
+end 'isAt'

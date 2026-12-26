@@ -1,0 +1,103 @@
+// What an extraction does with what is at the names of a tar archive: `f` and `sub/g` over nothing, a file, a link and a
+// directory, for each answer of ExistingFiles. Nothing that a link leads to is ever written, and an extraction that stops
+// leaves everything as it was. The files that the archive does not name stay in every row.
+// with: tar_blocks
+// with: library/extractions
+// unsupported-targets: wasm32-wasi
+// native-only: outsideMachine on windows
+//> f over nothing, refuse: done: f=theirs inside/ new=new stays=stays
+//> f over nothing, replace: done: f=theirs inside/ new=new stays=stays
+//> f over nothing, keep: done: f=theirs inside/ new=new stays=stays
+//> f over file, refuse: inTheWay f regular
+//> f over file, replace: done: f=theirs inside/ new=new stays=stays
+//> f over file, keep: done: f=mine inside/ new=new stays=stays
+//> f over linkToFile, refuse: inTheWay f symbolicLink
+//> f over linkToFile, replace: done: f=theirs inside/ new=new stays=stays
+//> f over linkToFile, keep: done: f->../outside/kept inside/ new=new stays=stays
+//> f over linkOutside, refuse: inTheWay f symbolicLink
+//> f over linkOutside, replace: done: f=theirs inside/ new=new stays=stays
+//> f over linkOutside, keep: done: f->../outside inside/ new=new stays=stays
+//> f over emptyDirectory, refuse: inTheWay f directory
+//> f over emptyDirectory, replace: inTheWay f directory
+//> f over emptyDirectory, keep: inTheWay f directory
+//> f over filledDirectory, refuse: inTheWay f directory
+//> f over filledDirectory, replace: inTheWay f directory
+//> f over filledDirectory, keep: inTheWay f directory
+//> sub over nothing, refuse: done: inside/ new=new stays=stays sub/ sub/g=theirs
+//> sub over nothing, replace: done: inside/ new=new stays=stays sub/ sub/g=theirs
+//> sub over nothing, keep: done: inside/ new=new stays=stays sub/ sub/g=theirs
+//> sub over file, refuse: inTheWay sub regular
+//> sub over file, replace: inTheWay sub regular
+//> sub over file, keep: inTheWay sub regular
+//> sub over linkInside, refuse: inTheWay sub symbolicLink
+//> sub over linkInside, replace: inTheWay sub symbolicLink
+//> sub over linkInside, keep: inTheWay sub symbolicLink
+//> sub over linkOutside, refuse: inTheWay sub symbolicLink
+//> sub over linkOutside, replace: inTheWay sub symbolicLink
+//> sub over linkOutside, keep: inTheWay sub symbolicLink
+//> sub over filledDirectory, refuse: done: inside/ new=new stays=stays sub/ sub/g=theirs sub/mine=mine
+//> sub over filledDirectory, replace: done: inside/ new=new stays=stays sub/ sub/g=theirs sub/mine=mine
+//> sub over filledDirectory, keep: done: inside/ new=new stays=stays sub/ sub/g=theirs sub/mine=mine
+
+let usualLimits = ArchiveLimits.create(10_000)
+
+function fileArchive() returns ByteArray
+	return tarArchive([tarBlocks("new", flag: "0", content: b"new", link: ""), tarBlocks("f", flag: "0", content: b"theirs", link: "")])
+end 'fileArchive'
+
+function directoryArchive() returns ByteArray
+	return tarArchive([tarBlocks("new", flag: "0", content: b"new", link: ""), tarBlocks("sub/", flag: "5", content: ByteArray.create(0), link: ""), tarBlocks("sub/g", flag: "0", content: b"theirs", link: "")])
+end 'directoryArchive'
+
+enum Before
+	nothing
+	file
+	linkToFile
+	linkInside
+	linkOutside
+	emptyDirectory
+	filledDirectory
+end 'Before'
+
+function put(before Before, path FilePath)
+	match before 'before'
+		nothing then return
+		file then newFile(path, text: "mine")
+		linkToFile then newLink(path, target: "../outside/kept")
+		linkInside then newLink(path, target: "inside")
+		linkOutside then newLink(path, target: "../outside")
+		emptyDirectory then newDirectory(path)
+		filledDirectory then fill(path)
+	end 'before'
+end 'put'
+
+function fill(path FilePath)
+	newDirectory(path)
+	newFile(path.join("mine"), text: "mine")
+end 'fill'
+
+function row(archive ByteArray, name String, before Before)
+	for existing in everyAnswer 'answers'
+		let place = newPlace()
+		put(before, path: place.join("into").join(name))
+		let untouched = pictureOf(place)
+		var reader = TarOfBytes.over(BytesSource.over(archive.clone()))
+		let answer = extractionOf(reader, into: place.join("into"), limits: usualLimits, existing: existing)
+		if answer != "done" and pictureOf(place) != untouched then panic("{answer}, and something changed")
+		if pictureOf(place.join("outside")) != "kept=kept" or textOf(place.join("marker")) != "marker" then panic("something outside was touched")
+		if textOf(place.join("into/stays")) != "stays" then panic("a file that the archive does not name was touched")
+		let shown = "" if answer != "done" else ": {pictureOf(place.join("into"))}"
+		print("{name} over {before.name}, {existing.name}: {answer}{shown}\n")
+		_ = Directory.removeTree(place)
+	end 'answers'
+end 'row'
+
+function main() returns ExitCode
+	for before in [Before.nothing, Before.file, Before.linkToFile, Before.linkOutside, Before.emptyDirectory, Before.filledDirectory] 'files'
+		row(fileArchive(), name: "f", before: before)
+	end 'files'
+	for before in [Before.nothing, Before.file, Before.linkInside, Before.linkOutside, Before.filledDirectory] 'directories'
+		row(directoryArchive(), name: "sub", before: before)
+	end 'directories'
+	return 0
+end 'main'

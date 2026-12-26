@@ -1,0 +1,444 @@
+// What a writer of an archive file does where another program changes the files as it works, or where only some hosts can make
+// what it refuses: a special file, and a file whose content is not of the size that the system gives for it.
+// wasm32-wasi has no file system calls of the kind.
+#if os(Windows) or os(Linux) or os(macOS)
+	let toolDeadlineMs = 30000 as WaitDeadlineMs
+
+	function temporary() returns filepath.FilePath
+		return try Directory.createTemporary("archive-writer-*") otherwise panic("no temporary directory")
+	end 'temporary'
+
+	function written(path filepath.FilePath) returns ArchiveFileWriter
+		return try ArchiveFileWriter.create(path, format: archiveentry.ArchiveFormat.tar, effort: deflate.DeflateEffort.normal, modifiedTime: Timestamp.fromUnixSeconds(0)) otherwise panic("cannot make {path.path}")
+	end 'written'
+
+	// What `finish` throws, and whether the archive's file is left.
+	function outcomeOf(consumes writer ArchiveFileWriter, path filepath.FilePath) returns String
+		try writer.finish() otherwise (e) 'refused'
+			return "{e.displayReason()}, left {File.exists(path)}"
+		end 'refused'
+		return "finished"
+	end 'outcomeOf'
+
+	// The case of `fault`, and of `file` the failure and the last name of its path: a path differs between runs.
+	function caseOf(fault archiveentry.ArchiveError) returns String
+		return match fault 'fault'
+			file(path, failure) gives "file {failure.name} {path.filename()}"
+			sizeDiffers gives "sizeDiffers"
+			unread or
+			unwritten or
+			malformed or
+			cutOff or
+			endMissing or
+			checksum or
+			unsupported or
+			unsafePath gives fault.displayReason()
+		end 'fault'
+	end 'caseOf'
+
+	// The case of what `finish` throws, and whether the archive's file is left.
+	function faultOf(consumes writer ArchiveFileWriter, path filepath.FilePath) returns String
+		try writer.finish() otherwise (e) 'refused'
+			return "{caseOf(e)}, left {File.exists(path)}"
+		end 'refused'
+		return "finished"
+	end 'faultOf'
+
+	// Put a file of another program's at `path`.
+	function putAnothers(path filepath.FilePath)
+		try File.writeText(path, content: "another's") otherwise panic("cannot write {path.path}")
+	end 'putAnothers'
+
+	function makeAll(path filepath.FilePath)
+		try Directory.createAll(path) otherwise panic("cannot make {path.path}")
+	end 'makeAll'
+
+	function move(path filepath.FilePath, to filepath.FilePath)
+		try File.rename(path, to: to) otherwise panic("cannot move {path.path}")
+	end 'move'
+
+	function textAt(path filepath.FilePath) returns String
+		return try File.readText(path) otherwise "nothing"
+	end 'textAt'
+
+	// What another program does to the entry at a path, which it has moved away first where it puts another there.
+	union Change
+		linkInstead(path filepath.FilePath, target String)
+		emptyDirectoryInstead(path filepath.FilePath)
+		fileInstead(path filepath.FilePath)
+		fifoInstead(path filepath.FilePath)
+		removed(path filepath.FilePath)
+		grown(path filepath.FilePath)
+	end 'Change'
+
+	// A change made before the first call of a step for an entry.
+	type ChangingSteps implements ReadingSteps
+		let at as ReadingStep
+		let entry as String
+		let change as Change
+		var made as bool
+
+		static function making(step ReadingStep, name String, consumes change Change) returns ChangingSteps
+			return ChangingSteps{at: step, entry: name.clone(), change: change, made: false}
+		end 'making'
+
+		function before(mutates self, step ReadingStep, name String)
+			if self.made or step != self.at or name != self.entry then return
+			self.made = true
+			makeChange(self.change)
+		end 'before'
+
+		function requireMade()
+			if not self.made then panic("the step of {self.entry:q} was not taken")
+		end 'requireMade'
+	end 'ChangingSteps'
+
+	function makeChange(change Change)
+		match change 'change'
+			linkInstead(path, target) then linkPutInstead(path, target: target)
+			emptyDirectoryInstead(path) then directoryPutInstead(path)
+			fileInstead(path) then filePutInstead(path)
+			fifoInstead(path) then fifoPutInstead(path)
+			removed(path) then try File.delete(path) otherwise panic("cannot delete {path.path}")
+			grown(path) then append(path, text: "more")
+		end 'change'
+	end 'makeChange'
+
+	function linkPutInstead(path filepath.FilePath, target String)
+		moveAway(path)
+		try File.createLink(path, target: target) otherwise panic("cannot link {path.path}")
+	end 'linkPutInstead'
+
+	function directoryPutInstead(path filepath.FilePath)
+		moveAway(path)
+		makeAll(path)
+	end 'directoryPutInstead'
+
+	function filePutInstead(path filepath.FilePath)
+		moveAway(path)
+		putAnothers(path)
+	end 'filePutInstead'
+
+	function fifoPutInstead(path filepath.FilePath)
+		moveAway(path)
+		makeFifo(path)
+	end 'fifoPutInstead'
+
+	// Move the entry out of the tree, which lies in a directory of the test's own.
+	function moveAway(path filepath.FilePath)
+		let place = try path.parent() otherwise panic("{path.path} lies in a directory")
+		let above = try place.parent() otherwise panic("{place.path} lies in a directory")
+		move(path, to: above.join("{path.filename()}-away"))
+	end 'moveAway'
+
+	function append(path filepath.FilePath, text String)
+		var writer = try file.FileWriter.openAppend(path) otherwise panic("cannot open {path.path}")
+		try writer.write(text.toByteArray()) otherwise panic("cannot append to {path.path}")
+		try writer.close() otherwise panic("cannot close {path.path}")
+	end 'append'
+
+	function makeFifo(path filepath.FilePath)
+		runTool("mkfifo", arguments: [path.path.clone()])
+	end 'makeFifo'
+
+	function runTool(name String, arguments StringArray)
+		let ran = try subprocess.MxSubprocess.run(subprocess.Executable.name(name.clone()), arguments: arguments, deadline: toolDeadlineMs) otherwise panic("cannot run {name}")
+		if not ran.succeeded() then panic("{name} failed: {ran.stderr}")
+	end 'runTool'
+
+	// The names of the entries of the archive at `path`, with a link's target behind `->`.
+	function namesIn(path filepath.FilePath) returns String
+		let entries = try ArchiveFile.list(path) otherwise (e) 'unlisted'
+			return e.displayReason()
+		end 'unlisted'
+		var names = StringArray.create(0)
+		for entry in entries 'entries'
+			match entry.kind 'kind'
+				symbolicLink(target) then names.push("{entry.path.text}->{target}")
+				file or
+				directory or
+				hardLink or
+				special then names.push(entry.path.text.clone())
+			end 'kind'
+		end 'entries'
+		return names.joined(" ")
+	end 'namesIn'
+
+	// A place with a tree `tree` of the files `a` and `z` and the directory `d` with `s` in it, and beside the tree a file
+	// `secret` and a directory `outside` with `s` in it.
+	function planted() returns filepath.FilePath
+		let root = temporary()
+		makeAll(root.join("tree/d"))
+		makeAll(root.join("outside"))
+		for (name, text) in [("tree/a", "a"), ("tree/d/s", "s"), ("tree/z", "z"), ("secret", "secret"), ("outside/s", "secret")] 'files'
+			try File.writeText(root.join(name), content: text) otherwise panic("cannot write {name}")
+		end 'files'
+		return root
+	end 'planted'
+
+	// What a writer says of the tree of `planted` where `change` is made before the step `step` of `name`.
+	function changedTree(root filepath.FilePath, step ReadingStep, name String, consumes change Change) returns String
+		let out = root.join("out.tar")
+		var steps = ChangingSteps.making(step, name: name, change: change)
+		var writer = written(out)
+		writer.addTreeWith(steps, directory: root.join("tree"), at: archiveentry.ArchivePath from "t")
+		steps.requireMade()
+		return faultOf(writer, path: out)
+	end 'changedTree'
+
+	function removePlace(root filepath.FilePath)
+		if not Directory.removeTree(root).isEmpty() then panic("cannot remove {root.path}")
+	end 'removePlace'
+
+	#if not os(Windows)
+		test 'a file or a directory swapped for a link before it is opened or listed is a fault of it'
+			for (step, name, target) in [(ReadingStep.openFile, "z", "../secret"), (ReadingStep.openDirectory, "d", "../outside"), (ReadingStep.listDirectory, "d", "../outside")] 'swaps'
+				let root = planted()
+				let change = Change.linkInstead(root.join("tree").join(name), target: target.clone())
+				try testing.Expect.equal(changedTree(root, step: step, name: name, change: change), expected: "file failed {name}, left false")
+				removePlace(root)
+			end 'swaps'
+		end 'a file or a directory swapped for a link before it is opened or listed is a fault of it'
+
+		test 'a FIFO put where a file of a tree was is not waited for'
+			let root = planted()
+			let change = Change.fifoInstead(root.join("tree/z"))
+			try testing.Expect.equal(changedTree(root, step: ReadingStep.openFile, name: "z", change: change), expected: "file failed z, left false")
+			removePlace(root)
+		end 'a FIFO put where a file of a tree was is not waited for'
+
+		test 'a FIFO put where a file added by its path was is not waited for'
+			let root = planted()
+			let out = root.join("out.tar")
+			var steps = ChangingSteps.making(ReadingStep.openFile, name: "z", change: Change.fifoInstead(root.join("tree/z")))
+			var writer = written(out)
+			writer.addFileWith(steps, source: root.join("tree/z"), at: archiveentry.ArchivePath from "z")
+			steps.requireMade()
+			try testing.Expect.equal(faultOf(writer, path: out), expected: "file failed z, left false")
+			removePlace(root)
+		end 'a FIFO put where a file added by its path was is not waited for'
+
+		// The link is the program's own, so it is followed to the file, whatever the link is named.
+		test 'a file added by the path of a link is the file that the link names'
+			let root = planted()
+			let out = root.join("out.tar")
+			try File.createLink(root.join("to-z"), target: "tree/z") otherwise panic("cannot link to-z")
+			var writer = written(out)
+			writer.addFile(root.join("to-z"), at: archiveentry.ArchivePath from "z")
+			try testing.Expect.equal(faultOf(writer, path: out), expected: "finished")
+			try testing.Expect.equal(namesIn(out), expected: "z")
+			removePlace(root)
+		end 'a file added by the path of a link is the file that the link names'
+	#endif
+
+	test 'an entry that has gone or is of another kind since it was listed is a fault of it'
+		let gone = planted()
+		try testing.Expect.equal(changedTree(gone, step: ReadingStep.openFile, name: "z", change: Change.removed(gone.join("tree/z"))), expected: "file notFound z, left false")
+		removePlace(gone)
+		let other = planted()
+		try testing.Expect.equal(changedTree(other, step: ReadingStep.openDirectory, name: "d", change: Change.fileInstead(other.join("tree/d"))), expected: "file failed d, left false")
+		removePlace(other)
+	end 'an entry that has gone or is of another kind since it was listed is a fault of it'
+
+	// Windows moves no directory that is held open.
+	#if not os(Windows)
+		test 'a directory replaced while it is read is a fault of it, not listed as the other'
+			let root = planted()
+			let change = Change.emptyDirectoryInstead(root.join("tree/d"))
+			try testing.Expect.equal(changedTree(root, step: ReadingStep.listDirectory, name: "d", change: change), expected: "file failed d, left false")
+			removePlace(root)
+		end 'a directory replaced while it is read is a fault of it, not listed as the other'
+	#endif
+
+	test 'a file that grows while it is read is sizeDiffers'
+		let root = planted()
+		try testing.Expect.equal(changedTree(root, step: ReadingStep.readContent, name: "t/z", change: Change.grown(root.join("tree/z"))), expected: "sizeDiffers, left false")
+		removePlace(root)
+	end 'a file that grows while it is read is sizeDiffers'
+
+	// A writer at `out` whose file another program has moved to `moved`, with a file of its own at `out` since.
+	function replacedWriter(out filepath.FilePath, moved filepath.FilePath) returns ArchiveFileWriter
+		var writer = written(out)
+		writer.addBytes(b"first", at: archiveentry.ArchivePath from "first")
+		move(out, to: moved)
+		putAnothers(out)
+		return writer
+	end 'replacedWriter'
+
+	test 'abandon leaves what another program put at the path'
+		let root = temporary()
+		let out = root.join("out.tar")
+		let writer = replacedWriter(out, moved: root.join("moved"))
+		writer.abandon()
+		try testing.Expect.equal(textAt(out), expected: "another's")
+		try testing.Expect.isTrue(File.exists(root.join("moved")))
+		removePlace(root)
+	end 'abandon leaves what another program put at the path'
+
+	test 'a finish that fails leaves what another program put at the path'
+		let root = temporary()
+		let out = root.join("out.tar")
+		var writer = replacedWriter(out, moved: root.join("moved"))
+		writer.addFile(root.join("missing"), at: archiveentry.ArchivePath from "missing")
+		try testing.Expect.equal(faultOf(writer, path: out), expected: "file notFound missing, left true")
+		try testing.Expect.equal(textAt(out), expected: "another's")
+		removePlace(root)
+	end 'a finish that fails leaves what another program put at the path'
+
+	// Windows moves no directory that holds an open file.
+	#if not os(Windows)
+		test 'abandon removes the file from its directory, whatever the directory is named since'
+			let root = temporary()
+			makeAll(root.join("before"))
+			let writer = written(root.join("before/out.tar"))
+			move(root.join("before"), to: root.join("after"))
+			writer.abandon()
+			try testing.Expect.isTrue(not File.exists(root.join("after/out.tar")))
+			removePlace(root)
+		end 'abandon removes the file from its directory, whatever the directory is named since'
+
+		test 'the archive s own file is left out of its tree under any name'
+			let root = planted()
+			let out = root.join("out.tar")
+			var writer = written(out)
+			runTool("ln", arguments: [out.path.clone(), root.join("tree/b").path.clone()])
+			writer.addTree(root.join("tree"), at: archiveentry.ArchivePath from "t")
+			try testing.Expect.equal(faultOf(writer, path: out), expected: "finished")
+			try testing.Expect.equal(namesIn(out), expected: "t t/a t/d t/d/s t/z")
+			removePlace(root)
+		end 'the archive s own file is left out of its tree under any name'
+	#endif
+
+	// What a writer says of what `source` holds, and the names of the entries it wrote.
+	function contentsOf(root filepath.FilePath, source filepath.FilePath) returns String
+		let out = root.join("contents.tar")
+		var writer = written(out)
+		writer.addContents(source)
+		let fault = faultOf(writer, path: out)
+		if fault != "finished" then return fault
+		let names = namesIn(out)
+		try File.delete(out) otherwise panic("cannot delete {out.path}")
+		return names
+	end 'contentsOf'
+
+	test 'the contents of a directory are its entries at the top, without one for itself'
+		let root = planted()
+		try testing.Expect.equal(contentsOf(root, source: root.join("tree")), expected: "a d d/s z")
+		makeAll(root.join("empty"))
+		try testing.Expect.equal(contentsOf(root, source: root.join("empty")), expected: "")
+		try testing.Expect.equal(contentsOf(root, source: root.join("missing")), expected: "file notFound missing, left false")
+		try testing.Expect.equal(contentsOf(root, source: root.join("secret")), expected: "file failed secret, left false")
+		// The archive lies in the directory whose contents it holds.
+		try testing.Expect.equal(contentsOf(root, source: root), expected: "empty outside outside/s secret tree tree/a tree/d tree/d/s tree/z")
+		removePlace(root)
+	end 'the contents of a directory are its entries at the top, without one for itself'
+
+	test 'a source that is not there is a fault of it'
+		let root = temporary()
+		let out = root.join("out.tar")
+		var writer = written(out)
+		writer.addFile(root.join("missing"), at: archiveentry.ArchivePath from "m")
+		writer.addTree(root.join("never"), at: archiveentry.ArchivePath from "n")
+		try testing.Expect.equal(faultOf(writer, path: out), expected: "file notFound missing, left false")
+		removePlace(root)
+	end 'a source that is not there is a fault of it'
+
+	#if not os(Windows)
+		// Root reads a file that no permission bit lets anyone read, and the writer then adds it.
+		test 'a file that may not be read is a fault of it'
+			let root = planted()
+			let out = root.join("out.tar")
+			let closed = root.join("tree/z")
+			runTool("chmod", arguments: ["000", closed.path.clone()])
+			var expected = "file accessDenied z, left false"
+			if let _ = try File.readText(closed) 'allowed'
+				expected = "finished"
+			end 'allowed'
+			var ofFile = written(out)
+			ofFile.addFile(closed, at: archiveentry.ArchivePath from "z")
+			try testing.Expect.equal(faultOf(ofFile, path: out), expected: expected)
+			if expected == "finished" then try File.delete(out) otherwise panic("cannot delete {out.path}")
+			var ofTree = written(out)
+			ofTree.addContents(root.join("tree"))
+			try testing.Expect.equal(faultOf(ofTree, path: out), expected: expected)
+			removePlace(root)
+		end 'a file that may not be read is a fault of it'
+	#endif
+
+	// Deeper than the directories that a walk keeps open, with an entry after each directory, for which the walk comes back.
+	test 'a deep tree is archived whole, in the order of the bytes of the names'
+		let root = temporary()
+		let tree = root.join("tree")
+		var below = tree.clone()
+		var path = "t"
+		var expected = StringArray.create(0)
+		var after = StringArray.create(0)
+		expected.push("t")
+		for _ in 1 to 40 'levels'
+			makeAll(below.join("d"))
+			for name in ["d-e", "d0"] 'files'
+				try File.writeText(below.join(name), content: name) otherwise panic("cannot write {name}")
+			end 'files'
+			expected.push("{path}/d")
+			expected.push("{path}/d-e")
+			after.push("{path}/d0")
+			below = below.join("d")
+			path = "{path}/d"
+		end 'levels'
+		while not after.isEmpty() 'back'
+			expected.push(after.pop())
+		end 'back'
+		let out = root.join("out.tar")
+		var writer = written(out)
+		writer.addTree(tree, at: archiveentry.ArchivePath from "t")
+		try testing.Expect.equal(faultOf(writer, path: out), expected: "finished")
+		try testing.Expect.equal(namesIn(out), expected: expected.joined(" "))
+		removePlace(root)
+	end 'a deep tree is archived whole, in the order of the bytes of the names'
+#endif
+
+#if os(Linux) or os(macOS)
+	// What a writer says of a tree that holds a FIFO beside a file, and of the FIFO added as a file.
+	test 'a special file is refused in a tree and as a file'
+		let root = temporary()
+		let tree = root.join("tree")
+		makeAll(tree)
+		try File.writeText(tree.join("a"), content: "a") otherwise panic("cannot write a")
+		let fifo = tree.join("pipe")
+		makeFifo(fifo)
+		let physical = try fifo.resolvedPhysically() otherwise panic("cannot resolve the FIFO")
+		let out = root.join("out.tar")
+		var ofTree = written(out)
+		ofTree.addTree(tree, at: archiveentry.ArchivePath from "tree")
+		try testing.Expect.equal(outcomeOf(ofTree, path: out), expected: "not supported: adding {physical.path:q}, which is a special file, left false")
+		var ofFile = written(out)
+		ofFile.addFile(fifo, at: archiveentry.ArchivePath from "pipe")
+		try testing.Expect.equal(outcomeOf(ofFile, path: out), expected: "not supported: adding {fifo.path:q}, which is no regular file, left false")
+		_ = Directory.removeTree(root)
+	end 'a special file is refused in a tree and as a file'
+#endif
+
+#if os(Linux)
+	// Linux opens a process's own memory as a regular file and fails a read of its first byte.
+	test 'a file whose read fails is a fault of it'
+		let root = temporary()
+		let out = root.join("out.tar")
+		var writer = written(out)
+		writer.addFile(filepath.FilePath.init("/proc/self/mem"), at: archiveentry.ArchivePath from "mem")
+		try testing.Expect.equal(faultOf(writer, path: out), expected: "file failed mem, left false")
+		removePlace(root)
+	end 'a file whose read fails is a fault of it'
+
+	// Linux states 0 for a file that it makes up as it is read, and a page for one of /sys, whatever each holds.
+	test 'a file that holds more or less than its size says is sizeDiffers'
+		let root = temporary()
+		let out = root.join("out.tar")
+		for source in ["/proc/version", "/sys/devices/system/cpu/online"] 'sources'
+			var writer = written(out)
+			writer.addFile(filepath.FilePath.init(source.clone()), at: archiveentry.ArchivePath from "file")
+			writer.addBytes(b"after", at: archiveentry.ArchivePath from "after")
+			try testing.Expect.equal(outcomeOf(writer, path: out), expected: "the content of \"file\" is not of the size of its entry, left false")
+		end 'sources'
+		_ = Directory.removeTree(root)
+	end 'a file that holds more or less than its size says is sizeDiffers'
+#endif

@@ -1,0 +1,43 @@
+// Archives that would write outside the directory they are extracted into through a link, their own or one that is there,
+// that name what they do not hold, or that hold a device: each is refused with an error of its own, over a directory that
+// is missing and over one that holds files and a link outside, for each answer of ExistingFiles, and changes neither the
+// directory, nor the marker beside it, nor the one behind the link.
+// with: tar_blocks
+// with: library/extractions
+// with: library/hostile_archives
+// unsupported-targets: wasm32-wasi
+// native-only: outsideMachine on windows
+//> through a link outside: linkLeaves l ../outside
+//> through a link inside: behindLink l/x l
+//> in the place of a link: behindLink l l
+//> through the link that is there: behindLink out/kept out
+//> up and down again: linkLeaves m a/b/c/l/../x
+//> a link up: linkLeaves a/l ../../outside
+//> an absolute link: linkLeaves l /etc
+//> a link of a drive: linkLeaves l C:x
+//> a hard link up: archive ("../marker" is not a safe name)
+//> a hard link to what is there: targetMissing h stays
+//> a hard link to a link, higher: linkLeaves h ../../x
+//> a device: archive (not supported: a device or a FIFO, "null")
+
+function tarHardLink(name String, target String) returns ByteArray
+	return tarBlocks(name, flag: "1", content: ByteArray.create(0), link: target)
+end 'tarHardLink'
+
+function main() returns ExitCode
+	var trial = HostileTrial.create()
+	refused(trial, name: "through a link outside", parts: [tarLink("l", target: "../outside"), tarFile("l/kept")])
+	refused(trial, name: "through a link inside", parts: [tarDirectory("d"), tarLink("l", target: "d"), tarFile("l/x")])
+	refused(trial, name: "in the place of a link", parts: [tarLink("l", target: "d"), tarFile("l")])
+	refused(trial, name: "through the link that is there", parts: [tarFile("before"), tarLink("out", target: "."), tarFile("out/kept")])
+	refused(trial, name: "up and down again", parts: [tarLink("a/b/c/l", target: "../../.."), tarLink("m", target: "a/b/c/l/../x")])
+	refused(trial, name: "a link up", parts: [tarLink("a/l", target: "../../outside")])
+	refused(trial, name: "an absolute link", parts: [tarLink("l", target: "/etc")])
+	refused(trial, name: "a link of a drive", parts: [tarLink("l", target: "C:x")])
+	refused(trial, name: "a hard link up", parts: [tarHardLink("h", target: "../marker")])
+	refused(trial, name: "a hard link to what is there", parts: [tarHardLink("h", target: "stays")])
+	refused(trial, name: "a hard link to a link, higher", parts: [tarLink("a/b/l", target: "../../x"), tarHardLink("h", target: "a/b/l")])
+	refused(trial, name: "a device", parts: [tarBlocks("null", flag: "3", content: ByteArray.create(0), link: "")])
+	trial.end()
+	return 0
+end 'main'
