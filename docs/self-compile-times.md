@@ -1729,6 +1729,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 04:14:00 | 8ecdcba0 | The tests of C's callbacks find a loaded library whose directory was reached by a link | 472106 | 8799 | 8018 | 7518 | 22399588 | 1734.1 | 1825.3 | eric-pc x64-windows | Lint +64.4% since f6d02133 | 4556 | 106885 | 2.3 | 0.8 | 1.0 | 33168 | — | 222236106760 (index 94.045895, 60f2e796) |
 | 2026-12-26 04:25:24 | b5dd762a | The library has byte sinks and stores, in-memory sources and sinks, and CRC-32 | 472108 | 8842 | 7606 | 7434 | 22401252 | 1735.9 | 1827.1 | eric-pc x64-windows | Lint +64.0% since f6d02133 | 4569 | 107033 | 0.9 | 2.7 | 0.1 | 33092 | — | 222383903245 (index 94.017949, 8ecdcba0) |
 | 2026-12-26 04:28:01 | 34481341 | safeffi reads a header's attributes, enum constants and second declarations as each compiler of the target does | 472721 | 8822 | 7678 | 7544 | 22423204 | 1741.3 | 1830.4 | eric-pc x64-windows | Lint +64.0% since f6d02133 | 4557 | 107033 | 1.0 | 2.1 | 1.1 | 33138 | — | 222630138955 (index 94.070569, b5dd762a) |
+| 2026-12-26 04:37:26 | 028d3609 | HttpClient follows redirects | 472724 | 8828 | 7805 | 7432 | 22420388 | 1742.7 | 1831.3 | eric-pc x64-windows | Lint +63.6% since f6d02133 | 4589 | 107230 | 2.6 | 1.8 | 1.2 | 33058 | — | 222645420010 (index 94.054043, 34481341) |
 
 ## Accepted rises
 
@@ -2617,6 +2618,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 04:14:00 | 8ecdcba0 | eric-pc x64-windows | 6 | 49633072 | 10753.5 | 14390 | 1117.4 | 1.998 | 1.99 | 1.83 | — | 32905292 | 2.000 |
 | 2026-12-26 04:25:24 | b5dd762a | eric-pc x64-windows | 6 | 49658308 | 10755.2 | 14031 | 1110.2 | 1.998 | 2.17 | 1.85 | — | 32928097 | 2.000 |
 | 2026-12-26 04:28:01 | 34481341 | eric-pc x64-windows | 6 | 49658308 | 10755.2 | 14140 | 1116.6 | 1.998 | 2.32 | 1.88 | — | 32928097 | 2.000 |
+| 2026-12-26 04:37:26 | 028d3609 | eric-pc x64-windows | 6 | 49659698 | 10755.3 | 14437 | 1118.7 | 1.998 | 2.34 | 1.91 | — | 32929487 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
