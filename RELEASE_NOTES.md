@@ -121,6 +121,10 @@ release's version as its heading when the release is cut.
   the `var` is `E2004` and the closure returns a bare number.
   Fix: cast the arithmetic where it is written, to the alias wanted: `var n = (count mod 10 + index mod 10) as Count`,
   `function(a A, b B) gives (a + b) as A`, or `gives try (a + b) as A otherwise 0`.
+- The range of a right shift is known from its count, where only the range of its left operand was: `word shr 49` of a
+  `bits(64)` is at most 32767. So a `try` around what that rules out, as `try (word shr 49) as Top otherwise 0` with a `Top` of
+  `int(0 to 32767)`, is `E3944`.
+  Fix: remove the `try` and its handler, or run `maxon fix`.
 - A `try` around a `get` or `set` at a conditional expression whose arms are both proven inside
   (`try xs.get(a if a > b else b)`) is `E3944`, as the call cannot fail.
   Fix: remove the `try` and its handler, or run `maxon fix`.
@@ -1216,6 +1220,8 @@ release's version as its heading when the release is cut.
 - An `if` whose body only adds, subtracts, `or`s or `xor`s constants could lose a checked operation whose result went unused,
   so a program that should take its `otherwise` went on with a wrong value; two checks there could also fail in the wrong
   order.
+- A loop whose bound is a checked operation that fails into the code after the loop, as
+  `while i < (try xs.count() - 1 otherwise 0) and more`, could end the build in an internal compiler error.
 - A read of an array element at an index that does not change inside two nested loops could run before the check of that
   index, and so reach outside the array: a program that should panic in its `otherwise panic(...)` ended in an invalid memory
   access. A read after an inner loop that never ends could run before that loop. 0.7.0 has both faults.

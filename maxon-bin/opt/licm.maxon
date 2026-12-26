@@ -23,7 +23,7 @@
 //   whenever the preheader has run, so such an instruction ran first in the iteration after nothing a program sees but
 //   stores of elements: it fails or faults in the preheader exactly when it would have at the start of the first
 //   iteration, with the same message. A check also needs its failure block outside the loop, and everything that block
-//   dominates (at most maxFailPathSegments segments) to read only values defined outside the loop, since it is then
+//   reaches (at most maxFailReachSegments segments) to read only values defined outside the loop, since it is then
 //   entered from the preheader; after a store of an element, its failure must also only fail (onlyFails), since a store
 //   is seen by no read once the program has stopped.
 // - A guard, a branch in the prefix on a condition the loop does not change whose other edge only fails, as the check of
@@ -42,9 +42,13 @@
 // The cost is linear in the instructions and the sum of the loops' sizes: one analysis, one decision per instruction of
 // each loop that holds it, and one copy of the function when something moved.
 
-// maxFailPathSegments is the most segments that the failure block of a check that moves may dominate, so that the check
-// of what they read stays small; a trap block and the jump to a shared panic block are one or two.
+// maxFailPathSegments is the most blocks that a failure which only fails (onlyFails) may run through to its trap; a trap
+// block and the jump to a shared panic block are one or two.
 let maxFailPathSegments = 8 as Count
+
+// maxFailReachSegments is the most segments that the failure block of a check that moves may reach outside the loop, so that
+// the check of what they read stays small where the failure goes on with the code after the loop.
+let maxFailReachSegments = 32 as Count
 
 // noTarget is an instruction's target when no loop moved it.
 let noTarget = 0 as Count
@@ -110,6 +114,12 @@ export type Licm
 	var guardContTrue as Array with bool
 	var guardArgsStart as Array with Count
 	var guardArgsCount as Array with Count
+	// The blocks that the failure of a check or a guard that moved reaches: each link's loop, and the block's next link, from
+	// failFirst[block] (plus 1, or noChain).
+	var failFirst as Array with Count
+	var failNext as Array with Count
+	var failLoop as Array with Count
+	var constants as Array with Count
 	// By instruction that moved: how many guards of the loop it last left moved before it, which is the block of that
 	// loop's preheader chain it goes to; chain is that count for the loop being decided.
 	var chainOf as Array with Count
@@ -133,7 +143,7 @@ export type Licm
 	let arch as ast.TargetArch
 
 	export static function new(arch ast.TargetArch) returns Licm
-		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, carried: false, carryLoop: Array.create(0), carryKey: Array.create(0), carrySlot: Array.create(0), carryOwn: Array.create(0), carryOwnSlot: Array.create(0), carryDead: Array.create(0), keyPlace: ir.noReg, loopWord: ir.RegList.create(0), editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, runsFrom: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
+		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, carried: false, carryLoop: Array.create(0), carryKey: Array.create(0), carrySlot: Array.create(0), carryOwn: Array.create(0), carryOwnSlot: Array.create(0), carryDead: Array.create(0), keyPlace: ir.noReg, loopWord: ir.RegList.create(0), editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), failFirst: Array.create(0), failNext: Array.create(0), failLoop: Array.create(0), constants: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, runsFrom: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
 	end 'new'
 
 	// hoist moves what is invariant out of the loops of f and says whether anything moved. f is in SSA form and keeps the
@@ -184,6 +194,9 @@ export type Licm
 		guardContTrue.clear()
 		guardArgsStart.clear()
 		guardArgsCount.clear()
+		table.resetCounts(failFirst, n: f.blocks.count())
+		failNext.clear()
+		failLoop.clear()
 		table.resetCounts(chainOf, n: f.instrs.count())
 		chain = 0
 		loopWord.clear()
@@ -294,6 +307,7 @@ export type Licm
 		end 'onFalse' else 'notGuard'
 			return ir.noBlock
 		end 'notGuard'
+		self.failureMoved(l, analysis: analysis)
 		let cont = ifTrue if contTrue else ifFalse
 		let fail = ifFalse if contTrue else ifTrue
 		runsFrom = analysis.flow.segBaseAt(ir.blockIndex(cont))
@@ -322,10 +336,13 @@ export type Licm
 
 	// onlyFails is whether block b is outside loop l and only fails: it and the blocks it jumps on to, at most
 	// maxFailPathSegments of them, hold no instruction that can fail and end in a trap, and read only values defined outside
-	// l, since the preheader then goes to it. A store the loop made before is seen by no read once the program has stopped.
+	// l, since the preheader then goes to it. A store the loop made before is seen by no read once the program has stopped. It
+	// leaves the segments of those blocks in stack.
 	function onlyFails(mutates self, f ir.IrFunction, b ir.BlockID, l Count, analysis Analysis, facts LoopFacts) returns bool
 		var at = ir.blockIndex(b)
+		stack.clear()
 		for _ in 0 upto maxFailPathSegments 'path'
+			stack.push(analysis.flow.segBaseAt(at))
 			if facts.loops.holds(l, node: analysis.flow.segBaseAt(at)) then return false
 			for k in f.blockAt(at).first upto f.blockAt(at).endAt 'instrs'
 				if ir.failTarget(f.instrAt(k)) != ir.noBlock then return false
@@ -369,8 +386,11 @@ export type Licm
 		if not movable or foldsIntoAccess(f, flow: analysis.flow, reads: readCount, k: k, arch: arch) or not self.invariant(f, x: x, l: l, analysis: analysis, facts: facts) 'stays'
 			return false
 		end 'stays'
-		// A check ends its segment, and the next one is what it goes on to.
-		if m == Motion.check then runsFrom = table.successor(try runsAt.get(k) otherwise panic("runsAt: index out of range"))
+		if m == Motion.check 'fails'
+			self.failureMoved(l, analysis: analysis)
+			// A check ends its segment, and the next one is what it goes on to.
+			runsFrom = table.successor(try runsAt.get(k) otherwise panic("runsAt: index out of range"))
+		end 'fails'
 		let mark = table.successor(l)
 		try target.set(k, value: mark) otherwise panic("target: index out of range")
 		try chainOf.set(k, value: chain) otherwise panic("chainOf: index out of range")
@@ -431,18 +451,20 @@ export type Licm
 		return self.travels(f, r: ir.elemAddrAtData(x), l: l, analysis: analysis, facts: facts) and self.travels(f, r: ir.elemAddrAtIndex(x), l: l, analysis: analysis, facts: facts)
 	end 'travels'
 
-	// failStaysOut is whether the failure block of the check x is outside loop l and what it dominates reads only what is
-	// defined outside l, within maxFailPathSegments segments.
+	// failStaysOut is whether the failure block of the check x is outside loop l and every segment it reaches without going
+	// back into l, at most maxFailReachSegments of them, reads only what is defined outside l. The edge to it leaves from the
+	// preheader once x has moved, so nothing that l defines is set on it, where it joins what the loop goes on to too. It
+	// leaves those segments in stack.
 	function failStaysOut(mutates self, f ir.IrFunction, x ir.Instr, l Count, analysis Analysis, facts LoopFacts) returns bool
 		let fail = analysis.flow.segBaseAt(ir.blockIndex(ir.failTarget(x)))
 		if facts.loops.holds(l, node: fail) then return false
 		stack.clear()
 		stack.push(fail)
-		var seen = 0 as Count
-		while stack.count() > 0 'walk'
-			let s = stack.pop()
-			seen = table.successor(seen)
-			if seen > maxFailPathSegments then return false
+		var at = 0 as Count
+		while at < stack.count() 'walk'
+			if at >= maxFailReachSegments then return false
+			let s = stack.get(at)
+			at = at + 1
 			for i in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				regs.clear()
 				ir.instrReads(f, x: f.instrAt(i), out: regs)
@@ -453,10 +475,46 @@ export type Licm
 				ir.termReads(f, t: f.blockAt(analysis.flow.segBlockAt(s)).term, out: regs)
 				if not self.readsOutside(l, analysis: analysis, facts: facts) then return false
 			end 'last'
-			analysis.domChildren.pushRow(s, out: stack)
+			for e in analysis.flow.graph.succ.rowStart(s) upto analysis.flow.graph.succ.rowEnd(s) 'next'
+				let to = analysis.flow.graph.succ.entryAt(e)
+				if not facts.loops.holds(l, node: to) and not stack.contains(to) then stack.push(to)
+			end 'next'
 		end 'walk'
 		return true
 	end 'failStaysOut'
+
+	// failureMoved notes that the failure which reaches the segments in stack leaves from the preheader of loop l.
+	function failureMoved(mutates self, l Count, analysis Analysis)
+		for i in 0 upto stack.count() 'reached'
+			let b = analysis.flow.segBlockAt(stack.get(i))
+			let first = table.itemAt(failFirst, at: b)
+			if first != noChain and table.itemAt(failLoop, at: table.predecessor(first)) == l then continue 'reached'
+			failNext.push(first)
+			failLoop.push(l)
+			table.setItemAt(failFirst, at: b, value: failLoop.count())
+		end 'reached'
+	end 'failureMoved'
+
+	// endUnset ends each definition of f's debug list that names a value of a loop in a block which a failure that moved out
+	// of the loop now reaches with the value never set. A constant is known by value there.
+	function endUnset(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts)
+		if failLoop.count() == 0 or f.debug.count() == 0 then return
+		ir.constantDefinitions(f, defAt: constants)
+		for e in 0 upto f.debug.count() 'entries'
+			if not f.debugAt(e).definesRegisterValue() then continue 'entries'
+			let r = ir.regIndex(f.debugAt(e).reg)
+			if table.itemAt(constants, at: r) != ir.notConstant or not analysis.flow.defs.definedAt(r) then continue 'entries'
+			var link = table.itemAt(failFirst, at: f.debugAt(e).block)
+			while link != noChain 'loops'
+				let i = table.predecessor(link)
+				link = table.itemAt(failNext, at: i)
+				if facts.loops.holds(table.itemAt(failLoop, at: i), node: analysis.flow.defs.segAt(r)) 'unset'
+					ir.endValue(f, i: e)
+					break 'loops'
+				end 'unset'
+			end 'loops'
+		end 'entries'
+	end 'endUnset'
 
 	// readsOutside is whether every register in regs is defined outside loop l.
 	function readsOutside(l Count, analysis Analysis, facts LoopFacts) returns bool
@@ -470,6 +528,7 @@ export type Licm
 	// left that loop, with a copy of what it reads from inside that loop and travels with it.
 	function place(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts)
 		editor.begin(f)
+		self.endUnset(f, analysis: analysis, facts: facts)
 		table.resetCounts(chainStart, n: facts.loops.loopCount())
 		chainBlock.clear()
 		for l in 0 upto facts.loops.loopCount() 'loops'

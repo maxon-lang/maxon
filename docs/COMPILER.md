@@ -7608,7 +7608,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `xs.count() >= 2`), with everything that must make the analysis forget it: a built-in that changes the count
   (`pop`, `remove`, `clear`, `truncate`, `push`, `insert`, `set`), an assignment of the array or of the index, a function or a
   method of the record that changes the array, a closure that changes the array or the index, passed, bound or nested, early
-  exits, bounds from another array's count, and divisions and conversions under the same guards. Each access is written with
+  exits, bounds from another array's count, divisions and conversions under the same guards, and reads of the `FixedArray` at a
+  mixed word that a right shift, a mask, a remainder or a quotient bounds to about its count. Each access is written with
   its own handler (`try xs.get(i) otherwise 7`) so that a program the analysis does not prove still runs, and the compiler's own
   `fix` pass then removes the handler wherever the analysis proves the access (E3944), and an invariant wherever it cannot
   prove it (E3945), so the generator needs no model of what

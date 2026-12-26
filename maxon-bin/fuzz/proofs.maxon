@@ -1265,6 +1265,33 @@ type ProofGen
 		self.line("acc = mix(acc, v: {d})")
 	end 'divideStatement'
 
+	// boundedStatement reads the fixed array at an index made of a mixed word by an operator that bounds it whatever the word
+	// holds: a right shift, of the word read as a pattern or as a signed number, a mask, a remainder or a quotient. The bounds
+	// drawn lie on both sides of the array's count, so that one the analysis takes for too small is an access outside.
+	function boundedStatement(mutates self)
+		let w = self.fresh("w")
+		let row = "{kwLet} {w} = ((acc {kwAnd} 0xFFFFFFFF) {kwAs} Word64) * 0x9E3779B97F4A7C15"
+		self.line(row)
+		let bits = self.pickFrom(61, n: 4)
+		let small = self.pickFrom(3, n: 3)
+		let form = self.pick(6)
+		var index = "({w} {kwAnd} {small}) {kwAs} Count"
+		if form == 0 'shift'
+			index = "({w} {kwShr} {bits}) {kwAs} Count"
+		end 'shift' else if form == 1 'counted'
+			index = "({w} {kwShr} shiftOf({self.pick(3)})) {kwAs} Count"
+		end 'counted' else if form == 2 'signed'
+			index = "((({w} {kwAs} Signed) {kwShr} {bits}) + 2) {kwAs} Count"
+		end 'signed' else if form == 3 'remainder'
+			index = "({w} {kwMod} {small}) {kwAs} Count"
+		end 'remainder' else if form == 4 'quotient'
+			index = "({w} / 0x3FFFFFFFFFFFFFFF) {kwAs} Count"
+		end 'quotient'
+		let at = self.fresh("at")
+		self.line("{kwLet} {at} = {proofHandled(index, fallback: "9")}")
+		self.line("acc = mix(acc, v: {proofHandled("q.get({at})", fallback: proofReadFallback)})")
+	end 'boundedStatement'
+
 	// convertStatement converts a place to a small range, which is proven only under a guard on its size.
 	function convertStatement(mutates self)
 		var place = self.readPlace()
@@ -1321,10 +1348,14 @@ type ProofGen
 			self.exitStatement()
 			return
 		end 'exit'
-		if r < 99 'divide'
+		if r < 98 'divide'
 			self.divideStatement()
 			return
 		end 'divide'
+		if r < 99 'bounded'
+			self.boundedStatement()
+			return
+		end 'bounded'
 		self.convertStatement()
 	end 'statement'
 

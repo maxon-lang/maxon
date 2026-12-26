@@ -1,0 +1,122 @@
+// The spans that an operator gives are held to the values it gives, computed here one bit or one unit at a time, as maxon's
+// own folding would be judged by itself.
+
+typealias SpanEnd = int(-9 to 255)
+
+typealias SpanEnds = Array with SpanEnd
+
+typealias SpanValues = Array with ast.I128
+
+typealias HalvedTimes = int(0 to 80)
+
+// halved is v shr count, a bit at a time: each step is the floor of half of the value.
+function halved(v ast.I128, count HalvedTimes) returns ast.I128
+	let two = ast.I128.fromInt(2)
+	var out = v.clone()
+	for _ in 0 upto count 'each'
+		if out.isNeg() 'down'
+			out = ast.quoTrunc(out.sub(ast.I128.one()), b: two)
+		end 'down' else 'toward'
+			out = ast.quoTrunc(out, b: two)
+		end 'toward'
+	end 'each'
+	return out
+end 'halved'
+
+function smallSpan(lo SpanEnd, hi SpanEnd) returns Span
+	return Span.make(ast.I128.fromInt(lo as FullRangeInt), hi: ast.I128.fromInt(hi as FullRangeInt))
+end 'smallSpan'
+
+// expectShift fails unless the span of a shift of l by the counts from low to high is exactly what the shifts of the values
+// give, where at each count the least and the greatest result are those of l's ends.
+function expectShift(l Span, low HalvedTimes, high HalvedTimes)
+	var truth = Span.make(halved(l.lo, count: low), hi: halved(l.hi, count: low))
+	for count in low to high 'counts'
+		truth = truth.unionWith(Span.make(halved(l.lo, count: count), hi: halved(l.hi, count: count)))
+	end 'counts'
+	let given = arithmetic("shr", l: l, r: Span.make(ast.I128.fromCount(low as Count), hi: ast.I128.fromCount(high as Count)))
+	if given.fails != ast.failNone then panic("spans: a shift by {low} to {high} is said to fail")
+	if not given.span.lo.eq(truth.lo) or not given.span.hi.eq(truth.hi) 'differs'
+		panic("spans: {l.lo.toString()} to {l.hi.toString()} shr {low} to {high} is {truth.lo.toString()} to {truth.hi.toString()}, and the analysis says {given.span.lo.toString()} to {given.span.hi.toString()}")
+	end 'differs'
+end 'expectShift'
+
+function expectShifts(l Span)
+	let counts = [0, 1, 2, 3, 7, 8, 9, 31, 32, 63, 64, 65, 80]
+	for low in counts 'low'
+		for high in counts 'high'
+			if low <= high then expectShift(l, low: low as HalvedTimes, high: high as HalvedTimes)
+		end 'high'
+	end 'low'
+end 'expectShifts'
+
+test 'a right shift has exactly the span of the values it gives'
+	let ends = [-9, -8, -7, -2, -1, 0, 1, 2, 7, 8, 127, 128, 254, 255] as SpanEnds
+	for lo in ends 'low'
+		for hi in ends 'high'
+			if lo <= hi then expectShifts(smallSpan(lo, hi: hi))
+		end 'high'
+	end 'low'
+	let min = ast.I128.i64Min()
+	let max = ast.I128.i64Max()
+	let words = [min.clone(), min.add(ast.I128.one()), ast.I128.fromInt(-1), ast.I128.zero(), ast.I128.one(), max.clone(), max.add(ast.I128.one()), ast.I128.u64Max()] as SpanValues
+	for i in 0 upto words.count() 'from'
+		for k in i upto words.count() 'to'
+			expectShifts(Span.make(words.get(i).clone(), hi: words.get(k).clone()))
+		end 'to'
+	end 'from'
+end 'a right shift has exactly the span of the values it gives'
+
+test 'a right shift by a count that may be negative fails, and else has the span of the counts that are not'
+	let l = smallSpan(-9, hi: 255)
+	let given = arithmetic("shr", l: l, r: Span.make(ast.I128.fromInt(-3), hi: ast.I128.fromInt(4)))
+	if given.fails != ast.failShift then panic("spans: a count that may be negative is not said to fail")
+	if not given.span.same(l) then panic("spans: a shift by -3 to 4 leaves out a value that a shift by 0 gives")
+	let far = arithmetic("shr", l: l, r: Span.make(ast.I128.fromCount(64 as Count), hi: ast.I128.u64Max()))
+	if not far.span.same(Span.make(ast.I128.fromInt(-1), hi: ast.I128.zero())) then panic("spans: a shift past the word is not 0 or -1")
+end 'a right shift by a count that may be negative fails, and else has the span of the counts that are not'
+
+// bounded is what an operator that bounds its result gives of two values, or none for a division by 0.
+function bounded(op String, a ast.I128, b ast.I128) returns Option with ast.I128
+	if op == "and" then return Option.some(ast.bitwise(ast.BitsOp.bitAnd, a: a, b: b))
+	if b.isZero() then return Option.none
+	if op == "/" then return Option.some(ast.quoTrunc(a, b: b))
+	if op == "mod" then return Option.some(ast.modTrunc(a, b: b))
+	panic("spans: '{op}' is no operator of these tests")
+end 'bounded'
+
+function expectHeld(given Span, v ast.I128, what String)
+	if not given.has(v) then panic("spans: {what} is {v.toString()}, which the analysis leaves out")
+end 'expectHeld'
+
+function expectHolds(op String, l Span, r Span)
+	let given = arithmetic(op, l: l, r: r)
+	var a = l.lo.clone()
+	while a.le(l.hi) 'left'
+		var b = r.lo.clone()
+		while b.le(r.hi) 'right'
+			match bounded(op, a: a, b: b) 'value'
+				some(v) then expectHeld(given.span, v: v, what: "{a.toString()} {op} {b.toString()}")
+				none then break
+			end 'value'
+			b = b.add(ast.I128.one())
+		end 'right'
+		a = a.add(ast.I128.one())
+	end 'left'
+end 'expectHolds'
+
+test 'a mask, a quotient and a remainder lie in the span the analysis gives'
+	let ends = [-5, -4, -1, 0, 1, 3, 4, 6] as SpanEnds
+	for op in ["and", "/", "mod"] 'op'
+		for a in ends 'a'
+			for b in ends 'b'
+				if a > b then continue 'b'
+				for c in ends 'c'
+					for d in ends 'd'
+						if c <= d then expectHolds(op, l: smallSpan(a, hi: b), r: smallSpan(c, hi: d))
+					end 'd'
+				end 'c'
+			end 'b'
+		end 'a'
+	end 'op'
+end 'a mask, a quotient and a remainder lie in the span the analysis gives'

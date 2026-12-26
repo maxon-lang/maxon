@@ -1,0 +1,165 @@
+// A right shift is what halving gives, one bit at a time, of every value of 8 bits and every count, of a negative value and of
+// words, and each cast below is one that the range analysis proves from the count alone, so none has a try. The halving
+// is a division, which the shift is held to by what the program prints.
+typealias B8 = bits(8)
+
+typealias B16 = bits(16)
+
+typealias B32 = bits(32)
+
+typealias Signed = int(i64.min to i64.max)
+
+typealias SignedByte = int(-128 to 127)
+
+typealias Shift = int(0 to 80)
+
+typealias TopShift = int(60 to 62)
+
+typealias Halves = int(0 to 15)
+
+typealias Bit = int(0 to 1)
+
+typealias Top = int(0 to 32767)
+
+typealias SignedTop = int(-16384 to 16383)
+
+typealias Zero = int(0 to 0)
+
+typealias Fill = int(-1 to 0)
+
+typealias Eight = FixedArray with 16 Count
+
+function halfDown(v Signed) returns Signed
+	if v >= 0 then return v / 2
+	return -1 - (-1 - v) / 2
+end 'halfDown'
+
+function wrongBytes() returns Count
+	var wrong = 0 as Count
+	for v in 0 to 255 'values'
+		var narrow = v as Count
+		for count in 0 to 80 'counts'
+			let shift = count as Shift
+			if ((v as B8) shr shift) as Count != narrow or ((v as B16) shr shift) as Count != narrow or ((v as B32) shr shift) as Count != narrow then wrong = wrong + 1
+			narrow = narrow / 2
+		end 'counts'
+	end 'values'
+	return wrong
+end 'wrongBytes'
+
+function wrongSigned() returns Count
+	var wrong = 0 as Count
+	for v in -128 to 127 'values'
+		let start = v as Signed
+		var halves = start
+		for count in 0 to 80 'counts'
+			if start shr (count as Shift) != halves then wrong = wrong + 1
+			halves = halfDown(halves)
+		end 'counts'
+	end 'values'
+	return wrong
+end 'wrongSigned'
+
+function wrongWord(word Word64) returns Count
+	var wrong = 0 as Count
+	let signed = word as Signed
+	var halves = word
+	var signedHalves = signed
+	for count in 0 to 80 'counts'
+		let shift = count as Shift
+		if word shr shift != halves then wrong = wrong + 1
+		if signed shr shift != signedHalves then wrong = wrong + 1
+		halves = halves / 2
+		signedHalves = halfDown(signedHalves)
+	end 'counts'
+	return wrong
+end 'wrongWord'
+
+function top(word Word64) returns Top
+	return (word shr 49) as Top
+end 'top'
+
+function signedTop(v Signed) returns SignedTop
+	return (v shr 49) as SignedTop
+end 'signedTop'
+
+function sign(v Signed) returns Fill
+	return (v shr 63) as Fill
+end 'sign'
+
+function past(word Word64) returns Zero
+	return (word shr 64) as Zero
+end 'past'
+
+function signedPast(v Signed) returns Fill
+	return (v shr 200) as Fill
+end 'signedPast'
+
+// halves takes a count known only to lie from 60 to 62, the smallest of which bounds it.
+function halves(word Word64, by TopShift) returns Halves
+	return (word shr by) as Halves
+end 'halves'
+
+function highBit(b B8) returns Bit
+	return (b shr 7) as Bit
+end 'highBit'
+
+function slotOf(table Eight, word Word64) returns Count
+	return table.get((word shr 60) as ElementIndex)
+end 'slotOf'
+
+function wrongFit(word Word64) returns Count
+	let v = word as Signed
+	var wrong = 0 as Count
+	if top(word) as Count != (word / 562949953421312) as Count then wrong = wrong + 1
+	if signedTop(v) as Signed != v shr 48 shr 1 then wrong = wrong + 1
+	if (sign(v) as Signed == -1) != (v < 0) or signedPast(v) as Signed != sign(v) as Signed then wrong = wrong + 1
+	if past(word) as Count != 0 then wrong = wrong + 1
+	if halves(word, by: 60) as Count != (word / 1152921504606846976) as Count or halves(word, by: 62) as Count != (word / 4611686018427387904) as Count then wrong = wrong + 1
+	return wrong
+end 'wrongFit'
+
+typealias FarShift = int(9223372036854775808 to u64.max)
+
+// A count of an unsigned type may have the top bit, and is past the word all the same.
+function far(word Word64, v Signed, by FarShift) returns Fill
+	if word shr by != 0 then return 0
+	return (v shr by) as Fill
+end 'far'
+
+function moved(n Count, by Count) returns Count
+	return try n shl by otherwise 77
+end 'moved'
+
+function main() returns ExitCode
+	print("{wrongBytes()} {wrongSigned()}\n")
+	var wrong = 0 as Count
+	for edge in [0, 1, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0x8000000000000001, 0xFFFFFFFFFFFFFFFE, 0xFFFFFFFFFFFFFFFF] as Array with Word64 'edges'
+		wrong = try wrong + wrongWord(edge) + wrongFit(edge) otherwise panic("a count of misses past a word")
+	end 'edges'
+	var drawn = 0x9E3779B97F4A7C15 as Word64
+	for _ in 0 upto 500 'words'
+		drawn = drawn xor (drawn shl 13)
+		drawn = drawn xor (drawn shr 7)
+		drawn = drawn xor (drawn shl 17)
+		wrong = try wrong + wrongWord(drawn) + wrongFit(drawn) otherwise panic("a count of misses past a word")
+	end 'words'
+	print("{wrong} {highBit(0x7F)} {highBit(0x80)}\n")
+	let table = Eight.create(value: 3)
+	print("{slotOf(table, word: 0xFFFFFFFFFFFFFFFF)} {top(5)}\n")
+	for by in [2, 63, 64, 9223372036854775808, 18446744073709551615] as Array with Count 'by'
+		print("{moved(0, by: by)} {moved(1, by: by)} {(5 as Word64) shl by} {(5 as Count) shr by}\n")
+	end 'by'
+	print("{far(7, v: 9, by: 9223372036854775808)} {far(7, v: -9, by: 18446744073709551615)}\n")
+	return 0
+end 'main'
+
+//> 0 0
+//> 0 0 1
+//> 3 0
+//> 0 4 20 1
+//> 0 9223372036854775808 9223372036854775808 0
+//> 0 77 0 0
+//> 0 77 0 0
+//> 0 77 0 0
+//> 0 -1

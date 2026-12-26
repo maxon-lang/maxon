@@ -164,9 +164,9 @@ end 'I128'
 
 function divMod10(mutates n I128) returns Count
 	let hiU = try n.hi as Count otherwise 0 as Count
-	let w0 = (hiU shr 32) and (4294967295 as Count)
+	let w0 = hiU / 4294967296
 	let w1 = hiU and (4294967295 as Count)
-	let w2 = (n.lo shr 32) and (4294967295 as Count)
+	let w2 = n.lo / 4294967296
 	let w3 = n.lo and (4294967295 as Count)
 	let q0 = (w0 / 10) as Count
 	let r0 = (w0 mod 10) as Count
@@ -233,17 +233,18 @@ export function mulWide(a I128, b I128) returns I128
 	let x = a.magnitude()
 	let y = b.magnitude()
 	let mask32 = 4294967295 as Count
+	let half = mask32 + 1
 	let x0 = x and mask32
-	let x1 = x shr 32
+	let x1 = x / half
 	let y0 = y and mask32
-	let y1 = y shr 32
+	let y1 = y / half
 	let p00 = x0 * y0
-	let p01 = try x0 * y1 otherwise 0 as Count
-	let p10 = try x1 * y0 otherwise 0 as Count
-	let p11 = try x1 * y1 otherwise 0 as Count
-	let mid = ((p00 shr 32) + (p01 and mask32) + (p10 and mask32))
+	let p01 = x0 * y1
+	let p10 = x1 * y0
+	let p11 = x1 * y1
+	let mid = ((p00 / half) + (p01 and mask32) + (p10 and mask32))
 	let lo = (((mid and mask32) shl 32) + (p00 and mask32))
-	let hiU = try p11 + (p01 shr 32) + (p10 shr 32) + (mid shr 32) otherwise 0 as Count
+	let hiU = p11 + (p01 / half) + (p10 / half) + (mid / half)
 	let hi = try hiU as FullRangeInt otherwise satHi
 	var m = I128.make(lo, hi: hi)
 	if hiU >= (satHi as Count) then m = I128.make(0 as Count, hi: satHi)
@@ -272,14 +273,14 @@ function divU128(aHi Count, aLo Count, bHi Count, bLo Count) returns I128
 	var curHi = aHi
 	var curLo = aLo
 	for _ in 0 upto 128 'bits'
-		let rCarry = (curHi shr 63) and 1
-		let rLoCarry = (rLo shr 63) and 1
+		let rCarry = curHi shr 63
+		let rLoCarry = rLo shr 63
 		rHi = ((rHi and i64MaxCount) shl 1) or rLoCarry
 		rLo = ((rLo and i64MaxCount) shl 1) or rCarry
-		let curLoCarry = (curLo shr 63) and 1
+		let curLoCarry = curLo shr 63
 		curHi = ((curHi and i64MaxCount) shl 1) or curLoCarry
 		curLo = (curLo and i64MaxCount) shl 1
-		qHi = ((qHi and i64MaxCount) shl 1) or ((qLo shr 63) and 1)
+		qHi = ((qHi and i64MaxCount) shl 1) or (qLo shr 63)
 		qLo = (qLo and i64MaxCount) shl 1
 		if rHi > bHi or (rHi == bHi and rLo >= bLo) 'ge'
 			if rLo >= bLo 'noB'
