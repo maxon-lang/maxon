@@ -1750,6 +1750,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 07:23:58 | 182f89da | Deflate finds repeats faster than Go at every effort, and a bench pair says so | 481069 | 8967 | 8038 | 8094 | 23778980 | 1781.7 | 1865.4 | eric-pc x64-windows | Lint +67.2% since f6d02133 | 4952 | 108956 | 1.6 | 2.1 | 1.1 | 34375 | — | 235917050086 (index 97.909260, 944fa58d) |
 | 2026-12-26 07:49:21 | 14336712 | A RunEnd made before a run's deadline is the run's end at every door, and no wait for a reaper is without a bound | 481070 | 8874 | 8158 | 8247 | 23779236 | 1796.3 | 1888.4 | eric-pc x64-windows | Lint +69.0% since f6d02133 | 4963 | 108996 | 3.2 | 2.4 | 0.7 | 34737 | — | 235922225303 (index 97.895540, 182f89da) |
 | 2026-12-26 07:53:30 | 0f4461a6 | profile: cut sample hold time to the system-call floor | 481464 | 8980 | 8138 | 8014 | 23806116 | 1801.3 | 1889.3 | eric-pc x64-windows | Lint +67.6% since f6d02133 | 4969 | 109185 | 4.1 | 2.7 | 1.2 | 34499 | — | 236098360177 (index 97.939594, 14336712) |
+| 2026-12-26 08:08:28 | 0dee6823 | Two gate steps hold with small stacks: memcheck knows a switch, and the deep case under moves does less | 481464 | 8846 | 7994 | 8128 | 23806116 | 1796.9 | 1890.8 | eric-pc x64-windows | Lint +68.0% since f6d02133 | 4946 | 109185 | 3.8 | 2.0 | 1.4 | 34573 | — | 236485853936 (index 98.090329, 0f4461a6) |
 
 ## Accepted rises
 
@@ -2659,6 +2660,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 07:23:58 | 182f89da | eric-pc x64-windows | 6 | 50113455 | 10956.6 | 14593 | 1128.6 | 1.998 | 2.24 | 1.85 | — | 32989526 | 2.000 |
 | 2026-12-26 07:49:21 | 14336712 | eric-pc x64-windows | 6 | 50114760 | 10956.8 | 14656 | 1123.9 | 1.998 | 2.18 | 1.84 | — | 32989530 | 2.000 |
 | 2026-12-26 07:53:30 | 0f4461a6 | eric-pc x64-windows | 6 | 50125031 | 10957.4 | 14671 | 1132.9 | 1.998 | 2.15 | 1.83 | — | 32992691 | 2.000 |
+| 2026-12-26 08:08:28 | 0dee6823 | eric-pc x64-windows | 6 | 50125031 | 10957.4 | 14718 | 1122.5 | 1.998 | 2.05 | 1.80 | — | 32992691 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
