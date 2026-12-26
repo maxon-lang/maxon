@@ -1769,6 +1769,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 10:28:22 | 1faf454d | Describe the single Maxon Plan board and its four statuses in contributing docs | 483341 | 8891 | 8468 | 8025 | 23862052 | 1803.3 | 1898.3 | eric-pc x64-windows | Lint +68.4% since 2ae42ed1 | 4921 | 111005 | 8.6 | 1.6 | 1.0 | 34880 | — | 235174703324 (index 97.586843, f3209bc1) |
 | 2026-12-26 10:35:34 | 0312f884 | TarReader and TarWriter read and write tar archives over any source or sink | 483341 | 9069 | 8102 | 8039 | 23862052 | 1805.6 | 1897.9 | eric-pc x64-windows | Lint +69.6% since 2ae42ed1 | 4873 | 111024 | 0.6 | 0.8 | 1.0 | 35123 | — | 235360830959 (index 97.718750, 1faf454d) |
 | 2026-12-26 10:57:16 | b2aae5cc | The servers give back a request's id as written, and `:q` escapes every character no literal can hold | 483474 | 8941 | 8036 | 8158 | 23867108 | 1802.1 | 1900.1 | eric-pc x64-windows | Lint +69.0% since 2ae42ed1 | 4856 | 111060 | 3.3 | 2.1 | 1.6 | 35001 | — | 235386661797 (index 97.922481, 0312f884) |
+| 2026-12-26 11:05:03 | d613c051 | On macOS a sleeping thread of the runtime marks itself, and a receive of an exception ends at its deadline | 483475 | 8887 | 7960 | 8308 | 23867108 | 1806.1 | 1899.6 | eric-pc x64-windows | Lint +68.2% since 2ae42ed1 | 4870 | 111116 | 4.2 | 1.4 | 0.9 | 34838 | — | 235220570318 (index 98.004022, b2aae5cc) |
 
 ## Accepted rises
 
@@ -2697,6 +2698,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 10:28:22 | 1faf454d | eric-pc x64-windows | 6 | 50296622 | 10974.0 | 14765 | 1124.0 | 1.998 | 2.28 | 1.82 | — | 32994330 | 2.000 |
 | 2026-12-26 10:35:34 | 0312f884 | eric-pc x64-windows | 6 | 50333231 | 10976.6 | 14703 | 1121.9 | 1.998 | 2.41 | 1.85 | — | 33027655 | 2.000 |
 | 2026-12-26 10:57:16 | b2aae5cc | eric-pc x64-windows | 6 | 50345700 | 10978.4 | 14750 | 1133.7 | 1.998 | 2.13 | 1.83 | — | 33027655 | 2.000 |
+| 2026-12-26 11:05:03 | d613c051 | eric-pc x64-windows | 6 | 50346262 | 10978.5 | 14750 | 1138.8 | 1.998 | 2.31 | 1.81 | — | 33027655 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
