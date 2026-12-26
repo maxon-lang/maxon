@@ -1777,6 +1777,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 11:27:04 | 164c16d3 | A field line of an HTTP request or response costs no allocation | 484732 | 8983 | 8202 | 8343 | 23925732 | 1816.1 | 1905.3 | eric-pc x64-windows | Lint +66.4% since 2ae42ed1 | 4903 | 111375 | 1.4 | 0.7 | 1.2 | 34555 | — | 234655856887 (index 97.434553, 49dcedd0) |
 | 2026-12-26 11:35:10 | 5cc2b1a8 | A run's wait takes no end of a child that the sampler holds | 484732 | 8947 | 8290 | 8193 | 23925732 | 1817.4 | 1909.2 | eric-pc x64-windows | Lint +67.6% since 2ae42ed1 | 4834 | 111403 | 2.1 | 1.2 | 0.3 | 34806 | — | 234625449903 (index 97.504305, 164c16d3) |
 | 2026-12-26 11:44:24 | 96db23e9 | The probe `archives` fuzzes tar, gzip and deflate, and the gate runs it | 484732 | 8926 | 8028 | 7959 | 23925732 | 1819.8 | 1908.3 | eric-pc x64-windows | Lint +66.3% since 2ae42ed1 | 4901 | 111403 | 1.5 | 2.2 | 0.5 | 34534 | — | 234707983928 (index 97.547142, 5cc2b1a8) |
+| 2026-12-26 12:02:02 | 4df9aacd | A test runs the vectors of a saved Canra spec against a program's own functions | 485461 | 8990 | 8229 | 8281 | 23968548 | 1824.8 | 1910.2 | eric-pc x64-windows | Lint +67.6% since 2ae42ed1 | 4912 | 111443 | 6.1 | 1.0 | 1.3 | 34858 | — | 235069796482 (index 97.739543, 96db23e9) |
 
 ## Accepted rises
 
@@ -2713,6 +2714,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 11:27:04 | 164c16d3 | eric-pc x64-windows | 6 | 50294479 | 10912.8 | 14406 | 1123.8 | 1.998 | 1.91 | 1.76 | — | 33027634 | 2.000 |
 | 2026-12-26 11:35:10 | 5cc2b1a8 | eric-pc x64-windows | 6 | 50295198 | 10912.8 | 14500 | 1132.2 | 1.998 | 2.33 | 1.85 | — | 33027642 | 2.000 |
 | 2026-12-26 11:44:24 | 96db23e9 | eric-pc x64-windows | 6 | 50295198 | 10912.8 | 14625 | 1137.2 | 1.998 | 1.99 | 1.78 | — | 33027642 | 2.000 |
+| 2026-12-26 12:02:02 | 4df9aacd | eric-pc x64-windows | 6 | 50313783 | 10914.3 | 14656 | 1133.1 | 1.998 | 2.02 | 1.80 | — | 33044574 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
