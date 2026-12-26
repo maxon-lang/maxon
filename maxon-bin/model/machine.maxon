@@ -103,6 +103,10 @@ function resultNumber(float bool) returns Count
 	return backend.internalResult(x64, float: float) as Count
 end 'resultNumber'
 
+// unsetWord stands for what a register holds that a call by the host convention put nothing in: an address that no process has, so that
+// code which takes it for its argument faults as it uses it.
+let unsetWord = 0xBAD0BAD0BAD0BAD0 as Count
+
 // Machine is the model's process: its memory, its kernel, the program's code and image, its threads (threads.maxon) and the
 // scheduler that decides which of them runs with the count of the switch points it was asked at, the frame chains of the
 // stacks that no thread runs on, the signals pending for the process that every thread blocks, those of them that the kernel
@@ -513,6 +517,18 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			if not backend.isStackPlace(x64, place: place) then thread.regs.setWord(place, value: table.itemAt(args.words, at: at as Count))
 		end 'registers'
 	end 'passArgs'
+
+	// passHostWords puts the words of a call by the host convention, and its code, where rt.hostCall takes them, and unsetWord in each
+	// argument register of the internal convention that has none of them.
+	function passHostWords(mutates self, code Count, args Words)
+		for i in 0 upto backend.conventionArgCount(x64, kind: backend.ConventionKind.internal, system: ast.TargetSystem.linux) 'unset'
+			thread.regs.setWord(argNumber(i), value: unsetWord)
+		end 'unset'
+		for (at, word) in args.enumerated() 'registers'
+			thread.regs.setWord(hostArg(at as Count), value: word)
+		end 'registers'
+		thread.regs.set(backend.x64HostCallCode, value: code)
+	end 'passHostWords'
 
 	// callFrom calls code at an address from the function of the IR that runs, which does what after says when it returns.
 	function callFrom(mutates self, target Count, args CallWords, consumes after AfterCall)
@@ -1253,7 +1269,18 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitCallCode'
 
 	function visitCallHost(mutates self, f ir.IrFunction, x ir.Instr)
-		self.gap(GapKind.unmodelled, what: "callhost, a call by the host convention, which the runtime makes on Linux only of the vDSO, and the auxiliary vector here names none")
+		let start = ir.callHostArgsStart(x)
+		var words = Words.create(0)
+		for i in 1 upto ir.callHostArgsCount(x) 'words'
+			words.push(self.argWord(f, start: start, at: i))
+		end 'words'
+		if words.count() > backend.conventionArgCount(x64, kind: backend.ConventionKind.host, system: ast.TargetSystem.linux) 'stacked'
+			self.gap(GapKind.unmodelled, what: "a callhost with words past the registers of its convention, which no function of the program's takes")
+			return
+		end 'stacked'
+		self.passHostWords(self.argWord(f, start: start, at: 0), args: words)
+		let door = self.resolve(ir.rtSymbol(ir.Rt.rtHostCall))
+		if not self.halted() then self.callFrom(door, args: CallWords.new(), after: AfterCall.result(x.dst, float: false, err: ir.noReg))
 	end 'visitCallHost'
 
 	function visitCodeAddress(mutates self, f ir.IrFunction, x ir.Instr)

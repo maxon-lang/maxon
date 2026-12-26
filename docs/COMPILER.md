@@ -8071,7 +8071,11 @@ same routines and the same image.
   the model's memory (`machine.maxon`); a routine by its steps over the register file; the entry stub, the stack wipe and the
   store of the vector registers, the switch of stacks and the start of a thread by code written once for them
   (`intrinsics.maxon`); a system call by the table of `Kernel.syscall` (`kernel.maxon`) and of the calls of the process's
-  threads (`threads.maxon`), answered as Linux answers it, with fixed limits. Memory is a sparse 64-bit space of pages
+  threads (`threads.maxon`), answered as Linux answers it, with fixed limits. A call by the host convention (`callhost`) goes
+  through `rt.hostCall` as natively, to a function of the program's: its words are in System V's registers, each argument
+  register of the internal convention that has none of them holds an address that nothing is mapped at, and so does the
+  caller's result, since such a function gives its own in another register than System V's. The auxiliary vector names no
+  vDSO, so a clock is read by the system call. Memory is a sparse 64-bit space of pages
   (`memory.maxon`) in which an access outside a mapping, or against its protection, is a `Fault` that names the access and the
   address.
 - **Frames.** The registers of a function of the IR are not in the program's memory. The frames of each stack are a stack of

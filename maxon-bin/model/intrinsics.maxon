@@ -34,6 +34,10 @@ function runIntrinsic(mutates m Machine, symbol String, start Count)
 		onWorkerStack(m, step: step, start: start)
 		return
 	end 'door'
+	if symbol == ir.rtSymbol(ir.Rt.rtHostCall) 'host'
+		hostCall(m, step: step, start: start)
+		return
+	end 'host'
 	if runHandlerCode(m, symbol: symbol, step: step, start: start) then return
 	if step != stubStart 'inside'
 		m.gap(GapKind.unmodelled, what: "a jump into {symbol} past its start")
@@ -205,7 +209,7 @@ function threadStart(mutates m Machine, step Count, start Count)
 	m.gap(GapKind.unmodelled, what: "a jump into rt.threadStart past its steps")
 end 'threadStart'
 
-// The steps of rt.onWorkerStack: its start, and the return of the function it calls.
+// The steps of a door to the worker's stack, rt.onWorkerStack or rt.hostCall: its start, and the return of the function it calls.
 let doorFunctionReturned = 1 as Count
 
 // onWorkerStack is rt.onWorkerStack: it keeps the caller's registers in its frame, writes the thread's system record where that is
@@ -214,7 +218,13 @@ let doorFunctionReturned = 1 as Count
 // clears the record it wrote.
 function onWorkerStack(mutates m Machine, step Count, start Count)
 	if step == stubStart 'start'
-		doorOut(m, start: start)
+		doorOut(m)
+		if m.halted() then return
+		let code = m.thread.regs.word(argNumber(0))
+		m.thread.regs.setWord(argNumber(0), value: m.thread.regs.word(argNumber(1)))
+		let callerFp = m.loadWord(m.thread.regs.of(backend.doorFrame))
+		m.thread.regs.setWord(argNumber(1), value: callerFp)
+		doorCalls(m, code: code, start: start)
 		return
 	end 'start'
 	if step == doorFunctionReturned 'returned'
@@ -224,7 +234,32 @@ function onWorkerStack(mutates m Machine, step Count, start Count)
 	m.gap(GapKind.unmodelled, what: "a jump into rt.onWorkerStack past its steps")
 end 'onWorkerStack'
 
-function doorOut(mutates m Machine, start Count)
+// hostCall is rt.hostCall: onWorkerStack for code that the host convention calls, whose words stand in that convention's registers. The
+// code here is always a function of the program's, which gives its result in the internal convention's register, so the caller, which reads
+// the host convention's, gets none.
+function hostCall(mutates m Machine, step Count, start Count)
+	if step == stubStart 'start'
+		doorOut(m)
+		if m.halted() then return
+		doorCalls(m, code: m.thread.regs.of(backend.x64HostCallCode), start: start)
+		return
+	end 'start'
+	if step == doorFunctionReturned 'returned'
+		m.thread.regs.setWord(resultNumber(false), value: unsetWord)
+		doorBack(m)
+		return
+	end 'returned'
+	m.gap(GapKind.unmodelled, what: "a jump into rt.hostCall past its steps")
+end 'hostCall'
+
+// doorCalls calls the code of a door on the stack that doorOut went to.
+function doorCalls(mutates m Machine, code Count, start Count)
+	m.thread.regs.setSp(ir.wrapSub(m.thread.regs.sp(), b: m.thread.regs.sp() mod doorAlignment))
+	m.push(ir.wrapAdd(start, b: doorFunctionReturned))
+	m.thread.pc = code
+end 'doorCalls'
+
+function doorOut(mutates m Machine)
 	let called = m.thread.regs.sp()
 	m.push(m.thread.regs.fp())
 	let frame = m.thread.regs.sp()
@@ -246,14 +281,6 @@ function doorOut(mutates m Machine, start Count)
 	m.thread.regs.set(backend.doorFrame, value: frame)
 	m.thread.regs.setFp(frame)
 	if context != 0 then doorLeaves(m, context: context, frame: frame)
-	if m.halted() then return
-	let code = m.thread.regs.word(argNumber(0))
-	m.thread.regs.setWord(argNumber(0), value: m.thread.regs.word(argNumber(1)))
-	let callerFp = m.loadWord(frame)
-	m.thread.regs.setWord(argNumber(1), value: callerFp)
-	m.thread.regs.setSp(ir.wrapSub(m.thread.regs.sp(), b: m.thread.regs.sp() mod doorAlignment))
-	m.push(ir.wrapAdd(start, b: doorFunctionReturned))
-	m.thread.pc = code
 end 'doorOut'
 
 // spanBytes and spanLow are the size and the lowest address of the stack of a span, as the runtime's functions of these names have them.
