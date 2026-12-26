@@ -1,0 +1,84 @@
+// The record of a green thread's stack has its low end and its end in two words, by which a door asks whether it stands on that stack
+// (backend/workerstack.maxon). As a stack goes over to another one, a signal may come between the two stores, and its handler use a door, as
+// the clock's read does while the preemptions are counted and, on macOS, every call of the system. Did the two words then reach
+// from the one stack to the other, over the signal's stack, the door would leave that for the thread's own and write over the frames
+// that the move has there. Here main does nothing, on the thread's own stack, but give its record the bounds of a stack above the
+// signal's and of one below it in turn, while a thread of the test's sends it signals.
+// with: runtime/frames
+// with: runtime/threads
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the bounds went over while signals came, and the frames of the thread's own were left alone
+
+let testSignals = 20000 as Count
+
+// testLongest ends the signals where the two threads share one processor of the system's, whose turns they take one signal at a time.
+let testLongest = 2000000000 as Count
+
+// testModelled is how many of them the machine model sends, which may have one come between any two instructions.
+let testModelled = 20 as Count
+
+// testApart is how far the two stacks lie from the low end of the signal's, more than that is large.
+let testApart = 0x40000 as Count
+
+// The words that the two threads share: main's thread, and whether all signals were sent.
+let testThreadOffset = 0 as Count
+
+let testSentOffset = 8 as Count
+
+let testRecordBytes = 16 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	let scheduler = schedulerOfThread()
+	let shared = alloc(testRecordBytes)
+	__Raw.storeWord(shared, offset: testSentOffset, value: unset)
+	// The monitor would take the bounds for the green thread's stack.
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	let counts = keep(preemptCountsBytes)
+	__Raw.storeRelease(scheduler, offset: schedPreemptCountsOffset, value: counts)
+	if __Raw.onWorkerStack(__Raw.codeAddress("testChanged"), arg1: shared) != set then panic("a handler's door has written over a frame of the thread's own")
+	__Raw.storeRelease(scheduler, offset: schedPreemptCountsOffset, value: 0)
+	free(shared)
+	print("the bounds went over while signals came, and the frames of the thread's own were left alone\n")
+	return 0
+end 'main'
+
+// testChanged runs on the thread's own stack, where a door that left another one would write first over the return address of this function.
+function testChanged(shared Count) returns Count
+	let context = __Raw.threadContext()
+	__Raw.storeWord(shared, offset: testThreadOffset, value: context)
+	let g = greenCurrent()
+	let span = switchedStackSpan(g)
+	let signals = __Raw.loadWord(context, offset: contextSignalStackOffset)
+	let middle = __Raw.wrappingSub(signals, right: signals mod stackClassUnit)
+	let above = stackSpan(__Raw.wrappingAdd(middle, right: testApart), class: 0)
+	let below = stackSpan(__Raw.wrappingSub(middle, right: testApart), class: 0)
+	let own = callersFrame()
+	let back = __Raw.loadWord(own, offset: wordBytes)
+	_ = startTestThread(schedulerOf(context), code: __Raw.codeAddress("testSender"), argument: shared)
+	while __Raw.loadAcquire(shared, offset: testSentOffset) == unset 'changes'
+		stackIs(greenArea(g), span: above, limit: 0)
+		stackIs(greenArea(g), span: below, limit: 0)
+		// A pause would take the signals in place of the stores, and the machine model gives another thread its turn at one alone.
+		if stackDoublings() != 0 then __Raw.spinPause()
+	end 'changes'
+	stackIs(greenArea(g), span: span, limit: stackLimit(span))
+	return set if __Raw.loadWord(own, offset: wordBytes) == back else unset
+end 'testChanged'
+
+// testSender sends main's thread the preemption signal, each once the one before has been answered, or the thread would do nothing but answer.
+function testSender(context Count)
+	let shared = testThreadArgument(context)
+	let thread = __Raw.loadWord(shared, offset: testThreadOffset)
+	let past = __Raw.wrappingAdd(nanotime(context), right: testLongest)
+	for _ in 0 upto (testSignals if stackDoublings() == 0 else testModelled) 'signals'
+		while not claimPreemptSignal(thread) 'answered'
+			osyield()
+		end 'answered'
+		signalClaimed(thread)
+		if nanotime(context) >= past then break 'signals'
+	end 'signals'
+	__Raw.storeRelease(shared, offset: testSentOffset, value: set)
+	endTestThread(context)
+end 'testSender'
