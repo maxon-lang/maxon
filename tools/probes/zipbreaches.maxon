@@ -112,12 +112,28 @@ function breakZip(built BuiltZip, breach ZipBreach, mutates random SeededRandom)
 	return out
 end 'breakZip'
 
-// checkBrokenZip breaks an archive of `specs` in one way and requires that it is not read to its end.
+// Whether `broken` is `built` with nothing but zero bytes behind it, which are padding: the archive is then a sound one.
+function isPadded(broken ByteArray, built BuiltZip) returns bool
+	if broken.count() <= built.bytes.count() then return false
+	for byte in piece(broken, start: built.bytes.count(), past: broken.count()) 'behind'
+		if byte != 0 then return false
+	end 'behind'
+	return true
+end 'isPadded'
+
+// checkBrokenZip breaks an archive of `specs` in one way and requires that it is not read to its end. Noise behind the
+// archive that is all zeros breaks nothing: that archive has to read as it was drawn.
 function checkBrokenZip(specs ZipSpecs, mutates random SeededRandom, mutates run SeedRun)
 	var breach = picked(random, items: ZipBreach.allCases)
 	if specs.isEmpty() and needsEntry(breach) then breach = ZipBreach.trailingBytes
 	let built = buildZip(specs, varied: true, random: random, shares: breach == ZipBreach.sharedHeader)
-	let reading = zipReadingInPieces(breakZip(built, breach: breach, random: random), random: random, skips: true, faults: run.faults)
+	let broken = breakZip(built, breach: breach, random: random)
+	if breach == ZipBreach.trailingBytes and isPadded(broken, built: built) 'padded'
+		let goReads = built.goReads and built.isWithinGoReach(broken)
+		checkSoundZip(broken, expected: built.expected, goReads: goReads, what: "a zip with zeros behind it", random: random, skips: true, run: run)
+		return
+	end 'padded'
+	let reading = zipReadingInPieces(broken, random: random, skips: true, faults: run.faults)
 	if reading.ending == EndOfReading.whole then run.faults.push("a zip with a breach of {breach.name} is read to its end: {reading.summary()}")
 	run.tally.count("zips with one rule broken")
 end 'checkBrokenZip'
