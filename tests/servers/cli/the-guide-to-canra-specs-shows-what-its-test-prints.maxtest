@@ -1,0 +1,61 @@
+let ShownSpecCaseDirName = "cli-the-guide-to-canra-specs-shows-what-its-test-prints"
+
+let ShownSpecGuide = "docs/CANRA_SPECS.md"
+
+let ShownSpecTestsFileName = "base64url.maxtest"
+
+let ShownSpecMarker = "test 'canra/base64, the URL alphabet'"
+
+let ShownSpecTextPath = ".canra/specs/canra/base64/base64.spec.md"
+
+let ShownSpecMetadataPath = ".canra/specs/canra/base64/metadata.json"
+
+// The replacement that the guide's failing program forgets.
+let ForgottenReplacement = ".replace(\"/\", with: \"_\")"
+
+let ShownFailureStart = "    message: "
+
+// The guide shows the message and the first two of the vectors that fail.
+let ShownFailureLines = 3
+
+test 'the guide to Canra specs shows the hash of the saved spec and what its test prints'
+	let guide = harness.checkoutDocumentText(ShownSpecGuide)
+	let program = harness.documentProgram(ShownSpecGuide, marker: ShownSpecMarker)
+	let hash = sha256(harness.fileText(harness.checkoutFile(ShownSpecTextPath)).toByteArray())
+	Expect.contains(guide, needle: "\nsha256 {Hex.encode(hash)}\n", message: "{ShownSpecGuide} shows another hash than that of the saved spec")
+	let passed = shownSpecRun("{ShownSpecCaseDirName}-passes", program: program, exitCode: 0)
+	let report = passed.split("\n\n").get(0).clone()
+	Expect.contains(guide, needle: "```text\n{report}\n```", message: "{ShownSpecGuide} does not show what its test prints: {report}")
+end 'the guide to Canra specs shows the hash of the saved spec and what its test prints'
+
+test 'the guide to Canra specs shows how its test fails with a replacement forgotten'
+	let guide = harness.checkoutDocumentText(ShownSpecGuide)
+	let program = harness.documentProgram(ShownSpecGuide, marker: ShownSpecMarker)
+	Expect.contains(program, needle: ForgottenReplacement)
+	let failed = shownSpecRun("{ShownSpecCaseDirName}-fails", program: program.replace(ForgottenReplacement, with: ""), exitCode: 1)
+	let failure = shownFailure(failed)
+	Expect.contains(guide, needle: "```text\n{failure}\n```", message: "{ShownSpecGuide} does not show how its test fails: {failure}")
+end 'the guide to Canra specs shows how its test fails with a replacement forgotten'
+
+// shownSpecRun is what `maxon test` prints for the program beside the checkout's copy of the spec, without the times.
+function shownSpecRun(caseDirName String, program String, exitCode ExitInt) returns String throws TestFailure
+	var files = [harness.TreeFile.make(ShownSpecTestsFileName, content: program)]
+	for path in [ShownSpecTextPath, ShownSpecMetadataPath] 'saved'
+		files.push(harness.TreeFile.make(path, content: harness.fileText(harness.checkoutFile(path))))
+	end 'saved'
+	let staged = harness.CommandCase.stagedIn(caseDirName, files: files)
+	let ran = staged.run(testRunArguments(StringArray.create(0)))
+	try Expect.isTrue(ran.status.exitCode().holds(exitCode), message: "the guide's test {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	let printed = harness.normalizedOutput(ran.stdout, staged: staged.tree)
+	staged.discard()
+	return printed
+end 'shownSpecRun'
+
+function shownFailure(printed String) returns String
+	var shown = StringArray.create(0)
+	for line in printed.split("\n") 'lines'
+		let started = not shown.isEmpty() or line.startsWith(ShownFailureStart)
+		if started and shown.count() < ShownFailureLines then shown.push(line.clone())
+	end 'lines'
+	return shown.joined(separator: "\n")
+end 'shownFailure'
