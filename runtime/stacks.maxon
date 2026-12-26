@@ -106,9 +106,6 @@ let stackChanges = 2 as Count
 
 	let retiredRingBytes = (64 + 2) * wordBytes
 
-	// moveCountPathBytes is the most of MAXON_MOVE_COUNT_FILE that is read.
-	let moveCountPathBytes = 4096 as Count
-
 	// stackGrown gives the running green thread a stack with room for a function whose check found too little, by rt.moreStack: wanted is the
 	// place that has to lie above the limit, and lowest the lowest address of the stack that holds anything. It gives how far the stack has
 	// moved, 0 where it stays. With MAXON_MOVE_STACKS every check comes here, and one in so many moves the stack whether it has the room or not.
@@ -291,13 +288,16 @@ let stackChanges = 2 as Count
 
 	// keepMoveCountFile keeps the path that MAXON_MOVE_COUNT_FILE names for the end of the run, where it names one.
 	function keepMoveCountFile(scheduler Count)
-		let room = __Raw.frameBuffer(moveCountPathBytes)
-		let length = osEnvironmentBytes(moveCountFileVariable, room: room, capacity: moveCountPathBytes)
-		if length == 0 then return
-		let box = keep(__Raw.wrappingAdd(length, right: wordBytes))
-		__Raw.storeWord(box, offset: 0, value: length)
-		copyBytes(room, target: __Raw.wrappingAdd(box, right: wordBytes), count: length)
-		__Raw.storeWord(scheduler, offset: schedMoveCountFileOffset, value: box)
+		let text = environmentText(moveCountFileVariable)
+		if text == noBox then return
+		let length = terminatedLength(text)
+		if length != 0 'named'
+			let box = keep(__Raw.wrappingAdd(length, right: wordBytes))
+			__Raw.storeWord(box, offset: 0, value: length)
+			copyBytes(text, target: __Raw.wrappingAdd(box, right: wordBytes), count: length)
+			__Raw.storeWord(scheduler, offset: schedMoveCountFileOffset, value: box)
+		end 'named'
+		freeUncounted(text)
 	end 'keepMoveCountFile'
 
 	// writeMoveCount appends how many times a stack of the run moved, as one word in one write, to the file that
@@ -310,6 +310,13 @@ let stackChanges = 2 as Count
 		__Raw.storeWord(word, offset: 0, value: __Raw.loadAcquire(ring, offset: movedCountOffset))
 		var error as Count
 		error = 0
+		// A file that the limit of a file's size keeps from growing would have the system end the program by SIGXFSZ, so the
+		// signal is ignored from here on, in a run of the mode alone, and the write fails instead.
+		#if os(Linux)
+			_ = setAction(linuxSigxfsz, handler: signalIgnore, flags: noFlags)
+		#elseif os(macOS)
+			_ = setAction(macosSigxfsz, handler: signalIgnore, flags: noFlags)
+		#endif
 		let file = openLogFile(__Raw.wrappingAdd(box, right: wordBytes), length: __Raw.loadWord(box, offset: 0), osErrorAddress: __Raw.addressOf(error))
 		if file == 0 then return
 		let slot = __Raw.frameBuffer(slotBytes * wordBytes)
