@@ -260,7 +260,8 @@ identifier = [a-zA-Z_][a-zA-Z0-9_]*
 - A keyword cannot name a variable (`let type = 3` is **E2010**), except `to` and `from`. A keyword *can* name a
   function, a parameter, or an enum or union case, since those are always written in a position where the keyword
   reading is impossible.
-- Names beginning with `__` are reserved for the compiler and runtime (**E2051**).
+- Names beginning with `__` are reserved for the compiler and the library: a program declares none (**E2051**) and writes
+  none ([**E3185**](/docs/language/memory-model/#raw-memory-and-the-library-tier)), but for the few it is given.
 - `self` is the method receiver and cannot be bound by any declaration.
 - `_` alone is the discard name, not a variable.
 

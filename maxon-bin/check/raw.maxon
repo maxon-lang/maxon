@@ -1,5 +1,6 @@
-// The doors of maxon's raw surface (E3185): naming a type of it, calling a function or a method of it, and reading a view.
-// They read and write memory past the ownership model's bookkeeping, so only a module of a library tier goes through one;
+// The doors of maxon's raw surface (E3185): naming a type of it, calling a function or a method of it, and reading a view;
+// and the rule of the reserved names, which the same code holds (refuseKeptNames).
+// The doors read and write memory past the ownership model's bookkeeping, so only a module of a library tier goes through one;
 // each refusal is at the door, in maxon's words, with what a program uses instead.
 
 // checksLibraryTier is whether the module being checked is in a library tier, which may go through the raw surface's
@@ -18,17 +19,85 @@ function trapsWhereUnlowered(mutates c Checker, p ast.Project) returns bool
 	return p.targetAnswerBy(c.reads, test: function(target ast.Target) gives target.system == ast.TargetSystem.wasi)
 end 'trapsWhereUnlowered'
 
-// refusesRawType refuses a type of the raw surface that a module outside the library tiers names at off. Where keeps says so,
-// as on the right side of a typealias, the name is refused and the type kept, as maxon keeps it: a use of its surface is
+// reservedSurface is what the refusal of name, one kept from programs (ast.keptFromPrograms), says of it: what the library's
+// table says of a raw type, and of any other that the prefix is what keeps it.
+function reservedSurface(name String) returns ast.RawSurface
+	return match consumes ast.rawLibraryTypeSurface(name.clone()) 'raw'
+		some(door) gives door
+		none gives ast.RawSurface.make("a name that starts with '{ast.reservedPrefix}' is nameable", instead: "it has no public replacement")
+	end 'raw'
+end 'reservedSurface'
+
+// refuseName refuses name, written at off, for what surface says of it.
+function refuseName(c Checker, name String, off diag.U32, surface ast.RawSurface, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: off, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawNameOutsideLibrary(name, what: surface.what, instead: surface.instead), errs: errs)
+end 'refuseName'
+
+// refuseKeptNames refuses each name kept from programs that a module outside the library tiers writes (E3185), whatever it
+// is the name of and wherever it stands: the one rule, which the doors of the types run ahead of so that theirs are reported
+// with the module's other errors. It runs on a module with no other error, so that a door's refusal, or the error of a name
+// that names nothing, stands alone.
+function refuseKeptNames(c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	if ms.tree().reservedUses.isEmpty() then return
+	for named in ms.tree().reservedUses 'uses'
+		let name = ms.tree().text.sliceBytes(named.start as Count, endPos: named.endOffset())
+		if not ast.keptFromPrograms(name) or compilerWroteAround(c, p: p, ms: ms, at: named.start) then continue 'uses'
+		refuseName(c, name: name, off: named.start, surface: reservedSurface(name), errs: errs)
+	end 'uses'
+end 'refuseKeptNames'
+
+// compilerWroteAround is whether the place at stands in a function of the module that the compiler wrote into the program's
+// files (ast.Project.compilerWroteAt), as the runners of `maxon test`, which call by reserved names.
+function compilerWroteAround(c Checker, p ast.Project, ms ast.ModuleState, at diag.U32) returns bool
+	var around = false
+	for decl in p.moduleAt(c.modIdx).decls 'decls'
+		match decl 'declared'
+			funcDecl(f) then around = around or compilerWroteFunction(c, p: p, ms: ms, f: f, at: at)
+			constDecl(_) then continue 'decls'
+			typeDecl(_) then continue 'decls'
+			enumDecl(_) then continue 'decls'
+			unionDecl(_) then continue 'decls'
+			aliasDecl(_) then continue 'decls'
+			interfaceDecl(_) then continue 'decls'
+			extensionDecl(_) then continue 'decls'
+		end 'declared'
+	end 'decls'
+	return around
+end 'compilerWroteAround'
+
+// compilerWroteFunction is whether the function f holds the place at and the compiler wrote it.
+function compilerWroteFunction(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, at diag.U32) returns bool
+	if at < ms.tree().startOf(f.id) or at > ms.tree().startOf(f.closer) then return false
+	return p.compilerWroteAt(c.modID, offset: ms.tree().startOf(f.id), name: f.name)
+end 'compilerWroteFunction'
+
+// doorsEachCall is whether the type is a table of the compiler's calls, each of which is a door of its own (E3185 with what
+// to call instead, or E3152), so that naming the table as the receiver of one is left to the call.
+function doorsEachCall(p ast.Project, t ast.TypeID) returns bool
+	return t == p.builtins.builtinsTy or t == p.builtins.rawTy
+end 'doorsEachCall'
+
+// typeDoor is why the type origin may not be named outside the library tiers: it is one of the raw surface of the table, or
+// its name is kept from programs. None where it may be.
+function typeDoor(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns Option with ast.RawSurface
+	let surface = ast.rawTypeSurface(p.builtins, origin: origin)
+	if surface.isSome() then return surface
+	let name = ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone()
+	if not ast.keptFromPrograms(name) then return Option.none
+	return Option.some(reservedSurface(name))
+end 'typeDoor'
+
+// refusesRawType refuses a type that a module outside the library tiers names at off and may not (typeDoor). Where keeps says
+// so, as on the right side of a typealias, the name is refused and the type kept, as maxon keeps it: a use of its surface is
 // refused again at its own door.
 function refusesRawType(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, keeps bool, mutates errs diag.ErrorList) returns bool
 	let origin = ast.originOf(ms.types, reads: p.types, t: t)
 	if refusesMissingFacility(c, p: p, ms: ms, off: off, origin: origin, errs: errs) then return true
 	if checksLibraryTier(c, p: p) then return false
-	match consumes ast.rawTypeSurface(p.builtins, origin: origin) 'raw'
-		some(door) then checkFail(c.modID, off: off, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawTypeOutsideLibrary(ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone(), what: door.what, instead: door.instead), errs: errs)
-		none then return refusesRawLibraryType(c, p: p, ms: ms, off: off, origin: origin, errs: errs) and not keeps
-	end 'raw'
+	match consumes typeDoor(p, ms: ms, origin: origin) 'door'
+		some(door) then refuseName(c, name: ast.typeEntry(ms.types, reads: p.types, t: origin).name, off: off, surface: door, errs: errs)
+		none then return false
+	end 'door'
 	return not keeps
 end 'refusesRawType'
 
@@ -56,31 +125,6 @@ function refusesMissingFacility(mutates c Checker, p ast.Project, ms ast.ModuleS
 	checkFail(c.modID, off: off, code: diag.errTargetUnsupported, msg: "'{name}' is not available for {compiled.name()}: {missing.unwrap()}", errs: errs)
 	return true
 end 'refusesMissingFacility'
-
-// refusesRawLibraryType refuses a type of the raw surface that the library declares (__ManagedFile), named at off outside the
-// library tiers. Only a module of a library tier declares a name that starts with `__` (E2051), so a declared type of such a
-// name is the library's.
-function refusesRawLibraryType(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, origin ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if not ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl then return false
-	let name = ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone()
-	match consumes ast.rawLibraryTypeSurface(name.clone()) 'raw'
-		some(door) then checkFail(c.modID, off: off, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawTypeOutsideLibrary(name, what: door.what, instead: door.instead), errs: errs)
-		none then return false
-	end 'raw'
-	return true
-end 'refusesRawLibraryType'
-
-// refusesAbsentRawType refuses head, a name of a handle type of maxon's raw surface that nothing here declares, where a module
-// outside the library tiers names it, and is whether it did: maxon refuses the name before anything is resolved on it.
-function refusesAbsentRawType(c Checker, p ast.Project, ms ast.ModuleState, head ast.NodeID, mutates errs diag.ErrorList) returns bool
-	if checksLibraryTier(c, p: p) then return false
-	let name = ast.nameExprName(ms.tree(), id: head).clone()
-	match consumes ast.rawAbsentTypeSurface(name.clone()) 'raw'
-		some(door) then checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: head), code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawTypeOutsideLibrary(name, what: door.what, instead: door.instead), errs: errs)
-		none then return false
-	end 'raw'
-	return true
-end 'refusesAbsentRawType'
 
 // RawDoor is which door of maxon's raw surface a function is, which a module outside the library tiers may not reach: a raw
 // static function, a hidden member, a raw member of a type that is not raw (a door such as `SlotKey.fromWord`), or a method of

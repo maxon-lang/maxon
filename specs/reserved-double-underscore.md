@@ -15,8 +15,9 @@ symbols — runtime intrinsics (`__gt_spawn`, `__chkstk`), built-in types
 and parser-generated temporaries (`__discard_*`, `__try_result_*`).
 
 Only a module of a library tier — the standard library and the `runtime/` tier — may write these names: no other
-file may **declare** one (E2051), **call** one (E3004) or **name** one as a function value
-(E3155). Any binding site that introduces a
+file may **declare** one (E2051), **call** one that does not exist (E3004), **name** one as a function value (E3155)
+or write any other that the library declares (E3185, `library-tier-surface.md`), but for the few the documentation gives
+to programs. Any binding site that introduces a
 fresh `__`-prefixed name — function, type, typealias, field, parameter, local
 variable, enum case, match binding — is a compile-time error. A file's name does not make it a
 library file: a user file called `Builtins.maxon` is refused as any other is.
@@ -460,12 +461,36 @@ end 'main'
 error E3004: <fragment>:4:16: call to undefined function '__int_fromString': the '__' prefix names a compiler intrinsic, and no intrinsic of that name exists
 ```
 
-<!-- test: a-builtin-reserved-space-type-may-be-named-by-a-user-program -->
-**A TYPE OF THE RESERVED SPACE IS NAMED WHERE IT IS A TYPE.** The refusals above are of a DECLARATION, a CALL and
-a FUNCTION VALUE written in a file that is no library module. Naming a built-in `__` type, here
-`__ManagedMemoryError`, which the compiler declares itself, is none of those, so a program may write it. The `match`
-names the cases in their declared order, and `sliceOutOfBounds` is third, so the answer reads the declaration's
-order and not only its membership.
+<!-- test: error.a-builtin-error-of-the-reserved-space-is-refused -->
+A built-in type of the reserved space is the library's and the compiler's to name, as every `__` name is: a user file that
+writes `__ManagedMemoryError` is refused at each place that does.
+```maxon
+function rank(e __ManagedMemoryError) returns ExitCode
+	return match e 'which'
+		indexOutOfBounds gives 1
+		emptySlot gives 2
+		sliceOutOfBounds gives 3
+		invalidLength gives 4
+		invalidCapacity gives 5
+		shiftOutOfBounds gives 6
+		invalidByteRange gives 7
+		invalidAllocation gives 8
+	end 'which'
+end 'rank'
+
+function main() returns ExitCode
+	return rank(__ManagedMemoryError.sliceOutOfBounds)
+end 'main'
+```
+```maxoncstderr
+error E3185: <fragment>:2:17: '__ManagedMemoryError' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:16:14: '__ManagedMemoryError' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+```
+
+<!-- test: a-builtin-error-of-the-reserved-space-is-named-in-the-library-tier -->
+<!-- tier: stdlib -->
+The same program in the library tier. The `match` names the cases in their declared order, and `sliceOutOfBounds` is third,
+so the answer reads the declaration's order and not only its membership.
 ```maxon
 function rank(e __ManagedMemoryError) returns ExitCode
 	return match e 'which'
@@ -574,12 +599,12 @@ type refuses a program too. This case can only be answered by the overlay actual
 loaded, and it answers 42 rather than merely compiling.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
-public enum __OverlayProbe
+public enum OverlayProbe
 	first
 	second
-end '__OverlayProbe'
+end 'OverlayProbe'
 // --- file: main.maxon
-function rank(e __OverlayProbe) returns ExitCode
+function rank(e OverlayProbe) returns ExitCode
 	return match e 'which'
 		first gives 1
 		second gives 42
@@ -587,7 +612,7 @@ function rank(e __OverlayProbe) returns ExitCode
 end 'rank'
 
 function main() returns ExitCode
-	return rank(__OverlayProbe.second)
+	return rank(OverlayProbe.second)
 end 'main'
 ```
 ```exitcode
@@ -641,12 +666,12 @@ public function __write_stdout(value String) returns WrittenByteCount
 	return value.byteLength()
 end '__write_stdout'
 
-public enum __UnprintedProbe
+public enum UnprintedProbe
 	answer
-end '__UnprintedProbe'
+end 'UnprintedProbe'
 // --- file: main.maxon
 function main() returns ExitCode
-	return match __UnprintedProbe.answer 'which'
+	return match UnprintedProbe.answer 'which'
 		answer gives 42
 	end 'which'
 end 'main'

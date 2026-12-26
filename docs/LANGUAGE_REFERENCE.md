@@ -266,7 +266,8 @@ identifier = [a-zA-Z_][a-zA-Z0-9_]*
 - A keyword cannot name a variable (`let type = 3` is **E2010**), except `to` and `from`. A keyword *can* name a
   function, a parameter, or an enum or union case, since those are always written in a position where the keyword
   reading is impossible.
-- Names beginning with `__` are reserved for the compiler and runtime (**E2051**).
+- Names beginning with `__` are reserved for the compiler and the library: a program declares none (**E2051**) and writes
+  none ([**E3185**](#raw-memory-and-the-library-tier)), but for the few it is given.
 - `self` is the method receiver and cannot be bound by any declaration.
 - `_` alone is the discard name, not a variable.
 
@@ -9393,6 +9394,13 @@ running compiler may name. Anywhere else, a copy of those directories compiled b
 they are **E3185**, and the message names the safe API that replaces the member, where there is one (`Process.id()` for
 `__Builtins.currentProcessId`). `__Raw`, the runtime's machine-level floor, is reachable only from `runtime/`
 (**E3152**).
+
+The reserved prefix is a door of its own: **no name beginning with `__` may be written outside those directories**,
+whatever it names (a type, a type argument, the target of an `extension`, a `throws` clause, a function, a constant or a
+member), and writing one is **E3185**. Four are given to programs: `__DebugStream`, `__EnumLookupError` (which an
+interface's lookup requirement names), and the parameter defaults `__file__` and `__line__`. A value whose type has
+such a name is used as any other: an error a library function throws is bound by `otherwise (e)` and matched by its
+cases, and `float.bitsFromText`'s result is matched the same way.
 
 Programs use the safe library types built on them: `Array`, `File`, `Directory`, the sockets, `Process`,
 `Scheduler`, `Clock`, `Console`, `Math` and `HeapStats`.

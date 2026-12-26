@@ -190,7 +190,9 @@ E3185 (see
 - `String.cstr()` and `cstring`;
 - `Promise.inner`;
 - the raw handle types `__ManagedFile`, `__ManagedDirectory`, `__ManagedSocket`, `__ManagedPages`,
-  `__ManagedHandle` and `__ManagedPin`.
+  `__ManagedHandle` and `__ManagedPin`;
+- every other name beginning with `__`, but for the four given to programs (`__DebugStream`, `__EnumLookupError`,
+  `__file__` and `__line__`).
 
 A program reaches the same facilities through the library:
 

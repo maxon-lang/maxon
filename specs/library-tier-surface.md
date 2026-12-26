@@ -806,7 +806,8 @@ missing
 ```
 
 <!-- test: error.the-managed-file-type-is-refused-outside-the-library-tiers -->
-A field of the handle type is refused at the field's type, the first door in the file.
+A field of the handle type is refused at the field's type, the first door in the file, and the handle's error at
+each `throws` clause that writes it.
 ```maxon
 type Reader
 	let file as __ManagedFile
@@ -833,6 +834,8 @@ end 'main'
 ```
 ```maxoncstderr
 error E3185: <fragment>:3:14: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'File'
+error E3185: <fragment>:5:59: '__ManagedFileError' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:9:40: '__ManagedFileError' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
 ```
 
 <!-- test: the-managed-file-type-compiles-in-the-library-tier -->
@@ -1215,6 +1218,391 @@ end 'main'
 ```
 ```stdout
 true
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-static-call-of-a-library-type-with-no-row-is-refused -->
+A name that starts with `__` is the library's and the compiler's own, whether or not the raw surface names it: a
+program that calls a static function of such a type is refused at the type.
+```maxon
+function main() returns ExitCode
+	print("{__SpecCopy.isName("x")}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3185: <fragment>:3:10: '__SpecCopy' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+```
+
+<!-- test: a-static-call-of-a-library-type-with-no-row-compiles-in-the-library-tier -->
+<!-- tier: stdlib -->
+The same program in the library tier.
+```maxon
+function main() returns ExitCode
+	print("{__SpecCopy.isName("x")}\n")
+	return 0
+end 'main'
+```
+```stdout
+false
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-case-of-a-builtin-error-is-refused -->
+A case named on such a type is refused at the type.
+```maxon
+function main() returns ExitCode
+	let held = __HeldDirectoryError.busy
+	print("{held.name}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3185: <fragment>:3:13: '__HeldDirectoryError' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+```
+
+<!-- test: a-case-of-a-builtin-error-compiles-in-the-library-tier -->
+<!-- tier: stdlib -->
+The same program in the library tier.
+```maxon
+function main() returns ExitCode
+	let held = __HeldDirectoryError.busy
+	print("{held.name}\n")
+	return 0
+end 'main'
+```
+```stdout
+busy
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-library-type-with-no-row-is-refused-in-every-type-position -->
+Each place that writes the type is refused, by its bare name or through its module: a type argument, a field and a parameter.
+```maxon
+typealias Copies = Array with __SpecCopy
+typealias Saved = Array with stdlib.__SavedState
+
+union Held
+	changes(kept __SpecChanges)
+	nothing
+end 'Held'
+
+function main() returns ExitCode
+	var copies = Copies.create(0)
+	var saved = Saved.create(0)
+	let held = Held.nothing
+	match held 'h'
+		changes(kept) then print("{kept.added.count()}\n")
+		nothing then print("{copies.count() + saved.count()}\n")
+	end 'h'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3185: <fragment>:2:31: '__SpecCopy' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:3:30: '__SavedState' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:6:15: '__SpecChanges' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+```
+
+<!-- test: a-library-type-with-no-row-is-written-in-every-type-position-in-the-library-tier -->
+<!-- tier: stdlib -->
+The same program in the library tier.
+```maxon
+typealias Copies = Array with __SpecCopy
+typealias Saved = Array with stdlib.__SavedState
+
+union Held
+	changes(kept __SpecChanges)
+	nothing
+end 'Held'
+
+function main() returns ExitCode
+	var copies = Copies.create(0)
+	var saved = Saved.create(0)
+	let held = Held.nothing
+	match held 'h'
+		changes(kept) then print("{kept.added.count()}\n")
+		nothing then print("{copies.count() + saved.count()}\n")
+	end 'h'
+	return 0
+end 'main'
+```
+```stdout
+0
+```
+```exitcode
+0
+```
+
+<!-- test: error.an-extension-of-a-library-type-is-refused -->
+An extension names the type it extends.
+```maxon
+extension __SpecCopy
+	public function shout()
+		print("x\n")
+	end 'shout'
+end '__SpecCopy'
+
+function main() returns ExitCode
+	print("extended\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3185: <fragment>:2:11: '__SpecCopy' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+```
+
+<!-- test: error.a-throws-clause-that-names-a-reserved-error-is-refused -->
+A `throws` clause names the error.
+```maxon
+function holds() throws __HeldDirectoryError
+	print("held\n")
+end 'holds'
+
+function main() returns ExitCode
+	try holds() otherwise return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3185: <fragment>:2:25: '__HeldDirectoryError' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+```
+
+<!-- test: error.every-reserved-name-the-library-declares-is-refused -->
+The rule is the prefix, for whatever the library declares with it: an interface, a constant, a function, called or
+taken as a value, and a member whose own name has it, on a type a program does name. Each use is refused.
+```maxon
+// --- stdlib-overlay: core/StringHash.maxon
+public interface __Marked
+	function mark() returns String
+end '__Marked'
+
+public let __limit = 3
+
+public function __helper() returns Count
+	return 1
+end '__helper'
+
+public union __OverlayFault implements Error
+	jammed
+end '__OverlayFault'
+
+public type OverlayVault
+	public static let __depth = 4
+
+	public var __seen as Count
+
+	public static function __open() returns OverlayVault
+		return OverlayVault{__seen: 7}
+	end '__open'
+
+	public function __peek() returns Count
+		return __seen
+	end '__peek'
+
+	public static function make() returns OverlayVault
+		return OverlayVault.__open()
+	end 'make'
+
+	public function jams() throws __OverlayFault
+		throw __OverlayFault.jammed
+	end 'jams'
+end 'OverlayVault'
+// --- file: main.maxon
+type Stamp implements __Marked
+	var number as Count
+
+	static function make() returns Stamp
+		return Stamp{number: 0}
+	end 'make'
+
+	function mark() returns String
+		return "stamped"
+	end 'mark'
+end 'Stamp'
+
+function main() returns ExitCode
+	let vault = OverlayVault.make()
+	let step = __helper
+	print("{__helper()} {step()} {__limit} {OverlayVault.__depth}\n")
+	print("{vault.__seen} {vault.__peek()} {OverlayVault.__open().__seen}\n")
+	print("{Stamp.make().mark()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3185: <fragment>:39:23: '__Marked' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:53:13: '__helper' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:54:10: '__helper' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:54:32: '__limit' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:54:55: '__depth' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:55:16: '__seen' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:55:31: '__peek' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:55:55: '__open' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:55:64: '__seen' named outside the library tiers: a name that starts with '__' is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+```
+
+<!-- test: every-reserved-name-the-library-declares-is-named-in-the-library-tier -->
+<!-- tier: stdlib -->
+The same program in the library tier.
+```maxon
+// --- stdlib-overlay: core/StringHash.maxon
+public interface __Marked
+	function mark() returns String
+end '__Marked'
+
+public let __limit = 3
+
+public function __helper() returns Count
+	return 1
+end '__helper'
+
+public union __OverlayFault implements Error
+	jammed
+end '__OverlayFault'
+
+public type OverlayVault
+	public static let __depth = 4
+
+	public var __seen as Count
+
+	public static function __open() returns OverlayVault
+		return OverlayVault{__seen: 7}
+	end '__open'
+
+	public function __peek() returns Count
+		return __seen
+	end '__peek'
+
+	public static function make() returns OverlayVault
+		return OverlayVault.__open()
+	end 'make'
+
+	public function jams() throws __OverlayFault
+		throw __OverlayFault.jammed
+	end 'jams'
+end 'OverlayVault'
+// --- file: main.maxon
+type Stamp implements __Marked
+	var number as Count
+
+	static function make() returns Stamp
+		return Stamp{number: 0}
+	end 'make'
+
+	function mark() returns String
+		return "stamped"
+	end 'mark'
+end 'Stamp'
+
+function main() returns ExitCode
+	let vault = OverlayVault.make()
+	let step = __helper
+	print("{__helper()} {step()} {__limit} {OverlayVault.__depth}\n")
+	print("{vault.__seen} {vault.__peek()} {OverlayVault.__open().__seen}\n")
+	print("{Stamp.make().mark()}\n")
+	return 0
+end 'main'
+```
+```stdout
+1 1 3 4
+7 7 7
+stamped
+```
+```exitcode
+0
+```
+
+<!-- test: an-error-of-a-reserved-type-is-caught-and-matched-without-naming-it -->
+A value whose type has a reserved name is the program's to use: an error a public function throws is bound and
+matched by its cases, none of which writes the type.
+```maxon
+// --- stdlib-overlay: core/StringHash.maxon
+public interface __Marked
+	function mark() returns String
+end '__Marked'
+
+public let __limit = 3
+
+public function __helper() returns Count
+	return 1
+end '__helper'
+
+public union __OverlayFault implements Error
+	jammed
+end '__OverlayFault'
+
+public type OverlayVault
+	public static let __depth = 4
+
+	public var __seen as Count
+
+	public static function __open() returns OverlayVault
+		return OverlayVault{__seen: 7}
+	end '__open'
+
+	public function __peek() returns Count
+		return __seen
+	end '__peek'
+
+	public static function make() returns OverlayVault
+		return OverlayVault.__open()
+	end 'make'
+
+	public function jams() throws __OverlayFault
+		throw __OverlayFault.jammed
+	end 'jams'
+end 'OverlayVault'
+// --- file: main.maxon
+function main() returns ExitCode
+	let vault = OverlayVault.make()
+	try vault.jams() otherwise (fault) 'jam'
+		match fault 'which'
+			jammed then print("jammed\n")
+		end 'which'
+	end 'jam'
+	return 0
+end 'main'
+```
+```stdout
+jammed
+```
+```exitcode
+0
+```
+
+<!-- test: the-reserved-names-given-to-programs-are-written -->
+The names the documentation gives to programs have the prefix and are theirs: `__DebugStream`, the error
+`__EnumLookupError` of a built-in lookup, which an interface's requirement writes, and the caller's `__file__` and
+`__line__`.
+```maxon
+interface Parsed
+	static function fromName(name String) returns Self throws __EnumLookupError
+end 'Parsed'
+
+enum Color implements Parsed
+	red
+	green
+end 'Color'
+
+function located(file String = __file__, line SourceLineNumber = __line__) returns bool
+	return file.byteLength() > 0 and line > 1
+end 'located'
+
+function main() returns ExitCode
+	let color = try Color.fromName("green") otherwise panic("no green")
+	print("{color.name} {located()} {__DebugStream.enabled()}\n")
+	return 0
+end 'main'
+```
+```stdout
+green true false
 ```
 ```exitcode
 0

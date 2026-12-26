@@ -89,6 +89,13 @@ they are **E3185**, and the message names the safe API that replaces the member,
 `__Builtins.currentProcessId`). `__Raw`, the runtime's machine-level floor, is reachable only from `runtime/`
 (**E3152**).
 
+The reserved prefix is a door of its own: **no name beginning with `__` may be written outside those directories**,
+whatever it names (a type, a type argument, the target of an `extension`, a `throws` clause, a function, a constant or a
+member), and writing one is **E3185**. Four are given to programs: `__DebugStream`, `__EnumLookupError` (which an
+interface's lookup requirement names), and the parameter defaults `__file__` and `__line__`. A value whose type has
+such a name is used as any other: an error a library function throws is bound by `otherwise (e)` and matched by its
+cases, and `float.bitsFromText`'s result is matched the same way.
+
 Programs use the safe library types built on them: `Array`, `File`, `Directory`, the sockets, `Process`,
 `Scheduler`, `Clock`, `Console`, `Math` and `HeapStats`.
 

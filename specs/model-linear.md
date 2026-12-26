@@ -29896,7 +29896,9 @@ error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-a-drained
 ```
 
 <!-- test: a-method-an-extension-adds-to-the-owner-is-called-on-it -->
+<!-- tier: stdlib -->
 An extension of the service owner adds `pong`, which reads the owner without ending its service.
+The built-in name is the library tiers' to write (E3185), so the program is in one.
 
 ```maxon
 typealias Digit = int(0 to 99)
@@ -29945,7 +29947,9 @@ done
 ```
 
 <!-- test: a-method-an-extension-adds-to-the-handle-is-called-on-it -->
+<!-- tier: stdlib -->
 An extension of the service handle adds `pong`, which a handle in `q.handle` calls.
+The built-in name is the library tiers' to write (E3185), so the program is in one.
 
 ```maxon
 typealias Digit = int(0 to 99)

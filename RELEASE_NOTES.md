@@ -95,6 +95,14 @@ release's version as its heading when the release is cut.
 
 #### Arithmetic and types
 
+- A program writes no name that starts with `__`, whatever it names, but for `__DebugStream`, `__EnumLookupError`,
+  `__file__` and `__line__` (`E3185`). 0.7.0 refused the raw types and calls of its tables alone, and accepted the rest:
+  an error of a built-in such as `__ManagedFileError`, `__Raw` written as a type, and an `extension` of such a type,
+  `extension __ServiceOwner` and `extension __ServiceHandle` among them.
+  Fix: write the public type the message names, where there is one. An error a library function throws needs no name:
+  bind it with `otherwise (e)` and match its cases. In place of a method that an extension added to every service's owner
+  or handle, write a function that takes the `T.owner` or the `T.handle`.
+
 - A `try` block whose only operations that can fail stand where no path reaches, after a call of a function that never
   returns or after an `if` and `else` or a `match` whose branches all return, covers nothing that can fail: `E3944`. An
   access there that no `try` covers, `E3057` before, needs none.

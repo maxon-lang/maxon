@@ -1,16 +1,15 @@
-// What a document outside the library tiers is offered and shown of the library and the compiler: nothing of a name that is
-// theirs by E2051's rule (ast.namesReserved), but for `__DebugStream`, the built-in that programs call by such a name.
+// What a document outside the library tiers is offered and shown of the library and the compiler: nothing of a name that the
+// check refuses it (ast.keptFromPrograms), nor of a member of such a type.
 
-// keptFromPrograms is whether name, of the type owner (ast.noType for a declaration of none), is kept from programs.
-function keptFromPrograms(p ast.Project, owner ast.TypeID, name String) returns bool
-	if owner == ast.noType then return ast.isReservedName(name)
-	if owner == p.builtins.debugStreamTy then return false
-	return ast.namesReserved(Option.some(typeEntryOf(p, t: owner).name.clone()), name: name)
-end 'keptFromPrograms'
+// keptOfOwner is whether name, of the type owner (ast.noType for a declaration of none), is kept from programs.
+function keptOfOwner(p ast.Project, owner ast.TypeID, name String) returns bool
+	if ast.keptFromPrograms(name) then return true
+	return owner != ast.noType and ast.keptFromPrograms(typeEntryOf(p, t: owner).name)
+end 'keptOfOwner'
 
 // typeKeptFromPrograms is whether the type t is kept from programs, its members with it.
 function typeKeptFromPrograms(p ast.Project, t ast.TypeID) returns bool
-	return keptFromPrograms(p, owner: t, name: typeEntryOf(p, t: t).name)
+	return keptOfOwner(p, owner: t, name: typeEntryOf(p, t: t).name)
 end 'typeKeptFromPrograms'
 
 // methodKeptFromPrograms is whether a program is offered no call of the method func: one of a kept name, or a door of the
@@ -18,16 +17,16 @@ end 'typeKeptFromPrograms'
 function methodKeptFromPrograms(p ast.Project, func ast.FuncID) returns bool
 	if check.rawDoorOf(p, tt: ast.TypeSlot.none(), ft: ast.FuncSlot.none(), target: func).isSome() then return true
 	let entry = funcEntryOf(p, func: func)
-	return keptFromPrograms(p, owner: entry.ownerTy, name: entry.name)
+	return keptOfOwner(p, owner: entry.ownerTy, name: entry.name)
 end 'methodKeptFromPrograms'
 
 // referentKeptFromPrograms is whether a program's hover describes nothing of the referent.
 function referentKeptFromPrograms(p ast.Project, referent Referent) returns bool
 	return match referent 'referent'
 		type(t) gives typeKeptFromPrograms(p, t: t)
-		field(owner, index) gives keptFromPrograms(p, owner: owner, name: (try typeEntryOf(p, t: owner).fields.get(index) otherwise panic("referentKeptFromPrograms: a field past its type's")).name)
-		caseOf(owner, index) gives keptFromPrograms(p, owner: owner, name: (try typeEntryOf(p, t: owner).cases.get(index) otherwise panic("referentKeptFromPrograms: a case past its type's")).name)
-		function(func) gives keptFromPrograms(p, owner: funcEntryOf(p, func: func).ownerTy, name: funcEntryOf(p, func: func).name)
+		field(owner, index) gives keptOfOwner(p, owner: owner, name: (try typeEntryOf(p, t: owner).fields.get(index) otherwise panic("referentKeptFromPrograms: a field past its type's")).name)
+		caseOf(owner, index) gives keptOfOwner(p, owner: owner, name: (try typeEntryOf(p, t: owner).cases.get(index) otherwise panic("referentKeptFromPrograms: a case past its type's")).name)
+		function(func) gives keptOfOwner(p, owner: funcEntryOf(p, func: func).ownerTy, name: funcEntryOf(p, func: func).name)
 		declaration(module, node) gives isKeptDeclaration(p, module: module, node: node)
 		// A program names no local by a reserved name (E2051), and a view is no name of one.
 		local or

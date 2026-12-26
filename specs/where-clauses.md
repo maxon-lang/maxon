@@ -6496,7 +6496,9 @@ end 'main'
 ```
 
 <!-- test: an-extension-of-a-service-owner-may-declare-a-conformance-it-never-uses -->
+<!-- tier: stdlib -->
 Declaring that the owner implements an interface is accepted while nothing calls through it.
+The built-in name is the library tiers' to write (E3185), so the program is in one.
 ```maxon
 interface Pings
 	function pong()
@@ -6523,7 +6525,9 @@ done
 ```
 
 <!-- test: an-extension-of-a-service-handle-may-declare-a-conformance-it-never-uses -->
+<!-- tier: stdlib -->
 Declaring that the handle implements an interface is accepted while nothing calls through it.
+The built-in name is the library tiers' to write (E3185), so the program is in one.
 ```maxon
 interface Pings
 	function pong()
