@@ -1736,6 +1736,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 05:17:17 | 9d9dbff7 | Whether two types of a C header are one is asked in one place, which can say that it is not known | 472892 | 8871 | 7612 | 7647 | 22430884 | 1737.2 | 1829.9 | eric-pc x64-windows | Lint +63.6% since f6d02133 | 4582 | 107258 | 3.4 | 0.4 | 0.4 | 33063 | — | 222610904372 (index 94.191258, e9597def) |
 | 2026-12-26 05:23:39 | 0fc680f6 | The library reads and writes deflate and gzip | 472892 | 8809 | 7686 | 7568 | 22430884 | 1757.0 | 1853.5 | eric-pc x64-windows | Lint +64.5% since f6d02133 | 4542 | 107258 | 2.0 | 1.9 | 1.4 | 33247 | — | 222771778628 (index 94.261480, 9d9dbff7) |
 | 2026-12-26 05:30:44 | 033dfd5e | An answer that came before the request was sent is read | 472897 | 8871 | 7961 | 7443 | 22431588 | 1741.8 | 1833.7 | eric-pc x64-windows | Lint +64.4% since f6d02133 | 4560 | 107800 | 2.4 | 1.0 | 0.3 | 33272 | — | 223118904927 (index 94.303920, 0fc680f6) |
+| 2026-12-26 05:39:37 | 43561ca7 | A C header is read within one bound of depth and one of work, and its text is fit to print | 473090 | 8842 | 7627 | 7477 | 22436516 | 1764.2 | 1853.6 | eric-pc x64-windows | Lint +64.6% since f6d02133 | 4567 | 107800 | 0.7 | 1.7 | 1.6 | 33308 | — | 223448185377 (index 94.236722, 033dfd5e) |
 
 ## Accepted rises
 
@@ -2631,6 +2632,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 05:17:17 | 9d9dbff7 | eric-pc x64-windows | 6 | 49663640 | 10755.5 | 14015 | 1117.9 | 1.998 | 2.15 | 1.85 | — | 32929487 | 2.000 |
 | 2026-12-26 05:23:39 | 0fc680f6 | eric-pc x64-windows | 6 | 49725083 | 10758.8 | 13890 | 1111.0 | 1.998 | 2.24 | 1.84 | — | 32987670 | 2.000 |
 | 2026-12-26 05:30:44 | 033dfd5e | eric-pc x64-windows | 6 | 49728470 | 10759.0 | 13906 | 1119.1 | 1.998 | 2.19 | 1.84 | — | 32991076 | 2.000 |
+| 2026-12-26 05:39:37 | 43561ca7 | eric-pc x64-windows | 6 | 49728470 | 10759.0 | 14078 | 1119.1 | 1.998 | 2.20 | 1.84 | — | 32991076 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
