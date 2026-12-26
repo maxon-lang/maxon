@@ -1844,8 +1844,8 @@
   static requirement cannot be called through a type parameter (`E3116`), so `Parsable` only bounds a parameter.
   `float.bitsFromText(text)` and `float.textFromBits(bits)` are maxon's library statics, which its library spells
   `__float_bitsFromText` and `__float_textFromBits`, also in `FloatText.maxon`: the first reads the text as `fromString`
-  does and answers a `__FloatTextResult`, maxon's union, with the 64 bits of the double as a `FullRangeInt` whose sign is
-  the double's (`bits(value)`), `overflow` past `f64.max` or `malformed`; the second writes the shortest text that reads
+  does and returns the 64 bits of the double as a `FullRangeInt` whose sign is the double's, throwing
+  `ParseError.invalidFormat` for text not of that form and `ParseError.outOfRange` past `f64.max`; the second writes the shortest text that reads
   back as the double, in the notation of maxon's diagnostics, taken from the digits a float's interpolation writes: no
   point a whole number does not need (`100`), a negative zero's sign (`-0`), an exponent when the first digit would stand
   more than seventeen places before the point or more than four after it (`1E+17`, `1E-05`), and an infinity

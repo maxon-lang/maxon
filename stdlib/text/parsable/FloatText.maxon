@@ -82,15 +82,6 @@ let floatTextFixedMaxScale = 17 as FloatTextExponent
 
 let floatTextFixedMinScale = -3 as FloatTextExponent
 
-// __FloatTextResult is what float.bitsFromText answers, maxon's union: the 64 bits of the double the text is, as the
-// signed integer whose sign is the double's (bits), a magnitude past f64.max (overflow), or text that is no float literal
-// (malformed). It is a result rather than an error, as maxon's is, whose library publishes no error enum for it.
-export union __FloatTextResult
-	bits(value FullRangeInt)
-	overflow
-	malformed
-end '__FloatTextResult'
-
 // FloatTextRead is the number a prefix of a String is: its double's 64 bits (the infinity's once pastRange, the text
 // naming a magnitude past f64.max), and the byte position after the last byte of the literal.
 type FloatTextRead
@@ -119,13 +110,14 @@ extension float
 	end 'fromString'
 
 	/// The 64 bits of the double the text is, correctly rounded, as the signed integer whose sign is the double's: the text
-	/// is read as `fromString` reads it, in the same form (`0.5` and not `.5`), and a magnitude past `f64.max` is `overflow`,
-	/// text that is not of that form `malformed`. maxon's library static, the inverse of `textFromBits`.
-	public static function bitsFromText(text String) returns __FloatTextResult
-		let read = try floatTextRead(text, at: 0) otherwise return __FloatTextResult.malformed
-		if read.endAt != text.byteLength() then return __FloatTextResult.malformed
-		if read.pastRange then return __FloatTextResult.overflow
-		return __FloatTextResult.bits(floatTextSigned(read.bits))
+	/// is read as `fromString` reads it, in the same form (`0.5` and not `.5`), throwing `ParseError.invalidFormat` for text
+	/// that is not of that form and `ParseError.outOfRange` for a magnitude past `f64.max`. maxon's library static, the
+	/// inverse of `textFromBits`.
+	public static function bitsFromText(text String) returns FullRangeInt throws ParseError
+		let read = try floatTextRead(text, at: 0)
+		if read.endAt != text.byteLength() then throw ParseError.invalidFormat
+		if read.pastRange then throw ParseError.outOfRange
+		return floatTextSigned(read.bits)
 	end 'bitsFromText'
 
 	/// The shortest text that reads back as the double of the 64 bits, in the notation of maxon's diagnostics: no point

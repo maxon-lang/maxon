@@ -514,9 +514,9 @@ end 'main'
 ```
 
 <!-- test: a-program-writes-the-plain-members-of-values-whose-types-are-of-the-reserved-space -->
-A program holds values of types whose names start with `__`: a service's handle and owner, what `float.bitsFromText`
-answers, and the error of a built-in lookup. Only such a name is kept from it: their members of plain names are written
-as those of any value are, and none is refused.
+A program holds values of types whose names start with `__`: a service's handle and owner, and the error of a
+built-in lookup. Only such a name is kept from it: their members of plain names are written as those of any value are,
+and none is refused.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -558,14 +558,6 @@ function ended(consumes owner Counter.owner) returns Tally
 	return total
 end 'ended'
 
-function bitsOf(text String) returns String
-	match float.bitsFromText(text) 'read'
-		bits(value) then return "{value}"
-		overflow then return "overflow"
-		malformed then return "malformed"
-	end 'read'
-end 'bitsOf'
-
 function lookedUp(name String) returns String
 	let color = try Color.fromName(name) otherwise (e) 'unknown'
 		return "{e.name} {e.ordinal} {e == __EnumLookupError.noSuchCaseName}"
@@ -575,12 +567,12 @@ end 'lookedUp'
 
 function main() returns ExitCode
 	let counter = spawn Counter.create()
-	print("{ended(counter)} {bitsOf("1.5")} {bitsOf("x")} {lookedUp("red")} {lookedUp("blue")}")
+	print("{ended(counter)} {lookedUp("red")} {lookedUp("blue")}")
 	return 0
 end 'main'
 ```
 ```stdout
-2 4609434218613702656 malformed red noSuchCaseName 1 true
+2 red noSuchCaseName 1 true
 ```
 ```exitcode
 0
@@ -615,11 +607,13 @@ typealias FBits = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	print("{float.textFromBits(4636737291354636288 as FullRangeInt)} {float.textFromBits(4614253070214989087 as FullRangeInt)} {float.textFromBits(-9223372036854775808 as FullRangeInt)}")
-	match float.bitsFromText("3.14") 'decoded'
-		bits(value) then return 7 if value == 4614253070214989087 else 1
-		overflow then return 2
-		malformed then return 3
+	let value = try float.bitsFromText("3.14") otherwise (failure) 'decoded'
+		return match failure 'which'
+			outOfRange gives 2
+			invalidFormat gives 3
+		end 'which'
 	end 'decoded'
+	return 7 if value == 4614253070214989087 else 1
 end 'main'
 ```
 ```stdout

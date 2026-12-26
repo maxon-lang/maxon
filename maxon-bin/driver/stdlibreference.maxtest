@@ -495,15 +495,22 @@ test 'the library reference documents every public declaration of the library, a
 	try Expect.isTrue(audit.isClean(), message: audit.report())
 end 'the library reference documents every public declaration of the library, and only what is declared'
 
-// auditOfLibrary is the audit of the reference text against a library of one module, gate, whose one file holds source.
-function auditOfLibrary(source String, reference String) returns ReferenceAudit
-	var made = TestDirectory.make("stdlibreference", of: "audit")
+// stagedLibraryHome stages a synthetic library of one module, gate, whose one file holds source, and returns the Home
+// pointing at it.
+function stagedLibraryHome(mutates made TestDirectory, source String) returns ast.Home
 	let library = made.madeBelow("stdlib")
 	let module = FilePath.joinedSpelling(library, name: "gate")
 	makeTestDirectory(module)
 	writeSource(FilePath.joinedSpelling(module, name: "Gate.maxon"), text: source)
 	var home = checkoutHome()
-	home.library = Option.some(library.clone())
+	home.library = Option.some(library)
+	return home
+end 'stagedLibraryHome'
+
+// auditOfLibrary is the audit of the reference text against a library of one module, gate, whose one file holds source.
+function auditOfLibrary(source String, reference String) returns ReferenceAudit
+	var made = TestDirectory.make("stdlibreference", of: "audit")
+	let home = stagedLibraryHome(made, source: source)
 	let surface = stdlibSurface(made.process.options(home))
 	made.ended()
 	return ReferenceAudit.of(surface, builtins: builtinNames(), text: reference)
@@ -590,3 +597,233 @@ test 'a case that the Maxon block declares and the type does not is stale, at it
 	expectAudit(audit, missing: "", stale: "Mode.locked")
 	if not audit.report().contains("docs/STDLIB_REFERENCE.md:7 documents Mode.locked, which stdlib does not declare: remove the case from the block or correct its name") then panic("the report names no place and fix for the stale case: {audit.report()}")
 end 'a case that the Maxon block declares and the type does not is stale, at its line'
+
+// reservedTypeIn is the first type name starting with `__` that t, or any type argument, tuple element, or function
+// parameter or return type of t, resolves to (following typealiases through the type table), or none where t names only
+// public types. Service handles and owners (`T.handle`, `T.owner`) are checked through their service type `T`.
+function reservedTypeIn(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with String
+	if t == ast.noType then return Option.none
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
+	let isServiceView = entry.kind == ast.TypeKind.builtinService or entry.kind == ast.TypeKind.builtinOwner
+	if not isServiceView and not entry.isTuple and entry.kind != ast.TypeKind.funcTy 'named'
+		if ast.isReservedName(entry.name) then return Option.some(entry.name.clone())
+		if entry.origin != ast.noType and entry.origin != t 'origin'
+			let originName = ast.typeEntry(ms.types, reads: p.types, t: entry.origin).name.clone()
+			if ast.isReservedName(originName) then return Option.some(originName)
+		end 'origin'
+	end 'named'
+	if entry.kind == ast.TypeKind.funcTy 'func'
+		if ast.funcIsBrand(ms.types, reads: p.types, t: t) 'brand'
+			let brandName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
+			if ast.isReservedName(brandName) then return Option.some(brandName)
+		end 'brand'
+		for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: t) 'params'
+			match consumes reservedTypeIn(p, ms: ms, t: ast.funcParamType(ms.types, reads: p.types, t: t, index: i)) 'found'
+				some(name) then return Option.some(name)
+				none then continue 'params'
+			end 'found'
+		end 'params'
+		return reservedTypeIn(p, ms: ms, t: ast.funcResult(ms.types, reads: p.types, t: t))
+	end 'func'
+	for arg in entry.typeArgs 'args'
+		match consumes reservedTypeIn(p, ms: ms, t: arg) 'found'
+			some(name) then return Option.some(name)
+			none then continue 'args'
+		end 'found'
+	end 'args'
+	if entry.isTuple 'tuple'
+		for field in entry.fields 'fields'
+			match consumes reservedTypeIn(p, ms: ms, t: field.ty) 'found'
+				some(name) then return Option.some(name)
+				none then continue 'fields'
+			end 'found'
+		end 'fields'
+	end 'tuple'
+	return Option.none
+end 'reservedTypeIn'
+
+// ReservedLeakWalk collects every public declaration of the library whose own name and owner do not start with `__`, yet
+// whose signature (function parameter, return or throws type; public field; public union/enum case payload; public
+// constant; or public typealias) resolves to a type whose name starts with `__`.
+type ReservedLeakWalk
+	var findings as StringArray
+	var seen as NameSet
+	var root as String
+
+	static function new(consumes root String) returns ReservedLeakWalk
+		return ReservedLeakWalk{findings: StringArray.create(0), seen: NameSet.new(), root: root}
+	end 'new'
+
+	function checkType(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner Option with String, name String, place String, node ast.NodeID, t ast.TypeID)
+		let found = reservedTypeIn(p, ms: ms, t: t)
+		if not found.isSome() then return
+		let reserved = found.unwrap()
+		let spelling = memberSpelling(owner, name: name)
+		// Array.appendMemory stays public because library-tier code outside its declaring directory calls it,
+		// while making it `export` violates E3092 when the library compiles standalone.
+		if spelling == "Array.appendMemory" then return
+		let key = "{spelling}:{place}:{reserved}"
+		match consumes firstLibraryNodeLocation(seen, key: key, module: module, node: node, root: root) 'loc'
+			some(pair) then findings.push("{spelling} ({pair.0}:{pair.1}) exposes reserved type `{reserved}` in {place}")
+			none then return
+		end 'loc'
+	end 'checkType'
+
+	function checkFunc(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner Option with String, name String, node ast.NodeID, fid ast.FuncID)
+		let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+		for param in f.params 'params'
+			self.checkType(p, ms: ms, module: module, owner: owner, name: name, place: "parameter `{param.name}`", node: node, t: param.ty)
+		end 'params'
+		self.checkType(p, ms: ms, module: module, owner: owner, name: name, place: "return type", node: node, t: f.retTy)
+		self.checkType(p, ms: ms, module: module, owner: owner, name: name, place: "throws type", node: node, t: f.errTy)
+	end 'checkFunc'
+
+	function checkMethods(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner String, methods ast.FuncDeclList)
+		let tables = ast.tablesOf(p, ms: ms, module: module.id)
+		for method in methods 'methods'
+			if not isPublic(method.visibility) or ast.isReservedName(method.name) then continue 'methods'
+			match tables.nodeFunc(method.id) 'fn'
+				some(fid) then self.checkFunc(p, ms: ms, module: module, owner: Option.some(owner.clone()), name: method.name, node: method.id, fid: fid)
+				none then continue 'methods'
+			end 'fn'
+		end 'methods'
+	end 'checkMethods'
+
+	function addModule(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module)
+		for ord in 0 upto module.decls.count() 'decls'
+			let decl = module.decls.get(ord)
+			let ref = ast.DeclRef.make(module.id, ordinal: try ord as ast.DeclOrdinal otherwise panic("too many declarations"))
+			match decl 'd'
+				funcDecl(fd) then self.checkFuncDecl(p, ms: ms, module: module, fd: fd, ref: ref)
+				typeDecl(td) then self.checkNominalDecl(p, ms: ms, module: module, name: td.name, visibility: td.visibility, node: td.id, methods: td.methods, ref: ref, checkPayloads: false)
+				enumDecl(ed) then self.checkNominalDecl(p, ms: ms, module: module, name: ed.name, visibility: ed.visibility, node: ed.id, methods: ed.methods, ref: ref, checkPayloads: true)
+				unionDecl(ud) then self.checkNominalDecl(p, ms: ms, module: module, name: ud.name, visibility: ud.visibility, node: ud.id, methods: ud.methods, ref: ref, checkPayloads: true)
+				interfaceDecl(ifd) then self.checkInterfaceDecl(p, ms: ms, module: module, ifd: ifd, ref: ref)
+				extensionDecl(xd) then self.checkExtensionDecl(p, ms: ms, module: module, xd: xd)
+				aliasDecl(ad) then self.checkAliasDecl(p, ms: ms, module: module, ad: ad, ref: ref)
+				constDecl(cd) then self.checkConstDecl(p, ms: ms, module: module, cd: cd, ref: ref)
+			end 'd'
+		end 'decls'
+	end 'addModule'
+
+	function checkFuncDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, fd ast.FuncDecl, ref ast.DeclRef)
+		if not isPublic(fd.visibility) or ast.isReservedName(fd.name) then return
+		match ast.declFunc(p, ms: ms, ref: ref) 'fn'
+			some(fid) then self.checkFunc(p, ms: ms, module: module, owner: Option.none, name: fd.name, node: fd.id, fid: fid)
+			none then return
+		end 'fn'
+	end 'checkFuncDecl'
+
+	function checkNominalDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, name String, visibility String, node ast.NodeID, methods ast.FuncDeclList, ref ast.DeclRef, checkPayloads bool)
+		if not isPublic(visibility) or ast.isReservedName(name) then return
+		match ast.declType(p, ms: ms, ref: ref) 'typed'
+			some(tid) then self.checkTypeMembers(p, ms: ms, module: module, owner: name, node: node, tid: tid, checkPayloads: checkPayloads)
+			none then break
+		end 'typed'
+		self.checkMethods(p, ms: ms, module: module, owner: name, methods: methods)
+	end 'checkNominalDecl'
+
+	function checkTypeMembers(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner String, node ast.NodeID, tid ast.TypeID, checkPayloads bool)
+		let entry = ast.typeEntry(ms.types, reads: p.types, t: tid)
+		if checkPayloads 'payloads'
+			for c in entry.cases 'cases'
+				if ast.isReservedName(c.name) then continue 'cases'
+				for pf in c.payload 'payload'
+					self.checkType(p, ms: ms, module: module, owner: Option.some(owner.clone()), name: c.name, place: "case payload `{pf.name}`", node: node, t: pf.ty)
+				end 'payload'
+			end 'cases'
+		end 'payloads' else 'fields'
+			for field in entry.fields 'eachField'
+				if field.level != ast.Visibility.everyone or ast.isReservedName(field.name) then continue 'eachField'
+				self.checkType(p, ms: ms, module: module, owner: Option.some(owner.clone()), name: field.name, place: "field type", node: node, t: field.ty)
+			end 'eachField'
+		end 'fields'
+	end 'checkTypeMembers'
+
+	function checkInterfaceDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, ifd ast.InterfaceDecl, ref ast.DeclRef)
+		if not isPublic(ifd.visibility) or ast.isReservedName(ifd.name) then return
+		match ast.declType(p, ms: ms, ref: ref) 'typed'
+			some(tid) then self.checkSigs(p, ms: ms, module: module, owner: ifd.name, node: ifd.id, tid: tid)
+			none then return
+		end 'typed'
+	end 'checkInterfaceDecl'
+
+	function checkSigs(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner String, node ast.NodeID, tid ast.TypeID)
+		for sig in ast.typeEntry(ms.types, reads: p.types, t: tid).sigs 'eachSig'
+			if ast.isReservedName(sig.name) then continue 'eachSig'
+			self.checkFunc(p, ms: ms, module: module, owner: Option.some(owner.clone()), name: sig.name, node: node, fid: sig.func)
+		end 'eachSig'
+	end 'checkSigs'
+
+	function checkExtensionDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, xd ast.ExtensionDecl)
+		match consumes extendedOwner(p, module: module, xd: xd) 'owner'
+			some(owner) then self.checkExtensionOwner(p, ms: ms, module: module, owner: owner, methods: xd.methods)
+			none then return
+		end 'owner'
+	end 'checkExtensionDecl'
+
+	function checkExtensionOwner(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner String, methods ast.FuncDeclList)
+		if not ast.isReservedName(owner) then self.checkMethods(p, ms: ms, module: module, owner: owner, methods: methods)
+	end 'checkExtensionOwner'
+
+	function checkAliasDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, ad ast.AliasDecl, ref ast.DeclRef)
+		if ast.isNestedAlias(ad.name) or not isPublic(ad.visibility) or ast.isReservedName(ad.name) then return
+		match ast.declType(p, ms: ms, ref: ref) 'typed'
+			some(tid) then self.checkType(p, ms: ms, module: module, owner: Option.none, name: ad.name, place: "typealias target", node: ad.id, t: tid)
+			none then return
+		end 'typed'
+	end 'checkAliasDecl'
+
+	function checkConstDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, cd ast.ConstDecl, ref ast.DeclRef)
+		if not isPublic(cd.visibility) then return
+		let owner = ast.nestedAliasOwner(cd.name)
+		let name = ast.nestedAliasMember(cd.name)
+		if ast.namesReserved(owner.clone(), name: name) then return
+		let value = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return
+		self.checkType(p, ms: ms, module: module, owner: owner, name: name, place: "constant type", node: cd.id, t: value.ty)
+	end 'checkConstDecl'
+end 'ReservedLeakWalk'
+
+function reservedSignatureLeaks(options Options) returns StringArray
+	let library = match options.home.library 'library'
+		some(dir) gives dir.clone()
+		none gives panic("driver: the public surface of the library is asked of a compiler that has no library")
+	end 'library'
+	var walk = ReservedLeakWalk.new(project.parentDir(library))
+	for target in ast.knownTargets() 'targets'
+		var p = declaredLibrary(library, target: target, options: options)
+		var ms = ast.lendProject(p)
+		for at in 0 upto p.moduleCount() 'modules'
+			if p.moduleAt(at).tier.isLibrary then walk.addModule(p, ms: ms, module: p.moduleAt(at))
+		end 'modules'
+		ast.giveBack(p, ms: ms)
+	end 'targets'
+	return exchange(walk.findings, value: StringArray.create(0))
+end 'reservedSignatureLeaks'
+
+function reservedLeaksOfLibrary(source String) returns StringArray
+	var made = TestDirectory.make("stdlibreference", of: "reserved")
+	let home = stagedLibraryHome(made, source: source)
+	let leaks = reservedSignatureLeaks(made.process.options(home))
+	made.ended()
+	return leaks
+end 'reservedLeaksOfLibrary'
+
+test 'no public declaration of the library exposes a reserved __ type in its signature'
+	var process = TestProcess.start()
+	let leaks = reservedSignatureLeaks(process.options(checkoutHome()))
+	process.ended()
+	try Expect.isTrue(leaks.isEmpty(), message: "public stdlib declarations expose reserved `__` types:\n{leaks.joined(separator: "\n")}")
+end 'no public declaration of the library exposes a reserved __ type in its signature'
+
+test 'a public signature exposing a reserved __ type directly or through a typealias is refused'
+	let source = linesOf(["export union __HiddenResult", "\tvalue(n Count)", "end '__HiddenResult'", "", "export enum __HiddenError implements Error", "\tfailed", "end '__HiddenError'", "", "export type __RawHandle uses T", "\tvar fd as T", "end '__RawHandle'", "", "export typealias HandleAlias = __RawHandle with Count", "", "export typealias HiddenCallback = function(Count) returns __HiddenResult", "", "public let hiddenConst = __HiddenResult.value(0)", "", "public type Gate", "\tpublic var raw as __RawHandle with Count", "\tpublic static function adopt(h __RawHandle with Count)", "\tend 'adopt'", "\tpublic static function fromAlias(h HandleAlias)", "\tend 'fromAlias'", "\tpublic static function read() returns __HiddenResult", "\t\treturn __HiddenResult.value(0)", "\tend 'read'", "\tpublic static function fail() throws __HiddenError", "\t\tthrow __HiddenError.failed", "\tend 'fail'", "\tpublic static function withCallback(cb HiddenCallback)", "\tend 'withCallback'", "\tpublic static function withTuple() returns (Count, __HiddenResult)", "\t\treturn (0, __HiddenResult.value(0))", "\tend 'withTuple'", "\tpublic static function located(file String = __file__, line Count = __line__)", "\tend 'located'", "\tpublic static function __internal(h __RawHandle with Count)", "\tend '__internal'", "end 'Gate'", "", "public union Outcome", "\tbad(h HandleAlias)", "end 'Outcome'", "", "public type __Own", "\tpublic var raw as __RawHandle with Count", "\tpublic static function take(h __RawHandle with Count)", "\tend 'take'", "end '__Own'"])
+	let leaks = reservedLeaksOfLibrary(source)
+	let joined = leaks.joined(separator: "\n")
+	for want in ["hiddenConst", "Gate.raw", "Gate.adopt", "Gate.fromAlias", "Gate.read", "Gate.fail", "Gate.withCallback", "Gate.withTuple", "Outcome.bad"] 'wanted'
+		if not joined.contains(want) then panic("expected leak finding for {want}, got:\n{joined}")
+	end 'wanted'
+	for exempt in ["Gate.located", "Gate.__internal", "__Own"] 'exempted'
+		if joined.contains(exempt) then panic("unexpected leak finding for {exempt}:\n{joined}")
+	end 'exempted'
+end 'a public signature exposing a reserved __ type directly or through a typealias is refused'

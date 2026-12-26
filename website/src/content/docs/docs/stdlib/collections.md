@@ -765,7 +765,6 @@ implements `BidirectionalIterator with Element` and adds random access:
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `ArrayIterator.create(source)` | `ArrayIterator` | `IterationError` | Over raw array storage; `exhausted` when it is empty. |
 | `current()` | `Element` | — | The element at the position. |
 | `index()` | `int(0 to u64.max)` | — | The position. |
 | `advance()` | — | `IterationError` | Forward one; `exhausted` at the end. |
@@ -777,8 +776,6 @@ implements `BidirectionalIterator with Element` and adds random access:
 They step one at a time, so a move that fails part-way leaves the iterator where the
 throw happened. `IterStep` is unsigned: the direction is the method you call, so a negative step is refused
 at the argument door rather than read as a move the other way.
-
-`create` takes the raw array storage of an array, which library code holds.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)

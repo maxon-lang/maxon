@@ -324,7 +324,7 @@ group of an IP address is read.
 |--------|---------|--------|-------------|
 | `bool.fromString(input String)` | `bool` | `ParseError` | `true` for exactly the text `true` and `false` for exactly `false`, in lower case with nothing around it; any other text is `invalidFormat`. |
 | `float.fromString(input String)` | `float` | `ParseError` | The double the text is, correctly rounded, in the type the call names: an optional `-` and then a float literal as the language writes it, or a whole number, with or without an exponent. A digit comes first on each side of the point, `_` may follow a digit of either side, and the exponent is `e` or `E`, an optional sign and digits with no `_`: `0.5`, `5`, `1_000.5` and `1e-3` are read, and `.5`, `5.`, `1.0e` and `1.0e1_0` are not. Other text is `invalidFormat`; a magnitude past `f64.max`, or a number outside the range of the type, is `outOfRange`. |
-| `float.bitsFromText(text String)` | `__FloatTextResult` | — | The 64 bits of the double the text is, read as `fromString` reads it, as the signed integer whose sign is the double's: `bits(value)` for text of that form, `overflow` for a magnitude past `f64.max`, `malformed` for other text. The result is matched by its cases; a program cannot name its type. |
+| `float.bitsFromText(text String)` | `FullRangeInt` | `ParseError` | The 64 bits of the double the text is, read as `fromString` reads it, as the signed integer whose sign is the double's: `invalidFormat` for text not of that form, `outOfRange` for a magnitude past `f64.max`. |
 | `float.textFromBits(bits FullRangeInt)` | `String` | — | The shortest text that reads back as the double of the 64 bits: no point a whole number does not need (`100`), the sign of a negative zero (`-0`), and an exponent where the first digit would stand more than seventeen places before the point or more than four after it (`1E+17`, `1E-05`). An infinity or a NaN is its bits in hexadecimal. |
 
 ### ParseError
@@ -1605,7 +1605,6 @@ implements `BidirectionalIterator with Element` and adds random access:
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `ArrayIterator.create(source)` | `ArrayIterator` | `IterationError` | Over raw array storage; `exhausted` when it is empty. |
 | `current()` | `Element` | — | The element at the position. |
 | `index()` | `int(0 to u64.max)` | — | The position. |
 | `advance()` | — | `IterationError` | Forward one; `exhausted` at the end. |
@@ -1617,8 +1616,6 @@ implements `BidirectionalIterator with Element` and adds random access:
 They step one at a time, so a move that fails part-way leaves the iterator where the
 throw happened. `IterStep` is unsigned: the direction is the method you call, so a negative step is refused
 at the argument door rather than read as a move the other way.
-
-`create` takes the raw array storage of an array, which library code holds.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
@@ -5865,7 +5862,6 @@ same answer; and it always sends the EDNS0 record.
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `TcpClient.connect(host String, port NetworkPort, deadlineMs SocketDeadlineMs = 0)` | `TcpClient` | `NetworkError` | Resolve `host` and dial every address it has (above). `resolveFailed` or `connectFailed`, or `timedOut` when the resolution and the dial together take longer than `deadlineMs`; `0` waits with no deadline. |
-| `TcpClient.adopt(socket)` | `TcpClient` | — | Wrap an already-connected socket; how `TcpListener.accept()` returns its connections. |
 | `send(data String)` | `int(0 to u64.max)` | `NetworkError` | Send every byte, looping over partial sends; returns the byte count. |
 | `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Between one and `most` bytes, and an empty array once the peer has closed: the client is a [`ByteSource`](#stream), and `StreamReader.over(client)` reads lines and exact counts from it. A read past the read deadline throws `timedOut`, and an OS error `failed(reason)`. |
 | `setReadDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Once this has passed, make a read that is waiting throw `StreamError.timedOut`, and every later one too before it takes anything, though bytes have come: they stay for a read made after the deadline is set again or cleared. Measured from this call; `0` clears it. |

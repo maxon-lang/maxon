@@ -1,6 +1,7 @@
 // float.fromString and float.bitsFromText read an optional `-` and then a float literal as the grammar writes it, or a whole
 // number with or without an exponent: a digit comes first on each side of the point, `_` may follow a digit of either side,
-// and an exponent is digits alone. Every other text is invalidFormat to the one and malformed to the other.
+// and an exponent is digits alone. Every other text throws ParseError.invalidFormat, and a magnitude past f64.max throws
+// ParseError.outOfRange.
 function fromStringShown(text String) returns String
 	let value = try float.fromString(text) otherwise (failure) 'refused'
 		return "{failure}"
@@ -9,18 +10,31 @@ function fromStringShown(text String) returns String
 end 'fromStringShown'
 
 function bitsFromTextShown(text String) returns String
-	return match float.bitsFromText(text) 'read'
-		bits(value) gives float.textFromBits(value)
-		overflow gives "overflow"
-		malformed gives "malformed"
-	end 'read'
+	let value = try float.bitsFromText(text) otherwise (failure) 'refused'
+		return "{failure}"
+	end 'refused'
+	return float.textFromBits(value)
 end 'bitsFromTextShown'
+
+function expectBitsError(text String, wanted ParseError)
+	_ = try float.bitsFromText(text) otherwise (failure) 'refused'
+		if failure == wanted then return
+		panic("bitsFromText({text}) threw {failure}, expected {wanted}")
+	end 'refused'
+	panic("bitsFromText({text}) succeeded, expected {wanted}")
+end 'expectBitsError'
 
 function main() returns ExitCode
 	let refused = ["1.0e", "1.0e+", "1.0e-", "1.0e_", "1.0e1_0", "1.0e_1", "1.0e1_", "_1.0", "-_1.0", "1._0", ".5", "5.", "1.e5", "-.5", "1e", "1_e5_", "1.0e+_1"]
 	for text in refused 'refused'
+		expectBitsError(text, wanted: ParseError.invalidFormat)
 		print("[{text}] {fromStringShown(text)} {bitsFromTextShown(text)}\n")
 	end 'refused'
+	let overflowed = ["1e400", "-1e400"]
+	for text in overflowed 'overflowed'
+		expectBitsError(text, wanted: ParseError.outOfRange)
+		print("[{text}] {fromStringShown(text)} {bitsFromTextShown(text)}\n")
+	end 'overflowed'
 	let accepted = ["1_.0", "1.0_", "1__0.0", "100", "1e17", "-0", "1_", "1_e5", "0.5", "5.0", "1.0e1", "1.5E+3", "25e-1"]
 	for text in accepted 'accepted'
 		print("[{text}] {fromStringShown(text)} {bitsFromTextShown(text)}\n")
@@ -28,23 +42,25 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-//> [1.0e] invalidFormat malformed
-//> [1.0e+] invalidFormat malformed
-//> [1.0e-] invalidFormat malformed
-//> [1.0e_] invalidFormat malformed
-//> [1.0e1_0] invalidFormat malformed
-//> [1.0e_1] invalidFormat malformed
-//> [1.0e1_] invalidFormat malformed
-//> [_1.0] invalidFormat malformed
-//> [-_1.0] invalidFormat malformed
-//> [1._0] invalidFormat malformed
-//> [.5] invalidFormat malformed
-//> [5.] invalidFormat malformed
-//> [1.e5] invalidFormat malformed
-//> [-.5] invalidFormat malformed
-//> [1e] invalidFormat malformed
-//> [1_e5_] invalidFormat malformed
-//> [1.0e+_1] invalidFormat malformed
+//> [1.0e] invalidFormat invalidFormat
+//> [1.0e+] invalidFormat invalidFormat
+//> [1.0e-] invalidFormat invalidFormat
+//> [1.0e_] invalidFormat invalidFormat
+//> [1.0e1_0] invalidFormat invalidFormat
+//> [1.0e_1] invalidFormat invalidFormat
+//> [1.0e1_] invalidFormat invalidFormat
+//> [_1.0] invalidFormat invalidFormat
+//> [-_1.0] invalidFormat invalidFormat
+//> [1._0] invalidFormat invalidFormat
+//> [.5] invalidFormat invalidFormat
+//> [5.] invalidFormat invalidFormat
+//> [1.e5] invalidFormat invalidFormat
+//> [-.5] invalidFormat invalidFormat
+//> [1e] invalidFormat invalidFormat
+//> [1_e5_] invalidFormat invalidFormat
+//> [1.0e+_1] invalidFormat invalidFormat
+//> [1e400] outOfRange outOfRange
+//> [-1e400] outOfRange outOfRange
 //> [1_.0] 1.0 1
 //> [1.0_] 1.0 1
 //> [1__0.0] 10.0 10

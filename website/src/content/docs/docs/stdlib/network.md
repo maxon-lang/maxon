@@ -76,7 +76,6 @@ same answer; and it always sends the EDNS0 record.
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `TcpClient.connect(host String, port NetworkPort, deadlineMs SocketDeadlineMs = 0)` | `TcpClient` | `NetworkError` | Resolve `host` and dial every address it has (above). `resolveFailed` or `connectFailed`, or `timedOut` when the resolution and the dial together take longer than `deadlineMs`; `0` waits with no deadline. |
-| `TcpClient.adopt(socket)` | `TcpClient` | — | Wrap an already-connected socket; how `TcpListener.accept()` returns its connections. |
 | `send(data String)` | `int(0 to u64.max)` | `NetworkError` | Send every byte, looping over partial sends; returns the byte count. |
 | `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Between one and `most` bytes, and an empty array once the peer has closed: the client is a [`ByteSource`](/docs/stdlib/io/#stream), and `StreamReader.over(client)` reads lines and exact counts from it. A read past the read deadline throws `timedOut`, and an OS error `failed(reason)`. |
 | `setReadDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Once this has passed, make a read that is waiting throw `StreamError.timedOut`, and every later one too before it takes anything, though bytes have come: they stay for a read made after the deadline is set again or cleared. Measured from this call; `0` clears it. |

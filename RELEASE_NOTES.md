@@ -792,9 +792,14 @@ release's version as its heading when the release is cut.
 
 #### Parsing text
 
+- `float.bitsFromText(text)` returns `FullRangeInt` and throws `ParseError` (`ParseError.invalidFormat` for malformed
+  text, `ParseError.outOfRange` for a magnitude past `f64.max`), matching `float.fromString`, where 0.7.0 returned the
+  reserved union `__FloatTextResult` (`bits(value)`, `overflow`, `malformed`), which is gone.
+  Fix: read the bits with `try float.bitsFromText(text)` and handle `ParseError.invalidFormat` and `ParseError.outOfRange`
+  in `otherwise` instead of matching `bits`, `overflow` and `malformed`.
 - `float.fromString` and `float.bitsFromText` refuse text that is not written as a float literal or a whole number is,
-  such as `.5`, `5.`, `1.e5`, `1.0e`, `_1.0`, `1._0` and `1.0e1_0`: `fromString` throws `ParseError.invalidFormat` and
-  `bitsFromText` answers `malformed`, where 0.7.0 read each of them as a number.
+  such as `.5`, `5.`, `1.e5`, `1.0e`, `_1.0`, `1._0` and `1.0e1_0`, throwing `ParseError.invalidFormat`, where 0.7.0 read
+  each of them as a number.
   Fix: write a digit on each side of the point and after the `e`, with no `_` in the exponent: `0.5`, `5.0`, `1.0e10`.
 - `URL.parse` and `URL.resolve` throw `URLError.invalidEncoding` for a control byte, below 0x20 or 0x7F, in the text left
   once the whitespace at its ends is trimmed, where a user name, a fragment, a path or a query could hold a line break.
@@ -1089,6 +1094,10 @@ release's version as its heading when the release is cut.
   Fix: a handler that took the host from `target()` in this case reads `Host` alone. A client sends the same host in both.
 
 #### Sockets
+
+- `TcpClient.adopt` and `ArrayIterator.create` are `export` (library-internal) rather than `public`, since their
+  parameters are library-tier `__ManagedSocket` and `__ManagedMemory` types that no program could name.
+  Fix: programs use `TcpClient.connect` / `TcpListener.accept` and `Array.createIterator` / `Array.cursor`.
 
 - A read, a send or an accept of a socket made once its deadline has passed is `timedOut` before it takes or sends anything,
   as Go's is, and so are `readAvailable`, `readAvailableInto`, `trySend` and `tryAccept`. 0.7.0 made the call first and looked

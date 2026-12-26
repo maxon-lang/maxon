@@ -261,17 +261,28 @@ type SurfaceWalk
 	function add(mutates self, module ast.Module, owner Option with String, name String, kind ApiKind, node ast.NodeID)
 		if ast.namesReserved(owner.clone(), name: name) then return
 		let spelling = memberSpelling(owner, name: name)
-		if seen.has(spelling) then return
-		let at = ast.locateModuleOffset(module, offset: module.tree.reportStartOf(node))
-		if ast.endsWithMaxtest(at.file) then return
-		let file = match consumes project.pathBelow(at.file, dir: root) 'below'
-			some(relative) gives FilePath.toSlash(relative)
-			none gives panic("driver: {at.file} of the library lies outside {root}")
-		end 'below'
-		seen.insert(spelling, value: true)
-		features.push(ApiFeature.make(owner.clone(), name: name.clone(), kind: kind, file: file, line: at.line))
+		match consumes firstLibraryNodeLocation(seen, key: spelling, module: module, node: node, root: root) 'loc'
+			some(pair) then features.push(ApiFeature.make(owner.clone(), name: name.clone(), kind: kind, file: pair.0, line: pair.1))
+			none then return
+		end 'loc'
 	end 'add'
 end 'SurfaceWalk'
+
+typealias LibraryLocation = (String, Count)
+
+// firstLibraryNodeLocation records key in seen the first time it is visited for a non-test node of module, and returns the
+// slash-separated path below root and line number; none when key was already seen or node is in a `.maxtest` file.
+function firstLibraryNodeLocation(mutates seen NameSet, key String, module ast.Module, node ast.NodeID, root String) returns Option with LibraryLocation
+	if seen.has(key) then return Option.none
+	let at = ast.locateModuleOffset(module, offset: module.tree.reportStartOf(node))
+	if ast.endsWithMaxtest(at.file) then return Option.none
+	let file = match consumes project.pathBelow(at.file, dir: root) 'below'
+		some(relative) gives FilePath.toSlash(relative)
+		none gives panic("driver: {at.file} of the library lies outside {root}")
+	end 'below'
+	seen.insert(key.clone(), value: true)
+	return Option.some((file, at.line))
+end 'firstLibraryNodeLocation'
 
 // CaseNode is a case of an enum or a union, or a requirement of an interface: a member its owner declares by name alone.
 interface CaseNode
