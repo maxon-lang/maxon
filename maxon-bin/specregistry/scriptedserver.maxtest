@@ -1,0 +1,91 @@
+// A server of a test's own on the loopback: it answers each request with the next of the scripted answers and keeps what
+// was asked. A test starts its call with `async`, serves the script, and then awaits the call.
+
+let scriptedHost = "127.0.0.1"
+
+// The longest the server waits for its client.
+let scriptedWaitMs = 10000
+
+let scriptedReadBytes = 65536
+
+let headEnd = "\r\n\r\n"
+
+let lengthField = "Content-Length: "
+
+union ScriptedAnswer
+	sends(response String)
+	// Nothing, until the client gives up.
+	silence
+end 'ScriptedAnswer'
+
+typealias ScriptedAnswers = Array with ScriptedAnswer
+
+// An answer of a status, such as `200 OK`, each of `fields` a line that ends in CRLF.
+function scriptedAnswer(status String, body String = "", fields String = "") returns ScriptedAnswer
+	return ScriptedAnswer.sends("HTTP/1.1 {status}\r\n{fields}{lengthField}{body.byteLength()}\r\nConnection: close\r\n\r\n{body}")
+end 'scriptedAnswer'
+
+function scriptedListener() returns TcpListener
+	return try TcpListener.bind(scriptedHost, port: 0) otherwise panic("scriptedListener: no listener on the loopback")
+end 'scriptedListener'
+
+function scriptedBase(listener TcpListener) returns String
+	return "http://{scriptedHost}:{listener.port()}"
+end 'scriptedBase'
+
+// Serves one connection for each answer and then stops listening, so that a further request finds nobody. It gives the
+// requests, head and body, in the order they came.
+function serveScript(consumes listener TcpListener, answers ScriptedAnswers) returns StringArray
+	var server = listener
+	try server.setAcceptDeadline(scriptedWaitMs) otherwise panic("serveScript: no deadline")
+	var requests = StringArray.create(0)
+	for answer in answers 'eachAnswer'
+		var connection = try server.accept() otherwise panic("serveScript: request {requests.count() + 1} of {answers.count()} did not come")
+		try connection.setReadDeadline(scriptedWaitMs) otherwise panic("serveScript: no deadline")
+		requests.push(readRequest(connection))
+		match answer 'how'
+			sends(response) then _ = try connection.send(response) otherwise panic("serveScript: the answer was not taken")
+			silence then _ = try connection.readSome(scriptedReadBytes) otherwise panic("serveScript: the client did not give up")
+		end 'how'
+		try connection.close() otherwise ignore
+	end 'eachAnswer'
+	try server.close() otherwise ignore
+	return requests
+end 'serveScript'
+
+function readRequest(mutates connection TcpClient) returns String
+	var received = ByteArray.create(0)
+	while not isWholeRequest(String.from(received)) 'more'
+		let part = try connection.readSome(scriptedReadBytes) otherwise panic("readRequest: the request did not come")
+		if part.isEmpty() then panic("readRequest: the request ended early")
+		received.append(part)
+	end 'more'
+	return String.from(received)
+end 'readRequest'
+
+function isWholeRequest(received String) returns bool
+	let parts = received.split(headEnd)
+	if parts.count() < 2 then return false
+	let head = parts.get(0)
+	let body = parts.get(1)
+	for line in head.split("\r\n") 'eachLine'
+		let digits = try line.cutPrefix(lengthField) otherwise continue
+		let length = try Count.fromDigits(digits.clone()) otherwise panic("isWholeRequest: a length of digits")
+		return body.byteLength() >= length
+	end 'eachLine'
+	return true
+end 'isWholeRequest'
+
+// Each request as its line, and its body after a space where it has one; one request to a line.
+function requestLines(requests StringArray) returns String
+	var lines = StringArray.create(0)
+	for request in requests 'eachRequest'
+		let parts = request.split(headEnd)
+		let head = try parts.get(0) otherwise panic("requestLines: a head")
+		let body = try parts.get(1) otherwise panic("requestLines: a body")
+		let spelled = head.split(" HTTP/1.1")
+		let line = try spelled.get(0) otherwise panic("requestLines: a request line")
+		lines.push("{line}" if body.isEmpty() else "{line} {body}")
+	end 'eachRequest'
+	return lines.joined(separator: "\n")
+end 'requestLines'

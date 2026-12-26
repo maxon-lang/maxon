@@ -209,8 +209,9 @@ FAIL base64.maxtest:35: Expect.fail
 
 The message lists the problems of the connecting file, then the first 10 vectors that fail, each as `<id>: <why>`, then
 how many more of each function fail. Of the problems the first 50 are shown, then how many more. A character of a name, an
-id or an answer that a terminal would obey, that breaks a line or that turns the direction of the text is written as
-`\uXXXX`.
+id or an answer that a terminal would obey, that breaks a line, that turns the direction of the text or that shows nothing
+(a control or format character, or a line or paragraph separator) is written as `\uXXXX`, or as `\UXXXXXXXX` past U+FFFF,
+and a byte that is no well-formed UTF-8 as `\xXX`.
 
 ### A spec's text
 
@@ -404,10 +405,10 @@ It sees only the answers, so it has limits:
 - In a program that a runner started with its token, a `MAXON_SPEC_PART` that is not `K/N` with 1 <= K <= N.
 
 A spec is not opened at all, and the test fails there, where `open` finds no spec of that name, a file or directory below
-`.canra` is a symbolic link or a junction, a file has more than 64 MiB, the metadata is damaged or is another spec's,
-the spec file does not have the SHA-256 that the metadata states, or its text is refused ([above](#a-specs-text)). `of`
-refuses such a text, and a name that is blank or holds a control character or `@@maxon-test@@`; `awaiting` refuses a file that it cannot read
-or whose text is refused. Under `maxon test`, a test that opens a spec and never checks it fails too, and so does one in
+`.canra` is a symbolic link or a junction, a file has more than 64 MiB, the metadata is damaged, is another spec's or is the metadata
+that Canra's own tool writes, the spec file does not have the SHA-256 that the metadata states, or its text is refused
+([above](#a-specs-text)). `of` refuses such a text, and a name that is not `<owner>/<name>` by the rules of `open`
+([SavedSpec](#savedspec)); `awaiting` refuses a file that it cannot read or whose text is refused. Under `maxon test`, a test that opens a spec and never checks it fails too, and so does one in
 which a check fails, or `open`, `of` or `awaiting` throws, though the test catches the error.
 
 ### What the hash proves
@@ -424,8 +425,8 @@ A spec that was read, with what a connecting file says of its vectors. `check` c
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `SavedSpec.open(name)` | `SavedSpec` | `TestFailure` | The spec saved as `<owner>/<name>` in the project of the working directory, which in a test is the directory of its file of tests. The root is the first directory from there upward that holds `.canra/specs` or a `.maxproj` file, and the working directory where none does. An owner is at most 39 letters, digits and hyphens; a name is small letters, digits and hyphens and starts with a letter. `metadata.json` holds the texts `owner`, `name`, `version` and `content_hash`, the SHA-256 of the spec file in small hexadecimal digits, and nothing else. |
-| `SavedSpec.of(text, name:)` | `SavedSpec` | `TestFailure` | The spec whose text the program holds, under the name that reports give it. |
+| `SavedSpec.open(name)` | `SavedSpec` | `TestFailure` | The spec saved as `<owner>/<name>` in the project of the working directory, which in a test is the directory of its file of tests. The root is the first directory from there upward that holds `.canra/specs` or a `.maxproj` file, and the working directory where none does. An owner is 3 to 40 small letters, digits, `-` and `_` that starts with a letter and ends with a letter or a digit; a name is small letters, digits and hyphens and starts with a letter. `metadata.json` holds the texts `owner`, `name`, `version` and `content_hash`, the SHA-256 of the spec file in small hexadecimal digits, and nothing else. |
+| `SavedSpec.of(text, name:)` | `SavedSpec` | `TestFailure` | The spec whose text the program holds, under the name that reports give it, `<owner>/<name>` by the rules of `open`. |
 | `leaveOut(set, reason:)` | — | — | Leaves the vectors of a [`SpecSet`](#specset) out, for the reason. |
 | `dispute(ids, reason:)` | — | — | Disputes what the vectors of the ids, a `StringArray`, expect, for the reason. |
 | `dataOf(operation)` | `SpecVectors` | — | The vectors of the function, as written, which the check counts as data and does not ask. Those that await publication are among them once `awaiting` has read them. |

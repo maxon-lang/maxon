@@ -1,7 +1,7 @@
 // A case of a spec file with a `vectors:` line (docs/SPECS.md, "Saved Canra specs"): what the line names, the constant that
-// holds the saved spec's text in the case's program, and the read of the saved spec. The library's `testing/specs` reads a
-// saved spec the same way, and the runner is built by a seed whose library lacks that module, so the layout, the checks and
-// their words are spelled here too.
+// holds the saved spec's text in the case's program, and the read of the saved spec, which the library's `testing/specs`
+// makes. The runner is built by a seed whose library lacks that module: a compiler that the seed built reads no saved spec,
+// and fails each case that asks for one.
 
 // specTextName is the constant that the runner declares in the program of a case with a `vectors:` line.
 let specTextName = "SpecText"
@@ -13,41 +13,18 @@ let partsPrefix = "parts="
 
 let mostParts = 64 as Count
 
-let mostOwnerBytes = 39 as Count
-
-let savedNameSeparator = "/"
-
-let savedMetadataName = "metadata.json"
-
-let ownerMetadataKey = "owner"
-
-let nameMetadataKey = "name"
-
-let versionMetadataKey = "version"
-
-let hashMetadataKey = "content_hash"
-
-let mostSavedBytes = 67108864 as Count
-
-let hyphenByte = 45 as Byte
-
-let lowerA = 97 as Byte
-
-let lowerZ = 122 as Byte
-
 // VectorsLine is what a `vectors:` line names: the saved spec `<owner>/<name>`, and the parts its check is run in, where the
 // line states them.
 type VectorsLine
-	var owner as String
-	var spec as String
+	var saved as String
 	var parts as Option with Count
 
-	static function make(consumes owner String, consumes spec String, consumes parts Option with Count) returns VectorsLine
-		return VectorsLine{owner: owner, spec: spec, parts: parts}
+	static function make(consumes saved String, consumes parts Option with Count) returns VectorsLine
+		return VectorsLine{saved: saved, parts: parts}
 	end 'make'
 
 	function name() returns String
-		return "{owner}{savedNameSeparator}{spec}"
+		return saved.clone()
 	end 'name'
 
 	// partValues are what the variable of the part holds in each run of the case's program, in order: empty, which is unset, for
@@ -75,14 +52,20 @@ end 'VectorsRead'
 
 // vectorsLineOf is the value of a `vectors:` line, `<owner>/<name> [parts=N]`, or why it is none.
 function vectorsLineOf(value String) returns VectorsRead
-	let refused = "{vectorsDirective} is <owner>/<name> and, after a space, {partsPrefix}N with N from 1 to {mostParts} in decimal digits, not {value}: an owner is at most {mostOwnerBytes} letters, digits and hyphens, and a name is small letters, digits and hyphens that starts with a letter"
+	let refused = "{vectorsDirective} is <owner>/<name> and, after a space, {partsPrefix}N with N from 1 to {mostParts} in decimal digits, not {value}"
 	var words = ast.StringList.create(0)
 	for word in value.replace("\t", with: " ").split(" ") 'words'
 		if not word.isEmpty() then words.push(word.clone())
 	end 'words'
 	if words.count() == 0 or words.count() > 2 then return VectorsRead.refused(refused)
-	let names = words.get(0).split(savedNameSeparator)
-	if names.count() != 2 or not isOwnerName(names.get(0)) or not isSavedName(names.get(1)) then return VectorsRead.refused(refused)
+	let saved = words.get(0)
+	// The rule of names and its words are the library's. A compiler that lacks it reads no saved spec, whatever the line names.
+	#if not bootstrap(true)
+		match consumes specregistry.namingRefusal(saved) 'broken'
+			some(reason) then return VectorsRead.refused("{refused}: {reason}")
+			none then break
+		end 'broken'
+	#endif
 	var parts = Option.none as Option with Count
 	if words.count() == 2 'counted'
 		let written = words.get(1)
@@ -93,7 +76,7 @@ function vectorsLineOf(value String) returns VectorsRead
 		if count < 1 or count > mostParts then return VectorsRead.refused(refused)
 		parts = Option.some(count)
 	end 'counted'
-	return VectorsRead.ok(VectorsLine.make(names.get(0).clone(), spec: names.get(1).clone(), parts: parts))
+	return VectorsRead.ok(VectorsLine.make(saved.clone(), parts: parts))
 end 'vectorsLineOf'
 
 function vectorsFault(value String) returns Option with String
@@ -122,28 +105,6 @@ function programRunsOf(test SpecTest) returns Count
 		none gives 1
 	end 'vectors'
 end 'programRunsOf'
-
-function isOwnerName(owner String) returns bool
-	if owner.isEmpty() or owner.byteLength() > mostOwnerBytes then return false
-	for at in 0 upto owner.byteLength() 'bytes'
-		let b = owner.byteAt(at)
-		if not isSmallLetter(b) and not (b >= upperA and b <= upperZ) and not syntax.isAsciiDigit(b) and b != hyphenByte then return false
-	end 'bytes'
-	return true
-end 'isOwnerName'
-
-function isSavedName(name String) returns bool
-	if name.isEmpty() or not isSmallLetter(name.byteAt(0)) then return false
-	for at in 0 upto name.byteLength() 'bytes'
-		let b = name.byteAt(at)
-		if not isSmallLetter(b) and not syntax.isAsciiDigit(b) and b != hyphenByte then return false
-	end 'bytes'
-	return true
-end 'isSavedName'
-
-function isSmallLetter(b Byte) returns bool
-	return b >= lowerA and b <= lowerZ
-end 'isSmallLetter'
 
 // specTextDeclaration is the line that declares the constant holding text.
 function specTextDeclaration(text String) returns String
@@ -194,119 +155,21 @@ function declarationOf(m ast.ParsedModule, name String) returns Option with Coun
 	return Option.none
 end 'declarationOf'
 
-// SavedSpecFault is why the saved spec of a `vectors:` line cannot be given to a case: it names the file and the fix.
+// SavedSpecFault is why the saved spec of a `vectors:` line cannot be given to a case, and what mends that.
 union SavedSpecFault implements Error
 	refused(reason String)
 end 'SavedSpecFault'
 
-// savedSpecText is the text of the saved spec that line names, for a spec file in directory: below the first directory from
-// there upward that holds saved specs or a project file, and directory itself where none does, the file
-// `.canra/specs/<owner>/<name>/<name>.spec.md`, whose bytes have the SHA-256 that the metadata beside it states.
+// savedSpecText is the text of the saved spec that line names, of the project that a spec file in directory reads its saved
+// specs from (`__SpecCopy.root`).
 function savedSpecText(directory String, line VectorsLine) returns String throws SavedSpecFault
-	let name = line.name()
-	var folder = savedSpecRoot(try FilePath.from(directory) otherwise panic("spec: the directory {directory} is not a path"))
-	var steps = ast.StringList.create(0)
-	for step in savedSpecsPath.split(savedNameSeparator) 'below'
-		steps.push(step.clone())
-	end 'below'
-	steps.push(line.owner.clone())
-	steps.push(line.spec.clone())
-	var specFile = folder.clone()
-	for step in steps 'down'
-		specFile = specFile.join(step.clone())
-	end 'down'
-	specFile = specFile.join("{line.spec}{savedSpecSuffix}")
-	for step in steps 'entries'
-		folder = folder.join(step.clone())
-		try requireSavedEntry(folder, kind: FileKind.directory, name: name, specFile: specFile)
-	end 'entries'
-	let metadataFile = folder.join(savedMetadataName)
-	try requireSavedEntry(specFile, kind: FileKind.regular, name: name, specFile: specFile)
-	try requireSavedEntry(metadataFile, kind: FileKind.regular, name: name, specFile: specFile)
-	let bytes = try boundedBytes(specFile)
-	let metadata = String.from(try boundedBytes(metadataFile))
-	let stated = try statedHash(metadata, path: metadataFile.path, name: name)
-	if Hex.encode(sha256(bytes)) != stated then throw SavedSpecFault.refused("{specFile.path} does not have the SHA-256 that {savedMetadataName} beside it states: the file was edited or half replaced (a change of its line endings counts). Restore it, or save the published version again")
-	return String.from(bytes)
-end 'savedSpecText'
-
-function savedSpecRoot(start FilePath) returns FilePath
-	var at = start.clone()
-	while true 'up'
-		if holdsSavedSpecs(at) then return at
-		at = try at.parent() otherwise return start.clone()
-	end 'up'
-	return at
-end 'savedSpecRoot'
-
-function holdsSavedSpecs(at FilePath) returns bool
-	var saved = at.clone()
-	for step in savedSpecsPath.split(savedNameSeparator) 'below'
-		saved = saved.join(step.clone())
-	end 'below'
-	if Directory.isDirectory(saved) then return true
-	let entries = try Directory.list(at, endingIn: project.projectFileExtension) otherwise return false
-	for entry in entries 'entries'
-		if not Directory.isDirectory(entry) then return true
-	end 'entries'
-	return false
-end 'holdsSavedSpecs'
-
-// requireSavedEntry holds an entry of the way from `.canra` down to the saved files to being of the kind and no link, since
-// what a link leads to is not the project's own.
-function requireSavedEntry(path FilePath, kind FileKind, name String, specFile FilePath) throws SavedSpecFault
-	let mode = try File.linkMode(path) otherwise (refusal) 'unread'
-		if refusal == FileAccessError.notFound then throw SavedSpecFault.refused("no saved spec {name}: {path.path} is not there (the spec is looked for at {specFile.path}): save the published version there")
-		throw SavedSpecFault.refused("no saved spec {name}: {path.path} cannot be read ({refusal.name})")
-	end 'unread'
-	#if not bootstrap(true)
-		if mode.kind == FileKind.junction then throw linkedSavedEntry(path, link: "junction")
+	#if bootstrap(true)
+		throw SavedSpecFault.refused("this compiler was built by the bootstrap seed, whose library reads no saved spec: build it with `./tools/gate.sh build`")
+	#else
+		let root = __SpecCopy.root(try FilePath.from(directory) otherwise panic("spec: the directory {directory} is not a path"))
+		let copy = try __SpecCopy.held(root, spec: line.name()) otherwise (problem) 'unread'
+			throw SavedSpecFault.refused(problem.reason())
+		end 'unread'
+		return copy.text.clone()
 	#endif
-	if mode.kind == FileKind.symbolicLink then throw linkedSavedEntry(path, link: "symbolic link")
-	if mode.kind != kind then throw SavedSpecFault.refused("{path.path} is no {"directory" if kind == FileKind.directory else "regular file"}: save the published version of {name} there")
-end 'requireSavedEntry'
-
-function linkedSavedEntry(path FilePath, link String) returns SavedSpecFault
-	return SavedSpecFault.refused("{path.path} is a {link}: a saved spec is held in the project itself, so put the files there in its place")
-end 'linkedSavedEntry'
-
-function boundedBytes(path FilePath) returns ByteArray throws SavedSpecFault
-	let info = try File.info(path) otherwise (refusal) 'unsized'
-		throw SavedSpecFault.refused("{path.path} cannot be read ({refusal.name})")
-	end 'unsized'
-	if (info.size as Count) > mostSavedBytes then throw SavedSpecFault.refused("{path.path} has {info.size} bytes, and a file of a spec has at most {mostSavedBytes}")
-	return try File.readBinary(path) otherwise (refusal) 'unread'
-		throw SavedSpecFault.refused("{path.path} cannot be read ({refusal.name})")
-	end 'unread'
-end 'boundedBytes'
-
-// statedHash is the hash that the metadata at path states of the spec called name, where it is that spec's metadata.
-function statedHash(text String, path String, name String) returns String throws SavedSpecFault
-	let damaged = "the saved spec {name} is damaged: {path}:"
-	let doc = try Json.parse(text) otherwise (refusal) 'unparsed'
-		throw damagedMetadata(damaged, what: "is not one JSON value ({refusal.name})")
-	end 'unparsed'
-	if doc.rootKind() != JsonKind.jsonObject then throw damagedMetadata(damaged, what: "the file is not an object")
-	let known = [ownerMetadataKey, nameMetadataKey, versionMetadataKey, hashMetadataKey]
-	var held = ast.StringList.create(0)
-	for key in doc.get(doc.root).keys 'keys'
-		if not known.contains(key) then throw damagedMetadata(damaged, what: "the file has the unknown key '{key}'")
-		if held.contains(key) then throw damagedMetadata(damaged, what: "the file repeats the key '{key}'")
-		held.push(key.clone())
-	end 'keys'
-	let owner = try metadataText(doc, key: ownerMetadataKey, damaged: damaged)
-	let spec = try metadataText(doc, key: nameMetadataKey, damaged: damaged)
-	_ = try metadataText(doc, key: versionMetadataKey, damaged: damaged)
-	let named = "{owner}{savedNameSeparator}{spec}"
-	if named != name then throw SavedSpecFault.refused("{path} is the metadata of the spec {named:q}, not of {name}: save the published version of {name} there")
-	return try metadataText(doc, key: hashMetadataKey, damaged: damaged)
-end 'statedHash'
-
-function metadataText(doc JsonDoc, key String, damaged String) returns String throws SavedSpecFault
-	if not doc.hasChild(doc.root, key: key) then throw damagedMetadata(damaged, what: "the file lacks the key '{key}'")
-	return try doc.getString(doc.root, key: key) otherwise throw damagedMetadata(damaged, what: "'{key}' is not text")
-end 'metadataText'
-
-function damagedMetadata(damaged String, what String) returns SavedSpecFault
-	return SavedSpecFault.refused("{damaged} {what}. Save the published version again")
-end 'damagedMetadata'
+end 'savedSpecText'

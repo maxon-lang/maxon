@@ -1,7 +1,6 @@
 // The saved specs that the tests of a run check: the records that the library's `testing/specs` writes among a test's, what
 // the report says of them, and what a run adds about `--vector` and about the saved specs that no test opened. The runner is
-// built by a seed whose library lacks that module, so the tags, the variables and the layout of the saved specs are spelled
-// here too.
+// built by a seed whose library lacks that module, so the tags and the variables are spelled here too.
 
 let specOpenedTag = "spec-opened"
 
@@ -21,11 +20,6 @@ let testVectorVariable = "MAXON_TEST_VECTOR"
 let specPartVariable = "MAXON_SPEC_PART"
 
 let specPartSeparator = "/"
-
-// savedSpecsPath is where a project saves its specs, below its root.
-let savedSpecsPath = ".canra/specs"
-
-let savedSpecSuffix = ".spec.md"
 
 // SavedOrigin is where the text of an opened spec came from: a saved file, or a text of the program's own.
 enum SavedOrigin
@@ -494,38 +488,30 @@ function vectorProblem(files UnitResultFiles, id String) returns Option with Str
 	return Option.some("no spec that ran has vector {id}")
 end 'vectorProblem'
 
-// directoriesIn are the directories that the directory at path holds, none where there is no directory; unlisted takes one
-// that cannot be listed.
-function directoriesIn(path String, mutates unlisted ast.StringList) returns ast.StringList
-	var found = ast.StringList.create(0)
-	if not project.isDirectoryPath(path) then return found
-	let entries = try Directory.list(FilePath.init(path)) otherwise 'refused'
-		unlisted.push(path.clone())
-		return found
-	end 'refused'
-	for entry in entries 'entries'
-		if project.isDirectoryPath(entry.path) then found.push(entry.path.clone())
-	end 'entries'
-	found.sort()
-	return found
-end 'directoriesIn'
-
-// savedSpecNames are the specs saved in the directory root, each as `<owner>/<name>`, sorted.
-function savedSpecNames(root String, mutates unlisted ast.StringList) returns ast.StringList
+// savedSpecNames are the specs saved in the project that a run in directory reads its saved specs from (`__SpecCopy.root`),
+// each as `<owner>/<name>`, sorted, a half written one among them, which no test can open; problems takes why some could
+// not be read. A compiler that the seed built reads none.
+function savedSpecNames(directory FilePath, mutates problems ast.StringList) returns ast.StringList
 	var names = ast.StringList.create(0)
-	for owner in directoriesIn(pathAt(root, relative: savedSpecsPath), unlisted: unlisted) 'owners'
-		for directory in directoriesIn(owner, unlisted: unlisted) 'specs'
-			let name = ast.lastComponent(directory)
-			let file = FilePath.joinedSpelling(directory, name: "{name}{savedSpecSuffix}")
-			if File.exists(FilePath.init(file)) then names.push("{ast.lastComponent(owner)}/{name}")
-		end 'specs'
-	end 'owners'
-	names.sort()
+	#if not bootstrap(true)
+		let root = __SpecCopy.root(directory)
+		let listed = try __SpecCopy.savedNames(root) otherwise (problem) 'unlisted'
+			problems.push(problem.reason())
+			return names
+		end 'unlisted'
+		for name in listed 'listed'
+			_ = try __SpecCopy.saved(root, spec: name) otherwise (problem) 'unread'
+				problems.push(problem.reason())
+				continue 'listed'
+			end 'unread'
+			names.push(name.clone())
+		end 'listed'
+	#endif
 	return names
 end 'savedSpecNames'
 
 // RunNotes are what a run says of its specs as a whole: why none ran the vector it was to check, which fails it, and on a
-// run of the whole project the saved specs that no test opened, with the directories of them that could not be listed.
+// run of the whole project the saved specs that no test opened, with why some could not be read.
 type RunNotes
 	var vectorNotRun as Option with String
 	var unopened as ast.StringList
@@ -546,7 +532,7 @@ type RunNotes
 				opened.append(result.specs.openedSaved.clone())
 			end 'results'
 		end 'files'
-		for name in savedSpecNames(table.workingDirectory().path, unlisted: notes.unlisted) 'saved'
+		for name in savedSpecNames(table.workingDirectory(), problems: notes.unlisted) 'saved'
 			if not opened.contains(name) then notes.unopened.push(name.clone())
 		end 'saved'
 		return notes
@@ -557,8 +543,8 @@ type RunNotes
 		var block = ""
 		if vectorNotRun.isSome() then block = "{painted(" {vectorNotRun.clone().unwrap()}", code: sgrRed, color: color)}\n"
 		if unopened.count() > 0 then block = "{block} {counted(unopened.count(), one: "saved spec", many: "saved specs")} no test opened: {unopened.joined(separator: ", ")}\n"
-		for path in unlisted 'unlisted'
-			block = "{block} could not list {reportPathDisplay(path)}, so the saved specs in it are not named\n"
+		for problem in unlisted 'unlisted'
+			block = "{block} not every saved spec that no test opened is named: {problem}\n"
 		end 'unlisted'
 		return block
 	end 'text'

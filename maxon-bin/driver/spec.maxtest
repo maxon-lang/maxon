@@ -729,7 +729,7 @@ end 'SpecText holds the saved text byte for byte, in a one-file block and in a m
 
 test 'fix gives back a one-file block without the constant that the runner declares after it, a declaration that a fix added below it kept'
 	let block = "function main() returns ExitCode\n\treturn 0\nend 'main'"
-	let test = parsedCase("fixed", directives: "<!-- vectors: t/enc -->\n", source: "{block}\n", blocks: "```exitcode\n0\n```\n").test.clone()
+	let test = parsedCase("fixed", directives: "<!-- vectors: own/enc -->\n", source: "{block}\n", blocks: "```exitcode\n0\n```\n").test.clone()
 	let added = "\nfunction coreAnchor()\nend 'coreAnchor'"
 	let declaration = analysedSpecText(test)
 	for after in ["", "{added}\n"] 'afters'
@@ -745,12 +745,12 @@ end 'fix gives back a one-file block without the constant that the runner declar
 test 'a call the target lacks fails a case with a vectors line as it is staged, and skips any other'
 	var made = TestDirectory.make("spec", of: "refused-target")
 	let saved = "```test-vectors\n```\n"
-	let folder = FilePath.joinedSpelling(made.path, name: ".canra/specs/t/enc")
+	let folder = FilePath.joinedSpelling(made.path, name: ".canra/specs/own/enc")
 	try project.makeDirectories(folder) otherwise (unmade) 'unmade'
 		panic("spec: {unmade.reason()}")
 	end 'unmade'
 	writeTestFile(FilePath.joinedSpelling(folder, name: "enc.spec.md"), text: saved)
-	writeTestFile(FilePath.joinedSpelling(folder, name: "metadata.json"), text: "\{\"owner\": \"t\", \"name\": \"enc\", \"version\": \"1\", \"content_hash\": \"{Hex.encode(sha256(saved.toByteArray()))}\"\}\n")
+	writeTestFile(FilePath.joinedSpelling(folder, name: "metadata.json"), text: "\{\"owner\": \"own\", \"name\": \"enc\", \"version\": \"1\", \"content_hash\": \"{Hex.encode(sha256(saved.toByteArray()))}\"\}\n")
 	let target = targetOrPanic("wasm32-wasi")
 	var options = CorpusOptions.new(made.process.options(project.findHome()))
 	options.target = target.clone()
@@ -758,7 +758,7 @@ test 'a call the target lacks fails a case with a vectors line as it is staged, 
 	let scratches = made.process.registry.handle
 	let runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(scratches), traced: SharedRuntime.none(scratches), sanitized: SharedRuntime.none(scratches), sanitizedTraced: SharedRuntime.none(scratches))
 	let reading = "function main() returns ExitCode\n\t_ = try File.readText(try FilePath.from(\"a\") otherwise return 1) otherwise return 0\n\treturn 0\nend 'main'\n"
-	for directives in ["<!-- vectors: t/enc -->\n", ""] 'cases'
+	for directives in ["<!-- vectors: own/enc -->\n", ""] 'cases'
 		let parsed = parsedCase("reads", directives: directives, source: reading, blocks: "```exitcode\n0\n```\n")
 		let exe = stagedExecutable(made.path, name: "reads", target: target)
 		let staged = stageSpecTest(runtimes, job: jobOf("s.md: s.reads", test: parsed.test), file: SpecFile.make(parsed.text.clone(), stem: "s", directory: made.path.clone()), index: 0, exe: exe, options: options)
@@ -772,9 +772,9 @@ test 'a call the target lacks fails a case with a vectors line as it is staged, 
 	made.ended()
 end 'a call the target lacks fails a case with a vectors line as it is staged, and skips any other'
 
-// savedOutcome is the text of the saved spec `t/enc` as a spec file in directory finds it, or why it is refused.
+// savedOutcome is the text of the saved spec `own/enc` as a spec file in directory finds it, or why it is refused.
 function savedOutcome(directory String) returns String
-	let line = match consumes vectorsLineOf("t/enc") 'read'
+	let line = match consumes vectorsLineOf("own/enc") 'read'
 		ok(found) gives found
 		refused(reason) panic("spec: {reason}")
 	end 'read'
@@ -785,29 +785,34 @@ function savedOutcome(directory String) returns String
 	end 'refused'
 end 'savedOutcome'
 
-test 'a saved spec is read from the first directory upward that holds saved specs or a project file, and refused where its metadata is not its own'
+test 'a saved spec is read from the first directory upward that holds saved specs or a project file, and refused with what mends it'
 	var made = TestDirectory.make("spec", of: "saved-spec")
 	let held = FilePath.joinedSpelling(made.path, name: "project")
 	let below = FilePath.joinedSpelling(held, name: "specs/deeper")
-	let folder = FilePath.joinedSpelling(held, name: ".canra/specs/t/enc")
+	let folder = FilePath.joinedSpelling(held, name: ".canra/specs/own/enc")
 	for directory in [below.clone(), folder.clone()] 'made'
 		try project.makeDirectories(directory) otherwise (unmade) 'unmade'
 			panic("spec: {unmade.reason()}")
 		end 'unmade'
 	end 'made'
 	let text = "a saved text\n"
-	let hash = Hex.encode(sha256(text.toByteArray()))
-	writeTestFile(FilePath.joinedSpelling(folder, name: "enc.spec.md"), text: text)
+	let specFile = FilePath.joinedSpelling(folder, name: "enc.spec.md")
+	writeTestFile(specFile, text: text)
+	let absent = "no saved spec own/enc: {folder} holds no metadata.json: run `maxon spec add own/enc`"
+	table.assertEqStr(savedOutcome(below), expected: absent, label: "a spec file with no metadata")
 	let metadata = FilePath.joinedSpelling(folder, name: "metadata.json")
-	writeTestFile(metadata, text: "\{\"owner\": \"t\", \"name\": \"enc\", \"version\": \"1\", \"content_hash\": \"{hash}\"\}")
+	writeTestFile(metadata, text: "\{\"owner\": \"own\", \"name\": \"enc\", \"version\": \"1\", \"content_hash\": \"{Hex.encode(sha256(text.toByteArray()))}\"\}")
 	table.assertEqStr(savedOutcome(below), expected: text, label: "the spec of the project above")
-	for (written, needle) in [("not json", "is not one JSON value"), ("[]", "is not an object"), ("\{\"owner\": \"t\"\}", "lacks the key 'name'"), ("\{\"owner\": \"t\", \"extra\": \"x\"\}", "unknown key 'extra'"), ("\{\"owner\": \"t\", \"owner\": \"t\"\}", "repeats the key 'owner'"), ("\{\"owner\": \"t\", \"name\": \"enc\", \"version\": 1, \"content_hash\": \"{hash}\"\}", "'version' is not text"), ("\{\"owner\": \"t\", \"name\": \"other\", \"version\": \"1\", \"content_hash\": \"{hash}\"\}", "is the metadata of the spec \"t/other\"")] 'damaged'
-		writeTestFile(metadata, text: written)
-		let outcome = savedOutcome(below)
-		if not outcome.contains(needle) or not outcome.contains(metadata) then panic("spec: metadata of `{written}` is refused with: {outcome}")
-	end 'damaged'
+	writeTestFile(specFile, text: "another text\n")
+	let edited = "{specFile} does not have the SHA-256 that metadata.json beside it states: the file was edited or half replaced (a change of its line endings counts). Restore it with `maxon spec add own/enc@1`"
+	table.assertEqStr(savedOutcome(below), expected: edited, label: "a changed file")
+	writeTestFile(metadata, text: "\{\}")
+	let foreign = "{folder} holds the metadata that Canra's own tool writes, not a spec saved by `maxon spec`: remove the folder, then run `maxon spec add own/enc`"
+	table.assertEqStr(savedOutcome(below), expected: foreign, label: "metadata of Canra's own tool")
+	writeTestFile(metadata, text: "not json")
+	let damaged = savedOutcome(below)
+	if not damaged.startsWith("the saved spec own/enc is damaged: {metadata}: ") then panic("spec: damaged metadata is refused with: {damaged}")
 	writeTestFile(FilePath.joinedSpelling(below, name: "held.maxproj"), text: "")
-	let nearer = savedOutcome(below)
-	if not nearer.startsWith("no saved spec t/enc: ") or not nearer.contains(below) then panic("spec: a project file does not mark the root: {nearer}")
+	table.assertEqStr(savedOutcome(below), expected: absent.replace(folder, with: FilePath.joinedSpelling(below, name: ".canra/specs/own/enc")), label: "a project file marks a nearer root")
 	made.ended()
-end 'a saved spec is read from the first directory upward that holds saved specs or a project file, and refused where its metadata is not its own'
+end 'a saved spec is read from the first directory upward that holds saved specs or a project file, and refused with what mends it'

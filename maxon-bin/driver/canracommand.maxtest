@@ -1,0 +1,166 @@
+// The text and the `--json` of `maxon spec`, over reports made here: nothing is asked of a registry and no file is read.
+
+let shownFolder = "/p/.canra/specs"
+
+// A right-to-left override and an escape, which a terminal would obey.
+let hostileId = "a\u202eb\x1b[0m"
+
+let shownHostileId = "a\\u202Eb\\u001B[0m"
+
+function savedRow(spec String, consumes status specregistry.SpecStatus, version String = "1") returns specregistry.SpecRow
+	return specregistry.SpecRow.make(spec.clone(), version: Option.some(version.clone()), status: status)
+end 'savedRow'
+
+function unversionedRow(spec String, consumes status specregistry.SpecStatus) returns specregistry.SpecRow
+	return specregistry.SpecRow.make(spec.clone(), version: Option.none, status: status)
+end 'unversionedRow'
+
+function reportOfRows(consumes rows specregistry.SpecRowList) returns specregistry.SpecRows
+	return specregistry.SpecRows.make("/p", savedFolder: shownFolder, specs: rows, stopped: Option.none)
+end 'reportOfRows'
+
+// One row of each status, an unreadable one with and without a version that replaces it.
+function everyStatus() returns specregistry.SpecRows
+	var rows = specregistry.SpecRowList.create(0)
+	rows.push(savedRow("own/a", status: specregistry.SpecStatus.current))
+	rows.push(savedRow("own/b", status: specregistry.SpecStatus.outdated("4", behind: ["4"]), version: "3"))
+	rows.push(savedRow("own/c", status: specregistry.SpecStatus.outdated("4", behind: ["4", "3"]), version: "2"))
+	rows.push(savedRow("own/d", status: specregistry.SpecStatus.replaced("4", added: ["p", "q"], removed: StringArray.create(0), changed: ["r"]), version: "3"))
+	rows.push(savedRow("own/e", status: specregistry.SpecStatus.quarantined))
+	rows.push(savedRow("own/f", status: specregistry.SpecStatus.moved("new/f")))
+	rows.push(savedRow("own/g", status: specregistry.SpecStatus.unknownSpec))
+	rows.push(savedRow("own/h", status: specregistry.SpecStatus.unknownVersion("7"), version: "7"))
+	rows.push(savedRow("own/i", status: specregistry.SpecStatus.edited))
+	rows.push(unversionedRow("own/j", status: specregistry.SpecStatus.foreign("{shownFolder}/own/j")))
+	rows.push(unversionedRow("own/k", status: specregistry.SpecStatus.unreadable("its metadata is damaged", replacement: Option.none)))
+	rows.push(savedRow("own/l", status: specregistry.SpecStatus.unreadable("line 1 is no vector", replacement: Option.some("2"))))
+	rows.push(savedRow("own/m", status: specregistry.SpecStatus.hashDiffers("aaaa", contentHash: "bbbb")))
+	rows.push(savedRow("own/n", status: specregistry.SpecStatus.unpublishable("2", reason: "line 1 is no vector", page: "https://canra.dev/specs/own/n")))
+	rows.push(unversionedRow("own/o", status: specregistry.SpecStatus.unfinished))
+	return reportOfRows(rows)
+end 'everyStatus'
+
+function textOfRows(rows specregistry.SpecRows, updating bool) returns String
+	return try rowsText(rows, updating: updating) otherwise panic("canracommand test: the rows are not written")
+end 'textOfRows'
+
+test 'each status of a saved spec is one line of text, a replaced one with the ids below it'
+	let expected = ["own/a@1 current", "own/b@3 outdated: 4 is the latest, 1 version behind: maxon spec update own/b", "own/c@2 outdated: 4 is the latest, 2 versions behind: maxon spec update own/c", "own/d@3 -> 4: 2 added, 0 removed, 1 changed", "  added: p, q", "  changed: r", "own/e@1 quarantined by canra.dev", "own/f@1 moved to new/f: maxon spec add new/f", "own/g@1 unknown to canra.dev", "own/h@7 unknown version: canra.dev has no version 7 of own/h", "own/i@1 edited: maxon spec add own/i@1 restores it", "own/j not saved by maxon spec: remove {shownFolder}/own/j, then run maxon spec add own/j", "own/k unreadable: its metadata is damaged", "own/l@1 unreadable: line 1 is no vector: replace it with maxon spec add own/l@2", "own/m@1 changed: canra.dev states aaaa for version 1, the saved copy has bbbb", "own/n@1 unpublishable: canra.dev publishes version 2, but it cannot be saved: line 1 is no vector; report it at https://canra.dev/specs/own/n", "own/o unfinished: maxon spec add own/o saves it whole"]
+	Expect.equal(textOfRows(everyStatus(), updating: false), expected: "{expected.joined(separator: "\n")}\n")
+	Expect.equal(everyStatus().exitCode(), expected: 1)
+end 'each status of a saved spec is one line of text, a replaced one with the ids below it'
+
+test 'update marks each spec that it left with something to act on as kept'
+	var rows = specregistry.SpecRowList.create(0)
+	rows.push(savedRow("own/a", status: specregistry.SpecStatus.current))
+	rows.push(savedRow("own/d", status: specregistry.SpecStatus.replaced("2", added: StringArray.create(0), removed: ["p"], changed: StringArray.create(0))))
+	Expect.equal(reportOfRows(rows.clone()).exitCode(), expected: 0)
+	rows.push(savedRow("own/e", status: specregistry.SpecStatus.quarantined))
+	rows.push(unversionedRow("own/o", status: specregistry.SpecStatus.unfinished))
+	let text = textOfRows(reportOfRows(rows), updating: true)
+	Expect.equal(text, expected: "own/a@1 current\nown/d@1 -> 2: 0 added, 1 removed, 0 changed\n  removed: p\nown/e@1 kept: quarantined by canra.dev\nown/o kept: unfinished: maxon spec add own/o saves it whole\n")
+end 'update marks each spec that it left with something to act on as kept'
+
+test 'a project with no saved spec is said to have none'
+	let none = reportOfRows(specregistry.SpecRowList.create(0))
+	Expect.equal(textOfRows(none, updating: false), expected: "no saved specs in {shownFolder}\n")
+	Expect.equal(rowsJson(none), expected: "\{\"root\":\"/p\",\"specs\":[]\}")
+	Expect.equal(none.exitCode(), expected: 0)
+end 'a project with no saved spec is said to have none'
+
+test 'each status of a saved spec is an object with the keys that tell of it'
+	let expected = ["\{\"spec\":\"own/a\",\"version\":\"1\",\"status\":\"current\"\}", "\{\"spec\":\"own/b\",\"version\":\"3\",\"status\":\"outdated\",\"latest\":\"4\",\"behind\":[\"4\"],\"fix\":\"maxon spec update own/b\"\}", "\{\"spec\":\"own/c\",\"version\":\"2\",\"status\":\"outdated\",\"latest\":\"4\",\"behind\":[\"4\",\"3\"],\"fix\":\"maxon spec update own/c\"\}", "\{\"spec\":\"own/d\",\"version\":\"3\",\"status\":\"replaced\",\"latest\":\"4\",\"added\":[\"p\",\"q\"],\"removed\":[],\"changed\":[\"r\"]\}", "\{\"spec\":\"own/e\",\"version\":\"1\",\"status\":\"quarantined\"\}", "\{\"spec\":\"own/f\",\"version\":\"1\",\"status\":\"moved\",\"movedTo\":\"new/f\",\"fix\":\"maxon spec add new/f\"\}", "\{\"spec\":\"own/g\",\"version\":\"1\",\"status\":\"unknownSpec\"\}", "\{\"spec\":\"own/h\",\"version\":\"7\",\"status\":\"unknownVersion\"\}", "\{\"spec\":\"own/i\",\"version\":\"1\",\"status\":\"edited\",\"fix\":\"maxon spec add own/i@1\"\}", "\{\"spec\":\"own/j\",\"status\":\"foreign\",\"fix\":\"maxon spec add own/j\"\}", "\{\"spec\":\"own/k\",\"status\":\"unreadable\",\"reason\":\"its metadata is damaged\"\}", "\{\"spec\":\"own/l\",\"version\":\"1\",\"status\":\"unreadable\",\"latest\":\"2\",\"reason\":\"line 1 is no vector\",\"fix\":\"maxon spec add own/l@2\"\}", "\{\"spec\":\"own/m\",\"version\":\"1\",\"status\":\"hashDiffers\",\"registryHash\":\"aaaa\",\"contentHash\":\"bbbb\"\}", "\{\"spec\":\"own/n\",\"version\":\"1\",\"status\":\"unpublishable\",\"latest\":\"2\",\"reason\":\"line 1 is no vector\"\}", "\{\"spec\":\"own/o\",\"status\":\"unfinished\",\"fix\":\"maxon spec add own/o\"\}"]
+	Expect.equal(rowsJson(everyStatus()), expected: "\{\"root\":\"/p\",\"specs\":[{expected.joined(separator: ",")}]\}")
+	var rows = specregistry.SpecRowList.create(0)
+	rows.push(savedRow("own/h", status: specregistry.SpecStatus.unknownVersion("2")))
+	Expect.equal(rowsJson(reportOfRows(rows)), expected: "\{\"root\":\"/p\",\"specs\":[\{\"spec\":\"own/h\",\"version\":\"1\",\"status\":\"unknownVersion\",\"latest\":\"2\"\}]\}")
+end 'each status of a saved spec is an object with the keys that tell of it'
+
+test 'an id of a spec is escaped in text and written as it is in JSON'
+	var rows = specregistry.SpecRowList.create(0)
+	rows.push(savedRow("own/a", status: specregistry.SpecStatus.replaced("2", added: [hostileId.clone()], removed: [hostileId.clone()], changed: [hostileId.clone()])))
+	let report = reportOfRows(rows)
+	Expect.equal(textOfRows(report, updating: true), expected: "own/a@1 -> 2: 1 added, 1 removed, 1 changed\n  added: {shownHostileId}\n  removed: {shownHostileId}\n  changed: {shownHostileId}\n")
+	let written = "[\"a\u202eb\\u001b[0m\"]"
+	Expect.equal(rowsJson(report), expected: "\{\"root\":\"/p\",\"specs\":[\{\"spec\":\"own/a\",\"version\":\"1\",\"status\":\"replaced\",\"latest\":\"2\",\"added\":{written},\"removed\":{written},\"changed\":{written}\}]\}")
+end 'an id of a spec is escaped in text and written as it is in JSON'
+
+// An update of one spec whose vectors named `added` are new.
+function updateAdding(added StringArray) returns specregistry.SpecRows
+	var rows = specregistry.SpecRowList.create(0)
+	rows.push(savedRow("own/a", status: specregistry.SpecStatus.replaced("2", added: added.clone(), removed: StringArray.create(0), changed: StringArray.create(0))))
+	return reportOfRows(rows)
+end 'updateAdding'
+
+// The line that the text of `update` lists the new ids in.
+function addedLine(added StringArray) returns String
+	let text = textOfRows(updateAdding(added), updating: true)
+	let lines = text.split("\n")
+	let line = try lines.get(1) otherwise panic("canracommand test: a line of ids below the row")
+	return line.clone()
+end 'addedLine'
+
+test 'the text of update names the first 5 ids of a list and how many more there are'
+	Expect.equal(addedLine(["a", "b", "c", "d", "e"]), expected: "  added: a, b, c, d, e")
+	Expect.equal(addedLine(["a", "b", "c", "d", "e", "f"]), expected: "  added: a, b, c, d, e and 1 more")
+	var many = ["a", "b", hostileId.clone(), "d", "e"]
+	for i in 1 to 350 'eachMore'
+		many.push("v{i}")
+	end 'eachMore'
+	Expect.equal(addedLine(many), expected: "  added: a, b, {shownHostileId}, d, e and 350 more")
+	let json = rowsJson(updateAdding(many))
+	Expect.isTrue(json.contains("\"e\",\"v1\",") and json.contains("\"v350\"]"), message: "the JSON of an update names every id")
+end 'the text of update names the first 5 ids of a list and how many more there are'
+
+test 'a pause that canra.dev asks for is said on one line'
+	Expect.equal(pauseText("add", seconds: 1), expected: "maxon spec add: canra.dev asks for a pause: going on in 1 second\n")
+	Expect.equal(pauseText("outdated", seconds: 60), expected: "maxon spec outdated: canra.dev asks for a pause: going on in 60 seconds\n")
+end 'a pause that canra.dev asks for is said on one line'
+
+function addedReport(consumes outcome specregistry.AddOutcome) returns specregistry.AddReport
+	var headings = specregistry.AddHeadings.create(0)
+	headings.push(specregistry.AddHeading.make(3, level: 2, text: "Vectors"))
+	return specregistry.AddReport.make(outcome, spec: "own/x", version: "2", path: "{shownFolder}/own/x/x.spec.md", contentHash: "cccc", vectors: 1, functions: ["decode", hostileId.clone()], headings: headings, page: "https://canra.dev/specs/own/x")
+end 'addedReport'
+
+function textOfAdd(consumes outcome specregistry.AddOutcome) returns String
+	return try addText(addedReport(outcome)) otherwise panic("canracommand test: the report is not written")
+end 'textOfAdd'
+
+test 'add says what it saved, where, and that a spec is no order'
+	let told = "1 vector; functions: decode, {shownHostileId}\nsha256 cccc\npage https://canra.dev/specs/own/x\n{specregistry.specNotice}\n"
+	let file = "{shownFolder}/own/x/x.spec.md"
+	Expect.equal(textOfAdd(specregistry.AddOutcome.saved), expected: "saved own/x@2 in {file}\n{told}")
+	Expect.equal(textOfAdd(specregistry.AddOutcome.replaced("1")), expected: "replaced own/x@1 with @2 in {file}\n{told}")
+	Expect.equal(textOfAdd(specregistry.AddOutcome.unchanged), expected: "own/x@2 is saved already in {file}\n")
+	let keys = "\"spec\":\"own/x\",\"version\":\"2\""
+	let rest = "\"path\":\"{file}\",\"contentHash\":\"cccc\",\"vectors\":1,\"functions\":[\"decode\",\"a\u202eb\\u001b[0m\"],\"headings\":[\{\"line\":3,\"level\":2,\"text\":\"Vectors\"\}],\"page\":\"https://canra.dev/specs/own/x\",\"notice\":\"{specregistry.specNotice}\""
+	Expect.equal(addJson(addedReport(specregistry.AddOutcome.saved)), expected: "\{\"outcome\":\"saved\",{keys},{rest}\}")
+	Expect.equal(addJson(addedReport(specregistry.AddOutcome.unchanged)), expected: "\{\"outcome\":\"unchanged\",{keys},{rest}\}")
+	Expect.equal(addJson(addedReport(specregistry.AddOutcome.replaced("1"))), expected: "\{\"outcome\":\"replaced\",{keys},\"replacedVersion\":\"1\",{rest}\}")
+end 'add says what it saved, where, and that a spec is no order'
+
+function textOfSearch(found specregistry.SearchPage) returns String
+	return try searchText(found) otherwise panic("canracommand test: the page is not written")
+end 'textOfSearch'
+
+function emptyPage(words String, page specregistry.RegistryCount, pages specregistry.RegistryCount, total specregistry.RegistryCount) returns specregistry.SearchPage
+	return specregistry.SearchPage.make(words.clone(), page: page, pages: pages, total: total, specs: specregistry.SearchHits.create(0))
+end 'emptyPage'
+
+test 'a page of a search lists its specs and says where it stands among them'
+	var hits = specregistry.SearchHits.create(0)
+	hits.push(specregistry.SearchHit.make("canra", name: "base64", version: "1", quarantined: false))
+	hits.push(specregistry.SearchHit.make("canra", name: "pem", version: "2", quarantined: true))
+	let found = specregistry.SearchPage.make("base 64", page: 1, pages: 1, total: 2, specs: hits)
+	Expect.equal(textOfSearch(found), expected: "canra/base64@1\ncanra/pem@2  quarantined\npage 1 of 1, 2 specs\n")
+	Expect.equal(searchJson(found), expected: "\{\"query\":\"base 64\",\"page\":1,\"pages\":1,\"total\":2,\"specs\":[\{\"owner\":\"canra\",\"name\":\"base64\",\"version\":\"1\",\"quarantined\":false\},\{\"owner\":\"canra\",\"name\":\"pem\",\"version\":\"2\",\"quarantined\":true\}]\}")
+end 'a page of a search lists its specs and says where it stands among them'
+
+test 'a search with no spec to list says whether nothing matches or the pages end before the one asked'
+	Expect.equal(textOfSearch(emptyPage("base 64", page: 1, pages: 0, total: 0)), expected: "no spec matches \"base 64\"\n")
+	Expect.equal(textOfSearch(emptyPage(hostileId, page: 2, pages: 0, total: 0)), expected: "no spec matches \"{shownHostileId}\"\n")
+	Expect.equal(textOfSearch(emptyPage("json", page: 2, pages: 1, total: 3)), expected: "page 2 is past the end: there is only 1 page\n")
+	Expect.equal(textOfSearch(emptyPage("json", page: 9, pages: 2, total: 30)), expected: "page 9 is past the end: there are only 2 pages\n")
+	Expect.equal(searchJson(emptyPage("json", page: 2, pages: 1, total: 3)), expected: "\{\"query\":\"json\",\"page\":2,\"pages\":1,\"total\":3,\"specs\":[]\}")
+end 'a search with no spec to list says whether nothing matches or the pages end before the one asked'

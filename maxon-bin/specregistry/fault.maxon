@@ -1,0 +1,94 @@
+// Why `maxon spec` has no answer, or one to act on: the line it prints and the code it exits with. Text of the registry's
+// that a member holds has passed its rule or been escaped, so a message is safe on a terminal.
+
+let doneExitCode = 0 as ExitCode
+
+// An answer to act on: a refusal that running the command again does not change.
+let actionExitCode = 1 as ExitCode
+
+let noAnswerExitCode = 2 as ExitCode
+
+export union SpecFault implements Error
+	unreachable(reason String)
+	// `problem` finishes a sentence that begins with `canra.dev`.
+	malformed(problem String)
+	tooLarge(mostBytes HttpByteCap)
+	rateLimited(seconds Option with String)
+	unexpectedStatus(status HttpStatusNumber)
+	unknownSpec(spec String)
+	quarantined(spec String)
+	moved(spec String, newSpec String)
+	unknownVersion(spec String, version String)
+	otherVersionSaved(spec String, saved String, latest String)
+	hashDiffers(spec String, version String)
+	// The words of these four are the library's: a spec of which nothing is saved, one whose file is not the one saved,
+	// a folder of Canra's own tool, and saved files that cannot be taken.
+	notSaved(reason String)
+	edited(reason String)
+	foreign(reason String)
+	damaged(reason String)
+	// The saved text is what its metadata states, and the reader refuses it.
+	unreadableCopy(spec String, version String, reason String, latest String)
+	unpublishable(spec String, version String, reason String, page String)
+	localFailure(reason String)
+	refusedCommandLine(problem String)
+	unbuilt
+
+	export function message() returns String
+		return match self 'fault'
+			unreachable(reason) gives "canra.dev cannot be reached: {reason}"
+			malformed(problem) gives "canra.dev {problem}"
+			tooLarge(mostBytes) gives "canra.dev answered with more than the {mostBytes} bytes that are read"
+			rateLimited(seconds) gives rateLimitText(seconds)
+			unexpectedStatus(status) gives "canra.dev answered {status}"
+			unknownSpec(spec) gives "canra.dev has no spec {spec}: `{specLine(commandline.specSearchVerb, operand: "<words>")}` finds one"
+			quarantined(spec) gives "canra.dev has quarantined {spec}, so nothing of it is saved"
+			moved(spec, newSpec) gives "{spec} moved to {newSpec}: run `{specLine(commandline.specAddVerb, operand: newSpec)}`"
+			unknownVersion(spec, version) gives "canra.dev has no version {version} of {spec}"
+			otherVersionSaved(spec, saved, latest) gives "{spec}@{saved} is saved already: run `{specLine(commandline.specUpdateVerb, operand: spec)}` or `{specLine(commandline.specAddVerb, operand: versioned(spec, version: latest))}`"
+			hashDiffers(spec, version) gives "canra.dev now states another hash for `{spec}@{version}` than the saved copy has: run `{specLine(commandline.specOutdatedVerb)}`"
+			notSaved(reason) gives reason.clone()
+			edited(reason) gives reason.clone()
+			foreign(reason) gives reason.clone()
+			damaged(reason) gives reason.clone()
+			unreadableCopy(spec, version, reason, latest) gives "the saved `{versioned(spec, version: version)}` no longer reads ({reason}): replace it with `{specLine(commandline.specAddVerb, operand: versioned(spec, version: latest))}`"
+			unpublishable(spec, version, reason, page) gives "canra.dev publishes `{spec}@{version}`, but it cannot be saved: {reason}. Nothing was written; report it at {page}"
+			localFailure(reason) gives reason.clone()
+			refusedCommandLine(problem) gives problem.clone()
+			unbuilt gives "this compiler was built by the bootstrap seed, whose library lacks `{commandline.programName} {commandline.specCommandName}`: build it with `./tools/gate.sh build`"
+		end 'fault'
+	end 'message'
+
+	export function exitCode() returns ExitCode
+		return match self 'fault'
+			unknownSpec or
+			quarantined or
+			moved or
+			unknownVersion or
+			otherVersionSaved or
+			hashDiffers or
+			notSaved or
+			edited or
+			foreign or
+			damaged or
+			unreadableCopy or
+			unpublishable gives actionExitCode
+			unreachable or
+			malformed or
+			tooLarge or
+			rateLimited or
+			unexpectedStatus or
+			localFailure or
+			refusedCommandLine or
+			unbuilt gives noAnswerExitCode
+		end 'fault'
+	end 'exitCode'
+end 'SpecFault'
+
+function rateLimitText(seconds Option with String) returns String
+	let limited = "canra.dev is limiting the rate of requests: try again"
+	return match seconds 'wait'
+		some(count) gives "{limited} in {count} {"second" if count == "1" else "seconds"}"
+		none gives "{limited} later"
+	end 'wait'
+end 'rateLimitText'

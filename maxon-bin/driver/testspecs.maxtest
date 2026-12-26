@@ -102,17 +102,26 @@ test 'a test that ran out of time while it ran a vector is reported with the vec
 	if not report.contains(expected) then panic("testrun: the report of a test that ran out of time is\n{report}")
 end 'a test that ran out of time while it ran a vector is reported with the vector'
 
-test 'the saved specs of a run are those saved in the directory it is of, and a directory below that one names none'
+test 'the saved specs of a run are those of the project it is in, a half written one among them, and a folder of no spec is said'
 	var tree = TestDirectory.make("saved specs", of: "root")
-	let at = FilePath.joinedSpelling(tree.path, name: "{savedSpecsPath}/canra/alphabet")
-	makeTestDirectory(at)
-	writeTestFile(FilePath.joinedSpelling(at, name: "alphabet{savedSpecSuffix}"), text: "A spec.\n")
-	var unlisted = ast.StringList.create(0)
-	table.assertEqStr(savedSpecNames(tree.path, unlisted: unlisted).joined(separator: " "), expected: "canra/alphabet", label: "saved in the directory")
-	table.assertEqStr(savedSpecNames(tree.madeBelow("inner"), unlisted: unlisted).joined(separator: " "), expected: "", label: "a directory below it")
-	if unlisted.count() != 0 then panic("testrun: a directory could not be listed: {unlisted.joined(separator: " ")}")
+	let root = try FilePath.from(tree.path) otherwise panic("testrun: {tree.path} is not a path")
+	let text = "```test-vectors\n\{\"id\": \"a\", \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": \{\"result\": null\}, \"tags\": []\}\n```\n"
+	let copy = try __SpecCopy.of(text, spec: "canra/alphabet", version: "1") otherwise panic("testrun: the text of a spec is refused")
+	_ = try copy.save(root) otherwise panic("testrun: the spec is not saved")
+	let half = FilePath.joinedSpelling(tree.path, name: ".canra/specs/canra/half")
+	makeTestDirectory(half)
+	writeTestFile(FilePath.joinedSpelling(half, name: "half.spec.md"), text: text)
+	let below = try FilePath.from(tree.madeBelow("inner")) otherwise panic("testrun: the directory below {tree.path} is not a path")
+	var problems = ast.StringList.create(0)
+	table.assertEqStr(savedSpecNames(root, problems: problems).joined(separator: " "), expected: "canra/alphabet canra/half", label: "saved in the directory")
+	table.assertEqStr(savedSpecNames(below, problems: problems).joined(separator: " "), expected: "canra/alphabet canra/half", label: "a directory below it")
+	if problems.count() != 0 then panic("testrun: a saved spec was not read: {problems.joined(separator: " ")}")
+	makeTestDirectory(FilePath.joinedSpelling(tree.path, name: ".canra/specs/t/enc"))
+	table.assertEqStr(savedSpecNames(root, problems: problems).joined(separator: " "), expected: "", label: "beside a folder of no spec")
+	let said = problems.joined(separator: " ")
+	if not said.contains("is the folder of no spec") then panic("testrun: the folder of no spec is said as: {said}")
 	tree.ended()
-end 'the saved specs of a run are those saved in the directory it is of, and a directory below that one names none'
+end 'the saved specs of a run are those of the project it is in, a half written one among them, and a folder of no spec is said'
 
 test 'a test that passed is failed by a check that failed, and shows what it wrote beside the line that says so'
 	var records = specRecord(specOpenedTag, fields: ["canra/x", "saved"])

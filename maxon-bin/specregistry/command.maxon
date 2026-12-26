@@ -1,0 +1,134 @@
+// The words of a `maxon spec` command line: what they ask for, the refusal of a line that asks for nothing, and the command
+// lines that messages and reports name.
+
+export typealias SearchPageNumber = int(1 to 100000)
+
+let firstSearchPage = 1 as SearchPageNumber
+
+let specVersionSeparator = "@"
+
+// Any version that passes its rule, for a line or a word that names none.
+let anyVersion = "0"
+
+// What `add` is asked to save: a spec, and the version where the line names one.
+export type AddRequest
+	export var spec as String
+	export var version as Option with String
+
+	export static function make(consumes spec String, consumes version Option with String) returns Self
+		return Self{spec: spec, version: version}
+	end 'make'
+end 'AddRequest'
+
+export union SpecAction
+	search(words StringArray, page SearchPageNumber)
+	add(request AddRequest)
+	outdated
+	// The one spec, or else every saved one.
+	update(only Option with String)
+end 'SpecAction'
+
+export type SpecCommand
+	export var action as SpecAction
+	export var json as bool
+
+	static function make(consumes action SpecAction, json bool) returns Self
+		return Self{action: action, json: json}
+	end 'make'
+
+	// `words` are those after `spec`, the verb first, and `page` is the value that `--page=` was given.
+	export static function parse(words StringArray, page Option with String, json bool) returns Self throws SpecFault
+		let verb = try words.get(0) otherwise panic("SpecCommand.parse: the roster requires a verb")
+		var operands = StringArray.create(0)
+		for at in 1 upto words.count() 'eachOperand'
+			operands.push(words.get(at).clone())
+		end 'eachOperand'
+		if page.isSome() and verb != commandline.specSearchVerb then throw refusedWords("`{commandline.pageFlagPrefix}` goes with `{commandline.specSearchVerb}` alone")
+		return Self.make(try actionOf(verb, operands: operands, page: page), json: json)
+	end 'parse'
+end 'SpecCommand'
+
+function actionOf(verb String, operands StringArray, page Option with String) returns SpecAction throws SpecFault
+	if verb == commandline.specSearchVerb 'search'
+		if operands.isEmpty() then throw refusedWords("`{verb}` takes at least one word")
+		return SpecAction.search(operands.clone(), page: try searchPageOf(page))
+	end 'search'
+	if verb == commandline.specAddVerb 'add'
+		if operands.count() != 1 then throw refusedWords("`{verb}` takes one `<owner>/<name>[@<version>]`")
+		return SpecAction.add(try addRequestOf(operands.get(0)))
+	end 'add'
+	if verb == commandline.specOutdatedVerb 'outdated'
+		if not operands.isEmpty() then throw refusedWords("`{verb}` takes no word")
+		return SpecAction.outdated
+	end 'outdated'
+	if verb == commandline.specUpdateVerb 'update'
+		if operands.count() > 1 then throw refusedWords("`{verb}` takes at most one `<owner>/<name>`")
+		let word = try operands.get(0) otherwise return SpecAction.update(Option.none)
+		let request = try addRequestOf(word)
+		match request.version 'named'
+			some(version) then throw refusedWords("`{verb}` takes no version: run `{specLine(commandline.specAddVerb, operand: versioned(request.spec, version: version))}`")
+			none then return SpecAction.update(Option.some(request.spec.clone()))
+		end 'named'
+	end 'update'
+	panic("actionOf: the roster holds the verb to its own")
+end 'actionOf'
+
+function searchPageOf(page Option with String) returns SearchPageNumber throws SpecFault
+	match page 'given'
+		some(text) then return try pageNumberOf(text)
+		none then return firstSearchPage
+	end 'given'
+end 'searchPageOf'
+
+function pageNumberOf(text String) returns SearchPageNumber throws SpecFault
+	let refusal = "`{commandline.pageFlagPrefix}` takes a whole number from 1 to 100000, not {text:q}"
+	let number = try Count.fromDigits(text) otherwise throw refusedWords(refusal)
+	return try number as SearchPageNumber otherwise throw refusedWords(refusal)
+end 'pageNumberOf'
+
+#if bootstrap(true)
+	// The library of the seed has no rule of a spec's name.
+	function addRequestOf(word String) returns AddRequest throws SpecFault
+		throw SpecFault.unbuilt
+	end 'addRequestOf'
+#else
+	// `<owner>/<name>[@<version>]` of one word, by the registry's rules.
+	function addRequestOf(word String) returns AddRequest throws SpecFault
+		let parts = word.split(specVersionSeparator)
+		let spec = try parts.get(0) otherwise panic("addRequestOf: a split has a part")
+		var version = Option.none as Option with String
+		var stated = anyVersion
+		if parts.count() > 1 'named'
+			stated = (try word.cutPrefix("{spec}{specVersionSeparator}") otherwise panic("addRequestOf: the word begins with its first part")).clone()
+			version = Option.some(stated.clone())
+		end 'named'
+		match consumes namingRefusal(spec, version: stated) 'broken'
+			some(reason) then throw refusedWords(reason)
+			none then return AddRequest.make(spec.clone(), version: version)
+		end 'broken'
+	end 'addRequestOf'
+
+	// The library's words where `spec` is no `<owner>/<name>` or `version` is no version, and none where both rules hold.
+	export function namingRefusal(spec String, version String = anyVersion) returns Option with String
+		if __SpecCopy.isName(spec) and __SpecCopy.isVersion(version) then return Option.none
+		// The library words both rules where it refuses a text, which it does before it reads the text.
+		_ = try __SpecCopy.of("", spec: spec, version: version) otherwise (problem) 'refused'
+			return Option.some(problemReason(problem))
+		end 'refused'
+		panic("namingRefusal: {spec:q} at {version:q} fails a rule that the library does not refuse")
+	end 'namingRefusal'
+#endif
+
+function refusedWords(problem String) returns SpecFault
+	return SpecFault.refusedCommandLine(problem.clone())
+end 'refusedWords'
+
+function versioned(spec String, version String) returns String
+	return "{spec}{specVersionSeparator}{version}"
+end 'versioned'
+
+// A `maxon spec` command line, as a message or a report's fix names it.
+function specLine(verb String, operand String = "") returns String
+	let line = "{commandline.programName} {commandline.specCommandName} {verb}"
+	return line.clone() if operand.isEmpty() else "{line} {operand}"
+end 'specLine'

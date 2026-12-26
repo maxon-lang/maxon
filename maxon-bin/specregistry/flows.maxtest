@@ -1,0 +1,947 @@
+// The flows of `maxon spec` against a scripted server on the loopback and a project of the test's own: a test for each
+// situation of a saved spec under each verb says what was asked, in order, and what is then on disk.
+
+// ----- Synthetic specs -----
+
+function vectorLine(id String, operation String, text String) returns String
+	return "\{\"id\": \"{id}\", \"function\": \"{operation}\", \"input\": \{\"args\": \{\"text\": \"{text}\"\}\}, \"expected\": \{\"result\": \"{text}\"\}, \"tags\": []\}"
+end 'vectorLine'
+
+function specTextOf(lines StringArray) returns String
+	return "# Synthetic\n\n## Vectors\n\n```test-vectors\n{lines.joined(separator: "\n")}\n```\n"
+end 'specTextOf'
+
+function firstText() returns String
+	return specTextOf([vectorLine("same", operation: "echo", text: "x"), vectorLine("gone", operation: "echo", text: "x"), vectorLine("differs", operation: "echo", text: "x")])
+end 'firstText'
+
+function secondText() returns String
+	return specTextOf([vectorLine("same", operation: "echo", text: "x"), vectorLine("differs", operation: "echo", text: "y"), vectorLine("new", operation: "bind", text: "z")])
+end 'secondText'
+
+function hashOf(text String) returns String
+	return Hex.encode(sha256(text.toByteArray()))
+end 'hashOf'
+
+// ----- A project -----
+
+function projectNamed(name String) returns FilePath
+	let root = scratch().join(name)
+	try Directory.createAll(root.clone()) otherwise panic("flows test: {root.path} cannot be made")
+	return root
+end 'projectNamed'
+
+function scratch() returns FilePath
+	return try TestScratch.outsideCheckout() otherwise panic("flows test: the test runs under no maxon test")
+end 'scratch'
+
+function saveCopy(root FilePath, spec String, version String, text String)
+	let copy = try __SpecCopy.of(text, spec: spec, version: version) otherwise panic("flows test: the text is no spec")
+	_ = try copy.save(root) otherwise panic("flows test: the copy cannot be saved")
+end 'saveCopy'
+
+function projectWith(name String, spec String = "own/spec", version String = "1", text String = "") returns FilePath
+	let root = projectNamed(name)
+	saveCopy(root, spec: spec, version: version, text: firstText() if text.isEmpty() else text.clone())
+	return root
+end 'projectWith'
+
+function savedFolder(root FilePath) returns FilePath
+	return root.join(".canra").join("specs").join("own").join("spec")
+end 'savedFolder'
+
+function savedSpecFile(root FilePath) returns FilePath
+	return savedFolder(root).join("spec.spec.md")
+end 'savedSpecFile'
+
+function writeSaved(path FilePath, content String)
+	try File.writeText(path.clone(), content: content) otherwise panic("flows test: {path.path} cannot be written")
+end 'writeSaved'
+
+// The metadata as Canra's own tool writes it, which states no hash.
+function projectOfCanrasTool(name String) returns FilePath
+	let root = projectNamed(name)
+	try Directory.createAll(savedFolder(root)) otherwise panic("flows test: the folder cannot be made")
+	writeSaved(savedFolder(root).join("metadata.json"), content: "\{\n  \"owner\": \"own\",\n  \"name\": \"spec\",\n  \"version\": \"1\",\n  \"downloads\": 3\n\}\n")
+	return root
+end 'projectOfCanrasTool'
+
+function editedProject(name String) returns FilePath
+	let root = projectWith(name)
+	writeSaved(savedSpecFile(root), content: "{firstText()}edited\n")
+	return root
+end 'editedProject'
+
+// Every file below the project's root with its bytes.
+function diskOf(root FilePath) returns String
+	var files = StringArray.create(0)
+	addFilesOf(root, under: "", into: files)
+	files.sort()
+	return files.joined(separator: "\n")
+end 'diskOf'
+
+function addFilesOf(directory FilePath, under String, mutates into StringArray)
+	let entries = try Directory.list(directory) otherwise panic("flows test: {directory.path} cannot be listed")
+	for entry in entries 'eachEntry'
+		let name = "{under}{entry.filename()}"
+		if Directory.isDirectory(entry) 'folder'
+			addFilesOf(entry, under: "{name}/", into: into)
+		end 'folder' else 'file'
+			let text = try File.readText(entry) otherwise panic("flows test: {name} cannot be read")
+			into.push("{name}: {text}")
+		end 'file'
+	end 'eachEntry'
+end 'addFilesOf'
+
+// What disk holds once the copy is saved and nothing else is.
+function diskHolding(name String, version String, text String) returns String
+	let root = projectWith(name, version: version, text: text)
+	let disk = diskOf(root)
+	removeProject(root)
+	return disk
+end 'diskHolding'
+
+// A test leaves its scratch directory as it found it.
+function removeProject(root FilePath)
+	let left = Directory.removeTree(root.clone())
+	if not left.isEmpty() then panic("flows test: {root.path} is not removed")
+end 'removeProject'
+
+// ----- The registry's answers -----
+
+function factsOf(version String = "1", quarantined String = "false") returns ScriptedAnswer
+	return json(factsBody(version: "\"{version}\"", quarantined: quarantined))
+end 'factsOf'
+
+function listOf(version String, text String) returns ScriptedAnswer
+	return json(versionsBody(versionItem(version, hash: hashOf(text)), totalPages: "1"))
+end 'listOf'
+
+function redirectFor(text String) returns ScriptedAnswer
+	return blobRedirect(hash: hashOf(text))
+end 'redirectFor'
+
+function textFor(text String) returns ScriptedAnswer
+	return blobText(hash: hashOf(text), body: text)
+end 'textFor'
+
+function downloadLines(version String) returns String
+	return "GET /specs/own/spec/{version}.md\nGET {blobPath}"
+end 'downloadLines'
+
+function listLine(spec String = "own/spec") returns String
+	return "GET /api/specs/{spec}/versions?page=1"
+end 'listLine'
+
+function outdatedPost(specs StringArray) returns String
+	var asked = StringArray.create(0)
+	for spec in specs 'eachSpec'
+		asked.push(askedOf(spec))
+	end 'eachSpec'
+	return "POST /api/outdated \{\"specs\":[{asked.joined(separator: ",")}]\}"
+end 'outdatedPost'
+
+function currentResult(spec String = "own/spec") returns ScriptedAnswer
+	return results([resultOf(spec, status: "current")])
+end 'currentResult'
+
+function newerResult(spec String = "own/spec") returns String
+	return resultOf(spec, status: "outdated", latest: "\"2\"", more: ",\"behind\":[\"2\"]")
+end 'newerResult'
+
+function movedResult() returns ScriptedAnswer
+	return results([resultOf("own/spec", status: "current", more: ",\"moved_to\":\"Them/spec\"")])
+end 'movedResult'
+
+// ----- Each flow, as text -----
+
+function addText(mutates registry Registry, root FilePath, version Option with String) returns String
+	let report = try addSpec(registry, root: root, request: AddRequest.make("own/spec", version: version.clone())) otherwise (fault) 'none'
+		return faultText(fault)
+	end 'none'
+	let outcome = match report.outcome 'outcome'
+		saved gives "saved"
+		unchanged gives "unchanged"
+		replaced(earlier) gives "replaced {earlier} with"
+	end 'outcome'
+	var headings = StringArray.create(0)
+	for heading in report.headings 'eachHeading'
+		headings.push("{heading.line}:{heading.level}:{heading.text}")
+	end 'eachHeading'
+	let asSaved = report.path == savedSpecFile(root).path and report.page == "{registry.base}/specs/own/spec"
+	return "{outcome} {report.spec}@{report.version} {report.vectors} {report.functions.joined(separator: ",")} {headings.joined(separator: ",")} {report.contentHash}{"" if asSaved else " AT {report.path} {report.page}"}"
+end 'addText'
+
+// The report of a saved or replaced copy of the text.
+function addedText(outcome String, version String, text String) returns String
+	let functions = "bind,echo" if text == secondText() else "echo"
+	return "{outcome} own/spec@{version} 3 {functions} 1:1:Synthetic,3:2:Vectors {hashOf(text)}"
+end 'addedText'
+
+function statusLine(status SpecStatus) returns String
+	let detail = match status 'status'
+		current or
+		quarantined or
+		unknownSpec or
+		edited or
+		unfinished gives ""
+		foreign(folder) gives " {folder}"
+		outdated(latest, behind) gives " {latest} behind {behind.joined(separator: ",")}"
+		replaced(latest, added, removed, changed) gives " {latest} added {added.joined(separator: ",")} removed {removed.joined(separator: ",")} changed {changed.joined(separator: ",")}"
+		moved(newSpec) gives " {newSpec}"
+		unknownVersion(missing) gives " {missing}"
+		unreadable(reason, _) gives " {reason}"
+		hashDiffers(registryHash, contentHash) gives " {registryHash} {contentHash}"
+		unpublishable(latest, reason, _) gives " {latest} {reason}"
+	end 'status'
+	return "{status.name()}{detail}"
+end 'statusLine'
+
+function rowsText(rows SpecRows) returns String
+	var lines = StringArray.create(0)
+	for row in rows.specs 'eachRow'
+		let version = match row.version 'saved'
+			some(text) gives "@{text}"
+			none gives ""
+		end 'saved'
+		let fix = match row.fix() 'acts'
+			some(command) gives " => {command}"
+			none gives ""
+		end 'acts'
+		lines.push("{row.spec}{version} {statusLine(row.status)}{fix}")
+	end 'eachRow'
+	match rows.stopped 'early'
+		some(fault) then lines.push("stopped {faultText(fault)}")
+		none then break
+	end 'early'
+	lines.push("exit {rows.exitCode()}")
+	return lines.joined(separator: "\n")
+end 'rowsText'
+
+function outdatedText(mutates registry Registry, root FilePath) returns String
+	let rows = try outdatedSpecs(registry, root: root) otherwise (fault) 'none'
+		return faultText(fault)
+	end 'none'
+	return rowsText(rows)
+end 'outdatedText'
+
+function updateText(mutates registry Registry, root FilePath, only Option with String) returns String
+	let rows = try updateSpecs(registry, root: root, only: only.clone()) otherwise (fault) 'none'
+		return faultText(fault)
+	end 'none'
+	return rowsText(rows)
+end 'updateText'
+
+function searchText(mutates registry Registry, words StringArray, page SearchPageNumber) returns String
+	let found = try searchSpecs(registry, words: words, page: page) otherwise (fault) 'none'
+		return faultText(fault)
+	end 'none'
+	var lines = StringArray.create(0)
+	for hit in found.specs 'eachHit'
+		lines.push("{hit.owner}/{hit.name}@{hit.version} quarantined {hit.quarantined}")
+	end 'eachHit'
+	lines.push("{found.query}: page {found.page} of {found.pages}, {found.total} specs")
+	return lines.joined(separator: "\n")
+end 'searchText'
+
+// ----- Each flow against a script -----
+
+// The script of a test that expects no request: one that is made finds nobody and fails the outcome.
+function noAnswers() returns ScriptedAnswers
+	return ScriptedAnswers.create(0)
+end 'noAnswers'
+
+// A call of one flow, `version` and `only` being empty where the line names none.
+union AskedFlow
+	add(version String)
+	outdated
+	update(only String)
+	search(words StringArray, page SearchPageNumber)
+end 'AskedFlow'
+
+function givenText(text String) returns Option with String
+	return Option.none as Option with String if text.isEmpty() else Option.some(text.clone())
+end 'givenText'
+
+function flowText(consumes registry Registry, root FilePath, asked AskedFlow) returns String
+	var asking = registry
+	return match asked 'flow'
+		add(version) gives addText(asking, root: root, version: givenText(version))
+		outdated gives outdatedText(asking, root: root)
+		update(only) gives updateText(asking, root: root, only: givenText(only))
+		search(words, page) gives searchText(asking, words: words, page: page)
+	end 'flow'
+end 'flowText'
+
+function run(root FilePath, asked AskedFlow, answers ScriptedAnswers) returns Exchange
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	let call = async flowText(registry, root: root, asked: asked)
+	let requests = serveScript(listener, answers: answers)
+	return Exchange.make(await call, requests: requestLines(requests))
+end 'run'
+
+function added(root FilePath, answers ScriptedAnswers, version String = "") returns Exchange
+	return run(root, asked: AskedFlow.add(version.clone()), answers: answers)
+end 'added'
+
+function compared(root FilePath, answers ScriptedAnswers) returns Exchange
+	return run(root, asked: AskedFlow.outdated, answers: answers)
+end 'compared'
+
+function updated(root FilePath, answers ScriptedAnswers, only String = "") returns Exchange
+	return run(root, asked: AskedFlow.update(only.clone()), answers: answers)
+end 'updated'
+
+function expectExchange(exchange Exchange, outcome String, requests String, message String = "") throws TestFailure
+	try Expect.equal(exchange.outcome, expected: outcome, message: message)
+	try Expect.equal(exchange.requests, expected: requests, message: message)
+end 'expectExchange'
+
+// `add` downloaded the version, said so, and left the project holding it alone.
+function expectAdded(root FilePath, exchange Exchange, outcome String, version String, text String) throws TestFailure
+	try expectExchange(exchange, outcome: addedText(outcome, version: version, text: text), requests: "{factsLine}\n{listLine()}\n{downloadLines(version)}")
+	try Expect.equal(diskOf(root), expected: diskHolding("{root.filename()}-expected", version: version, text: text))
+end 'expectAdded'
+
+// The line names a newer version than the one that the saved files state, whose copy is whole or edited.
+function expectReplacedBySecond(root FilePath) throws TestFailure
+	let text = secondText()
+	let exchange = added(root, answers: downloadAnswers(factsOf(version: "2"), version: "2", text: text), version: "2")
+	try expectAdded(root, exchange: exchange, outcome: "replaced 1 with", version: "2", text: text)
+end 'expectReplacedBySecond'
+
+// `first` is the answer that names the version, and the rest are those of its download.
+function downloadAnswers(first ScriptedAnswer, version String, text String) returns ScriptedAnswers
+	return [first.clone(), listOf(version, text: text), redirectFor(text), textFor(text)]
+end 'downloadAnswers'
+
+// A registry that nobody answers for.
+function absentRegistry() returns Registry
+	let listener = scriptedListener()
+	let registry = scriptedRegistry(listener)
+	try listener.close() otherwise panic("flows test: the listener does not close")
+	return registry
+end 'absentRegistry'
+
+let offline = "2: canra.dev cannot be reached: no connection could be made"
+
+// ----- Not saved -----
+
+test 'add saves the latest version of a spec that is not saved'
+	let root = projectNamed("add-latest")
+	let text = firstText()
+	let exchange = added(root, answers: downloadAnswers(factsOf(), version: "1", text: text))
+	try expectExchange(exchange, outcome: addedText("saved", version: "1", text: text), requests: "{factsLine}\n{listLine()}\n{downloadLines("1")}")
+	Expect.equal(diskOf(root), expected: ".canra/.gitattributes: * -text\n\n.canra/specs/own/spec/metadata.json: \{\n  \"owner\": \"own\",\n  \"name\": \"spec\",\n  \"version\": \"1\",\n  \"content_hash\": \"{hashOf(text)}\"\n\}\n\n.canra/specs/own/spec/spec.spec.md: {text}")
+	removeProject(root)
+end 'add saves the latest version of a spec that is not saved'
+
+test 'add saves the version that the line names'
+	let root = projectNamed("add-named")
+	let text = secondText()
+	let list = json(versionsBody("{versionItem("3", hash: otherHash)},{versionItem("2", hash: hashOf(text))}", totalPages: "1"))
+	let exchange = added(root, answers: [factsOf(version: "3"), list, redirectFor(text), textFor(text)], version: "2")
+	try expectAdded(root, exchange: exchange, outcome: "saved", version: "2", text: text)
+	removeProject(root)
+end 'add saves the version that the line names'
+
+test 'outdated has no row and asks nothing where nothing is saved'
+	let root = projectNamed("outdated-none")
+	let exchange = compared(root, answers: noAnswers())
+	try expectExchange(exchange, outcome: "exit 0", requests: "")
+	Expect.equal(diskOf(root), expected: "")
+	removeProject(root)
+end 'outdated has no row and asks nothing where nothing is saved'
+
+test 'update refuses a named spec that is not saved, before any request'
+	let root = projectNamed("update-none")
+	let exchange = updated(root, answers: noAnswers(), only: "own/spec")
+	try expectExchange(exchange, outcome: "1: no saved spec own/spec: {savedFolder(root).path} holds no metadata.json: run `maxon spec add own/spec`", requests: "")
+	Expect.equal(diskOf(root), expected: "")
+	Expect.equal(updated(root, answers: noAnswers()).outcome, expected: "exit 0")
+	removeProject(root)
+end 'update refuses a named spec that is not saved, before any request'
+
+// ----- Saved, the same version -----
+
+test 'add says a saved version is saved already, downloads nothing and writes nothing'
+	let root = projectWith("add-same")
+	// A save would write this file again, so its absence shows that nothing was written.
+	try File.delete(root.join(".canra").join(".gitattributes")) otherwise panic("flows test: no .gitattributes to delete")
+	let before = diskOf(root)
+	let text = firstText()
+	for version in ["", "1"] 'each'
+		let exchange = added(root, answers: [factsOf(), listOf("1", text: text)], version: version)
+		try expectExchange(exchange, outcome: addedText("unchanged", version: "1", text: text), requests: "{factsLine}\n{listLine()}", message: version)
+		Expect.equal(diskOf(root), expected: before, message: version)
+	end 'each'
+	removeProject(root)
+end 'add says a saved version is saved already, downloads nothing and writes nothing'
+
+test 'add refuses a saved version whose hash the registry now states otherwise'
+	let root = projectWith("add-rehashed")
+	let before = diskOf(root)
+	let exchange = added(root, answers: [factsOf(), listOf("1", text: secondText())])
+	try expectExchange(exchange, outcome: "1: canra.dev now states another hash for `own/spec@1` than the saved copy has: run `maxon spec outdated`", requests: "{factsLine}\n{listLine()}")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'add refuses a saved version whose hash the registry now states otherwise'
+
+test 'outdated finds a saved latest version current'
+	let root = projectWith("outdated-current")
+	let before = diskOf(root)
+	let exchange = compared(root, answers: [currentResult(), listOf("1", text: firstText())])
+	try expectExchange(exchange, outcome: "own/spec@1 current\nexit 0", requests: "{outdatedPost(["own/spec"])}\n{listLine()}")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'outdated finds a saved latest version current'
+
+test 'update leaves a current spec as it is, and compares no hash of it'
+	let root = projectWith("update-current")
+	let before = diskOf(root)
+	for only in ["", "own/spec"] 'each'
+		let exchange = updated(root, answers: [currentResult()], only: only)
+		try expectExchange(exchange, outcome: "own/spec@1 current\nexit 0", requests: outdatedPost(["own/spec"]), message: only)
+		Expect.equal(diskOf(root), expected: before, message: only)
+	end 'each'
+	removeProject(root)
+end 'update leaves a current spec as it is, and compares no hash of it'
+
+test 'add of the saved version says it is saved already while the latest is another'
+	let root = projectWith("add-same-behind")
+	let before = diskOf(root)
+	let list = json(versionsBody("{versionItem("2", hash: hashOf(secondText()))},{versionItem("1", hash: hashOf(firstText()))}", totalPages: "1"))
+	let exchange = added(root, answers: [factsOf(version: "2"), list], version: "1")
+	try expectExchange(exchange, outcome: addedText("unchanged", version: "1", text: firstText()), requests: "{factsLine}\n{listLine()}")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'add of the saved version says it is saved already while the latest is another'
+
+// ----- Saved, another version -----
+
+test 'add refuses to pass over another saved version unless the line names one'
+	let root = projectWith("add-other")
+	let before = diskOf(root)
+	let exchange = added(root, answers: [factsOf(version: "2")])
+	try expectExchange(exchange, outcome: "1: own/spec@1 is saved already: run `maxon spec update own/spec` or `maxon spec add own/spec@2`", requests: factsLine)
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'add refuses to pass over another saved version unless the line names one'
+
+test 'add of a named version replaces the saved one'
+	let root = projectWith("add-replace")
+	try expectReplacedBySecond(root)
+	removeProject(root)
+end 'add of a named version replaces the saved one'
+
+test 'outdated names the latest version and how far behind the saved one is'
+	let root = projectWith("outdated-behind")
+	let before = diskOf(root)
+	let exchange = compared(root, answers: [results([newerResult()]), listOf("1", text: firstText())])
+	try expectExchange(exchange, outcome: "own/spec@1 outdated 2 behind 2 => maxon spec update own/spec\nexit 1", requests: "{outdatedPost(["own/spec"])}\n{listLine()}")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'outdated names the latest version and how far behind the saved one is'
+
+test 'update replaces an outdated spec and lists the ids added, removed and changed'
+	let text = secondText()
+	for only in ["", "own/spec"] 'each'
+		let root = projectWith("update-replace")
+		let exchange = updated(root, answers: downloadAnswers(results([newerResult()]), version: "2", text: text), only: only)
+		try expectExchange(exchange, outcome: "own/spec@1 replaced 2 added new removed gone changed differs\nexit 0", requests: "{outdatedPost(["own/spec"])}\n{listLine()}\n{downloadLines("2")}", message: only)
+		Expect.equal(diskOf(root), expected: diskHolding("update-replace-expected", version: "2", text: text), message: only)
+		removeProject(root)
+	end 'each'
+end 'update replaces an outdated spec and lists the ids added, removed and changed'
+
+// ----- Quarantined -----
+
+let quarantinedFault = "1: canra.dev has quarantined own/spec, so nothing of it is saved"
+
+test 'add refuses a spec that its facts say is quarantined'
+	let root = projectNamed("add-quarantined")
+	let exchange = added(root, answers: [factsOf(quarantined: "true")])
+	try expectExchange(exchange, outcome: quarantinedFault, requests: factsLine)
+	Expect.equal(diskOf(root), expected: "")
+	removeProject(root)
+end 'add refuses a spec that its facts say is quarantined'
+
+test 'add refuses a text that the registry withholds'
+	let root = projectNamed("add-withheld")
+	let exchange = added(root, answers: [factsOf(), listOf("1", text: firstText()), scriptedAnswer("451 Unavailable For Legal Reasons")])
+	try expectExchange(exchange, outcome: quarantinedFault, requests: "{factsLine}\n{listLine()}\n{downloadLine}")
+	Expect.equal(diskOf(root), expected: "")
+	removeProject(root)
+end 'add refuses a text that the registry withholds'
+
+test 'outdated names a quarantined spec'
+	let root = projectWith("outdated-quarantined")
+	let before = diskOf(root)
+	let exchange = compared(root, answers: [results([resultOf("own/spec", status: "quarantined")])])
+	try expectExchange(exchange, outcome: "own/spec@1 quarantined\nexit 1", requests: outdatedPost(["own/spec"]))
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'outdated names a quarantined spec'
+
+test 'update keeps the saved files of a quarantined spec'
+	let root = projectWith("update-quarantined")
+	let before = diskOf(root)
+	let answer = results([resultOf("own/spec", status: "quarantined")])
+	let all = updated(root, answers: [answer])
+	try expectExchange(all, outcome: "own/spec@1 quarantined\nexit 1", requests: outdatedPost(["own/spec"]))
+	Expect.equal(updated(root, answers: [results([resultOf("own/spec", status: "quarantined")])], only: "own/spec").outcome, expected: quarantinedFault)
+	let withheld = updated(root, answers: [results([newerResult()]), listOf("2", text: secondText()), scriptedAnswer("451 Unavailable For Legal Reasons")])
+	Expect.equal(withheld.outcome, expected: "own/spec@1 quarantined\nexit 1")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'update keeps the saved files of a quarantined spec'
+
+// ----- Moved -----
+
+let movedFaultLine = "1: own/spec moved to them/spec: run `maxon spec add them/spec`"
+
+test 'add refuses a moved spec and names the new one'
+	let root = projectNamed("add-moved")
+	let exchange = added(root, answers: [redirectTo("/api/specs/them/spec")])
+	try expectExchange(exchange, outcome: movedFaultLine, requests: factsLine)
+	Expect.equal(diskOf(root), expected: "")
+	removeProject(root)
+end 'add refuses a moved spec and names the new one'
+
+test 'outdated names where a spec moved'
+	let root = projectWith("outdated-moved")
+	let before = diskOf(root)
+	let exchange = compared(root, answers: [movedResult()])
+	try expectExchange(exchange, outcome: "own/spec@1 moved them/spec => maxon spec add them/spec\nexit 1", requests: outdatedPost(["own/spec"]))
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'outdated names where a spec moved'
+
+test 'update refuses a moved spec, names the add to run and keeps the saved files'
+	let root = projectWith("update-moved")
+	let before = diskOf(root)
+	let all = updated(root, answers: [movedResult()])
+	try expectExchange(all, outcome: "own/spec@1 moved them/spec => maxon spec add them/spec\nexit 1", requests: outdatedPost(["own/spec"]))
+	Expect.equal(updated(root, answers: [movedResult()], only: "own/spec").outcome, expected: movedFaultLine)
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'update refuses a moved spec, names the add to run and keeps the saved files'
+
+// ----- An unknown spec or version -----
+
+test 'add refuses a spec and a version that the registry does not have'
+	let root = projectNamed("add-unknown")
+	let spec = added(root, answers: [scriptedAnswer("404 Not Found")])
+	try expectExchange(spec, outcome: "1: canra.dev has no spec own/spec: `maxon spec search <words>` finds one", requests: factsLine)
+	let version = added(root, answers: [factsOf(), listOf("1", text: firstText())], version: "9")
+	try expectExchange(version, outcome: "1: canra.dev has no version 9 of own/spec", requests: "{factsLine}\n{listLine()}")
+	// An empty list after facts that are there is never read as "no newer version".
+	Expect.equal(added(root, answers: [factsOf(), json(versionsBody("", totalPages: "0"))]).outcome, expected: "1: canra.dev has no version 1 of own/spec")
+	Expect.equal(diskOf(root), expected: "")
+	removeProject(root)
+end 'add refuses a spec and a version that the registry does not have'
+
+test 'outdated names a spec and a version that the registry does not have'
+	let root = projectWith("outdated-unknown")
+	saveCopy(root, spec: "own/b", version: "1", text: firstText())
+	saveCopy(root, spec: "own/c", version: "1", text: firstText())
+	let before = diskOf(root)
+	let answer = results([resultOf("own/b", status: "not_found", latest: "null"), resultOf("own/c", status: "version_not_found"), resultOf("own/spec", status: "current")])
+	// The list of versions of a current spec may still lack the saved one.
+	let exchange = compared(root, answers: [answer, json(versionsBody("", totalPages: "0"))])
+	try expectExchange(exchange, outcome: "own/b@1 unknownSpec\nown/c@1 unknownVersion 1\nown/spec@1 unknownVersion 1\nexit 1", requests: "{outdatedPost(["own/b", "own/c", "own/spec"])}\n{listLine()}")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'outdated names a spec and a version that the registry does not have'
+
+test 'update refuses a spec and a version that the registry does not have'
+	let root = projectWith("update-unknown")
+	let before = diskOf(root)
+	let gone = updated(root, answers: [results([resultOf("own/spec", status: "not_found", latest: "null")])], only: "own/spec")
+	try expectExchange(gone, outcome: "1: canra.dev has no spec own/spec: `maxon spec search <words>` finds one", requests: outdatedPost(["own/spec"]))
+	let unlisted = updated(root, answers: [results([resultOf("own/spec", status: "version_not_found")])])
+	Expect.equal(unlisted.outcome, expected: "own/spec@1 unknownVersion 1\nexit 1")
+	let latestMissing = updated(root, answers: [results([newerResult()]), listOf("1", text: firstText())], only: "own/spec")
+	try expectExchange(latestMissing, outcome: "1: canra.dev has no version 2 of own/spec", requests: "{outdatedPost(["own/spec"])}\n{listLine()}")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'update refuses a spec and a version that the registry does not have'
+
+// ----- Offline -----
+
+test 'add is an error offline and writes nothing'
+	let root = projectNamed("add-offline")
+	var registry = absentRegistry()
+	Expect.equal(addText(registry, root: root, version: Option.none), expected: offline)
+	Expect.equal(diskOf(root), expected: "")
+	removeProject(root)
+end 'add is an error offline and writes nothing'
+
+test 'outdated is an error offline and never says current'
+	let root = projectWith("outdated-offline")
+	let before = diskOf(root)
+	var registry = absentRegistry()
+	Expect.equal(outdatedText(registry, root: root), expected: offline)
+	// The registry is lost between the two requests: no row is kept.
+	let half = compared(root, answers: [currentResult()])
+	try expectExchange(half, outcome: offline, requests: outdatedPost(["own/spec"]))
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'outdated is an error offline and never says current'
+
+test 'update is an error offline and writes nothing'
+	let root = projectWith("update-offline")
+	let before = diskOf(root)
+	var registry = absentRegistry()
+	Expect.equal(updateText(registry, root: root, only: Option.none), expected: offline)
+	Expect.equal(updateText(registry, root: root, only: Option.some("own/spec")), expected: offline)
+	let half = updated(root, answers: [results([newerResult()])])
+	Expect.equal(half.outcome, expected: offline)
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'update is an error offline and writes nothing'
+
+// `update` in a project at `root` that holds `own/a` and `own/b`, both outdated, replaces the first and meets `stop` where
+// it asks of the second, which ends it with `fault`.
+function expectStoppedAtSecond(root FilePath, stop ScriptedAnswer, fault String) throws TestFailure
+	saveCopy(root, spec: "own/a", version: "1", text: firstText())
+	saveCopy(root, spec: "own/b", version: "1", text: firstText())
+	var answers = downloadAnswers(results([newerResult(spec: "own/a"), newerResult(spec: "own/b")]), version: "2", text: secondText())
+	answers.push(stop.clone())
+	let exchange = updated(root, answers: answers)
+	try expectExchange(exchange, outcome: "own/a@1 replaced 2 added new removed gone changed differs\nstopped {fault}\nexit 2", requests: "{outdatedPost(["own/a", "own/b"])}\n{listLine(spec: "own/a")}\nGET /specs/own/a/2.md\nGET {blobPath}\n{listLine(spec: "own/b")}")
+end 'expectStoppedAtSecond'
+
+test 'an update that fails part way lists what it replaced and stops'
+	let root = projectNamed("update-part")
+	try expectStoppedAtSecond(root, stop: scriptedAnswer("500 Internal Server Error"), fault: "2: canra.dev answered 500")
+	let expected = projectWith("update-part-expected", spec: "own/a", version: "2", text: secondText())
+	saveCopy(expected, spec: "own/b", version: "1", text: firstText())
+	Expect.equal(diskOf(root), expected: diskOf(expected))
+	removeProject(expected)
+	removeProject(root)
+end 'an update that fails part way lists what it replaced and stops'
+
+test 'an update that canra.dev will not let go on keeps what it replaced, and a second one does the rest'
+	let root = projectNamed("update-limited")
+	try expectStoppedAtSecond(root, stop: limited("61"), fault: "2: canra.dev is limiting the rate of requests: try again in 61 seconds")
+	let text = secondText()
+	let current = resultOf("own/a", status: "current", latest: "\"2\"").replace("\"current\":\"1\"", with: "\"current\":\"2\"")
+	let second = updated(root, answers: downloadAnswers(results([current, newerResult(spec: "own/b")]), version: "2", text: text))
+	let asked = "POST /api/outdated \{\"specs\":[{askedOf("own/a").replace("\"version\":\"1\"", with: "\"version\":\"2\"")},{askedOf("own/b")}]\}"
+	try expectExchange(second, outcome: "own/a@2 current\nown/b@1 replaced 2 added new removed gone changed differs\nexit 0", requests: "{asked}\n{listLine(spec: "own/b")}\nGET /specs/own/b/2.md\nGET {blobPath}")
+	removeProject(root)
+end 'an update that canra.dev will not let go on keeps what it replaced, and a second one does the rest'
+
+// ----- Edited by hand -----
+
+function editedRefusal(root FilePath) returns String
+	return "1: {savedSpecFile(root).path} does not have the SHA-256 that metadata.json beside it states: the file was edited or half replaced (a change of its line endings counts). Restore it with `maxon spec add own/spec@1`"
+end 'editedRefusal'
+
+test 'add without a version refuses an edited copy before any request'
+	let root = editedProject("add-edited")
+	let before = diskOf(root)
+	let exchange = added(root, answers: noAnswers())
+	try expectExchange(exchange, outcome: editedRefusal(root), requests: "")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'add without a version refuses an edited copy before any request'
+
+test 'add of the saved version restores an edited copy'
+	let root = editedProject("add-restored")
+	let text = firstText()
+	let exchange = added(root, answers: downloadAnswers(factsOf(), version: "1", text: text), version: "1")
+	try expectAdded(root, exchange: exchange, outcome: "saved", version: "1", text: text)
+	removeProject(root)
+end 'add of the saved version restores an edited copy'
+
+test 'add of another version replaces an edited copy'
+	let root = editedProject("add-over-edited")
+	try expectReplacedBySecond(root)
+	removeProject(root)
+end 'add of another version replaces an edited copy'
+
+test 'outdated names an edited copy and asks nothing of it'
+	let root = editedProject("outdated-edited")
+	let before = diskOf(root)
+	let exchange = compared(root, answers: noAnswers())
+	try expectExchange(exchange, outcome: "own/spec@1 edited => maxon spec add own/spec@1\nexit 1", requests: "")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'outdated names an edited copy and asks nothing of it'
+
+test 'update refuses an edited copy before any request'
+	let root = editedProject("update-edited")
+	let before = diskOf(root)
+	let named = updated(root, answers: noAnswers(), only: "own/spec")
+	try expectExchange(named, outcome: editedRefusal(root), requests: "")
+	let all = updated(root, answers: noAnswers())
+	try expectExchange(all, outcome: "own/spec@1 edited => maxon spec add own/spec@1\nexit 1", requests: "")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'update refuses an edited copy before any request'
+
+// ----- What `maxon spec` did not save, and what was saved half way -----
+
+test 'a folder that Canra\'s own tool wrote is named and never written over'
+	let root = projectOfCanrasTool("foreign")
+	let before = diskOf(root)
+	let refused = "1: {savedFolder(root).path} holds the metadata that Canra's own tool writes, not a spec saved by `maxon spec`: remove the folder, then run `maxon spec add own/spec`"
+	for version in ["", "1"] 'each'
+		let exchange = added(root, answers: noAnswers(), version: version)
+		try expectExchange(exchange, outcome: refused, requests: "", message: version)
+	end 'each'
+	let row = "own/spec foreign {savedFolder(root).path} => maxon spec add own/spec\nexit 1"
+	Expect.equal(compared(root, answers: noAnswers()).outcome, expected: row)
+	Expect.equal(updated(root, answers: noAnswers()).outcome, expected: row)
+	Expect.equal(updated(root, answers: noAnswers(), only: "own/spec").outcome, expected: refused)
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'a folder that Canra\'s own tool wrote is named and never written over'
+
+test 'damaged metadata is refused by add and update and is a row of outdated'
+	let root = projectWith("damaged")
+	writeSaved(savedFolder(root).join("metadata.json"), content: "\{")
+	let before = diskOf(root)
+	let refused = added(root, answers: noAnswers())
+	Expect.isTrue(refused.outcome.startsWith("1: the saved spec own/spec is damaged: "), message: refused.outcome)
+	Expect.equal(refused.requests, expected: "")
+	let row = compared(root, answers: noAnswers()).outcome.clone()
+	Expect.isTrue(row.startsWith("own/spec unreadable the saved spec own/spec is damaged: ") and row.endsWith("\nexit 1"), message: row)
+	Expect.equal(updated(root, answers: noAnswers(), only: "own/spec").outcome, expected: refused.outcome)
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'damaged metadata is refused by add and update and is a row of outdated'
+
+test 'a spec that was saved half way is a row of outdated and update, and add saves it whole'
+	let root = projectWith("half")
+	let text = firstText()
+	try File.delete(savedFolder(root).join("metadata.json")) otherwise panic("flows test: no metadata to delete")
+	let before = diskOf(root)
+	let row = "own/spec unfinished => maxon spec add own/spec\nexit 1"
+	try expectExchange(compared(root, answers: noAnswers()), outcome: row, requests: "")
+	try expectExchange(updated(root, answers: noAnswers()), outcome: row, requests: "")
+	let named = updated(root, answers: noAnswers(), only: "own/spec")
+	try expectExchange(named, outcome: "1: no saved spec own/spec: {savedFolder(root).path} holds no metadata.json: run `maxon spec add own/spec`", requests: "")
+	Expect.equal(diskOf(root), expected: before)
+	let exchange = added(root, answers: downloadAnswers(factsOf(), version: "1", text: text))
+	try expectAdded(root, exchange: exchange, outcome: "saved", version: "1", text: text)
+	removeProject(root)
+end 'a spec that was saved half way is a row of outdated and update, and add saves it whole'
+
+// Only a POSIX system is known to answer a name that is too long with an error of its own.
+#if not os(Windows)
+	test 'an error of the file system is no answer, and no row'
+		let root = projectWith("unreadable")
+		let spec = "own/{"x".repeated(300)}"
+		let refused = updated(root, answers: noAnswers(), only: spec)
+		Expect.isTrue(refused.outcome.startsWith("2: ") and refused.outcome.contains(" cannot be read ("), message: refused.outcome)
+		Expect.equal(refused.requests, expected: "")
+		removeProject(root)
+	end 'an error of the file system is no answer, and no row'
+#endif
+
+// ----- What the registry publishes or says wrongly -----
+
+let unreadableText = "# Synthetic\r\n"
+
+function carriageReturnReason(spec String) returns String
+	return "{spec}:1: holds a carriage return: the lines of a spec end with a line feed alone (git may have rewritten them)"
+end 'carriageReturnReason'
+
+test 'a published text that cannot be saved is refused and nothing is written'
+	let root = projectNamed("unpublishable")
+	let exchange = added(root, answers: downloadAnswers(factsOf(), version: "1", text: unreadableText))
+	let refused = "1: canra.dev publishes `own/spec@1`, but it cannot be saved: {carriageReturnReason("own/spec")}. Nothing was written; report it at http://127.0.0.1:"
+	Expect.isTrue(exchange.outcome.startsWith(refused) and exchange.outcome.endsWith("/specs/own/spec"), message: exchange.outcome)
+	Expect.equal(diskOf(root), expected: "")
+	removeProject(root)
+end 'a published text that cannot be saved is refused and nothing is written'
+
+test 'update keeps the saved files where the latest text cannot be saved'
+	let root = projectWith("update-unpublishable")
+	let before = diskOf(root)
+	let exchange = updated(root, answers: downloadAnswers(results([newerResult()]), version: "2", text: unreadableText))
+	Expect.equal(exchange.outcome, expected: "own/spec@1 unpublishable 2 {carriageReturnReason("own/spec")}\nexit 1")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'update keeps the saved files where the latest text cannot be saved'
+
+test 'update refuses a saved text that no longer reads and names the add that replaces it'
+	let root = projectNamed("update-unread")
+	try Directory.createAll(savedFolder(root)) otherwise panic("flows test: the folder cannot be made")
+	writeSaved(savedSpecFile(root), content: unreadableText)
+	writeSaved(savedFolder(root).join("metadata.json"), content: "\{\"owner\": \"own\", \"name\": \"spec\", \"version\": \"1\", \"content_hash\": \"{hashOf(unreadableText)}\"\}")
+	let before = diskOf(root)
+	let text = secondText()
+	let all = updated(root, answers: downloadAnswers(results([newerResult()]), version: "2", text: text))
+	Expect.equal(all.outcome, expected: "own/spec@1 unreadable {carriageReturnReason("own/spec")} => maxon spec add own/spec@2\nexit 1")
+	let named = updated(root, answers: downloadAnswers(results([newerResult()]), version: "2", text: text), only: "own/spec")
+	Expect.equal(named.outcome, expected: "1: the saved `own/spec@1` no longer reads ({carriageReturnReason("own/spec")}): replace it with `maxon spec add own/spec@2`")
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'update refuses a saved text that no longer reads and names the add that replaces it'
+
+test 'outdated states both hashes where the registry\'s differs from the saved one, current or behind'
+	let root = projectWith("outdated-rehashed")
+	let before = diskOf(root)
+	let row = "own/spec@1 hashDiffers {hashOf(secondText())} {hashOf(firstText())}\nexit 1"
+	Expect.equal(compared(root, answers: [currentResult(), listOf("1", text: secondText())]).outcome, expected: row)
+	Expect.equal(compared(root, answers: [results([newerResult()]), listOf("1", text: secondText())]).outcome, expected: row)
+	Expect.equal(diskOf(root), expected: before)
+	removeProject(root)
+end 'outdated states both hashes where the registry\'s differs from the saved one, current or behind'
+
+test 'a status that outdated does not know fails the whole command'
+	let root = projectWith("outdated-status")
+	let exchange = compared(root, answers: [results([resultOf("own/spec", status: "secret")])])
+	try expectExchange(exchange, outcome: "2: canra.dev answered with a status that this compiler does not know", requests: outdatedPost(["own/spec"]))
+	removeProject(root)
+end 'a status that outdated does not know fails the whole command'
+
+test 'outdated asks 50 saved specs at once and the rest after them'
+	let root = projectNamed("outdated-many")
+	let text = firstText()
+	var specs = StringArray.create(0)
+	for i in 1 to 51 'eachSpec'
+		specs.push("own/s{i:02}")
+		saveCopy(root, spec: "own/s{i:02}", version: "1", text: text)
+	end 'eachSpec'
+	var first = StringArray.create(0)
+	var rows = StringArray.create(0)
+	var lists = StringArray.create(0)
+	for spec in specs 'eachAnswer'
+		if first.count() < 50 then first.push(spec.clone())
+		rows.push("{spec}@1 current")
+		lists.push(listLine(spec: spec))
+	end 'eachAnswer'
+	var firstAnswers = StringArray.create(0)
+	for spec in first 'eachResult'
+		firstAnswers.push(resultOf(spec, status: "current"))
+	end 'eachResult'
+	var answers = [results(firstAnswers), currentResult(spec: "own/s51")]
+	for _ in specs 'eachList'
+		answers.push(listOf("1", text: text))
+	end 'eachList'
+	let exchange = compared(root, answers: answers)
+	Expect.equal(exchange.requests, expected: "{outdatedPost(first)}\n{outdatedPost(["own/s51"])}\n{lists.joined(separator: "\n")}")
+	Expect.equal(exchange.outcome, expected: "{rows.joined(separator: "\n")}\nexit 0")
+	removeProject(root)
+end 'outdated asks 50 saved specs at once and the rest after them'
+
+// ----- What an output shows of a spec's own text -----
+
+test 'the ids of an update are reported as they are and listed for text with their escapes'
+	let root = projectWith("update-escaped")
+	let text = specTextOf([vectorLine("same", operation: "echo", text: "x"), vectorLine("gone", operation: "echo", text: "x"), vectorLine("differs", operation: "echo", text: "x"), vectorLine("a\\u202eb", operation: "echo", text: "x")])
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	let call = async updatedAll(registry, root: root)
+	_ = serveScript(listener, answers: downloadAnswers(results([newerResult()]), version: "2", text: text))
+	let rows = try await call otherwise panic("flows test: the update failed")
+	let row = (try rows.specs.get(0) otherwise panic("flows test: no row")).clone()
+	match row.status 'status'
+		replaced(_, added, _, _) then try expectEscaped(added)
+		current or
+		outdated or
+		quarantined or
+		moved or
+		unknownSpec or
+		unknownVersion or
+		edited or
+		foreign or
+		unreadable or
+		hashDiffers or
+		unpublishable or
+		unfinished then panic("flows test: {statusLine(row.status)}")
+	end 'status'
+	removeProject(root)
+end 'the ids of an update are reported as they are and listed for text with their escapes'
+
+function updatedAll(consumes registry Registry, root FilePath) returns SpecRows throws SpecFault
+	var asking = registry
+	return try updateSpecs(asking, root: root, only: Option.none)
+end 'updatedAll'
+
+function expectEscaped(added StringArray) throws TestFailure
+	try Expect.equal(added.joined(), expected: "a\u202eb")
+	try Expect.equal(try printableList([added.joined(), "c"]) otherwise panic("flows test: no list"), expected: "a\\u202Eb, c")
+end 'expectEscaped'
+
+// ----- Search -----
+
+function searched(words StringArray, answers ScriptedAnswers, page SearchPageNumber = 1) returns Exchange
+	return run(scratch(), asked: AskedFlow.search(words.clone(), page: page), answers: answers)
+end 'searched'
+
+test 'a search lists the specs of a page, which it asks for with one request'
+	let rows = "{searchRow("Own", name: "spec", quarantined: "false")},{searchRow("own", name: "other", quarantined: "true")}"
+	let exchange = searched(["a b", "c&d"], answers: [searchAnswer(rows, total: "2", page: "1", pages: "1")])
+	try expectExchange(exchange, outcome: "own/spec@1 quarantined false\nown/other@1 quarantined true\na b c&d: page 1 of 1, 2 specs", requests: "GET /api/search?q=a%20b%20c%26d&page=1")
+end 'a search lists the specs of a page, which it asks for with one request'
+
+test 'a search past the last page lists nothing'
+	let exchange = searched(["x"], answers: [searchAnswer("", total: "3", page: "2", pages: "1")], page: 2)
+	try expectExchange(exchange, outcome: "x: page 2 of 1, 3 specs", requests: "GET /api/search?q=x&page=2")
+end 'a search past the last page lists nothing'
+
+test 'a search row whose name is no registry name fails the search'
+	let exchange = searched(["x"], answers: [searchAnswer(searchRow("own", name: "../x", quarantined: "false"), total: "1", page: "1", pages: "1")])
+	try expectExchange(exchange, outcome: "2: canra.dev answered with no `name` that can be read", requests: "GET /api/search?q=x&page=1")
+end 'a search row whose name is no registry name fails the search'
+
+// ----- The command line -----
+
+function parsedText(words StringArray, page String = "", json bool = false) returns String
+	let given = Option.none as Option with String if page.isEmpty() else Option.some(page.clone())
+	let command = try SpecCommand.parse(words, page: given, json: json) otherwise (fault) 'refused'
+		return faultText(fault)
+	end 'refused'
+	let asked = match command.action 'action'
+		search(found, number) gives "search {found.joined(separator: ",")} page {number}"
+		add(request) gives "add {request.spec}@{request.version.clone().unwrap()}" if request.version.isSome() else "add {request.spec}"
+		outdated gives "outdated"
+		update(only) gives "update {only.clone().unwrap()}" if only.isSome() else "update all"
+	end 'action'
+	return "{asked}{" json" if command.json else ""}"
+end 'parsedText'
+
+test 'a command line says what each verb is asked'
+	Expect.equal(parsedText(["search", "a", "b"]), expected: "search a,b page 1")
+	Expect.equal(parsedText(["search", "a"], page: "100000", json: true), expected: "search a page 100000 json")
+	Expect.equal(parsedText(["add", "own/spec"]), expected: "add own/spec")
+	Expect.equal(parsedText(["add", "own/spec@2.0-rc1"]), expected: "add own/spec@2.0-rc1")
+	Expect.equal(parsedText(["outdated"]), expected: "outdated")
+	Expect.equal(parsedText(["update"]), expected: "update all")
+	Expect.equal(parsedText(["update", "own/spec"], json: true), expected: "update own/spec json")
+end 'a command line says what each verb is asked'
+
+test 'a command line that asks for nothing is refused'
+	for verb in ["add", "outdated", "update"] 'each'
+		Expect.equal(parsedText([verb.clone(), "own/spec"], page: "2"), expected: "2: `--page=` goes with `search` alone", message: verb)
+	end 'each'
+	for page in ["0", "100001", "-1", "two", "1.5"] 'eachPage'
+		Expect.equal(parsedText(["search", "a"], page: page), expected: "2: `--page=` takes a whole number from 1 to 100000, not \"{page}\"", message: page)
+	end 'eachPage'
+	Expect.equal(parsedText(["search"]), expected: "2: `search` takes at least one word")
+	let oneWord = "2: `add` takes one `<owner>/<name>[@<version>]`"
+	Expect.equal(parsedText(["add"]), expected: oneWord)
+	Expect.equal(parsedText(["add", "own/spec", "own/other"]), expected: oneWord)
+	Expect.equal(parsedText(["outdated", "own/spec"]), expected: "2: `outdated` takes no word")
+	Expect.equal(parsedText(["update", "own/spec", "own/other"]), expected: "2: `update` takes at most one `<owner>/<name>`")
+	Expect.equal(parsedText(["update", "own/spec@2"]), expected: "2: `update` takes no version: run `maxon spec add own/spec@2`")
+end 'a command line that asks for nothing is refused'
+
+test 'a word that breaks the rules of a name or a version is refused with them'
+	let rules = " is no spec: write `<owner>/<name>`, an owner of 3 to 40 small letters, digits, `-` and `_` that starts with a letter and ends with a letter or a digit, and a name of small letters, digits and `-` that starts with a letter"
+	for word in ["spec", "Own/spec", "ab/x", "own/x/y", "own/..", ""] 'eachWord'
+		Expect.equal(parsedText(["add", word.clone()]), expected: "2: \"{word}\"{rules}", message: word)
+		Expect.equal(parsedText(["update", word.clone()]), expected: "2: \"{word}\"{rules}", message: word)
+	end 'eachWord'
+	Expect.equal(parsedText(["add", "a\u202E/x"]), expected: "2: \"a\\u202E/x\"{rules}")
+	for version in ["", "1/..", "1@2"] 'eachVersion'
+		Expect.equal(parsedText(["add", "own/spec@{version}"]), expected: "2: \"{version}\" is no version: it is 1 to 64 letters, digits, `.` and `-` that start with a letter or a digit", message: version)
+	end 'eachVersion'
+end 'a word that breaks the rules of a name or a version is refused with them'

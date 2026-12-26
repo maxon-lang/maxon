@@ -1,0 +1,700 @@
+// The registry's client against a scripted server on the loopback: every test says what was asked, in order, and what came
+// of it.
+
+let testAgent = "maxon/test"
+
+let specBody = "# spec\n"
+
+let specHash = "1b355baa30768cee67e2f1f9ff2d45584cb42f9413881d9104579d26cff1d2e8"
+
+let otherHash = "7e4fa2eb8c7ac089739d5defc4489fad68a100d92082ca35c6b40a4524821f87"
+
+let blobPath = "/blob/Own/spec/1/spec@1.spec.md"
+
+let downloadLine = "GET /specs/own/spec/1.md"
+
+let factsLine = "GET /api/specs/own/spec"
+
+function scriptedRegistry(listener TcpListener) returns Registry
+	return Registry.at(scriptedBase(listener), agent: testAgent)
+end 'scriptedRegistry'
+
+function faultText(fault SpecFault) returns String
+	return "{fault.exitCode()}: {fault.message()}"
+end 'faultText'
+
+// ----- Each call, as one line of text -----
+
+function searchOutcome(consumes registry Registry, words StringArray, page SearchPageNumber) returns String
+	var asked = registry
+	let listing = try asked.search(words, page: page) otherwise (fault) 'none'
+		return faultText(fault)
+	end 'none'
+	var rows = StringArray.create(0)
+	for row in listing.specs 'eachRow'
+		rows.push("{row.owner}/{row.name}@{row.version} quarantined {row.quarantined};")
+	end 'eachRow'
+	return "{rows.joined()}page {page} of {listing.totalPages}, total {listing.total}"
+end 'searchOutcome'
+
+function factsOutcome(consumes registry Registry) returns String
+	var asked = registry
+	let facts = try asked.facts("own/spec") otherwise (fault) 'none'
+		return faultText(fault)
+	end 'none'
+	return "version {facts.version}, quarantined {facts.quarantined}"
+end 'factsOutcome'
+
+function hashOutcome(consumes registry Registry, version String) returns String
+	var asked = registry
+	return try asked.publishedHash("own/spec", version: version) otherwise (fault) 'none'
+		return faultText(fault)
+	end 'none'
+end 'hashOutcome'
+
+function downloadOutcome(consumes registry Registry) returns String
+	var asked = registry
+	return try asked.download("own/spec", version: "1", listHash: specHash) otherwise (fault) 'none'
+		return faultText(fault)
+	end 'none'
+end 'downloadOutcome'
+
+function standingsOutcome(consumes registry Registry, saved SavedVersions) returns String
+	var asked = registry
+	let standings = try asked.standings(saved) otherwise (fault) 'none'
+		return faultText(fault)
+	end 'none'
+	var lines = StringArray.create(0)
+	for standing in standings 'eachStanding'
+		lines.push(standingText(standing))
+	end 'eachStanding'
+	return lines.joined(separator: "; ")
+end 'standingsOutcome'
+
+function standingText(standing SpecStanding) returns String
+	return match standing 'which'
+		current gives "current"
+		outdated(latest, behind) gives "outdated {latest} behind {behind.joined(separator: ",")}"
+		moved(newSpec) gives "moved {newSpec}"
+		quarantined gives "quarantined"
+		unknownSpec gives "unknown spec"
+		unknownVersion gives "unknown version"
+	end 'which'
+end 'standingText'
+
+// ----- One exchange -----
+
+type Exchange
+	var outcome as String
+	var requests as String
+
+	static function make(consumes outcome String, consumes requests String) returns Self
+		return Self{outcome: outcome, requests: requests}
+	end 'make'
+end 'Exchange'
+
+function factsFrom(answers ScriptedAnswers) returns Exchange
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	let call = async factsOutcome(registry)
+	let requests = serveScript(listener, answers: answers)
+	return Exchange.make(await call, requests: requestLines(requests))
+end 'factsFrom'
+
+function downloadFrom(answers ScriptedAnswers) returns Exchange
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	let call = async downloadOutcome(registry)
+	let requests = serveScript(listener, answers: answers)
+	return Exchange.make(await call, requests: requestLines(requests))
+end 'downloadFrom'
+
+function hashFrom(version String, answers ScriptedAnswers) returns Exchange
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	let call = async hashOutcome(registry, version: version)
+	let requests = serveScript(listener, answers: answers)
+	return Exchange.make(await call, requests: requestLines(requests))
+end 'hashFrom'
+
+function standingsFrom(saved SavedVersions, answers ScriptedAnswers) returns Exchange
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	let call = async standingsOutcome(registry, saved: saved)
+	let requests = serveScript(listener, answers: answers)
+	return Exchange.make(await call, requests: requestLines(requests))
+end 'standingsFrom'
+
+function searchFrom(words StringArray, page SearchPageNumber, answers ScriptedAnswers) returns Exchange
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	let call = async searchOutcome(registry, words: words, page: page)
+	let requests = serveScript(listener, answers: answers)
+	return Exchange.make(await call, requests: requestLines(requests))
+end 'searchFrom'
+
+// ----- Pauses, which a test's registry does not wait -----
+
+function noteLine(log FilePath, line String)
+	let before = try File.readText(log) otherwise ""
+	try File.writeText(log.clone(), content: "{before}{line}\n") otherwise panic("registry test: {log.path} cannot be written")
+end 'noteLine'
+
+// What a test's registry has told of its pauses and would have waited, each a line, which is taken out of the test's
+// scratch directory.
+function takePauses(log FilePath) returns String
+	let noted = try File.readText(log) otherwise ""
+	try File.delete(log.clone()) otherwise ignore
+	return noted
+end 'takePauses'
+
+function pauseLog(name String) returns FilePath
+	let scratch = try TestScratch.outsideCheckout() otherwise panic("registry test: the test runs under no maxon test")
+	let log = scratch.join(name)
+	try File.delete(log.clone()) otherwise ignore
+	return log
+end 'pauseLog'
+
+// The registry keeps its hooks, so what they note is a file's.
+function notingRegistry(listener TcpListener, log FilePath) returns Registry
+	var registry = scriptedRegistry(listener)
+	let told = log.clone()
+	registry.onPause = function(seconds) gives noteLine(told, line: "told {seconds}")
+	let waited = log.clone()
+	registry.waitOut = function(seconds) gives noteLine(waited, line: "waited {seconds}")
+	return registry
+end 'notingRegistry'
+
+function limited(retryAfter String) returns ScriptedAnswer
+	return scriptedAnswer("429 Too Many Requests", fields: "Retry-After: {retryAfter}\r\n")
+end 'limited'
+
+// ----- The registry's answers -----
+
+function factsBody(owner String = "Own", name String = "spec", version String = "\"1\"", quarantined String = "false") returns String
+	return "\{\"id\":\"x\",\"name\":\"{name}\",\"version\":{version},\"owner\":\"{owner}\",\"test_vectors_inline\":3,\"quarantined\":{quarantined}\}"
+end 'factsBody'
+
+// A page of a list of versions, which by default is the whole list.
+function versionsBody(items String, totalPages String, page String = "1", total String = "") returns String
+	let written = try items.split("\"version\":").count() - 1 otherwise panic("versionsBody: a split has a part")
+	let listed = "{written}" if total.isEmpty() else total.clone()
+	return "\{\"items\":[{items}],\"total\":{listed},\"page\":{page},\"perPage\":50,\"totalPages\":{totalPages}\}"
+end 'versionsBody'
+
+function versionItem(version String, hash String) returns String
+	return "\{\"spec_owner\":\"Own\",\"spec_name\":\"spec\",\"version\":\"{version}\",\"content_hash\":\"{hash}\"\}"
+end 'versionItem'
+
+function blobRedirect(hash String = specHash, location String = blobPath) returns ScriptedAnswer
+	return scriptedAnswer("302 Found", fields: "location: {location}\r\nx-content-sha256: {hash}\r\n")
+end 'blobRedirect'
+
+function blobText(hash String = specHash, body String = specBody) returns ScriptedAnswer
+	return scriptedAnswer("200 OK", body: body, fields: "x-content-sha256: {hash}\r\n")
+end 'blobText'
+
+function redirectTo(location String) returns ScriptedAnswer
+	return scriptedAnswer("301 Moved Permanently", body: "Found: {location}", fields: "Location: {location}\r\n")
+end 'redirectTo'
+
+function json(body String) returns ScriptedAnswer
+	return scriptedAnswer("200 OK", body: body)
+end 'json'
+
+// ----- Requests -----
+
+test 'a search asks for the words encoded and names the program, and nothing of the project'
+	let listener = scriptedListener()
+	let registry = scriptedRegistry(listener)
+	let host = (try registry.base.cutPrefix("http://") otherwise panic("a base of http")).clone()
+	let body = "\{\"specs\":[\{\"owner\":\"Canra\",\"name\":\"base64\",\"version\":\"1\",\"quarantined\":false\},\{\"owner\":\"own\",\"name\":\"pem\",\"version\":\"2.0-rc1\",\"quarantined\":true\}],\"total\":22,\"page\":2,\"perPage\":20,\"totalPages\":2\}"
+	let call = async searchOutcome(registry, words: ["a b", "c+d&é", "_-.~"], page: 2)
+	let requests = serveScript(listener, answers: [json(body)])
+	let outcome = await call
+	Expect.equal(outcome, expected: "canra/base64@1 quarantined false;own/pem@2.0-rc1 quarantined true;page 2 of 2, total 22")
+	Expect.equal(requests.joined(), expected: "GET /api/search?q=a%20b%20c%2Bd%26%C3%A9%20_-.~&page=2 HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: maxon/test\r\n\r\n")
+end 'a search asks for the words encoded and names the program, and nothing of the project'
+
+test 'a page past the end is an empty one'
+	let exchange = searchFrom(["json"], page: 2, answers: [json("\{\"specs\":[],\"total\":3,\"page\":2,\"perPage\":20,\"totalPages\":1\}")])
+	Expect.equal(exchange.outcome, expected: "page 2 of 1, total 3")
+	Expect.equal(exchange.requests, expected: "GET /api/search?q=json&page=2")
+end 'a page past the end is an empty one'
+
+test 'a search row whose name is no registry name is malformed'
+	let exchange = searchFrom(["x"], page: 1, answers: [json("\{\"specs\":[\{\"owner\":\"own\",\"name\":\"../x\",\"version\":\"1\",\"quarantined\":false\}],\"total\":1,\"page\":1,\"perPage\":20,\"totalPages\":1\}")])
+	Expect.equal(exchange.outcome, expected: "2: canra.dev answered with no `name` that can be read")
+end 'a search row whose name is no registry name is malformed'
+
+test 'facts take the owner in the registry\'s display spelling'
+	let exchange = factsFrom([json(factsBody())])
+	Expect.equal(exchange.outcome, expected: "version 1, quarantined false")
+	Expect.equal(exchange.requests, expected: factsLine)
+end 'facts take the owner in the registry\'s display spelling'
+
+test 'facts of another spec, and a member that breaks its rule, are malformed'
+	Expect.equal(factsFrom([json(factsBody(name: "other"))]).outcome, expected: "2: canra.dev answered with the facts of another spec than own/spec")
+	Expect.equal(factsFrom([json(factsBody(owner: "them"))]).outcome, expected: "2: canra.dev answered with the facts of another spec than own/spec")
+	Expect.equal(factsFrom([json(factsBody(version: "\"1/..\""))]).outcome, expected: "2: canra.dev answered with no `version` that can be read")
+	Expect.equal(factsFrom([json(factsBody(version: "1"))]).outcome, expected: "2: canra.dev answered with no `version` that can be read")
+	Expect.equal(factsFrom([json(factsBody(quarantined: "0"))]).outcome, expected: "2: canra.dev answered with no `quarantined` that can be read")
+	Expect.equal(factsFrom([json("[]")]).outcome, expected: "2: canra.dev answered with no `owner` that can be read")
+	Expect.equal(factsFrom([json("<html>secret")]).outcome, expected: "2: canra.dev answered with a body that is not JSON")
+	Expect.equal(factsFrom([ScriptedAnswer.sends("secret\r\n\r\n")]).outcome, expected: "2: canra.dev answered with something that is no HTTP response")
+end 'facts of another spec, and a member that breaks its rule, are malformed'
+
+// ----- Statuses and transport -----
+
+test 'facts that are not there are an unknown spec'
+	let exchange = factsFrom([scriptedAnswer("404 Not Found", body: "\{\"error\":\"Not found\"\}")])
+	Expect.equal(exchange.outcome, expected: "1: canra.dev has no spec own/spec: `maxon spec search <words>` finds one")
+	Expect.equal(exchange.requests, expected: factsLine)
+end 'facts that are not there are an unknown spec'
+
+// The facts are asked for once, of a registry that has `mostPausedSeconds` left to wait, and it waits none of them.
+function expectNoPause(answer ScriptedAnswer, outcome String, mostPausedSeconds PauseSeconds = 600) throws TestFailure
+	let listener = scriptedListener()
+	let log = pauseLog("no-pause")
+	var registry = notingRegistry(listener, log: log)
+	registry.mostPausedSeconds = mostPausedSeconds
+	let call = async factsOutcome(registry)
+	let requests = serveScript(listener, answers: [answer.clone()])
+	let got = await call
+	let asked = requestLines(requests)
+	try Expect.equal(got, expected: outcome)
+	try Expect.equal(asked, expected: factsLine)
+	try Expect.equal(takePauses(log), expected: "")
+end 'expectNoPause'
+
+test 'a 429 that names no pause a command takes is the rate-limit error, which says when to try again where it can'
+	let limitedRate = "2: canra.dev is limiting the rate of requests: try again"
+	try expectNoPause(limited("61"), outcome: "{limitedRate} in 61 seconds")
+	try expectNoPause(limited("9999999999"), outcome: "{limitedRate} in 9999999999 seconds")
+	let later = "{limitedRate} later"
+	try expectNoPause(limited("Wed, 21 Oct 2026 07:28:00 GMT"), outcome: later)
+	try expectNoPause(limited("12345678901"), outcome: later)
+	try expectNoPause(limited("1.5"), outcome: later)
+	try expectNoPause(scriptedAnswer("429 Too Many Requests"), outcome: later)
+end 'a 429 that names no pause a command takes is the rate-limit error, which says when to try again where it can'
+
+test 'a registry with no time to pause never waits'
+	let limitedRate = "2: canra.dev is limiting the rate of requests: try again"
+	try expectNoPause(limited("30"), outcome: "{limitedRate} in 30 seconds", mostPausedSeconds: 0)
+	try expectNoPause(limited("1"), outcome: "{limitedRate} in 1 second", mostPausedSeconds: 0)
+	try expectNoPause(limited("0"), outcome: "{limitedRate} in 0 seconds", mostPausedSeconds: 0)
+end 'a registry with no time to pause never waits'
+
+// `registry`, which `listener` serves, is asked for the facts and answered with a 429 that names a pause of 1 second, and
+// then with the facts.
+function factsThroughPause(consumes registry Registry, consumes listener TcpListener) returns StringArray throws TestFailure
+	let call = async factsOutcome(registry)
+	let requests = serveScript(listener, answers: [limited("1"), json(factsBody())])
+	try Expect.equal(await call, expected: "version 1, quarantined false")
+	try Expect.equal(requestLines(requests), expected: "{factsLine}\n{factsLine}")
+	return requests
+end 'factsThroughPause'
+
+test 'a 429 that names a short pause is waited out and the same request sent again'
+	let listener = scriptedListener()
+	let log = pauseLog("pause-get")
+	let registry = notingRegistry(listener, log: log)
+	let requests = try factsThroughPause(registry, listener: listener)
+	Expect.equal(try requests.get(0) otherwise panic("registry test: two requests"), expected: try requests.get(1) otherwise panic("registry test: two requests"))
+	Expect.equal(takePauses(log), expected: "told 1\nwaited 1\n")
+end 'a 429 that names a short pause is waited out and the same request sent again'
+
+test 'a POST is sent again with its body after a pause'
+	let listener = scriptedListener()
+	let log = pauseLog("pause-post")
+	var registry = notingRegistry(listener, log: log)
+	let call = async standingsOutcome(registry, saved: savedOf(["own/a"]))
+	let requests = serveScript(listener, answers: [limited("60"), results([resultOf("own/a", status: "current")])])
+	Expect.equal(await call, expected: "current")
+	let first = try requests.get(0) otherwise panic("registry test: a first request")
+	Expect.isTrue(first.startsWith("POST /api/outdated HTTP/1.1\r\n") and first.endsWith("\r\n\r\n\{\"specs\":[{askedOf("own/a")}]\}"), message: first)
+	Expect.equal(try requests.get(1) otherwise panic("registry test: a second request"), expected: first)
+	Expect.equal(takePauses(log), expected: "told 60\nwaited 60\n")
+end 'a POST is sent again with its body after a pause'
+
+// The facts meet `pauses` answers of 429 that each name `retryAfter`, the last of which is past what the registry may wait.
+function expectPausesUntilRefused(log FilePath, retryAfter String, pauses Count, mostPausedSeconds PauseSeconds, refusal String) throws TestFailure
+	let listener = scriptedListener()
+	var registry = notingRegistry(listener, log: log)
+	registry.mostPausedSeconds = mostPausedSeconds
+	var answers = ScriptedAnswers.create(0)
+	for _ in 0 upto pauses 'eachAnswer'
+		answers.push(limited(retryAfter))
+	end 'eachAnswer'
+	let call = async factsOutcome(registry)
+	let requests = serveScript(listener, answers: answers)
+	let outcome = await call
+	try Expect.equal(outcome, expected: "2: canra.dev is limiting the rate of requests: try again in {refusal}")
+	try Expect.equal(requests.count(), expected: pauses)
+end 'expectPausesUntilRefused'
+
+test 'the pauses of one command are counted together, and the one past the bound is the rate-limit error'
+	let log = pauseLog("pause-sum")
+	try expectPausesUntilRefused(log, retryAfter: "2", pauses: 2, mostPausedSeconds: 3, refusal: "2 seconds")
+	Expect.equal(takePauses(log), expected: "told 2\nwaited 2\n")
+end 'the pauses of one command are counted together, and the one past the bound is the rate-limit error'
+
+test 'a command waits 10 minutes in all'
+	let listener = scriptedListener()
+	let log = pauseLog("pause-default")
+	var registry = notingRegistry(listener, log: log)
+	var answers = ScriptedAnswers.create(0)
+	for _ in 1 to 11 'eachAnswer'
+		answers.push(limited("60"))
+	end 'eachAnswer'
+	let call = async factsOutcome(registry)
+	let requests = serveScript(listener, answers: answers)
+	Expect.equal(await call, expected: "2: canra.dev is limiting the rate of requests: try again in 60 seconds")
+	Expect.equal(requests.count(), expected: 11)
+	Expect.equal(takePauses(log), expected: "told 60\nwaited 60\n".repeated(10))
+end 'a command waits 10 minutes in all'
+
+test 'a pause of no seconds takes a second, so it does not go on for ever'
+	let log = pauseLog("pause-zero")
+	try expectPausesUntilRefused(log, retryAfter: "0", pauses: 3, mostPausedSeconds: 2, refusal: "0 seconds")
+	Expect.equal(takePauses(log), expected: "told 1\nwaited 1\n".repeated(2))
+end 'a pause of no seconds takes a second, so it does not go on for ever'
+
+test 'a pause is as long as it says, and takes nothing of the time a request has'
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	registry.apiDeadlineMs = 500
+	let start = Clock.nowMs()
+	_ = try factsThroughPause(registry, listener: listener)
+	Expect.isTrue(Clock.elapsedMs(start) >= 1000, message: "a pause of 1 second was not waited")
+end 'a pause is as long as it says, and takes nothing of the time a request has'
+
+function waitPastDownloadDeadline(_ PauseSeconds)
+	sleep(600)
+end 'waitPastDownloadDeadline'
+
+test 'a pause takes nothing of the deadline of a download and its redirect'
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	registry.downloadDeadlineMs = 500
+	registry.waitOut = waitPastDownloadDeadline
+	let call = async downloadOutcome(registry)
+	let requests = serveScript(listener, answers: [blobRedirect(), limited("1"), blobText()])
+	Expect.equal(await call, expected: specBody)
+	Expect.equal(requestLines(requests), expected: "{downloadLine}\nGET {blobPath}\nGET {blobPath}")
+end 'a pause takes nothing of the deadline of a download and its redirect'
+
+test 'any other status is named and its body is not'
+	Expect.equal(factsFrom([scriptedAnswer("500 Internal Server Error", body: "secret")]).outcome, expected: "2: canra.dev answered 500")
+	Expect.equal(factsFrom([scriptedAnswer("201 Created", body: factsBody())]).outcome, expected: "2: canra.dev answered 201")
+	Expect.equal(factsFrom([scriptedAnswer("302 Found")]).outcome, expected: "2: canra.dev answered 302")
+end 'any other status is named and its body is not'
+
+test 'a server that is not there cannot be reached'
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	try listener.close() otherwise panic("the listener does not close")
+	Expect.equal(factsOutcome(registry), expected: "2: canra.dev cannot be reached: no connection could be made")
+end 'a server that is not there cannot be reached'
+
+test 'a server that does not answer in time cannot be reached'
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	registry.apiDeadlineMs = 200
+	let call = async factsOutcome(registry)
+	let requests = serveScript(listener, answers: [ScriptedAnswer.silence])
+	Expect.equal(await call, expected: "2: canra.dev cannot be reached: it did not answer in time")
+	Expect.equal(requestLines(requests), expected: factsLine)
+end 'a server that does not answer in time cannot be reached'
+
+test 'a download and its redirect share one deadline'
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	registry.downloadDeadlineMs = 300
+	let call = async downloadOutcome(registry)
+	let requests = serveScript(listener, answers: [blobRedirect(), ScriptedAnswer.silence])
+	Expect.equal(await call, expected: "2: canra.dev cannot be reached: it did not answer in time")
+	Expect.equal(requestLines(requests), expected: "{downloadLine}\nGET {blobPath}")
+end 'a download and its redirect share one deadline'
+
+test 'a body whose stated length is over the limit is refused before it is read'
+	// No body follows either head, so a client that read on would find the answer cut short.
+	let spec = downloadFrom([ScriptedAnswer.sends("HTTP/1.1 200 OK\r\nContent-Length: 67108865\r\nConnection: close\r\n\r\n")])
+	Expect.equal(spec.outcome, expected: "2: canra.dev answered with more than the 67108864 bytes that are read")
+	let facts = factsFrom([ScriptedAnswer.sends("HTTP/1.1 200 OK\r\nContent-Length: 4194305\r\nConnection: close\r\n\r\n")])
+	Expect.equal(facts.outcome, expected: "2: canra.dev answered with more than the 4194304 bytes that are read")
+end 'a body whose stated length is over the limit is refused before it is read'
+
+// ----- Redirects -----
+
+test 'a download follows its redirect to the text once'
+	let exchange = downloadFrom([blobRedirect(), blobText()])
+	Expect.equal(exchange.outcome, expected: specBody)
+	Expect.equal(exchange.requests, expected: "{downloadLine}\nGET {blobPath}")
+end 'a download follows its redirect to the text once'
+
+test 'a second redirect is refused'
+	let exchange = downloadFrom([blobRedirect(), blobRedirect(location: "/blob/again")])
+	Expect.equal(exchange.outcome, expected: "2: canra.dev redirected the request to another place")
+	Expect.equal(exchange.requests, expected: "{downloadLine}\nGET {blobPath}")
+end 'a second redirect is refused'
+
+test 'a redirect to another origin or another place is refused, and its Location is not printed'
+	let refused = "2: canra.dev redirected the request to another place"
+	// The last are locations that no request can carry, or that are no address at all.
+	for location in ["http://127.0.0.1:1/blob/secret", "https://127.0.0.1/blob/secret", "http://localhost/blob/secret", "/login?secret", "/specs/own/spec/1.md", "//elsewhere.invalid/specs/own/other.md", "/blob/a b", "/blob/é", "/blob/a?b c", "http://[", "http://127.0.0.1:99999/blob/x", ""] 'each'
+		let exchange = downloadFrom([blobRedirect(location: location)])
+		Expect.equal(exchange.outcome, expected: refused, message: location)
+		Expect.equal(exchange.requests, expected: downloadLine, message: location)
+	end 'each'
+	// Two fields are read as one, joined by a comma and a space.
+	let twice = downloadFrom([scriptedAnswer("302 Found", fields: "Location: {blobPath}\r\nLocation: {blobPath}\r\n")])
+	Expect.equal(twice.outcome, expected: refused)
+	Expect.equal(twice.requests, expected: downloadLine)
+	// Only a download follows one.
+	Expect.equal(factsFrom([redirectTo(blobPath)]).outcome, expected: refused)
+end 'a redirect to another origin or another place is refused, and its Location is not printed'
+
+// The loopback server speaks no TLS, so the registry here is the real one and the answer is made.
+test 'a redirect from https to http is refused'
+	let registry = Registry.canra(testAgent)
+	let requested = "https://canra.dev/specs/own/spec/1.md"
+	Expect.equal(followOutcome(registry, requested: requested, location: "http://canra.dev{blobPath}"), expected: "2: canra.dev redirected the request to another place")
+	Expect.equal(followOutcome(registry, requested: requested, location: blobPath), expected: "https://canra.dev{blobPath}")
+	Expect.equal(followOutcome(registry, requested: requested, location: "https://CANRA.dev:443{blobPath}"), expected: "https://CANRA.dev:443{blobPath}")
+	Expect.equal(registry.pageOf("own/spec"), expected: "https://canra.dev/specs/own/spec")
+end 'a redirect from https to http is refused'
+
+function followOutcome(registry Registry, requested String, location String) returns String
+	var headers = HttpHeaders.create()
+	try headers.set("Location", value: location) otherwise panic("followOutcome: a field's value")
+	let reply = RegistryReply.make(302, body: "", headers: headers)
+	let request = try registry.blobRequest(reply, requested: requested, spec: "own/spec") otherwise (fault) 'none'
+		return faultText(fault)
+	end 'none'
+	return request.url().toString()
+end 'followOutcome'
+
+test 'a redirect to another spec says it moved, and the Location is not printed'
+	let moved = "1: own/spec moved to other/spec: run `maxon spec add other/spec`"
+	for location in ["/api/specs/Other/spec?secret", "/specs/other/spec.md", "/specs/other/spec/2.md", "/api/specs/other/spec/versions?page=1"] 'each'
+		let exchange = factsFrom([redirectTo(location)])
+		Expect.equal(exchange.outcome, expected: moved, message: location)
+		Expect.equal(exchange.requests, expected: factsLine, message: location)
+	end 'each'
+	Expect.equal(downloadFrom([redirectTo("/specs/other/spec/1.md")]).outcome, expected: moved)
+	Expect.equal(hashFrom("1", answers: [redirectTo("/api/specs/other/spec/versions")]).outcome, expected: moved)
+end 'a redirect to another spec says it moved, and the Location is not printed'
+
+test 'a redirect to the address of a spec that is no registry name is malformed and shows it escaped'
+	let location = "/api/specs/Bad.Owner/spec%1B"
+	let exchange = factsFrom([redirectTo(location)])
+	Expect.equal(exchange.outcome, expected: "2: canra.dev redirected to the address of a spec that is no `<owner>/<name>`: {location}")
+	Expect.equal(exchange.requests, expected: factsLine)
+	Expect.equal(factsFrom([redirectTo("/api/specs/é\u202E/spec")]).outcome, expected: "2: canra.dev redirected to the address of a spec that is no `<owner>/<name>`: /api/specs/é\\u202E/spec")
+end 'a redirect to the address of a spec that is no registry name is malformed and shows it escaped'
+
+// ----- The text of a version -----
+
+test 'a download whose hashes differ is refused'
+	let header = downloadFrom([blobRedirect(hash: otherHash), blobText(hash: otherHash)])
+	Expect.equal(header.outcome, expected: "2: canra.dev sent a spec whose SHA-256 differs from its X-Content-SHA256 header")
+	let list = downloadFrom([blobRedirect(hash: otherHash), blobText(hash: otherHash, body: "other\n")])
+	Expect.equal(list.outcome, expected: "2: canra.dev sent a spec whose SHA-256 differs from the one its list of versions states")
+	let redirect = downloadFrom([blobRedirect(hash: otherHash), blobText()])
+	Expect.equal(redirect.outcome, expected: "2: canra.dev sent a redirect and a spec whose X-Content-SHA256 headers differ")
+	let missing = downloadFrom([blobRedirect(), scriptedAnswer("200 OK", body: specBody)])
+	Expect.equal(missing.outcome, expected: "2: canra.dev sent a spec without its X-Content-SHA256 header")
+	Expect.equal(missing.requests, expected: "{downloadLine}\nGET {blobPath}")
+end 'a download whose hashes differ is refused'
+
+test 'a quarantined text is refused, and a listed version with no text is malformed'
+	let quarantined = "1: canra.dev has quarantined own/spec, so nothing of it is saved"
+	let first = downloadFrom([scriptedAnswer("451 Unavailable For Legal Reasons", body: "secret")])
+	Expect.equal(first.outcome, expected: quarantined)
+	Expect.equal(first.requests, expected: downloadLine)
+	Expect.equal(downloadFrom([blobRedirect(), scriptedAnswer("451 Unavailable For Legal Reasons")]).outcome, expected: quarantined)
+	Expect.equal(downloadFrom([scriptedAnswer("404 Not Found", body: "Version not found")]).outcome, expected: "2: canra.dev has no text for a version that its list of versions holds")
+end 'a quarantined text is refused, and a listed version with no text is malformed'
+
+// ----- The list of versions -----
+
+test 'a version is looked for page by page'
+	let first = json(versionsBody(versionItem("3", hash: otherHash), totalPages: "2", total: "3"))
+	let second = json(versionsBody("{versionItem("2", hash: otherHash)},{versionItem("1", hash: specHash)}", totalPages: "2", page: "2", total: "3"))
+	let found = hashFrom("1", answers: [first, second])
+	Expect.equal(found.outcome, expected: specHash)
+	Expect.equal(found.requests, expected: "{factsLine}/versions?page=1\n{factsLine}/versions?page=2")
+end 'a version is looked for page by page'
+
+// The list of one page that `body` answers with lacks the version asked for.
+function expectUnknownVersion(body String) throws TestFailure
+	let exchange = hashFrom("9", answers: [json(body)])
+	try Expect.equal(exchange.outcome, expected: "1: canra.dev has no version 9 of own/spec")
+	try Expect.equal(exchange.requests, expected: "{factsLine}/versions?page=1")
+end 'expectUnknownVersion'
+
+test 'a version that the whole list lacks is unknown, an empty list included'
+	try expectUnknownVersion(versionsBody(versionItem("1", hash: specHash), totalPages: "1"))
+	try expectUnknownVersion(versionsBody("", totalPages: "0"))
+end 'a version that the whole list lacks is unknown, an empty list included'
+
+test 'a list of too many pages, and a hash that is none, are malformed'
+	let endless = hashFrom("1", answers: [json(versionsBody("", totalPages: "2001"))])
+	Expect.equal(endless.outcome, expected: "2: canra.dev states more than 2000 pages of versions")
+	Expect.equal(endless.requests, expected: "{factsLine}/versions?page=1")
+	let shouted = hashFrom("1", answers: [json(versionsBody(versionItem("1", hash: "1B355BAA30768CEE67E2F1F9FF2D45584CB42F9413881D9104579D26CFF1D2E8"), totalPages: "1"))])
+	Expect.equal(shouted.outcome, expected: "2: canra.dev answered with no `content_hash` that can be read")
+end 'a list of too many pages, and a hash that is none, are malformed'
+
+test 'a list of versions that contradicts itself is malformed, and never a version that is not there'
+	let item = versionItem("2", hash: otherHash)
+	let again = hashFrom("1", answers: [json(versionsBody(item, totalPages: "2", total: "2")), json(versionsBody(item, totalPages: "2", total: "2"))])
+	Expect.equal(again.outcome, expected: "2: canra.dev answered with page 1 where page 2 was asked")
+	let short = hashFrom("1", answers: [json(versionsBody(item, totalPages: "1", total: "60"))])
+	Expect.equal(short.outcome, expected: "2: canra.dev lists 1 versions where it states 60")
+	let empty = hashFrom("1", answers: [json(versionsBody("", totalPages: "2000", total: "100000"))])
+	Expect.equal(empty.outcome, expected: "2: canra.dev answered with an empty page of versions before the last")
+	Expect.equal(empty.requests, expected: "{factsLine}/versions?page=1")
+	Expect.equal(hashFrom("1", answers: [json(versionsBody(item, totalPages: "1", total: "1.5"))]).outcome, expected: "2: canra.dev answered with no `total` that can be read")
+	Expect.equal(hashFrom("1", answers: [json(versionsBody(item, totalPages: "-1"))]).outcome, expected: "2: canra.dev answered with no `totalPages` that can be read")
+end 'a list of versions that contradicts itself is malformed, and never a version that is not there'
+
+// ----- A search's page -----
+
+function searchAnswer(rows String, total String, page String, pages String, perPage String = "20") returns ScriptedAnswer
+	return json("\{\"specs\":[{rows}],\"total\":{total},\"page\":{page},\"perPage\":{perPage},\"totalPages\":{pages}\}")
+end 'searchAnswer'
+
+function searchRow(owner String, name String, quarantined String = "false") returns String
+	return "\{\"owner\":\"{owner}\",\"name\":\"{name}\",\"version\":\"1\",\"quarantined\":{quarantined}\}"
+end 'searchRow'
+
+// The second page of a search, which the registry answers with `answer`.
+function secondPageOf(answer ScriptedAnswer) returns String
+	let exchange = searchFrom(["x"], page: 2, answers: [answer.clone()])
+	return exchange.outcome.clone()
+end 'secondPageOf'
+
+test 'a page of a search that is not the one asked, or that its counts contradict, is malformed'
+	let row = searchRow("own", name: "a")
+	Expect.equal(secondPageOf(searchAnswer(row, total: "1", page: "7", pages: "7")), expected: "2: canra.dev answered with page 7 where page 2 was asked")
+	let contradicted = "2: canra.dev answered with a page of a search that its counts contradict"
+	Expect.equal(secondPageOf(searchAnswer("", total: "40", page: "2", pages: "2")), expected: contradicted)
+	Expect.equal(secondPageOf(searchAnswer(row, total: "21", page: "2", pages: "1")), expected: contradicted)
+	Expect.equal(secondPageOf(searchAnswer("", total: "0", page: "2", pages: "1")), expected: contradicted)
+	Expect.equal(secondPageOf(searchAnswer("", total: "3", page: "2", pages: "0")), expected: contradicted)
+end 'a page of a search that is not the one asked, or that its counts contradict, is malformed'
+
+test 'a page of a search with more specs than a page holds is malformed'
+	let two = "{searchRow("own", name: "a")},{searchRow("own", name: "b")}"
+	Expect.equal(secondPageOf(searchAnswer(two, total: "3", page: "2", pages: "2", perPage: "1")), expected: "2: canra.dev answered with 2 specs on a page of 1")
+	Expect.equal(secondPageOf(searchAnswer(two, total: "102", page: "2", pages: "2", perPage: "101")), expected: "2: canra.dev states 101 specs to a page of a search, more than 100")
+	Expect.equal(secondPageOf(searchAnswer(two, total: "102", page: "2", pages: "2", perPage: "100")), expected: "own/a@1 quarantined false;own/b@1 quarantined false;page 2 of 2, total 102")
+end 'a page of a search with more specs than a page holds is malformed'
+
+// ----- What is read of a spec -----
+
+// Why the reader refuses a text as the copy of a spec, and `taken` where it does not.
+function readerRefusal(text String) returns String
+	_ = try __SpecCopy.of(text, spec: "own/x", version: "1") otherwise (problem) 'refused'
+		return problemReason(problem)
+	end 'refused'
+	return "taken"
+end 'readerRefusal'
+
+test 'a download takes as many bytes as the reader of a spec, and no more'
+	let over = mostSpecBytes as Count + 1
+	Expect.equal(readerRefusal("x".repeated(over)), expected: "own/x: has {over} bytes, and a spec has at most {mostSpecBytes}")
+end 'a download takes as many bytes as the reader of a spec, and no more'
+
+// ----- Outdated -----
+
+function savedOf(specs StringArray) returns SavedVersions
+	var saved = SavedVersions.create(0)
+	for spec in specs 'eachSpec'
+		let parts = spec.split("/")
+		let owner = try parts.get(0) otherwise panic("savedOf: an owner")
+		let name = try parts.get(1) otherwise panic("savedOf: a name")
+		saved.push(SavedVersion.make(owner.clone(), name: name.clone(), version: "1"))
+	end 'eachSpec'
+	return saved
+end 'savedOf'
+
+function resultOf(spec String, status String, latest String = "\"1\"", more String = "") returns String
+	let parts = spec.split("/")
+	let owner = try parts.get(0) otherwise panic("resultOf: an owner")
+	let name = try parts.get(1) otherwise panic("resultOf: a name")
+	return "\{\"owner\":\"{owner}\",\"name\":\"{name}\",\"current\":\"1\",\"latest\":{latest},\"status\":\"{status}\"{more}\}"
+end 'resultOf'
+
+function results(items StringArray) returns ScriptedAnswer
+	return json("\{\"results\":[{items.joined(separator: ",")}]\}")
+end 'results'
+
+function askedOf(spec String) returns String
+	let parts = spec.split("/")
+	let owner = try parts.get(0) otherwise panic("askedOf: an owner")
+	let name = try parts.get(1) otherwise panic("askedOf: a name")
+	return "\{\"owner\":\"{owner}\",\"name\":\"{name}\",\"version\":\"1\"\}"
+end 'askedOf'
+
+test 'outdated asks for every saved version at once and reads each status'
+	let listener = scriptedListener()
+	let registry = scriptedRegistry(listener)
+	let host = (try registry.base.cutPrefix("http://") otherwise panic("a base of http")).clone()
+	let saved = savedOf(["own/a", "own/b", "own/c", "own/d", "own/e", "own/f", "own/g"])
+	let answer = results([resultOf("Own/a", status: "current", more: ",\"moved_to\":null"), resultOf("own/b", status: "outdated", latest: "\"3\"", more: ",\"behind\":[\"3\",\"2\"]"), resultOf("own/c", status: "quarantined"), resultOf("own/d", status: "not_found", latest: "null"), resultOf("own/e", status: "version_not_found"), resultOf("own/f", status: "current", more: ",\"moved_to\":\"Them/f\""), resultOf("own/g", status: "current")])
+	let call = async standingsOutcome(registry, saved: saved)
+	let requests = serveScript(listener, answers: [answer])
+	Expect.equal(await call, expected: "current; outdated 3 behind 3,2; quarantined; unknown spec; unknown version; moved them/f; current")
+	let body = "\{\"specs\":[{askedOf("own/a")},{askedOf("own/b")},{askedOf("own/c")},{askedOf("own/d")},{askedOf("own/e")},{askedOf("own/f")},{askedOf("own/g")}]\}"
+	Expect.equal(requests.joined(), expected: "POST /api/outdated HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {body.byteLength()}\r\nContent-Type: application/json\r\nUser-Agent: maxon/test\r\n\r\n{body}")
+end 'outdated asks for every saved version at once and reads each status'
+
+test 'more than 50 saved versions are asked for in two requests'
+	var specs = StringArray.create(0)
+	var asked = StringArray.create(0)
+	var answered = StringArray.create(0)
+	for i in 1 to 51 'eachSpec'
+		specs.push("own/s{i}")
+		asked.push(askedOf("own/s{i}"))
+		answered.push(resultOf("own/s{i}", status: "current"))
+	end 'eachSpec'
+	let last = try asked.pop() otherwise panic("51 specs")
+	let lastAnswer = try answered.pop() otherwise panic("51 specs")
+	let exchange = standingsFrom(savedOf(specs), answers: [results(answered), results([lastAnswer])])
+	Expect.equal(exchange.requests, expected: "POST /api/outdated \{\"specs\":[{asked.joined(separator: ",")}]\}\nPOST /api/outdated \{\"specs\":[{last}]\}")
+	Expect.equal(exchange.outcome.split("; ").count(), expected: 51)
+end 'more than 50 saved versions are asked for in two requests'
+
+test 'an outdated answer that does not match what was asked is malformed'
+	let saved = savedOf(["own/a", "own/b"])
+	Expect.equal(standingsFrom(saved, answers: [results([resultOf("own/a", status: "current")])]).outcome, expected: "2: canra.dev answered 1 results for 2 specs")
+	let swapped = results([resultOf("own/b", status: "current"), resultOf("own/a", status: "current")])
+	Expect.equal(standingsFrom(saved, answers: [swapped]).outcome, expected: "2: canra.dev answered for another spec than own/a")
+end 'an outdated answer that does not match what was asked is malformed'
+
+function standingFrom(result String) returns String
+	let exchange = standingsFrom(savedOf(["own/a"]), answers: [results([result.clone()])])
+	return exchange.outcome.clone()
+end 'standingFrom'
+
+test 'a status that is unknown, or that its latest version contradicts, is malformed'
+	Expect.equal(standingFrom(resultOf("own/a", status: "secret")), expected: "2: canra.dev answered with a status that this compiler does not know")
+	let contradicted = "2: canra.dev answered with a status that its latest version contradicts"
+	Expect.equal(standingFrom(resultOf("own/a", status: "current", latest: "\"2\"")), expected: contradicted)
+	Expect.equal(standingFrom(resultOf("own/a", status: "outdated")), expected: contradicted)
+	Expect.equal(standingFrom(resultOf("own/a", status: "outdated", latest: "\"2\"")), expected: "2: canra.dev answered with no `behind` that can be read")
+	Expect.equal(standingFrom(resultOf("own/a", status: "outdated", latest: "\"2\"", more: ",\"behind\":[\"a b\"]")), expected: "2: canra.dev answered with no `behind` that can be read")
+	let unrelated = "2: canra.dev answered with a `behind` that does not begin with its latest version"
+	Expect.equal(standingFrom(resultOf("own/a", status: "outdated", latest: "\"2\"", more: ",\"behind\":[]")), expected: unrelated)
+	Expect.equal(standingFrom(resultOf("own/a", status: "outdated", latest: "\"3\"", more: ",\"behind\":[\"2\",\"3\"]")), expected: unrelated)
+end 'a status that is unknown, or that its latest version contradicts, is malformed'
+
+test 'a moved_to that is no registry name is malformed and shows it escaped'
+	let shown = "2: canra.dev answered with a `moved_to` that is no `<owner>/<name>`: "
+	Expect.equal(standingFrom(resultOf("own/a", status: "current", more: ",\"moved_to\":\"ab/x\\u001b[2J\\u202e\"")), expected: "{shown}ab/x\\u001B[2J\\u202E")
+	Expect.equal(standingFrom(resultOf("own/a", status: "current", more: ",\"moved_to\":\"own/a/b\"")), expected: "{shown}own/a/b")
+	Expect.equal(standingFrom(resultOf("own/a", status: "current", more: ",\"moved_to\":7")), expected: "2: canra.dev answered with no `moved_to` that can be read")
+end 'a moved_to that is no registry name is malformed and shows it escaped'

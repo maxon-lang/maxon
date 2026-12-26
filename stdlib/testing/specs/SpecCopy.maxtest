@@ -1,0 +1,488 @@
+// The door to saved specs. A WebAssembly program opens no file, so what reads or writes one is not built there.
+
+test 'a spec is named by an owner of 3 to 40 bytes and a name, each of the bytes of the registry'
+	for spec in ["abc/x", "{"o".repeated(40)}/x", "a_b/x", "a-1/x-2", "a-_9/x-", "own/sha-2"] 'taken'
+		try testing.Expect.isTrue(__SpecCopy.isName(spec), message: spec)
+	end 'taken'
+	for spec in ["x", "ab/x", "{"o".repeated(41)}/x", "ab-/x", "ab_/x", "Abc/x", "abc/X", "1ab/x", "_ab/x", "a.b/x", "abc/1x", "abc/-x", "abc/x_y", "abc/x.y", "abc/", "/x", "abc/x/y", "../x", "abc/..", "abc\\x", "abc/x\n"] 'refused'
+		try testing.Expect.isFalse(__SpecCopy.isName(spec), message: "{spec:q}")
+	end 'refused'
+end 'a spec is named by an owner of 3 to 40 bytes and a name, each of the bytes of the registry'
+
+test 'a version is 1 to 64 letters, digits, dots and hyphens that start with a letter or a digit'
+	for version in ["1", "0", "10.2", "1-rc.2", "A", "v{"1".repeated(63)}"] 'taken'
+		try testing.Expect.isTrue(__SpecCopy.isVersion(version), message: version)
+	end 'taken'
+	for version in ["", ".1", "-1", "..", "1/2", "1 ", "1_0", "1+2", "1\n", "v{"1".repeated(64)}"] 'refused'
+		try testing.Expect.isFalse(__SpecCopy.isVersion(version), message: "{version:q}")
+	end 'refused'
+end 'a version is 1 to 64 letters, digits, dots and hyphens that start with a letter or a digit'
+
+test 'a text is written with what a terminal would obey as escapes'
+	try testing.Expect.equal(__SpecCopy.printable("a\u202eb\x1b[0m"), expected: "a\\u202Eb\\u001B[0m")
+	try testing.Expect.equal(__SpecCopy.printable("a\tb\rc\x7f\u200e \"\\\{\}\u00e9"), expected: "a\\u0009b\\u000Dc\\u007F\\u200E \"\\\{\}\u00e9")
+end 'a text is written with what a terminal would obey as escapes'
+
+// The text that the bytes are, whether or not they are UTF-8.
+function textOfBytes(digits String) returns String
+	return String.from(try hex.Hex.decode(digits) otherwise panic("{digits} is not hexadecimal"))
+end 'textOfBytes'
+
+test 'a direction mark, a line break and a character that shows nothing are written as escapes'
+	for (character, escape) in [("\u200e", "\\u200E"), ("\u200f", "\\u200F"), ("\u061c", "\\u061C"), ("\u200b", "\\u200B"), ("\u200c", "\\u200C"), ("\u200d", "\\u200D"), ("\u2060", "\\u2060"), ("\ufeff", "\\uFEFF"), ("\u00ad", "\\u00AD"), ("\u2066", "\\u2066"), ("\u0085", "\\u0085"), ("\u009b", "\\u009B"), ("\u2028", "\\u2028"), ("\u2029", "\\u2029")] 'escaped'
+		try testing.Expect.equal(__SpecCopy.printable("a{character}b"), expected: "a{escape}b")
+	end 'escaped'
+	// U+E0001, a tag, which four digits do not hold.
+	try testing.Expect.equal(__SpecCopy.printable(textOfBytes("61f3a0808162")), expected: "a\\U000E0001b")
+end 'a direction mark, a line break and a character that shows nothing are written as escapes'
+
+test 'a byte that is no UTF-8 is written as the escape of the byte'
+	for (digits, expected) in [("619b62", "a\\x9Bb"), ("80", "\\x80"), ("ff", "\\xFF"), ("c0af", "\\xC0\\xAF"), ("eda080", "\\xED\\xA0\\x80"), ("f4908080", "\\xF4\\x90\\x80\\x80"), ("c3a9e282", "\u00e9\\xE2\\x82"), ("c3a98061", "\u00e9\\x80a")] 'bytes'
+		try testing.Expect.equal(__SpecCopy.printable(textOfBytes(digits)), expected: expected, message: digits)
+	end 'bytes'
+end 'a byte that is no UTF-8 is written as the escape of the byte'
+
+test 'a letter, an accent, a space and a symbol past ASCII stay as they are'
+	// The last is U+1F600, past the code points that four digits hold.
+	let kept = "Jos\u00e9 na\u00efve \u4e2d\u6587 \u0645\u0644\u0641 e\u0301 \u00a0\u3000\u20ac {textOfBytes("f09f9880")}"
+	try testing.Expect.equal(__SpecCopy.printable(kept), expected: kept)
+end 'a letter, an accent, a space and a symbol past ASCII stay as they are'
+
+// What `of` refuses of the text, or `read`.
+function copyRefusal(text String, spec String, version String) returns String
+	_ = try __SpecCopy.of(text, spec: spec, version: version) otherwise (problem) 'refused'
+		return problemText(problem)
+	end 'refused'
+	return "read"
+end 'copyRefusal'
+
+function copyOf(lines String, spec String = "own/x", version String = "1") returns __SpecCopy
+	return try __SpecCopy.of(fenced(lines), spec: spec, version: version) otherwise (problem) 'refused'
+		panic("{problemText(problem)}")
+	end 'refused'
+end 'copyOf'
+
+test 'a published text is copied with its names, its version, its vectors and the hash of its bytes'
+	let text = fenced(echoLine("a", text: "x", expected: "x"))
+	let copy = try __SpecCopy.of(text, spec: "own/x", version: "2.0") otherwise panic("the text is refused")
+	try testing.Expect.equal(copy.owner, expected: "own")
+	try testing.Expect.equal(copy.name, expected: "x")
+	try testing.Expect.equal(copy.version, expected: "2.0")
+	try testing.Expect.equal(copy.text, expected: text)
+	try testing.Expect.equal(copy.contentHash, expected: hex.Hex.encode(sha2.sha256(text.toByteArray())))
+	let vectors = try copy.vectors() otherwise panic("the copy reads no vector")
+	try testing.Expect.equal(vectors.count() as Count, expected: 1)
+end 'a published text is copied with its names, its version, its vectors and the hash of its bytes'
+
+test 'a published text that the reader refuses is no copy, and neither is one under a name or a version that is none'
+	let vector = echoLine("a", text: "x", expected: "x")
+	try testing.Expect.equal(copyRefusal("a\r\n", spec: "own/x", version: "1"), expected: "own/x:1: holds a carriage return: the lines of a spec end with a line feed alone (git may have rewritten them)")
+	try testing.Expect.equal(copyRefusal("# na\u00efve\n", spec: "own/x", version: "1"), expected: "own/x:1: holds the byte 0xc3, which is neither printable ASCII, a tab nor a line feed")
+	try testing.Expect.equal(copyRefusal(fenced("{vector}\n{vector}"), spec: "own/x", version: "1"), expected: "own/x:5: the id 'a' repeats that of line 4")
+	try testing.Expect.equal(copyRefusal("x".repeated(maximumSpecBytes + 1), spec: "own/x", version: "1"), expected: "own/x: has {maximumSpecBytes + 1} bytes, and a spec has at most {maximumSpecBytes}")
+	let turned = echoLine("a\\u202e", text: "x", expected: "x")
+	try testing.Expect.equal(copyRefusal(fenced("{turned}\n{turned}"), spec: "own/x", version: "1"), expected: "own/x:5: the id 'a\\u202E' repeats that of line 4")
+	try testing.Expect.contains(copyRefusal(fenced(vector), spec: "t/x", version: "1"), needle: "\"t/x\" is no spec: write `<owner>/<name>`, ")
+	try testing.Expect.contains(copyRefusal(fenced(vector), spec: "own/x", version: "1/.."), needle: "\"1/..\" is no version: ")
+end 'a published text that the reader refuses is no copy, and neither is one under a name or a version that is none'
+
+// A vector of the id that is tagged so.
+function taggedLine(id String, tags String) returns String
+	return "\{\"id\": \"{id}\", \"function\": \"echo\", \"input\": \{\"args\": \{\"text\": \"x\"\}\}, \"expected\": \{\"result\": \"x\"\}, \"tags\": [{tags}]\}"
+end 'taggedLine'
+
+test 'the ids that a newer copy adds, removes and states otherwise are told apart'
+	let same = callLine("same", operation: "join", args: "\{\"a\": \"1\", \"b\": \"2\"\}", expected: "\{\"result\": \"12\"\}")
+	let reordered = callLine("same", operation: "join", args: "\{\"b\": \"2\", \"a\": \"1\"\}", expected: "\{\"result\": \"12\"\}")
+	let older = copyOf("{same}\n{echoLine("gone", text: "x", expected: "x")}\n{echoLine("expected", text: "x", expected: "x")}\n{taggedLine("tags", tags: "\"a\"")}\n{repeatedLine("repeats", text: "x", repeats: 2)}\n{echoLine("given", text: "x", expected: "x")}\n{echoLine("function", text: "x", expected: "x")}\n{echoLine("also-gone", text: "x", expected: "x")}")
+	let newer = copyOf("{echoLine("new", text: "x", expected: "x")}\n{echoLine("expected", text: "x", expected: "y")}\n{reordered}\n{taggedLine("tags", tags: "\"b\"")}\n{repeatedLine("repeats", text: "x", repeats: 3)}\n{echoLine("given", text: "y", expected: "x")}\n{callLine("function", operation: "other", args: "\{\"text\": \"x\"\}", expected: "\{\"result\": \"x\"\}")}\n{echoLine("newer", text: "x", expected: "x")}")
+	let changes = try newer.changesFrom(older) otherwise panic("a copy reads no vector")
+	try testing.Expect.equal(changes.added.joined(" "), expected: "new newer")
+	try testing.Expect.equal(changes.removed.joined(" "), expected: "gone also-gone")
+	try testing.Expect.equal(changes.changed.joined(" "), expected: "expected tags repeats given function")
+	let none = try older.changesFrom(older) otherwise panic("a copy reads no vector")
+	try testing.Expect.isTrue(none.added.isEmpty() and none.removed.isEmpty() and none.changed.isEmpty())
+end 'the ids that a newer copy adds, removes and states otherwise are told apart'
+
+#if not os(Wasi)
+	// What `saved` finds of the spec, as a text, or what it refuses.
+	function stateOf(root filepath.FilePath, spec String) returns String
+		let state = try __SpecCopy.saved(root, spec: spec) otherwise (problem) 'refused'
+			return problem.reason()
+		end 'refused'
+		return match consumes state 'state'
+			absent gives "absent"
+			held(copy) gives "held {copy.owner}/{copy.name}@{copy.version}"
+			edited(version) gives "edited {version}"
+			foreign gives "foreign"
+		end 'state'
+	end 'stateOf'
+
+	function expectState(root filepath.FilePath, expected String, file String = __file__, line SourceLineNumber = __line__) throws testing.TestFailure
+		try testing.Expect.equal(stateOf(root, spec: "own/x"), expected: expected, file: file, line: line)
+	end 'expectState'
+
+	function heldCopy(root filepath.FilePath, spec String) returns __SpecCopy
+		let state = try __SpecCopy.saved(root, spec: spec) otherwise (problem) 'refused'
+			panic("{problem.reason()}")
+		end 'refused'
+		match consumes state 'state'
+			held(copy) then return copy
+			absent or
+			edited or
+			foreign then panic("{spec} is not held: {stateOf(root, spec: spec)}")
+		end 'state'
+	end 'heldCopy'
+
+	// What `save` refuses of the copy, or `saved`.
+	function saveRefusal(copy __SpecCopy, root filepath.FilePath) returns String
+		_ = try copy.save(root) otherwise (problem) 'refused'
+			return problem.reason()
+		end 'refused'
+		return "saved"
+	end 'saveRefusal'
+
+	function savedNamesOf(root filepath.FilePath) returns String
+		let names = try __SpecCopy.savedNames(root) otherwise (problem) 'refused'
+			return problem.reason()
+		end 'refused'
+		return names.joined(" ")
+	end 'savedNamesOf'
+
+	function textAt(path filepath.FilePath) returns String
+		return try File.readText(path) otherwise panic("{path.path} is not read")
+	end 'textAt'
+
+	function namesIn(directory filepath.FilePath) returns String
+		let entries = try Directory.list(directory) otherwise panic("{directory.path} is not listed")
+		var names = StringArray.create(0)
+		for entry in entries 'entries'
+			names.push(entry.filename())
+		end 'entries'
+		names.sort()
+		return names.joined(" ")
+	end 'namesIn'
+
+	// The facts of a spec as Canra's own tool writes them beside a spec, where it keeps no hash.
+	function factsOfCanra() returns String
+		return "\{\n  \"owner\": \"own\",\n  \"name\": \"x\",\n  \"version\": \"1\",\n  \"downloads\": 12,\n  \"keywords\": [\"a\"]\n\}\n"
+	end 'factsOfCanra'
+
+	// Whether there is a whole copy, and else which kind of problem there is instead.
+	function heldOrProblem(root filepath.FilePath, spec String) returns String
+		_ = try __SpecCopy.held(root, spec: spec) otherwise (problem) 'refused'
+			return match problem 'which'
+				refused(why) gives "refused: {why}"
+				failed(why) gives "failed: {why}"
+			end 'which'
+		end 'refused'
+		return "held"
+	end 'heldOrProblem'
+
+	test 'the folders and the file of a saved spec are those of the project\'s root'
+		let root = scratchDirectory("paths")
+		let specs = root.join(".canra").join("specs")
+		try testing.Expect.equal(__SpecCopy.specsFolder(root).path, expected: specs.path)
+		let folder = try __SpecCopy.specFolder(root, spec: "own/x") otherwise panic("own/x is a spec's name")
+		try testing.Expect.equal(folder.path, expected: savedDirectory(root).path)
+		let specFile = try __SpecCopy.specFile(root, spec: "own/x") otherwise panic("own/x is a spec's name")
+		try testing.Expect.equal(specFile.path, expected: savedDirectory(root).join("x.spec.md").path)
+		for spec in ["t/x", "own/.."] 'misnamed'
+			let refused = heldOrProblem(root, spec: spec)
+			try testing.Expect.isTrue(refused.startsWith("refused: \"{spec}\" is no spec: "), message: refused)
+		end 'misnamed'
+		removeScratch(root)
+	end 'the folders and the file of a saved spec are those of the project\'s root'
+
+	test 'what is saved and not taken is refused, with no copy to use'
+		let root = scratchDirectory("unusable")
+		let metadata = savedDirectory(root).join("metadata.json")
+		try testing.Expect.equal(heldOrProblem(root, spec: "own/x"), expected: "refused: no saved spec own/x: {savedDirectory(root).path} holds no metadata.json: run `maxon spec add own/x`")
+		saveGoodSpec(root)
+		try testing.Expect.equal(heldOrProblem(root, spec: "own/x"), expected: "held")
+		writeFile(savedDirectory(root).join("x.spec.md"), content: "edited\n")
+		try testing.Expect.isTrue(heldOrProblem(root, spec: "own/x").endsWith(". Restore it with `maxon spec add own/x@1`"), message: heldOrProblem(root, spec: "own/x"))
+		writeFile(metadata, content: factsOfCanra())
+		try testing.Expect.equal(heldOrProblem(root, spec: "own/x"), expected: "refused: {savedDirectory(root).path} holds the metadata that Canra's own tool writes, not a spec saved by `maxon spec`: remove the folder, then run `maxon spec add own/x`")
+		removeScratch(root)
+	end 'what is saved and not taken is refused, with no copy to use'
+
+	// Only a POSIX system is known to answer a name that is too long with an error of its own.
+	#if not os(Windows)
+		test 'an error of the file system is told from a refusal'
+			let root = savedRoot("failed")
+			let problem = heldOrProblem(root, spec: "own/{"x".repeated(300)}")
+			try testing.Expect.isTrue(problem.startsWith("failed: ") and problem.contains(" cannot be read ("), message: problem)
+			removeScratch(root)
+		end 'an error of the file system is told from a refusal'
+	#endif
+
+	test 'the root is the first directory upward that holds saved specs or a project file, and the start where none does'
+		let root = scratchDirectory("root")
+		let plain = root.join("plain")
+		createDirectories(plain)
+		try testing.Expect.equal(__SpecCopy.root(plain).path, expected: plain.path, message: "no marker anywhere above")
+		saveGoodSpec(root)
+		try testing.Expect.equal(__SpecCopy.root(plain).path, expected: root.path)
+		createDirectories(plain.join("odd.maxproj"))
+		try testing.Expect.equal(__SpecCopy.root(plain).path, expected: root.path, message: "a directory is no project file")
+		writeFile(plain.join("app.maxproj"), content: "")
+		let below = plain.join("src")
+		createDirectories(below)
+		try testing.Expect.equal(__SpecCopy.root(below).path, expected: plain.path)
+		removeScratch(root)
+	end 'the root is the first directory upward that holds saved specs or a project file, and the start where none does'
+
+	test 'nothing is saved where no metadata is, as a first save that stopped half way leaves it'
+		let root = scratchDirectory("absent")
+		try expectState(root, expected: "absent")
+		createDirectories(savedDirectory(root))
+		try expectState(root, expected: "absent")
+		writeFile(savedDirectory(root).join("x.spec.md"), content: savedText())
+		try expectState(root, expected: "absent")
+		try testing.Expect.contains(stateOf(root, spec: "t/x"), needle: "\"t/x\" is no spec: ")
+		removeScratch(root)
+	end 'nothing is saved where no metadata is, as a first save that stopped half way leaves it'
+
+	test 'a saved copy is held where its file has the hash that its metadata states, and edited where it has not'
+		let root = savedRoot("held")
+		let copy = heldCopy(root, spec: "own/x")
+		try testing.Expect.equal(copy.text, expected: savedText())
+		try testing.Expect.equal(copy.contentHash, expected: hashOf(savedText()))
+		try expectState(root, expected: "held own/x@1")
+		let specFile = savedDirectory(root).join("x.spec.md")
+		writeFile(specFile, content: "{savedText()}\n")
+		try expectState(root, expected: "edited 1")
+		try File.delete(specFile) otherwise panic("not deleted")
+		try expectState(root, expected: "edited 1")
+		createDirectories(specFile)
+		try expectState(root, expected: "{specFile.path} is no regular file: move it away, so that `maxon spec` can put one there")
+		removeScratch(root)
+	end 'a saved copy is held where its file has the hash that its metadata states, and edited where it has not'
+
+	test 'metadata without a hash is that of Canra\'s own tool, with a spec file beside it or none'
+		let root = scratchDirectory("foreign")
+		createDirectories(savedDirectory(root))
+		writeFile(savedDirectory(root).join("metadata.json"), content: factsOfCanra())
+		try expectState(root, expected: "foreign")
+		writeFile(savedDirectory(root).join("x.spec.md"), content: savedText())
+		try expectState(root, expected: "foreign")
+		removeScratch(root)
+	end 'metadata without a hash is that of Canra\'s own tool, with a spec file beside it or none'
+
+	test 'damaged metadata, or that of another spec, is refused with the folder to remove'
+		let root = scratchDirectory("metadata")
+		let hash = hashOf(savedText())
+		let good = metadataText("own", name: "x", version: "1", contentHash: hash)
+		let folder = savedDirectory(root).path.clone()
+		let path = savedDirectory(root).join("metadata.json").path.clone()
+		let damaged = [("not json", "is not one JSON value ("), ("[]", "the file is a list, not an object"), (good.replace("\"version\": \"1\",", with: ""), "the file lacks the key 'version'"), (good.replace("\"version\": \"1\"", with: "\"version\": 1"), "'version' is a number, not text"), (good.replace("\"version\": \"1\"", with: "\"version\": \"1/2\""), "states the version \"1/2\", which is none"), (good.replace("\"version\": \"1\"", with: "\"version\": \"1\", \"more\": \"\""), "the file has the unknown key 'more'"), (good.replace("\"version\": \"1\"", with: "\"version\": \"1\", \"version\": \"1\""), "an object repeats the key 'version'"), (good.replace("\"owner\": \"own\"", with: "\"owner\": null"), "'owner' is null, not text"), (metadataText("own", name: "y", version: "1", contentHash: hash), "is the metadata of the spec \"own/y\""), (metadataText("other", name: "x", version: "1", contentHash: hash), "is the metadata of the spec \"other/x\"")]
+		for (text, reason) in damaged 'damaged'
+			saveSpec(root, metadata: text)
+			let refusal = stateOf(root, spec: "own/x")
+			try testing.Expect.isTrue(refusal.startsWith("the saved spec own/x is damaged: {path}: {reason}"), message: "{text}: {refusal}")
+			try testing.Expect.isTrue(refusal.endsWith(". To mend it, remove {folder}, then run `maxon spec add own/x`"), message: "{text}: {refusal}")
+		end 'damaged'
+		removeScratch(root)
+	end 'damaged metadata, or that of another spec, is refused with the folder to remove'
+
+	test 'a saved file over the size of a spec is refused before it is read'
+		let root = savedRoot("large")
+		let specFile = savedDirectory(root).join("x.spec.md")
+		let large = "x".repeated(maximumSpecBytes + 1)
+		writeFile(specFile, content: large)
+		try expectState(root, expected: "{specFile.path} has {maximumSpecBytes + 1} bytes, and a file of a spec has at most {maximumSpecBytes}: restore it with `maxon spec add own/x@1`")
+		let metadata = savedDirectory(root).join("metadata.json")
+		writeFile(metadata, content: large)
+		try expectState(root, expected: "{metadata.path} has {maximumSpecBytes + 1} bytes, and a file of a spec has at most {maximumSpecBytes}: remove {savedDirectory(root).path}, then run `maxon spec add own/x`")
+		removeScratch(root)
+	end 'a saved file over the size of a spec is refused before it is read'
+
+	test 'a saved copy is written in the form of the copies of this repository, and reads back'
+		let repository = try filepath.FilePath.from("../../..") otherwise panic("a path")
+		let published = heldCopy(repository, spec: "canra/pem")
+		try testing.Expect.equal(published.contentHash, expected: "fe98afa7c6f23c137a0627704ae059ccf7038d5323773d18cb9483332eeede3d")
+		let root = scratchDirectory("written")
+		let copy = try __SpecCopy.of(published.text, spec: "canra/pem", version: published.version) otherwise panic("the published text is refused")
+		let written = try copy.save(root) otherwise (problem) 'refused'
+			panic("{problem.reason()}")
+		end 'refused'
+		let folder = root.join(".canra").join("specs").join("canra").join("pem")
+		let original = repository.join(".canra").join("specs").join("canra").join("pem")
+		try testing.Expect.equal(written.path, expected: folder.join("pem.spec.md").path)
+		try testing.Expect.equal(textAt(written), expected: published.text)
+		try testing.Expect.equal(textAt(folder.join("metadata.json")), expected: textAt(original.join("metadata.json")))
+		try testing.Expect.equal(namesIn(folder), expected: "metadata.json pem.spec.md")
+		try testing.Expect.equal(textAt(root.join(".canra").join(".gitattributes")), expected: "* -text\n")
+		try testing.Expect.equal(stateOf(root, spec: "canra/pem"), expected: "held canra/pem@1")
+		removeScratch(root)
+	end 'a saved copy is written in the form of the copies of this repository, and reads back'
+
+	test 'a save writes a whole copy over another version, an edited copy and a first save that stopped half way'
+		let root = scratchDirectory("over")
+		createDirectories(savedDirectory(root))
+		writeFile(savedDirectory(root).join("x.spec.md"), content: "half\n")
+		let first = copyOf(echoLines(["a"]))
+		try testing.Expect.equal(saveRefusal(first, root: root), expected: "saved")
+		try expectState(root, expected: "held own/x@1")
+		writeFile(savedDirectory(root).join("x.spec.md"), content: "edited\n")
+		let second = copyOf(echoLines(["b"]), version: "2")
+		try testing.Expect.equal(saveRefusal(second, root: root), expected: "saved")
+		try testing.Expect.equal(heldCopy(root, spec: "own/x").text, expected: fenced(echoLines(["b"])))
+		try expectState(root, expected: "held own/x@2")
+		removeScratch(root)
+	end 'a save writes a whole copy over another version, an edited copy and a first save that stopped half way'
+
+	test 'a save writes over neither the folder of Canra\'s own tool nor damaged metadata'
+		let root = scratchDirectory("kept")
+		createDirectories(savedDirectory(root))
+		let metadata = savedDirectory(root).join("metadata.json")
+		let copy = copyOf(echoLines(["a"]))
+		writeFile(metadata, content: factsOfCanra())
+		try testing.Expect.equal(saveRefusal(copy, root: root), expected: "{savedDirectory(root).path} holds the metadata that Canra's own tool writes, not a spec saved by `maxon spec`: remove the folder, then run `maxon spec add own/x`")
+		try testing.Expect.equal(textAt(metadata), expected: factsOfCanra())
+		writeFile(metadata, content: "not json")
+		try testing.Expect.contains(saveRefusal(copy, root: root), needle: "the saved spec own/x is damaged: ")
+		try testing.Expect.equal(textAt(metadata), expected: "not json")
+		try testing.Expect.equal(namesIn(savedDirectory(root)), expected: "metadata.json")
+		try testing.Expect.isFalse(File.exists(root.join(".canra").join(".gitattributes")))
+		removeScratch(root)
+	end 'a save writes over neither the folder of Canra\'s own tool nor damaged metadata'
+
+	test 'a save keeps a .gitattributes that has its line, and refuses one that lacks it before it writes anything'
+		let root = scratchDirectory("attributes")
+		createDirectories(root.join(".canra"))
+		let attributes = root.join(".canra").join(".gitattributes")
+		let copy = copyOf(echoLines(["a"]))
+		writeFile(attributes, content: "*.md text\n* -text eol=lf\n")
+		try testing.Expect.equal(saveRefusal(copy, root: root), expected: "{attributes.path} lacks the line `* -text`, which keeps Windows checkouts byte for byte: add it")
+		try testing.Expect.equal(namesIn(root.join(".canra")), expected: ".gitattributes")
+		for kept in ["# kept\n* -text\n*.png binary", "* -text\r\n*.png binary\r\n"] 'kept'
+			writeFile(attributes, content: kept)
+			try testing.Expect.equal(saveRefusal(copy, root: root), expected: "saved")
+			try testing.Expect.equal(textAt(attributes), expected: kept)
+		end 'kept'
+		removeScratch(root)
+	end 'a save keeps a .gitattributes that has its line, and refuses one that lacks it before it writes anything'
+
+	test 'a save refuses a .gitattributes in which a later line may rewrite bytes, before it writes anything'
+		let root = scratchDirectory("overridden")
+		createDirectories(root.join(".canra"))
+		let attributes = root.join(".canra").join(".gitattributes")
+		let copy = copyOf(echoLines(["a"]))
+		for line in ["*.md text", "*.md -text", "*.md !text", "*.md text=auto", "*.md eol=crlf", "*.md -eol", "*.md !eol", "*.md crlf", "*.md -crlf", "*.md !crlf", "*.md crlf=input", "*.md -binary", "*.md !binary", "*.md diff -merge text", "\"a b.md\" text", "\"a\\\" b.md\" eol=lf", "* -text eol=lf"] 'later'
+			writeFile(attributes, content: "* -text\n*.png binary\n  {line}\r\n*.c diff\n")
+			let expected = "{attributes.path} has the line `{line}` after `* -text`, and git takes the last line that matches a file: put `* -text` last"
+			try testing.Expect.equal(saveRefusal(copy, root: root), expected: expected)
+			try testing.Expect.equal(namesIn(root.join(".canra")), expected: ".gitattributes")
+		end 'later'
+		removeScratch(root)
+	end 'a save refuses a .gitattributes in which a later line may rewrite bytes, before it writes anything'
+
+	test 'a save takes a .gitattributes in which no line after its own rewrites bytes'
+		let root = scratchDirectory("unchanged")
+		createDirectories(root.join(".canra"))
+		let attributes = root.join(".canra").join(".gitattributes")
+		let copy = copyOf(echoLines(["a"]))
+		for kept in ["* -text\n*.png binary\n*.c -diff merge=union\n*.x linguist-generated=true -merge\n*.md textual eol2 -ident\n", "* -text\n# *.md text\n\n\t# *.md eol=crlf\ntext -diff\neol diff\n\"a text b\" diff\n[attr]plain text\n", "*.md text eol=crlf\n* -text\n", "* -text\n*.md text\n* -text\n", "  *\t -text \n"] 'kept'
+			writeFile(attributes, content: kept)
+			try testing.Expect.equal(saveRefusal(copy, root: root), expected: "saved", message: kept)
+			try testing.Expect.equal(textAt(attributes), expected: kept)
+		end 'kept'
+		removeScratch(root)
+	end 'a save takes a .gitattributes in which no line after its own rewrites bytes'
+
+	// What `save` does before it writes: only there does the system itself decide the name.
+	#if os(Windows)
+		test 'a save refuses a name that Windows keeps for a device, before it writes anything'
+			let root = scratchDirectory("device")
+			let copy = copyOf(echoLines(["a"]), spec: "own/nul")
+			try testing.Expect.equal(saveRefusal(copy, root: root), expected: "the spec own/nul cannot be saved: Windows keeps the name `nul` for a device, so no folder or file can have it")
+			try testing.Expect.isFalse(Directory.isDirectory(root.join(".canra")))
+			removeScratch(root)
+		end 'a save refuses a name that Windows keeps for a device, before it writes anything'
+	#endif
+
+	test 'the saved specs are those of each folder that holds a saved file, sorted'
+		let root = scratchDirectory("listed")
+		try testing.Expect.equal(savedNamesOf(root), expected: "")
+		for folder in ["own/draft", "own/half", "own/x", "own-2/x", "acme/zeta", "acme/empty"] 'folders'
+			createDirectories(root.join(".canra/specs/{folder}"))
+		end 'folders'
+		for path in ["own/draft/other.spec.md", "own/half/half.spec.md", "own/x/metadata.json", "own-2/x/x.spec.md", "acme/zeta/metadata.json", "own/notes.md", "README"] 'paths'
+			writeFile(root.join(".canra/specs/{path}"), content: factsOfCanra())
+		end 'paths'
+		try testing.Expect.equal(savedNamesOf(root), expected: "acme/zeta own-2/x own/half own/x")
+		removeScratch(root)
+	end 'the saved specs are those of each folder that holds a saved file, sorted'
+
+	test 'a folder below .canra/specs whose name is none of the registry is named'
+		for (place, folder) in [(0, "t"), (1, "Own"), (2, "own/X"), (3, "own/x_y")] 'folders'
+			let root = scratchDirectory("misnamed{place}")
+			let misnamed = root.join(".canra").join("specs").joinPath(try filepath.FilePath.from(folder) otherwise panic("a path"))
+			createDirectories(misnamed)
+			try testing.Expect.equal(savedNamesOf(root), expected: "{misnamed.path} is the folder of no spec: a folder below .canra/specs is `<owner>/<name>`, by the registry's rules of names: rename or remove it")
+			removeScratch(root)
+		end 'folders'
+	end 'a folder below .canra/specs whose name is none of the registry is named'
+
+	// Making a link on Windows takes a privilege that a test does not have.
+	#if not os(Windows)
+		function linkRefusalAt(path filepath.FilePath) returns String
+			return "{path.path} is a symbolic link: a saved spec is held in the project itself, so put the files there in its place"
+		end 'linkRefusalAt'
+
+		// Moves what is at path away and puts a link to it in its place.
+		function replaceWithLink(root filepath.FilePath, path filepath.FilePath)
+			let moved = root.join("moved")
+			try File.rename(path, to: moved) otherwise panic("not moved")
+			try File.createLink(path, target: moved.path) otherwise panic("no link is made")
+		end 'replaceWithLink'
+
+		test 'a symbolic link anywhere from .canra down is refused, to read and to write'
+			let entries = [".canra", ".canra/specs", ".canra/specs/own", ".canra/specs/own/x", ".canra/specs/own/x/x.spec.md", ".canra/specs/own/x/metadata.json"]
+			for place in 0 upto entries.count() 'entries'
+				let root = savedRoot("link{place}")
+				let entry = root.join(entries.get(place))
+				replaceWithLink(root, path: entry)
+				try expectState(root, expected: linkRefusalAt(entry))
+				try testing.Expect.equal(saveRefusal(copyOf(echoLines(["a"])), root: root), expected: linkRefusalAt(entry))
+				removeScratch(root)
+			end 'entries'
+		end 'a symbolic link anywhere from .canra down is refused, to read and to write'
+
+		test 'a link is refused where it leads nowhere, and beside no metadata'
+			let root = scratchDirectory("dangling")
+			createDirectories(savedDirectory(root))
+			let specFile = savedDirectory(root).join("x.spec.md")
+			try File.createLink(specFile, target: root.join("nowhere").path) otherwise panic("no link is made")
+			try expectState(root, expected: linkRefusalAt(specFile))
+			removeScratch(root)
+		end 'a link is refused where it leads nowhere, and beside no metadata'
+
+		test 'a save refuses a .gitattributes that is a link'
+			let root = scratchDirectory("attributeslink")
+			createDirectories(root.join(".canra"))
+			let attributes = root.join(".canra").join(".gitattributes")
+			writeFile(root.join("moved"), content: "* -text\n")
+			try File.createLink(attributes, target: root.join("moved").path) otherwise panic("no link is made")
+			try testing.Expect.equal(saveRefusal(copyOf(echoLines(["a"])), root: root), expected: linkRefusalAt(attributes))
+			try testing.Expect.equal(namesIn(root.join(".canra")), expected: ".gitattributes")
+			removeScratch(root)
+		end 'a save refuses a .gitattributes that is a link'
+
+		test 'the saved specs are not listed through a link, and a linked folder of a spec is named for its reading to refuse'
+			for (place, linked) in [(0, ".canra"), (1, ".canra/specs"), (2, ".canra/specs/own")] 'above'
+				let root = scratchDirectory("listedlink{place}")
+				saveGoodSpec(root)
+				replaceWithLink(root, path: root.join(linked))
+				try testing.Expect.equal(savedNamesOf(root), expected: linkRefusalAt(root.join(linked)))
+				removeScratch(root)
+			end 'above'
+			let root = savedRoot("listedspeclink")
+			replaceWithLink(root, path: savedDirectory(root))
+			try testing.Expect.equal(savedNamesOf(root), expected: "own/x")
+			removeScratch(root)
+		end 'the saved specs are not listed through a link, and a linked folder of a spec is named for its reading to refuse'
+	#endif
+#endif

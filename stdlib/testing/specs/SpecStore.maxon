@@ -1,5 +1,5 @@
-// Saved specs and the files beside a connecting file, read from below the project's root. Only `open` and `awaiting` come
-// here: a program that reaches these cannot be built for a system without files.
+// Saved specs and the files beside a connecting file, read from below the project's root. `__SpecCopy`, `SavedSpec.open`
+// and `SavedSpec.awaiting` come here: a program that reaches these cannot be built for a system without files.
 
 // Where a project saves its specs below its root: `.canra/specs/<owner>/<name>/`.
 let canraDirectory = ".canra"
@@ -9,6 +9,28 @@ let specsDirectory = "specs"
 let specFileSuffix = ".spec.md"
 
 let metadataFileName = "metadata.json"
+
+let gitAttributesFileName = ".gitattributes"
+
+// Without it, git may rewrite the line endings of a saved spec on Windows, whose hash then fails.
+let keptBytesAttribute = "* -text"
+
+// The attributes of git that say how it converts a file's line endings, and the macro that stands for no conversion.
+let conversionAttributes = ["text", "eol", "crlf"]
+
+let binaryMacro = "binary"
+
+// What git's `.gitattributes` writes before a comment, before the definition of a macro, before an attribute that it unsets
+// or leaves unspecified, and between an attribute and its value.
+let attributeCommentMark = "#"
+
+let attributeMacroMark = "[attr]"
+
+let attributeUnsetMark = "-"
+
+let attributeClearedMark = "!"
+
+let attributeValueMark = "="
 
 let projectFileSuffix = ".maxproj"
 
@@ -20,7 +42,11 @@ let versionKey = "version"
 
 let hashKey = "content_hash"
 
-let maximumOwnerBytes = 39
+let minimumOwnerBytes = 3
+
+let maximumOwnerBytes = 40
+
+let maximumVersionBytes = 64
 
 let ownerNameSeparator = "/"
 
@@ -36,22 +62,12 @@ end 'SavedText'
 
 function workingDirectory() returns filepath.FilePath throws SpecProblem
 	return try Directory.currentPath() otherwise (refusal) 'unread'
-		throw SpecProblem.unreadable("the working directory cannot be read ({refusal.name})")
+		throw unreadableSpec("the working directory cannot be read ({refusal.name})")
 	end 'unread'
 end 'workingDirectory'
 
-// The first directory from start upward that holds saved specs or a project file, and start where none does.
-function specRootAbove(start filepath.FilePath) returns filepath.FilePath
-	var at = start.clone()
-	while true 'up'
-		if holdsSpecRoot(at) then return at
-		at = try at.parent() otherwise return start.clone()
-	end 'up'
-	return at
-end 'specRootAbove'
-
 function holdsSpecRoot(at filepath.FilePath) returns bool
-	if Directory.isDirectory(at.join(canraDirectory).join(specsDirectory)) then return true
+	if Directory.isDirectory(__SpecCopy.specsFolder(at)) then return true
 	let entries = try Directory.list(at, endingIn: projectFileSuffix) otherwise return false
 	for entry in entries 'entries'
 		if not Directory.isDirectory(entry) then return true
@@ -67,6 +83,27 @@ type SpecName
 	static function make(consumes owner String, consumes spec String) returns Self
 		return Self{owner: owner, spec: spec}
 	end 'make'
+
+	function spelling() returns String
+		return "{owner}{ownerNameSeparator}{spec}"
+	end 'spelling'
+
+	// The directories from the root down to the one that holds the saved files.
+	function steps() returns StringArray
+		return [canraDirectory, specsDirectory, owner.clone(), spec.clone()]
+	end 'steps'
+
+	function folder(root filepath.FilePath) returns filepath.FilePath
+		var folder = root.clone()
+		for step in self.steps() 'down'
+			folder = folder.join(step.clone())
+		end 'down'
+		return folder
+	end 'folder'
+
+	function specFile(root filepath.FilePath) returns filepath.FilePath
+		return self.folder(root).join("{spec}{specFileSuffix}")
+	end 'specFile'
 end 'SpecName'
 
 // The names of `<owner>/<name>`, or none for a text of another form. Only the bytes that the registry's names are made of
@@ -80,62 +117,115 @@ function specNameOf(name String) returns core.Option with SpecName
 	return core.Option.some(SpecName.make(owner.clone(), spec: spec.clone()))
 end 'specNameOf'
 
+// The registry's rule of an owner: `[a-z][a-z0-9_-]{1,38}[a-z0-9]`.
 function isOwnerName(owner String) returns bool
-	if owner.isEmpty() or owner.byteLength() > maximumOwnerBytes then return false
+	let length = owner.byteLength()
+	if length < minimumOwnerBytes or length > maximumOwnerBytes then return false
+	if kindOfByte(owner.byteAt(0)) != ByteKind.smallLetter then return false
 	for byte in owner.bytes() 'each'
-		if byte != SpecByte.hyphen and kindOfByte(byte) == ByteKind.other then return false
+		if not isSmallLetterOrDigit(byte) and byte != SpecByte.hyphen and byte != SpecByte.underscore then return false
 	end 'each'
-	return true
+	let last = length - 1
+	return isSmallLetterOrDigit(owner.byteAt(last))
 end 'isOwnerName'
 
+// The registry's rule of a spec's name: `[a-z][a-z0-9-]*`.
 function isSpecFileName(name String) returns bool
 	if name.isEmpty() or kindOfByte(name.byteAt(0)) != ByteKind.smallLetter then return false
 	for byte in name.bytes() 'each'
-		let kind = kindOfByte(byte)
-		if kind != ByteKind.smallLetter and kind != ByteKind.digit and byte != SpecByte.hyphen then return false
+		if not isSmallLetterOrDigit(byte) and byte != SpecByte.hyphen then return false
 	end 'each'
 	return true
 end 'isSpecFileName'
 
-function requiredSpecName(name String) returns SpecName throws SpecProblem
+function isSmallLetterOrDigit(byte Byte) returns bool
+	let kind = kindOfByte(byte)
+	return kind == ByteKind.smallLetter or kind == ByteKind.digit
+end 'isSmallLetterOrDigit'
+
+function requiredSpecName(name String) returns SpecName throws __SpecStoreProblem
 	match consumes specNameOf(name) 'named'
 		some(named) then return named
-		none then throw SpecProblem.unreadable("{name:q} names no saved spec: it is `<owner>/<name>`, an owner of at most {maximumOwnerBytes} letters, digits and hyphens, and a name of small letters, digits and hyphens that starts with a letter")
+		none then throw noSpecNamed(name)
 	end 'named'
 end 'requiredSpecName'
 
-// The saved spec called name of the project of start, whose bytes are those that its metadata states.
+// The refusal of a text that fails the registry's rules of names.
+function noSpecNamed(name String) returns __SpecStoreProblem
+	return refusedStore("{name:q} is no spec: write `<owner>/<name>`, an owner of {minimumOwnerBytes} to {maximumOwnerBytes} small letters, digits, `-` and `_` that starts with a letter and ends with a letter or a digit, and a name of small letters, digits and `-` that starts with a letter")
+end 'noSpecNamed'
+
+// Refuses a spec whose owner or name is no name of a file by rules: Windows opens a device for some names in whatever
+// folder they are asked.
+function requireFileNames(named SpecName, rules filepath.PathRules) throws __SpecStoreProblem
+	for part in [named.owner.clone(), named.spec.clone()] 'parts'
+		if not directory.isEntryName(part, rules: rules) then throw refusedStore("the spec {named.spelling()} cannot be saved: Windows keeps the name `{part}` for a device, so no folder or file can have it")
+	end 'parts'
+end 'requireFileNames'
+
+// The saved spec called name of the project of start, whose bytes are those that its metadata states, and else why
+// `SavedSpec.open` has none, with the command that mends it.
 function savedSpecText(start filepath.FilePath, name String) returns SavedText throws SpecProblem
-	let named = try requiredSpecName(name)
-	let owner = named.owner.clone()
-	let spec = named.spec.clone()
-	var folder = specRootAbove(start)
-	let specFile = folder.join(canraDirectory).join(specsDirectory).join(owner).join(spec).join("{spec}{specFileSuffix}")
-	for step in [canraDirectory, specsDirectory, owner.clone(), spec.clone()] 'down'
-		folder = folder.join(step)
-		try requireSavedEntry(folder, kind: file.FileKind.directory, name: name, specFile: specFile)
-	end 'down'
-	let metadataFile = folder.join(metadataFileName)
-	try requireSavedEntry(specFile, kind: file.FileKind.regular, name: name, specFile: specFile)
-	try requireSavedEntry(metadataFile, kind: file.FileKind.regular, name: name, specFile: specFile)
-	let bytes = try boundedBytes(specFile)
-	let text = String.from(try boundedBytes(metadataFile))
-	let stated = try statedHash(text, path: metadataFile.path, name: name)
-	if hex.Hex.encode(sha2.sha256(bytes)) != stated then throw SpecProblem.unreadable("{specFile.path} does not have the SHA-256 that {metadataFileName} beside it states: the file was edited or half replaced (a change of its line endings counts). Restore it, or save the published version again")
-	return SavedText.make(String.from(bytes), path: specFile.path.clone())
+	let root = __SpecCopy.root(start)
+	let copy = try __SpecCopy.held(root, spec: name) otherwise (problem) 'refused'
+		throw asSpecProblem(problem)
+	end 'refused'
+	let specFile = try __SpecCopy.specFile(root, spec: name) otherwise panic("specs: {name} is held, so it is a spec's name")
+	return SavedText.make(copy.text.clone(), path: specFile.path.clone())
 end 'savedSpecText'
 
-// An entry of the way from `.canra` down to the saved files: what a link leads to is not the project's own.
-function requireSavedEntry(path filepath.FilePath, kind file.FileKind, name String, specFile filepath.FilePath) throws SpecProblem
+function refusedStore(reason String) returns __SpecStoreProblem
+	return __SpecStoreProblem.refused(__SpecCopy.printable(reason))
+end 'refusedStore'
+
+function failedStore(reason String) returns __SpecStoreProblem
+	return __SpecStoreProblem.failed(__SpecCopy.printable(reason))
+end 'failedStore'
+
+// What `SavedSpec` says of a store's problem, which is one of a spec that cannot be read, whatever its kind.
+function asSpecProblem(problem __SpecStoreProblem) returns SpecProblem
+	return SpecProblem.unreadable(problem.reason())
+end 'asSpecProblem'
+
+// The kind of what is at path, a link not followed, and none where nothing is.
+function entryKind(path filepath.FilePath) returns core.Option with file.FileKind throws __SpecStoreProblem
 	let mode = try File.linkMode(path) otherwise (refusal) 'unread'
 		match refusal 'why'
-			notFound then throw SpecProblem.unreadable("no saved spec {name}: {path.path} is not there (the spec is looked for at {specFile.path})")
-			default throws SpecProblem.unreadable("no saved spec {name}: {path.path} cannot be read ({refusal.name})")
+			notFound then return core.Option.none
+			default throws failedStore("{path.path} cannot be read ({refusal.name}): make it readable")
 		end 'why'
 	end 'unread'
-	if mode.kind == file.FileKind.symbolicLink or mode.kind == file.FileKind.junction then throw SpecProblem.unreadable("{path.path} is a {kindWord(mode.kind)}: a saved spec is held in the project itself, so put the files there in its place")
-	if mode.kind != kind then throw SpecProblem.unreadable("{path.path} is no {kindWord(kind)}")
-end 'requireSavedEntry'
+	return core.Option.some(mode.kind)
+end 'entryKind'
+
+function isLink(there core.Option with file.FileKind) returns bool
+	return there.holds(file.FileKind.symbolicLink) or there.holds(file.FileKind.junction)
+end 'isLink'
+
+// What a link leads to is not the project's own, so none is read or written through from `.canra` down.
+function linkRefusal(path filepath.FilePath, there core.Option with file.FileKind) returns __SpecStoreProblem
+	let word = kindWord(file.FileKind.junction if there.holds(file.FileKind.junction) else file.FileKind.symbolicLink)
+	return refusedStore("{path.path} is a {word}: a saved spec is held in the project itself, so put the files there in its place")
+end 'linkRefusal'
+
+// Whether the file or directory of a saved spec is at path, which is refused where it is a link or of another kind.
+function holdsEntry(path filepath.FilePath, kind file.FileKind) returns bool throws __SpecStoreProblem
+	let there = try entryKind(path)
+	if not there.isSome() then return false
+	if isLink(there) then throw linkRefusal(path, there: there)
+	if not there.holds(kind) then throw refusedStore("{path.path} is no {kindWord(kind)}: move it away, so that `maxon spec` can put one there")
+	return true
+end 'holdsEntry'
+
+// Whether every directory of steps, each in the one before it, is below root.
+function holdsDirectories(root filepath.FilePath, steps StringArray) returns bool throws __SpecStoreProblem
+	var folder = root.clone()
+	for step in steps 'down'
+		folder = folder.join(step.clone())
+		if not try holdsEntry(folder, kind: file.FileKind.directory) then return false
+	end 'down'
+	return true
+end 'holdsDirectories'
 
 function kindWord(kind file.FileKind) returns String
 	return match kind 'kind'
@@ -151,62 +241,188 @@ function kindWord(kind file.FileKind) returns String
 	end 'kind'
 end 'kindWord'
 
-// The bytes of a file of at most the size a spec may have, which is asked before anything is read.
-function boundedBytes(path filepath.FilePath) returns ByteArray throws SpecProblem
+// The names that the directory at path holds, sorted, so that which of them a refusal names is the same on every system.
+function entryNames(path filepath.FilePath) returns StringArray throws __SpecStoreProblem
+	var names = StringArray.create(0)
+	let entries = try Directory.list(path) otherwise (refusal) 'unlisted'
+		throw failedStore("{path.path} cannot be listed ({refusal.name}): make it readable")
+	end 'unlisted'
+	for entry in entries 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	return names
+end 'entryNames'
+
+// Adds the specs saved below an entry of `.canra/specs`, which holds none where it is a file.
+function addOwnerNames(folder filepath.FilePath, owner String, mutates names StringArray) throws __SpecStoreProblem
+	let there = try entryKind(folder)
+	if isLink(there) then throw linkRefusal(folder, there: there)
+	if not there.holds(file.FileKind.directory) then return
+	if not isOwnerName(owner) then throw misnamedFolder(folder)
+	for name in try entryNames(folder) 'specs'
+		try addSpecName(folder.join(name.clone()), owner: owner, name: name, names: names)
+	end 'specs'
+end 'addOwnerNames'
+
+// Adds `<owner>/<name>` where the entry is a folder that holds a saved file. A link there is named too, so that reading
+// it refuses it under its name.
+function addSpecName(folder filepath.FilePath, owner String, name String, mutates names StringArray) throws __SpecStoreProblem
+	let there = try entryKind(folder)
+	let linked = isLink(there)
+	if not linked and not there.holds(file.FileKind.directory) then return
+	if not isSpecFileName(name) then throw misnamedFolder(folder)
+	if linked or try holdsSavedFile(folder, name: name) then names.push("{owner}{ownerNameSeparator}{name}")
+end 'addSpecName'
+
+function holdsSavedFile(folder filepath.FilePath, name String) returns bool throws __SpecStoreProblem
+	let specFile = try entryKind(folder.join("{name}{specFileSuffix}"))
+	if specFile.isSome() then return true
+	let metadataFile = try entryKind(folder.join(metadataFileName))
+	return metadataFile.isSome()
+end 'holdsSavedFile'
+
+function misnamedFolder(folder filepath.FilePath) returns __SpecStoreProblem
+	return refusedStore("{folder.path} is the folder of no spec: a folder below {canraDirectory}/{specsDirectory} is `<owner>/<name>`, by the registry's rules of names: rename or remove it")
+end 'misnamedFolder'
+
+// The bytes of a file of at most the size a spec may have, which is asked before anything is read. `fix` says what to do
+// about a larger one.
+function boundedBytes(path filepath.FilePath, fix String) returns ByteArray throws __SpecStoreProblem
 	let info = try File.info(path) otherwise (refusal) 'unsized'
-		throw SpecProblem.unreadable("{path.path} cannot be read ({refusal.name})")
+		throw failedStore("{path.path} cannot be read ({refusal.name}): make it readable")
 	end 'unsized'
-	if info.size > maximumSpecBytes then throw SpecProblem.unreadable("{path.path} has {info.size} bytes, and a file of a spec has at most {maximumSpecBytes}")
+	if info.size > maximumSpecBytes then throw refusedStore("{path.path} has {info.size} bytes, and a file of a spec has at most {maximumSpecBytes}: {fix}")
 	return try File.readBinary(path) otherwise (refusal) 'unread'
-		throw SpecProblem.unreadable("{path.path} cannot be read ({refusal.name})")
+		throw failedStore("{path.path} cannot be read ({refusal.name}): make it readable")
 	end 'unread'
 end 'boundedBytes'
 
-// The hash that the metadata of the spec called name states, where it is that spec's metadata.
-function statedHash(text String, path String, name String) returns String throws SpecProblem
-	let metadata = try metadataOf(text) otherwise (defect) 'damaged'
-		match defect 'why'
-			found(reason) then throw SpecProblem.unreadable("the saved spec {name} is damaged: {path}: {reason}. Save the published version again")
-		end 'why'
-	end 'damaged'
-	let named = "{metadata.owner}{ownerNameSeparator}{metadata.name}"
-	if named != name then throw SpecProblem.unreadable("{path} is the metadata of the spec {named:q}, not of {name}")
-	return metadata.contentHash.clone()
-end 'statedHash'
-
-type SpecMetadata
-	let owner as String
-	let name as String
-	let contentHash as String
-
-	static function make(consumes owner String, consumes name String, consumes contentHash String) returns Self
-		return Self{owner: owner, name: name, contentHash: contentHash}
-	end 'make'
+// What the metadata beside a saved spec states: the version and the hash of the copy, or neither, where Canra's own tool
+// wrote it.
+union SpecMetadata
+	stated(version String, contentHash String)
+	foreign
 end 'SpecMetadata'
 
-function metadataOf(text String) returns SpecMetadata throws JsonDefect
+// The metadata of the spec that named says, which holds its keys and no other, each a text.
+function metadataOf(text String, named SpecName) returns SpecMetadata throws JsonDefect
 	let doc = try json.Json.parse(text) otherwise (refusal) 'unparsed'
 		throw JsonDefect.found("is not one JSON value ({refusal.name})")
 	end 'unparsed'
 	let fields = try fieldsOf(try valueOf(doc, id: doc.root), what: "the file")
+	if not hasField(fields, name: hashKey) then return SpecMetadata.foreign
 	try requireKeys(fields, required: [ownerKey, specNameKey, versionKey, hashKey], optional: StringArray.create(0), what: "the file")
-	_ = try textOf(member(fields, key: versionKey), what: "'{versionKey}'")
+	let version = try textOf(member(fields, key: versionKey), what: "'{versionKey}'")
 	let owner = try textOf(member(fields, key: ownerKey), what: "'{ownerKey}'")
 	let name = try textOf(member(fields, key: specNameKey), what: "'{specNameKey}'")
 	let contentHash = try textOf(member(fields, key: hashKey), what: "'{hashKey}'")
-	return SpecMetadata.make(owner, name: name, contentHash: contentHash)
+	let stated = "{owner}{ownerNameSeparator}{name}"
+	if stated != named.spelling() then throw JsonDefect.found("is the metadata of the spec {stated:q}")
+	if not __SpecCopy.isVersion(version) then throw JsonDefect.found("states the version {version:q}, which is none")
+	return SpecMetadata.stated(version, contentHash: contentHash)
 end 'metadataOf'
+
+// The metadata of a saved copy, byte for byte as it is written. Every value passed its rule, so none needs an escape.
+function metadataText(owner String, name String, version String, contentHash String) returns String
+	return "\{\n  \"{ownerKey}\": \"{owner}\",\n  \"{specNameKey}\": \"{name}\",\n  \"{versionKey}\": \"{version}\",\n  \"{hashKey}\": \"{contentHash}\"\n\}\n"
+end 'metadataText'
+
+// Whether the file that keeps checkouts byte for byte is there. One without that line is another's, and is refused, and so
+// is one with a later line that git may take over it.
+function holdsKeptBytesAttribute(path filepath.FilePath) returns bool throws __SpecStoreProblem
+	if not try holdsEntry(path, kind: file.FileKind.regular) then return false
+	let text = String.from(try boundedBytes(path, fix: "make it smaller"))
+	var kept = false
+	var overriding as core.Option with String
+	overriding = core.Option.none
+	for line in text.split("\n") 'lines'
+		let words = attributeWords(line)
+		if words.joined(" ") == keptBytesAttribute 'keeps'
+			kept = true
+			overriding = core.Option.none
+		end 'keeps' else if kept and not overriding.isSome() and setsConversion(words) 'overrides'
+			overriding = core.Option.some(generalcategory.trimmedOfWhitespaceAndNewlines(line).clone())
+		end 'overrides'
+	end 'lines'
+	if not kept then throw refusedStore("{path.path} lacks the line `{keptBytesAttribute}`, which keeps Windows checkouts byte for byte: add it")
+	match consumes overriding 'later'
+		some(line) then throw refusedStore("{path.path} has the line `{line}` after `{keptBytesAttribute}`, and git takes the last line that matches a file: put `{keptBytesAttribute}` last")
+		none then return true
+	end 'later'
+end 'holdsKeptBytesAttribute'
+
+// The pattern of a line of a `.gitattributes` and its attributes, as git splits it: at blanks, a pattern in quotes being
+// one word. A comment and the definition of a macro, which give no file an attribute, have none.
+function attributeWords(line String) returns StringArray
+	var words = StringArray.create(0)
+	var rest = generalcategory.trimmedOfWhitespaceAndNewlines(line).clone()
+	if rest.startsWith(attributeCommentMark) or rest.startsWith(attributeMacroMark) then return words
+	let quoted = quotedBytes(rest)
+	if quoted > 0 'pattern'
+		words.push(rest.sliceBytes(0, endPos: quoted).clone())
+		rest = rest.sliceBytes(quoted, endPos: rest.byteLength()).clone()
+	end 'pattern'
+	for word in rest.replace("\t", with: " ").replace("\r", with: " ").split(" ") 'words'
+		if not word.isEmpty() then words.push(word.clone())
+	end 'words'
+	return words
+end 'attributeWords'
+
+// How many bytes the quoted text that text starts with is, its quote marks among them, and 0 where it starts with none.
+function quotedBytes(text String) returns Count
+	let length = text.byteLength()
+	if length == 0 or text.byteAt(0) != SpecByte.doubleQuote then return 0
+	var at = 1 as Count
+	while at < length 'inside'
+		let byte = text.byteAt(at)
+		if byte == SpecByte.doubleQuote then return at + 1
+		at = at + (2 if byte == SpecByte.backslash else 1)
+	end 'inside'
+	return 0
+end 'quotedBytes'
+
+// Whether a line of these words says anything of how git converts the bytes of a file: it sets, unsets or clears `text`,
+// `eol` or `crlf`, or takes back the macro `binary`, which alone keeps them.
+function setsConversion(words StringArray) returns bool
+	for place in 1 upto words.count() 'attributes'
+		let word = words.get(place)
+		let negated = word.startsWith(attributeUnsetMark) or word.startsWith(attributeClearedMark)
+		let bare = word.sliceBytes(1 if negated else 0, endPos: word.byteLength())
+		let parts = bare.split(attributeValueMark)
+		let name = try parts.first() otherwise panic("specs: a split text has a first part")
+		if conversionAttributes.contains(name) or (negated and name == binaryMacro) then return true
+	end 'attributes'
+	return false
+end 'setsConversion'
+
+// Puts the text at path whole: a reader finds the file that was there or the new one, never a part of either.
+function writeWhole(path filepath.FilePath, text String) throws __SpecStoreProblem
+	try pidspace.replaceWhole(path, bytes: text.toByteArray(), mode: FilePermission.normal, sweep: pidspace.BesideSweep.byWriter) otherwise (refusal) 'unwritten'
+		let why = match refusal 'why'
+			unwritten(write) gives write.name
+			unrenamed(rename) gives rename.name
+			unmovedAside(rename) gives rename.name
+			directoryThere gives "a directory is there"
+			stranded(rename, aside) gives "{rename.name}, and the file that was there is now {aside.path}"
+		end 'why'
+		throw failedStore("{path.path} cannot be written ({why}): make its folder writable")
+	end 'unwritten'
+end 'writeWhole'
 
 // The vectors of the file at path, which is read from the root that saved specs are read from.
 function awaitedVectors(start filepath.FilePath, path String) returns SpecVectors throws SpecProblem
 	let spelled = try filepath.FilePath.from(path) otherwise (refusal) 'unspelled'
-		throw SpecProblem.unreadable("{path:q} is no path ({refusal.name})")
+		throw unreadableSpec("{path:q} is no path ({refusal.name})")
 	end 'unspelled'
 	var full = spelled.clone()
-	if spelled.isRelative() then full = specRootAbove(start).joinPath(spelled)
+	if spelled.isRelative() then full = __SpecCopy.root(start).joinPath(spelled)
 	let mode = try File.mode(full) otherwise (refusal) 'unread'
-		throw SpecProblem.unreadable("{full.path} cannot be read ({refusal.name})")
+		throw unreadableSpec("{full.path} cannot be read ({refusal.name})")
 	end 'unread'
-	if mode.kind != file.FileKind.regular then throw SpecProblem.unreadable("{full.path} is no regular file")
-	return try awaitingVectorsOf(String.from(try boundedBytes(full)), name: path)
+	if mode.kind != file.FileKind.regular then throw unreadableSpec("{full.path} is no regular file")
+	let bytes = try boundedBytes(full, fix: "move vectors out of it") otherwise (problem) 'unbounded'
+		throw asSpecProblem(problem)
+	end 'unbounded'
+	return try awaitingVectorsOf(String.from(bytes), name: path)
 end 'awaitedVectors'

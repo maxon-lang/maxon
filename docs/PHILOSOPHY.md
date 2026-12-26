@@ -68,7 +68,9 @@ Building a project can run code that the project contains, so treat building one
 
 ### Usage data
 
-The compiler collects no usage data.
+The compiler collects no usage data. `maxon spec` contacts canra.dev when you run it, sending the search words, or the names
+and versions of the specs it asks about, and the compiler's name and version. It sends nothing else about the project. Canra
+counts downloads.
 
 ### Contributions
 

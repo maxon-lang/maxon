@@ -1,0 +1,258 @@
+// The door to the specs that a project saves. `maxon spec`, `maxon test` and `SavedSpec` read and write them through it
+// alone, so the layout, the root, the rules of names and versions, the hash check and the escape are decided once.
+
+public type __SpecCopy
+	public let owner as String
+	public let name as String
+	public let version as String
+	// The SHA-256 of the bytes of the text, as 64 small hexadecimal digits.
+	public let contentHash as String
+	public let text as String
+
+	static function make(consumes owner String, consumes name String, consumes version String, consumes contentHash String, consumes text String) returns Self
+		return Self{owner: owner, name: name, version: version, contentHash: contentHash, text: text}
+	end 'make'
+
+	// The first directory from start upward that holds saved specs or a project file, and start where none does.
+	public static function root(start filepath.FilePath) returns filepath.FilePath
+		var at = start.clone()
+		while true 'up'
+			if holdsSpecRoot(at) then return at
+			at = try at.parent() otherwise return start.clone()
+		end 'up'
+		return at
+	end 'root'
+
+	public static function isName(spec String) returns bool
+		return specNameOf(spec).isSome()
+	end 'isName'
+
+	// A version is safe as a part of a URL, in a file and on a terminal: `[0-9A-Za-z][0-9A-Za-z.-]{0,63}`.
+	public static function isVersion(version String) returns bool
+		if version.isEmpty() or version.byteLength() > maximumVersionBytes then return false
+		if kindOfByte(version.byteAt(0)) == ByteKind.other then return false
+		for byte in version.bytes() 'each'
+			if kindOfByte(byte) == ByteKind.other and byte != SpecByte.dot and byte != SpecByte.hyphen then return false
+		end 'each'
+		return true
+	end 'isVersion'
+
+	// The folder below which the project of root saves its specs.
+	public static function specsFolder(root filepath.FilePath) returns filepath.FilePath
+		return root.join(canraDirectory).join(specsDirectory)
+	end 'specsFolder'
+
+	public static function specFolder(root filepath.FilePath, spec String) returns filepath.FilePath throws __SpecStoreProblem
+		let named = try requiredSpecName(spec)
+		return named.folder(root)
+	end 'specFolder'
+
+	public static function specFile(root filepath.FilePath, spec String) returns filepath.FilePath throws __SpecStoreProblem
+		let named = try requiredSpecName(spec)
+		return named.specFile(root)
+	end 'specFile'
+
+	// Why a spec has no whole copy, and the command that mends it: one function for each such state of `__SavedState`.
+	public static function absentReason(root filepath.FilePath, spec String) returns String throws __SpecStoreProblem
+		let folder = try __SpecCopy.specFolder(root, spec: spec)
+		return __SpecCopy.printable("no saved spec {spec}: {folder.path} holds no {metadataFileName}: run `maxon spec add {spec}`")
+	end 'absentReason'
+
+	public static function editedReason(root filepath.FilePath, spec String, version String) returns String throws __SpecStoreProblem
+		let specFile = try __SpecCopy.specFile(root, spec: spec)
+		let found = "does not have the SHA-256 that {metadataFileName} beside it states: the file was edited or half replaced (a change of its line endings counts)" if File.exists(specFile) else "is not there, though {metadataFileName} beside it states its SHA-256"
+		return __SpecCopy.printable("{specFile.path} {found}. Restore it with `maxon spec add {spec}@{version}`")
+	end 'editedReason'
+
+	public static function foreignReason(root filepath.FilePath, spec String) returns String throws __SpecStoreProblem
+		let folder = try __SpecCopy.specFolder(root, spec: spec)
+		return __SpecCopy.printable("{folder.path} holds the metadata that Canra's own tool writes, not a spec saved by `maxon spec`: remove the folder, then run `maxon spec add {spec}`")
+	end 'foreignReason'
+
+	// The whole copy that the project of root has of the spec, and else a refusal that says what mends it.
+	public static function held(root filepath.FilePath, spec String) returns __SpecCopy throws __SpecStoreProblem
+		var reason = ""
+		match consumes try __SpecCopy.saved(root, spec: spec) 'there'
+			held(copy) then return copy
+			absent then reason = try __SpecCopy.absentReason(root, spec: spec)
+			edited(version) then reason = try __SpecCopy.editedReason(root, spec: spec, version: version)
+			foreign then reason = try __SpecCopy.foreignReason(root, spec: spec)
+		end 'there'
+		throw __SpecStoreProblem.refused(reason)
+	end 'held'
+
+	// Each `<owner>/<name>` that the project of root has a saved file of, sorted.
+	public static function savedNames(root filepath.FilePath) returns StringArray throws __SpecStoreProblem
+		var names = StringArray.create(0)
+		if not try holdsDirectories(root, steps: [canraDirectory, specsDirectory]) then return names
+		let specs = __SpecCopy.specsFolder(root)
+		for owner in try entryNames(specs) 'owners'
+			try addOwnerNames(specs.join(owner.clone()), owner: owner, names: names)
+		end 'owners'
+		names.sort()
+		return names
+	end 'savedNames'
+
+	// What the project of root has saved of the spec. A link from `.canra` down is refused, and a file over the size of a
+	// spec is refused before it is read.
+	public static function saved(root filepath.FilePath, spec String) returns __SavedState throws __SpecStoreProblem
+		let named = try requiredSpecName(spec)
+		if not try holdsDirectories(root, steps: named.steps()) then return __SavedState.absent
+		let folder = named.folder(root)
+		let specFile = named.specFile(root)
+		let metadataFile = folder.join(metadataFileName)
+		// Both are asked before either is read, so a link is refused whatever else is there.
+		let hasSpecFile = try holdsEntry(specFile, kind: file.FileKind.regular)
+		if not try holdsEntry(metadataFile, kind: file.FileKind.regular) then return __SavedState.absent
+		let remedy = "remove {folder.path}, then run `maxon spec add {spec}`"
+		let stored = String.from(try boundedBytes(metadataFile, fix: remedy))
+		let metadata = try metadataOf(stored, named: named) otherwise (defect) 'damaged'
+			match defect 'why'
+				found(reason) then throw refusedStore("the saved spec {spec} is damaged: {metadataFile.path}: {reason}. To mend it, {remedy}")
+			end 'why'
+		end 'damaged'
+		match consumes metadata 'states'
+			foreign then return __SavedState.foreign
+			stated(version, contentHash) then return try copyState(named, specFile: specFile, isThere: hasSpecFile, version: version, contentHash: contentHash)
+		end 'states'
+	end 'saved'
+
+	// The copy of a published text, which is refused where the reader of vectors refuses it.
+	public static function of(text String, spec String, version String) returns __SpecCopy throws SpecProblem
+		let named = try requiredSpecName(spec) otherwise (problem) 'misnamed'
+			throw asSpecProblem(problem)
+		end 'misnamed'
+		if not __SpecCopy.isVersion(version) then throw unreadableSpec("{version:q} is no version: it is 1 to {maximumVersionBytes} letters, digits, `.` and `-` that start with a letter or a digit")
+		_ = try specVectorsOf(text, name: spec)
+		let contentHash = hex.Hex.encode(sha2.sha256(text.toByteArray()))
+		return Self.make(named.owner.clone(), name: named.spec.clone(), version: version.clone(), contentHash: contentHash, text: text.clone())
+	end 'of'
+
+	// Text that came from a file, a path or an answer, as a message writes it: it can hold what a terminal obeys, what breaks
+	// a line, turns the direction of the text or shows nothing, each written as `\uXXXX` or, past four digits,
+	// `\UXXXXXXXX`, and bytes that are no UTF-8, each written as `\xXX`. Every other character is written as it is.
+	public static function printable(text String) returns String
+		var out = ByteArray.create(0)
+		var at = 0 as Count
+		let length = text.byteLength()
+		while at < length 'characters'
+			let taken = writePrintable(text, at: at, out: out)
+			at = try at + taken otherwise panic("specs: a character past the end of its text")
+		end 'characters'
+		return String.from(out)
+	end 'printable'
+
+	public function vectors() returns SpecVectors throws SpecProblem
+		return try specVectorsOf(text, name: "{owner}{ownerNameSeparator}{name}")
+	end 'vectors'
+
+	// The ids of the vectors that this copy adds to older, drops from it and states otherwise.
+	public function changesFrom(older __SpecCopy) returns __SpecChanges throws SpecProblem
+		let before = try older.vectors()
+		let after = try self.vectors()
+		var earlier = IdTexts.create()
+		for vector in before 'earlier'
+			earlier.upsert(vector.id.clone(), value: vectorIdentity(vector))
+		end 'earlier'
+		var added = StringArray.create(0)
+		var changed = StringArray.create(0)
+		var later = SeenNames.create()
+		for vector in after 'later'
+			later.insert(vector.id.clone())
+			let was = try earlier.get(vector.id) otherwise 'new'
+				added.push(vector.id.clone())
+				continue 'later'
+			end 'new'
+			if was != vectorIdentity(vector) then changed.push(vector.id.clone())
+		end 'later'
+		var removed = StringArray.create(0)
+		for vector in before 'gone'
+			if not later.contains(vector.id) then removed.push(vector.id.clone())
+		end 'gone'
+		return __SpecChanges.make(added, removed: removed, changed: changed)
+	end 'changesFrom'
+
+	// Writes the copy into the project of root and gives the spec's file. A name that the system keeps for a device, a link
+	// from `.canra` down, a folder that Canra's own tool wrote, damaged metadata and a `.gitattributes` that does not keep
+	// the bytes are refused before anything is written.
+	public function save(root filepath.FilePath) returns filepath.FilePath throws __SpecStoreProblem
+		let named = SpecName.make(owner.clone(), spec: name.clone())
+		// First, since the system may answer for a device where a file of the name is asked.
+		try requireFileNames(named, rules: filepath.hostPathRules())
+		let spec = named.spelling()
+		let folder = named.folder(root)
+		match consumes try __SpecCopy.saved(root, spec: spec) 'there'
+			foreign then throw __SpecStoreProblem.refused(try __SpecCopy.foreignReason(root, spec: spec))
+			absent or
+			held or
+			edited then break
+		end 'there'
+		let attributes = root.join(canraDirectory).join(gitAttributesFileName)
+		let keepsBytes = try holdsKeptBytesAttribute(attributes)
+		try Directory.createAll(folder) otherwise (refusal) 'unmade'
+			throw failedStore("{folder.path} cannot be made ({refusal.name}): move away what is in its way")
+		end 'unmade'
+		if not keepsBytes then try writeWhole(attributes, text: "{keptBytesAttribute}\n")
+		let specFile = named.specFile(root)
+		try writeWhole(specFile, text: text)
+		// Last, so a save that stops before it never reads as a whole copy of the new text.
+		try writeWhole(folder.join(metadataFileName), text: metadataText(owner, name: name, version: version, contentHash: contentHash))
+		return specFile
+	end 'save'
+end '__SpecCopy'
+
+// Why the store gives no saved spec, or saves none. A reason may be shown as it is.
+public union __SpecStoreProblem implements Error
+	// What is saved, or what was asked, is not taken as it stands.
+	refused(reason String)
+	// The file system gave an error.
+	failed(reason String)
+
+	public function reason() returns String
+		return match self 'problem'
+			refused(why) gives why.clone()
+			failed(why) gives why.clone()
+		end 'problem'
+	end 'reason'
+end '__SpecStoreProblem'
+
+// What a project has saved of one spec.
+public union __SavedState
+	// No metadata: nothing is saved. A first save that stopped half way leaves this.
+	absent
+	held(copy __SpecCopy)
+	// The metadata is whole, and the file of the version is missing or has another hash.
+	edited(version String)
+	// The metadata is a JSON object without `content_hash`, as Canra's own tool writes it.
+	foreign
+end '__SavedState'
+
+// The ids of the vectors that differ between two copies of a spec.
+public type __SpecChanges
+	public let added as StringArray
+	public let removed as StringArray
+	public let changed as StringArray
+
+	static function make(consumes added StringArray, consumes removed StringArray, consumes changed StringArray) returns Self
+		return Self{added: added, removed: removed, changed: changed}
+	end 'make'
+end '__SpecChanges'
+
+typealias IdTexts = map.Map with (String, String)
+
+// The state of a spec whose metadata is whole: held where the file of its version has the hash that is stated.
+function copyState(named SpecName, specFile filepath.FilePath, isThere bool, consumes version String, contentHash String) returns __SavedState throws __SpecStoreProblem
+	if not isThere then return __SavedState.edited(version)
+	let bytes = try boundedBytes(specFile, fix: "restore it with `maxon spec add {named.spelling()}@{version}`")
+	if hex.Hex.encode(sha2.sha256(bytes)) != contentHash then return __SavedState.edited(version)
+	return __SavedState.held(__SpecCopy.make(named.owner.clone(), name: named.spec.clone(), version: version, contentHash: contentHash.clone(), text: String.from(bytes)))
+end 'copyState'
+
+// A text that two vectors have alike exactly where they make the same call, expect the same of it and are tagged alike.
+function vectorIdentity(vector SpecVector) returns String
+	var tags = SpecValues.create(0)
+	for tag in vector.tags 'tags'
+		tags.push(SpecValue.text(tag.clone()))
+	end 'tags'
+	return identityOf(SpecValue.list([SpecValue.text(vector.operation.clone()), vector.given.clone(), vector.expected.clone(), SpecValue.list(tags), SpecValue.number("{vector.repeats}")]))
+end 'vectorIdentity'

@@ -1,0 +1,60 @@
+// `maxon spec` run against a proxy of the test's own, on the loopback, which refuses the tunnel asked of it: no request of
+// a test leaves the machine, and the line that the proxy is sent names the address that the compiler asks.
+
+let ProxyHost = "127.0.0.1"
+
+// The longest the proxy waits for a connection and for its request.
+let ProxyWaitMs = 30000
+
+let ProxyReadBytes = 4096
+
+let RequestHeadEnd = "\r\n\r\n"
+
+let RefusedTunnelAnswer = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+// The line that the test itself sends the proxy, to see that nothing came before it.
+let ProbeLine = "PROBE of the test"
+
+function refusingProxy() returns TcpListener
+	var listener = try TcpListener.bind(ProxyHost, port: 0) otherwise panic("no listener on the loopback")
+	try listener.setAcceptDeadline(ProxyWaitMs) otherwise panic("the proxy takes no deadline")
+	return listener
+end 'refusingProxy'
+
+// The environment in which every request of the compiler goes to the proxy at `port`. Both spellings of `HTTPS_PROXY`
+// name it, since on Windows they are one variable.
+function proxiedEnvironment(port NetworkPort) returns EnvMap
+	var variables = EnvMap.create()
+	for name in ["HTTPS_PROXY", "https_proxy"] 'proxied'
+		variables.upsert(name.clone(), value: "http://{ProxyHost}:{port}")
+	end 'proxied'
+	for name in ["HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"] 'cleared'
+		variables.upsert(name.clone(), value: "")
+	end 'cleared'
+	return variables
+end 'proxiedEnvironment'
+
+// Answers the next connection to the proxy with its refusal and gives the first line that the connection sent.
+function refusedRequestLine(mutates proxy TcpListener) returns String
+	var connection = try proxy.accept() otherwise panic("nothing connected to the proxy")
+	try connection.setReadDeadline(ProxyWaitMs) otherwise panic("the connection takes no deadline")
+	var received = ByteArray.create(0)
+	while not String.from(received).contains(RequestHeadEnd) 'head'
+		let part = try connection.readSome(ProxyReadBytes) otherwise panic("the request did not come")
+		if part.isEmpty() then panic("the request ended before its head did")
+		received.append(part)
+	end 'head'
+	_ = try connection.send(RefusedTunnelAnswer) otherwise panic("the refusal was not taken")
+	try connection.close() otherwise ignore
+	let lines = String.from(received).split("\r\n")
+	return (try lines.get(0) otherwise panic("a head has a first line")).clone()
+end 'refusedRequestLine'
+
+// Whether nothing has connected to the proxy: the first connection that it takes is then the test's own.
+function nothingReached(mutates proxy TcpListener) returns bool
+	var probe = try TcpClient.connect(ProxyHost, port: proxy.port(), deadlineMs: ProxyWaitMs) otherwise panic("the proxy takes no connection")
+	_ = try probe.send("{ProbeLine}{RequestHeadEnd}") otherwise panic("the probe was not taken")
+	let first = refusedRequestLine(proxy)
+	try probe.close() otherwise ignore
+	return first == ProbeLine
+end 'nothingReached'

@@ -7,7 +7,12 @@ let shownBeforeDifference = 20
 
 let cutMark = "..."
 
-let quoteMarkBytes = 2
+// The general categories that `__SpecCopy.printable` escapes: Cc and Cf, which a terminal obeys, which turn the direction
+// of a text or which show nothing, and Zl and Zp, which break a line.
+let escapedCategories = generalcategory.GC_MASK_CONTROL or generalcategory.GC_MASK_LINE_PARA_SEP
+
+// The first code point that four hexadecimal digits do not hold.
+let supplementaryStart = 0x10000
 
 // The top two bits of a byte, which in one that continues a UTF-8 character are those of `firstContinuation`.
 let continuationMask = 0xC0
@@ -22,10 +27,12 @@ enum SpecByte
 	dot = 0x2E
 	digitZero = 0x30
 	digitNine = 0x39
+	doubleQuote = 0x22
 	greaterThan = 0x3E
 	upperA = 0x41
 	upperZ = 0x5A
 	openBracket = 0x5B
+	backslash = 0x5C
 	closeBracket = 0x5D
 	underscore = 0x5F
 	lowerA = 0x61
@@ -79,33 +86,26 @@ function isContinuationByte(byte Byte) returns bool
 	return (byte and continuationMask) == SpecByte.firstContinuation
 end 'isContinuationByte'
 
-// Text that came from a file or an answer, as a message writes it: a JSON escape or the program's own text can hold a
-// character that a terminal obeys, that breaks a line or that turns the direction of the text, and each is written as
-// `\uXXXX`. Past ASCII, those are the characters that `{:q}` escapes, which it is asked for one at a time.
-function printable(text String) returns String
-	var out = ByteArray.create(0)
-	var at = 0 as Count
-	let length = text.byteLength()
-	while at < length 'characters'
-		var stop = at + 1
-		while stop < length and isContinuationByte(text.byteAt(stop)) 'rest'
-			stop = stop + 1
-		end 'rest'
-		writeText(printableCharacter(text.sliceBytes(at, endPos: stop).clone()), out: out)
-		at = stop
-	end 'characters'
-	return String.from(out)
-end 'printable'
-
-function printableCharacter(character String) returns String
-	let lead = character.byteAt(0)
-	if lead < SpecByte.space or lead == SpecByte.delete then return "\\u{lead as Count:04X}"
-	if lead < SpecByte.firstContinuation then return character.clone()
-	let quoted = "{character:q}"
-	if quoted.byteLength() == character.byteLength() + quoteMarkBytes then return character.clone()
-	let closing = try quoted.byteLength() - 1 otherwise panic("specs: a quoted text has its quote marks")
-	return quoted.sliceBytes(1, endPos: closing).clone()
-end 'printableCharacter'
+// Writes what starts at the byte `at` of text as `__SpecCopy.printable` shows it, a character or a byte that starts none,
+// and gives how many bytes of the text that is.
+function writePrintable(text String, at Count, mutates out ByteArray) returns Count
+	let width = json.utf8SequenceWidth(text, pos: at as BytePos)
+	if width == 0 'noCharacter'
+		writeText("\\x{text.byteAt(at):02X}", out: out)
+		return 1
+	end 'noCharacter'
+	let code = json.utf8DecodeAt(text, pos: at as BytePos)
+	let taken = width as Count
+	let stop = try at + taken otherwise panic("specs: a character past the end of its text")
+	if not generalcategory.isInCategories(code, mask: escapedCategories) 'shown'
+		writeText(text.sliceBytes(at, endPos: stop).clone(), out: out)
+	end 'shown' else if code < supplementaryStart 'basic'
+		writeText("\\u{code as Count:04X}", out: out)
+	end 'basic' else 'supplementary'
+		writeText("\\U{code as Count:08X}", out: out)
+	end 'supplementary'
+	return taken
+end 'writePrintable'
 
 // A value as a failure shows it, whose kind the spelling tells: a text is quoted, bytes are named, and a number, a flag
 // and `null` are bare. A long one is cut off.

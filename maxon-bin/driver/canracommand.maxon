@@ -1,0 +1,340 @@
+// `maxon spec search|add|outdated|update`: the words of its command line, the text and the `--json` of its answers, and its
+// exit code. `specregistry` asks the registry and reads and writes the saved specs, and this writes what its reports say.
+// An answer is on standard output, and what gives none, or refuses `add` or a named `update`, is one line on standard error.
+// Text output holds no title or description of a spec, and writes a spec's own text, its ids and function names, with its
+// escapes.
+
+// How many ids of a list the text of `update` names; `--json` names them all.
+let mostIdsShown = 5 as Count
+
+// specCommand is `spec <verb> [...]`: args are the command's word and the words after it, its options among them.
+function specCommand(args StringArray) returns ExitCode
+	var json = false
+	var page = Option.none as Option with String
+	var words = StringArray.create(0)
+	for i in 1 upto args.count() 'words'
+		let word = args.get(i)
+		if word == commandline.jsonFlag 'json'
+			json = true
+		end 'json' else if word.startsWith(commandline.pageFlagPrefix) 'page'
+			page = Option.some(afterPrefix(word, prefix: commandline.pageFlagPrefix).clone())
+		end 'page' else 'word'
+			words.push(word.clone())
+		end 'word'
+	end 'words'
+	let verb = (try words.get(0) otherwise panic("spec: the roster requires a verb")).clone()
+	let command = try specregistry.SpecCommand.parse(words, page: page, json: json) otherwise (fault) 'refused'
+		return unansweredSpec(verb, fault: fault)
+	end 'refused'
+	return try answeredSpec(command, verb: verb) otherwise (fault) 'unanswered'
+		return unansweredSpec(verb, fault: fault)
+	end 'unanswered'
+end 'specCommand'
+
+// unansweredSpec says why a `spec` command line has no report.
+function unansweredSpec(verb String, fault specregistry.SpecFault) returns ExitCode
+	match fault 'why'
+		refusedCommandLine(problem) then return refusedCommandLine(commandline.specCommandName, problem: problem)
+		unreachable or
+		malformed or
+		tooLarge or
+		rateLimited or
+		unexpectedStatus or
+		unknownSpec or
+		quarantined or
+		moved or
+		unknownVersion or
+		otherVersionSaved or
+		hashDiffers or
+		notSaved or
+		edited or
+		foreign or
+		damaged or
+		unreadableCopy or
+		unpublishable or
+		localFailure or
+		unbuilt then break
+	end 'why'
+	printSpecFault(verb, fault: fault)
+	return fault.exitCode()
+end 'unansweredSpec'
+
+function printSpecFault(verb String, fault specregistry.SpecFault)
+	printError("{commandline.programName} {commandline.specCommandName} {verb}: {fault.message()}\n")
+end 'printSpecFault'
+
+function answeredSpec(consumes command specregistry.SpecCommand, verb String) returns ExitCode throws specregistry.SpecFault
+	var registry = specregistry.Registry.canra("{commandline.programName}/{commandline.compilerVersion}")
+	// The notice owns its copy of the verb, which the registry keeps.
+	let named = verb.clone()
+	registry.onPause = function(seconds) gives printError(pauseText(named, seconds: seconds))
+	let json = command.json
+	match command.action 'asked'
+		search(words, page) then return try searchedSpecs(registry, words: words, page: page, json: json)
+		add(request) then return try addedSpec(registry, request: request, json: json)
+		outdated then return try writtenRows(try specregistry.outdatedSpecs(registry, root: try specRoot()), updating: false, json: json)
+		update(only) then return try writtenRows(try specregistry.updateSpecs(registry, root: try specRoot(), only: only.clone()), updating: true, json: json)
+	end 'asked'
+end 'answeredSpec'
+
+// pauseText is what standard error says while canra.dev has the command wait.
+function pauseText(verb String, seconds specregistry.PauseSeconds) returns String
+	return "{commandline.programName} {commandline.specCommandName} {verb}: canra.dev asks for a pause: going on in {counted(seconds as Count, one: "second", many: "seconds")}\n"
+end 'pauseText'
+
+// The root of the project of the working directory, below which its specs are saved.
+function specRoot() returns FilePath throws specregistry.SpecFault
+	#if bootstrap(true)
+		throw specregistry.SpecFault.unbuilt
+	#else
+		let directory = try Directory.currentPath() otherwise (refusal) 'unread'
+			throw specregistry.SpecFault.localFailure("the working directory cannot be read ({refusal.name}): change to a directory that exists")
+		end 'unread'
+		return __SpecCopy.root(directory)
+	#endif
+end 'specRoot'
+
+function searchedSpecs(mutates registry specregistry.Registry, words StringArray, page specregistry.SearchPageNumber, json bool) returns ExitCode throws specregistry.SpecFault
+	let found = try specregistry.searchSpecs(registry, words: words, page: page)
+	if json 'json'
+		print("{searchJson(found)}\n")
+	end 'json' else 'text'
+		print(try searchText(found))
+	end 'text'
+	return 0
+end 'searchedSpecs'
+
+function addedSpec(mutates registry specregistry.Registry, request specregistry.AddRequest, json bool) returns ExitCode throws specregistry.SpecFault
+	let report = try specregistry.addSpec(registry, root: try specRoot(), request: request)
+	if json 'json'
+		print("{addJson(report)}\n")
+	end 'json' else 'text'
+		print(try addText(report))
+	end 'text'
+	return 0
+end 'addedSpec'
+
+function writtenRows(rows specregistry.SpecRows, updating bool, json bool) returns ExitCode throws specregistry.SpecFault
+	if json 'json'
+		print("{rowsJson(rows)}\n")
+	end 'json' else 'text'
+		print(try rowsText(rows, updating: updating))
+	end 'text'
+	match rows.stopped 'early'
+		some(fault) then printSpecFault(commandline.specUpdateVerb, fault: fault)
+		none then break
+	end 'early'
+	return rows.exitCode()
+end 'writtenRows'
+
+// ----- Text -----
+
+function searchText(found specregistry.SearchPage) returns String throws specregistry.SpecFault
+	if found.specs.isEmpty() then return try emptySearchText(found)
+	var text = ""
+	for hit in found.specs 'eachHit'
+		let quarantined = "  quarantined" if hit.quarantined else ""
+		text = "{text}{hit.owner}/{hit.name}@{hit.version}{quarantined}\n"
+	end 'eachHit'
+	return "{text}page {found.page} of {found.pages}, {counted(found.specs.count(), one: "spec", many: "specs")}\n"
+end 'searchText'
+
+// emptySearchText is what a page with no spec on it says: that nothing matches, or that the pages end before it.
+function emptySearchText(found specregistry.SearchPage) returns String throws specregistry.SpecFault
+	if found.total == 0 then return "no spec matches \"{try specregistry.printableList([found.query.clone()])}\"\n"
+	let there = "there is" if found.pages == 1 else "there are"
+	return "page {found.page} is past the end: {there} only {counted(found.pages as Count, one: "page", many: "pages")}\n"
+end 'emptySearchText'
+
+function addText(report specregistry.AddReport) returns String throws specregistry.SpecFault
+	let copy = "{report.spec}@{report.version}"
+	var head = "saved {copy} in {report.path}"
+	match report.outcome 'outcome'
+		saved then break
+		unchanged then return "{copy} is saved already in {report.path}\n"
+		replaced(earlier) then head = "replaced {report.spec}@{earlier} with @{report.version} in {report.path}"
+	end 'outcome'
+	let functions = try specregistry.printableList(report.functions)
+	return "{head}\n{counted(report.vectors, one: "vector", many: "vectors")}; functions: {functions}\nsha256 {report.contentHash}\npage {report.page}\n{specregistry.specNotice}\n"
+end 'addText'
+
+// rowsText is a line for each saved spec, and below a replaced one the ids of its vectors that differ. `updating` marks each
+// spec that `update` left as it was with something to act on.
+function rowsText(rows specregistry.SpecRows, updating bool) returns String throws specregistry.SpecFault
+	if rows.specs.isEmpty() then return "no saved specs in {rows.savedFolder}\n"
+	var text = ""
+	for row in rows.specs 'eachRow'
+		var named = row.spec.clone()
+		match row.version 'saved'
+			some(version) then named = "{named}@{version}"
+			none then break
+		end 'saved'
+		let kept = " kept:" if updating and not row.status.isSettled() else ""
+		text = "{text}{named}{kept} {try statusText(row)}\n"
+	end 'eachRow'
+	return text
+end 'rowsText'
+
+// statusText is what the line of a row says after the spec's name.
+function statusText(row specregistry.SpecRow) returns String throws specregistry.SpecFault
+	let fix = heldText(row.fix(), absent: "")
+	match row.status 'status'
+		current then return "current"
+		outdated(latest, behind) then return "outdated: {latest} is the latest, {counted(behind.count(), one: "version behind", many: "versions behind")}: {fix}"
+		replaced(latest, added, removed, changed) then return "-> {latest}: {added.count()} added, {removed.count()} removed, {changed.count()} changed{try idLine("added", ids: added)}{try idLine("removed", ids: removed)}{try idLine("changed", ids: changed)}"
+		quarantined then return "quarantined by canra.dev"
+		moved(newSpec) then return "moved to {newSpec}: {fix}"
+		unknownSpec then return "unknown to canra.dev"
+		unknownVersion(missing) then return "unknown version: canra.dev has no version {missing} of {row.spec}"
+		edited then return "edited: {fix} restores it"
+		foreign(folder) then return "not saved by {commandline.programName} {commandline.specCommandName}: remove {folder}, then run {fix}"
+		unreadable(reason, replacement) then return "unreadable: {reason}: replace it with {fix}" if replacement.isSome() else "unreadable: {reason}"
+		hashDiffers(registryHash, contentHash) then return "changed: canra.dev states {registryHash} for version {heldText(row.version, absent: "")}, the saved copy has {contentHash}"
+		unpublishable(latest, reason, page) then return "unpublishable: canra.dev publishes version {latest}, but it cannot be saved: {reason}; report it at {page}"
+		unfinished then return "unfinished: {fix} saves it whole"
+	end 'status'
+end 'statusText'
+
+// idLine is the line below a replaced spec that lists ids, the first few of them and how many more there are, and nothing
+// where there is none.
+function idLine(label String, ids StringArray) returns String throws specregistry.SpecFault
+	if ids.isEmpty() then return ""
+	var shown = StringArray.create(0)
+	for at in 0 upto min(ids.count(), mostIdsShown) 'first'
+		shown.push((try ids.get(at) otherwise panic("idLine: an id among the first")).clone())
+	end 'first'
+	var rest = ""
+	if ids.count() > mostIdsShown then rest = " and {ids.count() - mostIdsShown} more"
+	return "\n  {label}: {try specregistry.printableList(shown)}{rest}"
+end 'idLine'
+
+// ----- JSON -----
+
+function searchJson(found specregistry.SearchPage) returns String
+	var doc = JsonDoc.create()
+	var hits = JsonNodeIdArray.create(0)
+	for hit in found.specs 'eachHit'
+		hits.push(hitJson(doc, hit: hit))
+	end 'eachHit'
+	var fields = JsonFields.new()
+	fields.text(doc, key: "query", value: found.query)
+	fields.number(doc, key: "page", value: found.page as Count)
+	fields.number(doc, key: "pages", value: found.pages as Count)
+	fields.number(doc, key: "total", value: found.total as Count)
+	fields.array(doc, key: "specs", items: hits)
+	return fields.root(doc)
+end 'searchJson'
+
+function hitJson(mutates doc JsonDoc, hit specregistry.SearchHit) returns JsonNodeId
+	var fields = JsonFields.new()
+	fields.text(doc, key: "owner", value: hit.owner)
+	fields.text(doc, key: "name", value: hit.name)
+	fields.text(doc, key: "version", value: hit.version)
+	fields.flag(doc, key: "quarantined", value: hit.quarantined)
+	return fields.object(doc)
+end 'hitJson'
+
+function addJson(report specregistry.AddReport) returns String
+	var doc = JsonDoc.create()
+	var fields = JsonFields.new()
+	match report.outcome 'outcome'
+		saved then fields.text(doc, key: "outcome", value: "saved")
+		unchanged then fields.text(doc, key: "outcome", value: "unchanged")
+		replaced then fields.text(doc, key: "outcome", value: "replaced")
+	end 'outcome'
+	fields.text(doc, key: "spec", value: report.spec)
+	fields.text(doc, key: "version", value: report.version)
+	match report.outcome 'earlier'
+		replaced(earlier) then fields.text(doc, key: "replacedVersion", value: earlier)
+		saved or
+		unchanged then break
+	end 'earlier'
+	fields.text(doc, key: "path", value: report.path)
+	fields.text(doc, key: "contentHash", value: report.contentHash)
+	fields.number(doc, key: "vectors", value: report.vectors)
+	fields.node("functions", value: stringsJson(doc, texts: report.functions))
+	var headings = JsonNodeIdArray.create(0)
+	for heading in report.headings 'eachHeading'
+		headings.push(headingJson(doc, heading: heading))
+	end 'eachHeading'
+	fields.array(doc, key: "headings", items: headings)
+	fields.text(doc, key: "page", value: report.page)
+	fields.text(doc, key: "notice", value: specregistry.specNotice)
+	return fields.root(doc)
+end 'addJson'
+
+function headingJson(mutates doc JsonDoc, heading specregistry.AddHeading) returns JsonNodeId
+	var fields = JsonFields.new()
+	fields.number(doc, key: "line", value: heading.line)
+	fields.number(doc, key: "level", value: heading.level as Count)
+	fields.text(doc, key: "text", value: heading.text)
+	return fields.object(doc)
+end 'headingJson'
+
+function rowsJson(rows specregistry.SpecRows) returns String
+	var doc = JsonDoc.create()
+	var items = JsonNodeIdArray.create(0)
+	for row in rows.specs 'eachRow'
+		items.push(rowJson(doc, row: row))
+	end 'eachRow'
+	var fields = JsonFields.new()
+	fields.text(doc, key: "root", value: rows.root)
+	fields.array(doc, key: "specs", items: items)
+	return fields.root(doc)
+end 'rowsJson'
+
+function rowJson(mutates doc JsonDoc, row specregistry.SpecRow) returns JsonNodeId
+	var fields = JsonFields.new()
+	fields.text(doc, key: "spec", value: row.spec)
+	fields.textIfAny(doc, key: "version", value: row.version)
+	fields.text(doc, key: "status", value: row.status.name())
+	fields.textIfAny(doc, key: "latest", value: latestOf(row))
+	match row.status 'status'
+		outdated(_, behind) then fields.node("behind", value: stringsJson(doc, texts: behind))
+		replaced(_, added, removed, changed) then idFields(doc, fields: fields, added: added, removed: removed, changed: changed)
+		moved(newSpec) then fields.text(doc, key: "movedTo", value: newSpec)
+		hashDiffers(registryHash, contentHash) then hashFields(doc, fields: fields, registryHash: registryHash, contentHash: contentHash)
+		unreadable(reason, _) then fields.text(doc, key: "reason", value: reason)
+		unpublishable(_, reason, _) then fields.text(doc, key: "reason", value: reason)
+		current or
+		quarantined or
+		unknownSpec or
+		unknownVersion or
+		edited or
+		foreign or
+		unfinished then break
+	end 'status'
+	fields.textIfAny(doc, key: "fix", value: row.fix())
+	return fields.object(doc)
+end 'rowJson'
+
+// The version that a row names beside the saved one.
+function latestOf(row specregistry.SpecRow) returns Option with String
+	return match row.status 'status'
+		outdated(latest, _) gives Option.some(latest.clone())
+		replaced(latest, _, _, _) gives Option.some(latest.clone())
+		unpublishable(latest, _, _) gives Option.some(latest.clone())
+		unreadable(_, replacement) gives replacement.clone()
+		// A list of versions may lack the latest one that the registry names, which is then not the saved one.
+		unknownVersion(missing) gives Option.none if heldText(row.version, absent: "") == missing else Option.some(missing.clone())
+		current or
+		quarantined or
+		moved or
+		unknownSpec or
+		edited or
+		foreign or
+		hashDiffers or
+		unfinished gives Option.none
+	end 'status'
+end 'latestOf'
+
+function idFields(mutates doc JsonDoc, mutates fields JsonFields, added StringArray, removed StringArray, changed StringArray)
+	fields.node("added", value: stringsJson(doc, texts: added))
+	fields.node("removed", value: stringsJson(doc, texts: removed))
+	fields.node("changed", value: stringsJson(doc, texts: changed))
+end 'idFields'
+
+function hashFields(mutates doc JsonDoc, mutates fields JsonFields, registryHash String, contentHash String)
+	fields.text(doc, key: "registryHash", value: registryHash)
+	fields.text(doc, key: "contentHash", value: contentHash)
+end 'hashFields'

@@ -35,7 +35,7 @@ type CapitalAnswers implements SpecAnswers
 end 'CapitalAnswers'
 
 function checkCapitals(leftOut StringArray) throws TestFailure
-	var spec = try SavedSpec.of(Capitals, name: "t/capitals")
+	var spec = try SavedSpec.of(Capitals, name: "own/capitals")
 	let marks = spec.dataOf("mark")
 	let mark = try marks.first() otherwise panic("the spec holds its mark")
 	let text = try mark.given.textAt("text") otherwise panic("the mark has its text")
@@ -56,6 +56,6 @@ held
 ```
 ```stderr
 FAIL <fragment>:26: Expect.fail
-  message: t/capitals: vectors that fail: 1 of 2 asked
+  message: own/capitals: vectors that fail: 1 of 2 asked
     b: expected "c!", got "C!"
 ```
