@@ -1809,6 +1809,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 17:37:42 | cd138a5d | A CPU profile says how many samples were due and not taken | 492671 | 9624 | 8506 | 8195 | 24694308 | 1864.3 | 1958.7 | eric-pc x64-windows | Lint +105.5% since 2ae42ed1 | 4939 | 116378 | 0.6 | 2.2 | 1.0 | 43601 | — | 241537593165 (index 98.149914, 0bc56ae2) |
 | 2026-12-26 17:44:03 | fb5eecb4 | Link handles links, and File.delete and Directory.delete refuse them | 493183 | 9043 | 8174 | 8143 | 24715812 | 1858.5 | 1952.2 | eric-pc x64-windows | Lint +104.2% since 2ae42ed1 | 4938 | 116680 | 6.2 | 0.4 | 0.1 | 43401 | — | 241581462495 (index 98.036713, per 1000 lines) |
 | 2026-12-26 17:52:56 | d0132046 | CPU profile cases test on every processor count, and their pipes are one support file's | 493183 | 8956 | 8233 | 8461 | 24715812 | 1872.0 | 1960.2 | eric-pc x64-windows | Lint +104.2% since 2ae42ed1 | 4900 | 116680 | 3.9 | 2.0 | 0.9 | 43381 | — | 241819729539 (index 98.059026, fb5eecb4) |
+| 2026-12-26 17:55:47 | 9eed7e95 | ZipReader and ZipWriter read and write zip archives | 493183 | 9608 | 8359 | 8262 | 24715812 | 1858.1 | 1953.6 | eric-pc x64-windows | Lint +105.9% since 2ae42ed1 | 4972 | 116680 | 4.9 | 1.4 | 1.1 | 43743 | — | 241787851962 (index 98.104190, d0132046) |
 
 ## Accepted rises
 
@@ -2777,6 +2778,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 17:37:42 | cd138a5d | eric-pc x64-windows | 6 | 50616009 | 10946.6 | 14828 | 1130.2 | 1.998 | 2.10 | 1.78 | — | 33256866 | 2.000 |
 | 2026-12-26 17:44:03 | fb5eecb4 | eric-pc x64-windows | 6 | 50646095 | 10949.2 | 14656 | 1132.1 | 1.998 | 1.92 | 1.78 | — | 33256724 | 2.000 |
 | 2026-12-26 17:52:56 | d0132046 | eric-pc x64-windows | 6 | 50646095 | 10949.2 | 14796 | 1134.1 | 1.998 | 1.64 | 1.70 | — | 33256724 | 2.000 |
+| 2026-12-26 17:55:47 | 9eed7e95 | eric-pc x64-windows | 6 | 50666004 | 10951.5 | 15562 | 1122.7 | 1.998 | 1.82 | 1.75 | — | 33274989 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
