@@ -4,19 +4,22 @@
 #include <string.h>
 #include <intrin.h>
 #define ROOM 65536
+// mingw's headers have no CONTEXT_EX.
+typedef struct { LONG Offset; DWORD Length; } PART;
+typedef struct { PART All, Legacy, XState; } PARTS;
 static volatile unsigned char *low, *at;
 static LONG CALLBACK seen(EXCEPTION_POINTERS *e) {
   volatile unsigned char *p = low;
   while (*p == 0xA5) p++;
   char here;
-  CONTEXT *c = e->ContextRecord; CONTEXT_EX *x = (CONTEXT_EX *)(c + 1); DWORD64 sp = c->Rsp, mask = 0; DWORD len = 0;
+  CONTEXT *c = e->ContextRecord; PARTS *x = (PARTS *)(c + 1); DWORD64 sp = c->Rsp, mask = 0; DWORD len = 0;
   GetXStateFeaturesMask(c, &mask);
   printf("written below the fault: %lld (sp mod 64 %d)\n", (long long)(sp - (DWORD64)p), (int)(sp % 64));
   printf("to the handler: %lld, to the context: %lld, to the record: %lld\n", (long long)(sp - (DWORD64)&here), (long long)(sp - (DWORD64)c), (long long)(sp - (DWORD64)e->ExceptionRecord));
   if ((c->ContextFlags & CONTEXT_XSTATE) == CONTEXT_XSTATE)
     printf("context flags %08lx, all %lu, xstate at %ld of %lu bytes, features in it %llx\n", c->ContextFlags, x->All.Length, x->XState.Offset, x->XState.Length, mask);
   for (int i = 2; i < 20; i++) { void *f = LocateXStateFeature(c, i, &len); if (f) printf("feature %d: %lu bytes\n", i, len); }
-  fflush(stdout); ExitProcess(0);
+  fflush(stdout); ExitProcess(0); return 0;
 }
 static __attribute__((noinline)) void faults(void) {
   unsigned char room[ROOM + 4096];
