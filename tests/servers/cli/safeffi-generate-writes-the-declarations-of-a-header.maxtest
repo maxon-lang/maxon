@@ -1,0 +1,24 @@
+let GenerateCaseDirName = "cli-safeffi-generate-writes-the-declarations"
+
+let GeneratedName = "decls.maxon"
+
+let GenerateTotalsFlags = ["--library=../total.dll", "--type=Total", "--output={GeneratedName}"]
+
+let TotalsHeader = "int total(int a, int b);\nint total_of_every_row(int a);\n"
+
+let GeneratedTotals = "// total.h as total.dll gives it on x64-windows, written by `maxon safeffi generate`.\n\nlet totalLibrary = \"total.dll\"\n\nforeign type Total has library totalLibrary\n\t// int total(int a, int b);\n\tforeign function total(a CInt, b CInt) returns CInt\n\t// int total_of_every_row(int a);\n\tforeign function total_of_every_row(a CInt) returns CInt\nend 'Total'\n"
+
+function totalsGeneration(name String, header String) returns SafeffiCase
+	return SafeffiCase.staged("{GenerateCaseDirName}-{name}", program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll"], headers: [harness.TreeFile.make("total.h", content: header)])
+end 'totalsGeneration'
+
+test 'safeffi generate writes the declarations of a header for one target, and they agree with it'
+	let generating = totalsGeneration("written", header: TotalsHeader)
+	let said = "wrote {GeneratedName}: `Total`, 2 functions of total.h for x64-windows\nfor another target, run `maxon safeffi check <dir> --header=total.h --target=<arch>-<os>`\n"
+	let written = [harness.TreeFile.make(GeneratedName, content: GeneratedTotals)]
+	generating.expectAdding(written, ran: generating.generate("total.h", flags: GenerateTotalsFlags), stdout: said, what: "`maxon safeffi generate` of total.h")
+	let checked = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, ".", X64WindowsFlag, "--library=../total.dll", "--header=total.h"], staged: generating.treeCase.tree)
+	try Expect.equal(harness.withoutCarriageReturns(checked.stderr), expected: "", message: "`maxon safeffi check` of the written file wrote on standard error")
+	try Expect.isTrue(harness.withoutCarriageReturns(checked.stdout).endsWith("\n2 agree\n"), message: "`maxon safeffi check` of the written file does not agree with its header: {checked.stdout}")
+	generating.discard()
+end 'safeffi generate writes the declarations of a header for one target, and they agree with it'

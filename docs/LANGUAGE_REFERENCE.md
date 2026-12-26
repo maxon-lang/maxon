@@ -9555,6 +9555,9 @@ no header shows: how many elements lie behind a pointer and which parameter coun
 text ends in a zero, whether a pointer may be null, who frees it or how long C keeps it, and whether the library was built from
 this header. A line that says "agrees if" is a question for the library's documentation.
 
+[`maxon safeffi generate`](CLI_REFERENCE.md#writing-foreign-declarations) writes a foreign type from a C header and the
+library's file, marking each place that the header does not settle.
+
 ### Generic Foreign Types
 
 A foreign type takes `uses`, and `Name with A, B` is an instance of it:

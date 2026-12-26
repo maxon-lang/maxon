@@ -1,0 +1,49 @@
+// Files that a command makes where none stands: all of them, or none.
+
+type NewFile
+	let path as FilePath
+	let text as String
+
+	static function make(path FilePath, consumes text String) returns Self
+		return Self{path: path.clone(), text: text}
+	end 'make'
+end 'NewFile'
+
+typealias NewFiles = Array with NewFile
+
+// writeNewFiles makes each of files: each is written whole beside its path and only then moved there, by a move that replaces
+// nothing. Where one fails, what this call made is removed, so that none of files is left.
+function writeNewFiles(files NewFiles) throws ast.OutputRefusal
+	var staged = FilePathArray.create(0)
+	for file in files 'write'
+		let temporary = besideOf(file.path.clone(), sweep: BesideSweep.byWriter).path(BesideRole.written)
+		try File.createText(temporary.clone(), content: file.text) otherwise (e) 'unwritten'
+			throw unmade(file.path, reason: ast.writeRefusal(e), made: staged)
+		end 'unwritten'
+		staged.push(temporary)
+	end 'write'
+	var placed = FilePathArray.create(0)
+	for (at, file) in files.enumerated() 'place'
+		let temporary = (try staged.get(at as ElementIndex) otherwise panic("driver: a file that was not staged")).clone()
+		try renameNewWhileBusy(temporary, to: file.path.clone()) otherwise (e) 'unmoved'
+			let reason = ast.writeRefusal(FileWriteError.alreadyExists) if e == FileRenameError.alreadyExists else ast.replaceRefusal(ReplaceError.unrenamed(e))
+			var made = placed.clone()
+			for later in (at as Count) upto staged.count() 'later'
+				made.push(staged.get(later).clone())
+			end 'later'
+			throw unmade(file.path, reason: reason, made: made)
+		end 'unmoved'
+		placed.push(file.path.clone())
+	end 'place'
+end 'writeNewFiles'
+
+// unmade removes made and is the refusal of path for reason, which names what could not be removed.
+function unmade(path FilePath, reason String, made FilePathArray) returns ast.OutputRefusal
+	var said = reason.clone()
+	for held in made 'made'
+		try deleteWhileBusy(held.clone()) otherwise (e) 'kept'
+			if e != FileAccessError.notFound then said = "{said}; {held.path} is left of this write: {ast.accessRefusal(e, act: "deletion")}"
+		end 'kept'
+	end 'made'
+	return ast.OutputRefusal.unwritable(path.path.clone(), reason: said)
+end 'unmade'

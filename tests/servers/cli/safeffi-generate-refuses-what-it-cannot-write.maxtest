@@ -1,0 +1,88 @@
+let UnwrittenCaseDirName = "cli-safeffi-generate-refuses-what-it-cannot-write"
+
+let UnwrittenHeader = "int total(int a, int b);\n"
+
+function unwrittenCase(name String, headers harness.TreeFileArray = harness.TreeFileArray.create(0)) returns SafeffiCase
+	var files = [harness.TreeFile.make("total.h", content: UnwrittenHeader)]
+	files.append(headers.clone())
+	return SafeffiCase.staged("{UnwrittenCaseDirName}-{name}", program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll", "total.lib", "libtotal-elf.a"], headers: files)
+end 'unwrittenCase'
+
+function generationFlags(library String = "--library=../total.dll", typeName String = "--type=Total", output String = "--output=decls.maxon") returns StringArray
+	return [library.clone(), typeName.clone(), output.clone()]
+end 'generationFlags'
+
+function withFlag(flag String) returns StringArray
+	var flags = generationFlags()
+	flags.push(flag.clone())
+	return flags
+end 'withFlag'
+
+function refused(generating SafeffiCase, ran MxCollectedOutput, reason String)
+	generating.expect(ran, exitCode: 1, stdout: "", stderr: "error: {reason}\n", what: "a refused `maxon safeffi generate`")
+end 'refused'
+
+test 'safeffi generate refuses the flags of safeffi check, and a second library'
+	let generating = unwrittenCase("flags")
+	refused(generating, ran: generating.generate("total.h", flags: withFlag("--header=total.h")), reason: "safeffi generate: --header=total.h: the header is the word after `generate`, and --header= is of `safeffi check`")
+	refused(generating, ran: generating.generate("total.h", flags: withFlag("--json")), reason: "safeffi generate: --json: only `safeffi check` takes it")
+	refused(generating, ran: generating.generate("total.h", flags: withFlag("--library=../total.lib")), reason: "safeffi generate: --library=../total.lib: the declarations are of one library, which --library=../total.dll names already")
+	refused(generating, ran: generating.generate("total.h", flags: withFlag("--safeffi-define=2A")), reason: "invalid option value: --safeffi-define=2A: --safeffi-define= takes <name>[=<value>], the name one of C")
+	generating.discard()
+end 'safeffi generate refuses the flags of safeffi check, and a second library'
+
+test 'safeffi generate takes neither --tests nor --add='
+	let generating = unwrittenCase("not-yet")
+	for (flag, refusal) in [("--tests", "error: --tests is taken only by check and lint; safeffi does not take it\n"), ("--add=total", "error: unknown option: --add=total\n")] 'absent'
+		let ran = generating.generate("total.h", flags: withFlag(flag.clone()))
+		try Expect.isTrue(ran.status.exitCode().holds(1), message: "`maxon safeffi generate {flag}` {ran.status.description()}")
+		try Expect.isTrue(harness.withoutCarriageReturns(ran.stderr).startsWith(refusal), message: "`maxon safeffi generate {flag}` refused otherwise: {ran.stderr}")
+		harness.expectTree(generating.treeCase.tree, tree: generating.files, what: "`maxon safeffi generate {flag}`")
+	end 'absent'
+	generating.discard()
+end 'safeffi generate takes neither --tests nor --add='
+
+test 'safeffi generate names each flag that it needs and lacks'
+	let generating = unwrittenCase("lacking")
+	refused(generating, ran: harness.spawnCompiler([SafeffiCommandWord, SafeffiGenerateVerb, "--library=../total.dll", "--type=Total", "--output=decls.maxon"], staged: generating.treeCase.tree), reason: "safeffi generate: name the header to read after `generate`")
+	refused(generating, ran: generating.generate("total.h", flags: ["--type=Total", "--output=decls.maxon"]), reason: "safeffi generate: --library=<file> is missing, the library whose functions are declared")
+	refused(generating, ran: generating.generate("total.h", flags: ["--library=../total.dll", "--output=decls.maxon"]), reason: "safeffi generate: --type=<Name> is missing, the name of the foreign type")
+	refused(generating, ran: generating.generate("total.h", flags: ["--library=../total.dll", "--type=Total"]), reason: "safeffi generate: --output=<file.maxon> is missing, the file that is written")
+	refused(generating, ran: generating.generate("total.h", flags: generationFlags(output: "--output=decls.txt")), reason: "safeffi generate: --output=decls.txt: the declarations are written to a .maxon file")
+	refused(generating, ran: generating.generate("total.h", flags: generationFlags(), target: "--target=wasm32-wasi"), reason: "safeffi generate: --target=wasm32-wasi: the target has no `foreign type`, so no header is read for it")
+	generating.discard()
+end 'safeffi generate names each flag that it needs and lacks'
+
+test 'safeffi generate writes nothing where the header, the library, the pattern or the name is refused'
+	let generating = unwrittenCase("inputs", headers: [harness.TreeFile.make("stops.h", content: "#error not for this target\n"), harness.TreeFile.make("dir.h/inner.h", content: "int inner(void);\n")])
+	refused(generating, ran: generating.generate("nowhere.h", flags: generationFlags()), reason: "safeffi generate: nowhere.h: there is no such file; --include=<dir> has it looked for in <dir> too")
+	refused(generating, ran: generating.generate("dir.h", flags: generationFlags()), reason: "safeffi generate: dir.h: it is a directory")
+	refused(generating, ran: generating.generate("total.h", flags: generationFlags(library: "--library=nowhere.dll")), reason: "safeffi generate: --library=nowhere.dll: there is no file at that path")
+	refused(generating, ran: generating.generate("total.h", flags: generationFlags(library: "--library=../libtotal-elf.a"), target: "--target=x64-linux"), reason: "safeffi generate: 'libtotal-elf.a' is a static library, which `has library` cannot name yet (E3931): give the dynamic library")
+	refused(generating, ran: generating.generate("total.h", flags: withFlag("--only=nothing*")), reason: "safeffi generate: 'nothing*' matches no function that the library's own headers declare")
+	refused(generating, ran: generating.generate("total.h", flags: generationFlags(typeName: "--type=int")), reason: "safeffi generate: 'int' cannot be the name of the foreign type: it is no name of a type, or it is one that every program sees")
+	let stopped = generating.generate("stops.h", flags: generationFlags())
+	try Expect.isTrue(stopped.status.exitCode().holds(1), message: "`maxon safeffi generate` of a header with `#error` {stopped.status.description()}")
+	try Expect.isTrue(stopped.stderr.contains("not for this target"), message: "`maxon safeffi generate` did not say what stopped the reading: {stopped.stderr}")
+	harness.expectTree(generating.treeCase.tree, tree: generating.files, what: "`maxon safeffi generate` of a header with `#error`")
+	generating.discard()
+end 'safeffi generate writes nothing where the header, the library, the pattern or the name is refused'
+
+test 'safeffi generate refuses an output that is a directory, one that is the header, and one whose directory is not there'
+	let generating = unwrittenCase("outputs", headers: [harness.TreeFile.make("api.maxon", content: UnwrittenHeader), harness.TreeFile.make("held.maxon/keep.txt", content: "kept\n")])
+	refused(generating, ran: generating.generate("total.h", flags: generationFlags(output: "--output=held.maxon")), reason: "safeffi generate: --output=held.maxon: it is a directory")
+	refused(generating, ran: generating.generate("api.maxon", flags: generationFlags(output: "--output=api.maxon")), reason: "safeffi generate: --output=api.maxon: it is the header that is read")
+	refused(generating, ran: generating.generate("total.h", flags: generationFlags(output: "--output=no-such/decls.maxon")), reason: "cannot write no-such/decls.maxon: a directory of the path does not exist")
+	#if os(Windows)
+		refused(generating, ran: generating.generate("api.maxon", flags: generationFlags(output: "--output=Api.maxon")), reason: "safeffi generate: --output=Api.maxon: it is the header that is read")
+	#endif
+	generating.discard()
+end 'safeffi generate refuses an output that is a directory, one that is the header, and one whose directory is not there'
+
+test 'safeffi check refuses the flags of safeffi generate'
+	let checking = unwrittenCase("check")
+	for flag in ["--output=decls.maxon", "--type=Total", "--only=total"] 'generate-flags'
+		refused(checking, ran: checking.run(["--library=../total.dll", flag.clone()]), reason: "safeffi check: {flag}: only `safeffi generate` takes it")
+	end 'generate-flags'
+	checking.discard()
+end 'safeffi check refuses the flags of safeffi generate'

@@ -1,0 +1,70 @@
+let ExistingCaseDirName = "cli-safeffi-generate-over-an-output-that-exists"
+
+let ExistingHeader = "int total(int a, int b);\nint total_of_every_row(int a);\n"
+
+let ExistingFlags = ["--library=../total.dll", "--type=Total", "--output=decls.maxon"]
+
+let DeclaresOneTotal = "foreign type Total has library \"total.dll\"\n\tforeign function total(a CInt, b CInt) returns CInt\nend 'Total'\n"
+
+let DeclaresBothTotals = "foreign type Total has library \"total.dll\"\n\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function total_of_every_row(a CInt) returns CInt\nend 'Total'\n"
+
+let MarkedTotal = "foreign type Total has library \"total.dll\"\n\tforeign function total(a DecidePointer, b CInt) returns CInt\nend 'Total'\n"
+
+let MissingOfEveryRow = "`Total` does not declare 1 function of total.h:\n    total_of_every_row\n"
+
+function existingCase(name String, output String) returns SafeffiCase
+	let headers = [harness.TreeFile.make("total.h", content: ExistingHeader), harness.TreeFile.make("decls.maxon", content: output)]
+	return SafeffiCase.staged("{ExistingCaseDirName}-{name}", program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll"], headers: headers)
+end 'existingCase'
+
+// expectReported holds a second run to exit 1, standard output that ends with the lines it adds after what the check printed,
+// and no file changed.
+function expectReported(generating SafeffiCase, ran MxCollectedOutput, after String) throws TestFailure
+	let stdout = harness.withoutCarriageReturns(ran.stdout)
+	try Expect.isTrue(ran.status.exitCode().holds(1), message: "a second run {ran.status.description()}: {ran.stderr}")
+	try Expect.isTrue(stdout.endsWith(after), message: "a second run's standard output does not end with `{after}`: {ran.stdout}")
+	harness.expectTree(generating.treeCase.tree, tree: generating.files, what: "a second run of `maxon safeffi generate`")
+end 'expectReported'
+
+test 'safeffi generate over an output that exists prints the check of it, and names each function it does not declare'
+	let generating = existingCase("missing", output: DeclaresOneTotal)
+	let ran = generating.generate("total.h", flags: ExistingFlags)
+	expectReported(generating, ran: ran, after: "\n1 agrees\n{MissingOfEveryRow}")
+	try Expect.isTrue(harness.withoutCarriageReturns(ran.stdout).startsWith("total.dll (../total.dll): 1 of 1 function found\n"), message: "a second run did not print the check of the file: {ran.stdout}")
+	generating.discard()
+end 'safeffi generate over an output that exists prints the check of it, and names each function it does not declare'
+
+test 'safeffi generate over an output that declares each function says so'
+	let generating = existingCase("complete", output: DeclaresBothTotals)
+	expectReported(generating, ran: generating.generate("total.h", flags: ExistingFlags), after: "\n2 agree\n`Total` declares each function of total.h\n")
+	var only = ExistingFlags.clone()
+	only.push("--only=*_row")
+	expectReported(generating, ran: generating.generate("total.h", flags: only), after: "\n2 agree\n`Total` declares each function of total.h that --only= gives\n")
+	generating.discard()
+end 'safeffi generate over an output that declares each function says so'
+
+test 'safeffi generate over an output with a mark prints the errors of its compile, and still names what it does not declare'
+	let generating = existingCase("marked", output: MarkedTotal)
+	let ran = generating.generate("total.h", flags: ExistingFlags)
+	expectReported(generating, ran: ran, after: MissingOfEveryRow)
+	try Expect.isTrue(ran.stderr.contains("DecidePointer"), message: "a second run did not print the error of the mark: {ran.stderr}")
+	generating.discard()
+end 'safeffi generate over an output with a mark prints the errors of its compile, and still names what it does not declare'
+
+test 'safeffi generate over an output with no foreign type of the name says so'
+	let generating = existingCase("other-type", output: "let LibraryName = \"total.dll\"\n")
+	let ran = generating.generate("total.h", flags: ExistingFlags)
+	try Expect.isTrue(ran.status.exitCode().holds(1), message: "a second run {ran.status.description()}: {ran.stderr}")
+	try Expect.isTrue(harness.withoutCarriageReturns(ran.stderr).endsWith("error: safeffi generate: decls.maxon declares no foreign type 'Total'\n"), message: "a second run did not say the type is not there: {ran.stderr}")
+	harness.expectTree(generating.treeCase.tree, tree: generating.files, what: "a second run of `maxon safeffi generate`")
+	generating.discard()
+end 'safeffi generate over an output with no foreign type of the name says so'
+
+test 'safeffi generate over an output that is no Maxon says that it cannot tell what is declared'
+	let generating = existingCase("unparsed", output: "foreign type Total has library\n")
+	let ran = generating.generate("total.h", flags: ExistingFlags)
+	try Expect.isTrue(ran.status.exitCode().holds(1), message: "a second run {ran.status.description()}: {ran.stderr}")
+	try Expect.isTrue(harness.withoutCarriageReturns(ran.stderr).endsWith("error: safeffi generate: decls.maxon cannot be read as Maxon, so what 'Total' declares is not known\n"), message: "a second run did not say that the file cannot be read: {ran.stderr}")
+	harness.expectTree(generating.treeCase.tree, tree: generating.files, what: "a second run of `maxon safeffi generate`")
+	generating.discard()
+end 'safeffi generate over an output that is no Maxon says that it cannot tell what is declared'

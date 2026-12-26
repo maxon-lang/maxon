@@ -1,0 +1,58 @@
+// The door that writes the files of `safeffi generate`: all of them, or none.
+
+// newFilesDirectory is an empty directory of the temporary files for the test named test.
+function newFilesDirectory(test String) returns FilePath
+	let temporary = try Directory.temporary() otherwise panic("the system names no temporary directory")
+	let dir = temporary.join("driver-newfiles-{Process.id()}-{test}")
+	_ = Directory.removeTree(dir.clone())
+	try Directory.createAll(dir.clone()) otherwise panic("the scratch directory of {test} cannot be made")
+	return dir
+end 'newFilesDirectory'
+
+function namesIn(dir FilePath) returns StringArray
+	var names = StringArray.create(0)
+	for path in try Directory.list(dir) otherwise panic("{dir.path} cannot be listed") 'entries'
+		names.push(path.filename())
+	end 'entries'
+	names.sort()
+	return names
+end 'namesIn'
+
+function textIn(dir FilePath, name String) returns String
+	return try File.readText(dir.join(name)) otherwise panic("{name} cannot be read")
+end 'textIn'
+
+test 'new files are written together, with nothing left beside them'
+	let dir = newFilesDirectory("written")
+	writeNewFiles([NewFile.make(dir.join("a.maxon"), text: "first\n"), NewFile.make(dir.join("b.maxtest"), text: "second\n")])
+	if namesIn(dir) != ["a.maxon", "b.maxtest"] then panic("the directory holds {namesIn(dir).joined(separator: ", ")}")
+	if textIn(dir, name: "a.maxon") != "first\n" or textIn(dir, name: "b.maxtest") != "second\n" then panic("a file holds another text")
+	_ = Directory.removeTree(dir)
+end 'new files are written together, with nothing left beside them'
+
+test 'where the second new file cannot be moved into place the first is removed and what stands there is left'
+	let dir = newFilesDirectory("undone")
+	try File.writeText(dir.join("b.maxtest"), content: "theirs\n") otherwise panic("the file in the way cannot be written")
+	let files = [NewFile.make(dir.join("a.maxon"), text: "first\n"), NewFile.make(dir.join("b.maxtest"), text: "second\n")]
+	var said = ""
+	try writeNewFiles(files) otherwise (refusal) 'refused'
+		said = refusal.message()
+	end 'refused'
+	if said != "cannot write {dir.join("b.maxtest").path}: a file of that name exists already" then panic("the write said \"{said}\"")
+	if namesIn(dir) != ["b.maxtest"] then panic("the directory holds {namesIn(dir).joined(separator: ", ")}")
+	if textIn(dir, name: "b.maxtest") != "theirs\n" then panic("the file in the way was changed")
+	_ = Directory.removeTree(dir)
+end 'where the second new file cannot be moved into place the first is removed and what stands there is left'
+
+test 'where the second new file cannot be written the first is never moved into place'
+	let dir = newFilesDirectory("unwritten")
+	let missing = dir.join("no-such").join("b.maxtest")
+	let files = [NewFile.make(dir.join("a.maxon"), text: "first\n"), NewFile.make(missing, text: "second\n")]
+	var said = ""
+	try writeNewFiles(files) otherwise (refusal) 'refused'
+		said = refusal.message()
+	end 'refused'
+	if said != "cannot write {missing.path}: a directory of the path does not exist" then panic("the write said \"{said}\"")
+	if not namesIn(dir).isEmpty() then panic("the directory holds {namesIn(dir).joined(separator: ", ")}")
+	_ = Directory.removeTree(dir)
+end 'where the second new file cannot be written the first is never moved into place'

@@ -1448,6 +1448,10 @@ parameter, result, field and function type that differs from the header. Change 
 read each `agrees if` line against the library's documentation. In the project's tests, expect `value.missingFunctions()` to be
 empty: it looks up every declared function, also one that nothing calls, in the library that is installed.
 
+Start the declarations from the header with `maxon safeffi generate <header.h> --library=<file> --type=<Name>
+--output=<file.maxon>` ([Writing Foreign Declarations](CLI_REFERENCE.md#writing-foreign-declarations)), and settle each
+mark that the file holds by the choices its comment gives.
+
 ### Closures
 
 Closure literals start with the `function` keyword:

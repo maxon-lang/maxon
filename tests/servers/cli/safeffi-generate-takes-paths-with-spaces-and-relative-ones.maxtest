@@ -1,0 +1,31 @@
+let SpacedCaseDirName = "cli-safeffi-generate-takes-paths-with-spaces"
+
+let SpacedHeaderName = "my headers/total.h"
+
+let SpacedOutput = "out put/my decls.maxon"
+
+test 'safeffi generate reads a header found by --include= and writes to a relative path, both with spaces'
+	let headers = [harness.TreeFile.make(SpacedHeaderName, content: "int total(int a, int b);\n"), harness.TreeFile.make("out put/kept.txt", content: "kept\n")]
+	let generating = SafeffiCase.staged(SpacedCaseDirName, program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll"], headers: headers)
+	let flags = ["--library=../total.dll", "--type=Total", "--output={SpacedOutput}", "--include=my headers"]
+	let said = "wrote {SpacedOutput}: `Total`, 1 function of total.h for x64-windows\n"
+	let ran = generating.generate("total.h", flags: flags)
+	try Expect.isTrue(ran.succeeded(), message: "`maxon safeffi generate` with spaced paths {ran.status.description()}: {ran.stderr}")
+	try Expect.isTrue(harness.withoutCarriageReturns(ran.stdout).startsWith(said), message: "`maxon safeffi generate` said otherwise: {ran.stdout}")
+	let written = harness.fileText(generating.treeCase.tree.join(SpacedOutput))
+	try Expect.isFalse(written.contains("my headers") or written.contains("../total.dll"), message: "the file names the header or the library by more than its name: {written}")
+	try Expect.isTrue(written.contains("\tforeign function total(a CInt, b CInt) returns CInt\n"), message: "the function is not declared: {written}")
+	generating.discard()
+end 'safeffi generate reads a header found by --include= and writes to a relative path, both with spaces'
+
+test 'safeffi generate takes a header by its full path'
+	let headers = [harness.TreeFile.make(SpacedHeaderName, content: "int total(int a, int b);\n")]
+	let generating = SafeffiCase.staged("{SpacedCaseDirName}-full", program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll"], headers: headers)
+	let full = generating.treeCase.tree.join(SpacedHeaderName)
+	let ran = generating.generate(full.path, flags: ["--library=../total.dll", "--type=Total", "--output=decls.maxon"])
+	try Expect.isTrue(ran.succeeded(), message: "`maxon safeffi generate` of a full path {ran.status.description()}: {ran.stderr}")
+	let written = harness.fileText(generating.treeCase.tree.join("decls.maxon"))
+	try Expect.isFalse(written.contains("my headers"), message: "the file names the directory of the header: {written}")
+	try Expect.isTrue(written.contains("\tforeign function total(a CInt, b CInt) returns CInt\n"), message: "the function is not declared: {written}")
+	generating.discard()
+end 'safeffi generate takes a header by its full path'

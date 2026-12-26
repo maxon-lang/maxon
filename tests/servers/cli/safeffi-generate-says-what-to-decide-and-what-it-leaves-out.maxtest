@@ -1,0 +1,43 @@
+let DecideCaseDirName = "cli-safeffi-generate-says-what-to-decide"
+
+// DecideHeader has a pointer to decide in a function of the library, and two functions that are not written.
+let DecideHeader = "int total(char *buffer);\nint total_of_every_row(const char *format, ...);\nint absent_from_the_library(int a);\n"
+
+let DecideFlags = ["--library=../total.dll", "--type=Total", "--output=decls.maxon"]
+
+function decidingCase(name String, header String) returns SafeffiCase
+	return SafeffiCase.staged("{DecideCaseDirName}-{name}", program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll"], headers: [harness.TreeFile.make("total.h", content: header)])
+end 'decidingCase'
+
+function generatedLines(ran MxCollectedOutput, what String) returns StringArray throws TestFailure
+	try Expect.isTrue(ran.succeeded(), message: "{what} {ran.status.description()}: {ran.stderr}")
+	return harness.withoutCarriageReturns(ran.stdout).split("\n")
+end 'generatedLines'
+
+test 'safeffi generate says each place to decide by its function and parameter, and each function left out under its reason'
+	let generating = decidingCase("marks", header: DecideHeader)
+	let ran = generating.generate("total.h", flags: DecideFlags)
+	let lines = generatedLines(ran, what: "`maxon safeffi generate` of a header with a place to decide")
+	for wanted in ["wrote decls.maxon: `Total`, 1 function of total.h for x64-windows", "1 place to decide, marked in the file with its choices:", "- total: buffer", "left out:", "    total_of_every_row", "    absent_from_the_library"] 'wanted'
+		try Expect.isTrue(lines.contains(wanted), message: "standard output lacks the line `{wanted}`: {ran.stdout}")
+	end 'wanted'
+	try Expect.isTrue(File.exists(generating.treeCase.tree.join("decls.maxon")), message: "no file was written")
+	generating.discard()
+end 'safeffi generate says each place to decide by its function and parameter, and each function left out under its reason'
+
+test 'safeffi generate says an assumption once, with what takes it below'
+	let generating = decidingCase("assumptions", header: "int total(const char *a, const char *b);\n")
+	let ran = generating.generate("total.h", flags: DecideFlags)
+	let lines = generatedLines(ran, what: "`maxon safeffi generate` of a header with two texts")
+	try Expect.isTrue(lines.contains("assumptions:"), message: "standard output says no assumption: {ran.stdout}")
+	try Expect.isTrue(lines.contains("    total(a), total(b)"), message: "the two parameters of one assumption are not named together: {ran.stdout}")
+	generating.discard()
+end 'safeffi generate says an assumption once, with what takes it below'
+
+test 'safeffi generate writes only the functions that --only= names'
+	let generating = decidingCase("only", header: "int total(int a, int b);\nint total_of_every_row(int a);\n")
+	let ran = generating.generate("total.h", flags: ["--library=../total.dll", "--type=Total", "--output=decls.maxon", "--only=*_row"])
+	let lines = generatedLines(ran, what: "`maxon safeffi generate --only=*_row`")
+	try Expect.equal(try lines.get(0) otherwise "", expected: "wrote decls.maxon: `Total`, 1 function of total.h for x64-windows", message: "--only= did not choose one function: {ran.stdout}")
+	generating.discard()
+end 'safeffi generate writes only the functions that --only= names'

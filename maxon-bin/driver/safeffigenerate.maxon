@@ -1,0 +1,287 @@
+// `maxon safeffi generate <header>`: the foreign type of one library's functions that the header declares, written as a Maxon file
+// for one target. A file that is there already is never rewritten: it is checked against the header instead.
+
+// bareProgram is a program that declares nothing.
+let bareProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// memberIndent stands before the names under a heading of the report.
+let memberIndent = "    "
+
+// GenerationLine is what the command line of `safeffi generate` asks. library and typeName are as written.
+type GenerationLine
+	var header as String
+	var library as String
+	var typeName as String
+	var output as String
+	// only are the patterns of `--only=`, none for every function.
+	var only as StringArray
+	var headers as HeaderRequest
+	var cTarget as cheader.CTarget
+
+	static function make(consumes header String, consumes library String, consumes typeName String, consumes output String, consumes only StringArray, consumes headers HeaderRequest, cTarget cheader.CTarget) returns Self
+		return Self{header: header, library: library, typeName: typeName, output: output, only: only, headers: headers, cTarget: cTarget}
+	end 'make'
+end 'GenerationLine'
+
+union GenerationAsked
+	asked(line GenerationLine)
+	refused(code ExitCode)
+end 'GenerationAsked'
+
+// safeffiGenerate is `safeffi generate`: paths are its words after the verb, flags the options that the driver leaves it and output
+// what `--output=` names.
+function safeffiGenerate(paths StringArray, flags StringArray, output String, options Options) returns ExitCode throws ast.OutputRefusal
+	var line as GenerationLine
+	match consumes generationAskedOf(paths, flags: flags, output: output, target: options.target) 'asked'
+		asked(read) then line = read
+		refused(code) then return code
+	end 'asked'
+	var header as String
+	match consumes namedHeader(line.header, directories: line.headers.directories) 'named'
+		found(path) then header = path
+		refused(why) then return refusedGeneration("{line.header}: {why}")
+	end 'named'
+	let outputPath = try ast.outputPathOf(line.output)
+	if Directory.isDirectory(outputPath) then return refusedGeneration("{commandline.outputFlag}{line.output}: it is a directory")
+	if project.samePlace(line.output, b: header) then return refusedGeneration("{commandline.outputFlag}{line.output}: it is the header that is read")
+	var library as objects.LibraryFile
+	match consumes libraryContentOf(line.library) 'library'
+		read(file) then library = file
+		unread(reason, _) then return refusedGeneration("{commandline.libraryFlag}{line.library}: {reason}")
+	end 'library'
+	var headers = ast.StringList.create(0)
+	headers.push(header.clone())
+	let listing = cheader.readWithMacros(headerSettings(line.headers, cTarget: line.cTarget), headers: headers, files: DiskHeaders.make())
+	let system = hostTarget().system
+	let headerName = fileNameOf(header, system: system)
+	var request = safeffigen.GenerationRequest.make(headerName.clone(), libraryFile: fileNameOf(line.library, system: system), typeName: line.typeName.clone())
+	request.defines = line.headers.defines.clone()
+	request.only = line.only.clone()
+	let wanted = wantedFunctions(listing.declarations, request: request)
+	var written as safeffigen.ForeignFile
+	match consumes safeffigen.generate(listing, library: library, request: request, bare: bareProgramAt(options, path: line.output)) 'generated'
+		written(file) then written = file
+		refused(why) then return refusedGeneration(why)
+	end 'generated'
+	if File.exists(outputPath) then return checkedInstead(line, header: headerName, wanted: wanted, options: options)
+	try writeNewFiles([NewFile.make(outputPath, text: written.text.clone())])
+	print(writtenReport(written, line: line, header: headerName))
+	return 0
+end 'safeffiGenerate'
+
+function refusedGeneration(reason String) returns ExitCode
+	return refusedSafeffi(commandline.safeffiGenerateVerb, reason: reason, code: diagnosticsExitCode)
+end 'refusedGeneration'
+
+function generationAskedOf(paths StringArray, flags StringArray, output String, target ast.Target) returns GenerationAsked
+	var headers = HeaderRequest.new()
+	var library = Option.none as Option with String
+	var typeName = Option.none as Option with String
+	var only = StringArray.create(0)
+	for word in flags 'flags'
+		if word.startsWith(commandline.headerFlag) then return refusedGenerationLine("{word}: the header is the word after `{commandline.safeffiGenerateVerb}`, and {commandline.headerFlag} is of `{commandline.safeffiCommandName} {commandline.safeffiCheckVerb}`")
+		match headers.take(word) 'header'
+			taken then continue 'flags'
+			malformed(fix) then return GenerationAsked.refused(refusedOptionValue(MalformedValue.make(word.clone(), fix: fix.clone()), command: commandline.safeffiCommandName))
+			other then break
+		end 'header'
+		if word == commandline.jsonFlag then return refusedGenerationLine("{word}: only `{commandline.safeffiCommandName} {commandline.safeffiCheckVerb}` takes it")
+		if word.startsWith(commandline.libraryFlag) 'library'
+			if library.isSome() then return refusedGenerationLine("{word}: the declarations are of one library, which {commandline.libraryFlag}{library.clone().unwrap()} names already")
+			library = Option.some(afterPrefix(word, prefix: commandline.libraryFlag).clone())
+		end 'library' else if word.startsWith(commandline.typeFlag) 'type'
+			typeName = Option.some(afterPrefix(word, prefix: commandline.typeFlag).clone())
+		end 'type' else if word.startsWith(commandline.onlyFlag) 'only'
+			only.push(afterPrefix(word, prefix: commandline.onlyFlag).clone())
+		end 'only'
+	end 'flags'
+	if paths.isEmpty() then return refusedGenerationLine("name the header to read after `{commandline.safeffiGenerateVerb}`")
+	if not library.isSome() then return refusedGenerationLine("{commandline.libraryFlag}<file> is missing, the library whose functions are declared")
+	if not typeName.isSome() then return refusedGenerationLine("{commandline.typeFlag}<Name> is missing, the name of the foreign type")
+	if output == "" then return refusedGenerationLine("{commandline.outputFlag}<file.maxon> is missing, the file that is written")
+	if not ast.lastComponent(output).endsWith(project.sourceExtension) then return refusedGenerationLine("{commandline.outputFlag}{output}: the declarations are written to a {project.sourceExtension} file")
+	let cTarget = try cheader.CTarget.fromRawValue(target.name()) otherwise return refusedGenerationLine("{commandline.targetFlag}{target.name()}: the target has no `foreign type`, so no header is read for it")
+	let header = paths.get(0).clone()
+	headers.headers.push(header.clone())
+	return GenerationAsked.asked(GenerationLine.make(header, library: library.unwrap(), typeName: typeName.unwrap(), output: output.clone(), only: only, headers: headers, cTarget: cTarget))
+end 'generationAskedOf'
+
+function refusedGenerationLine(reason String) returns GenerationAsked
+	return GenerationAsked.refused(refusedSafeffiLine(commandline.safeffiGenerateVerb, reason: reason))
+end 'refusedGenerationLine'
+
+// wantedFunctions are the C functions that the headers of d declare and `--only=` names, each once.
+function wantedFunctions(d cheader.HeaderDeclarations, request safeffigen.GenerationRequest) returns StringArray
+	var wanted = StringArray.create(0)
+	for f in d.functions 'functions'
+		if d.isOwn(f.place) and request.wants(f.name) and not wanted.contains(f.symbol) then wanted.push(f.symbol.clone())
+	end 'functions'
+	return wanted
+end 'wantedFunctions'
+
+// programOfText is a program that is the one file text at path, parsed and not checked.
+function programOfText(options Options, path String, text String, mutates errs diag.ErrorList) returns ast.Project
+	var p = projectFor(options)
+	project.loadSourceInto(p, path: path, text: text, errs: errs)
+	return p
+end 'programOfText'
+
+// bareProgramAt is a program that declares nothing, as a file at path reads it: what it sees bare no declaration of that file may
+// take the name of.
+function bareProgramAt(options Options, path String) returns ast.Project
+	var errs = diag.ErrorList.create(0)
+	var p = programOfText(options, path: path, text: bareProgram, errs: errs)
+	if not errs.isEmpty() then panic("driver: the program that declares nothing is not parsed")
+	p.indexNames()
+	return p
+end 'bareProgramAt'
+
+// checkedInstead checks the directory of the file that is there as `safeffi check` does, with the header, and then names the wanted
+// functions that its foreign type does not declare. The file is read a second time without its check, which a mark fails.
+function checkedInstead(line GenerationLine, header String, wanted StringArray, options Options) returns ExitCode
+	match consumes programOfPath(project.parentDir(line.output), options: options) 'program'
+		placed(place, subject) then _ = checkedForeignFunctions(place, subject: subject, named: [line.library.clone()], headers: line.headers, json: false, options: options)
+		refused(code) then return code
+	end 'program'
+	match consumes declaredFunctionsAt(line.output, typeName: line.typeName, options: options) 'declared'
+		functions(names) then print(missingReport(line, header: header, wanted: wanted, declared: names))
+		noType then return refusedGeneration("{line.output} declares no foreign type '{line.typeName}'")
+		unread then return refusedGeneration("{line.output} cannot be read as Maxon, so what '{line.typeName}' declares is not known")
+	end 'declared'
+	return diagnosticsExitCode
+end 'checkedInstead'
+
+// DeclaredFunctionsAt is what a file's foreign type of a name declares, by the parser alone.
+union DeclaredFunctionsAt
+	functions(names StringArray)
+	noType
+	unread
+end 'DeclaredFunctionsAt'
+
+function declaredFunctionsAt(path String, typeName String, options Options) returns DeclaredFunctionsAt
+	let file = try FilePath.from(path) otherwise return DeclaredFunctionsAt.unread
+	let text = try File.readText(file) otherwise return DeclaredFunctionsAt.unread
+	var errs = diag.ErrorList.create(0)
+	var p = programOfText(options, path: path, text: text, errs: errs)
+	if not errs.isEmpty() then return DeclaredFunctionsAt.unread
+	for d in p.moduleAt(ast.modIndex(p.rootModule)).decls 'decls'
+		var names = Option.none as Option with StringArray
+		match consumes d.record() 'record'
+			some(td) then names = libraryFunctionsOf(td, typeName: typeName)
+			none then break
+		end 'record'
+		if names.isSome() then return DeclaredFunctionsAt.functions(names.unwrap())
+	end 'decls'
+	return DeclaredFunctionsAt.noType
+end 'declaredFunctionsAt'
+
+// libraryFunctionsOf are the foreign functions of td where it is the foreign type of a library that is called typeName.
+function libraryFunctionsOf(td ast.TypeDecl, typeName String) returns Option with StringArray
+	if td.name != typeName or ast.declaredForeignKind(td) != ast.ForeignKind.library then return Option.none
+	var names = StringArray.create(0)
+	for f in td.methods 'methods'
+		if isForeignFunction(f) then names.push(f.name.clone())
+	end 'methods'
+	return Option.some(names)
+end 'libraryFunctionsOf'
+
+function missingReport(line GenerationLine, header String, wanted StringArray, declared StringArray) returns String
+	var missing = StringArray.create(0)
+	for name in wanted 'wanted'
+		if not declared.contains(name) then missing.push(cheader.shownName(name))
+	end 'wanted'
+	if missing.isEmpty() 'none'
+		let chosen = "" if line.only.isEmpty() else " that {commandline.onlyFlag} gives"
+		return "`{line.typeName}` declares each function of {header}{chosen}\n"
+	end 'none'
+	return "`{line.typeName}` does not declare {counted(missing.count(), one: "function", many: "functions")} of {header}:\n{memberLines(missing)}"
+end 'missingReport'
+
+// NoteGroup is a heading of the report and what stands under it.
+type NoteGroup
+	let heading as String
+	var members as StringArray
+
+	static function of(heading String) returns Self
+		return Self{heading: heading.clone(), members: StringArray.create(0)}
+	end 'of'
+end 'NoteGroup'
+
+typealias NoteGroupList = Array with NoteGroup
+
+// NoteGroups are the headings in the order they were first met.
+type NoteGroups
+	var groups as NoteGroupList
+	var places as table.StringMap with Count
+
+	static function new() returns Self
+		return Self{groups: NoteGroupList.create(0), places: table.StringMap.new() as table.StringMap with Count}
+	end 'new'
+
+	function add(mutates self, heading String, member String)
+		if not places.has(heading) 'new'
+			places.insert(heading.clone(), value: groups.count())
+			groups.push(NoteGroup.of(heading))
+		end 'new'
+		let at = places.getOr(heading, fallback: 0)
+		(try groups.get(at) otherwise panic("driver: a heading past the last one")).members.push(member.clone())
+	end 'add'
+end 'NoteGroups'
+
+// subjectOf is what a note is of, which each note of a declaration has.
+function subjectOf(note safeffigen.ForeignNote) returns String
+	if not note.subject.isSome() then panic("driver: a mark or a left out declaration with no subject")
+	return note.subject.clone().unwrap()
+end 'subjectOf'
+
+// memberLines are the names under a heading, a comma between two, in as many lines as they take.
+function memberLines(names StringArray) returns String
+	var items = StringArray.create(0)
+	for (at, name) in names.enumerated() 'names'
+		let isLast = table.successor(at as Count) == names.count()
+		items.push(name.clone() if isLast else "{name},")
+	end 'names'
+	return commandline.wrappedLines(items, first: memberIndent, indent: memberIndent).joined(separator: "")
+end 'memberLines'
+
+function headedLines(groups NoteGroups) returns String
+	var lines = StringArray.create(0)
+	for group in groups.groups 'groups'
+		lines.push("- {group.heading}\n{memberLines(group.members)}")
+	end 'groups'
+	return lines.joined(separator: "")
+end 'headedLines'
+
+// writtenReport says what was written, each place to decide by its function, then each assumption and each reason to leave
+// something out once, with the names it is of, and last the notes on the whole file.
+function writtenReport(file safeffigen.ForeignFile, line GenerationLine, header String) returns String
+	var report = "wrote {line.output}: `{line.typeName}`, {counted(file.functions.count(), one: "function", many: "functions")} of {header} for {line.cTarget.rawValue}\n"
+	if not file.marks.isEmpty() 'marks'
+		var marked = NoteGroups.new()
+		for note in file.marks 'notes'
+			if not note.part.isSome() then panic("driver: a mark that stands at no parameter, field or result")
+			marked.add(subjectOf(note), member: note.part.clone().unwrap())
+		end 'notes'
+		report = "{report}{counted(file.marks.count(), one: "place", many: "places")} to decide, marked in the file with its choices:\n"
+		for group in marked.groups 'functions'
+			report = "{report}- {group.heading}: {group.members.joined(separator: ", ")}\n"
+		end 'functions'
+	end 'marks'
+	var assumed = NoteGroups.new()
+	var closing = ""
+	for note in file.assumptions 'assumptions'
+		if not note.subject.isSome() 'file'
+			closing = "{closing}{note.text}\n"
+			continue 'assumptions'
+		end 'file'
+		let part = "({note.part.clone().unwrap()})" if note.part.isSome() else ""
+		assumed.add(note.text, member: "{subjectOf(note)}{part}")
+	end 'assumptions'
+	if not assumed.groups.isEmpty() then report = "{report}assumptions:\n{headedLines(assumed)}"
+	var leftOut = NoteGroups.new()
+	for note in file.leftOuts 'leftOuts'
+		leftOut.add(note.text, member: subjectOf(note))
+	end 'leftOuts'
+	if not leftOut.groups.isEmpty() then report = "{report}left out:\n{headedLines(leftOut)}"
+	return "{report}{closing}"
+end 'writtenReport'

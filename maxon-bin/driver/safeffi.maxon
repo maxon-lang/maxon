@@ -2,41 +2,68 @@
 // its type names, and of those that they re-export or need. A library is read, never loaded or run. With `--header=` each is
 // compared with its declaration in C headers too.
 
-// safeffiCommand is `safeffi check [<file|directory|target>]` with its flags: the program compiled as `check` compiles it, then
-// each of its C functions looked up. rest holds the command's name, then its words.
-function safeffiCommand(rest StringArray, options Options) returns ExitCode
-	var named = StringArray.create(0)
+// safeffiCommand is `safeffi <check|generate>`. rest holds the command's name, then its words and the options that the driver
+// leaves it, and output is what `--output=` names, "" where the command line has none.
+function safeffiCommand(rest StringArray, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	var words = StringArray.create(0)
+	var flags = StringArray.create(0)
+	for word in wordsFrom(rest, first: 1) 'words'
+		if commandline.isOption(word) 'option'
+			flags.push(word.clone())
+		end 'option' else 'positional'
+			words.push(word.clone())
+		end 'positional'
+	end 'words'
+	let verb = (try words.get(0) otherwise panic("driver: the roster gives safeffi a verb")).clone()
+	let paths = wordsFrom(words, first: 1)
+	if verb == commandline.safeffiGenerateVerb then return try safeffiGenerate(paths, flags: flags, output: output, options: options)
+	return safeffiCheck(paths, flags: flags, output: output, options: options)
+end 'safeffiCommand'
+
+// safeffiCheck is `safeffi check [<file|directory|target>]`: the program compiled as `check` compiles it, then each of its C
+// functions looked up.
+function safeffiCheck(paths StringArray, flags StringArray, output String, options Options) returns ExitCode
+	var named = StringArray.create(0)
 	var headers = HeaderRequest.new()
 	var json = false
-	for word in wordsFrom(rest, first: 1) 'words'
+	if output != "" then return generateOnly("{commandline.outputFlag}{output}")
+	for word in flags 'flags'
 		match headers.take(word) 'header'
-			taken then continue 'words'
+			taken then continue 'flags'
 			malformed(fix) then return refusedOptionValue(MalformedValue.make(word.clone(), fix: fix.clone()), command: commandline.safeffiCommandName)
 			other then break
 		end 'header'
+		if word.startsWith(commandline.typeFlag) or word.startsWith(commandline.onlyFlag) then return generateOnly(word)
 		if word.startsWith(commandline.libraryFlag) 'library'
 			named.push(afterPrefix(word, prefix: commandline.libraryFlag).clone())
 		end 'library' else if word == commandline.jsonFlag 'json'
 			json = true
-		end 'json' else 'word'
-			words.push(word.clone())
-		end 'word'
-	end 'words'
+		end 'json'
+	end 'flags'
 	match headers.stray() 'stray'
-		some(option) then return printedRefusal("{commandline.safeffiCommandName} check: {option}: {commandline.includeFlag} and {commandline.safeffiDefineFlag} are for the headers of {commandline.headerFlag}, and none is given", code: commandline.refusedExitCodeOf(commandline.safeffiCommandName))
+		some(option) then return refusedSafeffiLine(commandline.safeffiCheckVerb, reason: "{option}: {commandline.includeFlag} and {commandline.safeffiDefineFlag} are for the headers of {commandline.headerFlag}, and none is given")
 		none then break
 	end 'stray'
-	// The first word is the verb.
-	var paths = StringArray.create(0)
-	for (i, word) in words.enumerated() 'paths'
-		if i > 0 then paths.push(word.clone())
-	end 'paths'
 	return match consumes namedProgramOf(paths, options: options) 'program'
 		placed(place, subject) gives checkedForeignFunctions(place, subject: subject, named: named, headers: headers, json: json, options: options)
 		refused(code) gives code
 	end 'program'
-end 'safeffiCommand'
+end 'safeffiCheck'
+
+// generateOnly refuses of `safeffi check` an option that only `safeffi generate` takes.
+function generateOnly(option String) returns ExitCode
+	return refusedSafeffiLine(commandline.safeffiCheckVerb, reason: "{option}: only `{commandline.safeffiCommandName} {commandline.safeffiGenerateVerb}` takes it")
+end 'generateOnly'
+
+// refusedSafeffi prints why `safeffi <verb>` does nothing, and gives code.
+function refusedSafeffi(verb String, reason String, code ExitCode) returns ExitCode
+	return printedRefusal("{commandline.safeffiCommandName} {verb}: {reason}", code: code)
+end 'refusedSafeffi'
+
+// refusedSafeffiLine refuses the command line of `safeffi <verb>`.
+function refusedSafeffiLine(verb String, reason String) returns ExitCode
+	return refusedSafeffi(verb, reason: reason, code: commandline.refusedExitCodeOf(commandline.safeffiCommandName))
+end 'refusedSafeffiLine'
 
 // checkedForeignFunctions compiles the program at place and looks its C functions up, reading no library where the program has
 // an error.
@@ -52,7 +79,7 @@ function checkedForeignFunctions(place ProgramPlace, subject String, named Strin
 	end 'found'
 	if errs.count() > 0 then return report(errs)
 	let types = declaredLibraryTypes(p)
-	if types.isEmpty() then return printedRefusal("{commandline.safeffiCommandName} check: '{subject}' declares no foreign type", code: diagnosticsExitCode)
+	if types.isEmpty() then return refusedSafeffi(commandline.safeffiCheckVerb, reason: "'{subject}' declares no foreign type", code: diagnosticsExitCode)
 	let host = hostTarget()
 	let findings = checkDeclarations(types, named: named, target: checked.target, host: host, places: hostPlaces(host), overrides: hostOverrides(host), moving: hostMovingVariables(host), cache: hostLoaderCache(host))
 	var declared = ast.TypeIDList.create(0)
@@ -76,6 +103,14 @@ function printRefusals(refusals StringArray)
 		_ = printedRefusal(refusal, code: diagnosticsExitCode)
 	end 'refusals'
 end 'printRefusals'
+
+// isForeignFunction is whether the method f of a foreign type is a `foreign function`, which names a C function.
+function isForeignFunction(f ast.FuncDecl) returns bool
+	return match ast.bodyOf(f) 'body'
+		foreign(_) gives true
+		written(_) gives false
+	end 'body'
+end 'isForeignFunction'
 
 // DeclaredFunction is a `foreign function` of the program and where it stands.
 type DeclaredFunction
@@ -139,10 +174,7 @@ function addLibraryType(mutates types DeclaredLibraryTypes, p ast.Project, m Cou
 	end 'libraries'
 	var functions = DeclaredFunctions.create(0)
 	for f in td.methods 'methods'
-		match ast.bodyOf(f) 'body'
-			foreign(_) then functions.push(DeclaredFunction.make(f.name.clone(), at: declaredAt(p, m: m, node: f.id)))
-			written(_) then break
-		end 'body'
+		if isForeignFunction(f) then functions.push(DeclaredFunction.make(f.name.clone(), at: declaredAt(p, m: m, node: f.id)))
 	end 'methods'
 	let declared = ast.declType(p, ms: ast.ModuleState.ofProject(), ref: ast.DeclRef.make(p.moduleAt(m).id, ordinal: ordinal))
 	if not declared.isSome() then panic("driver: a foreign type of a program with no error has no type")
