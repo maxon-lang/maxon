@@ -6908,8 +6908,9 @@ A header that arrives more than once is read as one, its values joined by `, ` i
 `Content-Length` repeated is malformed, whether its values are equal or not.
 A request with more than one `Host` line is malformed.
 
-A line that opens with a space or tab continues the header above it (obsolete line folding). In a response it is joined to that
-header with one space before the value is read, and the header still counts as one line. In a request it is malformed.
+A line that opens with a space or tab continues the header above it (obsolete line folding). In both a request and a response
+it is joined to that header with one space before the value is read, and the header still counts as one line; a folded line
+with no header above it (first after the start line, or first in a trailer section) is malformed.
 
 A `Host` header set with `HttpRequest.setHeader` is sent as set, and is a host and an optional port alone: the URL's
 authority supplies `Host` only when the caller set none.
@@ -7047,7 +7048,7 @@ host itself (RFC 9112 section 3.2.2): the value of the head's `Host` is then the
 An HTTP/1.0 request with such a target may carry no `Host`, and its head then has none: the host is in `target()` alone.
 Up to four empty lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
 
-Framing is strict. Each of these is a 400: a bare CR or LF, a folded header line, whitespace before a colon, two
+Framing is strict. Each of these is a 400: a bare CR or LF, a folded first header line, whitespace before a colon, two
 `Content-Length` lines even where they are equal, `Content-Length` beside `Transfer-Encoding`, an empty member of a
 `Transfer-Encoding` list, and an HTTP/1.0 request with a `Transfer-Encoding`.
 

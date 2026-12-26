@@ -65,6 +65,10 @@ type TrailerLines implements FieldSink
 	function lines() returns Count
 		return self.count
 	end 'lines'
+
+	function reset(mutates self)
+		self.count = 0
+	end 'reset'
 end 'TrailerLines'
 
 // What reading a size line found: the chunk's size and where its data starts, more to wait for, or a malformed line.
@@ -83,7 +87,13 @@ function decodeChunks(mutates bytes ByteArray, mutates body ChunkedBody, maxBody
 			// The trailer section (RFC 9112 §7.1.2) is read as a head's fields are, its caps measured from where it starts.
 			var trailers = TrailerLines.none()
 			let trailersStart = body.next
-			return readFieldSection(bytes, line: body.next, capFrom: trailersStart, maxHead: maxHead, maxFields: maxFields, fields: trailers)
+			var through = trailersStart
+			var section = ByteArray.create(0)
+			var unfolded = false
+			let read = readWireFieldSection(bytes, sliceFrom: trailersStart, fieldsStart: trailersStart, capFrom: trailersStart, maxHead: maxHead, maxFields: maxFields, through: through, kept: section, unfolded: unfolded, fields: trailers)
+			if read != RequestPart.whole then return read
+			body.next = through
+			return RequestPart.whole
 		end 'trailers'
 		if body.part == ChunkPart.sizeLine 'sizeLine'
 			var size = 0 as Count

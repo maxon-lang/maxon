@@ -5,8 +5,9 @@
 // other fields and the target become strings only when asked for.
 //
 // It is strict where looseness lets two parsers read one message two ways (RFC 9112 §6.3, §11.2): a line ends with CRLF, and a
-// bare CR or LF is a 400; a field line that starts with whitespace (obs-fold) is a 400; a name holds token bytes only and runs
-// up to its colon; a value holds no control byte but a tab; two Content-Lengths, or one beside a Transfer-Encoding, are a 400;
+// bare CR or LF is a 400; a folded field line (obs-fold) is joined to the line before it with a space before any value is read,
+// and a fold as the first field line is a 400; a name holds token bytes only and runs up to its colon; a value holds no control
+// byte but a tab; two Content-Lengths, or one beside a Transfer-Encoding, are a 400;
 // a request of any version has at most one Host, one of HTTP/1.1 exactly one, and its value is a host and a port alone, as an
 // absolute-form target's authority is. A method past MostMethodBytes is a 501, a request line past its cap a 414 (RFC 9112
 // §3). Up to MostLeadingEmptyLines empty lines before the request line are skipped
@@ -246,6 +247,11 @@ public type HeadFields implements FieldSink
 		return self.ranges.count() / FieldWords
 	end 'lines'
 
+	function reset(mutates self)
+		self.ranges.clear()
+		self.facts = FieldFacts.none()
+	end 'reset'
+
 	// hostIs makes the bytes from start to upTo, a part of the head, the value of its Host line, where it has one. A line's
 	// value is only read through its range, so every reader of the head is given them.
 	function hostIs(mutates self, bytes ByteArray, start Count, upTo Count)
@@ -319,15 +325,15 @@ public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, max
 		local or
 		absolute then break
 	end 'targetForm'
-	// The field lines, up to the empty line, read into room kept from the head before.
-	fields.ranges.clear()
-	fields.facts = FieldFacts.none()
-	var through = try lineEnd + 1 otherwise panic("out of range")
-	let section = readFieldSection(bytes, line: through, capFrom: start, maxHead: maxHead, maxFields: maxFields, fields: fields)
+	// The field lines, up to the empty line, read in one walk straight over bytes; only a continuation fold switches to the
+	// unfolded copy.
+	fields.reset()
+	let fieldsStart = try lineEnd + 1 otherwise panic("out of range")
+	var through = fieldsStart
+	var unfolded = false
+	var kept = ByteArray.create(0)
+	let section = readWireFieldSection(bytes, sliceFrom: from, fieldsStart: fieldsStart, capFrom: start, maxHead: maxHead, maxFields: maxFields, through: through, kept: kept, unfolded: unfolded, fields: fields)
 	if section != RequestPart.whole then return unfinishedHead(section)
-	if (try through - start otherwise panic("out of range")) > maxHead 'longHead'
-		return HeadParse.refused(StatusCode.headerFieldsTooLarge)
-	end 'longHead'
 	if fields.facts.hasTwoReadings() then return HeadParse.refused(StatusCode.badRequest)
 	// The last transfer coding is chunked, and once, or the body has no end that both sides know: a 400 (RFC 9112 §6.1, §6.3), as
 	// it is in HTTP/1.0, which has no codings. An empty member is a 400 here alone among lists: a proxy that does not pass over
@@ -345,26 +351,35 @@ public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, max
 	if fields.facts.unknownExpectation then return HeadParse.refused(StatusCode.other(ExpectationFailedStatus))
 	// The host of an absolute-form target is the request's, whatever its Host says (RFC 9112 §3.2.2).
 	match form 'targetHost'
-		absolute(authorityStart, authorityEnd) then fields.hostIs(bytes, start: authorityStart, upTo: authorityEnd)
+		absolute(authorityStart, authorityEnd) then applyAbsoluteHost(fields, bytes: bytes, kept: kept, unfolded: unfolded, from: from, start: authorityStart, upTo: authorityEnd)
 		local or
 		malformed then break
 	end 'targetHost'
 	var framing = BodyFraming.length(fields.facts.length) if fields.facts.contentLengths > 0 and fields.facts.length > 0 else BodyFraming.none
 	if chunked then framing = BodyFraming.chunked
 	let closes = fields.facts.closes or (minor == 0 and not fields.facts.keepsAlive)
-	let kept = try bytes.slice(from as ElementIndex, endIndex: through as ElementIndex).toArray() otherwise panic("parseRequestHead: the head lies in what has come")
-	// The head keeps its own bytes and its own copy of its fields' ranges, taken from where it starts.
 	var ranges = fields.ranges.clone()
-	if from > 0 'rebased'
-		for i in 0 upto ranges.count() 'each'
-			ranges.set(i, value: try ranges.get(i) - from otherwise panic("parseRequestHead: a field lies in the head"))
-		end 'each'
-	end 'rebased'
+	if not unfolded 'copyHead'
+		kept = try bytes.slice(from as ElementIndex, endIndex: through as ElementIndex).toArray() otherwise panic("parseRequestHead: the head lies in what has come")
+		if from > 0 'rebased'
+			for i in 0 upto ranges.count() 'each'
+				ranges.set(i, value: try ranges.get(i) - from otherwise panic("parseRequestHead: a field lies in the head"))
+			end 'each'
+		end 'rebased'
+	end 'copyHead'
 	let shiftedStart = try targetStart - from otherwise panic("parseRequestHead: the target lies in the head")
 	let shiftedEnd = try targetEnd - from otherwise panic("parseRequestHead: the target lies in the head")
 	let head = RequestHead.over(kept, method: method, minorVersion: 1 if minor > 0 else 0, framing: framing, closes: closes, expectsContinue: fields.facts.expectsContinue and minor > 0, targetStart: shiftedStart, targetEnd: shiftedEnd, fields: ranges)
 	return HeadParse.parsed(head, through: through)
 end 'parseRequestHead'
+
+function applyAbsoluteHost(mutates fields HeadFields, bytes ByteArray, kept ByteArray, unfolded bool, from Count, start Count, upTo Count)
+	if unfolded 'unfoldedHost'
+		fields.hostIs(kept, start: try start - from otherwise panic("parseRequestHead: the target lies in the head"), upTo: try upTo - from otherwise panic("parseRequestHead: the target lies in the head"))
+	end 'unfoldedHost' else 'wireHost'
+		fields.hostIs(bytes, start: start, upTo: upTo)
+	end 'wireHost'
+end 'applyAbsoluteHost'
 
 // What the bytes that have come hold of a part of a request, a line of its head, a field section or a chunked body: all of
 // it, too little yet, or what refuses the request. A part is a word, so its readers return it per line and per request
@@ -411,31 +426,107 @@ end 'headLineAt'
 interface FieldSink
 	function keep(mutates self, bytes ByteArray, line Count, nameEnd Count, valueStart Count, valueEnd Count)
 	function lines() returns Count
+	function reset(mutates self)
 end 'FieldSink'
 
-// readFieldSection reads the field lines from `line` up to the empty line that ends them, a head's or a chunked body's
-// trailers' (RFC 9112 §5, §7.1.2), keeping each in `fields`: the bytes from `capFrom` to the end of each line are at most
-// `maxHead` and the lines at most `maxFields`, each past it a 431. Once it is whole, `line` is where the section ends, past
-// its empty line.
-function readFieldSection(bytes ByteArray, mutates line Count, capFrom Count, maxHead Count, maxFields Count, mutates fields Sink) uses Sink returns RequestPart where Sink implements FieldSink
+union SectionLine
+	empty(through Count)
+	line(lineEnd Count)
+	unfinished(part RequestPart)
+end 'SectionLine'
+
+function nextSectionLine(bytes ByteArray, at Count, capFrom Count, maxHead Count) returns SectionLine
+	if isCrlfAt(bytes, at: at) 'empty'
+		let through = try at + 2 otherwise panic("out of range")
+		if (try through - capFrom otherwise panic("out of range")) > maxHead then return SectionLine.unfinished(RequestPart.headTooLarge)
+		return SectionLine.empty(through)
+	end 'empty'
+	let lineEnd = lineEndFrom(bytes, at: at)
+	let read = headLineAt(bytes, line: at, lineEnd: lineEnd, capFrom: capFrom, cap: maxHead)
+	if read != RequestPart.whole then return SectionLine.unfinished(read)
+	if (try lineEnd - capFrom otherwise panic("out of range")) > maxHead then return SectionLine.unfinished(RequestPart.headTooLarge)
+	return SectionLine.line(lineEnd)
+end 'nextSectionLine'
+
+function finishedSection(mutates line Count, through Count) returns RequestPart
+	line = through
+	return RequestPart.whole
+end 'finishedSection'
+
+// fieldSectionEnd scans the wire lines of a field section from `line` up to its ending empty CRLF line, enforcing `maxHead`
+// from `capFrom` on the wire bytes before unfolding. Once whole, `line` is past the empty line.
+function fieldSectionEnd(bytes ByteArray, mutates line Count, capFrom Count, maxHead Count) returns RequestPart
 	var next = line
 	while true 'lines'
-		if isCrlfAt(bytes, at: next) 'empty'
-			line = try next + 2 otherwise panic("out of range")
-			return RequestPart.whole
-		end 'empty'
-		let lineEnd = lineEndFrom(bytes, at: next)
-		let read = headLineAt(bytes, line: next, lineEnd: lineEnd, capFrom: capFrom, cap: maxHead)
-		if read != RequestPart.whole then return read
-		if (try lineEnd - capFrom otherwise panic("out of range")) > maxHead or fields.lines() >= maxFields 'tooLarge'
-			return RequestPart.headTooLarge
-		end 'tooLarge'
+		match nextSectionLine(bytes, at: next, capFrom: capFrom, maxHead: maxHead) 'step'
+			empty(through) then return finishedSection(line, through: through)
+			line(lineEnd) then next = try lineEnd + 1 otherwise panic("out of range")
+			unfinished(part) then return part
+		end 'step'
+	end 'lines'
+end 'fieldSectionEnd'
+
+union FieldSectionRead
+	done(part RequestPart)
+	folded
+end 'FieldSectionRead'
+
+// scanFieldSection reads the field lines from `line` up to the empty line that ends them, a head's or a chunked body's
+// trailers' (RFC 9112 §5, §7.1.2), keeping each in `fields`: the bytes from `capFrom` to the end of each line are at most
+// `maxHead` and the lines at most `maxFields`, each past it a 431. A continuation fold stops the walk and leaves `line` at
+// the folded line so the caller can unfold the section.
+function scanFieldSection(bytes ByteArray, mutates line Count, capFrom Count, maxHead Count, maxFields Count, mutates fields Sink) uses Sink returns FieldSectionRead where Sink implements FieldSink
+	var next = line
+	while true 'lines'
+		var lineEnd = 0 as Count
+		match nextSectionLine(bytes, at: next, capFrom: capFrom, maxHead: maxHead) 'step'
+			empty(through) then return FieldSectionRead.done(finishedSection(line, through: through))
+			line(found) then lineEnd = found
+			unfinished(part) then return FieldSectionRead.done(part)
+		end 'step'
+		if next > line and isWhitespace(try bytes.get(next) otherwise panic("bytes: index out of range")) 'fold'
+			line = next
+			return FieldSectionRead.folded
+		end 'fold'
+		if fields.lines() >= maxFields then return FieldSectionRead.done(RequestPart.headTooLarge)
 		match fieldLineOf(bytes, line: next, lineEnd: lineEnd) 'field'
 			field(nameEnd, valueStart, valueEnd) then fields.keep(bytes, line: next, nameEnd: nameEnd, valueStart: valueStart, valueEnd: valueEnd)
-			malformed then return RequestPart.malformed
+			malformed then return FieldSectionRead.done(RequestPart.malformed)
 		end 'field'
 		next = try lineEnd + 1 otherwise panic("out of range")
 	end 'lines'
+end 'scanFieldSection'
+
+// readWireFieldSection reads a wire field section in one walk straight over `bytes`; only when a continuation fold appears
+// does it scan to the wire end, copy `bytes[sliceFrom ..< through]` into `kept`, unfold it, and re-read from `kept`.
+function readWireFieldSection(bytes ByteArray, sliceFrom Count, fieldsStart Count, capFrom Count, maxHead Count, maxFields Count, mutates through Count, mutates kept ByteArray, mutates unfolded bool, mutates fields Sink) uses Sink returns RequestPart where Sink implements FieldSink
+	var section = RequestPart.whole
+	var folded = false
+	match scanFieldSection(bytes, line: through, capFrom: capFrom, maxHead: maxHead, maxFields: maxFields, fields: fields) 'scan'
+		folded then folded = true
+		done(part) then section = part
+	end 'scan'
+	if not folded then return section
+	let wire = fieldSectionEnd(bytes, line: through, capFrom: capFrom, maxHead: maxHead)
+	if wire != RequestPart.whole then return wire
+	kept = try bytes.slice(sliceFrom as ElementIndex, endIndex: through as ElementIndex).toArray() otherwise panic("readWireFieldSection: the section lies in what has come")
+	let fieldsFrom = try fieldsStart - sliceFrom otherwise panic("readWireFieldSection: the fields lie in the slice")
+	unfoldFields(kept, from: fieldsFrom)
+	fields.reset()
+	var unfoldedEnd = fieldsFrom
+	let shiftedCap = try capFrom - sliceFrom otherwise panic("out of range")
+	let reread = readFieldSection(kept, line: unfoldedEnd, capFrom: shiftedCap, maxHead: maxHead, maxFields: maxFields, fields: fields)
+	if reread != RequestPart.whole then return reread
+	unfolded = true
+	return RequestPart.whole
+end 'readWireFieldSection'
+
+// readFieldSection reads an already-unfolded field section from `line` up to its empty line.
+function readFieldSection(bytes ByteArray, mutates line Count, capFrom Count, maxHead Count, maxFields Count, mutates fields Sink) uses Sink returns RequestPart where Sink implements FieldSink
+	return match scanFieldSection(bytes, line: line, capFrom: capFrom, maxHead: maxHead, maxFields: maxFields, fields: fields) 'scan'
+		done(part) gives part
+		folded gives RequestPart.malformed
+	end 'scan'
 end 'readFieldSection'
 
 // endsInCrlf is whether the line from `line` to its line feed at `lineEnd` ends with a carriage return before it: a bare LF
@@ -471,9 +562,9 @@ union FieldLine
 	malformed
 end 'FieldLine'
 
-// fieldLineOf reads the field line from `line` to the CRLF that ends at `lineEnd`, a head's or a chunked body's trailer's
-// (RFC 9112 §5, §7.1.2): a name of token bytes up to its colon, so no obs-fold and no whitespace before the colon, and a value
-// of a field's bytes alone.
+// fieldLineOf reads an unfolded field line from `line` to the CRLF that ends at `lineEnd`, a head's or a chunked body's
+// trailer's (RFC 9112 §5, §7.1.2): a name of token bytes up to its colon, so no leading whitespace and no whitespace before
+// the colon, and a value of a field's bytes alone.
 function fieldLineOf(bytes ByteArray, line Count, lineEnd Count) returns FieldLine
 	let stop = try lineEnd - 1 otherwise panic("out of range")
 	let nameEnd = tokenEnd(bytes, start: line, upTo: stop)

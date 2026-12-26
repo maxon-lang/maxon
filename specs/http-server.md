@@ -1102,19 +1102,19 @@ status=200 [x: /p?q=/x?y]
 0
 ```
 
-### A header name is a token, and a folded line is refused
+### A header name is a token, and a folded line is joined
 
 <!-- test: http-server.a-header-name-is-a-token-and-a-folded-line-is-refused -->
 <!-- procs: 1 -->
 ```maxon
 let ReadBufferBytes = 4096
 
-function tightOf(head RequestHead) returns String
-	return match head.field(HttpFieldName from "x-tight") 'lookup'
+function fieldText(head RequestHead, name HttpFieldName) returns String
+	return match head.field(name) 'lookup'
 		found(value) gives value.clone()
 		absent gives "absent"
 	end 'lookup'
-end 'tightOf'
+end 'fieldText'
 
 type TightHandler implements HttpHandler
 	static function create() returns Self
@@ -1126,7 +1126,17 @@ type TightHandler implements HttpHandler
 	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
-		let seen = "x-tight={tightOf(exchange.request)}"
+		let body = String.from(exchange.requestBody)
+		let folded = fieldText(exchange.request, name: HttpFieldName from "x-folded")
+		let tight = fieldText(exchange.request, name: HttpFieldName from "x-tight")
+		var seen = "target={exchange.request.target()}"
+		if not body.isEmpty() 'hasBody'
+			seen = "body={body}"
+		end 'hasBody' else if folded != "absent" 'hasFolded'
+			seen = "x-folded={folded}"
+		end 'hasFolded' else if tight != "absent" 'hasTight'
+			seen = "x-tight={tight}"
+		end 'hasTight'
 		return exchange.respondWith(StatusCode.ok, body: seen, contentType: HttpFieldValue.plainText)
 	end 'handle'
 end 'TightHandler'
@@ -1137,6 +1147,15 @@ function statusCodeOf(answer String) returns String
 	let words = firstLine.split(" ")
 	return (try words.get(1) otherwise "no-status-code").clone()
 end 'statusCodeOf'
+
+function formatAnswer(answer String) returns String
+	let parts = answer.split("\r\n\r\n")
+	let body = (try parts.get(1) otherwise "").clone()
+	if body.isEmpty() 'bare'
+		return "status={statusCodeOf(answer)}"
+	end 'bare'
+	return "status={statusCodeOf(answer)} [{body}]"
+end 'formatAnswer'
 
 function shout(port NetworkPort, block String) returns String
 	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
@@ -1149,14 +1168,33 @@ function shout(port NetworkPort, block String) returns String
 		return "recv-failed"
 	end 'unheard'
 	try client.close() otherwise ignore
-	let answer = String.from(heard)
-	let parts = answer.split("\r\n\r\n")
-	let body = (try parts.get(1) otherwise "").clone()
-	if body.isEmpty() 'bare'
-		return "status={statusCodeOf(answer)}"
-	end 'bare'
-	return "status={statusCodeOf(answer)} [{body}]"
+	return formatAnswer(String.from(heard))
 end 'shout'
+
+function shoutPipelined(port NetworkPort, block String) returns String
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
+	try client.setReadDeadline(5000) otherwise ignore
+	_ = try client.send(block) otherwise 'unsent'
+		try client.close() otherwise ignore
+		return "send-failed"
+	end 'unsent'
+	var all = ByteArray.create(0)
+	while true 'reading'
+		let chunk = try client.readSome(ReadBufferBytes) otherwise break 'reading'
+		if chunk.isEmpty() then break 'reading'
+		all.append(chunk)
+	end 'reading'
+	try client.close() otherwise ignore
+	let raw = String.from(all)
+	let pieces = raw.split("HTTP/1.1 ")
+	var summary = ""
+	for i in 1 upto pieces.count() 'each'
+		let answer = "HTTP/1.1 {pieces.get(i)}"
+		let formatted = formatAnswer(answer)
+		summary = "{summary} + {formatted}" if not summary.isEmpty() else formatted
+	end 'each'
+	return summary
+end 'shoutPipelined'
 
 function main() returns ExitCode
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
@@ -1166,6 +1204,11 @@ function main() returns ExitCode
 	for block in blocks 'eachBlock'
 		print("{shout(port, block: block.clone())}\n")
 	end 'eachBlock'
+	let next = "GET /next HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+	let pipelined = ["GET /first HTTP/1.1\r\nHost: x\r\nX-Folded: a\r\n b\r\n\r\n{next}", "POST /first HTTP/1.1\r\nHost: x\r\nContent-Length:\r\n 2\r\n\r\nhi{next}", "GET /first HTTP/1.1\r\n Host: x\r\n\r\n{next}"]
+	for block in pipelined 'eachPipelined'
+		print("{shoutPipelined(port, block: block.clone())}\n")
+	end 'eachPipelined'
 	serving.stop(1000)
 	return 0
 end 'main'
@@ -1174,11 +1217,14 @@ end 'main'
 status=400
 status=400
 status=400
-status=400
+status=200 [x-folded=a b]
 status=400
 status=400
 status=400
 status=200 [x-tight=packed]
+status=200 [x-folded=a b] + status=200 [target=/next]
+status=200 [body=hi] + status=200 [target=/next]
+status=400
 ```
 ```exitcode
 0

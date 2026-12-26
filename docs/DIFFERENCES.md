@@ -3113,8 +3113,10 @@
   `text` with its text. So the walk allocates nothing and a request whose fields are never listed pays nothing for it (an
   iterator would be a record, a box of its own). `field(name)` takes an `HttpFieldName` and compares it with the bytes that
   came, in place and without regard to case: a common one by its usual spelling, a custom one by its text; `hasField(name)`
-  says whether there is one, compared the same way, and allocates nothing. Framing is strict: a bare CR or LF,
-  an obs-fold, whitespace before a colon, a control byte in a value, two Content-Lengths, Content-Length beside
+  says whether there is one, compared the same way, and allocates nothing. A folded header line (obs-fold) in a request or
+  its chunked trailers is joined to the line above it with one space before the value is read and judged, its bytes counted
+  and its lines counted as one, as in Go's server and `HttpClient`; a fold with no line above it is a 400. Framing is strict:
+  a bare CR or LF, whitespace before a colon, a control byte in a value, two Content-Lengths, Content-Length beside
   Transfer-Encoding, an HTTP/1.1 request with no Host, any request with two, a Host that is not a host and an optional port
   (userinfo, a path, a list, whitespace or an empty value: RFC 9112 §3.2), an absolute-form target whose authority is not
   such a host, and a last transfer coding that is not chunked, chunked twice and chunked in HTTP/1.0 (RFC 9112 §6.1, §6.3)
@@ -3207,9 +3209,9 @@
   equal or not, as at the server; a coding other than one `chunked`, whose bytes the client would hand on still coded;
   `chunked` in HTTP/1.0; and a chunk extension or a trailer line outside its grammar. A response's heads, the interim ones
   and the final one together, are at most 64 KiB, and a head and a trailer section at most the 100 lines the server takes.
-  Where the client reads what the server refuses, RFC 9110 and RFC 9112 ask it to: a field line folded over several is
-  joined with a space before its value is read and judged (RFC 9112 §5.2, MUST), its bytes counted and its lines counted
-  as one; up to 16 empty members of the `Transfer-Encoding` lists are passed over (RFC 9110 §5.6.1). A status line may
+  Like the server, a field line folded over several is joined with a space before its value is read and judged (RFC 9112 §5.2),
+  its bytes counted and its lines counted as one. Where the client reads what the server refuses, RFC 9110 and RFC 9112 ask
+  it to: up to 16 empty members of the `Transfer-Encoding` lists are passed over (RFC 9110 §5.6.1). A status line may
   leave out its reason, and up to four empty lines before it are skipped. A response to a HEAD, a 204, a 304 and an
   interim response end at their heads whatever their fields say (RFC 9112 §6.3), so a framing that is refused in another
   response is not refused in them.

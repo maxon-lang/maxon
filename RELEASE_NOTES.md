@@ -1064,6 +1064,8 @@ release's version as its heading when the release is cut.
 - `maxon debug --symbolize` takes a quoted stack trace, and refuses the `.mxdbg` file of another build, naming both builds.
 - With `--target=wasm32-wasi`, `corpus` and `spec-test` use the checkout's `vendor/wasmtime/` when available, otherwise Wasmtime
   27.0.0 or later on `PATH`. `test` and `selftest` require `--compile-only` for this target.
+- `HttpServer` and `parseRequestHead` join a folded header line (obs-fold) in a request or its chunked trailers with one
+  space before reading and judging its value, as Go's server and `HttpClient` do; a fold as the first line stays a 400.
 - The stack trace of a panic in the value of a constant that another constant, a raw value or a default reads lists a call for each
   constant or case between it and the function that runs them, `export::limit value`, where it listed the function alone. So
   does that of a panic in a default that gives its value and that another default, a constant or a raw value leaves out:

@@ -157,3 +157,129 @@ test 'A chunk extension may have whitespace around its semicolon and its equals 
 		if not taken then panic("[{line}] is a size of 2")
 	end 'read'
 end 'A chunk extension may have whitespace around its semicolon and its equals sign'
+
+function requestFieldText(head RequestHead, name HttpFieldName) returns String
+	return match head.field(name) 'lookup'
+		found(value) gives value.clone()
+		absent gives "absent"
+	end 'lookup'
+end 'requestFieldText'
+
+test 'Folded header lines are joined with a space, and a fold as the first line is a 400'
+	let spaceFold = parsedHead("GET / HTTP/1.1\r\nHost: a\r\nX-Fold: a\r\n b\r\n\r\n")
+	if spaceFold.fieldCount() != 2 or requestFieldText(spaceFold, name: HttpFieldName from "x-fold") != "a b" then panic("space fold")
+	let tabFold = parsedHead("GET / HTTP/1.1\r\nHost: a\r\nX-Fold: a\r\n\tb\r\n\r\n")
+	if tabFold.fieldCount() != 2 or requestFieldText(tabFold, name: HttpFieldName from "x-fold") != "a b" then panic("tab fold")
+	let multiFold = parsedHead("GET / HTTP/1.1\r\nHost: a\r\nX-Fold: a\r\n  \tb\r\n\t c\r\n\r\n")
+	if multiFold.fieldCount() != 2 or requestFieldText(multiFold, name: HttpFieldName from "x-fold") != "a b c" then panic("multi fold")
+	checkStatus("GET / HTTP/1.1\r\n Host: a\r\n\r\n", status: 400)
+	checkStatus("GET / HTTP/1.1\r\n\tHost: a\r\n\r\n", status: 400)
+end 'Folded header lines are joined with a space, and a fold as the first line is a 400'
+
+test 'Framing and Host are checked after folded header lines are joined'
+	let clHead = parsedHead("POST / HTTP/1.1\r\nHost: a\r\nContent-Length:\r\n 2\r\n\r\n")
+	let clOk = match clHead.framing 'framing'
+		length(bytes) gives bytes == 2
+		none or
+		chunked gives false
+	end 'framing'
+	if not clOk then panic("folded Content-Length: 2")
+	let teHead = parsedHead("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding:\r\n chunked\r\n\r\n")
+	let teOk = match teHead.framing 'framing'
+		chunked gives true
+		none or
+		length gives false
+	end 'framing'
+	if not teOk then panic("folded Transfer-Encoding: chunked")
+	let hostHead = parsedHead("GET / HTTP/1.1\r\nHost:\r\n example.com\r\n\r\n")
+	if requestFieldText(hostHead, name: HttpFieldName.host) != "example.com" then panic("folded Host")
+	checkStatuses([("Content-Length: 1\r\n 2", 400), ("Content-Length:\r\n 5\r\nTransfer-Encoding: chunked", 400), ("Content-Length: 5\r\nTransfer-Encoding:\r\n chunked", 400), ("Content-Length: 5\r\nContent-Length:\r\n 5", 400), ("Transfer-Encoding: chun\r\n ked", 400)], after: "POST / HTTP/1.1\r\nHost: a\r\n", before: "\r\n\r\n")
+	checkStatus("GET / HTTP/1.1\r\nHost: example\r\n .com\r\n\r\n", status: 400)
+end 'Framing and Host are checked after folded header lines are joined'
+
+test 'Bare CR, bare LF, and whitespace before colon in a folded line are 400'
+	checkStatuses([("X-A: a\r\n b\rc", 400), ("X-A: a\r\r\n b", 400), ("X-A: a\n b", 400), ("X-A: a\r\n b\n", 400), ("Name\r\n : v", 400)], after: "GET / HTTP/1.1\r\nHost: a\r\n", before: "\r\n\r\n")
+end 'Bare CR, bare LF, and whitespace before colon in a folded line are 400'
+
+test 'Chunked trailers join folded lines and refuse malformed or oversized ones'
+	let nextRequest = "GET /next HTTP/1.1\r\nHost: a\r\n\r\n"
+	var foldedWire = "5\r\nhello\r\n0\r\nX-A: 1\r\n 2\r\n\r\n{nextRequest}".toByteArray()
+	var body = ChunkedBody.from(0)
+	let part = decodeChunks(foldedWire, body: body, maxBody: 1024, maxHead: 1024, maxFields: 9)
+	if part != RequestPart.whole then panic("folded trailer parses")
+	let decoded = String.from(try foldedWire.slice(body.decodedStart as ElementIndex, endIndex: body.decodedEnd as ElementIndex) otherwise panic("decoded slice"))
+	if decoded != "hello" then panic("decoded body is {decoded}")
+	let rest = String.from(try foldedWire.slice(body.next as ElementIndex, endIndex: foldedWire.count() as ElementIndex) otherwise panic("rest slice"))
+	if rest != nextRequest then panic("pipelined request preserved: {rest}")
+	for bad in ["0\r\n X-A: 1\r\n\r\n", "0\r\nX-A: 1\r\n 2\r3\r\n\r\n", "0\r\nX-A: 1\n 2\r\n\r\n"] 'eachBad'
+		var wire = bad.toByteArray()
+		var badBody = ChunkedBody.from(0)
+		if decodeChunks(wire, body: badBody, maxBody: 1024, maxHead: 1024, maxFields: 9) != RequestPart.malformed then panic("bad trailer: {bad}")
+	end 'eachBad'
+	var bigWire = "0\r\nX-A: 1{repeated("\r\n a", count: 64)}\r\n\r\n".toByteArray()
+	var bigBody = ChunkedBody.from(0)
+	if decodeChunks(bigWire, body: bigBody, maxBody: 1024, maxHead: 128, maxFields: 9) != RequestPart.headTooLarge then panic("oversized folded trailer")
+end 'Chunked trailers join folded lines and refuse malformed or oversized ones'
+
+function expectParsed(wire ByteArray, from Count, maxHead Count, maxFields Count, mutates fields HeadFields) returns (RequestHead, Count)
+	return match consumes parseRequestHead(wire, from: from, maxHead: maxHead, maxLine: 1000, maxFields: maxFields, fields: fields) 'parse'
+		parsed(head, through) gives (head, through)
+		needsMore or
+		refused panic("expected head to parse")
+	end 'parse'
+end 'expectParsed'
+
+test 'Pipelined and incremental parsing preserve wire offsets with folded headers'
+	let first = "GET /one HTTP/1.1\r\nHost: a\r\nX-Fold: a\r\n b\r\n\r\n"
+	let second = "GET /two HTTP/1.1\r\nHost: a\r\nX-Fold: c\r\n d\r\n\r\n"
+	let both = "{first}{second}".toByteArray()
+	var fields = HeadFields.create()
+	let (headOne, throughOne) = expectParsed(both, from: 0, maxHead: 1000, maxFields: 9, fields: fields)
+	if headOne.target() != "/one" or requestFieldText(headOne, name: HttpFieldName from "x-fold") != "a b" then panic("first pipelined")
+	if throughOne != first.byteLength() then panic("first through is wire end")
+	let (headTwo, throughTwo) = expectParsed(both, from: throughOne, maxHead: 1000, maxFields: 9, fields: fields)
+	if headTwo.target() != "/two" or requestFieldText(headTwo, name: HttpFieldName from "x-fold") != "c d" or throughTwo != both.count() then panic("second pipelined")
+	let single = first.toByteArray()
+	for len in 1 upto single.count() 'byteByByte'
+		let prefix = try single.slice(0, endIndex: len as ElementIndex).toArray() otherwise panic("prefix")
+		match parseRequestHead(prefix, from: 0, maxHead: 1000, maxLine: 1000, maxFields: 9, fields: fields) 'partial'
+			needsMore then break
+			parsed or
+			refused then panic("prefix of {len} needsMore")
+		end 'partial'
+	end 'byteByByte'
+	let (headWhole, throughWhole) = expectParsed(single, from: 0, maxHead: 1000, maxFields: 9, fields: fields)
+	if throughWhole != single.count() or requestFieldText(headWhole, name: HttpFieldName from "x-fold") != "a b" then panic("whole incremental")
+end 'Pipelined and incremental parsing preserve wire offsets with folded headers'
+
+test 'A long run of folded lines parses in one field under maxHead'
+	let folds = 15000 as Count
+	let maxHead = 65536 as Count
+	let foldedWire = "GET / HTTP/1.1\r\nHost: a\r\nX-Many: a{repeated("\r\n a", count: folds)}\r\n\r\n".toByteArray()
+	var fields = HeadFields.create()
+	let (foldedHead, foldedThrough) = expectParsed(foldedWire, from: 0, maxHead: maxHead, maxFields: 2, fields: fields)
+	if foldedThrough != foldedWire.count() or foldedHead.fieldCount() != 2 then panic("long folded head")
+	let plainWire = "GET / HTTP/1.1\r\nHost: a\r\nX-Many: {repeated("a", count: 60000)}\r\n\r\n".toByteArray()
+	let (plainHead, plainThrough) = expectParsed(plainWire, from: 0, maxHead: maxHead, maxFields: 2, fields: fields)
+	if plainThrough != plainWire.count() or plainHead.fieldCount() != 2 then panic("long plain head")
+end 'A long run of folded lines parses in one field under maxHead'
+
+function expectEarlyRefusal(raw String, maxFields Count, want StatusCode, label String)
+	var fields = HeadFields.create()
+	var got = 0 as Count
+	match parseRequestHead(raw.toByteArray(), from: 0, maxHead: 1000, maxLine: 1000, maxFields: maxFields, fields: fields) 'res'
+		refused(code) then got = code.number() as Count
+		parsed or
+		needsMore then panic("{label}: must be refused before head end")
+	end 'res'
+	if got != (want.number() as Count) then panic("{label}: expected {want.number()}, got {got}")
+end 'expectEarlyRefusal'
+
+test 'Malformed field, first-line fold and field past maxFields are refused before the head ends'
+	// Malformed field line (no colon), no terminating CRLF yet -> 400 immediately
+	expectEarlyRefusal("GET / HTTP/1.1\r\nHost: a\r\nBadLine\r\n", maxFields: 9, want: StatusCode.badRequest, label: "malformed early")
+	// Fold as first line, no terminating CRLF yet -> 400 immediately
+	expectEarlyRefusal("GET / HTTP/1.1\r\n Host: a\r\n", maxFields: 9, want: StatusCode.badRequest, label: "first-line fold early")
+	// Field past maxFields, no terminating CRLF yet -> 431 immediately
+	expectEarlyRefusal("GET / HTTP/1.1\r\nHost: a\r\nX-One: 1\r\nX-Two: 2\r\n", maxFields: 2, want: StatusCode.headerFieldsTooLarge, label: "maxFields early")
+end 'Malformed field, first-line fold and field past maxFields are refused before the head ends'
