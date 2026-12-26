@@ -31,6 +31,9 @@ let ShapeSettlements = [["end DecidePointer", "sets end ForeignPointer"], ["left
 #if os(Windows)
 	let NothingFile = "NUL"
 
+	// SplitterName is the C library's function that keeps its place in a text, between calls, in a pointer of the caller's.
+	let SplitterName = "strtok_s"
+
 	function hostCLibrary() returns CLibrary
 		let windows = try Process.environmentVariable("SystemRoot") otherwise panic("the gate could not run — no SystemRoot")
 		return CLibrary.onDisk("{windows}/System32/ucrtbase.dll")
@@ -39,6 +42,8 @@ let ShapeSettlements = [["end DecidePointer", "sets end ForeignPointer"], ["left
 
 #if os(Linux)
 	let NothingFile = "/dev/null"
+
+	let SplitterName = "strtok_r"
 
 	let CLibraryPlaces = ["/lib/x86_64-linux-gnu/libc.so.6", "/lib/aarch64-linux-gnu/libc.so.6", "/lib64/libc.so.6", "/usr/lib64/libc.so.6", "/usr/lib/libc.so.6"]
 
@@ -54,8 +59,10 @@ let ShapeSettlements = [["end DecidePointer", "sets end ForeignPointer"], ["left
 #if os(macOS)
 	let NothingFile = "/dev/null"
 
+	let SplitterName = "strtok_r"
+
 	// macOS keeps its C library in no file: a stub in the form of the SDK's names it and what the header declares of it.
-	let CLibraryStub = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ x86_64-macos, arm64-macos, arm64e-macos ]\ninstall-name:    '/usr/lib/libSystem.B.dylib'\nexports:\n  - targets:         [ x86_64-macos, arm64-macos, arm64e-macos ]\n    symbols:         [ _abs, _strlen, _atoi, _strtol, _div, _memcmp, _qsort, _fopen, _fclose ]\n...\n"
+	let CLibraryStub = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ x86_64-macos, arm64-macos, arm64e-macos ]\ninstall-name:    '/usr/lib/libSystem.B.dylib'\nexports:\n  - targets:         [ x86_64-macos, arm64-macos, arm64e-macos ]\n    symbols:         [ _abs, _strlen, _atoi, _strtol, _div, _memcmp, _qsort, _fopen, _fclose, _strtok_r, _malloc, _memcpy, _free ]\n...\n"
 
 	function hostCLibrary() returns CLibrary
 		return CLibrary.stub(CLibraryStub.clone())
@@ -81,10 +88,17 @@ function libraryCase(name String, header String) returns SafeffiCase
 	return SafeffiCase.stagedAlone("{LibraryTestsCaseDirName}-{name}", files: [harness.TreeFile.make("crt.h", content: header)], libraries: StringArray.create(0))
 end 'libraryCase'
 
+// generated writes the declarations of crt.h for the host, given more.
+function generated(generating SafeffiCase, more StringArray = StringArray.create(0)) throws TestFailure
+	var arguments = [SafeffiCommandWord, SafeffiGenerateVerb, "crt.h", "--library={cLibraryOf(generating)}", "--type=Crt", "--output=crt.maxon"]
+	arguments.append(more.clone())
+	let ran = harness.spawnCompiler(arguments, staged: generating.treeCase.tree)
+	try Expect.isTrue(ran.status.exitCode().holds(0), message: "`maxon safeffi generate` {ran.status.description()}: {ran.stderr}")
+end 'generated'
+
 // generatedWithTests writes the declarations of crt.h for the host, and their tests.
 function generatedWithTests(generating SafeffiCase) throws TestFailure
-	let ran = harness.spawnCompiler([SafeffiCommandWord, SafeffiGenerateVerb, "crt.h", "--library={cLibraryOf(generating)}", "--type=Crt", "--output=crt.maxon", "--tests"], staged: generating.treeCase.tree)
-	try Expect.isTrue(ran.status.exitCode().holds(0), message: "`maxon safeffi generate --tests` {ran.status.description()}: {ran.stderr}")
+	try generated(generating, more: ["--tests"])
 end 'generatedWithTests'
 
 function stagedText(generating SafeffiCase, name String) returns String
@@ -198,3 +212,38 @@ test 'the unfinished tests pass once each name is declared, with no generated li
 	try expectPassed(tested(generating, path: "."), count: 9, what: "the finished tests")
 	generating.discard()
 end 'the unfinished tests pass once each name is declared, with no generated line rewritten'
+
+let SplitterTestsName = "split.maxtest"
+
+// SplitterSettlements is what settles the declarations of the header of splitterHeader: the text that C keeps its place in is memory
+// of C's, which `malloc` gives.
+let SplitterSettlements = [["str DecidePointer, delim String, saveptr DecidePointer) returns DecideOwner", "str ForeignPointer, delim String, mutates saveptr ForeignPointer) returns Option with String"], ["size CSize) returns DecideOwner", "size CSize) returns ForeignPointer"], ["dest DecideType, src DecideType, count CSize) returns DecideOwner", "dest ForeignPointer, src Array with CUint8, count CSize) returns ForeignPointer"], ["block DecideType", "block ForeignPointer"]]
+
+function splitterHeader() returns String
+	return "#include <stddef.h>\n\nchar *{SplitterName}(char *str, const char *delim, char **saveptr);\nvoid *malloc(size_t size);\nvoid *memcpy(void *dest, const void *src, size_t count);\nvoid free(void *block);\n"
+end 'splitterHeader'
+
+function splitterTest() returns String
+	return "typealias Letters = Array with CUint8\n\ntest 'the text is split where C keeps it'\n\tvar lib = try Crt.open() otherwise panic(\"the library does not open\")\n\tlet text = try lib.malloc(4) otherwise panic(\"no memory\")\n\t_ = try lib.memcpy(text, src: [97, 44, 98, 0] as Letters, count: 4) otherwise panic(\"no copy\")\n\tvar place = ForeignPointer.none\n\tlet first = try lib.{SplitterName}(text, delim: \",\", saveptr: place) otherwise panic(\"no first piece\")\n\tlet second = try lib.{SplitterName}(ForeignPointer.none, delim: \",\", saveptr: place) otherwise panic(\"no second piece\")\n\ttry lib.free(text) otherwise panic(\"the memory is not freed\")\n\tlib.close()\n\tlet pieces = \"\{first.unwrap()\} \{second.unwrap()\}\"\n\tif pieces != \"a b\" then panic(\"the text is split into \{pieces\}\")\nend 'the text is split where C keeps it'\n"
+end 'splitterTest'
+
+// expectOffered holds the line of the choices of a place to offer the address as it is.
+function expectOffered(declarations String, place String) throws TestFailure
+	for line in declarations.split("\n") 'lines'
+		if line.trim().startsWith("// {place}: ") 'offered'
+			try Expect.isTrue(line.endsWith(" | ForeignPointer"), message: "the mark of {place} offers no address: {line}")
+			return
+		end 'offered'
+	end 'lines'
+	panic("the gate could not run — no line of choices for {place}")
+end 'expectOffered'
+
+test 'a function that keeps its place in a text is given memory of C by the address that its mark offers'
+	let generating = libraryCase("splitter", header: splitterHeader())
+	try generated(generating)
+	try expectOffered(stagedText(generating, name: "crt.maxon"), place: "str")
+	try rewrite(generating, name: "crt.maxon", settlements: SplitterSettlements)
+	harness.writeStagedFile(generating.treeCase.tree.join(SplitterTestsName), content: splitterTest())
+	try expectPassed(tested(generating, path: SplitterTestsName), count: 1, what: "the split text")
+	generating.discard()
+end 'a function that keeps its place in a text is given memory of C by the address that its mark offers'

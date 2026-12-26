@@ -107,6 +107,11 @@ type Said
 		return Said{words: words}
 	end 'of'
 
+	// nothing is what is said where no header's word applies.
+	static function nothing() returns Said
+		return Said{words: cheader.CAnnotations.create(0)}
+	end 'nothing'
+
 	function has(word cheader.CAnnotationWord) returns bool
 		return self.find(word).isSome()
 	end 'has'
@@ -754,7 +759,7 @@ extension Shapes
 		if d.types.elementOf(to).isSome() 'array'
 			let unheld = self.unheldArray(to)
 			if unheld.isSome() then throw LeftOut.because("points at {unheld.unwrap()}")
-			return arraysPart((try self.fieldForm(to, made: made, reach: reach)).text(), isConst: isConst)
+			return arraysPart((try self.fieldForm(to, made: made, reach: reach)).text(), isConst: isConst, said: said)
 		end 'array'
 		return self.numberPart(try self.valueText(to, made: made, reach: reach), isByte: self.isByte(to), isConst: isConst, said: said)
 	end 'pointerPart'
@@ -826,11 +831,15 @@ extension Shapes
 			if said.readCount().isSome() then return readArray(name, said: said)
 			if said.has(cheader.CAnnotationWord.salIn) or said.has(cheader.CAnnotationWord.salInZ) then return ForeignPart.plain(name)
 			if said.has(cheader.CAnnotationWord.salInOpt) then return ForeignPart.plain(optionText(name))
-			return markedPointer([ForeignChoice.of(ChoiceForm.one, typeText: name.clone()), ForeignChoice.of(ChoiceForm.oneOrNull, typeText: optionText(name)), ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name))], said: Said.of(cheader.CAnnotations.create(0)))
+			var read = lentOrNullChoices(name, form: ChoiceForm.one)
+			read.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)))
+			read.push(yourPointer(ChoiceForm.one))
+			// `Option with` the record takes the null, so no header's word of one is said of the address.
+			return markedPointer(read, said: Said.nothing())
 		end 'read'
 		let settled = settledPlace(name, said: said)
 		if settled.isSome() then return settled.unwrap()
-		return markedPointer([ForeignChoice.of(ChoiceForm.changed, typeText: name.clone()), ForeignChoice.of(ChoiceForm.written, typeText: name.clone()), ForeignChoice.of(ChoiceForm.one, typeText: name.clone()), ForeignChoice.of(ChoiceForm.oneOrNull, typeText: optionText(name)), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(name)), ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name))], said: said)
+		return markedPointer([ForeignChoice.of(ChoiceForm.changed, typeText: name.clone()), ForeignChoice.of(ChoiceForm.written, typeText: name.clone()), ForeignChoice.of(ChoiceForm.one, typeText: name.clone()), ForeignChoice.of(ChoiceForm.oneOrNull, typeText: optionText(name)), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(name)), ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)), yourPointer(ChoiceForm.one)], said: said)
 	end 'recordPart'
 
 	function numberPart(unit String, isByte bool, isConst bool, said Said) returns ForeignPart
@@ -861,15 +870,16 @@ extension Shapes
 		end 'read'
 		let isOutput = said.has(cheader.CAnnotationWord.salOutptr) or said.has(cheader.CAnnotationWord.salOutptrOpt) or said.has(cheader.CAnnotationWord.salOutptrResultMaybeNull)
 		let orNull = isOutput and not said.has(cheader.CAnnotationWord.salOutptr)
+		let isUntyped = d.types.isVoid(target)
 		if record.isSome() and self.isForeign(record.clone().unwrap()) 'foreign'
 			let name = self.foreignPointerText(record.unwrap(), reach: reach)
 			if isOutput then return ForeignPart.passed(ast.Convention.convSets, typeText: optionText(name) if orNull else name)
 			choices.push(ForeignChoice.of(ChoiceForm.written, typeText: name.clone()))
 			choices.push(ForeignChoice.of(ChoiceForm.writtenOrNull, typeText: optionText(name)))
-		end 'foreign' else if d.types.isVoid(target) 'untyped'
-			if isOutput then return ForeignPart.passed(ast.Convention.convSets, typeText: pointerText.clone())
-			choices.push(ForeignChoice.yours(ChoiceForm.written, typeText: "", own: OwnDeclaration.foreignPointer))
-		end 'untyped'
+		end 'foreign' else if isUntyped or record.isSome() 'yours'
+			if isOutput and isUntyped then return ForeignPart.passed(ast.Convention.convSets, typeText: pointerText.clone())
+			choices.push(yourPointer(ChoiceForm.written))
+		end 'yours'
 		choices.push(ForeignChoice.of(ChoiceForm.written, typeText: pointerText.clone()))
 		choices.push(ForeignChoice.of(ChoiceForm.changed, typeText: pointerText.clone()))
 		choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(pointerText)))
@@ -878,24 +888,36 @@ extension Shapes
 	end 'addressPart'
 end 'Shapes'
 
-// markedPointer is a parameter that the user decides. Where a null is said to be allowed and no other choice takes one, an address is
-// a choice too.
-function markedPointer(consumes choices ForeignChoices, said Said) returns ForeignPart
-	if not said.saysNullElsewhere() then return ForeignPart.marked(ForeignMark.pointer, choices: choices)
+// markedPointer is a pointer, or what is of no type, that the user decides: the one maker of such a mark. Each offers the address
+// as it is, since every other choice gives C a copy whose address is good for the call alone.
+function markedPointer(consumes choices ForeignChoices, said Said, mark ForeignMark = ForeignMark.pointer) returns ForeignPart
 	var all = choices
-	all.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
-	return ForeignPart.marked(ForeignMark.pointer, choices: all, assumption: Option.some(mayBeNullText.clone()))
+	if not offersAddress(all) then all.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
+	let assumption = Option.some(mayBeNullText.clone()) if said.saysNullElsewhere() else Option.none as Option with String
+	return ForeignPart.marked(mark, choices: all, assumption: assumption)
 end 'markedPointer'
+
+function offersAddress(choices ForeignChoices) returns bool
+	for choice in choices 'choices'
+		if choice.form == ChoiceForm.address then return true
+	end 'choices'
+	return false
+end 'offersAddress'
+
+// yourPointer is the choice of a `foreign pointer` of the user's, for an address that C made.
+function yourPointer(form ChoiceForm) returns ForeignChoice
+	return ForeignChoice.yours(form, typeText: "", own: OwnDeclaration.foreignPointer)
+end 'yourPointer'
 
 function placeChoices(unit String) returns ForeignChoices
 	return [ForeignChoice.of(ChoiceForm.changed, typeText: unit.clone()), ForeignChoice.of(ChoiceForm.written, typeText: unit.clone()), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(unit)), ForeignChoice.of(ChoiceForm.many, typeText: arrayText(unit))]
 end 'placeChoices'
 
-function arraysPart(unit String, isConst bool) returns ForeignPart
+function arraysPart(unit String, isConst bool, said Said) returns ForeignPart
 	var choices = ForeignChoices.create(0)
 	if not isConst then choices.push(ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(unit)))
 	choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(unit)))
-	return ForeignPart.marked(ForeignMark.pointer, choices: choices)
+	return markedPointer(choices, said: said)
 end 'arraysPart'
 
 // settledPlace is a place that C writes, where the header says how.
@@ -915,10 +937,13 @@ function readArray(unit String, said Said) returns ForeignPart
 end 'readArray'
 
 function lentText(name String, said Said, isConst bool) returns ForeignPart
-	let lent = "lent for the call: C does not keep it" if isConst else "lent for the call: C writes nothing to it and does not keep it"
-	if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: optionText(name), assumption: lent)
+	let text = "a text of `wchar_t`" if name == wideText else "a text in UTF-8"
+	let how = "C does not keep it" if isConst else "C writes nothing to it and does not keep it"
+	let lent = "{text} up to its zero, lent for the call: {how}"
+	let kept = "; where C keeps it, or reads past its zero, `{pointerText}` to memory of C's"
+	if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: optionText(name), assumption: "{lent}{kept}")
 	let orNull = "" if said.forbidsNull() else ", and null is not allowed ({nullableForm} if it is)"
-	return ForeignPart.assumed(ast.Convention.convLet, typeText: name.clone(), assumption: "{lent}{orNull}")
+	return ForeignPart.assumed(ast.Convention.convLet, typeText: name.clone(), assumption: "{lent}{orNull}{kept}")
 end 'lentText'
 
 function untypedPart(isConst bool, said Said) returns ForeignPart
@@ -932,9 +957,9 @@ function untypedPart(isConst bool, said Said) returns ForeignPart
 	if not isConst 'written'
 		choices.push(ForeignChoice.yours(ChoiceForm.changed, typeText: "", own: OwnDeclaration.record))
 		choices.push(ForeignChoice.yours(ChoiceForm.written, typeText: "", own: OwnDeclaration.record))
-		choices.push(ForeignChoice.yours(ChoiceForm.one, typeText: "", own: OwnDeclaration.foreignPointer))
+		choices.push(yourPointer(ChoiceForm.one))
 	end 'written'
-	return ForeignPart.marked(ForeignMark.anyType, choices: choices)
+	return markedPointer(choices, said: said, mark: ForeignMark.anyType)
 end 'untypedPart'
 
 // Results.
@@ -997,9 +1022,11 @@ end 'keptTextChoices'
 
 function givenText(isConst bool, said Said) returns ForeignPart
 	if isConst 'kept'
-		if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: optionText(textText), assumption: "nothing frees the text")
-		let orNull = "" if said.forbidsNull() else "a null result throws `nullPointer` (`{optionText(textText)}` if it may be null), and "
-		return ForeignPart.assumed(ast.Convention.convLet, typeText: textText.clone(), assumption: "{orNull}nothing frees the text")
+		let mayThrow = not said.saysNull() and not said.forbidsNull()
+		let null = ": a null result throws `nullPointer` (`{optionText(textText)}` if it may be null)" if mayThrow else ""
+		let instead = "; where C gives its length instead, or the address is given back to C, `{pointerText}`"
+		let typeText = optionText(textText) if said.saysNull() else textText.clone()
+		return ForeignPart.assumed(ast.Convention.convLet, typeText: typeText, assumption: "a text up to its zero{null}, and nothing frees the text{instead}")
 	end 'kept'
 	var choices = keptTextChoices(said)
 	choices.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
@@ -1101,10 +1128,9 @@ extension Shapes
 			return ForeignPart.plain(try self.valueText(id, made: made, reach: reach))
 		end 'value'
 		let to = pointed.unwrap()
-		let isConst = d.types.isConst(to)
-		if d.types.isVoid(to) then return ForeignPart.marked(ForeignMark.pointer, choices: lentChoices(OwnDeclaration.record))
-		if self.isWide(to) then return lentCallbackText(wideText, form: ChoiceForm.wideText, isConst: isConst)
-		if self.isPlainChar(to) then return lentCallbackText(textText, form: ChoiceForm.text, isConst: isConst)
+		if d.types.isVoid(to) then return markedPointer(lentChoices(OwnDeclaration.record), said: Said.nothing())
+		if self.isWide(to) then return lentCallbackText(wideText, form: ChoiceForm.wideText)
+		if self.isPlainChar(to) then return lentCallbackText(textText, form: ChoiceForm.text)
 		let record = d.types.recordOf(to)
 		if record.isSome() 'record'
 			let held = record.unwrap()
@@ -1112,13 +1138,15 @@ extension Shapes
 			let why = self.whyNot(held, reach: reach)
 			if why.isSome() then return ForeignPart.assumed(ast.Convention.convLet, typeText: pointerText.clone(), assumption: "the address of {self.recordText(held)}, which {why.unwrap()}")
 			let name = try self.recordValue(held, made: made, reach: reach)
-			return ForeignPart.marked(ForeignMark.pointer, choices: [ForeignChoice.of(ChoiceForm.one, typeText: name.clone()), ForeignChoice.of(ChoiceForm.oneOrNull, typeText: optionText(name)), ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())])
+			var choices = lentOrNullChoices(name, form: ChoiceForm.one)
+			choices.push(yourPointer(ChoiceForm.one))
+			return markedPointer(choices, said: Said.nothing())
 		end 'record'
 		let scalar = d.types.scalarOf(to)
 		if not scalar.isSome() or scalar.unwrap() == ast.CType.pointer then return ForeignPart.assumed(ast.Convention.convLet, typeText: pointerText.clone(), assumption: "an address: C declares `{d.types.textOf(id)}`")
 		var choices = lentChoices(OwnDeclaration.recordOf(try self.valueText(to, made: made, reach: reach)))
-		if self.isByte(to) then choices.append(lentTextChoices(textText, form: ChoiceForm.text))
-		return ForeignPart.marked(ForeignMark.pointer, choices: choices)
+		if self.isByte(to) then choices.append(lentOrNullChoices(textText, form: ChoiceForm.text))
+		return markedPointer(choices, said: Said.nothing())
 	end 'lentToCallback'
 
 	function callbackResult(id cheader.CTypeId, made MadeName, mutates reach Reach) returns Option with ForeignPart throws LeftOut
@@ -1135,17 +1163,16 @@ extension Shapes
 	end 'callbackResult'
 end 'Shapes'
 
-function lentCallbackText(name String, form ChoiceForm, isConst bool) returns ForeignPart
-	if isConst then return ForeignPart.assumed(ast.Convention.convLet, typeText: name.clone(), assumption: "a text up to its zero, which C lends for the call of the function, and no null ({nullableForm} if it may be); where C gives its length instead, `{pointerText}`")
-	var choices = lentTextChoices(name, form: form)
-	choices.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
-	return ForeignPart.marked(ForeignMark.pointer, choices: choices)
+// lentCallbackText is a text that C gives a function of the program's: C may end it with a zero or give its length, so it is the
+// user's to say, whether or not C's pointer is const.
+function lentCallbackText(name String, form ChoiceForm) returns ForeignPart
+	return markedPointer(lentOrNullChoices(name, form: form), said: Said.nothing())
 end 'lentCallbackText'
 
-// lentTextChoices are those of a text that C lends for a call.
-function lentTextChoices(name String, form ChoiceForm) returns ForeignChoices
+// lentOrNullChoices are those of what C lends for a call, or gives no address of.
+function lentOrNullChoices(name String, form ChoiceForm) returns ForeignChoices
 	return [ForeignChoice.of(form, typeText: name.clone()), ForeignChoice.of(ChoiceForm.oneOrNull, typeText: optionText(name))]
-end 'lentTextChoices'
+end 'lentOrNullChoices'
 
 // lentChoices are those of a pointer that C passes to a function that it calls, to what own says.
 function lentChoices(own OwnDeclaration) returns ForeignChoices

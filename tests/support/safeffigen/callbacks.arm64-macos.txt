@@ -10,22 +10,27 @@
 // - `sets T`: one that C writes
 // - `Array with T`: many that C reads
 // - `mutates Array with T`: many that C writes, of the size that C may write
-// - `String`: a text, lent for the call
+// - `String`: a text up to its zero, lent for the call
+// - `WideText`: a text of `wchar_t` up to its zero, lent for the call
 // - a result that is a `foreign pointer`: yours to end
 // - a result `Option with` a `foreign pointer`: yours to end, or null
 // - a result of a function type: what your function gives C
-// - `ForeignPointer`: an address and no more, and nothing ends it for you
+// - `ForeignPointer`: the address as it is, which C may keep, and no more; nothing ends it for you
 // - a function type of this file: C calls it during this call only
 // - `ForeignPointer` for a function: C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`
 // - `<record>`: a `type` of yours
 // - `<record of T>`: a `type` of yours with one field of `T`
-// - `<foreign pointer>`: a `foreign pointer` of yours
+// - `<foreign pointer>`: a `foreign pointer` of yours, the address that C made; `consumes` it where C ends it
+//
+// Every choice of a parameter but `ForeignPointer` and a foreign pointer gives C a copy, at an address that is good for the
+// call alone. Where C keeps that address after the call, compares it with one that it was given before, or reads past what
+// the type holds, choose `ForeignPointer` and give it memory of C's.
 
 let libLibrary = "/usr/lib/liblib.dylib"
 
 foreign pointer db
 
-// struct point
+// struct point, 8 bytes
 type point
 	var x as CInt
 	var y as CInt
@@ -37,7 +42,8 @@ end 'point'
 
 // int (*visit)(void *user, int count, const char *name, db *d)
 // user: ForeignPointer | <record> | Option with <record>
-typealias visit = function(mutates Lib, DecidePointer, CInt, String, db) returns CInt
+// name: String | Option with String | ForeignPointer
+typealias visit = function(mutates Lib, DecidePointer, CInt, DecidePointer, db) returns CInt
 
 // void done(void)
 typealias done = function(mutates Lib)
@@ -48,7 +54,7 @@ typealias done = function(mutates Lib)
 typealias sort_compare = function(mutates Lib, DecidePointer, DecidePointer) returns CInt
 
 // void (*)(point *at, char *text, unsigned char *raw) of moved
-// at: point | Option with point | ForeignPointer
+// at: point | Option with point | <foreign pointer> | ForeignPointer
 // text: String | Option with String | ForeignPointer
 // raw: ForeignPointer | <record of CUint8> | String | Option with String
 typealias moved_parameter1 = function(mutates Lib, DecidePointer, DecidePointer, DecidePointer)
@@ -66,6 +72,15 @@ typealias hooked_label = function(mutates Lib) returns ForeignPointer
 // void *(*memory)(int size) of hooked
 typealias hooked_memory = function(mutates Lib, CInt) returns ForeignPointer
 
+// void (*chars)(void *user, const char *s, int len)
+// user: ForeignPointer | <record> | Option with <record>
+// s: String | Option with String | ForeignPointer
+typealias chars = function(mutates Lib, DecidePointer, DecidePointer, CInt)
+
+// void (*wides)(const wchar_t *w)
+// w: WideText | Option with WideText | ForeignPointer
+typealias wides = function(mutates Lib, DecidePointer)
+
 foreign type Lib has library libLibrary
 	// void walk(db *d, visit each, void *user);
 	// each: visit | ForeignPointer
@@ -76,7 +91,7 @@ foreign type Lib has library libLibrary
 	// each: visit | ForeignPointer
 	foreign function again(d db, each DecideCallback)
 	// void sort(int *base, int (*compare)(const int *a, const int *b));
-	// base: mutates CInt | sets CInt | mutates Array with CInt | Array with CInt
+	// base: mutates CInt | sets CInt | mutates Array with CInt | Array with CInt | ForeignPointer
 	// compare: sort_compare | ForeignPointer
 	foreign function sort(base DecidePointer, compare DecideCallback)
 	// void moved(void (*)(point *at, char *text, unsigned char *raw), done finish);
@@ -96,4 +111,8 @@ foreign type Lib has library libLibrary
 	// visit previous(void);
 	// the result: ForeignPointer | <foreign pointer> | Option with <foreign pointer>
 	foreign function previous() returns DecideOwner
+	// void stream(chars each, wides names);
+	// each: chars | ForeignPointer
+	// names: wides | ForeignPointer
+	foreign function stream(each DecideCallback, names DecideCallback)
 end 'Lib'

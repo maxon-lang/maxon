@@ -52,3 +52,5 @@ void with_holds(struct holds p);
 
 struct flags { _Bool on[2]; inner rows[2][2]; };
 void with_flags(struct flags f);
+struct one_byte { char c; };
+void with_one_byte(struct one_byte p);

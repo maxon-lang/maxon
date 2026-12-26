@@ -252,13 +252,18 @@ function expectSettles(name String, cTarget cheader.CTarget)
 	let file = generatedText("{name}.h", text: header, cTarget: cTarget)
 	for turn in 0 upto mostChoices(file) 'turns'
 		let program = Settled.of(file, turn: turn).program()
-		let answers = comparedText(program, header: header, cTarget: cTarget)
-		for line in answers.split("\n") 'lines'
-			if line.endsWith(" agrees") or line.contains("' agrees if ") and isNoted(line, file: file) then continue 'lines'
-			panic("{name} on {cTarget.rawValue}, turn {turn}: {line}\n\n{answers}\n\n{program}")
-		end 'lines'
+		expectAgreement(program, header: header, cTarget: cTarget, file: file, label: "{name} on {cTarget.rawValue}, turn {turn}")
 	end 'turns'
 end 'expectSettles'
+
+// expectAgreement holds a settled program to its header: nothing of it differs, and what it depends on is noted.
+function expectAgreement(program String, header String, cTarget cheader.CTarget, file safeffigen.ForeignFile, label String)
+	let answers = comparedText(program, header: header, cTarget: cTarget)
+	for line in answers.split("\n") 'lines'
+		if line.endsWith(" agrees") or line.contains("' agrees if ") and isNoted(line, file: file) then continue 'lines'
+		panic("{label}: {line}\n\n{answers}\n\n{program}")
+	end 'lines'
+end 'expectAgreement'
 
 // expectSettlesEverywhere is expectSettles for a header that has a text for each target.
 function expectSettlesEverywhere(name String)
@@ -288,7 +293,24 @@ end 'each mark of a function that C calls settled by each of its choices'
 
 test 'each mark that the annotations leave settled by each of its choices'
 	expectSettles("annotations", cTarget: cheader.CTarget.arm64Macos)
+	expectSettles("noted", cTarget: cheader.CTarget.x64Windows)
 end 'each mark that the annotations leave settled by each of its choices'
+
+test 'a record of the C library, written as a `type` of its fields, is what its header says'
+	let header = "#include <time.h>\nvoid use_time(struct tm *held);\n"
+	let file = generatedText("held.h", text: header, cTarget: cheader.CTarget.x64Windows)
+	var fields = StringArray.create(0)
+	for field in ["sec", "min", "hour", "mday", "mon", "year", "wday", "yday", "isdst"] 'fields'
+		fields.push("\tvar tm_{field} as CInt\n")
+	end 'fields'
+	let settled = replacedIn(replacedIn(file.text, old: "foreign pointer tm\n", made: "type tm\n{fields.joined()}end 'tm'\n"), old: "use_time(held tm)", made: "use_time(mutates held tm)")
+	expectAgreement(settled, header: header, cTarget: cheader.CTarget.x64Windows, file: file, label: "a record of the C library")
+end 'a record of the C library, written as a `type` of its fields, is what its header says'
+
+function replacedIn(text String, old String, made String) returns String
+	if not text.contains(old) then panic("the text lacks `{old}`:\n{text}")
+	return text.replace(old, with: made)
+end 'replacedIn'
 
 // notesText is what the file says beside its text, a line each.
 function notesText(notes safeffigen.ForeignNotes) returns String
@@ -302,8 +324,8 @@ end 'notesText'
 // Which header defines `va_list`, and as what, is the reading's: MSVC's is `char *`, which a text would be given for.
 test 'a function that takes a `va_list` is left out, whatever the header makes of it'
 	let file = generatedText("held.h", text: "typedef char *va_list;\ntypedef va_list arguments;\nvoid say(const char *format, va_list a);\nvoid tell(arguments a);\nvoid hear(void (*logger)(va_list a));\n", cTarget: cheader.CTarget.x64Windows)
-	try Expect.contains(notesText(file.leftOuts), needle: "say: takes a `va_list`, which C alone makes\n")
-	try Expect.contains(notesText(file.leftOuts), needle: "tell: takes a `va_list`, which C alone makes\n")
+	try Expect.contains(notesText(file.leftNotes(false)), needle: "say: takes a `va_list`, which C alone makes\n")
+	try Expect.contains(notesText(file.leftNotes(false)), needle: "tell: takes a `va_list`, which C alone makes\n")
 	try Expect.contains(file.text, needle: "foreign function hear(logger ForeignPointer)")
 end 'a function that takes a `va_list` is left out, whatever the header makes of it'
 
@@ -314,7 +336,30 @@ test 'one assumption is worded alike whatever the type and the name, so that it 
 		if note.subject.isSome() then groups.add(note.text, member: note.sentence())
 	end 'assumptions'
 	try Expect.equal(groups.groups.count(), expected: 3, message: notesText(file.assumptions))
+	try Expect.contains(notesText(file.assumptions), needle: "tm: a record of a header that is not the library's own, written as a `foreign pointer`, which only C makes: where the caller makes one, replace it by a `type` of the record's fields in C's order, which `safeffi check` compares with the header\n")
 end 'one assumption is worded alike whatever the type and the name, so that it is one group'
+
+test 'the assumption of a text says who keeps it and where it ends'
+	let header = "#include <stddef.h>\n#define _In_z_\nvoid lend(const char *text, const wchar_t *wide, _In_z_ char *unwritten);\nvoid maybe(const char *_Nullable text, const wchar_t *_Nonnull wide);\nconst char *given(void);\nconst char *_Nullable perhaps(void);\nconst char *_Nonnull always(void);\n"
+	let file = generatedText("held.h", text: header, cTarget: cheader.CTarget.arm64Macos)
+	let utf = "a text in UTF-8 up to its zero, lent for the call: C does not keep it"
+	let wide = "a text of `wchar_t` up to its zero, lent for the call: C does not keep it"
+	let unwritten = "a text in UTF-8 up to its zero, lent for the call: C writes nothing to it and does not keep it"
+	let noNull = ", and null is not allowed (`Option with` its type if it is)"
+	let kept = "; where C keeps it, or reads past its zero, `ForeignPointer` to memory of C's"
+	let mayThrow = "a text up to its zero: a null result throws `nullPointer` (`Option with String` if it may be null), and nothing frees the text"
+	let noThrow = "a text up to its zero, and nothing frees the text"
+	let instead = "; where C gives its length instead, or the address is given back to C, `ForeignPointer`"
+	let expected = "lend, text: {utf}{noNull}{kept}\nlend, wide: {wide}{noNull}{kept}\nlend, unwritten: {unwritten}{kept}\nmaybe, text: {utf}{kept}\nmaybe, wide: {wide}{kept}\ngiven, the result: {mayThrow}{instead}\nperhaps, the result: {noThrow}{instead}\nalways, the result: {noThrow}{instead}\nfor another target, run `maxon safeffi check <dir> --header=held.h --target=<arch>-<os>`\n"
+	expectLines(notesText(file.assumptions), expected: expected, label: "the assumptions of texts")
+end 'the assumption of a text says who keeps it and where it ends'
+
+test 'a pointer of no type and a pointer to an array, where a null is said to be allowed, say how one is passed'
+	let header = "#define _Inout_opt_\n#define _In_opt_\nvoid optional(_Inout_opt_ void *anything, _In_opt_ const int (*grid)[4]);\n"
+	let file = generatedText("held.h", text: header, cTarget: cheader.CTarget.arm64Macos)
+	try Expect.contains(notesText(file.assumptions), needle: "optional, anything: may be null: pass `ForeignPointer.none`\n")
+	try Expect.contains(notesText(file.assumptions), needle: "optional, grid: may be null: pass `ForeignPointer.none`\n")
+end 'a pointer of no type and a pointer to an array, where a null is said to be allowed, say how one is passed'
 
 test 'the assumptions and the marks stand in the order of the file'
 	let file = generatedText("noted.h", text: headerFixture("noted.h"), cTarget: cheader.CTarget.x64Windows)
@@ -331,7 +376,7 @@ test 'only the functions asked for are written, and no declaration is said to be
 		names.push(f.name.clone())
 	end 'functions'
 	try Expect.equal(names.joined(separator: " "), expected: "keep_one keep_two other")
-	try Expect.equal(notesText(file.leftOuts), expected: "keep_away: is variadic\n")
+	try Expect.equal(notesText(file.leftNotes(false)), expected: "keep_away: is variadic\n")
 	request.only = ["keep_*", "absent_*"]
 	expectNoFile(generatedBy(["few.h", "int keep_one(int a);\n"], request: request, header: "few.h", cTarget: cheader.CTarget.x64Windows), why: "'absent_*' matches no function that the library's own headers declare")
 end 'only the functions asked for are written, and no declaration is said to be unread'
@@ -428,12 +473,13 @@ end 'expectLacks'
 
 test 'constants and left-outs come from the given headers and those beside or below them, and other headers give the types alone'
 	let main = "#include \"beside.h\"\n#include \"deep/below.h\"\n#include \"../ownish/next.h\"\n#include <away.h>\n#define MAIN 1\nint use(away a, colour c);\n"
-	let away = "typedef unsigned away;\ntypedef enum colour \{ RED \} colour;\nenum shade \{ DARK \};\nenum \{ AWAY_BIT = 8 \};\n#define AWAY 5\n#define AWAY_CALL(x) x\nstruct stranger \{ int x; \};\ntypedef long span;\nextern int far_state;\nint far_call(int a);\n"
+	// A function of another header is written where the library exports it, and is in no list of the command's where it does not.
+	let away = "typedef unsigned away;\ntypedef enum colour \{ RED \} colour;\nenum shade \{ DARK \};\nenum \{ AWAY_BIT = 8 \};\n#define AWAY 5\n#define AWAY_CALL(x) x\nstruct stranger \{ int x; \};\ntypedef long span;\nextern int far_state;\nint far_call(int a);\nint absent_far(int a);\nstatic inline int absent_far_inline(int a) \{ return a; \}\n"
 	let files = ["own/main.h", main, "own/beside.h", "#define BESIDE 2\nenum \{ BESIDE_BIT = 4 \};\n", "own/deep/below.h", "#define BELOW 3\n", "own/../ownish/next.h", "#define NEXT 4\n#define NEXT_CALL(x) x\nstruct unread \{ int x; \};\n", "far/away.h", away]
 	let file = generatedWith(files, header: "own/main.h", directories: ["far"], cTarget: cheader.CTarget.x64Windows)
-	let expected = "// main.h as lib.dll gives it on x64-windows, written by `maxon safeffi generate`.\n\nlet libLibrary = \"lib.dll\"\n\nlet BESIDE = 2 as CInt\n\nlet BESIDE_BIT = 4 as CInt\n\nlet BELOW = 3 as CInt\n\ntypealias away = int(0 to u32.max) implements CUint\n\ntypealias colour = int(i32.min to i32.max) implements CInt\n\nlet RED = 0 as colour\n\nlet MAIN = 1 as CInt\n\nforeign type Lib has library libLibrary\n\t// int far_call(int a);\n\tforeign function far_call(a CInt) returns CInt\n\t// int use(away a, colour c);\n\tforeign function use(a away, c colour) returns CInt\nend 'Lib'\n"
+	let expected = "// main.h as lib.dll gives it on x64-windows, written by `maxon safeffi generate`.\n//\n// Left out:\n// - is not in lib.dll: absent_far\n// - is an inline function: absent_far_inline\n\nlet libLibrary = \"lib.dll\"\n\nlet BESIDE = 2 as CInt\n\nlet BESIDE_BIT = 4 as CInt\n\nlet BELOW = 3 as CInt\n\ntypealias away = int(0 to u32.max) implements CUint\n\ntypealias colour = int(i32.min to i32.max) implements CInt\n\nlet RED = 0 as colour\n\nlet MAIN = 1 as CInt\n\nforeign type Lib has library libLibrary\n\t// int far_call(int a);\n\tforeign function far_call(a CInt) returns CInt\n\t// int use(away a, colour c);\n\tforeign function use(a away, c colour) returns CInt\nend 'Lib'\n"
 	expectLines(file.text, expected: expected, label: "the constants of a library of several folders")
-	try Expect.equal(notesText(file.leftOuts), expected: "")
+	try Expect.equal(notesText(file.leftNotes(false)), expected: "")
 end 'constants and left-outs come from the given headers and those beside or below them, and other headers give the types alone'
 
 test 'a folder below a given header is known by what it is, however it is spelled'

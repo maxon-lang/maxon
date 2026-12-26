@@ -1,4 +1,5 @@
 #include <stdarg.h>
+#include <stddef.h>
 
 typedef struct db db;
 typedef struct point { int x; int y; } point;
@@ -14,3 +15,6 @@ void hooked(db *(*make)(void), point (*where)(void), char *(*label)(void), void 
 void printing(printer p);
 void valued(void (*take)(point p));
 visit previous(void);
+typedef void (*chars)(void *user, const char *s, int len);
+typedef void (*wides)(const wchar_t *w);
+void stream(chars each, wides names);

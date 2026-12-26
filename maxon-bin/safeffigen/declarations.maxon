@@ -69,7 +69,7 @@ extension Shapes
 
 	function foreignPointerDeclaration(number Count, name String, mutates notes ForeignFile) returns String
 		let id = recordIdOf(number)
-		if d.types.recordAt(id).isDefined then notes.assumptions.push(ForeignNote.of(name, text: "of a header that is not the library's own: it is an address here, which nothing reads"))
+		if d.types.recordAt(id).isDefined then notes.assumptions.push(ForeignNote.of(name, text: "a record of a header that is not the library's own, written as a `foreign pointer`, which only C makes: where the caller makes one, replace it by a `type` of the record's fields in C's order, which `safeffi check` compares with the header"))
 		return "foreign pointer {name}\n"
 	end 'foreignPointerDeclaration'
 
@@ -122,12 +122,12 @@ extension Shapes
 			if self.isPlainChar(to.clone().unwrap()) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a text; where C only reads the record, `{textText}` is valid"))
 			if d.types.isFunction(to.unwrap()) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a function: `keep(f).pointer()` or `ForeignPointer.none`"))
 		end 'fields'
-		return self.recordBlock(self.recordComment(item, id: id), name: name, names: names, forms: forms)
+		return self.recordBlock(self.recordComment(item, id: id), size: held.size, name: name, names: names, forms: forms)
 	end 'recordDeclaration'
 
 	// recordBlock is a `type` of the file: its fields, and the factory that gives it with every field zero. names are those of the
-	// fields and, after them, the factory's.
-	function recordBlock(comment String, name String, names StringArray, forms FieldForms) returns String
+	// fields and, after them, the factory's, and size is C's `sizeof` of what it holds on the target.
+	function recordBlock(comment String, size Count, name String, names StringArray, forms FieldForms) returns String
 		var fields = StringArray.create(0)
 		var zeros = StringArray.create(0)
 		for (at, form) in forms.enumerated() 'fields'
@@ -137,7 +137,8 @@ extension Shapes
 		end 'fields'
 		let factory = table.itemAt(names, at: forms.count()).clone()
 		let zeroed = "\tstatic function {factory}() returns Self\n\t\treturn Self\{{zeros.joined(separator: ", ")}\}\n\tend '{factory}'\n"
-		return "{commentLine(comment)}\ntype {name}\n{fields.joined()}\n{zeroed}end '{name}'\n"
+		let unit = "byte" if size == 1 else "bytes"
+		return "{commentLine("{comment}, {size} {unit}")}\ntype {name}\n{fields.joined()}\n{zeroed}end '{name}'\n"
 	end 'recordBlock'
 
 	function recordComment(item Item, id cheader.CRecordId) returns String
@@ -161,7 +162,9 @@ extension Shapes
 		let parameter = self.parameterOf(item)
 		let names = memberNames([WantedName.made(arrayFieldName.clone(), place: syntax.NamedPlace.field)])
 		let form = try self.fieldForm(parameter.written, made: item.made, reach: reach)
-		return self.recordBlock(self.parameterComment(item), name: name, names: names, forms: [form])
+		let size = d.types.sizeOf(parameter.written)
+		if not size.isSome() then panic("safeffigen: an array of no known size is written")
+		return self.recordBlock(self.parameterComment(item), size: size.unwrap(), name: name, names: names, forms: [form])
 	end 'arrayDeclaration'
 
 	function callbackDeclaration(item Item, name String, mutates reach Reach, mutates notes ForeignFile) returns String throws LeftOut

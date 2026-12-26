@@ -9,7 +9,7 @@ end 'GeneratedDeclarations'
 export type ForeignFile
 	export var text as String
 	// assumptions are each reading that the header does not settle and the text takes, marks each place that the user decides, and
-	// leftOuts what the header declares and the text lacks.
+	// leftOuts what the header declares, functions apart, and the text lacks.
 	export var assumptions as ForeignNotes
 	export var marks as ForeignNotes
 	export var leftOuts as ForeignNotes
@@ -17,7 +17,7 @@ export type ForeignFile
 	// first parameter, the library, is not among the parameters.
 	export var functions as ForeignFunctions
 	export var callbacks as ForeignFunctions
-	// leftFunctions are those of the functions among the leftOuts.
+	// leftFunctions are the functions asked for that no declaration is written of.
 	export var leftFunctions as LeftFunctions
 	// topNames are what the text declares at the top of the file, and numberTypes those of its types whose values are numbers.
 	export var topNames as StringArray
@@ -26,6 +26,19 @@ export type ForeignFile
 	static function empty() returns ForeignFile
 		return ForeignFile{text: "", assumptions: ForeignNotes.create(0), marks: ForeignNotes.create(0), leftOuts: ForeignNotes.create(0), functions: ForeignFunctions.create(0), callbacks: ForeignFunctions.create(0), leftFunctions: LeftFunctions.create(0), topNames: StringArray.create(0), numberTypes: StringArray.create(0)}
 	end 'empty'
+
+	// leftNotes are what the text lacks, the functions first: every one of them where everyFunction, as the head of the text says
+	// them, and else the library's alone, as the command does.
+	export function leftNotes(everyFunction bool) returns ForeignNotes
+		var notes = ForeignNotes.create(0)
+		for left in leftFunctions 'functions'
+			if everyFunction or left.isOfLibrary then notes.push(ForeignNote.of(left.name.clone(), text: left.why.clone()))
+		end 'functions'
+		for note in leftOuts 'others'
+			notes.push(note.clone())
+		end 'others'
+		return notes
+	end 'leftNotes'
 end 'ForeignFile'
 
 // LeftFunction is a function of the headers that no declaration is written of, with why.
@@ -34,9 +47,11 @@ export type LeftFunction
 	export let symbol as String
 	export let name as String
 	export let why as String
+	// isOfLibrary is whether its header is one that constants are taken from, or the library exports it: the command says no other.
+	export let isOfLibrary as bool
 
-	static function make(consumes symbol String, consumes name String, consumes why String) returns LeftFunction
-		return LeftFunction{symbol: symbol, name: name, why: why}
+	static function make(consumes symbol String, consumes name String, consumes why String, isOfLibrary bool) returns LeftFunction
+		return LeftFunction{symbol: symbol, name: name, why: why, isOfLibrary: isOfLibrary}
 	end 'make'
 end 'LeftFunction'
 
@@ -196,14 +211,14 @@ export enum ChoiceForm
 	writtenOrNull = "`sets Option with T`: one that C writes, or null"
 	many = "`Array with T`: many that C reads"
 	filled = "`mutates Array with T`: many that C writes, of the size that C may write"
-	text = "`String`: a text, lent for the call"
-	wideText = "`WideText`: a text of `wchar_t`, lent for the call"
+	text = "`String`: a text up to its zero, lent for the call"
+	wideText = "`WideText`: a text of `wchar_t` up to its zero, lent for the call"
 	keptText = "a result `String`: a text that C keeps, copied for you"
 	keptTextOrNull = "a result `Option with String`: the same, or null"
 	owned = "a result that is a `foreign pointer`: yours to end"
 	ownedOrNull = "a result `Option with` a `foreign pointer`: yours to end, or null"
 	given = "a result of a function type: what your function gives C"
-	address = "`ForeignPointer`: an address and no more, and nothing ends it for you"
+	address = "`ForeignPointer`: the address as it is, which C may keep, and no more; nothing ends it for you"
 	calledNow = "a function type of this file: C calls it during this call only"
 	keptFunction = "`ForeignPointer` for a function: C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`"
 
@@ -235,7 +250,7 @@ end 'ChoiceForm'
 enum OwnForm
 	record = "`<record>`: a `type` of yours"
 	recordOf = "`<record of T>`: a `type` of yours with one field of `T`"
-	foreignPointer = "`<foreign pointer>`: a `foreign pointer` of yours"
+	foreignPointer = "`<foreign pointer>`: a `foreign pointer` of yours, the address that C made; `consumes` it where C ends it"
 
 	// shownAs is the word for the declaration, a record of a type saying which.
 	function shownAs(own OwnDeclaration) returns String

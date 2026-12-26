@@ -908,7 +908,12 @@ The header here declares `int total(char *names);`, the variadic `int total_of_e
 // What a choice means, where `T` stands for a type:
 // - `mutates T`: one that C reads and writes
 // - `mutates Array with T`: many that C writes, of the size that C may write
-// - `String`: a text, lent for the call
+// - `String`: a text up to its zero, lent for the call
+// - `ForeignPointer`: the address as it is, which C may keep, and no more; nothing ends it for you
+//
+// Every choice of a parameter but `ForeignPointer` and a foreign pointer gives C a copy, at an address that is good for the
+// call alone. Where C keeps that address after the call, compares it with one that it was given before, or reads past what
+// the type holds, choose `ForeignPointer` and give it memory of C's.
 //
 // Left out:
 // - is variadic: total_of_every_row
@@ -918,7 +923,7 @@ let totalLibrary = "total.dll"
 
 foreign type Total has library totalLibrary
 	// int total(char *names);
-	// names: String | mutates Array with CInt8 | mutates CInt8
+	// names: String | mutates Array with CInt8 | mutates CInt8 | ForeignPointer
 	foreign function total(names DecidePointer) returns CInt
 end 'Total'
 ```
@@ -926,6 +931,9 @@ end 'Total'
 Each record has a `create()` that gives it with every field zero, as C's `= {0}` does: a number `0`, a `bool` `false`,
 a `ForeignPointer` `ForeignPointer.none`, and an array or a record within it each of its own zeros. Where a field of
 the record is called `create`, the function is `create_`.
+
+The comment above a record names its C type and its size in bytes on the target, as C's `sizeof` gives it, which a
+function such as zlib's `deflateInit_` takes where the header's macro that passes it is left out.
 
 | Option | Effect |
 |---|---|
@@ -943,7 +951,9 @@ The header is taken as `--header=` of `check` takes one, and read as `check` rea
 Headers](#comparing-with-c-headers)). The functions that are declared are those of the header and of what it includes
 that is not the C library's. The constants, the enumerations that no function names and the left-out macros, variables
 and types are those of the header and of the headers in its directory or below it that are not the C library's; a header
-found elsewhere, through `--include=`, gives only the types that the functions use. The library is read by its file: a
+found elsewhere, through `--include=`, gives only the types that the functions use. Of the functions that are left out,
+standard output says one where its header is one that constants are taken from, or where the library exports it; the
+file's first comment says every one. The library is read by its file: a
 DLL, an import library, which names the DLL it stands for, an ELF shared object or a Mach-O dynamic library or `.tbd`; a
 static library is refused, since `has library` cannot name one yet (E3931). The declarations are of one target, which
 the file's first comment names, and they are the same whatever host writes them.
@@ -966,6 +976,19 @@ the report; a function that takes a `va_list` is one, since only C makes one, an
 calls functions alone. Standard output says what was written, each place to decide by its function and parameter, each
 assumption and each reason once with what it is of, and last the notes on the whole file, such as that the aliases of
 C's typedefs have their C types' whole range.
+
+**What a choice gives C.** Every choice of a parameter but `ForeignPointer` and a foreign pointer gives C a copy of the
+value, at an address that is good until the call returns, as an unmarked `String` does. Where C keeps that address
+(zlib's `deflate` holds a `z_stream` to the address that `deflateInit_` was given; `sqlite3_bind_text` keeps its text
+when it is given `SQLITE_STATIC`), compares it with one it had before, or reads past what the type holds (SQLite reads
+the parameters that follow a `sqlite3_filename`), declare `ForeignPointer` and give C memory of its own. Allocate it with
+the library's allocator, or with the C library's `malloc`, naming both libraries in `has library`. Copy the value in with
+`memcpy`, and free it once C is done with it. A text that C gives a function of yours with its length, as expat's
+character data handler does, is a `ForeignPointer` too: a call of `memcpy` copies its bytes into a `mutates Array with
+CUint8` of that length. A `String` reaches C in UTF-8. A function that reads its text in the system's code page, as
+`fopen` and zlib's `gzopen` do on Windows, gets another name for a text that is not ASCII: call its wide counterpart
+with a `WideText` (`gzopen_w`). A pointer constant, such as SQLite's `SQLITE_TRANSIENT`, is left out ("is a pointer"),
+since Maxon cannot write one.
 
 **With `--tests`**, two files of [tests](LANGUAGE_REFERENCE.md#testing) are written beside the declarations, named after them, and all three
 files are written or none: for `total.maxon`, `total.maxtest` and `total_calls.maxtest`. Both compile only once every mark
@@ -1003,6 +1026,10 @@ type are visible to the files of its directory alone, its two files of tests inc
 ([Visibility](LANGUAGE_REFERENCE.md#visibility)). Put it in a directory of its own with the Maxon code that wraps the
 library for the rest of the program, and mark `export` or `public` what another directory names. E3008 and E3014 name
 each such place.
+
+A pointer to a record of the C library's, as `struct tm *`, is a `foreign pointer`, which only C makes. Where the caller
+must make one, replace the `foreign pointer` by a `type` of the record's fields, which `safeffi check` compares with the
+header.
 
 **A file at `--output=` is never rewritten.** The directory that holds it is checked with the header as `safeffi check`
 checks it: its report is printed, or the errors of the program where it does not compile, as with marks that still stand.

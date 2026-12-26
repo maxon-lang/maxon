@@ -641,7 +641,7 @@ it may change. The parameters after it are what C gives. Anything else is **E393
 | Part of the type | What it may be |
 |------------------|----------------|
 | the first parameter | `mutates` the foreign type. In the body of a generic foreign type write a typealias with `mutates Self`, and outside it name the instance, as `mutates Win32 with Screen` |
-| a parameter after it | what a C function may be lent: a number, a `bool`, a record, a text, a `ForeignPointer`, a foreign pointer, or an `Option` that stands for [null](#null). It has no convention: the function gets a copy. An array is a `ForeignPointer`, since C gives an address and no length |
+| a parameter after it | what a C function may be lent: a number, a `bool`, a record, a text, a `ForeignPointer`, a foreign pointer, or an `Option` that stands for [null](#null). It has no convention: the function gets a copy. An array is a `ForeignPointer`, since C gives an address and no length. A text is read up to its zero; one that C gives with its length is a `ForeignPointer` |
 | the result | nothing, a number, a `bool`, a record by value, a `ForeignPointer` or a foreign pointer. A text or an array is refused, since C would hold a pointer whose end nobody knows |
 
 The function type that C declares must not be variadic, which is not refused, since nothing in a declaration tells one: on macOS
