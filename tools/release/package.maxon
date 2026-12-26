@@ -20,9 +20,9 @@ let versionWordPlace = 1 as Count
 // The word that the arguments of a build start with.
 let buildCommand = "build"
 
-// What an archive carries beside the compiler, as HEAD holds it: a build cache or any other file that git ignores is no
-// part of what was built.
-let archivedDirectories = ["runtime", "stdlib", "examples"]
+// What an archive carries beside the compiler and its library. Both are taken as HEAD holds them: a build cache or any other
+// file that git ignores is no part of what was built.
+let examplesDirectory = "examples"
 
 // The files at the repository's root that an archive carries.
 let archivedFiles = ["LICENSE-MIT", "LICENSE-APACHE", "README.md"]
@@ -58,7 +58,7 @@ function packageRequest(args StringArray) returns PackageRequest
 		end 'skip' else if isHelpFlag(arg) 'help'
 			return PackageRequest.help
 		end 'help' else 'unknown'
-			return PackageRequest.refused("release: unknown argument: {arg}")
+			return PackageRequest.refused(unknownWordMessage(arg))
 		end 'unknown'
 	end 'arguments'
 	return PackageRequest.package(target, skipTests: skipTests)
@@ -152,14 +152,17 @@ function runSuites(root String, target ReleaseTarget, host ReleaseHost, mutates 
 	try removeFile(logPath)
 	var request = host.gateRequest(["suites", host.compilerProgram(), "--host-only"], root: root)
 	request.deadline = suiteDeadlineMs
-	var passed = false
+	var ran as ProcessResult
 	if host.isWindows() 'windows'
+		// A PowerShell launcher's streams cannot share a file through the process door: standard output takes the log, and
+		// standard error follows it.
 		request.outputFile = Option.some(logPath.path.clone())
-		passed = try suitesKeptApart(request, log: logPath, processes: processes)
+		ran = try ranResult(processes.run(request), command: request.commandText())
+		if not ran.stderr.isEmpty() then try writeFile(logPath, text: "{try readFile(logPath)}{ran.stderr}")
 	end 'windows' else 'posix'
-		passed = try ranToSuccess(processes.run(underShell(request, log: log)), command: request.commandText())
+		ran = try ranResult(processes.run(underShell(request, log: log)), command: request.commandText())
 	end 'posix'
-	if not passed then throw Refusal.because("release: the suites FAILED on {target.name} — see {log}; nothing packaged")
+	if not ran.succeeded() then throw Refusal.because("release: the suites FAILED on {target.name} — see {log}; nothing packaged")
 	let lines = (try readFile(logPath)).lines()
 	let last = try lines.last() otherwise return
 	terminal.say(last.clone())
@@ -173,29 +176,6 @@ function underShell(request ProcessRequest, log String) returns ProcessRequest
 	wrapped.deadline = request.deadline
 	return wrapped
 end 'underShell'
-
-// A PowerShell launcher's streams cannot share a file through the process door: standard output takes the log, and standard
-// error follows it.
-function suitesKeptApart(request ProcessRequest, log FilePath, mutates processes P) uses P returns bool throws Refusal where P implements ProcessDoor
-	match processes.run(request) 'ran'
-		ran(result) then return try keptErrors(result, log: log)
-		notFound(program) then throw Refusal.because("release: {program} is not on PATH")
-		failed(reason) then throw Refusal.because("release: {request.commandText()} failed: {reason}")
-	end 'ran'
-end 'suitesKeptApart'
-
-function keptErrors(result ProcessResult, log FilePath) returns bool throws Refusal
-	if not result.stderr.isEmpty() then try writeFile(log, text: "{try readFile(log)}{result.stderr}")
-	return result.succeeded()
-end 'keptErrors'
-
-function ranToSuccess(outcome ProcessOutcome, command String) returns bool throws Refusal
-	match outcome 'ran'
-		ran(result) then return result.succeeded()
-		notFound(program) then throw Refusal.because("release: {program} is not on PATH")
-		failed(reason) then throw Refusal.because("release: {command} failed: {reason}")
-	end 'ran'
-end 'ranToSuccess'
 
 // A cross-built compiler cannot be asked its version on this host, so the archive is named by what the gate's arguments tell
 // the build. It is built beside the staging directory, so that only the compiler, and no sidecar, is staged.
@@ -216,29 +196,18 @@ function packageCross(root String, target ReleaseTarget, host ReleaseHost, mutat
 	terminal.complain("release: ⚠ {target.name} was CROSS-BUILT and its suite was not run here")
 end 'packageCross'
 
-// The arguments of a build of the compiler itself, as `gate selfargs` prints them, one to a line. A launcher that fetches the
-// seed or builds the gate first says so on the same stream, ahead of them.
+// The arguments of a build of the compiler itself, as `gate selfargs` prints them, one to a line.
 function selfArguments(root String, output String, target ReleaseTarget, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns StringArray throws Refusal where P implements ProcessDoor, T implements Terminal
 	let request = host.gateRequest(["selfargs", host.compilerProgram(), output.clone(), "{packageTargetFlag}{target.name}"], root: root)
 	let printed = try requiredRun(request, processes: processes, terminal: terminal)
 	var arguments = StringArray.create(0)
-	for line in printed.stdout.split("\n") 'lines'
-		let word = try line.cutSuffix("\r") otherwise line
-		if word == buildCommand then arguments = sayAhead(arguments, terminal: terminal)
-		if not word.isEmpty() then arguments.push(word.clone())
+	for line in printed.stdout.lines() 'lines'
+		if not line.isEmpty() then arguments.push(line.clone())
 	end 'lines'
 	let first = try arguments.get(0) otherwise ""
 	if first != buildCommand then throw Refusal.because("release: {request.commandText()} gave no arguments")
 	return arguments
 end 'selfArguments'
-
-// Says the lines that turned out to come ahead of the arguments, and gives the list that the arguments start in.
-function sayAhead(ahead StringArray, mutates terminal T) uses T returns StringArray where T implements Terminal
-	for line in ahead 'lines'
-		terminal.complain(line.clone())
-	end 'lines'
-	return StringArray.create(0)
-end 'sayAhead'
 
 // The last define of a name is the one that a build takes.
 function definedVersion(arguments StringArray) returns String
@@ -297,7 +266,8 @@ end 'stageArchive'
 // The compiler finds runtime/ and stdlib/ by walking up from its executable, so they are laid beside it.
 function stageSources(root String, stageName String, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
 	var words = ["archive", "--format=tar", "--output={stageName}/{headArchiveName}", "HEAD", "--"]
-	words.append(archivedDirectories.clone())
+	words.append(libraryDirectories.clone())
+	words.push(examplesDirectory.clone())
 	_ = try requiredRun(ProcessRequest.of("git", arguments: words, directory: root), processes: processes, terminal: terminal)
 	let stage = try atRoot(root, name: stageName)
 	_ = try requiredRun(ProcessRequest.of("tar", arguments: ["-xf", headArchiveName.clone()], directory: stage.path), processes: processes, terminal: terminal)

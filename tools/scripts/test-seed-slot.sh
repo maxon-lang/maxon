@@ -45,7 +45,7 @@ stage_repo() {
 }
 
 check_launcher() {
-	local tag="$1" mock="$work/mock" mirror="$work/linux" cpu root output target
+	local tag="$1" mock="$work/mock" mirror="$work/linux" cpu root said output target
 	mkdir -p "$mock"
 	printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Linux ;; -m) echo "$TEST_CPU" ;; *) exit 1 ;; esac' > "$mock/uname"
 	# Git Bash and macOS have no Linux flock. Each invocation has a private checkout.
@@ -59,18 +59,20 @@ check_launcher() {
 
 	for cpu in aarch64 arm64 unknown; do
 		root="$work/linux-$cpu"
+		said="$root.stderr"
 		stage_repo "$root" "$tag"
-		if output="$(PATH="$mock:$PATH" TEST_CPU="$cpu" MAXON_DOWNLOAD_BASE="$(mirror_base "$mirror")" sh "$root/tools/gate.sh" build 2>&1)"; then
+		if output="$(PATH="$mock:$PATH" TEST_CPU="$cpu" MAXON_DOWNLOAD_BASE="$(mirror_base "$mirror")" sh "$root/tools/gate.sh" build 2> "$said")"; then
 			[ "$cpu" != unknown ] || fail "an unsupported Linux host started the gate"
-			assert_contains "$output" "lib-$tag-arm64-linux/maxon cache=off" "$cpu staged builder"
-			assert_contains "$output" "build tools/gate $(cat tools/gate/seed-build-flags) --output=bin/gate" "$cpu built gate with the words of tools/gate/seed-build-flags"
-			assert_eq "${output##*$'\n'}" "dispatched build" "$cpu dispatched build"
+			assert_eq "$output" "dispatched build" "$cpu standard output is the dispatched gate's alone"
+			assert_file_contains "$said" "fetch-seed.sh: " "$cpu the seed's fetch speaks on standard error"
+			assert_file_contains "$said" "lib-$tag-arm64-linux/maxon cache=off" "$cpu staged builder"
+			assert_file_contains "$said" "build tools/gate $(cat tools/gate/seed-build-flags) --output=bin/gate" "$cpu built gate with the words of tools/gate/seed-build-flags"
 			assert_eq "$(seed_read_record "$root/.bootstrap/maxon")" "$tag arm64-linux" "$cpu slot"
 		else
-			[ "$cpu" = unknown ] || fail "Linux $cpu failed to launch: $output"
-			assert_contains "$output" "unsupported host: unknown-linux" "unsupported host"
+			[ "$cpu" = unknown ] || fail "Linux $cpu failed to launch: $(cat "$said")"
+			assert_file_contains "$said" "unsupported host: unknown-linux" "unsupported host"
 			for target in $MaxonTargets; do
-				assert_contains "$output" "$target" "supported seed targets"
+				assert_file_contains "$said" "$target" "supported seed targets"
 			done
 			[ ! -e "$root/.bootstrap" ] || fail "an unsupported host touched the seed slot"
 		fi

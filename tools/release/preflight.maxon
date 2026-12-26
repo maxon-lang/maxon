@@ -16,59 +16,11 @@ let preflightCiName = "ci-green"
 
 let preflightCompilerName = "compiler-version"
 
-let preflightInstallScript = "website/public/install.sh"
-
 let preflightCiWorkflow = "ci.yml"
 
 let preflightCiSource = "tools/ci"
 
 let preflightTokenVariable = "GH_TOKEN"
-
-// A gate command may wait behind every other gate of the machine for its lock: a backstop against a hang alone.
-let preflightGateDeadlineMs = 7200000 as WaitDeadlineMs
-
-// What of the host the rows go by: Windows starts the gate by its PowerShell launcher and names an executable with `.exe`.
-enum PreflightSystem
-	windows
-	posix
-end 'PreflightSystem'
-
-type PreflightHost
-	var system as PreflightSystem
-	// Whether the environment sets GH_TOKEN, which tools/ci then inherits.
-	var tokenSet as bool
-
-	static function make(system PreflightSystem, tokenSet bool) returns Self
-		return Self{system: system, tokenSet: tokenSet}
-	end 'make'
-
-	function gateRequest(arguments StringArray, root String) returns ProcessRequest
-		var request = match self.system 'launcher'
-			windows gives ProcessRequest.of("powershell.exe", arguments: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/gate.ps1"], directory: root)
-			posix gives ProcessRequest.of("./tools/gate.sh", arguments: StringArray.create(0), directory: root)
-		end 'launcher'
-		request.arguments.append(arguments.clone())
-		request.deadline = preflightGateDeadlineMs
-		return request
-	end 'gateRequest'
-
-	// The compiler that the tree's build makes, from the repository's root.
-	function compilerProgram() returns String
-		let suffix = match self.system 'executable'
-			windows gives ".exe"
-			posix gives ""
-		end 'executable'
-		return "./maxon-bin/.maxon/maxon{suffix}"
-	end 'compilerProgram'
-end 'PreflightHost'
-
-function preflightSystem() returns PreflightSystem
-	#if os(Windows)
-		return PreflightSystem.windows
-	#else
-		return PreflightSystem.posix
-	#endif
-end 'preflightSystem'
 
 // What a child said on both streams, as a row's detail shows it.
 function preflightSaid(result ProcessResult) returns String
@@ -101,7 +53,7 @@ function preflightCleanRow(root String, mutates processes P) uses P returns Row 
 	return preflightFailure(preflightCleanName, reason: "uncommitted changes — the tag carries the committed tree, not this one", said: changes)
 end 'preflightCleanRow'
 
-function preflightSiteRow(root String, host PreflightHost, mutates processes P) uses P returns Row where P implements ProcessDoor
+function preflightSiteRow(root String, host ReleaseHost, mutates processes P) uses P returns Row where P implements ProcessDoor
 	let request = host.gateRequest(["site", "--check"], root: root)
 	match processes.run(request) 'ran'
 		ran(result) then return preflightSiteAnswer(result)
@@ -143,7 +95,7 @@ function preflightNotesRow(root String, version ReleaseVersion) returns Row
 end 'preflightNotesRow'
 
 function preflightInstallRow(root String, mutates processes P) uses P returns Row where P implements ProcessDoor
-	let request = ProcessRequest.of("shellcheck", arguments: ["--shell=sh", preflightInstallScript.clone()], directory: root)
+	let request = ProcessRequest.of("shellcheck", arguments: ["--shell=sh", publicFile(shellInstaller)], directory: root)
 	match processes.run(request) 'ran'
 		ran(result) then return preflightShellcheckAnswer(result)
 		notFound then return Row.skip(preflightInstallName, reason: "shellcheck is not on PATH — install-script.yml runs it at the tag")
@@ -152,20 +104,20 @@ function preflightInstallRow(root String, mutates processes P) uses P returns Ro
 end 'preflightInstallRow'
 
 function preflightShellcheckAnswer(result ProcessResult) returns Row
-	if result.succeeded() then return Row.pass(preflightInstallName, reason: "{preflightInstallScript} is clean")
+	if result.succeeded() then return Row.pass(preflightInstallName, reason: "{publicFile(shellInstaller)} is clean")
 	return preflightShellcheckRefused(preflightSaid(result))
 end 'preflightShellcheckAnswer'
 
 function preflightShellcheckRefused(said String) returns Row
-	return preflightFailure(preflightInstallName, reason: "shellcheck refuses {preflightInstallScript}", said: said)
+	return preflightFailure(preflightInstallName, reason: "shellcheck refuses {publicFile(shellInstaller)}", said: said)
 end 'preflightShellcheckRefused'
 
 // Not every commit has a verdict: ci.yml publishes one as each run on main and release/* ends, and its path filter runs none for
 // some commits. No verdict is unknown, so it is no failure.
-function preflightCiRow(root String, host PreflightHost, commit String, mutates processes P) uses P returns Row where P implements ProcessDoor
+function preflightCiRow(root String, host ReleaseHost, tokenSet bool, commit String, mutates processes P) uses P returns Row where P implements ProcessDoor
 	match ghReason(processes) 'gh'
 		some(reason) then return Row.skip(preflightCiName, reason: reason)
-		none then return preflightVerdictRow(root, host: host, commit: commit, processes: processes)
+		none then return preflightVerdictRow(root, host: host, tokenSet: tokenSet, commit: commit, processes: processes)
 	end 'gh'
 end 'preflightCiRow'
 
@@ -175,7 +127,7 @@ union PreflightCiTool
 	unbuilt(said String)
 end 'PreflightCiTool'
 
-function preflightCiTool(root String, host PreflightHost, mutates processes P) uses P returns PreflightCiTool where P implements ProcessDoor
+function preflightCiTool(root String, host ReleaseHost, mutates processes P) uses P returns PreflightCiTool where P implements ProcessDoor
 	match processes.run(host.gateRequest(["program", preflightCiSource.clone()], root: root)) 'ran'
 		ran(result) then return preflightBuiltCi(result)
 		notFound(program) then return PreflightCiTool.unbuilt(preflightNotFoundSaid(program))
@@ -191,9 +143,9 @@ function preflightBuiltCi(result ProcessResult) returns PreflightCiTool
 	return PreflightCiTool.built(program.clone())
 end 'preflightBuiltCi'
 
-function preflightVerdictRow(root String, host PreflightHost, commit String, mutates processes P) uses P returns Row where P implements ProcessDoor
+function preflightVerdictRow(root String, host ReleaseHost, tokenSet bool, commit String, mutates processes P) uses P returns Row where P implements ProcessDoor
 	match preflightCiTool(root, host: host, processes: processes) 'tool'
-		built(program) then return preflightAskedRow(root, host: host, program: program, commit: commit, processes: processes)
+		built(program) then return preflightAskedRow(root, tokenSet: tokenSet, program: program, commit: commit, processes: processes)
 		unbuilt(said) then return preflightSkip(preflightCiName, reason: "{preflightCiSource}, which reads {preflightCiWorkflow}'s verdict, could not be built", said: said)
 	end 'tool'
 end 'preflightVerdictRow'
@@ -213,9 +165,9 @@ function preflightSetToken(mutates request ProcessRequest, result ProcessResult)
 	if result.succeeded() and not token.isEmpty() then request.environment.upsert(preflightTokenVariable, value: token.clone())
 end 'preflightSetToken'
 
-function preflightAskedRow(root String, host PreflightHost, program String, commit String, mutates processes P) uses P returns Row where P implements ProcessDoor
+function preflightAskedRow(root String, tokenSet bool, program String, commit String, mutates processes P) uses P returns Row where P implements ProcessDoor
 	var request = ProcessRequest.of(program, arguments: ["verdict", "status", releaseRepository.clone(), commit.clone()], directory: root)
-	if not host.tokenSet then preflightHandToken(request, processes: processes)
+	if not tokenSet then preflightHandToken(request, processes: processes)
 	match processes.run(request) 'ran'
 		ran(result) then return preflightVerdictAnswer(result)
 		notFound(missing) then return preflightUnreadVerdict(preflightNotFoundSaid(missing))
@@ -254,7 +206,7 @@ function preflightVerdictAnswer(result ProcessResult) returns Row
 end 'preflightVerdictAnswer'
 
 // The version comes from the git ref at build time and is held nowhere else, so only the built compiler can be asked.
-function preflightCompilerRow(root String, host PreflightHost, version ReleaseVersion, mutates processes P) uses P returns Row where P implements ProcessDoor
+function preflightCompilerRow(root String, host ReleaseHost, version ReleaseVersion, mutates processes P) uses P returns Row where P implements ProcessDoor
 	let program = host.compilerProgram()
 	match processes.run(ProcessRequest.of(program, arguments: ["version"], directory: root)) 'ran'
 		ran(result) then return preflightVersionAnswer(result, program: program, version: version)
@@ -278,55 +230,20 @@ function preflightVersionAnswer(result ProcessResult, program String, version Re
 	return row
 end 'preflightVersionAnswer'
 
-union PreflightRequest
-	check(version ReleaseVersion)
-	help
-	refused(message String)
-end 'PreflightRequest'
-
 function preflightUsage() returns StringArray
 	return ["release preflight <X.Y.Z>", "    ask what a release asks at its tag, before the tag is pushed: a PASS, FAIL or SKIPPED row for each question.", "    It publishes, commits and tags nothing; its website and CI rows run the gate, which builds programs into bin/"]
 end 'preflightUsage'
 
-// An empty word names no version.
-function preflightGiven(word String) returns Option with String
-	if word.isEmpty() then return Option.none
-	return Option.some(word.clone())
-end 'preflightGiven'
-
-function preflightRequest(args StringArray) returns PreflightRequest
-	var word = Option.none as Option with String
-	for arg in args 'arguments'
-		if isHelpFlag(arg) 'help'
-			return PreflightRequest.help
-		end 'help' else if arg.startsWith("-") 'unknown'
-			return PreflightRequest.refused(unknownArgumentMessage(arg))
-		end 'unknown' else 'version'
-			word = preflightGiven(arg)
-		end 'version'
-	end 'arguments'
-	match word 'named'
-		some(text) then return preflightVersionRequest(text)
-		none then return PreflightRequest.refused("release: pass the version about to be tagged, e.g. release preflight 0.2.2")
-	end 'named'
-end 'preflightRequest'
-
-function preflightVersionRequest(word String) returns PreflightRequest
-	match consumes ReleaseVersion.parse(word) 'parsed'
-		some(version) then return PreflightRequest.check(version)
-		none then return PreflightRequest.refused(notAVersionMessage(word))
-	end 'parsed'
-end 'preflightVersionRequest'
-
-function runPreflight(args StringArray, root String, host PreflightHost, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
-	match preflightRequest(args) 'request'
+function runPreflight(args StringArray, root String, host ReleaseHost, tokenSet bool, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	let noFlag = Option.none as Option with String
+	match versionLine(args, flag: noFlag, missing: "release: pass the version about to be tagged, e.g. release preflight 0.2.2") 'request'
 		help then return saidUsage(preflightUsage(), terminal: terminal)
 		refused(message) then return refusedArguments(message, terminal: terminal)
-		check(version) then return preflight(root, host: host, version: version, processes: processes, terminal: terminal)
+		about(version, _) then return preflight(root, host: host, tokenSet: tokenSet, version: version, processes: processes, terminal: terminal)
 	end 'request'
 end 'runPreflight'
 
-function preflight(root String, host PreflightHost, version ReleaseVersion, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+function preflight(root String, host ReleaseHost, tokenSet bool, version ReleaseVersion, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
 	let commit = try gitOutput(root, arguments: ["rev-parse", "HEAD"], processes: processes) otherwise (error) 'headless'
 		terminal.complain(error.message())
 		return exitFailed
@@ -343,13 +260,12 @@ function preflight(root String, host PreflightHost, version ReleaseVersion, muta
 	report.add(preflightExtensionRow(root, processes: processes), terminal: terminal)
 	report.add(preflightNotesRow(root, version: version), terminal: terminal)
 	report.add(preflightInstallRow(root, processes: processes), terminal: terminal)
-	report.add(preflightCiRow(root, host: host, commit: commit.trim(), processes: processes), terminal: terminal)
+	report.add(preflightCiRow(root, host: host, tokenSet: tokenSet, commit: commit.trim(), processes: processes), terminal: terminal)
 	report.add(preflightCompilerRow(root, host: host, version: version, processes: processes), terminal: terminal)
 	return report.summary(terminal)
 end 'preflight'
 
 function preflightVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
-	let token = try Process.environmentVariable(preflightTokenVariable) otherwise ""
-	let host = PreflightHost.make(preflightSystem(), tokenSet: not token.isEmpty())
-	return runPreflight(args, root: runRoot, host: host, processes: doors.processes, terminal: doors.terminal)
+	let tokenSet = environmentOption(preflightTokenVariable).isSome()
+	return runPreflight(args, root: runRoot, host: liveHost(), tokenSet: tokenSet, processes: doors.processes, terminal: doors.terminal)
 end 'preflightVerb'

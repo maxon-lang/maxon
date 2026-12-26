@@ -217,9 +217,9 @@ GitHub does not hold is refused rather than made.
 ⭐ **The generated notes link to maxon.dev rather than copying it**: the release's announcement post,
 the release notes page, and the installation page, then the asset list and a line about `SHA256SUMS`. The
 release notes and the install instructions each live in one place, and notes published once cannot follow
-the installation page as it changes. They are written to `dist/NOTES.md` anew at every publication; a
-`dist/NOTES-<X.Y.Z>.md` you wrote by hand for that version wins — the generated one is a floor, not a
-template to fight. `release.yml` starts `website.yml` right after the release, so the links go
+the installation page as it changes. A `dist/NOTES-<X.Y.Z>.md` you wrote by hand for that version is used in their
+place; where there is none, every publication writes them to `dist/NOTES.md` anew, a `--dry-run` included, so an edit to
+that file is lost — they are a floor, not a template to fight. `release.yml` starts `website.yml` right after the release, so the links go
 live within minutes. **A release published from a machine starts none of the workflows that follow a release**: run
 `bin/release dispatch vX.Y.Z`, which starts each of them at the tag.
 

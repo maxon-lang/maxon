@@ -77,11 +77,7 @@ type StandInProcesses implements ProcessDoor
 	end 'compiler'
 
 	function commands() returns String
-		var lines = StringArray.create(0)
-		for request in self.requests 'requests'
-			lines.push(request.commandText())
-		end 'requests'
-		return lines.joined(separator: "\n")
+		return commandLines(self.requests)
 	end 'commands'
 end 'StandInProcesses'
 
@@ -105,10 +101,7 @@ end 'standInRootAbove'
 
 // Writes an executable file, as a build does.
 function standInWrite(directory String, path String, text String)
-	let at = standInPath(directory, name: path)
-	let parent = try at.parent() otherwise panic("{at.path} has no directory")
-	try Directory.createAll(parent) otherwise panic("cannot make {parent.path}")
-	try File.writeText(at, content: text, mode: FilePermission.executable) otherwise panic("cannot write {at.path}")
+	writeTestFile(standInPath(directory, name: path), text: text, mode: FilePermission.executable)
 end 'standInWrite'
 
 function standInPath(root String, name String) returns FilePath
@@ -125,10 +118,15 @@ end 'standInRead'
 
 let stagingTable = "tools/scripts/targets/targets.tsv"
 
+// The repository's own table of targets, written into a root of a test's own.
+function writeRepositoryTable(root String)
+	standInWrite(root, path: stagingTable, text: standInRead(repositoryRoot, name: stagingTable))
+end 'writeRepositoryTable'
+
 // A committed tree that holds what an archive is made of, and a built compiler that is not committed.
 function stagingRepository() returns TestRepository
 	let repository = TestRepository.make()
-	repository.write(stagingTable, text: standInRead(repositoryRoot, name: stagingTable))
+	writeRepositoryTable(repository.path())
 	repository.write("runtime/runtime.maxon", text: "runtime source\n")
 	repository.write("stdlib/core/core.maxon", text: "library source\n")
 	repository.write("examples/basic.maxon", text: "example\n")
@@ -170,7 +168,7 @@ end 'standInCollect'
 
 // Unpacks the archive of the repository's dist/ with the host's own tools and gives where.
 function standInUnpacked(root String, archive String) returns FilePath
-	let into = try Directory.createTemporary("maxon-release-unpacked-*") otherwise panic("no temporary directory")
+	let into = testDirectory("unpacked")
 	var processes = StandInProcesses.make()
 	var terminal = RecordedTerminal.make()
 	try unpackArchive("dist/{archive}", into: into.path, host: liveHost(), root: root, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
@@ -192,22 +190,6 @@ function standInExecutableInTar(root String, archive String, member String) retu
 	panic("{archive} holds no {member}")
 end 'standInExecutableInTar'
 
-// What a verb's run came to.
-type StandInRun
-	var status as ExitCode
-	var output as String
-	var errors as String
-
-	static function make(status ExitCode, terminal RecordedTerminal) returns Self
-		return Self{status: status, output: terminal.output.clone(), errors: terminal.errors.clone()}
-	end 'make'
-
-	// The status and what was complained, as one text.
-	function refusal() returns String
-		return "{status} {errors}"
-	end 'refusal'
-end 'StandInRun'
-
 // A release target that this host does not run, shipped as a tarball.
 function standInCrossTarball() returns String
 	return "x64-linux" if liveHost().target == "arm64-linux" else "arm64-linux"
@@ -220,7 +202,7 @@ function standInSelfArguments(target String, version Option with String) returns
 		some(number) then define = "--define=commandline.compilerVersion={number}\n"
 		none then break
 	end 'version'
-	return "fetch-seed.sh: the seed was fetched\nbuild\n--hash-env\nmaxon-bin\n{define}--target={target}\n--output=dist/{target}.build/maxon\n"
+	return "build\n--hash-env\nmaxon-bin\n{define}--target={target}\n--output=dist/{target}.build/maxon\n"
 end 'standInSelfArguments'
 
 function standInSelfArgumentsCommand(target String) returns String

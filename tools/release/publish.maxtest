@@ -6,10 +6,6 @@ let publishCreateStart = "gh release create v0.7.0 --verify-tag --title Maxon 0.
 
 let publishAssets = "dist/maxon-0.7.0-arm64-linux.tar.gz dist/maxon-0.7.0-arm64-macos.tar.gz dist/maxon-0.7.0-x64-linux.tar.gz dist/maxon-0.7.0-x64-windows.zip dist/SHA256SUMS"
 
-function publishArchive(version String, target String) returns String
-	return packageArchiveName(version, target: target)
-end 'publishArchive'
-
 // Packs for real the archive of this host's target, which holds a file under the compiler's name.
 function publishPackHost(root String, version String, compiler bool)
 	let host = liveHost()
@@ -32,12 +28,12 @@ end 'publishPackHost'
 
 // A root whose dist/ holds every release target's archive of the version, this host's a real one.
 function publishRoot(version String) returns String
-	let root = try Directory.createTemporary("maxon-release-publishing-*") otherwise panic("no temporary directory")
-	standInWrite(root.path, path: stagingTable, text: standInRead(repositoryRoot, name: stagingTable))
+	let root = testDirectory("publishing")
+	writeRepositoryTable(root.path)
 	standInWrite(root.path, path: "RELEASE_NOTES.md", text: publishNotesEntry)
-	for target in ["x64-windows", "x64-linux", "arm64-macos", "arm64-linux"] 'targets'
+	for target in [windowsTarget, linuxTarget, "arm64-macos", "arm64-linux"] 'targets'
 		if target == liveHost().target then continue 'targets'
-		standInWrite(root.path, path: "dist/{publishArchive(version, target: target)}", text: "the archive of {target}")
+		standInWrite(root.path, path: "dist/{packageArchiveName(version, target: target)}", text: "the archive of {target}")
 	end 'targets'
 	publishPackHost(root.path, version: version, compiler: true)
 	return root.path.clone()
@@ -53,10 +49,10 @@ function publishProcesses(version String) returns StandInProcesses
 	return processes
 end 'publishProcesses'
 
-function publishRan(root String, args StringArray, mutates processes StandInProcesses) returns StandInRun
+function publishRan(root String, args StringArray, mutates processes StandInProcesses) returns VerbResult
 	var terminal = RecordedTerminal.make()
 	let status = runPublish(args, root: root, host: liveHost(), processes: processes, terminal: terminal)
-	return StandInRun.make(status, terminal: terminal)
+	return VerbResult.of(status, terminal: terminal)
 end 'publishRan'
 
 // The refusal of a publication of v0.7.0 whose compiler reports the version.
@@ -77,8 +73,8 @@ test 'publish takes a tag and --dry-run, and nothing else'
 end 'publish takes a tag and --dry-run, and nothing else'
 
 test 'a dist with no archive is refused'
-	let root = try Directory.createTemporary("maxon-release-publishing-*") otherwise panic("no temporary directory")
-	standInWrite(root.path, path: stagingTable, text: standInRead(repositoryRoot, name: stagingTable))
+	let root = testDirectory("publishing")
+	writeRepositoryTable(root.path)
 	for extra in ["", "dist/NOTES.md"] 'dists'
 		if not extra.isEmpty() then standInWrite(root.path, path: extra, text: "notes")
 		Expect.equal(publishRefused(root.path, version: "0.7.0"), expected: "1 release: no archives in dist — run release package first\n")
@@ -89,7 +85,7 @@ end 'a dist with no archive is refused'
 test 'a dist with no archive of this host, or no compiler inside it, is refused'
 	let root = publishRoot("0.7.0")
 	let host = liveHost().target.clone()
-	let archive = publishArchive("0.7.0", target: host)
+	let archive = packageArchiveName("0.7.0", target: host)
 	try File.delete(standInPath(root, name: "dist/{archive}")) otherwise panic("cannot delete the host's archive")
 	Expect.equal(publishRefused(root, version: "0.7.0"), expected: "1 release: no {host} archive in dist/ to read the version from\n")
 	publishPackHost(root, version: "0.7.0", compiler: false)
@@ -116,7 +112,7 @@ end 'the version is the one that the compiler inside this host\'s archive report
 test 'an archive of another version and a release target with no archive are refused by name'
 	let root = publishRoot("0.7.0")
 	let gone = "arm64-macos" if liveHost().target != "arm64-macos" else "arm64-linux"
-	let missing = publishArchive("0.7.0", target: gone)
+	let missing = packageArchiveName("0.7.0", target: gone)
 	try File.delete(standInPath(root, name: "dist/{missing}")) otherwise panic("cannot delete")
 	standInWrite(root, path: "dist/maxon-0.6.0-x64-linux.tar.gz", text: "an earlier release")
 	let other = "release: dist/maxon-0.6.0-x64-linux.tar.gz is not an archive of 0.7.0 — remove it before publishing v0.7.0"
@@ -136,7 +132,7 @@ end 'a version with no release notes entry does not ship'
 
 test 'a dry run writes the checksums and notes anew, and asks nothing of gh'
 	let root = publishRoot("0.7.0")
-	let marked = publishArchive("0.7.0", target: "arm64-linux")
+	let marked = packageArchiveName("0.7.0", target: "arm64-linux")
 	standInWrite(root, path: "dist/{marked}.untested", text: "")
 	// The notes of an earlier release.
 	standInWrite(root, path: "dist/NOTES.md", text: "- [What's new in Maxon 0.6.0](https://maxon.dev/blog/maxon-0-6-0/)\n")

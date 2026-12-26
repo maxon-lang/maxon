@@ -2,11 +2,9 @@
 
 // A root whose dist/payload/ holds a compiler of the mode and a nested file.
 function archiveRoot(compiler FilePermission) returns FilePath
-	let root = try Directory.createTemporary("maxon-release-archive-*") otherwise panic("no temporary directory")
-	let sub = root.join("dist/payload/sub")
-	try Directory.createAll(sub) otherwise panic("cannot make the payload")
-	try File.writeText(root.join("dist/payload/maxon"), content: "binary\n", mode: compiler) otherwise panic("cannot write the compiler")
-	try File.writeText(sub.join("data.txt"), content: "nested data\n") otherwise panic("cannot write the data")
+	let root = testDirectory("archive")
+	writeTestFile(root.join("dist/payload/maxon"), text: "binary\n", mode: compiler)
+	writeTestFile(root.join("dist/payload/sub/data.txt"), text: "nested data\n")
 	return root
 end 'archiveRoot'
 
@@ -30,7 +28,7 @@ end 'archiveUnpackRefusal'
 // Packs a zip on a Linux host by exactly the scripted programs.
 function archiveZipPacked(root FilePath, mutates processes ScriptedProcesses)
 	var terminal = RecordedTerminal.make()
-	try makeArchive("dist", stem: "payload", suffix: "zip", host: packageLinuxHost(), root: root.path, processes: processes, terminal: terminal) otherwise panic("refused: {terminal.errors}")
+	try makeArchive("dist", stem: "payload", suffix: "zip", host: hostOf(linuxTarget), root: root.path, processes: processes, terminal: terminal) otherwise panic("refused: {terminal.errors}")
 	try processes.script.expectAllGiven() otherwise panic("not every program was run: {processes.commands()}")
 end 'archiveZipPacked'
 
@@ -50,17 +48,14 @@ function archiveChecksumRefusal(root FilePath) returns String
 end 'archiveChecksumRefusal'
 
 function archiveWindowsHost(consumes systemRoot Option with String, searchPath StringArray) returns ReleaseHost
-	return ReleaseHost.make("x64-windows", systemRoot: systemRoot, searchPath: searchPath)
+	return ReleaseHost.make(windowsTarget, systemRoot: systemRoot, searchPath: searchPath)
 end 'archiveWindowsHost'
 
 // A directory that holds a file of each name.
 function archiveDirectoryOf(names StringArray) returns FilePath
-	let root = try Directory.createTemporary("maxon-release-tools-*") otherwise panic("no temporary directory")
+	let root = testDirectory("tools")
 	for name in names 'names'
-		let path = root.join(name.clone())
-		let parent = try path.parent() otherwise panic("no parent")
-		try Directory.createAll(parent) otherwise panic("cannot make {parent.path}")
-		try File.writeText(path, content: "") otherwise panic("cannot write {path.path}")
+		writeTestFile(root.join(name.clone()), text: "")
 	end 'names'
 	return root
 end 'archiveDirectoryOf'
@@ -152,7 +147,7 @@ test 'a host that is not Windows packs a zip with a bsdtar where it has one, and
 	archiveZipPacked(root, processes: zipper)
 	var none = StandInProcesses.make()
 	none.missing = ["bsdtar", "zip"]
-	Expect.equal(archiveRefusal(root, suffix: "zip", host: packageLinuxHost(), processes: none), expected: "release: nothing here writes dist/payload.zip — install bsdtar (libarchive-tools) or zip")
+	Expect.equal(archiveRefusal(root, suffix: "zip", host: hostOf(linuxTarget), processes: none), expected: "release: nothing here writes dist/payload.zip — install bsdtar (libarchive-tools) or zip")
 	_ = Directory.removeTree(root)
 end 'a host that is not Windows packs a zip with a bsdtar where it has one, and with zip where it has none'
 
@@ -161,7 +156,7 @@ test 'an archive that nothing unpacks is refused'
 	var processes = StandInProcesses.make()
 	Expect.equal(archiveUnpackRefusal(root, archive: "dist/payload.rar", host: liveHost(), processes: processes), expected: "release: no unpacker reads dist/payload.rar")
 	processes.missing = ["bsdtar", "unzip"]
-	Expect.equal(archiveUnpackRefusal(root, archive: "dist/payload.zip", host: packageLinuxHost(), processes: processes), expected: "release: nothing here reads dist/payload.zip — install bsdtar (libarchive-tools) or unzip")
+	Expect.equal(archiveUnpackRefusal(root, archive: "dist/payload.zip", host: hostOf(linuxTarget), processes: processes), expected: "release: nothing here reads dist/payload.zip — install bsdtar (libarchive-tools) or unzip")
 	_ = Directory.removeTree(root)
 end 'an archive that nothing unpacks is refused'
 
@@ -194,10 +189,10 @@ end 'a Windows host takes for a tarball the first tar of PATH that takes a mode,
 test 'a host that is not Windows takes the tar of PATH, and states modes only where it takes them'
 	var gnu = ScriptedProcesses.make()
 	gnu.on("tar -cf probe.tar --mode=0755 f")
-	Expect.equal(archiveTarPicked(packageLinuxHost(), processes: gnu), expected: "tar gzip true")
+	Expect.equal(archiveTarPicked(hostOf(linuxTarget), processes: gnu), expected: "tar gzip true")
 	var bsd = ScriptedProcesses.make()
 	bsd.on("tar -cf probe.tar --mode=0755 f", status: 1)
-	Expect.equal(archiveTarPicked(packageLinuxHost(), processes: bsd), expected: "tar gzip false")
+	Expect.equal(archiveTarPicked(hostOf(linuxTarget), processes: bsd), expected: "tar gzip false")
 end 'a host that is not Windows takes the tar of PATH, and states modes only where it takes them'
 
 test 'the checksums list each file by the SHA-256 of its bytes, in the order of the names'

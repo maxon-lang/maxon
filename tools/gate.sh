@@ -4,7 +4,8 @@
 # carries, into bin/gate when the content of what that build reads (the files of tools/gate/, that runtime/ and stdlib/, and the seed) is not
 # what bin/gate.fingerprint says it was, unless bin/gate runs above it
 # (MAXON_RUNNING_GATE, the list of gates that every gate gives what it starts). Then it runs it in the repository's root with the arguments, a path in
-# them taken from where it was started (MAXON_LAUNCH_DIR). The steps belong to tools/gate/.
+# them taken from where it was started (MAXON_LAUNCH_DIR). Standard output is the gate's alone, which a caller may read: what the launcher's own
+# fetch and build say goes to standard error. The steps belong to tools/gate/.
 set -e
 MAXON_LAUNCH_DIR=$(pwd)
 export MAXON_LAUNCH_DIR
@@ -14,11 +15,11 @@ cd "$(dirname "$0")/.."
 seed_target=$(maxon_host_target)
 if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
 	# PowerShell holds the shared gate's build lock. The shell passes the user's arguments directly to the gate.
-	powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/gate.ps1 --prepare-gate-only
+	powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/gate.ps1 --prepare-gate-only >&2
 	exec "bin/gate$MAXON_EXE_EXT" "$@"
 fi
 
-bash tools/scripts/fetch-seed.sh --if-stale || { echo "tools/gate.sh: tools/scripts/fetch-seed.sh failed (exit $?)" >&2; exit 1; }
+bash tools/scripts/fetch-seed.sh --if-stale >&2 || { echo "tools/gate.sh: tools/scripts/fetch-seed.sh failed (exit $?)" >&2; exit 1; }
 # Even for suites, the gate must compile against the seed's library. The supplied compiler runs the suites.
 library=.bootstrap/lib-$(tr -d '[:space:]' < tools/scripts/seed-tag)-$seed_target
 builder=$library/maxon
@@ -82,7 +83,7 @@ prepare_gate() {
 			build_status=0
 			seed_flags=$(cat tools/gate/seed-build-flags)
 			# Unquoted: the file holds one flag to a word.
-			MAXON_RUN_CACHE_ROOT=off "$builder" build tools/gate $seed_flags --output="$gate" || build_status=$?
+			MAXON_RUN_CACHE_ROOT=off "$builder" build tools/gate $seed_flags --output="$gate" >&2 || build_status=$?
 			if [ "$build_status" -ne 0 ]; then
 				seed_tag=$(bash tools/scripts/fetch-seed.sh --print-record --output="$builder" 2>/dev/null) || seed_tag=none
 				[ -n "$seed_tag" ] || seed_tag=none

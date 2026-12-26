@@ -21,12 +21,20 @@ type ReleaseTarget
 	// The name of the directory that the target's archive holds, the archive's own name without its suffix. `version` is what
 	// the packaged compiler says it is, which a local build gives as no release's number.
 	function archiveStem(version String) returns String
-		return "maxon-{version}-{self.name}"
+		return "{compilerName}-{version}-{self.name}"
 	end 'archiveStem'
 
 	function archiveName(version String) returns String
 		return "{self.archiveStem(version)}.{self.archiveSuffix}"
 	end 'archiveName'
+
+	// The version that the name of an archive of this target carries, none where the name is no such archive's.
+	function versionOfArchive(fileName String) returns Option with String
+		let named = try fileName.cutPrefix("{compilerName}-") otherwise return Option.none
+		let version = try named.cutSuffix("-{self.name}.{self.archiveSuffix}") otherwise return Option.none
+		if version.isEmpty() then return Option.none
+		return Option.some(version.clone())
+	end 'versionOfArchive'
 end 'ReleaseTarget'
 
 typealias ReleaseTargets = Array with ReleaseTarget
@@ -45,12 +53,16 @@ union TargetsError implements Error
 	end 'message'
 end 'TargetsError'
 
+function readTargetTable(root String) returns TargetTable throws TargetsError
+	return try TargetTable.read(root) otherwise (error) 'unread'
+		throw TargetsError.table(error)
+	end 'unread'
+end 'readTargetTable'
+
 // releaseTargets are the targets a release is packaged for, those a CI host runs, in the table's order. `root` is the
 // repository's root.
 function releaseTargets(root String) returns ReleaseTargets throws TargetsError
-	let table = try TargetTable.read(root) otherwise (error) 'unread'
-		throw TargetsError.table(error)
-	end 'unread'
+	let table = try readTargetTable(root)
 	let selectors = [nativeSelector]
 	let rows = try table.cells("{targetColumn},{executableColumn},{archiveColumn},{channelsColumn}", selectors: selectors) otherwise (error) 'unlisted'
 		match error 'why'

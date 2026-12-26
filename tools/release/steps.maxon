@@ -1,5 +1,5 @@
-// The steps that a verb takes on the file system and through programs that must succeed. One that cannot be taken throws a
-// `Refusal`, which holds what the verb says before it gives up.
+// A verb that cannot go on throws a `Refusal`, which holds what it says before it gives up. Here too are the steps that verbs
+// take on the file system and through programs that must succeed.
 
 union Refusal implements Error
 	because(why String)
@@ -17,12 +17,17 @@ function requiredRun(request ProcessRequest, mutates processes P, mutates termin
 end 'requiredRun'
 
 function completedRun(outcome ProcessOutcome, command String, mutates terminal T) uses T returns ProcessResult throws Refusal where T implements Terminal
+	return try succeededRun(try ranResult(outcome, command: command), command: command, terminal: terminal)
+end 'completedRun'
+
+// The result of a program that ran to an end, whatever its status.
+function ranResult(outcome ProcessOutcome, command String) returns ProcessResult throws Refusal
 	match outcome 'ran'
-		ran(result) then return try succeededRun(result, command: command, terminal: terminal)
+		ran(result) then return result.clone()
 		notFound(program) then throw Refusal.because("release: {program} is not on PATH")
 		failed(reason) then throw Refusal.because("release: {command} failed: {reason}")
 	end 'ran'
-end 'completedRun'
+end 'ranResult'
 
 function succeededRun(result ProcessResult, command String, mutates terminal T) uses T returns ProcessResult throws Refusal where T implements Terminal
 	sayErrors(result, terminal: terminal)
@@ -76,22 +81,48 @@ function removeFile(path FilePath) throws Refusal
 	try File.delete(path) otherwise throw Refusal.because("release: cannot remove {path.path}")
 end 'removeFile'
 
+// `shown` is the file as the message names it.
+function cannotReadMessage(shown String) returns String
+	return "release: cannot read {shown}"
+end 'cannotReadMessage'
+
+function cannotWriteMessage(shown String) returns String
+	return "release: cannot write {shown}"
+end 'cannotWriteMessage'
+
+// writeFile writes the file whole: beside its place under another name and renamed into it, so that a reader finds the old
+// file or the new one, and a failure leaves no part of the new one.
 function writeFile(path FilePath, text String) throws Refusal
-	try File.writeText(path, content: text) otherwise throw Refusal.because("release: cannot write {path.path}")
+	#if bootstrap(true)
+		try File.replace(path, content: text.toByteArray(), guarantee: FileGuarantee.atomic) otherwise throw Refusal.because(cannotWriteMessage(path.path))
+	#else
+		try File.replace(path, content: text.toByteArray(), guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter) otherwise throw Refusal.because(cannotWriteMessage(path.path))
+	#endif
 end 'writeFile'
 
+// Where the file of that name goes in the directory, which is made, with its parents, where it is not there.
+function pathInMadeDirectory(directory String, name String) returns FilePath throws Refusal
+	let made = try FilePath.from(directory) otherwise throw Refusal.because("release: '{directory}' is no path")
+	try makeDirectory(made)
+	return try FilePath.from(FilePath.joinedSpelling(directory, name: name)) otherwise throw Refusal.because("release: '{name}' is no path")
+end 'pathInMadeDirectory'
+
 function readFile(path FilePath) returns String throws Refusal
-	return try File.readText(path) otherwise throw Refusal.because("release: cannot read {path.path}")
+	return try File.readText(path) otherwise throw Refusal.because(cannotReadMessage(path.path))
 end 'readFile'
 
+function readBytes(path FilePath) returns ByteArray throws Refusal
+	return try File.readBinary(path) otherwise throw Refusal.because(cannotReadMessage(path.path))
+end 'readBytes'
+
 function copyFile(from FilePath, to FilePath, mode FilePermission) throws Refusal
-	let bytes = try File.readBinary(from) otherwise throw Refusal.because("release: cannot read {from.path}")
-	try File.writeBinary(to, content: bytes, mode: mode) otherwise throw Refusal.because("release: cannot write {to.path}")
+	let bytes = try readBytes(from)
+	try File.writeBinary(to, content: bytes, mode: mode) otherwise throw Refusal.because(cannotWriteMessage(to.path))
 end 'copyFile'
 
 // The permission that a copy of the file takes, so that an executable stays one.
 function permissionOf(path FilePath) returns FilePermission throws Refusal
-	let mode = try File.mode(path) otherwise throw Refusal.because("release: cannot read {path.path}")
+	let mode = try File.mode(path) otherwise throw Refusal.because(cannotReadMessage(path.path))
 	return FilePermission.executable if mode.isExecutableByOwner() else FilePermission.normal
 end 'permissionOf'
 

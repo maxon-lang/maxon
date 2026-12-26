@@ -101,6 +101,8 @@ which it keeps in `bin\gate.exe.fingerprint` (`bin/gate.fingerprint`; a file wri
 the arguments. A launcher with a current fingerprint proceeds without waiting. Otherwise it takes the executable's build lock
 under `.bootstrap/`, checks the fingerprint again and holds the lock through the build and publication of the new fingerprint.
 It releases the lock before starting the gate. The operating system releases it if the owner exits unexpectedly.
+Standard output is the gate's alone, which a script may read (`gate selfargs`, `gate program`): what a launcher says itself,
+the seed's fetch and the build of `tools/gate/` included, goes to standard error.
 Started under a running gate (`MAXON_RUNNING_GATE`, in which every gate names its own executable, after those of
 the gates above it, to the programs it starts), a script runs that gate as it is and builds none, since the build would write over
 the executable that runs; a path given to `--tree=`,

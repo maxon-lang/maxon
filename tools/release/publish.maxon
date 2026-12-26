@@ -1,10 +1,6 @@
 // `release publish`: the GitHub release of everything in dist/. The version is read from the compiler inside this host's own
 // archive, and the tag, the names of the archives and the release notes entry must all agree with it.
 
-let publishDryRunFlag = "--dry-run"
-
-let publishTagStart = "v"
-
 // The notes of a release that nobody wrote, written anew by every publication.
 let defaultNotesName = "NOTES.md"
 
@@ -24,21 +20,21 @@ union PublishRequest
 end 'PublishRequest'
 
 function publishUsage() returns StringArray
-	return ["release publish <vX.Y.Z> [{publishDryRunFlag}]", "    create the GitHub release from the archives in {distDirectory}/; with {publishDryRunFlag}, check and write everything and upload nothing"]
+	return ["release publish <vX.Y.Z> [{dryRunFlag}]", "    create the GitHub release from the archives in {distDirectory}/; with {dryRunFlag}, check and write everything and upload nothing"]
 end 'publishUsage'
 
 function publishRequest(args StringArray) returns PublishRequest
 	var tag = Option.none as Option with String
 	var dryRun = false
 	for arg in args 'arguments'
-		if arg == publishDryRunFlag 'dry'
+		if arg == dryRunFlag 'dry'
 			dryRun = true
 		end 'dry' else if isHelpFlag(arg) 'help'
 			return PublishRequest.help
-		end 'help' else if arg.startsWith(publishTagStart) 'tag'
+		end 'help' else if arg.startsWith(tagMark) 'tag'
 			tag = Option.some(arg.clone())
 		end 'tag' else 'unknown'
-			return PublishRequest.refused("release: unknown argument: {arg}")
+			return PublishRequest.refused(unknownWordMessage(arg))
 		end 'unknown'
 	end 'arguments'
 	match tag 'given'
@@ -70,7 +66,7 @@ function publishRelease(root String, tag String, dryRun bool, host ReleaseHost, 
 	if Directory.exists(dist) then names = try archivesIn(dist, targets: targets)
 	if names.count() == 0 then throw Refusal.because("release: no archives in {distDirectory} — run release package first")
 	let version = try versionOfHostArchive(root, tag: tag, names: names, targets: targets, host: host, processes: processes, terminal: terminal)
-	if tag != "{publishTagStart}{version}" then throw Refusal.because("release: the tag says {tag} and the compiler says {version}.\n  Build from a release/X.Y.Z branch or a vX.Y.Z tag and rebuild, or tag the version that was built.")
+	if tag != "{tagMark}{version}" then throw Refusal.because("release: the tag says {tag} and the compiler says {version}.\n  Build from a release/X.Y.Z branch or a vX.Y.Z tag and rebuild, or tag the version that was built.")
 	try requireWholeRelease(names, version: version, tag: tag, targets: targets)
 	let checksums = try writeChecksums(dist, names: names)
 	terminal.say("release: checksums")
@@ -83,7 +79,7 @@ function publishRelease(root String, tag String, dryRun bool, host ReleaseHost, 
 	end 'unwritten'
 	let notes = try releaseNotesBody(root, version: version, names: names, terminal: terminal)
 	if dryRun 'dry'
-		terminal.say("release: --dry-run; would create {tag} with the assets above")
+		terminal.say("release: {dryRunFlag}; would create {tag} with the assets above")
 		return
 	end 'dry'
 	try createRelease(root, tag: tag, version: version, notes: notes, names: names, processes: processes, terminal: terminal)
@@ -93,11 +89,11 @@ end 'publishRelease'
 // The archive of this host's own target that the version is read from: the one named for the tag's version where it is there,
 // so that an archive of an earlier release beside it is refused by name and not read.
 function hostArchiveName(tag String, names StringArray, target ReleaseTarget) returns String throws Refusal
-	let number = try tag.cutPrefix(publishTagStart) otherwise panic("hostArchiveName: a tag starts with its mark")
+	let number = try tag.cutPrefix(tagMark) otherwise panic("hostArchiveName: a tag starts with its mark")
 	let expected = target.archiveName(number)
 	if names.contains(expected) then return expected
 	for name in names 'names'
-		if name.startsWith("{compilerName}-") and name.endsWith("-{target.name}.{target.archiveSuffix}") then return name.clone()
+		if target.versionOfArchive(name).isSome() then return name.clone()
 	end 'names'
 	throw Refusal.because("release: no {target.name} archive in {distDirectory}/ to read the version from")
 end 'hostArchiveName'
@@ -171,7 +167,7 @@ function defaultNotes(root String, version String, names StringArray) returns St
 		lines.push("- `{name}`")
 	end 'assets'
 	lines.append(["", "`{checksumsAsset}` is published beside the archives. The archives are not signed, so the checksum is what", "tells you a file is the one that was built."])
-	return "{lines.joined(separator: "\n")}\n"
+	return endedLines(lines)
 end 'defaultNotes'
 
 // --verify-tag refuses a tag that the repository on GitHub does not hold, which gh would otherwise make at the default

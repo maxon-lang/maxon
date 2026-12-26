@@ -1,0 +1,67 @@
+// The command lines that more than one verb takes, and what they are refused with.
+
+let dryRunFlag = "--dry-run"
+
+function unknownArgumentMessage(argument String) returns String
+	return "release: unknown argument '{argument}' (see --help)"
+end 'unknownArgumentMessage'
+
+// The wording of the verbs whose refusals point at no help.
+function unknownWordMessage(argument String) returns String
+	return "release: unknown argument: {argument}"
+end 'unknownWordMessage'
+
+// The command line of a verb that takes at most one word and no flag of its own.
+
+union OneWord
+	help
+	refused(message String)
+	nothing
+	word(text String)
+end 'OneWord'
+
+function oneWord(args StringArray) returns OneWord
+	if args.count() > 1 then return OneWord.refused(unknownArgumentMessage(args.get(1)))
+	let first = try args.first() otherwise return OneWord.nothing
+	if isHelpFlag(first) then return OneWord.help
+	if first.startsWith("-") then return OneWord.refused(unknownArgumentMessage(first))
+	return OneWord.word(first.clone())
+end 'oneWord'
+
+// The command line of a verb about one version, which may take one flag of its own.
+union VersionLine
+	help
+	refused(message String)
+	about(version ReleaseVersion, flagged bool)
+end 'VersionLine'
+
+// versionLine reads such a line: the last word given names the version, and an empty word names none. `missing` is what a line
+// that names none is refused with.
+function versionLine(args StringArray, flag Option with String, missing String) returns VersionLine
+	var word = Option.none as Option with String
+	var flagged = false
+	for arg in args 'arguments'
+		if flag.holds(arg) 'flag'
+			flagged = true
+		end 'flag' else if isHelpFlag(arg) 'help'
+			return VersionLine.help
+		end 'help' else if arg.startsWith("-") 'unknown'
+			return VersionLine.refused(unknownArgumentMessage(arg))
+		end 'unknown' else if arg.isEmpty() 'empty'
+			word = Option.none
+		end 'empty' else 'version'
+			word = Option.some(arg.clone())
+		end 'version'
+	end 'arguments'
+	match word 'named'
+		some(text) then return versionLineAbout(text, flagged: flagged)
+		none then return VersionLine.refused(missing.clone())
+	end 'named'
+end 'versionLine'
+
+function versionLineAbout(word String, flagged bool) returns VersionLine
+	match consumes ReleaseVersion.parse(word) 'parsed'
+		some(version) then return VersionLine.about(version, flagged: flagged)
+		none then return VersionLine.refused(notAVersionMessage(word))
+	end 'parsed'
+end 'versionLineAbout'

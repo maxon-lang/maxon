@@ -106,13 +106,8 @@ type ScriptedProcesses implements ProcessDoor
 		return (try self.script.answers.get(at) otherwise panic("ScriptedProcesses.run: the answer it took")).clone()
 	end 'run'
 
-	// The commands run, a line each.
 	function commands() returns String
-		var lines = StringArray.create(0)
-		for request in self.requests 'requests'
-			lines.push(request.commandText())
-		end 'requests'
-		return lines.joined(separator: "\n")
+		return commandLines(self.requests)
 	end 'commands'
 end 'ScriptedProcesses'
 
@@ -208,13 +203,43 @@ end 'GitProcesses'
 // The options that keep a test's git from the machine's own identity, signing and hooks.
 let testGitOptions = ["-c", "user.name=release test", "-c", "user.email=release@test.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "core.autocrlf=false", "-c", "core.hooksPath=no-hooks"]
 
+// A directory of a test's own in the system's temporary area, for its maker to remove.
+function testDirectory(use String) returns FilePath
+	return try Directory.createTemporary("maxon-release-{use}-*") otherwise panic("no temporary directory")
+end 'testDirectory'
+
+// Writes the file, with the directories that it lies in.
+function writeTestFile(at FilePath, text String, mode FilePermission = FilePermission.normal)
+	let directory = try at.parent() otherwise panic("{at.path} has no directory")
+	try Directory.createAll(directory) otherwise panic("cannot make {directory.path}")
+	try File.writeText(at, content: text, mode: mode) otherwise panic("cannot write {at.path}")
+end 'writeTestFile'
+
+let linuxTarget = "x64-linux"
+
+let windowsTarget = "x64-windows"
+
+// A host of the target that names no Windows directory and has no PATH.
+function hostOf(target String) returns ReleaseHost
+	let none = Option.none as Option with String
+	return ReleaseHost.make(target, systemRoot: none, searchPath: StringArray.create(0))
+end 'hostOf'
+
+// The commands of the requests, a line each.
+function commandLines(requests ProcessRequests) returns String
+	var lines = StringArray.create(0)
+	for request in requests 'requests'
+		lines.push(request.commandText())
+	end 'requests'
+	return lines.joined(separator: "\n")
+end 'commandLines'
+
 // A git repository of a test's own, in a temporary directory that `remove` removes.
 type TestRepository
 	var root as FilePath
 
 	static function make() returns Self
-		let root = try Directory.createTemporary("maxon-release-*") otherwise panic("TestRepository: no temporary directory")
-		var repository = Self{root: root}
+		var repository = Self{root: testDirectory("repository")}
 		_ = repository.git(["init", "--quiet"])
 		return repository
 	end 'make'
@@ -224,10 +249,7 @@ type TestRepository
 	end 'path'
 
 	function write(name String, text String)
-		let at = self.root.join(name)
-		let directory = try at.parent() otherwise panic("{at.path} has no directory")
-		try Directory.createAll(directory) otherwise panic("cannot make {directory.path}")
-		try File.writeText(at, content: text) otherwise panic("cannot write {at.path}")
+		writeTestFile(self.root.join(name), text: text)
 	end 'write'
 
 	// What `git <arguments>` writes to standard output.
@@ -272,6 +294,11 @@ type VerbResult
 	static function of(exit ExitCode, terminal RecordedTerminal) returns Self
 		return Self{status: exit, output: terminal.output.clone(), errors: terminal.errors.clone()}
 	end 'of'
+
+	// The status and what was complained, as one text.
+	function refusal() returns String
+		return "{status} {errors}"
+	end 'refusal'
 
 	// The errors first: a run that went wrong says why there.
 	function expect(exit ExitCode, stdout String, stderr String) throws TestFailure

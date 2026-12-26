@@ -1,26 +1,16 @@
 // `release package`: each refusal, and archives packed for real by the host's own tools, the gate and the compiler stood in.
 
-function packageRan(repository TestRepository, args StringArray, host ReleaseHost, mutates processes StandInProcesses) returns StandInRun
+function packageRan(repository TestRepository, args StringArray, host ReleaseHost, mutates processes StandInProcesses) returns VerbResult
 	var terminal = RecordedTerminal.make()
 	let status = runPackage(args, root: repository.path(), host: host, processes: processes, terminal: terminal)
-	return StandInRun.make(status, terminal: terminal)
+	return VerbResult.of(status, terminal: terminal)
 end 'packageRan'
 
 // The refusal of a run on a Linux host that asks no program of the test's.
 function packageRefused(repository TestRepository, args StringArray) returns String
 	var processes = StandInProcesses.make()
-	return packageRan(repository, args: args, host: packageLinuxHost(), processes: processes).refusal()
+	return packageRan(repository, args: args, host: hostOf(linuxTarget), processes: processes).refusal()
 end 'packageRefused'
-
-function packageLinuxHost() returns ReleaseHost
-	let none = Option.none as Option with String
-	return ReleaseHost.make("x64-linux", systemRoot: none, searchPath: StringArray.create(0))
-end 'packageLinuxHost'
-
-function packageHostNamed(target String) returns ReleaseHost
-	let none = Option.none as Option with String
-	return ReleaseHost.make(target, systemRoot: none, searchPath: StringArray.create(0))
-end 'packageHostNamed'
 
 function packageArchiveName(version String, target String) returns String
 	return "maxon-{version}-{target}.{"zip" if target.endsWith("-windows") else "tar.gz"}"
@@ -57,11 +47,17 @@ function packageCrossProcesses(target String) returns StandInProcesses
 	return processes
 end 'packageCrossProcesses'
 
+// The run is refused with the message before it makes dist/.
+function expectNothingPackaged(repository TestRepository, args StringArray, host ReleaseHost, mutates processes StandInProcesses, refusal String) throws TestFailure
+	try Expect.equal(packageRan(repository, args: args, host: host, processes: processes).refusal(), expected: refusal)
+	try Expect.isFalse(standInExists(repository.path(), name: "dist"))
+end 'expectNothingPackaged'
+
 test 'an argument that package does not take is refused'
 	let repository = stagingRepository()
 	Expect.equal(packageRefused(repository, args: ["--publish"]), expected: "2 release: unknown argument: --publish\n")
 	var processes = StandInProcesses.make()
-	let help = packageRan(repository, args: ["--help"], host: packageLinuxHost(), processes: processes)
+	let help = packageRan(repository, args: ["--help"], host: hostOf(linuxTarget), processes: processes)
 	Expect.equal(help.status, expected: 0)
 	Expect.contains(help.output, needle: "release package [--target=<arch>-<os>] [--skip-tests]")
 	Expect.equal(processes.commands(), expected: "")
@@ -84,19 +80,15 @@ test 'a compiler that cannot say its version packages nothing'
 	let repository = stagingRepository()
 	var processes = StandInProcesses.make()
 	processes.versionSaid = "maxon\n"
-	let ran = packageRan(repository, args: ["--skip-tests"], host: packageLinuxHost(), processes: processes)
-	Expect.equal(ran.refusal(), expected: "1 release: ./maxon-bin/.maxon/maxon version answered no version\n")
-	Expect.isFalse(standInExists(repository.path(), name: "dist"))
+	try expectNothingPackaged(repository, args: ["--skip-tests"], host: hostOf(linuxTarget), processes: processes, refusal: "1 release: ./maxon-bin/.maxon/maxon version answered no version\n")
 	repository.remove()
 end 'a compiler that cannot say its version packages nothing'
 
 test 'a host or a target that the table does not list is refused'
 	let repository = stagingRepository()
 	var processes = StandInProcesses.make()
-	let host = packageRan(repository, args: ["--skip-tests"], host: packageHostNamed("x64-macos"), processes: processes)
-	Expect.equal(host.refusal(), expected: "1 release: unsupported host: x64-macos is not a Maxon target (one of: x64-windows x64-linux arm64-macos arm64-linux)\n")
-	Expect.equal(packageRefused(repository, args: ["--skip-tests", "--target=wasm32-wasi"]), expected: "1 release: wasm32-wasi is not a Maxon target (one of: x64-windows x64-linux arm64-macos arm64-linux)\n")
-	Expect.isFalse(standInExists(repository.path(), name: "dist"))
+	try expectNothingPackaged(repository, args: ["--skip-tests"], host: hostOf("x64-macos"), processes: processes, refusal: "1 release: unsupported host: x64-macos is not a Maxon target (one of: x64-windows x64-linux arm64-macos arm64-linux)\n")
+	try expectNothingPackaged(repository, args: ["--skip-tests", "--target=wasm32-wasi"], host: hostOf(linuxTarget), processes: processes, refusal: "1 release: wasm32-wasi is not a Maxon target (one of: x64-windows x64-linux arm64-macos arm64-linux)\n")
 	repository.remove()
 end 'a host or a target that the table does not list is refused'
 
@@ -105,7 +97,7 @@ test 'suites that fail leave a log of both streams and package nothing'
 	let command = "sh -c log=$1; shift; exec \"$@\" > \"$log\" 2>&1 sh dist/spec-test-x64-linux.log ./tools/gate.sh suites ./maxon-bin/.maxon/maxon --host-only"
 	var processes = StandInProcesses.make()
 	processes.scripted.on(command, status: 1)
-	let ran = packageRan(repository, args: StringArray.create(0), host: packageLinuxHost(), processes: processes)
+	let ran = packageRan(repository, args: StringArray.create(0), host: hostOf(linuxTarget), processes: processes)
 	Expect.equal(ran.refusal(), expected: "1 release: the suites FAILED on x64-linux — see dist/spec-test-x64-linux.log; nothing packaged\n")
 	Expect.equal(ran.output, expected: "release: running the suite on x64-linux before packaging\n")
 	Expect.equal(standInTree(standInPath(repository.path(), name: "dist")).count(), expected: 0)
@@ -118,7 +110,7 @@ test 'a Windows host starts the gate by PowerShell and keeps both of its streams
 	var processes = StandInProcesses.make()
 	processes.writes(command, path: "dist/spec-test-x64-windows.log", text: "a lane passed\n")
 	processes.scripted.on(command, stderr: "a lane failed\n", status: 1)
-	let ran = packageRan(repository, args: StringArray.create(0), host: packageHostNamed("x64-windows"), processes: processes)
+	let ran = packageRan(repository, args: StringArray.create(0), host: hostOf(windowsTarget), processes: processes)
 	Expect.equal(standInRead(repository.path(), name: "dist/spec-test-x64-windows.log"), expected: "a lane passed\na lane failed\n")
 	let request = try processes.requests.get(1) otherwise panic("no suite run")
 	Expect.isTrue(request.outputFile.isSome())
@@ -162,7 +154,7 @@ test 'a cross-built archive is named by the version that the build is told, mark
 	processes.versionSaid = "maxon 1.0.0 (abc1234 2026-01-01) (any-host)\n"
 	processes.buildWrites = ["dist/{target}.build/maxon", "dist/{target}.build/maxon.mxdbg"]
 	let ran = packageRan(repository, args: ["--target={target}"], host: liveHost(), processes: processes)
-	Expect.equal(ran.refusal(), expected: "0 fetch-seed.sh: the seed was fetched\nrelease: ⚠ {target} was CROSS-BUILT and its suite was not run here\n")
+	Expect.equal(ran.refusal(), expected: "0 release: ⚠ {target} was CROSS-BUILT and its suite was not run here\n")
 	Expect.equal(ran.output, expected: "release: packaging {target} (version 7.7.7)\nrelease: wrote dist/{archive}\n")
 	Expect.isTrue(standInExists(repository.path(), name: "dist/{archive}.untested"))
 	Expect.isFalse(standInExists(repository.path(), name: "dist/{target}.build"))

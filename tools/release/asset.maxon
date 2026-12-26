@@ -10,60 +10,41 @@ let assetStatusFound = 200 as HttpStatusNumber
 
 let assetStatusAbsent = 404 as HttpStatusNumber
 
-union AssetError implements Error
-	notPublished(tag String, asset String, url String)
-	unread(url String, answer String)
-	noDirectory(path String)
-	unwritten(path String)
-
-	function message() returns String
-		return match self 'error'
-			notPublished(tag, asset, url) gives "release: {tag} publishes no {asset} (not found: {url})"
-			unread(url, answer) gives "release: cannot read {url} ({answer})"
-			noDirectory(path) gives "release: cannot make {path}"
-			unwritten(path) gives "release: cannot write {path}"
-		end 'error'
-	end 'message'
-end 'AssetError'
-
-// The base the environment names, none where it names none.
-function assetBaseSetting() returns Option with String
-	let value = try Process.environmentVariable(assetBaseVariable) otherwise return Option.none
-	if value.isEmpty() then return Option.none
-	return Option.some(value.clone())
-end 'assetBaseSetting'
-
 function assetDownloadUrl(base Option with String, tag String, asset String) returns String
 	match base 'base'
 		some(named) then return "{try named.cutSuffix(pathSeparator) otherwise named}/{tag}/{asset}"
-		none then return "{releasesUrl()}/download/{tag}/{asset}"
+		none then return releaseDownloadUrl(tag, asset: asset)
 	end 'base'
 end 'assetDownloadUrl'
 
-function assetDownloaded(url String, tag String, asset String, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns String throws AssetError where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+function assetDownloaded(url String, tag String, asset String, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns String throws Refusal where H implements HttpDoor, C implements ClockDoor, T implements Terminal
 	match followedGet(HttpCall.get(url), http: http, clock: clock, terminal: terminal) 'followed'
 		arrived(_, outcome) then return try assetBody(outcome, url: url, tag: tag, asset: asset)
-		refused(reason) then throw AssetError.unread(url.clone(), answer: reason.clone())
+		refused(reason) then throw unreadAsset(url, answer: reason)
 	end 'followed'
 end 'assetDownloaded'
 
-function assetBody(outcome HttpOutcome, url String, tag String, asset String) returns String throws AssetError
+function unreadAsset(url String, answer String) returns Refusal
+	return Refusal.because("release: cannot read {url} ({answer})")
+end 'unreadAsset'
+
+function assetBody(outcome HttpOutcome, url String, tag String, asset String) returns String throws Refusal
 	match outcome 'outcome'
 		answered(reply) then return try assetReplyBody(reply, url: url, tag: tag, asset: asset)
-		failed(failure) then throw AssetError.unread(url.clone(), answer: failure.text())
+		failed(failure) then throw unreadAsset(url, answer: failure.text())
 	end 'outcome'
 end 'assetBody'
 
-function assetReplyBody(reply HttpReply, url String, tag String, asset String) returns String throws AssetError
-	if reply.status == assetStatusAbsent then throw AssetError.notPublished(tag.clone(), asset: asset.clone(), url: url.clone())
-	if reply.status != assetStatusFound then throw AssetError.unread(url.clone(), answer: "HTTP {reply.status}")
+function assetReplyBody(reply HttpReply, url String, tag String, asset String) returns String throws Refusal
+	if reply.status == assetStatusAbsent then throw Refusal.because("release: {tag} publishes no {asset} (not found: {url})")
+	if reply.status != assetStatusFound then throw unreadAsset(url, answer: "HTTP {reply.status}")
 	return reply.body.clone()
 end 'assetReplyBody'
 
-function assetFetch(tag String, asset String, directory String, base Option with String, mutates http H, mutates clock C, mutates terminal T) uses H, C, T throws AssetError where H implements HttpDoor, C implements ClockDoor, T implements Terminal
-	let destination = try pathInMadeDirectory(directory, name: asset) otherwise throw AssetError.noDirectory(directory.clone())
+function assetFetch(tag String, asset String, directory String, base Option with String, mutates http H, mutates clock C, mutates terminal T) uses H, C, T throws Refusal where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let destination = try pathInMadeDirectory(directory, name: asset)
 	let body = try assetDownloaded(assetDownloadUrl(base, tag: tag, asset: asset), tag: tag, asset: asset, http: http, clock: clock, terminal: terminal)
-	try writeWholeFile(destination, content: body.toByteArray()) otherwise throw AssetError.unwritten(destination.path.clone())
+	try writeFile(destination, text: body)
 end 'assetFetch'
 
 function assetUsage() returns StringArray
@@ -86,5 +67,5 @@ function runAsset(args StringArray, base Option with String, mutates http H, mut
 end 'runAsset'
 
 function assetVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
-	return runAsset(args, base: assetBaseSetting(), http: doors.http, clock: doors.clock, terminal: doors.terminal)
+	return runAsset(args, base: environmentOption(assetBaseVariable), http: doors.http, clock: doors.clock, terminal: doors.terminal)
 end 'assetVerb'

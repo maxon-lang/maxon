@@ -5,10 +5,8 @@
 
 let postflightHttpOk = 200 as HttpStatusNumber
 
-let postflightPublicDirectory = "website/public"
-
-// The site serves each as it is, and `maxon upgrade` of every shipped compiler asks for it by this name.
-let postflightInstallers = ["install.sh", "install.ps1"]
+// `maxon upgrade` of every shipped compiler asks the site for each by this name.
+let postflightInstallers = [shellInstaller, powershellInstaller]
 
 let postflightWebsiteWorkflow = "website"
 
@@ -122,37 +120,12 @@ function postflightUsage() returns StringArray
 	return ["release postflight <X.Y.Z>", "    check what the published release shows: its assets, the site, the extension's registries and the workflows.", "    A FAIL exits {exitFailed}; a SKIPPED check tested nothing and is not a pass"]
 end 'postflightUsage'
 
-union PostflightRequest
-	check(version ReleaseVersion)
-	help
-	refused(message String)
-end 'PostflightRequest'
-
-function postflightRequest(args StringArray) returns PostflightRequest
-	var word = Option.none as Option with String
-	for arg in args 'arguments'
-		if isHelpFlag(arg) then return PostflightRequest.help
-		if arg.startsWith("-") then return PostflightRequest.refused(unknownArgumentMessage(arg))
-		word = Option.some(arg.clone())
-	end 'arguments'
-	match word 'version'
-		some(text) then return postflightRequestOf(text)
-		none then return PostflightRequest.refused("release: pass the published version, e.g. release postflight 0.2.2")
-	end 'version'
-end 'postflightRequest'
-
-function postflightRequestOf(word String) returns PostflightRequest
-	match consumes ReleaseVersion.parse(word) 'parsed'
-		some(version) then return PostflightRequest.check(version)
-		none then return PostflightRequest.refused(notAVersionMessage(word))
-	end 'parsed'
-end 'postflightRequestOf'
-
 function runPostflight(args StringArray, root String, mutates processes P, mutates http H, mutates clock C, mutates terminal T) uses P, H, C, T returns ExitCode where P implements ProcessDoor, H implements HttpDoor, C implements ClockDoor, T implements Terminal
-	match postflightRequest(args) 'request'
+	let noFlag = Option.none as Option with String
+	match versionLine(args, flag: noFlag, missing: "release: pass the published version, e.g. release postflight 0.2.2") 'request'
 		help then return saidUsage(postflightUsage(), terminal: terminal)
 		refused(message) then return refusedArguments(message, terminal: terminal)
-		check(version) then return postflightReport(version, root: root, processes: processes, http: http, clock: clock, terminal: terminal)
+		about(version, _) then return postflightReport(version, root: root, processes: processes, http: http, clock: clock, terminal: terminal)
 	end 'request'
 end 'runPostflight'
 
@@ -161,8 +134,8 @@ function postflightVerb(args StringArray, mutates doors LiveDoors) returns ExitC
 end 'postflightVerb'
 
 function postflightReport(version ReleaseVersion, root String, mutates processes P, mutates http H, mutates clock C, mutates terminal T) uses P, H, C, T returns ExitCode where P implements ProcessDoor, H implements HttpDoor, C implements ClockDoor, T implements Terminal
-	let targets = try releaseTargets(root) otherwise (error) 'untargeted'
-		terminal.complain(error.message())
+	let targets = try releaseTargetsOrRefuse(root) otherwise (refusal) 'untargeted'
+		terminal.complain(refusal.message())
 		return exitFailed
 	end 'untargeted'
 	let tag = version.tag()
@@ -302,7 +275,7 @@ function postflightLanded(tag String, url String, outcome HttpOutcome) returns R
 end 'postflightLanded'
 
 function postflightLatestIs(tag String, url String) returns Row
-	if url == "{releasesUrl()}/tag/{tag}" then return Row.pass(postflightLatestRow, reason: "releases/latest resolves to {tag}")
+	if url == releasePageUrl(tag) then return Row.pass(postflightLatestRow, reason: "releases/latest resolves to {tag}")
 	return Row.fail(postflightLatestRow, reason: "releases/latest resolves to {url}, not {tag} — the installers take that one")
 end 'postflightLatestIs'
 
@@ -408,7 +381,7 @@ end 'postflightIsOfAWord'
 // without a sign: it still installs the release before.
 function postflightInstaller(name String, root String, tag String, ghUnavailable Option with String, mutates processes P, mutates http H, mutates clock C, mutates terminal T) uses P, H, C, T returns Row where P implements ProcessDoor, H implements HttpDoor, C implements ClockDoor, T implements Terminal
 	let row = "served-{name}"
-	let path = "{postflightPublicDirectory}/{name}"
+	let path = publicFile(name)
 	var copy = ""
 	match consumes postflightTaggedFile(path, root: root, tag: tag, ghUnavailable: ghUnavailable, processes: processes) 'copy'
 		some(text) then copy = text
