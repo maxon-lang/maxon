@@ -1,0 +1,42 @@
+// A new thread's first draw of its random state, which picks the processor that its first steal begins at and, on Linux, the first
+// expiry of the timer that a running CPU profile gives it, is not the same from thread to thread. Draws are 32 bits, so sixteen
+// births whose draws all lie within a sixteenth of them come of a seed that does not tell the threads apart, and by chance in fewer
+// than one run in 10^16.
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> the first draws of 16 threads are spread apart: yes
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let testBirths = 16 as Count
+
+	// A sixteenth of the draws, which are 32 bits.
+	let testSpreadLeast = 0x10000000 as Count
+
+	function testBorn(context Count)
+		let record = testThreadArgument(context)
+		__Raw.storeWord(record, offset: 0, value: nextRandom(context))
+		countTold(record, offset: wordBytes)
+		endTestThread(context)
+	end 'testBorn'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testWatch)
+		var least = 0xFFFFFFFFFFFFFFFF as Count
+		var most = 0 as Count
+		for _ in 0 upto testBirths 'births'
+			let record = keep(2 * wordBytes)
+			_ = startTestThread(scheduler, code: __Raw.codeAddress("testBorn"), argument: record)
+			awaitCount(record, offset: wordBytes, count: 1)
+			let draw = __Raw.loadWord(record, offset: 0)
+			if draw < least then least = draw
+			if draw > most then most = draw
+		end 'births'
+		print("the first draws of {testBirths} threads are spread apart: {"yes" if __Raw.wrappingSub(most, right: least) > testSpreadLeast else "no"}\n")
+	#endif
+	return 0
+end 'main'

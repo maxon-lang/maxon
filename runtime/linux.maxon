@@ -649,12 +649,24 @@
 		return __Raw.wrappingSub(linuxNiceBias, right: __Raw.syscall2(linuxSysGetpriority, arg1: linuxPrioProcess, arg2: 0))
 	end 'osPriority'
 
+	// syscall4Retrying is a call of the kernel of four arguments, made again after a signal: its result, or -errno. The runtime's
+	// handlers have SA_RESTART, but a file system may answer a signal with EINTR itself (a FUSE daemon, a CIFS server), which no
+	// restart covers, so an open of a file that may lie on such a mount goes this way: Go's ignoringEINTR around open
+	// (openFileNolog, os/file_unix.go).
+	function syscall4Retrying(number Count, arg1 Count, arg2 Count, arg3 Count, arg4 Count) returns Count
+		var result = __Raw.syscall4(number, arg1: arg1, arg2: arg2, arg3: arg3, arg4: arg4)
+		while interrupted(result) 'again'
+			result = __Raw.syscall4(number, arg1: arg1, arg2: arg2, arg3: arg3, arg4: arg4)
+		end 'again'
+		return result
+	end 'syscall4Retrying'
+
 	// openPathBytes is the fd of the file that the bytes of a path name, taken against the directory of an fd where they are
 	// relative, opened with flags, or -errno.
 	function openPathBytes(path Count, length Count, flags Count, mode Count, directory Count = atCwd()) returns Count
 		let cPath = cPathOfBytes(path, length: length)
 		enterBlocking()
-		let fd = __Raw.syscall4(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags, arg4: mode)
+		let fd = syscall4Retrying(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags, arg4: mode)
 		exitBlocking()
 		freeUncounted(cPath)
 		return fd
@@ -727,11 +739,11 @@
 		let cPath = cPathOfBytes(path, length: length)
 		enterBlocking()
 		holdForkShared(forkLock)
-		var fd = __Raw.syscall4(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags or linuxOpenNonblock, arg4: mode)
+		var fd = syscall4Retrying(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags or linuxOpenNonblock, arg4: mode)
 		if not failed(fd) then listWriter(forkLock, fd: fd)
 		releaseForkShared(forkLock)
 		if failed(fd) and errnoOf(fd) == linuxEnxio 'unreadFifo'
-			fd = __Raw.syscall4(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags, arg4: mode)
+			fd = syscall4Retrying(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags, arg4: mode)
 		end 'unreadFifo' else if not failed(fd) 'opened'
 			makeBlocking(fd)
 		end 'opened'
