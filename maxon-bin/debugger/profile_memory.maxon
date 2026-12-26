@@ -1,145 +1,341 @@
 #if not os(Wasi)
 	// The memory of a held thread's process as the walk of that thread reads it. The stack above the thread's stack pointer is
-	// copied when the hold begins, so that the walk's reads of its frame records make no system call while the thread stands
-	// still: a walk reads about two words a frame, and each read through the system costs a call.
-	// stackChunkBytes is what the window is read in. A 4 KiB-aligned chunk lies within one page of every system the profile runs on
-	// (4 KiB on x64, 16 KiB on arm64 macOS), so a chunk is wholly readable or not, and the window's end is where the stack's is.
+	// copied in one prefix read while held, and the snapshot is frozen before the thread resumes so the walk makes no system call.
+	// stackChunkBytes aligns the window start to a 4 KiB page boundary so a read starts on a mapped page on every target.
 	let stackChunkBytes = 4096 as Count
 
-	// HeldReader reads the memory of a held thread's process through the system, one call a read of at most readLimit bytes.
+	type CachedWord
+		var address as Count
+		var value as Count
+
+		static function of(address Count, value Count) returns CachedWord
+			return CachedWord{address: address, value: value}
+		end 'of'
+	end 'CachedWord'
+
+	typealias CachedWords = Array with CachedWord
+
+	type StackSpan
+		var start as Count
+		var bytes as ByteArray
+
+		static function of(start Count, consumes bytes ByteArray) returns StackSpan
+			return StackSpan{start: start, bytes: bytes}
+		end 'of'
+	end 'StackSpan'
+
+	typealias StackSpans = Array with StackSpan
+
+	// StackCopy is the window start, copied byte count, and optional pinned word recorded while a thread stood held,
+	// before materializing the stack bytes into a ByteArray.
+	type StackCopy
+		var start as Count
+		var copied as Count
+		var pinnedAt as Option with Count
+		var pinned as Option with Count
+
+		static function of(start Count, copied Count, consumes pinnedAt Option with Count = Option.none, consumes pinned Option with Count = Option.none) returns StackCopy
+			return StackCopy{start: start, copied: copied, pinnedAt: pinnedAt, pinned: pinned}
+		end 'of'
+
+		function holds(address Count, count Count) returns bool
+			return rangeHolds(start, length: copied, address: address, count: count)
+		end 'holds'
+	end 'StackCopy'
+
+	// HeldReader copies a held thread's stack into a buffer while held and materializes bytes from that buffer after resume.
 	interface HeldReader
-		function readHeld(address Count, count Count) returns Option with ByteArray
+		function copyPrefix(mutates self, address Count, count Count) returns Count
+		function copiedBytes(count Count) returns ByteArray
 		function readLimit() returns Count
-		// readKept reads a word that another thread of the process may write while this one is held.
-		function readKept(mutates self, address Count) returns Option with ByteArray
+		// readKept reads a word that another thread of the process may write while this one is held, without touching the copy buffer.
+		function readKept(mutates self, address Count) returns Option with Count
 	end 'HeldReader'
 
 	extension HeldReader
-		// copiedWindow is the window of the stack whose stack pointer is sp.
-		function copiedWindow(sp Count) returns HeldWindow
-			let start = minus(sp, by: sp mod stackChunkBytes)
+		// copyWindow copies the stack window above sp in one prefix call without allocating a ByteArray.
+		function copyWindow(mutates self, sp Count) returns StackCopy
 			let limit = self.readLimit()
-			var bytes = ByteArray.create(0)
-			while plus(bytes.count(), by: stackChunkBytes) <= limit 'chunks'
-				let at = plus(start, by: bytes.count())
-				if at < start then break
-				match consumes self.readHeld(at, count: stackChunkBytes) 'chunk'
-					some(chunk) then bytes.append(chunk)
-					none then break 'chunks'
-				end 'chunk'
-			end 'chunks'
-			return HeldWindow.of(start, bytes: bytes)
-		end 'copiedWindow'
+			let start = minus(sp, by: sp mod stackChunkBytes)
+			if start >= pastAddressSpace then return StackCopy.of(start, copied: 0)
+			let maxSpan = minus(pastAddressSpace, by: start)
+			let length = maxSpan if limit > maxSpan else limit
+			let copied = self.copyPrefix(start, count: length)
+			return StackCopy.of(start, copied: copied)
+		end 'copyWindow'
 
-		// steadyWindow copies the stack again until the word at keptAt reads the same before and after the copy.
-		function steadyWindow(mutates self, sp Count, keptAt Count) returns HeldWindow
-			var before = keptBytes(self.readKept(keptAt))
+		// steadyCopy copies the stack again until the word at keptAt reads the same before and after the copy.
+		function steadyCopy(mutates self, sp Count, keptAt Count) returns StackCopy
+			var before = self.readKept(keptAt)
 			while true 'copies'
-				var window = self.copiedWindow(sp)
-				let after = keptBytes(self.readKept(keptAt))
-				if after == before 'steady'
-					window.pinnedAt = Option.some(keptAt)
-					window.pinned = after
-					return window
+				var copy = self.copyWindow(sp)
+				let after = self.readKept(keptAt)
+				if sameOptionWord(after, other: before) 'steady'
+					copy.pinnedAt = Option.some(keptAt)
+					copy.pinned = after
+					return copy
 				end 'steady'
 				before = after
 			end 'copies'
 			panic("profile: the copies of a held stack ended")
+		end 'steadyCopy'
+
+		function copiedWindow(mutates self, sp Count) returns HeldWindow
+			let copy = self.copyWindow(sp)
+			let bytes = self.copiedBytes(copy.copied)
+			return HeldWindow.fromCopy(copy, bytes: bytes)
+		end 'copiedWindow'
+
+		function steadyWindow(mutates self, sp Count, keptAt Count) returns HeldWindow
+			let copy = self.steadyCopy(sp, keptAt: keptAt)
+			let bytes = self.copiedBytes(copy.copied)
+			return HeldWindow.fromCopy(copy, bytes: bytes)
 		end 'steadyWindow'
 	end 'HeldReader'
 
-	// HeldWindow is a copy of a held thread's stack: the longest run of readable chunks from the one that holds its stack pointer
-	// up, at most a read's limit. A stack that may hold a changed return is copied under one value of the word that keeps the
-	// original (pinned), which a Windows program's monitor writes while the sampler holds the thread.
+	// HeldWindow is a snapshot of a held thread's stack, optional extra stack spans (for alternate signal or green thread stacks),
+	// and pre-walk runtime words.
 	type HeldWindow
 		var start as Count
 		var bytes as ByteArray
+		var extras as StackSpans
 		var pinnedAt as Option with Count
-		var pinned as ByteArray
+		var pinned as Option with Count
+		var words as CachedWords
 
 		static function of(start Count, consumes bytes ByteArray) returns HeldWindow
-			return HeldWindow{start: start, bytes: bytes, pinnedAt: Option.none, pinned: ByteArray.create(0)}
+			return HeldWindow{start: start, bytes: bytes, extras: StackSpans.create(0), pinnedAt: Option.none, pinned: Option.none, words: CachedWords.create(0)}
 		end 'of'
 
-		// read answers a read that lies wholly in the window from it, and passes any other to the reader.
-		function read(reader R, address Count, count Count) uses R returns Option with ByteArray where R implements HeldReader
-			if pinnedAt.isSome() and address == pinnedAt.clone().unwrap() and count == pinned.count() then return Option.some(pinned.clone())
-			if not self.holds(address, count: count) then return readThrough(reader, address: address, count: count)
-			let offset = minus(address, by: start)
-			return Option.some((try bytes.slice(offset, endIndex: plus(offset, by: count)) otherwise panic("profile: a read the window holds lies outside its bytes")).toArray())
-		end 'read'
+		static function fromCopy(consumes copy StackCopy, consumes bytes ByteArray) returns HeldWindow
+			return HeldWindow{start: copy.start, bytes: bytes, extras: StackSpans.create(0), pinnedAt: copy.pinnedAt, pinned: copy.pinned, words: CachedWords.create(0)}
+		end 'fromCopy'
+
+		function withExtra(mutates self, at Count, consumes extra ByteArray, consumes extraPinnedAt Option with Count = Option.none, consumes extraPinned Option with Count = Option.none)
+			if extra.count() > 0 then self.extras.push(StackSpan.of(at, bytes: extra))
+			if extraPinnedAt.isSome() 'repin'
+				self.pinnedAt = extraPinnedAt
+				self.pinned = extraPinned
+			end 'repin'
+		end 'withExtra'
+
+		function cacheWord(mutates self, address Count, value Count)
+			for i in 0 upto words.count() 'existing'
+				if table.itemAt(words, at: i).address == address 'replace'
+					words.set(i, value: CachedWord.of(address, value: value))
+					return
+				end 'replace'
+			end 'existing'
+			words.push(CachedWord.of(address, value: value))
+		end 'cacheWord'
+
+		function cachedWord(address Count) returns Option with Count
+			if pinnedAt.isSome() and address == pinnedAt.clone().unwrap() then return pinned.clone()
+			for entry in words 'words'
+				if entry.address == address then return Option.some(entry.value)
+			end 'words'
+			return Option.none
+		end 'cachedWord'
+
+		function snapshotBytes(address Count, count Count) returns Option with ByteArray
+			if count == wordBytes 'cached'
+				let hit = self.cachedWord(address)
+				if hit.isSome() then return Option.some(bytesOfWord(hit.unwrap()))
+			end 'cached'
+			let primary = sliceSpan(start, span: bytes, address: address, count: count)
+			if primary.isSome() then return primary
+			for span in extras 'extras'
+				let hit = sliceSpan(span.start, span: span.bytes, address: address, count: count)
+				if hit.isSome() then return hit
+			end 'extras'
+			return Option.none
+		end 'snapshotBytes'
 
 		function holds(address Count, count Count) returns bool
-			if address < start then return false
-			let offset = minus(address, by: start)
-			return offset <= bytes.count() and count <= minus(bytes.count(), by: offset)
+			if rangeHolds(start, length: bytes.count(), address: address, count: count) then return true
+			for span in extras 'extras'
+				if rangeHolds(span.start, length: span.bytes.count(), address: address, count: count) then return true
+			end 'extras'
+			return false
 		end 'holds'
 	end 'HeldWindow'
 
-	// keptBytes is the bytes of a read of a kept word, none where it gave none.
-	function keptBytes(consumes read Option with ByteArray) returns ByteArray
-		return match consumes read 'read'
-			some(bytes) gives bytes
-			none gives ByteArray.create(0)
-		end 'read'
-	end 'keptBytes'
+	function rangeHolds(spanStart Count, length Count, address Count, count Count) returns bool
+		if address < spanStart then return false
+		let offset = minus(address, by: spanStart)
+		return offset <= length and count <= minus(length, by: offset)
+	end 'rangeHolds'
 
-	// readThrough reads through the system in reads of at most the reader's limit, none where any of them is unreadable.
-	function readThrough(reader R, address Count, count Count) uses R returns Option with ByteArray where R implements HeldReader
-		let limit = reader.readLimit()
-		var read = ByteArray.create(0)
-		while read.count() < count 'pieces'
-			let left = minus(count, by: read.count())
-			match consumes reader.readHeld(plus(address, by: read.count()), count: limit if left > limit else left) 'piece'
-				some(piece) then read.append(piece)
-				none then return Option.none
-			end 'piece'
-		end 'pieces'
-		return Option.some(read)
-	end 'readThrough'
+	function sliceSpan(spanStart Count, span ByteArray, address Count, count Count) returns Option with ByteArray
+		if not rangeHolds(spanStart, length: span.count(), address: address, count: count) then return Option.none
+		let offset = minus(address, by: spanStart)
+		return Option.some((try span.slice(offset, endIndex: plus(offset, by: count)) otherwise panic("profile: a read the window holds lies outside its bytes")).toArray())
+	end 'sliceSpan'
 
-	// HeldMemory is the memory of the process for one walk of a thread it holds. It owns the process and the hold for the walk, and
-	// its caller takes both back out of it to resume the thread, so no read can come after the thread runs again.
-	type HeldMemory implements ProgramMemory, HeldReader
-		var process as SampledProcess
-		var held as HeldThread
+	// FrozenWindow is a ProgramMemory backed solely by a HeldWindow, holding no process or thread handle.
+	type FrozenWindow implements ProgramMemory
 		var window as HeldWindow
 
-		static function over(consumes process SampledProcess, consumes held HeldThread) returns HeldMemory
-			return HeldMemory{process: process, held: held, window: HeldWindow.of(0, bytes: ByteArray.create(0))}
-		end 'over'
-
-		// copyStack copies the stack above sp, which the walk's reads come from, with the word at keptAt where the walked stack
-		// has one that keeps a changed return.
-		function copyStack(mutates self, sp Count, keptAt Option with Count)
-			if keptAt.isSome() 'kept'
-				let steady = self.steadyWindow(sp, keptAt: keptAt.clone().unwrap())
-				window = steady
-			end 'kept' else 'unkept'
-				let copy = self.copiedWindow(sp)
-				window = copy
-			end 'unkept'
-		end 'copyStack'
+		static function of(consumes window HeldWindow) returns FrozenWindow
+			return FrozenWindow{window: window}
+		end 'of'
 
 		function readSystem(address Count, count Count) returns Option with ByteArray
-			return window.read(self, address: address, count: count)
+			return window.snapshotBytes(address, count: count)
 		end 'readSystem'
+	end 'FrozenWindow'
 
-		// The window is filled through readHeld from whatever the thread's stack pointer holds.
-		function readHeld(address Count, count Count) returns Option with ByteArray
-			if reachesPastAddressSpace(address, count: count) then return Option.none
-			let read = try process.read(held, address: registerWordOf(address), count: registerWordOf(count)) otherwise (e) 'read'
-				panic("profile: the read of a held thread's memory failed: {e.name}")
+	// FallbackMemory delegates to FrozenWindow and answers zero bytes on a miss, used to test whether a walk's final step
+	// stopped only because a read fell outside the snapshot.
+	type FallbackMemory implements ProgramMemory
+		var frozen as FrozenWindow
+
+		static function of(consumes frozen FrozenWindow) returns FallbackMemory
+			return FallbackMemory{frozen: frozen}
+		end 'of'
+
+		function readSystem(address Count, count Count) returns Option with ByteArray
+			let hit = frozen.readSystem(address, count: count)
+			if hit.isSome() then return hit
+			return Option.some(ByteArray.filled(count, value: 0))
+		end 'readSystem'
+	end 'FallbackMemory'
+
+	// missedSnapshot is whether a walk over frozen stopped early because a read missed the snapshot.
+	function missedSnapshot(consumes frozen FrozenWindow, walk FrameWalk, code C, physical PhysicalFrames, base Option with Count) uses C returns bool where C implements CodeSource
+		if physical.count() == 0 or physical.count() >= mostFrames then return false
+		let last = table.itemAt(physical, at: table.predecessor(physical.count()))
+		if walk.isFunctionNamed(code, frame: last, name: ir.rtSymbol(ir.Rt.rtGreenStart)) then return false
+		if not last.top and last.fp == deepestFramePointer then return false
+		if walk.inTrampoline(code, frame: last) then return not walk.signalStopped(frozen, code: code, frame: last).isSome()
+		let changed = walk.changedReturn(frozen, base: base)
+		if walk.callerOf(frozen, code: code, frame: last, base: base, changed: changed).isSome() then return false
+		return walk.callerOf(FallbackMemory.of(frozen), code: code, frame: last, base: base, changed: changed).isSome()
+	end 'missedSnapshot'
+
+	function sameOptionWord(a Option with Count, other Option with Count) returns bool
+		if not a.isSome() and not other.isSome() then return true
+		if a.isSome() and other.isSome() then return a.clone().unwrap() == other.clone().unwrap()
+		return false
+	end 'sameOptionWord'
+
+	function bytesOfWord(value Count) returns ByteArray
+		var bytes = ByteArray.filled(wordBytes, value: 0)
+		putWord(bytes, at: 0, value: value)
+		return bytes
+	end 'bytesOfWord'
+
+	// HeldMemory is the memory of the process while a thread is held to build its snapshot.
+	type HeldMemory implements HeldReader, WordRecorder
+		var process as SampledProcess
+		var held as HeldThread
+		var words as CachedWords
+		#if bootstrap(true)
+			var buffered as ByteArray
+		#endif
+
+		static function over(consumes process SampledProcess, consumes held HeldThread) returns HeldMemory
+			#if bootstrap(true)
+				return HeldMemory{process: process, held: held, words: CachedWords.create(0), buffered: ByteArray.create(0)}
+			#else
+				return HeldMemory{process: process, held: held, words: CachedWords.create(0)}
+			#endif
+		end 'over'
+
+		// recordWord reads a runtime word while held and caches it for the post-resume walk.
+		function recordWord(mutates self, address Count) returns Count
+			if reachesPastAddressSpace(address, count: wordBytes) then return 0
+			for entry in words 'cached'
+				if entry.address == address then return entry.value
+			end 'cached'
+			return match consumes self.readWordHeld(address) 'read'
+				some(value) gives self.storedWord(address, value: value)
+				none gives 0
 			end 'read'
-			return read
-		end 'readHeld'
+		end 'recordWord'
+
+		function storedWord(mutates self, address Count, value Count) returns Count
+			words.push(CachedWord.of(address, value: value))
+			return value
+		end 'storedWord'
+
+		// copyStack copies the stack above sp into the process window while held without allocating a ByteArray.
+		function copyStack(mutates self, sp Count, keptAt Option with Count) returns StackCopy
+			if keptAt.isSome() then return self.steadyCopy(sp, keptAt: keptAt.clone().unwrap())
+			return self.copyWindow(sp)
+		end 'copyStack'
+
+		// finishWindow materializes the copied stack bytes into a HeldWindow after the thread resumes.
+		function finishWindow(consumes copy StackCopy) returns HeldWindow
+			let bytes = self.copiedBytes(copy.copied)
+			var window = HeldWindow.fromCopy(copy, bytes: bytes)
+			window.words = words.clone()
+			return window
+		end 'finishWindow'
+
+		function readWordHeld(address Count) returns Option with Count
+			if reachesPastAddressSpace(address, count: wordBytes) then return Option.none
+			#if bootstrap(true)
+				let read = try process.read(held, address: registerWordOf(address), count: registerWordOf(wordBytes)) otherwise (e) 'read'
+					panic("profile: the read of a held thread's memory failed: {e.name}")
+				end 'read'
+				return match consumes read 'bytes'
+					some(b) gives Option.some(word(b, at: 0, width: wordBytes))
+					none gives Option.none
+				end 'bytes'
+			#else
+				let read = try process.readWord(held, address: registerWordOf(address)) otherwise (e) 'read'
+					panic("profile: the word read of a held thread's memory failed: {e.name}")
+				end 'read'
+				return match consumes read 'w'
+					some(v) gives Option.some(countOf(v))
+					none gives Option.none
+				end 'w'
+			#endif
+		end 'readWordHeld'
+
+		function copyPrefix(mutates self, address Count, count Count) returns Count
+			if reachesPastAddressSpace(address, count: count) then return 0
+			#if bootstrap(true)
+				var bytes = ByteArray.create(0)
+				while bytes.count() < count 'chunks'
+					let at = plus(address, by: bytes.count())
+					let left = minus(count, by: bytes.count())
+					let step = stackChunkBytes if left > stackChunkBytes else left
+					let chunk = try process.read(held, address: registerWordOf(at), count: registerWordOf(step)) otherwise (e) 'read'
+						panic("profile: the read of a held thread's memory failed: {e.name}")
+					end 'read'
+					match consumes chunk 'chunk'
+						some(b) then bytes.append(b)
+						none then break 'chunks'
+					end 'chunk'
+				end 'chunks'
+				buffered = bytes
+				return buffered.count()
+			#else
+				let copied = try process.copyPrefix(held, address: registerWordOf(address), count: registerWordOf(count)) otherwise (e) 'read'
+					panic("profile: the prefix copy of a held thread's memory failed: {e.name}")
+				end 'read'
+				return countOf(copied)
+			#endif
+		end 'copyPrefix'
+
+		function copiedBytes(count Count) returns ByteArray
+			#if bootstrap(true)
+				return buffered.clone()
+			#else
+				return try process.copiedBytes(registerWordOf(count)) otherwise (e) 'read'
+					panic("profile: the copied bytes of a held thread's memory failed: {e.name}")
+				end 'read'
+			#endif
+		end 'copiedBytes'
 
 		function readLimit() returns Count
 			return countOf(SampledProcess.readLimit())
 		end 'readLimit'
 
-		function readKept(mutates self, address Count) returns Option with ByteArray
-			return self.readHeld(address, count: wordBytes)
+		function readKept(mutates self, address Count) returns Option with Count
+			return self.readWordHeld(address)
 		end 'readKept'
 	end 'HeldMemory'
 #endif

@@ -976,6 +976,12 @@ release's version as its heading when the release is cut.
   from a service that does what it needs. Where a program awaits a cancelled coroutine that logs to a writer whose receiver
   is held up, let the receiver go on first, or log before the receiver is held up.
 
+#### Sampler
+
+- `HeldRegisters.vectorLows` is gone: `SampledProcess.hold` reads only the program counter and general registers on every
+  system, avoiding a second register-state read per hold, so reading `held.registers.vectorLows` is now `E3019`.
+  Fix: call `try process.vectorLows(held)` (returning `Option with HeldRegisterWords`) while the thread is still held when vector registers are needed.
+
 ### Added
 
 - `SeededRandom` gives numbers that a seed decides, the same on every target and in every release, for simulations, tests

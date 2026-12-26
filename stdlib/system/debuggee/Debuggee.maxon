@@ -38,7 +38,7 @@ let Win64ContextRspOffset = 0x98
 
 let Win64ContextRbpOffset = 0xA0
 
-let Win64ContextRipOffset = 0xF8
+export let Win64ContextRipOffset = 0xF8
 
 let SuspendThreadFailed = 0xFFFFFFFF
 
@@ -46,9 +46,9 @@ typealias ScratchBase = int(0 to u64.max)
 
 public typealias TransferByteCount = int(0 to u64.max)
 
-export typealias ScratchBytes = int(0 to 0x20000)
+export typealias ScratchBytes = int(0 to 0x40000)
 
-export typealias ScratchOffset = int(0 to 0x1FFF8)
+export typealias ScratchOffset = int(0 to 0x3FFFF)
 
 typealias BitShift = int(0 to 63)
 
@@ -56,7 +56,7 @@ typealias ByteLane = int(0 to 8)
 
 export typealias RegisterWordArray = Array with RegisterWord
 
-let WordBytes = 8
+export let WordBytes = 8
 
 let BitsPerByte = 8
 
@@ -109,12 +109,12 @@ export type ScratchPages
 		self.box.release()
 	end 'release'
 
-	function requireWordInside(offset ScratchOffset)
+	function requireWordInside(offset ScratchOffset, count DebuggeeByteCount = WordBytes as DebuggeeByteCount)
 		if self.box.base() == 0 'notHeld'
 			panic("ScratchPages: offset {offset} was asked of pages that are not held — a caller used them before reserving them or after releasing them")
 		end 'notHeld'
-		if (offset as ScratchBytes) + WordBytes > (try self.box.bytes() as ScratchBytes otherwise panic("out of range")) 'pastTheEnd'
-			panic("ScratchPages: a word at {offset} runs past the {self.box.bytes()} bytes this region holds")
+		if (offset as DebuggeeByteCount) + count > (try self.box.bytes() as DebuggeeByteCount otherwise panic("out of range")) 'pastTheEnd'
+			panic("ScratchPages: {count} bytes at {offset} run past the {self.box.bytes()} bytes this region holds")
 		end 'pastTheEnd'
 	end 'requireWordInside'
 
@@ -131,23 +131,29 @@ export type ScratchPages
 		__Builtins.profileWriteWord(self.heldBase(offset), offset, value)
 	end 'setWord'
 
-	export function addressOf(offset ScratchOffset) returns RegisterWord
-		self.requireWordInside(offset)
+	export function addressOf(offset ScratchOffset, count DebuggeeByteCount = WordBytes as DebuggeeByteCount) returns RegisterWord
+		self.requireWordInside(offset, count: count)
 		return try (self.box.lend() as RegisterWord) + (offset as RegisterWord) otherwise panic("out of range")
 	end 'addressOf'
 
 	export function bytesAt(offset ScratchOffset, count DebuggeeByteCount) returns ByteArray
-		var taken = ByteArray.create(0)
-		var index = 0 as DebuggeeByteCount
-		while index < count 'eachWord'
-			let lanes = wordToBytes(self.word(try offset + (index as ScratchOffset) otherwise panic("out of range")))
-			for lane in 0 upto WordBytes 'eachByte'
-				if index + lane >= count then break
-				taken.push(try lanes.get(lane as ElementIndex) otherwise panic("ScratchPages.bytesAt: a word has {WordBytes} bytes and lane {lane} is below that"))
-			end 'eachByte'
-			index = try index + WordBytes otherwise panic("out of range")
-		end 'eachWord'
-		return taken
+		if count == 0 then return ByteArray.create(0)
+		self.requireWordInside(offset, count: count)
+		#if not os(Wasi)
+			return ByteArray.init(__Builtins.sharedMemoryCopyOut(try self.box.base() as Count otherwise panic("out of range"), offset as Count, count as Count))
+		#else
+			var taken = ByteArray.create(0)
+			var index = 0 as DebuggeeByteCount
+			while index < count 'eachWord'
+				let lanes = wordToBytes(self.word(try offset + (index as ScratchOffset) otherwise panic("out of range")))
+				for lane in 0 upto WordBytes 'eachByte'
+					if index + lane >= count then break
+					taken.push(try lanes.get(lane as ElementIndex) otherwise panic("ScratchPages.bytesAt: a word has {WordBytes} bytes and lane {lane} is below that"))
+				end 'eachByte'
+				index = try index + WordBytes otherwise panic("out of range")
+			end 'eachWord'
+			return taken
+		#endif
 	end 'bytesAt'
 
 	// fill writes the count bytes of content from `from` at offset, a word at a time, the bytes of the last word past them zero.
@@ -377,13 +383,20 @@ end 'win64ResumeThread'
 
 // Win64ContextRegisterFile is the families of a CONTEXT that hold a register file: the program counter, the general registers
 // and the xmm registers.
-export let Win64ContextRegisterFile = Win64ContextControl or Win64ContextInteger or Win64ContextFloatingPoint
+let Win64ContextRegisterFile = Win64ContextControl or Win64ContextInteger or Win64ContextFloatingPoint
+
+export let Win64ContextControlAndInteger = Win64ContextControl or Win64ContextInteger
+
+// win64ReadContext reads a suspended thread's CONTEXT into scratch at `at` with its flags word set to `flags`.
+export function win64ReadContext(thread RegisterWord, flags RegisterWord, scratch ScratchPages, at ScratchOffset) returns bool
+	scratch.setWord(try (at + Win64ContextFlagsOffset) as ScratchOffset otherwise panic("a CONTEXT past the scratch region"), value: flags)
+	return windowsDebugCall(WindowsDebugVerb.readContext, a0: thread, a1: scratch.addressOf(at), a2: 0, a3: 0, a4: 0) == Win32True
+end 'win64ReadContext'
 
 // win64ContextOf is the CONTEXT of a suspended thread, read through scratch at `at` with its flags word set to `flags`: the
 // families it names, in the low dword. None where the system refuses it.
-export function win64ContextOf(thread RegisterWord, flags RegisterWord, scratch ScratchPages, at ScratchOffset) returns core.Option with RegisterBlock
-	scratch.setWord(try (at + Win64ContextFlagsOffset) as ScratchOffset otherwise panic("a CONTEXT past the scratch region"), value: flags)
-	if windowsDebugCall(WindowsDebugVerb.readContext, a0: thread, a1: scratch.addressOf(at), a2: 0, a3: 0, a4: 0) != Win32True then return core.Option.none
+function win64ContextOf(thread RegisterWord, flags RegisterWord, scratch ScratchPages, at ScratchOffset) returns core.Option with RegisterBlock
+	if not win64ReadContext(thread, flags: flags, scratch: scratch, at: at) then return core.Option.none
 	return core.Option.some(RegisterBlock.readFrom(scratch, at: at, length: Win64ContextBytes))
 end 'win64ContextOf'
 
@@ -505,13 +518,13 @@ end 'requireDebugScratchLayoutIsDisjoint'
 
 let Win64ContextBytes = 0x4D0 as ScratchBytes
 
-let Win64ContextFloatingPoint = 0x00100008
+export let Win64ContextFloatingPoint = 0x00100008
 
-let Win64ContextGprBase = 0x78
+export let Win64ContextGprBase = 0x78
 
-let Win64ContextXmm0Offset = 0x1A0
+export let Win64ContextXmm0Offset = 0x1A0
 
-let Win64ContextXmmBytes = 16
+export let Win64ContextXmmBytes = 16
 
 let Win64ContextSegWordOffset = 0x40
 

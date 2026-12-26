@@ -388,49 +388,106 @@
 			return ThreadHold.held(clock.least())
 		end 'keptHold'
 
-		// stackOf reads whether the thread's exit has begun once the walk is done and before the resume: an exit begun by then may
-		// have taken what the walk read, and one read after the resume could have begun after the walk.
+		// stackOf copies the held thread's stack into the process window, checks exitBegun, and resumes the thread before
+		// materializing bytes, building the register file, and walking the frozen snapshot.
 		function stackOf(mutates self, thread Count) returns Option with HeldStack
-			var walked = self.walked(thread)
-			if exitHold and self.parks(walked) and self.waitsInSystem(thread, pc: walked.pc) 'exitHold'
-				exitHold = false
-				self.heldThroughExit(thread)
-				walked = self.walked(thread)
+			var captured = self.captureHold(thread)
+			if exitHold 'exitHold'
+				let probeWindow = captured.memory.finishWindow(captured.copy.clone())
+				let probeSeed = contextSeed(registerFileOf(captured.memory.held.registers, arch: walk.arch))
+				let probe = walk.frames(FrozenWindow.of(probeWindow), code: code, seed: probeSeed, base: captured.base)
+				if self.parks(probe) and waitsInSystem(captured.memory, pc: probeSeed.pc) 'parked'
+					exitHold = false
+					var parked = captured.memory
+					self.processCell.fill(parked.process)
+					holding.fill(parked.held)
+					self.heldThroughExit(thread)
+					captured = self.captureHold(thread)
+				end 'parked'
 			end 'exitHold'
-			let held = self.heldThread(thread)
-			var process = self.processCell.take()
-			let exiting = exitBegunOf(process, held: held)
-			resumed(process, held: held)
-			self.processCell.fill(process)
-			if exiting then return Option.none
+			var memory = captured.memory
+			var preWindow = Option.none as Option with HeldWindow
+			var extraCopy = Option.none as Option with StackCopy
+			if captured.onSignalStack 'signalStack'
+				let firstWindow = memory.finishWindow(captured.copy.clone())
+				let firstSeed = contextSeed(registerFileOf(memory.held.registers, arch: walk.arch))
+				let probe = FrozenWindow.of(firstWindow)
+				let other = walk.interruptedStackPointer(probe, code: code, seed: firstSeed, base: captured.base)
+				if other.isSome() and not probe.window.holds(other.clone().unwrap(), count: wordBytes) then extraCopy = Option.some(memory.copyStack(other.unwrap(), keptAt: captured.keptAt))
+				preWindow = Option.some(probe.window)
+			end 'signalStack'
+			if captured.recordedSp.isSome() 'recordedStack'
+				let greenSp = captured.recordedSp.clone().unwrap()
+				if not snapshotHolds(preWindow, primary: captured.copy, pending: extraCopy, address: greenSp) 'missing'
+					var materialized = match consumes preWindow 'materialize'
+						some(w) gives w
+						none gives memory.finishWindow(captured.copy.clone())
+					end 'materialize'
+					attachCopy(materialized, memory: memory, extra: extraCopy)
+					preWindow = Option.some(materialized)
+					extraCopy = Option.some(memory.copyStack(greenSp, keptAt: captured.keptAt))
+				end 'missing'
+			end 'recordedStack'
+			let exiting = exitBegunOf(memory.process, held: memory.held)
+			resumed(memory.process, held: memory.held)
+			if exiting 'exiting'
+				self.processCell.fill(memory.process)
+				return Option.none
+			end 'exiting'
+			var window = match consumes preWindow 'window'
+				some(w) gives w
+				none gives memory.finishWindow(captured.copy)
+			end 'window'
+			attachCopy(window, memory: memory, extra: extraCopy)
+			let seed = contextSeed(registerFileOf(memory.held.registers, arch: walk.arch))
+			self.processCell.fill(memory.process)
+			let frozen = FrozenWindow.of(window)
+			let walked = self.walkFrozen(frozen, seed: seed, base: captured.base, thread: thread)
 			var module = Option.none as Option with String
 			if walked.physical.count() == 0 then module = self.moduleHolding(walked.pc)
-			return Option.some(namedStack(code.sidecar(), textBase: walk.textBase, textBytes: code.text.count(), pc: walked.pc, physical: walked.physical, outermost: walked.outermost.clone(), thread: thread, module: module))
+			var stack = namedStack(code.sidecar(), textBase: walk.textBase, textBytes: code.text.count(), pc: walked.pc, physical: walked.physical, outermost: walked.outermost.clone(), thread: thread, module: module)
+			if not stack.truncated and missedSnapshot(frozen, walk: walk, code: code, physical: walked.physical, base: captured.base) 'truncated'
+				stack = HeldStack.make(stack.frames.clone(), identity: StackIdentity.thread(thread), truncated: true)
+			end 'truncated'
+			return Option.some(stack)
 		end 'stackOf'
 
-		// walked is the walk of the held thread, which it leaves held.
+		// walked snapshots the held thread and walks its frozen snapshot, leaving it held.
 		function walked(mutates self, thread Count) returns HeldWalk
-			let held = self.heldThread(thread)
-			var process = self.processCell.take()
-			let base = try process.base(held) otherwise (e) 'base'
-				panic("profile: the base of a held thread cannot be read: {e.name}")
-			end 'base'
-			let seed = contextSeed(registerFileOf(held.registers, arch: walk.arch))
-			var memory = HeldMemory.over(process, held: held)
-			memory.copyStack(seed.sp, keptAt: walk.keptReturnAt(memory, base: countOption(base)))
-			let physical = walk.frames(memory, code: code, seed: seed, base: countOption(base))
-			// Read while the thread is held, with the walk: the records of its stacks say where the outermost frame stands.
-			let outermost = walk.outermostPlace(memory, base: countOption(base), thread: thread, physical: physical)
-			var given = memory.process
-			self.processCell.fill(given)
-			holding.fill(memory.held)
-			return HeldWalk.of(seed.pc, physical: physical, outermost: outermost)
+			let captured = self.captureHold(thread)
+			let window = captured.memory.finishWindow(captured.copy)
+			let seed = contextSeed(registerFileOf(captured.memory.held.registers, arch: walk.arch))
+			var kept = captured.memory
+			self.processCell.fill(kept.process)
+			holding.fill(kept.held)
+			return self.walkFrozen(FrozenWindow.of(window), seed: seed, base: captured.base, thread: thread)
 		end 'walked'
 
+		function walkFrozen(frozen FrozenWindow, seed PhysicalFrame, base Option with Count, thread Count) returns HeldWalk
+			let physical = walk.frames(frozen, code: code, seed: seed, base: base)
+			let outermost = walk.outermostPlace(frozen, base: base, thread: thread, physical: physical)
+			return HeldWalk.of(seed.pc, physical: physical, outermost: outermost)
+		end 'walkFrozen'
+
+		// captureHold records pre-walk runtime words and copies the stack into the process window while held.
+		function captureHold(mutates self, thread Count) returns HeldCapture
+			let held = self.heldThread(thread)
+			var process = self.processCell.take()
+			let base = countOption(try process.base(held) otherwise (e) 'base'
+				panic("profile: the base of a held thread cannot be read: {e.name}")
+			end 'base')
+			let pc = countOf(held.registers.programCounter)
+			let sp = countOf(held.registers.stackPointer())
+			var memory = HeldMemory.over(process, held: held)
+			let baseInfo = walk.snapshotStackBase(memory, code: code, pc: pc, sp: sp, base: base)
+			let copy = memory.copyStack(baseInfo.sp, keptAt: baseInfo.keptAt)
+			return HeldCapture.of(memory, base: base, copy: copy, keptAt: baseInfo.keptAt, onSignalStack: baseInfo.onSignalStack, recordedSp: baseInfo.recordedSp)
+		end 'captureHold'
+
 		// parks is whether a walk stands in the runtime's park of a thread, at any depth below the system's wait it calls.
-		function parks(walked HeldWalk) returns bool
-			if walked.physical.count() == 0 then return false
-			for frame in namedLogicalFrames(code.sidecar(), textBase: walk.textBase, physical: walked.physical) 'frames'
+		function parks(physical PhysicalFrames) returns bool
+			if physical.count() == 0 then return false
+			for frame in namedLogicalFrames(code.sidecar(), textBase: walk.textBase, physical: physical) 'frames'
 				if frame.name == parkFunctionName then return true
 			end 'frames'
 			return false
@@ -440,13 +497,11 @@
 		// its exit without it. On macOS the park is a condition under a mutex (the runtime's semasleep), which the thread holds until
 		// the system has the wait, and the wake of a thread held before that waits for the mutex for good, with a processor of the
 		// program's. No other system's park takes a lock.
-		function waitsInSystem(mutates self, thread Count, pc Count) returns bool
+		function waitsInSystem(memory HeldMemory, pc Count) returns bool
 			#if os(macOS)
-				let held = self.heldThread(thread)
-				let memory = HeldMemory.over(self.processCell.take(), held: held)
-				let before = memory.readHeld(minus(pc, by: arm64InstructionBytes), count: arm64InstructionBytes)
-				self.processCell.fill(memory.process)
-				holding.fill(memory.held)
+				let before = try memory.process.read(memory.held, address: registerWordOf(minus(pc, by: arm64InstructionBytes)), count: registerWordOf(arm64InstructionBytes)) otherwise (e) 'read'
+					panic("profile: a held thread's instruction cannot be read: {e.name}")
+				end 'read'
 				return before.isSome() and word(before.unwrap(), at: 0, width: arm64InstructionBytes) == macosSystemCallEncoding
 			#else
 				return true
@@ -618,6 +673,35 @@
 		end 'of'
 	end 'HeldWalk'
 
+	// HeldCapture owns the held thread's memory and stack-copy metadata until resume and post-resume materialization.
+	type HeldCapture
+		var memory as HeldMemory
+		var base as Option with Count
+		var copy as StackCopy
+		var keptAt as Option with Count
+		var onSignalStack as bool
+		var recordedSp as Option with Count
+
+		static function of(consumes memory HeldMemory, consumes base Option with Count, consumes copy StackCopy, consumes keptAt Option with Count, onSignalStack bool, consumes recordedSp Option with Count) returns HeldCapture
+			return HeldCapture{memory: memory, base: base, copy: copy, keptAt: keptAt, onSignalStack: onSignalStack, recordedSp: recordedSp}
+		end 'of'
+	end 'HeldCapture'
+
+	function attachCopy(mutates window HeldWindow, memory HeldMemory, consumes extra Option with StackCopy)
+		match consumes extra 'extra'
+			some(copy) then window.withExtra(copy.start, extra: memory.copiedBytes(copy.copied), extraPinnedAt: copy.pinnedAt, extraPinned: copy.pinned)
+			none then break
+		end 'extra'
+	end 'attachCopy'
+
+	function snapshotHolds(preWindow Option with HeldWindow, primary StackCopy, pending Option with StackCopy, address Count) returns bool
+		if pending.isSome() and pending.clone().unwrap().holds(address, count: wordBytes) then return true
+		return match preWindow 'window'
+			some(w) gives w.holds(address, count: wordBytes)
+			none gives primary.holds(address, count: wordBytes)
+		end 'window'
+	end 'snapshotHolds'
+
 	function moduleIn(modules SampledModuleArray, pc Count) returns Option with String
 		for module in modules 'modules'
 			if countOf(module.base) <= pc and pc < countOf(module.limit) then return Option.some(module.name.clone())
@@ -633,7 +717,8 @@
 	end 'listsThread'
 
 	function registerFileOf(registers HeldRegisters, arch ast.TargetArch) returns RegisterFile
-		return RegisterFile.make(arch, pc: countOf(registers.programCounter), general: countsOf(registers.general), vectorLows: countsOf(registers.vectorLows))
+		let vectors = try target.registerFileSize(arch) - target.firstVectorOf(arch) otherwise panic("debugger: vector register count for {ast.archName(arch)}")
+		return RegisterFile.make(arch, pc: countOf(registers.programCounter), general: countsOf(registers.general), vectorLows: project.CountList.filled(vectors, value: 0))
 	end 'registerFileOf'
 
 	function countsOf(words HeldRegisterWords) returns project.CountList

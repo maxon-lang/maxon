@@ -8,6 +8,7 @@
 // refused, and once the thread is resumed every read and resume of it is refused with `notHeld`.
 //> registers read true
 //> every vector register read true
+//> the child's vector register value reads true
 //> the stack at the stack pointer reads true
 //> the child's word reads true
 //> base as the system reports it true
@@ -16,8 +17,16 @@
 //> a second hold alreadyHeld
 //> resumed true
 //> a read after the resume notHeld
+//> vectorLows after the resume notHeld
 //> a resume after the resume notHeld
 let markerWord = 0x5A17C0DE5A17C0DE
+
+// IEEE 754 binary64 bit pattern of 42.625 (exact in binary64).
+let markerFloatBits = 0x4045500000000000
+
+let markerFloatBase = 40.625
+
+let vectorPollBudgetMs = 5000
 
 let pageBytes = 4096
 
@@ -37,13 +46,24 @@ let byteMask = 0xFF
 // ByteShift is how far a byte of a word lies from its low end.
 typealias ByteShift = int(0 to 56)
 
+function spinWithVector(value FullRangeFloat) returns FullRangeFloat
+	var acc = 0.0 as FullRangeFloat
+	while acc >= 0.0 'spin'
+		acc = acc + value
+		if acc > 1000.0 then acc = 0.0
+	end 'spin'
+	return acc
+end 'spinWithVector'
+
 function child() returns ExitCode
 	let pages = __ManagedPages.reserve(pageBytes)
 	let base = try pages.base() as Count otherwise panic("a base is no negative word")
 	__Builtins.profileWriteWord(base, 0, markerWord)
 	print("{base}\n")
-	sleep(60000)
-	_ = pages.base()
+	// Derive 42.625 dynamically from the argument count (2) so the compiler keeps it live in a vector register.
+	let value = (CommandLine.args().count() as FullRangeFloat) + markerFloatBase
+	let total = spinWithVector(value)
+	if total < 0.0 then print("{pages.base()}\n")
 	return 0
 end 'child'
 
@@ -106,6 +126,23 @@ function readAfterResume(mutates sampled SampledProcess, held HeldThread) return
 	return "read {bytes.isSome()}"
 end 'readAfterResume'
 
+function vectorLowsAfterResume(mutates sampled SampledProcess, held HeldThread) returns String
+	let lows = try sampled.vectorLows(held) otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return match lows 'lows'
+		some(words) gives "read {words.count()}"
+		none gives "none"
+	end 'lows'
+end 'vectorLowsAfterResume'
+
+function hasMarkerVector(lows HeldRegisterWords) returns bool
+	for word in lows 'eachVector'
+		if word == markerFloatBits then return true
+	end 'eachVector'
+	return false
+end 'hasMarkerVector'
+
 function resumeAfterResume(mutates sampled SampledProcess, held HeldThread) returns String
 	try sampled.resume(held) otherwise (e) 'refused'
 		return e.name
@@ -116,8 +153,12 @@ end 'resumeAfterResume'
 // walked reads the held thread as a walk does, then lets it go.
 function walked(mutates sampled SampledProcess, held HeldThread, base RegisterWord) returns ExitCode
 	let registers = held.registers.clone()
+	let lowsOpt = try sampled.vectorLows(held) otherwise return 13
+	if not lowsOpt.isSome() then return 14
+	let lows = lowsOpt.unwrap()
 	print("registers read {registers.programCounter != 0 and registers.stackPointer() != 0}\n")
-	print("every vector register read {registers.vectorLows.count() == vectorRegisterCount}\n")
+	print("every vector register read {lows.count() == vectorRegisterCount}\n")
+	print("the child's vector register value reads {hasMarkerVector(lows)}\n")
 	print("the stack at the stack pointer reads {readWord(sampled, held: held, address: registers.stackPointer()).isSome()}\n")
 	let marker = readWord(sampled, held: held, address: base)
 	print("the child's word reads {marker.isSome() and isMarker(marker.unwrap())}\n")
@@ -128,9 +169,42 @@ function walked(mutates sampled SampledProcess, held HeldThread, base RegisterWo
 	try sampled.resume(held) otherwise return 12
 	print("resumed true\n")
 	print("a read after the resume {readAfterResume(sampled, held: held)}\n")
+	print("vectorLows after the resume {vectorLowsAfterResume(sampled, held: held)}\n")
 	print("a resume after the resume {resumeAfterResume(sampled, held: held)}\n")
 	return 0
 end 'walked'
+
+function holdSpinningThread(mutates sampled SampledProcess) returns Option with HeldThread
+	let started = Clock.nowMs()
+	while Clock.remainingMs(started, deadlineMs: vectorPollBudgetMs) > 0 'untilSpinning'
+		let threads = sampled.threads()
+		for thread in threads 'eachThread'
+			let outcome = try sampled.hold(thread) otherwise continue 'eachThread'
+			match outcome 'hold'
+				threadGone or
+				uninterruptible or
+				unreadable then continue 'eachThread'
+				held(stopped) then break
+			end 'hold'
+			let stopped = match consumes outcome 'heldThread'
+				held(h) gives h
+				threadGone or
+				uninterruptible or
+				unreadable panic("unreachable")
+			end 'heldThread'
+			let lows = match consumes (try sampled.vectorLows(stopped) otherwise Option.none) 'lows'
+				some(words) gives words
+				none gives HeldRegisterWords.create(0)
+			end 'lows'
+			if hasMarkerVector(lows) then return Option.some(stopped)
+			try sampled.resume(stopped) otherwise ignore
+		end 'eachThread'
+		for thread in threads 'releaseUnused'
+			sampled.release(thread)
+		end 'releaseUnused'
+	end 'untilSpinning'
+	return Option.none
+end 'holdSpinningThread'
 
 // abandoned ends, reaps and releases the child that a failed step leaves running, and gives that step's code.
 function abandoned(mutates streaming StreamingSubprocess, code ExitCode) returns ExitCode
@@ -155,14 +229,9 @@ function main() returns ExitCode
 	let base = try Count.fromDigits(line, base: 10) otherwise return abandoned(streaming, code: 6)
 	let pid = try streaming.processId() otherwise return abandoned(streaming, code: 7)
 	var sampled = try SampledProcess.open(pid) otherwise return abandoned(streaming, code: 8)
-	let threads = sampled.threads()
-	let thread = try threads.get(0) otherwise return abandoned(streaming, code: 9)
-	let outcome = try sampled.hold(thread) otherwise return abandoned(streaming, code: 10)
-	let status = match outcome 'hold'
-		threadGone or
-		uninterruptible or
-		unreadable gives 11 as ExitCode
-		held(stopped) gives walked(sampled, held: stopped, base: try base as RegisterWord otherwise panic("a base is a word"))
+	let status = match holdSpinningThread(sampled) 'hold'
+		none gives 11 as ExitCode
+		some(stopped) gives walked(sampled, held: stopped, base: try base as RegisterWord otherwise panic("a base is a word"))
 	end 'hold'
 	sampled.close()
 	return abandoned(streaming, code: status)

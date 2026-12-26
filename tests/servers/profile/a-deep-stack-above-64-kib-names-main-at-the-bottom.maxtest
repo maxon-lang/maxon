@@ -1,0 +1,22 @@
+// A stack deeper than 64 KiB (and under the 100-frame walk cap) is copied whole by the 256 KiB snapshot window, so the walk
+// from the hot leaf reaches `main` at the bottom without truncating.
+
+let DeepStackFixtureName = "deepstack"
+
+let DeepLeafFunctionName = "export::leaf"
+
+test 'a deep stack above 64 KiB names main at the bottom of the hot stack'
+	let staged = builtFixture("profile-deepstack", fixture: DeepStackFixtureName)
+	let run = try measuredRun(staged, options: goalOptions(FewestCaptures), subject: "the deep-stack fixture", headers: [HotFunctionsHeader, CallTreeHeader, StacksHeader], because: "the leaf frame must be sampled above the floor.")
+	let hotNames = rowNames(significantRowsOf(run.stdout, header: HotFunctionsHeader))
+	try Expect.isTrue(hotNames.contains(DeepLeafFunctionName), message: "'{HotFunctionsHeader}' does not list `{DeepLeafFunctionName}`. It printed:{harness.LineFeed}{run.stdout}")
+	let tree = sectionRows(harness.outputLines(run.stdout), header: CallTreeHeader)
+	var sawMainCaller = false
+	for (position, name) in rowNames(tree).enumerated() 'eachNode'
+		if name != DeepLeafFunctionName then continue
+		if callersOf(tree, position: position).contains(harness.MainFrameFunctionName) then sawMainCaller = true
+	end 'eachNode'
+	try Expect.isTrue(sawMainCaller, message: "the call tree does not place `{harness.MainFrameFunctionName}` as a caller of `{DeepLeafFunctionName}` across an >80 KiB stack. A snapshot capped below the stack depth truncates the walk before reaching `{harness.MainFrameFunctionName}`. It printed:{harness.LineFeed}{run.stdout}")
+	try expectEveryStackNamed(run.stdout, because: "An >80 KiB stack under 100 frames fits within the 256 KiB snapshot window and must not truncate.")
+	harness.discardStagedDir(staged)
+end 'a deep stack above 64 KiB names main at the bottom of the hot stack'

@@ -195,7 +195,7 @@ end 'profileWriteWord'
 	// (proc_windows.go, waitForDebugEvent), which here would hold a machine that the session's other waits are to run on.
 	function portWatchTie(a0 Count) returns Count
 		#if os(Windows)
-			let object = __Raw.callHost0(ntdllFunction("DbgUiGetThreadDebugObject"))
+			let object = __Raw.callHost0(profileNtdllAt(profileNtdllDebugObjectOffset))
 			if object == 0 then panic("a wait for a debug event on a thread that started no debuggee: a green thread pins itself to its machine (Scheduler.pinToMachine) before it starts one, and waits for its events on that pin")
 			if not eventObjectTied(a0, object: object) then panic("the event queue cannot wait for the thread's debug object")
 			return entryKey(a0)
@@ -669,16 +669,52 @@ end 'profileWriteWord'
 
 		let moduleSnapshotFlags = 0x18 as Count
 
-		// ntdllFunction is the address of a function of ntdll, which the runtime's imports from kernel32 do not name.
-		function ntdllFunction(name String) returns Count
-			let address = libraryFunction(libraryLoaded("ntdll.dll"), name: name)
+		let profileNtdllNextThreadOffset = 0 as Count
+
+		let profileNtdllQueryThreadOffset = 8 as Count
+
+		let profileNtdllQueryProcessOffset = 16 as Count
+
+		let profileNtdllDebugObjectOffset = 24 as Count
+
+		let profileNtdllTableBytes = 32 as Count
+
+		function ntdllExport(module Count, name String) returns Count
+			let address = libraryFunction(module, name: name)
 			if address == 0 then panic("a function of ntdll is missing")
 			return address
+		end 'ntdllExport'
+
+		// ntdllFunction is the address of a function of ntdll, which the runtime's imports from kernel32 do not name.
+		function ntdllFunction(name String) returns Count
+			return ntdllExport(libraryLoaded("ntdll.dll"), name: name)
 		end 'ntdllFunction'
+
+		function profileNtdllMake() returns Count
+			let table = keep(profileNtdllTableBytes)
+			let native = libraryLoaded("ntdll.dll")
+			__Raw.storeWord(table, offset: profileNtdllNextThreadOffset, value: ntdllExport(native, name: "NtGetNextThread"))
+			__Raw.storeWord(table, offset: profileNtdllQueryThreadOffset, value: ntdllExport(native, name: "NtQueryInformationThread"))
+			__Raw.storeWord(table, offset: profileNtdllQueryProcessOffset, value: ntdllExport(native, name: "NtQueryInformationProcess"))
+			__Raw.storeWord(table, offset: profileNtdllDebugObjectOffset, value: ntdllExport(native, name: "DbgUiGetThreadDebugObject"))
+			return table
+		end 'profileNtdllMake'
+
+		// Resolved before any thread is held so GetProcAddress never takes the loader lock during a hold.
+		function profileNtdllTable() returns Count
+			let made = __Raw.loadAcquire(onceRecord(), offset: schedProfileNtdllOffset)
+			if made != 0 then return made
+			return keptOnce(schedProfileNtdllOffset, made: profileNtdllMake(), bytes: profileNtdllTableBytes)
+		end 'profileNtdllTable'
+
+		function profileNtdllAt(offset Count) returns Count
+			return __Raw.loadWord(profileNtdllTable(), offset: offset)
+		end 'profileNtdllAt'
 	#endif
 
 	function profileOpenTarget(a0 Count) returns Count
 		#if os(Windows)
+			_ = profileNtdllTable()
 			return __Raw.callImport3("OpenProcess", arg1: profileProcessAccess, arg2: 0, arg3: a0)
 		#else
 			panic("a Win32 process handle was asked of a system that has none")
@@ -689,11 +725,8 @@ end 'profileWriteWord'
 	// or 0 at the end of the walk and on any failure.
 	function profileNextThread(a0 Count, a1 Count) returns Count
 		#if os(Windows)
-			let out = allocUncounted(8)
-			__Raw.storeWord(out, offset: 0, value: 0)
-			let status = __Raw.callHost6(ntdllFunction("NtGetNextThread"), arg1: a0, arg2: a1, arg3: profileThreadAccess, arg4: 0, arg5: 0, arg6: out)
-			let handle = __Raw.loadWord(out, offset: 0)
-			freeUncounted(out)
+			var handle = 0 as Count
+			let status = __Raw.callHost6(profileNtdllAt(profileNtdllNextThreadOffset), arg1: a0, arg2: a1, arg3: profileThreadAccess, arg4: 0, arg5: 0, arg6: __Raw.addressOf(handle))
 			if not ntSuccess(status) then return 0
 			return handle
 		#else
@@ -724,15 +757,12 @@ end 'profileWriteWord'
 	// the system reads none.
 	function win32Cycles(handle Count, ofProcess bool) returns Count
 		#if os(Windows)
-			let out = allocUncounted(wordBytes)
-			__Raw.storeWord(out, offset: 0, value: 0)
+			var cycles = 0 as Count
 			if ofProcess 'process'
-				_ = __Raw.callImport2("QueryProcessCycleTime", arg1: handle, arg2: out)
+				_ = __Raw.callImport2("QueryProcessCycleTime", arg1: handle, arg2: __Raw.addressOf(cycles))
 			end 'process' else 'thread'
-				_ = __Raw.callImport2("QueryThreadCycleTime", arg1: handle, arg2: out)
+				_ = __Raw.callImport2("QueryThreadCycleTime", arg1: handle, arg2: __Raw.addressOf(cycles))
 			end 'thread'
-			let cycles = __Raw.loadWord(out, offset: 0)
-			freeUncounted(out)
 			return cycles
 		#else
 			panic("a Win32 cycle count was asked of a system that has none")
@@ -765,7 +795,7 @@ end 'profileWriteWord'
 
 	function profileQueryProcess(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 		#if os(Windows)
-			return dword(__Raw.callHost5(ntdllFunction("NtQueryInformationProcess"), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
+			return dword(__Raw.callHost5(profileNtdllAt(profileNtdllQueryProcessOffset), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
 		#else
 			panic("NtQueryInformationProcess was asked of a system that has none")
 		#endif
@@ -773,15 +803,18 @@ end 'profileWriteWord'
 
 	function profileQueryThread(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 		#if os(Windows)
-			return dword(__Raw.callHost5(ntdllFunction("NtQueryInformationThread"), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
+			return dword(__Raw.callHost5(profileNtdllAt(profileNtdllQueryThreadOffset), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
 		#else
 			panic("NtQueryInformationThread was asked of a system that has none")
 		#endif
 	end 'profileQueryThread'
 
+	// Returns bytes read, including partial reads that stop at an unmapped page boundary (ERROR_PARTIAL_COPY).
 	function profileReadRemote(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 		#if os(Windows)
-			return dword(__Raw.callImport5("ReadProcessMemory", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
+			var read = 0 as Count
+			_ = __Raw.callImport5("ReadProcessMemory", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: __Raw.addressOf(read))
+			return read
 		#else
 			panic("ReadProcessMemory was asked of a system that has none")
 		#endif
@@ -813,7 +846,9 @@ end 'profileWriteWord'
 
 	let heldKilledOffset = 24 as Count
 
-	let heldEntriesOffset = 32 as Count
+	let heldOwnedOffset = 32 as Count
+
+	let heldEntriesOffset = 40 as Count
 
 	let heldEntryBytes = 32 as Count
 
@@ -825,10 +860,17 @@ end 'profileWriteWord'
 
 	let heldKindOffset = 24 as Count
 
-	// The kinds of a hold, the library's HoldKind in its order: a thread's suspension, and on macOS a whole task's.
+	// The kinds of a hold, the library's HoldKind in its order: a thread's suspension, on macOS a whole task's,
+	// and on Windows a thread whose handle the caller owns (resumed on let-go, never closed by the table).
 	let heldKindThread = 0 as Count
 
 	let heldKindTask = 1 as Count
+
+	let heldKindOwnedThread = 2 as Count
+
+	// No held table on Windows is given a MachinePin token (pins are Linux-only), so a1 == heldTableOwnedPin marks a
+	// caller-owned-handle table without colliding with any pin token.
+	let heldTableOwnedPin = 1 as Count
 
 	// heldOwedUnread is past every signal's number: no one has read what the thread's stop holds, so its detach reads it.
 	let heldOwedUnread = 256 as Count
@@ -858,35 +900,58 @@ end 'profileWriteWord'
 		let heldKillSignal = 9 as Count
 	#endif
 
+	function heldIsOwned(base Count) returns bool
+		#if os(Windows)
+			return __Raw.loadWord(base, offset: heldOwnedOffset) != 0
+		#else
+			return false
+		#endif
+	end 'heldIsOwned'
+
 	// profileHeldOpen is __Builtins.profileHeldOpen(process, pin token): the held table of a process, which holds the token of the
-	// MachinePin its caller surrendered (0 for none), or 0 where the system refuses its pages, with the pin lifted then.
+	// MachinePin its caller surrendered (0 for none, or heldTableOwnedPin on Windows for caller-owned handles), or 0 where the
+	// system refuses its pages, with the pin lifted then.
 	function profileHeldOpen(a0 Count, a1 Count) returns Count
 		let base = pagesReserve(heldTableBytes)
 		if base == 0 'refused'
-			heldUnpin(a1)
+			#if not os(Windows)
+				heldUnpin(a1)
+			#endif
 			return 0
 		end 'refused'
 		__Raw.storeWord(base, offset: heldProcessOffset, value: a0)
 		__Raw.storeWord(base, offset: heldCountOffset, value: 0)
-		__Raw.storeWord(base, offset: heldPinOffset, value: a1)
+		#if os(Windows)
+			__Raw.storeWord(base, offset: heldPinOffset, value: 0)
+			__Raw.storeWord(base, offset: heldOwnedOffset, value: 1 if a1 == heldTableOwnedPin else 0)
+		#else
+			__Raw.storeWord(base, offset: heldPinOffset, value: a1)
+		#endif
 		return base
 	end 'profileHeldOpen'
 
-	// profileHeldAdd is __Builtins.profileHeldAdd(table, thread, kind): the table takes over a hold of the kind the caller made,
+	// profileHeldAdd is __Builtins.profileHeldAdd(table, thread, kindOrTid): the table takes over a hold of the kind the caller made,
 	// of a thread or on macOS a task, and gives 1, or gives 0 where it cannot take a reference of its own to it (a Mach thread
-	// or task that has ended, a Windows handle that names no thread) and holds nothing more.
+	// or task that has ended, a Windows handle that names no thread) and holds nothing more. In an owned-handle Windows table,
+	// a2 is the thread id and a1 is the caller-owned handle, avoiding GetThreadId and DuplicateHandle.
 	function profileHeldAdd(a0 Count, a1 Count, a2 Count) returns Count
-		let key = heldKeyOf(a1)
+		let owned = heldIsOwned(a0)
+		let key = a2 if owned else heldKeyOf(a1)
 		if key == heldNoKey then return 0
 		if heldHolds(a0, key: key) then panic("a held table was given a thread it holds")
-		heldRequireKind(a2)
+		let kind = heldKindOwnedThread if owned else a2
+		if not owned then heldRequireKind(kind)
 		let count = heldCount(a0)
 		if heldEntryOffset(__Raw.wrappingAdd(count, right: 1)) > heldTableBytes then panic("a held table holds as many threads as its pages")
 		let entry = heldEntryAt(a0, index: count)
-		if not heldReferenced(entry, thread: a1) then return 0
+		if owned 'ownedHandle'
+			__Raw.storeWord(entry, offset: heldOwnOffset, value: a1)
+		end 'ownedHandle' else 'duplicatedHandle'
+			if not heldReferenced(entry, thread: a1) then return 0
+		end 'duplicatedHandle'
 		__Raw.storeWord(entry, offset: heldKeyOffset, value: key)
 		__Raw.storeWord(entry, offset: heldOwedOffset, value: heldOwedUnread)
-		__Raw.storeWord(entry, offset: heldKindOffset, value: a2)
+		__Raw.storeWord(entry, offset: heldKindOffset, value: kind)
 		__Raw.storeWord(a0, offset: heldCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 		return 1
 	end 'profileHeldAdd'
@@ -902,7 +967,7 @@ end 'profileWriteWord'
 
 	// profileHeldHolds is __Builtins.profileHeldHolds(table, thread): 1 where the table holds the thread, else 0.
 	function profileHeldHolds(a0 Count, a1 Count) returns Count
-		let key = heldKeyOf(a1)
+		let key = a1 if heldIsOwned(a0) else heldKeyOf(a1)
 		return 1 if key != heldNoKey and heldHolds(a0, key: key) else 0
 	end 'profileHeldHolds'
 
@@ -915,7 +980,8 @@ end 'profileWriteWord'
 	// profileHeldResume is __Builtins.profileHeldResume(table, thread): a thread the table holds is let go and forgotten (heldLetGo);
 	// 1 where it was let go, 0 where its process was killed instead.
 	function profileHeldResume(a0 Count, a1 Count) returns Count
-		return 1 if heldLetGo(a0, index: heldIndexOf(a0, key: heldKeyOf(a1))) else 0
+		let key = a1 if heldIsOwned(a0) else heldKeyOf(a1)
+		return 1 if heldLetGo(a0, index: heldIndexOf(a0, key: key)) else 0
 	end 'profileHeldResume'
 
 	// profileHeldLetAllGo is __Builtins.profileHeldLetAllGo(table): every thread the table holds is let go, the last first
@@ -986,7 +1052,7 @@ end 'profileWriteWord'
 		let own = __Raw.loadWord(entry, offset: heldOwnOffset)
 		#if os(Windows)
 			_ = __Raw.callImport1("ResumeThread", arg1: own)
-			_ = __Raw.callImport1("CloseHandle", arg1: own)
+			if __Raw.loadWord(entry, offset: heldKindOffset) != heldKindOwnedThread then _ = __Raw.callImport1("CloseHandle", arg1: own)
 		#endif
 		#if os(macOS)
 			let resume = machHoldTaskResume if __Raw.loadWord(entry, offset: heldKindOffset) == heldKindTask else machHoldThreadResume

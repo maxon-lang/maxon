@@ -1,0 +1,70 @@
+// A single-threaded program whose hot leaf sits beneath 80 recursive frames (~80+ KiB of stack, above 64 KiB and below 256 KiB,
+// and under the 100-frame walk limit). Each frame keeps a 1 KiB value live across its recursive call so the compiler allocates
+// it on the stack. Ended by `--captures=`.
+
+typealias ExitCode = int(0 to 255)
+
+typealias Rounds = int(0 to i64.max)
+
+typealias Depth = int(0 to 100)
+
+type Block64
+	var a0 as Rounds
+	var a1 as Rounds
+	var a2 as Rounds
+	var a3 as Rounds
+	var a4 as Rounds
+	var a5 as Rounds
+	var a6 as Rounds
+	var a7 as Rounds
+
+	static function filled(v Rounds) returns Block64
+		return Block64{a0: v, a1: v, a2: v, a3: v, a4: v, a5: v, a6: v, a7: v}
+	end 'filled'
+end 'Block64'
+
+type Block256
+	var b0 as Block64
+	var b1 as Block64
+	var b2 as Block64
+	var b3 as Block64
+
+	static function filled(v Rounds) returns Block256
+		return Block256{b0: Block64.filled(v), b1: Block64.filled(v), b2: Block64.filled(v), b3: Block64.filled(v)}
+	end 'filled'
+end 'Block256'
+
+type Block1024
+	var c0 as Block256
+	var c1 as Block256
+	var c2 as Block256
+	var c3 as Block256
+
+	static function filled(v Rounds) returns Block1024
+		return Block1024{c0: Block256.filled(v), c1: Block256.filled(v), c2: Block256.filled(v), c3: Block256.filled(v)}
+	end 'filled'
+end 'Block1024'
+
+function leaf(rounds Rounds) returns Rounds
+	var acc = 0 as Rounds
+	var i = 0 as Rounds
+	while i < rounds 'leafLoop'
+		acc = try acc + i otherwise panic("out of range")
+		i = i + 1
+	end 'leafLoop'
+	return acc / 1000000
+end 'leaf'
+
+function descend(depth Depth, seed Rounds) returns Rounds
+	let pad = Block1024.filled(seed)
+	let next = leaf(4000000) if depth == 0 else descend(depth - 1, seed: try (seed + 1) mod 1000003 otherwise panic("out of range"))
+	return try (next + pad.c0.b0.a0 + pad.c3.b3.a7) mod 1000003 otherwise panic("out of range")
+end 'descend'
+
+function main() returns ExitCode
+	var total = 0 as Rounds
+	while true 'rounds'
+		total = try (total + descend(80, seed: total)) mod 1000003 otherwise panic("out of range")
+	end 'rounds'
+	return 0
+end 'main'

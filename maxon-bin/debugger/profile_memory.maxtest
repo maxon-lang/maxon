@@ -15,93 +15,122 @@
 
 	let fillMark = 0 as Count
 
-	let systemMark = 7 as Count
-
 	let byteValues = 256 as Count
 
 	// A word outside the window, in the record of a green thread.
 	let heldKeptAt = 0x100 as Count
+
+	let heldCachedWordAt = 0x200 as Count
+
+	let heldCachedWordMark = 3 as Count
 
 	type MarkedMemory implements HeldReader
 		var low as Count
 		var high as Count
 		var mark as Count
 		var limit as Count
+		var buffered as ByteArray
 
 		static function of(low Count, high Count, mark Count, limit Count) returns MarkedMemory
-			return MarkedMemory{low: low, high: high, mark: mark, limit: limit}
+			return MarkedMemory{low: low, high: high, mark: mark, limit: limit, buffered: ByteArray.create(0)}
 		end 'of'
 
-		function readHeld(address Count, count Count) returns Option with ByteArray
-			if count > limit then panic("MarkedMemory: a read of {count} bytes past the limit of {limit}")
-			if address < low or plus(address, by: count) > high then return Option.none
-			return Option.some(markedBytes(address, count: count, mark: mark))
-		end 'readHeld'
+		function copyPrefix(mutates self, address Count, count Count) returns Count
+			if count > limit then panic("MarkedMemory: a prefix copy of {count} bytes past the limit of {limit}")
+			if address < low or address >= high 'unreadable'
+				buffered = ByteArray.create(0)
+				return 0
+			end 'unreadable'
+			let available = minus(high, by: address)
+			let copied = available if available < count else count
+			buffered = markedBytes(address, count: copied, mark: mark)
+			return copied
+		end 'copyPrefix'
+
+		function copiedBytes(count Count) returns ByteArray
+			return buffered.clone()
+		end 'copiedBytes'
 
 		function readLimit() returns Count
 			return limit
 		end 'readLimit'
 
-		function readKept(mutates self, address Count) returns Option with ByteArray
-			return self.readHeld(address, count: wordBytes)
+		function readKept(mutates self, address Count) returns Option with Count
+			if address < low or plus(address, by: wordBytes) > high then return Option.none
+			return Option.some(markedWord(address, mark: mark))
 		end 'readKept'
 	end 'MarkedMemory'
-
-	// NoSystem is a reader that a read inside the window must never reach.
-	type NoSystem implements HeldReader
-		var limit as Count
-
-		static function of(limit Count) returns NoSystem
-			return NoSystem{limit: limit}
-		end 'of'
-
-		function readHeld(address Count, count Count) returns Option with ByteArray
-			panic("a read of {count} bytes at {hexWord(address)}, inside the window, called the system")
-		end 'readHeld'
-
-		function readLimit() returns Count
-			return limit
-		end 'readLimit'
-
-		function readKept(mutates self, address Count) returns Option with ByteArray
-			return self.readHeld(address, count: wordBytes)
-		end 'readKept'
-	end 'NoSystem'
 
 	// MovedChange is a held thread's memory whose word at heldKeptAt, and with it the mark of its stack's bytes, another thread
 	// changes at each of the first reads of it, until the change has been made as often as moves says.
 	type MovedChange implements HeldReader
 		var moves as Count
 		var made as Count
+		var buffered as ByteArray
 
 		static function of(moves Count) returns MovedChange
-			return MovedChange{moves: moves, made: 0}
+			return MovedChange{moves: moves, made: 0, buffered: ByteArray.create(0)}
 		end 'of'
 
-		function readHeld(address Count, count Count) returns Option with ByteArray
-			return Option.some(markedBytes(address, count: count, mark: made))
-		end 'readHeld'
+		function copyPrefix(mutates self, address Count, count Count) returns Count
+			buffered = markedBytes(address, count: count, mark: made)
+			return count
+		end 'copyPrefix'
+
+		function copiedBytes(count Count) returns ByteArray
+			return buffered.clone()
+		end 'copiedBytes'
 
 		function readLimit() returns Count
 			return heldReadLimit
 		end 'readLimit'
 
-		function readKept(mutates self, address Count) returns Option with ByteArray
-			let read = markedBytes(address, count: wordBytes, mark: made)
+		function readKept(mutates self, address Count) returns Option with Count
+			let read = markedWord(address, mark: made)
 			if made < moves then made = table.successor(made)
 			return Option.some(read)
 		end 'readKept'
 	end 'MovedChange'
 
-	test 'a hold copies the stack under one value of the word that keeps its changed return, and gives that value for the word'
-		for moves in [0 as Count, 1, 3] 'moves'
-			var memory = MovedChange.of(moves)
-			let window = memory.steadyWindow(heldSp, keptAt: heldKeptAt)
-			let none = NoSystem.of(heldReadLimit)
-			expectRead(window, reader: none, address: heldSp, count: wordBytes, mark: moves, what: "the stack after {moves} moves")
-			expectRead(window, reader: none, address: heldKeptAt, count: wordBytes, mark: moves, what: "the kept word after {moves} moves")
-		end 'moves'
-	end 'a hold copies the stack under one value of the word that keeps its changed return, and gives that value for the word'
+	// OrderedLifecycle verifies the snapshot-then-resume-then-materialize-then-walk ordering: pre-walk words, stack prefix
+	// copy, and exit check all run before resume, any live read after resume panics, and copiedBytes runs after resume.
+	type OrderedLifecycle implements HeldReader
+		var resumed as bool
+		var events as StringArray
+		var buffered as ByteArray
+
+		static function new() returns OrderedLifecycle
+			return OrderedLifecycle{resumed: false, events: StringArray.create(0), buffered: ByteArray.create(0)}
+		end 'new'
+
+		function copyPrefix(mutates self, address Count, count Count) returns Count
+			if resumed then panic("live copyPrefix after resume at {hexWord(address)}")
+			buffered = markedBytes(address, count: count, mark: fillMark)
+			return count
+		end 'copyPrefix'
+
+		function copiedBytes(count Count) returns ByteArray
+			return buffered.clone()
+		end 'copiedBytes'
+
+		function readLimit() returns Count
+			return heldReadLimit
+		end 'readLimit'
+
+		function readKept(mutates self, address Count) returns Option with Count
+			if resumed then panic("live readKept after resume at {hexWord(address)}")
+			return Option.some(markedWord(address, mark: fillMark))
+		end 'readKept'
+
+		function note(mutates self, event String)
+			events.push(event.clone())
+		end 'note'
+
+		function resume(mutates self)
+			resumed = true
+			events.push("resume")
+		end 'resume'
+	end 'OrderedLifecycle'
 
 	function markedBytes(address Count, count Count, mark Count) returns ByteArray
 		var bytes = ByteArray.create(0)
@@ -111,48 +140,102 @@
 		return bytes
 	end 'markedBytes'
 
-	function expectRead(window HeldWindow, reader R, address Count, count Count, mark Count, what String) uses R where R implements HeldReader
-		let read = window.read(reader, address: address, count: count)
+	function markedWord(address Count, mark Count) returns Count
+		return word(markedBytes(address, count: wordBytes, mark: mark), at: 0, width: wordBytes)
+	end 'markedWord'
+
+	function expectFrozenRead(frozen FrozenWindow, address Count, count Count, mark Count, what String)
+		let read = frozen.readMemory(address, count: count)
 		if not read.isSome() then panic("{what}: the read gave nothing")
 		if read.unwrap() != markedBytes(address, count: count, mark: mark) then panic("{what}: the read gave bytes another reader marked")
-	end 'expectRead'
+	end 'expectFrozenRead'
 
 	function filledWindow(high Count) returns HeldWindow
-		return MarkedMemory.of(heldStackLow, high: high, mark: fillMark, limit: heldReadLimit).copiedWindow(heldSp)
+		var memory = MarkedMemory.of(heldStackLow, high: high, mark: fillMark, limit: heldReadLimit)
+		return memory.copiedWindow(heldSp)
 	end 'filledWindow'
 
-	test 'a hold copies the stack from the chunk of its stack pointer up to the read limit, and a read inside the copy calls no system'
+	test 'a hold copies the stack under one value of the word that keeps its changed return, and gives that value for the word'
+		for moves in [0 as Count, 1, 3] 'moves'
+			var memory = MovedChange.of(moves)
+			let frozen = FrozenWindow.of(memory.steadyWindow(heldSp, keptAt: heldKeptAt))
+			expectFrozenRead(frozen, address: heldSp, count: wordBytes, mark: moves, what: "the stack after {moves} moves")
+			expectFrozenRead(frozen, address: heldKeptAt, count: wordBytes, mark: moves, what: "the kept word after {moves} moves")
+		end 'moves'
+	end 'a hold copies the stack under one value of the word that keeps its changed return, and gives that value for the word'
+
+	test 'a hold copies the stack from the chunk of its stack pointer up to the read limit, and a frozen window serves every word inside it'
 		let window = filledWindow(heldStackHigh)
 		if window.start != heldWindowStart or window.bytes.count() != heldReadLimit then panic("the window is {window.bytes.count()} bytes at {hexWord(window.start)}, not {heldReadLimit} at {hexWord(heldWindowStart)}")
-		let none = NoSystem.of(heldReadLimit)
-		expectRead(window, reader: none, address: heldSp, count: wordBytes, mark: fillMark, what: "the word at the stack pointer")
-		expectRead(window, reader: none, address: heldWindowStart, count: wordBytes, mark: fillMark, what: "the window's first word")
-		expectRead(window, reader: none, address: heldWindowLastWord, count: wordBytes, mark: fillMark, what: "the window's last word")
-	end 'a hold copies the stack from the chunk of its stack pointer up to the read limit, and a read inside the copy calls no system'
+		let frozen = FrozenWindow.of(window)
+		expectFrozenRead(frozen, address: heldSp, count: wordBytes, mark: fillMark, what: "the word at the stack pointer")
+		expectFrozenRead(frozen, address: heldWindowStart, count: wordBytes, mark: fillMark, what: "the window's first word")
+		expectFrozenRead(frozen, address: heldWindowLastWord, count: wordBytes, mark: fillMark, what: "the window's last word")
+	end 'a hold copies the stack from the chunk of its stack pointer up to the read limit, and a frozen window serves every word inside it'
 
-	test 'a read that leaves the window goes to the system whole'
-		let window = filledWindow(heldStackHigh)
-		let system = MarkedMemory.of(heldStackLow, high: heldStackHigh, mark: systemMark, limit: heldReadLimit)
-		expectRead(window, reader: system, address: heldWindowLastWord, count: 2 * wordBytes, mark: systemMark, what: "a read over the window's end")
+	test 'a frozen window serves stack, pinned, and cached words and returns none on out-of-window addresses'
+		var memory = MovedChange.of(1)
+		var window = memory.steadyWindow(heldSp, keptAt: heldKeptAt)
+		window.cacheWord(heldCachedWordAt, value: markedWord(heldCachedWordAt, mark: heldCachedWordMark))
+		let frozen = FrozenWindow.of(window)
+		expectFrozenRead(frozen, address: heldSp, count: wordBytes, mark: 1, what: "in-window stack read after freeze")
+		expectFrozenRead(frozen, address: heldKeptAt, count: wordBytes, mark: 1, what: "pinned word read after freeze")
+		expectFrozenRead(frozen, address: heldCachedWordAt, count: wordBytes, mark: heldCachedWordMark, what: "cached pre-walk word read after freeze")
+		let above = plus(heldWindowStart, by: heldReadLimit)
+		if frozen.readMemory(above, count: wordBytes).isSome() then panic("frozen window answered a read above the window")
 		let below = minus(heldWindowStart, by: wordBytes)
-		expectRead(window, reader: system, address: below, count: wordBytes, mark: systemMark, what: "a read below the window")
-	end 'a read that leaves the window goes to the system whole'
+		if frozen.readMemory(below, count: wordBytes).isSome() then panic("frozen window answered a read below the window")
+		if frozen.readMemory(heldWindowLastWord, count: 2 * wordBytes).isSome() then panic("frozen window answered a read spanning past the window")
+	end 'a frozen window serves stack, pinned, and cached words and returns none on out-of-window addresses'
+
+	test 'snapshot, exit check, resume, and frozen walk execute in strict order with zero live reads after resume'
+		var life = OrderedLifecycle.new()
+		let cached = life.readKept(heldCachedWordAt).unwrap()
+		life.note("prewalk")
+		let copy = life.steadyCopy(heldSp, keptAt: heldKeptAt)
+		life.note("copyStack")
+		life.note("exitBegun")
+		life.resume()
+		let bytes = life.copiedBytes(copy.copied)
+		var window = HeldWindow.fromCopy(copy, bytes: bytes)
+		window.cacheWord(heldCachedWordAt, value: cached)
+		let frozen = FrozenWindow.of(window)
+		if not frozen.readWord(heldCachedWordAt).isSome() then panic("frozen walk missed cached pre-walk word")
+		if not frozen.readWord(heldKeptAt).isSome() then panic("frozen walk missed pinned word")
+		if not frozen.readWord(heldSp).isSome() then panic("frozen walk missed stack word")
+		if frozen.readWord(plus(heldWindowStart, by: heldReadLimit)).isSome() then panic("frozen walk answered out-of-window word")
+		life.note("walk")
+		let expected = ["prewalk", "copyStack", "exitBegun", "resume", "walk"]
+		if life.events != expected then panic("lifecycle order was {life.events.joined(separator: ",")}, expected {expected.joined(separator: ",")}")
+	end 'snapshot, exit check, resume, and frozen walk execute in strict order with zero live reads after resume'
 
 	test 'an unreadable chunk ends the window'
 		let readableEnd = plus(heldWindowStart, by: 2 * stackChunkBytes)
 		let window = filledWindow(readableEnd)
 		if window.bytes.count() != 2 * stackChunkBytes then panic("a stack readable for two chunks above its stack pointer's gives a window of {window.bytes.count()} bytes")
+		let frozen = FrozenWindow.of(window)
 		let lastWord = minus(readableEnd, by: wordBytes)
-		expectRead(window, reader: NoSystem.of(heldReadLimit), address: lastWord, count: wordBytes, mark: fillMark, what: "the last word of the readable chunks")
-		let system = MarkedMemory.of(heldStackLow, high: readableEnd, mark: systemMark, limit: heldReadLimit)
-		if window.read(system, address: readableEnd, count: wordBytes).isSome() then panic("a read past the readable chunks gives bytes")
+		expectFrozenRead(frozen, address: lastWord, count: wordBytes, mark: fillMark, what: "the last word of the readable chunks")
+		if frozen.readMemory(readableEnd, count: wordBytes).isSome() then panic("a read past the readable chunks gives bytes")
 	end 'an unreadable chunk ends the window'
 
-	test 'a read past the limit of the system is made of reads within it'
-		let window = filledWindow(heldStackHigh)
-		let small = stackChunkBytes
-		let system = MarkedMemory.of(heldStackLow, high: heldStackHigh, mark: systemMark, limit: small)
-		let count = plus(2 * small, by: wordBytes)
-		expectRead(window, reader: system, address: heldStackLow, count: count, mark: systemMark, what: "a read of more than two limits")
-	end 'a read past the limit of the system is made of reads within it'
+	function expectMissed(walk FrameWalk, code ImageCode, pc Count, fp Count, top bool, expectMiss bool, what String)
+		let seed = PhysicalFrame.make(pc, sp: heldWindowStart, fp: fp, link: Option.none, top: top)
+		let window = FrozenWindow.of(HeldWindow.of(heldWindowStart, bytes: ByteArray.filled(stackChunkBytes, value: 0)))
+		let frames = walk.frames(window, code: code, seed: seed, base: Option.none)
+		if frames.count() != 1 then panic("{what}: expected 1 frame, got {frames.count()}")
+		if missedSnapshot(window, walk: walk, code: code, physical: frames, base: Option.none) != expectMiss then panic("{what}: missedSnapshot did not return {expectMiss}")
+	end 'expectMissed'
+
+	test 'missedSnapshot detects reads outside the frozen window including below window start'
+		let reader = walkSidecar("x64-linux", prologue: x64FramedPrologue)
+		let walk = FrameWalk.of(reader, imageBase: 0, textRva: 0)
+		let code = ImageCode.of(reader, text: walkText(ast.TargetArch.x64))
+		// Page-aligned sp at rt.asyncPreempt entry: preemptStopped reads [sp - 8], which is window.start - 8.
+		expectMissed(walk, code: code, pc: walkPreemptStart, fp: plus(heldWindowStart, by: 0x40), top: true, expectMiss: true, what: "preemptStopped at window.start - 8")
+		// Deep frame whose fp lies past the end of the frozen window.
+		expectMissed(walk, code: code, pc: walkMainReturn, fp: plus(heldWindowStart, by: stackChunkBytes), top: true, expectMiss: true, what: "frame record past window end")
+		// Normal termination at deepestFramePointer (fp == 0) is not a snapshot miss.
+		expectMissed(walk, code: code, pc: walkMainReturn, fp: deepestFramePointer, top: false, expectMiss: false, what: "deepestFramePointer")
+	end 'missedSnapshot detects reads outside the frozen window including below window start'
 #endif

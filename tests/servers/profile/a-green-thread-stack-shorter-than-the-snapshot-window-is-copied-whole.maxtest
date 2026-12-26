@@ -1,0 +1,15 @@
+// A green thread's stack is shorter than the 256 KiB snapshot window (64 KiB pooled stack bounded by an unmapped guard page),
+// so a single prefix read from `sp` for 256 KiB hits the guard page (ERROR_PARTIAL_COPY on Windows) and must return the
+// readable prefix rather than failing the snapshot.
+
+test 'a green thread stack shorter than the snapshot window is copied whole without truncation'
+	let staged = builtFixture("profile-green-stack-partial-copy", fixture: GreenThreadsFixtureName)
+	let run = try measuredRun(staged, options: goalOptions(FewestCaptures, options: ["{EnvFlagPrefix}{TwoProcessorPin}"]), subject: "the green-thread fixture under {EnvFlagPrefix}{TwoProcessorPin}", headers: [HotFunctionsHeader, StacksHeader], because: "both green threads must be sampled above the floor.")
+	let hotNames = rowNames(significantRowsOf(run.stdout, header: HotFunctionsHeader))
+	try Expect.isTrue(hotNames.contains(BusierTaskName), message: "'{HotFunctionsHeader}' does not list `{BusierTaskName}`; a failed partial copy of the green thread stack drops its frames. It printed:{harness.LineFeed}{run.stdout}")
+	try Expect.isTrue(hotNames.contains(QuieterTaskName), message: "'{HotFunctionsHeader}' does not list `{QuieterTaskName}`; a failed partial copy of the green thread stack drops its frames. It printed:{harness.LineFeed}{run.stdout}")
+	try expectEveryStackNamed(run.stdout, because: "A green thread stack shorter than 256 KiB must be copied up to its guard page with zero truncated or unreadable stacks.")
+	let stackNames = rowNames(significantRowsOf(run.stdout, header: StacksHeader))
+	try Expect.isTrue(stackNames.contains(GreenThreadStackName), message: "'{StacksHeader}' does not name `{GreenThreadStackName}` for the green thread stacks. It printed:{harness.LineFeed}{run.stdout}")
+	harness.discardStagedDir(staged)
+end 'a green thread stack shorter than the snapshot window is copied whole without truncation'

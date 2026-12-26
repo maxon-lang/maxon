@@ -44,7 +44,9 @@
 
 	let SampleProcessScratchBytes = 8192
 
-	let SampleWindowBytes = 65536
+	let SampleWordSlot = 7168 as debuggee.ScratchOffset
+
+	let SampleWindowBytes = 262144
 
 	let NoCycleRate = 0.0 as FullRangeFloat
 
@@ -84,8 +86,6 @@
 		let ProcessInitializingFlag = 0x2
 
 		let NtStatusSuccess = 0
-
-		let ReadProcessMemoryFailed = 0
 
 		let PebLoaderAbsent = 0
 
@@ -419,17 +419,15 @@
 
 	public typealias HeldRegisterWords = Array with debuggee.RegisterWord
 
-	/// The registers of a held thread: its program counter, its general registers by their number on the processor, rax to r15
-	/// in encoding order on x64, and x0 to x30 then sp on arm64, and the low 64 bits of each of its vector registers, xmm0 to
-	/// xmm15 on x64 and v0 to v31 on arm64.
+	/// The registers of a held thread: its program counter and its general registers by their number on the processor,
+	/// rax to r15 in encoding order on x64, and x0 to x30 then sp on arm64. Read vector registers separately with
+	/// `SampledProcess.vectorLows`.
 	public type HeldRegisters
 		public let programCounter as debuggee.RegisterWord
 		public let general as HeldRegisterWords
-		public let vectorLows as HeldRegisterWords
 
-		static function of(programCounter debuggee.RegisterWord, general HeldRegisterWords, vectorLows HeldRegisterWords) returns HeldRegisters
-			if vectorLows.count() != HeldVectorRegisterCount then panic("HeldRegisters: a hold reads every vector register, and {vectorLows.count()} were read")
-			return Self{programCounter: programCounter, general: general.clone(), vectorLows: vectorLows.clone()}
+		static function of(programCounter debuggee.RegisterWord, consumes general HeldRegisterWords) returns HeldRegisters
+			return Self{programCounter: programCounter, general: general}
 		end 'of'
 
 		function numbered(number ElementIndex) returns debuggee.RegisterWord
@@ -458,9 +456,10 @@
 	public type HeldThread
 		public let thread as SampledThread
 		public let registers as HeldRegisters
+		let tebBase as debuggee.RegisterWord
 
-		static function of(thread SampledThread, registers HeldRegisters) returns HeldThread
-			return Self{thread: thread.clone(), registers: registers.clone()}
+		static function of(thread SampledThread, consumes registers HeldRegisters, tebBase debuggee.RegisterWord) returns HeldThread
+			return Self{thread: thread.clone(), registers: registers, tebBase: tebBase}
 		end 'of'
 	end 'HeldThread'
 
@@ -512,8 +511,9 @@
 		export let pid as debuggee.RegisterWord
 		export var scratch as debuggee.ScratchPages
 		export var window as debuggee.ScratchPages
-		var openThreads as OpenThreadArray
+		// heldTable precedes openThreads: Maxon drops record fields in declaration order, so every held thread is resumed before its handle closes.
 		var heldTable as debuggee.__ManagedHeldThreads
+		var openThreads as OpenThreadArray
 		let cyclesPerNano as FullRangeFloat
 		var watches as ThreadWatchArray
 		// pending are the threads of the held table that were seized and interrupted on Linux and whose stop is still to come: a
@@ -526,7 +526,7 @@
 		// opened is the process every `open` builds: a piece the host has no use of is the empty one, no handle on Linux, no cycle
 		// rate off Windows, no trace off Linux.
 		static function opened(consumes process debuggee.__ManagedHandle, pid debuggee.RegisterWord, consumes scratch debuggee.ScratchPages, consumes window debuggee.ScratchPages, consumes heldTable debuggee.__ManagedHeldThreads, cyclesPerNano FullRangeFloat, consumes trace debuggee.ProcessTrace) returns SampledProcess
-			return Self{process: process, pid: pid, scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), heldTable: heldTable, cyclesPerNano: cyclesPerNano, watches: ThreadWatchArray.create(0), pending: PendingThreads.create(0), confined: false, trace: trace}
+			return Self{process: process, pid: pid, scratch: scratch, window: window, heldTable: heldTable, openThreads: OpenThreadArray.create(0), cyclesPerNano: cyclesPerNano, watches: ThreadWatchArray.create(0), pending: PendingThreads.create(0), confined: false, trace: trace}
 		end 'opened'
 
 		/// True where a frame-pointer walk may continue through code outside the sampled program (macOS,
@@ -564,7 +564,7 @@
 					process.release()
 					throw SamplerError.noSuchProcess
 				end 'ended'
-				var sampled = SampledProcess.opened(process, pid: pid as debuggee.RegisterWord, scratch: debuggee.ScratchPages.reserve(SampleProcessScratchBytes), window: debuggee.ScratchPages.reserve(SampleWindowBytes as debuggee.ScratchBytes), heldTable: debuggee.__ManagedHeldThreads.open(pid as debuggee.RegisterWord, pin: debuggee.HeldTableUnpinned), cyclesPerNano: cyclesPerNano, trace: debuggee.ProcessTrace.unopened())
+				var sampled = SampledProcess.opened(process, pid: pid as debuggee.RegisterWord, scratch: debuggee.ScratchPages.reserve(SampleProcessScratchBytes), window: debuggee.ScratchPages.reserve(SampleWindowBytes as debuggee.ScratchBytes), heldTable: debuggee.__ManagedHeldThreads.openOwned(pid as debuggee.RegisterWord), cyclesPerNano: cyclesPerNano, trace: debuggee.ProcessTrace.unopened())
 				if not sampled.scratch.held() or not sampled.window.held() or not sampled.heldTable.opened() 'noPages'
 					sampled.close()
 					throw SamplerError.noScratch
@@ -683,13 +683,29 @@
 				at(index) then break
 			end 'held'
 			self.letStoppedGo()
-			let raw = thread.rawHandle()
-			if self.isHeld(raw) or (self.heldTable.holds(raw) and not self.isOpenTwice(thread)) then _ = self.letGo(raw)
+			let key = SampledProcess.holdKey(thread)
+			if self.isHeld(thread) or (self.tableHolds(key) and not self.isOpenTwice(thread)) then _ = self.letGo(key)
 			match self.slotOf(thread) 'stillKnown'
 				none then panic("SampledProcess.release: resuming a thread forgot it")
 				at(index) then self.dropThread(index)
 			end 'stillKnown'
 		end 'release'
+
+		static function holdKey(thread SampledThread) returns debuggee.RegisterWord
+			#if os(Windows) and arch(x64)
+				return try thread.id as debuggee.RegisterWord otherwise panic("out of range")
+			#else
+				return thread.rawHandle()
+			#endif
+		end 'holdKey'
+
+		function tableHolds(key debuggee.RegisterWord) returns bool
+			#if os(Windows) and arch(x64)
+				return self.heldTable.holdsOwned(key)
+			#else
+				return self.heldTable.holds(key)
+			#endif
+		end 'tableHolds'
 
 		// isOpenTwice is whether `threads()` handed the thread out more than once, and more than one of them is still open.
 		function isOpenTwice(thread SampledThread) returns bool
@@ -703,8 +719,9 @@
 		end 'isOpenTwice'
 
 		// isHeld is whether a hold keeps the thread stopped, which the held table alone does not say: it has the pending ones too.
-		function isHeld(raw debuggee.RegisterWord) returns bool
-			return self.heldTable.holds(raw) and not self.pending.contains(raw)
+		function isHeld(thread SampledThread) returns bool
+			let key = SampledProcess.holdKey(thread)
+			return self.tableHolds(key) and not self.pending.contains(key)
 		end 'isHeld'
 
 		// forgetPending takes the thread off the pending ones, and says whether it was one.
@@ -720,9 +737,14 @@
 
 		// letGo lets a thread the held table has go: false where its process was killed instead, on Linux, which leaves the table
 		// with none.
-		function letGo(mutates self, raw debuggee.RegisterWord) returns bool
-			_ = self.forgetPending(raw)
-			if self.heldTable.resume(raw) then return true
+		function letGo(mutates self, key debuggee.RegisterWord) returns bool
+			_ = self.forgetPending(key)
+			#if os(Windows) and arch(x64)
+				let resumed = self.heldTable.resumeOwned(key)
+			#else
+				let resumed = self.heldTable.resume(key)
+			#endif
+			if resumed then return true
 			self.pending.clear()
 			return false
 		end 'letGo'
@@ -768,6 +790,10 @@
 			try self.requireHeld(thread)
 			self.letStoppedGo()
 			#if os(Windows) and arch(x64)
+				if self.isHeld(thread) 'held'
+					let cycles = self.nanosOfCycles(__Builtins.profileThreadCycles(thread.rawHandle()) as debuggee.RegisterWord)
+					return SampleReading.settled(cycles)
+				end 'held'
 				// The state is read before the clock, as on Linux.
 				let running = self.onProcessor(thread.rawHandle())
 				let cycles = self.nanosOfCycles(__Builtins.profileThreadCycles(thread.rawHandle()) as debuggee.RegisterWord)
@@ -852,7 +878,7 @@
 		// readingOf is a reading of a thread's clock the host may leave behind while the thread runs: the clock moves when the
 		// thread leaves its processor, as a hold makes it.
 		function readingOf(thread SampledThread, cycles SampleCycles, running bool) returns SampleReading
-			if running and not self.isHeld(thread.rawHandle()) then return SampleReading.running(cycles)
+			if running and not self.isHeld(thread) then return SampleReading.running(cycles)
 			return SampleReading.settled(cycles)
 		end 'readingOf'
 
@@ -937,7 +963,7 @@
 		public function hold(mutates self, thread SampledThread) returns SampleHold throws SamplerError
 			try self.requireHeld(thread)
 			let raw = thread.rawHandle()
-			if self.isHeld(raw) then throw SamplerError.alreadyHeld
+			if self.isHeld(thread) then throw SamplerError.alreadyHeld
 			if self.pid == (Process.id() as debuggee.RegisterWord) then throw SamplerError.ownProcess
 			#if os(Linux)
 				// A pending thread stays seized, so it is taken off the list before the others are let go.
@@ -951,28 +977,34 @@
 					end 'seized'
 				end 'unseized'
 				return self.heldOnceSeized(thread)
-			#else
-				if not self.heldTable.suspend(raw) then return SampleHold.threadGone
+			#elseif os(Windows) and arch(x64)
+				let key = SampledProcess.holdKey(thread)
+				if not self.heldTable.suspendOwned(raw, threadId: key) then return SampleHold.threadGone
 				// Windows suspends a thread whose exit has begun and reads its registers as at its last stop.
-				#if os(Windows) and arch(x64)
-					if self.exiting(raw) 'exiting'
-						_ = self.letGo(raw)
+				var teb = TebAbsent as debuggee.RegisterWord
+				if self.readBasicInformation(raw) 'basicInfo'
+					if (self.scratch.word(SampleThreadInformationSlot as debuggee.ScratchOffset) and NtStatusMask) != ThreadStillActive 'exiting'
+						_ = self.letGo(key)
 						return SampleHold.threadGone
 					end 'exiting'
-				#endif
-				return self.heldAsRead(thread)
+					teb = self.scratch.word(ThreadTebAddressSlot)
+				end 'basicInfo'
+				return self.heldAsRead(thread, tebBase: teb)
+			#else
+				if not self.heldTable.suspend(raw) then return SampleHold.threadGone
+				return self.heldAsRead(thread, tebBase: 0)
 			#endif
 		end 'hold'
 
 		// heldAsRead is the hold of a thread that stands stopped, let go where its registers cannot be read.
-		function heldAsRead(mutates self, thread SampledThread) returns SampleHold
+		function heldAsRead(mutates self, thread SampledThread, tebBase debuggee.RegisterWord) returns SampleHold
 			let raw = thread.rawHandle()
 			let registers = self.heldRegisters(raw)
 			if not registers.isSome() 'noRegisters'
-				_ = self.letGoOrPend(raw)
+				_ = self.letGoOrPend(SampledProcess.holdKey(thread))
 				return self.unreadHold(raw)
 			end 'noRegisters'
-			return SampleHold.held(HeldThread.of(thread, registers: registers.unwrap()))
+			return SampleHold.held(HeldThread.of(thread, registers: registers.unwrap(), tebBase: tebBase))
 		end 'heldAsRead'
 
 		// unreadHold is the hold of a thread let go after its registers could not be read, which is gone where it ended meanwhile.
@@ -1022,51 +1054,107 @@
 			end 'machLows'
 		#endif
 
-		// heldRegisters reads the registers of a thread held stopped: its program counter, its general registers and the low
-		// word of each vector register, all at the one stop; none where the system refuses any of them.
+		#if os(Windows) and arch(x64)
+			function win64ContextWords(baseOffset ElementIndex, stride ElementIndex, count ElementIndex) returns HeldRegisterWords
+				var words = HeldRegisterWords.create(0)
+				words.reserve(count)
+				for number in 0 upto count 'registers'
+					let at = try ((SampleContextSlot as ElementIndex) + baseOffset + number * stride) as debuggee.ScratchOffset otherwise panic("out of range")
+					words.push(self.scratch.word(at))
+				end 'registers'
+				return words
+			end 'win64ContextWords'
+		#endif
+
+		// heldRegisters reads the program counter and general registers of a thread held stopped; none where the system refuses them.
 		function heldRegisters(raw debuggee.RegisterWord) returns core.Option with HeldRegisters
 			var general = HeldRegisterWords.create(0)
-			var vectorLows = HeldRegisterWords.create(0)
 			#if os(Windows) and arch(x64)
-				let context = debuggee.win64ContextOf(raw, flags: debuggee.Win64ContextRegisterFile, scratch: self.scratch, at: SampleContextSlot)
-				if not context.isSome() then return core.Option.none
-				let block = context.unwrap()
-				for number in 0 upto Win64GeneralRegisterCount 'registers'
-					general.push(try block.gpr(number as debuggee.Win64GprIndex) otherwise panic("a CONTEXT read whole holds every general register"))
-				end 'registers'
-				for number in 0 upto HeldVectorRegisterCount 'vectors'
-					vectorLows.push(try block.xmmLane(number as debuggee.Win64XmmIndex) otherwise panic("a CONTEXT read whole holds every xmm register"))
-				end 'vectors'
-				let programCounter = try block.programCounter() otherwise panic("a CONTEXT read whole holds the program counter")
+				if not debuggee.win64ReadContext(raw, flags: debuggee.Win64ContextControlAndInteger, scratch: self.scratch, at: SampleContextSlot) then return core.Option.none
+				general = self.win64ContextWords(debuggee.Win64ContextGprBase as ElementIndex, stride: debuggee.WordBytes as ElementIndex, count: Win64GeneralRegisterCount)
+				let programCounter = self.scratch.word((SampleContextSlot + debuggee.Win64ContextRipOffset) as debuggee.ScratchOffset)
 			#endif
 			#if os(Macos)
 				general = try self.machLows(raw, flavor: debuggee.MachStateFlavor.general, count: HeldGeneralRegisterCount + 1, stride: 1) otherwise return core.Option.none
 				let programCounter = try general.pop() otherwise panic("ARM_THREAD_STATE64 holds pc after sp")
-				vectorLows = try self.machLows(raw, flavor: debuggee.MachStateFlavor.vector, count: HeldVectorRegisterCount, stride: MachNeonWordsPerRegister) otherwise return core.Option.none
 			#endif
 			#if os(Linux)
-				let id = try raw as debuggee.DebuggeeThreadId otherwise panic("out of range")
 				for offset in debuggee.traceGeneralOffsets() 'registers'
 					general.push(self.trace.generalRegister(try offset as debuggee.ScratchOffset otherwise panic("out of range")))
 				end 'registers'
 				let programCounter = self.trace.generalRegister(debuggee.TraceProgramCounterOffset as debuggee.ScratchOffset)
+			#endif
+			return core.Option.some(HeldRegisters.of(programCounter, general: general))
+		end 'heldRegisters'
+
+		/// The low 64 bits of each vector register of `held`, xmm0 to xmm15 on x64 and v0 to v31 on arm64, read while `held`
+		/// is held; none where the system refuses the state. Throws `notHeld` once the thread is resumed.
+		public function vectorLows(held HeldThread) returns core.Option with HeldRegisterWords throws SamplerError
+			try self.requireHold(held)
+			let raw = held.thread.rawHandle()
+			#if os(Windows) and arch(x64)
+				if not debuggee.win64ReadContext(raw, flags: debuggee.Win64ContextFloatingPoint, scratch: self.scratch, at: SampleContextSlot) then return core.Option.none
+				return core.Option.some(self.win64ContextWords(debuggee.Win64ContextXmm0Offset as ElementIndex, stride: debuggee.Win64ContextXmmBytes as ElementIndex, count: HeldVectorRegisterCount))
+			#endif
+			#if os(Macos)
+				let lows = try self.machLows(raw, flavor: debuggee.MachStateFlavor.vector, count: HeldVectorRegisterCount, stride: MachNeonWordsPerRegister) otherwise return core.Option.none
+				return core.Option.some(lows)
+			#endif
+			#if os(Linux)
+				var lows = HeldRegisterWords.create(0)
+				let id = try raw as debuggee.DebuggeeThreadId otherwise panic("out of range")
 				let block = try self.trace.vectorRegisters(id) otherwise return core.Option.none
 				for number in 0 upto HeldVectorRegisterCount 'vectors'
 					let at = (debuggee.TraceVectorZeroOffset + number * debuggee.TraceVectorBytes) as debuggee.RegisterOffset
-					vectorLows.push(try block.word(at) otherwise panic("the vector block holds every vector register"))
+					lows.push(try block.word(at) otherwise panic("the vector block holds every vector register"))
 				end 'vectors'
+				return core.Option.some(lows)
 			#endif
-			return core.Option.some(HeldRegisters.of(programCounter, general: general, vectorLows: vectorLows))
-		end 'heldRegisters'
+		end 'vectorLows'
 
 		/// The `count` bytes of the sampled process's memory at `address`, read while `held` is held; none where any of them
 		/// is unreadable. Throws `notHeld` once the thread is resumed, and `outOfWindow` for more than `readLimit()` bytes.
 		public function read(held HeldThread, address debuggee.RegisterWord, count debuggee.RegisterWord) returns core.Option with ByteArray throws SamplerError
+			let copied = try self.copyPrefix(held, address: address, count: count)
+			if copied != count then return core.Option.none
+			return core.Option.some(try self.copiedBytes(copied))
+		end 'read'
+
+		/// Copies up to `count` readable bytes of the sampled process's memory at `address` into the sampler's window, stopping
+		/// at the first unreadable page, and returns the byte count copied. Call `copiedBytes` to materialize the bytes, even
+		/// after `resume`. Throws `notHeld` once the thread is resumed, and `outOfWindow` for more than `readLimit()` bytes.
+		public function copyPrefix(held HeldThread, address debuggee.RegisterWord, count debuggee.RegisterWord) returns debuggee.RegisterWord throws SamplerError
 			try self.requireHold(held)
 			if count > SampleWindowBytes then throw SamplerError.outOfWindow
-			if self.copiedFrom(address, count: count) != count then return core.Option.none
-			return core.Option.some(self.window.bytesAt(0, count: try count as debuggee.DebuggeeByteCount otherwise panic("out of range")))
-		end 'read'
+			if count == 0 then return 0
+			return self.copiedFrom(address, count: count)
+		end 'copyPrefix'
+
+		/// Materializes the first `count` bytes from the sampler's window into a `ByteArray`. Throws `outOfWindow` for more
+		/// than `readLimit()` bytes.
+		public function copiedBytes(count debuggee.RegisterWord) returns ByteArray throws SamplerError
+			if count > SampleWindowBytes then throw SamplerError.outOfWindow
+			if count == 0 then return ByteArray.create(0)
+			return self.window.bytesAt(0, count: try count as debuggee.DebuggeeByteCount otherwise panic("out of range"))
+		end 'copiedBytes'
+
+		/// One 64-bit word of the sampled process's memory at `address`, read into scratch without touching the window;
+		/// none where unreadable. Throws `notHeld` once the thread is resumed.
+		public function readWord(held HeldThread, address debuggee.RegisterWord) returns core.Option with debuggee.RegisterWord throws SamplerError
+			try self.requireHold(held)
+			#if os(Windows) and arch(x64)
+				if __Builtins.profileReadRemote(self.process.handle() as debuggee.RegisterWord, address, self.scratch.addressOf(SampleWordSlot), debuggee.WordBytes) as debuggee.RegisterWord != debuggee.WordBytes then return core.Option.none
+				return core.Option.some(self.scratch.word(SampleWordSlot))
+			#endif
+			#if os(Macos)
+				if __Builtins.profileMachReadMemory(self.process.handle() as debuggee.RegisterWord, address, debuggee.WordBytes, self.scratch.addressOf(SampleWordSlot, count: debuggee.WordBytes), self.scratch.addressOf(MachReadSizeSlot)) != MachSuccess then return core.Option.none
+				return core.Option.some(self.scratch.word(SampleWordSlot))
+			#endif
+			#if os(Linux)
+				if not self.trace.copyFrom(try self.pid as debuggee.DebuggeeProcessId otherwise panic("out of range"), address: try address as debuggee.DebuggeeAddress otherwise panic("out of range"), destination: self.scratch.addressOf(SampleWordSlot, count: debuggee.WordBytes), count: debuggee.WordBytes) then return core.Option.none
+				return core.Option.some(self.scratch.word(SampleWordSlot))
+			#endif
+		end 'readWord'
 
 		/// The most bytes one `read` answers.
 		public static function readLimit() returns debuggee.RegisterWord
@@ -1078,6 +1166,7 @@
 		public function base(held HeldThread) returns core.Option with debuggee.RegisterWord throws SamplerError
 			try self.requireHold(held)
 			#if os(Windows) and arch(x64)
+				if held.tebBase != TebAbsent then return core.Option.some(held.tebBase)
 				if not self.readBasicInformation(held.thread.rawHandle()) then return core.Option.none
 				let teb = self.scratch.word(ThreadTebAddressSlot)
 				if teb == TebAbsent then return core.Option.none
@@ -1120,18 +1209,30 @@
 		/// for the rest.
 		public function resume(mutates self, held HeldThread) throws SamplerError
 			try self.requireHold(held)
-			_ = self.letGoOrPend(held.thread.rawHandle())
+			_ = self.letGoOrPend(SampledProcess.holdKey(held.thread))
 			self.letStoppedGo()
 		end 'resume'
 
 		function requireHold(held HeldThread) throws SamplerError
 			try self.requireHeld(held.thread)
-			if not self.isHeld(held.thread.rawHandle()) then throw SamplerError.notHeld
+			if not self.isHeld(held.thread) then throw SamplerError.notHeld
 		end 'requireHold'
 
-		// copiedFrom copies up to `count` bytes of the process's memory at `address` into the window, a page at a time, and
-		// stops at the first page it cannot read: the answer is the bytes copied.
+		// copiedFrom copies up to `count` bytes of the process's memory at `address` into the window and stops at the first
+		// unreadable page: the answer is the bytes copied. On Windows a large ReadProcessMemory that crosses a reserved or
+		// unmapped page inside its first kernel chunk can return 0 bytes; fall back to page chunks so the mapped prefix is kept.
 		function copiedFrom(address debuggee.RegisterWord, count debuggee.RegisterWord) returns debuggee.RegisterWord
+			#if os(Windows) and arch(x64)
+				if count == 0 then return 0
+				let first = __Builtins.profileReadRemote(self.process.handle() as debuggee.RegisterWord, address, self.window.addressOf(0), count) as debuggee.RegisterWord
+				if first > 0 or count <= StackReadChunkBytes then return first
+				return self.copiedByPages(address, count: count)
+			#else
+				return self.copiedByPages(address, count: count)
+			#endif
+		end 'copiedFrom'
+
+		function copiedByPages(address debuggee.RegisterWord, count debuggee.RegisterWord) returns debuggee.RegisterWord
 			var copied = 0 as debuggee.RegisterWord
 			while copied < count 'eachChunk'
 				let at = try address + copied otherwise panic("out of range")
@@ -1142,17 +1243,19 @@
 				copied = try copied + wanted otherwise panic("out of range")
 			end 'eachChunk'
 			return copied
-		end 'copiedFrom'
+		end 'copiedByPages'
 
 		#if os(Windows) and arch(x64)
 			function readRemote(address debuggee.RegisterWord, windowOffset debuggee.RegisterWord, count debuggee.RegisterWord) returns bool
-				return __Builtins.profileReadRemote(self.process.handle() as debuggee.RegisterWord, address, self.window.addressOf(try windowOffset as debuggee.ScratchOffset otherwise panic("out of range")), count) != ReadProcessMemoryFailed
+				let destination = self.window.addressOf(try windowOffset as debuggee.ScratchOffset otherwise panic("out of range"), count: try count as debuggee.DebuggeeByteCount otherwise panic("out of range"))
+				return __Builtins.profileReadRemote(self.process.handle() as debuggee.RegisterWord, address, destination, count) as debuggee.RegisterWord == count
 			end 'readRemote'
 		#endif
 
 		#if os(Macos)
 			function readRemote(address debuggee.RegisterWord, windowOffset debuggee.RegisterWord, count debuggee.RegisterWord) returns bool
-				return __Builtins.profileMachReadMemory(self.process.handle() as debuggee.RegisterWord, address, count, self.window.addressOf(try windowOffset as debuggee.ScratchOffset otherwise panic("out of range")), self.scratch.addressOf(MachReadSizeSlot)) == MachSuccess
+				let byteCount = try count as debuggee.DebuggeeByteCount otherwise panic("out of range")
+				return __Builtins.profileMachReadMemory(self.process.handle() as debuggee.RegisterWord, address, count, self.window.addressOf(try windowOffset as debuggee.ScratchOffset otherwise panic("out of range"), count: byteCount), self.scratch.addressOf(MachReadSizeSlot)) == MachSuccess
 			end 'readRemote'
 
 			function machThreadIdentifier(port debuggee.RegisterWord) returns SampledThreadId throws SamplerError
@@ -1177,7 +1280,8 @@
 
 		#if os(Linux)
 			function readRemote(address debuggee.RegisterWord, windowOffset debuggee.RegisterWord, count debuggee.RegisterWord) returns bool
-				return self.trace.copyFrom(try self.pid as debuggee.DebuggeeProcessId otherwise panic("out of range"), address: try address as debuggee.DebuggeeAddress otherwise panic("out of range"), destination: self.window.addressOf(try windowOffset as debuggee.ScratchOffset otherwise panic("out of range")), count: count)
+				let byteCount = try count as debuggee.DebuggeeByteCount otherwise panic("out of range")
+				return self.trace.copyFrom(try self.pid as debuggee.DebuggeeProcessId otherwise panic("out of range"), address: try address as debuggee.DebuggeeAddress otherwise panic("out of range"), destination: self.window.addressOf(try windowOffset as debuggee.ScratchOffset otherwise panic("out of range"), count: byteCount), count: count)
 			end 'readRemote'
 
 			// schedulerStat is what the thread's schedstat says, none where the system gives none.
@@ -1223,7 +1327,7 @@
 					unstopped then return self.pendingHold(raw, hold: SampleHold.unreadable)
 					held(owed) then self.heldTable.owe(raw, signal: owed as debuggee.RegisterWord)
 				end 'arrival'
-				return self.heldAsRead(thread)
+				return self.heldAsRead(thread, tebBase: 0)
 			end 'heldOnceSeized'
 
 			function pendingHold(mutates self, raw debuggee.RegisterWord, consumes hold SampleHold) returns SampleHold
@@ -1411,8 +1515,8 @@
 				let target = self.process.handle() as debuggee.RegisterWord
 				let status = __Builtins.profileQueryProcess(target, ProcessBasicInformationClass, self.scratch.addressOf(SampleProcessInformationSlot), ProcessBasicInformationBytes) as debuggee.RegisterWord
 				if status != NtStatusSuccess then return false
-				let readFailed = __Builtins.profileReadRemote(target, self.scratch.word(ProcessPebAddressSlot), self.scratch.addressOf(SamplePebSlot), PebPrefixBytes) == ReadProcessMemoryFailed
-				if readFailed then return false
+				let read = __Builtins.profileReadRemote(target, self.scratch.word(ProcessPebAddressSlot), self.scratch.addressOf(SamplePebSlot), PebPrefixBytes) as debuggee.RegisterWord
+				if read < PebPrefixBytes then return false
 				return self.scratch.word(PebLoaderSlot) != PebLoaderAbsent and (self.scratch.word(PebCrossProcessFlagsSlot) and ProcessInitializingFlag) == 0
 			end 'loaderHasInitialized'
 

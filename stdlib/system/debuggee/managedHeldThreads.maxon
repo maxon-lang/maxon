@@ -22,6 +22,16 @@ public type __ManagedHeldThreads is noncopyable
 		return __ManagedHeldThreads{table: __Builtins.profileHeldOpen(process, pin)}
 	end 'open'
 
+	/// A Windows table for threads whose handles the caller owns and keeps alive past the table's drop: keyed by thread id with
+	/// no `DuplicateHandle`, `CloseHandle` or `GetThreadId` per hold.
+	public static function openOwned(process RegisterWord) returns __ManagedHeldThreads
+		#if os(Windows)
+			return __ManagedHeldThreads{table: __Builtins.profileHeldOpen(process, HeldTableOwned)}
+		#else
+			panic("__ManagedHeldThreads.openOwned: owned-handle tables are only supported on Windows")
+		#endif
+	end 'openOwned'
+
 	/// Whether the table was opened and is not released yet.
 	public function opened() returns bool
 		return table != 0
@@ -31,6 +41,11 @@ public type __ManagedHeldThreads is noncopyable
 	public function holds(thread RegisterWord) returns bool
 		return __Builtins.profileHeldHolds(self.base(), thread) != 0
 	end 'holds'
+
+	/// Whether an owned-handle table holds `threadId`.
+	public function holdsOwned(threadId RegisterWord) returns bool
+		return __Builtins.profileHeldHolds(self.base(), threadId) != 0
+	end 'holdsOwned'
 
 	/// Take over the hold of `thread`, which the caller stopped and the table does not hold: false where the table cannot take
 	/// a reference of its own to it, a thread that has ended.
@@ -53,13 +68,22 @@ public type __ManagedHeldThreads is noncopyable
 
 	// suspended has the system suspend what the table then holds, and resumes it where the table takes no reference of its own.
 	function suspended(held RegisterWord, kind HoldKind) returns bool
+		return self.suspendKeyed(held, key: held, addTag: holdKindNumber(kind), kind: kind)
+	end 'suspended'
+
+	/// Suspend `thread` in an owned-handle table keyed by `threadId`.
+	public function suspendOwned(thread RegisterWord, threadId RegisterWord) returns bool
+		return self.suspendKeyed(thread, key: threadId, addTag: threadId, kind: HoldKind.thread)
+	end 'suspendOwned'
+
+	function suspendKeyed(held RegisterWord, key RegisterWord, addTag RegisterWord, kind HoldKind) returns bool
 		let at = self.base()
-		if __Builtins.profileHeldHolds(at, held) != 0 then return true
+		if __Builtins.profileHeldHolds(at, key) != 0 then return true
 		if not systemSuspend(held, kind: kind) then return false
-		if __Builtins.profileHeldAdd(at, held, holdKindNumber(kind)) != 0 then return true
+		if __Builtins.profileHeldAdd(at, held, addTag) != 0 then return true
 		_ = systemResume(held, kind: kind)
 		return false
-	end 'suspended'
+	end 'suspendKeyed'
 
 	/// Keep `signal` for the resume of `thread`, which the table holds, to hand back: the signal its stop holds for delivery,
 	/// on Linux. The resume of a thread that none was kept for reads it from the thread's stop.
@@ -77,6 +101,11 @@ public type __ManagedHeldThreads is noncopyable
 	public function resume(thread RegisterWord) returns bool
 		return __Builtins.profileHeldResume(self.base(), thread) != 0
 	end 'resume'
+
+	/// Let `threadId` in an owned-handle table go and forget it without closing the caller-owned handle.
+	public function resumeOwned(threadId RegisterWord) returns bool
+		return __Builtins.profileHeldResume(self.base(), threadId) != 0
+	end 'resumeOwned'
 
 	/// Let `thread`, or the task `suspendTask` was given, go where the table holds it, as `resume` does: false where the table
 	/// holds none, or where its process was killed instead, on Linux.
@@ -108,6 +137,10 @@ end '__ManagedHeldThreads'
 // HeldTableUnpinned is the token of no pin, which a table takes over off Linux: a suspend and a resume answer any OS thread,
 // where ptrace answers only the one that seized.
 export let HeldTableUnpinned = 0 as RegisterWord
+
+#if os(Windows)
+	let HeldTableOwned = 1 as RegisterWord
+#endif
 
 // HoldKind is what a hold of the table suspends: a thread, or on macOS a whole task.
 enum HoldKind

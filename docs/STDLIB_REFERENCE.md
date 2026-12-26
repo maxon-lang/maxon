@@ -5510,6 +5510,10 @@ port on `arm64-macos`, and `ptrace` on `arm64-linux` and `x64-linux`. A walk of 
 | `billedCycles()` | `Option with SampleCycles` | — | The CPU nanoseconds the system has billed the process, every thread it ran, ended ones included: on Windows `QueryProcessCycleTime` over the cycle rate `open` measured; none on Linux and macOS, which bill no process through a handle, and on Windows where the query reads no cycles. |
 | `hold(thread SampledThread)` | `SampleHold` | `SamplerError.unknownThread`, `.alreadyHeld`, `.ownProcess` | Stop the thread and keep it stopped until `resume`, reading its registers at the stop. `unknownThread` refuses a thread `threads()` did not hand out or `release` let go; `alreadyHeld` one this sampler holds; `ownProcess` every thread of the caller's own process, since the held thread could hold a lock the caller's next step takes. On Linux a thread in uninterruptible sleep, or one that enters it before its stop, answers `uninterruptible` at once. The stop may then come as the wait ends, and the thread stays stopped until the next call of `threads`, `hold`, `cycles`, `resume`, `modules`, `listedModules` or `release` finds it so and lets it run: after `uninterruptible`, and after `unreadable`, hold the thread again or release it. A thread that is exiting, or exits before its stop or while it stands in it, answers `threadGone`: the kernel stops no exiting thread for its tracer. On Windows a thread whose exit has begun, as the exit of its process begins every thread's, answers `threadGone`: it runs none of its code again, though a suspend and its registers still answer. |
 | `read(held HeldThread, address RegisterWord, count RegisterWord)` | `Option with ByteArray` | `SamplerError.unknownThread`, `.notHeld`, `.outOfWindow` | The `count` bytes of the process's memory at `address`, read while `held` is held; none where any of them is unreadable. The bytes are the caller's copy. `notHeld` once the thread is resumed; `outOfWindow` for more than `readLimit()` bytes. |
+| `copyPrefix(held HeldThread, address RegisterWord, count RegisterWord)` | `RegisterWord` | `SamplerError.unknownThread`, `.notHeld`, `.outOfWindow` | Copies up to `count` readable bytes of the process's memory at `address` into the sampler's window, stopping at the first unreadable page, and returns the byte count copied. `copiedBytes` materializes the bytes, even after `resume`. `notHeld` once the thread is resumed; `outOfWindow` for more than `readLimit()` bytes. |
+| `copiedBytes(count RegisterWord)` | `ByteArray` | `SamplerError.outOfWindow` | Materializes the first `count` bytes from the sampler's window into a `ByteArray`. `outOfWindow` for more than `readLimit()` bytes. |
+| `readWord(held HeldThread, address RegisterWord)` | `Option with RegisterWord` | `SamplerError.unknownThread`, `.notHeld` | One 64-bit word of the process's memory at `address`, read into scratch without overwriting the sampler's window; none where unreadable. `notHeld` once the thread is resumed. |
+| `vectorLows(held HeldThread)` | `Option with HeldRegisterWords` | `SamplerError.unknownThread`, `.notHeld` | The low 64 bits of each vector register of `held`, `xmm0` to `xmm15` on x64 and `v0` to `v31` on arm64, read on demand while `held` is held; none where the system refuses the state. `notHeld` once the thread is resumed. |
 | `base(held HeldThread)` | `Option with RegisterWord` | `SamplerError.unknownThread`, `.notHeld` | The base the held thread's runtime keys its thread-local slots from: its TEB on Windows, its pthread's TSD on macOS, and its thread pointer on Linux (x64's `fs_base`, arm64's `tpidr_el0`); none where the system reports none, or the thread has not set one yet. |
 | `exitBegun(held HeldThread)` | `bool` | `SamplerError.unknownThread`, `.notHeld` | Whether the held thread's exit has begun since its hold, as the exit of its process begins every thread's: what is read of it then is what the exit left (on Windows its TEB reads as none), nothing of the stop it was held at. On Windows its exit status is no longer `STILL_ACTIVE`; on Linux it has left the stop it was held in; on macOS the system answers nothing of it. |
 | `resume(held HeldThread)` | — | `SamplerError.unknownThread`, `.notHeld` | Let the held thread run again; `notHeld` where it was resumed already. On Linux a thread that a kill took out of its stop may wait uninterruptibly on its way out: the resume waits for it for up to 10 seconds, and its `release` or the `close` for the rest. |
@@ -5552,7 +5556,7 @@ What `SampledProcess.hold` found of one thread.
 |-------------------|---------|
 | `threadGone` | The thread exited or is exiting, or the system refused to stop it. |
 | `uninterruptible` | On Linux, the thread is in a wait of the kernel that no stop reaches; it is not held. Hold it again later, or release it: a thread may wait so as it exits, before the system shows its exit, and a hold then answers `threadGone`. |
-| `unreadable` | The thread's registers, its vector registers among them, could not be read; it is not held. |
+| `unreadable` | The thread's registers could not be read; it is not held. |
 | `held(thread)` | A `HeldThread`, stopped until `resume`. |
 
 ### SampleReading
@@ -5582,15 +5586,14 @@ while it is held.
 
 ### HeldRegisters
 
-The registers of a held thread, all read at its one stop: its program counter, its general registers by their number on
-the processor, `rax` to `r15` in encoding order on x64, and `x0` to `x30` then `sp` on arm64, and the low 64 bits of each
-vector register, `xmm0` to `xmm15` on x64 and `v0` to `v31` on arm64.
+The registers of a held thread, read at its one stop: its program counter and its general registers by their number on
+the processor, `rax` to `r15` in encoding order on x64, and `x0` to `x30` then `sp` on arm64. Vector registers are read
+on demand through `SampledProcess.vectorLows`.
 
 | `HeldRegisters` member | Returns | Description |
 |------------------------|---------|-------------|
 | `programCounter` | `RegisterWord` | The program counter. |
 | `general` | `HeldRegisterWords` | The general registers, by number. |
-| `vectorLows` | `HeldRegisterWords` | The low 64 bits of each vector register, by number: 16 on x64, 32 on arm64. |
 | `stackPointer()` | `RegisterWord` | The stack pointer. |
 | `framePointer()` | `RegisterWord` | The frame pointer, `rbp` or `x29`. |
 | `linkRegister()` | `LinkRegister` | `holds(x30)` on arm64, `absent` on x64. |

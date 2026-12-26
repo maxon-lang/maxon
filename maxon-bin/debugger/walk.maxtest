@@ -156,8 +156,8 @@ function walkWords(key Count, slot Count, entryFp Count) returns project.CountLi
 	return words
 end 'walkWords'
 
-function placeWalkWord(mutates words project.CountList, address Count, value Count)
-	try words.set(minus(address, by: walkMemoryBase) / wordBytes, value: value) otherwise panic("a word past the memory of the threads")
+function placeWalkWord(mutates words project.CountList, address Count, value Count, base Count = walkMemoryBase)
+	try words.set(minus(address, by: base) / wordBytes, value: value) otherwise panic("a word past the memory of the threads")
 end 'placeWalkWord'
 
 function walkedNames(reader mxdbg.MxdbgReader, frames PhysicalFrames, textBase Count = 0) returns String
@@ -248,19 +248,19 @@ let walkKernelArm64Sp = 31 as Count
 // signal frame.
 let walkX64RecordBytes = 16 as Count
 
-function placeLinuxSigframe(mutates words project.CountList, arch ast.TargetArch, frame Count, pc Count, sp Count, fp Count, link Count)
+function placeLinuxSigframe(mutates words project.CountList, arch ast.TargetArch, frame Count, pc Count, sp Count, fp Count, link Count, base Count = walkMemoryBase)
 	let layout = LinuxSigframe.of(arch)
 	let ucontext = plus(frame, by: layout.ucontext)
 	let registers = plus(ucontext, by: layout.registers)
-	placeWalkWord(words, address: plus(registers, by: try target.firstVectorOf(arch) * wordBytes otherwise panic("a register file past memory")), value: pc)
+	placeWalkWord(words, address: plus(registers, by: try target.firstVectorOf(arch) * wordBytes otherwise panic("a register file past memory")), value: pc, base: base)
 	if arch == ast.TargetArch.x64 'x64'
-		placeWalkWord(words, address: plus(registers, by: walkKernelRbp * wordBytes), value: fp)
-		placeWalkWord(words, address: plus(registers, by: walkKernelRsp * wordBytes), value: sp)
-		placeWalkWord(words, address: plus(ucontext, by: layout.fpstate.clone().unwrap()), value: plus(frame, by: walkFpstateAt))
+		placeWalkWord(words, address: plus(registers, by: walkKernelRbp * wordBytes), value: fp, base: base)
+		placeWalkWord(words, address: plus(registers, by: walkKernelRsp * wordBytes), value: sp, base: base)
+		placeWalkWord(words, address: plus(ucontext, by: layout.fpstate.clone().unwrap()), value: plus(frame, by: walkFpstateAt), base: base)
 	end 'x64' else 'arm64'
-		placeWalkWord(words, address: plus(registers, by: walkKernelX29 * wordBytes), value: fp)
-		placeWalkWord(words, address: plus(registers, by: walkKernelX30 * wordBytes), value: link)
-		placeWalkWord(words, address: plus(registers, by: walkKernelArm64Sp * wordBytes), value: sp)
+		placeWalkWord(words, address: plus(registers, by: walkKernelX29 * wordBytes), value: fp, base: base)
+		placeWalkWord(words, address: plus(registers, by: walkKernelX30 * wordBytes), value: link, base: base)
+		placeWalkWord(words, address: plus(registers, by: walkKernelArm64Sp * wordBytes), value: sp, base: base)
 	end 'arm64'
 end 'placeLinuxSigframe'
 
@@ -372,13 +372,13 @@ end 'the places of a Linux signal frame are the kernel layout of its processor'
 
 let walkX4Offset = 4 * wordBytes
 
-function placeMacosDelivery(mutates words project.CountList, ucontext Count, mcontext Count, pc Count, context Count, sp Count = 0x2E00, fp Count = walkSystemFp, link Count = walkOutsideImage)
-	placeWalkWord(words, address: plus(ucontext, by: target.macosUcontextMcontextOffset), value: mcontext)
-	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextFpOffset), value: fp)
-	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextLrOffset), value: link)
-	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextSpOffset), value: sp)
-	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextPcOffset), value: pc)
-	placeWalkWord(words, address: plus(plus(mcontext, by: target.macosMcontextThreadStateOffset), by: walkX4Offset), value: context)
+function placeMacosDelivery(mutates words project.CountList, ucontext Count, mcontext Count, pc Count, context Count, sp Count = 0x2E00, fp Count = walkSystemFp, link Count = walkOutsideImage, base Count = walkMemoryBase)
+	placeWalkWord(words, address: plus(ucontext, by: target.macosUcontextMcontextOffset), value: mcontext, base: base)
+	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextFpOffset), value: fp, base: base)
+	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextLrOffset), value: link, base: base)
+	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextSpOffset), value: sp, base: base)
+	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextPcOffset), value: pc, base: base)
+	placeWalkWord(words, address: plus(plus(mcontext, by: target.macosMcontextThreadStateOffset), by: walkX4Offset), value: context, base: base)
 end 'placeMacosDelivery'
 
 let walkDeliveredUcontext = 0x2A00 as Count
@@ -682,18 +682,22 @@ let walkDoorCalledFp = 0x2EC0 as Count
 
 let walkDoorReturn = 0xF0 as Count
 
-// doorWalk is the walk of a thread stopped at a pc with a frame pointer, whose system record says where runtime::wait called the door from,
-// or, where it is not recorded, is no record.
-function doorWalk(arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp Count) returns String
+function workerDoorCode(triple String, arch ast.TargetArch, door ir.Rt) returns ImageCode
 	let x64 = arch == ast.TargetArch.x64
-	let reader = walkSidecar("x64-linux" if x64 else "arm64-linux", prologue: x64FramedPrologue if x64 else arm64FramedPrologue, handler: ir.rtSymbol(door), room: walkFrameBytes)
+	let reader = walkSidecar(triple, prologue: x64FramedPrologue if x64 else arm64FramedPrologue, handler: ir.rtSymbol(door), room: walkFrameBytes)
 	var text = walkText(arch)
 	if x64 'framed'
 		for k in 0 upto x64FramedPrologue as Count 'prologue'
 			try text.set(plus(walkHandlerStart, by: k), value: text.get(plus(walkMainStart, by: k))) otherwise panic("a prologue past the code")
 		end 'prologue'
 	end 'framed'
-	let code = ImageCode.of(reader, text: text)
+	return ImageCode.of(reader, text: text)
+end 'workerDoorCode'
+
+// doorWalk is the walk of a thread stopped at a pc with a frame pointer, whose system record says where runtime::wait called the door from,
+// or, where it is not recorded, is no record.
+function doorWalk(arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp Count) returns String
+	let code = workerDoorCode("x64-linux" if arch == ast.TargetArch.x64 else "arm64-linux", arch: arch, door: door)
 	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)
 	let record = contractRecord()
 	if not recorded then placeWalkWord(words, address: plus(walkContext, by: plus(record.at, by: record.pc)), value: 0)
@@ -718,3 +722,231 @@ test 'a thread off its green thread stack is walked on from the call that left i
 		end 'doors'
 	end 'arches'
 end 'a thread off its green thread stack is walked on from the call that left it, and one in a door that has not left it by its frame'
+
+#if not os(Wasi)
+	let walkAltStackBase = 0x80000 as Count
+
+	let walkAltSignalFrame = 0x81000 as Count
+
+	let walkWorkerStackBase = 0x40000 as Count
+
+	let walkWorkerRunFp = 0x40E00 as Count
+
+	let walkWorkerDoorFp = 0x40E80 as Count
+
+	let walkPreemptPageSp = 0x3000 as Count
+
+	function wordsToBytes(words project.CountList) returns ByteArray
+		var bytes = ByteArray.filled(try words.count() * wordBytes otherwise panic("wordsToBytes: overflow"), value: 0)
+		for i in 0 upto words.count() 'words'
+			putWord(bytes, at: try i * wordBytes otherwise panic("wordsToBytes: overflow"), value: table.itemAt(words, at: i))
+		end 'words'
+		return bytes
+	end 'wordsToBytes'
+
+	function copyFromStackSpan(mutates buffered ByteArray, spanBase Count, span ByteArray, address Count, count Count) returns Option with Count
+		if address < spanBase or address >= plus(spanBase, by: span.count()) then return Option.none
+		let offset = minus(address, by: spanBase)
+		let available = minus(span.count(), by: offset)
+		let copied = available if available < count else count
+		buffered = (try span.slice(offset, endIndex: plus(offset, by: copied)) otherwise panic("MultiStackReader: slice")).toArray()
+		return Option.some(copied)
+	end 'copyFromStackSpan'
+
+	type MultiStackReader implements HeldReader
+		var bases as project.CountList
+		var spans as Array with ByteArray
+		var buffered as ByteArray
+
+		static function of(consumes bases project.CountList, consumes spans Array with ByteArray) returns MultiStackReader
+			return MultiStackReader{bases: bases, spans: spans, buffered: ByteArray.create(0)}
+		end 'of'
+
+		function copyPrefix(mutates self, address Count, count Count) returns Count
+			for i in 0 upto bases.count() 'spans'
+				let hit = copyFromStackSpan(buffered, spanBase: table.itemAt(bases, at: i), span: table.itemAt(spans, at: i), address: address, count: count)
+				if hit.isSome() then return hit.unwrap()
+			end 'spans'
+			buffered = ByteArray.create(0)
+			return 0
+		end 'copyPrefix'
+
+		function copiedBytes(count Count) returns ByteArray
+			return buffered.clone()
+		end 'copiedBytes'
+
+		function readLimit() returns Count
+			return 0x4000
+		end 'readLimit'
+
+		function readKept(mutates self, address Count) returns Option with Count
+			return Option.none
+		end 'readKept'
+	end 'MultiStackReader'
+
+	type ContextRecorder implements WordRecorder
+		var memory as WordMemory
+		var words as CachedWords
+
+		static function of(consumes memory WordMemory) returns ContextRecorder
+			return ContextRecorder{memory: memory, words: CachedWords.create(0)}
+		end 'of'
+
+		function recordWord(mutates self, address Count) returns Count
+			let value = self.memory.knownWord(address)
+			words.push(CachedWord.of(address, value: value))
+			return value
+		end 'recordWord'
+	end 'ContextRecorder'
+
+	function walkFrozenSnapshot(what String, code ImageCode, consumes bases project.CountList, consumes spans Array with ByteArray, consumes contextWords project.CountList, seed PhysicalFrame, base Count, expectSignal bool) returns String
+		var walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
+		var recorder = ContextRecorder.of(WordMemory.of(walkMemoryBase, words: contextWords))
+		let baseInfo = walk.snapshotStackBase(recorder, code: code, pc: seed.pc, sp: seed.sp, base: Option.some(base))
+		if expectSignal and not baseInfo.onSignalStack then panic("{what}: onSignalStack was false")
+		var reader = MultiStackReader.of(bases, spans: spans)
+		var window = reader.copiedWindow(baseInfo.sp)
+		window.words = recorder.words.clone()
+		if baseInfo.onSignalStack 'signal'
+			let probe = FrozenWindow.of(window)
+			let otherSp = walk.interruptedStackPointer(probe, code: code, seed: seed, base: Option.some(base))
+			if not otherSp.isSome() then panic("{what}: interruptedStackPointer gave none")
+			let secondSp = otherSp.unwrap()
+			if probe.window.holds(secondSp, count: wordBytes) then panic("{what}: secondSp lay inside first stack")
+			let extraCopy = reader.copyWindow(secondSp)
+			window = probe.window
+			window.withExtra(extraCopy.start, extra: reader.copiedBytes(extraCopy.copied))
+		end 'signal'
+		if baseInfo.recordedSp.isSome() 'recorded'
+			let greenSp = baseInfo.recordedSp.clone().unwrap()
+			if not window.holds(greenSp, count: wordBytes) 'extra'
+				let extraCopy = reader.copyWindow(greenSp)
+				window.withExtra(extraCopy.start, extra: reader.copiedBytes(extraCopy.copied))
+			end 'extra'
+		end 'recorded'
+		let frames = walk.frames(FrozenWindow.of(window), code: code, seed: seed, base: Option.some(base))
+		return walkedNames(code.sidecar(), frames: frames)
+	end 'walkFrozenSnapshot'
+
+	function workerStackWords() returns project.CountList
+		var words = project.CountList.filled(walkMemoryWords, value: 0)
+		placeWalkWord(words, address: walkWorkerRunFp, value: walkWorkerDoorFp, base: walkWorkerStackBase)
+		placeWalkWord(words, address: plus(walkWorkerRunFp, by: wordBytes), value: walkDoorReturn, base: walkWorkerStackBase)
+		placeWalkWord(words, address: walkWorkerDoorFp, value: walkEntryFp, base: walkWorkerStackBase)
+		placeWalkWord(words, address: plus(walkWorkerDoorFp, by: wordBytes), value: walkEntryReturn, base: walkWorkerStackBase)
+		return words
+	end 'workerStackWords'
+
+	function expectAltStackWalk(what String, code ImageCode, arch ast.TargetArch, consumes mainWords project.CountList, consumes altWords project.CountList, calleePc Count, calleeSp Count, calleeFp Count, base Count, wanted String)
+		let seed = contextSeed(stoppedRegisters(arch, pc: calleePc, sp: calleeSp, fp: calleeFp, link: 0))
+		let names = walkFrozenSnapshot(what, code: code, bases: [walkAltStackBase, walkMemoryBase], spans: [wordsToBytes(altWords), wordsToBytes(mainWords)], contextWords: mainWords, seed: seed, base: base, expectSignal: true)
+		expectWalked(what, names: names, wanted: wanted)
+	end 'expectAltStackWalk'
+
+	function altStackMainWords(key Count, entryFp Count) returns project.CountList
+		var words = walkWords(key, slot: walkTsdSlot(), entryFp: entryFp)
+		placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextSignalStackOffsetFigureName)), value: walkAltStackBase)
+		return words
+	end 'altStackMainWords'
+
+	function linuxAltStackWords(arch ast.TargetArch, pc Count, sp Count, fp Count, link Count) returns project.CountList
+		var altWords = project.CountList.filled(walkMemoryWords, value: 0)
+		placeLinuxSigframe(altWords, arch: arch, frame: walkAltSignalFrame, pc: pc, sp: sp, fp: fp, link: link, base: walkAltStackBase)
+		return altWords
+	end 'linuxAltStackWords'
+
+	test 'a frozen snapshot of a signal handler or its callee on an alternate stack walks through to the interrupted stack'
+		for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
+			let x64 = arch == ast.TargetArch.x64
+			let triple = "x64-linux" if x64 else "arm64-linux"
+			let handler = ir.rtSymbol(ir.Rt.rtPreemptHandler)
+			let prologue = x64FramedPrologue if x64 else arm64FramedPrologue
+			let room = (0 if x64 else frameRecordBytes) as mxdbg.MxdbgIndex
+			let code = ImageCode.of(walkSidecar(triple, prologue: prologue, handler: handler, room: room), text: walkText(arch))
+			let mainWords = altStackMainWords(0, entryFp: 0)
+			var altWords = linuxAltStackWords(arch, pc: plus(walkWaitStart, by: 8), sp: walkWaitFp, fp: walkWaitFp, link: walkMainReturn)
+			let handlerSlot = minus(walkAltSignalFrame, by: wordBytes)
+			let handlerRecord = minus(handlerSlot, by: wordBytes)
+			placeWalkWord(altWords, address: handlerSlot, value: walkSigreturnStart, base: walkAltStackBase)
+			if not x64 then placeWalkWord(altWords, address: handlerRecord, value: walkWaitFp, base: walkAltStackBase)
+			let handlerFp = walkWaitFp if x64 else handlerRecord
+			let calleeFp = minus(handlerSlot, by: frameRecordBytes) if x64 else minus(handlerRecord, by: 0x20)
+			placeWalkWord(altWords, address: calleeFp, value: handlerFp, base: walkAltStackBase)
+			placeWalkWord(altWords, address: plus(calleeFp, by: wordBytes), value: plus(walkHandlerStart, by: 12), base: walkAltStackBase)
+			let calleeSp = minus(calleeFp, by: 0x10) if x64 else minus(handlerRecord, by: walkFrameBytes as Count)
+			expectAltStackWalk("{triple} alternate stack callee", code: code, arch: arch, mainWords: mainWords, altWords: altWords, calleePc: plus(walkFaultStart, by: 12), calleeSp: calleeSp, calleeFp: calleeFp, base: walkLinuxBase(arch), wanted: "runtime::fault {handler} rt.sigreturn runtime::wait main rt.entry")
+		end 'arches'
+		let macCode = walkCode("arm64-macos", arch: ast.TargetArch.arm64)
+		let macMain = altStackMainWords(walkMacosKey, entryFp: walkEntryFp)
+		var macAlt = project.CountList.filled(walkMemoryWords, value: 0)
+		let altUcontext = plus(walkAltStackBase, by: 0x200)
+		let altMcontext = plus(altUcontext, by: 0x100)
+		let altTrampolineFp = plus(walkAltStackBase, by: 0x600)
+		placeMacosDelivery(macAlt, ucontext: altUcontext, mcontext: altMcontext, pc: plus(walkWaitStart, by: 8), context: 0, sp: walkWaitFp, fp: walkWaitFp, link: walkMainReturn, base: walkAltStackBase)
+		placeWalkWord(macAlt, address: minus(altTrampolineFp, by: figureNamed(mxdbg.MacosTrampolineContextBelowFigureName)), value: altUcontext, base: walkAltStackBase)
+		let macCalleeFp = minus(altTrampolineFp, by: 0x40)
+		placeWalkWord(macAlt, address: macCalleeFp, value: altTrampolineFp, base: walkAltStackBase)
+		placeWalkWord(macAlt, address: plus(macCalleeFp, by: wordBytes), value: plus(walkSigreturnStart, by: macosTrampolinePrologue as Count), base: walkAltStackBase)
+		expectAltStackWalk("arm64-macos alternate stack callee", code: macCode, arch: ast.TargetArch.arm64, mainWords: macMain, altWords: macAlt, calleePc: plus(walkFaultStart, by: 12), calleeSp: minus(macCalleeFp, by: 0x10), calleeFp: macCalleeFp, base: walkTsd, wanted: "runtime::fault rt.sigreturn runtime::wait main rt.entry")
+	end 'a frozen snapshot of a signal handler or its callee on an alternate stack walks through to the interrupted stack'
+
+	function snapshotDoorWalk(triple String, arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp Count) returns String
+		let code = workerDoorCode(triple, arch: arch, door: door)
+		let windows = triple == "x64-windows"
+		let windowsSlot = plus(walkTeb, by: plus(target.tebTlsSlotsOffset, by: walkWindowsKey))
+		var greenWords = walkWords(walkWindowsKey if windows else 0 as Count, slot: windowsSlot if windows else walkTsdSlot(), entryFp: walkEntryFp if windows else 0)
+		if not recorded then placeWalkWord(greenWords, address: plus(walkContext, by: plus(contractRecord().at, by: contractRecord().pc)), value: 0)
+		placeWalkWord(greenWords, address: walkDoorCalledFp, value: walkWaitFp)
+		placeWalkWord(greenWords, address: plus(walkDoorCalledFp, by: wordBytes), value: walkWaitReturn)
+		let seed = contextSeed(stoppedRegisters(arch, pc: pc, sp: fp, fp: fp, link: walkOutsideImage))
+		return walkFrozenSnapshot("{triple} {ir.rtSymbol(door)}", code: code, bases: [walkWorkerStackBase, walkMemoryBase], spans: [wordsToBytes(workerStackWords()), wordsToBytes(greenWords)], contextWords: greenWords, seed: seed, base: walkTeb if windows else walkLinuxBase(arch), expectSignal: false)
+	end 'snapshotDoorWalk'
+
+	test 'a frozen snapshot of a thread off its green thread stack walks across the worker and green thread stacks'
+		for triple in ["x64-linux", "arm64-linux", "x64-windows"] 'triples'
+			let arch = ast.TargetArch.arm64 if triple == "arm64-linux" else ast.TargetArch.x64
+			let inside = snapshotDoorWalk(triple, arch: arch, door: ir.Rt.rtOnWorkerStack, recorded: true, pc: plus(walkParkStart, by: 8), fp: walkWorkerRunFp)
+			expectWalked("{triple} in a function on the worker's stack", names: inside, wanted: "runtime::park rt.onWorkerStack runtime::wait main rt.entry")
+			for door in ir.workerStackDoors 'doors'
+				let off = snapshotDoorWalk(triple, arch: arch, door: door, recorded: true, pc: walkDoorReturn, fp: walkWorkerDoorFp)
+				expectWalked("{triple} in {ir.rtSymbol(door)} on the worker's stack", names: off, wanted: "runtime::wait main rt.entry")
+				let on = snapshotDoorWalk(triple, arch: arch, door: door, recorded: false, pc: walkDoorReturn, fp: walkDoorCalledFp)
+				expectWalked("{triple} in {ir.rtSymbol(door)} with no record", names: on, wanted: "{ir.rtSymbol(door)} runtime::wait main rt.entry")
+			end 'doors'
+		end 'triples'
+	end 'a frozen snapshot of a thread off its green thread stack walks across the worker and green thread stacks'
+
+	test 'a frozen snapshot of a signal handler over a worker-stack call walks across all three stacks'
+		for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
+			let x64 = arch == ast.TargetArch.x64
+			let triple = "x64-linux" if x64 else "arm64-linux"
+			let code = workerDoorCode(triple, arch: arch, door: ir.Rt.rtOnWorkerStack)
+			let greenWords = altStackMainWords(0, entryFp: 0)
+			var altWords = linuxAltStackWords(arch, pc: plus(walkParkStart, by: 8), sp: walkWorkerRunFp, fp: walkWorkerRunFp, link: walkDoorReturn)
+			let handlerFp = minus(walkAltSignalFrame, by: walkX64RecordBytes if x64 else walkFrameBytes as Count)
+			placeWalkWord(altWords, address: plus(handlerFp, by: wordBytes), value: walkSigreturnStart, base: walkAltStackBase)
+			let seed = contextSeed(stoppedRegisters(arch, pc: plus(walkFaultStart, by: 8), sp: handlerFp, fp: handlerFp, link: walkSigreturnStart))
+			let names = walkFrozenSnapshot("{triple} 3-stack", code: code, bases: [walkAltStackBase, walkWorkerStackBase, walkMemoryBase], spans: [wordsToBytes(altWords), wordsToBytes(workerStackWords()), wordsToBytes(greenWords)], contextWords: greenWords, seed: seed, base: walkLinuxBase(arch), expectSignal: true)
+			expectWalked("{triple} signal over worker stack", names: names, wanted: "runtime::fault rt.sigreturn runtime::park rt.onWorkerStack runtime::wait main rt.entry")
+		end 'arches'
+	end 'a frozen snapshot of a signal handler over a worker-stack call walks across all three stacks'
+
+	test 'a frozen snapshot at rt.asyncPreempt entry with a page-aligned sp keeps the word below sp'
+		for triple in ["x64-linux", "arm64-linux", "arm64-macos"] 'triples'
+			let arch = ast.TargetArch.x64 if triple == "x64-linux" else ast.TargetArch.arm64
+			let code = walkCode(triple, arch: arch)
+			let macos = triple == "arm64-macos"
+			var words = walkWords(walkMacosKey if macos else 0, slot: walkTsdSlot(), entryFp: walkEntryFp if macos else 0)
+			let waitFp = plus(walkPreemptPageSp, by: 0x20)
+			let mainFp = plus(walkPreemptPageSp, by: 0x40)
+			placeWalkWord(words, address: minus(walkPreemptPageSp, by: wordBytes), value: plus(walkWaitStart, by: 8))
+			placeWalkWord(words, address: waitFp, value: mainFp)
+			placeWalkWord(words, address: plus(waitFp, by: wordBytes), value: walkMainReturn)
+			placeWalkWord(words, address: mainFp, value: walkEntryFp if macos else 0)
+			placeWalkWord(words, address: plus(mainFp, by: wordBytes), value: walkEntryReturn)
+			let seed = contextSeed(stoppedRegisters(arch, pc: walkPreemptStart, sp: walkPreemptPageSp, fp: waitFp, link: walkMainReturn))
+			let names = walkFrozenSnapshot("{triple} page-aligned rt.asyncPreempt", code: code, bases: [walkMemoryBase], spans: [wordsToBytes(words)], contextWords: words, seed: seed, base: walkTsd if macos else walkLinuxBase(arch), expectSignal: false)
+			expectWalked("{triple} page-aligned rt.asyncPreempt", names: names, wanted: "rt.asyncPreempt runtime::wait main rt.entry")
+		end 'triples'
+	end 'a frozen snapshot at rt.asyncPreempt entry with a page-aligned sp keeps the word below sp'
+#endif
