@@ -1025,11 +1025,17 @@ function accessTool(arguments StringArray)
 	if not ran.succeeded() then panic("icacls failed: {ran.stderr}")
 end 'accessTool'
 
+// The reset comes first: a list that is not marked as inherited automatically keeps what it inherited as its own entries.
+function refuseAll(path FilePath)
+	accessTool([path.path.clone(), "/reset"])
+	accessTool([path.path.clone(), "/inheritance:r"])
+end 'refuseAll'
+
 function main() returns ExitCode
 	let base = try Directory.createTemporary("delete-granting-nothing-*") otherwise return 1
 	let file = base.join("file")
 	try File.writeText(file, content: "x") otherwise return 2
-	accessTool([file.path.clone(), "/inheritance:r"])
+	refuseAll(file)
 	let read = try File.readText(file) otherwise "(refused)"
 	print("read {read}\n")
 	var answer = "done"
@@ -1054,14 +1060,44 @@ delete done, there false
 <!-- test: delete-removes-a-file-that-grants-nothing-from-a-directory-that-is-not-listed -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi -->
 A directory that lets a child go and does not let its entries be listed gives no right to read the file's attributes, and
-`File.delete` removes the file all the same.
+`File.delete` removes the file all the same. A process that has the backup privilege on lists such a directory: the case holds
+the listing to what the state of the privilege says of it, so that a list that denies nothing fails it.
 ```maxon
 let accessToolDeadlineMs = 30000 as WaitDeadlineMs
 
+// The fields of a row of whoami: the privilege's name, what it is for and its state.
+let privilegeStateField = 2
+
+// A tool is named by its path: a bash of Windows has a whoami of its own on PATH, which tells no privileges.
+function systemTool(name String, arguments StringArray) returns String
+	let root = try Process.environmentVariable("SystemRoot") otherwise panic("SystemRoot is not set")
+	let path = try FilePath.from("{root}\\System32\\{name}.exe") otherwise panic("{root} is no path")
+	let ran = try Subprocess.run(Executable.path(path), arguments: arguments, deadline: accessToolDeadlineMs) otherwise panic("{name} could not be run")
+	if not ran.succeeded() then panic("{name} failed: {ran.stderr}")
+	return ran.stdout.clone()
+end 'systemTool'
+
 function accessTool(arguments StringArray)
-	let ran = try Subprocess.run(Executable.name("icacls"), arguments: arguments, deadline: accessToolDeadlineMs) otherwise panic("icacls could not be run")
-	if not ran.succeeded() then panic("icacls failed: {ran.stderr}")
+	_ = systemTool("icacls", arguments: arguments)
 end 'accessTool'
+
+// The state is a word of the system's language, so it is compared with that of a privilege that every token has on.
+function backupIsEnabled() returns bool
+	var states = StringArray.create(0)
+	for line in systemTool("whoami", arguments: ["/priv", "/fo", "csv", "/nh"]).split("\r\n") 'lines'
+		if not line.contains("SeBackupPrivilege") and not line.contains("SeChangeNotifyPrivilege") then continue 'lines'
+		let fields = line.split("\",\"")
+		let state = try fields.get(privilegeStateField) otherwise panic("whoami says no state in {line}")
+		states.push(state.clone())
+	end 'lines'
+	return states.count() == 2 and states.get(0) == states.get(1)
+end 'backupIsEnabled'
+
+// The reset comes first: a list that is not marked as inherited automatically keeps what it inherited as its own entries.
+function refuseAll(path FilePath)
+	accessTool([path.path.clone(), "/reset"])
+	accessTool([path.path.clone(), "/inheritance:r"])
+end 'refuseAll'
 
 function main() returns ExitCode
 	let base = try Directory.createTemporary("delete-unlisted-*") otherwise return 1
@@ -1069,15 +1105,18 @@ function main() returns ExitCode
 	try Directory.createAll(unlisted) otherwise return 2
 	let file = unlisted.join("file")
 	try File.writeText(file, content: "x") otherwise return 3
-	accessTool([file.path.clone(), "/inheritance:r"])
-	accessTool([unlisted.path.clone(), "/inheritance:r", "/grant:r", "*S-1-1-0:(DC,X,RA,WD,AD)"])
+	refuseAll(file)
+	refuseAll(unlisted)
+	accessTool([unlisted.path.clone(), "/grant", "*S-1-1-0:(DC,X,RA,WD,AD)"])
 	var listing = "listed"
 	if let entries = try Directory.list(unlisted) 'listed'
 		listing = "listed {entries.count()} entries"
 	end 'listed' else (e) 'unlistable'
 		listing = e.name
 	end 'unlistable'
-	print("list {listing}\n")
+	let expected = "listed 1 entries" if backupIsEnabled() else "accessDenied"
+	print("the listing is what the privilege makes it: {listing == expected}\n")
+	if listing != expected then print("list {listing} where {expected} was expected\n")
 	var answer = "done"
 	try File.delete(file) otherwise (e) 'refused'
 		answer = e.name.clone()
@@ -1091,7 +1130,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-list accessDenied
+the listing is what the privilege makes it: true
 delete done, there false
 ```
 ```exitcode

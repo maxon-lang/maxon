@@ -91,9 +91,14 @@
 		try File.createLink(path, target: target) otherwise panic("cannot link {path.path}")
 	end 'link'
 
+	function runTool(executable subprocess.Executable, arguments StringArray) returns String
+		let made = try subprocess.MxSubprocess.run(executable.clone(), arguments: arguments, deadline: toolDeadlineMs) otherwise panic("cannot run {executable.displayName()}")
+		if not made.succeeded() then panic("{executable.displayName()} failed: {made.stdout}{made.stderr}")
+		return made.stdout.clone()
+	end 'runTool'
+
 	function tool(name String, arguments StringArray)
-		let made = try subprocess.MxSubprocess.run(subprocess.Executable.name(name.clone()), arguments: arguments, deadline: toolDeadlineMs) otherwise panic("cannot run {name}")
-		if not made.succeeded() then panic("{name} failed: {made.stdout}{made.stderr}")
+		_ = runTool(subprocess.Executable.name(name.clone()), arguments: arguments)
 	end 'tool'
 
 	#if os(Windows)
@@ -723,12 +728,19 @@
 			_ = Directory.removeTree(base)
 		end 'deleteFile removes a read-only file'
 
-		// grantNothing leaves the file at path no access list of its own and none that it inherits, so that its owner may read
-		// and change the list and nothing else.
+		// refuseAll leaves the entry at path, a link itself, no access list of its own and none that it inherits, so that its owner
+		// may read and change the list and nothing else. The reset comes first: an entry made in a directory whose list is not marked
+		// as inherited automatically has none that is, and there the end of the inheritance makes what was inherited the entry's own.
+		function refuseAll(path filepath.FilePath)
+			tool("icacls", arguments: [path.path.clone(), "/L", "/reset"])
+			tool("icacls", arguments: [path.path.clone(), "/L", "/inheritance:r"])
+		end 'refuseAll'
+
+		// grantNothing is refuseAll of a file, which is then not read. No privilege reads it: that takes an open for a backup.
 		function grantNothing(path filepath.FilePath)
-			tool("icacls", arguments: [path.path.clone(), "/inheritance:r"])
+			refuseAll(path)
 			let read = try File.readText(path) otherwise return
-			panic("a file that grants nothing was read: {read}")
+			panic("a file that grants nothing was read: {read}, under {runTool(subprocess.Executable.name("icacls"), arguments: [path.path.clone()])}")
 		end 'grantNothing'
 
 		// requireDeleted holds the answer of deleteFile of the file at path, which granted nothing, to done, and the file to be
@@ -790,9 +802,11 @@
 			let base = plantPlain()
 			let path = base.join("lf")
 			link(path, target: "f")
-			tool("icacls", arguments: [path.path.clone(), "/L", "/inheritance:r"])
+			refuseAll(path)
+			bindAccessLists()
+			// The open by a path asks to wait for the entry too, which only the entry's own list gives.
 			let byPath = linkReadByPath(path.clone())
-			if byPath != "f" then panic("File.readLink of a link that grants nothing: {byPath}")
+			if byPath != "accessDenied" then panic("File.readLink of a link that grants nothing: {byPath}")
 			let held = hold(base.clone())
 			requireLinkText(held, name: "lf", expected: "f")
 			for (call, expected) in [(HeldCall.mode, "symbolicLink"), (HeldCall.identity, "done"), (HeldCall.deleteFile, "done")] 'calls'
@@ -804,10 +818,64 @@
 			_ = Directory.removeTree(base)
 		end 'mode, identity and readLink tell a link whose access list grants nothing, and deleteFile removes it'
 
+		// The privileges past which no access list binds an open for a backup, as every open of a held directory and a link's by
+		// its path are, and their numbers. SeRestorePrivilege gives what a write takes, the deletion and the wait among it.
+		let bypassingPrivileges = ["SeBackupPrivilege", "SeRestorePrivilege"]
+
+		let bypassingNumbers = "17, 18"
+
+		// Every token has this privilege on.
+		let enabledPrivilege = "SeChangeNotifyPrivilege"
+
+		// The fields of a row of whoami: the privilege's name, what it is for and its state.
+		let privilegeStateField = 2
+
+		// statesOf are the states of the privileges among some that the token holds, by the report of whoami, in the words of the
+		// system's language.
+		function statesOf(privileges StringArray, report String) returns StringArray
+			var states = StringArray.create(0)
+			for line in report.split("\r\n") 'lines'
+				let fields = line.split("\",\"")
+				let name = (try fields.get(0) otherwise "").replace("\"", with: "")
+				if not privileges.contains(name) then continue 'lines'
+				let state = try fields.get(privilegeStateField) otherwise panic("whoami says no state in {line}")
+				states.push(state.clone())
+			end 'lines'
+			return states
+		end 'statesOf'
+
+		// accessListsBind is whether each bypassing privilege is off. The whoami is the system's, named by its path: a bash of
+		// Windows has one of its own on PATH, which tells no privileges.
+		function accessListsBind() returns bool
+			let root = try Process.environmentVariable("SystemRoot") otherwise panic("SystemRoot is not set")
+			let whoami = try filepath.FilePath.from("{root}\\System32\\whoami.exe") otherwise panic("{root} is no path")
+			let report = runTool(subprocess.Executable.path(whoami), arguments: ["/priv", "/fo", "csv", "/nh"])
+			let on = statesOf([enabledPrivilege], report: report)
+			if on.isEmpty() then panic("whoami tells no {enabledPrivilege}: {report}")
+			for state in statesOf(bypassingPrivileges, report: report) 'states'
+				if on.contains(state) then return false
+			end 'states'
+			return true
+		end 'accessListsBind'
+
+		// The members of the type by which PowerShell changes the privileges of another process's token.
+		let tokenMembers = "[DllImport(\"advapi32\")] public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token); [StructLayout(LayoutKind.Sequential, Pack = 4)] public struct Privilege \{ public uint Count; public long Luid; public uint Attributes; \} [DllImport(\"advapi32\")] public static extern bool AdjustTokenPrivileges(IntPtr token, bool all, ref Privilege state, uint length, IntPtr before, IntPtr needed);"
+
+		// bindAccessLists turns the bypassing privileges off in this process where one is on, as in what Git's bash starts for an
+		// administrator. PowerShell does it, through the token opened with TOKEN_ADJUST_PRIVILEGES (0x20).
+		function bindAccessLists()
+			if accessListsBind() then return
+			let script = "$ErrorActionPreference = 'Stop'; Add-Type -Namespace Held -Name Token -MemberDefinition '{tokenMembers}'; $token = [IntPtr]::Zero; $null = [Held.Token]::OpenProcessToken([Diagnostics.Process]::GetProcessById({Process.id()}).Handle, 0x20, [ref]$token); foreach ($number in {bypassingNumbers}) \{ $off = New-Object Held.Token+Privilege; $off.Count = 1; $off.Luid = $number; $null = [Held.Token]::AdjustTokenPrivileges($token, $false, [ref]$off, 0, [IntPtr]::Zero, [IntPtr]::Zero) \}"
+			tool("powershell", arguments: ["-NoProfile", "-NonInteractive", "-Command", script])
+			if not accessListsBind() then panic("the backup and the restore privilege were not turned off")
+		end 'bindAccessLists'
+
 		// unlist has the directory at path let a child go and take one, and list nothing, so that it gives no right to read an
 		// entry's attributes either. It is held before, since the hold itself asks to list it, and listed again by relist.
 		function unlist(path filepath.FilePath)
-			tool("icacls", arguments: [path.path.clone(), "/inheritance:r", "/grant:r", "*S-1-1-0:(DC,X,RA,WD,AD)"])
+			bindAccessLists()
+			refuseAll(path)
+			tool("icacls", arguments: [path.path.clone(), "/grant", "*S-1-1-0:(DC,X,RA,WD,AD)"])
 		end 'unlist'
 
 		function relist(path filepath.FilePath)

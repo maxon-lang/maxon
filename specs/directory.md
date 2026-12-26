@@ -318,7 +318,10 @@ function tokenBypassesDenial() returns bool
 		arguments.push("/fo")
 		arguments.push("csv")
 		arguments.push("/nh")
-		let result = try MxSubprocess.run(Executable.name("whoami"), arguments: arguments, deadline: toolTimeoutMs) otherwise panic("the host's privilege report did not run")
+		// By its path: a bash of Windows has a whoami of its own on PATH, which tells no privileges.
+		let systemRoot = try Process.environmentVariable("SystemRoot") otherwise panic("SystemRoot is not set")
+		let whoami = try FilePath.from("{systemRoot}\\System32\\whoami.exe") otherwise panic("{systemRoot} is no path")
+		let result = try MxSubprocess.run(Executable.path(whoami), arguments: arguments, deadline: toolTimeoutMs) otherwise panic("the host's privilege report did not run")
 		return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
 	#else
 		arguments.push("-u")
@@ -1527,7 +1530,10 @@ function tokenBypassesDenial() returns bool
 		arguments.push("/fo")
 		arguments.push("csv")
 		arguments.push("/nh")
-		let result = try MxSubprocess.run(Executable.name("whoami"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's privilege report did not run")
+		// By its path: a bash of Windows has a whoami of its own on PATH, which tells no privileges.
+		let systemRoot = try Process.environmentVariable("SystemRoot") otherwise panic("SystemRoot is not set")
+		let whoami = try FilePath.from("{systemRoot}\\System32\\whoami.exe") otherwise panic("{systemRoot} is no path")
+		let result = try MxSubprocess.run(Executable.path(whoami), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's privilege report did not run")
 		return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
 	#else
 		arguments.push("-u")
@@ -1676,7 +1682,10 @@ function tokenBypassesDenial() returns bool
 		arguments.push("/fo")
 		arguments.push("csv")
 		arguments.push("/nh")
-		let result = try MxSubprocess.run(Executable.name("whoami"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's privilege report did not run")
+		// By its path: a bash of Windows has a whoami of its own on PATH, which tells no privileges.
+		let systemRoot = try Process.environmentVariable("SystemRoot") otherwise panic("SystemRoot is not set")
+		let whoami = try FilePath.from("{systemRoot}\\System32\\whoami.exe") otherwise panic("{systemRoot} is no path")
+		let result = try MxSubprocess.run(Executable.path(whoami), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's privilege report did not run")
 		return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
 	#else
 		arguments.push("-u")
