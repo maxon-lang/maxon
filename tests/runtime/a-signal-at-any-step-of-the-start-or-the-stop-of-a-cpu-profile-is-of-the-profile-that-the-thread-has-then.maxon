@@ -1,11 +1,11 @@
-// The thread that starts or stops a CPU profile changes six words one after the other (setProfileRate): its own mark, the count of the
-// profiles, the profile's mark, the code that a thread meets a profile by, the scheduler's mark, and its own mark again. A SIGPROF comes before and
-// after each of them. Up to the block of the signals its handler runs there, by the mark that the thread has: a stop's own is a
-// sample of the profile that ends until the thread's word is cleared, and no sample past that, and a start's is none, the mark of a profile that is
-// over among those that the thread may have. One that comes past the block waits for its end, where a stop has left no mark, so it is none and is
-// none of the next profile either, and where a start has given the thread its new one, so it is a sample of that profile, of the place where the
-// thread then is. Were the signal let in with the thread's mark still set while the thread holds the profile's spin word, its handler would wait for
-// its own thread for good.
+// The thread that starts or stops a CPU profile changes five words one after the other (setProfileRate): the count of the profiles, the
+// profile's mark, the code that a thread meets a profile by, the scheduler's mark, and, once it goes over the threads, its own mark. A SIGPROF
+// comes before and after each of them. The signals are blocked over the first four. Before the block a stop's is a sample of the profile that
+// ends, and a start's is none, whether the thread's word is open or has the mark of a profile that is over. One that comes in the block waits for
+// its end, where the thread's mark is not the profile's yet: after a stop the profile has none, so it is a sample of neither this profile nor the
+// next, and after a start it is none either. From the store of the thread's own mark on, a start's is a sample of the new profile, of the place
+// where the thread then is. Were the signal let in while the thread holds the profile's spin word, its handler would wait for its own thread for
+// good.
 //
 // On the machine model a timer of the thread's own processor time sends the signal, which counts its steps, one step later in each round, until
 // one comes past the call. No other system's timer is so fine: there a thread of the test's sends SIGPROF without end, and the test goes on
@@ -88,7 +88,7 @@ end 'main'
 		var senders = 0 as Count
 		// The handler of an ask of the monitor's would take steps of the thread's.
 		if onModel() then holdMonitor(schedulerOfThread())
-		if not onModel() then senders = sendersStarted(1)
+		if not onModel() then senders = sendersAt(__Raw.threadContext(), count: 1)
 		print("a start: {testSwept(words, kind: testStarts)}\n")
 		print("a start with the mark of a profile that is over: {testSwept(words, kind: testStartsLate)}\n")
 		print("a stop: {testSwept(words, kind: testStops)}\n")
@@ -98,8 +98,8 @@ end 'main'
 		print("every sample ends with the callers: {noneKept(words, offset: testStrangeOffset)}\n")
 	end 'testChanges'
 
-	// testSwept has the signal come at one step after the other, and is what was wrong. A start has no sample up to the block of the signals and one
-	// from there on, and a stop one up to the store that clears the thread's mark and none from there on.
+	// testSwept has the signal come at one step after the other, and is what was wrong. A start has no sample up to the store of the thread's own mark
+	// and one from there on, and a stop one up to the block of the signals and none from there on.
 	function testSwept(words Count, kind Count) returns String
 		if not onModel() then return testSent(words, kind: kind)
 		let first = 1 if kind == testStops else 0
@@ -146,11 +146,11 @@ end 'main'
 		let context = __Raw.threadContext()
 		let profile = cpuProfileMade(scheduler)
 		var rate = profileRate
-		var over = noProfileMark
+		var over = openToProfiles
 		testEmptied(profile)
 		if kind != testStarts 'before'
 			setProfileRate(scheduler, profile: profile, rate: rate)
-			over = __Raw.loadWord(context, offset: contextProfileMarkOffset)
+			over = __Raw.loadAcquire(context, offset: contextProfileMarkOffset)
 		end 'before'
 		if kind == testStops 'stops'
 			rate = noProfileRate
@@ -158,7 +158,7 @@ end 'main'
 			if kind == testStartsLate then setProfileRate(scheduler, profile: profile, rate: noProfileRate)
 			testEmptied(profile)
 			// As a thread that the stop of the last profile has not reached.
-			__Raw.storeWord(context, offset: contextProfileMarkOffset, value: over)
+			__Raw.storeRelease(context, offset: contextProfileMarkOffset, value: over)
 		end 'starts'
 		let before = testSamples(profile)
 		testArmed(words, nanos: nanos)

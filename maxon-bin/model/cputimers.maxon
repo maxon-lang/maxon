@@ -1,5 +1,5 @@
 // The timers of processor time that timer_create and setitimer make, as Linux keeps them. A timer of timer_create counts the
-// processor time of the thread that made it, here that thread's steps, and signals the one thread that its sigevent names;
+// processor time of the thread that its clock names, here that thread's steps, and signals the one thread that its sigevent names;
 // ITIMER_PROF counts the process's, here the run's steps, and signals the process. Each is looked at where its clock moves
 // (Machine.stepped), so a thread that waits is charged nothing. An execve deletes the timers of timer_create and a fork's child
 // gets none of either, which the model has nothing to do for: it makes neither call (GapKind.processes).
@@ -135,12 +135,12 @@ type CpuTimers
 end 'CpuTimers'
 
 extension Machine
-	// timerCreateCall is timer_create(clock, sigevent, id) of the calling thread's processor clock with SIGEV_THREAD_ID, any
-	// other being a gap. The timer is unarmed; past the process's RLIMIT_SIGPENDING it is EAGAIN.
+	// timerCreateCall is timer_create(clock, sigevent, id) of the processor clock of the calling thread or of another of the process
+	// (clockThread) with SIGEV_THREAD_ID, any other being a gap. The timer is unarmed; past the process's RLIMIT_SIGPENDING it is EAGAIN.
 	function timerCreateCall(mutates self, args Words) returns SyscallOutcome
 		let clock = argumentAt(args, at: 0)
 		let event = argumentAt(args, at: 1)
-		if clock != linuxClockThreadCpu then return gapOf(GapKind.unmodelled, what: "timer_create of the clock {clock}")
+		if clock != linuxClockThreadCpu and (clock and threadClockKindMask) != linuxThreadClockKind then return gapOf(GapKind.unmodelled, what: "timer_create of the clock {clock}")
 		if event == 0 then return gapOf(GapKind.unmodelled, what: "timer_create with no sigevent")
 		let signal = try memory.loadWord(ir.wrapAdd(event, b: linuxSigeventSignoOffset), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		let notify = try memory.loadWord(ir.wrapAdd(event, b: linuxSigeventNotifyOffset), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
@@ -148,15 +148,16 @@ extension Machine
 		if notify != linuxSigevThreadId then return gapOf(GapKind.unmodelled, what: "timer_create with the notification {notify}")
 		if not target.signalNumbered(signal, linuxSystem: true).isSome() then return failure(linuxEinval)
 		let found = liveThreadOf(thread, slots: threads, current: current, tid: tid)
-		if not found.isSome() then return failure(linuxEinval)
+		let counted = Option.some(current) if clock == linuxClockThreadCpu else liveThreadOf(thread, slots: threads, current: current, tid: clockThread(clock))
+		if not found.isSome() or not counted.isSome() then return failure(linuxEinval)
 		if kernel.timers.count() >= table.itemAt(kernel.limits, at: limitsOfQueuedSignals) then return failure(linuxEagain)
-		let id = kernel.timers.create(current, target: found.unwrap(), signal: signal)
+		let id = kernel.timers.create(counted.unwrap(), target: found.unwrap(), signal: signal)
 		try memory.storeWord(argumentAt(args, at: 2), value: id and timerIdMask, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
 	end 'timerCreateCall'
 
-	// timerSettimeCall is timer_settime(id, flags, new, old) of a time relative to now, TIMER_ABSTIME being a gap. A signal of
-	// the timer that waits is taken back, as Linux does from 6.13.
+	// timerSettimeCall is timer_settime(id, flags, new, old) of a time relative to now, TIMER_ABSTIME being a gap, and ESRCH once the
+	// thread whose time the timer counts has ended. A signal of the timer that waits is taken back, as Linux does from 6.13.
 	function timerSettimeCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: 1)
 		if flags != 0 then return gapOf(GapKind.unmodelled, what: "timer_settime with the flags {flags}")
@@ -175,6 +176,7 @@ extension Machine
 			refused(outcome) then return outcome
 		end 'value'
 		var timer = kernel.timers.timer(at).clone()
+		if not threadAt(thread, slots: threads, current: current, index: timer.clock).live() then return failure(linuxEsrch)
 		let now = threadAt(thread, slots: threads, current: current, index: timer.clock).steps
 		let old = argumentAt(args, at: 3)
 		if old != 0 then try memory.storeWords(old, words: itimerspecWords(timer.period, left: timer.left(now))) otherwise return failure(linuxEfault)
@@ -185,6 +187,17 @@ extension Machine
 		self.cpuDueMoved(clock)
 		return SyscallOutcome.returned(0)
 	end 'timerSettimeCall'
+
+	// timerGettimeCall is timer_gettime(id, value): the timer's period and what is left until it expires, 0 once its thread has ended.
+	function timerGettimeCall(mutates self, args Words) returns SyscallOutcome
+		let found = kernel.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
+		if not found.isSome() then return failure(linuxEinval)
+		let timer = kernel.timers.timer(found.unwrap()).clone()
+		let counted = threadAt(thread, slots: threads, current: current, index: timer.clock)
+		let left = timer.left(counted.steps) if counted.live() else 0
+		try memory.storeWords(argumentAt(args, at: 1), words: itimerspecWords(timer.period, left: left)) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'timerGettimeCall'
 
 	// timerDeleteCall is timer_delete(id), which takes back a signal of the timer that waits, as Linux does from 6.13.
 	function timerDeleteCall(mutates self, args Words) returns SyscallOutcome
@@ -320,6 +333,14 @@ extension Machine
 		panic("model: the thread {current} takes the signal {signal}, which nothing queued for it")
 	end 'takenTimer'
 end 'Machine'
+
+let threadClockKindMask = (1 shl linuxThreadClockTidShift) - 1
+
+// clockThread is the id of the thread whose processor time a clock id counts, an int whose bits from linuxThreadClockTidShift up are the
+// complement of the thread's id.
+function clockThread(clock Count) returns Count
+	return (cIntMask - (clock and cIntMask)) shr linuxThreadClockTidShift
+end 'clockThread'
 
 // itimerspecWords is a struct itimerspec of a period and of what is left until the next expiry, both in steps.
 function itimerspecWords(period Count, left Count) returns Words

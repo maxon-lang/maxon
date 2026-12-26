@@ -259,6 +259,9 @@ function workerMain(context Count)
 		end 'own' else 'worker'
 			if movesStacks(schedulerOf(context)) then moveArea(threadSwitch(context))
 			setThreadIdentity(context)
+			#if os(Linux) or os(macOS)
+				joinProfiles(context, scheduler: schedulerOf(context))
+			#endif
 			acquireProc(context, proc: __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc))
 			scheduleLoop(context)
 			if not threadEnds(context) then panic("a thread's scheduler returned")
@@ -382,7 +385,7 @@ function endThread(context Count, scheduler Count)
 	end 'main'
 	#if os(Linux) or os(macOS)
 		blockEverySignal()
-		if __Raw.loadWord(context, offset: contextProfileMarkOffset) != 0 then meetProfile(context, scheduler: scheduler)
+		leaveProfiles(context, scheduler: scheduler)
 	#endif
 	lock(scheduler, offset: schedLockOffset)
 	_ = __Raw.atomicAdd(scheduler, offset: schedPinnedOffset, value: stepDown)
@@ -394,6 +397,58 @@ function endThread(context Count, scheduler Count)
 		clearThreadIdentity(context)
 	#endif
 end 'endThread'
+
+#if os(Linux) or os(macOS)
+	// The word at contextProfileMarkOffset of a thread that no CPU profile samples: noProfileMark where none may, for a thread that is not born
+	// yet, has left or is the runtime's own, and openToProfiles where the next start may. No profile has either for its mark (profileMark),
+	// and noProfileMark is the scheduler's and the profile's where no profile runs.
+	let noProfileMark = 0 as Count
+
+	let openToProfiles = 1 as Count
+
+	// joinProfiles is a thread's part in the CPU profiles at its birth, once it is on the scheduler's list and may be signalled: it opens its
+	// words and only then looks for a profile that runs. A start stores its mark and only then goes over the list (setProfileRate). So where
+	// the thread finds no mark, the start finds the thread. Where each finds the other, both give it the same mark and one timer (profileMet).
+	// Both the store here and the start's are exchanges, since a plain store may wait in the processor behind the load that follows it.
+	//
+	// A program that starts no profile pays this look, and the one of leaveProfiles, for each of its threads and none for a switch of a green
+	// thread, which Go pays (execute).
+	function joinProfiles(context Count, scheduler Count)
+		#if os(Linux)
+			__Raw.storeRelease(context, offset: contextCpuTimerOffset, value: __Raw.loadWord(context, offset: contextThreadOffset))
+		#endif
+		_ = __Raw.atomicExchange(context, offset: contextProfileMarkOffset, value: openToProfiles)
+		// Asked here too, where the bit is a constant: every thread of every program comes by.
+		if testHeld(scheduler, bits: testStepStored) then profileStep(context, walks: false, step: testStepStored)
+		if __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset) != noProfileMark then meetProfile(context, scheduler: scheduler)
+	end 'joinProfiles'
+
+	// leaveProfiles takes a thread that ends out of the CPU profile that runs and out of every later one, so that its record is free of them
+	// for the next thread that has it. Where no profile has run yet, none has given the thread anything: a start stores the code's address
+	// before it gives a mark, and the exchange here meets the one that gave it.
+	function leaveProfiles(context Count, scheduler Count)
+		_ = __Raw.atomicExchange(context, offset: contextProfileMarkOffset, value: noProfileMark)
+		if __Raw.loadAcquire(scheduler, offset: schedProfileMeetCodeOffset) != 0 then meetProfile(context, scheduler: scheduler)
+	end 'leaveProfiles'
+
+	// meetProfile calls threadProfileMet by the word that the first CPU profile stored.
+	function meetProfile(context Count, scheduler Count)
+		_ = __Raw.callCode1(__Raw.loadAcquire(scheduler, offset: schedProfileMeetCodeOffset), arg1: context)
+	end 'meetProfile'
+
+	// profileStep is where a test holds a thread as it joins or leaves a CPU profile, or a start or a stop as it goes over the threads (walks),
+	// at the step of a bit of the hold set. Threads that run code of the test's own are held alone, and a walk where it stands at one, so
+	// that which thread is held does not hang on what the scheduler starts meanwhile.
+	function profileStep(context Count, walks bool, step Count)
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		if not testHeld(scheduler, bits: step) or __Raw.loadWord(context, offset: contextStartCodeOffset) == workerLoop then return
+		if walks 'walks'
+			_ = holdAt(scheduler, hold: testHoldWalkMeet, mark: testWalkMeetHeld, bits: testWalkMeetHeld, value: 0, blocking: false)
+		end 'walks' else 'own'
+			_ = holdAt(scheduler, hold: testHoldOwnMeet, mark: testOwnMeetHeld, bits: testOwnMeetHeld, value: 0, blocking: false)
+		end 'own'
+	end 'profileStep'
+#endif
 
 // retireMain is the end of main's thread, which exits only with the process: it runs the drain. It waits parked, as Go's mexit wedges m0,
 // counted as a thread that waits for what another gives it (the locked ones) and on no idle list, so nothing hands it work, until the
@@ -2596,6 +2651,9 @@ function makeScheduler(mainContext Count) returns Count
 		__Raw.storeWord(scheduler, offset: schedLastTakeOffset, value: started)
 		__Raw.storeWord(scheduler, offset: schedClockOffset, value: started)
 		setThreadIdentity(mainContext)
+		#if os(Linux) or os(macOS)
+			joinProfiles(mainContext, scheduler: scheduler)
+		#endif
 		#if os(Linux)
 			reopenStandardFds()
 			raiseFileLimit(scheduler)

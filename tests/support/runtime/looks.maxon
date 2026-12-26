@@ -58,6 +58,8 @@
 		// A thread is gone from its context, or another has it: the word that says so is the last that the thread stores, past any that could
 		// wake a waiter.
 		goneFromContext(thread Count, number Count)
+		// A thread of this process is out of the system's table: its exit comes after the last store that it makes (Linux).
+		threadLeftSystem(id Count)
 		// A signal's handler stands at its hold: it takes no lock (handlerHold), so its mark wakes nobody.
 		handlerHeld(mark Count)
 	end 'UnsignalledState'
@@ -116,6 +118,7 @@
 			sleepsInCall(pid) gives isInCall(pid)
 			storedAtNoCall(address, was) gives __Raw.loadAcquire(address, offset: 0) != was
 			goneFromContext(thread, number) gives __Raw.loadAcquire(thread, offset: contextEndOffset) == threadEndGone or threadNumber(thread) != number
+			threadLeftSystem(id) gives hasThreadLeft(id)
 			handlerHeld(mark) gives testHeld(schedulerOfThread(), bits: mark)
 		end 'state'
 	end 'hasCome'
@@ -223,6 +226,11 @@
 			return __Raw.loadByte(line, offset: 0) != lineRuns
 		end 'isInCall'
 
+		// hasThreadLeft asks by a signal of 0, which is sent to nobody.
+		function hasThreadLeft(id Count) returns bool
+			return failed(__Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: id, arg3: 0))
+		end 'hasThreadLeft'
+
 		// statusIsRelayed is whether a run whose START was read has read its child's STATUS, or its relay has bytes that no read has taken.
 		function statusIsRelayed(run Count) returns bool
 			let block = alloc(pollProbeBytes)
@@ -234,6 +242,10 @@
 		function isInCall(pid Count) returns bool
 			panic("the system call of process {pid} is shown on Linux alone")
 		end 'isInCall'
+
+		function hasThreadLeft(id Count) returns bool
+			panic("the thread {id} is looked for on Linux alone")
+		end 'hasThreadLeft'
 
 		function statusIsRelayed(run Count) returns bool
 			panic("the run {run} has a reaper on Linux alone")

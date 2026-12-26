@@ -1,0 +1,120 @@
+// A thread that computes since before the start of a CPU profile, and makes no switch of its green thread and no call, is sampled from the start
+// on: the start gives it its mark, and on Linux its timer. A thread of the test's starts the profile once main is in a loop with no call in it,
+// which no preemption stops, and lets main go on once a sample of the loop has come: on Linux by the thread's own timer, on macOS by a signal
+// that the test sends. A sample is main's where it is of the loop and goes on with main's own callers, which no other thread has.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the thread has the profile's mark: yes
+//> it is sampled in its loop: yes
+
+#if os(Linux) or os(macOS)
+	// The words that both threads share: whether main is in its loop, whether it may go on, main's context, the profile, whether the thread
+	// had the mark as it computed, whether it had a sample, and main's callers and how many.
+	let testHereOffset = 0 as Count
+
+	let testGoOffset = 8 as Count
+
+	let testContextOffset = 16 as Count
+
+	let testProfileOffset = 24 as Count
+
+	let testMarkedOffset = 32 as Count
+
+	let testSampledOffset = 40 as Count
+
+	let testCallersOffset = 48 as Count
+
+	let testCountOffset = 56 as Count
+
+	let testWordsBytes = 64 as Count
+
+	let testMost = 32 as Count
+
+	let testReturnsBytes = 256 as Count
+
+	// testNanos bounds each wait, within the runner's 10 seconds.
+	let testNanos = 4000 * nanosPerMilli
+#endif
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		stackStands()
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+		let profile = sourcedRingProfileBegun()
+		setProfileRate(scheduler, profile: profile, rate: noProfileRate)
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		__Raw.storeWord(words, offset: testProfileOffset, value: profile)
+		__Raw.storeWord(words, offset: testContextOffset, value: __Raw.threadContext())
+		let callers = keep(testReturnsBytes)
+		__Raw.storeWord(words, offset: testCallersOffset, value: callers)
+		__Raw.storeWord(words, offset: testCountOffset, value: runningFrames(callersFrame(), into: callers, most: testMost))
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testStarts"), argument: words)
+		// Called by its address, so that its code is not made a part of main's.
+		_ = __Raw.callCode1(__Raw.codeAddress("testComputes"), arg1: words)
+		reportIs("the thread has the profile's mark", ok: __Raw.loadWord(words, offset: testMarkedOffset) != unset)
+		reportIs("it is sampled in its loop", ok: __Raw.loadWord(words, offset: testSampledOffset) != unset)
+		ringProfileEnded(profile)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testComputes(words Count) returns Count
+		__Raw.storeRelease(words, offset: testHereOffset, value: set)
+		var turns = 0 as Count
+		while __Raw.loadAcquire(words, offset: testGoOffset) == unset 'computes'
+			turns = __Raw.wrappingAdd(turns, right: 1)
+		end 'computes'
+		if turns == 0 then panic("the loop ended before the profile began")
+		return 0
+	end 'testComputes'
+
+	function testStarts(context Count)
+		let words = testThreadArgument(context)
+		let scheduler = schedulerOf(context)
+		let profile = __Raw.loadWord(words, offset: testProfileOffset)
+		let computes = __Raw.loadWord(words, offset: testContextOffset)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testHereOffset), was: unset), withinNanos: testNanos) then panic("main never came to its loop")
+		setProfileRate(scheduler, profile: profile, rate: profileRate)
+		let mark = __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset)
+		if __Raw.loadAcquire(computes, offset: contextProfileMarkOffset) == mark then __Raw.storeWord(words, offset: testMarkedOffset, value: set)
+		#if os(macOS)
+			signalThread(__Raw.loadAcquire(computes, offset: contextThreadOffset), signal: profileSignal)
+		#endif
+		// One bound for the whole wait, since the samples of another thread would begin it anew.
+		let deadline = eventDeadline(testNanos)
+		var written = mxcpuHeaderBytes
+		while monotonicNanos() < deadline and lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset), was: written), withinNanos: testNanos) 'samples'
+			written = ringWritten(profile)
+			if testFound(words, first: ringRecords(profile), past: __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileRingOffset), right: written)) 'found'
+				__Raw.storeWord(words, offset: testSampledOffset, value: set)
+				break 'samples'
+			end 'found'
+		end 'samples'
+		__Raw.storeRelease(words, offset: testGoOffset, value: set)
+		endTestThread(context)
+	end 'testStarts'
+
+	// testFound is whether one of the records from one up to past is a sample of main in its loop.
+	function testFound(words Count, first Count, past Count) returns bool
+		let callers = __Raw.loadWord(words, offset: testCallersOffset)
+		let count = __Raw.loadWord(words, offset: testCountOffset)
+		var at = first
+		while at < past 'records'
+			let isSample = __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecSample
+			// The place in the loop, and the return into main.
+			if isSample and inFunction(sampleFrame(at, index: 0), code: __Raw.codeAddress("testComputes")) and samplesCallers(at, index: 2, wanted: callers, count: count) then return true
+			at = recordAfter(at)
+		end 'records'
+		return false
+	end 'testFound'
+#endif

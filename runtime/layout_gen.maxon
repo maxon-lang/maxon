@@ -567,10 +567,10 @@ let contextMoveChecksOffset = 600 as Count
 // contextAsleepOffset is where a thread's context on macOS holds 1 while the thread is in a wait of the runtime's own: a sema's sleep, timed or not, a take of the event queue that waits, the monitor's wait on its timer and sleepMicros's sleep. The thread itself writes it, right before and right after the kernel's call (markAsleep, markAwake), a context that a new thread takes starts unmarked (renewThread), and another thread reads it to leave a sleeper unsignalled.
 let contextAsleepOffset = 608 as Count
 
-// contextCpuTimerOffset is where a thread's context holds the id plus 1 of its timer of processor time (armThreadCpuTimer), 0 where it has none.
+// contextCpuTimerOffset is where a thread's context on Linux holds the thread's id in the low half and, in the high half, the id plus 1 of its timer of processor time, 0 where it has none (giveCpuTimer, takeCpuTimer). The whole word is 0 while no thread that runs green threads has the context. Any thread changes it, by a compare-exchange that names what it found, so that a timer has one owner: the word, or whoever put it in or took it out.
 let contextCpuTimerOffset = 616 as Count
 
-// contextProfileMarkOffset is where a thread's context holds the mark of the CPU profile that samples the thread, as the thread itself took it from schedProfileMarkOffset, or 0 where none does (Go's m.profilehz). Its own thread alone writes and reads it.
+// contextProfileMarkOffset is where a thread's context holds the mark of the CPU profile that samples the thread (Go's m.profilehz), openToProfiles while none does, or 0 where none may: the thread is not born yet or has left (joinProfiles, leaveProfiles), or is the runtime's own. The thread that starts or stops a profile changes it as well as the thread itself (profileMet), but never from 0; its handler reads it.
 let contextProfileMarkOffset = 624 as Count
 
 // contextBytes is the size of a thread's context.
@@ -1542,10 +1542,10 @@ let schedMoveCountFileOffset = 1232 as Count
 // schedProfileNtdllOffset is where the scheduler's record holds, on Windows, the address of the table of ntdll's profiler and debugger functions (profile.maxon: NtGetNextThread, NtQueryInformationThread, NtQueryInformationProcess and DbgUiGetThreadDebugObject), found once by name before any thread is held, 0 until the first open or watch.
 let schedProfileNtdllOffset = 1240 as Count
 
-// schedProfileMarkOffset is where the scheduler's record holds the mark of the CPU profile that runs, which is to sample each thread that runs green threads, 0 while none runs (Go's sched.profilehz). A mark is the rate and which profile of the process it is (profileMark).
+// schedProfileMarkOffset is where the scheduler's record holds the mark of the CPU profile that runs, which is to sample each thread that runs green threads, 0 while none runs (Go's sched.profilehz). A mark is the rate and which profile of the process it is, so that no two profiles have the same (profileMark). A start or a stop stores it by an exchange before it goes over the threads (setProfileRate), and a thread reads it after it has made itself known to that walk (joinProfiles).
 let schedProfileMarkOffset = 1248 as Count
 
-// schedProfileMeetCodeOffset is where the scheduler's record holds the address of the code by which a thread goes over to the profile at schedProfileMarkOffset (threadProfileMet), 0 until the first profile. The code that a program with no profile keeps calls it by this word alone, so that the link leaves the rest of the profile out.
+// schedProfileMeetCodeOffset is where the scheduler's record holds the address of the code by which a thread goes over to the profile at schedProfileMarkOffset at its birth, and out of every profile at its end (threadProfileMet), 0 until the first profile. The code that a program with no profile runs reads it alone, so that such a program does not carry the profile's.
 let schedProfileMeetCodeOffset = 1256 as Count
 
 // schedProfileOffset is where the scheduler's record holds the address of the CPU profile's record (runtime/cpuprofile.maxon), 0 until the first profile, which makes it for the life of the process.
@@ -3449,6 +3449,12 @@ let linuxClockMonotonic = 1 as Count
 
 // linuxClockThreadCpu is CLOCK_THREAD_CPUTIME_ID: the CPU time of the calling thread.
 let linuxClockThreadCpu = 3 as Count
+
+// linuxThreadClockTidShift is how far up the clock id of the processor time of a thread of the calling process holds the complement of the thread's id (the kernel's MAKE_THREAD_CPUCLOCK, which pthread_getcpuclockid gives).
+let linuxThreadClockTidShift = 3 as Count
+
+// linuxThreadClockKind is the low bits of such a clock id: the clock is of one thread, and counts the time that the scheduler gave it.
+let linuxThreadClockKind = 6 as Count
 
 // linuxClockBoottime is CLOCK_BOOTTIME: the time since the machine booted, suspended time included.
 let linuxClockBoottime = 7 as Count
@@ -5703,6 +5709,9 @@ let linuxSig64 = 64 as Count
 	// linuxSysTimerDelete is timer_delete(timer id): ends a timer of timer_create.
 	let linuxSysTimerDelete = 111 as Count
 
+	// linuxSysTimerGettime is timer_gettime(timer id, struct itimerspec): what is left of a timer of timer_create until it expires, and its period.
+	let linuxSysTimerGettime = 108 as Count
+
 	// linuxSysSocket is socket(domain, type, protocol).
 	let linuxSysSocket = 198 as Count
 
@@ -6032,6 +6041,9 @@ let linuxSig64 = 64 as Count
 
 	// linuxSysTimerDelete is timer_delete(timer id): ends a timer of timer_create.
 	let linuxSysTimerDelete = 226 as Count
+
+	// linuxSysTimerGettime is timer_gettime(timer id, struct itimerspec): what is left of a timer of timer_create until it expires, and its period.
+	let linuxSysTimerGettime = 224 as Count
 
 	// linuxSysSocket is socket(domain, type, protocol).
 	let linuxSysSocket = 41 as Count
@@ -6934,6 +6946,39 @@ let testHoldNoProfileSource = 288230376151711748 as Count
 
 // testHoldAnyProfileSource is a bit of schedTestHoldsOffset: has the handler of SIGPROF on Linux take one of any source for a sample, while it stands (profileSignalled), for a test whose own timer of processor time sends it, on a thread that the profile has given none.
 let testHoldAnyProfileSource = 288230376151711752 as Count
+
+// testHoldOwnMeet is a bit of schedTestHoldsOffset: holds a thread that runs code of a test's as it goes over to a CPU profile itself at its birth, or leaves them at its end, at each of the steps whose bit is set (profileStep), until the test clears testOwnMeetHeld: a start or a stop then falls into that step, which no timing reaches for certain.
+let testHoldOwnMeet = 288230376151711808 as Count
+
+// testOwnMeetHeld is a bit of schedTestHoldsOffset: set by the thread testHoldOwnMeet holds.
+let testOwnMeetHeld = 288230376151711872 as Count
+
+// testHoldWalkMeet is a bit of schedTestHoldsOffset: holds the start or the stop of a CPU profile that a test's thread makes as testHoldOwnMeet holds the thread itself, where it has set the scheduler's mark and at the other steps where it stands at a thread that runs code of a test's, until the test clears testWalkMeetHeld.
+let testHoldWalkMeet = 288230376151712000 as Count
+
+// testWalkMeetHeld is a bit of schedTestHoldsOffset: set by the thread testHoldWalkMeet holds.
+let testWalkMeetHeld = 288230376151712256 as Count
+
+// testStepStored is a bit of schedTestHoldsOffset: the step of testHoldOwnMeet and testHoldWalkMeet at which the party has stored what the other looks for, and has not looked itself: a birth its own word, an end that it is out, a start or a stop the scheduler's mark.
+let testStepStored = 288230376151712768 as Count
+
+// testStepRead is a bit of schedTestHoldsOffset: the step at which the scheduler's mark is read, and the thread has not taken it.
+let testStepRead = 288230376151713792 as Count
+
+// testStepMarked is a bit of schedTestHoldsOffset: the step at which the thread has its mark, or has it no more, and its timer is as it was.
+let testStepMarked = 288230376151715840 as Count
+
+// testStepLoose is a bit of schedTestHoldsOffset: the step at which a timer of the thread stands in no word: made and not given yet, or taken out and not deleted.
+let testStepLoose = 288230376151719936 as Count
+
+// testStepGiven is a bit of schedTestHoldsOffset: the step at which mark and timer are as the scheduler's mark says, and it is not looked at again yet.
+let testStepGiven = 288230376151728128 as Count
+
+// testStepNamed is a bit of schedTestHoldsOffset: the step on Linux at which the id of the thread is read and no timer is asked for on its clock yet: a thread that ends meanwhile has none (EINVAL).
+let testStepNamed = 288230376151744512 as Count
+
+// testStepUnarmed is a bit of schedTestHoldsOffset: the step on Linux at which a timer is made on the thread's clock and not armed yet: the clock of a thread that ends meanwhile takes no time (ESRCH).
+let testStepUnarmed = 288230376151777280 as Count
 
 // workerImportLibcStartMain is the place of __libc_start_main among the functions that the worker of a foreign type calls of the system's libraries.
 let workerImportLibcStartMain = 0 as Count

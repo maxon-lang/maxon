@@ -53,12 +53,39 @@
 		if code == linuxSiKernel then offset = profItimerOffset
 		if code == linuxSiTimer 'timer'
 			let timer = __Raw.wrappingAdd(__Raw.loadWord32(info, offset: linuxSiginfoTimerIdOffset), right: 1)
-			offset = profOwnTimerOffset if timer == __Raw.loadWord(context, offset: contextCpuTimerOffset) else profOtherTimerOffset
+			offset = profOwnTimerOffset if timer == timerOf(context) else profOtherTimerOffset
 			periods = __Raw.wrappingAdd(periods, right: __Raw.loadWord32(info, offset: linuxSiginfoOverrunOffset))
 		end 'timer'
 		let record = __Raw.loadWord(context, offset: contextTestArgumentOffset)
 		__Raw.storeRelease(record, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: periods))
 	end 'profSignal'
+
+	// timerOf is the id plus 1 of the timer that a thread's word names, or 0.
+	export function timerOf(context Count) returns Count
+		return cpuTimerIn(__Raw.loadAcquire(context, offset: contextCpuTimerOffset))
+	end 'timerOf'
+
+	// ownTimerMade gives the running thread a timer of a rate in place of any that it has, and is whether it has one now.
+	export function ownTimerMade(rate Count) returns bool
+		let context = __Raw.threadContext()
+		// A thread of a test's joins no profile, which gives a thread's word its id.
+		if __Raw.loadAcquire(context, offset: contextCpuTimerOffset) == 0 then __Raw.storeRelease(context, offset: contextCpuTimerOffset, value: __Raw.syscall0(linuxSysGettid))
+		ownTimerDeleted()
+		return giveCpuTimer(context, rate: rate, walks: false)
+	end 'ownTimerMade'
+
+	export function ownTimerDeleted()
+		takeCpuTimer(__Raw.threadContext(), walks: false)
+	end 'ownTimerDeleted'
+
+	// timerPeriodNanos is the period that the system has for the timer of an id plus 1, whichever thread asks.
+	export function timerPeriodNanos(timer Count) returns Count
+		let time = __Raw.frameBuffer(linuxItimerspecBytes)
+		if failed(__Raw.syscall2(linuxSysTimerGettime, arg1: __Raw.wrappingSub(timer, right: 1), arg2: time)) then panic("the system has no timer of the id plus 1 {timer}")
+		let interval = __Raw.wrappingAdd(time, right: linuxItimerspecIntervalOffset)
+		let seconds = try __Raw.loadWord(interval, offset: 0) * nanosPerSecond otherwise panic("the period of a timer is past a word of nanoseconds")
+		return __Raw.wrappingAdd(seconds, right: __Raw.loadWord(interval, offset: linuxTimespecNanosOffset))
+	end 'timerPeriodNanos'
 
 	// A struct rlimit is the soft limit and the hard one, 64 bits each.
 	let testRlimitBytes = 16 as Count
@@ -95,9 +122,9 @@
 	// timersLeft is how many timers of timer_create the process has that no thread's context names: each of the ids below a new timer's,
 	// since Linux gives none again. It takes the running thread's timer away, and nothing may arm or delete one meanwhile.
 	export function timersLeft() returns Count
-		if not armThreadCpuTimer(1) then panic("the thread was refused a timer")
-		let probe = __Raw.wrappingSub(__Raw.loadWord(__Raw.threadContext(), offset: contextCpuTimerOffset), right: 1)
-		deleteThreadCpuTimer()
+		if not ownTimerMade(1) then panic("the thread was refused a timer")
+		let probe = __Raw.wrappingSub(timerOf(__Raw.threadContext()), right: 1)
+		ownTimerDeleted()
 		var left = 0 as Count
 		for id in 0 upto probe 'ids'
 			if not timerHeld(id) and not failed(__Raw.syscall1(linuxSysTimerDelete, arg1: id)) then left = __Raw.wrappingAdd(left, right: 1)
@@ -109,7 +136,7 @@
 	function timerHeld(id Count) returns bool
 		var thread = __Raw.loadAcquire(schedulerOfThread(), offset: schedAllThreadsOffset)
 		while thread != noThread 'threads'
-			if __Raw.loadWord(thread, offset: contextCpuTimerOffset) == __Raw.wrappingAdd(id, right: 1) then return true
+			if timerOf(thread) == __Raw.wrappingAdd(id, right: 1) then return true
 			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
 		end 'threads'
 		return false

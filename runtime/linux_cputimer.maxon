@@ -3,45 +3,96 @@
 // stands beside them for a thread that the system gave none.
 
 #if os(Linux)
-	// armThreadCpuTimer gives the calling thread, in place of any it has, a timer that sends it SIGPROF rate times a second of its own
-	// processor time, as Go's setThreadCPUProfiler (runtime/os_linux.go) does, and says whether it has one now. As in Go the first
-	// expiry is a random part of a period from now, so that threads whose work runs in step are not all sampled in step.
+	// giveCpuTimer gives a thread that runs green threads, the caller's own or another, a timer that sends it SIGPROF rate times a second of
+	// its own processor time, and says whether it did: not where the thread has one, is gone (contextCpuTimerOffset), or is refused one. The
+	// timer is the caller's until the one compare-exchange that puts it into the thread's word. That names the thread that the timer is of, so
+	// a word that another caller's timer, the thread's end or the record's next thread has changed meanwhile takes none, and the caller
+	// deletes its own. Go has each thread make its own timer (setThreadCPUProfiler).
+	function giveCpuTimer(context Count, rate Count, walks bool) returns bool
+		let found = __Raw.loadAcquire(context, offset: contextCpuTimerOffset)
+		if found == 0 or cpuTimerIn(found) != 0 then return false
+		profileStep(context, walks: walks, step: testStepNamed)
+		let timer = cpuTimerMade(context, thread: found, rate: rate, walks: walks)
+		if timer == 0 then return false
+		profileStep(context, walks: walks, step: testStepLoose)
+		if __Raw.compareExchange(context, offset: contextCpuTimerOffset, expected: found, desired: found or shiftedUp(timer, bits: cpuTimerShift)) == found then return true
+		deleteCpuTimer(timer)
+		return false
+	end 'giveCpuTimer'
+
+	// takeCpuTimer deletes the timer of a thread, where its word has one. It takes it out of the word first, so that no other deletes it.
+	function takeCpuTimer(context Count, walks bool)
+		while true 'has'
+			let found = __Raw.loadAcquire(context, offset: contextCpuTimerOffset)
+			let timer = cpuTimerIn(found)
+			if timer == 0 then return
+			if __Raw.compareExchange(context, offset: contextCpuTimerOffset, expected: found, desired: found and lowHalfMask) == found 'taken'
+				profileStep(context, walks: walks, step: testStepLoose)
+				deleteCpuTimer(timer)
+				return
+			end 'taken'
+		end 'has'
+	end 'takeCpuTimer'
+
+	// endCpuTimer deletes the timer of the calling thread, which ends, and has its word take no other.
+	function endCpuTimer(context Count)
+		let timer = cpuTimerIn(__Raw.atomicExchange(context, offset: contextCpuTimerOffset, value: 0))
+		if timer == 0 then return
+		profileStep(context, walks: false, step: testStepLoose)
+		deleteCpuTimer(timer)
+	end 'endCpuTimer'
+
+	// cpuTimerShift is where a thread's word holds the id plus 1 of its timer, which cpuTimerIn reads.
+	let cpuTimerShift = 32 as Count
+
+	function cpuTimerIn(word Count) returns Count
+		return word shr cpuTimerShift
+	end 'cpuTimerIn'
+
+	// cpuTimerMade is the id plus 1 of a new timer on the processor clock of a thread of the process, whose signal goes to that thread, or
+	// 0 where the system gives none. As in Go (setThreadCPUProfiler, runtime/os_linux.go) the first expiry is a random part of a period
+	// from now, so that threads whose work runs in step are not all sampled in step.
+	//
+	// The timer is armed before its id is in the thread's word, so a signal that comes first is no sample (profileSignalCounts).
 	//
 	// A refusal of timer_create is no failure, whatever its error, as in Go: EAGAIN where the user's RLIMIT_SIGPENDING or the memory
-	// for the timer's signal is spent, ENOSYS or EPERM from a kernel or a filter without the call. The thread's samples then come
-	// from ITIMER_PROF (setProcessCpuTimer). A refusal of timer_settime or timer_delete of a timer that was made is fatal.
-	function armThreadCpuTimer(rate Count) returns bool
-		deleteThreadCpuTimer()
-		let context = __Raw.threadContext()
+	// for the timer's signal is spent, ENOSYS or EPERM from a kernel or a filter without the call, and EINVAL where the thread has ended.
+	// The samples of one that has not then come from ITIMER_PROF (setProcessCpuTimer). ESRCH of timer_settime is of a thread that ended
+	// since. Any other refusal of a timer that was made is fatal.
+	function cpuTimerMade(context Count, thread Count, rate Count, walks bool) returns Count
 		let event = __Raw.frameBuffer(linuxSigeventBytes)
 		fillWords(event, bytes: linuxSigeventBytes, word: 0)
 		__Raw.storeWord32(event, offset: linuxSigeventSignoOffset, value: linuxSigprof)
 		__Raw.storeWord32(event, offset: linuxSigeventNotifyOffset, value: linuxSigevThreadId)
-		__Raw.storeWord32(event, offset: linuxSigeventThreadIdOffset, value: __Raw.syscall0(linuxSysGettid))
+		__Raw.storeWord32(event, offset: linuxSigeventThreadIdOffset, value: thread)
 		let id = __Raw.frameBuffer(wordBytes)
-		if failed(__Raw.syscall3(linuxSysTimerCreate, arg1: linuxClockThreadCpu, arg2: event, arg3: id)) then return false
-		let timer = __Raw.loadWord32(id, offset: 0)
+		if failed(__Raw.syscall3(linuxSysTimerCreate, arg1: cpuClockOf(thread), arg2: event, arg3: id)) then return 0
+		let timer = __Raw.wrappingAdd(__Raw.loadWord32(id, offset: 0), right: 1)
+		profileStep(context, walks: walks, step: testStepUnarmed)
 		let period = try nanosPerSecond / rate otherwise panic("a timer of processor time has a rate above 0")
 		// Go's cheaprandn: a number below period from one of 32 bits, their product's bits above those 32.
-		let scaled = try nextRandom(context) * period otherwise panic("a period fits 32 bits, so its product with 32 bits fits a word")
+		let scaled = try nextRandom(__Raw.threadContext()) * period otherwise panic("a period fits 32 bits, so its product with 32 bits fits a word")
 		let random = scaled shr randomShift
 		let spec = __Raw.frameBuffer(linuxItimerspecBytes)
 		storeTimespec(__Raw.wrappingAdd(spec, right: linuxItimerspecIntervalOffset), nanos: period)
 		storeTimespec(__Raw.wrappingAdd(spec, right: linuxItimerspecValueOffset), nanos: __Raw.wrappingAdd(random, right: 1))
-		if failed(__Raw.syscall4(linuxSysTimerSettime, arg1: timer, arg2: timerRelative, arg3: spec, arg4: noOldTimerValue)) then panic("cannot arm the timer of a thread's processor time")
-		__Raw.storeWord(context, offset: contextCpuTimerOffset, value: __Raw.wrappingAdd(timer, right: 1))
-		return true
-	end 'armThreadCpuTimer'
+		let armed = __Raw.syscall4(linuxSysTimerSettime, arg1: __Raw.loadWord32(id, offset: 0), arg2: timerRelative, arg3: spec, arg4: noOldTimerValue)
+		if not failed(armed) then return timer
+		if errnoOf(armed) != linuxEsrch then panic("cannot arm the timer of a thread's processor time")
+		deleteCpuTimer(timer)
+		return 0
+	end 'cpuTimerMade'
 
-	// deleteThreadCpuTimer deletes the calling thread's timer, where it has one. The thread's word is cleared first, as Go clears
-	// profileTimerValid: a signal of the timer that is delivered meanwhile is then not one of the thread's own.
-	function deleteThreadCpuTimer()
-		let context = __Raw.threadContext()
-		let held = __Raw.loadWord(context, offset: contextCpuTimerOffset)
-		if held == 0 then return
-		__Raw.storeWord(context, offset: contextCpuTimerOffset, value: 0)
-		if failed(__Raw.syscall1(linuxSysTimerDelete, arg1: __Raw.wrappingSub(held, right: 1))) then panic("cannot delete the timer of a thread's processor time")
-	end 'deleteThreadCpuTimer'
+	// cpuClockOf is the clock of the processor time of a thread of the process, which every kernel that has such timers takes from any
+	// other thread of it (pthread_getcpuclockid).
+	function cpuClockOf(thread Count) returns Count
+		return shiftedUp(__Raw.wrappingSub(0, right: __Raw.wrappingAdd(thread, right: 1)), bits: linuxThreadClockTidShift) or linuxThreadClockKind
+	end 'cpuClockOf'
+
+	// deleteCpuTimer deletes the timer of an id plus 1, which its caller alone has.
+	function deleteCpuTimer(timer Count)
+		if failed(__Raw.syscall1(linuxSysTimerDelete, arg1: __Raw.wrappingSub(timer, right: 1))) then panic("cannot delete the timer of a thread's processor time")
+	end 'deleteCpuTimer'
 
 	// setProcessCpuTimer has ITIMER_PROF send the process SIGPROF rate times a second of the processor time of all its threads, or
 	// with a rate of 0 stops it, and says whether the system took it, which Go's setProcessCPUProfilerTimer (runtime/signal_unix.go)
@@ -62,14 +113,18 @@
 	end 'storeTimeval'
 
 	// profileSignalCounts is Go's validSIGPROF (runtime/os_linux.go): whether a SIGPROF is a sample of the thread that takes it, whose word
-	// says whether it has a timer. A thread with one takes no signal of ITIMER_PROF (SI_KERNEL), which would count it twice, and a thread
-	// without one takes no timer's (SI_TIMER): Linux before 6.13 still delivers that of a timer that the thread has deleted. Any other
+	// says which timer it has. A thread with one takes no signal of ITIMER_PROF (SI_KERNEL), which would count it twice, and any other
 	// sender's counts.
+	//
+	// Of a timer's signals (SI_TIMER) those of the thread's own timer alone count, where Go takes any while the thread has one: another thread
+	// makes and deletes them here, so one may come of a timer that is not in the word yet, that lost to another's (giveCpuTimer), or, on
+	// Linux before 6.13, that was deleted with an earlier profile.
 	function profileSignalCounts(context Count, signalContext Count) returns bool
-		let code = __Raw.loadWord32(signalInfoAddress(signalContext), offset: linuxSiginfoCodeOffset)
-		let timed = __Raw.loadWord(context, offset: contextCpuTimerOffset) != 0
-		if code == linuxSiTimer then return timed
-		return code != linuxSiKernel or not timed
+		let info = signalInfoAddress(signalContext)
+		let code = __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset)
+		let timer = cpuTimerIn(__Raw.loadAcquire(context, offset: contextCpuTimerOffset))
+		if code == linuxSiTimer then return timer == __Raw.wrappingAdd(__Raw.loadWord32(info, offset: linuxSiginfoTimerIdOffset), right: 1)
+		return code != linuxSiKernel or timer == 0
 	end 'profileSignalCounts'
 
 	// signalInfoAddress is where the frame of a signal whose action has SA_SIGINFO holds its siginfo, from the ucontext that its handler is

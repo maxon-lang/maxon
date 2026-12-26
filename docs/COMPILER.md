@@ -8152,9 +8152,10 @@ same routines and the same image.
   event queue's ready list, level-triggered, edge-triggered or one-shot, as Linux's `ep_poll_callback` keeps it
   (`eventcalls.maxon`), are the state of their fds; a thread that reads or waits for one that is not ready waits, and a call that
   makes it ready, or the clock reaching a timer's expiry, ends the wait by making its call again, before a deadline of the
-  same instant ends it. The timers of processor time (`cputimers.maxon`) are `timer_create` of the calling thread's CPU clock
-  with `SIGEV_THREAD_ID`, with `timer_settime` of a relative time and `timer_delete`, and `setitimer` of `ITIMER_PROF`; any
-  other clock, notification, flag or `which` is a gap of `unmodelled`. A thread's timer counts that thread's steps and
+  same instant ends it. The timers of processor time (`cputimers.maxon`) are `timer_create` of the CPU clock of the calling
+  thread or of another of the process, by the clock id that names it (`EINVAL` once it has ended), with `SIGEV_THREAD_ID`, with
+  `timer_settime` of a relative time (`ESRCH` once the clock's thread has ended), `timer_gettime` and `timer_delete`, and `setitimer` of
+  `ITIMER_PROF`; any other clock, notification, flag or `which` is a gap of `unmodelled`. A thread's timer counts that thread's steps and
   `ITIMER_PROF` the process's, each looked at at every step, so a thread that waits is charged nothing. A timer of a thread
   holds one signal, `SI_TIMER` with its id and its overrun, which waits beside a sent one of the same number and arms the
   timer again as it is taken, and which `timer_settime` and `timer_delete` take back (Linux from 6.13); `ITIMER_PROF`'s is
@@ -10392,20 +10393,29 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
 to a thread that runs green threads, its handler writes the calls of the code it stopped to a ring, and a thread of the runtime's
 writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.tsv`; the reader is `maxon-bin/mxdbg/mxcpu.maxon`).
 
-- **What a program pays.** `execute` compares two words before it runs a green thread, the scheduler's mark of the profile that runs and
-  the thread's own, as Go compares `m.profilehz` with `prof.hz`; a thread that ends looks at its own once. The code that a difference leads to is
+- **What a program pays.** Each thread looks for a profile once as it is born and once as it ends (`joinProfiles`, `leaveProfiles`), and a
+  switch of green threads looks at nothing, where Go's `execute` compares `m.profilehz` with `prof.hz`. The code that a look leads to is
   called by its address in the scheduler's record, so nothing but `startCpuProfile` and `stopCpuProfile` names the rest, and a program
   that reaches neither links none of it.
-- **Whose sample it is.** A mark is the rate and the number of the profile in the process. A thread takes the running profile's as it next
-  runs a green thread (`threadProfileMet`) and gives it up before it ends. The handler returns at once on a thread with no mark, and
-  adds its sample only where the thread's mark is the profile's, which it asks under the profile's spin word. So a signal that comes late,
-  after a stop or in the next profile, is no sample.
-- **What sends SIGPROF on Linux** (`linux_cputimer.maxon`). As Go: each thread that takes the profile's mark makes a timer of its own
-  processor time (`timer_create`), at the profile's rate, whose signal goes to it alone, and deletes it as it gives the mark up, so one
-  born while the profile runs has one and one that ends leaves none. A thread idle at the stop deletes its own as it next runs a green
-  thread. `ITIMER_PROF` of the process runs beside them from start to stop for a thread that the system refused a timer, which Linux
-  does at the user's limit of queued signals. A signal counts by its sender (`profileSignalCounts`, Go's `validSIGPROF`): a timer's on a
-  thread that has one, `ITIMER_PROF`'s on a thread that has none, any other on either. Linux counts `ITIMER_PROF`'s time by its ticks,
+- **Whose sample it is.** A mark is the rate and the number of the profile in the process. The handler returns at once on a thread with
+  no profile's mark, and adds its sample only where the thread's mark is the profile's, which it asks under the profile's spin word. So a
+  signal that comes late, after a stop or in the next profile, is no sample.
+- **How a thread meets a profile** (`profileMet`). The thread that starts or stops one goes over the scheduler's list of threads and gives each
+  the mark, and on Linux the timer, or takes them away (`everyThreadMeets`), so a thread that computes without a switch is sampled from
+  the start on, and one that is idle at the stop keeps nothing. The start or the stop stores the scheduler's mark first and goes over the list
+  after; a thread that is born joins the list, opens its word, and reads the scheduler's mark after. Each stores before it loads, by exchanges in one
+  order for all, so at least one of the two sees the other. Where both do, each change is one compare-exchange, and the one that loses deletes
+  the timer that it made. Whoever has changed a thread looks at the scheduler's mark once more, and goes round where another start or stop has
+  come meanwhile. A thread that ends closes its word before it lets its timer go, and none is given to it after. Nobody waits for a thread, which may
+  be stopped, asleep or in a handler.
+- **What sends SIGPROF on Linux** (`linux_cputimer.maxon`). As Go, each thread has a timer of its own processor time (`timer_create`), at the
+  profile's rate, whose signal goes to it alone. Go's thread makes its own; here the start makes it too, on the clock id that names the
+  thread's processor time to the whole process. The thread's word holds its id and the timer's, and a timer has one owner at each moment: who
+  made it, until the word has it, and who took it out of the word, which deletes it. A thread that ended just before the system was asked is
+  refused one, which is no failure. `ITIMER_PROF` of the process runs beside them from start to stop for a thread that the system refused a timer, which Linux
+  does at the user's limit of queued signals. A signal counts by its sender (`profileSignalCounts`, Go's `validSIGPROF`): that of the
+  timer that the thread's word names, so not one that comes before the start has written the id, `ITIMER_PROF`'s on a thread that has no
+  timer, any other on either. Linux counts `ITIMER_PROF`'s time by its ticks,
   so a thread on it is sampled less often on a machine that is shared.
 - **The walk** (`sampleStack`). The place, then the stopped function's own return where no frame record holds it (`ownReturn`), then
   the return of each frame record, 64 addresses at most. Returns are written as they lie on the stack, a changed one as the one it had. A thread

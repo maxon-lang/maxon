@@ -1,26 +1,27 @@
 // A signal may come after its source is gone: Linux before 6.13 delivers the one that a timer had queued as it was deleted, and one process may
-// signal another at will. Which profile it counts for is by the marks: the thread's own word names the profile that it was sampled for, and only
-// where that is the one that runs is the signal a sample. So a thread that was never sampled, one that a stop has not reached yet, one whose
-// profile is over while the next one runs, and one that gave its samples up take the signal with no sample, and the next profile holds
-// what came to a thread that has met it alone. The rings are of the same rate, which so tells nothing.
+// signal another at will. Which profile it counts for is by the marks: the thread's own word names the profile that it is sampled for, and only
+// where that is the one that runs is the signal a sample. So a thread that is not born to the profiles yet, one that a stop has not reached,
+// one that the next start has not reached, and one that has left the profiles take the signal with no sample. The rings are of the same
+// rate, which so tells nothing.
 //
-// One thread of the test's does what main asks of it, each time on a word: it signals itself, or meets the profile that runs, or leaves it.
+// One thread of the test's does what main asks of it, each time on a word: it signals itself, joins the profiles, leaves them, or puts the
+// first profile's mark back in its word, as a thread has it that a stop or a start has yet to reach.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/signals
 // with: runtime/threads
 // with: runtime/watches
 // unsupported-targets: x64-windows, wasm32-wasi
-//> a thread that has not met the profile: 0 samples
-//> one that has: 1 samples
-//> the same thread after the stop, with its word still set: no word of the profile changed
-//> the same in the next profile, of the same rate: 0 samples
-//> once it has met that one: 1 samples
-//> once it has given its samples up: 0 samples
+//> a thread that is not born yet: 0 samples
+//> one that is: 1 samples
+//> a thread that the stop has not reached: no word of the profile changed
+//> a thread that the next start, of the same rate, has not reached: 0 samples
+//> once it has: 1 samples
+//> once the thread has left the profiles: 0 samples
 //> main's thread, which began the profile: 1 samples
 
-// The words of the thread that main asks: its context once it is ready, what it is to do, how many asks it has done, and the note of an ask.
-let testThreadOffset = 0 as Count
+// The words of the thread that main asks: the first profile's mark, what it is to do, how many asks it has done, and the note of an ask.
+let testMarkOffset = 0 as Count
 
 let testAskOffset = 8 as Count
 
@@ -32,11 +33,13 @@ let testWordsBytes = 32 as Count
 
 let testSignals = 1 as Count
 
-let testMeets = 2 as Count
+let testJoins = 2 as Count
 
 let testLeaves = 3 as Count
 
-let testEnds = 4 as Count
+let testKeepsMark = 4 as Count
+
+let testEnds = 5 as Count
 
 function main() returns ExitCode
 	#if os(Linux) or os(macOS)
@@ -53,22 +56,24 @@ end 'main'
 		_ = startTestThread(scheduler, code: __Raw.codeAddress("testAsked"), argument: words)
 		awaitCount(words, offset: testDoneOffset, count: 1)
 		let profile = ringProfileBegun()
-		print("a thread that has not met the profile: {testTaken(profile, words: words)} samples\n")
-		testAsk(words, ask: testMeets)
-		print("one that has: {testTaken(profile, words: words)} samples\n")
+		__Raw.storeWord(words, offset: testMarkOffset, value: __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset))
+		print("a thread that is not born yet: {testTaken(profile, words: words)} samples\n")
+		testAsk(words, ask: testJoins)
+		print("one that is: {testTaken(profile, words: words)} samples\n")
 		ringProfileEnded(profile)
+		testAsk(words, ask: testKeepsMark)
 		let written = ringWritten(profile)
 		let lost = __Raw.loadWord(profile, offset: cpuProfileLostOffset)
 		testAsk(words, ask: testSignals)
-		let still = __Raw.loadWord(__Raw.loadWord(words, offset: testThreadOffset), offset: contextProfileMarkOffset) != noProfileMark
 		let same = written == ringWritten(profile) and lost == __Raw.loadWord(profile, offset: cpuProfileLostOffset)
-		print("the same thread after the stop, with its word {"still" if still else "not"} set: {"no word" if same else "a word"} of the profile changed\n")
+		print("a thread that the stop has not reached: {"no word" if same else "a word"} of the profile changed\n")
 		_ = ringProfileBegun()
-		print("the same in the next profile, of the same rate: {testTaken(profile, words: words)} samples\n")
-		testAsk(words, ask: testMeets)
-		print("once it has met that one: {testTaken(profile, words: words)} samples\n")
+		testAsk(words, ask: testKeepsMark)
+		print("a thread that the next start, of the same rate, has not reached: {testTaken(profile, words: words)} samples\n")
+		everyThreadMeets(scheduler)
+		print("once it has: {testTaken(profile, words: words)} samples\n")
 		testAsk(words, ask: testLeaves)
-		print("once it has given its samples up: {testTaken(profile, words: words)} samples\n")
+		print("once the thread has left the profiles: {testTaken(profile, words: words)} samples\n")
 		let before = samplesTaken(profile)
 		signalOwnThread(profileSignal)
 		print("main's thread, which began the profile: {__Raw.wrappingSub(samplesTaken(profile), right: before)} samples\n")
@@ -94,7 +99,6 @@ end 'main'
 	function testAsked(context Count)
 		let words = testThreadArgument(context)
 		setThreadIdentity(context)
-		__Raw.storeWord(words, offset: testThreadOffset, value: context)
 		countTold(words, offset: testDoneOffset)
 		var ask = testSignals
 		while ask != testEnds 'asks'
@@ -102,8 +106,9 @@ end 'main'
 			noteclear(words, offset: testNoteOffset)
 			ask = __Raw.loadWord(words, offset: testAskOffset)
 			if ask == testSignals then signalOwnThread(profileSignal)
-			if ask == testMeets then _ = threadProfileMet(context)
-			if ask == testLeaves then disarmThread(context)
+			if ask == testJoins then joinProfiles(context, scheduler: schedulerOf(context))
+			if ask == testLeaves then leaveProfiles(context, scheduler: schedulerOf(context))
+			if ask == testKeepsMark then __Raw.storeRelease(context, offset: contextProfileMarkOffset, value: __Raw.loadWord(words, offset: testMarkOffset))
 			countTold(words, offset: testDoneOffset)
 		end 'asks'
 		endTestThread(context)

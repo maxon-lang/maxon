@@ -7,13 +7,14 @@
 // - Who holds the spin word has every signal blocked, takes no lock and calls nothing that waits, so neither a stop for the monitor, nor a
 //   freeze of the world for the dump, nor a sample ever finds a thread that holds it: a handler waits for some stores of a thread that runs.
 // - The ring has one end that the handlers move, under the spin word, and one that the writer alone moves, which never takes the word.
-// - A thread is sampled for the profile whose mark its own word holds (contextProfileMarkOffset). It goes over to the profile that runs as
-//   it runs a green thread (execute, threadProfileMet), and is out of it before it ends (endThread). A signal counts where the mark is the
-//   running profile's: one that comes late, past a stop or in a later profile, finds another there or none, and is no sample.
+// - A thread is sampled for the profile whose mark its own word holds (contextProfileMarkOffset). The start and the stop give every thread its
+//   word and its source (everyThreadMeets), a thread that is born meanwhile looks itself (joinProfiles), and one that ends is out of every
+//   profile first (leaveProfiles). A signal counts where the mark is the running profile's: one that comes late, past a stop or in a later
+//   profile, finds another there or none, and is no sample.
 // - On Linux each such thread has a timer of its processor time, which sends it SIGPROF, and ITIMER_PROF samples a thread that the system
 //   refused one (linux_cputimer.maxon).
 //
-// Nothing but startCpuProfile and stopCpuProfile names the rest, so a program that calls neither keeps the look of execute alone.
+// Nothing but startCpuProfile and stopCpuProfile names the rest, so a program that calls neither keeps the look of a thread's birth and end alone.
 
 #if os(Linux) or os(macOS)
 	// The profile's record, made at the first start and kept. The mutex is between starts and stops, and guards the words after
@@ -69,8 +70,6 @@
 	let noCpuProfile = 0 as Count
 
 	let noProfileRate = 0 as Count
-
-	let noProfileMark = 0 as Count
 
 	// A mark holds the rate in its low bits, and above them the number of the profile, so that no two profiles of a process share one.
 	let profileMarkCountShift = 16 as Count
@@ -205,30 +204,37 @@
 		__Raw.storeWord(profile, offset: cpuProfileLostOffset, value: 0)
 	end 'emptyRing'
 
-	// setProfileRate is Go's setcpuprofilerate, in its order: the running thread's own source off first, then the process's and the profile's
-	// mark under the spin word, then the mark that every thread meets as it next runs a green thread, and the running thread's own source on.
-	//
-	// Go turns its own source off first so that no signal finds this thread with the word held. Here every signal is blocked for that, but
-	// for SIGPROF until the source is off: one of the old source that waits is delivered as the calls that turn it off return, where it finds
-	// no mark (disarmThread), and not past the end of the block, where it would find the new one. Nothing between the block and its end stops
-	// the green thread or waits, so all of it runs on one thread.
+	// setProfileRate is Go's setcpuprofilerate, but for the threads' own sources: Go's threads open and close theirs as each next runs a
+	// goroutine, which one that computes for long does late and which each switch would pay a look for, so here the start and the stop do it
+	// for every thread. The process's source and the profile's mark change under the spin word, then the scheduler's mark, then the threads.
 	function setProfileRate(scheduler Count, profile Count, rate Count)
-		let blocked = signalsBlocked()
-		if not changeSignalMask(signalMaskAdds, set: __Raw.wrappingSub(everySignal, right: signalSetBit(profileSignal))) then panic("cannot block the signals of a thread")
-		let context = __Raw.threadContext()
-		if __Raw.loadWord(context, offset: contextProfileMarkOffset) != noProfileMark then disarmThread(context)
-		_ = everySignalBlocked()
+		// No signal may find this thread with the spin word held. A SIGPROF that waits for the end of the block finds the thread with the mark
+		// of the profile that a stop has ended, or with none.
+		let blocked = everySignalBlocked()
 		let mark = profileMark(profile, rate: rate)
 		lockSamples(profile)
 		setProcessSource(rate)
 		__Raw.storeRelease(profile, offset: cpuProfileMarkOffset, value: mark)
 		unlockSamples(profile)
 		// The code goes before the mark: who finds the mark calls it.
-		__Raw.storeWord(scheduler, offset: schedProfileMeetCodeOffset, value: __Raw.codeAddress("threadProfileMet"))
-		__Raw.storeRelease(scheduler, offset: schedProfileMarkOffset, value: mark)
-		_ = threadProfileMet(context)
+		__Raw.storeRelease(scheduler, offset: schedProfileMeetCodeOffset, value: __Raw.codeAddress("threadProfileMet"))
+		_ = __Raw.atomicExchange(scheduler, offset: schedProfileMarkOffset, value: mark)
 		if not changeSignalMask(signalMaskBecomes, set: blocked) then panic("cannot give a thread its signals back")
+		profileStep(__Raw.threadContext(), walks: true, step: testStepStored)
+		everyThreadMeets(scheduler)
 	end 'setProfileRate'
+
+	// everyThreadMeets has every thread go over to the scheduler's mark, which its caller has stored by an exchange. A thread that this walk
+	// does not find on the list, or finds not born yet, reads the mark itself after it has stored that it is (joinProfiles): each side stores
+	// before it loads, in one order for all, so at least one of the two sees the other. It waits for none of them: a thread may be stopped,
+	// asleep or in a handler.
+	function everyThreadMeets(scheduler Count)
+		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != noThread 'threads'
+			profileMet(thread, scheduler: scheduler, walks: true)
+			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+		end 'threads'
+	end 'everyThreadMeets'
 
 	// profileMark is the mark of the next profile of a rate, which it counts, or noProfileMark for noProfileRate.
 	function profileMark(profile Count, rate Count) returns Count
@@ -238,38 +244,64 @@
 		return shiftedUp(count, bits: profileMarkCountShift) or rate
 	end 'profileMark'
 
-	// threadProfileMet is Go's setThreadCPUProfiler: the running thread goes over to the profile of the scheduler, or to none where it ends.
-	// execute calls it by schedProfileMeetCodeOffset as it finds the two marks apart, and endThread with every signal blocked.
+	// threadProfileMet is what the running thread does at its birth, where a profile runs (joinProfiles), and at its end, where one has run and
+	// the thread's word says already that it is out of them all (leaveProfiles). Both call it by schedProfileMeetCodeOffset.
 	function threadProfileMet(context Count) returns Count
-		let mark = noProfileMark if threadEnds(context) else __Raw.loadAcquire(schedulerOf(context), offset: schedProfileMarkOffset)
-		let found = __Raw.loadWord(context, offset: contextProfileMarkOffset)
-		if mark == found then return 0
-		if found != noProfileMark then disarmThread(context)
-		if mark != noProfileMark then armThread(context, mark: mark)
+		if __Raw.loadAcquire(context, offset: contextProfileMarkOffset) != noProfileMark 'born'
+			profileMet(context, scheduler: schedulerOf(context), walks: false)
+			return 0
+		end 'born'
+		profileStep(context, walks: false, step: testStepStored)
+		#if os(Linux)
+			endCpuTimer(context)
+		#endif
 		return 0
 	end 'threadProfileMet'
 
-	// armThread and disarmThread are the doors of a thread's own source of SIGPROF, which the thread itself opens and closes. The word comes
-	// first in both, and disarmThread runs with SIGPROF let through but where the thread ends: a signal that the source sent before it was
-	// closed comes as the call that closes it returns, at the latest, and finds no mark. Linux delivers one even then before 6.13.
-	function armThread(context Count, mark Count)
-		__Raw.storeRelease(context, offset: contextProfileMarkOffset, value: mark)
-		#if os(Linux)
-			if not testHeld(schedulerOf(context), bits: testHoldNoProfileSource) 'source'
-				// A thread that is refused a timer is sampled by the process's source (setProcessSource).
-				_ = armThreadCpuTimer(mark and profileMarkRateMask)
-			end 'source'
-		#endif
-	end 'armThread'
+	// profileMet is Go's setThreadCPUProfiler: a thread's mark, and on Linux its timer, become what the scheduler's mark says. The thread itself
+	// may run it, or a start or a stop for it (walks), or both at once. Every change is a compare-exchange, and one that fails has met another that
+	// did, so none waits for another.
+	//
+	// It looks at the scheduler's mark again after its changes. One that went by an older mark, because a stop came, or a stop and the next start,
+	// may have changed the thread after their walk was past it: it sees that here, takes back the timer that it gave, whose rate was the older
+	// profile's, and goes round.
+	function profileMet(context Count, scheduler Count, walks bool)
+		var mark = __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset)
+		while true 'meets'
+			profileStep(context, walks: walks, step: testStepRead)
+			let open = profileMarkGiven(context, mark: mark if mark != noProfileMark else openToProfiles)
+			profileStep(context, walks: walks, step: testStepMarked)
+			#if os(Linux)
+				var gave = false
+				if mark == noProfileMark 'none'
+					// Whatever the mark says: a start may have given the timer as one thread left the record and the next came to it.
+					takeCpuTimer(context, walks: walks)
+				end 'none' else 'runs'
+					// A thread that is refused a timer is sampled by the process's source (setProcessSource).
+					if open and not testHeld(scheduler, bits: testHoldNoProfileSource) then gave = giveCpuTimer(context, rate: mark and profileMarkRateMask, walks: walks)
+				end 'runs'
+			#endif
+			profileStep(context, walks: walks, step: testStepGiven)
+			let now = __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset)
+			if not open or now == mark then return
+			#if os(Linux)
+				if gave then takeCpuTimer(context, walks: walks)
+			#endif
+			mark = now
+		end 'meets'
+	end 'profileMet'
 
-	function disarmThread(context Count)
-		__Raw.storeRelease(context, offset: contextProfileMarkOffset, value: noProfileMark)
-		#if os(Linux)
-			deleteThreadCpuTimer()
-		#endif
-	end 'disarmThread'
+	// profileMarkGiven gives a thread a mark, and says whether it could: a thread that is not born yet or has left the profiles has none, and
+	// takes one by its own birth alone. On macOS whoever signals the threads that have a mark counts on it.
+	function profileMarkGiven(context Count, mark Count) returns bool
+		while true 'gives'
+			let found = __Raw.loadAcquire(context, offset: contextProfileMarkOffset)
+			if found == noProfileMark then return false
+			if found == mark or __Raw.compareExchange(context, offset: contextProfileMarkOffset, expected: found, desired: mark) == found then return true
+		end 'gives'
+	end 'profileMarkGiven'
 
-	// setProcessSource is the door of a source of SIGPROF that is the process's (Go's setProcessCPUProfiler): it starts at a rate, and stops
+	// setProcessSource opens and closes the source of SIGPROF that is the process's (Go's setProcessCPUProfiler): it starts at a rate, and stops
 	// for noProfileRate. It runs under the spin word with every signal blocked, so it waits for nothing. A failed write leaves the source
 	// as it is until the stop (endFailed).
 	function setProcessSource(rate Count)
@@ -298,7 +330,7 @@
 	// walk: a call into the system writes the thread's record of one where it finds none.
 	function profileSignalled(signalContext Count) returns Count
 		let context = __Raw.threadContext()
-		if __Raw.loadAcquire(context, offset: contextProfileMarkOffset) == noProfileMark then return 0
+		if __Raw.loadAcquire(context, offset: contextProfileMarkOffset) <= openToProfiles then return 0
 		#if os(Linux)
 			if not profileSignalCounts(context, signalContext: signalContext) and not testHeld(schedulerOf(context), bits: testHoldAnyProfileSource) then return 0
 		#endif
@@ -310,7 +342,7 @@
 	end 'profileSignalled'
 
 	// takeSample walks the stack before it takes the spin word, so that the word is held for the copy alone. The two marks decide whether the
-	// sample is one: a thread that a stop has not reached yet, or that has not met the profile that runs, has another than the profile's.
+	// sample is one: a thread that a stop has not reached yet, or a start, has another than the profile's.
 	function takeSample(context Count, registers Count)
 		let scheduler = schedulerOf(context)
 		let profile = __Raw.loadAcquire(scheduler, offset: schedProfileOffset)
@@ -318,7 +350,7 @@
 		var count as Count
 		let flags = sampleStack(context, registers: registers, into: frames, count: count)
 		lockSamples(profile)
-		if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == __Raw.loadWord(context, offset: contextProfileMarkOffset) then addSample(scheduler, profile: profile, flags: flags, frames: frames, count: count)
+		if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == __Raw.loadAcquire(context, offset: contextProfileMarkOffset) then addSample(scheduler, profile: profile, flags: flags, frames: frames, count: count)
 		unlockSamples(profile)
 	end 'takeSample'
 

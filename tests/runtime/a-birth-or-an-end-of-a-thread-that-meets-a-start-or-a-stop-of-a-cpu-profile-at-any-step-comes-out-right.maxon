@@ -1,0 +1,114 @@
+// A thread is born, or ends, while another thread starts or stops a CPU profile. Neither waits for the other, and either may come into the
+// middle of the other. Each is held here at each step that it takes, and the other goes by whole meanwhile: a start, a stop, a stop and the next
+// start, a birth, an end, or an end and the birth of the next thread on the same record. Whichever was held, a thread that lives then has the
+// mark of the profile that runs and one timer of its rate, one that has ended has none, and no timer is left that no thread has. A thread that
+// has ended and is out of the system's table as a start asks for its timer, or arms it, is refused it, which is no failure of the start.
+// with: runtime/cpuprofiles
+// with: runtime/cputimers
+// with: runtime/looks
+// with: runtime/profilemeetings
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// deadline-ms: 60000
+//> a birth held at each step: right
+//> an end held at each step: right
+//> a start held at each step: right
+//> a stop held at each step: right
+//> timers that no thread has: 0
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let meetings = meetingsMade()
+		testBirths(meetings)
+		testSaid(meetings, name: "a birth")
+		testEnds(meetings)
+		testSaid(meetings, name: "an end")
+		testStarts(meetings)
+		testSaid(meetings, name: "a start")
+		testStops(meetings)
+		testSaid(meetings, name: "a stop")
+		print("timers that no thread has: {testLeft()}\n")
+		meetingsOver(meetings)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testSaid(meetings Count, name String)
+		let wrong = meetingsWrong(meetings)
+		print("{name} held at each step: {"right" if wrong == 0 else "{wrong} wrong so far"}\n")
+	end 'testSaid'
+
+	function testLeft() returns Count
+		#if os(Linux)
+			return timersLeft()
+		#else
+			return 0
+		#endif
+	end 'testLeft'
+
+	// The acts of a meeting: a stop and the next start, of another rate, and what is over before the held act.
+	let testNextProfile = meetingStop * 10 + meetingOtherStart
+
+	let testBornInProfile = meetingStart * 10 + meetingBirth
+
+	function testBirths(meetings Count)
+		meet(meetings, before: 0, held: meetingBirth, step: testStepStored, meanwhile: meetingStart)
+		meet(meetings, before: 0, held: meetingBirth, step: testStepStored, meanwhile: meetingStart * 10 + meetingStop)
+		for step in testSteps() 'steps'
+			meet(meetings, before: meetingStart, held: meetingBirth, step: step, meanwhile: meetingStop)
+			meet(meetings, before: meetingStart, held: meetingBirth, step: step, meanwhile: testNextProfile)
+		end 'steps'
+	end 'testBirths'
+
+	function testEnds(meetings Count)
+		meet(meetings, before: meetingBirth, held: meetingEnd, step: testStepStored, meanwhile: meetingStart)
+		meet(meetings, before: testBornInProfile, held: meetingEnd, step: testStepStored, meanwhile: meetingStop)
+		meet(meetings, before: testBornInProfile, held: meetingEnd, step: testStepStored, meanwhile: testNextProfile)
+		#if os(Linux)
+			meet(meetings, before: testBornInProfile, held: meetingEnd, step: testStepLoose, meanwhile: meetingStop)
+			meet(meetings, before: testBornInProfile, held: meetingEnd, step: testStepLoose, meanwhile: testNextProfile)
+		#endif
+	end 'testEnds'
+
+	// A start stands at a thread that is not born yet at each step but those of a timer, since it makes none for one.
+	function testStarts(meetings Count)
+		for step in [testStepStored, testStepRead, testStepMarked, testStepGiven] 'unborn'
+			meet(meetings, before: 0, held: meetingStart, step: step, meanwhile: meetingBirth)
+		end 'unborn'
+		for step in testSteps() 'steps'
+			meet(meetings, before: meetingBirth, held: meetingStart, step: step, meanwhile: meetingEnd)
+			meet(meetings, before: meetingBirth, held: meetingStart, step: step, meanwhile: meetingRebirth)
+		end 'steps'
+	end 'testStarts'
+
+	// A stop makes no timer, and takes one.
+	function testStops(meetings Count)
+		for step in [testStepStored, testStepRead, testStepMarked, testStepGiven] 'unborn'
+			meet(meetings, before: meetingStart, held: meetingStop, step: step, meanwhile: meetingBirth)
+		end 'unborn'
+		for step in testStopSteps() 'steps'
+			meet(meetings, before: testBornInProfile, held: meetingStop, step: step, meanwhile: meetingEnd)
+			meet(meetings, before: testBornInProfile, held: meetingStop, step: step, meanwhile: meetingRebirth)
+		end 'steps'
+	end 'testStops'
+
+	function testStopSteps() returns Array with Count
+		#if os(Linux)
+			return [testStepStored, testStepRead, testStepMarked, testStepLoose, testStepGiven]
+		#else
+			return testSteps()
+		#endif
+	end 'testStopSteps'
+
+	// testSteps are the steps of a thread that is given a mark and a timer. macOS has no timers.
+	function testSteps() returns Array with Count
+		#if os(Linux)
+			return [testStepStored, testStepRead, testStepMarked, testStepNamed, testStepUnarmed, testStepLoose, testStepGiven]
+		#else
+			return [testStepStored, testStepRead, testStepMarked, testStepGiven]
+		#endif
+	end 'testSteps'
+#endif

@@ -1,7 +1,8 @@
 // A CPU profile of a thread that computes on Linux takes its samples from the thread's timer of its processor time, about as many as the
 // rate and the time it computes say. ITIMER_PROF runs beside it for a thread that has no timer, and its signals are no samples of a thread
 // that has one, which would be counted twice. The stop takes both away. A kernel that finds several periods past sends one signal, which is
-// one sample, as in Go, so the thread computes until it has its samples, which are never more than the periods.
+// one sample, as in Go, so the thread computes until it has its samples, which are never more than the periods. That bounds the rate from above
+// alone; the timer's period, which the system tells, is the rate's exactly.
 // with: runtime/cpuprofiles
 // with: runtime/cputimers
 // with: runtime/looks
@@ -10,6 +11,7 @@
 // with: runtime/watches
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> the thread has a timer while the profile runs: yes
+//> its period is the rate's: yes
 //> the process has its itimer while the profile runs: yes
 //> about as many samples as the rate and the time say: yes
 //> nearly all of them of the computing function: yes
@@ -47,7 +49,7 @@
 	end 'testThrough'
 
 	function testHasTimer() returns bool
-		return __Raw.loadWord(__Raw.threadContext(), offset: contextCpuTimerOffset) != 0
+		return timerOf(__Raw.threadContext()) != 0
 	end 'testHasTimer'
 #endif
 
@@ -58,6 +60,7 @@ function main() returns ExitCode
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
 		let profile = sourcedRingProfileBegun()
 		reportIs("the thread has a timer while the profile runs", ok: testHasTimer())
+		reportIs("its period is the rate's", ok: testHasTimer() and timerPeriodNanos(timerOf(__Raw.threadContext())) == testPeriodNanos)
 		reportIs("the process has its itimer while the profile runs", ok: processTimerMicros() != 0)
 		let used = testComputes(profile)
 		let taken = samplesTaken(profile)
