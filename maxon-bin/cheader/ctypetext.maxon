@@ -1,4 +1,28 @@
-// The text of a type, as C writes it with no name declared: `const struct point *`, `int [4]`, `int (*)(const void *, size_t)`.
+// The text of a type, as C writes it with no name declared: `const struct point *`, `int [4]`, `int (*)(const void *, size_t)`. It is for a
+// message alone: two types of one text may be two types, and a type of many parts is not written in full.
+
+// mostShownParts is how many types the text of one type writes, itself and each that it is made of. A type that two declarations make
+// together has no typedefs, and its text would double with each level. A type of pointers alone, however deep, is written in full.
+let mostShownParts = 300 as Count
+
+// mostNameBytes is the length from which a name in a text is cut.
+let mostNameBytes = 300 as Count
+
+// CTextRoom is how much of a type its text may still write.
+type CTextRoom
+	var parts as Count
+
+	static function full() returns CTextRoom
+		return CTextRoom{parts: mostShownParts}
+	end 'full'
+
+	// take is whether there is room for one more, which it takes.
+	function take(mutates self) returns bool
+		if parts == 0 then return false
+		parts = table.predecessor(parts)
+		return true
+	end 'take'
+end 'CTextRoom'
 
 extension CTypes
 	// textOf writes the type as the header does, with its typedefs.
@@ -26,6 +50,12 @@ extension CTypes
 
 	// declaredText writes a declaration of inner, a name or what stands around it so far: `int f(void)` for a function's type and `f`.
 	export function declaredText(id CTypeId, inner String) returns String
+		var room = CTextRoom.full()
+		return self.spelled(id, inner: inner, room: room)
+	end 'declaredText'
+
+	function spelled(id CTypeId, inner String, mutates room CTextRoom) returns String
+		if not room.take() then return "..." if inner.isEmpty() else "... {inner}"
 		let held = self.node(id)
 		return match held.form 'form'
 			void gives specifiedText("void", node: held, inner: inner)
@@ -36,11 +66,11 @@ extension CTypes
 			enumeration(enumeration) gives specifiedText(self.enumText(enumeration), node: held, inner: inner)
 			typedef(typedef) gives specifiedText(self.typedefAt(typedef).name, node: held, inner: inner)
 			undecided(why) gives specifiedText(self.undecidedAt(why).subject, node: held, inner: inner)
-			pointer(to) gives self.declaredText(to, inner: self.pointerText(to, node: held, inner: inner))
-			array(element, length) gives self.declaredText(element, inner: "{inner}[{lengthText(length)}]")
-			function(signature) gives self.functionText(signature, inner: inner)
+			pointer(to) gives self.spelled(to, inner: self.pointerText(to, node: held, inner: inner), room: room)
+			array(element, length) gives self.spelled(element, inner: "{inner}[{lengthText(length)}]", room: room)
+			function(signature) gives self.functionText(signature, inner: inner, room: room)
 		end 'form'
-	end 'declaredText'
+	end 'spelled'
 
 	function pointerText(to CTypeId, node CTypeNode, inner String) returns String
 		let words = qualifierWords(node.qualifiers)
@@ -61,18 +91,33 @@ extension CTypes
 		end 'form'
 	end 'pointerText'
 
-	function functionText(id CSignatureId, inner String) returns String
+	function functionText(id CSignatureId, inner String, mutates room CTextRoom) returns String
 		let signature = self.signatureAt(id)
 		var parameters = StringArray.create(0)
-		for parameter in signature.parameters 'parameters'
-			parameters.push(self.textOf(parameter.written))
+		// The result, whose text is made after those of the parameters, keeps its place.
+		let hasRoom = room.take()
+		for (at, parameter) in signature.parameters.enumerated() 'parameters'
+			if room.parts == 0 'cut'
+				let left = try signature.parameters.count() - (at as Count) otherwise panic("cheader: more parameters than a function has")
+				parameters.push("{left} more")
+				break 'parameters'
+			end 'cut'
+			parameters.push(self.spelled(parameter.written, inner: "", room: room))
 		end 'parameters'
+		if hasRoom then room.parts = table.successor(room.parts)
 		if signature.isVariadic then parameters.push("...")
 		if parameters.isEmpty() and signature.hasPrototype then parameters.push("void")
 		let list = parameters.joined(separator: ", ")
-		return self.declaredText(signature.result, inner: "{inner}({list})")
+		return self.spelled(signature.result, inner: "{inner}({list})", room: room)
 	end 'functionText'
 end 'CTypes'
+
+function specifiedText(word String, node CTypeNode, inner String) returns String
+	let words = qualifierWords(node.qualifiers)
+	let name = word.clone() if word.byteLength() <= mostNameBytes else shortened(word)
+	let text = name if words.isEmpty() else "{words} {name}"
+	return text if inner.isEmpty() else "{text} {inner}"
+end 'specifiedText'
 
 function conventionText(signature CSignature) returns String
 	return "" if signature.convention.isEmpty() else "{signature.convention} "
@@ -90,12 +135,6 @@ function taggedText(word String, tag String, alias String) returns String
 	if not tag.isEmpty() then return "{word} {tag}"
 	return "{word} with no name" if alias.isEmpty() else alias.clone()
 end 'taggedText'
-
-function specifiedText(word String, node CTypeNode, inner String) returns String
-	let words = qualifierWords(node.qualifiers)
-	let text = word.clone() if words.isEmpty() else "{words} {word}"
-	return text if inner.isEmpty() else "{text} {inner}"
-end 'specifiedText'
 
 function qualifierWords(qualifiers CQualifiers) returns String
 	var words = StringArray.create(0)

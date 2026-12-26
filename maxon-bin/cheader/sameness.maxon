@@ -1,31 +1,105 @@
-// Whether two declarations of one name say the same: each number by its width and its sign, as a call passes it, so that `int` and
-// `long` are one on Windows. A type is compared as C reads it, without its typedefs, and `const` counts behind a pointer alone.
+// Whether two types of C are one. A number is its width and its sign, as a call passes it, so that `int` and `long` are one on Windows.
+// A record and an enum are each one with themselves alone, by where they are defined. A type that is not decided is one with itself
+// alone, and it is not known whether it is one with any other: what is said of it in a message tells no two such types apart.
+
+export enum CSameness
+	same
+	different
+	notKnown
+
+	// joined is the answer for two types of which two parts have these: one part that differs is enough, whatever is not known.
+	function joined(other CSameness) returns CSameness
+		if self == CSameness.different or other == CSameness.different then return CSameness.different
+		return CSameness.notKnown if self == CSameness.notKnown or other == CSameness.notKnown else CSameness.same
+	end 'joined'
+end 'CSameness'
+
+// CSameRule is which types are one.
+export enum CSameRule
+	// identical is what one foreign pointer can stand for. Typedefs and qualifiers do not count, and the three 8-bit characters are one.
+	// Where one type says less than the other, `int []` or `void ()`, it is not known: `int [4]` and `int [5]` are each what `int []`
+	// may be, and are not one.
+	identical
+	// compatible is what C takes as two declarations of one name: `const` counts behind a pointer, `char` is another type than `signed
+	// char`, and a type that says less than the other is the same. An enum is the same as the integer that the target gives its values.
+	compatible
+end 'CSameRule'
+
+// CComparison is a question whether two types are one, with what is answered so far: a type that many others name is compared once.
+type CComparison
+	var rule as CSameRule
+	// answers are those for each pair of types behind their typedefs, by its pairKey.
+	var answers as table.IntMap with CSameness
+	// steps is how many pairs were compared.
+	var steps as Count
+
+	static function by(rule CSameRule) returns CComparison
+		return CComparison{rule: rule, answers: table.IntMap.new(), steps: 0}
+	end 'by'
+end 'CComparison'
+
+function sameWhere(isSame bool) returns CSameness
+	return CSameness.same if isSame else CSameness.different
+end 'sameWhere'
+
+export function isEightBitCharacter(integer CInteger) returns bool
+	return integer == CInteger.plainChar or integer == CInteger.signedChar or integer == CInteger.unsignedChar
+end 'isEightBitCharacter'
 
 extension CTypes
-	function isSameType(a CTypeId, b CTypeId) returns bool
-		if a == b then return true
-		if self.isWideCharacter(a) != self.isWideCharacter(b) then return false
-		let other = self.formOf(b)
-		return match self.formOf(a) 'form'
-			void gives other.name == "void"
-			integer(integer) gives self.isInteger(b, integer: integer)
-			float32 gives other.name == "float32"
-			float64 gives other.name == "float64"
-			pointer(to) gives self.isSamePointer(to, other: self.pointedAt(b))
-			array(element, length) gives self.isSameArray(element, length: length, other: b)
-			function(signature) gives self.isSameFunction(signature, other: b)
-			record(record) gives self.isRecord(b, record: record)
-			enumeration(enumeration) gives self.isEnum(b, enumeration: enumeration)
-			undecided(why) gives self.isUndecided(b, subject: self.undecidedAt(why).subject)
-			typedef gives panic("cheader: a typedef behind the typedefs of a type")
-		end 'form'
-	end 'isSameType'
+	// sameness is whether two types are one by the rule.
+	export function sameness(a CTypeId, b CTypeId, by CSameRule) returns CSameness
+		var asked = CComparison.by(by)
+		return self.compare(a, b: b, asked: asked)
+	end 'sameness'
 
-	// isInteger is whether a type is an integer of the same width and sign. `char` is another than `signed char`.
-	function isInteger(id CTypeId, integer CInteger) returns bool
+	function compare(a CTypeId, b CTypeId, mutates asked CComparison) returns CSameness
+		if a == b then return CSameness.same
+		let isCompatible = asked.rule == CSameRule.compatible
+		// What the typedefs of a type say is not kept with the pair of what stands behind them.
+		if isCompatible and not isSameCharacter(self.wideCharacterOf(a), b: self.wideCharacterOf(b)) then return CSameness.different
+		let answer = self.compareResolved(self.resolved(a).typeId, b: self.resolved(b).typeId, asked: asked)
+		if answer == CSameness.same and isCompatible and not sameCount(self.alignmentOf(a), b: self.alignmentOf(b)) then return CSameness.notKnown
+		return answer
+	end 'compare'
+
+	function compareResolved(a CTypeId, b CTypeId, mutates asked CComparison) returns CSameness
+		if a == b then return CSameness.same
+		let pair = table.pairKey(a as Count, value: b as Count)
+		let known = asked.answers.copied(pair)
+		if known.isSome() then return known.unwrap()
+		asked.steps = table.successor(asked.steps)
+		let answer = self.compareForms(a, b: b, asked: asked)
+		asked.answers.insert(pair, value: answer)
+		return answer
+	end 'compareResolved'
+
+	// compareForms compares two types that are no typedefs.
+	function compareForms(a CTypeId, b CTypeId, mutates asked CComparison) returns CSameness
+		let why = self.unknownForm(a)
+		let other = self.unknownForm(b)
+		if why.isSome() or other.isSome() then return CSameness.same if isSameReason(why, b: other) else CSameness.notKnown
+		return match self.node(a).form 'form'
+			void gives sameWhere(self.isVoid(b))
+			integer(integer) gives self.compareInteger(integer, other: b, rule: asked.rule)
+			float32 gives sameWhere(self.scalarOf(b).holds(ast.CType.float32))
+			float64 gives sameWhere(self.scalarOf(b).holds(ast.CType.float64))
+			pointer(to) gives self.comparePointer(to, other: self.pointedAt(b), asked: asked)
+			array(element, length) gives self.compareArray(element, length: length, other: b, asked: asked)
+			function(signature) gives self.compareFunction(signature, other: self.signatureOf(b), asked: asked)
+			record(record) gives sameWhere(self.recordOf(b).holds(record))
+			enumeration(enumeration) gives self.compareEnum(enumeration, other: b, rule: asked.rule)
+			typedef or
+			undecided gives panic("cheader: a type with a typedef, or one that is not decided, is compared by its form")
+		end 'form'
+	end 'compareForms'
+
+	// unknownForm is why a type is not known, itself and not what it is made of.
+	function unknownForm(id CTypeId) returns Option with CUndecidedId
 		return match self.formOf(id) 'form'
-			integer(other) gives other.cType(cTarget) == integer.cType(cTarget) and (other == CInteger.plainChar) == (integer == CInteger.plainChar)
+			undecided(why) gives Option.some(why)
 			void or
+			integer or
 			float32 or
 			float64 or
 			pointer or
@@ -33,109 +107,148 @@ extension CTypes
 			function or
 			record or
 			enumeration or
-			typedef or
-			undecided gives false
+			typedef gives Option.none
 		end 'form'
-	end 'isInteger'
+	end 'unknownForm'
 
-	function isSamePointer(to CTypeId, other Option with CTypeId) returns bool
-		return match other 'other'
-			some(there) gives self.isConst(to) == self.isConst(there) and self.isSameType(to, b: there)
-			none gives false
-		end 'other'
-	end 'isSamePointer'
-
-	// isSameArray takes an array of no written length as the same as one of any.
-	function isSameArray(element CTypeId, length CArrayLength, other CTypeId) returns bool
-		let there = self.elementOf(other)
-		if not there.isSome() or not self.isSameType(element, b: there.clone().unwrap()) then return false
-		let count = writtenLength(length)
-		let otherCount = self.lengthOf(other)
-		return not count.isSome() or not otherCount.isSome() or count.clone().unwrap() == otherCount.clone().unwrap()
-	end 'isSameArray'
-
-	function isSameFunction(signature CSignatureId, other CTypeId) returns bool
+	function compareInteger(integer CInteger, other CTypeId, rule CSameRule) returns CSameness
 		return match self.formOf(other) 'form'
-			function(there) gives self.isSameSignature(self.signatureAt(signature), other: self.signatureAt(there))
+			integer(there) gives sameWhere(self.isSameInteger(integer, b: there, rule: rule))
+			enumeration(enumeration) gives self.compareWithEnum(enumeration, integer: integer, rule: rule)
 			void or
-			integer or
 			float32 or
 			float64 or
 			pointer or
 			array or
+			function or
 			record or
-			enumeration or
 			typedef or
-			undecided gives false
+			undecided gives CSameness.different
 		end 'form'
-	end 'isSameFunction'
+	end 'compareInteger'
 
-	function isSameSignature(one CSignature, other CSignature) returns bool
-		if one.convention != other.convention or not self.isSameType(one.result, b: other.result) then return false
-		if not one.hasPrototype or not other.hasPrototype then return self.agreesWithNone(one) and self.agreesWithNone(other)
-		if one.isVariadic != other.isVariadic or one.parameters.count() != other.parameters.count() then return false
-		for (at, parameter) in one.parameters.enumerated() 'parameters'
-			if not self.isSameType(parameter.typeId, b: table.itemAt(other.parameters, at: at as Count).typeId) then return false
-		end 'parameters'
-		return true
-	end 'isSameSignature'
+	function isSameInteger(a CInteger, b CInteger, rule CSameRule) returns bool
+		if rule == CSameRule.identical and isEightBitCharacter(a) and isEightBitCharacter(b) then return true
+		if a.cType(cTarget) != b.cType(cTarget) then return false
+		return rule == CSameRule.identical or (a == CInteger.plainChar) == (b == CInteger.plainChar)
+	end 'isSameInteger'
+
+	function compareEnum(enumeration CEnumId, other CTypeId, rule CSameRule) returns CSameness
+		return match self.formOf(other) 'form'
+			enumeration(there) gives sameWhere(enumeration == there)
+			integer(integer) gives self.compareWithEnum(enumeration, integer: integer, rule: rule)
+			void or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			typedef or
+			undecided gives CSameness.different
+		end 'form'
+	end 'compareEnum'
+
+	// compareWithEnum compares an enum with an integer. To be the same as one integer makes two enums no one type.
+	function compareWithEnum(enumeration CEnumId, integer CInteger, rule CSameRule) returns CSameness
+		if rule == CSameRule.identical then return CSameness.different
+		let held = self.enumAt(enumeration)
+		if not held.isDefined or held.undecided.isSome() then return CSameness.notKnown
+		return sameWhere(self.isSameInteger(held.integer, b: integer, rule: rule))
+	end 'compareWithEnum'
+
+	function comparePointer(to CTypeId, other Option with CTypeId, mutates asked CComparison) returns CSameness
+		return match other 'other'
+			some(there) gives CSameness.different if asked.rule == CSameRule.compatible and self.isConst(to) != self.isConst(there) else self.compare(to, b: there, asked: asked)
+			none gives CSameness.different
+		end 'other'
+	end 'comparePointer'
+
+	function compareArray(element CTypeId, length CArrayLength, other CTypeId, mutates asked CComparison) returns CSameness
+		let there = self.elementOf(other)
+		if not there.isSome() then return CSameness.different
+		return compareLength(length, b: self.arrayLengthOf(other).unwrap(), rule: asked.rule).joined(self.compare(element, b: there.unwrap(), asked: asked))
+	end 'compareArray'
+
+	function compareFunction(signature CSignatureId, other Option with CSignatureId, mutates asked CComparison) returns CSameness
+		return match other 'other'
+			some(there) gives self.compareSignature(signature, other: there, asked: asked)
+			none gives CSameness.different
+		end 'other'
+	end 'compareFunction'
+
+	function compareSignature(id CSignatureId, other CSignatureId, mutates asked CComparison) returns CSameness
+		if id == other then return CSameness.same
+		let one = self.signatureAt(id)
+		let two = self.signatureAt(other)
+		var answer = self.compare(one.result, b: two.result, asked: asked)
+		if one.hasPrototype and two.hasPrototype 'both'
+			if one.isVariadic != two.isVariadic or one.parameters.count() != two.parameters.count() then return CSameness.different
+			for (at, parameter) in one.parameters.enumerated() 'parameters'
+				if answer == CSameness.different then return answer
+				answer = answer.joined(self.compare(parameter.typeId, b: table.itemAt(two.parameters, at: at as Count).typeId, asked: asked))
+			end 'parameters'
+		end 'both' else if one.hasPrototype or two.hasPrototype 'one'
+			let said = self.agreesWithNone(id if one.hasPrototype else other)
+			answer = answer.joined(CSameness.notKnown if said == CSameness.same and asked.rule == CSameRule.identical else said)
+		end 'one'
+		return answer.joined(CSameness.notKnown if one.hasUnknown or two.hasUnknown else CSameness.same)
+	end 'compareSignature'
 
 	// agreesWithNone is whether C takes the signature as the same as one that says nothing of its parameters: none of them is a type
 	// that a call without a prototype widens.
-	function agreesWithNone(signature CSignature) returns bool
-		if signature.isVariadic then return false
+	function agreesWithNone(id CSignatureId) returns CSameness
+		let signature = self.signatureAt(id)
+		if signature.isVariadic then return CSameness.different
+		var answer = CSameness.same
 		for parameter in signature.parameters 'parameters'
-			let scalar = self.scalarOf(parameter.typeId)
-			if scalar.isSome() and (scalar.clone().unwrap().size() < 4 or scalar.clone().unwrap() == ast.CType.float32) then return false
+			answer = answer.joined(self.staysUnwidened(parameter.typeId))
 		end 'parameters'
-		return true
+		return answer
 	end 'agreesWithNone'
 
-	function isRecord(id CTypeId, record CRecordId) returns bool
-		return match self.formOf(id) 'form'
-			record(other) gives other == record
-			void or
-			integer or
-			float32 or
-			float64 or
-			pointer or
-			array or
-			function or
-			enumeration or
-			typedef or
-			undecided gives false
-		end 'form'
-	end 'isRecord'
-
-	function isEnum(id CTypeId, enumeration CEnumId) returns bool
-		return match self.formOf(id) 'form'
-			enumeration(other) gives other == enumeration
-			void or
-			integer or
-			float32 or
-			float64 or
-			pointer or
-			array or
-			function or
-			record or
-			typedef or
-			undecided gives false
-		end 'form'
-	end 'isEnum'
-
-	function isUndecided(id CTypeId, subject String) returns bool
-		return match self.formOf(id) 'form'
-			undecided(why) gives self.undecidedAt(why).subject == subject
-			void or
-			integer or
-			float32 or
-			float64 or
-			pointer or
-			array or
-			function or
-			record or
-			enumeration or
-			typedef gives false
-		end 'form'
-	end 'isUndecided'
+	function staysUnwidened(id CTypeId) returns CSameness
+		return match self.scalarOf(id) 'scalar'
+			some(cType) gives sameWhere(cType.size() >= ast.CType.int32.size() and cType != ast.CType.float32)
+			none gives CSameness.same if self.recordOf(id).isSome() else CSameness.notKnown
+		end 'scalar'
+	end 'staysUnwidened'
 end 'CTypes'
+
+function isSameCharacter(a Option with CWideCharacter, b Option with CWideCharacter) returns bool
+	return match a 'character'
+		some(held) gives b.holds(held)
+		none gives not b.isSome()
+	end 'character'
+end 'isSameCharacter'
+
+function compareLength(a CArrayLength, b CArrayLength, rule CSameRule) returns CSameness
+	if isUnwritten(a) or isUnwritten(b) 'open'
+		return CSameness.same if rule == CSameRule.compatible or isUnwritten(a) == isUnwritten(b) else CSameness.notKnown
+	end 'open'
+	let count = writtenLength(a)
+	let other = writtenLength(b)
+	if count.isSome() and other.isSome() then return sameWhere(sameCount(count, b: other))
+	return CSameness.same if isSameReason(unknownLength(a), b: unknownLength(b)) else CSameness.notKnown
+end 'compareLength'
+
+function isUnwritten(length CArrayLength) returns bool
+	return match length 'length'
+		unwritten gives true
+		exactly or
+		undecided gives false
+	end 'length'
+end 'isUnwritten'
+
+function unknownLength(length CArrayLength) returns Option with CUndecidedId
+	return match length 'length'
+		undecided(why) gives Option.some(why)
+		exactly or
+		unwritten gives Option.none
+	end 'length'
+end 'unknownLength'
+
+function isSameReason(a Option with CUndecidedId, b Option with CUndecidedId) returns bool
+	if not a.isSome() or not b.isSome() then return a.isSome() == b.isSome()
+	return a.clone().unwrap() == b.clone().unwrap()
+end 'isSameReason'

@@ -114,7 +114,7 @@ function numberFits(types cheader.CTypes, id cheader.CTypeId, cType ast.CType, s
 	if there == cType then return true
 	if not cType.isInteger() or not there.isInteger() or cType.size() != there.size() then return false
 	return match types.formOf(id) 'form'
-		integer(integer) gives signIsOpen and (integer == cheader.CInteger.plainChar or isWcharT(types, id: id))
+		integer(integer) gives signIsOpen and (integer == cheader.CInteger.plainChar or types.wideCharacterOf(id).holds(cheader.CWideCharacter.wcharT))
 		enumeration(enumeration) gives types.enumAt(enumeration).fitsBothSigns
 		void or
 		float32 or
@@ -127,22 +127,6 @@ function numberFits(types cheader.CTypes, id cheader.CTypeId, cType ast.CType, s
 		undecided gives false
 	end 'form'
 end 'numberFits'
-
-// wcharTypedef is C's `wchar_t`, whose sign differs between targets of one width.
-let wcharTypedef = "wchar_t"
-
-// isWcharT is whether the header writes the type as `wchar_t`, itself or through typedefs.
-function isWcharT(types cheader.CTypes, id cheader.CTypeId) returns bool
-	var next = id
-	while true 'typedefs'
-		let typedef = types.typedefOf(next)
-		if not typedef.isSome() then return false
-		let held = types.typedefAt(typedef.unwrap())
-		if held.name == wcharTypedef then return true
-		next = held.typeId
-	end 'typedefs'
-	panic("driver: a typedef with no type")
-end 'isWcharT'
 
 // isWord is whether the type of C is an integer as wide as an address.
 function isWord(types cheader.CTypes, id cheader.CTypeId) returns bool
@@ -167,7 +151,7 @@ end 'partFit'
 
 function addressFit(types cheader.CTypes, id cheader.CTypeId) returns PartFit
 	let pointee = types.pointedAt(id)
-	if pointee.isSome() then return PartFit.asks(HeaderCondition.functionType) if isCode(types, id: pointee.unwrap()) else PartFit.fits
+	if pointee.isSome() then return PartFit.asks(HeaderCondition.functionType) if types.isFunction(pointee.unwrap()) else PartFit.fits
 	return PartFit.asks(HeaderCondition.isAddress) if isWord(types, id: id) else PartFit.differs("")
 end 'addressFit'
 
@@ -302,7 +286,7 @@ end 'BytesWalk'
 // compareBytes adds to r what keeps the value here from having the bytes of one of C's type id at place by the rule. The type is
 // decided and has a size.
 function compareBytes(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingValue, id cheader.CTypeId, place ReadingPlace, rule BytesRule)
-	let record = recordOf(d.types, id: id)
+	let record = d.types.recordOf(id)
 	if here.isRecord and record.isSome() 'told'
 		let user = run.differenceAt(here.ty, record: record.unwrap(), byValue: rule == BytesRule.passed)
 		if user.isSome() 'before'
@@ -328,22 +312,6 @@ function compareBytes(mutates r FunctionReading, run HeaderRun, d cheader.Header
 	askForTail(r, d: d, here: here, id: id, place: place)
 end 'compareBytes'
 
-function recordOf(types cheader.CTypes, id cheader.CTypeId) returns Option with cheader.CRecordId
-	return match types.formOf(id) 'form'
-		record(record) gives Option.some(record)
-		void or
-		integer or
-		float32 or
-		float64 or
-		pointer or
-		array or
-		function or
-		enumeration or
-		typedef or
-		undecided gives Option.none
-	end 'form'
-end 'recordOf'
-
 // misplaced adds the difference of a value that C wants at an address, or by a rule of its calls, that the program's does not have.
 function misplaced(mutates r FunctionReading, d cheader.HeaderDeclarations, here CrossingValue, id cheader.CTypeId, place ReadingPlace, rule BytesRule) returns bool
 	let alignment = d.types.alignmentOf(id).unwrap()
@@ -360,7 +328,7 @@ function misplaced(mutates r FunctionReading, d cheader.HeaderDeclarations, here
 end 'misplaced'
 
 function learnDifference(mutates r FunctionReading, d cheader.HeaderDeclarations, here CrossingValue, id cheader.CTypeId, rule BytesRule)
-	let record = recordOf(d.types, id: id)
+	let record = d.types.recordOf(id)
 	if here.isRecord and record.isSome() then r.differences.push(RecordDifference.make(here.ty, record: record.unwrap(), byValue: rule == BytesRule.passed, user: r.declared.name.clone()))
 end 'learnDifference'
 
@@ -556,7 +524,7 @@ end 'askOfValue'
 
 // askForTail adds the condition on which a record agrees whose type of C goes on past its end.
 function askForTail(mutates r FunctionReading, d cheader.HeaderDeclarations, here CrossingValue, id cheader.CTypeId, place ReadingPlace)
-	let record = recordOf(d.types, id: id)
+	let record = d.types.recordOf(id)
 	if not record.isSome() then return
 	let tail = d.types.recordAt(record.unwrap()).tail.clone()
 	if not tail.isSome() then return
@@ -631,7 +599,7 @@ end 'nameReading'
 // compareNames adds the difference of a record whose field has the name of another field of C's that it could be, or notes the names
 // that hide no swap only by being others.
 function compareNames(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, walk BytesWalk)
-	if not walk.isOfFields() or not recordOf(d.types, id: walk.typeId).isSome() then return
+	if not walk.isOfFields() or not d.types.recordOf(walk.typeId).isSome() then return
 	let names = PartNames.of(walk.there.parts)
 	var renamed = PartPairs.create(0)
 	for pair in walk.pairs 'pairs'
@@ -690,7 +658,7 @@ function noteNames(mutates r FunctionReading, d cheader.HeaderDeclarations, walk
 		if alike.getOr(there.kindText(), fallback: 0) > 1 then pairs.push("'{table.itemAt(walk.here.parts, at: pair.here).path}' is '{there.path}'")
 	end 'fields'
 	if pairs.isEmpty() then return
-	let record = d.types.recordAt(recordOf(d.types, id: walk.typeId).unwrap())
+	let record = d.types.recordAt(d.types.recordOf(walk.typeId).unwrap())
 	let position = d.positionOf(record.place)
 	r.note(walk.here.declared.clone().unwrap(), text: "reads {cValueName(d.types, id: walk.typeId)} by position ({headerPlaceText(position)}): {pairs.joined(separator: ", ")}", at: position)
 end 'noteNames'

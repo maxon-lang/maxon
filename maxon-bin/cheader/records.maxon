@@ -211,7 +211,7 @@ extension CParser
 		end 'bits'
 		effects.join(try self.readDeclaredAttributes(CAttributePlace.afterDeclarator))
 		let typeId = try self.moded(try self.applied(declarator, base: read.typeId, effects: effects), effects: effects, name: name, place: declarator.place)
-		if self.isFunction(typeId) or self.isVoid(typeId) then throw Stop.at(declarator.place, why: "a member of type {types.textOf(typeId)}")
+		if types.isFunction(typeId) or types.isVoid(typeId) then throw Stop.at(declarator.place, why: "a member of type {types.textOf(typeId)}")
 		var member = CMember.make(name.clone(), typeId: typeId, place: declarator.place)
 		member.isPacked = effects.packed.isSome()
 		member.alignment = effects.alignment.clone()
@@ -226,7 +226,7 @@ extension CParser
 	// each place that it may stand in.
 	function clAlignmentFault(id CTypeId, asked MaybeCount, place Place) returns MaybeFault
 		if not unit.cTarget.isCl() or not asked.isSome() then return Option.none
-		let inner = self.innermost(id)
+		let inner = types.innermost(id)
 		return match types.formOf(inner) 'form'
 			enumeration gives faultAt("has an alignment that cl passes over, as {types.textOf(inner)} is an enum", place: place)
 			void or
@@ -402,7 +402,7 @@ extension CParser
 		let size = 0 as Count if isOpen else types.sizeOf(member.typeId).unwrap()
 		let isTail = isOpen or types.lengthOf(member.typeId).holds(0)
 		if isTail and (layout.isUnion or isFirst or (isOpen and not isLast) or (not isLast and unit.cTarget.isCl())) then return faultAt("has {shown}, an array of no elements where C has none", place: member.place)
-		let inner = self.recordOf(member.typeId)
+		let inner = types.recordWithin(member.typeId)
 		if inner.isSome() and types.recordAt(inner.clone().unwrap()).tail.isSome() then return faultAt("has {shown}, a record that ends in an array of no written length", place: member.place)
 		let innerByValue = types.undecidedByValue(member.typeId)
 		if innerByValue.isSome() then blame(layout.byValue, why: "has {shown}, and {self.reasonText(innerByValue.clone().unwrap())}", place: member.place)
@@ -455,32 +455,6 @@ extension CParser
 		let element = types.elementOf(level.typeId)
 		return level.isAligned or (element.isSome() and self.isAligned(element.clone().unwrap()))
 	end 'isAligned'
-
-	// innermost is what the elements of an array of arrays are, or the type itself where it is none.
-	function innermost(id CTypeId) returns CTypeId
-		var inner = id
-		while types.elementOf(inner).isSome() 'arrays'
-			inner = types.elementOf(inner).unwrap()
-		end 'arrays'
-		return inner
-	end 'innermost'
-
-	// recordOf is the record that a type is, or that the elements of an array are.
-	function recordOf(id CTypeId) returns MaybeRecord
-		return match types.formOf(self.innermost(id)) 'form'
-			record(record) gives Option.some(record)
-			void or
-			integer or
-			float32 or
-			float64 or
-			pointer or
-			array or
-			function or
-			enumeration or
-			typedef or
-			undecided gives Option.none
-		end 'form'
-	end 'recordOf'
 
 	// spread is why a record is not decided that has something undecided in it.
 	function spread(why CUndecided, shown String, place Place) returns CFault

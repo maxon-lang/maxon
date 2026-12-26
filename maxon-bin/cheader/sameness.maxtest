@@ -1,0 +1,143 @@
+// Whether two declarations of one name say the same: what is certain, what is not known, and in how many steps it is told.
+
+// typedefReason is why a typedef of a header is not decided, or empty.
+function typedefReason(cTarget CTarget, text String, name String) returns String
+	let d = declaredBy(cTarget, text: text)
+	let id = d.typedefNamed(name)
+	if not id.isSome() then panic("no typedef {name} in {text}")
+	return reasonFor(d, why: d.types.undecidedOf(d.types.typedefAt(id.unwrap()).typeId))
+end 'typedefReason'
+
+function expectTypedef(text String, reason String)
+	for cTarget in CTarget.allCases 'targets'
+		expectToldOn(cTarget, text: text, got: typedefReason(cTarget, text: text, name: "T"), gives: reason)
+	end 'targets'
+end 'expectTypedef'
+
+test 'a function is not decided whose second declaration may be another'
+	let objects = "extern int a; extern char b;\n"
+	declares("{objects}void f(__typeof__(a) *x);\nvoid f(__typeof__(b) *x);", gives: "void f(a '__typeof__' *) ! is declared at main.c:2 too, as 'void f(a '__typeof__' *)', which may not be the same (3)")
+	declares("{objects}void f(int *x);\nvoid f(__typeof__(a) *x);", gives: "void f(int *) ! is declared at main.c:2 too, as 'void f(int *)', which may not be the same (3)")
+	declares("{objects}typedef __typeof__(a) T; void f(T *x);\nvoid f(T *y); void f(const T *);", gives: "void f(T *) ! is declared another way at main.c:2: 'void f(T *)' (3)")
+	declares("{objects}typedef __typeof__(a) T; void f(T *x);\nvoid f(T *y);", gives: "void f(T *)")
+	declares("{objects}void f();\nvoid f(__typeof__(a));", gives: "void f(a '__typeof__') ! is declared at main.c:2 too, as 'void f()', which may not be the same (3)")
+	declares("void f(int (*)[sizeof(long double)]);\nvoid f(int (*)[4]);", gives: "void f(int (*)[?]) ! is declared at main.c:1 too, as 'void f(int (*)[?])', which may not be the same (2)")
+	declares("void f(int (*)[]);\nvoid f(int (*)[sizeof(long double)]);", gives: "void f(int (*)[?])")
+	declaresByGcc("typedef void (*V)(int) __attribute__((regparm(1))); typedef void (*W)(int) __attribute__((regparm(3)));\nvoid f(V);\nvoid f(W);", gives: "void f(V) ! is declared at main.c:2 too, as 'void f(V)', which may not be the same (3)")
+	declaresByGcc("typedef int A __attribute__((aligned(32)));\nvoid f(int *);\nvoid f(A *);", gives: "void f(int *) ! is declared at main.c:2 too, as 'void f(int *)', which may not be the same (3)")
+end 'a function is not decided whose second declaration may be another'
+
+test 'an enum is the integer that the target gives its values, and no other one'
+	declaresOnWindows("enum e \{ONE\};\nvoid f(enum e *);\nvoid f(int *);", gives: "void f(int *)", elsewhere: "void f(enum e *) ! is declared another way at main.c:2: 'void f(enum e *)' (3)")
+	declaresOnWindows("enum e \{ONE\};\nvoid f(enum e *);\nvoid f(unsigned *);", gives: "void f(enum e *) ! is declared another way at main.c:2: 'void f(enum e *)' (3)", elsewhere: "void f(unsigned int *)")
+	declaresOnWindows("enum e \{ONE\};\nvoid f(unsigned *);\nvoid f(enum e *);", gives: "void f(unsigned int *) ! is declared another way at main.c:2: 'void f(unsigned int *)' (3)", elsewhere: "void f(unsigned int *)")
+	declares("enum e \{ONE\}; enum g \{TWO\};\nvoid f(enum e *);\nvoid f(enum g *);", gives: "void f(enum e *) ! is declared another way at main.c:2: 'void f(enum e *)' (3)")
+	declares("enum e *p;\nvoid f(enum e *);\nvoid f(int *);", gives: "void f(enum e *) ! is declared at main.c:2 too, as 'void f(enum e *)', which may not be the same (3)")
+end 'an enum is the integer that the target gives its values, and no other one'
+
+test 'a second typedef of a name is the type of the first, or no use of the name is decided'
+	expectTypedef("typedef int T;\ntypedef int T;", reason: "")
+	expectTypedef("typedef int T;\ntypedef unsigned T;", reason: " ! is another type at main.c:1 (2)")
+	expectTypedef("typedef char *T;\ntypedef const char *T;", reason: " ! is another type at main.c:1 (2)")
+	expectTypedef("typedef void T(int);\ntypedef void T();", reason: "")
+	expectTypedef("typedef void T();\ntypedef void T(int);", reason: " ! is another type at main.c:1 (2)")
+	expectTypedef("typedef int T;\nextern int a; typedef __typeof__(a) T;", reason: " ! may be another type at main.c:1 (2)")
+	expectTypedef("extern int a; typedef __typeof__(a) *T;\ntypedef __typeof__(a) *T;", reason: " ! may be another type at main.c:1 (2)")
+end 'a second typedef of a name is the type of the first, or no use of the name is decided'
+
+test 'functions of one symbol are not decided where two may be others'
+	let unknown = "extern int a; void h(__typeof__(a) *) __asm__(\"f\");\nvoid k(__typeof__(a) *) __asm__(\"f\");"
+	expectToldOn(CTarget.x64Linux, text: unknown, got: functionsOf(declaredBy(CTarget.x64Linux, text: unknown)), gives: "void h(a '__typeof__' *) = f ! has the symbol 'f', and so has another function at main.c:2: 'void k(a '__typeof__' *)' (1)\nvoid k(a '__typeof__' *) = f ! has the symbol 'f', and so has another function at main.c:1: 'void h(a '__typeof__' *)' (2)")
+	let open = "void g(int (*)[4]) __asm__(\"f\");\nvoid h(int (*)[]) __asm__(\"f\");\nvoid k(int (*)[5]) __asm__(\"f\");"
+	expectToldOn(CTarget.x64Linux, text: open, got: functionsOf(declaredBy(CTarget.x64Linux, text: open)), gives: "void g(int (*)[4]) = f ! has the symbol 'f', and so has another function at main.c:3: 'void k(int (*)[5])' (1)\nvoid h(int (*)[]) = f ! has the symbol 'f', and so has another function at main.c:3: 'void k(int (*)[5])' (2)\nvoid k(int (*)[5]) = f ! has the symbol 'f', and so has another function at main.c:1: 'void g(int (*)[4])' (3)")
+end 'functions of one symbol are not decided where two may be others'
+
+// typedefChain is a chain of function types of a name, each of which takes the one before it twice. Its first takes one function that
+// says nothing of its parameters and one that does, in either order.
+function typedefChain(name String, levels Count, isFirstOpen bool) returns String
+	let first = "void (*)(), void (*)(int)" if isFirstOpen else "void (*)(int), void (*)()"
+	var lines = StringArray from ["typedef void (*{name}0)({first});"]
+	for at in 0 upto levels 'levels'
+		lines.push("typedef void (*{name}{table.successor(at)})({name}{at}, {name}{at});")
+	end 'levels'
+	return lines.joined(separator: "\n")
+end 'typedefChain'
+
+function typedefType(d HeaderDeclarations, name String) returns CTypeId
+	return d.types.typedefAt(d.typedefNamed(name).unwrap()).typeId
+end 'typedefType'
+
+test 'two chains of types are compared, joined and written in as many steps as they have levels'
+	for levels in [24 as Count, 80] 'lengths'
+		let text = "{typedefChain("T", levels: levels, isFirstOpen: true)}\n{typedefChain("S", levels: levels, isFirstOpen: false)}\nvoid f(T{levels});\nvoid f(S{levels});"
+		let d = declaredBy(CTarget.x64Linux, text: text)
+		if d.refusal.isSome() then panic("{functionsOf(d)}")
+		for rule in CSameRule.allCases 'rules'
+			var asked = CComparison.by(rule)
+			let answer = d.types.compare(typedefType(d, name: "T{levels}"), b: typedefType(d, name: "S{levels}"), asked: asked)
+			if answer != (CSameness.same if rule == CSameRule.compatible else CSameness.notKnown) then panic("{levels} levels are {answer.name} by {rule.name}")
+			// A level is a pointer, a function and its result.
+			if asked.steps > 3 * levels + 9 then panic("{levels} levels are compared in {asked.steps} steps by {rule.name}")
+		end 'rules'
+		// Each level has a function type in each chain, and one that the two make.
+		if d.types.signatures.count() > 3 * levels + 16 then panic("{levels} levels make {d.types.signatures.count()} function types")
+		if functionsOf(d).contains("!") or functionsOf(d).byteLength() > 4000 then panic("{functionsOf(d)}")
+	end 'lengths'
+end 'two chains of types are compared, joined and written in as many steps as they have levels'
+
+// chainInto adds a chain of types that a header could not have, whose depth is bounded, over the type of an int.
+function chainInto(mutates parser CParser, levels Count) returns CTypeId
+	var last = try parser.addType(CTypeForm.integer(CInteger.signedInt), qualifiers: CQualifiers.none(), depth: 1) otherwise panic("no type")
+	for level in 0 upto levels 'levels'
+		var parameters = CParameters.create(0)
+		for at in 0 upto 2 'both'
+			parameters.push(CParameter.make("{level}{at}", typeId: last, written: last, writtenCount: Option.none, place: noPlace))
+		end 'both'
+		parser.types.signatures.push(CSignature.make(last, parameters: parameters, isVariadic: false, hasPrototype: true))
+		let id = try table.predecessor(parser.types.signatures.count()) as CSignatureId otherwise panic("no signature")
+		let made = try parser.addType(CTypeForm.function(id), qualifiers: CQualifiers.none(), depth: 1) otherwise panic("no type")
+		last = try parser.addType(CTypeForm.pointer(made), qualifiers: CQualifiers.none(), depth: 1) otherwise panic("no type")
+	end 'levels'
+	return last
+end 'chainInto'
+
+test 'two chains of 200 levels are compared and joined in as many steps'
+	var parser = CParser.make(readText(CTarget.x64Linux, text: ""))
+	let one = chainInto(parser, levels: 200)
+	let other = chainInto(parser, levels: 200)
+	for rule in CSameRule.allCases 'rules'
+		var asked = CComparison.by(rule)
+		let answer = parser.types.compare(one, b: other, asked: asked)
+		table.assertEqStr("{answer.name} {asked.steps}", expected: "same 401", label: rule.name)
+	end 'rules'
+	var joining = CJoining.start()
+	if parser.compositeOf(one, b: other, joining: joining) != one then panic("two types of one text make a third")
+	table.assertEqStr("{joining.steps}", expected: "401", label: "joined")
+	if parser.types.textOf(one).byteLength() > 4000 then panic("{parser.types.textOf(one)}")
+end 'two chains of 200 levels are compared and joined in as many steps'
+
+test 'the names of a function that is declared often are kept once'
+	let count = 5000 as Count
+	var lines = StringArray.create(0)
+	for at in 0 upto count 'declarations'
+		lines.push("void f(int x{at}, int same);")
+	end 'declarations'
+	let d = declaredBy(CTarget.x64Linux, text: lines.joined(separator: "\n"))
+	let f = table.itemAt(d.functions, at: 0)
+	table.assertEqStr("{d.functions.count()} {d.parameterNames(f, at: 0).count()} {d.parameterNames(f, at: 0).first()} {d.parameterNames(f, at: 0).last()} {d.parameterNames(f, at: 1).joined(separator: ",")}", expected: "1 5000 x0 x4999 same", label: "the names")
+	table.assertEqStr("{d.types.signatures.count()}", expected: "5000", label: "a function type for each declaration")
+end 'the names of a function that is declared often are kept once'
+
+test 'each function has the names of its own declarations, and those of one symbol have all'
+	let d = declaredBy(CTarget.x64Linux, text: "typedef int F(int of);\nF f; F g; int f(int a); int g(); int h();\nint h(int b); int h(int); int h(int c); int h(int b);\nint k(int d) __asm__(\"h\");")
+	var said = StringArray.create(0)
+	for f in d.functions 'functions'
+		said.push("{f.name}: {d.parameterNames(f, at: 0).joined(separator: " ")}")
+	end 'functions'
+	table.assertEqStr(said.joined(separator: ", "), expected: "f: of a, g: of, h: b c d, k: b c d", label: "the names")
+end 'each function has the names of its own declarations, and those of one symbol have all'
+
+test 'the text of a type names no more than a message shows'
+	declares("int f({"int, ".repeated(399)}int);", gives: "int f({"int, ".repeated(298)}102 more)")
+	declares("int f({"int, ".repeated(297)}int);", gives: "int f({"int, ".repeated(297)}int)")
+end 'the text of a type names no more than a message shows'

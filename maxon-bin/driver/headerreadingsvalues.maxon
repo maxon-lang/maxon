@@ -41,7 +41,7 @@ end 'compareValue'
 
 // compareResult adds to r what keeps a result, or none, from being C's there.
 function compareResult(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here Option with Crossing, there cheader.CTypeId, place ReadingPlace)
-	if here.isSome() == isVoid(d.types, id: there) 'one'
+	if here.isSome() == d.types.isVoid(there) 'one'
 		r.differ(place.against(d.types, id: there), reason: "")
 		return
 	end 'one'
@@ -51,47 +51,10 @@ function compareResult(mutates r FunctionReading, run HeaderRun, d cheader.Heade
 	end 'result'
 end 'compareResult'
 
-function isVoid(types cheader.CTypes, id cheader.CTypeId) returns bool
-	return match types.formOf(id) 'form'
-		void gives true
-		integer or
-		float32 or
-		float64 or
-		pointer or
-		array or
-		function or
-		record or
-		enumeration or
-		typedef or
-		undecided gives false
-	end 'form'
-end 'isVoid'
-
-function signatureOf(types cheader.CTypes, id cheader.CTypeId) returns Option with cheader.CSignatureId
-	return match types.formOf(id) 'form'
-		function(signature) gives Option.some(signature)
-		void or
-		integer or
-		float32 or
-		float64 or
-		pointer or
-		array or
-		record or
-		enumeration or
-		typedef or
-		undecided gives Option.none
-	end 'form'
-end 'signatureOf'
-
-// isCode is whether the type is a function's.
-function isCode(types cheader.CTypes, id cheader.CTypeId) returns bool
-	return signatureOf(types, id: id).isSome()
-end 'isCode'
-
 // codeText is the type of a pointer to a function, with what its typedefs stand for.
 function codeText(types cheader.CTypes, id cheader.CTypeId) returns String
 	let pointee = types.pointedAt(id).unwrap()
-	let convention = types.signatureAt(signatureOf(types, id: pointee).unwrap()).convention.clone()
+	let convention = types.signatureAt(types.signatureOf(pointee).unwrap()).convention.clone()
 	return types.declaredText(types.resolved(pointee).typeId, inner: "(*)" if convention.isEmpty() else "({convention} *)")
 end 'codeText'
 
@@ -176,14 +139,14 @@ end 'compareNumber'
 
 // isOpaque is whether C can do nothing with an address of the type but call it or hand it on, so that it may be no address.
 function isOpaque(types cheader.CTypes, id cheader.CTypeId) returns bool
-	return isVoid(types, id: id) or isCode(types, id: id) or UndefinedType.of(types, id: id).isSome()
+	return types.isVoid(id) or types.isFunction(id) or UndefinedType.of(types, id: id).isSome()
 end 'isOpaque'
 
 // numberAdvice is why a number by value is no address of the type to, and what is.
 function numberAdvice(types cheader.CTypes, cType ast.CType, to cheader.CTypeId, place ReadingPlace) returns String
 	if place.isResult then return place.pointerAdvice()
 	if place.isGivenByC then return "C gives an address; write a record or a ForeignPointer"
-	if not isVoid(types, id: to) and not numberFits(types, id: to, cType: cType, signIsOpen: true) then return takesAddress
+	if not types.isVoid(to) and not numberFits(types, id: to, cType: cType, signIsOpen: true) then return takesAddress
 	return "{takesAddress}; write a record or an Array" if types.isConst(to) else "{takesAddress}; write 'mutates' or 'sets'"
 end 'numberAdvice'
 
@@ -198,7 +161,7 @@ end 'compareAddress'
 
 // compareMoved compares a record that a call passes or gives back.
 function compareMoved(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingValue, id cheader.CTypeId, place ReadingPlace)
-	if recordOf(d.types, id: id).isSome() 'record'
+	if d.types.recordOf(id).isSome() 'record'
 		compareBytes(r, run: run, d: d, here: here, id: id, place: place, rule: BytesRule.passed)
 		return
 	end 'record'
@@ -222,12 +185,12 @@ function compareBehind(mutates r FunctionReading, run HeaderRun, d cheader.Heade
 	let to = pointee.unwrap()
 	let isConst = d.types.isConst(to)
 	let isUndefined = UndefinedType.of(d.types, id: to).isSome()
-	if isCode(d.types, id: to) or here.isAddress() and isUndefined 'other'
+	if d.types.isFunction(to) or here.isAddress() and isUndefined 'other'
 		r.differ(place, reason: "")
 		return
 	end 'other'
 	if isConst and direction != CrossingDirection.lent then r.differ(place, reason: readsOnly if here.isRecord or here.isAddress() else "C only reads it; write a record or an Array")
-	if not isVoid(d.types, id: to) 'bytes'
+	if not d.types.isVoid(to) 'bytes'
 		if undecideBehind(r, d: d, id: to, place: place) then return
 		var at = place.clone()
 		// C is who sets the address, so what a condition says of it is what C gives.
@@ -246,7 +209,7 @@ end 'compareBehind'
 // valueAdvice is why the address of a value is not C's type id, which is no pointer.
 function valueAdvice(types cheader.CTypes, here CrossingValue, id cheader.CTypeId, place ReadingPlace) returns String
 	if here.isRecord 'record'
-		if not recordOf(types, id: id).isSome() then return ""
+		if not types.recordOf(id).isSome() then return ""
 		return "C gives it by value, which takes C of your own" if place.isGivenByC else "C takes it by value; write 'consumes'"
 	end 'record'
 	return "C takes it by value; write no word" if here.isScalarOf(types, id: id) else ""
@@ -262,7 +225,7 @@ end 'compareCount'
 // compareElements compares the address of the elements of an array.
 function compareElements(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingValue, direction CrossingDirection, id cheader.CTypeId, place ReadingPlace)
 	let pointee = d.types.pointedAt(id)
-	if not pointee.isSome() or isCode(d.types, id: pointee.clone().unwrap()) 'other'
+	if not pointee.isSome() or d.types.isFunction(pointee.clone().unwrap()) 'other'
 		r.differ(place, reason: "")
 		return
 	end 'other'
@@ -270,7 +233,7 @@ function compareElements(mutates r FunctionReading, run HeaderRun, d cheader.Hea
 	let isConst = d.types.isConst(to)
 	let isLent = direction == CrossingDirection.lent
 	if isConst and not isLent then r.differ(place, reason: readsOnly)
-	if not isVoid(d.types, id: to) 'bytes'
+	if not d.types.isVoid(to) 'bytes'
 		if undecideBehind(r, d: d, id: to, place: place) then return
 		compareBytes(r, run: run, d: d, here: here, id: to, place: place, rule: BytesRule.one)
 	end 'bytes'
@@ -293,17 +256,17 @@ function textAt(types cheader.CTypes, run HeaderRun, id cheader.CTypeId, wide bo
 	let why = types.undecidedOf(to)
 	if why.isSome() then return TextAt.undecided(why.unwrap())
 	let isConst = types.isConst(to)
-	if isVoid(types, id: to) then return TextAt.bytes(isConst)
+	if types.isVoid(to) then return TextAt.bytes(isConst)
 	return TextAt.characters(isConst) if isCharacter(types, run: run, id: to, wide: wide) else TextAt.other
 end 'textAt'
 
 function isCharacter(types cheader.CTypes, run HeaderRun, id cheader.CTypeId, wide bool) returns bool
 	if wide 'wide'
 		if run.wideBytes == ast.CType.uint16.size() as Count then return hasScalar(types, id: id, cType: ast.CType.uint16)
-		return types.isWideCharacter(id) and types.sizeOf(id).unwrap() == run.wideBytes
+		return types.wideCharacterOf(id).isSome() and types.sizeOf(id).unwrap() == run.wideBytes
 	end 'wide'
 	return match types.formOf(id) 'form'
-		integer(integer) gives isEightBitCharacter(integer)
+		integer(integer) gives cheader.isEightBitCharacter(integer)
 		void or
 		float32 or
 		float64 or
@@ -377,7 +340,7 @@ function comparePointerSet(mutates r FunctionReading, run HeaderRun, d cheader.H
 		r.differ(place, reason: "C only reads it")
 		return
 	end 'read'
-	if isVoid(d.types, id: to) then return
+	if d.types.isVoid(to) then return
 	let why = d.types.undecidedOf(to)
 	if why.isSome() 'undecided'
 		undecideType(r, d: d, place: place, why: why.unwrap(), isWhole: false)
@@ -392,7 +355,7 @@ end 'comparePointerSet'
 // compareIdentity holds a foreign pointer to the one type of C that its first use gives it. text is how the header writes the pointer
 // to the type to.
 function compareIdentity(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingPointer, to cheader.CTypeId, text String, place ReadingPlace)
-	if isVoid(d.types, id: to) then return
+	if d.types.isVoid(to) then return
 	var first = firstUse(run.pointers, ty: here.ty)
 	if not first.isSome() then first = firstUse(r.pointers, ty: here.ty)
 	if not first.isSome() 'first'
@@ -400,60 +363,15 @@ function compareIdentity(mutates r FunctionReading, run HeaderRun, d cheader.Hea
 		return
 	end 'first'
 	let use = first.unwrap()
-	let known = identityOf(d.types, id: use.pointee)
-	let asked = identityOf(d.types, id: to)
-	if known == asked then return
+	let answer = d.types.sameness(use.pointee, b: to, by: cheader.CSameRule.identical)
+	if answer == cheader.CSameness.same then return
 	let user = "'{here.name}' is {use.text} at '{use.user.name}' ({use.user.at.file}:{use.user.at.line})"
-	if known.contains(unknownIdentity) or asked.contains(unknownIdentity) 'unknown'
+	if answer == cheader.CSameness.notKnown 'unknown'
 		r.undecideHere("{place.line()}, and {user}: the header does not say whether the two are one type", parameter: place.parameter)
 		return
 	end 'unknown'
 	r.differ(place, reason: user)
 end 'compareIdentity'
-
-// unknownIdentity marks a type in an identity that the reader does not decide.
-let unknownIdentity = "?"
-
-// identityOf is a text that is the same for two types exactly where they are one, whatever their typedefs and qualifiers: a number
-// is its width and its sign, the three 8-bit characters are one, and a type that is not decided is one with those of its name.
-function identityOf(types cheader.CTypes, id cheader.CTypeId) returns String
-	return match types.formOf(id) 'form'
-		void gives "void"
-		integer(integer) gives "char" if isEightBitCharacter(integer) else integer.cType(types.cTarget).name
-		float32 gives "float"
-		float64 gives "double"
-		pointer(to) gives "*{identityOf(types, id: to)}"
-		array(element, length) gives "[{lengthIdentity(length)}]{identityOf(types, id: element)}"
-		function(signature) gives signatureIdentity(types, id: signature)
-		record(record) gives "record {record}"
-		enumeration(enumeration) gives "enum {enumeration}"
-		undecided(why) gives "{unknownIdentity}{types.undecidedAt(why).subject}"
-		typedef gives panic("driver: a typedef behind the typedefs of a type")
-	end 'form'
-end 'identityOf'
-
-function isEightBitCharacter(integer cheader.CInteger) returns bool
-	return integer == cheader.CInteger.plainChar or integer == cheader.CInteger.signedChar or integer == cheader.CInteger.unsignedChar
-end 'isEightBitCharacter'
-
-function lengthIdentity(length cheader.CArrayLength) returns String
-	return match length 'length'
-		exactly(count) gives "{count}"
-		unwritten gives ""
-		undecided(why) gives "{unknownIdentity}{why}"
-	end 'length'
-end 'lengthIdentity'
-
-function signatureIdentity(types cheader.CTypes, id cheader.CSignatureId) returns String
-	let signature = types.signatureAt(id)
-	var parameters = StringArray.create(0)
-	for parameter in signature.parameters 'parameters'
-		parameters.push(identityOf(types, id: parameter.typeId))
-	end 'parameters'
-	if signature.isVariadic then parameters.push("...")
-	if not signature.hasPrototype then parameters.push(unknownIdentity)
-	return "{signature.convention}({parameters.joined(separator: ",")}){identityOf(types, id: signature.result)}"
-end 'signatureIdentity'
 
 // compareCallback compares a function of the program's that C calls by the address it is given.
 function compareCallback(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingFunction, id cheader.CTypeId, place ReadingPlace)
@@ -468,11 +386,11 @@ function compareCallback(mutates r FunctionReading, run HeaderRun, d cheader.Hea
 		undecideType(r, d: d, place: place, why: why.unwrap(), isWhole: false)
 		return
 	end 'undecided'
-	if isVoid(d.types, id: to) 'untyped'
+	if d.types.isVoid(to) 'untyped'
 		r.undecideHere("{place.line()}, which names no function: write ForeignPointer", parameter: place.parameter)
 		return
 	end 'untyped'
-	match signatureOf(d.types, id: to) 'signature'
+	match d.types.signatureOf(to) 'signature'
 		some(signature) then compareCalled(r, run: run, d: d, here: here, signature: d.types.signatureAt(signature).clone(), id: id, place: place)
 		none then r.differ(place, reason: "")
 	end 'signature'
@@ -523,7 +441,7 @@ function compareFunction(declared PlacedName, parameters Crossings, result Optio
 			let held = try signature.parameters.get(i) otherwise break 'each'
 			compareValue(r, run: run, d: d, here: parameter, there: CUse.ofParameter(held), place: ReadingPlace.ofParameter(table.successor(i as Count), crossing: parameter))
 		end 'each'
-		compareParameterNames(r, run: run, d: d, parameters: parameters, signature: signature)
+		compareParameterNames(r, run: run, d: d, parameters: parameters, there: there)
 	end 'parameters'
 	compareResult(r, run: run, d: d, here: result, there: signature.result, place: ReadingPlace.ofResult(result))
 	return r
@@ -531,11 +449,12 @@ end 'compareFunction'
 
 // compareParameterNames adds each parameter that has the name of another of C's that it could be. A parameter of C has each name
 // that one of the function's declarations gives it.
-function compareParameterNames(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, parameters Crossings, signature cheader.CSignature)
+function compareParameterNames(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, parameters Crossings, there cheader.CFunction)
+	let signature = d.types.signatureAt(there.signature)
 	var names = NamesByPlace.create(0)
-	for parameter in signature.parameters 'names'
+	for at in 0 upto signature.parameters.count() 'names'
 		var bare = StringArray.create(0)
-		for name in parameter.names 'each'
+		for name in d.parameterNames(there, at: at) 'each'
 			bare.push(bareName(name))
 		end 'each'
 		names.push(bare)

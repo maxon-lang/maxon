@@ -1,5 +1,5 @@
-// The type of a function that is declared more than once: C joins two types that are the same as isSameType has it, and what either
-// says of the length of an array or of the parameters of a function counts.
+// The type of a function that is declared more than once: C joins two types that are compatible (CSameRule), and what either says of
+// the length of an array or of the parameters of a function counts.
 
 // noPrototype is why a function type is not decided that says nothing of its parameters.
 let noPrototype = "does not say what parameters it takes"
@@ -8,27 +8,66 @@ typealias CFunctionIds = Array with CFunctionId
 
 typealias CFunctionGroups = Array with CFunctionIds
 
+// CJoined is what C makes of two types behind their typedefs: one of the two where that says all that both do, and else a type of
+// the form, no deeper than depth.
+union CJoined
+	first
+	second
+	made(form CTypeForm, depth Count)
+end 'CJoined'
+
+// CJoining is a joining of two types, with what each pair of types behind their typedefs made so far: a type that many others name is
+// joined once.
+type CJoining
+	// joined is by the pairKey of two types.
+	var joined as table.IntMap with CJoined
+	// steps is how many pairs were joined.
+	var steps as Count
+
+	static function start() returns CJoining
+		return CJoining{joined: table.IntMap.new(), steps: 0}
+	end 'start'
+end 'CJoining'
+
 extension CParser
-	// compositeOf is what C makes of two types that are the same. It is one of the two where that says all that both do, so that the
+	// compositeOf is what C makes of two types that are compatible. It is one of the two where that says all that both do, so that the
 	// typedef which it is written by stays.
-	function compositeOf(mutates self, a CTypeId, b CTypeId) returns CTypeId
+	function compositeOf(mutates self, a CTypeId, b CTypeId, mutates joining CJoining) returns CTypeId
 		if a == b then return a
-		let behind = types.resolved(a)
-		let form = types.node(behind.typeId).form.clone()
+		let one = types.resolved(a).typeId
+		let other = types.resolved(b).typeId
+		if one == other then return a
+		let pair = table.pairKey(one as Count, value: other as Count)
+		if not joining.joined.has(pair) 'new'
+			joining.steps = table.successor(joining.steps)
+			let joined = self.joinedForms(one, b: other, joining: joining)
+			joining.joined.insert(pair, value: joined)
+		end 'new'
+		let joined = joining.joined.expect(pair, what: "cheader: a pair of types that were joined").clone()
+		return match joined 'joined'
+			first gives a
+			second gives b
+			made(form, depth) gives self.compositeType(form.clone(), qualifiers: self.qualifiersOf(a), depth: depth)
+		end 'joined'
+	end 'compositeOf'
+
+	function joinedForms(mutates self, a CTypeId, b CTypeId, mutates joining CJoining) returns CJoined
+		let form = types.node(a).form.clone()
 		return match form 'form'
-			pointer(to) gives self.compositePointer(a, b: b, to: to, other: types.pointedAt(b).unwrap())
-			array(element, length) gives self.compositeArray(a, b: b, element: element, length: length)
-			function(signature) gives self.compositeFunction(a, b: b, signature: signature, other: self.signatureOf(b).unwrap())
+			pointer(to) gives self.joinedPointers(to, other: types.pointedAt(b).unwrap(), joining: joining)
+			array(element, length) gives self.joinedArrays(element, length: length, other: b, joining: joining)
+			function(signature) gives self.joinedFunctions(signature, other: types.signatureOf(b).unwrap(), joining: joining)
+			// Of an enum and its integer the integer stands: it does not say that each value is one of both signs.
+			enumeration gives CJoined.first if types.isEnum(b) else CJoined.second
 			void or
 			integer or
 			float32 or
 			float64 or
 			record or
-			enumeration or
 			typedef or
-			undecided gives a
+			undecided gives CJoined.first
 		end 'form'
-	end 'compositeOf'
+	end 'joinedForms'
 
 	// compositeType adds a type that is no deeper than those which it is made of.
 	function compositeType(mutates self, consumes form CTypeForm, qualifiers CQualifiers, depth Count) returns CTypeId
@@ -42,58 +81,59 @@ extension CParser
 		return all
 	end 'qualifiersOf'
 
-	function compositePointer(mutates self, a CTypeId, b CTypeId, to CTypeId, other CTypeId) returns CTypeId
-		let whole = self.compositeOf(to, b: other)
-		if whole == to then return a
-		if whole == other then return b
-		return self.compositeType(CTypeForm.pointer(whole), qualifiers: self.qualifiersOf(a), depth: self.depthBehind(whole))
-	end 'compositePointer'
+	function joinedPointers(mutates self, to CTypeId, other CTypeId, mutates joining CJoining) returns CJoined
+		let whole = self.compositeOf(to, b: other, joining: joining)
+		if whole == to then return CJoined.first
+		if whole == other then return CJoined.second
+		return CJoined.made(CTypeForm.pointer(whole), depth: self.depthBehind(whole))
+	end 'joinedPointers'
 
-	function compositeArray(mutates self, a CTypeId, b CTypeId, element CTypeId, length CArrayLength) returns CTypeId
-		let other = types.elementOf(b).unwrap()
-		let whole = self.compositeOf(element, b: other)
-		let isWritten = writtenLength(length).isSome()
-		if whole == element and (isWritten or not types.lengthOf(b).isSome()) then return a
-		if whole == other and (not isWritten or types.lengthOf(b).isSome()) then return b
-		let count = CArrayLength.exactly(types.lengthOf(b).unwrap()) if not isWritten and types.lengthOf(b).isSome() else length.clone()
-		return self.compositeType(CTypeForm.array(whole, length: count), qualifiers: self.qualifiersOf(a), depth: table.successor(self.depthOf(whole)))
-	end 'compositeArray'
+	function joinedArrays(mutates self, element CTypeId, length CArrayLength, other CTypeId, mutates joining CJoining) returns CJoined
+		let there = types.elementOf(other).unwrap()
+		let whole = self.compositeOf(element, b: there, joining: joining)
+		let otherLength = types.arrayLengthOf(other).unwrap()
+		let isOpen = isUnwritten(length)
+		let isOtherOpen = isUnwritten(otherLength)
+		if whole == element and (not isOpen or isOtherOpen) then return CJoined.first
+		if whole == there and (isOpen or not isOtherOpen) then return CJoined.second
+		let count = otherLength.clone() if isOpen else length.clone()
+		return CJoined.made(CTypeForm.array(whole, length: count), depth: table.successor(self.depthOf(whole)))
+	end 'joinedArrays'
 
-	function compositeFunction(mutates self, a CTypeId, b CTypeId, signature CSignatureId, other CSignatureId) returns CTypeId
-		let whole = self.compositeSignature(signature, other: other, joinsNames: false)
-		if whole == signature then return a
-		return b if whole == other else self.functionType(whole)
-	end 'compositeFunction'
+	function joinedFunctions(mutates self, signature CSignatureId, other CSignatureId, mutates joining CJoining) returns CJoined
+		let whole = self.compositeSignature(signature, other: other, joining: joining)
+		if whole == signature then return CJoined.first
+		return CJoined.second if whole == other else CJoined.made(CTypeForm.function(whole), depth: self.depthOfFunction(whole))
+	end 'joinedFunctions'
 
-	function functionType(mutates self, signature CSignatureId) returns CTypeId
-		let held = types.signatureAt(signature).clone()
+	function depthOfFunction(signature CSignatureId) returns Count
+		let held = types.signatureAt(signature)
 		var depth = self.depthOf(held.result)
 		for parameter in held.parameters 'parameters'
 			depth = max(depth, self.depthOf(parameter.typeId))
 		end 'parameters'
-		return try self.addType(CTypeForm.function(signature), qualifiers: CQualifiers.none(), depth: table.successor(depth)) otherwise panic("cheader: a function type of two that is deeper than both")
-	end 'functionType'
+		return table.successor(depth)
+	end 'depthOfFunction'
 
-	// compositeSignature joins two signatures. joinsNames is whether the names of the parameters count, as those of a function do and
-	// those of a type behind a pointer do not.
-	function compositeSignature(mutates self, id CSignatureId, other CSignatureId, joinsNames bool) returns CSignatureId
+	function compositeSignature(mutates self, id CSignatureId, other CSignatureId, mutates joining CJoining) returns CSignatureId
 		if id == other then return id
 		let one = types.signatureAt(id).clone()
 		let two = types.signatureAt(other).clone()
-		let result = self.compositeOf(one.result, b: two.result)
+		let result = self.compositeOf(one.result, b: two.result, joining: joining)
 		var parameters = one.parameters.clone() if one.hasPrototype else two.parameters.clone()
 		if one.hasPrototype and two.hasPrototype 'both'
 			for i in 0 upto parameters.count() 'parameters'
-				let joined = self.compositeParameter(table.itemAt(one.parameters, at: i).clone(), other: table.itemAt(two.parameters, at: i).clone(), joinsNames: joinsNames)
+				let joined = self.compositeParameter(table.itemAt(one.parameters, at: i).clone(), other: table.itemAt(two.parameters, at: i).clone(), joining: joining)
 				table.setItemAt(parameters, at: i, value: joined)
 			end 'parameters'
 		end 'both'
 		var whole = CSignature.make(result, parameters: parameters, isVariadic: one.isVariadic or two.isVariadic, hasPrototype: one.hasPrototype or two.hasPrototype)
 		whole.convention = one.convention.clone()
+		whole.hasUnknown = one.hasUnknown or two.hasUnknown
 		whole.undecided = self.countedReason(one, isAlone: not two.hasPrototype)
 		if not whole.undecided.isSome() then whole.undecided = self.countedReason(two, isAlone: not one.hasPrototype)
-		if isSaidBy(one, whole: whole, joinsNames: joinsNames) then return id
-		if isSaidBy(two, whole: whole, joinsNames: joinsNames) then return other
+		if isSaidBy(one, whole: whole) then return id
+		if isSaidBy(two, whole: whole) then return other
 		types.signatures.push(whole)
 		return try table.predecessor(types.signatures.count()) as CSignatureId otherwise panic("cheader: more functions than tokens")
 	end 'compositeSignature'
@@ -106,19 +146,13 @@ extension CParser
 	end 'countedReason'
 
 	// compositeParameter joins one parameter of two declarations. Of two arrays the longer one stands, since a call has to do for both.
-	function compositeParameter(mutates self, one CParameter, other CParameter, joinsNames bool) returns CParameter
-		let typeId = self.compositeOf(one.typeId, b: other.typeId)
+	function compositeParameter(mutates self, one CParameter, other CParameter, mutates joining CJoining) returns CParameter
+		let typeId = self.compositeOf(one.typeId, b: other.typeId, joining: joining)
 		let first = one.writtenCount.clone().unwrap() if one.writtenCount.isSome() else 0
 		let second = other.writtenCount.clone().unwrap() if other.writtenCount.isSome() else 0
 		let isFirst = first >= second if other.writtenCount.isSome() else one.writtenCount.isSome() or typeId == one.typeId
 		let stands = one.clone() if isFirst else other.clone()
-		var whole = CParameter.make("", typeId: typeId, written: self.writtenOf(stands, typeId: typeId), writtenCount: stands.writtenCount.clone(), place: one.place)
-		whole.names = one.names.clone()
-		if not joinsNames then return whole
-		for name in other.names 'names'
-			if not whole.names.contains(name) then whole.names.push(name.clone())
-		end 'names'
-		return whole
+		return CParameter.make(one.name, typeId: typeId, written: self.writtenOf(stands, typeId: typeId), writtenCount: stands.writtenCount.clone(), place: one.place)
 	end 'compositeParameter'
 
 	// writtenOf is what a parameter is written as whose type became another one: an array where the header writes one.
@@ -129,26 +163,31 @@ extension CParser
 		return self.compositeType(CTypeForm.array(element, length: CArrayLength.exactly(stands.writtenCount.clone().unwrap())), qualifiers: CQualifiers.none(), depth: table.successor(self.depthOf(element)))
 	end 'writtenOf'
 
-	// composedOf is a function that two declarations of one type make, with the first's name, symbol and place.
+	// composedOf is a function that two declarations of compatible types make, with the first's name, symbol and place, and the names
+	// that both give its parameters.
 	function composedOf(mutates self, first CFunction, other CFunction) returns CFunction
-		let signature = self.compositeSignature(first.signature, other: other.signature, joinsNames: true)
-		let typeId = first.typeId if signature == first.signature else other.typeId if signature == other.signature else self.functionType(signature)
+		var joining = CJoining.start()
+		let signature = self.compositeSignature(first.signature, other: other.signature, joining: joining)
+		let typeId = first.typeId if signature == first.signature else other.typeId if signature == other.signature else self.compositeType(CTypeForm.function(signature), qualifiers: CQualifiers.none(), depth: self.depthOfFunction(signature))
 		var undecided = self.ownReason(first)
 		if not undecided.isSome() then undecided = self.ownReason(other)
 		if not undecided.isSome() then undecided = types.signatureAt(signature).undecided.clone()
-		let isLater = not types.signatureAt(first.signature).hasPrototype and types.signatureAt(other.signature).hasPrototype
-		return CFunction.make(first.name.clone(), symbol: first.symbol.clone(), typeId: typeId, signature: signature, place: other.place if isLater else first.place, isInline: first.isInline or other.isInline, undecided: undecided)
+		let isNamed = types.signatureAt(first.signature).hasPrototype
+		let isOtherNamed = types.signatureAt(other.signature).hasPrototype
+		if isNamed and isOtherNamed then givenNames.join(first.names, other: other.names, count: types.signatureAt(signature).parameters.count())
+		let isLater = not isNamed and isOtherNamed
+		return CFunction.make(first.name.clone(), symbol: first.symbol.clone(), typeId: typeId, signature: signature, names: other.names if isLater else first.names, place: other.place if isLater else first.place, isInline: first.isInline or other.isInline, undecided: undecided)
 	end 'composedOf'
 
 	// ownReason is why a function is not decided for more than its type.
 	function ownReason(f CFunction) returns Option with CUndecidedId
 		let ofType = types.signatureAt(f.signature).undecided.clone()
-		if not f.undecided.isSome() or (ofType.isSome() and ofType.clone().unwrap() == f.undecided.clone().unwrap()) then return Option.none
+		if not f.undecided.isSome() or isSameReason(ofType, b: f.undecided) then return Option.none
 		return f.undecided.clone()
 	end 'ownReason'
 
 	// joinSymbols compares the functions that have one symbol, by an `asm` label, which are one function of the library: each is what
-	// all of them say, and where two do not say the same none is decided.
+	// all of them say, and where two are not known to say the same none is decided.
 	function joinSymbols(mutates self)
 		var groupOf = CNameIds.new()
 		var groups = CFunctionGroups.create(0)
@@ -161,9 +200,7 @@ extension CParser
 				groups.push(CFunctionIds from [id])
 				continue 'functions'
 			end 'first'
-			var held = table.itemAt(groups, at: known.clone().unwrap()).clone()
-			held.push(id)
-			table.setItemAt(groups, at: known.clone().unwrap(), value: held)
+			(try groups.get(known.unwrap()) otherwise panic("cheader: a symbol of no group")).push(id)
 		end 'functions'
 		for group in groups 'groups'
 			if group.count() > 1 then self.joinGroup(group)
@@ -174,7 +211,7 @@ extension CParser
 		var whole = self.functionOfGroup(group, at: 0)
 		for i in 1 upto group.count() 'others'
 			let other = self.functionOfGroup(group, at: i)
-			if not types.isSameType(whole.typeId, b: other.typeId) 'other'
+			if types.sameness(whole.typeId, b: other.typeId, by: CSameRule.compatible) != CSameness.same 'other'
 				self.separateGroup(group, last: i)
 				return
 			end 'other'
@@ -182,7 +219,7 @@ extension CParser
 		end 'others'
 		for i in 0 upto group.count() 'each'
 			var made = self.functionOfGroup(group, at: i)
-			made = CFunction.make(made.name.clone(), symbol: made.symbol.clone(), typeId: whole.typeId, signature: whole.signature, place: made.place, isInline: whole.isInline, undecided: whole.undecided.clone())
+			made = CFunction.make(made.name.clone(), symbol: made.symbol.clone(), typeId: whole.typeId, signature: whole.signature, names: whole.names, place: made.place, isInline: whole.isInline, undecided: whole.undecided.clone())
 			table.setItemAt(functions, at: table.itemAt(group, at: i) as Count, value: made)
 		end 'each'
 	end 'joinGroup'
@@ -191,17 +228,27 @@ extension CParser
 		return table.itemAt(functions, at: table.itemAt(group, at: at) as Count).clone()
 	end 'functionOfGroup'
 
-	// separateGroup leaves each function of a symbol undecided. Each names one that is declared another way, or else the one at last,
-	// whose type is not what those before it make together.
+	function isOneOfGroup(group CFunctionIds, at Count, other Count) returns bool
+		return types.sameness(self.functionOfGroup(group, at: at).typeId, b: self.functionOfGroup(group, at: other).typeId, by: CSameRule.compatible) == CSameness.same
+	end 'isOneOfGroup'
+
+	// separateGroup leaves each function of a symbol undecided. Each names one that is declared another way than it is, the first of
+	// all or the first that is not as that one, or else the one at last, whose type is not what those before it make together.
 	function separateGroup(mutates self, group CFunctionIds, last Count)
+		var second = last
+		for i in 1 upto last 'others'
+			if self.isOneOfGroup(group, at: 0, other: i) then continue 'others'
+			second = i
+			break 'others'
+		end 'others'
 		for i in 0 upto group.count() 'each'
 			var made = self.functionOfGroup(group, at: i)
 			var named = last if i != last else 0
-			for k in 0 upto group.count() 'others'
-				if types.isSameType(made.typeId, b: self.functionOfGroup(group, at: k).typeId) then continue 'others'
-				named = k
-				break 'others'
-			end 'others'
+			if not self.isOneOfGroup(group, at: i, other: 0) 'first'
+				named = 0
+			end 'first' else if not self.isOneOfGroup(group, at: i, other: second) 'second'
+				named = second
+			end 'second'
 			let other = self.functionOfGroup(group, at: named)
 			let why = "has the symbol '{made.symbol}', and so has another function at {self.positionText(other.place)}: '{types.declaredText(other.typeId, inner: other.name)}'"
 			made.undecided = Option.some(self.note(CUndecidedKind.declaration, subject: made.name, why: why, place: made.place))
@@ -211,17 +258,11 @@ extension CParser
 end 'CParser'
 
 // isSaidBy is whether one of two signatures says all that both do.
-function isSaidBy(one CSignature, whole CSignature, joinsNames bool) returns bool
+function isSaidBy(one CSignature, whole CSignature) returns bool
 	if one.result != whole.result or one.hasPrototype != whole.hasPrototype or not isSameReason(one.undecided, b: whole.undecided) then return false
 	for (at, parameter) in one.parameters.enumerated() 'parameters'
 		let joined = table.itemAt(whole.parameters, at: at as Count)
 		if parameter.typeId != joined.typeId or parameter.written != joined.written then return false
-		if joinsNames and parameter.names.count() != joined.names.count() then return false
 	end 'parameters'
 	return true
 end 'isSaidBy'
-
-function isSameReason(a Option with CUndecidedId, b Option with CUndecidedId) returns bool
-	if not a.isSome() or not b.isSome() then return a.isSome() == b.isSome()
-	return a.clone().unwrap() == b.clone().unwrap()
-end 'isSameReason'

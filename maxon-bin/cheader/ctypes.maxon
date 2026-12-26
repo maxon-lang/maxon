@@ -158,9 +158,8 @@ export type CEnum
 end 'CEnum'
 
 export type CParameter
-	// names are those that the declarations of the function give the parameter, each once, the first being that of the first
-	// declaration with one. It is empty where the header writes none.
-	export var names as StringArray
+	// name is the one that this declaration gives the parameter, or empty.
+	export let name as String
 	// typeId is what the function takes, and written what the header writes: another one for an array or a function, which a pointer
 	// stands for.
 	export let typeId as CTypeId
@@ -170,14 +169,8 @@ export type CParameter
 	export let place as Place
 
 	static function make(name String, typeId CTypeId, written CTypeId, consumes writtenCount Option with Count, place Place) returns CParameter
-		let names = StringArray.create(0) if name.isEmpty() else StringArray from [name.clone()]
-		return CParameter{names: names, typeId: typeId, written: written, writtenCount: writtenCount, place: place}
+		return CParameter{name: name.clone(), typeId: typeId, written: written, writtenCount: writtenCount, place: place}
 	end 'make'
-
-	// name is what the header first calls the parameter, or empty.
-	export function name() returns String
-		return (try names.get(0) otherwise return "").clone()
-	end 'name'
 end 'CParameter'
 
 export typealias CParameters = Array with CParameter
@@ -195,9 +188,12 @@ export type CSignature
 	// undecided is why a call through the type is not known, whatever its result and parameters are: a list that is variadic or has
 	// no prototype, another convention, or an attribute that the reader does not know.
 	export var undecided as Option with CUndecidedId
+	// hasUnknown is whether the type has more to it than its result and its parameters, which the reader does not follow: a convention,
+	// or an attribute. It is then one with itself alone.
+	var hasUnknown as bool
 
 	static function make(result CTypeId, consumes parameters CParameters, isVariadic bool, hasPrototype bool) returns CSignature
-		return CSignature{result: result, parameters: parameters, isVariadic: isVariadic, hasPrototype: hasPrototype, convention: "", undecided: Option.none}
+		return CSignature{result: result, parameters: parameters, isVariadic: isVariadic, hasPrototype: hasPrototype, convention: "", undecided: Option.none, hasUnknown: false}
 	end 'make'
 end 'CSignature'
 
@@ -238,6 +234,13 @@ typealias CEnumList = Array with CEnum
 typealias CSignatureList = Array with CSignature
 
 typealias CUndecidedList = Array with CUndecided
+
+// CWideCharacter is a name by which a header says that a number is a character, whose type is one of a number on each target.
+export enum CWideCharacter
+	// wcharT has another sign on some targets than on others of the same width.
+	wcharT = "wchar_t"
+	char32T = "char32_t"
+end 'CWideCharacter'
 
 // CTypes are the types of a unit.
 export type CTypes
@@ -331,18 +334,104 @@ export type CTypes
 		end 'form'
 	end 'isConst'
 
-	// isWideCharacter is whether the header writes the type as `wchar_t` or `char32_t`, itself or through typedefs of its own.
-	export function isWideCharacter(id CTypeId) returns bool
+	// wideCharacterOf is the wide character that the header writes the type as, itself or through typedefs of its own, or none.
+	export function wideCharacterOf(id CTypeId) returns Option with CWideCharacter
 		var next = id
 		while true 'typedefs'
 			let typedef = self.typedefOf(next)
-			if not typedef.isSome() then return false
+			if not typedef.isSome() then return Option.none
 			let held = self.typedefAt(typedef.unwrap())
-			if held.name == "wchar_t" or held.name == "char32_t" then return true
-			next = held.typeId
+			let found = try CWideCharacter.fromRawValue(held.name) otherwise 'other'
+				next = held.typeId
+				continue 'typedefs'
+			end 'other'
+			return Option.some(found)
 		end 'typedefs'
 		panic("cheader: a typedef with no type")
-	end 'isWideCharacter'
+	end 'wideCharacterOf'
+
+	export function isVoid(id CTypeId) returns bool
+		return match self.formOf(id) 'form'
+			void gives true
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			enumeration or
+			typedef or
+			undecided gives false
+		end 'form'
+	end 'isVoid'
+
+	export function isFunction(id CTypeId) returns bool
+		return self.signatureOf(id).isSome()
+	end 'isFunction'
+
+	export function signatureOf(id CTypeId) returns Option with CSignatureId
+		return match self.formOf(id) 'form'
+			function(signature) gives Option.some(signature)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			record or
+			enumeration or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'signatureOf'
+
+	// recordOf is the record that the type is. An array of records is none.
+	export function recordOf(id CTypeId) returns Option with CRecordId
+		return match self.formOf(id) 'form'
+			record(record) gives Option.some(record)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			enumeration or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'recordOf'
+
+	// recordWithin is the record that the type is, or that the elements of an array are.
+	function recordWithin(id CTypeId) returns Option with CRecordId
+		return self.recordOf(self.innermost(id))
+	end 'recordWithin'
+
+	// innermost is what the elements of an array of arrays are, or the type itself where it is none.
+	function innermost(id CTypeId) returns CTypeId
+		var inner = id
+		while self.elementOf(inner).isSome() 'arrays'
+			inner = self.elementOf(inner).unwrap()
+		end 'arrays'
+		return inner
+	end 'innermost'
+
+	function isEnum(id CTypeId) returns bool
+		return match self.formOf(id) 'form'
+			enumeration gives true
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			typedef or
+			undecided gives false
+		end 'form'
+	end 'isEnum'
 
 	// scalarOf is the number, bool or pointer that a value of the type is, or none for any other type and for one that is not
 	// decided. An enum is the type that the target's compiler gives it.

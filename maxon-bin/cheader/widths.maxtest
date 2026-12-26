@@ -1,0 +1,50 @@
+// The widths that the target gives C's types stand in ast, by which a Maxon value crosses, and in the lists and the headers that the
+// reader brings, by which a header is read.
+
+// listedValue is the value of a predefined macro, or none where the target's list has none of the name.
+function listedValue(cTarget CTarget, name String) returns Option with String
+	for line in predefinedMacros(cTarget).split("\n") 'lines'
+		let rest = try line.cutPrefix("#define {name} ") otherwise continue 'lines'
+		return Option.some(rest.clone())
+	end 'lines'
+	return Option.none
+end 'listedValue'
+
+function expectListed(cTarget CTarget, name String, value String)
+	let listed = match listedValue(cTarget, name: name) 'listed'
+		some(held) gives held.clone()
+		none gives "absent"
+	end 'listed'
+	table.assertEqStr(listed, expected: value, label: "{name} of {cTarget.rawValue}")
+end 'expectListed'
+
+test 'the predefined macros have the widths by which a value crosses'
+	for held in ast.foreignTargets() 'targets'
+		let cTarget = cTargetOf(held)
+		if cTarget.system() != held.system then panic("{cTarget.rawValue} is of another system than {held.name()}")
+		let long = 8 as Count if ast.hasWideLong(held.system) else 4
+		let wide = 4 as Count if ast.hasUtf32WideText(held.system) else 2
+		table.assertEqStr("{cTarget.longBits()} {cTarget.wideCharBits()}", expected: "{long * 8} {wide * 8}", label: cTarget.rawValue)
+		// cl predefines no size: its headers have the numbers.
+		let isListed = not cTarget.isCl()
+		expectListed(cTarget, name: "__SIZEOF_LONG__", value: "{long}" if isListed else "absent")
+		expectListed(cTarget, name: "__SIZEOF_WCHAR_T__", value: "{wide}" if isListed else "absent")
+		expectListed(cTarget, name: "__WCHAR_WIDTH__", value: "{wide * 8}" if isListed else "absent")
+		expectListed(cTarget, name: "__LP64__", value: "1" if long == 8 else "absent")
+		if isListed then expectListed(cTarget, name: "__WCHAR_TYPE__", value: "int" if cTarget.wideCharIsSigned() else "unsigned int")
+		if isListed then expectListed(cTarget, name: "__CHAR_UNSIGNED__", value: "absent" if cTarget.charIsSigned() else "1")
+		let fixed = [("__SIZEOF_SHORT__", ast.CType.int16), ("__SIZEOF_INT__", ast.CType.int32), ("__SIZEOF_LONG_LONG__", ast.CType.int64), ("__SIZEOF_POINTER__", ast.CType.pointer), ("__SIZEOF_FLOAT__", ast.CType.float32), ("__SIZEOF_DOUBLE__", ast.CType.float64)]
+		for (name, cType) in fixed 'fixed'
+			expectListed(cTarget, name: name, value: "{cType.size()}" if isListed else "absent")
+		end 'fixed'
+	end 'targets'
+end 'the predefined macros have the widths by which a value crosses'
+
+test 'the headers that the reader brings have the widths by which a value crosses'
+	for held in ast.foreignTargets() 'targets'
+		let long = 8 as Count if ast.hasWideLong(held.system) else 4
+		let wide = 4 as Count if ast.hasUtf32WideText(held.system) else 2
+		let text = "#include <limits.h>\n#include <stddef.h>\nint f(int a[sizeof(long)], int b[LONG_MAX > 0x7fffffff ? 8 : 4], int c[sizeof(wchar_t)], int d[sizeof(L'a')]);"
+		expectToldOn(cTargetOf(held), text: text, got: functionsOf(declaredBy(cTargetOf(held), text: text)), gives: "int f(int [{long}], int [{long}], int [{wide}], int [{wide}])")
+	end 'targets'
+end 'the headers that the reader brings have the widths by which a value crosses'

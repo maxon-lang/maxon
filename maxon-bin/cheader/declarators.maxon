@@ -291,7 +291,7 @@ extension CParser
 			let why = types.undecidedOf(written)
 			if why.isSome() then blame(list.fault, why: types.undecidedAt(why.clone().unwrap()).why.clone(), place: declarator.place)
 		end 'moded'
-		if self.isVoid(written) 'void'
+		if types.isVoid(written) 'void'
 			let isAlone = list.parameters.isEmpty() and self.kind() == CTokenKind.rightParen and not isNamed
 			if not isAlone then throw Stop.at(read.place, why: "a parameter of type void")
 			return
@@ -373,22 +373,6 @@ extension CParser
 		return faultAt("has {types.textOf(id)} by value, whose alignment is {alignment.clone().unwrap()}", place: place)
 	end 'alignmentFault'
 
-	function isVoid(id CTypeId) returns bool
-		return match types.formOf(id) 'form'
-			void gives true
-			integer or
-			float32 or
-			float64 or
-			pointer or
-			array or
-			function or
-			record or
-			enumeration or
-			typedef or
-			undecided gives false
-		end 'form'
-	end 'isVoid'
-
 	// passedAs is the type of a parameter that is written as an array or a function: a pointer to an element, or to the function. A
 	// `const` of the array is one of its elements.
 	function passedAs(mutates self, written CTypeId) returns CTypeId throws Stop
@@ -442,7 +426,7 @@ extension CParser
 	end 'pointerTo'
 
 	function blockOf(mutates self, called CTypeId, place Place) returns CTypeId throws Stop
-		if not self.isFunction(called) then throw Stop.at(place, why: "a block of what is no function")
+		if not types.isFunction(called) then throw Stop.at(place, why: "a block of what is no function")
 		return try self.undecidedType(CUndecidedKind.contents, subject: "a block", why: "is no pointer to a function", place: place)
 	end 'blockOf'
 
@@ -464,7 +448,7 @@ extension CParser
 	end 'depthBehind'
 
 	function arrayOf(mutates self, element CTypeId, consumes length CArrayLength, place Place) returns CTypeId throws Stop
-		if self.isFunction(element) or self.isVoid(element) then throw Stop.at(place, why: "an array of {types.textOf(element)}")
+		if types.isFunction(element) or types.isVoid(element) then throw Stop.at(place, why: "an array of {types.textOf(element)}")
 		let depth = table.successor(self.depthOf(element))
 		let size = types.sizeOf(element)
 		let alignment = types.alignmentOf(element)
@@ -474,34 +458,15 @@ extension CParser
 		return try self.addType(CTypeForm.array(element, length: length), qualifiers: CQualifiers.none(), depth: depth)
 	end 'arrayOf'
 
-	function isFunction(id CTypeId) returns bool
-		return self.signatureOf(id).isSome()
-	end 'isFunction'
-
-	function signatureOf(id CTypeId) returns Option with CSignatureId
-		return match types.formOf(id) 'form'
-			function(signature) gives Option.some(signature)
-			void or
-			integer or
-			float32 or
-			float64 or
-			pointer or
-			array or
-			record or
-			enumeration or
-			typedef or
-			undecided gives Option.none
-		end 'form'
-	end 'signatureOf'
-
 	function functionOf(mutates self, result CTypeId, list CParameterList, effects CAttributes, place Place) returns CTypeId throws Stop
-		if self.isFunction(result) or types.elementOf(result).isSome() then throw Stop.at(place, why: "a function that gives back {types.textOf(result)}")
+		if types.isFunction(result) or types.elementOf(result).isSome() then throw Stop.at(place, why: "a function that gives back {types.textOf(result)}")
 		var depth = self.depthOf(result)
 		for parameter in list.parameters 'parameters'
 			depth = max(depth, self.depthOf(parameter.typeId))
 		end 'parameters'
 		var signature = CSignature.make(result, parameters: list.parameters.clone(), isVariadic: list.isVariadic, hasPrototype: list.hasPrototype)
 		signature.convention = effects.convention.clone()
+		signature.hasUnknown = effects.otherCall.isSome() or list.fault.isSome()
 		types.signatures.push(signature)
 		let id = try table.predecessor(types.signatures.count()) as CSignatureId otherwise panic("cheader: more functions than tokens")
 		let typeId = try self.addType(CTypeForm.function(id), qualifiers: CQualifiers.none(), depth: table.successor(depth))

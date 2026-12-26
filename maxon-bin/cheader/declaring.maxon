@@ -70,7 +70,7 @@ extension CParser
 			try self.declareTypedef(at, read: read, declarator: declarator, typeId: typeId, effects: effects)
 			return false
 		end 'typedef'
-		let signature = self.signatureOf(typeId)
+		let signature = types.signatureOf(typeId)
 		if not signature.isSome() 'object'
 			try self.declareObject(at)
 			if self.takes(CTokenKind.equal) then try self.skipInitializer()
@@ -179,8 +179,10 @@ extension CParser
 		let made = CTypedef.make(name.clone(), typeId: whole, place: declarator.place, alignment: self.typedefAlignment(whole, asked: effects.alignment))
 		if known.isSome() 'again'
 			let first = types.typedefAt(known.clone().unwrap()).clone()
-			if types.isSameType(first.typeId, b: whole) and types.isConst(first.typeId) == types.isConst(whole) and sameCount(first.alignment, b: made.alignment) then return
-			let unsure = try self.undecidedType(CUndecidedKind.contents, subject: name, why: "is another type at {self.positionText(first.place)}", place: declarator.place)
+			let answer = self.typedefSameness(first, again: made)
+			if answer == CSameness.same then return
+			let what = "is another type at" if answer == CSameness.different else "may be another type at"
+			let unsure = try self.undecidedType(CUndecidedKind.contents, subject: name, why: "{what} {self.positionText(first.place)}", place: declarator.place)
 			table.setItemAt(types.typedefs, at: known.clone().unwrap() as Count, value: CTypedef.make(name, typeId: unsure, place: first.place, alignment: Option.none))
 			return
 		end 'again'
@@ -189,6 +191,16 @@ extension CParser
 		self.declare(self.spellingAt(at), meaning: CMeaning.typedefName(id))
 		typedefIds.insert(name, value: id as Count)
 	end 'declareTypedef'
+
+	// typedefSameness is whether a second typedef of a name is the type of the first. One that is the same as C declares functions, and
+	// says more, is another: the first then has not all that the header says.
+	function typedefSameness(mutates self, first CTypedef, again CTypedef) returns CSameness
+		if types.isConst(first.typeId) != types.isConst(again.typeId) or not sameCount(first.alignment, b: again.alignment) then return CSameness.different
+		let answer = types.sameness(first.typeId, b: again.typeId, by: CSameRule.compatible)
+		if answer != CSameness.same then return answer
+		var joining = CJoining.start()
+		return CSameness.same if self.compositeOf(first.typeId, b: again.typeId, joining: joining) == first.typeId else CSameness.different
+	end 'typedefSameness'
 
 	function typedefIn(meaning CMeaning) returns Option with CTypedefId
 		return match meaning 'meaning'
@@ -271,11 +283,11 @@ extension CParser
 		let symbol = self.symbolFrom(label, name: name)
 		var fault = self.functionFault(effects, declarator: declarator, isInline: isInline, typeId: typeId)
 		if label.isSome() and not symbol.isSome() then fault = eitherOf(faultAt("has the symbol '{label.clone().unwrap()}', which has no leading '_' and which no lookup by name finds", place: declarator.place), other: fault)
-		let signature = self.signatureOf(typeId).unwrap()
+		let signature = types.signatureOf(typeId).unwrap()
 		var reason = types.signatureAt(signature).undecided.clone()
 		if fault.isSome() then reason = Option.some(self.note(CUndecidedKind.declaration, subject: name, why: fault.clone().unwrap().why, place: fault.clone().unwrap().place))
 		let written = symbol.clone().unwrap() if symbol.isSome() else label.clone().unwrap() if label.isSome() else name.clone()
-		var made = CFunction.make(name.clone(), symbol: written, typeId: typeId, signature: signature, place: declarator.place, isInline: isInline, undecided: reason)
+		var made = CFunction.make(name.clone(), symbol: written, typeId: typeId, signature: signature, names: givenNames.start(types.signatureAt(signature).parameters), place: declarator.place, isInline: isInline, undecided: reason)
 		made.isFound = symbol.isSome()
 		if known.isSome() 'again'
 			self.declareAgain(known.clone().unwrap(), made: made, hasLabel: label.isSome())
@@ -306,15 +318,20 @@ extension CParser
 	end 'symbolFrom'
 
 	// declareAgain joins a second declaration of a function with the first: what either says counts, and where they do not say the
-	// same the function is not decided. One that says what the parameters are stands for one that does not.
+	// same, or may not, the function is not decided. One that says what the parameters are stands for one that does not.
 	function declareAgain(mutates self, id CFunctionId, made CFunction, hasLabel bool)
 		let first = table.itemAt(functions, at: id as Count).clone()
-		let isSame = types.isSameType(first.typeId, b: made.typeId)
+		let answer = types.sameness(first.typeId, b: made.typeId, by: CSameRule.compatible)
+		let isSame = answer == CSameness.same
 		let isFirstLabelled = first.symbol != first.name or not first.isFound
 		let isOneSymbol = not hasLabel or not isFirstLabelled or first.symbol == made.symbol
 		let isLater = not types.signatureAt(first.signature).hasPrototype and types.signatureAt(made.signature).hasPrototype
 		var whole = self.composedOf(first, other: made) if isSame else made.clone() if isLater else first.clone()
-		if not isSame or not isOneSymbol 'other'
+		if answer == CSameness.notKnown and not whole.undecided.isSome() 'unknown'
+			let why = "is declared at {self.positionText(first.place)} too, as '{types.declaredText(first.typeId, inner: first.name)}', which may not be the same"
+			whole.undecided = Option.some(self.note(CUndecidedKind.declaration, subject: first.name, why: why, place: made.place))
+		end 'unknown'
+		if answer == CSameness.different or not isOneSymbol 'other'
 			let what = types.declaredText(first.typeId, inner: first.name) if not isSame else "the symbol '{first.symbol}'"
 			whole.undecided = Option.some(self.note(CUndecidedKind.declaration, subject: first.name, why: "is declared another way at {self.positionText(first.place)}: '{what}'", place: made.place))
 		end 'other'
