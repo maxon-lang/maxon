@@ -1,0 +1,75 @@
+// A thread of macOS blocks every signal while its open of a FIFO waits, and another thread takes what is sent to the process.
+// So a signal that asks a program to end, with no handler, ends one whose main thread waits for a writer that never comes.
+// The program under test is this one. It runs a service, so that it has a scheduler, on one processor, so that the thread in
+// the open has no thread beside it but the monitor's.
+// with: looks
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: foreignProgram
+//> a terminate ends it: ended by signal 15 (SIGTERM)
+//> an interrupt ends it: ended by signal 2 (SIGINT)
+
+let opensPart = "opens"
+
+let ready = "opening"
+
+let restWithinMs = 10000 as DurationMs
+
+let childBoundMs = 10000 as WaitDeadlineMs
+
+service Bystander has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function stands() returns bool
+		return true
+	end 'stands'
+end 'Bystander'
+
+function opens(fifo FilePath) returns ExitCode
+	let bystander = spawn Bystander.create()
+	if not (await (try bystander.stands() otherwise panic("the service stopped"))) then panic("the service does not stand")
+	print("{ready}\n")
+	var reader = try File.openRead(fifo) otherwise panic("the FIFO was not opened")
+	try reader.source.close() otherwise panic("the FIFO was not closed")
+	bystander.stop()
+	return 0
+end 'opens'
+
+// endedBy is how the program under test ends when it is sent a signal as it waits in its open.
+function endedBy(signal Signal, own FilePath, fifo FilePath) returns String
+	var child = try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: [opensPart.clone(), fifo.path.clone()]) otherwise panic("the program did not start")
+	var output = try child.takeStdout() otherwise panic("the program has no output")
+	let said = match try output.readLine() otherwise panic("the program said nothing") 'line'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'line'
+	if said != ready then panic("the program did not come to its open: `{said}`")
+	let pid = try child.processId() otherwise panic("the program has no id")
+	if not lookUntil(UnsignalledState.threadsAtRest(pid), withinMs: restWithinMs) then panic("the program's threads did not come to rest")
+	try child.signal(signal) otherwise panic("the signal was not sent")
+	// A wait whose deadline passes ends the program itself.
+	let status = try child.wait(WaitDeadline.within(childBoundMs)) otherwise (e) 'thrown'
+		return e.name.clone()
+	end 'thrown'
+	child.release()
+	return status.description()
+end 'endedBy'
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 2 'part'
+		return opens(try FilePath.from(arguments.get(2)) otherwise panic("no path of a FIFO"))
+	end 'part'
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let directory = try Directory.createTemporary("held-open-*") otherwise panic("no temporary directory")
+	let fifo = directory.join("fifo")
+	let maker = try FilePath.from("/usr/bin/mkfifo") otherwise panic("mkfifo has no path")
+	let made = try MxSubprocess.run(Executable.path(maker), arguments: [fifo.path.clone()], deadline: childBoundMs) otherwise panic("mkfifo did not run")
+	if not made.succeeded() then panic("the FIFO was not made: {made.stderr}")
+	try Process.setEnvironmentVariable("MAXON_MAX_PROCS", value: "1") otherwise panic("the number of processors was not set")
+	print("a terminate ends it: {endedBy(Signal.terminate, own: own, fifo: fifo)}\n")
+	print("an interrupt ends it: {endedBy(Signal.interrupt, own: own, fifo: fifo)}\n")
+	_ = Directory.removeTree(directory)
+	return 0
+end 'main'

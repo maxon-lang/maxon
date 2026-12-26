@@ -9792,6 +9792,11 @@ so the code at `run` must have released and freed what the behaviour holds by th
   `drainScheduler`), so `ExitProcess` never meets a suspended thread (Go's
   suspendLock). The dump of the runtime's state ends the process without it: its writer is the monitor, and a stuck thread may hold
   the claim for good.
+- **An open on macOS blocks every signal on its thread** (`openHeld`), where the program has a scheduler. XNU's `fifo_open`
+  keeps nothing of an other end that comes as a signal breaks the open off, so the open made again, as Go's `os.OpenFile`
+  makes it on darwin, can wait for good for an end that has come and gone. Linux's gives success once the other end has
+  come, so nothing is blocked there. A signal sent to the process is taken by another thread, the monitor's at the least;
+  one sent to the thread, the preemption signal among them, is delivered as the open ends.
 - **Timers and the event queue.** A sleeping green thread (`greenSleep`) is on the heap of the processor it slept on, under that heap's lock; the thread
   that waits in the event queue waits until the earliest timer, ended at that timer's time and not at a whole millisecond or a
   tick of the system's timer (Windows' high-resolution waitable timer, Linux's timerfd, macOS's critical kqueue timer: `runtime/README.md`),

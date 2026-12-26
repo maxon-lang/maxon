@@ -341,6 +341,14 @@
 		if not changeSignalMask(macosSigSetMask, set: everySignal) then panic("cannot block the signals of a thread that ends")
 	end 'blockEverySignal'
 
+	// everySignalBlocked blocks every signal on the running thread, and gives the set that it blocked before.
+	function everySignalBlocked() returns Count
+		var signals = everySignal
+		var before = 0 as Count
+		if intResult(__Raw.callImport3("pthread_sigmask", arg1: macosSigBlock, arg2: __Raw.addressOf(signals), arg3: __Raw.addressOf(before))) != 0 then panic("cannot block the signals of a thread")
+		return before
+	end 'everySignalBlocked'
+
 	// signalsBlocked is the set of the signals that the running thread blocks.
 	function signalsBlocked() returns Count
 		var signals = 0 as Count
@@ -376,19 +384,33 @@
 		return checkedInt(__Raw.callImport3("__sigaction", arg1: signal, arg2: noNewAction, arg3: found))
 	end 'signalActionReadResult'
 
-	// openPathBytes is the fd of the file that the bytes of a path name, opened with flags, or -errno; open is variadic, so the
-	// mode is passed on the stack. A call that may block reads errno before exitBlocking, which may move the green thread to
-	// another thread, whose errno is its own.
-	// An open that a signal broke off is made again, as Go's os.OpenFile does on darwin (golang.org/issue/11180): SA_RESTART,
-	// which the preemption signal's action has, does not make macOS restart every open, and an open that waits, a FIFO's for
-	// a reader or a writer above all, may fail with EINTR when the signal comes while it waits.
+	// openHeld is the fd of the file at a C path, or -errno, for an open that may wait for the other end of a FIFO. XNU's
+	// fifo_open counts an end that comes and never looks again, so an open that a signal breaks off (EINTR, SA_RESTART or not)
+	// may have lost an end that came as the signal did, and the open made again waits for one that never comes. So the thread
+	// blocks every signal meanwhile, where the program has a scheduler: the monitor takes those sent to the process, and those
+	// sent to the thread wait for the open's end. Without a scheduler no handler of the runtime's returns. A stop, the
+	// terminal's or a debugger's, still breaks the open off, so it is made again. Linux's fifo_open gives success once the other
+	// end has come, so nothing is blocked there. open is variadic, so the mode is passed on the stack.
+	function openHeld(path Count, flags Count, mode Count) returns Count
+		let held = schedulerOfThread() != noScheduler
+		var kept = 0 as Count
+		if held then kept = everySignalBlocked()
+		var fd = checkedInt(__Raw.callImport3("open", arg1: path, arg2: flags, arg3: mode))
+		while interrupted(fd) 'again'
+			fd = checkedInt(__Raw.callImport3("open", arg1: path, arg2: flags, arg3: mode))
+		end 'again'
+		if held 'givenBack'
+			if not changeSignalMask(signalMaskBecomes, set: kept) then panic("cannot give a thread its signals back after an open")
+		end 'givenBack'
+		return fd
+	end 'openHeld'
+
+	// openPathBytes is openHeld of the file that the bytes of a path name. errno is read before exitBlocking, which may move the
+	// green thread to another thread, whose errno is its own.
 	function openPathBytes(path Count, length Count, flags Count, mode Count) returns Count
 		let cPath = cPathOfBytes(path, length: length)
 		enterBlocking()
-		var fd = checkedInt(__Raw.callImport3("open", arg1: cPath, arg2: flags, arg3: mode))
-		while interrupted(fd) 'again'
-			fd = checkedInt(__Raw.callImport3("open", arg1: cPath, arg2: flags, arg3: mode))
-		end 'again'
+		let fd = openHeld(cPath, flags: flags, mode: mode)
 		exitBlocking()
 		freeUncounted(cPath)
 		return fd
