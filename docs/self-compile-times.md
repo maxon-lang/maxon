@@ -1773,6 +1773,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 11:07:44 | ac623d7c | The runtime makes Linux's timers of a thread's processor time, and the machine model answers them | 483883 | 8924 | 8066 | 8176 | 23880420 | 1788.0 | 1877.2 | eric-pc x64-windows | Lint +67.2% since 2ae42ed1 | 4883 | 111227 | 3.6 | 2.5 | 0.2 | 34663 | — | 235625640730 (index 98.120585, d613c051) |
 | 2026-12-26 11:13:31 | 3e590bb4 | The compiler does its own work for growing stacks in fewer walks, and a branch that reads an address is a use of it | 484125 | 9083 | 8336 | 8216 | 23892516 | 1811.2 | 1901.9 | eric-pc x64-windows | Lint +68.9% since 2ae42ed1 | 4861 | 111227 | 2.9 | 2.2 | 0.2 | 35030 | — | 234595586156 (index 97.384982, ac623d7c) |
 | 2026-12-26 11:15:27 | b4f56ce2 | safeffi --header: what a C library's own headers define is asked of a table made from them | 484714 | 8984 | 8064 | 8386 | 23919268 | 1814.7 | 1904.5 | eric-pc x64-windows | Lint +67.1% since 2ae42ed1 | 4890 | 111227 | 5.3 | 2.7 | 0.5 | 34690 | — | 234586644013 (index 97.266032, 3e590bb4) |
+| 2026-12-26 11:25:03 | 49dcedd0 | File.delete removes a link of any kind, and Directory.delete refuses one | 484732 | 8934 | 8245 | 7983 | 23925604 | 1819.0 | 1905.5 | eric-pc x64-windows | Lint +68.6% since 2ae42ed1 | 4840 | 111397 | 4.9 | 3.3 | 0.3 | 35009 | — | 234874961549 (index 97.386230, b4f56ce2) |
 
 ## Accepted rises
 
@@ -2705,6 +2706,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 11:07:44 | ac623d7c | eric-pc x64-windows | 6 | 50349319 | 10978.7 | 14828 | 1139.8 | 1.998 | 1.96 | 1.78 | — | 33027655 | 2.000 |
 | 2026-12-26 11:13:31 | 3e590bb4 | eric-pc x64-windows | 6 | 50276885 | 10911.2 | 15015 | 1133.4 | 1.998 | 2.19 | 1.84 | — | 33027655 | 2.000 |
 | 2026-12-26 11:15:27 | b4f56ce2 | eric-pc x64-windows | 6 | 50276885 | 10911.2 | 14875 | 1133.0 | 1.998 | 2.22 | 1.84 | — | 33027655 | 2.000 |
+| 2026-12-26 11:25:03 | 49dcedd0 | eric-pc x64-windows | 6 | 50294500 | 10912.8 | 14640 | 1133.3 | 1.998 | 2.28 | 1.86 | — | 33027655 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
