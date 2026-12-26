@@ -625,6 +625,9 @@ end 'main'
 ```
 ````
 
+**What is left out.** A `leaveOut` line names a [`SpecSet`](STDLIB_REFERENCE.md#specset). `SpecSet.argument` reaches a value
+nested in an argument by a dotted path, such as `config.groups`, and takes a vector whose list there holds the value.
+
 **The text.** The runner reads the saved file from the project of the spec file: the first directory from the spec file's own
 upward that holds `.canra/specs` or a `.maxproj`, and the spec file's directory where none does. The bytes of
 `<name>.spec.md` must have the SHA-256 that `metadata.json` states. No metadata, a file that is missing or changed, a link,
@@ -680,7 +683,7 @@ a replayed pass prints them too.
 | `ecdh` | `stdlib/crypto/curves/NistCurves.maxon` | `specs/canra-ecdh.md`, `specs/ecdh.md` |
 | `ecdsa` | `stdlib/crypto/curves/NistCurves.maxon` | `specs/canra-ecdsa.md`, `specs/ecdsa.md` |
 | `rsa` | `stdlib/crypto/rsa/Rsa.maxon` | `specs/canra-rsa.md` |
-| `x509` | `stdlib/crypto/x509/X509.maxon` | `specs/x509.md` |
+| `x509` | `stdlib/crypto/x509/X509.maxon` | `specs/canra-x509.md`, `specs/x509.md` |
 | `tls` | `stdlib/net/tls/Tls13KeySchedule.maxon`, `stdlib/net/tls/Tls12Prf.maxon`, `stdlib/net/tls/TlsRecordProtection.maxon`, `stdlib/net/tls/TlsHandshakeMessage.maxon`, `stdlib/net/tls/TlsClientHandshake.maxon`, `stdlib/net/tls/TlsServerHandshake.maxon`, `stdlib/net/tls/Tls12ClientFlow.maxon`, `stdlib/net/tls/Tls12ServerFlow.maxon` | `specs/tls13-key-schedule.md`, `specs/tls12-prf.md`, `specs/tls-record.md`, `specs/tls-handshake-codec.md`, `specs/tls-handshake.md`, `specs/tls-handshake-negotiation.md`, `specs/tls-handshake-server.md`, `specs/tls12-handshake.md`, `specs/tls12-handshake-server.md` |
 | `tar` | `stdlib/archive/tarformat/`, `stdlib/archive/archiveentry/ArchivePath.maxon`, `stdlib/archive/extraction/` | `stdlib/archive/tarformat/CanraTar.maxtest`, `stdlib/archive/extraction/CanraTarNames.maxtest` |
 | `zip` | `stdlib/archive/zipformat/`, `stdlib/archive/zip/`, `stdlib/archive/archiveentry/ArchivePath.maxon`, `stdlib/archive/extraction/` | `stdlib/archive/zipformat/CanraZip.maxtest`, `stdlib/archive/zip/CanraZipReader.maxtest`, `stdlib/archive/extraction/CanraZipNames.maxtest` |

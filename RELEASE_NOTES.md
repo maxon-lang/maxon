@@ -780,6 +780,10 @@ release's version as its heading when the release is cut.
 - `URL.parse` and `URL.resolve` throw `URLError.invalidEncoding` for a control byte, below 0x20 or 0x7F, in the text left
   once the whitespace at its ends is trimmed, where a user name, a fragment, a path or a query could hold a line break.
   Fix: percent-encode the byte, as `%0A` for a line feed.
+- `X509.parse` throws `X509Error.invalidEncoding` for a certificate whose subjectAltName or nameConstraints holds a
+  directoryName that is not a valid Name, where 0.7.0 read the certificate. `X509.verify` refuses such a leaf as
+  `invalidCertificate` and leaves such a root or intermediate out.
+  Fix: reissue the certificate with a well-formed directoryName.
 
 #### JSON
 

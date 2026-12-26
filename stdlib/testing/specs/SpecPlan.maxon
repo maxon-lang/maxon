@@ -40,6 +40,9 @@ typealias DataCounts = map.Map with (String, Count)
 
 let nothingFits = "nothing fits it"
 
+// What parts the field names of a path in the name that a set by argument states.
+let pathSeparator = "."
+
 type SpecPlan
 	var calls = SpecCalls.create(0)
 	var dataIds = DataFunctions.create()
@@ -209,14 +212,59 @@ function argumentsOf(vector SpecVector) returns SpecFields
 	end 'given'
 end 'argumentsOf'
 
-function givesArgument(vector SpecVector, name String, value String) returns bool
-	for field in argumentsOf(vector) 'each'
-		if isArgument(field.name, name: name) and isWrittenAs(field.value, text: value) then return true
+function isPath(name String) returns bool
+	return name.contains(pathSeparator)
+end 'isPath'
+
+// The values that the name of a set by argument leads to in the arguments of a vector: a field for each part of the name,
+// through records.
+function argumentsAt(vector SpecVector, name String) returns SpecValues
+	var reached = SpecValues.create(0)
+	reached.push(vector.given.clone())
+	for part in name.split(pathSeparator) 'parts'
+		var found = SpecValues.create(0)
+		addFieldsOfEach(reached, name: part, found: found)
+		reached = found
+	end 'parts'
+	return reached
+end 'argumentsAt'
+
+// Adds the fields of the name that each of the values has. A list stands for each of its items.
+function addFieldsOfEach(values SpecValues, name String, mutates found SpecValues)
+	for value in values 'each'
+		match value 'kind'
+			record(fields) then addFieldsNamed(fields, name: name, found: found)
+			list(items) then addFieldsOfEach(items, name: name, found: found)
+			absent or
+			flag or
+			number or
+			text or
+			bytes then continue 'each'
+		end 'kind'
 	end 'each'
-	return false
+end 'addFieldsOfEach'
+
+function addFieldsNamed(fields SpecFields, name String, mutates found SpecValues)
+	for field in fields 'each'
+		if isArgument(field.name, name: name) then found.push(field.value.clone())
+	end 'each'
+end 'addFieldsNamed'
+
+function givesArgument(vector SpecVector, name String, value String) returns bool
+	return argumentsAt(vector, name: name).containsWhere(function(found SpecValue) gives isWrittenAs(found, text: value))
 end 'givesArgument'
 
+// A list is written as each of its items is.
 function isWrittenAs(value SpecValue, text String) returns bool
+	match value 'kind'
+		list(items) then return items.containsWhere(function(item SpecValue) gives isWrittenAs(item, text: text))
+		absent or
+		flag or
+		number or
+		text or
+		bytes or
+		record then break
+	end 'kind'
 	return match consumes argumentText(value) 'written'
 		some(written) gives written == text
 		none gives false
@@ -295,14 +343,14 @@ function whyNothingIsTaken(plan SpecPlan, set SpecSet, fits Count) returns Strin
 end 'whyNothingIsTaken'
 
 function whyNoArgumentIsTaken(plan SpecPlan, name String) returns String
-	return nothingFits if anyCallGives(plan, name: name) else "no vector gives an argument {name:q}"
+	if anyCallGives(plan, name: name) then return nothingFits
+	let rule = " (a dot parts a path, and is no part of a field's name)" if isPath(name) else ""
+	return "no vector gives an argument {name:q}{rule}"
 end 'whyNoArgumentIsTaken'
 
 function anyCallGives(plan SpecPlan, name String) returns bool
 	for call in plan.calls 'calls'
-		for field in argumentsOf(call.vector) 'each'
-			if isArgument(field.name, name: name) then return true
-		end 'each'
+		if not argumentsAt(call.vector, name: name).isEmpty() then return true
 	end 'calls'
 	return false
 end 'anyCallGives'

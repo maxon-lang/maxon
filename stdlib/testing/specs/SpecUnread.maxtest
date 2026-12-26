@@ -4,6 +4,13 @@ function unreadText(operation String, argument String) returns String
 	return "no answer of {operation} reads the argument \"{argument}\": read it in the answer and check it there, or leave the vectors that give it out with a reason"
 end 'unreadText'
 
+// The outcome of a check of echo vectors of which one line leaves those of the set out.
+function echoedLeaving(lines String, consumes set SpecSet) returns String throws testing.TestFailure
+	var spec = try specOf(lines)
+	spec.leaveOut(set, reason: "r")
+	return echoed(spec)
+end 'echoedLeaving'
+
 function extraLine(id String, extra String) returns String
 	return callLine(id, operation: "echo", args: "\{\"text\": \"{id}\", \"extra\": \"{extra}\"\}", expected: "\{\"result\": \"{id}\"\}")
 end 'extraLine'
@@ -37,6 +44,12 @@ test 'an argument that a line leaves vectors out by is not asked about'
 	try testing.Expect.equal(echoed(hexed), expected: "holds")
 end 'an argument that a line leaves vectors out by is not asked about'
 
+test 'a line by a path tells of no argument, not even of one whose own name is the path'
+	let taken = callLine("a", operation: "echo", args: "\{\"text\": \"t\", \"a\": \{\"b\": \"1\"\}\}", expected: "\{\"result\": \"t\"\}")
+	let asked = callLine("b", operation: "echo", args: "\{\"text\": \"u\", \"a\": \{\"b\": \"2\"\}, \"a.b\": \"3\"\}", expected: "\{\"result\": \"u\"\}")
+	try testing.Expect.equal(try echoedLeaving("{taken}\n{asked}", set: SpecSet.argument("a.b", value: "1")), expected: "own/s: problems of the connecting file: 2\n    {unreadText("echo", argument: "a")}\n    {unreadText("echo", argument: "a.b")}")
+end 'a line by a path tells of no argument, not even of one whose own name is the path'
+
 test 'vectors that get no answer tell nothing of their arguments'
 	let spec = try specOf(callLine("a", operation: "other", args: "\{\"text\": \"t\"\}", expected: "\{\"result\": \"\"\}"))
 	try testing.Expect.equal(echoed(spec), expected: "own/s: vectors that fail: 1 of 1 asked\n    a: no answer for 'other': answer it, or leave its vectors out with a reason")
@@ -67,7 +80,5 @@ end 'the parts of a spec share the arguments out, each asked about by one part'
 test 'a line by argument tells of the argument only in the functions of which it took a vector'
 	let padded = "{callLine("a", operation: "echo", args: "\{\"text\": \"t\", \"pad\": false\}", expected: "\{\"result\": \"t\"\}")}\n{callLine("b", operation: "echo", args: "\{\"text\": \"u\", \"pad\": true\}", expected: "\{\"result\": \"u\"\}")}"
 	let trimmed = callLine("c", operation: "join", args: "\{\"a\": \"a\", \"b\": \"b\", \"pad\": true\}", expected: "\{\"result\": \"ab\"\}")
-	var spec = try specOf("{padded}\n{trimmed}")
-	spec.leaveOut(SpecSet.argument("pad", value: "false"), reason: "r")
-	try testing.Expect.equal(echoed(spec), expected: "own/s: problems of the connecting file: 1\n    {unreadText("join", argument: "pad")}")
+	try testing.Expect.equal(try echoedLeaving("{padded}\n{trimmed}", set: SpecSet.argument("pad", value: "false")), expected: "own/s: problems of the connecting file: 1\n    {unreadText("join", argument: "pad")}")
 end 'a line by argument tells of the argument only in the functions of which it took a vector'

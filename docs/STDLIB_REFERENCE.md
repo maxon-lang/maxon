@@ -9675,7 +9675,7 @@ A `Certificate` answers each field. `raw`, `version`, `serialNumber`, `signature
 | `basicConstraints()` | `X509BasicConstraints` | `X509FieldError` | The basicConstraints extension. |
 | `keyUsage()` | `X509KeyUsages` | `X509FieldError` | The `X509KeyUsage` bits that are set, in bit order. |
 | `extendedKeyUsage()` | `StringArray` | `X509FieldError` | The purposes, dotted decimal, in encoded order. |
-| `subjectAltName()` | `X509SubjectAltName` | `X509FieldError` | The subjectAltName extension. Other name forms than a dNSName and an iPAddress are skipped. |
+| `subjectAltName()` | `X509SubjectAltName` | `X509FieldError` | The subjectAltName extension. Other name forms than a dNSName and an iPAddress are skipped. `parse` checks a skipped name by its form: a directoryName must be a valid Name. |
 | `authorityKeyId()` | `ByteArray` | `X509FieldError` | The keyIdentifier of the authorityKeyIdentifier extension. |
 | `subjectKeyId()` | `ByteArray` | `X509FieldError` | The subjectKeyIdentifier extension. |
 | `nameConstraints()` | `X509NameConstraints` | `X509FieldError` | The nameConstraints extension. |
@@ -11287,7 +11287,8 @@ no answer of join reads the argument "pad": read it in the answer and check it t
 
 `answer` is therefore asked arguments of the wrong kind: it reads them with the accessors, which throw, and does not
 assume a kind. The check does not run under `--vector`. A `SpecSet.argument` line that takes a vector of a function tells
-what the program does with its argument there, so the check asks nothing about that argument of that function.
+what the program does with its argument there, so the check asks nothing about that argument of that function. A line by
+a path, such as `config.groups`, tells of no argument: the argument that the path goes into is still asked about.
 
 It sees only the answers, so it has limits:
 
@@ -11424,7 +11425,7 @@ The vectors that `leaveOut` takes. A set reads a vector as the spec writes it, b
 | `SpecSet` case | Takes the vectors |
 |----------------|-------------------|
 | `operation(name)` | of the function |
-| `argument(name, value)` | that give the argument `name`, or `name_hex`, the value, written as text: a text as it is, a number as written, `true`, `false` or `null`. No value names a list or a record. |
+| `argument(name, value)` | that give the argument `name`, or `name_hex`, the value, written as text: a text as it is, a number as written, `true`, `false` or `null`. A `name` with dots, such as `config.groups`, is a path to a field inside records, each of whose names finds its `_hex` spelling too. A list, on the path or at its end, stands for each of its items, so one item with the value is enough. No value names a record. A dot always parts a path, so no `name` reaches a field with a dot in its own name. |
 | `error(name)` | that expect the error, with the first letter in either case |
 | `tag(name)` | that carry the tag |
 | `vectors(ids)` | of the ids |

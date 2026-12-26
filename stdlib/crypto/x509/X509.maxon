@@ -1514,7 +1514,16 @@ function x509ExtendedKeyUsage(value ByteArray) returns ByteArrays throws X509Err
 	return purposes
 end 'x509ExtendedKeyUsage'
 
-function x509GeneralName(element ByteArray) returns der.DerTagNumber throws X509Error
+union X509GeneralName
+	dnsName(name String)
+	ipAddress(address ByteArray)
+	directoryName(name X509Name)
+	skipped
+end 'X509GeneralName'
+
+// x509GeneralName checks all that a GeneralName's form requires wherever it stands, in a form that no caller keeps too: a
+// caller adds only its extension's own rules.
+function x509GeneralName(element ByteArray) returns X509GeneralName throws X509Error
 	let tag = x509Tag(element)
 	let number = tag and x509TagNumberMask
 	let isConstructed = (tag and x509ConstructedBit) != 0
@@ -1522,12 +1531,13 @@ function x509GeneralName(element ByteArray) returns der.DerTagNumber throws X509
 		throw X509Error.invalidEncoding
 	end 'tag'
 	var x509Reader = X509Reader.over(element)
-	if number == x509DirectoryNameTag then _ = try x509Reader.explicitElement(number as der.DerTagNumber)
-	if isConstructed 'constructed'
-		var x509Reader2 = X509Reader.over(element)
-		_ = try x509Reader2.explicitElements(number as der.DerTagNumber)
-	end 'constructed'
-	return number
+	if number == x509DnsNameTag then return X509GeneralName.dnsName(try x509Ascii(try x509Reader.readImplicit(x509DnsNameTag)))
+	if number == x509IpAddressTag then return X509GeneralName.ipAddress(try x509Reader.readImplicit(x509IpAddressTag))
+	if number == x509DirectoryNameTag 'directoryName'
+		return X509GeneralName.directoryName(try x509Name(try x509Reader.explicitElement(x509DirectoryNameTag)))
+	end 'directoryName'
+	if isConstructed then _ = try x509Reader.explicitElements(number as der.DerTagNumber)
+	return X509GeneralName.skipped
 end 'x509GeneralName'
 
 function x509Ascii(content ByteArray) returns String throws X509Error
@@ -1549,19 +1559,18 @@ function x509SubjectAltName(value ByteArray) returns X509SubjectAltName throws X
 end 'x509SubjectAltName'
 
 function x509AppendAltName(item ByteArray, mutates names X509SubjectAltName) throws X509Error
-	let number = try x509GeneralName(item)
-	if number == x509DnsNameTag 'dnsName'
-		var x509Reader = X509Reader.over(item)
-		names.addDnsName(try x509Ascii(try x509Reader.readImplicit(number)))
-	end 'dnsName' else if number == x509IpAddressTag 'ipAddress'
-		var x509Reader2 = X509Reader.over(item)
-		let address = try x509Reader2.readImplicit(number)
-		if address.count() != x509Ipv4AddressBytes and address.count() != x509Ipv6AddressBytes 'length'
-			throw X509Error.invalidEncoding
-		end 'length'
-		names.addIpAddress(address)
-	end 'ipAddress'
+	match try x509GeneralName(item) 'form'
+		dnsName(name) then names.addDnsName(name)
+		ipAddress(address) then try x509AppendAltAddress(address, names: names)
+		directoryName or
+		skipped then return
+	end 'form'
 end 'x509AppendAltName'
+
+function x509AppendAltAddress(address ByteArray, mutates names X509SubjectAltName) throws X509Error
+	if address.count() != x509Ipv4AddressBytes and address.count() != x509Ipv6AddressBytes then throw X509Error.invalidEncoding
+	names.addIpAddress(address)
+end 'x509AppendAltAddress'
 
 function x509AuthorityField(field ByteArray) returns Count throws X509Error
 	let tag = x509Tag(field)
@@ -1619,25 +1628,26 @@ function x509AppendSubtree(subtree ByteArray, mutates constraints X509NameConstr
 	let parts = try x509Reader.sequenceElements()
 	let base = try parts.get(0) otherwise throw X509Error.invalidEncoding
 	if parts.count() != 1 then throw X509Error.invalidEncoding
-	let number = try x509GeneralName(base)
-	if number == x509DnsNameTag 'dnsName'
-		var x509Reader2 = X509Reader.over(base)
-		let name = try x509Ascii(try x509Reader2.readImplicit(number))
-		if not x509IsSubtreeName(name) then throw X509Error.invalidEncoding
-		constraints.addDnsName(name, isPermitted: isPermitted)
-		return true
-	end 'dnsName'
-	if number == x509IpAddressTag 'ipAddress'
-		var x509Reader3 = X509Reader.over(base)
-		let range = try x509Reader3.readImplicit(number)
-		if (range.count() != x509Ipv4RangeBytes and range.count() != x509Ipv6RangeBytes) or not x509IsMask(range) 'range'
-			throw X509Error.invalidEncoding
-		end 'range'
-		constraints.addIpRange(range, isPermitted: isPermitted)
-		return true
-	end 'ipAddress'
-	return false
+	match try x509GeneralName(base) 'form'
+		dnsName(name) then try x509AppendDnsSubtree(name, constraints: constraints, isPermitted: isPermitted)
+		ipAddress(range) then try x509AppendIpSubtree(range, constraints: constraints, isPermitted: isPermitted)
+		directoryName or
+		skipped then return false
+	end 'form'
+	return true
 end 'x509AppendSubtree'
+
+function x509AppendDnsSubtree(name String, mutates constraints X509NameConstraints, isPermitted bool) throws X509Error
+	if not x509IsSubtreeName(name) then throw X509Error.invalidEncoding
+	constraints.addDnsName(name, isPermitted: isPermitted)
+end 'x509AppendDnsSubtree'
+
+function x509AppendIpSubtree(range ByteArray, mutates constraints X509NameConstraints, isPermitted bool) throws X509Error
+	if (range.count() != x509Ipv4RangeBytes and range.count() != x509Ipv6RangeBytes) or not x509IsMask(range) 'range'
+		throw X509Error.invalidEncoding
+	end 'range'
+	constraints.addIpRange(range, isPermitted: isPermitted)
+end 'x509AppendIpSubtree'
 
 function x509IsMask(range ByteArray) returns bool
 	var hasZero = false

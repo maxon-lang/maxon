@@ -2157,7 +2157,7 @@ A `Certificate` answers each field. `raw`, `version`, `serialNumber`, `signature
 | `basicConstraints()` | `X509BasicConstraints` | `X509FieldError` | The basicConstraints extension. |
 | `keyUsage()` | `X509KeyUsages` | `X509FieldError` | The `X509KeyUsage` bits that are set, in bit order. |
 | `extendedKeyUsage()` | `StringArray` | `X509FieldError` | The purposes, dotted decimal, in encoded order. |
-| `subjectAltName()` | `X509SubjectAltName` | `X509FieldError` | The subjectAltName extension. Other name forms than a dNSName and an iPAddress are skipped. |
+| `subjectAltName()` | `X509SubjectAltName` | `X509FieldError` | The subjectAltName extension. Other name forms than a dNSName and an iPAddress are skipped. `parse` checks a skipped name by its form: a directoryName must be a valid Name. |
 | `authorityKeyId()` | `ByteArray` | `X509FieldError` | The keyIdentifier of the authorityKeyIdentifier extension. |
 | `subjectKeyId()` | `ByteArray` | `X509FieldError` | The subjectKeyIdentifier extension. |
 | `nameConstraints()` | `X509NameConstraints` | `X509FieldError` | The nameConstraints extension. |

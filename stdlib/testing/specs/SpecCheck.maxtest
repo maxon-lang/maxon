@@ -143,6 +143,12 @@ function leftOutCalls(spec SavedSpec) returns String
 	return left
 end 'leftOutCalls'
 
+// Holds what a check decides before it asks anything: the calls left out, and the problems of the connecting file.
+function expectPlan(spec SavedSpec, left String, problems String) throws testing.TestFailure
+	try testing.Expect.equal(leftOutCalls(spec), expected: left)
+	try testing.Expect.equal(problemsOf(spec), expected: problems)
+end 'expectPlan'
+
 test 'a check holds where every answer is what its vector states'
 	try testing.Expect.equal(echoed(try specOf(echoLines(["a", "b"]))), expected: "holds")
 end 'a check holds where every answer is what its vector states'
@@ -184,8 +190,7 @@ test 'the first line that fits a vector takes it, and a line that is left none f
 	var spec = try specOf(echoLines(["a", "b"]))
 	spec.leaveOut(SpecSet.vectors(["a"]), reason: "one")
 	spec.leaveOut(SpecSet.argument("text", value: "a"), reason: "two")
-	try testing.Expect.equal(leftOutCalls(spec), expected: "a:0")
-	try testing.Expect.equal(problemsOf(spec), expected: "leaveOut of argument \"text\" \"a\" takes no vector: earlier lines take all that fit it")
+	try expectPlan(spec, left: "a:0", problems: "leaveOut of argument \"text\" \"a\" takes no vector: earlier lines take all that fit it")
 end 'the first line that fits a vector takes it, and a line that is left none fails'
 
 test 'a line that fits no vector fails, and says so of an argument that no vector gives'
@@ -208,17 +213,64 @@ test 'each kind of set takes the vectors that fit it'
 	let refused = callLine("refused", operation: "g", args: "\{\}", expected: "\{\"error\": \"BadThing\"\}")
 	let tagged = "\{\"id\": \"tagged\", \"function\": \"g\", \"input\": \{\"args\": \{\}\}, \"expected\": \{\"result\": \"\"\}, \"tags\": [\"slow\"]\}"
 	let lines = "{given}\n{refused}\n{tagged}"
-	let chosen = [SpecSet.argument("t", value: "x"), SpecSet.argument("n", value: "7"), SpecSet.argument("b", value: "true"), SpecSet.argument("z", value: "null"), SpecSet.argument("d", value: "00ff"), SpecSet.argument("d_hex", value: "00ff"), SpecSet.operation("f"), SpecSet.error("badThing"), SpecSet.tag("slow"), SpecSet.vectors(["tagged"])]
-	let taken = ["given:0", "given:0", "given:0", "given:0", "given:0", "given:0", "given:0", "refused:0", "tagged:0", "tagged:0"]
+	let chosen = [SpecSet.argument("t", value: "x"), SpecSet.argument("n", value: "7"), SpecSet.argument("b", value: "true"), SpecSet.argument("z", value: "null"), SpecSet.argument("d", value: "00ff"), SpecSet.argument("d_hex", value: "00ff"), SpecSet.argument("l", value: "x"), SpecSet.operation("f"), SpecSet.error("badThing"), SpecSet.tag("slow"), SpecSet.vectors(["tagged"])]
+	let taken = ["given:0", "given:0", "given:0", "given:0", "given:0", "given:0", "given:0", "given:0", "refused:0", "tagged:0", "tagged:0"]
+	try expectTaken(lines, chosen: chosen, taken: taken)
+end 'each kind of set takes the vectors that fit it'
+
+typealias SpecSets = Array with SpecSet
+
+// Holds each set, the one line of a check of the lines, to the calls it takes.
+function expectTaken(lines String, chosen SpecSets, taken StringArray) throws testing.TestFailure
+	try testing.Expect.equal(chosen.count() as Count, expected: taken.count() as Count)
 	for place in 0 upto chosen.count() 'chosen'
 		var spec = try specOf(lines)
 		spec.leaveOut(chosen.get(place).clone(), reason: "r")
 		try testing.Expect.equal(leftOutCalls(spec), expected: try taken.get(place) otherwise panic("what it takes"), message: "set {place}")
 	end 'chosen'
-	var listed = try specOf(lines)
-	listed.leaveOut(SpecSet.argument("l", value: "x"), reason: "r")
-	try testing.Expect.equal(leftOutCalls(listed), expected: "", message: "a list has no text for a set to name")
-end 'each kind of set takes the vectors that fit it'
+end 'expectTaken'
+
+function givenLine(id String, args String) returns String
+	return callLine(id, operation: "f", args: args, expected: "\{\"result\": \"\"\}")
+end 'givenLine'
+
+test 'a dotted name is a path through records, whose end is compared as an argument of its own is'
+	let one = givenLine("one", args: "\{\"config\": \{\"key\": \{\"algorithm\": \"ed25519\", \"der_hex\": \"00ff\"\}, \"rounds\": 7, \"early\": true, \"alpn\": null\}\}")
+	let two = givenLine("two", args: "\{\"config\": \{\"key\": \{\"algorithm\": \"ml-dsa-44\", \"der_hex\": \"0100\"\}, \"rounds\": 8, \"early\": false\}, \"algorithm\": \"ed25519\"\}")
+	let chosen = [SpecSet.argument("config.key.algorithm", value: "ml-dsa-44"), SpecSet.argument("config.key.algorithm", value: "ed25519"), SpecSet.argument("algorithm", value: "ed25519"), SpecSet.argument("config.rounds", value: "7"), SpecSet.argument("config.early", value: "true"), SpecSet.argument("config.alpn", value: "null"), SpecSet.argument("config.key.der", value: "00ff"), SpecSet.argument("config.key.der_hex", value: "00ff"), SpecSet.argument("config.key", value: "ed25519")]
+	let taken = ["two:0", "one:0", "two:0", "one:0", "one:0", "one:0", "one:0", "one:0", ""]
+	try expectTaken("{one}\n{two}", chosen: chosen, taken: taken)
+end 'a dotted name is a path through records, whose end is compared as an argument of its own is'
+
+test 'a list on a path or at its end stands for each of its items'
+	let one = givenLine("one", args: "\{\"offers\": [\"h2\", \"http/1.1\"], \"config\": \{\"groups\": [29, 23]\}, \"roots\": [\{\"curve\": \"p256\"\}, \{\"curve\": \"p384\"\}], \"ranges\": [[1], [2, 3]]\}")
+	let two = givenLine("two", args: "\{\"offers\": [], \"config\": \{\"groups\": [4588, 29]\}, \"roots\": [\{\"curve\": \"p521\"\}, \{\"curve\": \"p384\"\}], \"ranges\": []\}")
+	let chosen = [SpecSet.argument("offers", value: "h2"), SpecSet.argument("config.groups", value: "4588"), SpecSet.argument("config.groups", value: "29"), SpecSet.argument("roots.curve", value: "p256"), SpecSet.argument("roots.curve", value: "p384"), SpecSet.argument("ranges", value: "3"), SpecSet.argument("roots", value: "p256")]
+	let taken = ["one:0", "two:0", "one:0 two:0", "one:0", "one:0 two:0", "one:0", ""]
+	try expectTaken("{one}\n{two}", chosen: chosen, taken: taken)
+end 'a list on a path or at its end stands for each of its items'
+
+test 'a path that takes no vector is named, and said to be of no vector where none gives it'
+	var spec = try specOf(givenLine("a", args: "\{\"config\": \{\"groups\": [29]\}, \"roots\": []\}"))
+	for path in ["config.groups", "config", "roots", "config.group", "config.groups.code", "roots.curve", "setup.groups"] 'paths'
+		spec.leaveOut(SpecSet.argument(path.clone(), value: "512"), reason: "r")
+	end 'paths'
+	var expected = StringArray.create(0)
+	for given in ["config.groups", "config", "roots"] 'given'
+		expected.push("leaveOut of argument \"{given}\" \"512\" takes no vector: nothing fits it")
+	end 'given'
+	for missing in ["config.group", "config.groups.code", "roots.curve", "setup.groups"] 'missing'
+		expected.push("leaveOut of argument \"{missing}\" \"512\" takes no vector: no vector gives an argument \"{missing}\" (a dot parts a path, and is no part of a field's name)")
+	end 'missing'
+	try testing.Expect.equal(problemsOf(spec), expected: expected.joined("\n"))
+end 'a path that takes no vector is named, and said to be of no vector where none gives it'
+
+test 'a dot always parts a path, so no set by argument names a field with a dot in its own name'
+	var spec = try specOf(givenLine("a", args: "\{\"a.b\": \"1\", \"c\": \{\"d.e\": \"1\"\}\}"))
+	spec.leaveOut(SpecSet.argument("a.b", value: "1"), reason: "r")
+	spec.leaveOut(SpecSet.argument("c.d.e", value: "1"), reason: "r")
+	try expectPlan(spec, left: "", problems: "leaveOut of argument \"a.b\" \"1\" takes no vector: no vector gives an argument \"a.b\" (a dot parts a path, and is no part of a field's name)\nleaveOut of argument \"c.d.e\" \"1\" takes no vector: no vector gives an argument \"c.d.e\" (a dot parts a path, and is no part of a field's name)")
+end 'a dot always parts a path, so no set by argument names a field with a dot in its own name'
 
 test 'a spec whose vectors are all left out fails, as one of data alone does'
 	var left = try specOf(echoLines(["a"]))
