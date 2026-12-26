@@ -1,0 +1,173 @@
+// A stop in a function of the program's finds the return of that function (ownReturn) in its entry check, the growth of its stack among
+// it, in its prologue and its epilogue, and at every byte of one that keeps no frame record, which the map says of the program's only to
+// the walk of a sample (sampledRowAt). The places are the words above the stack pointer that hold the return, or the frame record.
+// unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
+//> a leaf is program code to a stop, and has a row of its own to a sample: yes
+//> a leaf, at each of its bytes: 0
+//> a leaf that pushes, on entry, past its pushes and at its return: 0, above them all, 0
+//> the growth of a stack and the entry check: 0 0 0 0 0
+//> the prologue, then the body: 0 1 record
+//> the epilogue: record 0
+
+let testPush = 0x50 as Count
+
+let testRegisters = 8 as Count
+
+let testHighRegister = 0x41 as Byte
+
+let testCall = 0xE8 as Byte
+
+let testJumpShort = 0xEB as Byte
+
+let testBranchNotAbove = 0x76 as Byte
+
+let testPushFrame = 0x55 as Byte
+
+let testLeave = 0xC9 as Byte
+
+let testReturn = 0xC3 as Byte
+
+// call rt.moreStack and jmp, which lie before the entry of a function that keeps its check, and lea r10, [rsp - n], which starts the check
+// of one whose frame is past what the stack pointer itself is compared for, by a displacement of one byte or of four.
+let testGrowthBytes = 7 as Count
+
+let testJumpBack = 2 as Count
+
+let testShortDisplacement = 0x54 as Byte
+
+let testShortWantedBytes = 5 as Count
+
+let testWantedBytes = 8 as Count
+
+let testStack = 4096 as Count
+
+let testBlockBytes = 64 as Count
+
+function main() returns ExitCode
+	// A program with green threads is one whose entry checks the link keeps.
+	greenYield()
+	let leaf = __Raw.codeAddress("testLeaf")
+	let row = sampledRowAt(leaf) and codeRowKindMask
+	print("a leaf is program code to a stop, and has a row of its own to a sample: {"yes" if preemptibleAt(leaf) and row == codeProgramLeaf else "no"}\n")
+	print("a leaf, at each of its bytes: {testEachByte(leaf)}\n")
+	print("a leaf that pushes, on entry, past its pushes and at its return: {testPushing(__Raw.codeAddress("testPushingLeaf"))}\n")
+	let entry = __Raw.codeAddress("testCalls")
+	let jump = testFind(entry, first: testBranchNotAbove, second: testPushFrame, past: 2)
+	let growth = __Raw.wrappingSub(entry, right: testGrowthBytes)
+	if __Raw.loadByte(growth, offset: 0) != testCall or __Raw.loadByte(__Raw.wrappingSub(entry, right: testJumpBack), offset: 0) != testJumpShort then panic("the function has no growth of its stack before its entry")
+	let wanted = testShortWantedBytes if __Raw.loadByte(__Raw.wrappingAdd(entry, right: 2), offset: 0) == testShortDisplacement else testWantedBytes
+	print("the growth of a stack and the entry check: {testAt(growth)} {testAt(__Raw.wrappingSub(entry, right: testJumpBack))} {testAt(entry)} {testAt(__Raw.wrappingAdd(entry, right: wanted))} {testAt(jump)}\n")
+	let push = __Raw.wrappingAdd(jump, right: 2)
+	print("the prologue, then the body: {testAt(push)} {testAt(__Raw.wrappingAdd(push, right: 1))} {testAt(__Raw.wrappingAdd(push, right: 4))}\n")
+	let leave = testFind(push, first: testLeave, second: testReturn, past: 1)
+	print("the epilogue: {testAt(leave)} {testAt(__Raw.wrappingAdd(leave, right: 1))}\n")
+	return 0
+end 'main'
+
+function testLeaf(a Count, b Count) returns Count
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(a, right: a), right: b)
+end 'testLeaf'
+
+// More values live at once than there are registers that a call may change, and no call: a leaf that pushes what it keeps them in.
+function testPushingLeaf(record Count) returns Count
+	let a = __Raw.loadWord(record, offset: 0)
+	let b = __Raw.loadWord(record, offset: 8)
+	let c = __Raw.loadWord(record, offset: 16)
+	let d = __Raw.loadWord(record, offset: 24)
+	let e = __Raw.loadWord(record, offset: 32)
+	let f = __Raw.loadWord(record, offset: 40)
+	let g = __Raw.loadWord(record, offset: 48)
+	let h = __Raw.loadWord(record, offset: 56)
+	let i = __Raw.loadWord(record, offset: 64)
+	let j = __Raw.loadWord(record, offset: 72)
+	let k = __Raw.loadWord(record, offset: 80)
+	__Raw.storeWord(record, offset: 0, value: k)
+	__Raw.storeWord(record, offset: 8, value: j)
+	__Raw.storeWord(record, offset: 16, value: i)
+	__Raw.storeWord(record, offset: 24, value: h)
+	__Raw.storeWord(record, offset: 32, value: g)
+	__Raw.storeWord(record, offset: 40, value: f)
+	__Raw.storeWord(record, offset: 48, value: e)
+	__Raw.storeWord(record, offset: 56, value: d)
+	__Raw.storeWord(record, offset: 64, value: c)
+	__Raw.storeWord(record, offset: 72, value: b)
+	__Raw.storeWord(record, offset: 80, value: a)
+	return __Raw.wrappingAdd(a, right: k)
+end 'testPushingLeaf'
+
+function testCalls(record Count) returns Count
+	let a = __Raw.loadWord(record, offset: 0)
+	let b = __Raw.loadWord(record, offset: 8)
+	let c = __Raw.loadWord(record, offset: 16)
+	let d = __Raw.loadWord(record, offset: 24)
+	let e = __Raw.loadWord(record, offset: 32)
+	let f = __Raw.loadWord(record, offset: 40)
+	let g = __Raw.loadWord(record, offset: 48)
+	let h = __Raw.loadWord(record, offset: 56)
+	let i = __Raw.loadWord(record, offset: 64)
+	let j = __Raw.loadWord(record, offset: 72)
+	let k = __Raw.loadWord(record, offset: 80)
+	let l = __Raw.loadWord(record, offset: 88)
+	let m = __Raw.loadWord(record, offset: 96)
+	let n = __Raw.loadWord(record, offset: 104)
+	let o = __Raw.loadWord(record, offset: 112)
+	let p = __Raw.loadWord(record, offset: 120)
+	let q = __Raw.loadWord(record, offset: 128)
+	let r = __Raw.loadWord(record, offset: 136)
+	let s = __Raw.loadWord(record, offset: 144)
+	let t = __Raw.loadWord(record, offset: 152)
+	let block = alloc(testBlockBytes)
+	free(block)
+	var sum = __Raw.wrappingAdd(__Raw.wrappingAdd(a, right: b), right: __Raw.wrappingAdd(c, right: d))
+	sum = __Raw.wrappingAdd(sum, right: __Raw.wrappingAdd(__Raw.wrappingAdd(e, right: f), right: __Raw.wrappingAdd(g, right: h)))
+	sum = __Raw.wrappingAdd(sum, right: __Raw.wrappingAdd(__Raw.wrappingAdd(i, right: j), right: __Raw.wrappingAdd(k, right: l)))
+	sum = __Raw.wrappingAdd(sum, right: __Raw.wrappingAdd(__Raw.wrappingAdd(m, right: n), right: __Raw.wrappingAdd(o, right: p)))
+	return __Raw.wrappingAdd(sum, right: __Raw.wrappingAdd(__Raw.wrappingAdd(q, right: r), right: __Raw.wrappingAdd(s, right: t)))
+end 'testCalls'
+
+// testAt is where a stop at an instruction of the program's has its function's return: the words above the stack pointer, or the record.
+function testAt(instruction Count) returns String
+	let place = ownReturn(sampledRowAt(instruction), instruction: instruction, stackPointer: testStack)
+	if place == noReturnSlot then return "record"
+	return "{__Raw.wrappingSub(place, right: testStack) / wordBytes}"
+end 'testAt'
+
+// testEachByte is the one answer of every byte of a function from its entry to its first return.
+function testEachByte(entry Count) returns String
+	let answer = testAt(entry)
+	var at = entry
+	while __Raw.loadByte(at, offset: 0) != testReturn 'bytes'
+		at = __Raw.wrappingAdd(at, right: 1)
+		let here = testAt(at)
+		if here != answer then return "{answer} and {here}"
+	end 'bytes'
+	return answer
+end 'testEachByte'
+
+function testPushing(entry Count) returns String
+	var at = entry
+	var pushes = 0 as Count
+	while true 'pushes'
+		if __Raw.loadByte(at, offset: 0) == testHighRegister then at = __Raw.wrappingAdd(at, right: 1)
+		if __Raw.wrappingSub(__Raw.loadByte(at, offset: 0) as Count, right: testPush) >= testRegisters then break 'pushes'
+		at = __Raw.wrappingAdd(at, right: 1)
+		pushes = __Raw.wrappingAdd(pushes, right: 1)
+	end 'pushes'
+	if pushes == 0 then return "it pushes nothing"
+	let past = __Raw.wrappingAdd(entry, right: (sampledRowAt(entry) shr codeRowPrologueShift) and codeRowPrologueMask)
+	var last = past
+	while __Raw.loadByte(last, offset: 0) != testReturn 'body'
+		last = __Raw.wrappingAdd(last, right: 1)
+	end 'body'
+	let above = "above them all" if testAt(past) == "{pushes}" else testAt(past)
+	return "{testAt(entry)}, {above}, {testAt(last)}"
+end 'testPushing'
+
+// testFind is the address from an instruction on of the first byte that is first and has second past it by past.
+function testFind(from Count, first Byte, second Byte, past Count) returns Count
+	var at = from
+	while __Raw.loadByte(at, offset: 0) != first or __Raw.loadByte(__Raw.wrappingAdd(at, right: past), offset: 0) != second 'bytes'
+		at = __Raw.wrappingAdd(at, right: 1)
+	end 'bytes'
+	return at
+end 'testFind'

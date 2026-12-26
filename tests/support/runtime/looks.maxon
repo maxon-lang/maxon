@@ -52,6 +52,14 @@
 		mainReturned
 		// A process of Linux's sleeps in a system call: the kernel shows it in the process's directory, and tells nobody as it begins.
 		sleepsInCall(pid Count)
+		// The word at an address is no longer what it was, by a store of a signal's handler, which can wake nobody, or of a thread that goes
+		// into a loop with no call in it to be stopped there.
+		storedAtNoCall(address Count, was Count)
+		// A thread is gone from its context, or another has it: the word that says so is the last that the thread stores, past any that could
+		// wake a waiter.
+		goneFromContext(thread Count, number Count)
+		// A signal's handler stands at its hold: it takes no lock (handlerHold), so its mark wakes nobody.
+		handlerHeld(mark Count)
 	end 'UnsignalledState'
 
 	// lookUntil looks until the state has come, for at most withinNanos, and is whether it has. The clock is read before each look, so that
@@ -106,8 +114,16 @@
 			takeAwaitsHolder(entry, taker) gives awaitsHolder(entry, taker: taker)
 			mainReturned gives __Raw.loadAcquire(schedulerOfThread(), offset: schedMainEndedOffset) != unset
 			sleepsInCall(pid) gives isInCall(pid)
+			storedAtNoCall(address, was) gives __Raw.loadAcquire(address, offset: 0) != was
+			goneFromContext(thread, number) gives __Raw.loadAcquire(thread, offset: contextEndOffset) == threadEndGone or threadNumber(thread) != number
+			handlerHeld(mark) gives testHeld(schedulerOfThread(), bits: mark)
 		end 'state'
 	end 'hasCome'
+
+	// threadNumber is the number that the scheduler gave the thread of a context.
+	export function threadNumber(context Count) returns Count
+		return __Raw.loadWord(threadBlock(context), offset: threadBlockMachineOffset)
+	end 'threadNumber'
 
 	function exitIsOver(open Count) returns bool
 		let record = processHold(open)

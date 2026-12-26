@@ -1,0 +1,71 @@
+// SIGPROF is blocked in the handler of the preemption signal, so one that comes meanwhile is taken as that handler ends, and its sample is of the
+// code that the first signal stopped, not of the handler: here the call that sent it. The samples are none of a handler that the sampler would
+// have to walk out of, on a signal stack that no word of the thread names.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> samples taken in the handler: 0
+//> samples taken once it had ended: 1
+//> the sample is of the call that the handler came in and of its callers: yes
+
+let testMost = 32 as Count
+
+let testReturnsBytes = 256 as Count
+
+// The words that the handler's code shares with the test: the profile, and how far the ring was written before the handler sent the signal
+// and after.
+let testProfileOffset = 0 as Count
+
+let testBeforeOffset = 8 as Count
+
+let testAfterOffset = 16 as Count
+
+let testWordsBytes = 24 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		stackStands()
+		let profile = ringProfileBegun()
+		testNested(profile)
+		ringProfileEnded(profile)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testNested(profile Count)
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
+		let context = __Raw.threadContext()
+		let words = keep(testWordsBytes)
+		__Raw.storeWord(words, offset: testProfileOffset, value: profile)
+		__Raw.storeWord(words, offset: testBeforeOffset, value: 0)
+		__Raw.storeWord(words, offset: testAfterOffset, value: 0)
+		let code = __Raw.loadWord(context, offset: contextSignalCodeOffset)
+		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: words)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testInHandler"))
+		signalOwnThread(preemptionSignal)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: code)
+		let before = __Raw.loadWord(words, offset: testBeforeOffset)
+		let first = ringRecords(profile)
+		if before == 0 then panic("the handler of the preemption signal did not run")
+		print("samples taken in the handler: {__Raw.wrappingSub(__Raw.loadWord(words, offset: testAfterOffset), right: before)}\n")
+		print("samples taken once it had ended: {recordsOf(first, past: ringPast(profile), tag: mxcpuRecSample)}\n")
+		let sample = lastSample(profile)
+		print("the sample is of the call that the handler came in and of its callers: {"yes" if sampleFlags(sample) == 0 and endsWithCallers(sample, code: __Raw.codeAddress("testNested"), wanted: wanted, count: callers) else "no"}\n")
+	end 'testNested'
+
+	// testInHandler is what the preemption signal's handler calls.
+	function testInHandler(signalContext Count)
+		let words = __Raw.loadWord(__Raw.threadContext(), offset: contextTestArgumentOffset)
+		let profile = __Raw.loadWord(words, offset: testProfileOffset)
+		__Raw.storeWord(words, offset: testBeforeOffset, value: ringWritten(profile))
+		signalOwnThread(profileSignal)
+		__Raw.storeWord(words, offset: testAfterOffset, value: ringWritten(profile))
+	end 'testInHandler'
+#endif

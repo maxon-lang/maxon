@@ -1,0 +1,27 @@
+// The compiler samples nothing, so its map is that of its program code. It is compiled whole here, which takes seconds.
+
+// linkedCompiler is the image of the compiler for machine, linked in memory on the runtime as a build of it is.
+function linkedCompiler(machine ast.Target) returns backend.Linked
+	let process = TestProcess.start()
+	var options = process.options(checkoutHome(), cache: TestCache.cold)
+	options.target = machine.clone()
+	var p = projectFor(options)
+	var errs = diag.ErrorList.create(0)
+	var walk = project.Walk.new()
+	let ready = freeze(prepareRuntime(p, options: options, walk: walk, errs: errs))
+	let first = p.moduleCount()
+	var memory = match consumes project.discoverProjectInto(p, rootPath: treeAt("maxon-bin"), testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
+		some(files) gives files
+		none gives panic("code map: the compiler's tree holds no program: {joinErrors(errs)}")
+	end 'found'
+	stageDiscovered(p, first: first, goal: Goal.image, options: options, memory: memory, walk: walk, errs: errs)
+	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.image, makesProgram: true, output: "", options: options, ready: ready, errs: errs)
+	process.ended()
+	let image = exchange(run.image, value: Option.none as Option with ModelImage)
+	if errs.count() > 0 or not image.isSome() then panic("code map: the compiler does not compile: {joinErrors(errs)}")
+	return image.unwrap().linked.clone()
+end 'linkedCompiler'
+
+test 'the map of the compiler has no row of a program function that is a leaf'
+	expectFoldedLeaves(linkedCompiler(ast.Target.linuxX64()), of: "the compiler")
+end 'the map of the compiler has no row of a program function that is a leaf'

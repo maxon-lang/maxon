@@ -1,0 +1,130 @@
+// A green thread whose stack goes over to another at each check of a function is sampled again and again, wherever SIGPROF finds it: before a
+// check, in the growth on the worker's stack, as the words of its stack are copied and changed, and in the callers that go on on the new one.
+// Every sample is of the place alone, with the runtime's flag, or ends with the callers that the thread had, and there are samples of both the
+// moves and the calls among them, and of rt.moreStack's own instructions, where the function that asks for the stack has no record yet: there
+// the place stands alone. A walk that took an address of the stack that a move leaves, whose memory is given back at once,
+// would end the process.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/instructions
+// with: runtime/looks
+// with: runtime/moves
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: growth
+// deadline-ms: 60000
+//> every sample ends with the callers or is of the place alone: yes
+//> samples with the callers: yes
+//> samples of the place alone: yes
+//> samples stopped in rt.moreStack: yes
+//> no sample is lost: yes
+
+// testRounds is the fewest descents. The test goes on until there are samples of each kind, each time with a ring that the samples do not fill.
+let testRounds = 400 as Count
+
+let testDepth = 40 as Count
+
+let testMost = 32 as Count
+
+// The words of what the samples were: with the callers, of the place alone, of neither, and lost, then how many of those of the place alone
+// are in rt.moreStack, and where its code starts and ends.
+let testCalledOffset = 0 as Count
+
+let testAloneOffset = 8 as Count
+
+let testOtherOffset = 16 as Count
+
+let testLostOffset = 24 as Count
+
+let testGrowingOffset = 32 as Count
+
+let testGrowthOffset = 40 as Count
+
+let testGrowthPastOffset = 48 as Count
+
+let testWordsBytes = 56 as Count
+
+let testReturnsBytes = 256 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt or testWatch)
+		_ = onMovingStack(__Raw.codeAddress("testMoves"))
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function report(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'report'
+
+	function testMoves(g Count) returns Count
+		_ = schedPin()
+		var profile = ringProfileBegun()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		var past as Count
+		__Raw.storeWord(words, offset: testGrowthOffset, value: growthCode(__Raw.codeAddress("testDescend"), past: past))
+		__Raw.storeWord(words, offset: testGrowthPastOffset, value: past)
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
+		let senders = sendersStarted(1)
+		var rounds = 0 as Count
+		while rounds < testRounds or __Raw.loadWord(words, offset: testCalledOffset) == 0 or __Raw.loadWord(words, offset: testGrowingOffset) == 0 'rounds'
+			_ = __Raw.setStackLimit(everyCheck)
+			if testDescend(testDepth) != testDepth then panic("a level of the descent is lost")
+			rounds = __Raw.wrappingAdd(rounds, right: 1)
+			if ringWritten(profile) < profileRingBytes / 2 and rounds mod testRounds != 0 then continue 'rounds'
+			testRead(profile, words: words, wanted: wanted, callers: callers)
+			ringProfileEnded(profile)
+			profile = ringProfileBegun()
+		end 'rounds'
+		sendersStopped(senders)
+		ringProfileEnded(profile)
+		report("every sample ends with the callers or is of the place alone", ok: __Raw.loadWord(words, offset: testOtherOffset) == 0)
+		report("samples with the callers", ok: __Raw.loadWord(words, offset: testCalledOffset) != 0)
+		report("samples of the place alone", ok: __Raw.loadWord(words, offset: testAloneOffset) != 0)
+		report("samples stopped in rt.moreStack", ok: __Raw.loadWord(words, offset: testGrowingOffset) != 0)
+		report("no sample is lost", ok: __Raw.loadWord(words, offset: testLostOffset) == 0)
+		return 0
+	end 'testMoves'
+
+	// testDescend calls itself, so it keeps its check in every link, and asks for the next to move the stack again.
+	function testDescend(n Count) returns Count
+		if n == 0 then return 0
+		_ = __Raw.setStackLimit(everyCheck)
+		return __Raw.wrappingAdd(testDescend(n - 1), right: 1)
+	end 'testDescend'
+
+	// testRead adds what the samples of the ring are to the words. The ones of main's own starts and stops end with its callers too.
+	function testRead(profile Count, words Count, wanted Count, callers Count)
+		var at = ringRecords(profile)
+		let past = ringPast(profile)
+		while at < past 'samples'
+			let flags = sampleFlags(at)
+			var kind = testOtherOffset
+			if flags == 0 and testEnds(at, wanted: wanted, callers: callers) then kind = testCalledOffset
+			if flags == mxcpuSampleTruncated and sampleFrames(at) == mxcpuMostFrames then kind = testCalledOffset
+			if flags == mxcpuSampleSystem and sampleFrames(at) == 1 then kind = testAloneOffset
+			testCounted(words, offset: kind)
+			let place = sampleFrame(at, index: 0)
+			if kind == testAloneOffset and place >= __Raw.loadWord(words, offset: testGrowthOffset) and place < __Raw.loadWord(words, offset: testGrowthPastOffset) then testCounted(words, offset: testGrowingOffset)
+			at = recordAfter(at)
+		end 'samples'
+		__Raw.storeWord(words, offset: testLostOffset, value: __Raw.wrappingAdd(__Raw.loadWord(words, offset: testLostOffset), right: __Raw.loadWord(profile, offset: cpuProfileLostOffset)))
+	end 'testRead'
+
+	function testCounted(words Count, offset Count)
+		__Raw.storeWord(words, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(words, offset: offset), right: 1))
+	end 'testCounted'
+
+	// testEnds is whether a sample ends with the return addresses at wanted.
+	function testEnds(sample Count, wanted Count, callers Count) returns bool
+		let frames = sampleFrames(sample)
+		return frames > callers and samplesCallers(sample, index: __Raw.wrappingSub(frames, right: callers), wanted: wanted, count: callers)
+	end 'testEnds'
+#endif

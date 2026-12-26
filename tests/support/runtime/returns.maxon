@@ -5,8 +5,7 @@
 
 // wasm32-wasi has none of the facilities this file reaches (threads): what follows is compiled for the other systems alone, as the runtime's own files are.
 #if os(Windows) or os(Linux) or os(macOS)
-	// inAFrame is how far into the body of a function of the runtime's with a frame the instruction past those that make its frame record
-	// is, on x64 and on arm64.
+	// inAFrame is the bytes of the instructions that make a frame record on x64, push rbp and mov rbp, rsp, and of one instruction on arm64.
 	export let inAFrame = 4 as Count
 
 	// bodyOf is where the body of a function of the runtime's with a frame starts, whose code is entered at an address: past its entry check,
@@ -19,11 +18,23 @@
 		return at
 	end 'bodyOf'
 
+	// framedAt is the first instruction of a function of the runtime's, whose code is entered at an address, past those that make its frame
+	// record.
+	export function framedAt(entry Count) returns Count
+		var at = bodyOf(entry)
+		#if arch(arm64)
+			while __Raw.loadWord32(at, offset: 0) != arm64PointFrame and __Raw.loadWord32(at, offset: 0) != arm64PointFrameByScratch 'prologue'
+				at = __Raw.wrappingAdd(at, right: inAFrame)
+			end 'prologue'
+		#endif
+		return __Raw.wrappingAdd(at, right: inAFrame)
+	end 'framedAt'
+
 	// changeReturn changes the nearest return into the program's code that the chain of frame records from frame out holds, as an ask does
 	// that finds the green thread in a function of the runtime's whose record is at frame, and says whether it did.
 	export function changeReturn(frame Count) returns bool
 		let context = __Raw.threadContext()
-		let instruction = __Raw.wrappingAdd(bodyOf(__Raw.codeAddress("parallelRunUpTo")), right: inAFrame)
+		let instruction = framedAt(__Raw.codeAddress("parallelRunUpTo"))
 		let link = __Raw.frameBuffer(wordBytes)
 		__Raw.storeWord(link, offset: 0, value: instruction)
 		return stopAtReturn(context, g: __Raw.loadWord(context, offset: contextGreenOffset), instruction: instruction, stackPointer: frame, framePointer: frame, link: link)

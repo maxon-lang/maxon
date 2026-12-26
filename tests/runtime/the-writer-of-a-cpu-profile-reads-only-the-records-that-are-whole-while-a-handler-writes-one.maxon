@@ -1,0 +1,65 @@
+// The writer of a CPU profile reads the ring with no lock while a handler may be writing to it. What it takes is what the handler's last store
+// has published, so while a handler stands before that store, its record written and the ring's spin word held, two rounds of the writer leave the
+// file with the records before it, and the record is in the file, once and whole, after the handler has gone on. The writer never waits for the
+// handler.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> the file while the handler is held: 1 samples, no cut record
+//> the word is held meanwhile: yes
+//> the file at the end: 2 samples, no cut record
+
+let testPath = "held.mxcpu"
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt or testWatch)
+		testHoldsChange(scheduler, clear: 0, add: testHoldProfileWriter)
+		cpuProfileBegun(testPath)
+		testHeldWriting(scheduler, profile: cpuProfileMade(scheduler))
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testHeldWriting(scheduler Count, profile Count)
+		awaitWriterHeld(scheduler)
+		signalOwnThread(profileSignal)
+		testHoldsChange(scheduler, clear: 0, add: testHoldSample)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSampled"), argument: 0)
+		awaitSampleHeld()
+		writerRound(scheduler)
+		writerRound(scheduler)
+		testSay("while the handler is held")
+		print("the word is held meanwhile: {"yes" if __Raw.loadWord(profile, offset: cpuProfileSpinOffset) == set else "no"}\n")
+		testHoldsChange(scheduler, clear: testHoldSample, add: 0)
+		testHoldsChange(scheduler, clear: testSampleHeld, add: 0)
+		// The stop waits for the word that the handler holds.
+		testHoldsChange(scheduler, clear: testHoldProfileWriter, add: 0)
+		testHoldsChange(scheduler, clear: testProfileWriterHeld, add: 0)
+		var osError as Count
+		if stopCpuProfile(osError) != CpuProfileStop.completed then panic("the profile did not end whole")
+		testSay("at the end")
+		fileRemoved(testPath)
+	end 'testHeldWriting'
+
+	// testSay says how many samples the file has now, whose last record recordsOf holds to be whole.
+	function testSay(when String)
+		var length as Count
+		let file = fileRead(testPath, length: length)
+		let samples = recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), tag: mxcpuRecSample)
+		print("the file {when}: {samples} samples, no cut record\n")
+	end 'testSay'
+
+	function testSampled(context Count)
+		setThreadIdentity(context)
+		_ = threadProfileMet(context)
+		signalOwnThread(profileSignal)
+		endTestThread(context)
+	end 'testSampled'
+#endif

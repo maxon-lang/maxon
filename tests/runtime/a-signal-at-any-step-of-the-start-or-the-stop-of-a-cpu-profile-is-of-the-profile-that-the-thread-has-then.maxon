@@ -1,0 +1,245 @@
+// The thread that starts or stops a CPU profile changes six words one after the other (setProfileRate): its own mark, the count of the
+// profiles, the profile's mark, the code that a thread meets a profile by, the scheduler's mark, and its own mark again. A SIGPROF comes before and
+// after each of them. Up to the block of the signals its handler runs there, by the mark that the thread has: a stop's own is a
+// sample of the profile that ends until the thread's word is cleared, and no sample past that, and a start's is none, the mark of a profile that is
+// over among those that the thread may have. One that comes past the block waits for its end, where a stop has left no mark, so it is none and is
+// none of the next profile either, and where a start has given the thread its new one, so it is a sample of that profile, of the place where the
+// thread then is. Were the signal let in with the thread's mark still set while the thread holds the profile's spin word, its handler would wait for
+// its own thread for good.
+//
+// On the machine model a timer of the thread's own processor time sends the signal, which counts its steps, one step later in each round, until
+// one comes past the call. No other system's timer is so fine: there a thread of the test's sends SIGPROF without end, and the test goes on
+// until a start and a stop have had one that was a sample.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/modelled
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// deadline-ms: 60000
+//> a start: right at each step
+//> a start with the mark of a profile that is over: right at each step
+//> a stop: right at each step
+//> a signal past a stop, or queued in one, is a sample of no profile: yes
+//> every sample ends with the callers: yes
+
+// testRounds is the fewest rounds of each kind where no timer counts steps, and testMostSteps more steps than a start or a stop takes.
+let testRounds = 400 as Count
+
+let testMostSteps = 100000 as Count
+
+let testMost = 32 as Count
+
+let testReturnsBytes = 256 as Count
+
+// What the thread does as the signal comes.
+let testStarts = 0 as Count
+
+let testStartsLate = 1 as Count
+
+let testStops = 2 as Count
+
+// The words of the test: the callers of what it does, how many, whether a sample had others, whether one came where no profile runs, and
+// the timer.
+let testCallersOffset = 0 as Count
+
+let testCountOffset = 8 as Count
+
+let testStrangeOffset = 16 as Count
+
+let testAfterOffset = 24 as Count
+
+let testTimerOffset = 32 as Count
+
+let testWordsBytes = 40 as Count
+
+// testStepNanos is the time that a step of the model takes.
+let testStepNanos = 100 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt or testWatch)
+		_ = schedPin()
+		testChanges()
+		_ = schedUnpin()
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testChanges()
+		stackStands()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		let callers = keep(testReturnsBytes)
+		__Raw.storeWord(words, offset: testCallersOffset, value: callers)
+		__Raw.storeWord(words, offset: testCountOffset, value: runningFrames(callersFrame(), into: callers, most: testMost))
+		// The first start gives SIGPROF its handler, without which the first one sent would end the process, and makes the ring of all the others.
+		let profile = ringProfileBegun()
+		setProfileRate(schedulerOfThread(), profile: profile, rate: noProfileRate)
+		#if os(Linux)
+			if onModel() then __Raw.storeWord(words, offset: testTimerOffset, value: testTimerMade())
+		#endif
+		var senders = 0 as Count
+		// The handler of an ask of the monitor's would take steps of the thread's.
+		if onModel() then holdMonitor(schedulerOfThread())
+		if not onModel() then senders = sendersStarted(1)
+		print("a start: {testSwept(words, kind: testStarts)}\n")
+		print("a start with the mark of a profile that is over: {testSwept(words, kind: testStartsLate)}\n")
+		print("a stop: {testSwept(words, kind: testStops)}\n")
+		if onModel() then releaseMonitor(schedulerOfThread())
+		if not onModel() then sendersStopped(senders)
+		print("a signal past a stop, or queued in one, is a sample of no profile: {"yes" if __Raw.loadWord(words, offset: testAfterOffset) == 0 else "no"}\n")
+		print("every sample ends with the callers: {"yes" if __Raw.loadWord(words, offset: testStrangeOffset) == 0 else "no"}\n")
+	end 'testChanges'
+
+	// testSwept has the signal come at one step after the other, and is what was wrong. A start has no sample up to the block of the signals and one
+	// from there on, and a stop one up to the store that clears the thread's mark and none from there on.
+	function testSwept(words Count, kind Count) returns String
+		if not onModel() then return testSent(words, kind: kind)
+		let first = 1 if kind == testStops else 0
+		let last = 0 if kind == testStops else 1
+		var changed = false
+		// Whether a signal came as the timer was disarmed, past the change, which takes it back.
+		var takenBack = false
+		var nanos = 0 as Count
+		for steps in 1 upto testMostSteps 'steps'
+			nanos = __Raw.wrappingAdd(nanos, right: testStepNanos)
+			var came as bool
+			let samples = testRound(words, kind: kind, nanos: nanos, came: came)
+			if not came 'past'
+				if changed then return "right at each step"
+				return "{first} at every step"
+			end 'past'
+			if takenBack or samples > 1 then return "{samples} at the step {steps}"
+			if samples == last 'last'
+				if steps == 1 then return "{last} at the first step"
+				changed = true
+			end 'last' else 'first'
+				takenBack = changed
+			end 'first'
+		end 'steps'
+		return "it never ended"
+	end 'testSwept'
+
+	// testSent has a thread's signals come wherever they do.
+	function testSent(words Count, kind Count) returns String
+		var sampled = 0 as Count
+		var rounds = 0 as Count
+		while rounds < testRounds or sampled == 0 'rounds'
+			var came as bool
+			sampled = __Raw.wrappingAdd(sampled, right: testRound(words, kind: kind, nanos: 0, came: came))
+			rounds = __Raw.wrappingAdd(rounds, right: 1)
+		end 'rounds'
+		return "right at each step"
+	end 'testSent'
+
+	// testRound makes one change with the signal after so much of the thread's processor time, and gives how many samples there are of it: came is whether
+	// it came before the change was over.
+	function testRound(words Count, kind Count, nanos Count, sets came bool) returns Count
+		let scheduler = schedulerOfThread()
+		let context = __Raw.threadContext()
+		let profile = cpuProfileMade(scheduler)
+		var rate = profileRate
+		var over = noProfileMark
+		testEmptied(profile)
+		if kind != testStarts 'before'
+			setProfileRate(scheduler, profile: profile, rate: rate)
+			over = __Raw.loadWord(context, offset: contextProfileMarkOffset)
+		end 'before'
+		if kind == testStops 'stops'
+			rate = noProfileRate
+		end 'stops' else 'starts'
+			if kind == testStartsLate then setProfileRate(scheduler, profile: profile, rate: noProfileRate)
+			testEmptied(profile)
+			// As a thread that the stop of the last profile has not reached.
+			__Raw.storeWord(context, offset: contextProfileMarkOffset, value: over)
+		end 'starts'
+		let before = testSamples(profile)
+		testArmed(words, nanos: nanos)
+		setProfileRate(scheduler, profile: profile, rate: rate)
+		came = testDisarmed(words)
+		let samples = __Raw.wrappingSub(testSamples(profile), right: before)
+		testLooked(words, profile: profile)
+		if kind != testStops then setProfileRate(scheduler, profile: profile, rate: noProfileRate)
+		testOver(words, profile: profile)
+		return samples
+	end 'testRound'
+
+	// testEmptied has the ring hold its header alone, where no profile runs.
+	function testEmptied(profile Count)
+		__Raw.storeWord(profile, offset: cpuProfileTakenOffset, value: 0)
+		publishRecords(profile, written: mxcpuHeaderBytes)
+	end 'testEmptied'
+
+	// testOver is that a signal is no sample once the stop is made, nor one that came in the stop of the profile that starts next.
+	function testOver(words Count, profile Count)
+		let written = ringWritten(profile)
+		signalOwnThread(profileSignal)
+		if ringWritten(profile) != written then __Raw.storeWord(words, offset: testAfterOffset, value: set)
+		if not onModel() then return
+		testEmptied(profile)
+		setProfileRate(schedulerOfThread(), profile: profile, rate: profileRate)
+		if testSamples(profile) != 0 then __Raw.storeWord(words, offset: testAfterOffset, value: set)
+		setProfileRate(schedulerOfThread(), profile: profile, rate: noProfileRate)
+	end 'testOver'
+
+	function testSamples(profile Count) returns Count
+		return recordsOf(ringRecords(profile), past: ringPast(profile), tag: mxcpuRecSample)
+	end 'testSamples'
+
+	// testLooked is that each sample of the ring ends with the callers of the test's changes, or is of a place alone, natively, where the signal
+	// found a call on its way to the thread's own stack.
+	function testLooked(words Count, profile Count)
+		let count = __Raw.loadWord(words, offset: testCountOffset)
+		var at = ringRecords(profile)
+		let past = ringPast(profile)
+		while at < past 'samples'
+			let frames = sampleFrames(at)
+			let called = sampleFlags(at) == 0 and frames > count and samplesCallers(at, index: __Raw.wrappingSub(frames, right: count), wanted: __Raw.loadWord(words, offset: testCallersOffset), count: count)
+			let alone = not onModel() and frames == 1 and sampleFlags(at) == mxcpuSampleSystem
+			if not called and not alone then __Raw.storeWord(words, offset: testStrangeOffset, value: set)
+			at = recordAfter(at)
+		end 'samples'
+	end 'testLooked'
+
+	#if os(Linux)
+		// testTimerMade is a timer of the thread's processor time that sends it SIGPROF.
+		function testTimerMade() returns Count
+			let event = __Raw.frameBuffer(linuxSigeventBytes)
+			fillWords(event, bytes: linuxSigeventBytes, word: 0)
+			__Raw.storeWord32(event, offset: linuxSigeventSignoOffset, value: profileSignal)
+			__Raw.storeWord32(event, offset: linuxSigeventNotifyOffset, value: linuxSigevThreadId)
+			__Raw.storeWord32(event, offset: linuxSigeventThreadIdOffset, value: __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset))
+			let timer = __Raw.frameBuffer(wordBytes)
+			if failed(__Raw.syscall3(linuxSysTimerCreate, arg1: linuxClockThreadCpu, arg2: event, arg3: timer)) then panic("the timer was refused")
+			return __Raw.loadWord32(timer, offset: 0)
+		end 'testTimerMade'
+
+		// testTimerSet arms the timer for once, or disarms it for 0, and is whether it had not expired.
+		function testTimerSet(words Count, nanos Count) returns bool
+			let time = __Raw.frameBuffer(linuxItimerspecBytes)
+			let was = __Raw.frameBuffer(linuxItimerspecBytes)
+			fillWords(time, bytes: linuxItimerspecBytes, word: 0)
+			storeTimespec(__Raw.wrappingAdd(time, right: linuxItimerspecValueOffset), nanos: nanos)
+			if failed(__Raw.syscall4(linuxSysTimerSettime, arg1: __Raw.loadWord(words, offset: testTimerOffset), arg2: 0, arg3: time, arg4: was)) then panic("the timer was not set")
+			return __Raw.loadWord(was, offset: linuxItimerspecValueOffset) != 0 or __Raw.loadWord(was, offset: linuxItimerspecValueOffset + wordBytes) != 0
+		end 'testTimerSet'
+	#endif
+
+	function testArmed(words Count, nanos Count)
+		#if os(Linux)
+			if onModel() then _ = testTimerSet(words, nanos: nanos)
+		#endif
+	end 'testArmed'
+
+	// testDisarmed is whether the signal of the timer had come.
+	function testDisarmed(words Count) returns bool
+		#if os(Linux)
+			if onModel() then return not testTimerSet(words, nanos: 0)
+		#endif
+		return true
+	end 'testDisarmed'
+#endif

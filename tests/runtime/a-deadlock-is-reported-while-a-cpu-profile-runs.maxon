@@ -1,0 +1,28 @@
+// A thread of the runtime's that only writes a CPU profile can wake no green thread, so the search for a deadlock does not count it: a program
+// whose last green thread waits for what nobody can give is reported while a profile runs, whatever its writer does.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// expect-exit: 2
+// expect-stderr: fatal error: all green threads are asleep - deadlock!
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> main waits
+
+let testPath = "deadlock.mxcpu"
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		cpuProfileBegun(testPath)
+		fileRemoved(testPath)
+	#endif
+	let semaphore = alloc(wordBytes)
+	__Raw.storeWord(semaphore, offset: 0, value: 0)
+	// No file has this handle, so the record holds the path alone.
+	let record = fileLockRecord(__Raw.wrappingSub(0, right: 1), path: __Raw.stringBytes(testPath), length: __Raw.stringLength(testPath))
+	print("main waits\n")
+	greenSemAcquire(semaphore, lifo: false, greenThread: true, reason: fileLockWaitReason, subject: record)
+	return 0
+end 'main'

@@ -1,0 +1,171 @@
+// A sample of a thread in the system's code, or in a function on the worker's stack, is of the place in the program that made the call and
+// of its callers, by the thread's system record, wherever the stop is: in the call, or between two instructions of the door that leaves the
+// green thread's stack or comes back to it, and whether or not the code that it stands in is the program's. A call that the scheduler makes
+// on the thread's own stack, while the thread still names the green thread that it switched from, is the thread's own.
+//
+// The states of the door are registers and records of the test's, over the real stacks, since no signal is sure to land on one
+// instruction. The rest are signals: from the thread to itself, whose handler runs as the call that sends it ends, from another
+// thread to one that a call holds as a clock's is held in the vDSO, and to one that sleeps in a blocking call.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> about to leave: yes
+//> the stack pointer on the worker's stack: yes
+//> its frame record begun: yes
+//> its frame record made: yes
+//> in the call: yes
+//> in the call as the words of the stack are copied: yes
+//> in code outside the image: yes
+//> the frame pointer back: yes
+//> the stack pointer back: yes
+//> a call of the scheduler's own: yes
+//> in the call of a clock: yes
+//> in a call into the system: yes
+//> in a blocking call: yes
+
+// testBelow is a distance below the frame record on the worker's stack that a call may use.
+let testBelow = 512 as Count
+
+// testOutside is an address of no code of the program's.
+let testOutside = 4096 as Count
+
+let testMost = 32 as Count
+
+let testReturnsBytes = 256 as Count
+
+// The record of testWakes: the profile, and the thread that it signals.
+let testProfileOffset = 0 as Count
+
+let testThreadOffset = 8 as Count
+
+let testWakesBytes = 16 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		stackStands()
+		let profile = ringProfileBegun()
+		testStates(profile)
+		testClock(profile)
+		testSystem(profile)
+		testBlocking(profile)
+		ringProfileEnded(profile)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function report(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'report'
+
+	// testStates stands for the call's door, whose frame record is its own.
+	function testStates(profile Count)
+		let door = callersFrame()
+		let context = __Raw.threadContext()
+		let kept = __Raw.loadWord(threadSwitch(context), offset: switchSpOffset)
+		let made = workerFrame(context)
+		let below = __Raw.wrappingSub(made, right: testBelow)
+		let here = __Raw.loadWord(door, offset: frameReturnOffset)
+		report("about to leave", ok: testRecorded(profile, door: door, instruction: here, stackPointer: door, framePointer: door))
+		report("the stack pointer on the worker's stack", ok: testRecorded(profile, door: door, instruction: here, stackPointer: kept, framePointer: door))
+		report("its frame record begun", ok: testRecorded(profile, door: door, instruction: here, stackPointer: made, framePointer: door))
+		report("its frame record made", ok: testRecorded(profile, door: door, instruction: here, stackPointer: made, framePointer: made))
+		report("in the call", ok: testRecorded(profile, door: door, instruction: here, stackPointer: below, framePointer: made))
+		__Raw.storeRelease(context, offset: contextMovingOffset, value: stackCopied)
+		let copied = testRecorded(profile, door: door, instruction: here, stackPointer: below, framePointer: made)
+		__Raw.storeRelease(context, offset: contextMovingOffset, value: stackStays)
+		report("in the call as the words of the stack are copied", ok: copied)
+		report("in code outside the image", ok: testRecorded(profile, door: door, instruction: testOutside, stackPointer: below, framePointer: 0))
+		report("the frame pointer back", ok: testRecorded(profile, door: door, instruction: here, stackPointer: below, framePointer: door))
+		report("the stack pointer back", ok: testRecorded(profile, door: door, instruction: here, stackPointer: door, framePointer: door))
+		systemRecordIs(__Raw.wrappingAdd(below, right: frameRecordBytes), fp: below, pc: here)
+		let own = sampleOf(profile, registers: stoppedWith(here, stackPointer: below, framePointer: below, link: 0))
+		systemRecordIs(0, fp: 0, pc: noReturn)
+		report("a call of the scheduler's own", ok: sampleFlags(own) == 0 and sampleFrame(own, index: 0) == __Raw.wrappingSub(here, right: 1) and sampleFrames(own) == 1)
+	end 'testStates'
+
+	// testRecorded is whether the sample of code stopped at an instruction with a stack pointer and a frame pointer, in the call whose frame
+	// record on the green thread's stack is door, is of the byte before the call's return and then of what a walk of the caller's stack finds.
+	function testRecorded(profile Count, door Count, instruction Count, stackPointer Count, framePointer Count) returns bool
+		let caller = __Raw.loadWord(door, offset: 0)
+		let returned = __Raw.loadWord(door, offset: frameReturnOffset)
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(caller, into: wanted, most: testMost)
+		let registers = stoppedWith(instruction, stackPointer: stackPointer, framePointer: framePointer, link: returned)
+		systemRecordIs(__Raw.wrappingAdd(door, right: frameRecordBytes), fp: caller, pc: returned)
+		let sample = sampleOf(profile, registers: registers)
+		systemRecordIs(0, fp: 0, pc: noReturn)
+		return sampleFlags(sample) == 0 and sampleFrame(sample, index: 0) == __Raw.wrappingSub(returned, right: 1) and samplesCallers(sample, index: 1, wanted: wanted, count: count)
+	end 'testRecorded'
+
+	// testClock is sampled in a call by the door that a clock's calls of the vDSO take, whose code is the test's. Where the kernel offers no
+	// vDSO no such call is ever made on Linux.
+	function testClock(profile Count)
+		#if os(Linux)
+			if __Raw.loadWord(__Raw.vdsoClockAddress(), offset: 0) == noVdsoCode 'none'
+				writeText(standardError(), text: "the kernel offers no vDSO here, so nothing is shown\n")
+				report("in the call of a clock", ok: true)
+				return
+			end 'none'
+		#endif
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
+		let spin = spinMade(profile)
+		if __Raw.callHost1(__Raw.codeAddress("testInCall"), arg1: spin) == 0 then panic("the call ended before its sample")
+		let sample = lastSample(profile)
+		report("in the call of a clock", ok: sampleFlags(sample) == 0 and sampleFrames(sample) == __Raw.wrappingAdd(callers, right: 1) and endsWithCallers(sample, code: __Raw.codeAddress("testClock"), wanted: wanted, count: callers))
+	end 'testClock'
+
+	function testInCall(spin Count) returns Count
+		__Raw.storeRelease(spin, offset: spinHereOffset, value: set)
+		var turns = 0 as Count
+		while __Raw.loadAcquire(spin, offset: spinGoOffset) == unset 'sampled'
+			turns = __Raw.wrappingAdd(turns, right: 1)
+		end 'sampled'
+		return turns
+	end 'testInCall'
+
+	// testSystem has the thread send the signal to itself.
+	function testSystem(profile Count)
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
+		let written = ringWritten(profile)
+		signalOwnThread(profileSignal)
+		if ringWritten(profile) == written then panic("the signal was not taken as its call returned")
+		let sample = lastSample(profile)
+		report("in a call into the system", ok: sampleFlags(sample) == 0 and endsWithCallers(sample, code: __Raw.codeAddress("testSystem"), wanted: wanted, count: callers))
+	end 'testSystem'
+
+	// testBlocking has the thread sampled in the sleep of a hold on its way into a blocking call.
+	function testBlocking(profile Count)
+		let scheduler = schedulerOfThread()
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
+		let words = keep(testWakesBytes)
+		__Raw.storeWord(words, offset: testProfileOffset, value: profile)
+		__Raw.storeWord(words, offset: testThreadOffset, value: __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset))
+		testHoldsChange(scheduler, clear: testEnterBlockingHeld, add: testHoldEnterBlocking)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testWakes"), argument: words)
+		enterBlocking()
+		exitBlocking()
+		let sample = lastSample(profile)
+		report("in a blocking call", ok: sampleFlags(sample) == 0 and endsWithCallers(sample, code: __Raw.codeAddress("testBlocking"), wanted: wanted, count: callers))
+	end 'testBlocking'
+
+	// testWakes sends the signal once the thread is held, and lets the thread go on once it has its sample.
+	function testWakes(context Count)
+		let scheduler = schedulerOf(context)
+		let words = testThreadArgument(context)
+		holdUntil(scheduler, hold: testHoldEnterBlocking, bits: testEnterBlockingHeld, value: testEnterBlockingHeld)
+		sampledBySignal(__Raw.loadWord(words, offset: testProfileOffset), thread: __Raw.loadWord(words, offset: testThreadOffset))
+		testHoldsChange(scheduler, clear: testHoldEnterBlocking, add: 0)
+		testHoldsChange(scheduler, clear: testEnterBlockingHeld, add: 0)
+		endTestThread(context)
+	end 'testWakes'
+#endif

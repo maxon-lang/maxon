@@ -444,9 +444,11 @@ export type CodeSection
 	// (__Raw.calleeStackDepth, __Raw.askWholeStack), and checkAsks that its check asks the stack for it.
 	export var asksDepth as bool
 	export var checkAsks as bool
+	// keepsRecord says that the code of the section makes a frame record (CodeUnit.noteFrameRecord).
+	export var keepsRecord as bool
 
 	export static function make(code Count, symbolFixups Count, dataFixups Count, importFixups Count, alignment Count, consumes walk CodeWalk, kind SectionKind, steps Count) returns CodeSection
-		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, walk: walk, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, areaBytes: 0, neverReturns: false, readsContext: false, callsRegister: false, headBytes: 0, growBytes: 0, checkedBytes: 0, asksDepth: false, checkAsks: false}
+		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, walk: walk, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, areaBytes: 0, neverReturns: false, readsContext: false, callsRegister: false, headBytes: 0, growBytes: 0, checkedBytes: 0, asksDepth: false, checkAsks: false, keepsRecord: false}
 	end 'make'
 end 'CodeSection'
 
@@ -1005,15 +1007,24 @@ export type CodeUnit
 		sections.push(CodeSection.make(asm.pos(), symbolFixups: asm.symbolFixups.count(), dataFixups: asm.dataFixups.count(), importFixups: asm.importFixups.count(), alignment: functionAlignment, walk: self.walkOf(kind), kind: kind, steps: steps.count()))
 	end 'beginSection'
 
-	// walkOf is what the code of a section of kind is to a stop, until its writer says it is a leaf (setSectionLeaf). A routine calls
-	// nothing, and jumps on to nothing with a frame of its own left, outside the frame record it keeps (RoutineOp.prologue and enterStub).
+	// walkOf is what the code of a section of kind is to a stop, until its writer says otherwise: a leaf (setSectionLeaf), or one that
+	// keeps a frame record (noteFrameRecord), which a routine is not until it does.
 	function walkOf(kind SectionKind) returns CodeWalk
 		return match kind 'kind'
 			compiled gives CodeWalk.program if preemptible else CodeWalk.framed
-			routine gives CodeWalk.framed
+			routine gives CodeWalk.framedLeaf
 			intrinsic gives CodeWalk.opaque
 		end 'kind'
 	end 'walkOf'
+
+	// noteFrameRecord says that the code of the section begun last makes a frame record, which each of the writers of a record says
+	// where it makes one. A unit that begins no section (a test's runtime) has none to say it of.
+	function noteFrameRecord(mutates self)
+		if sections.count() == 0 then return
+		let last = self.lastSection()
+		(try sections.get(last) otherwise panic("sections: index out of range")).keepsRecord = true
+		if (try sections.get(last) otherwise panic("sections: index out of range")).walk.equals(CodeWalk.framedLeaf) then (try sections.get(last) otherwise panic("sections: index out of range")).walk = CodeWalk.framed
+	end 'noteFrameRecord'
 
 	// setSectionLeaf says that the section begun last keeps no frame record and calls nothing, and that all it does to the stack
 	// pointer is to push pushes registers in its first prologue bytes and to pop them right before each return.
@@ -1021,12 +1032,15 @@ export type CodeUnit
 		let last = self.lastSection()
 		let section = try sections.get(last) otherwise panic("sections: index out of range")
 		match section.walk 'walk'
-			program then return
-			framed then break 'walk'
-			leaf(_, _) then break 'walk'
+			program or
+			programLeaf or
+			framed or
+			framedLeaf or
+			leaf then break 'walk'
 			opaque then panic("backend: intrinsic code is said to be a leaf")
 		end 'walk'
-		(try sections.get(last) otherwise panic("sections: index out of range")).walk = CodeWalk.leaf(pushes, prologue: prologue)
+		let walk = CodeWalk.programLeaf(pushes, prologue: prologue) if section.walk.isProgram() else CodeWalk.leaf(pushes, prologue: prologue)
+		(try sections.get(last) otherwise panic("sections: index out of range")).walk = walk
 	end 'setSectionLeaf'
 
 	// setSectionFramed says that the section begun last, an intrinsic one, or a compiled one that no stop may land in, keeps a frame record as compiled code does, from its first two
@@ -1053,6 +1067,7 @@ export type CodeUnit
 	// a time below it.
 	function noteStepStack(mutates self, op RoutineOp, a ast.TargetArch)
 		let last = self.lastSection()
+		self.holdToRecord(op)
 		let taken = (try sections.get(last) otherwise panic("sections: index out of range")).stackBytes
 		let before = (try sections.get(last) otherwise panic("sections: index out of range")).pushedBytes
 		let (frame, pushed) = routineStackOf(op, a: a)
@@ -1063,6 +1078,30 @@ export type CodeUnit
 		self.setSectionStack(addCounts(returnAddressBytes(a), b: own))
 		self.setSectionPushes(pushes)
 	end 'noteStepStack'
+
+	// holdToRecord holds op to what the map of the code says of its routine: one that makes a record makes it before all but the check
+	// of its stack, and one that makes none, which the map says is a leaf, calls nothing and moves no stack.
+	function holdToRecord(op RoutineOp)
+		let section = try sections.get(self.lastSection()) otherwise panic("sections: index out of range")
+		match op.framing() 'framing'
+			record then self.holdRecordFirst(section.steps)
+			withinRecord then holdRecordMade(section.walk)
+			check or
+			anywhere then return
+		end 'framing'
+	end 'holdToRecord'
+
+	// holdRecordMade holds a routine to having its frame record, without which the map says of it, by walk, that it is a leaf.
+	static function holdRecordMade(walk CodeWalk)
+		if walk.equals(CodeWalk.framedLeaf) then panic("routines: a routine calls or moves the stack with no frame record")
+	end 'holdRecordMade'
+
+	// holdRecordFirst holds the routine whose steps start at first to having no step but the check of its stack so far.
+	function holdRecordFirst(first Count)
+		for i in first upto steps.count() 'before'
+			if steps.get(i).op.framing() != RoutineFraming.check then panic("routines: a routine makes its frame record past its first instructions, before which a stop takes it for one that has it")
+		end 'before'
+	end 'holdRecordFirst'
 
 	// beginWasmFunction starts a function of a WebAssembly unit here, of the signature, which the code written next is: the bytes of
 	// a compiled function, or the steps of a routine.

@@ -1,0 +1,120 @@
+// A stop at any instruction of a function, entry check, prologue, body and epilogue, finds the return of the function it is in
+// (ownReturn): in the link register until the function points x29 at a frame record of its own and once it has loaded its caller's back,
+// and in that record between the two. A function that keeps none has it in the link register throughout, which the map says of the
+// program's only to the walk of a sample (sampledRowAt): to every other reader it is program code, as any other.
+// The test follows each function from the first byte of its entry check to its first return, and keeps by itself whether the function has a
+// record at each instruction.
+// unsupported-targets: x64-linux, x64-windows, wasm32-wasi
+//> a leaf is program code to a stop, and has a row of its own to a sample: yes
+//> a leaf: the caller at every instruction, no record
+//> a function that calls: the caller at every instruction, its record stands in its body
+//> a function that calls with words on the stack: the caller at every instruction, its record stands in its body
+//> the runtime's alloc: the caller at every instruction, its record stands in its body
+
+// mov x9, x30, which starts the growth of a stack, three instructions before the entry of a function that keeps its check.
+let testLinkToScratch = 0xAA1E03E9 as Count
+
+let testGrowthBytes = 12 as Count
+
+// mov x29, sp and mov x29, x16, one of which points x29 at a frame record.
+let testPointFrame = 0x910003FD as Count
+
+let testPointFrameByScratch = 0xAA1003FD as Count
+
+// ldp x29, x30, [sp], #n under the mask that leaves out n, and ldp x29, x30, [x29]: either gives the caller's record back.
+let testLoadPairPop = 0xA8C07BFD as Count
+
+let testLoadPairPopMask = 0xFFC07FFF as Count
+
+let testLoadPairFrame = 0xA9407BBD as Count
+
+let testReturn = 0xD65F03C0 as Count
+
+let testInstructionBytes = 4 as Count
+
+let testStack = 4096 as Count
+
+let testBlockBytes = 64 as Count
+
+function main() returns ExitCode
+	// A program with green threads is one whose entry checks the link keeps.
+	greenYield()
+	let leaf = __Raw.codeAddress("testLeaf")
+	let row = sampledRowAt(leaf) and codeRowKindMask
+	print("a leaf is program code to a stop, and has a row of its own to a sample: {"yes" if preemptibleAt(leaf) and row == codeProgramLeaf else "no"}\n")
+	print("a leaf: {testNames(leaf)}\n")
+	print("a function that calls: {testNames(__Raw.codeAddress("testCalls"))}\n")
+	print("a function that calls with words on the stack: {testNames(__Raw.codeAddress("testStacked"))}\n")
+	print("the runtime's alloc: {testNames(__Raw.codeAddress("alloc"))}\n")
+	return 0
+end 'main'
+
+function testLeaf(a Count, b Count) returns Count
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(a, right: a), right: b)
+end 'testLeaf'
+
+// More values live across its calls than there are registers that a call keeps, so that its frame is past what a check compares the stack
+// pointer itself against.
+function testCalls(record Count) returns Count
+	let a = __Raw.loadWord(record, offset: 0)
+	let b = __Raw.loadWord(record, offset: 8)
+	let c = __Raw.loadWord(record, offset: 16)
+	let d = __Raw.loadWord(record, offset: 24)
+	let e = __Raw.loadWord(record, offset: 32)
+	let f = __Raw.loadWord(record, offset: 40)
+	let g = __Raw.loadWord(record, offset: 48)
+	let h = __Raw.loadWord(record, offset: 56)
+	let i = __Raw.loadWord(record, offset: 64)
+	let j = __Raw.loadWord(record, offset: 72)
+	let k = __Raw.loadWord(record, offset: 80)
+	let l = __Raw.loadWord(record, offset: 88)
+	let m = __Raw.loadWord(record, offset: 96)
+	let n = __Raw.loadWord(record, offset: 104)
+	let o = __Raw.loadWord(record, offset: 112)
+	let p = __Raw.loadWord(record, offset: 120)
+	let q = __Raw.loadWord(record, offset: 128)
+	let r = __Raw.loadWord(record, offset: 136)
+	let s = __Raw.loadWord(record, offset: 144)
+	let t = __Raw.loadWord(record, offset: 152)
+	let u = __Raw.loadWord(record, offset: 160)
+	let v = __Raw.loadWord(record, offset: 168)
+	let w = __Raw.loadWord(record, offset: 176)
+	let x = __Raw.loadWord(record, offset: 184)
+	let block = alloc(testBlockBytes)
+	free(block)
+	var sum = __Raw.wrappingAdd(__Raw.wrappingAdd(a, right: b), right: __Raw.wrappingAdd(c, right: d))
+	sum = __Raw.wrappingAdd(sum, right: __Raw.wrappingAdd(__Raw.wrappingAdd(e, right: f), right: __Raw.wrappingAdd(g, right: h)))
+	sum = __Raw.wrappingAdd(sum, right: __Raw.wrappingAdd(__Raw.wrappingAdd(i, right: j), right: __Raw.wrappingAdd(k, right: l)))
+	sum = __Raw.wrappingAdd(sum, right: __Raw.wrappingAdd(__Raw.wrappingAdd(m, right: n), right: __Raw.wrappingAdd(o, right: p)))
+	sum = __Raw.wrappingAdd(sum, right: __Raw.wrappingAdd(__Raw.wrappingAdd(q, right: r), right: __Raw.wrappingAdd(s, right: t)))
+	return __Raw.wrappingAdd(sum, right: __Raw.wrappingAdd(__Raw.wrappingAdd(u, right: v), right: __Raw.wrappingAdd(w, right: x)))
+end 'testCalls'
+
+function testStacked(a Count, b Count, c Count, d Count, e Count, f Count, g Count, h Count, i Count, j Count, k Count) returns Count
+	if a == 0 then return j
+	return testStacked(__Raw.wrappingSub(a, right: 1), b: c, c: d, d: e, e: f, f: g, g: h, h: i, i: j, j: k, k: b)
+end 'testStacked'
+
+// testNames is what the finder of a return says of each instruction of the function entered at entry, from its entry check to its first
+// return, held to where the function's record stands as the instructions before each leave it.
+function testNames(entry Count) returns String
+	var at = entry
+	if __Raw.loadWord32(__Raw.wrappingSub(entry, right: testGrowthBytes), offset: 0) == testLinkToScratch then at = __Raw.wrappingSub(entry, right: testGrowthBytes)
+	var stands = false
+	var givenBack = false
+	var records = 0 as Count
+	var number = 0 as Count
+	while true 'instructions'
+		let word = __Raw.loadWord32(at, offset: 0)
+		let expected = noReturnSlot if stands and not givenBack else returnSlotLink
+		let found = ownReturn(sampledRowAt(at), instruction: at, stackPointer: testStack)
+		if found != expected then return "instruction {number}, {word:x}, is said to have its return {"in its record" if found == noReturnSlot else "in the link register"}"
+		if expected == noReturnSlot then records = __Raw.wrappingAdd(records, right: 1)
+		if word == testPointFrame or word == testPointFrameByScratch then stands = true
+		if (word and testLoadPairPopMask) == testLoadPairPop or word == testLoadPairFrame then givenBack = true
+		if word == testReturn then break 'instructions'
+		at = __Raw.wrappingAdd(at, right: testInstructionBytes)
+		number = __Raw.wrappingAdd(number, right: 1)
+	end 'instructions'
+	return "the caller at every instruction, {"no record" if records == 0 else "its record stands in its body"}"
+end 'testNames'

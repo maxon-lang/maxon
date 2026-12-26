@@ -344,7 +344,7 @@ const	asyncPreemptArm64FrameBytes	34	words	runtime target debugger	-	the size of
 const	asyncPreemptArm64PrologueBytes	132	plain	runtime target debugger	-	how many bytes of arm64's rt.asyncPreempt come before its frame record holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
 const	asyncPreemptArm64EpilogueBytes	8	plain	runtime target debugger	-	how many bytes of arm64's rt.asyncPreempt come after it has loaded the stopped code's frame pointer back: the release of its frame and the branch to the stopped code, at which a walk finds the stopped code by the stack pointer.
 const	stackSwitchArm64PushedBytes	12	plain	target debugger	-	how many bytes of arm64's rt.stackSwitch come before its return address is on the stack it goes off: past them, a walk of a thread still on that stack finds its caller's stack pointer above the pair pushed.
-const	asyncPreemptArm64LinkBelowRecordBytes	16	plain	target debugger	-	how far below the frame record of arm64's rt.asyncPreempt the stub keeps the stopped code's link register, x30: the frame record is the stopped code's frame, whose link register a walk past the stub's prologue reads there.
+const	asyncPreemptArm64LinkBelowRecordBytes	16	plain	runtime target debugger	-	how far below the frame record of arm64's rt.asyncPreempt the stub keeps the stopped code's link register, x30: the frame record is the stopped code's frame, whose link register a walk past the stub's prologue reads there.
 const	returnPreemptX64FrameBytes	3	words	target debugger model	-	how far x64's rt.returnPreempt's first instruction lowers the stack pointer it is returned to with, over the word it writes the changed return's own address in and two registers it saves below it: a walk of a stop past the first instruction and before the last adds it to the stack pointer to find the caller's.
 const	returnPreemptX64EndingBytes	5	plain	target debugger	-	how many bytes of x64's rt.returnPreempt its last instruction takes, the jump to rt.asyncPreempt, at which the stack pointer is as a stop leaves it (preemptResumeMoved).
 const	asyncPreemptStackBytes	512	plain	runtime backend model	-	the room above the low end of a green thread's stack that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer that, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, with the return of its call of rt.stackSwitch, or what rt.returnPreempt takes before it, needs more. It is under the 800 bytes that Go keeps below a goroutine's stack guard for calls that make no check.
@@ -381,7 +381,8 @@ const	contextMovingOffset	74	words	runtime	-	where a thread's context holds how 
 const	contextMoveChecksOffset	75	words	runtime	-	where a thread's context holds how many checks have come to rt.moreStack since a move, where MAXON_MOVE_STACKS has the stacks move at one check of so many.
 const	contextAsleepOffset	76	words	runtime	-	where a thread's context on macOS holds 1 while the thread is in a wait of the runtime's own: a sema's sleep, timed or not, a take of the event queue that waits, the monitor's wait on its timer and sleepMicros's sleep. The thread itself writes it, right before and right after the kernel's call (markAsleep, markAwake), a context that a new thread takes starts unmarked (renewThread), and another thread reads it to leave a sleeper unsignalled.
 const	contextCpuTimerOffset	77	words	runtime	-	where a thread's context holds the id plus 1 of its timer of processor time (armThreadCpuTimer), 0 where it has none.
-const	contextBytes	78	words	runtime backend model	-	the size of a thread's context.
+const	contextProfileMarkOffset	78	words	runtime	-	where a thread's context holds the mark of the CPU profile that samples the thread, as the thread itself took it from schedProfileMarkOffset, or 0 where none does (Go's m.profilehz). Its own thread alone writes and reads it.
+const	contextBytes	79	words	runtime backend model	-	the size of a thread's context.
 
 # A slot: what the runtime writes or reads a system's handle through (writeSlot, readSlot). The standard streams' slots are
 # g.stdin, g.stdout and g.stderr, which the entry stub defines and stores the handle of in the first word.
@@ -773,7 +774,7 @@ const	schedEntryPagesOffset	93	words	runtime	-	where the scheduler's record hold
 const	schedDumpEventOffset	94	words	runtime	-	where the scheduler's record holds, on Windows, the named event Local\maxon-dump-<pid> that another process sets to ask for the dump of the runtime's state (runtime/dump.maxon), which makeScheduler makes before it starts the monitor and every sleep of the monitor waits on with its timer.
 const	schedMainGreenOffset	95	words	runtime	-	where the scheduler's record holds main's green thread, written once as runMainGreen makes it, which the dump of the runtime's state (runtime/dump.maxon) names; 0 before.
 const	schedWaitCreateOffset	96	words	runtime	-	where the scheduler's record holds, on Windows, the address of ntdll's NtCreateWaitCompletionPacket, found by name with its two siblings when the event queue is made, 0 where ntdll lacks any of the three (Wine): the wait timer then has no packet, and a child's exit cannot be watched.
-const	schedTestHoldsOffset	48	words	runtime model	-	where the scheduler's record holds the first of the words of bits (testHoldWords of them, the bitset row) that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this set, whose value carries the word it is in, 0 in every other program. Only sched.maxon's doors read and write the words (testHeld, holdAt, holdUntil, testHoldsChange), under schedHoldLockOffset for a change.
+const	schedTestHoldsOffset	48	words	runtime model	-	where the scheduler's record holds the first of the words of bits (testHoldWords of them, the bitset row) that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this set, whose value carries the word it is in, 0 in every other program. Only sched.maxon's doors read and write the words (testHeld, holdAt, holdUntil, testHoldsChange), under schedHoldLockOffset for a change but the mark of a signal's handler (handlerHold).
 bitset	schedTestHoldsOffset	testHoldWords	everyHold	8	the modes that hot paths read and the shared mark testEndHeld are in the first word; a hold and its private marks are in one word, and no change names bits of two words in one value.
 bit	schedTestHoldsOffset	testHoldPublishedWaiter	0	1	a waiter that has published itself in a state word is held there, before it parks, until another thread has delivered an event to it.
 bit	schedTestHoldsOffset	testHoldEndRound	0	2	holds an end of the descendants or of a tree after each of its rounds until the test has started what the next round is to find (endHold).
@@ -876,6 +877,13 @@ bit	schedTestHoldsOffset	testHoldFileLockTry	1	49	holds a green thread that asks
 bit	schedTestHoldsOffset	testHoldFileLockFreed	1	50	holds the release or the close of a file that is locked once the system has let the lock go and before the table of locks has that (fileLockGiven), as endHold holds it: another asks for the lock meanwhile, which no timing reaches for certain.
 bit	schedTestHoldsOffset	testHoldPieceAway	1	38	holds a release of the page heap whose piece is taken, once the page heap's lock is let go and before the system call that gives the piece back (holdPieceAway), until the test clears testPieceAwayHeld; one release at a time, a release that finds one held going on.
 bit	schedTestHoldsOffset	testPieceAwayHeld	1	39	set by the thread testHoldPieceAway holds, and cleared by the test to let it give its piece back; while it is set no other release is held.
+bit	schedTestHoldsOffset	testHoldSample	1	51	holds the handler of SIGPROF once it has written a record into the ring of the CPU profile and before the store that publishes it, with the profile's spin word held and no lock taken (handlerHold), until the test clears testSampleHeld.
+bit	schedTestHoldsOffset	testSampleHeld	1	52	set by the thread testHoldSample holds, and cleared by the test to let it publish its record.
+bit	schedTestHoldsOffset	testHoldProfileWriter	1	53	holds the writer of the CPU profile before each time that it writes what the ring holds, until the test clears testProfileWriterHeld.
+bit	schedTestHoldsOffset	testProfileWriterHeld	1	54	set by the writer testHoldProfileWriter holds.
+bit	schedTestHoldsOffset	testFailSampleCall	1	55	has the handler of SIGPROF make a call that the system refuses once it has taken its sample (profileSignalled), while it stands: no call that the handler makes itself can fail, so no test can have the system change the error that the handler keeps.
+bit	schedTestHoldsOffset	testBreakProfileClose	2	0	has the close of a CPU profile's file answer EINTR once the file is closed (profileFileClosed), while it stands, as a signal in the close of a file system that waits does, which no test can cause.
+bit	schedTestHoldsOffset	testRefuseProfileClose	2	1	has the close of a CPU profile's file answer EIO once the file is closed (profileFileClosed), while it stands, as a file system that kept a write's failure for it does, which no test can cause.
 const	schedDescendantWalkOffset	98	words	runtime	-	where the scheduler's record holds how the walks of an end find the children of a process (process.maxon, hostWalksChildren): undecided (0) until the first walk, then by the files of the children of each thread on Linux, or by an index of the listing of every process, for the life of the process.
 const	schedDescendantExaminedOffset	99	words	runtime	-	where the scheduler's record holds how many distinct processes the last end of a tree or of the descendants examined (process.maxon, walkRecord), which a test of the runtime reads: the cost of an end, which is its tree's and not the machine's.
 const	schedAnchorPipeOffset	102	words	runtime	-	where the scheduler's record holds, on macOS, the read end of the pipe of the anchors (macos_anchor.maxon) plus one, 0 until the first anchor makes the pipe; its write end, which no child inherits, is closed only by the program's end, which every anchor reads as its own.
@@ -948,7 +956,10 @@ const	schedMoveStacksOffset	152	words	runtime	-	where the scheduler's record hol
 const	schedRetiredStacksOffset	153	words	runtime	-	where the scheduler's record holds the address of the ring of the stacks that a move left last, which nobody may touch any more, or 0 where MAXON_MOVE_STACKS is not set (retireStack).
 const	schedMoveCountFileOffset	154	words	runtime	-	where the scheduler's record holds the box of the path that MAXON_MOVE_COUNT_FILE names, its length in a word before the path, or 0 where no count of moves is kept (keepMoveCountFile).
 const	schedProfileNtdllOffset	155	words	runtime	-	where the scheduler's record holds, on Windows, the address of the table of ntdll's profiler and debugger functions (profile.maxon: NtGetNextThread, NtQueryInformationThread, NtQueryInformationProcess and DbgUiGetThreadDebugObject), found once by name before any thread is held, 0 until the first open or watch.
-# The free stacks start a line of their own (words 156 to 159 are left empty), since the words before are read as each green thread starts.
+const	schedProfileMarkOffset	156	words	runtime	-	where the scheduler's record holds the mark of the CPU profile that runs, which is to sample each thread that runs green threads, 0 while none runs (Go's sched.profilehz). A mark is the rate and which profile of the process it is (profileMark).
+const	schedProfileMeetCodeOffset	157	words	runtime	-	where the scheduler's record holds the address of the code by which a thread goes over to the profile at schedProfileMarkOffset (threadProfileMet), 0 until the first profile. The code that a program with no profile keeps calls it by this word alone, so that the link leaves the rest of the profile out.
+const	schedProfileOffset	158	words	runtime	-	where the scheduler's record holds the address of the CPU profile's record (runtime/cpuprofile.maxon), 0 until the first profile, which makes it for the life of the process.
+# The free stacks start a line of their own (word 159 is left empty), since the words before are read as each green thread starts.
 const	schedStackLockOffset	160	words	runtime	-	where the scheduler's record holds the lock of its lists of free stacks, under which no other is taken.
 const	schedStackListsOffset	161	words	runtime	-	where the scheduler's record holds the first free stack of each size below a page of the page heap, a word each, under schedStackLockOffset.
 const	schedProcessorsOffset	168	words	runtime model	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
@@ -1371,6 +1382,8 @@ const	codeProgram	1	plain	runtime backend	-	the kind of code that the monitor ma
 const	codeFramed	2	plain	runtime backend	-	the kind of code that keeps a frame record, but for its prologue and its epilogue, where the frame pointer is its caller's: the runtime's functions that call or spill, and the compiler's routines.
 const	codeLeaf	3	plain	runtime backend	-	the kind of code that keeps no frame record and calls nothing, so that the frame pointer is its caller's throughout and its return lies above its pushes on x64 and in x30 on arm64: the runtime's functions that need no frame, rt.copyBytes and the stub's routines that make none.
 const	codeOpaque	4	plain	runtime backend	-	the kind of code whose return nothing says the place of: the entry stub's code, rt.asyncPreempt, rt.returnPreempt and rt.stackSwitch among it.
+const	codeProgramLeaf	5	plain	runtime backend	-	the kind of code of the program's or the library's that keeps no frame record and calls nothing: its return lies where a codeLeaf's does. The monitor may stop a green thread at any instruction of it, as of codeProgram, which every reader of a row's kind takes it for (codeRowAt); only the walk of a sample tells the two apart (sampledRowAt), and only the map of a program that has one has such rows.
+const	codeFramedLeaf	6	plain	runtime backend	-	the kind of code that the compiler writes for itself and that keeps no frame record and calls nothing, the entries of the table of an interface value and the routines through which a table calls a method that takes its receiver another way: its return lies where a codeLeaf's that pushes nothing does. To every reader of a row's kind it is codeFramed (codeRowAt); only the walk of a sample tells the two apart (sampledRowAt), and only the map of a program that has one has such rows.
 
 # The counts of preemption that MAXON_COUNT_PREEMPTS=on keeps (schedPreemptCountsOffset) and writes once the scheduler
 # is drained, each stepped atomically: what the monitor asked and sent, what each stop of a thread found, and what the
@@ -1557,7 +1570,7 @@ const	mxcpuEndStatusOffset	1	words	runtime debugger	-	where an end record holds 
 const	mxcpuEndDurationOffset	2	words	runtime debugger	-	where an end record holds the profile duration in nanoseconds.
 const	mxcpuEndBytes	3	words	runtime debugger	-	the size of an end record.
 const	mxcpuStatusCompleted	0	plain	runtime debugger	-	the status of a profile that finished with a clean stop.
-const	mxcpuStatusAborted	1	plain	runtime debugger	-	the status written by the runtime when a panic or a write failure ends the profile before a clean stop.
+const	mxcpuStatusAborted	1	plain	runtime debugger	-	the status of a profile that a failed write ended before a clean stop. A program that ends while its profile runs, by a panic, a fault or an exit, leaves the file with no end record.
 
 # An arena of the page heap (runtime/pages.maxon): address space reserved at once, whose first pages hold this header,
 # its six bitmaps and two counts for each page. The page heap's own words are in the header of its first arena, which every other arena leaves unused.
@@ -1799,7 +1812,8 @@ const	linuxSigactionHandlerOffset	0	plain	runtime backend model	-	where a struct
 const	linuxSigactionFlagsOffset	8	plain	runtime backend model	-	where a struct sigaction holds the flags.
 const	linuxSigactionRestorerOffset	16	plain	runtime backend model	-	where a struct sigaction holds the restorer, the code the handler returns through, which x86-64 requires.
 const	linuxSigactionMaskOffset	24	plain	runtime backend model	-	where a struct sigaction holds the signals blocked while the handler runs.
-const	linuxNoBlockedSignals	0	plain	runtime backend model	-	the signals that every action the runtime and the entry make blocks while its handler runs: none.
+const	linuxNoBlockedSignals	0	plain	runtime	-	the signals besides its own that a signal's action blocks while its handler runs, where who sets it names none.
+const	faultBlockedSignals	0x04000000	plain	backend model	-	the signals that the fault handler's action blocks while the handler runs, SIGPROF alone, whose number is one on Linux and macOS: a sample would take the handler for the program.
 const	linuxSigactionBytes	32	plain	runtime backend model	-	the size of a struct sigaction.
 const	linuxSignalMaskBytes	8	plain	runtime backend model	-	the size of the signal mask that rt_sigaction takes.
 const	linuxFaultActionFlags	0x0C000004	plain	backend model	-	SA_SIGINFO | SA_ONSTACK | SA_RESTORER: the flags of the fault handler's action, which runs on the thread's signal stack and is handed the siginfo and the context.
@@ -2414,6 +2428,7 @@ const	macosSigDefault	0	plain	runtime	-	SIG_DFL: the action a signal has when no
 const	macosSigIgnore	1	plain	runtime	-	SIG_IGN: the action that drops a signal.
 const	macosFpeIntegerOverflow	8	plain	backend	-	FPE_INTOVF: the si_code of a SIGFPE of an integer overflow.
 const	macosSigactionHandlerOffset	0	plain	runtime backend	-	where a struct sigaction and a struct __sigaction hold the handler.
+const	macosSigactionMaskOffset	8	plain	runtime	-	where a struct sigaction holds the signals blocked while the handler runs, 32 bits.
 const	macosSigactionFlagsOffset	12	plain	runtime	-	where a struct sigaction holds the flags, 32 bits.
 const	macosTrampolineActionTrampolineOffset	8	plain	runtime backend	-	where a struct __sigaction holds the trampoline the kernel delivers the signal to.
 const	macosTrampolineActionMaskOffset	16	plain	runtime backend	-	where a struct __sigaction holds the signals blocked while the handler runs, 32 bits, which the flags' 32 bits follow.
@@ -2957,7 +2972,7 @@ signal	SIGURG	23	16	notify ign own	urgent condition on socket
 signal	SIGXCPU	24	24	notify	cpu limit exceeded
 signal	SIGXFSZ	25	25	notify	file size limit exceeded
 signal	SIGVTALRM	26	26	notify	virtual alarm clock
-signal	SIGPROF	27	27	notify unblock	profiling alarm clock
+signal	SIGPROF	27	27	notify unblock own	profiling alarm clock
 signal	SIGWINCH	28	28	notify ign	window size change
 signal	SIGIO	29	-	notify	i/o now possible
 signal	SIGIO	-	23	notify ign	i/o now possible

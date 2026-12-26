@@ -1,0 +1,119 @@
+// A write that the system refuses ends the profile there: no thread is sampled from then on, the program goes on, and the stop gives the error.
+// Where the file still takes one, its last record says that the profile was aborted, after records that are all whole. Here the first
+// file comes to the limit that the process has set for a file's size, which would end the process by SIGXFSZ if it were tried, and the
+// second is taken from the writer altogether. After either another profile starts, and ends whole.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> a file at the limit of its size: failed, EFBIG yes
+//> its records: 1 samples, 1 ends, aborted yes
+//> a signal after the failure: no word of the profile changed
+//> a second start meanwhile: runs
+//> a file that takes no write: failed, EBADF yes
+//> its records: 0 samples, 0 ends
+//> a profile after them: 1 samples, 1 ends, aborted no
+
+let testPath = "failed.mxcpu"
+
+// testRoomBytes is what the limit leaves past the header: a sample of one frame and an end, but not two such samples.
+let testRoomBytes = mxcpuSampleFramesOffset + wordBytes + mxcpuEndBytes + wordBytes
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt or testWatch)
+		testHoldsChange(scheduler, clear: 0, add: testHoldProfileWriter)
+		stackStands()
+		testLimited(scheduler)
+		testRefused(scheduler)
+		testHoldsChange(scheduler, clear: testHoldProfileWriter, add: 0)
+		cpuProfileBegun(testPath)
+		testSample()
+		var osError as Count
+		if stopCpuProfile(osError) != CpuProfileStop.completed then panic("the last profile did not end whole")
+		testRecords("a profile after them")
+		fileRemoved(testPath)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testLimited(scheduler Count)
+		cpuProfileBegun(testPath)
+		let profile = cpuProfileMade(scheduler)
+		let limit = __Raw.frameBuffer(fileLimitBytes)
+		if failed(readFileLimit(limit, resource: fileSizeResource)) then panic("the limit of a file was not told")
+		let soft = __Raw.loadWord(limit, offset: 0)
+		awaitWriterHeld(scheduler)
+		testSample()
+		writerRound(scheduler)
+		__Raw.storeWord(limit, offset: 0, value: mxcpuHeaderBytes + testRoomBytes)
+		if failed(writeFileLimit(limit, resource: fileSizeResource)) then panic("the limit of a file was not set")
+		testSample()
+		testSample()
+		testFailed(scheduler, profile: profile)
+		let written = ringWritten(profile)
+		let lost = __Raw.loadWord(profile, offset: cpuProfileLostOffset)
+		testSample()
+		signalOwnThread(profileSignal)
+		var refusal as Count
+		let again = startCpuProfile("other.mxcpu", rate: profileRate, osError: refusal)
+		let same = written == ringWritten(profile) and lost == __Raw.loadWord(profile, offset: cpuProfileLostOffset)
+		var osError as Count
+		let stopped = stopCpuProfile(osError)
+		__Raw.storeWord(limit, offset: 0, value: soft)
+		if failed(writeFileLimit(limit, resource: fileSizeResource)) then panic("the limit of a file was not set back")
+		print("a file at the limit of its size: {stopped.name}, EFBIG {"yes" if osError == efbig else "no"}\n")
+		testRecords("its records")
+		print("a signal after the failure: {"no word" if same else "a word"} of the profile changed\n")
+		print("a second start meanwhile: {again.name}\n")
+		fileRemoved(testPath)
+	end 'testLimited'
+
+	// testRefused has the writer hold a descriptor that is open to read alone.
+	function testRefused(scheduler Count)
+		cpuProfileBegun(testPath)
+		let profile = cpuProfileMade(scheduler)
+		awaitWriterHeld(scheduler)
+		let file = __Raw.loadWord(profile, offset: cpuProfileFileOffset)
+		__Raw.storeWord(profile, offset: cpuProfileFileOffset, value: openReading(testPath))
+		testFailed(scheduler, profile: profile)
+		var osError as Count
+		let stopped = stopCpuProfile(osError)
+		closeFd(file)
+		print("a file that takes no write: {stopped.name}, EBADF {"yes" if osError == ebadf else "no"}\n")
+		var length as Count
+		_ = fileRead(testPath, length: length)
+		print("its records: {length} samples, 0 ends\n")
+		fileRemoved(testPath)
+	end 'testRefused'
+
+	// testFailed lets the writer go on to the write that fails, and sleeps until it is done with the file.
+	function testFailed(scheduler Count, profile Count)
+		testHoldsChange(scheduler, clear: testProfileWriterHeld, add: 0)
+		enterBlocking()
+		notesleep(profile, offset: cpuProfileDoneOffset)
+		exitBlocking()
+		if __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset) != noProfileMark or __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) != noProfileMark then panic("the profile still takes samples")
+	end 'testFailed'
+
+	// testSample takes a sample of one frame.
+	function testSample()
+		_ = profileSignalled(stoppedWith(__Raw.wrappingAdd(__Raw.stackSwitchAddress(), right: wordBytes), stackPointer: callersFrame(), framePointer: callersFrame(), link: 0))
+	end 'testSample'
+
+	function testRecords(which String)
+		var length as Count
+		let file = fileRead(testPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let ended = __Raw.wrappingSub(past, right: mxcpuEndBytes)
+		print("{which}: {recordsOf(first, past: past, tag: mxcpuRecSample)} samples, {recordsOf(first, past: past, tag: mxcpuRecEnd)} ends, aborted {"yes" if __Raw.loadWord(ended, offset: mxcpuEndStatusOffset) == mxcpuStatusAborted else "no"}\n")
+	end 'testRecords'
+#endif

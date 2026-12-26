@@ -1,0 +1,94 @@
+// A CPU profile's file starts with its header and holds a sample for each SIGPROF that came to a thread while it ran, with the place that the
+// signal stopped and the callers' returns, innermost first, and last a record that says it is whole. Its samples are the program's alone while
+// the profile runs: a signal that comes before the start would have ended the program, and one after the stop, whose action stays, adds
+// nothing.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> the header: yes
+//> the samples: 2, the lost: 0, the ends: 1
+//> the first is of the loop, its caller and the callers of that: yes
+//> the second too: yes
+//> the end says that the profile is whole: yes
+//> the file is as it was after a signal past the stop: yes
+
+let testPath = "own.mxcpu"
+
+let testMost = 32 as Count
+
+let testReturnsBytes = 256 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		stackStands()
+		testProfiled()
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function report(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'report'
+
+	function testProfiled()
+		cpuProfileBegun(testPath)
+		let wantedFirst = __Raw.frameBuffer(testReturnsBytes)
+		let wantedSecond = __Raw.frameBuffer(testReturnsBytes)
+		let profile = cpuProfileMade(schedulerOfThread())
+		let callers = testCalls(spinMade(profile), wanted: wantedFirst)
+		_ = testCalls(spinMade(profile), wanted: wantedSecond)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		report("the header", ok: testHeader(file, length: length))
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		print("the samples: {recordsOf(first, past: past, tag: mxcpuRecSample)}, the lost: {recordsOf(first, past: past, tag: mxcpuRecLost)}, the ends: {recordsOf(first, past: past, tag: mxcpuRecEnd)}\n")
+		report("the first is of the loop, its caller and the callers of that", ok: testSampled(first, wanted: wantedFirst, callers: callers))
+		let second = recordAfter(first)
+		report("the second too", ok: testSampled(second, wanted: wantedSecond, callers: callers))
+		let ended = recordAfter(second)
+		report("the end says that the profile is whole", ok: __Raw.loadWord(ended, offset: mxcpuRecTagOffset) == mxcpuRecEnd and __Raw.loadWord(ended, offset: mxcpuEndStatusOffset) == mxcpuStatusCompleted and __Raw.loadWord(ended, offset: mxcpuEndDurationOffset) > 0)
+		signalOwnThread(profileSignal)
+		var after as Count
+		_ = fileRead(testPath, length: after)
+		report("the file is as it was after a signal past the stop", ok: after == length)
+		fileRemoved(testPath)
+	end 'testProfiled'
+
+	function testHeader(file Count, length Count) returns bool
+		if length < mxcpuHeaderBytes or __Raw.loadWord(file, offset: mxcpuMagicOffset) != mxcpuMagic then return false
+		if __Raw.loadWord(file, offset: mxcpuVersionOffset) != mxcpuVersion or __Raw.loadWord(file, offset: mxcpuRateOffset) != profileRate then return false
+		return __Raw.loadWord(file, offset: mxcpuBuildIdOffset) == __Raw.loadWord(__Raw.traceFactsAddress(), offset: traceFactsBuildIdOffset) and __Raw.loadWord(file, offset: mxcpuTextBaseOffset) == __Raw.codeStartAddress()
+	end 'testHeader'
+
+	// testCalls has its call of testSpins sampled, and writes its own callers' returns to wanted, whose count it gives.
+	function testCalls(spin Count, wanted Count) returns Count
+		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
+		if testSpins(spin) == 0 then panic("the loop ended before its sample")
+		return callers
+	end 'testCalls'
+
+	// testSpins waits in a loop with no call in it. The call past the loop has the function keep a frame record.
+	function testSpins(spin Count) returns Count
+		__Raw.storeRelease(spin, offset: spinHereOffset, value: set)
+		var turns = 0 as Count
+		while __Raw.loadAcquire(spin, offset: spinGoOffset) == unset 'sampled'
+			turns = __Raw.wrappingAdd(turns, right: 1)
+		end 'sampled'
+		osyield()
+		return turns
+	end 'testSpins'
+
+	// testSampled is whether a sample is of the loop, then of testCalls, and then of the callers at wanted.
+	function testSampled(sample Count, wanted Count, callers Count) returns bool
+		if __Raw.loadWord(sample, offset: mxcpuRecTagOffset) != mxcpuRecSample or sampleFlags(sample) != 0 or sampleFrames(sample) < 2 then return false
+		return inFunction(sampleFrame(sample, index: 0), code: __Raw.codeAddress("testSpins")) and inFunction(sampleFrame(sample, index: 1), code: __Raw.codeAddress("testCalls")) and samplesCallers(sample, index: 2, wanted: wanted, count: callers)
+	end 'testSampled'
+#endif

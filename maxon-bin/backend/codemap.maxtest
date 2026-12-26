@@ -34,7 +34,9 @@ end 'writeLaid'
 function walkText(walk CodeWalk) returns String
 	return match walk 'walk'
 		program gives "program"
+		programLeaf(pushes, prologue) gives "program leaf {pushes} {prologue}"
 		framed gives "framed"
+		framedLeaf gives "framed leaf"
 		leaf(pushes, prologue) gives "leaf {pushes} {prologue}"
 		opaque gives "opaque"
 	end 'walk'
@@ -88,9 +90,9 @@ test 'a function that a green thread may be stopped in is program code, with a f
 		writeFunction(u, fn: codedFunction(arch, saved: 0, wide: false))
 		let framed = arm64RegMaskOf(target.Arm64Register.x19) if arch == ast.TargetArch.arm64 else regBit((target.x64FirstVector + 6) as target.RegNum)
 		writeFunction(u, fn: codedFunction(arch, saved: framed, wide: false))
-		for section in u.sections 'sections'
-			table.assertEqStr(walkText(section.walk), expected: "program", label: arch.name)
-		end 'sections'
+		if u.sections.count() != 2 then panic("the unit has {u.sections.count()} sections")
+		table.assertEqStr(walkText(u.sections.get(0).walk), expected: "program leaf 0 0", label: "{arch.name}: without a frame")
+		table.assertEqStr(walkText(u.sections.get(1).walk), expected: "program", label: "{arch.name}: with a frame")
 	end 'arches'
 end 'a function that a green thread may be stopped in is program code, with a frame or without one'
 
@@ -134,15 +136,33 @@ test 'the code of the entry stub is opaque but its doors to the worker stack and
 end 'the code of the entry stub is opaque but its doors to the worker stack and the slow paths of an area, its routines without a frame and the crossings of an area are leaves and its others keep a frame record'
 
 // mapOf is the map of a link that keeps every section of the unit.
-function mapOf(u CodeUnit, arch ast.TargetArch) returns CodeMap
+function mapOf(u CodeUnit, arch ast.TargetArch, leafRows bool) returns CodeMap
 	var links = LinkUnitList.create(0)
 	links.push(newLinkUnit(u))
 	for s in 0 upto links.get(0).liveCode.count() 'live'
 		try links.get(0).liveCode.set(s, value: true) otherwise panic("a section past the unit's")
 	end 'live'
 	let sizes = layOut(links, arch: arch)
-	return CodeMap.of(links, wanted: true, codeBytes: sizes.code)
+	return CodeMap.of(links, wanted: true, leafRows: leafRows, codeBytes: sizes.code)
 end 'mapOf'
+
+// kindsOf are the kinds of the rows of the map of the unit, which holds each row to starting past the one before it and the map to the
+// room that its rows take.
+function kindsOf(u CodeUnit, leafRows bool) returns String
+	let map = mapOf(u, arch: ast.TargetArch.x64, leafRows: leafRows)
+	var kinds = StringArray.create(0)
+	var before = Option.none as Option with Count
+	for row in map.rows 'rows'
+		let start = row shr codeRowStartShift
+		if before.isSome() and start <= before.unwrap() then panic("a row starts at {start}, not past the row before it")
+		before = Option.some(start)
+		kinds.push("outside" if (row and codeRowKindMask) == codeOutside else walkText(CodeWalk.ofRow(row)))
+	end 'rows'
+	if (try map.rows.first() otherwise panic("a map of no row")) shr codeRowStartShift != 0 then panic("the first row does not start at the code's first byte")
+	let room = try codeMapFirstRowOffset + map.rows.count() * wordBytes otherwise panic("a map past memory")
+	if map.bytes() != room then panic("the map takes {map.bytes()} bytes for {map.rows.count()} rows")
+	return kinds.joined(separator: ", ")
+end 'kindsOf'
 
 test 'the map has one row for neighbours of one kind, a row for each leaf that pushes and a last row where the code ends'
 	let short = regMaskOf(target.X64Register.rbx)
@@ -157,16 +177,6 @@ test 'the map has one row for neighbours of one kind, a row for each leaf that p
 	u.preemptible = true
 	writeFunction(u, fn: codedFunction(ast.TargetArch.x64, saved: 0, wide: false))
 	writeFunction(u, fn: codedFunction(ast.TargetArch.x64, saved: short, wide: false))
-	let map = mapOf(u, arch: ast.TargetArch.x64)
-	var kinds = StringArray.create(0)
-	var before = Option.none as Option with Count
-	for row in map.rows 'rows'
-		let start = row shr codeRowStartShift
-		if before.isSome() and start <= before.unwrap() then panic("a row starts at {start}, not past the row before it")
-		before = Option.some(start)
-		kinds.push("outside" if (row and codeRowKindMask) == codeOutside else walkText(CodeWalk.ofRow(row)))
-	end 'rows'
-	table.assertEqStr(kinds.joined(separator: ", "), expected: "opaque, leaf 0 0, leaf 1 1, leaf 1 1, leaf 0 0, program, outside", label: "the kinds of the rows")
-	if (map.rows.get(0) shr codeRowStartShift) != 0 then panic("the first row does not start at the code's first byte")
-	if map.bytes() != target.sum(codeMapFirstRowOffset, b: map.rows.count() * wordBytes) then panic("the map takes {map.bytes()} bytes for {map.rows.count()} rows")
+	table.assertEqStr(kindsOf(u, leafRows: false), expected: "opaque, leaf 0 0, leaf 1 1, leaf 1 1, leaf 0 0, program, outside", label: "the kinds of the rows")
+	table.assertEqStr(kindsOf(u, leafRows: true), expected: "opaque, leaf 0 0, leaf 1 1, leaf 1 1, leaf 0 0, program leaf 0 0, program leaf 1 1, outside", label: "with a row for each program function that is a leaf")
 end 'the map has one row for neighbours of one kind, a row for each leaf that pushes and a last row where the code ends'

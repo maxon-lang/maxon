@@ -367,7 +367,8 @@ end 'threadEnds'
 // the thread is met by no other green thread. Go's order, before the thread looks for anything. The processor first, whose hand-off may
 // start a thread or run the drain's last take, with the thread still counted as running. Then what the thread's heap keeps free, which
 // that take may have added to; the heap's record and its counts stay, as the context does, since the lists of threads are walked with no
-// lock (where Go unlinks the M and its collector frees it). Then the signals, which another thread is to take. Then the count, in one hold
+// lock (where Go unlinks the M and its collector frees it). Then the signals, which another thread is to take, and with none on its way the
+// thread's part in a CPU profile, so that the context is free of it for the next thread that has it. Then the count, in one hold
 // with the question that it asks (checkDead) and with the wait for the threads to park (stopWaitParked), after which the thread touches no
 // box. Its handle comes last: on Windows the claim that guards it may be held for good by a thread that ends the process.
 function endThread(context Count, scheduler Count)
@@ -381,6 +382,7 @@ function endThread(context Count, scheduler Count)
 	end 'main'
 	#if os(Linux) or os(macOS)
 		blockEverySignal()
+		if __Raw.loadWord(context, offset: contextProfileMarkOffset) != 0 then meetProfile(context, scheduler: scheduler)
 	#endif
 	lock(scheduler, offset: schedLockOffset)
 	_ = __Raw.atomicAdd(scheduler, offset: schedPinnedOffset, value: stepDown)
@@ -608,6 +610,25 @@ function holdAt(scheduler Count, hold Count, mark Count, bits Count, value Count
 	return true
 end 'holdAt'
 
+// handlerHold is holdAt for a signal's handler, which may have stopped the thread that holds schedHoldLockOffset, so it takes no lock: it marks
+// in one step with its look at the hold, and yields until the mark is cleared or the hold ends. Its mark wakes no thread that sleeps on the
+// holds, so a test looks for it.
+function handlerHold(scheduler Count, hold Count, mark Count)
+	let word = holdsWord(hold)
+	if holdsWord(mark) != word then panic("a hold of a signal's handler has its mark in another word of the hold set: put both in one word")
+	var seen = __Raw.loadAcquire(scheduler, offset: word)
+	while (seen and hold) != 0 'mark'
+		let was = __Raw.compareExchange(scheduler, offset: word, expected: seen, desired: seen or holdsPlaces(mark))
+		if was == seen 'marked'
+			while testHeld(scheduler, bits: hold) and testHeld(scheduler, bits: mark) 'held'
+				osyield()
+			end 'held'
+			return
+		end 'marked'
+		seen = was
+	end 'mark'
+end 'handlerHold'
+
 // holdUntil sleeps until the bits of the hold set that bits names hold value, or the test ends the hold that hold names
 // (holdSleep).
 function holdUntil(scheduler Count, hold Count, bits Count, value Count)
@@ -705,10 +726,15 @@ function holdsChangeLocked(scheduler Count, clear Count, add Count)
 	holdWakeLocked(scheduler)
 end 'holdsChangeLocked'
 
-// holdsWordChange clears and sets places of one word of the hold set, under schedHoldLockOffset.
+// holdsWordChange clears and sets places of one word of the hold set, under schedHoldLockOffset, in one exchange, since a handler's mark comes
+// under no lock (handlerHold).
 function holdsWordChange(scheduler Count, word Count, clear Count, add Count)
-	let v = __Raw.loadWord(scheduler, offset: word)
-	__Raw.storeRelease(scheduler, offset: word, value: __Raw.wrappingSub(v, right: v and clear) or add)
+	var seen = __Raw.loadAcquire(scheduler, offset: word)
+	while true 'change'
+		let was = __Raw.compareExchange(scheduler, offset: word, expected: seen, desired: __Raw.wrappingSub(seen, right: seen and clear) or add)
+		if was == seen then return
+		seen = was
+	end 'change'
 end 'holdsWordChange'
 
 // holdSleep is Go's lock_sema.go notesleep for a thread held by a test, which has found its hold's predicate false under
@@ -1895,6 +1921,20 @@ function unlock(record Count, offset Count)
 	unlock2(record, offset: offset)
 end 'unlock'
 
+// recordKept is the record that a word of the scheduler's names, which the first who asks makes, of zeroes, and the process keeps.
+function recordKept(scheduler Count, offset Count, bytes Count) returns Count
+	let made = __Raw.loadAcquire(scheduler, offset: offset)
+	if made != 0 then return made
+	lock(scheduler, offset: schedLockOffset)
+	var record = __Raw.loadWord(scheduler, offset: offset)
+	if record == 0 'first'
+		record = keep(bytes)
+		__Raw.storeRelease(scheduler, offset: offset, value: record)
+	end 'first'
+	unlock(scheduler, offset: schedLockOffset)
+	return record
+end 'recordKept'
+
 // tryLock is lock's door alone: it takes the lock where it is free, says whether it did, and never waits.
 function tryLock(record Count, offset Count) returns bool
 	if __Raw.compareExchange(record, offset: offset, expected: 0, desired: mutexLocked) != 0 then return false
@@ -2728,15 +2768,11 @@ function newRuntimeThread(scheduler Count, code Count) returns Count
 end 'newRuntimeThread'
 
 // startTemplateThread is Go's startTemplateThread: the first pin of the process makes the template thread, which starts threads
-// for those that are tainted. Its caller's thread is not tainted yet: the pin calls it before it writes a link. The start is kept
-// out of the green thread's CPU clock, as startThreadFor's is.
+// for those that are tainted. Its caller's thread is not tainted yet: the pin calls it before it writes a link.
 function startTemplateThread(scheduler Count)
 	#if os(Windows) or os(Linux) or os(macOS)
 		if __Raw.compareExchange(scheduler, offset: schedTemplateOffset, expected: unset, desired: set) != unset then return
-		let context = __Raw.threadContext()
-		setGreenClockAside(context)
-		startThread(newRuntimeThread(scheduler, code: __Raw.codeAddress("templateMain")))
-		takeGreenClockBack(context)
+		startRuntimeThread(scheduler, thread: newRuntimeThread(scheduler, code: __Raw.codeAddress("templateMain")))
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -2744,6 +2780,19 @@ function startTemplateThread(scheduler Count)
 end 'startTemplateThread'
 
 #if os(Windows) or os(Linux) or os(macOS)
+	// startRuntimeThread starts a thread of the runtime's own from a green thread, whose CPU clock leaves the start out, as startThreadFor's
+	// does. A tainted thread hands the start to the template thread.
+	function startRuntimeThread(scheduler Count, thread Count)
+		let context = __Raw.threadContext()
+		if tainted(context) 'handed'
+			handToTemplate(scheduler, thread: thread)
+			return
+		end 'handed'
+		setGreenClockAside(context)
+		startThread(thread)
+		takeGreenClockBack(context)
+	end 'startRuntimeThread'
+
 	// templateMain is Go's templateThread: it starts the threads that tainted ones hand it, and sleeps on its note while there is
 	// none. A thread handed to it has counted as running since it was reserved, so no deadlock is found while one waits for it.
 	function templateMain(context Count)

@@ -1,0 +1,199 @@
+// A stop at any instruction of code that keeps no frame record finds the return of that code (ownReturn): in the link register on arm64 and
+// at the stack pointer on x64. The compiler writes such code too, the entries of the table of an interface value and the routines through
+// which a table calls a method that takes its receiver another way, and the map says of them only to the walk of a sample (sampledRowAt)
+// that they keep none: to every other reader they are code with a frame record. A function that asks for its whole depth at its entry
+// keeps a record, having taken the room of its calls, so no leaf of the program's asks. The test reads each box's table and follows its
+// entries, to the jump or the return that ends each, and asks at each instruction.
+// with: runtime/instructions
+// unsupported-targets: wasm32-wasi
+//> a table's entries: the caller at each instruction
+//> a String receiver moved: the caller at each instruction
+//> an array receiver moved by its address: the caller at each instruction
+//> a frozen receiver: the caller at each instruction
+//> to every reader but a sample they keep a frame record: yes
+//> a function that asks for its whole depth and calls nothing keeps a record, and has no row of a leaf: yes
+
+interface TestMarked
+	function marks(extra Count) returns Count
+end 'TestMarked'
+
+interface TestGrows
+	function grow(mutates self, by Count) returns Count
+end 'TestGrows'
+
+interface TestArea
+	function area() returns Count
+end 'TestArea'
+
+extension String implements TestMarked
+	function marks(extra Count) returns Count
+		return __Raw.wrappingAdd(self.byteLength(), right: extra)
+	end 'marks'
+end 'String'
+
+extension Array implements TestGrows where Element implements Copyable
+	function grow(mutates self, by Count) returns Count
+		self.reserve(by)
+		return count()
+	end 'grow'
+end 'Array'
+
+typealias TestCounts = Array with Count
+
+type TestSquare implements TestArea
+	var side as Count
+
+	static function make(side Count) returns Self
+		return Self{side: side}
+	end 'make'
+
+	function area() returns Count
+		return side
+	end 'area'
+end 'TestSquare'
+
+// Each holds a box whose address is the word after first.
+type TestMarkedHolder
+	var first as Count
+	var held as TestMarked
+
+	static function make(consumes held TestMarked) returns Self
+		return Self{first: 0, held: held}
+	end 'make'
+end 'TestMarkedHolder'
+
+type TestGrowsHolder
+	var first as Count
+	var held as TestGrows
+
+	static function make(consumes held TestGrows) returns Self
+		return Self{first: 0, held: held}
+	end 'make'
+end 'TestGrowsHolder'
+
+type TestAreaHolder
+	var first as Count
+	var held as TestArea
+
+	static function make(consumes held TestArea) returns Self
+		return Self{first: 0, held: held}
+	end 'make'
+end 'TestAreaHolder'
+
+// A table's entries for what a box is dropped, copied and named by, before those of the interface's methods.
+let testFixedEntries = 3 as Count
+
+let testStack = 4096 as Count
+
+#if arch(arm64)
+	// An entry is of as many bytes as this shift of 1.
+	let testEntryShift = 4 as Count
+
+	function testExpected() returns Count
+		return returnSlotLink
+	end 'testExpected'
+#else
+	let testEntryShift = 3 as Count
+
+	function testExpected() returns Count
+		return testStack
+	end 'testExpected'
+#endif
+
+function main() returns ExitCode
+	// A program with green threads is one whose entry checks the link keeps.
+	greenYield()
+	let constant = freeze(TestSquare.make(5))
+	var marked = TestMarkedHolder.make("abc")
+	var grown = TestGrowsHolder.make(TestCounts.create(0))
+	var shape = TestAreaHolder.make(TestSquare.make(4))
+	var fixed = TestAreaHolder.make(constant)
+	let markedTable = testTableOf(__Raw.addressOf(marked.first))
+	let grownTable = testTableOf(__Raw.addressOf(grown.first))
+	let shapeTable = testTableOf(__Raw.addressOf(shape.first))
+	let fixedTable = testTableOf(__Raw.addressOf(fixed.first))
+	var wrong = testTable(markedTable)
+	if wrong == "" then wrong = testTable(grownTable)
+	if wrong == "" then wrong = testTable(shapeTable)
+	if wrong == "" then wrong = testTable(fixedTable)
+	print("a table's entries: {testSaid(wrong)}\n")
+	let marks = jumpTarget(testMethodEntry(markedTable))
+	let grow = jumpTarget(testMethodEntry(grownTable))
+	let frozenReceiver = jumpTarget(testMethodEntry(fixedTable))
+	print("a String receiver moved: {testSaid(testRoutine(marks))}\n")
+	print("an array receiver moved by its address: {testSaid(testRoutine(grow))}\n")
+	print("a frozen receiver: {testSaid(testRoutine(frozenReceiver))}\n")
+	print("to every reader but a sample they keep a frame record: {testFramed([markedTable, shapeTable, marks, grow, frozenReceiver])}\n")
+	let asking = __Raw.codeAddress("testAsking")
+	let row = sampledRowAt(asking) and codeRowKindMask
+	print("a function that asks for its whole depth and calls nothing keeps a record, and has no row of a leaf: {"yes" if preemptibleAt(asking) and row == codeProgram else "no"}\n")
+	return 0
+end 'main'
+
+// testAsking asks for the room of its calls at its entry, has none and calls nothing.
+function testAsking(a Count, b Count) returns Count
+	__Raw.askWholeStack()
+	return __Raw.wrappingAdd(a, right: b)
+end 'testAsking'
+
+// testTableOf is the table of the box whose address is the word after first.
+function testTableOf(first Count) returns Count
+	let box = __Raw.loadWord(first, offset: wordBytes)
+	return __Raw.loadWord(box, offset: 0)
+end 'testTableOf'
+
+function testShifted(value Count, by Count) returns Count
+	return try value shl by otherwise panic("a shift past the word")
+end 'testShifted'
+
+// testMethodEntry is the address of the entry of a table that calls its interface's one method.
+function testMethodEntry(table Count) returns Count
+	return __Raw.wrappingAdd(table, right: testShifted(testFixedEntries, by: testEntryShift))
+end 'testMethodEntry'
+
+// testAt is what is wrong at an instruction of code that keeps no frame record, "" where nothing is.
+function testAt(instruction Count) returns String
+	let place = ownReturn(sampledRowAt(instruction), instruction: instruction, stackPointer: testStack)
+	if place == testExpected() then return ""
+	if place == noReturnSlot then return "its record, which it has not"
+	return "the word at {place:x}"
+end 'testAt'
+
+function testSaid(wrong String) returns String
+	return "the caller at each instruction" if wrong == "" else wrong.clone()
+end 'testSaid'
+
+// testRoutine is the first thing wrong from an instruction on to the first return or jump, which ends the code.
+function testRoutine(from Count) returns String
+	var at = from
+	var i = 0 as Count
+	while true 'instructions'
+		let wrong = testAt(at)
+		if wrong != "" then return "{wrong}, at its instruction {i}"
+		if codeReturns(at) or codeJumps(at) then break 'instructions'
+		at = __Raw.wrappingAdd(at, right: instructionBytes(at))
+		i = __Raw.wrappingAdd(i, right: 1)
+	end 'instructions'
+	return ""
+end 'testRoutine'
+
+// testTable is the first thing wrong at an instruction of the table of an interface of one method, the padding of each entry among them.
+function testTable(table Count) returns String
+	let finish = __Raw.wrappingAdd(table, right: testShifted(__Raw.wrappingAdd(testFixedEntries, right: 1), by: testEntryShift))
+	var at = table
+	while at < finish 'instructions'
+		let wrong = testAt(at)
+		if wrong != "" then return "{wrong}, {__Raw.wrappingSub(at, right: table)} bytes into a table"
+		at = __Raw.wrappingAdd(at, right: instructionBytes(at))
+	end 'instructions'
+	return ""
+end 'testTable'
+
+typealias TestAddresses = Array with Count
+
+function testFramed(addresses TestAddresses) returns String
+	for address in addresses 'addresses'
+		if codeKindAt(address) != codeFramed or preemptibleAt(address) then return "no, the code at {address:x} is of the kind {codeKindAt(address)}"
+	end 'addresses'
+	return "yes"
+end 'testFramed'

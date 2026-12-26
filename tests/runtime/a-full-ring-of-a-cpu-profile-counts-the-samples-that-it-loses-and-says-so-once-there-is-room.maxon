@@ -1,0 +1,101 @@
+// While its writer does not come by, the ring of a CPU profile fills up. A sample with no room in it is lost, and counted, and waits for
+// nothing; the first that finds room again comes after a record of how many were lost before it. Samples that are lost up to the stop are
+// told of right before the end. So the samples of the file and the lost ones are together all that were taken. The samples go on past the
+// end of the ring's room, at its start.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> the samples and the lost are all: yes
+//> the lost before the first sample that found room: 3
+//> the lost before the end: 2
+//> every sample is whole: yes
+//> the file is longer than the ring: yes
+
+let testPath = "full.mxcpu"
+
+let testLostFirst = 3 as Count
+
+let testLostLast = 2 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt or testWatch)
+		testHoldsChange(scheduler, clear: 0, add: testHoldProfileWriter)
+		stackStands()
+		cpuProfileBegun(testPath)
+		testFull(scheduler, profile: cpuProfileMade(scheduler))
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function report(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'report'
+
+	function testFull(scheduler Count, profile Count)
+		awaitWriterHeld(scheduler)
+		let place = __Raw.wrappingAdd(__Raw.stackSwitchAddress(), right: wordBytes)
+		let registers = stoppedWith(place, stackPointer: callersFrame(), framePointer: callersFrame(), link: 0)
+		var taken = testFilled(profile, registers: registers, lost: testLostFirst)
+		// One round of the writer's empties the ring.
+		writerRound(scheduler)
+		if __Raw.loadWord(profile, offset: cpuProfileTakenOffset) != ringWritten(profile) then panic("the writer left something in the ring")
+		_ = profileSignalled(registers)
+		taken = __Raw.wrappingAdd(__Raw.wrappingAdd(taken, right: 1), right: testFilled(profile, registers: registers, lost: testLostLast))
+		testHoldsChange(scheduler, clear: testHoldProfileWriter, add: 0)
+		testHoldsChange(scheduler, clear: testProfileWriterHeld, add: 0)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		testRead(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), taken: taken, place: place)
+		report("the file is longer than the ring", ok: length > profileRingBytes)
+		fileRemoved(testPath)
+	end 'testFull'
+
+	// testFilled takes samples until so many were lost, and gives how many it took, those among them.
+	function testFilled(profile Count, registers Count, lost Count) returns Count
+		var taken = 0 as Count
+		while __Raw.loadWord(profile, offset: cpuProfileLostOffset) < lost 'samples'
+			_ = profileSignalled(registers)
+			taken = __Raw.wrappingAdd(taken, right: 1)
+		end 'samples'
+		return taken
+	end 'testFilled'
+
+	function testRead(first Count, past Count, taken Count, place Count)
+		var at = first
+		var samples = 0 as Count
+		var lost = 0 as Count
+		var whole = true
+		var firstLost = 0 as Count
+		var lastLost = 0 as Count
+		while at < past 'records'
+			let tag = __Raw.loadWord(at, offset: mxcpuRecTagOffset)
+			let next = recordAfter(at)
+			if tag == mxcpuRecSample 'sample'
+				samples = __Raw.wrappingAdd(samples, right: 1)
+				whole = whole and isAlone(at, place: place, flag: mxcpuSampleSystem)
+			end 'sample' else if tag == mxcpuRecLost 'lost'
+				let count = __Raw.loadWord(at, offset: mxcpuLostCountOffset)
+				lost = __Raw.wrappingAdd(lost, right: count)
+				if __Raw.loadWord(next, offset: mxcpuRecTagOffset) == mxcpuRecEnd 'last'
+					lastLost = count
+				end 'last' else 'before'
+					firstLost = count
+				end 'before'
+			end 'lost'
+			at = next
+		end 'records'
+		report("the samples and the lost are all", ok: at == past and __Raw.wrappingAdd(samples, right: lost) == taken)
+		print("the lost before the first sample that found room: {firstLost}\n")
+		print("the lost before the end: {lastLost}\n")
+		report("every sample is whole", ok: whole)
+	end 'testRead'
+#endif

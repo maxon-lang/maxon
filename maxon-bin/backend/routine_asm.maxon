@@ -64,6 +64,16 @@ let rThunkBase = RoutineReg.thunkBase
 
 let rThunkWord = RoutineReg.thunkWord
 
+// RoutineFraming is what an op has to do with the frame record of its routine: it checks the stack that the record takes, it makes the
+// record, it stands only where there is one, being a call, a move of the stack or the giving back of the record, or it stands with or
+// without one.
+export enum RoutineFraming
+	check
+	record
+	withinRecord
+	anywhere
+end 'RoutineFraming'
+
 // RoutineOp is an instruction of the routines, whatever the architecture writes it as. An op that names an argument by its
 // index names the internal convention's word argument of that place; a label is one of the section's, bound by its bind.
 export union RoutineOp
@@ -188,6 +198,54 @@ export union RoutineOp
 			resultFromFloat gives false
 		end 'op'
 	end 'synchronises'
+
+	// framing is what the op has to do with the frame record of its routine (CodeUnit.holdToRecord).
+	export function framing() returns RoutineFraming
+		return match self 'op'
+			checkStack gives RoutineFraming.check
+			prologue or
+			enterStub gives RoutineFraming.record
+			leaveFrame or
+			leaveStub or
+			callSymbol or
+			callRegister or
+			openArgs or
+			passArg or
+			closeArgs gives RoutineFraming.withinRecord
+			load or
+			loadByte or
+			store or
+			move or
+			moveImm or
+			zero or
+			addImm or
+			shrImm or
+			add or
+			sub or
+			mul or
+			branchCompare or
+			branchCompareImm or
+			branchTest or
+			jump or
+			bind or
+			jumpSymbol or
+			tailSymbol or
+			address or
+			loadSymbol or
+			storeSymbol or
+			ret or
+			trap or
+			lockAdd or
+			copyBytes or
+			loadArgWord or
+			argFrom or
+			argOfRole or
+			roleOfArg or
+			addImmArg or
+			loadPlace or
+			resultFromFloat gives RoutineFraming.anywhere
+		end 'op'
+	end 'framing'
 
 	// boundLabel is the label the op binds, none for an op that binds none.
 	export function boundLabel() returns Option with LabelID
@@ -629,6 +687,7 @@ let x64FrameRecordPushes = 1
 
 // x64PushFrameRecord pushes the caller's frame pointer over the return address and points the frame pointer at them.
 function x64PushFrameRecord(mutates u CodeUnit)
+	u.noteFrameRecord()
 	u.asm.push(rbp)
 	u.asm.mov(rbp, src: rsp)
 end 'x64PushFrameRecord'
@@ -637,6 +696,7 @@ end 'x64PushFrameRecord'
 // it, and describes the frame: an arm64 walk finds a caller's stack pointer by the frame's size alone, so a frame left
 // undescribed ends every walk through it.
 function arm64EnterFrame(mutates u CodeUnit, below Count)
+	u.noteFrameRecord()
 	let start = u.asm.pos()
 	u.asm.arm64Enter()
 	if below > 0 then arm64ReserveTouching(u, bytes: below)

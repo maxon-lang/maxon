@@ -148,6 +148,8 @@
 
 	let dumpSignal = linuxSigquit
 
+	let profileSignal = linuxSigprof
+
 	let hangupSignal = linuxSighup
 
 	let interruptSignal = linuxSigint
@@ -188,6 +190,10 @@
 	function sysFchmod(fd Count, bits Count) returns Count
 		return __Raw.syscall2(linuxSysFchmod, arg1: fd, arg2: bits)
 	end 'sysFchmod'
+
+	function sysFtruncate(fd Count, bytes Count) returns Count
+		return __Raw.syscall2(linuxSysFtruncate, arg1: fd, arg2: bytes)
+	end 'sysFtruncate'
 
 	function statCString(cPath Count, stat Count, followLinks bool, directory Count = atCwd()) returns Count
 		let flags = noFlags if followLinks else linuxAtSymlinkNoFollow
@@ -242,6 +248,14 @@
 	function unblockSignals(set Count) returns bool
 		return changeSignalMask(linuxSigUnblock, set: set)
 	end 'unblockSignals'
+
+	// everySignalBlocked blocks every signal on the running thread, and gives the set that it blocked before.
+	function everySignalBlocked() returns Count
+		var signals = everySignal
+		var before = 0 as Count
+		if failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: __Raw.addressOf(signals), arg3: __Raw.addressOf(before), arg4: linuxSignalMaskBytes)) then panic("cannot block the signals of a thread")
+		return before
+	end 'everySignalBlocked'
 
 	// signalsBlocked is the set of the signals that the running thread blocks.
 	function signalsBlocked() returns Count
@@ -329,8 +343,13 @@
 	end 'dieOfSignal'
 
 	function closeFd(fd Count)
-		_ = __Raw.syscall1(linuxSysClose, arg1: fd)
+		_ = sysClose(fd)
 	end 'closeFd'
+
+	// sysClose gives what the kernel returned. A close that a signal breaks off has still freed the fd.
+	function sysClose(fd Count) returns Count
+		return __Raw.syscall1(linuxSysClose, arg1: fd)
+	end 'sysClose'
 
 	// The page heap's part of the kernel (pages.maxon), Go's mem_linux.go, each call answering 0 or the errno: reservePages is
 	// sysReserveOS, address space with no access (PROT_NONE), set in block; mapPages is sysMapOS, a reserved range mapped
@@ -722,10 +741,10 @@
 		if writes 'writer'
 			holdForkShared(forkLock)
 			unlistWriter(forkLock, fd: fd)
-			result = __Raw.syscall1(linuxSysClose, arg1: fd)
+			result = sysClose(fd)
 			releaseForkShared(forkLock)
 		end 'writer' else 'reader'
-			result = __Raw.syscall1(linuxSysClose, arg1: fd)
+			result = sysClose(fd)
 		end 'reader'
 		exitBlocking()
 		return osErrorOf(result)

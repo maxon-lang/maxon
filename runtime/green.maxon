@@ -615,6 +615,10 @@ function execute(context Count, entry Count, inherit bool)
 		if __Raw.loadWord(g, offset: greenResultOffset) != notStopped then resumeStopped(thread, scheduler: scheduler, g: g)
 		schedTrace(traceGoStart, subject: g)
 		runLogOpen(scheduler, proc: proc, g: g)
+		#if os(Linux) or os(macOS)
+			// Go's look at sched.profilehz, before the thread's word names the green thread.
+			if __Raw.loadWord(thread, offset: contextProfileMarkOffset) != __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset) then meetProfile(thread, scheduler: scheduler)
+		#endif
 		__Raw.storeRelease(g, offset: greenPreemptOffset, value: set if inherits and sliceAsked(proc) else unset)
 		__Raw.storeRelease(thread, offset: contextGreenOffset, value: g)
 		if __Raw.atomicExchange(g, offset: greenStatusOffset, value: greenRunning) == greenNotified 'permit'
@@ -677,6 +681,14 @@ function execute(context Count, entry Count, inherit bool)
 		return
 	end 'runs'
 end 'execute'
+
+#if os(Linux) or os(macOS)
+	// meetProfile calls threadProfileMet by the word that the first CPU profile stored, for a thread that has another mark than the
+	// scheduler: no thread has one before that.
+	function meetProfile(context Count, scheduler Count)
+		_ = __Raw.callCode1(__Raw.loadWord(scheduler, offset: schedProfileMeetCodeOffset), arg1: context)
+	end 'meetProfile'
+#endif
 
 // keepStopped takes over from a thread what it holds of a green thread that it was made to stop anywhere in its code (rt.asyncPreempt),
 // once the thread names it no longer, and resumeStopped gives that to the thread that the green thread goes on on, before the thread names
@@ -1400,9 +1412,31 @@ end 'countStop'
 
 // codeRowAt is the row of the link's map of the code (abi.tsv, codeMap...) that an address is in: the last that starts at or before it,
 // Go's findfunc. An address below the code is past every row's start once the code's is taken from it, so it finds the last row, as one
-// past the code does, which is of codeOutside. It takes no lock and allocates nothing: a signal's handler asks.
+// past the code does, which is of codeOutside. A row that only the walk of a sample tells apart is given as one of the kind that its code
+// is to a stop: codeProgramLeaf as codeProgram, and codeFramedLeaf as codeFramed. It takes no lock and allocates nothing: a signal's
+// handler asks.
 function codeRowAt(address Count) returns Count
-	let map = __Raw.codeMapAddress()
+	let row = mapRowOf(__Raw.codeMapAddress(), address: address)
+	let kind = row and codeRowKindMask
+	if kind == codeProgramLeaf then return rowOfKind(row, kind: codeProgram)
+	if kind == codeFramedLeaf then return rowOfKind(row, kind: codeFramed)
+	return row
+end 'codeRowAt'
+
+// rowOfKind is a row of the map of the code, of code of another kind from the same start.
+function rowOfKind(row Count, kind Count) returns Count
+	return shiftedUp(row shr codeRowStartShift, bits: codeRowStartShift) or kind
+end 'rowOfKind'
+
+// sampledRowAt is codeRowAt for the walk of a sample of CPU time, which needs to know of code that keeps no frame record that it keeps
+// none, and where it starts. The link writes such rows only where live code names __Raw.sampledCodeMapAddress, as this alone does, so
+// the map of a program that samples nothing has none of them.
+function sampledRowAt(address Count) returns Count
+	return mapRowOf(__Raw.sampledCodeMapAddress(), address: address)
+end 'sampledRowAt'
+
+// mapRowOf is the row of a map of the code that an address is in, as codeRowAt says.
+function mapRowOf(map Count, address Count) returns Count
 	let at = __Raw.wrappingSub(address, right: codeFirst(map))
 	var low = 0 as Count
 	var high = __Raw.loadWord(map, offset: codeMapRowsOffset)
@@ -1416,7 +1450,7 @@ function codeRowAt(address Count) returns Count
 		end 'before'
 	end 'search'
 	return codeMapRow(map, index: low)
-end 'codeRowAt'
+end 'mapRowOf'
 
 // codeFirst is the address of the code's first byte, which the starts of the map's rows count from.
 function codeFirst(map Count) returns Count
@@ -1429,6 +1463,16 @@ let codeMapRowShift = 3 as Count
 function codeMapRow(map Count, index Count) returns Count
 	return __Raw.loadWord(__Raw.wrappingAdd(map, right: shiftedUp(index, bits: codeMapRowShift)), offset: codeMapFirstRowOffset)
 end 'codeMapRow'
+
+// mapRowStart is the address that the code of a row of the map starts at, and codeEndOf the address past the code, where the last row, of
+// codeOutside, starts.
+function mapRowStart(map Count, row Count) returns Count
+	return __Raw.wrappingAdd(codeFirst(map), right: row shr codeRowStartShift)
+end 'mapRowStart'
+
+function codeEndOf(map Count) returns Count
+	return mapRowStart(map, row: codeMapRow(map, index: __Raw.wrappingSub(__Raw.loadWord(map, offset: codeMapRowsOffset), right: 1)))
+end 'codeEndOf'
 
 // codeKindAt is what the code at an address is to a stop: one of codeProgram, codeFramed, codeLeaf and codeOpaque, or codeOutside where
 // the image has no code there.
@@ -1503,15 +1547,15 @@ end 'resumeAt'
 		end 'called' else if (row and codeRowKindMask) != codeOutside 'image'
 			#if arch(arm64)
 				if codeKindAt(__Raw.loadWord(link, offset: 0)) == codeOpaque then return false
-				let code = __Raw.loadWord32(instruction, offset: 0)
-				if (row and codeRowKindMask) == codeLeaf or code == arm64Return 'linked'
+			#endif
+			place = changeableReturn(row, start: mapRowStart(__Raw.codeMapAddress(), row: row), instruction: instruction, stackPointer: stackPointer)
+			#if arch(arm64)
+				if place == returnSlotLink 'linked'
 					// A leaf's one call is the entry check's of rt.moreStack. The instruction before it has put the return in the register that
 					// rt.moreStack gives it back from, so a change of the link register there would be lost.
-					if (code and arm64CallMask) == arm64Call then return false
+					if (__Raw.loadWord32(instruction, offset: 0) and arm64CallMask) == arm64Call then return false
 					place = link
 				end 'linked'
-			#else
-				place = x64OwnReturn(row, start: __Raw.wrappingAdd(codeFirst(__Raw.codeMapAddress()), right: row shr codeRowStartShift), instruction: instruction, stackPointer: stackPointer)
 			#endif
 		end 'image'
 		if (row and codeRowKindMask) == codeOpaque or (row and codeRowKindMask) == codeOutside then return false
@@ -1557,6 +1601,119 @@ end 'resumeAt'
 		return false
 	end 'returnPutBack'
 
+	// ownReturn is where the return of the function that a stop is in lies: the address of the word of its stack that holds it,
+	// returnSlotLink where arm64's link register holds it, or noReturnSlot where its frame record does. The stop is at instruction,
+	// in code of the image, with stackPointer; row is the map's row of instruction, which is not of codeOpaque nor codeOutside, as
+	// sampledRowAt gives it, without which some code that keeps no frame record is taken for code that keeps one. It
+	// reads the row, the map, the instructions and its arguments alone, writes nothing, allocates nothing and takes no lock, so a
+	// signal's handler may ask it. Whether that return may be changed is for who changes it (stopAtReturn).
+	function ownReturn(row Count, instruction Count, stackPointer Count) returns Count
+		let map = __Raw.codeMapAddress()
+		let start = mapRowStart(map, row: row)
+		#if arch(arm64)
+			return arm64ReturnAt(row, start: start, codeEnd: codeEndOf(map), instruction: instruction, stackPointer: stackPointer)
+		#else
+			return x64ReturnAt(row, start: start, codeEnd: codeEndOf(map), instruction: instruction, stackPointer: stackPointer)
+		#endif
+	end 'ownReturn'
+
+	// keepsNoRecord is whether the code of a row of a kind keeps no frame record at any instruction: its return lies where its pushes put
+	// it, or in the link register.
+	function keepsNoRecord(kind Count) returns bool
+		return kind == codeLeaf or kind == codeProgramLeaf or kind == codeFramedLeaf
+	end 'keepsNoRecord'
+
+	// changeableReturn is ownReturn at the stops whose function's own return stopAtReturn changes: in a function that keeps no frame
+	// record, at a return, and on x64 about the two instructions that make a record. Elsewhere it gives noReturnSlot, and the chain of
+	// frame records from the frame pointer finds a return further out. The row starts at start.
+	function changeableReturn(row Count, start Count, instruction Count, stackPointer Count) returns Count
+		#if arch(arm64)
+			let kind = row and codeRowKindMask
+			if keepsNoRecord(kind) or __Raw.loadWord32(instruction, offset: 0) == arm64Return then return returnSlotLink
+			return noReturnSlot
+		#else
+			return x64OwnReturn(row, start: start, instruction: instruction, stackPointer: stackPointer)
+		#endif
+	end 'changeableReturn'
+
+	#if arch(arm64)
+		// The instructions that point x29 at a frame record, mov x29, sp and mov x29, x16, which nothing but a prologue has in code of a
+		// row of the map that is not codeOpaque.
+		let arm64PointFrame = 0x910003FD as Count
+
+		let arm64PointFrameByScratch = 0xAA1003FD as Count
+
+		// mov x9, x30, which only the growth of a stack has, before its call of rt.moreStack and the branch to the body (backend/stackcheck.maxon).
+		let arm64LinkToScratch = 0xAA1E03E9 as Count
+
+		// b, under arm64CallMask.
+		let arm64Branch = 0x14000000 as Count
+
+		// ldp x29, x30, [sp], #n under the mask that leaves out n, ldp x29, x30, [x29], and add sp, sp, #n under the mask that leaves out n:
+		// what an epilogue gives its caller's record back with, and then its frame.
+		let arm64LoadRecordPop = 0xA8C07BFD as Count
+
+		let arm64LoadRecordPopMask = 0xFFC07FFF as Count
+
+		let arm64LoadRecord = 0xA9407BBD as Count
+
+		let arm64AddStack = 0x910003FF as Count
+
+		let arm64AddStackMask = 0xFF8003FF as Count
+
+		let arm64InstructionBytes = 4 as Count
+
+		// arm64ReturnAt is ownReturn for a row that starts at start, in code that ends at codeEnd.
+		function arm64ReturnAt(row Count, start Count, codeEnd Count, instruction Count, stackPointer Count) returns Count
+			let place = changeableReturn(row, start: start, instruction: instruction, stackPointer: stackPointer)
+			if place != noReturnSlot then return place
+			if arm64RecordGivenBack(start, instruction: instruction) or arm64RecordAhead(start, codeEnd: codeEnd, instruction: instruction) then return returnSlotLink
+			return noReturnSlot
+		end 'arm64ReturnAt'
+
+		// arm64RecordGivenBack is whether the instruction follows an epilogue's load of its caller's record, with nothing but the release of
+		// the frame between: a function's code ends in a branch or a trap, so no first instruction of another follows one.
+		function arm64RecordGivenBack(start Count, instruction Count) returns bool
+			var at = instruction
+			while at >= __Raw.wrappingAdd(start, right: arm64InstructionBytes) 'back'
+				at = __Raw.wrappingSub(at, right: arm64InstructionBytes)
+				let word = __Raw.loadWord32(at, offset: 0)
+				if (word and arm64LoadRecordPopMask) == arm64LoadRecordPop or word == arm64LoadRecord then return true
+				if (word and arm64AddStackMask) != arm64AddStack then return false
+			end 'back'
+			return false
+		end 'arm64RecordGivenBack'
+
+		// arm64RecordAhead is whether the function has yet to point x29 at its record: in the growth of its stack, or where the instructions
+		// from this one on reach the one that does before any that leaves them. A check's branch goes back, to the growth, and every other
+		// branch, call, return and trap ends the look, which so stays in one function: each ends in one of them.
+		function arm64RecordAhead(start Count, codeEnd Count, instruction Count) returns bool
+			let word = __Raw.loadWord32(instruction, offset: 0)
+			if word == arm64LinkToScratch then return true
+			let past = __Raw.wrappingSub(instruction, right: start)
+			if past >= arm64InstructionBytes and __Raw.loadWord32(__Raw.wrappingSub(instruction, right: arm64InstructionBytes), offset: 0) == arm64LinkToScratch then return true
+			if (word and arm64CallMask) == arm64Branch and past >= arm64InstructionBytes * 2 and __Raw.loadWord32(__Raw.wrappingSub(instruction, right: arm64InstructionBytes * 2), offset: 0) == arm64LinkToScratch then return true
+			var at = instruction
+			while at < codeEnd 'ahead'
+				let next = __Raw.loadWord32(at, offset: 0)
+				if next == arm64PointFrame or next == arm64PointFrameByScratch then return true
+				if arm64Leaves(next) then return false
+				at = __Raw.wrappingAdd(at, right: arm64InstructionBytes)
+			end 'ahead'
+			return false
+		end 'arm64RecordAhead'
+
+		// arm64Leaves is whether an instruction may go elsewhere than to the next, but for a conditional branch back, or is none at all:
+		// b and bl; br, blr and ret; cbz, cbnz, tbz and tbnz; a conditional branch forward; brk; and udf, which padding is.
+		function arm64Leaves(word Count) returns bool
+			if (word and 0x7C000000) == arm64Branch then return true
+			if (word and 0xFE000000) == 0xD6000000 then return true
+			if (word and 0x7C000000) == 0x34000000 then return true
+			if (word and 0xFF800010) == 0x54000000 then return true
+			return (word and 0xFFE0001F) == 0xD4200000 or (word and 0xFFFF0000) == 0
+		end 'arm64Leaves'
+	#endif
+
 	#if not arch(arm64)
 		// x64PushFirst and x64PopFirst are the opcodes of a push and a pop of the first of eight registers, the others' following it, and
 		// x64HighRegister goes before either for r8 and up.
@@ -1573,14 +1730,38 @@ end 'resumeAt'
 
 		let x64PointFrameMask = 0xFFFFFF as Count
 
+		// The bytes that an entry check and a jump on are told by: call, the short jmp, jbe, jmp, and mov rsp, rbp with pop rbp.
+		let x64Call = 0xE8 as Byte
+
+		let x64CallBytes = 5 as Count
+
+		let x64ShortJump = 0xEB as Byte
+
+		let x64BranchNotAbove = 0x76 as Byte
+
+		let x64Jump = 0xE9 as Byte
+
+		let x64FrameGivenBack = 0x5DEC8948 as Count
+
+		let x64GivenBackBytes = 4 as Count
+
+		// x64CheckEndBytes is what is read from a check's branch back on: it, push rbp, and four bytes from mov rbp, rsp.
+		let x64CheckEndBytes = 7 as Count
+
+		// x64SignBit is the sign's bit of a byte.
+		let x64SignBit = 0x80 as Count
+
 		// x64OwnReturn is the address of the word that holds the return of the function an instruction is in, whose row of the map is
 		// given with the address it starts at, or noReturnSlot where the chain of frame records tells it. The chain would not do before a
 		// function has its record: in one that the handler of a Windows exception calls it starts at whatever the system left in rbp.
+		// mov rbp, rsp is the prologue's where push rbp is before it: a door points rbp at a record that it copied in its body.
 		function x64OwnReturn(row Count, start Count, instruction Count, stackPointer Count) returns Count
 			let code = __Raw.loadByte(instruction, offset: 0)
 			if code == x64Return or code == x64PushFrame then return stackPointer
-			if (row and codeRowKindMask) != codeLeaf 'framed'
-				if (__Raw.loadWord32(instruction, offset: 0) and x64PointFrameMask) != x64PointFrame then return noReturnSlot
+			let kind = row and codeRowKindMask
+			if not keepsNoRecord(kind) 'framed'
+				if instruction == start or (__Raw.loadWord32(instruction, offset: 0) and x64PointFrameMask) != x64PointFrame then return noReturnSlot
+				if __Raw.loadByte(__Raw.wrappingSub(instruction, right: 1), offset: 0) != x64PushFrame then return noReturnSlot
 				return __Raw.wrappingAdd(stackPointer, right: wordBytes)
 			end 'framed'
 			var pushed = (row shr codeRowPushesShift) and codeRowPushesMask
@@ -1592,6 +1773,71 @@ end 'resumeAt'
 			end 'pushed'
 			return __Raw.wrappingAdd(stackPointer, right: frameWordsBytes(pushed))
 		end 'x64OwnReturn'
+
+		// x64ReturnAt is ownReturn for a row that starts at start, in code that ends at codeEnd: x64OwnReturn's answers, the stack pointer
+		// in an entry check that lies in a row of its function's, and at a jump that a routine makes on to another, its frame given back.
+		function x64ReturnAt(row Count, start Count, codeEnd Count, instruction Count, stackPointer Count) returns Count
+			let place = x64OwnReturn(row, start: start, instruction: instruction, stackPointer: stackPointer)
+			if place != noReturnSlot then return place
+			if (row and codeRowKindMask) == codeFramed and x64JumpsOn(start, instruction: instruction) then return stackPointer
+			if x64InCheck(start, codeEnd: codeEnd, instruction: instruction) then return stackPointer
+			return noReturnSlot
+		end 'x64ReturnAt'
+
+		// x64JumpsOn is whether the instruction is a jmp right after mov rsp, rbp and pop rbp, which no function of the program's has
+		// before a jmp, and no other code of the runtime's than a routine that goes on to another.
+		function x64JumpsOn(start Count, instruction Count) returns bool
+			if __Raw.loadByte(instruction, offset: 0) != x64Jump or __Raw.wrappingSub(instruction, right: start) < x64GivenBackBytes then return false
+			return __Raw.loadWord32(__Raw.wrappingSub(instruction, right: x64GivenBackBytes), offset: 0) == x64FrameGivenBack
+		end 'x64JumpsOn'
+
+		// x64InCheck is whether the instruction is of an entry check, the growth of the stack before it among them: whether the instructions
+		// from it on are a check's alone up to its branch back, followed by the prologue's push rbp and mov rbp, rsp, which no body has, and
+		// the branch goes to a call and a short jmp at or before the instruction. A body before the next function's check is before its call.
+		function x64InCheck(start Count, codeEnd Count, instruction Count) returns bool
+			var at = instruction
+			while __Raw.wrappingAdd(at, right: x64CheckEndBytes) <= codeEnd 'check'
+				if __Raw.loadByte(at, offset: 0) == x64BranchNotAbove and __Raw.loadByte(__Raw.wrappingAdd(at, right: 2), offset: 0) == x64PushFrame and (__Raw.loadWord32(__Raw.wrappingAdd(at, right: 3), offset: 0) and x64PointFrameMask) == x64PointFrame 'end'
+					let offset = __Raw.loadByte(__Raw.wrappingAdd(at, right: 1), offset: 0) as Count
+					if offset < x64SignBit then return false
+					let grow = __Raw.wrappingSub(__Raw.wrappingAdd(at, right: 2), right: __Raw.wrappingSub(x64SignBit * 2, right: offset))
+					if grow < start or grow > instruction then return false
+					return __Raw.loadByte(grow, offset: 0) == x64Call and __Raw.loadByte(__Raw.wrappingAdd(grow, right: x64CallBytes), offset: 0) == x64ShortJump
+				end 'end'
+				if not x64PastCheckInstruction(at) then return false
+			end 'check'
+			return false
+		end 'x64InCheck'
+
+		// x64PastCheckInstruction moves an address past the instruction there where it is one that an entry check has before its branch
+		// back (backend/stackcheck.maxon), and says whether it is: told by its first bytes, with its length.
+		function x64PastCheckInstruction(mutates at Count) returns bool
+			let first = __Raw.loadByte(at, offset: 0)
+			let second = __Raw.loadByte(__Raw.wrappingAdd(at, right: 1), offset: 0)
+			var length = 0 as Count
+			// call, jmp and jb.
+			if first == x64Call then length = x64CallBytes
+			if first == x64ShortJump or first == 0x72 then length = 2
+			// cmp with the limit, a word of fs or of gs, and mov r11d, [r11] and sub r10, r11.
+			if first == 0x64 then length = 9
+			if first == 0x65 then length = 4
+			if first == 0x45 or first == 0x4D then length = 3
+			// mov r10, rsp, and add r11, n or sub r10, n with an immediate of four bytes or of one.
+			if first == 0x49 and second == 0x89 then length = 3
+			if first == 0x49 and second == 0x81 then length = 7
+			if first == 0x49 and second == 0x83 then length = 4
+			// mov r11, [rip + d], lea r11, [rip + d], and lea r10, [rsp - d] with a displacement of one byte or of four.
+			if first == 0x4C and second == 0x8B then length = 7
+			if first == 0x4C and second == 0x8D 'lea'
+				let addressed = __Raw.loadByte(__Raw.wrappingAdd(at, right: 2), offset: 0)
+				if addressed == 0x1D then length = 7
+				if addressed == 0x54 then length = 5
+				if addressed == 0x94 then length = 8
+			end 'lea'
+			if length == 0 then return false
+			at = __Raw.wrappingAdd(at, right: length)
+			return true
+		end 'x64PastCheckInstruction'
 
 		// x64StackMovesFrom is how many pushes, or pops, by the first one's opcode, stand one after the other from an instruction on.
 		function x64StackMovesFrom(instruction Count, first Count) returns Count

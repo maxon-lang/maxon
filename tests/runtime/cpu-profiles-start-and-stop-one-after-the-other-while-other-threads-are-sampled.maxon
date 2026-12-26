@@ -1,0 +1,153 @@
+// Profiles start and stop again and again, from two green threads that both would run one, while green threads on other threads compute, allocate,
+// grow their stacks, call the system and yield, and each of those threads gets SIGPROF as fast as two threads of the test's send it. Every
+// file is whole: its records end where the file does, its end says so, every sample has frames within its bounds and the flags that go with
+// their count, and none lost is written as none. A profile's ring is freed by its stop, so a handler that wrote to one that had ended would
+// write to memory of others.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> every file is whole: yes
+//> every file has samples: yes
+//> the work was done: yes
+
+let testFirst = "first.mxcpu"
+
+let testStarters = 2 as Count
+
+let testRounds = 12 as Count
+
+let testWorkers = 6 as Count
+
+let testSenders = 2 as Count
+
+let testDepth = 200 as Count
+
+// The words that all share: whether the work is to end, and how many files were wrong and how many had no sample.
+let testEndOffset = 0 as Count
+
+let testWrongOffset = 8 as Count
+
+let testEmptyOffset = 16 as Count
+
+let testWordsBytes = 24 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testWatch)
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		// The first start gives SIGPROF its handler, without which the first one sent would end the process.
+		cpuProfileBegun(testFirst)
+		var length as Count
+		_ = cpuProfileEnded(testFirst, length: length)
+		fileRemoved(testFirst)
+		let workers = lotStarted(__Raw.codeAddress("testWorks"), argument: words, count: testWorkers)
+		let senders = sendersStarted(testSenders)
+		_ = lotAwaited(lotStarted(__Raw.codeAddress("testStarts"), argument: words, count: testStarters), count: testStarters)
+		__Raw.storeRelease(words, offset: testEndOffset, value: set)
+		let right = lotAwaited(workers, count: testWorkers)
+		sendersStopped(senders)
+		report("every file is whole", ok: __Raw.loadAcquire(words, offset: testWrongOffset) == 0)
+		report("every file has samples", ok: __Raw.loadAcquire(words, offset: testEmptyOffset) == 0)
+		report("the work was done", ok: right == testWorkers)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function report(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'report'
+
+	// testStarts runs its rounds of profiles, each into the file of its number, and waits its turn while the other one's runs.
+	function testStarts(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		let path = "round{greenArgument(g, index: 1)}.mxcpu"
+		var rounds = 0 as Count
+		while rounds < testRounds 'rounds'
+			var refusal as Count
+			if startCpuProfile(path, rate: profileRate, osError: refusal) != CpuProfileStart.started 'taken'
+				greenSleep(100000)
+				continue 'rounds'
+			end 'taken'
+			awaitWritten(cpuProfileMade(schedulerOfThread()), was: mxcpuHeaderBytes)
+			var osError as Count
+			if stopCpuProfile(osError) != CpuProfileStop.completed then _ = __Raw.atomicAdd(words, offset: testWrongOffset, value: 1)
+			testJudge(path, words: words)
+			fileRemoved(path)
+			rounds = __Raw.wrappingAdd(rounds, right: 1)
+		end 'rounds'
+		return 0
+	end 'testStarts'
+
+	function testJudge(path String, words Count)
+		var length as Count
+		let file = fileRead(path, length: length)
+		let past = __Raw.wrappingAdd(file, right: length)
+		var at = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		var samples = 0 as Count
+		var ended = false
+		var whole = true
+		while at < past 'records'
+			let tag = __Raw.loadWord(at, offset: mxcpuRecTagOffset)
+			whole = whole and not ended
+			if tag == mxcpuRecSample 'sample'
+				samples = __Raw.wrappingAdd(samples, right: 1)
+				whole = whole and testBounded(at)
+			end 'sample' else if tag == mxcpuRecLost 'lost'
+				whole = whole and __Raw.loadWord(at, offset: mxcpuLostCountOffset) != 0
+			end 'lost' else 'end'
+				ended = tag == mxcpuRecEnd and __Raw.loadWord(at, offset: mxcpuEndStatusOffset) == mxcpuStatusCompleted
+			end 'end'
+			at = recordAfter(at)
+		end 'records'
+		if at != past or not ended or not whole then _ = __Raw.atomicAdd(words, offset: testWrongOffset, value: 1)
+		if samples == 0 then _ = __Raw.atomicAdd(words, offset: testEmptyOffset, value: 1)
+	end 'testJudge'
+
+	function testBounded(sample Count) returns bool
+		let frames = sampleFrames(sample)
+		let flags = sampleFlags(sample)
+		if frames == 0 or frames > mxcpuMostFrames then return false
+		if flags == mxcpuSampleSystem or flags == mxcpuSampleExternal then return frames == 1
+		return flags == 0 or (flags == mxcpuSampleTruncated and frames == mxcpuMostFrames)
+	end 'testBounded'
+
+	// testWorks goes through what a sample may find a thread in until main ends it, and gives 0 where every sum was right.
+	function testWorks(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		var wrong = 0 as Count
+		while __Raw.loadAcquire(words, offset: testEndOffset) == unset 'works'
+			if testSum(testDepth) != testDepth then wrong = 1
+			let kept = keepNothing(testDepth)
+			if kept != testDepth then wrong = 1
+			_ = monotonicNanos()
+			osyield()
+			greenYield()
+		end 'works'
+		return wrong
+	end 'testWorks'
+
+	function testSum(n Count) returns Count
+		return 0 if n == 0 else __Raw.wrappingAdd(testSum(n - 1), right: 1)
+	end 'testSum'
+
+	// keepNothing allocates and frees so many boxes of growing sizes.
+	function keepNothing(count Count) returns Count
+		var made = 0 as Count
+		for i in 0 upto count 'boxes'
+			let box = allocUncounted(__Raw.wrappingAdd(frameWordsBytes(i), right: wordBytes))
+			__Raw.storeWord(box, offset: 0, value: i)
+			if __Raw.loadWord(box, offset: 0) == i then made = __Raw.wrappingAdd(made, right: 1)
+			freeUncounted(box)
+		end 'boxes'
+		return made
+	end 'keepNothing'
+#endif

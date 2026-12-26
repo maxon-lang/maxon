@@ -1,0 +1,41 @@
+// A thread that SIGPROF stops between a call into the system and its read of errno finds the error of its own call, whatever the handler's
+// calls did to it. The handler of a sample makes no call that can fail, so the test has it make one more that does (testFailSampleCall). Linux's
+// runtime calls the kernel itself and leaves C's errno alone, so macOS alone has a word to keep.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> the call that is refused leaves EBADF: yes
+//> the handler took a sample: yes
+//> the thread's error is its own: yes
+
+function main() returns ExitCode
+	#if os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		_ = schedPin()
+		let profile = ringProfileBegun()
+		_ = sysClose(noFd)
+		let refused = systemError()
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testFailSampleCall)
+		let written = ringWritten(profile)
+		systemErrorIs(enoent)
+		signalOwnThread(profileSignal)
+		let after = systemError()
+		let sampled = ringWritten(profile) != written
+		testHoldsChange(schedulerOfThread(), clear: testFailSampleCall, add: 0)
+		ringProfileEnded(profile)
+		_ = schedUnpin()
+		report("the call that is refused leaves EBADF", ok: refused == macosEbadf)
+		report("the handler took a sample", ok: sampled)
+		report("the thread's error is its own", ok: after == enoent)
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function report(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'report'
+#endif

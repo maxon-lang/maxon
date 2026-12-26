@@ -1,0 +1,174 @@
+// The instructions of code that the compiler writes, read from the program's own image: how long each is, which end the code, and where a jump
+// goes, so that a test asks something at each instruction of it. Only the forms that such code is written in are known, and any other is a panic.
+
+// wasm32-wasi has no code to read: what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	#if arch(arm64)
+		let instructionWord = 4 as Count
+
+		// The offset of a branch is in words of that size.
+		let instructionShift = 2 as Count
+
+		// b and bl, under their mask, the branch's offset in words, ret, and br of any register under its mask.
+		let codeBranch = 0x14000000 as Count
+
+		let codeCall = 0x94000000 as Count
+
+		let codeBranchMask = 0xFC000000 as Count
+
+		let codeOffsetMask = 0x03FFFFFF as Count
+
+		let codeOffsetSign = 0x02000000 as Count
+
+		let codeOffsetSpan = 0x04000000 as Count
+
+		let codeReturn = 0xD65F03C0 as Count
+
+		let codeJumpRegister = 0xD61F0000 as Count
+
+		let codeJumpRegisterMask = 0xFFFFFC1F as Count
+
+		// The growth of a stack before the entry of a function that keeps its check: mov x9, x30, bl and b.
+		let codeGrowthCallBefore = 8 as Count
+
+		export function instructionBytes(at Count) returns Count
+			if at mod instructionWord != 0 then panic("no instruction starts at {at:x}")
+			return instructionWord
+		end 'instructionBytes'
+
+		// codeReturns is whether the instruction at an address goes back to a caller, by the link register or, as rt.moreStack does, by another.
+		export function codeReturns(at Count) returns bool
+			let word = __Raw.loadWord32(at, offset: 0)
+			return word == codeReturn or (word and codeJumpRegisterMask) == codeJumpRegister
+		end 'codeReturns'
+
+		export function codeJumps(at Count) returns bool
+			return (__Raw.loadWord32(at, offset: 0) and codeBranchMask) == codeBranch
+		end 'codeJumps'
+
+		export function codeCalls(at Count) returns bool
+			return (__Raw.loadWord32(at, offset: 0) and codeBranchMask) == codeCall
+		end 'codeCalls'
+
+		// branchTarget is where the jump or the call at an address goes.
+		function branchTarget(at Count) returns Count
+			let offset = __Raw.loadWord32(at, offset: 0) and codeOffsetMask
+			if offset < codeOffsetSign then return __Raw.wrappingAdd(at, right: shiftedUp(offset, bits: instructionShift))
+			return __Raw.wrappingSub(at, right: shiftedUp(__Raw.wrappingSub(codeOffsetSpan, right: offset), bits: instructionShift))
+		end 'branchTarget'
+	#else
+		let codeCall = 0xE8 as Byte
+
+		let codeJump = 0xE9 as Byte
+
+		let codeReturn = 0xC3 as Byte
+
+		// call and jmp by an offset of 32 bits.
+		let codeBranchBytes = 5 as Count
+
+		let codeOffsetSign = 0x80000000 as Count
+
+		let codeOffsetSpan = 0x100000000 as Count
+
+		// The growth of a stack before the entry of a function that keeps its check: call and a short jmp.
+		let codeGrowthCallBefore = 7 as Count
+
+		export function codeReturns(at Count) returns bool
+			return __Raw.loadByte(at, offset: 0) == codeReturn
+		end 'codeReturns'
+
+		export function codeJumps(at Count) returns bool
+			return __Raw.loadByte(at, offset: 0) == codeJump
+		end 'codeJumps'
+
+		export function codeCalls(at Count) returns bool
+			return __Raw.loadByte(at, offset: 0) == codeCall
+		end 'codeCalls'
+
+		// branchTarget is where the jump or the call at an address goes.
+		function branchTarget(at Count) returns Count
+			let offset = __Raw.loadWord32(at, offset: 1)
+			let past = __Raw.wrappingAdd(at, right: codeBranchBytes)
+			if offset < codeOffsetSign then return __Raw.wrappingAdd(past, right: offset)
+			return __Raw.wrappingSub(past, right: __Raw.wrappingSub(codeOffsetSpan, right: offset))
+		end 'branchTarget'
+
+		// modRmBytes is the length of a ModRM byte and of the SIB byte and displacement that follow it.
+		function modRmBytes(at Count) returns Count
+			let modrm = __Raw.loadByte(at, offset: 0) as Count
+			let form = modrm shr 6
+			let base = modrm and 7
+			var bytes = 1 as Count
+			if form != 3 and base == 4 'sib'
+				bytes = 2
+				// A SIB byte with no base has a displacement of four bytes.
+				if form == 0 and ((__Raw.loadByte(at, offset: 1) as Count) and 7) == 5 then return __Raw.wrappingAdd(bytes, right: 4)
+			end 'sib'
+			if form == 1 then return __Raw.wrappingAdd(bytes, right: 1)
+			if form == 2 or (form == 0 and base == 5) then return __Raw.wrappingAdd(bytes, right: 4)
+			return bytes
+		end 'modRmBytes'
+
+		export function instructionBytes(at Count) returns Count
+			var code = __Raw.loadByte(at, offset: 0) as Count
+			var before = 0 as Count
+			var wide = false
+			// The prefixes of a segment and of an operand's size, and REX.
+			while code == 0x64 or code == 0x65 or code == 0x66 or (code >= 0x40 and code <= 0x4F) 'prefixes'
+				wide = code >= 0x48 and code <= 0x4F
+				before = __Raw.wrappingAdd(before, right: 1)
+				code = __Raw.loadByte(__Raw.wrappingAdd(at, right: before), offset: 0) as Count
+			end 'prefixes'
+			let opcode = __Raw.wrappingAdd(before, right: 1)
+			if code == 0xC3 then return opcode
+			if code == 0x72 or code == 0x76 or code == 0xEB then return __Raw.wrappingAdd(opcode, right: 1)
+			if code == 0xE8 or code == 0xE9 then return __Raw.wrappingAdd(before, right: codeBranchBytes)
+			// mov of a value of 32 bits into a register, or of 64 where REX says so.
+			if code >= 0xB8 and code <= 0xBF then return __Raw.wrappingAdd(opcode, right: 8 if wide else 4)
+			if code == 0x0F 'two'
+				// ud2, and movups to and from memory.
+				let second = __Raw.loadByte(__Raw.wrappingAdd(at, right: opcode), offset: 0) as Count
+				let past = __Raw.wrappingAdd(opcode, right: 1)
+				if second == 0x0B then return past
+				if second == 0x10 or second == 0x11 then return __Raw.wrappingAdd(past, right: modRmBytes(__Raw.wrappingAdd(at, right: past)))
+				panic("an instruction of an opcode of two bytes this test does not measure: {second:x}")
+			end 'two'
+			let rest = __Raw.wrappingAdd(opcode, right: modRmBytes(__Raw.wrappingAdd(at, right: opcode)))
+			if code == 0x01 or code == 0x29 or code == 0x2B or code == 0x31 or code == 0x39 or code == 0x3B or code == 0x89 or code == 0x8B or code == 0x8D then return rest
+			if code == 0x83 then return __Raw.wrappingAdd(rest, right: 1)
+			if code == 0x81 then return __Raw.wrappingAdd(rest, right: 4)
+			panic("an instruction of an opcode this test does not measure: {code:x}")
+		end 'instructionBytes'
+	#endif
+
+	// jumpTarget is where the jump at an address goes.
+	export function jumpTarget(at Count) returns Count
+		if not codeJumps(at) then panic("the code at {at:x} jumps nowhere")
+		return branchTarget(at)
+	end 'jumpTarget'
+
+	// growthCalled is what the growth of a stack before a function's entry calls: rt.moreStack, or rt.moreStackBig for a frame that asks for
+	// more than each check leaves under its limit.
+	export function growthCalled(entry Count) returns Count
+		let call = __Raw.wrappingSub(entry, right: codeGrowthCallBefore)
+		if not codeCalls(call) then panic("the function at {entry:x} has no growth of its stack before its entry")
+		return branchTarget(call)
+	end 'growthCalled'
+
+	// growthCode is where the code of rt.moreStackBig starts, which every growth of a stack goes through, for the function at entry, and past
+	// is the byte after its last.
+	export function growthCode(entry Count, sets past Count) returns Count
+		var start = growthCalled(entry)
+		var at = start
+		while not codeReturns(at) 'instructions'
+			if codeJumps(at) 'on'
+				start = jumpTarget(at)
+				at = start
+			end 'on' else 'next'
+				at = __Raw.wrappingAdd(at, right: instructionBytes(at))
+			end 'next'
+		end 'instructions'
+		past = __Raw.wrappingAdd(at, right: instructionBytes(at))
+		return start
+	end 'growthCode'
+#endif

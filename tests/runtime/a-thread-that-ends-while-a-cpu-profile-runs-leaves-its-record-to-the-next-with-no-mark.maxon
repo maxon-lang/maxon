@@ -1,0 +1,114 @@
+// A thread that ends with the green thread pinned to it leaves the CPU profile first, with every signal blocked, and only then gives its
+// record to a thread made later: that one starts with no mark, so a signal that it gets before it has met the profile is no sample, and is
+// sampled once it has. Were the mark left in the record, the new thread would pass for one whose own source runs, and get none.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the thread met the profile: yes
+//> its record has no mark once it has ended: yes
+//> the next thread with the record is sampled before it meets the profile: no
+//> it has the profile's mark then: yes
+//> it is sampled: yes
+
+// What the two threads leave for main: the record, the first one's number, the mark that each found, and the bytes of the samples that the
+// signals of the second gave.
+let testContextOffset = 0 as Count
+
+let testFirstMarkOffset = 8 as Count
+
+let testProfileOffset = 16 as Count
+
+let testBeforeOffset = 24 as Count
+
+let testSecondMarkOffset = 32 as Count
+
+let testAfterOffset = 40 as Count
+
+let testDoneOffset = 48 as Count
+
+let testNumberOffset = 56 as Count
+
+let testWordsBytes = 64 as Count
+
+// testLeavesNanos bounds the wait for the end of a thread, within the runner's 10 seconds.
+let testLeavesNanos = 8000000000 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt or testWatch)
+		let profile = ringProfileBegun()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		__Raw.storeWord(words, offset: testProfileOffset, value: profile)
+		// Main holds its own thread, so that the green thread that ends runs on another, since main's never ends.
+		_ = schedPin()
+		let ended = testEnded(scheduler, words: words)
+		_ = schedUnpin()
+		let mark = __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset)
+		report("the thread met the profile", ok: mark != noProfileMark and __Raw.loadWord(words, offset: testFirstMarkOffset) == mark)
+		report("its record has no mark once it has ended", ok: __Raw.loadAcquire(ended, offset: contextProfileMarkOffset) == noProfileMark)
+		// The thread is made as newThread makes one on a record that it takes again, but for the code that it runs.
+		renewThread(ended)
+		setThreadStart(ended, machine: takeThreadNumber(scheduler), proc: noProc, spinning: false)
+		__Raw.storeWord(ended, offset: contextTestArgumentOffset, value: words)
+		__Raw.storeWord(ended, offset: contextStartCodeOffset, value: __Raw.codeAddress("testNext"))
+		startThread(ended)
+		awaitCount(words, offset: testDoneOffset, count: 1)
+		report("the next thread with the record is sampled before it meets the profile", ok: __Raw.loadWord(words, offset: testBeforeOffset) != 0)
+		report("it has the profile's mark then", ok: __Raw.loadWord(words, offset: testSecondMarkOffset) == mark)
+		report("it is sampled", ok: __Raw.loadWord(words, offset: testAfterOffset) != 0)
+		ringProfileEnded(profile)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function report(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'report'
+
+	// testEnded is the record of a thread that has ended, taken off the list for the test. A thread that the scheduler starts meanwhile may take it
+	// first, and then another ends.
+	function testEnded(scheduler Count, words Count) returns Count
+		while true 'taken'
+			_ = lotAwaited(lotStarted(__Raw.codeAddress("testEnds"), argument: words, count: 1), count: 1)
+			let ended = __Raw.loadWord(words, offset: testContextOffset)
+			if not lookUntil(UnsignalledState.goneFromContext(ended, number: __Raw.loadWord(words, offset: testNumberOffset)), withinNanos: testLeavesNanos) then panic("the thread never ended")
+			if takeEndedThread(scheduler) == ended then return ended
+		end 'taken'
+	end 'testEnded'
+
+	function testEnds(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		_ = schedPin()
+		let context = __Raw.threadContext()
+		__Raw.storeWord(words, offset: testContextOffset, value: context)
+		__Raw.storeWord(words, offset: testNumberOffset, value: threadNumber(context))
+		__Raw.storeWord(words, offset: testFirstMarkOffset, value: __Raw.loadWord(context, offset: contextProfileMarkOffset))
+		return 0
+	end 'testEnds'
+
+	function testNext(context Count)
+		let words = testThreadArgument(context)
+		setThreadIdentity(context)
+		__Raw.storeWord(words, offset: testBeforeOffset, value: testSignalled(words))
+		_ = threadProfileMet(context)
+		__Raw.storeWord(words, offset: testSecondMarkOffset, value: __Raw.loadWord(context, offset: contextProfileMarkOffset))
+		__Raw.storeWord(words, offset: testAfterOffset, value: testSignalled(words))
+		countTold(words, offset: testDoneOffset)
+		endTestThread(context)
+	end 'testNext'
+
+	// testSignalled is how many bytes the thread's own SIGPROF adds to the ring.
+	function testSignalled(words Count) returns Count
+		let profile = __Raw.loadWord(words, offset: testProfileOffset)
+		let written = ringWritten(profile)
+		signalOwnThread(profileSignal)
+		return __Raw.wrappingSub(ringWritten(profile), right: written)
+	end 'testSignalled'
+#endif

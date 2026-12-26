@@ -1647,7 +1647,7 @@
   program, which it does to a service and not to an interactive console program, nor to one whose process loaded user32 or gdi32)
   and arms the watch with the record of a posted message, or 0 for none, and gives the
   word of the watch, or `-1` where the host refused an action, nothing armed and the record dropped; a signal of the runtime's own
-  (SIGPIPE, SIGCHLD, SIGURG, and each signal that Go's `sigtable` gives no notify: SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGKILL,
+  (SIGPIPE, SIGCHLD, SIGURG, SIGPROF, and each signal that Go's `sigtable` gives no notify: SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGKILL,
   SIGSEGV, SIGSTKFLT, SIGSTOP, SIGSYS and SIGEMT, by the `signal` rows of the ABI table; or any but 2 and 15 on Windows) panics. A signal that comes
   while watched is one pending signal of each watch of it, however often it comes (Go's queue, which coalesces each signal); a
   second watch of a signal gets its own copy. `interruptNext(watch, ms)` parks until a signal of the watch is pending, takes the

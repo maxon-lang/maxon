@@ -471,6 +471,9 @@ let asyncPreemptArm64PrologueBytes = 132 as Count
 // asyncPreemptArm64EpilogueBytes is how many bytes of arm64's rt.asyncPreempt come after it has loaded the stopped code's frame pointer back: the release of its frame and the branch to the stopped code, at which a walk finds the stopped code by the stack pointer.
 let asyncPreemptArm64EpilogueBytes = 8 as Count
 
+// asyncPreemptArm64LinkBelowRecordBytes is how far below the frame record of arm64's rt.asyncPreempt the stub keeps the stopped code's link register, x30: the frame record is the stopped code's frame, whose link register a walk past the stub's prologue reads there.
+let asyncPreemptArm64LinkBelowRecordBytes = 16 as Count
+
 // asyncPreemptStackBytes is the room above the low end of a green thread's stack that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer that, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, with the return of its call of rt.stackSwitch, or what rt.returnPreempt takes before it, needs more. It is under the 800 bytes that Go keeps below a goroutine's stack guard for calls that make no check.
 let asyncPreemptStackBytes = 512 as Count
 
@@ -567,8 +570,11 @@ let contextAsleepOffset = 608 as Count
 // contextCpuTimerOffset is where a thread's context holds the id plus 1 of its timer of processor time (armThreadCpuTimer), 0 where it has none.
 let contextCpuTimerOffset = 616 as Count
 
+// contextProfileMarkOffset is where a thread's context holds the mark of the CPU profile that samples the thread, as the thread itself took it from schedProfileMarkOffset, or 0 where none does (Go's m.profilehz). Its own thread alone writes and reads it.
+let contextProfileMarkOffset = 624 as Count
+
 // contextBytes is the size of a thread's context.
-let contextBytes = 624 as Count
+let contextBytes = 632 as Count
 
 // slotHandleOffset is where a slot holds its handle, the word the fault stub loads as the handle of standard error.
 let slotHandleOffset = 0 as Count
@@ -1350,7 +1356,7 @@ let schedMainGreenOffset = 760 as Count
 // schedWaitCreateOffset is where the scheduler's record holds, on Windows, the address of ntdll's NtCreateWaitCompletionPacket, found by name with its two siblings when the event queue is made, 0 where ntdll lacks any of the three (Wine): the wait timer then has no packet, and a child's exit cannot be watched.
 let schedWaitCreateOffset = 768 as Count
 
-// schedTestHoldsOffset is where the scheduler's record holds the first of the words of bits (testHoldWords of them, the bitset row) that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this set, whose value carries the word it is in, 0 in every other program. Only sched.maxon's doors read and write the words (testHeld, holdAt, holdUntil, testHoldsChange), under schedHoldLockOffset for a change.
+// schedTestHoldsOffset is where the scheduler's record holds the first of the words of bits (testHoldWords of them, the bitset row) that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this set, whose value carries the word it is in, 0 in every other program. Only sched.maxon's doors read and write the words (testHeld, holdAt, holdUntil, testHoldsChange), under schedHoldLockOffset for a change but the mark of a signal's handler (handlerHold).
 let schedTestHoldsOffset = 384 as Count
 
 // schedDescendantWalkOffset is where the scheduler's record holds how the walks of an end find the children of a process (process.maxon, hostWalksChildren): undecided (0) until the first walk, then by the files of the children of each thread on Linux, or by an index of the listing of every process, for the life of the process.
@@ -1532,6 +1538,15 @@ let schedMoveCountFileOffset = 1232 as Count
 
 // schedProfileNtdllOffset is where the scheduler's record holds, on Windows, the address of the table of ntdll's profiler and debugger functions (profile.maxon: NtGetNextThread, NtQueryInformationThread, NtQueryInformationProcess and DbgUiGetThreadDebugObject), found once by name before any thread is held, 0 until the first open or watch.
 let schedProfileNtdllOffset = 1240 as Count
+
+// schedProfileMarkOffset is where the scheduler's record holds the mark of the CPU profile that runs, which is to sample each thread that runs green threads, 0 while none runs (Go's sched.profilehz). A mark is the rate and which profile of the process it is (profileMark).
+let schedProfileMarkOffset = 1248 as Count
+
+// schedProfileMeetCodeOffset is where the scheduler's record holds the address of the code by which a thread goes over to the profile at schedProfileMarkOffset (threadProfileMet), 0 until the first profile. The code that a program with no profile keeps calls it by this word alone, so that the link leaves the rest of the profile out.
+let schedProfileMeetCodeOffset = 1256 as Count
+
+// schedProfileOffset is where the scheduler's record holds the address of the CPU profile's record (runtime/cpuprofile.maxon), 0 until the first profile, which makes it for the life of the process.
+let schedProfileOffset = 1264 as Count
 
 // schedStackLockOffset is where the scheduler's record holds the lock of its lists of free stacks, under which no other is taken.
 let schedStackLockOffset = 1280 as Count
@@ -2484,6 +2499,12 @@ let codeLeaf = 3 as Count
 // codeOpaque is the kind of code whose return nothing says the place of: the entry stub's code, rt.asyncPreempt, rt.returnPreempt and rt.stackSwitch among it.
 let codeOpaque = 4 as Count
 
+// codeProgramLeaf is the kind of code of the program's or the library's that keeps no frame record and calls nothing: its return lies where a codeLeaf's does. The monitor may stop a green thread at any instruction of it, as of codeProgram, which every reader of a row's kind takes it for (codeRowAt); only the walk of a sample tells the two apart (sampledRowAt), and only the map of a program that has one has such rows.
+let codeProgramLeaf = 5 as Count
+
+// codeFramedLeaf is the kind of code that the compiler writes for itself and that keeps no frame record and calls nothing, the entries of the table of an interface value and the routines through which a table calls a method that takes its receiver another way: its return lies where a codeLeaf's that pushes nothing does. To every reader of a row's kind it is codeFramed (codeRowAt); only the walk of a sample tells the two apart (sampledRowAt), and only the map of a program that has one has such rows.
+let codeFramedLeaf = 6 as Count
+
 // preemptCountAsksOffset is where the counts hold how many times the monitor asked a green thread to stop, an ask again among them (preemptOne).
 let preemptCountAsksOffset = 0 as Count
 
@@ -2916,7 +2937,7 @@ let mxcpuEndBytes = 24 as Count
 // mxcpuStatusCompleted is the status of a profile that finished with a clean stop.
 let mxcpuStatusCompleted = 0 as Count
 
-// mxcpuStatusAborted is the status written by the runtime when a panic or a write failure ends the profile before a clean stop.
+// mxcpuStatusAborted is the status of a profile that a failed write ended before a clean stop. A program that ends while its profile runs, by a panic, a fault or an exit, leaves the file with no end record.
 let mxcpuStatusAborted = 1 as Count
 
 // arenaNextOffset is where an arena's header holds the next arena of the page heap, 0 after the last.
@@ -3264,7 +3285,7 @@ let linuxSigactionRestorerOffset = 16 as Count
 // linuxSigactionMaskOffset is where a struct sigaction holds the signals blocked while the handler runs.
 let linuxSigactionMaskOffset = 24 as Count
 
-// linuxNoBlockedSignals is the signals that every action the runtime and the entry make blocks while its handler runs: none.
+// linuxNoBlockedSignals is the signals besides its own that a signal's action blocks while its handler runs, where who sets it names none.
 let linuxNoBlockedSignals = 0 as Count
 
 // linuxSigactionBytes is the size of a struct sigaction.
@@ -4605,6 +4626,9 @@ let macosSigIgnore = 1 as Count
 // macosSigactionHandlerOffset is where a struct sigaction and a struct __sigaction hold the handler.
 let macosSigactionHandlerOffset = 0 as Count
 
+// macosSigactionMaskOffset is where a struct sigaction holds the signals blocked while the handler runs, 32 bits.
+let macosSigactionMaskOffset = 8 as Count
+
 // macosSigactionFlagsOffset is where a struct sigaction holds the flags, 32 bits.
 let macosSigactionFlagsOffset = 12 as Count
 
@@ -5083,13 +5107,13 @@ let entryWaitingOffset = 40 as Count
 let entryLinkOffset = 48 as Count
 
 // linuxUnwatchableSignals is the signals of Linux that no watch may take, a bit each by its number: those of no row with notify, and those whose notify the runtime keeps (own).
-let linuxUnwatchableSignals = 32221375409 as Count
+let linuxUnwatchableSignals = 32355593137 as Count
 
 // linuxLastSignal is the highest number of a signal of Linux: the signals are 1 to it.
 let linuxLastSignal = 64 as Count
 
 // macosUnwatchableSignals is the signals of macOS that no watch may take, a bit each by its number: those of no row with notify, and those whose notify the runtime keeps (own).
-let macosUnwatchableSignals = 18446744069415845809 as Count
+let macosUnwatchableSignals = 18446744069550063537 as Count
 
 // macosLastSignal is the highest number of a signal of macOS: the signals are 1 to it.
 let macosLastSignal = 31 as Count
@@ -6862,6 +6886,27 @@ let testHoldPieceAway = 144115462953762816 as Count
 
 // testPieceAwayHeld is a bit of schedTestHoldsOffset: set by the thread testHoldPieceAway holds, and cleared by the test to let it give its piece back; while it is set no other release is held.
 let testPieceAwayHeld = 144115737831669760 as Count
+
+// testHoldSample is a bit of schedTestHoldsOffset: holds the handler of SIGPROF once it has written a record into the ring of the CPU profile and before the store that publishes it, with the profile's spin word held and no lock taken (handlerHold), until the test clears testSampleHeld.
+let testHoldSample = 146366987889541120 as Count
+
+// testSampleHeld is a bit of schedTestHoldsOffset: set by the thread testHoldSample holds, and cleared by the test to let it publish its record.
+let testSampleHeld = 148618787703226368 as Count
+
+// testHoldProfileWriter is a bit of schedTestHoldsOffset: holds the writer of the CPU profile before each time that it writes what the ring holds, until the test clears testProfileWriterHeld.
+let testHoldProfileWriter = 153122387330596864 as Count
+
+// testProfileWriterHeld is a bit of schedTestHoldsOffset: set by the writer testHoldProfileWriter holds.
+let testProfileWriterHeld = 162129586585337856 as Count
+
+// testFailSampleCall is a bit of schedTestHoldsOffset: has the handler of SIGPROF make a call that the system refuses once it has taken its sample (profileSignalled), while it stands: no call that the handler makes itself can fail, so no test can have the system change the error that the handler keeps.
+let testFailSampleCall = 180143985094819840 as Count
+
+// testBreakProfileClose is a bit of schedTestHoldsOffset: has the close of a CPU profile's file answer EINTR once the file is closed (profileFileClosed), while it stands, as a signal in the close of a file system that waits does, which no test can cause.
+let testBreakProfileClose = 288230376151711745 as Count
+
+// testRefuseProfileClose is a bit of schedTestHoldsOffset: has the close of a CPU profile's file answer EIO once the file is closed (profileFileClosed), while it stands, as a file system that kept a write's failure for it does, which no test can cause.
+let testRefuseProfileClose = 288230376151711746 as Count
 
 // workerImportLibcStartMain is the place of __libc_start_main among the functions that the worker of a foreign type calls of the system's libraries.
 let workerImportLibcStartMain = 0 as Count

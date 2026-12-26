@@ -82,6 +82,7 @@ function emitArm64GreenRoutines(mutates u CodeUnit, system ast.TargetSystem)
 	emitArm64AreaSlowPaths(u)
 	emitArm64MoreStack(u, system: system)
 	emitArm64PreemptHandler(u, system: system)
+	emitArm64ProfileHandler(u, system: system)
 end 'emitArm64GreenRoutines'
 
 // The registers of rt.stackWipe, which the internal convention lets a call change: the lowest address it zeroes, the one
@@ -446,6 +447,13 @@ function emitArm64PreemptHandler(mutates u CodeUnit, system ast.TargetSystem)
 	emitArm64SignalHandlerCall(u, code: arm64HandlerContext, holder: arm64HandlerContext, offset: contextSignalCodeOffset, contextless: ContextlessThread.leave)
 end 'emitArm64PreemptHandler'
 
+// emitArm64ProfileHandler is emitProfileHandler on arm64.
+function emitArm64ProfileHandler(mutates u CodeUnit, system ast.TargetSystem)
+	emitArm64SignalHandlerEntry(u, system: system, symbol: ir.rtSymbol(ir.Rt.rtProfileHandler), contextless: ContextlessThread.leave)
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtProfileSignalled))
+	emitArm64SignalHandlerReturn(u, contextless: ContextlessThread.leave)
+end 'emitArm64ProfileHandler'
+
 // emitArm64SignalHandlerEntry starts a handler of a signal at symbol, which the system calls by AAPCS64 with the signal's context in
 // x2: a frame, the context as the first argument of the runtime's code it calls (emitArm64SignalHandlerCall), the note that the
 // signal came, and for a handler that leaves a thread with no context (ContextlessThread), the thread's context in arm64HandlerContext.
@@ -537,10 +545,15 @@ end 'emitArm64HeldContext'
 function emitArm64SignalHandlerCall(mutates u CodeUnit, code target.Arm64Register, holder target.Arm64Register, offset Count, contextless ContextlessThread)
 	u.asm.arm64Load(code, base: holder, disp: arm64Disp(offset))
 	u.arm64CallRegister(code)
+	emitArm64SignalHandlerReturn(u, contextless: contextless)
+end 'emitArm64SignalHandlerCall'
+
+// emitArm64SignalHandlerReturn is emitX64SignalHandlerReturn on arm64, where the return from the signal gives the words back.
+function emitArm64SignalHandlerReturn(mutates u CodeUnit, contextless ContextlessThread)
 	match contextless 'contextless'
 		leave then break
 		serve then u.asm.arm64Mov(target.Arm64Register.sp, src: arm64HandlerReturn)
 	end 'contextless'
 	u.asm.arm64Leave()
 	u.asm.arm64Ret()
-end 'emitArm64SignalHandlerCall'
+end 'emitArm64SignalHandlerReturn'

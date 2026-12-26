@@ -1,0 +1,281 @@
+// The CPU profiles that a test of the runtime takes: one into a file, which the test reads back, and one into a ring that no writer
+// empties, which the test reads in place, on the machine model too, whose runs have no files. No timer sends SIGPROF here: a thread of the
+// test's sends each one, to a thread that the test holds where it wants the sample.
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+
+#if os(Linux) or os(macOS)
+	// profileRate is a rate for a profile whose signals are the test's.
+	export let profileRate = 100 as Count
+
+	// functionBytes is more than the code of a function of a test's takes from its address to where a test holds it.
+	let functionBytes = 512 as Count
+
+	// The record of a thread that waits for its sample: whether it is there, whether it may go on, the thread, and the profile.
+	export let spinHereOffset = 0 as Count
+
+	export let spinGoOffset = 8 as Count
+
+	let spinThreadOffset = 16 as Count
+
+	let spinProfileOffset = 24 as Count
+
+	let spinBytes = 32 as Count
+
+	// sampledNanos bounds a wait for a sample, within the runner's 10 seconds.
+	let sampledNanos = 8000 * nanosPerMilli
+
+	// The record of the threads that send SIGPROF without end: whether they are to stop, and how many have.
+	let sendersStopOffset = 0 as Count
+
+	let sendersDoneOffset = 8 as Count
+
+	let sendersCountOffset = 16 as Count
+
+	let sendersBytes = 24 as Count
+
+	// ringProfileBegun starts a profile that has no file and no writer.
+	export function ringProfileBegun() returns Count
+		let scheduler = schedulerOfThread()
+		let profile = cpuProfileMade(scheduler)
+		handleProfileSignal(profile)
+		emptyRing(profile, rate: profileRate)
+		setProfileRate(scheduler, profile: profile, rate: profileRate)
+		return profile
+	end 'ringProfileBegun'
+
+	// ringProfileEnded ends it, once the test has read the ring.
+	export function ringProfileEnded(profile Count)
+		setProfileRate(schedulerOfThread(), profile: profile, rate: noProfileRate)
+		unkeep(__Raw.loadWord(profile, offset: cpuProfileRingOffset), bytes: profileRingBytes)
+	end 'ringProfileEnded'
+
+	// ringRecords and ringPast are where the records of a profile's ring start and end, in a ring that has not come round.
+	export function ringRecords(profile Count) returns Count
+		return __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileRingOffset), right: mxcpuHeaderBytes)
+	end 'ringRecords'
+
+	export function ringPast(profile Count) returns Count
+		return __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileRingOffset), right: ringWritten(profile))
+	end 'ringPast'
+
+	// cpuProfileBegun starts a profile into a new file.
+	export function cpuProfileBegun(path String)
+		var osError as Count
+		let started = startCpuProfile(path, rate: profileRate, osError: osError)
+		if started != CpuProfileStart.started then panic("no profile started: {started.name}, errno {osError}")
+	end 'cpuProfileBegun'
+
+	// cpuProfileEnded ends it, and gives the file's bytes and, at length, how many there are.
+	export function cpuProfileEnded(path String, sets length Count) returns Count
+		var osError as Count
+		let stopped = stopCpuProfile(osError)
+		if stopped != CpuProfileStop.completed then panic("the profile did not end whole: {stopped.name}, errno {osError}")
+		return fileRead(path, length: length)
+	end 'cpuProfileEnded'
+
+	// awaitWriterHeld sleeps until the writer stands before a round, where the test has set testHoldProfileWriter, and writerRound lets it
+	// make that one, which ends as it stands before the next.
+	export function awaitWriterHeld(scheduler Count)
+		holdUntil(scheduler, hold: testHoldProfileWriter, bits: testProfileWriterHeld, value: testProfileWriterHeld)
+	end 'awaitWriterHeld'
+
+	export function writerRound(scheduler Count)
+		testHoldsChange(scheduler, clear: testProfileWriterHeld, add: 0)
+		awaitWriterHeld(scheduler)
+	end 'writerRound'
+
+	// awaitSampleHeld looks until a handler of SIGPROF stands before the store that publishes its record, where the test has set testHoldSample.
+	export function awaitSampleHeld()
+		if not lookUntil(UnsignalledState.handlerHeld(testSampleHeld), withinNanos: sampledNanos) then panic("no handler came to the hold of a sample")
+	end 'awaitSampleHeld'
+
+	// fileRead is the whole of a file, which the process keeps, and its length.
+	export function fileRead(path String, sets length Count) returns Count
+		let words = __Raw.frameBuffer(2 * wordBytes)
+		__Raw.storeWord(words, offset: 0, value: 0)
+		__Raw.storeWord(words, offset: wordBytes, value: 0)
+		let room = readFileRoom(path, owned: false, lengthAddress: words, errorAddress: __Raw.wrappingAdd(words, right: wordBytes))
+		if __Raw.loadWord(words, offset: wordBytes) != 0 then panic("the file of a profile could not be read")
+		length = __Raw.loadWord(words, offset: 0)
+		let kept = keep(length)
+		copyBytes(room, target: kept, count: length)
+		freeUncounted(room)
+		return kept
+	end 'fileRead'
+
+	export function fileRemoved(path String)
+		let error = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(error, offset: 0, value: 0)
+		osDelete(path, errorAddress: error)
+		if __Raw.loadWord(error, offset: 0) != 0 then panic("the file of a profile could not be removed")
+	end 'fileRemoved'
+
+	// recordAfter is the record that follows one of a profile's.
+	export function recordAfter(record Count) returns Count
+		let tag = __Raw.loadWord(record, offset: mxcpuRecTagOffset)
+		if tag == mxcpuRecLost then return __Raw.wrappingAdd(record, right: mxcpuLostBytes)
+		if tag == mxcpuRecEnd then return __Raw.wrappingAdd(record, right: mxcpuEndBytes)
+		if tag != mxcpuRecSample then panic("a record of a profile has the tag {tag}")
+		return __Raw.wrappingAdd(record, right: __Raw.wrappingAdd(mxcpuSampleFramesOffset, right: frameWordsBytes(__Raw.loadWord(record, offset: mxcpuSampleCountOffset))))
+	end 'recordAfter'
+
+	// recordsOf is how many records of a tag lie from one up to past, which has to be where the last of them ends.
+	export function recordsOf(first Count, past Count, tag Count) returns Count
+		var found = 0 as Count
+		var at = first
+		while at < past 'records'
+			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == tag then found = __Raw.wrappingAdd(found, right: 1)
+			at = recordAfter(at)
+		end 'records'
+		if at != past then panic("the last record of a profile is cut")
+		return found
+	end 'recordsOf'
+
+	// lastSample is the last sample of a ring that has not come round.
+	export function lastSample(profile Count) returns Count
+		var at = ringRecords(profile)
+		let past = ringPast(profile)
+		if at == past then panic("the profile has no sample")
+		while recordAfter(at) < past 'records'
+			at = recordAfter(at)
+		end 'records'
+		return at
+	end 'lastSample'
+
+	export function sampleFlags(sample Count) returns Count
+		return __Raw.loadWord(sample, offset: mxcpuSampleFlagsOffset)
+	end 'sampleFlags'
+
+	export function sampleFrames(sample Count) returns Count
+		return __Raw.loadWord(sample, offset: mxcpuSampleCountOffset)
+	end 'sampleFrames'
+
+	export function sampleFrame(sample Count, index Count) returns Count
+		if index >= sampleFrames(sample) then panic("a sample of {sampleFrames(sample)} frames has none at {index}")
+		return __Raw.loadWord(sample, offset: __Raw.wrappingAdd(mxcpuSampleFramesOffset, right: frameWordsBytes(index)))
+	end 'sampleFrame'
+
+	// inFunction is whether an address is in the function of the test's at code.
+	export function inFunction(place Count, code Count) returns bool
+		return __Raw.wrappingSub(place, right: code) < functionBytes
+	end 'inFunction'
+
+	// samplesCallers is whether what a sample holds from the frame at index on is count return addresses at wanted, and no more.
+	export function samplesCallers(sample Count, index Count, wanted Count, count Count) returns bool
+		if sampleFrames(sample) != __Raw.wrappingAdd(index, right: count) then return false
+		for i in 0 upto count 'callers'
+			if sampleFrame(sample, index: __Raw.wrappingAdd(index, right: i)) != __Raw.loadWord(wanted, offset: frameWordsBytes(i)) then return false
+		end 'callers'
+		return true
+	end 'samplesCallers'
+
+	// endsWithCallers is whether a sample ends with a return into the function of the test's at code and then the count return addresses at
+	// wanted, whatever it has before.
+	export function endsWithCallers(sample Count, code Count, wanted Count, count Count) returns bool
+		let frames = sampleFrames(sample)
+		if frames <= count then return false
+		let index = __Raw.wrappingSub(frames, right: count)
+		return inFunction(sampleFrame(sample, index: __Raw.wrappingSub(index, right: 1)), code: code) and samplesCallers(sample, index: index, wanted: wanted, count: count)
+	end 'endsWithCallers'
+
+	// isAlone is whether a sample is of one place with no caller, and says why by a flag.
+	export function isAlone(sample Count, place Count, flag Count) returns bool
+		return sampleFrames(sample) == 1 and sampleFrame(sample, index: 0) == place and sampleFlags(sample) == flag
+	end 'isAlone'
+
+	// sampleOf is the sample that SIGPROF's handler takes where registers, which a test has made, are those that the signal stopped.
+	export function sampleOf(profile Count, registers Count) returns Count
+		let written = ringWritten(profile)
+		_ = profileSignalled(registers)
+		if ringWritten(profile) == written then panic("the handler took no sample")
+		return lastSample(profile)
+	end 'sampleOf'
+
+	// spinMade is the record of the running thread for one wait, which spinAwaited says is over. A thread of the test's sends SIGPROF once the
+	// wait has begun, and lets it end once the ring has the sample.
+	export function spinMade(profile Count) returns Count
+		let spin = keep(spinBytes)
+		__Raw.storeWord(spin, offset: spinHereOffset, value: unset)
+		__Raw.storeWord(spin, offset: spinGoOffset, value: unset)
+		__Raw.storeWord(spin, offset: spinThreadOffset, value: __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset))
+		__Raw.storeWord(spin, offset: spinProfileOffset, value: profile)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("sendsProfileSignal"), argument: spin)
+		return spin
+	end 'spinMade'
+
+	// spinsSampled waits for its sample in a loop with no call in it, and is a function that keeps a frame record, for the call past the loop.
+	export function spinsSampled(profile Count) returns Count
+		let spin = spinMade(profile)
+		__Raw.storeRelease(spin, offset: spinHereOffset, value: set)
+		var turns = 0 as Count
+		while __Raw.loadAcquire(spin, offset: spinGoOffset) == unset 'sampled'
+			turns = __Raw.wrappingAdd(turns, right: 1)
+		end 'sampled'
+		osyield()
+		if turns == 0 then panic("the loop ended before its sample")
+		return lastSample(profile)
+	end 'spinsSampled'
+
+	// spinPlace is where a signal stops spinsSampled.
+	export function spinPlace(profile Count) returns Count
+		return sampleFrame(spinsSampled(profile), index: 0)
+	end 'spinPlace'
+
+	// sendersStarted has count threads of the test's send SIGPROF to each thread that runs green threads, round after round, until
+	// sendersStopped. None of them may end meanwhile, as one ends whose green thread finishes pinned. A profile has to have been started before,
+	// since a SIGPROF with no handler ends the process.
+	export function sendersStarted(count Count) returns Count
+		let senders = keep(sendersBytes)
+		fillWords(senders, bytes: sendersBytes, word: 0)
+		__Raw.storeWord(senders, offset: sendersCountOffset, value: count)
+		for _ in 0 upto count 'senders'
+			_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("sendsToEveryThread"), argument: senders)
+		end 'senders'
+		return senders
+	end 'sendersStarted'
+
+	export function sendersStopped(senders Count)
+		__Raw.storeRelease(senders, offset: sendersStopOffset, value: set)
+		awaitCount(senders, offset: sendersDoneOffset, count: __Raw.loadWord(senders, offset: sendersCountOffset))
+	end 'sendersStopped'
+
+	function sendsToEveryThread(context Count)
+		let senders = testThreadArgument(context)
+		let scheduler = schedulerOf(context)
+		while __Raw.loadAcquire(senders, offset: sendersStopOffset) == unset 'rounds'
+			var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+			while thread != noThread 'threads'
+				let named = __Raw.loadAcquire(thread, offset: contextThreadOffset)
+				if named != noThread and thread != context then signalThread(named, signal: profileSignal)
+				thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+			end 'threads'
+			osyield()
+		end 'rounds'
+		countTold(senders, offset: sendersDoneOffset)
+		endTestThread(context)
+	end 'sendsToEveryThread'
+
+	// awaitWritten waits until a handler has written past what the ring had.
+	export function awaitWritten(profile Count, was Count)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset), was: was), withinNanos: sampledNanos) then panic("no handler wrote a sample")
+	end 'awaitWritten'
+
+	// sampledBySignal sends SIGPROF to a thread and waits for its sample.
+	export function sampledBySignal(profile Count, thread Count)
+		let written = ringWritten(profile)
+		signalThread(thread, signal: profileSignal)
+		awaitWritten(profile, was: written)
+	end 'sampledBySignal'
+
+	function sendsProfileSignal(context Count)
+		let spin = testThreadArgument(context)
+		let profile = __Raw.loadWord(spin, offset: spinProfileOffset)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(spin, right: spinHereOffset), was: unset), withinNanos: sampledNanos) then panic("the thread to be sampled never came to its loop")
+		sampledBySignal(profile, thread: __Raw.loadWord(spin, offset: spinThreadOffset))
+		__Raw.storeRelease(spin, offset: spinGoOffset, value: set)
+		endTestThread(context)
+	end 'sendsProfileSignal'
+#endif

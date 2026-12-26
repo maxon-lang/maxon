@@ -5,10 +5,14 @@
 // CodeWalk is what the code of a section is to a stop: the monitor may stop a green thread at any instruction of program, and finds
 // the return of any other code by what the case says, so a wrong case has it write over a word that is no return. framed keeps a
 // frame record; leaf keeps none and calls nothing, and pushes pushes registers in its first prologue bytes, which only its epilogue
-// pops, on x64, and none on arm64, whose x30 holds its return throughout; and opaque says nothing.
+// pops, on x64, and none on arm64, whose x30 holds its return throughout; programLeaf is program code that is such a leaf, and
+// framedLeaf a routine that the compiler writes with no frame record, which only the map of a program that samples itself tells from
+// program and framed code (CodeMap.of); and opaque says nothing.
 export union CodeWalk
 	program
+	programLeaf(pushes Count, prologue Count)
 	framed
+	framedLeaf
 	leaf(pushes Count, prologue Count)
 	opaque
 
@@ -17,7 +21,9 @@ export union CodeWalk
 	export function row(start Count) returns Count
 		return match self 'walk'
 			program gives codeRow(codeProgram, pushes: 0, prologue: 0, start: start)
+			programLeaf(pushes, prologue) gives codeRow(codeProgramLeaf, pushes: pushes, prologue: prologue, start: start)
 			framed gives codeRow(codeFramed, pushes: 0, prologue: 0, start: start)
+			framedLeaf gives codeRow(codeFramedLeaf, pushes: 0, prologue: 0, start: start)
 			leaf(pushes, prologue) gives codeRow(codeLeaf, pushes: pushes, prologue: prologue, start: start)
 			opaque gives codeRow(codeOpaque, pushes: 0, prologue: 0, start: start)
 		end 'walk'
@@ -26,7 +32,9 @@ export union CodeWalk
 	static function ofRow(row Count) returns CodeWalk
 		let kind = row and codeRowKindMask
 		if kind == codeProgram then return CodeWalk.program
+		if kind == codeProgramLeaf then return CodeWalk.programLeaf((row shr codeRowPushesShift) and codeRowPushesMask, prologue: (row shr codeRowPrologueShift) and codeRowPrologueMask)
 		if kind == codeFramed then return CodeWalk.framed
+		if kind == codeFramedLeaf then return CodeWalk.framedLeaf
 		if kind == codeOpaque then return CodeWalk.opaque
 		if kind != codeLeaf then panic("backend: a kept unit holds a section of no kind of code")
 		return CodeWalk.leaf((row shr codeRowPushesShift) and codeRowPushesMask, prologue: (row shr codeRowPrologueShift) and codeRowPrologueMask)
@@ -38,16 +46,20 @@ export union CodeWalk
 
 	export function isProgram() returns bool
 		return match self 'walk'
-			program gives true
+			program or
+			programLeaf gives true
 			leaf(_, _) gives false
 			framed or
+			framedLeaf or
 			opaque gives false
 		end 'walk'
 	end 'isProgram'
 
 	export function isLeaf() returns bool
 		return match self 'walk'
-			leaf(_, _) gives true
+			leaf or
+			framedLeaf or
+			programLeaf gives true
 			program or
 			framed or
 			opaque gives false
@@ -59,11 +71,45 @@ export union CodeWalk
 	function isRowOfItsOwn() returns bool
 		return match self 'walk'
 			leaf(pushes, _) gives pushes > 0
+			programLeaf(pushes, _) gives pushes > 0
 			program or
 			framed or
+			framedLeaf or
 			opaque gives false
 		end 'walk'
 	end 'isRowOfItsOwn'
+
+	// promisesRecord is whether a row of this case says that the code keeps a frame record, which a section must then keep
+	// (requireFrameRecords).
+	export function promisesRecord() returns bool
+		return not self.isLeaf() and not self.equals(CodeWalk.opaque)
+	end 'promisesRecord'
+
+	// check is what an entry check of code of this case is to a stop, in a row of its own, and none for program code with a frame,
+	// whose row holds its check: the function has pushed nothing and written nothing over its return yet, whatever its body is.
+	function check() returns Option with CodeWalk
+		return match self 'walk'
+			program gives Option.none
+			programLeaf gives Option.some(CodeWalk.programLeaf(0, prologue: 0))
+			framed or
+			framedLeaf or
+			leaf or
+			opaque gives Option.some(CodeWalk.leaf(0, prologue: 0))
+		end 'walk'
+	end 'check'
+
+	// sampleless is what the map of a program that samples nothing says of code of this case: a leaf of the program's is program
+	// code to a stop and one of the compiler's own is framed code, and no more is asked of either.
+	function sampleless() returns CodeWalk
+		return match self 'walk'
+			programLeaf gives CodeWalk.program
+			framedLeaf gives CodeWalk.framed
+			program or
+			framed or
+			leaf or
+			opaque gives self.clone()
+		end 'walk'
+	end 'sampleless'
 end 'CodeWalk'
 
 function codeRow(kind Count, pushes Count, prologue Count, start Count) returns Count
@@ -72,15 +118,11 @@ function codeRow(kind Count, pushes Count, prologue Count, start Count) returns 
 	return kind or (pushes shl codeRowPushesShift) or (prologue shl codeRowPrologueShift) or high
 end 'codeRow'
 
-// checkWalk is what an entry check is to a stop outside program code: the function has pushed nothing and written nothing over its return
-// yet, whatever its body is.
-function checkWalk() returns CodeWalk
-	return CodeWalk.leaf(0, prologue: 0)
-end 'checkWalk'
-
 // CodeMap is the map as the link lays it out: the live sections in the order of the code, neighbours of one kind as one row, and an
-// entry check that the link keeps as a row of its own where its function is no program code. The link
-// puts it after the data of every unit, and only when live code names it, so a program with no green thread has none. Where the code
+// entry check that the link keeps as a row of its own where its function is no program code with a frame (CodeWalk.check). The link
+// puts it after the data of every unit, and only when live code names it, so a program with no green thread has none. A leaf of the
+// program's and one of the compiler's own have rows of their own only where live code names the map as the walk of a sample does
+// (g.sampledCodeMap): for any other program they are program code and framed code. Where the code
 // starts is how far below the map it is, since the code comes before the data in every image and the distance is the same wherever the
 // image is loaded.
 type CodeMap
@@ -89,22 +131,22 @@ type CodeMap
 	// last is what the last row says of its code, but where it starts.
 	var last as Option with Count
 
-	static function of(links LinkUnitList, wanted bool, codeBytes Count) returns CodeMap
+	static function of(links LinkUnitList, wanted bool, leafRows bool, codeBytes Count) returns CodeMap
 		var map = CodeMap{wanted: wanted, rows: project.CountList.create(0), last: Option.none}
 		if not wanted then return map
 		for u in 0 upto links.count() 'units'
 			for s in 0 upto links.get(u).liveCode.count() 'sections'
 				if not links.get(u).liveCodeAt(s) then continue 'sections'
 				let l = links.get(u)
-				let walk = l.sectionAt(s).walk.clone()
-				// A function that asks and calls nothing has nothing under it, and a leaf's row has its pushes where the bit lies.
-				let asks = l.sectionAt(s).asksDepth and not walk.isLeaf()
-				if not l.hasCheck(s) or l.cutAt(s) or walk.isProgram() 'whole'
-					map.add(walk, at: l.placedStart(s), asks: asks)
-					continue 'sections'
-				end 'whole'
-				map.add(checkWalk(), at: l.placedStart(s), asks: false)
-				map.add(walk, at: l.placed(s, offset: l.bodyStart(s)), asks: asks)
+				let walk = l.sectionAt(s).walk.clone() if leafRows else l.sectionAt(s).walk.sampleless()
+				let asks = l.sectionAt(s).asksDepth
+				var at = l.placedStart(s)
+				let check = walk.check()
+				if l.hasCheck(s) and not l.cutAt(s) and check.isSome() 'apart'
+					map.add(check.unwrap(), at: at, asks: false)
+					at = l.placed(s, offset: l.bodyStart(s))
+				end 'apart'
+				map.add(walk, at: at, asks: asks)
 			end 'sections'
 		end 'units'
 		map.rows.push(codeRow(codeOutside, pushes: 0, prologue: 0, start: codeBytes))

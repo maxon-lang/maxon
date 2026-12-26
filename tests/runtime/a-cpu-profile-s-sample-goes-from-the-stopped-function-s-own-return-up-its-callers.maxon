@@ -1,0 +1,155 @@
+// A sample of code on the green thread's stack, or on a thread's own, is of the place, then of the function's own return where no frame record
+// holds it, and then of the records above, up to the start of the stack or to as many frames as a sample keeps. A function that has yet to
+// make its record has its return at the stack pointer on x64 and in the link register on arm64, its entry check among it. What the
+// runtime does on that stack, an allocation as well as a blocking call, so is its caller's.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/returns
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> in the program's code: yes
+//> in a function of the program's that calls nothing: yes
+//> in the runtime's: yes
+//> in the runtime's at an entry check: yes
+//> at the first instruction of a function of the program's: yes
+//> deeper than a sample holds: 64 frames, cut yes, the nearest callers yes
+//> on a thread's own stack: yes
+
+let testMost = 128 as Count
+
+let testReturnsBytes = 1024 as Count
+
+// testLevels is how many calls of testDeep make a stack that is deeper than a sample holds.
+let testLevels = 70 as Count
+
+// The record of the thread that is sampled on its own stack: the profile, how many threads are done, and whether the sample was right.
+let testProfileOffset = 0 as Count
+
+let testDoneOffset = 8 as Count
+
+let testRightOffset = 16 as Count
+
+let testRecordBytes = 24 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt or testWatch)
+		stackStands()
+		let profile = ringProfileBegun()
+		testProgram(profile)
+		testCallsLeaf(profile)
+		testRuntime(profile)
+		testDepth(profile)
+		testThread(profile)
+		ringProfileEnded(profile)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function report(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'report'
+
+	function testProgram(profile Count)
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(callersFrame(), into: wanted, most: testMost)
+		let sample = spinsSampled(profile)
+		report("in the program's code", ok: sampleFlags(sample) == 0 and inFunction(sampleFrame(sample, index: 0), code: __Raw.codeAddress("spinsSampled")) and sampleFrames(sample) == __Raw.wrappingAdd(count, right: 2) and endsWithCallers(sample, code: __Raw.codeAddress("testProgram"), wanted: wanted, count: count))
+	end 'testProgram'
+
+	// testCallsLeaf calls a function that has no frame record, so that its return lies where the call left it.
+	function testCallsLeaf(profile Count)
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(callersFrame(), into: wanted, most: testMost)
+		let leaf = __Raw.codeAddress("testLeaf")
+		if __Raw.callCode1(leaf, arg1: spinMade(profile)) == 0 then panic("the function returned before its sample")
+		let sample = lastSample(profile)
+		report("in a function of the program's that calls nothing", ok: sampleFlags(sample) == 0 and inFunction(sampleFrame(sample, index: 0), code: leaf) and sampleFrames(sample) == __Raw.wrappingAdd(count, right: 2) and endsWithCallers(sample, code: __Raw.codeAddress("testCallsLeaf"), wanted: wanted, count: count))
+	end 'testCallsLeaf'
+
+	function testLeaf(spin Count) returns Count
+		__Raw.storeRelease(spin, offset: spinHereOffset, value: set)
+		var turns = 0 as Count
+		while __Raw.loadAcquire(spin, offset: spinGoOffset) == unset 'sampled'
+			turns = __Raw.wrappingAdd(turns, right: 1)
+		end 'sampled'
+		return turns
+	end 'testLeaf'
+
+	// testRuntime has a function of the runtime's stopped that testRuntime's caller would have called: in its body, whose frame record is
+	// testRuntime's own, and at its first instruction, with testRuntime's return in the stack's word or the register.
+	function testRuntime(profile Count)
+		let own = callersFrame()
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(own, into: wanted, most: testMost)
+		let entry = __Raw.codeAddress("parallelRunUpTo")
+		let body = framedAt(entry)
+		let stopped = sampleOf(profile, registers: stoppedWith(body, stackPointer: own, framePointer: own, link: 0))
+		report("in the runtime's", ok: sampleFlags(stopped) == 0 and sampleFrame(stopped, index: 0) == body and samplesCallers(stopped, index: 1, wanted: wanted, count: count))
+		if codeKindAt(entry) != codeLeaf then panic("the function of the runtime's has no entry check")
+		report("in the runtime's at an entry check", ok: testEntered(profile, entry: entry, own: own))
+		report("at the first instruction of a function of the program's", ok: testEntered(profile, entry: __Raw.codeAddress("testDepth"), own: own))
+	end 'testRuntime'
+
+	// testEntered is whether the sample of a function at its first instruction, which was called where the one with the frame record at own
+	// was, is of that instruction and then of the callers.
+	function testEntered(profile Count, entry Count, own Count) returns bool
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(own, into: wanted, most: testMost)
+		let returned = __Raw.wrappingAdd(own, right: frameReturnOffset)
+		#if arch(arm64)
+			let stackPointer = __Raw.wrappingAdd(own, right: frameRecordBytes)
+		#else
+			let stackPointer = returned
+		#endif
+		let sample = sampleOf(profile, registers: stoppedWith(entry, stackPointer: stackPointer, framePointer: __Raw.loadWord(own, offset: 0), link: __Raw.loadWord(returned, offset: 0)))
+		return sampleFlags(sample) == 0 and sampleFrame(sample, index: 0) == entry and samplesCallers(sample, index: 1, wanted: wanted, count: count)
+	end 'testEntered'
+
+	function testDepth(profile Count)
+		if testDeep(profile, levels: testLevels) != testLevels then panic("a level is lost")
+	end 'testDepth'
+
+	function testDeep(profile Count, levels Count) returns Count
+		if levels > 0 then return __Raw.wrappingAdd(testDeep(profile, levels: levels - 1), right: 1)
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		if runningFrames(callersFrame(), into: wanted, most: testMost) < testLevels then panic("the stack is not deep")
+		let sample = spinsSampled(profile)
+		let held = sampleFrames(sample)
+		var same = true
+		for i in 2 upto held 'callers'
+			same = same and sampleFrame(sample, index: i) == __Raw.loadWord(wanted, offset: frameWordsBytes(i - 2))
+		end 'callers'
+		print("deeper than a sample holds: {held} frames, cut {"yes" if sampleFlags(sample) == mxcpuSampleTruncated else "no"}, the nearest callers {"yes" if same else "no"}\n")
+		return 0
+	end 'testDeep'
+
+	// testThread has a thread of the test's sampled, which runs no green thread.
+	function testThread(profile Count)
+		let record = keep(testRecordBytes)
+		__Raw.storeWord(record, offset: testProfileOffset, value: profile)
+		__Raw.storeWord(record, offset: testDoneOffset, value: 0)
+		__Raw.storeWord(record, offset: testRightOffset, value: unset)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testOnThread"), argument: record)
+		awaitCount(record, offset: testDoneOffset, count: 1)
+		report("on a thread's own stack", ok: __Raw.loadWord(record, offset: testRightOffset) == set)
+	end 'testThread'
+
+	function testOnThread(context Count)
+		let record = testThreadArgument(context)
+		setThreadIdentity(context)
+		_ = threadProfileMet(context)
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(callersFrame(), into: wanted, most: testMost)
+		let sample = spinsSampled(__Raw.loadWord(record, offset: testProfileOffset))
+		let right = sampleFlags(sample) == 0 and sampleFrames(sample) == __Raw.wrappingAdd(count, right: 2) and endsWithCallers(sample, code: __Raw.codeAddress("testOnThread"), wanted: wanted, count: count)
+		__Raw.storeWord(record, offset: testRightOffset, value: set if right else unset)
+		countTold(record, offset: testDoneOffset)
+		endTestThread(context)
+	end 'testOnThread'
+#endif

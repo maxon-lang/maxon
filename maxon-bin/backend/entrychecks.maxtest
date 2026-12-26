@@ -27,10 +27,12 @@ type CheckedCode
 		return CheckedCode{u: u, arch: arch}
 	end 'new'
 
-	// plain writes a function of kind, with no check, that takes stack bytes and calls each of calls.
+	// plain writes a function of kind, with no check, that takes stack bytes and calls each of calls. It and checkedFor write by hand what a
+	// function with a frame record takes of the stack, and say that they make one.
 	function plain(mutates self, symbol String, kind SectionKind, stack Count, calls StringArray)
 		u.beginSection(kind)
 		u.defineCode(symbol)
+		u.noteFrameRecord()
 		for callee in calls 'calls'
 			self.call(callee)
 		end 'calls'
@@ -105,6 +107,7 @@ type CheckedCode
 	function checkedFor(mutates self, symbol String, stack Count, calls StringArray, asks Count)
 		u.beginSection(SectionKind.compiled)
 		u.defineCode(symbol)
+		u.noteFrameRecord()
 		let start = u.asm.pos()
 		let grow = u.asm.newLabel()
 		let body = u.asm.newLabel()
@@ -472,6 +475,7 @@ test 'a routine without a check that jumps on takes nothing of the stack, and on
 			if jumps 'jump'
 				RoutineOp.jumpSymbol("a").emit(code.u, a: arch)
 			end 'jump' else 'call'
+				code.u.noteFrameRecord()
 				RoutineOp.callSymbol("a").emit(code.u, a: arch)
 				RoutineOp.ret.emit(code.u, a: arch)
 			end 'call'
@@ -868,19 +872,25 @@ test 'the map of the code has a check as a leaf of its own, and no row of a cut 
 		code.u.setSectionLeaf(1, prologue: 1)
 		code.u.preemptible = true
 		code.checked("program", stack: 8, calls: noCalls)
-		for cuts in [false, true] 'ways'
+		code.checked("programLeaf", stack: 8, calls: noCalls)
+		code.u.setSectionLeaf(1, prologue: 1)
+		for way in [(false, false), (true, false), (false, true), (true, true)] 'ways'
+			let (cuts, sampled) = way
 			let placed = PlacedUnit.of(code.u, arch: arch, cuts: cuts)
 			let l = placed.link()
 			var rows = StringArray.create(0)
-			for row in CodeMap.of(placed.links, wanted: true, codeBytes: l.codeSize).rows 'rows'
+			for row in CodeMap.of(placed.links, wanted: true, leafRows: sampled, codeBytes: l.codeSize).rows 'rows'
 				let kind = "outside" if (row and codeRowKindMask) == codeOutside else walkText(CodeWalk.ofRow(row))
 				rows.push("{kind} at {row shr codeRowStartShift}")
 			end 'rows'
 			let framed = "framed at {l.placed(1, offset: l.bodyStart(1))}"
 			let leaf = "leaf 1 1 at {l.placed(2, offset: l.bodyStart(2))}"
-			let last = "program at {l.placedStart(3)}, outside at {l.codeSize}"
+			let programBody = "program leaf 1 1 at {l.placed(4, offset: l.bodyStart(4))}"
+			let programRows = programBody if cuts else "program leaf 0 0 at {l.placedStart(4)}, {programBody}"
+			let leafRows = ", {programRows}" if sampled else ""
+			let last = "program at {l.placedStart(3)}{leafRows}, outside at {l.codeSize}"
 			let expected = "opaque at 0, {framed}, {leaf}, {last}" if cuts else "opaque at 0, leaf 0 0 at {l.placedStart(1)}, {framed}, leaf 0 0 at {l.placedStart(2)}, {leaf}, {last}"
-			table.assertEqStr(rows.joined(separator: ", "), expected: expected, label: "{arch.name}, {"cut" if cuts else "kept"}")
+			table.assertEqStr(rows.joined(separator: ", "), expected: expected, label: "{arch.name}, {"cut" if cuts else "kept"}, {"sampled" if sampled else "unsampled"}")
 		end 'ways'
 	end 'archs'
 end 'the map of the code has a check as a leaf of its own, and no row of a cut one'

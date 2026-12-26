@@ -1,0 +1,105 @@
+// A CPU profile starts into a new file alone, which only the user may read: a file that exists stays as it is, a link is not followed, one
+// that leads nowhere among them, and a directory that does not exist is the system's error. One profile runs at a time, and a start that
+// was refused leaves nothing to stop. Each start and stop after the first uses the record of the one writer's thread again.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> a stop with none: noneRan
+//> a file that exists: refused, EEXIST
+//> it is as it was: yes
+//> a link that leads nowhere: refused, EEXIST
+//> nothing is made there: yes
+//> a directory that does not exist: refused, ENOENT
+//> a stop after them: noneRan
+//> the first: started
+//> a second: runs
+//> nothing is made for it: yes
+//> the user alone may read the file: yes
+//> the stop: completed
+//> the next profile's writer has the record of the last: yes
+
+let testPath = "one.mxcpu"
+
+let testOther = "other.mxcpu"
+
+let testLink = "link.mxcpu"
+
+let testModeBits = 0o777 as Count
+
+let testUserAlone = 0o600 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		testStarts()
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function report(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'report'
+
+	function testStarts()
+		print("a stop with none: {testStop()}\n")
+		cpuProfileBegun(testPath)
+		signalOwnThread(profileSignal)
+		var length as Count
+		_ = cpuProfileEnded(testPath, length: length)
+		print("a file that exists: {testStart(testPath)}\n")
+		var after as Count
+		_ = fileRead(testPath, length: after)
+		report("it is as it was", ok: after == length)
+		fileRemoved(testPath)
+		testLinkMade()
+		print("a link that leads nowhere: {testStart(testLink)}\n")
+		report("nothing is made there", ok: failed(openReading(testOther)))
+		fileRemoved(testLink)
+		print("a directory that does not exist: {testStart("none/{testPath}")}\n")
+		print("a stop after them: {testStop()}\n")
+		print("the first: {testStart(testPath)}\n")
+		print("a second: {testStart(testOther)}\n")
+		report("nothing is made for it", ok: failed(openReading(testOther)))
+		let profile = cpuProfileMade(schedulerOfThread())
+		let stat = newStat()
+		if failed(statFd(__Raw.loadWord(profile, offset: cpuProfileFileOffset), stat: stat)) then panic("the file has no status")
+		report("the user alone may read the file", ok: (statMode(stat) and testModeBits) == testUserAlone)
+		freeUncounted(stat)
+		let writer = __Raw.loadWord(profile, offset: cpuProfileWriterOffset)
+		print("the stop: {testStop()}\n")
+		fileRemoved(testPath)
+		cpuProfileBegun(testPath)
+		var next as Count
+		_ = cpuProfileEnded(testPath, length: next)
+		fileRemoved(testPath)
+		report("the next profile's writer has the record of the last", ok: __Raw.loadWord(profile, offset: cpuProfileWriterOffset) == writer)
+	end 'testStarts'
+
+	// testStart is what a start came to, with the error of one that was refused.
+	function testStart(path String) returns String
+		var osError as Count
+		let started = startCpuProfile(path, rate: profileRate, osError: osError)
+		if osError == 0 then return started.name
+		if osError == eexist then return "{started.name}, EEXIST"
+		if osError == enoent then return "{started.name}, ENOENT"
+		return "{started.name}, errno {osError}"
+	end 'testStart'
+
+	function testStop() returns String
+		var osError as Count
+		let stopped = stopCpuProfile(osError)
+		return stopped.name if osError == 0 else "{stopped.name}, errno {osError}"
+	end 'testStop'
+
+	function testLinkMade()
+		let target = cStringOf(testOther)
+		let link = cStringOf(testLink)
+		if failed(makeLinkAt(target, directory: atCwd(), cPath: link)) then panic("the link could not be made")
+		freeUncounted(target)
+		freeUncounted(link)
+	end 'testLinkMade'
+#endif

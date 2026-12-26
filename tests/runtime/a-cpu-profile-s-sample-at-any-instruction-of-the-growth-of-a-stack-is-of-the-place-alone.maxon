@@ -1,0 +1,92 @@
+// rt.moreStack runs between a function's entry and its body: the function has no frame record yet, and rt.moreStack makes two, its own and the
+// function's, one instruction after the other, and takes them away again. No row of the map says which of its instructions stands where in
+// that, so a sample that stops at any of them is of the place alone, with the runtime's flag. A walk by the records there would leave out the
+// caller of the function, or go on from a record that is half made.
+//
+// The test follows each of its two entries, from the call that a check makes of it to the return into the function's body, and has the handler
+// take a sample at each instruction with registers of its own making, since no signal is sure to land on one: over the records as they stand
+// before rt.moreStack has made its own and once it has, and with a stack pointer, a frame pointer and a link that lead to no memory, where
+// any read by them would end the program.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/instructions
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> a check by the stack pointer: the place alone at each instruction, to the return past the move
+//> a check of a large frame: the place alone at each instruction, to the return past the move
+
+let testWideBytes = 2048 as Count
+
+let testDepth = 3 as Count
+
+// The two records of rt.moreStack: its own, whose frame pointer is the function's, and the function's.
+let testRecordsBytes = 32 as Count
+
+// testNowhere is an address in the first page, which no program has.
+let testNowhere = 64 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		// A program with green threads is one whose entry checks the link keeps, and each function called here calls itself, so it keeps its own.
+		greenYield()
+		if testNarrow(testDepth) != testDepth or testWide(testDepth) != testDepth then panic("a level of a descent is lost")
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		stackStands()
+		let profile = ringProfileBegun()
+		print("a check by the stack pointer: {testAlone(profile, entry: __Raw.codeAddress("testNarrow"))}\n")
+		print("a check of a large frame: {testAlone(profile, entry: __Raw.codeAddress("testWide"))}\n")
+		ringProfileEnded(profile)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testNarrow(n Count) returns Count
+		return 0 if n == 0 else __Raw.wrappingAdd(testNarrow(n - 1), right: 1)
+	end 'testNarrow'
+
+	function testWide(n Count) returns Count
+		if n == 0 then return 0
+		let room = __Raw.frameBuffer(testWideBytes)
+		__Raw.storeWord(room, offset: 0, value: testWide(n - 1))
+		return __Raw.wrappingAdd(__Raw.loadWord(room, offset: 0), right: 1)
+	end 'testWide'
+
+	// testAlone follows what the check of the function at entry calls, and is what its samples were.
+	function testAlone(profile Count, entry Count) returns String
+		let records = __Raw.frameBuffer(testRecordsBytes)
+		let caller = callersFrame()
+		let growth = __Raw.wrappingSub(entry, right: 1)
+		let own = __Raw.wrappingAdd(records, right: frameRecordBytes)
+		__Raw.storeWord(records, offset: 0, value: own)
+		__Raw.storeWord(records, offset: frameReturnOffset, value: growth)
+		__Raw.storeWord(own, offset: 0, value: caller)
+		__Raw.storeWord(own, offset: frameReturnOffset, value: __Raw.loadWord(caller, offset: frameReturnOffset))
+		var at = growthCalled(entry)
+		var number = 0 as Count
+		var moves = false
+		while true 'instructions'
+			let before = testSaid(profile, registers: stoppedWith(at, stackPointer: __Raw.wrappingAdd(records, right: testRecordsBytes), framePointer: caller, link: growth), place: at)
+			let made = testSaid(profile, registers: stoppedWith(at, stackPointer: records, framePointer: records, link: growth), place: at)
+			let nowhere = testSaid(profile, registers: stoppedWith(at, stackPointer: testNowhere, framePointer: testNowhere, link: testNowhere), place: at)
+			if before != "" then return "{before} at instruction {number}, before its records are made"
+			if made != "" then return "{made} at instruction {number}, once its records are made"
+			if nowhere != "" then return "{nowhere} at instruction {number}, with registers that lead nowhere"
+			if codeReturns(at) then break 'instructions'
+			moves = moves or codeCalls(at)
+			at = jumpTarget(at) if codeJumps(at) else __Raw.wrappingAdd(at, right: instructionBytes(at))
+			number = __Raw.wrappingAdd(number, right: 1)
+		end 'instructions'
+		return "the place alone at each instruction, to the return {"past the move" if moves else "with no move"}"
+	end 'testAlone'
+
+	// testSaid is what is wrong with the sample of registers stopped at a place, "" where nothing is.
+	function testSaid(profile Count, registers Count, place Count) returns String
+		let sample = sampleOf(profile, registers: registers)
+		return "" if isAlone(sample, place: place, flag: mxcpuSampleSystem) else "{sampleFrames(sample)} frames with the flags {sampleFlags(sample)}"
+	end 'testSaid'
+#endif

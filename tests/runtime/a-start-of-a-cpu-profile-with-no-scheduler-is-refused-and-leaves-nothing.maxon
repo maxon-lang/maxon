@@ -1,0 +1,59 @@
+// A CPU profile samples the threads of the scheduler, so a start where the thread has none is refused before it makes a thing: no record, no
+// file, and no action of SIGPROF, whose default would else end the program no longer. A stop there finds no profile. Once the thread has its
+// scheduler, a start into the same path, which takes a new file alone, runs a profile to its end.
+//
+// The link gives each program that names a start the scheduler (a-program-that-starts-a-cpu-profile-is-given-the-scheduler), so the test takes
+// the scheduler from the thread's context, as the context is before the scheduler is made. Every signal is blocked meanwhile, whose handlers
+// would look for it.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> a start: unscheduled, errno 0
+//> a stop: noneRan, errno 0
+//> the profile has no record: yes
+//> SIGPROF has its default action: yes
+//> with the scheduler, a start into the same path: started, errno 0
+//> its stop: completed, errno 0
+
+let testPath = "none.mxcpu"
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		_ = schedPin()
+		let context = __Raw.threadContext()
+		let scheduler = schedulerOfThread()
+		let blocked = everySignalBlocked()
+		__Raw.storeWord(context, offset: contextSchedulerOffset, value: noScheduler)
+		var startError as Count
+		let started = startCpuProfile(testPath, rate: profileRate, osError: startError)
+		var stopError as Count
+		let stopped = stopCpuProfile(stopError)
+		__Raw.storeWord(context, offset: contextSchedulerOffset, value: scheduler)
+		if not changeSignalMask(signalMaskBecomes, set: blocked) then panic("the thread did not get its signals back")
+		print("a start: {started.name}, errno {startError}\n")
+		print("a stop: {stopped.name}, errno {stopError}\n")
+		report("the profile has no record", ok: __Raw.loadWord(scheduler, offset: schedProfileOffset) == noCpuProfile)
+		let action = __Raw.frameBuffer(sigactionBytes)
+		if failed(signalActionReadResult(profileSignal, found: action)) then panic("the action of SIGPROF was not read")
+		report("SIGPROF has its default action", ok: foundDefault(action))
+		var nextError as Count
+		let next = startCpuProfile(testPath, rate: profileRate, osError: nextError)
+		print("with the scheduler, a start into the same path: {next.name}, errno {nextError}\n")
+		var endError as Count
+		let ended = stopCpuProfile(endError)
+		print("its stop: {ended.name}, errno {endError}\n")
+		fileRemoved(testPath)
+		_ = schedUnpin()
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function report(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'report'
+#endif

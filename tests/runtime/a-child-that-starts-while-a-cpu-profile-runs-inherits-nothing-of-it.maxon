@@ -1,0 +1,155 @@
+// A process that a program starts while a CPU profile runs is no part of it: SIGPROF is not blocked in it, has its default action there and
+// not the program's handler, and no thread of it is sampled. That holds for every way that the runtime starts one: a run whose
+// output is collected or discarded, one that ends its tree, one that leads a group, one whose streams are read on demand, a traced one, a detached one, and the worker
+// of a foreign library. Meanwhile the thread that starts them gets SIGPROF as fast as two threads send it, and its own handler takes each
+// one, so a start that let one through at a wrong moment would run that handler in the child, on the program's memory.
+// with: runtime/cpuprofiles
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> a run whose output is collected: SIGPROF let through, by default, no mark
+//> a run whose output is discarded: SIGPROF let through, by default, no mark
+//> a run that ends its tree: SIGPROF let through, by default, no mark
+//> a run that leads a group: SIGPROF let through, by default, no mark
+//> a run whose streams are read on demand: SIGPROF let through, by default, no mark
+//> a traced run: SIGPROF let through, by default, no mark
+//> a detached child: SIGPROF let through, by default, no mark
+//> a foreign library's worker: SIGPROF let through, by default
+//> the profile of the program: yes
+
+let testPath = "parent.mxcpu"
+
+let testVerb = "state"
+
+let testSenders = 2 as Count
+
+let testTokens = 3 as Count
+
+let testStateIndex = 0 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		if ownArgument(verbArgument) == testVerb 'child'
+			tellTest(ownArgument(2), line: "{testStateName(testState())}, {"no mark" if testMark() == noProfileMark else "a mark"}")
+			return 0
+		end 'child'
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		cpuProfileBegun(testPath)
+		let senders = sendersStarted(testSenders)
+		let rendezvous = rendezvousOpen()
+		testRuns(rendezvous)
+		testTraced(rendezvous)
+		testDetached(rendezvous)
+		rendezvousClose(rendezvous)
+		testForeign()
+		sendersStopped(senders)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let samples = recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), tag: mxcpuRecSample)
+		print("the profile of the program: {"yes" if samples != 0 else "no"}\n")
+		fileRemoved(testPath)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	// testState is what this process does with SIGPROF: 1 for one that its thread blocks, and 2 for one that has another action than the default.
+	function testState() returns Count
+		var state = 0 as Count
+		if (signalsBlocked() and signalSetBit(profileSignal)) != 0 then state = 1
+		let found = __Raw.frameBuffer(sigactionBytes)
+		if failed(signalActionReadResult(profileSignal, found: found)) then panic("the action of SIGPROF was not read")
+		if __Raw.loadWord(found, offset: 0) != 0 then state = state or 2
+		return state
+	end 'testState'
+
+	function testStateName(state Count) returns String
+		return "SIGPROF {"let through" if (state and 1) == 0 else "blocked"}, {"by default" if (state and 2) == 0 else "handled"}"
+	end 'testStateName'
+
+	function testMark() returns Count
+		return __Raw.loadWord(__Raw.threadContext(), offset: contextProfileMarkOffset) or __Raw.loadWord(schedulerOfThread(), offset: schedProfileMarkOffset)
+	end 'testMark'
+
+	function testRuns(rendezvous Count)
+		testRun("a run whose output is collected", rendezvous: rendezvous, output: spawnOutputCollect, flags: 0)
+		testRun("a run whose output is discarded", rendezvous: rendezvous, output: spawnOutputDiscard, flags: 0)
+		testRun("a run that ends its tree", rendezvous: rendezvous, output: spawnOutputCollect, flags: spawnFlagEndsTreeAtExit)
+		testRun("a run that leads a group", rendezvous: rendezvous, output: spawnOutputCollect, flags: spawnFlagNewGroup)
+		let argv = testArguments(rendezvous)
+		let run = subprocessSpawnStreaming(programOf(argv), argv: argv, argc: testTokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+		dropBytes(argv)
+		if run == noHandle then panic("the run whose streams are read did not start")
+		testSaid("a run whose streams are read on demand", rendezvous: rendezvous)
+		if subprocessWaitExit(run, ms: memberWithinMs) != 0 then panic("the run whose streams are read did not end")
+		subprocessReleaseHandle(run)
+	end 'testRuns'
+
+	function testRun(name String, rendezvous Count, output Count, flags Count)
+		let run = runStarted(testArguments(rendezvous), argc: testTokens, output: output, flags: flags)
+		testSaid(name, rendezvous: rendezvous)
+		_ = runOutput(run, ms: memberWithinMs)
+	end 'testRun'
+
+	// testTraced starts a run that waits for its debugger, which lets it go on at once.
+	function testTraced(rendezvous Count)
+		_ = schedPin()
+		let run = runStarted(testArguments(rendezvous), argc: testTokens, output: spawnOutputCollect, flags: spawnFlagTraced)
+		let pid = subprocessGetPid(run)
+		#if os(Linux)
+			let status = __Raw.frameBuffer(wordBytes)
+			_ = traceAwaited(pid, statusAddress: status, deadline: eventNoDeadline, looks: false, leaves: false, cancels: false)
+			if failed(traceRequest(linuxPtraceDetach, a1: pid, a2: 0, a3: 0)) then panic("the traced run was not let go")
+		#endif
+		#if os(macOS)
+			if failed(signalProcess(pid, signal: macosSigcont)) then panic("the traced run was not let go")
+		#endif
+		_ = schedUnpin()
+		testSaid("a traced run", rendezvous: rendezvous)
+		_ = runOutput(run, ms: memberWithinMs)
+	end 'testTraced'
+
+	function testDetached(rendezvous Count)
+		let child = selfStarted(testVerb, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach)
+		testSaid("a detached child", rendezvous: rendezvous)
+		if osProcessWait(child, ms: memberWithinMs) != processWaitEnded then panic("the detached child did not end")
+		osProcessClose(child)
+	end 'testDetached'
+
+	function testForeign()
+		let worker = handWorker()
+		handKnown(worker, index: testStateIndex, code: __Raw.codeAddress("testForeignState"))
+		done(worker, status: callOfWords(worker, index: testStateIndex, words: 1), step: "the call of a function of the test's")
+		print("a foreign library's worker: {testStateName(foreignResult(worker))}\n")
+		foreignClose(worker)
+	end 'testForeign'
+
+	// testForeignState is called as C's stub in the worker.
+	function testForeignState(call Count) returns Count
+		return testState()
+	end 'testForeignState'
+
+	function testArguments(rendezvous Count) returns Count
+		let argv = bytesWithOwnBox()
+		token(argv, text: ownPath())
+		token(argv, text: testVerb)
+		token(argv, text: portOfRendezvous(rendezvous))
+		return argv
+	end 'testArguments'
+
+	function testSaid(name String, rendezvous Count)
+		let member = memberMet(rendezvous, step: name)
+		print("{name}: {memberSaid(member)}\n")
+		memberLetGo(member)
+	end 'testSaid'
+#endif

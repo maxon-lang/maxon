@@ -1,5 +1,5 @@
 // The code of the backend's that a signal's delivery runs, each written once here as the model runs it, step by step as the
-// native code does: the actions of the runtime's signals (rt.fault, rt.preemptHandler, rt.dumpHandler, rt.interruptHandler),
+// native code does: the actions of the runtime's signals (rt.fault, rt.preemptHandler, rt.profileHandler, rt.dumpHandler, rt.interruptHandler),
 // rt.sigreturn, their restorer, rt.asyncPreempt, where a green thread that the monitor stopped goes on, and rt.returnPreempt,
 // where one goes through a return that the runtime changed. As in
 // intrinsics.maxon, a call such code makes returns to an address past its start by the step it goes on from, and what the code
@@ -36,6 +36,10 @@ function runHandlerCode(mutates m Machine, symbol String, step Count, start Coun
 		preemptHandler(m, step: step, start: start)
 		return true
 	end 'preempt'
+	if symbol == ir.rtSymbol(ir.Rt.rtProfileHandler) 'profile'
+		profileHandler(m, step: step, start: start)
+		return true
+	end 'profile'
 	if symbol == backend.dumpSymbol() 'dump'
 		dumpHandler(m, step: step, start: start)
 		return true
@@ -118,14 +122,33 @@ function preemptHandler(mutates m Machine, step Count, start Count)
 	end 'returned'
 	let args = HandlerArgs.of(m)
 	let context = m.threadContext()
+	if leavesContextless(m) then return
+	callCodeAt(m, record: context, offset: contextSignalCodeOffset, first: args.context, start: start, returned: handlerCallReturned)
+end 'preemptHandler'
+
+// leavesContextless is the entry of a handler that serves the runtime's threads alone: whether the running thread has no context, on which
+// the handler has then returned. On any other it notes the signal and puts the record of the thread's handlers in use.
+function leavesContextless(mutates m Machine) returns bool
+	let context = m.threadContext()
 	if context == 0 'contextless'
 		m.returnFrom()
-		return
+		return true
 	end 'contextless'
 	noteSignal(m)
 	useHandlerRecord(m, record: ir.wrapAdd(context, b: contextHandlerRecordOffset))
-	callCodeAt(m, record: context, offset: contextSignalCodeOffset, first: args.context, start: start, returned: handlerCallReturned)
-end 'preemptHandler'
+	return false
+end 'leavesContextless'
+
+// profileHandler is rt.profileHandler, which goes as rt.preemptHandler does but calls rt.profileSignalled.
+function profileHandler(mutates m Machine, step Count, start Count)
+	if step != stubStart 'returned'
+		handlerReturned(m, symbol: ir.rtSymbol(ir.Rt.rtProfileHandler), step: step)
+		return
+	end 'returned'
+	let args = HandlerArgs.of(m)
+	if leavesContextless(m) then return
+	stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtProfileSignalled), first: args.context, second: Option.none, start: start, step: handlerCallReturned)
+end 'profileHandler'
 
 // schedulerOfMain is rt.mainContext's scheduler, the record the handlers that may run on any thread reach the runtime through.
 function schedulerOfMain(mutates m Machine) returns Count

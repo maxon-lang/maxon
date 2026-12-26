@@ -1,0 +1,158 @@
+// A green thread that the monitor stopped stands in rt.asyncPreempt, which keeps its registers and gives them back, and one that returns to a
+// return that was changed stands in rt.returnPreempt. A sample there is of the code that was stopped and of its callers, at each part of the
+// stubs: before the frame record is made, while it stands, and after it was given up. And wherever the walk passes a return that was
+// changed, it has the one that the call was made with.
+//
+// The registers are made by the test, and so is the top of the stub's frame, over its own frames. The code that was stopped is a loop of the
+// test's, at the place where a signal has stopped it before.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/returns
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> at the first instruction of rt.asyncPreempt: yes
+//> before its frame record is made: yes
+//> with its frame record: yes
+//> after the record: yes
+//> at the last instruction: yes
+//> a function that has yet to make its own frame, stopped: yes
+//> past a changed return: yes
+//> in a function that holds a changed return itself: yes
+//> in rt.returnPreempt: yes
+
+// testPastPrologue is how far into rt.asyncPreempt an instruction is that runs with its record made.
+let testPastPrologue = 256 as Count
+
+let testMost = 32 as Count
+
+let testReturnsBytes = 256 as Count
+
+// testRoomBelow is how far below a frame record the top of a stub's frame lies that a test makes: on the stack, whose room stackStands took, and
+// past what the calls of the test take of it.
+let testRoomBelow = 12288 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		enterBlocking()
+		holdMonitor(scheduler)
+		exitBlocking()
+		stackStands()
+		let profile = ringProfileBegun()
+		let place = spinPlace(profile)
+		testStub(profile, place: place)
+		testUnframed(profile)
+		testChanged(profile, place: place)
+		testChangedOwn(profile)
+		testReturns(profile)
+		ringProfileEnded(profile)
+		releaseMonitor(scheduler)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function report(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'report'
+
+	// testStub has code stopped at place whose frame record is that of testStub's caller.
+	function testStub(profile Count, place Count)
+		let caller = __Raw.loadWord(callersFrame(), offset: 0)
+		let record = __Raw.wrappingSub(caller, right: testRoomBelow)
+		__Raw.storeWord(record, offset: 0, value: caller)
+		__Raw.storeWord(record, offset: frameReturnOffset, value: place)
+		let from = __Raw.wrappingAdd(record, right: frameRecordBytes)
+		let first = __Raw.asyncPreemptAddress()
+		let past = __Raw.wrappingSub(__Raw.traceFactsAddress(), right: __Raw.loadWord(__Raw.traceFactsAddress(), offset: traceFactsPreemptEndOffset))
+		report("at the first instruction of rt.asyncPreempt", ok: testStopped(profile, place: place, chain: caller, instruction: first, stackPointer: from, framePointer: caller))
+		#if arch(arm64)
+			let made = __Raw.wrappingSub(from, right: asyncPreemptArm64FrameBytes)
+			report("before its frame record is made", ok: testStopped(profile, place: place, chain: caller, instruction: __Raw.wrappingAdd(first, right: asyncPreemptArm64PrologueBytes - inAFrame), stackPointer: made, framePointer: caller))
+			report("with its frame record", ok: testStopped(profile, place: place, chain: caller, instruction: __Raw.wrappingAdd(first, right: testPastPrologue), stackPointer: made, framePointer: record))
+			report("after the record", ok: testStopped(profile, place: place, chain: caller, instruction: __Raw.wrappingSub(past, right: asyncPreemptArm64EpilogueBytes), stackPointer: made, framePointer: caller))
+			report("at the last instruction", ok: testStopped(profile, place: place, chain: caller, instruction: __Raw.wrappingSub(past, right: inAFrame), stackPointer: from, framePointer: caller))
+		#else
+			let made = __Raw.wrappingSub(from, right: asyncPreemptX64FrameBytes)
+			report("before its frame record is made", ok: testStopped(profile, place: place, chain: caller, instruction: __Raw.wrappingAdd(first, right: asyncPreemptX64PrologueBytes - 1), stackPointer: made, framePointer: caller))
+			report("with its frame record", ok: testStopped(profile, place: place, chain: caller, instruction: __Raw.wrappingAdd(first, right: testPastPrologue), stackPointer: made, framePointer: record))
+			// Past the pop of the frame pointer there is the ret alone.
+			let last = testStopped(profile, place: place, chain: caller, instruction: __Raw.wrappingSub(past, right: 1), stackPointer: __Raw.wrappingSub(from, right: wordBytes), framePointer: caller)
+			report("after the record", ok: last)
+			report("at the last instruction", ok: last)
+		#endif
+	end 'testStub'
+
+	// testStopped is whether a sample is of place and then of the returns that the chain of frame records from chain holds.
+	function testStopped(profile Count, place Count, chain Count, instruction Count, stackPointer Count, framePointer Count) returns bool
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(chain, into: wanted, most: testMost)
+		let sample = sampleOf(profile, registers: stoppedWith(instruction, stackPointer: stackPointer, framePointer: framePointer, link: 0))
+		return sampleFlags(sample) == 0 and sampleFrame(sample, index: 0) == place and samplesCallers(sample, index: 1, wanted: wanted, count: count)
+	end 'testStopped'
+
+	// testUnframed has the code that was stopped be a function at its first instruction, called where testUnframed was, whose return is at
+	// the stack pointer, or on arm64 in the link register that the stub keeps.
+	function testUnframed(profile Count)
+		let own = callersFrame()
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(own, into: wanted, most: testMost)
+		let entry = __Raw.codeAddress("testReturns")
+		let record = __Raw.wrappingSub(own, right: testRoomBelow)
+		let room = __Raw.wrappingSub(record, right: asyncPreemptArm64LinkBelowRecordBytes)
+		let returned = __Raw.loadWord(own, offset: frameReturnOffset)
+		__Raw.storeWord(room, offset: 0, value: returned)
+		__Raw.storeWord(record, offset: 0, value: __Raw.loadWord(own, offset: 0))
+		__Raw.storeWord(record, offset: frameReturnOffset, value: entry)
+		__Raw.storeWord(record, offset: frameRecordBytes, value: returned)
+		let sample = sampleOf(profile, registers: stoppedWith(__Raw.wrappingAdd(__Raw.asyncPreemptAddress(), right: testPastPrologue), stackPointer: room, framePointer: record, link: 0))
+		report("a function that has yet to make its own frame, stopped", ok: sampleFlags(sample) == 0 and sampleFrame(sample, index: 0) == entry and samplesCallers(sample, index: 1, wanted: wanted, count: count))
+	end 'testUnframed'
+
+	// testChanged has code stopped at place whose frame record, which is testChanged's own, holds a return that was changed.
+	function testChanged(profile Count, place Count)
+		let own = callersFrame()
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(own, into: wanted, most: testMost)
+		testChange(own)
+		let sample = sampleOf(profile, registers: stoppedWith(place, stackPointer: own, framePointer: own, link: 0))
+		report("past a changed return", ok: sampleFlags(sample) == 0 and sampleFrame(sample, index: 0) == place and samplesCallers(sample, index: 1, wanted: wanted, count: count))
+	end 'testChanged'
+
+	// testChangedOwn has a function stopped at its first instruction that was called where testChangedOwn was, and whose return, on the stack
+	// on x64 and in the link register on arm64, was changed.
+	function testChangedOwn(profile Count)
+		let own = callersFrame()
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(own, into: wanted, most: testMost)
+		testChange(own)
+		let entry = __Raw.codeAddress("testReturns")
+		let returned = __Raw.wrappingAdd(own, right: frameReturnOffset)
+		#if arch(arm64)
+			let stackPointer = __Raw.wrappingAdd(own, right: frameRecordBytes)
+		#else
+			let stackPointer = returned
+		#endif
+		let sample = sampleOf(profile, registers: stoppedWith(entry, stackPointer: stackPointer, framePointer: __Raw.loadWord(own, offset: 0), link: __Raw.returnPreemptAddress()))
+		report("in a function that holds a changed return itself", ok: sampleFlags(sample) == 0 and sampleFrame(sample, index: 0) == entry and samplesCallers(sample, index: 1, wanted: wanted, count: count))
+	end 'testChangedOwn'
+
+	// testReturns has the thread stand in rt.returnPreempt as testReturns itself would after its return.
+	function testReturns(profile Count)
+		let own = callersFrame()
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(own, into: wanted, most: testMost)
+		testChange(own)
+		let sample = sampleOf(profile, registers: stoppedWith(__Raw.returnPreemptAddress(), stackPointer: __Raw.wrappingAdd(own, right: frameRecordBytes), framePointer: __Raw.loadWord(own, offset: 0), link: 0))
+		report("in rt.returnPreempt", ok: sampleFlags(sample) == 0 and samplesCallers(sample, index: 0, wanted: wanted, count: count))
+	end 'testReturns'
+
+	function testChange(own Count)
+		stopAsReturned(own)
+		if __Raw.loadWord(own, offset: frameReturnOffset) != __Raw.returnPreemptAddress() then panic("the return is not changed")
+	end 'testChange'
+#endif

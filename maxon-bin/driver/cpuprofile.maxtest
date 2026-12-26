@@ -1,0 +1,66 @@
+#if os(Linux) or os(macOS)
+	// sampledSource is a test of the runtime that profiles itself into the file of its argument, with one SIGPROF, which its thread sends
+	// itself in the innermost of the calls of sampled.
+	function sampledSource() returns String
+		return "function main() returns ExitCode\n\tvar osError as Count\n\tlet args = CommandLine.args()\n\tif startCpuProfile(try args.get(1) otherwise panic(\"no file\"), rate: {sampledRate}, osError: osError) != CpuProfileStart.started then return 3\n\tsampled({sampledDepth})\n\tvar writeError as Count\n\tif stopCpuProfile(writeError) != CpuProfileStop.completed then return 4\n\treturn 0\nend 'main'\n\nfunction sampled(n Count)\n\tif n > 1 'deeper'\n\t\tsampled(n - 1)\n\tend 'deeper' else 'innermost'\n\t\tlet thread = __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset)\n\t\t#if os(Linux)\n\t\t\t_ = __Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: thread, arg3: profileSignal)\n\t\t#else\n\t\t\t_ = __Raw.callImport2(\"pthread_kill\", arg1: thread, arg2: profileSignal)\n\t\t#endif\n\tend 'innermost'\n\t__Raw.spinPause()\nend 'sampled'\n"
+	end 'sampledSource'
+
+	let sampledRate = 250 as Count
+
+	let sampledDepth = 5 as Count
+
+	let sampledName = "cpu-profiled"
+
+	test 'the reader of .mxcpu files takes the one that the runtime writes, whose sample names the calls from main on'
+		var made = TestDirectory.make("cpu-profile", of: sampledName)
+		_ = switchedProbe(made, name: sampledName, source: sampledSource(), switches: ast.RuntimeSwitches.none(), what: "cpu profile", describes: true)
+		let exe = stagedExecutable(made.path, name: sampledName, target: hostTarget())
+		let file = mxdbg.mxcpuPathOf(exe)
+		var arguments = StringArray.create(0)
+		arguments.push(file.clone())
+		let out = ranProgram(exe, environment: StringArray.create(0), arguments: arguments, what: "cpu profile: the program")
+		if target.shellExitCodeOf(out.status) != 0 then panic("cpu profile: the program ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+		let reader = match consumes loadSidecar(exe) 'loaded'
+			loaded(r, _) gives r
+			refused(reason) gives panic("cpu profile: the sidecar is refused: {reason}")
+		end 'loaded'
+		let layout = match consumes mxdbg.MxcpuLayout.read(reader) 'layout'
+			some(l) gives l
+			none gives panic("cpu profile: the sidecar holds no .mxcpu layout")
+		end 'layout'
+		let image = try File.readBinary(try FilePath.from(file) otherwise panic("cpu profile: {file} is not a path")) otherwise panic("cpu profile: cannot read {file}")
+		let data = try mxdbg.MxcpuData.parse(image, layout: layout) otherwise (e) 'refused'
+			panic("cpu profile: {file} is refused: {e.text()}")
+		end 'refused'
+		made.ended()
+		if not data.isOf(reader) then panic("cpu profile: the file is not of the build that wrote it")
+		if data.cut or data.status != mxdbg.MxcpuStatus.completed then panic("cpu profile: the file does not say that the profile ended whole")
+		if data.rate != sampledRate or data.wallTime or data.lostSamples != 0 or data.durationNanos == 0 then panic("cpu profile: the file has the rate {data.rate}, {data.lostSamples} lost samples and a duration of {data.durationNanos} ns")
+		if data.samples.count() != 1 then panic("cpu profile: the file has {data.samples.count()} samples, where the program sent itself one signal")
+		let sample = table.itemAt(data.samples, at: 0).clone()
+		if sample.truncated or sample.system or sample.external then panic("cpu profile: the sample has a flag")
+		var names = StringArray.create(0)
+		for frame in debugger.namedReturns(reader, callers: offsetsIn(data.textBase, frames: sample.frames)) 'frames'
+			names.push(frame.name.clone())
+		end 'frames'
+		requireInOrder("{names.joined(separator: "\n")}\n", parts: sampledCalls(), what: "the sample's calls")
+	end 'the reader of .mxcpu files takes the one that the runtime writes, whose sample names the calls from main on'
+
+	// sampledCalls are the names that the sample's calls have to have, the outermost first.
+	function sampledCalls() returns StringArray
+		var calls = StringArray.create(0)
+		calls.push("{moduleQualifier}main\n")
+		for _ in 0 upto sampledDepth 'depth'
+			calls.push("{moduleQualifier}sampled\n")
+		end 'depth'
+		return calls
+	end 'sampledCalls'
+
+	function offsetsIn(textBase Count, frames mxdbg.MxcpuFrames) returns mxdbg.MxheapFrames
+		var offsets = mxdbg.MxheapFrames.create(0)
+		for address in frames 'frames'
+			offsets.push(try address - textBase otherwise panic("cpu profile: a frame below the program's code"))
+		end 'frames'
+		return offsets
+	end 'offsetsIn'
+#endif

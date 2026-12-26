@@ -1,0 +1,44 @@
+// The last act of a CPU profile's writer is the close of the file, which a file system may answer with an error: with one of a write that it
+// had taken, which makes the profile a failed one, or with EINTR, where a signal broke off its wait. The file is closed then and has every record,
+// so the profile is whole.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> a close that a signal breaks off: completed, errno 0, 1 ends
+//> a close that tells of a failed write: failed, EIO yes, 1 ends
+
+let testPath = "closed.mxcpu"
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		var osError as Count
+		let broken = testStopped(testBreakProfileClose, osError: osError)
+		print("a close that a signal breaks off: {broken.name}, errno {osError}, {testEnds()} ends\n")
+		var refusal as Count
+		let refused = testStopped(testRefuseProfileClose, osError: refusal)
+		print("a close that tells of a failed write: {refused.name}, EIO {"yes" if refusal == eio else "no"}, {testEnds()} ends\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testStopped(answer Count, sets osError Count) returns CpuProfileStop
+		cpuProfileBegun(testPath)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: answer)
+		let stopped = stopCpuProfile(osError)
+		testHoldsChange(schedulerOfThread(), clear: answer, add: 0)
+		return stopped
+	end 'testStopped'
+
+	// testEnds is how many end records the file has, which it removes.
+	function testEnds() returns Count
+		var length as Count
+		let file = fileRead(testPath, length: length)
+		fileRemoved(testPath)
+		return recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), tag: mxcpuRecEnd)
+	end 'testEnds'
+#endif

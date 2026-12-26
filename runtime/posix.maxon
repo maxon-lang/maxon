@@ -316,11 +316,17 @@
 		return signal == hangupSignal or signal == interruptSignal or signal == terminateSignal or signal == keyStopSignal or signal == readBehindSignal or signal == writeBehindSignal
 	end 'mayStayIgnored'
 
+	// signalsPastHandler is the set of the signals that wait for the end of each handler of the runtime's: the two whose own handlers list
+	// or sample the code that they stopped, which is then the green thread's and not a handler, whose stack leads nowhere. The fault
+	// handler, whose action the entry stub makes, has SIGPROF alone wait (faultBlockedSignals): it lists the calls itself.
+	function signalsPastHandler() returns Count
+		return signalSetBit(dumpSignal) or signalSetBit(profileSignal)
+	end 'signalsPastHandler'
+
 	// initPreemption makes rt.preemptHandler the action of the preemption signal for every thread, on the thread's signal
-	// stack, with the calls it breaks off made again where the system can. SIGQUIT waits for its end: the dump lists the code that
-	// SIGQUIT stopped, which is then the green thread's and not the handler, whose stack leads nowhere.
+	// stack, with the calls it breaks off made again where the system can.
 	function initPreemption()
-		if not setAction(preemptionSignal, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalSetBit(dumpSignal)) then panic("cannot set the preemption signal's action")
+		if not setAction(preemptionSignal, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalsPastHandler()) then panic("cannot set the preemption signal's action")
 	end 'initPreemption'
 
 	// initDump makes rt.dumpHandler SIGQUIT's action for every thread, with the preemption signal's flags, and lets SIGQUIT through
@@ -335,7 +341,7 @@
 		let handler = __Raw.loadWord(mainContext, offset: contextDumpHandlerOffset)
 		__Raw.storeWord(mainContext, offset: contextDumpHandlerOffset, value: 0)
 		__Raw.storeRelease(__Raw.loadWord(mainContext, offset: contextSchedulerOffset), offset: schedDumpCodeOffset, value: __Raw.codeAddress("dumpSignalled"))
-		if not setAction(dumpSignal, handler: handler, flags: preemptActionFlags) then panic("cannot set the action of SIGQUIT")
+		if not setAction(dumpSignal, handler: handler, flags: preemptActionFlags, blocked: signalsPastHandler()) then panic("cannot set the action of SIGQUIT")
 		_ = unblockSignals(signalSetBit(dumpSignal))
 	end 'initDump'
 

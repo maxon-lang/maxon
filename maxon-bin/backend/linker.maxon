@@ -510,7 +510,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	for i in 0 upto units.count() 'units'
 		links.push(newLinkUnit(units.at(i)))
 	end 'units'
-	// Ids count from 1, so that 0 is no definition, and end with the map of the code, the table of wait names, the
+	// Ids count from 1, so that 0 is no definition, and end with the map of the code, by its two names, the table of wait names, the
 	// code's start and end, the record of the trace facts, the table of foreign functions, the words of the imports and the table of a
 	// foreign worker's stubs.
 	var next = 1 as Count
@@ -519,7 +519,8 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		next = try next + units.at(i).codeSymbols.count() + units.at(i).dataSymbols.count() otherwise panic("link: more symbols than memory")
 	end 'ids'
 	let codeMap = next
-	let waitNames = table.successor(codeMap)
+	let sampledCodeMap = table.successor(codeMap)
+	let waitNames = table.successor(sampledCodeMap)
 	let codeStart = table.successor(waitNames)
 	let codeEnd = table.successor(codeStart)
 	let traceFacts = table.successor(codeEnd)
@@ -532,6 +533,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		defineSymbols(links, units: units, index: i, symbols: symbols, defined: defined, copies: copies)
 	end 'define'
 	defineMade(symbols, defined: defined, id: codeMap, kind: LinkTargetKind.linkCodeMap, rt: ir.Rt.rtCodeMap)
+	defineMade(symbols, defined: defined, id: sampledCodeMap, kind: LinkTargetKind.linkCodeMap, rt: ir.Rt.rtSampledCodeMap)
 	defineMade(symbols, defined: defined, id: waitNames, kind: LinkTargetKind.linkWaitNames, rt: ir.Rt.rtWaitNames)
 	defineMade(symbols, defined: defined, id: codeStart, kind: LinkTargetKind.linkCodeStart, rt: ir.Rt.rtCodeStart)
 	defineMade(symbols, defined: defined, id: codeEnd, kind: LinkTargetKind.linkCodeEnd, rt: ir.Rt.rtCodeEnd)
@@ -616,8 +618,10 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	if scheduled then checks = CheckedFunctions.all if choice.keepsEntryChecks else CheckedFunctions.needed
 	cutEntryChecks(links, units: units, defined: defined, arch: platform.arch, checks: checks)
 	if scheduled then requireStackRoom(links, units: units, symbols: symbols, defined: defined, arch: platform.arch)
+	requireFrameRecords(links, units: units)
 	let sizes = layOut(links, arch: platform.arch)
-	let map = CodeMap.of(links, wanted: namedByLiveCode(links, id: codeMap), codeBytes: sizes.code)
+	let sampled = namedByLiveCode(links, id: sampledCodeMap)
+	let map = CodeMap.of(links, wanted: sampled or namedByLiveCode(links, id: codeMap), leafRows: sampled, codeBytes: sizes.code)
 	var waits = WaitNameTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: waitNames))
 	let tableAt = target.alignUp(sizes.data, alignment: linkDataAlignment)
 	let dataSize = try tableAt + map.bytes() otherwise panic("link: data past memory")
@@ -858,6 +862,21 @@ type LinkRefusals
 		if not texts.contains(text) then texts.push(text)
 	end 'note'
 end 'LinkRefusals'
+
+// requireFrameRecords stops the compiler where the code of a live section makes no frame record although the map of the code would say
+// that it keeps one, by which a stop takes the caller of its caller for its caller, or although it asks for its whole depth, which the
+// row of a leaf has no bit to say.
+function requireFrameRecords(links LinkUnitList, units LinkUnits)
+	for unit in 0 upto links.count() 'units'
+		let l = links.get(unit)
+		for s in 0 upto l.liveCode.count() 'sections'
+			if not l.liveCodeAt(s) then continue 'sections'
+			let section = l.sectionAt(s).clone()
+			if section.walk.promisesRecord() and not section.keepsRecord then panic("link: '{referrerOf(links, u: units.at(unit), unit: unit, index: s)}' makes no frame record, and the map of the code would say that it keeps one")
+			if section.asksDepth and not section.keepsRecord then panic("link: '{referrerOf(links, u: units.at(unit), unit: unit, index: s)}' asks for the whole depth of its calls and makes no frame record, though the take of their room keeps a word in one")
+		end 'sections'
+	end 'units'
+end 'requireFrameRecords'
 
 // referrerOf is the symbol of the section of the unit u at index, which refers to what a refusal names: the first symbol that
 // the unit defines in it.

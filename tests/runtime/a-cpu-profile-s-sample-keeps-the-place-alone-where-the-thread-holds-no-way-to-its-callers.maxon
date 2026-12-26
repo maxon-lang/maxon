@@ -1,0 +1,84 @@
+// Where the words of the thread do not say which stack the stopped code stands on, or nothing says where its return lies, a sample is of the
+// place alone, and names the runtime by its flag, or code outside the image: in the switch between two stacks, where the scheduler has
+// named a green thread and not gone over to its stack yet or has gone off it and no longer names it, while a move changes the words
+// of a stack, in a stub's code, and in code of the system's that no call of the runtime's led to. A walk whose chain of frame records ends
+// at once keeps the place, which is the program's, with no flag.
+//
+// The registers and the words are the test's, over the real stacks: no signal is sure to land on one instruction.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/returns
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> in the switch between two stacks: yes
+//> about to go over to the stack of the green thread that is named: yes
+//> on the stack of a green thread that is no longer named: yes
+//> while the words of a stack change: yes
+//> while a call is recorded and the words of its stack change: yes
+//> in the stub that starts a green thread: yes
+//> on neither stack: yes
+//> in code outside the image: yes
+//> in code outside the image on the thread's own stack: yes
+//> with no frame record: yes
+
+// testOutside is an address of no code of the program's.
+let testOutside = 4096 as Count
+
+// testNowhere is an address above every stack.
+let testNowhere = 0xFFFFFFFFFFFFFFF0 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		stackStands()
+		let profile = ringProfileBegun()
+		testPlaces(profile, program: spinPlace(profile))
+		ringProfileEnded(profile)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testPlaces(profile Count, program Count)
+		let own = callersFrame()
+		let context = __Raw.threadContext()
+		let g = greenCurrent()
+		let kept = __Raw.loadWord(threadSwitch(context), offset: switchSpOffset)
+		let switching = __Raw.wrappingAdd(__Raw.stackSwitchAddress(), right: inAFrame)
+		let executing = framedAt(__Raw.codeAddress("execute"))
+		let leaving = framedAt(__Raw.codeAddress("leaveGreen"))
+		report("in the switch between two stacks", place: switching, flag: mxcpuSampleSystem, sample: testAt(profile, place: switching, stackPointer: own))
+		report("about to go over to the stack of the green thread that is named", place: executing, flag: mxcpuSampleSystem, sample: testAt(profile, place: executing, stackPointer: kept))
+		__Raw.storeRelease(context, offset: contextGreenOffset, value: noGreen)
+		let left = testAt(profile, place: leaving, stackPointer: own)
+		__Raw.storeRelease(context, offset: contextGreenOffset, value: g)
+		report("on the stack of a green thread that is no longer named", place: leaving, flag: mxcpuSampleSystem, sample: left)
+		__Raw.storeRelease(context, offset: contextMovingOffset, value: stackChanges)
+		let moving = testAt(profile, place: program, stackPointer: own)
+		systemRecordIs(own, fp: own, pc: program)
+		let recorded = testAt(profile, place: program, stackPointer: kept)
+		systemRecordIs(0, fp: 0, pc: noReturn)
+		__Raw.storeRelease(context, offset: contextMovingOffset, value: stackStays)
+		report("while the words of a stack change", place: program, flag: mxcpuSampleSystem, sample: moving)
+		report("while a call is recorded and the words of its stack change", place: program, flag: mxcpuSampleSystem, sample: recorded)
+		report("in the stub that starts a green thread", place: __Raw.greenStartAddress(), flag: mxcpuSampleSystem, sample: testAt(profile, place: __Raw.greenStartAddress(), stackPointer: own))
+		report("on neither stack", place: program, flag: mxcpuSampleSystem, sample: testAt(profile, place: program, stackPointer: testNowhere))
+		report("in code outside the image", place: testOutside, flag: mxcpuSampleExternal, sample: testAt(profile, place: testOutside, stackPointer: own))
+		report("in code outside the image on the thread's own stack", place: testOutside, flag: mxcpuSampleExternal, sample: testAt(profile, place: testOutside, stackPointer: kept))
+		let bare = sampleOf(profile, registers: stoppedWith(program, stackPointer: own, framePointer: 0, link: 0))
+		report("with no frame record", place: program, flag: 0, sample: bare)
+	end 'testPlaces'
+
+	function report(name String, place Count, flag Count, sample Count)
+		print("{name}: {"yes" if isAlone(sample, place: place, flag: flag) else "no"}\n")
+	end 'report'
+
+	// testAt is the sample of code stopped at a place with a stack pointer and the frame pointer of a function of the program's.
+	function testAt(profile Count, place Count, stackPointer Count) returns Count
+		return sampleOf(profile, registers: stoppedWith(place, stackPointer: stackPointer, framePointer: callersFrame(), link: 0))
+	end 'testAt'
+#endif

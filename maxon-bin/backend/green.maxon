@@ -477,6 +477,14 @@ function emitPreemptHandler(mutates u CodeUnit)
 	emitX64SignalHandlerCall(u, holder: x64HandlerContext, offset: contextSignalCodeOffset, contextless: ContextlessThread.leave)
 end 'emitPreemptHandler'
 
+// emitProfileHandler writes rt.profileHandler, the handler of the CPU profile's signal, as emitPreemptHandler writes the preemption
+// signal's. It names the code it calls, so that a program which never makes it an action keeps neither.
+function emitProfileHandler(mutates u CodeUnit)
+	emitX64SignalHandlerEntry(u, symbol: ir.rtSymbol(ir.Rt.rtProfileHandler), contextless: ContextlessThread.leave)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtProfileSignalled))
+	emitX64SignalHandlerReturn(u, contextless: ContextlessThread.leave)
+end 'emitProfileHandler'
+
 // ContextlessThread is what a signal's handler does on a thread that has no context, one the runtime did not make (libSystem's
 // on macOS, or a raw thread a program made). leave returns at once, Go's sigtrampgo for sigPreempt with no g: the preemption
 // signal of such a thread was sent while it ran the program's code and finds nothing to stop. serve goes on, for a handler that
@@ -528,10 +536,15 @@ function emitX64SignalHandlerEntry(mutates u CodeUnit, symbol String, contextles
 end 'emitX64SignalHandlerEntry'
 
 // emitX64SignalHandlerCall ends a handler that emitX64SignalHandlerEntry started: it calls the code whose address the word at offset of
-// the record in holder names, gives the word for the running stack and the limit's back as the handler found them, and returns.
+// the record in holder names, and returns (emitX64SignalHandlerReturn).
 function emitX64SignalHandlerCall(mutates u CodeUnit, holder target.X64Register, offset Count, contextless ContextlessThread)
 	u.asm.load(target.X64Register.rax, base: holder, disp: imm32Of(offset))
 	u.callRegister(target.X64Register.rax)
+	emitX64SignalHandlerReturn(u, contextless: contextless)
+end 'emitX64SignalHandlerCall'
+
+// emitX64SignalHandlerReturn gives the word for the running stack and the limit's back as the handler found them, and returns.
+function emitX64SignalHandlerReturn(mutates u CodeUnit, contextless ContextlessThread)
 	u.asm.load(x64HandlerWord, base: target.X64Register.rsp, disp: imm32Of(x64HandlerWordAt))
 	u.asm.storeFsAt(stackWordDisp, src: x64HandlerWord)
 	u.asm.load(x64HandlerWord, base: target.X64Register.rsp, disp: 0)
@@ -541,7 +554,7 @@ function emitX64SignalHandlerCall(mutates u CodeUnit, holder target.X64Register,
 		serve then u.asm.mov(target.X64Register.rsp, src: x64HandlerReturn)
 	end 'contextless'
 	u.asm.ret()
-end 'emitX64SignalHandlerCall'
+end 'emitX64SignalHandlerReturn'
 
 // emitX64NoteSignal notes in the thread's context, where the thread has one, that a signal's handler has run on its signal stack
 // (contextSignalledOffset), which every handler that comes back to the code it stopped does: rt.stackWipe reads it. It changes rax.

@@ -1,0 +1,45 @@
+// SIGPROF stops a thread wherever it is, at a test's hold too, whose lock it may have. The hold of the handler itself (handlerHold) takes no
+// lock, so a test may sample such a thread: here main has the lock as its signal comes, its handler stands at the hold, and another thread lets
+// it go by a change of the word alone.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the sample while the handler was held: not there
+//> the sample once it was let go: there
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+		_ = schedPin()
+		let profile = ringProfileBegun()
+		let seen = keep(wordBytes)
+		__Raw.storeWord(seen, offset: 0, value: 0)
+		testHoldsChange(scheduler, clear: 0, add: testHoldSample)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testLetsGo"), argument: seen)
+		lock(scheduler, offset: schedHoldLockOffset)
+		signalOwnThread(profileSignal)
+		unlock(scheduler, offset: schedHoldLockOffset)
+		testHoldsChange(scheduler, clear: testHoldSample, add: 0)
+		print("the sample while the handler was held: {"not there" if __Raw.loadWord(seen, offset: 0) == mxcpuHeaderBytes else "there"}\n")
+		print("the sample once it was let go: {"there" if recordsOf(ringRecords(profile), past: ringPast(profile), tag: mxcpuRecSample) == 1 else "not there"}\n")
+		ringProfileEnded(profile)
+		_ = schedUnpin()
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	// testLetsGo keeps how far the ring was whole while the handler stood, and clears its mark.
+	function testLetsGo(context Count)
+		setThreadIdentity(context)
+		awaitSampleHeld()
+		let scheduler = schedulerOf(context)
+		__Raw.storeRelease(testThreadArgument(context), offset: 0, value: ringWritten(cpuProfileMade(scheduler)))
+		holdsWordChange(scheduler, word: holdsWord(testSampleHeld), clear: holdsPlaces(testSampleHeld), add: 0)
+		endTestThread(context)
+	end 'testLetsGo'
+#endif

@@ -8124,7 +8124,7 @@ same routines and the same image.
   `SA_NODEFER`, `SA_RESTART` and `SA_RESETHAND` are honoured; any other flag, an action that stops the process and a frame left at any other
   place are gaps of `unmodelled`. A fault, a trap or a division by zero is the synchronous signal of its kind at the operation
   that raised it, which the thread takes at once, and the kernel's default action, where the thread blocks or ignores it. The
-  runtime's handlers (`rt.preemptHandler`, `rt.interruptHandler`, `rt.dumpHandler`, `rt.fault` with its fatal door,
+  runtime's handlers (`rt.preemptHandler`, `rt.interruptHandler`, `rt.dumpHandler`, `rt.profileHandler`, `rt.fault` with its fatal door,
   `rt.asyncPreempt`, `rt.returnPreempt` and `rt.sigreturn`) run as their stubs do (`handlers.maxon`), with the texts and the table of signals that
   the stubs are written from.
 - **How a run ends.** `ModelEnd` is `exited` with its code; `signal`, a signal whose default action ended the process; `gap`,
@@ -9081,7 +9081,9 @@ are a `Count`:
 | `__Raw.threadEndWatchAddress()` | on Linux, the address of `rt.threadEndWatch`, the stub's routine that makes a thread which waits for the end of one thread of any process and then sends its own process a signal; on any other system E3104 |
 | `__Raw.calledByCAddress()` | on macOS, the address of `rt.calledByC`, the stub's routine by which a function of the system's calls one of the runtime's (see "The record of the running stack"); on any other system E3104 |
 | `__Raw.preemptHandlerAddress()`, `signalReturnAddress()` | on Linux and macOS, the address of the stub's handler of the preemption signal, `rt.preemptHandler`, and of the restorer it returns through, `rt.sigreturn`; on Windows E3104 |
+| `__Raw.profileHandlerAddress()` | on Linux and macOS, the address of `rt.profileHandler`, the stub's handler of SIGPROF, which calls `profileSignalled` with the signal's context (see "A CPU profile"); on Windows E3104 |
 | `__Raw.codeMapAddress()` | the address of the link's map of the code, `g.codeMap`, which says where a green thread may be stopped and where else a function's return lies (see "Green threads") |
+| `__Raw.sampledCodeMapAddress()` | the address of the same map, `g.sampledCodeMap`, as the walk of a sample of CPU time names it: live code that does has the link give each program function and compiler routine with no frame record a row of its own (`sampledRowAt`) |
 | `__Raw.waitNamesAddress()` | the address of the link's table of the names of the green threads by the code they start in, `g.waitNames` (see "Green threads") |
 | `__Raw.calleeStackDepth()` | the most that the calls of the function it is written in may have taken once they have come back, of the stack below its stack pointer in the low half of the word and of the stack's area above its room in the high half (`CodeSection.areaBytes`): a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a routine's by its steps, a stub's own) through the sections its symbol fixups name but for those of its entry check, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link, naming the cycle and the function whose depth was asked for. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them. The inliner copies nothing into a function that reads it, neither a leaf nor a body, so what a callee held stays below that function's frame, where the wipe reaches it. A function that reads it asks for its whole depth at its entry (see "Entry checks") |
 | `__Raw.askWholeStack()` | nothing but that: the function it is written in asks for its whole depth at its entry, as one that reads `calleeStackDepth` does, so that nothing it calls grows the stack or links a block of its area. It reads the word and drops the value |
@@ -9312,7 +9314,8 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   kernel handling an exception or a system call (Go's `preemptM`). On Linux and macOS the stub also has `rt.preemptHandler`,
   the handler of the preemption signal (SIGURG, as Go's), which calls the code at `contextSignalCodeOffset` with the signal's
   context, whose registers it may rewrite to resume in `rt.asyncPreempt` or to change a return ("A stop at a return");
-  SIGQUIT waits for its end, so that the dump lists the code SIGQUIT stopped and not the handler. On Linux the same signal asks the
+  SIGQUIT and SIGPROF wait for its end, so that the dump lists, and a CPU profile samples, the code that the signal stopped and not
+  the handler. On Linux the same signal asks the
   thread that traces other threads to let go those that stand at their stop on the way out, for an end of the descendants at the program's
   exit: the kernel takes a resume from the tracer alone, so the handler makes it, whatever the thread was doing (`traceExitsAsked`,
   `traceExitsFreed` of `runtime/linux_trace.maxon`, after Go's `runPerThreadSyscall`). On Windows the monitor
@@ -9320,7 +9323,7 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   kernel32 imports). Every target's stub has
   `rt.interruptHandler`, the handler of a watched interrupt (`maxon-bin/backend/interrupt.maxon`, `runtime/interrupts.maxon`), whose address
   the entry keeps in the main thread's context (`contextInterruptHandlerOffset`, a word the main thread has no other use for) for the
-  runtime to install; SIGQUIT waits for its end on Linux and macOS too.
+  runtime to install; SIGQUIT and SIGPROF wait for its end on Linux and macOS too.
 - `rt.returnPreempt` is where a return into the program's code goes that was changed to it (`greenReturnSlotOffset`, `greenReturnToOffset` of
   the green thread's record): it writes the address the return had into the word below the stack pointer, says in the record that no
   return is changed, and goes on in `rt.asyncPreempt`, which finds the registers, the flags and the stack that a stop at that address
@@ -9463,14 +9466,24 @@ is a function of a program's module, or of a test of the runtime, and not when i
 drop or copy routine, whichever module's unit carries it, or the stub (`CodeWalk.program` of `CodeSection.walk`, set by
 `ast.preemptibleFunction` for a function, and kept in the build cache). The leaf inliner holds to the same rule: it copies no leaf of the runtime's own source into a preemptible function
 (`opt.Preemptible`), whose copy would make that code preemptible.
-Code outside the image, a DLL's, never is. When live code names `g.codeMap`, the link writes after the data of
-every unit the map of the code (`maxon-bin/backend/codemap.maxon`): the count of rows, how far below the map the code starts,
+Code outside the image, a DLL's, never is. When live code names the map, as `g.codeMap` or `g.sampledCodeMap`, the link
+writes after the data of every unit the map of the code (`maxon-bin/backend/codemap.maxon`): the count of rows, how far below the map the code starts,
 then a word for each run of the code of one kind, in the order of the code, and a last one where the code ends. A row's kind says
 that the monitor may stop a green thread there (`codeProgram`), or where the function returns: through its frame record
 (`codeFramed`), above the registers it has pushed on x64 and in x30 on arm64 (`codeLeaf`, whose row holds the count of the pushes and
 their bytes, so a leaf that pushes has a row of its own), or that nothing says it (`codeOpaque`, the stub's code). The encoder gives a
 function its kind as it writes the prologue. An entry check that the link keeps (see "Entry checks") is a leaf that
-pushes nothing, a row of its own, except in a function where a green thread may be stopped, which is one row whole. `codeRowAt` (`runtime/green.maxon`) searches the rows with an address by halves; an
+pushes nothing, a row of its own, except in a function with a frame where a green thread may be stopped, which is one row
+whole. A function where a green thread may be stopped that keeps no frame record and calls nothing is program code to a
+stop, like the rest, and a routine that the compiler writes with no record (an entry of the table of an interface value,
+and the routines through which a table calls a method that takes its receiver another way) is framed code. Only where
+live code names the map as the walk of a sample does (`__Raw.sampledCodeMapAddress`, `sampledRowAt`) has each of them
+rows of its own kind, `codeProgramLeaf` with a leaf's pushes and bytes, its check's among them, and `codeFramedLeaf`. Any
+other program has no such row, so its map is that of its program and framed code. A function that asks for its whole
+depth keeps a record always, since it takes the room of its calls at its entry. The link stops the compiler where code
+that the map says keeps a record makes none, or one that asks makes none. `codeRowAt` (`runtime/green.maxon`) searches
+the rows with an address by halves and gives a `codeProgramLeaf` row as one of `codeProgram` and a `codeFramedLeaf` row
+as one of `codeFramed`; an
 address outside the image finds the last row, `codeOutside`. `tests/runtime/stack-switch.maxon` switches between two stacks by hand, reads the map, and stops
 on both systems a thread of its own, which holds no processor and so is never stopped by the monitor.
 
@@ -9624,8 +9637,17 @@ code is changed to `rt.returnPreempt`. So a green thread keeps its processor no 
 runtime, the time the system takes to run the thread aside: a long entry runs to its end. A program that is never asked pays
 nothing.
 
-- **Finding the return.** By the map: at a `ret`, above a leaf's pushes or in x30, and else in the chain of frame records; on
-  x64 the two instructions that make a record are read from the code. A thread that has a system record, in a DLL's or
+- **Where a stopped function's return lies.** `ownReturn` says it for any instruction of the image's code that is not the
+  stub's: the word of the stack that holds it, x30, or nowhere but the function's frame record. It reads the map's row, as
+  `sampledRowAt` gives it, and the instructions; it writes nothing and takes no lock, so a signal's handler may ask it.
+  Where a function has no record yet, or no longer, the instructions say so: on arm64 in the growth of its stack, from its
+  first instruction to the one that points x29 at the record, and from the one after its `ldp x29, x30`; on x64 in an entry
+  check and the growth before it, at `push rbp`, `mov rbp, rsp` and `ret`, and at a jump that a routine makes on to another
+  with its frame given back. A routine that the compiler writes with no frame record has a `codeFramedLeaf` row in the map
+  of a program that samples, where the answer is x30 or the word at the stack pointer, as of any leaf. In another program's
+  map it is framed code, whose only stops are those to change a return, which find the return one further out.
+- **Finding the return to change.** `stopAtReturn` takes less of that: at a `ret`, above a leaf's pushes or in x30, and else
+  the chain of frame records; on x64 the two instructions that make a record are read from the code. A thread that has a system record, in a DLL's or
   libSystem's code or in a function on the worker's stack, is judged and followed by the record alone (`stopFinding`), so an ask that lands in
   the shortest call is taken as that call's function returns; one in a library's code without a record is left alone. Only a word that is certainly a live return is written: on arm64 none at the call of `rt.moreStack` in an entry check,
   whose own return is no longer taken from x30. In arm64's
@@ -10145,7 +10167,7 @@ with the same bytes and no allocation), and then a stack trace, as a fault does;
 **Signal stacks and the wipe.** The system saves every register of the code a signal stops in a frame on the thread's signal stack,
 and the frame stays there once the handler has come back. The preemption signal comes while the runtime's code runs too, so one that
 stops an AES-GCM pass leaves round keys and key stream there. Every handler that comes back to the code it stopped (`rt.preemptHandler`,
-`rt.dumpHandler`, `rt.interruptHandler`, and `rt.fault` for a `SIGQUIT` it lets go of) therefore first sets the word at
+`rt.dumpHandler`, `rt.interruptHandler`, `rt.profileHandler`, and `rt.fault` for a `SIGQUIT` it lets go of) therefore first sets the word at
 `contextSignalledOffset` of the thread's context, where the thread has one (`emitX64NoteSignal`, `emitArm64NoteSignal`), and
 `rt.stackWipe` ends by reading it: one load and a branch where no signal came. Where one did, it clears the word, zeroes the area of the
 thread's handlers and the signal
@@ -10307,6 +10329,38 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   inlined copy's `origin` word: the runtime's and the compiler's own. A fault while naming ends the program with 2 through
   the door's second ending, with no exit hook run, so a coverage or heap profile file is then not written. On the machine
   model the path of the executable is no file, and the program ends with its offsets (`maxon-bin/model/fds.maxon`).
+
+**A CPU profile.** `runtime/cpuprofile.maxon` samples a program from inside, on Linux and macOS, after Go's `runtime/pprof`: SIGPROF comes
+to a thread that runs green threads, its handler writes the calls of the code it stopped to a ring, and a thread of the runtime's
+writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.tsv`; the reader is `maxon-bin/mxdbg/mxcpu.maxon`).
+
+- **What a program pays.** `execute` compares two words before it runs a green thread, the scheduler's mark of the profile that runs and
+  the thread's own, as Go compares `m.profilehz` with `prof.hz`; a thread that ends looks at its own once. The code that a difference leads to is
+  called by its address in the scheduler's record, so nothing but `startCpuProfile` and `stopCpuProfile` names the rest, and a program
+  that reaches neither links none of it.
+- **Whose sample it is.** A mark is the rate and the number of the profile in the process. A thread takes the running profile's as it next
+  runs a green thread (`threadProfileMet`) and gives it up before it ends. The handler returns at once on a thread with no mark, and
+  adds its sample only where the thread's mark is the profile's, which it asks under the profile's spin word. So a signal that comes late,
+  after a stop or in the next profile, is no sample.
+- **The walk** (`sampleStack`). The place, then the stopped function's own return where no frame record holds it (`ownReturn`), then
+  the return of each frame record, 64 addresses at most. Returns are written as they lie on the stack, a changed one as the one it had. A thread
+  in the system's code or on its own stack for a green thread is sampled by its system record, at the call. A stop in `rt.asyncPreempt` or
+  `rt.returnPreempt` is of the code that they stopped. Where the thread's words do not say which stack the code stands on, in `rt.stackSwitch`,
+  beside it in `execute` and `leaveGreen`, and while a move changes them, the address stands alone, flagged as the runtime's, and an address
+  outside the image with no record is flagged as external.
+- **What the handler may do.** Every handler of the runtime has SIGPROF wait for its end, and SIGPROF's own runs with every signal blocked. It reads
+  registers, the code map, its own thread's context and stack, allocates nothing, and keeps `errno`. The one thing it waits for is the
+  spin word, whose holder has every signal blocked, takes no lock and makes no call that waits: no thread that is stopped ever holds it.
+- **The ring** has 1 MiB. The handlers write under the spin word, and one store with release order (`publishRecords`) publishes a record whole;
+  the writer reads up to it with acquire order and no lock, and moves the other end alone. A sample that finds no room is counted, and a record
+  of how many were lost goes in before the next that does.
+- **The writer** is on no list of the threads that run green threads, so the deadlock check, the exit and the dump's freeze do not know it. It writes
+  every 100 ms and when the stop asks, blocks SIGPROF and SIGXFSZ, and ends with the profile, whose next start uses its record again once the
+  thread is gone. A write that fails ends the profile: the marks go, the file is cut to its whole records with an end that says aborted where
+  the system takes one, and the stop gives the error. A close that a signal breaks off is no failure, since the file is closed and has every
+  record. A program that ends while its profile runs, by a panic, a fault or an exit, leaves the file with no end record, which `MxcpuData`
+  reads as cut, with the samples that are whole.
+- **A child** that starts meanwhile has SIGPROF let through and at its default action.
 
 **What runtime source may do.** It is ordinary Maxon apart from the intrinsics: integers, `bool`, loops, `panic` with a
 literal (which calls the runtime's own `panicAt`) or with an interpolation of Strings and integers, neither of which allocates (a
