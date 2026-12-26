@@ -1790,6 +1790,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 14:03:33 | 69980049 | The tests of an entry that grants nothing have one on every Windows host | 486417 | 9417 | 8522 | 8473 | 24013476 | 1819.7 | 1914.0 | eric-pc x64-windows | Lint +248.7% since 2ae42ed1 | 4894 | 112563 | 5.9 | 2.7 | 1.3 | 72770 | — | 235778500367 (index 98.224674, c22d938b) |
 | 2026-12-26 14:07:37 | 3af7684d | The machine model calls the program's own code by the host convention | 486515 | 9102 | 8166 | 8355 | 24017636 | 1826.1 | 1912.4 | eric-pc x64-windows | Lint +245.2% since 2ae42ed1 | 4904 | 112563 | 4.0 | 1.1 | 0.4 | 72057 | — | 235873555509 (index 98.275143, 69980049) |
 | 2026-12-26 14:11:14 | f53c69fc | spec-test runs the vectors of a saved Canra spec on every target | 487181 | 8980 | 8137 | 8117 | 24159460 | 1819.6 | 1914.2 | eric-pc x64-windows | Lint +69.6% since 2ae42ed1 | 4886 | 112563 | 5.2 | 1.6 | 1.8 | 35436 | — | 235982150471 (index 98.292729, 3af7684d) |
+| 2026-12-26 14:24:11 | 280a50f6 | The library's tar runs the vectors of canra/tar, and an extraction bounds a name's depth | 487181 | 8988 | 7994 | 8352 | 24159460 | 1819.8 | 1913.1 | eric-pc x64-windows | Lint +69.9% since 2ae42ed1 | 4907 | 112576 | 4.9 | 0.2 | 0.3 | 35514 | — | 236285651087 (index 98.439064, f53c69fc) |
 
 ## Accepted rises
 
@@ -2739,6 +2740,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 14:03:33 | 69980049 | eric-pc x64-windows | 6 | 50468728 | 10941.3 | 15265 | 1125.8 | 1.998 | 2.30 | 1.88 | — | 33132717 | 2.000 |
 | 2026-12-26 14:07:37 | 3af7684d | eric-pc x64-windows | 6 | 50592727 | 10943.4 | 15406 | 1130.5 | 1.998 | 2.09 | 1.84 | — | 33255070 | 2.000 |
 | 2026-12-26 14:11:14 | f53c69fc | eric-pc x64-windows | 6 | 50592727 | 10943.4 | 15421 | 1122.3 | 1.998 | 1.87 | 1.78 | — | 33255070 | 2.000 |
+| 2026-12-26 14:24:11 | 280a50f6 | eric-pc x64-windows | 6 | 50593294 | 10943.4 | 14546 | 1133.8 | 1.998 | 2.10 | 1.81 | — | 33255637 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
