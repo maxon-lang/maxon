@@ -1,6 +1,11 @@
 typedef struct db db;
 typedef __int128 huge;
 struct large { char bytes[65537]; };
+extern const char version_text[];
+extern int counter, *latest;
+extern int counter;
+extern int (*hook)(int a);
+static const int limit = 4;
 
 int kept(int a);
 int absent(int a);

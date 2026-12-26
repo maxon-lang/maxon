@@ -919,12 +919,12 @@ the record is called `create`, the function is `create_`.
 
 The header is taken as `--header=` of `check` takes one, and read as `check` reads it ([Comparing with C
 Headers](#comparing-with-c-headers)). The functions that are declared are those of the header and of what it includes
-that is not the C library's. The constants, the enumerations that no function names and the left-out macros and types
-are those of the header and of the headers in its directory or below it that are not the C library's; a header found
-elsewhere, through `--include=`, gives only the types that the functions use. The library is read by its file: a DLL, an
-import library, which names the DLL it stands for, an ELF shared object or a Mach-O dynamic library or `.tbd`; a static
-library is refused, since `has library` cannot name one yet (E3931). The declarations are of one target, which the
-file's first comment names, and they are the same whatever host writes them.
+that is not the C library's. The constants, the enumerations that no function names and the left-out macros, variables
+and types are those of the header and of the headers in its directory or below it that are not the C library's; a header
+found elsewhere, through `--include=`, gives only the types that the functions use. The library is read by its file: a
+DLL, an import library, which names the DLL it stands for, an ELF shared object or a Mach-O dynamic library or `.tbd`; a
+static library is refused, since `has library` cannot name one yet (E3931). The declarations are of one target, which
+the file's first comment names, and they are the same whatever host writes them.
 
 A directory of the C library holds other libraries' headers too (`/usr/include`). A header that stands in one is the C
 library's unless it was given or is one of a given header's own. Those are what that header includes with quotes from its
@@ -940,9 +940,10 @@ and the file's first comment says what each form means. Bytes that C gives a sig
 may be text: where the header does not settle them, `String` is among the choices, and `safeffi check` answers `agrees
 if the bytes are text in UTF-8` for it. A reading that the header does not settle and that fails safely is taken and
 said as an **assumption**. What cannot be written is **left out**, with its reason, in the file's first comment and in
-the report; a function that takes a `va_list` is one, since only C makes one. Standard output says what was written,
-each place to decide by its function and parameter, each assumption and each reason once with what it is of, and last
-the notes on the whole file, such as that the aliases of C's typedefs have their C types' whole range.
+the report; a function that takes a `va_list` is one, since only C makes one, and so is every variable, since Maxon
+calls functions alone. Standard output says what was written, each place to decide by its function and parameter, each
+assumption and each reason once with what it is of, and last the notes on the whole file, such as that the aliases of
+C's typedefs have their C types' whole range.
 
 **With `--tests`**, two files of [tests](LANGUAGE_REFERENCE.md#testing) are written beside the declarations, named after them, and all three
 files are written or none: for `total.maxon`, `total.maxtest` and `total_calls.maxtest`. Both compile only once every mark
