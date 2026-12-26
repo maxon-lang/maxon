@@ -825,6 +825,10 @@ release's version as its heading when the release is cut.
 - On Windows `File.createText` and `FileWriter.openNew` at a symbolic link whose target is gone throw `alreadyExists`, as they
   do on Linux and macOS, where 0.7.0 made the file that the link names.
   Fix: delete the link first, or create the file at the path that it names (`File.readLink`).
+- On Windows `File.delete` removes a link to a directory, a symbolic link or a junction, as it removes every link on Linux and
+  macOS, where 0.7.0 threw `accessDenied`, and `Directory.delete` of one throws `deleteFailed` and leaves it, where 0.7.0 removed
+  it.
+  Fix: remove a link with `File.delete`, and keep `Directory.delete` for a directory.
 - On Windows `File.info` and `File.mode` report a reparse point that is no link as itself, `irregular` where it is a file: an app
   execution alias under `WindowsApps` threw `failed`. The page file, which threw `busy`, has its size, its times and the kind
   `regular`. A path on a server that is not there is `notFound`, where it was `failed`.
