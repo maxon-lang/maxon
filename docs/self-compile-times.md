@@ -1835,6 +1835,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 20:15:44 | 2aacbdf7 | Every check of a conditional update runs, in its order | 494742 | 9114 | 8580 | 8508 | 24808676 | 1862.9 | 1957.2 | eric-pc x64-windows | Lint +15.6% since 96e129da | 4992 | 116806 | 3.3 | 3.1 | 0.4 | 24641 | — | 243137134801 (index 97.590709, ee4c6be5) |
 | 2026-12-26 20:24:04 | 4e2fd307 | A shift by a count of 2^63 or more moves every bit out | 494736 | 8984 | 8356 | 8696 | 24804772 | 1870.6 | 1963.5 | eric-pc x64-windows | Lint +15.7% since 96e129da | 4991 | 116806 | 6.8 | 1.5 | 0.3 | 24645 | — | 242667719913 (index 97.279607, 2aacbdf7) |
 | 2026-12-26 20:27:08 | 06281e57 | Run interp roots and target-differing cli lint tests in the focused gate | 494736 | 9108 | 8496 | 8542 | 24804772 | 1866.8 | 1958.4 | eric-pc x64-windows | busy machine | 4983 | 116806 | 4.9 | 0.9 | 0.9 | 25808 | — | 242355588814 (index 97.182777, 4e2fd307) |
+| 2026-12-26 20:37:16 | a7f06cb6 | The range of a right shift is known from its count | 494841 | 8998 | 8202 | 8170 | 24810404 | 1871.9 | 1963.9 | eric-pc x64-windows | Lint +15.1% since 96e129da | 5007 | 116806 | 4.5 | 3.5 | 1.2 | 24530 | — | 242452668251 (index 97.176713, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2829,6 +2830,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 20:15:44 | 2aacbdf7 | eric-pc x64-windows | 6 | 50669357 | 10952.7 | 15640 | 1137.0 | 1.998 | 2.64 | 1.94 | — | 33276272 | 2.000 |
 | 2026-12-26 20:24:04 | 4e2fd307 | eric-pc x64-windows | 6 | 50669357 | 10952.7 | 14984 | 1132.1 | 1.998 | 1.81 | 1.75 | — | 33276272 | 2.000 |
 | 2026-12-26 20:27:08 | 06281e57 | eric-pc x64-windows | 6 | 50669357 | 10952.7 | 15031 | 1134.0 | 1.998 | 2.28 | 1.84 | — | 33276272 | 2.000 |
+| 2026-12-26 20:37:16 | a7f06cb6 | eric-pc x64-windows | 6 | 50667206 | 10952.7 | 14937 | 1131.6 | 1.998 | 2.19 | 1.82 | — | 33276086 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
