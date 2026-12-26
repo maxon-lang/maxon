@@ -81,7 +81,8 @@ no process of the run holds more than 256 MiB, and none hangs past its deadline.
 read the same, and on damaged data a difference is no fault, but counted and printed by its kind.
 
 The verb prints whether it compares with Go. Where `go` is not on the `PATH` it says so and goes on, unless it is given
-`--require-go`, which fails it: the gate's `fuzz archives` gives it in CI, so that CI never passes without the comparison.
+`--require-go`, which fails it: the gate's `fuzz archives` gives it in CI, whose jobs of the part `fuzz` set up the Go that
+`tools/scripts/go-version` names, so that CI never passes without the comparison.
 
 The seeds run in a process for each processor. A failure names its seed and the command that repeats it,
 `bin/probes archives --seed=<seed> --count=1`, and `--in-process` runs the seeds in the one process that a debugger or a profiler

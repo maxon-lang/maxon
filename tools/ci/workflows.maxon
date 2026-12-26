@@ -486,7 +486,18 @@ function checkCiLanes(root String, table TargetTable, mutates findings Findings)
 	if not names.contains("fresh-clone") then findings.fail("the lanes of ci.yml have no 'fresh-clone', the job that builds a clone with the latest release alone: {shown}")
 	if not rows.contains("{verdictJob}\t{verdictJobMinutes}") then findings.fail("the lanes of ci.yml have no '{verdictJob}' with its {verdictJobMinutes} minutes: {shown}")
 	if ci.caps.count() == 1 then try checkRunLanes(ci, table: table, lanes: lanes, cap: cap, findings: findings)
+	checkGoStep(ci, findings: findings)
 end 'checkCiLanes'
+
+// The gate's step `fuzz archives`, of the part fuzz, compares with Go's readers and requires them in CI: every gate job sets Go up
+// where its parts have fuzz, at the one version of tools/scripts/go-version and never by its runner's image.
+function checkGoStep(ci Workflow, mutates findings Findings)
+	let defined = ["- &go", "if: $\{\{ contains(format('+\{0\}+', matrix.part), '+fuzz+') \}\}", "go-version-file: tools/scripts/go-version"]
+	requireLines(ci.jobBody("gate-main"), wanted: defined, refusal: "{ciWorkflow} job gate-main must define the step that sets Go up for the part fuzz", findings: findings)
+	for job in ["gate-parts", "cross-built-lanes"] 'takers'
+		requireLines(ci.jobBody(job), wanted: ["- *go"], refusal: "{ciWorkflow} job {job} must take the step that sets Go up for the part fuzz", findings: findings)
+	end 'takers'
+end 'checkGoStep'
 
 function checkActions(root String, mutates findings Findings) throws CheckHalt
 	for name in try entryNames(root, directory: actionsDirectory, endingIn: "") 'actions'
