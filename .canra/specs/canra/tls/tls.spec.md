@@ -1,6 +1,6 @@
 +++
 name = "tls"
-version = "2"
+version = "3"
 title = "TLS (Transport Layer Security)"
 keywords = ["tls", "tls12", "tls13", "handshake", "state-machine", "client", "server", "record-layer", "aead", "codec", "key-schedule", "prf", "key-derivation", "hkdf", "alerts", "hello-retry-request", "extended-master-secret", "downgrade", "cryptography", "rfc5246", "rfc8446", "rfc8448", "rfc7627", "rfc8422", "post-quantum", "ml-kem", "ml-dsa", "hybrid-key-exchange", "cnsa2", "rfc10024"]
 
@@ -1258,6 +1258,11 @@ The error a defect maps to, for both handshake functions. The first failing chec
 - **Drive it with an event loop.** The functions' form -- all records in, all records out -- is for testing; a real endpoint feeds records as they arrive. Determinism comes from the configuration: the randoms, the session id, the private keys and the salts.
 - **Keep the raw messages** for the transcript; never re-encode a received message. Keep ClientHello1 in a server: after a HelloRetryRequest its hash enters the transcript as `message_hash` (a stateless cookie would carry that hash, but this spec keeps it in memory).
 - **Track offered extensions** from the ClientHello actually sent.
+- **Roots with an old or unlisted algorithm are an explicit opt-in.** The `x509` spec's `parse` refuses a certificate whose signature or public key algorithm it does not list, a root that signs itself with SHA-1 among them, and its implementation notes describe an opt-in, off by default. Every vector here holds the default.
+  An implementation MAY offer that opt-in for the roots its caller configures, `roots_der_hex` at a client and `client_roots_der_hex` at a server, each off unless the caller turns it on.
+  With it off, refuse such a root when it is configured, with an error that names the reason: dropped in silence, it shows up only later, as an `UnknownCa` that names no cause.
+  An implementation that uses the trust store of the operating system SHOULD take every root that the store trusts, whatever algorithm the root is signed with: nobody checks a root's own signature, and some stores still hold roots that sign themselves with SHA-1.
+  The opt-in covers configured roots alone. The certificates a peer sends are read by the default rule, and no signature made with such an algorithm, or checked with such a key, is ever accepted.
 - **Alert precedence** follows the algorithm order; for example a ServerHello with both an unoffered suite and an unoffered extension is `IllegalParameter`. Several vectors change one field only; an implementation that checks in another order may report a different, still plausible, alert.
 - **TLS 1.2 session hash timing.** Hash the transcript right after ClientKeyExchange; the Finished hashes are taken later over the longer transcript. The client's CertificateVerify follows its ClientKeyExchange and signs every handshake message before it; the session hash for the extended master secret stops at the ClientKeyExchange.
 - **TLS 1.2 pre-master secret.** For ECDHE it is the raw shared secret: the X25519 output or the P-256 x-coordinate, never re-encoded.
