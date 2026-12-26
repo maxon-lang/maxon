@@ -1,0 +1,433 @@
+// `canra-outdated`: one issue of the repository stands for what needs attention in its saved Canra specs, which
+// `maxon spec outdated` answers of, and in its awaiting vectors, by their age (docs/COMPILER.md, "Continuous integration").
+//
+//     ci canra-outdated <owner/repo> <compiler>
+//
+// GH_TOKEN needs `issues: write`. The program runs in the repository's root, whose checkout holds the whole history.
+
+// The first line of the issue's body, which tells the issue from every other.
+let canraMarker = "<!-- ci canra-outdated -->"
+
+let canraTitle = "Saved Canra specs that need attention"
+
+let canraIntro = "A weekly check compares the Canra specs that this repository saves under `.canra/specs/` with the registry at canra.dev, and looks for vectors that have long awaited publication. It keeps this issue: it edits it when what it finds changes, and closes it when nothing is left."
+
+let nothingFoundLine = "Nothing needs attention now."
+
+let cutBodyLine = "The rest is left out here: the log of the run has the whole list."
+
+// GitHub refuses a body of more than 65536 characters.
+let bodyMostBytes = 60000
+
+// The most of one text of the registry's or of a file that the issue shows.
+let inertMostCharacters = 300
+
+let canraStateOpen = "open"
+
+let canraStateClosed = "closed"
+
+// What begins a line of `spec outdated` on standard error, and what begins every fault of the registry's after it.
+let outdatedLinePrefix = "maxon spec outdated: "
+
+let registryName = "canra.dev"
+
+// What `spec outdated` exits by: every saved spec current, one to act on, no answer.
+let allCurrentExit = 0 as ExitInt
+
+let actionExit = 1 as ExitInt
+
+let noAnswerExit = 2 as ExitInt
+
+// The command waits at most ten minutes in all for the registry's rate limit, and half a minute on each request.
+let outdatedDeadlineMs = 900000
+
+let documentName = "the document of `spec outdated`"
+
+let rowName = "a row of `spec outdated`"
+
+let awaitingDirectory = "specs/awaiting"
+
+let awaitingEnding = ".jsonl"
+
+let awaitingDays = 30
+
+// The lines of `git blame --line-porcelain`: the time of the line's author, and the line itself.
+let authorTimePrefix = "author-time "
+
+let blamedLinePrefix = "\t"
+
+let backtickByte = 96 as Byte
+
+let spaceByte = 32 as Byte
+
+let deleteByte = 127 as Byte
+
+// How a run of `spec outdated` ended, and what it wrote.
+type SpecAnswer
+	let status as TerminationStatus
+	let stdout as String
+	let stderr as String
+
+	static function make(consumes status TerminationStatus, consumes stdout String, consumes stderr String) returns Self
+		return Self{status: status, stdout: stdout, stderr: stderr}
+	end 'make'
+end 'SpecAnswer'
+
+// The statuses that `spec outdated` gives a saved spec, as its document spells them.
+enum SpecStatus
+	current = "current"
+	outdated = "outdated"
+	quarantined = "quarantined"
+	moved = "moved"
+	unknownSpec = "unknownSpec"
+	unknownVersion = "unknownVersion"
+	hashDiffers = "hashDiffers"
+	edited = "edited"
+	foreign = "foreign"
+	unreadable = "unreadable"
+	unfinished = "unfinished"
+end 'SpecStatus'
+
+// The sections of the issue that hold rows of the document, each its heading.
+enum FindingSection
+	newerVersions = "Newer versions"
+	quarantines = "Quarantined"
+	moves = "Moved"
+	otherHashes = "A hash that is not the registry's"
+	otherFindings = "Other"
+end 'FindingSection'
+
+// A saved spec that is not current: its section and its line.
+type SpecFinding
+	let section as FindingSection
+	let line as String
+
+	static function make(section FindingSection, consumes line String) returns Self
+		return Self{section: section, line: line}
+	end 'make'
+end 'SpecFinding'
+
+typealias SpecFindings = Array with SpecFinding
+
+union SpecReading
+	found(findings SpecFindings)
+	// fault is the registry's line that says why it gave no answer.
+	outage(fault String)
+end 'SpecReading'
+
+// What the child had written to standard error where its run gave no status.
+function stderrBeforeTheEnd(error MxSubprocessError) returns String
+	return match error 'error'
+		timeout(_, _, stderr) gives stderr.clone()
+		treeNotEnded(_, _, stderr, _) gives stderr.clone()
+		statusLost(_, stderr) gives stderr.clone()
+		outputHeld(_, _, _, stderr, _) gives stderr.clone()
+		executableNotFound or
+		#if bootstrap(false)
+			foundRelativeToWorkingDirectory or
+		#endif
+		spawnFailed or
+		busy or
+		ioFailed or
+		detachRefused or
+		inputTooLarge gives ""
+	end 'error'
+end 'stderrBeforeTheEnd'
+
+// Runs `<compiler> spec outdated --json` in the repository at `root`.
+function askSpecOutdated(compiler String, root String, mutates log L) uses L returns SpecAnswer throws CiFault where L implements Log
+	let directory = try FilePath.from(root) otherwise throw CiFault.failed("'{root}' is no directory to run the compiler in")
+	let ran = try MxSubprocess.run(Executable.name(compiler.clone()), arguments: ["spec", "outdated", "--json"], deadline: outdatedDeadlineMs, workingDirectory: WorkingDirectory.at(directory)) otherwise (error) 'unrun'
+		log.complain(stderrBeforeTheEnd(error))
+		throw CiFault.failed("`{compiler} spec outdated --json` gave no answer: {error.displayReason()}")
+	end 'unrun'
+	return SpecAnswer.make(ran.status.clone(), stdout: ran.stdout.clone(), stderr: ran.stderr.clone())
+end 'askSpecOutdated'
+
+// The registry's fault, where standard error ends in one. A line that says of a pause begins with the registry's name too,
+// and stands before the line that ends the run.
+function registryFault(stderr String) returns Option with String
+	var last = ""
+	for line in stderr.lines() 'lines'
+		let said = line.trim().clone()
+		if not said.isEmpty() then last = said
+	end 'lines'
+	let fault = try last.cutPrefix(outdatedLinePrefix) otherwise return Option.none
+	if not fault.startsWith(registryName) then return Option.none
+	return Option.some(fault.clone())
+end 'registryFault'
+
+function readSpecAnswer(answer SpecAnswer) returns SpecReading throws CiFault
+	var code = allCurrentExit
+	match answer.status 'ended'
+		exited(exit) then code = exit
+		signalled(signal) then throw CiFault.failed("`spec outdated` was ended by signal {signal}")
+	end 'ended'
+	if code == noAnswerExit 'unanswered'
+		match registryFault(answer.stderr) 'fault'
+			some(fault) then return SpecReading.outage(fault.clone())
+			none then throw CiFault.failed("`spec outdated` exited {code}, and not because the registry gave no answer")
+		end 'fault'
+	end 'unanswered'
+	if code != allCurrentExit and code != actionExit then throw CiFault.failed("`spec outdated` exited {code}, which it has no meaning for")
+	if answer.stdout.trim().isEmpty() then throw CiFault.failed("`spec outdated` exited {code} and wrote no document")
+	let findings = try specFindings(answer.stdout)
+	if (findings.count() == 0) != (code == allCurrentExit) then throw CiFault.failed("`spec outdated` exited {code}, which its document does not bear out")
+	return SpecReading.found(findings)
+end 'readSpecAnswer'
+
+function specFindings(document String) returns SpecFindings throws CiFault
+	let doc = try Json.parse(document) otherwise throw CiFault.failed("`spec outdated` wrote no JSON: {quotedStart(document)}")
+	let rows = try listOf(doc, node: doc.root, name: "specs", source: documentName)
+	if rows.count() == 0 then throw CiFault.failed("{documentName} names no saved spec, and this repository saves some")
+	var findings = SpecFindings.create(0)
+	for row in rows 'rows'
+		let spec = try textOf(doc, node: row, name: "spec", source: rowName)
+		let word = try textOf(doc, node: row, name: "status", source: rowName)
+		let status = try SpecStatus.fromRawValue(word) otherwise throw CiFault.failed("`spec outdated` gives {spec} the status '{word}', which this does not know")
+		let words = try statusWords(status, doc: doc, row: row)
+		if not words.isSome() then continue 'rows'
+		let saved = try optionalSpan(doc, row: row, name: "version", before: ", saved ")
+		let fix = try optionalSpan(doc, row: row, name: "fix", before: " Fix: ")
+		findings.push(SpecFinding.make(sectionOf(status), line: "- {codeSpan(spec)}{saved}: {words.unwrap()}.{fix}"))
+	end 'rows'
+	return findings
+end 'specFindings'
+
+// What the issue says of a spec of the status; none for one that needs nothing.
+function statusWords(status SpecStatus, doc JsonDoc, row JsonNodeId) returns Option with String throws CiFault
+	return match status 'status'
+		current gives Option.none
+		outdated gives Option.some("the registry's latest is {try requiredSpan(doc, row: row, name: "latest")}")
+		quarantined gives Option.some("the registry has quarantined it")
+		moved gives Option.some("it has moved to {try requiredSpan(doc, row: row, name: "movedTo")}")
+		hashDiffers gives Option.some("the registry states the hash {try requiredSpan(doc, row: row, name: "registryHash")}, and the saved copy has {try requiredSpan(doc, row: row, name: "contentHash")}")
+		unknownSpec gives Option.some("the registry has no spec of this name")
+		unknownVersion gives Option.some("the registry does not list the saved version{try optionalSpan(doc, row: row, name: "latest", before: ", and its latest is ")}")
+		edited gives Option.some("the saved file is not the one that was saved")
+		foreign gives Option.some("another tool saved its folder")
+		unreadable gives Option.some("the saved copy cannot be read: {try requiredSpan(doc, row: row, name: "reason")}")
+		unfinished gives Option.some("saving it did not finish")
+	end 'status'
+end 'statusWords'
+
+function sectionOf(status SpecStatus) returns FindingSection
+	return match status 'status'
+		outdated gives FindingSection.newerVersions
+		quarantined gives FindingSection.quarantines
+		moved gives FindingSection.moves
+		hashDiffers gives FindingSection.otherHashes
+		current or
+		unknownSpec or
+		unknownVersion or
+		edited or
+		foreign or
+		unreadable or
+		unfinished gives FindingSection.otherFindings
+	end 'status'
+end 'sectionOf'
+
+// The row's text `name`, made inert.
+function requiredSpan(doc JsonDoc, row JsonNodeId, name String) returns String throws CiFault
+	return codeSpan(try textOf(doc, node: row, name: name, source: rowName))
+end 'requiredSpan'
+
+// The same after `before`, and nothing where the row has no such text.
+function optionalSpan(doc JsonDoc, row JsonNodeId, name String, before String) returns String throws CiFault
+	match consumes try optionalTextOf(doc, node: row, name: name, source: rowName) 'text'
+		some(text) then return "{before}{codeSpan(text)}"
+		none then return ""
+	end 'text'
+end 'optionalSpan'
+
+// `text` as a code span of one line, in which nothing is a mention, a link or HTML. The span's fence is one backtick longer
+// than the longest run the text holds, so that no run of the text closes it, and a space keeps a backtick at either end of
+// the text apart from the fence.
+function codeSpan(text String) returns String
+	var shown = firstCharacters(text, most: inertMostCharacters)
+	if shown != text then shown = "{shown}..."
+	var bytes = ByteArray.create(0)
+	var run = 0 as Count
+	var longest = 0 as Count
+	for byte in shown.toByteArray() 'bytes'
+		bytes.push(spaceByte if byte < spaceByte or byte == deleteByte else byte)
+		run = (try run + 1 otherwise panic("codeSpan: a run past the most")) if byte == backtickByte else 0
+		if run > longest then longest = run
+	end 'bytes'
+	let line = String.from(bytes)
+	var fence = "`"
+	for _ in 0 upto longest 'fence'
+		fence = "{fence}`"
+	end 'fence'
+	let pad = " " if line.isEmpty() or line.startsWith("`") or line.endsWith("`") else ""
+	return "{fence}{pad}{line}{pad}{fence}"
+end 'codeSpan'
+
+// The day, in UTC, of a moment after 1970.
+function dayOf(moment EpochSeconds) returns String
+	let days = (moment / secondsPerDay) as UnixDays
+	let date = CivilDate.fromDays(days)
+	return "{date.year}-{date.month:02}-{date.day:02}"
+end 'dayOf'
+
+// A line of the issue for each awaiting vector whose line was last written more than `awaitingDays` before `now`.
+function oldVectorLines(root String, now EpochSeconds) returns StringArray throws CiFault
+	var old = StringArray.create(0)
+	let names = try entryNames(root, directory: awaitingDirectory, endingIn: awaitingEnding) otherwise throw CiFault.failed("cannot list {awaitingDirectory}")
+	if names.count() == 0 then return old
+	// A shallow history gives every line that it does not reach the age of the commit it was cut at.
+	let shallow = try gitWrites(root, arguments: ["rev-parse", "--is-shallow-repository"])
+	if shallow.trim() != "false" then throw CiFault.failed("the checkout is shallow, so the age of an awaiting vector is not known: check out the whole history (fetch-depth: 0)")
+	for name in names 'files'
+		let file = "{awaitingDirectory}/{name}"
+		let blamed = try gitWrites(root, arguments: ["blame", "--line-porcelain", "--", file.clone()])
+		var written = now
+		for line in blamed.lines() 'lines'
+			if line.startsWith(authorTimePrefix) 'timed'
+				let digits = try line.cutPrefix(authorTimePrefix) otherwise panic("oldVectorLines: the line starts with its prefix")
+				let seconds = try numberFromDigits(digits.clone())
+				written = try seconds as EpochSeconds otherwise throw CiFault.failed("git blame gives {file} a line of an author time that is no time: {digits}")
+			end 'timed'
+			if not line.startsWith(blamedLinePrefix) then continue 'lines'
+			let vector = line.trim().clone()
+			if vector.isEmpty() then continue 'lines'
+			let age = try now - written otherwise panic("oldVectorLines: an age past the clock")
+			if age <= awaitingDays * secondsPerDay then continue 'lines'
+			let doc = try Json.parse(vector) otherwise throw CiFault.failed("{file} holds a line that is no JSON: {quotedStart(vector)}")
+			let id = try textOf(doc, node: doc.root, name: "id", source: "a line of {file}")
+			old.push("- {codeSpan(file)}, vector {codeSpan(id)}, written {dayOf(written)}")
+		end 'lines'
+	end 'files'
+	return old
+end 'oldVectorLines'
+
+function appendSection(mutates lines StringArray, heading String, rows StringArray)
+	if rows.count() == 0 then return
+	lines.append(["", "## {heading}", ""])
+	lines.append(rows.clone())
+end 'appendSection'
+
+// The lines of the issue's body. The same findings give the same lines, so that a week that finds nothing new edits nothing.
+function issueLines(findings SpecFindings, vectors StringArray) returns StringArray
+	var lines = [canraMarker.clone(), canraIntro.clone()]
+	for section in [FindingSection.newerVersions, FindingSection.quarantines, FindingSection.moves, FindingSection.otherHashes, FindingSection.otherFindings] 'sections'
+		var rows = StringArray.create(0)
+		for finding in findings 'findings'
+			if finding.section == section then rows.push(finding.line.clone())
+		end 'findings'
+		appendSection(lines, heading: section.rawValue, rows: rows)
+	end 'sections'
+	appendSection(lines, heading: "Awaiting vectors older than {awaitingDays} days", rows: vectors)
+	if findings.count() == 0 and vectors.count() == 0 then lines.append(["", nothingFoundLine.clone()])
+	return lines
+end 'issueLines'
+
+// The lines as a body, those past `bodyMostBytes` left out.
+function boundedBody(lines StringArray) returns String
+	var kept = StringArray.create(0)
+	var size = 0 as Count
+	for line in lines 'lines'
+		size = try size + line.byteLength() + 1 otherwise panic("boundedBody: a body past the most")
+		if size > bodyMostBytes 'full'
+			kept.append(["", cutBodyLine.clone()])
+			break 'lines'
+		end 'full'
+		kept.push(line.clone())
+	end 'lines'
+	return kept.joined(separator: "\n")
+end 'boundedBody'
+
+// The issues that an app opened whose body begins with the marker, closed ones among them.
+function markedIssues(mutates github G, repository String) uses G returns BotIssues throws CiFault where G implements GitHub
+	var marked = BotIssues.create(0)
+	for issue in try botIssues(github, repository: repository, state: "all") 'issues'
+		if issue.body.startsWith(canraMarker) then marked.push(issue.clone())
+	end 'issues'
+	return marked
+end 'markedIssues'
+
+// The issue of the lowest number among `issues`, of which there is one at least.
+function lowestNumbered(issues BotIssues) returns BotIssue
+	var lowest = try issues.first().clone() otherwise panic("lowestNumbered: no issue")
+	for issue in issues 'issues'
+		if issue.number < lowest.number then lowest = issue.clone()
+	end 'issues'
+	return lowest
+end 'lowestNumbered'
+
+// Brings the one issue to `body`, open where `needed` and closed where not. Nothing is sent where it is so already, or where
+// there is no issue and nothing for one to say.
+function keepCanraIssue(mutates github G, repository String, body String, needed bool, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
+	let marked = try markedIssues(github, repository: repository)
+	if marked.count() == 0 'none'
+		if not needed 'quiet'
+			log.say("Nothing needs attention, and no issue stands for it.")
+			return
+		end 'quiet'
+		try sayOpened(github, path: "repos/{repository}/issues", body: jsonObjectOf([("title", canraTitle.clone()), ("body", body.clone())]), log: log)
+		try closeLaterTwins(github, repository: repository, log: log)
+		return
+	end 'none'
+	let issue = lowestNumbered(marked)
+	let state = canraStateOpen if needed else canraStateClosed
+	if issue.state == state and issue.title == canraTitle and issue.body == body 'right'
+		log.say("Issue #{issue.number} is {state} and says this already: nothing is sent.")
+		return
+	end 'right'
+	try github.patch("repos/{repository}/issues/{issue.number}", body: jsonObjectOf([("title", canraTitle.clone()), ("body", body.clone()), ("state", state.clone())]))
+	log.say("Issue #{issue.number} is now {state} and says this.")
+end 'keepCanraIssue'
+
+// Two runs that overlap may each open an issue: the one of the lowest number stays, and every later one is closed.
+function closeLaterTwins(mutates github G, repository String, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
+	let marked = try markedIssues(github, repository: repository)
+	// The listing may not show the new issue yet.
+	if marked.count() == 0 then return
+	let first = lowestNumbered(marked).number
+	for issue in marked 'issues'
+		if issue.number == first or issue.state != canraStateOpen then continue 'issues'
+		try github.patch("repos/{repository}/issues/{issue.number}", body: jsonObjectOf([("state", canraStateClosed.clone())]))
+		log.say("Issue #{issue.number} is closed: #{first} stands for the same.")
+	end 'issues'
+end 'closeLaterTwins'
+
+// No answer of the registry's is a notice, and nothing is asked of GitHub.
+function sayOutage(fault String, mutates log L) uses L where L implements Log
+	// A workflow command reads `%` as the start of an escape.
+	log.say("::notice title=No answer from canra.dev::{fault.replace("%", with: "%25")}")
+end 'sayOutage'
+
+// Brings the issue to the findings and to the awaiting vectors that are old.
+function keepFindings(repository String, findings SpecFindings, root String, now EpochSeconds, mutates github G, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
+	let vectors = try oldVectorLines(root, now: now)
+	let lines = issueLines(findings, vectors: vectors)
+	log.say(lines.joined(separator: "\n"))
+	let needed = findings.count() > 0 or vectors.count() > 0
+	try keepCanraIssue(github, repository: repository, body: boundedBody(lines), needed: needed, log: log)
+end 'keepFindings'
+
+// What the command does with the compiler's answer: no answer of the registry's leaves the issue as it is, and any other
+// answer brings the issue to what was found.
+function keepSpecIssue(repository String, answer SpecAnswer, root String, now EpochSeconds, mutates github G, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
+	if not answer.stderr.isEmpty() then log.complain(answer.stderr.trim().clone())
+	match try readSpecAnswer(answer) 'reading'
+		outage(fault) then sayOutage(fault, log: log)
+		found(findings) then try keepFindings(repository, findings: findings, root: root, now: now, github: github, log: log)
+	end 'reading'
+end 'keepSpecIssue'
+
+// `ci canra-outdated ...`: `args` are the words after `canra-outdated`.
+function canraOutdatedCommand(args StringArray) returns ExitCode
+	var github = liveGitHub()
+	var log = ActionsLog.ofEnvironment()
+	try runCanraOutdated(args, root: runRoot, now: WallClock.nowUnixSeconds() as EpochSeconds, github: github, log: log) otherwise (fault) 'stopped'
+		return stoppedBy("canra-outdated", fault: fault, log: log)
+	end 'stopped'
+	return exitOK
+end 'canraOutdatedCommand'
+
+function runCanraOutdated(arguments StringArray, root String, now EpochSeconds, mutates github G, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
+	try expectArguments(arguments, count: 2, form: "<owner/repo> <compiler>", command: "canra-outdated")
+	let answer = try askSpecOutdated(argumentAt(arguments, at: 1), root: root, log: log)
+	try keepSpecIssue(argumentAt(arguments, at: 0), answer: answer, root: root, now: now, github: github, log: log)
+end 'runCanraOutdated'

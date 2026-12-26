@@ -218,14 +218,21 @@ function scriptsRun(lines StringArray) returns StringArray
 	return scripts
 end 'scriptsRun'
 
+// What git writes for the arguments, run in the repository at `root`.
+function gitWrites(root String, arguments StringArray) returns String throws CiFault
+	let directory = try FilePath.from(root) otherwise throw CiFault.failed("'{root}' is no directory to run git in")
+	let run = try Subprocess.runInDirectory(Executable.name("git"), arguments: arguments, directory: directory, deadline: gitDeadlineMs) otherwise throw CiFault.failed("git cannot be run")
+	if not run.succeeded() then throw CiFault.failed(run.stderr.trim().clone())
+	return run.stdout.clone()
+end 'gitWrites'
+
 // gitMode is the mode git has for the file, as a checkout on Windows has none of its own.
 function gitMode(root String, script String) returns String throws CheckHalt
-	let unasked = "git ls-files cannot give the mode of {script}"
-	let directory = try FilePath.from(root) otherwise throw CheckHalt.broken(unasked)
-	let run = try Subprocess.runInDirectory(Executable.name("git"), arguments: ["ls-files", "-s", "--", script.clone()], directory: directory, deadline: gitDeadlineMs) otherwise throw CheckHalt.broken("{unasked}: git cannot be run")
-	if not run.succeeded() then throw CheckHalt.broken("{unasked}: {run.stderr.trim()}")
+	let listed = try gitWrites(root, arguments: ["ls-files", "-s", "--", script.clone()]) otherwise (fault) 'unasked'
+		throw CheckHalt.broken("git ls-files cannot give the mode of {script}: {fault.message()}")
+	end 'unasked'
 	var modes = StringArray.create(0)
-	for line in run.stdout.lines() 'entries'
+	for line in listed.lines() 'entries'
 		modes.push(firstPiece(line, delimiter: " "))
 	end 'entries'
 	if modes.count() == 0 then return noMode

@@ -202,8 +202,8 @@ waiting, so a run covers every commit since the last decided one (below) and its
 branch a newer push replaces the older run.
 
 **What the workflows run is a program, `tools/ci`**, a command for each thing: `targets` (the matrices and lists of the table of
-targets), `verdict` (below), `green <sha> [owner/repo]` (wait for CI's verdict on a commit) and `workflows [<dir>|--fresh-clone]` (the
-rule every workflow holds, below). A job that runs one builds the program first with the pinned seed, by the composite action
+targets), `verdict` (below), `green <sha> [owner/repo]` (wait for CI's verdict on a commit), `workflows [<dir>|--fresh-clone]` (the
+rule every workflow holds, below), and `canra-outdated <owner/repo> <compiler>` (the weekly check of the saved Canra specs, below). A job that runs one builds the program first with the pinned seed, by the composite action
 `.github/actions/seed-tool` (`source: tools/ci`, giving `bin/ci`), which fetches the seed (`tools/scripts/fetch-seed.sh --if-stale`) and
 builds with the flags of `tools/gate/seed-build-flags` and the cache off, so it needs no compiler of the commit it judges. Such a job's
 checkout holds `tools/ci/`, the action, `tools/scripts/fetch-seed.sh`, `tools/scripts/lib/`, `tools/scripts/seed-tag`,
@@ -410,6 +410,28 @@ of each of its shards that passed shows the lane's counts whole, that of a failu
 replays it, and the artifact holds the logs of the failed shards. The workflow writes nothing to the repository, and it runs the same locally, as in
 `maxon build tools/fuzzshards --output=bin/fuzzshards` and `FUZZ_SHARDS=2 bin/fuzzshards maxon-bin/.maxon/maxon 1 100 --native` (on Windows both executables end in `.exe`).
 
+`.github/workflows/canra-outdated.yml` checks the saved Canra specs (`.canra/specs/`, "Saving and updating specs" in `CLI_REFERENCE.md`)
+every Monday at 05:41 UTC and on demand, and is no part of main's verdict. Its job `check` runs in `maxon-lang/maxon` alone, one run at
+a time, on the services runner: it checks out the whole history, builds the commit's compiler (`./tools/gate.sh build`) and runs
+`bin/ci canra-outdated <owner/repo> <compiler>`, which starts `<compiler> spec outdated --json` in the repository's root:
+
+| `spec outdated` | the run |
+|---|---|
+| exits 0, every saved spec current | green; the issue is closed, unless an awaiting vector is old |
+| exits 1 with a document | green; the issue lists each spec that is not current |
+| exits 2, and the last line of its standard error is `maxon spec outdated: canra.dev ...` | green, with a notice; the issue is not touched |
+| exits 1 with no document, exits 2 for anything else, names no saved spec, gives a status the command does not know, writes a malformed document, or ends any other way | red |
+
+The command's standard error is in the log whatever it answered. The issue is one, kept for good: its body begins with the comment
+`<!-- ci canra-outdated -->`, and the command takes, of the issues of any state that an app opened and whose body begins so, the one of
+the lowest number. It opens it when there is first something to say, edits it and reopens it as the findings change, closes it when
+nothing is left, and sends nothing where the title, the body and the state are as they should be; after opening one it looks again and
+closes any later twin. The body lists newer versions, quarantined specs, moved specs, hashes that are not the registry's and every
+other row that is not current, each with the `fix` command of its row where there is one, then each line of `specs/awaiting/*.jsonl`
+that `git blame` dates more than 30 days back, with its file, its `id` and that day. A shallow checkout is red where there is such a
+file. Every text of the registry's or of a file is a code span, so it makes no mention, link or HTML.
+
+The job's token has `issues: write` and nothing else, and only the step that asks GitHub is given it.
 
 ### The spec tests
 

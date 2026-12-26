@@ -205,6 +205,23 @@ test 'a write is sent once'
 	try Expect.equal(lost.sender.sent.count(), expected: 1)
 end 'a write is sent once'
 
+// The fault of a PATCH, empty where it succeeds.
+function patched(mutates github ScriptedGitHub) returns String
+	try github.patch("repos/o/r/issues/5", body: "\{\"state\":\"closed\"\}") otherwise (fault) 'failed'
+		return fault.message()
+	end 'failed'
+	return ""
+end 'patched'
+
+test 'a PATCH sets what it names, so it is sent again after a 5xx answer'
+	var github = scripted([answer(502, body: "bad gateway"), answer(200, body: "\{\}")])
+	try Expect.equal(patched(github), expected: "")
+	let sent = "PATCH https://api.github.com/repos/o/r/issues/5 [maxon-ci] [Bearer secret-token] \{\"state\":\"closed\"\}"
+	try Expect.equal(github.sender.sent.joined(separator: "\n"), expected: "{sent}\n{sent}")
+	var refused = scripted([answer(422, body: "\{\"message\":\"Validation Failed\"\}")])
+	try Expect.equal(patched(refused), expected: "GitHub answered PATCH https://api.github.com/repos/o/r/issues/5 with HTTP 422: Validation Failed")
+end 'a PATCH sets what it names, so it is sent again after a 5xx answer'
+
 // The count of the history's nodes, or the fault.
 function historyOf(mutates github ScriptedGitHub) returns String
 	let history = try historyVerdicts(github, repository: "o/r", expression: "main") otherwise (fault) 'failed'

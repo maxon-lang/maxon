@@ -2,21 +2,50 @@
 
 typealias IssueNumber = int(0 to u64.max)
 
-// The oldest open issue that an app opened with `title`. Every page of the open issues is read, oldest first: the issue may be
-// older than any number of others.
-function openIssue(mutates github G, repository String, title String) uses G returns Option with IssueNumber throws CiFault where G implements GitHub
-	let pages = try github.getPages("repos/{repository}/issues?state=open&sort=created&direction=asc&per_page=100")
+// An issue that an app opened, as a listing gives it. Its body is empty where it has none.
+type BotIssue
+	let number as IssueNumber
+	let title as String
+	let body as String
+	let state as String
+
+	static function make(number IssueNumber, consumes title String, consumes body String, consumes state String) returns Self
+		return Self{number: number, title: title, body: body, state: state}
+	end 'make'
+end 'BotIssue'
+
+typealias BotIssues = Array with BotIssue
+
+// The issues that an app opened, of the state `state` (`open` or `all`), oldest first, pull requests left out. Every page is
+// read: the issue looked for may be older than any number of others.
+function botIssues(mutates github G, repository String, state String) uses G returns BotIssues throws CiFault where G implements GitHub
+	let pages = try github.getPages("repos/{repository}/issues?state={state}&sort=created&direction=asc&per_page=100")
+	var issues = BotIssues.create(0)
 	for page in pages 'pages'
 		for issue in try elementsOf(page, node: page.root, name: "issues") 'issues'
-			let found = try textOf(page, node: issue, name: "title")
-			if found != title then continue 'issues'
 			if page.hasChild(issue, key: "pull_request") then continue 'issues'
-			let author = try requiredMember(page, node: issue, name: "user")
-			let kind = try textOf(page, node: author, name: "type")
+			// The API may name no author, which is then no app.
+			let author = memberOf(page, node: issue, name: "user")
+			if not author.isSome() then continue 'issues'
+			let kind = try textOf(page, node: author.unwrap(), name: "type")
 			if kind != "Bot" then continue 'issues'
-			return Option.some(try numberOf(page, node: issue, name: "number") as IssueNumber)
+			var body = ""
+			match consumes try optionalTextOf(page, node: issue, name: "body") 'body'
+				some(text) then body = text
+				none then break
+			end 'body'
+			let number = try numberOf(page, node: issue, name: "number") as IssueNumber
+			issues.push(BotIssue.make(number, title: try textOf(page, node: issue, name: "title"), body: body, state: try textOf(page, node: issue, name: "state")))
 		end 'issues'
 	end 'pages'
+	return issues
+end 'botIssues'
+
+// The oldest open issue that an app opened with `title`.
+function openIssue(mutates github G, repository String, title String) uses G returns Option with IssueNumber throws CiFault where G implements GitHub
+	for issue in try botIssues(github, repository: repository, state: "open") 'issues'
+		if issue.title == title then return Option.some(issue.number)
+	end 'issues'
 	return Option.none
 end 'openIssue'
 

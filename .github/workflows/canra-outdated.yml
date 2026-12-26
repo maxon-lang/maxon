@@ -1,0 +1,71 @@
+# The weekly check of the saved Canra specs (.canra/specs/): the compiler of the commit asks canra.dev with `maxon spec outdated`,
+# and `ci canra-outdated` (tools/ci) keeps one issue of what is not current and of the awaiting vectors older than 30 days
+# (docs/COMPILER.md, "Continuous integration"). A run that gets no answer of canra.dev's is green, with a
+# notice in its log. It is no part of main's verdict.
+name: canra-outdated
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+# Two runs follow each other, so that one run at a time writes the issue.
+concurrency:
+  group: canra-outdated
+  cancel-in-progress: false
+
+jobs:
+  # A fork keeps no issue of the repository's specs.
+  check:
+    if: github.repository == 'maxon-lang/maxon'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      issues: write
+    steps:
+      # The age of an awaiting vector is that of its line, by `git blame` over the whole history.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the compiler through C1
+        run: ./tools/gate.sh build
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/ci
+      - name: Check the saved specs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bin/ci canra-outdated "$GITHUB_REPOSITORY" maxon-bin/.maxon/maxon
+
+  verdict:
+    if: always()
+    needs: [check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            tools/ci/
+            .github/actions/seed-tool/
+            tools/scripts/fetch-seed.sh
+            tools/scripts/lib/
+            tools/scripts/seed-tag
+            tools/scripts/targets/targets.tsv
+            tools/gate/seed-build-flags
+            .github/workflows/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/ci
+      - name: Verdict
+        id: verdict
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bin/ci verdict report "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"

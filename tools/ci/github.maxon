@@ -15,6 +15,8 @@ interface GitHub
 	function getPages(mutates self, path String) returns JsonDocs throws CiFault
 	// The body of the answer to a POST of `body`, which is JSON, to `path`.
 	function post(mutates self, path String, body String) returns String throws CiFault
+	// A PATCH of `body`, which is JSON, to `path`.
+	function patch(mutates self, path String, body String) throws CiFault
 	// The GraphQL answer of the history of `expression` in the repository `owner/name`, newest first, each commit with its
 	// status of `VerdictContext`.
 	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
@@ -74,8 +76,8 @@ function historyQueryText() returns String
 	return "query($owner: String!, $name: String!, $expression: String!, $depth: Int!) \{ repository(owner: $owner, name: $name) \{ object(expression: $expression) \{ ... on Commit \{ history(first: $depth) \{ nodes \{ oid status \{ context(name: \"{VerdictContext}\") \{ state \} \} \} \} \} \} \} \}"
 end 'historyQueryText'
 
-// A read is retried as the scripts' downloads are (download.sh): after a 5xx answer and a connection that failed, and after no
-// other answer.
+// A request that may be sent again is retried as the scripts' downloads are (download.sh): after a 5xx answer and a connection
+// that failed, and after no other answer.
 let mostTries = 6 as RequestTries
 
 let firstBackoffMs = 1000 as DurationMs
@@ -110,7 +112,7 @@ type RestGitHub uses S, T implements GitHub where S implements HttpSender, T imp
 
 	function get(mutates self, path String) returns JsonDoc throws CiFault
 		let url = "{apiRoot}/{path}"
-		let response = try self.read(HttpMethod.get, url: url, body: "")
+		let response = try self.repeatable(HttpMethod.get, url: url, body: "")
 		return try parsedAnswer(response.body(), what: "GET {url}")
 	end 'get'
 
@@ -120,7 +122,7 @@ type RestGitHub uses S, T implements GitHub where S implements HttpSender, T imp
 		urls.push("{apiRoot}/{path}")
 		while urls.count() > pages.count() 'pages'
 			let url = urls.get(pages.count()).clone()
-			let response = try self.read(HttpMethod.get, url: url, body: "")
+			let response = try self.repeatable(HttpMethod.get, url: url, body: "")
 			pages.push(try parsedAnswer(response.body(), what: "GET {url}"))
 			let link = nextPageOf(response)
 			if not link.isSome() then break 'pages'
@@ -132,7 +134,7 @@ type RestGitHub uses S, T implements GitHub where S implements HttpSender, T imp
 		return pages
 	end 'getPages'
 
-	// A write is sent once: its answer may be lost after it took effect.
+	// A POST is sent once: its answer may be lost after it took effect, and a second one would make a second thing.
 	function post(mutates self, path String, body String) returns String throws CiFault
 		let url = "{apiRoot}/{path}"
 		let request = try apiRequest(HttpMethod.post, url: url, body: body, token: self.token)
@@ -142,6 +144,11 @@ type RestGitHub uses S, T implements GitHub where S implements HttpSender, T imp
 		end 'sent'
 	end 'post'
 
+	// A PATCH names what its fields come to, so it may be sent again.
+	function patch(mutates self, path String, body String) throws CiFault
+		_ = try self.repeatable(HttpMethod.patch, url: "{apiRoot}/{path}", body: body)
+	end 'patch'
+
 	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
 		let slash = try repository.findFirst("/") otherwise throw CiFault.usage("the repository must be owner/name, not '{repository}'")
 		let owner = repository.slice(repository.startIndex(), endIndex: slash).clone()
@@ -149,14 +156,14 @@ type RestGitHub uses S, T implements GitHub where S implements HttpSender, T imp
 		let variables = "\{\"owner\":{quotedText(owner)},\"name\":{quotedText(name)},\"expression\":{quotedText(expression)},\"depth\":{historyDepth}\}"
 		let body = "\{\"query\":{quotedText(historyQueryText())},\"variables\":{variables}\}"
 		let url = "{apiRoot}/graphql"
-		let response = try self.read(HttpMethod.post, url: url, body: body)
+		let response = try self.repeatable(HttpMethod.post, url: url, body: body)
 		let answer = try parsedAnswer(response.body(), what: "the history query")
 		try refuseQueryErrors(answer)
 		return answer
 	end 'history'
 
-	// A request that changes nothing, so it may be sent again. Gives the successful answer.
-	function read(mutates self, method HttpMethod, url String, body String) returns HttpResponse throws CiFault
+	// A request that does no more sent twice than once: a read, or a PATCH. Gives the successful answer.
+	function repeatable(mutates self, method HttpMethod, url String, body String) returns HttpResponse throws CiFault
 		let request = try apiRequest(method, url: url, body: body, token: self.token)
 		let what = "{httpMethodName(method)} {url}"
 		var tries = 1 as RequestTries
@@ -167,10 +174,10 @@ type RestGitHub uses S, T implements GitHub where S implements HttpSender, T imp
 				again(why) then printError("ci: {what} {why}; attempt {tries} of {mostTries}, trying again in {backoff / firstBackoffMs} s\n")
 			end 'tried'
 			self.time.pause(backoff)
-			backoff = try backoff * backoffFactor otherwise panic("RestGitHub.read: a backoff past the tries")
-			tries = try tries + 1 otherwise panic("RestGitHub.read: a try past the most")
+			backoff = try backoff * backoffFactor otherwise panic("RestGitHub.repeatable: a backoff past the tries")
+			tries = try tries + 1 otherwise panic("RestGitHub.repeatable: a try past the most")
 		end 'tries'
-	end 'read'
+	end 'repeatable'
 
 	// One try of a read. An answer or a failure that another try can cure says so unless this try is the last.
 	function readOnce(mutates self, request HttpRequest, what String, last bool) returns ReadOnce throws CiFault
@@ -189,6 +196,11 @@ type RestGitHub uses S, T implements GitHub where S implements HttpSender, T imp
 end 'RestGitHub'
 
 typealias LiveGitHub = RestGitHub with (LiveHttp, SystemTime)
+
+// GitHub as a command of CI asks it, with GH_TOKEN's token.
+function liveGitHub() returns LiveGitHub
+	return LiveGitHub.make(LiveHttp.make(), time: SystemTime.make(), token: environmentSetting("GH_TOKEN"))
+end 'liveGitHub'
 
 union ReadOnce
 	done(response HttpResponse)
@@ -425,25 +437,28 @@ function memberOf(answer JsonDoc, node JsonNodeId, name String) returns Option w
 	return Option.some(child)
 end 'memberOf'
 
-function requiredMember(answer JsonDoc, node JsonNodeId, name String) returns JsonNodeId throws CiFault
+// What the messages of the helpers below call the document they read, where the caller names no other.
+let githubAnswer = "GitHub's answer"
+
+function requiredMember(answer JsonDoc, node JsonNodeId, name String, source String = githubAnswer) returns JsonNodeId throws CiFault
 	match memberOf(answer, node: node, name: name) 'member'
 		some(child) then return child
-		none then throw CiFault.refused("GitHub's answer has no `{name}`")
+		none then throw CiFault.refused("{source} has no `{name}`")
 	end 'member'
 end 'requiredMember'
 
-function optionalTextOf(answer JsonDoc, node JsonNodeId, name String) returns Option with String throws CiFault
+function optionalTextOf(answer JsonDoc, node JsonNodeId, name String, source String = githubAnswer) returns Option with String throws CiFault
 	let member = memberOf(answer, node: node, name: name)
 	if not member.isSome() then return Option.none
 	let held = answer.get(member.unwrap())
-	if held.kind != JsonKind.jsonString then throw CiFault.refused("`{name}` of GitHub's answer is no text")
+	if held.kind != JsonKind.jsonString then throw CiFault.refused("`{name}` of {source} is no text")
 	return Option.some(held.stringValue.clone())
 end 'optionalTextOf'
 
-function textOf(answer JsonDoc, node JsonNodeId, name String) returns String throws CiFault
-	match consumes try optionalTextOf(answer, node: node, name: name) 'text'
+function textOf(answer JsonDoc, node JsonNodeId, name String, source String = githubAnswer) returns String throws CiFault
+	match consumes try optionalTextOf(answer, node: node, name: name, source: source) 'text'
 		some(text) then return text
-		none then throw CiFault.refused("GitHub's answer has no `{name}`")
+		none then throw CiFault.refused("{source} has no `{name}`")
 	end 'text'
 end 'textOf'
 
@@ -454,15 +469,15 @@ function numberOf(answer JsonDoc, node JsonNodeId, name String) returns AnswerNu
 	return try whole as AnswerNumber otherwise throw CiFault.refused("`{name}` of GitHub's answer is negative")
 end 'numberOf'
 
-function elementsOf(answer JsonDoc, node JsonNodeId, name String) returns JsonNodeIdArray throws CiFault
+function elementsOf(answer JsonDoc, node JsonNodeId, name String, source String = githubAnswer) returns JsonNodeIdArray throws CiFault
 	let held = answer.get(node)
-	if held.kind != JsonKind.jsonArray then throw CiFault.refused("`{name}` of GitHub's answer is no list")
+	if held.kind != JsonKind.jsonArray then throw CiFault.refused("`{name}` of {source} is no list")
 	return held.children.clone()
 end 'elementsOf'
 
 // The elements of the list that the member `name` of the object at `node` holds.
-function listOf(answer JsonDoc, node JsonNodeId, name String) returns JsonNodeIdArray throws CiFault
-	return try elementsOf(answer, node: try requiredMember(answer, node: node, name: name), name: name)
+function listOf(answer JsonDoc, node JsonNodeId, name String, source String = githubAnswer) returns JsonNodeIdArray throws CiFault
+	return try elementsOf(answer, node: try requiredMember(answer, node: node, name: name, source: source), name: name, source: source)
 end 'listOf'
 
 // A member of a JSON object of texts: its name and its text.

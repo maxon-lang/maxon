@@ -1,0 +1,319 @@
+// `canra-outdated`: what each answer of `spec outdated` does to the run and to the one issue, and which awaiting vectors are
+// old, over a repository of its own.
+
+let markedListing = "PAGES repos/o/r/issues?state=all&sort=created&direction=asc&per_page=100"
+
+let clockNow = 1800000000 as EpochSeconds
+
+// A root with no directory of awaiting vectors: the tests' own.
+let rootWithoutVectors = "."
+
+// The document that `spec outdated --json` wrote of this repository when its copy of canra/tls was version 2, its root made
+// neutral.
+let capturedDocument = "\{\"root\":\"/p\",\"specs\":[\{\"spec\":\"canra/aes\",\"version\":\"2\",\"status\":\"current\"\},\{\"spec\":\"canra/base64\",\"version\":\"1\",\"status\":\"current\"\},\{\"spec\":\"canra/chacha20-poly1305\",\"version\":\"2\",\"status\":\"current\"\},\{\"spec\":\"canra/ecdh\",\"version\":\"1\",\"status\":\"current\"\},\{\"spec\":\"canra/ecdsa\",\"version\":\"2\",\"status\":\"current\"\},\{\"spec\":\"canra/ed25519\",\"version\":\"1\",\"status\":\"current\"\},\{\"spec\":\"canra/hmac\",\"version\":\"2\",\"status\":\"current\"\},\{\"spec\":\"canra/json\",\"version\":\"5\",\"status\":\"current\"\},\{\"spec\":\"canra/pem\",\"version\":\"1\",\"status\":\"current\"\},\{\"spec\":\"canra/rsa\",\"version\":\"1\",\"status\":\"current\"\},\{\"spec\":\"canra/secure-random-bytes\",\"version\":\"1\",\"status\":\"current\"\},\{\"spec\":\"canra/sha-2\",\"version\":\"1\",\"status\":\"current\"\},\{\"spec\":\"canra/tar\",\"version\":\"1\",\"status\":\"current\"\},\{\"spec\":\"canra/tls\",\"version\":\"2\",\"status\":\"outdated\",\"latest\":\"3\",\"behind\":[\"3\"],\"fix\":\"maxon spec update canra/tls\"\},\{\"spec\":\"canra/x25519\",\"version\":\"2\",\"status\":\"current\"\},\{\"spec\":\"canra/x509\",\"version\":\"3\",\"status\":\"current\"\},\{\"spec\":\"canra/zip\",\"version\":\"1\",\"status\":\"current\"\}]\}"
+
+let tlsLine = "- `canra/tls`, saved `2`: the registry's latest is `3`. Fix: `maxon spec update canra/tls`"
+
+function rowOf(spec String, status String, extra String = "") returns String
+	return "\{\"spec\":\"{spec}\",\"version\":\"1\",\"status\":\"{status}\"{extra}\}"
+end 'rowOf'
+
+function documentOf(rows StringArray) returns String
+	return "\{\"root\":\"/p\",\"specs\":[{rows.joined(separator: ",")}]\}"
+end 'documentOf'
+
+function answered(code ExitInt, stdout String, stderr String = "") returns SpecAnswer
+	return SpecAnswer.make(TerminationStatus.exited(code), stdout: stdout.clone(), stderr: stderr.clone())
+end 'answered'
+
+function allCurrent() returns SpecAnswer
+	return answered(0, stdout: documentOf([rowOf("own/a", status: "current")]))
+end 'allCurrent'
+
+function captured() returns SpecAnswer
+	return answered(1, stdout: capturedDocument)
+end 'captured'
+
+// The fault the command stops with over the answer and the root's awaiting vectors, empty where it does not stop.
+function keptOver(answer SpecAnswer, root String, mutates github FixtureGitHub, mutates log RecordedLog) returns String
+	try keepSpecIssue("o/r", answer: answer, root: root, now: clockNow, github: github, log: log) otherwise (fault) 'stopped'
+		return "{fault.exit()}: {fault.message()}"
+	end 'stopped'
+	return ""
+end 'keptOver'
+
+// The body of an issue that lists the sections' lines.
+function bodyOf(lines StringArray) returns String
+	var whole = [canraMarker.clone(), canraIntro.clone()]
+	whole.append(lines.clone())
+	return whole.joined(separator: "\n")
+end 'bodyOf'
+
+function quietBody() returns String
+	return bodyOf(["", nothingFoundLine.clone()])
+end 'quietBody'
+
+function tlsBody() returns String
+	return bodyOf(["", "## Newer versions", "", tlsLine.clone()])
+end 'tlsBody'
+
+function listedIssue(number Count, state String, body String, kind String = "Bot", extra String = "") returns String
+	return "\{\"number\":{number},\"state\":\"{state}\",\"title\":{quotedText(canraTitle)},\"body\":{quotedText(body)},\"user\":\{\"type\":\"{kind}\"\}{extra}\}"
+end 'listedIssue'
+
+function listingFixture(issues StringArray) returns FixtureGitHub
+	var github = FixtureGitHub.make()
+	github.hold(markedListing, body: "[{issues.joined(separator: ",")}]")
+	return github
+end 'listingFixture'
+
+function openedRequest(body String) returns String
+	return "POST repos/o/r/issues \{\"title\":{quotedText(canraTitle)},\"body\":{quotedText(body)}\}"
+end 'openedRequest'
+
+function editedRequest(number Count, body String, state String) returns String
+	return "PATCH repos/o/r/issues/{number} \{\"title\":{quotedText(canraTitle)},\"body\":{quotedText(body)},\"state\":\"{state}\"\}"
+end 'editedRequest'
+
+// What the command sends over the answer, the repository's marked issues being `issues`; a fault stands in its place.
+function sentOver(answer SpecAnswer, issues StringArray) returns String
+	var github = listingFixture(issues)
+	var log = RecordedLog.make()
+	let fault = keptOver(answer, root: rootWithoutVectors, github: github, log: log)
+	if not fault.isEmpty() then return fault
+	return github.posts()
+end 'sentOver'
+
+// What the command sends over the captured document where no issue is listed until it has opened one, and `after` are from
+// then on; a fault stands in its place.
+function sentOpening(after StringArray, mutates log RecordedLog) returns String
+	var github = listingFixture(StringArray.create(0))
+	github.holdAfterPost(markedListing, body: "[{after.joined(separator: ",")}]")
+	let fault = keptOver(captured(), root: rootWithoutVectors, github: github, log: log)
+	if not fault.isEmpty() then return fault
+	return github.posts()
+end 'sentOpening'
+
+test 'the captured document opens an issue that names canra/tls 2 to 3'
+	var log = RecordedLog.make()
+	try Expect.equal(sentOpening(StringArray.create(0), log: log), expected: openedRequest(tlsBody()))
+	try Expect.equal(log.outputs, expected: "")
+end 'the captured document opens an issue that names canra/tls 2 to 3'
+
+test 'every saved spec current closes the open issue, and opens none'
+	try Expect.equal(sentOver(allCurrent(), issues: StringArray.create(0)), expected: "")
+	try Expect.equal(sentOver(allCurrent(), issues: [listedIssue(5, state: "open", body: tlsBody())]), expected: editedRequest(5, body: quietBody(), state: "closed"))
+end 'every saved spec current closes the open issue, and opens none'
+
+test 'the issue is opened once, edited, left alone, closed and reopened'
+	var log = RecordedLog.make()
+	try Expect.equal(sentOpening([listedIssue(5, state: "open", body: tlsBody())], log: log), expected: openedRequest(tlsBody()))
+	let both = answered(1, stdout: documentOf([rowOf("own/a", status: "quarantined"), rowOf("own/b", status: "outdated", extra: ",\"latest\":\"4\",\"behind\":[\"4\"]")]))
+	let bothBody = bodyOf(["", "## Newer versions", "", "- `own/b`, saved `1`: the registry's latest is `4`.", "", "## Quarantined", "", "- `own/a`, saved `1`: the registry has quarantined it."])
+	try Expect.equal(sentOver(both, issues: [listedIssue(5, state: "open", body: tlsBody())]), expected: editedRequest(5, body: bothBody, state: "open"))
+	try Expect.equal(sentOver(both, issues: [listedIssue(5, state: "open", body: bothBody)]), expected: "")
+	try Expect.equal(sentOver(allCurrent(), issues: [listedIssue(5, state: "open", body: bothBody)]), expected: editedRequest(5, body: quietBody(), state: "closed"))
+	try Expect.equal(sentOver(allCurrent(), issues: [listedIssue(5, state: "closed", body: quietBody())]), expected: "")
+	try Expect.equal(sentOver(captured(), issues: [listedIssue(5, state: "closed", body: quietBody())]), expected: editedRequest(5, body: tlsBody(), state: "open"))
+	// A person who closed it is answered by the next run that still finds something.
+	try Expect.equal(sentOver(captured(), issues: [listedIssue(5, state: "closed", body: tlsBody())]), expected: editedRequest(5, body: tlsBody(), state: "open"))
+end 'the issue is opened once, edited, left alone, closed and reopened'
+
+test 'two runs that both open leave one'
+	// This run listed the issues before the other run opened #5, and opened #6.
+	var log = RecordedLog.make()
+	let twins = [listedIssue(5, state: "open", body: tlsBody()), listedIssue(6, state: "open", body: tlsBody())]
+	try Expect.equal(sentOpening(twins, log: log), expected: "{openedRequest(tlsBody())}\nPATCH repos/o/r/issues/6 \{\"state\":\"closed\"\}")
+end 'two runs that both open leave one'
+
+test 'only an app`s issue whose body begins with the marker is taken, the one of the lowest number'
+	let persons = listedIssue(1, state: "open", body: tlsBody(), kind: "User")
+	let pull = listedIssue(2, state: "open", body: tlsBody(), extra: ",\"pull_request\":\{\}")
+	let quoted = listedIssue(3, state: "open", body: "As the check said:\n{tlsBody()}")
+	try Expect.equal(sentOver(captured(), issues: [persons, pull, quoted]), expected: openedRequest(tlsBody()))
+	try Expect.equal(sentOver(allCurrent(), issues: [listedIssue(9, state: "open", body: tlsBody()), listedIssue(4, state: "open", body: tlsBody())]), expected: editedRequest(4, body: quietBody(), state: "closed"))
+end 'only an app`s issue whose body begins with the marker is taken, the one of the lowest number'
+
+// A run that no answer makes red: its fault begins as `naming` says, standard error is in the log, and GitHub is not asked.
+function expectRed(answer SpecAnswer, naming String) throws TestFailure
+	var github = FixtureGitHub.make()
+	var log = RecordedLog.make()
+	let fault = keptOver(answer, root: rootWithoutVectors, github: github, log: log)
+	try Expect.contains(fault, needle: naming)
+	try Expect.equal(github.asked.count(), expected: 0, message: fault)
+	try Expect.equal(github.posts(), expected: "", message: fault)
+	try Expect.equal(log.outputs, expected: "", message: fault)
+	try Expect.equal(log.complained.joined(separator: "\n"), expected: answer.stderr.trim().clone(), message: fault)
+end 'expectRed'
+
+test 'any other end of the command is red, with its standard error in the log'
+	let current = documentOf([rowOf("own/a", status: "current")])
+	try expectRed(answered(1, stdout: "", stderr: "maxon spec outdated: .canra/specs/Own is no owner's name\n"), naming: "1: `spec outdated` exited 1 and wrote no document")
+	try expectRed(answered(1, stdout: "Segmentation fault"), naming: "wrote no JSON: Segmentation fault")
+	try expectRed(answered(2, stdout: "", stderr: "maxon spec outdated: cannot read .canra/specs\n"), naming: "exited 2, and not because the registry gave no answer")
+	try expectRed(answered(2, stdout: "", stderr: "maxon spec outdated: canra.dev asks for a pause: going on in 3 seconds\nmaxon spec outdated: cannot write a file\n\n"), naming: "not because the registry gave no answer")
+	try expectRed(answered(2, stdout: "", stderr: "canra.dev is named by a line that is not the command's\n"), naming: "not because the registry gave no answer")
+	try expectRed(answered(2, stdout: ""), naming: "not because the registry gave no answer")
+	try expectRed(answered(3, stdout: current, stderr: "panic: broken\n"), naming: "exited 3, which it has no meaning for")
+	try expectRed(SpecAnswer.make(TerminationStatus.signalled(9), stdout: "", stderr: ""), naming: "was ended by signal 9")
+	try expectRed(answered(0, stdout: "\{\"root\":\"/p\",\"specs\":[]\}"), naming: "names no saved spec")
+	try expectRed(answered(0, stdout: "\{\"root\":\"/p\"\}"), naming: "the document of `spec outdated` has no `specs`")
+	try expectRed(answered(1, stdout: documentOf([rowOf("own/a", status: "replaced")])), naming: "gives own/a the status 'replaced', which this does not know")
+	try expectRed(answered(1, stdout: documentOf(["\{\"spec\":\"own/a\"\}"])), naming: "a row of `spec outdated` has no `status`")
+	try expectRed(answered(1, stdout: documentOf([rowOf("own/a", status: "outdated")])), naming: "a row of `spec outdated` has no `latest`")
+	try expectRed(answered(1, stdout: documentOf([rowOf("own/a", status: "moved")])), naming: "has no `movedTo`")
+	try expectRed(answered(1, stdout: documentOf([rowOf("own/a", status: "hashDiffers", extra: ",\"registryHash\":\"aa\"")])), naming: "has no `contentHash`")
+	try expectRed(answered(1, stdout: documentOf([rowOf("own/a", status: "unreadable")])), naming: "has no `reason`")
+	try expectRed(answered(0, stdout: documentOf([rowOf("own/a", status: "quarantined")])), naming: "exited 0, which its document does not bear out")
+	try expectRed(answered(1, stdout: current), naming: "exited 1, which its document does not bear out")
+end 'any other end of the command is red, with its standard error in the log'
+
+test 'no answer of the registry`s is a notice, and the issue is not touched'
+	let lines = "maxon spec outdated: canra.dev asks for a pause: going on in 3 seconds\nmaxon spec outdated: canra.dev cannot be reached: the proxy answered 502% of it\n\n"
+	var github = FixtureGitHub.make()
+	var log = RecordedLog.make()
+	try Expect.equal(keptOver(answered(2, stdout: "", stderr: lines), root: rootWithoutVectors, github: github, log: log), expected: "")
+	try Expect.equal(github.asked.count(), expected: 0)
+	try Expect.equal(github.posts(), expected: "")
+	try Expect.equal(log.text(), expected: "::notice title=No answer from canra.dev::canra.dev cannot be reached: the proxy answered 502%25 of it")
+	try Expect.equal(log.complained.joined(separator: "\n"), expected: lines.trim().clone())
+end 'no answer of the registry`s is a notice, and the issue is not touched'
+
+test 'each status is a line of its section, with its fix where it has one'
+	var rows = StringArray.create(0)
+	rows.push(rowOf("own/c", status: "unfinished", extra: ",\"fix\":\"maxon spec add own/c\""))
+	rows.push(rowOf("own/h", status: "hashDiffers", extra: ",\"registryHash\":\"aaaa\",\"contentHash\":\"bbbb\""))
+	rows.push(rowOf("own/m", status: "moved", extra: ",\"movedTo\":\"new/m\",\"fix\":\"maxon spec add new/m\""))
+	rows.push(rowOf("own/s", status: "unknownSpec"))
+	rows.push(rowOf("own/v", status: "unknownVersion", extra: ",\"latest\":\"7\""))
+	rows.push(rowOf("own/w", status: "unknownVersion"))
+	rows.push(rowOf("own/e", status: "edited"))
+	rows.push("\{\"spec\":\"own/f\",\"status\":\"foreign\"\}")
+	rows.push(rowOf("own/r", status: "unreadable", extra: ",\"reason\":\"no metadata.json\""))
+	let lines = ["", "## Moved", "", "- `own/m`, saved `1`: it has moved to `new/m`. Fix: `maxon spec add new/m`", "", "## A hash that is not the registry's", "", "- `own/h`, saved `1`: the registry states the hash `aaaa`, and the saved copy has `bbbb`.", "", "## Other", "", "- `own/c`, saved `1`: saving it did not finish. Fix: `maxon spec add own/c`", "- `own/s`, saved `1`: the registry has no spec of this name.", "- `own/v`, saved `1`: the registry does not list the saved version, and its latest is `7`.", "- `own/w`, saved `1`: the registry does not list the saved version.", "- `own/e`, saved `1`: the saved file is not the one that was saved.", "- `own/f`: another tool saved its folder.", "- `own/r`, saved `1`: the saved copy cannot be read: `no metadata.json`."]
+	try Expect.equal(sentOver(answered(1, stdout: documentOf(rows)), issues: StringArray.create(0)), expected: openedRequest(bodyOf(lines)))
+end 'each status is a line of its section, with its fix where it has one'
+
+test 'a text of the registry`s makes no mention, link, HTML or broken span'
+	let reason = "@everyone [x](https://e.example) <b>hi</b> `one` ``two`` #12\\r\\n\\nnext"
+	let row = rowOf("own/r", status: "unreadable", extra: ",\"reason\":\"{reason}\"")
+	let line = "- `own/r`, saved `1`: the saved copy cannot be read: ```@everyone [x](https://e.example) <b>hi</b> `one` ``two`` #12   next```."
+	try Expect.equal(sentOver(answered(1, stdout: documentOf([row])), issues: StringArray.create(0)), expected: openedRequest(bodyOf(["", "## Other", "", line])))
+	try Expect.equal(codeSpan("`@a`"), expected: "`` `@a` ``")
+	try Expect.equal(codeSpan(""), expected: "`  `")
+	var long = ""
+	for _ in 0 upto inertMostCharacters 'characters'
+		long = "{long}a"
+	end 'characters'
+	try Expect.equal(codeSpan("{long}@b"), expected: "`{long}...`")
+end 'a text of the registry`s makes no mention, link, HTML or broken span'
+
+test 'a body past GitHub`s most is cut at a line, and says so'
+	var lines = StringArray.create(0)
+	var line = ""
+	for _ in 0 upto 999 'characters'
+		line = "{line}a"
+	end 'characters'
+	for _ in 0 upto 100 'lines'
+		lines.push(line.clone())
+	end 'lines'
+	let body = boundedBody(lines)
+	try Expect.isTrue(body.byteLength() < 61000, message: "{body.byteLength()}")
+	try Expect.isTrue(body.endsWith("\n\n{cutBodyLine}"), message: "the end of the body")
+	try Expect.equal(body.lines().count(), expected: 62)
+end 'a body past GitHub`s most is cut at a line, and says so'
+
+let daySeconds = secondsPerDay
+
+// Commits what the repository at `root` holds as written `days` before the tests' now.
+function commitAt(root FilePath, days Count)
+	let moment = try clockNow - days * daySeconds otherwise panic("commitAt: before the clock")
+	git(root, arguments: ["add", "specs"])
+	git(root, arguments: ["-c", "user.name=ci", "-c", "user.email=ci@ci.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "vectors", "--date", "@{moment} +0000"])
+end 'commitAt'
+
+// A repository with a vector of 31 days, one of 29 and, between them, a blank line.
+function vectorRepository() returns FilePath
+	let root = temporaryRoot()
+	git(root, arguments: ["init", "-q"])
+	writeUnder(root, name: "specs/awaiting/own-a.jsonl", text: "\{\"id\":\"old\"\}\n")
+	commitAt(root, days: 31)
+	writeUnder(root, name: "specs/awaiting/own-a.jsonl", text: "\{\"id\":\"old\"\}\n\n\{\"id\":\"young\"\}\n")
+	commitAt(root, days: 29)
+	return root
+end 'vectorRepository'
+
+// The lines of the old vectors of the repository at `root`, or why they cannot be had.
+function oldIn(root FilePath) returns String
+	let old = try oldVectorLines(root.path, now: clockNow) otherwise (fault) 'stopped'
+		return "{fault.exit()}: {fault.message()}"
+	end 'stopped'
+	return old.joined(separator: "\n")
+end 'oldIn'
+
+// The line of the vector of 31 days: 31 days before 2027-01-15.
+let oldVectorLine = "- `specs/awaiting/own-a.jsonl`, vector `old`, written 2026-12-15"
+
+test 'an awaiting vector of 31 days is listed and one of 29 is not'
+	let root = vectorRepository()
+	try Expect.equal(oldIn(root), expected: oldVectorLine)
+	// The old vector keeps the issue open though every saved spec is current.
+	var github = listingFixture([listedIssue(5, state: "closed", body: quietBody())])
+	var log = RecordedLog.make()
+	try Expect.equal(keptOver(allCurrent(), root: root.path, github: github, log: log), expected: "")
+	let body = bodyOf(["", "## Awaiting vectors older than 30 days", "", oldVectorLine.clone()])
+	try Expect.equal(github.posts(), expected: editedRequest(5, body: body, state: "open"))
+	removeRoot(root)
+end 'an awaiting vector of 31 days is listed and one of 29 is not'
+
+test 'a shallow checkout is red, never a wrong age'
+	let root = vectorRepository()
+	let holder = temporaryRoot()
+	git(holder, arguments: ["clone", "-q", "--no-local", "--depth", "1", root.path.clone(), "shallow"])
+	try Expect.contains(oldIn(holder.join("shallow")), needle: "1: the checkout is shallow, so the age of an awaiting vector is not known")
+	removeRoot(holder)
+	removeRoot(root)
+end 'a shallow checkout is red, never a wrong age'
+
+test 'no directory of awaiting vectors is no vector, and a line that names none is red'
+	let root = temporaryRoot()
+	try Expect.equal(oldIn(root), expected: "")
+	git(root, arguments: ["init", "-q"])
+	writeUnder(root, name: "specs/awaiting/own-a.jsonl", text: "\{\"function\":\"f\"\}\n")
+	commitAt(root, days: 31)
+	try Expect.equal(oldIn(root), expected: "5: a line of specs/awaiting/own-a.jsonl has no `id`")
+	removeRoot(root)
+end 'no directory of awaiting vectors is no vector, and a line that names none is red'
+
+// The fault of the whole command with the compiler, empty where it does not stop.
+function commandOver(compiler String, root String, mutates github FixtureGitHub, mutates log RecordedLog) returns String
+	try runCanraOutdated(["o/r", compiler.clone()], root: root, now: clockNow, github: github, log: log) otherwise (fault) 'stopped'
+		return "{fault.exit()}: {fault.message()}"
+	end 'stopped'
+	return ""
+end 'commandOver'
+
+test 'the compiler`s exit code and standard error are read from its run'
+	// git has no command `spec`: it exits 1, writes no document and says why.
+	var github = FixtureGitHub.make()
+	var log = RecordedLog.make()
+	try Expect.equal(commandOver("git", root: rootWithoutVectors, github: github, log: log), expected: "1: `spec outdated` exited 1 and wrote no document")
+	try Expect.contains(log.complained.joined(separator: "\n"), needle: "'spec'")
+	try Expect.contains(commandOver("./no-such-compiler", root: rootWithoutVectors, github: github, log: log), needle: "1: `./no-such-compiler spec outdated --json` gave no answer: ")
+	try Expect.equal(github.asked.count(), expected: 0)
+end 'the compiler`s exit code and standard error are read from its run'
+
+#if not os(Windows)
+	test 'the command runs the compiler in the root and keeps the issue of its answer'
+		let root = temporaryRoot()
+		writeUnder(root, name: "answer.json", text: "{capturedDocument}\n")
+		writeUnder(root, name: "bin/compiler", text: "#!/bin/sh\n[ \"$*\" = 'spec outdated --json' ] || exit 9\ncat answer.json\nexit 1\n")
+		let made = try Subprocess.runInDirectory(Executable.name("chmod"), arguments: ["+x", "bin/compiler"], directory: root, deadline: gitDeadlineMs) otherwise panic("chmod cannot be run")
+		try Expect.isTrue(made.succeeded(), message: made.stderr)
+		var github = listingFixture(StringArray.create(0))
+		var log = RecordedLog.make()
+		try Expect.equal(commandOver("bin/compiler", root: root.path, github: github, log: log), expected: "")
+		try Expect.equal(github.posts(), expected: openedRequest(tlsBody()))
+		removeRoot(root)
+	end 'the command runs the compiler in the root and keeps the issue of its answer'
+#endif

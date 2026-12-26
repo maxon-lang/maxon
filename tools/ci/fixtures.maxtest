@@ -14,15 +14,22 @@ end 'FixtureAnswer'
 typealias FixtureAnswers = Array with FixtureAnswer
 
 // A GET or a history query answers with the first answer held for it, which is used up where another follows, so that the last
-// one repeats. A GET of pages answers with every answer held for it. A POST is recorded.
+// one repeats. A GET of pages answers with every answer held for it. A POST and a PATCH are recorded, and a POST stages what
+// is held for after it.
 type FixtureGitHub implements GitHub
 	var answers as FixtureAnswers
 	var asked as StringArray
 	var posted as StringArray
+	var afterPost as FixtureAnswers
 
 	static function make() returns Self
-		return Self{answers: FixtureAnswers.create(0), asked: StringArray.create(0), posted: StringArray.create(0)}
+		return Self{answers: FixtureAnswers.create(0), asked: StringArray.create(0), posted: StringArray.create(0), afterPost: FixtureAnswers.create(0)}
 	end 'make'
+
+	// What the request answers once a POST has been made.
+	function holdAfterPost(mutates self, request String, body String)
+		self.afterPost.push(FixtureAnswer.make(request.clone(), body: body.clone()))
+	end 'holdAfterPost'
 
 	function hold(mutates self, request String, body String)
 		self.answers.push(FixtureAnswer.make(request.clone(), body: body.clone()))
@@ -77,8 +84,15 @@ type FixtureGitHub implements GitHub
 
 	function post(mutates self, path String, body String) returns String throws CiFault
 		self.posted.push("POST {path} {body}")
+		for held in self.afterPost.clone() 'later'
+			self.stage(held.request, body: held.body)
+		end 'later'
 		return "\{\"html_url\":\"https://github.com/o/r/made\"\}"
 	end 'post'
+
+	function patch(mutates self, path String, body String) throws CiFault
+		self.posted.push("PATCH {path} {body}")
+	end 'patch'
 
 	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
 		return try self.answer("HISTORY {repository} {expression}")
