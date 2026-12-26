@@ -104,8 +104,9 @@ end 'main'
 		return sampleFlags(sample) == 0 and sampleFrame(sample, index: 0) == __Raw.wrappingSub(returned, right: 1) and samplesCallers(sample, index: 1, wanted: wanted, count: count)
 	end 'testRecorded'
 
-	// testClock is sampled in a call by the door that a clock's calls of the vDSO take, whose code is the test's. Where the kernel offers no
-	// vDSO no such call is ever made on Linux.
+	// testClock is sampled in a call by the door that a clock's calls of the vDSO take, whose code is the test's. The door passes words and
+	// takes a result by the system's convention, whose registers are others than Maxon's on x64, so the function finds its record in the thread's
+	// context and gives nothing. Where the kernel offers no vDSO no such call is ever made on Linux.
 	function testClock(profile Count)
 		#if os(Linux)
 			if __Raw.loadWord(__Raw.vdsoClockAddress(), offset: 0) == noVdsoCode 'none'
@@ -116,19 +117,21 @@ end 'main'
 		#endif
 		let wanted = __Raw.frameBuffer(testReturnsBytes)
 		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
-		let spin = spinMade(profile)
-		if __Raw.callHost1(__Raw.codeAddress("testInCall"), arg1: spin) == 0 then panic("the call ended before its sample")
+		let written = ringWritten(profile)
+		__Raw.storeWord(__Raw.threadContext(), offset: contextTestArgumentOffset, value: spinMade(profile))
+		_ = __Raw.callHost0(__Raw.codeAddress("testInCall"))
+		if ringWritten(profile) == written then panic("the call ended before its sample")
 		let sample = lastSample(profile)
 		report("in the call of a clock", ok: sampleFlags(sample) == 0 and sampleFrames(sample) == __Raw.wrappingAdd(callers, right: 1) and endsWithCallers(sample, code: __Raw.codeAddress("testClock"), wanted: wanted, count: callers))
 	end 'testClock'
 
-	function testInCall(spin Count) returns Count
+	function testInCall()
+		let spin = testThreadArgument(__Raw.threadContext())
 		__Raw.storeRelease(spin, offset: spinHereOffset, value: set)
 		var turns = 0 as Count
 		while __Raw.loadAcquire(spin, offset: spinGoOffset) == unset 'sampled'
 			turns = __Raw.wrappingAdd(turns, right: 1)
 		end 'sampled'
-		return turns
 	end 'testInCall'
 
 	// testSystem has the thread send the signal to itself.
