@@ -1757,6 +1757,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 08:56:46 | 25e54d57 | Read passed blocks in the layout's branch walk, and size a function with one look per instruction | 482024 | 9040 | 8449 | 8052 | 23811300 | 1784.1 | 1869.4 | eric-pc x64-windows | Lint +68.1% since f6d02133 | 4890 | 109338 | 5.4 | 1.4 | 1.4 | 34638 | — | 235004955855 (index 97.404171, df73a116) |
 | 2026-12-26 09:02:01 | ad119e4c | A symbolic link is made, and a directory is held open by its handle | 483138 | 9057 | 7948 | 8202 | 23845220 | 1800.2 | 1895.6 | eric-pc x64-windows | Lint +237.2% | 4882 | 109925 | 3.0 | 1.3 | 0.4 | 69674 | — | 235142261615 (index 97.181547, per 1000 lines) |
 | 2026-12-26 09:09:40 | 6af68950 | An ask to stop changes no return on arm64 that the growth of a stack gives another back | 483176 | 9216 | 8576 | 9421 | 23846884 | 1805.1 | 1896.8 | eric-pc x64-windows | busy machine | 4941 | 109986 | 13.2 | 8.3 | 1.4 | 70081 | — | 235052308696 (index 97.236370, ad119e4c) |
+| 2026-12-26 09:14:54 | dc68208f | A thread that was made and never started does not keep a stopped process from rest | 483176 | 8931 | 8321 | 8067 | 23846884 | 1802.9 | 1897.1 | eric-pc x64-windows | Lint +233.5% since ad119e4c | 4910 | 109986 | 3.9 | 1.8 | 1.0 | 68926 | — | 234992975941 (index 97.118640, ad119e4c) |
 
 ## Accepted rises
 
@@ -2673,6 +2674,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 08:56:46 | 25e54d57 | eric-pc x64-windows | 6 | 50134058 | 10958.8 | 15359 | 1120.3 | 1.998 | 2.25 | 1.88 | — | 32992691 | 2.000 |
 | 2026-12-26 09:02:01 | ad119e4c | eric-pc x64-windows | 6 | 50138627 | 10959.1 | 14656 | 1134.4 | 1.998 | 2.02 | 1.81 | — | 32994138 | 2.000 |
 | 2026-12-26 09:09:40 | 6af68950 | eric-pc x64-windows | 6 | 50144154 | 10959.8 | 14609 | 1122.7 | 1.998 | 2.25 | 1.85 | — | 32994144 | 2.000 |
+| 2026-12-26 09:14:54 | dc68208f | eric-pc x64-windows | 6 | 50144154 | 10959.8 | 15437 | 1130.9 | 1.998 | 2.01 | 1.84 | — | 32994144 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
