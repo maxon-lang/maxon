@@ -1,0 +1,187 @@
+// diff <cases> <out> <seed> <configs>: decodes each case through sources of random pieces, some throwing timedOut, some giving
+// more than asked, with random `most`, and writes status + content of each; every configuration must agree with the first.
+typealias Raw = DeflateReader with Chaos
+
+typealias Zipped = GzipReader with Chaos
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("plus")
+end 'plus'
+
+type Rng
+	var state as Word64
+
+	static function seeded(seed Count) returns Self
+		return Self{state: (seed as Word64) * 0x9E3779B97F4A7C15 + 0x1234567}
+	end 'seeded'
+
+	function below(mutates self, limit Count) returns Count
+		self.state = self.state xor (self.state shl 13)
+		self.state = self.state xor (self.state shr 7)
+		self.state = self.state xor (self.state shl 17)
+		return ((self.state shr 11) as Count) mod (limit if limit > 0 else 1)
+	end 'below'
+end 'Rng'
+
+type Chaos implements ByteSource
+	var content as ByteArray
+	var position as Count
+	var rng as Rng
+	var top as Count
+	var greedy as bool
+	var throws1 as bool
+	var thrown as bool
+	export var endings as Count
+
+	static function over(consumes content ByteArray, seed Count, top Count, greedy bool, throwing bool) returns Self
+		return Self{content: content, position: 0, rng: Rng.seeded(seed), top: top, greedy: greedy, throws1: throwing, thrown: false, endings: 0}
+	end 'over'
+
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		if self.throws1 and not self.thrown 'fail'
+			self.thrown = true
+			throw StreamError.timedOut
+		end 'fail'
+		self.thrown = false
+		let left = try self.content.count() - self.position otherwise panic("position")
+		var piece = min(plus(self.rng.below(self.top), b: 1), left) as Count
+		if not self.greedy then piece = min(piece, most as Count)
+		if left == 0 then self.endings = plus(self.endings, b: 1)
+		let stop = plus(self.position, b: piece)
+		let given = try self.content.slice(self.position, endIndex: stop).toArray() otherwise panic("slice")
+		self.position = stop
+		return given
+	end 'readSome'
+end 'Chaos'
+
+type Outcome
+	export var status as Byte
+	export var content as ByteArray
+	export var reason as String
+
+	export static function of(status Byte, consumes content ByteArray, consumes reason String) returns Self
+		return Self{status: status, content: content, reason: reason}
+	end 'of'
+end 'Outcome'
+
+function statusOf(e CompressionError) returns Byte
+	return match e 'e'
+		malformed gives 2 as Byte
+		cutOff gives 1 as Byte
+		checksum gives 3 as Byte
+		sizeDiffers gives 4 as Byte
+		unsupported gives 5 as Byte
+		tooLarge gives 6 as Byte
+	end 'e'
+end 'statusOf'
+
+function again(mutates reader R, said String, why CompressionError, content ByteArray) uses R returns Outcome where R implements ByteSource
+	let twice = try reader.readSome(10) otherwise (f) 'twice'
+		if f.displayReason() != said then print("FAULT CHANGED {said} / {f.displayReason()}\n")
+		return Outcome.of(statusOf(why), content: content.clone(), reason: why.displayReason())
+	end 'twice'
+	print("FAULT GONE: {twice.count()} bytes\n")
+	return Outcome.of(99, content: content.clone(), reason: "gone")
+end 'again'
+
+function drain(mutates reader R, mutates rng Rng, fixed Count) uses R returns Outcome where R implements ByteSource
+	var content = ByteArray.create(0)
+	var stalls = 0 as Count
+	while true 'reading'
+		let most = try (fixed if fixed > 0 else plus(rng.below(700), b: 1)) as ReadCapacity otherwise panic("most")
+		let chunk = try reader.readSome(most) otherwise (e) 'failed'
+			match e 'e'
+				timedOut then stalls = plus(stalls, b: 1)
+				compressed(why) then return again(reader, said: e.displayReason(), why: why, content: content)
+				closed or
+				failed or
+				secure or
+				outputHeld then panic("another error")
+			end 'e'
+			continue 'reading'
+		end 'failed'
+		if chunk.count() > most as Count then print("MORE THAN ASKED {chunk.count()} of {most}\n")
+		if chunk.isEmpty() then break
+		content.append(chunk)
+	end 'reading'
+	for _ in 0 upto 2 'after'
+		let more = try reader.readSome(10) otherwise (e) 'late'
+			print("AFTER THE END: {e.displayReason()}\n")
+			break
+		end 'late'
+		if not more.isEmpty() then print("AFTER THE END: {more.count()} bytes\n")
+	end 'after'
+	return Outcome.of(0, content: content, reason: "ok")
+end 'drain'
+
+function decode(kind Byte, data ByteArray, seed Count, top Count, greedy bool, throwing bool, fixed Count) returns Outcome
+	var rng = Rng.seeded(plus(seed, b: 77))
+	let source = Chaos.over(data.clone(), seed: seed, top: top, greedy: greedy, throwing: throwing)
+	if kind == 0 'raw'
+		var reader = Raw.over(source)
+		return drain(reader, rng: rng, fixed: fixed)
+	end 'raw'
+	var reader = Zipped.over(source)
+	return drain(reader, rng: rng, fixed: fixed)
+end 'decode'
+
+function run(cases ByteArray, seed Count, configs Count) returns ByteArray
+	var out = ByteArray.create(0)
+	var rng = Rng.seeded(seed)
+	let tops = [1 as Count, 2, 3, 8, 9, 50, 4096, 65536, 1000000]
+	let mosts = [1 as Count, 2, 257, 258, 259, 65535, 65536, 9223372036854775807, 0, 0]
+	var at = 0 as Count
+	var index = 0 as Count
+	while at < cases.count() 'cases'
+		let kind = cases.get(at)
+		let size = (try cases.readWord32(at + 1) otherwise panic("size")) as Count
+		let data = try cases.slice(at + 5, endIndex: plus(at, b: 5 + size)).toArray() otherwise panic("data")
+		at = plus(at, b: 5 + size)
+		let first = decode(kind, data: data, seed: 1, top: 1000000, greedy: false, throwing: false, fixed: 65536)
+		if kind == 1 'whole'
+			let long = first.content.count()
+			for most in [long, 9223372036854775807 as Count] 'mosts'
+				let again = try Gzip.decompress(data, most: most) otherwise (e) 'refused'
+					if statusOf(e) != first.status then print("case {index}: decompress at {most}: {e.displayReason()} against {first.reason}\n")
+					continue
+				end 'refused'
+				if first.status != 0 or not again.equals(first.content) then print("case {index}: decompress at {most} gives {again.count()} against {long} {first.reason}\n")
+			end 'mosts'
+			for one in 0 upto min(long, 1) 'less'
+				let below = try long - 1 - one otherwise panic("below")
+				let less = try Gzip.decompress(data, most: below) otherwise (e) 'refused'
+					if statusOf(e) != 6 then print("case {index}: decompress at one less: {e.displayReason()}\n")
+					continue 'less'
+				end 'refused'
+				print("case {index}: decompress at one less gives {less.count()}\n")
+			end 'less'
+		end 'whole'
+		for _ in 0 upto configs 'configs'
+			var top = try tops.get(rng.below(tops.count())) otherwise panic("top")
+			var most = try mosts.get(rng.below(mosts.count())) otherwise panic("most")
+			if first.content.count() > 300000 and most == 1 then most = 65535
+			let greedy = rng.below(4) == 0
+			let throwing = rng.below(3) == 0
+			let its = rng.below(1000000000)
+			let other = decode(kind, data: data, seed: its, top: top, greedy: greedy, throwing: throwing, fixed: most)
+			if other.reason != first.reason or not other.content.equals(first.content) 'differs'
+				print("case {index} (seed {its} top {top} most {most} greedy {greedy} throwing {throwing}): {other.reason} {other.content.count()} against {first.reason} {first.content.count()}\n")
+			end 'differs'
+		end 'configs'
+		if configs == 0 then print("case {index}: {first.reason} after {first.content.count()}\n")
+		out.push(first.status)
+		out.appendWord32((first.content.count() and 0xFFFFFFFF) as Word32)
+		out.append(first.content.clone())
+		index = plus(index, b: 1)
+	end 'cases'
+	print("{index} cases\n")
+	return out
+end 'run'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let cases = try File.readBinary(try FilePath.from(try args.get(1) otherwise return 2) otherwise return 3) otherwise return 4
+	let out = run(cases, seed: try Count.fromString(try args.get(3) otherwise return 2) otherwise return 5, configs: try Count.fromString(try args.get(4) otherwise return 2) otherwise return 6)
+	try File.writeBinary(try FilePath.from(try args.get(2) otherwise return 2) otherwise return 7, content: out) otherwise return 8
+	return 0
+end 'main'

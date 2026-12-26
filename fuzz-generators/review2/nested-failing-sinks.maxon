@@ -1,0 +1,87 @@
+// Writers over writers, whose innermost sink fails at its nth write: abandoned once, nothing written after.
+typealias WriteNumber = int(0 to 1000000) implements Count
+
+typealias State = bits(64)
+
+type FailingSink implements ByteSink
+	var writes as WriteNumber
+	var failAt as WriteNumber
+
+	static function failingAt(failAt WriteNumber) returns FailingSink
+		return Self{writes: 0, failAt: failAt}
+	end 'failingAt'
+
+	function writeBytes(mutates self, content ArrayView with Byte) throws StreamError
+		self.writes = try (self.writes + 1) as WriteNumber otherwise panic("too many")
+		if self.writes > self.failAt then print("WRITTEN AFTER A FAILURE\n")
+		if content.count() == 0 then print("empty write\n")
+		if self.writes == self.failAt then throw StreamError.failed("write {self.writes}")
+	end 'writeBytes'
+
+	function abandon(destructs self)
+		print("  abandoned after {self.writes}\n")
+	end 'abandon'
+end 'FailingSink'
+
+function noise(length Count, seed State) returns ByteArray
+	var state = seed
+	var content = ByteArray.create(0)
+	for _ in 0 upto length 'bytes'
+		state = state * 6364136223846793005 + 1442695040888963407
+		content.push(((state shr 56) and 255) as Byte)
+	end 'bytes'
+	return content
+end 'noise'
+
+function nested(failAt WriteNumber, effort DeflateEffort, abandons bool)
+	var writer = GzipWriter.over(DeflateWriter.over(FailingSink.failingAt(failAt), effort: effort), effort: effort)
+	var refused = 0 as Count
+	var last = ""
+	for seed in 0 upto 6 'pieces'
+		try writer.writeBytes(noise(50000, seed: seed as State)) otherwise (e) 'unwritten'
+			refused = try refused + 1 otherwise 0
+			last = e.displayReason()
+		end 'unwritten'
+	end 'pieces'
+	print("{effort.name} fail at {failAt}: {refused} refusals {last}\n")
+	if abandons 'abandoned'
+		writer.abandon()
+		return
+	end 'abandoned'
+	let middle = try writer.finish() otherwise (e) 'outer'
+		print("  outer finish threw {e.displayReason()}\n")
+		return
+	end 'outer'
+	let sink = try middle.finish() otherwise (e) 'inner'
+		print("  inner finish threw {e.displayReason()}\n")
+		return
+	end 'inner'
+	print("  given back after {sink.writes}\n")
+	sink.abandon()
+end 'nested'
+
+function empties()
+	for effort in DeflateEffort.allCases 'efforts'
+		var writer = DeflateWriter.over(BytesSink.create(), effort: effort)
+		for _ in 0 upto 5000 'writes'
+			try writer.writeBytes(ByteArray.create(0)) otherwise panic("refused")
+		end 'writes'
+		try writer.writeBytes(noise(9, seed: 1)) otherwise panic("refused")
+		for _ in 0 upto 5000 'more'
+			try writer.writeBytes(ByteArray.create(0)) otherwise panic("refused")
+		end 'more'
+		let sink = try writer.finish() otherwise panic("refused")
+		print("{effort.name} {sink.finish().count()} bytes\n")
+	end 'efforts'
+end 'empties'
+
+function main() returns ExitCode
+	for effort in DeflateEffort.allCases 'efforts'
+		for failAt in 1 to 7 'writes'
+			nested(failAt as WriteNumber, effort: effort, abandons: false)
+		end 'writes'
+		nested(2, effort: effort, abandons: true)
+	end 'efforts'
+	empties()
+	return 0
+end 'main'

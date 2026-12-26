@@ -1,0 +1,158 @@
+// A content whose distances are used in the Fibonacci series, so that the rarest have codes of 15 bits, is read back as
+// it was; so are contents of other shapes. Prints a checksum of each stream, the same on every host.
+typealias State = bits(64)
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("sum")
+end 'plus'
+
+function minus(a Count, b Count) returns Count
+	return try a - b otherwise panic("difference")
+end 'minus'
+
+type Draws
+	var state as State
+
+	static function seeded(seed State) returns Self
+		return Self{state: seed}
+	end 'seeded'
+
+	function below(mutates self, bound Count) returns Count
+		self.state = self.state * 6364136223846793005 + 1442695040888963407
+		return try ((self.state shr 33) as Count) mod bound otherwise panic("bound")
+	end 'below'
+
+	function noise(mutates self, mutates out ByteArray, length Count)
+		for _ in 0 upto length 'bytes'
+			out.push(try self.below(256) as Byte otherwise panic("byte"))
+		end 'bytes'
+	end 'noise'
+end 'Draws'
+
+function at(bytes ByteArray, index Count) returns Byte
+	return try bytes.get(index) otherwise panic("a byte past the end")
+end 'at'
+
+function copy(mutates out ByteArray, distance Count, length Count)
+	for _ in 0 upto length 'bytes'
+		out.push(at(out, index: minus(out.count(), b: distance)))
+	end 'bytes'
+end 'copy'
+
+typealias Counts = Array with Count
+
+function deepDistances(seed State) returns ByteArray
+	var draws = Draws.seeded(seed)
+	let periods = Counts from [2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129]
+	var tallies = Counts from [987, 610, 377, 233, 144, 89, 55, 34, 21, 13, 8, 5, 3, 2]
+	// One more use of one period, for the matches that one matcher misses.
+	let extra = draws.below(4)
+	if extra > 0 then try tallies.set(extra, value: plus(try tallies.get(extra) otherwise 0, b: 1)) otherwise panic("extra")
+	var jobs = Counts.create(0)
+	for i in 0 upto periods.count() 'periods'
+		for _ in 0 upto (try tallies.get(i) otherwise 0) 'often'
+			jobs.push(periods.get(i))
+		end 'often'
+	end 'periods'
+	for i in 1 upto jobs.count() 'shuffle'
+		let other = draws.below(plus(i, b: 1))
+		let held = jobs.get(i)
+		jobs.set(i, value: try jobs.get(other) otherwise panic("job"))
+		try jobs.set(other, value: held) otherwise panic("job")
+	end 'shuffle'
+	var out = ByteArray.create(0)
+	draws.noise(out, length: 120)
+	let near = plus(16500, b: draws.below(7500))
+	let far = plus(24760, b: draws.below(5000))
+	var stage = 0 as Count
+	var pairs = 0 as Count
+	for period in jobs 'jobs'
+		if stage == 0 and out.count() >= near 'near'
+			let lead = draws.below(3)
+			draws.noise(out, length: lead)
+			copy(out, distance: out.count(), length: plus(35, b: draws.below(24)))
+			stage = 1
+		end 'near'
+		if stage == 1 and out.count() >= far 'far'
+			let lead = draws.below(3)
+			draws.noise(out, length: lead)
+			copy(out, distance: minus(out.count(), b: 60), length: plus(35, b: draws.below(24)))
+			stage = 2
+		end 'far'
+		if period == 2 'pair'
+			// Pairs that no other job has, in either order.
+			let pair = (try pairs * 4057 otherwise panic("pair")) mod 16384
+			pairs = plus(pairs, b: 1)
+			out.push((pair mod 128) as Byte)
+			out.push((128 + pair / 128) as Byte)
+		end 'pair' else 'noise'
+			draws.noise(out, length: period)
+		end 'noise'
+		copy(out, distance: period, length: plus(8, b: draws.below(3)))
+	end 'jobs'
+	return out
+end 'deepDistances'
+
+function shaped(kind Count, seed State) returns ByteArray
+	var draws = Draws.seeded(seed)
+	var out = ByteArray.create(0)
+	let length = plus(100000, b: draws.below(200000))
+	if kind == 0 then draws.noise(out, length: length)
+	if kind == 1 then out.resize(length)
+	while kind == 2 and out.count() < length 'copies'
+		let lead = draws.below(6)
+		draws.noise(out, length: lead)
+		if out.count() == 0 then continue
+		copy(out, distance: plus(1, b: draws.below(min(32768, out.count()))), length: plus(3, b: draws.below(300)))
+	end 'copies'
+	while kind == 3 and out.count() < length 'digits'
+		out.push(try (48 + draws.below(10)) as Byte otherwise panic("digit"))
+	end 'digits'
+	while kind == 4 and out.count() < length 'mixed'
+		let lead = draws.below(70000)
+		draws.noise(out, length: lead)
+		out.resize(plus(out.count(), b: draws.below(40000)))
+	end 'mixed'
+	return out
+end 'shaped'
+
+function deflated(content ArrayView with Byte, effort DeflateEffort, split Count) returns ByteArray
+	var writer = GzipWriter.over(BytesSink.create(), effort: effort)
+	var from = 0 as Count
+	while from < content.count() 'pieces'
+		let past = min(plus(from, b: split), content.count())
+		try writer.writeBytes(try content.slice(from, endIndex: past) otherwise panic("slice")) otherwise panic("no refusal")
+		from = past
+	end 'pieces'
+	let sink = try writer.finish() otherwise panic("no refusal")
+	return sink.finish()
+end 'deflated'
+
+function crcOf(bytes ArrayView with Byte) returns Word32
+	var sum = Crc32.create()
+	sum.update(bytes)
+	return sum.value()
+end 'crcOf'
+
+function reported(name String, content ByteArray)
+	for effort in DeflateEffort.allCases 'efforts'
+		let packed = deflated(content, effort: effort, split: 1009)
+		let back = try Gzip.decompress(packed, most: content.count()) otherwise (e) 'refused'
+			print("{name} {effort.name} refused {e.name}\n")
+			continue
+		end 'refused'
+		print("{name} {effort.name} {content.count()} -> {packed.count()} {crcOf(packed)} {"same" if back == content else "OTHER"}\n")
+	end 'efforts'
+end 'reported'
+
+function main() returns ExitCode
+	for seed in 1 to 500 'deep'
+		reported("deep {seed}", content: deepDistances(seed as State))
+	end 'deep'
+	for kind in 0 upto 5 'kinds'
+		for seed in 1 to 5 'seeds'
+			reported("kind {kind} {seed}", content: shaped(kind, seed: seed as State))
+		end 'seeds'
+	end 'kinds'
+	return 0
+end 'main'

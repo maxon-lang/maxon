@@ -1,0 +1,70 @@
+typealias State = bits(64)
+
+function word32(bytes ByteArray, at Count) returns Count
+	return (try bytes.readWord32(at) otherwise panic("short")) as Count
+end 'word32'
+
+function deflated(content ArrayView with Byte, effort DeflateEffort, split Count) returns ByteArray
+	var writer = DeflateWriter.over(BytesSink.create(), effort: effort)
+	var from = 0 as Count
+	var state = split as State
+	while split > 0 and from < content.count() 'pieces'
+		state = state * 6364136223846793005 + 1442695040888963407
+		let shape = (state shr 60) as Count
+		let most = 3 if shape < 2 else (300 if shape < 6 else 70000)
+		let size = ((state shr 33) as Count) mod most
+		let past = min(plus(from, b: size), content.count())
+		try writer.writeBytes(try content.slice(from, endIndex: past) otherwise panic("slice")) otherwise panic("no refusal")
+		from = past
+	end 'pieces'
+	if split == 0 'whole'
+		try writer.writeBytes(content) otherwise panic("no refusal")
+	end 'whole'
+	let sink = try writer.finish() otherwise panic("no refusal")
+	return sink.finish()
+end 'deflated'
+
+function same(consumes packed ByteArray, content ArrayView with Byte) returns bool
+	var reader = StreamReader.over(DeflateReader.over(BytesSource.over(packed)))
+	let got = try reader.readToEnd() otherwise return false
+	return got == content.toArray()
+end 'same'
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("sum")
+end 'plus'
+
+function path(at Count) returns FilePath
+	return try FilePath.from(try CommandLine.args().get(at) otherwise panic("args")) otherwise panic("path")
+end 'path'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let all = try File.readBinary(path(1)) otherwise return 4
+	let split = 1 if args.count() > 3 else 0
+	var out = ByteArray.create(0)
+	var at = 0 as Count
+	var index = 0 as Count
+	while at < all.count() 'contents'
+		let size = word32(all, at: at)
+		let start = plus(at, b: 4)
+		let past = plus(start, b: size)
+		let content = try all.slice(start, endIndex: past) otherwise return 5
+		for effort in DeflateEffort.allCases 'efforts'
+			let since = Clock.nowNanos()
+			let packed = deflated(content, effort: effort, split: 0)
+			let took = try (Clock.nowNanos() - since) otherwise 0
+			if size > 1000000 then print("{index} {effort.name} {size} -> {packed.count()} ms {took / 1000000}\n")
+			if split > 0 'again'
+				if deflated(content, effort: effort, split: plus(index, b: 1)) != packed then print("SPLIT {index} {effort.name} differs\n")
+				if not same(packed.clone(), content: content) then print("LIBRARY {index} {effort.name} reads otherwise\n")
+			end 'again'
+			out.appendWord32(try packed.count() as Word32 otherwise panic("big"))
+			out.append(packed)
+		end 'efforts'
+		at = past
+		index = plus(index, b: 1)
+	end 'contents'
+	try File.writeBinary(path(2), content: out) otherwise return 7
+	return 0
+end 'main'

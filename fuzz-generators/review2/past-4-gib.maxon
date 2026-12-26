@@ -1,0 +1,60 @@
+// A content past 4 GiB through a writer into a sink that keeps the stream, then through a reader.
+typealias State = bits(64)
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("sum")
+end 'plus'
+
+function piece(length Count) returns ByteArray
+	var state = 3 as State
+	var out = ByteArray.create(0)
+	for at in 0 upto length 'bytes'
+		state = state * 6364136223846793005 + 1442695040888963407
+		out.push(((state shr 56) and (7 if at < length / 2 else 255)) as Byte)
+	end 'bytes'
+	return out
+end 'piece'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let kind = try args.get(1) otherwise return 9
+	let effort = try DeflateEffort.fromName(try args.get(2) otherwise return 8) otherwise return 7
+	var block = ByteArray.create(0)
+	if kind == "zeros" 'zeros'
+		block.resize(1000003)
+	end 'zeros' else 'piece'
+		block = piece(29989)
+		for _ in 0 upto 5 'double'
+			block.append(block.clone())
+		end 'double'
+	end 'piece'
+	let passes = try 4400000000 / block.count() otherwise return 4
+	var sum = Crc32.create()
+	var written = 0 as Count
+	var writer = GzipWriter.over(BytesSink.create(), effort: effort)
+	let since = Clock.nowNanos()
+	for pass in 0 upto passes 'passes'
+		let view = try block.slice(pass mod 7, endIndex: block.count()) otherwise panic("slice")
+		try writer.writeBytes(view) otherwise panic("no refusal")
+		sum.update(view)
+		written = plus(written, b: view.count())
+	end 'passes'
+	let sink = try writer.finish() otherwise panic("no refusal")
+	let packed = sink.finish()
+	let half = Clock.nowNanos()
+	print("{kind} {effort.name}: {written} bytes in {packed.count()}, {(try half - since otherwise 0) / 1000000} ms\n")
+	var reader = GzipReader.over(BytesSource.over(packed))
+	var again = Crc32.create()
+	var read = 0 as Count
+	while true 'reading'
+		let chunk = try reader.readSome(65536) otherwise (e) 'fault'
+			print("FAULT after {read}: {e.displayReason()}\n")
+			return 6
+		end 'fault'
+		if chunk.isEmpty() then break
+		again.update(chunk)
+		read = plus(read, b: chunk.count())
+	end 'reading'
+	print("read {read} {"same" if read == written and again.value() == sum.value() else "OTHER"}, {(try Clock.nowNanos() - half otherwise 0) / 1000000} ms\n")
+	return 0
+end 'main'

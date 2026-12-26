@@ -1,0 +1,70 @@
+typealias State = bits(64)
+
+let folder = "/tmp/fuzz-scratch/smallest/rand"
+
+function deflated(content ArrayView with Byte, effort DeflateEffort) returns ByteArray throws StreamError
+	var writer = DeflateWriter.over(BytesSink.create(), effort: effort)
+	try writer.writeBytes(content) otherwise (e) 'unwritten'
+		writer.abandon()
+		throw e
+	end 'unwritten'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'deflated'
+
+function inflated(consumes packed ByteArray) returns ByteArray throws StreamError
+	var reader = StreamReader.over(DeflateReader.over(BytesSource.over(packed)))
+	return try reader.readToEnd()
+end 'inflated'
+
+/// The stream of `content` written in pieces of random lengths, up to `most` bytes each.
+function inPieces(content ByteArray, effort DeflateEffort, seed State, most Count) returns ByteArray throws StreamError
+	var state = seed
+	var writer = DeflateWriter.over(BytesSink.create(), effort: effort)
+	var at = 0 as Count
+	while at < content.count() 'pieces'
+		state = state * 6364136223846793005 + 1442695040888963407
+		let length = try ((state shr 33) as Count) mod most otherwise panic("no length")
+		let left = (content.count() - at) as Count
+		let past = (at + (length if length < left else left)) as Count
+		try writer.writeBytes(try content.slice(at, endIndex: past) otherwise panic("past the end")) otherwise (e) 'unwritten'
+			writer.abandon()
+			throw e
+		end 'unwritten'
+		at = past
+	end 'pieces'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'inPieces'
+
+function one(number Count) returns ExitCode throws StreamError
+	let content = try File.readBinary(try FilePath.from("{folder}/{number}") otherwise return 1) otherwise return 2
+	for effort in DeflateEffort.allCases 'efforts'
+		let stream = try deflated(content, effort: effort)
+		for most in [40 as Count, 3000, 70000, 200000] 'splits'
+			if most == 40 and content.count() > 100000 then continue
+			let split = try inPieces(content, effort: effort, seed: (number as State) * 8 + (most as State), most: most)
+			if split != stream 'other'
+				print("{number} {effort.name}: other bytes in pieces of up to {most}\n")
+				return 3
+			end 'other'
+		end 'splits'
+		let back = try inflated(stream.clone())
+		if back != content 'lost'
+			print("{number} {effort.name}: read back as other content\n")
+			return 4
+		end 'lost'
+		try File.writeBinary(try FilePath.from("{folder}/{number}.{effort.name}") otherwise return 5, content: stream) otherwise return 6
+	end 'efforts'
+	return 0
+end 'one'
+
+function main() returns ExitCode
+	let count = try CommandLine.readOptionalIntArgument(1, otherwise: 0) otherwise 0 as Count
+	for number in 0 upto count 'contents'
+		let code = try one(number) otherwise return 7
+		if code != 0 then return code
+	end 'contents'
+	print("{count} contents, each at every effort: the same bytes however split, and read back\n")
+	return 0
+end 'main'
