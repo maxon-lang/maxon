@@ -1,5 +1,5 @@
-// A FileWriter takes bytes as any ByteSink does, and abandoning it leaves the file on the disk with what was written. A
-// FileSource reads at any offset as any ByteStore does, leaving where its next read in order begins as it was. However much
+// A FileSink takes bytes as any ByteSink does: finishing it gives the file back open, and abandoning it leaves the file on
+// the disk with what was written. A FileSource reads at any offset as any ByteStore does, leaving where its next read in order begins as it was. However much
 // a read is asked for, it gives no more than it has room for, 16 MiB, and File.readRange reads on to the range's end.
 let OneReadMost = (16 * 1024 * 1024) as Count
 
@@ -39,8 +39,19 @@ function readBetween(mutates source FileSource) throws StreamError
 end 'readBetween'
 
 function small(path FilePath) returns ExitCode
-	let writer = try FileWriter.open(path) otherwise return 1
-	try writeAndAbandon(writer, content: "abcdefghij".toByteArray()) otherwise return 2
+	var sink = FileSink.over(try FileWriter.open(path) otherwise return 1)
+	try sink.writeBytes("0".toByteArray()) otherwise 'unwritten'
+		sink.abandon()
+		return 17
+	end 'unwritten'
+	var writer = sink.finish()
+	try writer.write("1".toByteArray()) otherwise 'unwrittenAfter'
+		try writer.close() otherwise ignore
+		return 18
+	end 'unwrittenAfter'
+	try writer.close() otherwise return 19
+	print("finished {try File.readText(path) otherwise return 20}\n")
+	try writeAndAbandon(FileSink.over(try FileWriter.open(path) otherwise return 21), content: "abcdefghij".toByteArray()) otherwise return 2
 	print("left {try File.readText(path) otherwise return 3}\n")
 	var reader = try File.openRead(path) otherwise return 4
 	try readBetween(reader.source) otherwise 'unread'
@@ -78,6 +89,7 @@ function main() returns ExitCode
 	return code
 end 'main'
 
+//> finished 01
 //> left abcdefghijcde
 //> some [abc]
 //> at 6 13 [ghijcde]

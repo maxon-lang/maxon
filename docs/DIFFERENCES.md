@@ -1909,7 +1909,7 @@
   (`ChildOutputReader` in `system/subprocess`, `FileStreamReader` in `system/file`, `TcpStreamReader` in `net/net`,
   `TlsStreamReader` in `net/tls`; the last two are the library's alone), and a `ByteSource`'s `readSome` takes `mutates self`.
   This compiler's own, beyond maxon's: `StreamReader` is a `ByteSource` itself, `ByteSink` and `ByteStore` (which
-  `FileWriter` and `FileSource` implement) with `BytesSource` and `BytesSink` in memory, and `StreamError.compressed`, whose
+  `FileSink` and `FileSource` implement) with `BytesSource` and `BytesSink` in memory, and `StreamError.compressed`, whose
   `CompressionError` is a module of its own, `compresserror` (`stdlib/compress/compresserror`), below the stream module.
 - `Console.stdoutWantsColor()` asks maxon's three questions on Linux too (standard output a character device by `fstat`'s
   `S_IFCHR`, `NO_COLOR` unset, `TERM` not `dumb`), where maxon's runtime answers false there: its Linux lanes have the

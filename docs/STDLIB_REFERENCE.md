@@ -2028,8 +2028,8 @@ end 'FileStamp'
 
 ### FileWriter
 
-A file open for writing, linear as an open file is: `close()`, `abandon()` and the `writeAll` functions consume
-it. It is a [`ByteSink`](#bytesink).
+A file open for writing, linear as an open file is: `close()` and the `writeAll` functions consume it.
+[`FileSink`](#filesink) makes a `ByteSink` of it.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -2037,12 +2037,22 @@ it. It is a [`ByteSink`](#bytesink).
 | `FileWriter.openNew(path FilePath, mode FilePermission = FilePermission.normal)` | `FileWriter` | `FileWriteError` | Create a file exclusively with the requested mode. An existing file gives `alreadyExists` and stays intact. |
 | `FileWriter.openAppend(path FilePath)` | `FileWriter` | `FileWriteError` | Open the file to append, made where it is not there: every write goes at its end, whatever else writes the file, as Go's `os.OpenFile(path, O_WRONLY\|O_CREATE\|O_APPEND, 0666)` opens it. |
 | `write(mutates self, content ByteArray)` | — | `FileWriteError` | Write the bytes. |
-| `writeBytes(mutates self, content ArrayView with Byte)` | — | `StreamError` | Write the bytes, an array or a slice of one, as `ByteSink` does; a failure is `StreamError.failed`, its reason naming the cause. |
-| `abandon(destructs self)` | — | — | Close the file, ignoring a close that fails. The file stays on the disk with what was written to it, which is part of a file where the writing stopped part way. |
 | `writeAll(destructs self, content ByteArray)` | — | `FileWriteError` | Write the bytes and close the file, which is closed where the write fails too. |
 | `writeAllText(destructs self, content String)` | — | `FileWriteError` | Write the text and close the file, as `writeAll` does. |
 | `sync(mutates self)` | — | `FileWriteError` | Force the file's data to its device, as Go's `File.Sync` does; throws `failed` where the system refuses or fails it. |
 | `close(destructs self)` | — | `FileWriteError` | Close the file. |
+
+### FileSink
+
+The [`ByteSink`](#bytesink) that writes to a [`FileWriter`](#filewriter)'s file, for code that writes to any
+sink, such as a [`GzipWriter`](#gzipwriter). It is linear: `finish` or `abandon` ends it.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `FileSink.over(consumes writer FileWriter)` | `FileSink` | — | A sink that writes to the file, after what was written to it before. |
+| `writeBytes(mutates self, content ArrayView with Byte)` | — | `StreamError` | Write the bytes, an array or a slice of one; a failure is `StreamError.failed`, its reason naming the cause. |
+| `finish(destructs self)` | `FileWriter` | — | End the sink and give its file back, still open: `close` it. |
+| `abandon(destructs self)` | — | — | Close the file, ignoring a close that fails. The file stays on the disk with what was written to it, which is part of a file where the writing stopped part way. |
 
 ### FileLock
 
@@ -2425,7 +2435,7 @@ end 'ByteSink'
 
 A sink takes bytes in order. `abandon` is a destructor, so a sink is linear: whoever holds one ends it, by
 `abandon` or by a destructor of its own type that completes it, and code bound to `ByteSink` that leaves one
-unended is `E3919`. [`FileWriter`](#filewriter) and [`BytesSink`](#bytessink) are sinks.
+unended is `E3919`. [`FileSink`](#filesink) and [`BytesSink`](#bytessink) are sinks.
 
 | Requirement | Returns | Throws | Description |
 |-------------|---------|--------|-------------|
