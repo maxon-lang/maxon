@@ -324,8 +324,9 @@ let debugInfoWhenUnstated = true
 
 let rebuildWithOutputWhenUnstated = false
 
-// The variables a project file's program runs under: the file it describes its build to, which the library's Build reads from the
-// same name so that its standard output stays its own, and the compiler that runs it.
+// The variables a project file's program runs under, beside the runs it is part of (enclosingRunsVariable): the file it describes
+// its build to, which the library's Build reads from the same name so that its standard output stays its own, and the compiler
+// that runs it.
 let buildDescriptionVariable = BuildDescriptionVariable
 
 let compilerVariable = "MAXON_COMPILER"
@@ -682,13 +683,14 @@ end 'anchoredUnder'
 function workingDirectoryOf(base ManifestBase) returns WorkingDirectory
 	return match base 'base'
 		workingDirectory gives WorkingDirectory.inherit
-		directory(dir) gives WorkingDirectory.at(directoryPath(dir))
+		directory(dir) gives WorkingDirectory.at(pathOf(dir))
 	end 'base'
 end 'workingDirectoryOf'
 
-function directoryPath(dir String) returns FilePath
-	return try FilePath.from(dir) otherwise panic("manifest: the directory {dir} is no path")
-end 'directoryPath'
+// pathOf is the path of a text that has been read as one before, or that this module made of one.
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("manifest: {text} is no path")
+end 'pathOf'
 
 // DescribedBuild is the one build a project file described: its description, and what was read of it, the output it states
 // or "", its one source root, whether the program it writes is to build again (rebuild_with_output), and what the resolution
@@ -737,10 +739,10 @@ export function unplacedRunner(request RunRequest, refusal ast.OutputRefusal) re
 	return Step.refused(Refusal.byHost(Refusal.coded(diagnostics, text: ""), ofHost: true), basis: request.basis.clone())
 end 'unplacedRunner'
 
-// stepAfterRun runs the program of the run, which the driver compiled to runner, with its standard streams where streams says,
-// and reads the build it describes.
-export function stepAfterRun(request RunRequest, runner String, streams ProgramStreams) returns Step
-	return match consumes runManifestProgram(request, runner: runner, streams: streams) 'run'
+// stepAfterRun runs the program of the run, which the driver compiled to the program of files, with its standard streams where
+// streams says, and reads the build it describes.
+export function stepAfterRun(request RunRequest, files RunnerFiles, streams ProgramStreams) returns Step
+	return match consumes runManifestProgram(request, files: files, streams: streams) 'run'
 		described(text) gives resolveDescription(text, request: request)
 		describedNothing(status, retained) gives describedNothingBy(request, status: status, retained: retained)
 		notRun(refusal) gives Step.refused(Refusal.byHost(refusal, ofHost: true), basis: request.basis.clone())
@@ -771,34 +773,38 @@ union ProgramRun
 	notRun(refusal Refusal)
 end 'ProgramRun'
 
-// descriptionPath is the file that the program at runner describes its build to, which is there from the program's description until
-// it is read back.
-export function descriptionPath(runner String) returns String
-	return "{runner}{buildDescriptionSuffix}"
-end 'descriptionPath'
-
-// runManifestProgram runs the program of the project file, compiled to runner, in the directory of base with the file to
-// describe its build to. Only the description is read back; what the program prints is its own, or its caller's where streams
-// captures it.
-function runManifestProgram(request RunRequest, runner String, streams ProgramStreams) returns ProgramRun
+// runManifestProgram runs the program of the project file, compiled to the program of files, in the directory of base with the file
+// to describe its build to, while it holds the run's mark. Only the description is read back; what the program prints is its own,
+// or its caller's where streams captures it.
+function runManifestProgram(request RunRequest, files RunnerFiles, streams ProgramStreams) returns ProgramRun
 	let file = ast.lastComponent(request.manifest).clone()
 	if request.kind == RunKind.built and streams.forwardsOutput() then print("Compiled the build runner ({file})\n")
-	let description = descriptionPath(runner)
-	match consumes leftBehind(description) 'stale'
-		some(stale) then return ProgramRun.notRun(Refusal.saying(withLeftBehind(stale, path: runner)))
+	match consumes leftBehind(files.description) 'stale'
+		some(stale) then return ProgramRun.notRun(Refusal.saying(withLeftBehind(stale, path: files.program)))
 		none then break
 	end 'stale'
-	return match consumes runRunner(runner, description: description, request: request, streams: streams) 'ran'
-		ended(status, retained) gives afterRunnerExit(status, retained: retained, runner: runner, description: description, file: file, kind: request.kind)
-		refused(refusal) gives notRunWithout(refusal, runner: runner, description: description)
+	let marked = try FileLock.tryAcquire(pathOf(files.mark), kind: FileLockKind.exclusive) otherwise (e) 'unmarked'
+		return notRunWithout(Refusal.saying(withLeftBehind("error: cannot lock {files.mark}: {ast.writeRefusal(e)}\n", path: files.mark)), files: files)
+	end 'unmarked'
+	let held = match consumes marked 'marked'
+		acquired(lock) gives lock
+		heldByAnother panic("manifest: another run holds the mark {files.mark}, which this run named")
+	end 'marked'
+	let ran = runRunner(request, files: files, streams: streams)
+	try held.release() otherwise ignore
+	let stuck = leftBehind(files.mark)
+	if stuck.isSome() then return notRunWithout(Refusal.saying(stuck.unwrap()), files: files)
+	return match consumes ran 'ran'
+		ended(status, retained) gives afterRunnerExit(status, retained: retained, runner: files.program, description: files.description, file: file, kind: request.kind)
+		refused(refusal) gives notRunWithout(refusal, files: files)
 	end 'ran'
 end 'runManifestProgram'
 
-// notRunWithout is a run that never ran or did not end, refused, once the files it was to leave are deleted.
-function notRunWithout(consumes refusal Refusal, runner String, description String) returns ProgramRun
+// notRunWithout is a run that never ran or did not end, refused, once its program and its description are deleted.
+function notRunWithout(consumes refusal Refusal, files RunnerFiles) returns ProgramRun
 	var said = refusal
-	appendLeftBehind(said.text, path: runner)
-	appendLeftBehind(said.text, path: description)
+	appendLeftBehind(said.text, path: files.program)
+	appendLeftBehind(said.text, path: files.description)
 	return ProgramRun.notRun(said)
 end 'notRunWithout'
 
@@ -817,7 +823,7 @@ function afterRunnerExit(status TerminationStatus, consumes retained String, run
 			none gives endedBeforeDescribing(status, retained: retained, file: file, kind: kind)
 		end 'kept'
 	end 'failed'
-	let path = try FilePath.from(description) otherwise panic("manifest: the description {description} is no path")
+	let path = pathOf(description)
 	if not File.exists(path) then return ProgramRun.describedNothing(status.clone(), retained: retained)
 	let text = try File.readText(path) otherwise 'unreadable'
 		var message = ""
@@ -857,7 +863,7 @@ end 'appendLeftBehind'
 // that says the system refused to delete it, or none where no file is left there, which is also so for a file that was never
 // there. A temporary file left behind is a fault of the environment to name, never one to pass over.
 function leftBehind(path String) returns Option with String
-	let file = try FilePath.from(path) otherwise panic("manifest: the temporary file {path} is no path")
+	let file = pathOf(path)
 	if project.removeAfterRun(file).count() == 0 then return Option.none
 	try File.delete(file) otherwise (e) 'refused'
 		if e.failure() == FileFailure.notFound then return Option.none
@@ -867,12 +873,13 @@ function leftBehind(path String) returns Option with String
 end 'leftBehind'
 
 // runRunner runs the program of a run with its arguments, with its standard streams where streams says.
-function runRunner(runner String, description String, request RunRequest, streams ProgramStreams) returns ProgramExit
+function runRunner(request RunRequest, files RunnerFiles, streams ProgramStreams) returns ProgramExit
 	let compiler = try Process.executablePath() otherwise return ProgramExit.refused(Refusal.saying("{forwardSpeaker}: {checkout.imageGoneText}\n"))
 	var overrides = EnvMap.create()
-	overrides.upsert(buildDescriptionVariable.clone(), value: description.clone())
+	overrides.upsert(buildDescriptionVariable.clone(), value: files.description.clone())
 	overrides.upsert(compilerVariable.clone(), value: compiler.path)
-	return runProgram(runner, arguments: request.arguments, overrides: overrides, directory: workingDirectoryOf(request.base), streams: streams, speaker: forwardSpeaker)
+	overrides.upsert(enclosingRunsVariable.clone(), value: enclosingRunsWithin(request, mark: files.mark))
+	return runProgram(files.program, arguments: request.arguments, overrides: overrides, directory: workingDirectoryOf(request.base), streams: streams, speaker: forwardSpeaker)
 end 'runRunner'
 
 // forwardSpeaker is the word that starts what the compiler says of a program of a build it runs.

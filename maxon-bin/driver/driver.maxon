@@ -772,8 +772,12 @@ end 'settledEnd'
 
 // describedAfterRunner compiles the program of the run, with its target as the function it starts in, runs it, and goes on
 // through the steps after it, or ends stopped where hold stopped the build. The compile gives its errors back, as the
-// refusal of a program that could not be built.
+// refusal of a program that could not be built. A run inside a run of the same target or task is refused before it is compiled.
 function describedAfterRunner(request projectfile.RunRequest, options Options, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
+	match consumes projectfile.refusedAgain(request) 'again'
+		some(refused) then return describedThroughSteps(refused, options: options, streams: streams, hold: hold)
+		none then break
+	end 'again'
 	var swept = StringArray.create(0)
 	let runner = try projectfile.runnerPath(request, extension: executableExtension(hostTarget()), swept: swept) otherwise (refusal) 'unplaced'
 		reportSwept(swept, command: commandline.programName)
@@ -807,10 +811,15 @@ function describedAfterRunner(request projectfile.RunRequest, options Options, s
 			some(held) then held.programStarts()
 			none then break 'hold'
 		end 'hold'
-		let description = projectfile.descriptionPath(runner)
-		scratch.registered(options.scratches, path: description)
-		next = projectfile.stepAfterRun(request, runner: runner, streams: streams)
-		scratch.withdrawn(options.scratches, path: description)
+		let files = projectfile.RunnerFiles.beside(runner)
+		let written = [files.description.clone(), files.mark.clone()]
+		for path in written 'files'
+			scratch.registered(options.scratches, path: path)
+		end 'files'
+		next = projectfile.stepAfterRun(request, files: files, streams: streams)
+		for path in written 'files'
+			scratch.withdrawn(options.scratches, path: path)
+		end 'files'
 		temporary.removeBesideExecutable()
 	end 'built'
 	return describedThroughSteps(next, options: options, streams: streams, hold: hold)

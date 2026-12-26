@@ -1080,6 +1080,15 @@ release's version as its heading when the release is cut.
   from a service that does what it needs. Where a program awaits a cancelled coroutine that logs to a writer whose receiver
   is held up, let the receiver go on first, or log before the receiver is held up.
 
+#### Project files and tasks
+
+- A target of a project file that runs `maxon` on its own project is refused where that command would run the target again,
+  and so is a task that runs itself through `maxon run` with the same words: `the target `build` started this command, which
+  would run `build` again without end`. 0.7.0 ran it, without end unless the program ended the repetition itself, as by a
+  variable or a file that it looked for.
+  Fix: run the command from a task, or from another target that it does not run. A task that is to run itself takes other
+  words the second time.
+
 #### Sampler
 
 - `HeldRegisters.vectorLows` is gone: `SampledProcess.hold` reads only the program counter and general registers on every

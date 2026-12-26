@@ -1,0 +1,134 @@
+// The runs of targets and tasks that this process is part of. The program of a target may run the compiler, and a compiler that then
+// runs the target again would do so without end, so each program is told of the runs it is part of, and a run inside itself is
+// refused (refusedAgain). A run goes on for as long as the compiler that started it holds the lock of its mark, a file beside its
+// runner, which the system gives up with the process: a value that outlived its runs, in a user's shell or in a program that a
+// target left running, names no lock that is held and refuses nothing.
+
+// The variable that tells a program of the runs it is part of, the outermost first: one line for each, the run's key and the
+// path of its mark.
+let enclosingRunsVariable = "MAXON_ENCLOSING_RUNS"
+
+let enclosingRunEnd = "\n"
+
+let keySeparator = " "
+
+let markSuffix = ".run"
+
+// RunnerFiles are the files of one run of the program of a target or a task: the program, the description of its build, which is
+// there from the program's description until it is read back, and the run's mark, there while the run goes on.
+export type RunnerFiles
+	export var program as String
+	export var description as String
+	export var mark as String
+
+	// beside is the files of a run of the program at runner, whose mark no other run ever had, so that nothing left over from
+	// an earlier run of one long process, the language server's, names it.
+	export static function beside(runner String) returns RunnerFiles
+		return RunnerFiles{program: runner.clone(), description: "{runner}{buildDescriptionSuffix}", mark: "{runner}-{Clock.nowNanos()}{markSuffix}"}
+	end 'beside'
+end 'RunnerFiles'
+
+// EnclosingRun is a run that a program is part of: its key (runKeyOf) and the path of its mark.
+type EnclosingRun
+	var key as String
+	var mark as String
+
+	static function of(request RunRequest, mark String) returns EnclosingRun
+		return EnclosingRun{key: runKeyOf(request.manifest, entry: request.entry, arguments: request.arguments), mark: mark.clone()}
+	end 'of'
+
+	static function read(line String) returns Option with EnclosingRun
+		let words = line.split(keySeparator)
+		let key = try words.first() otherwise return Option.none
+		if words.count() == 1 then return Option.none
+		return Option.some(EnclosingRun{key: key.clone(), mark: line.sliceBytes(key.byteLength() + keySeparator.byteLength(), endPos: line.byteLength()).clone()})
+	end 'read'
+
+	function line() returns String
+		return "{key}{keySeparator}{mark}"
+	end 'line'
+
+	// goesOn is whether a compiler still holds the mark. Only a path named as a mark that is there is opened, since the open of a
+	// lock makes the file it names.
+	function goesOn() returns bool
+		let name = ast.lastComponent(mark)
+		if not name.startsWith(runnerPrefix) or not name.endsWith(markSuffix) then return false
+		let path = try FilePath.from(mark) otherwise return false
+		if not File.exists(path) then return false
+		match consumes (try FileLock.tryAcquire(path, kind: FileLockKind.shared) otherwise return false) 'held'
+			heldByAnother then return true
+			acquired(lock) then try lock.release() otherwise ignore
+		end 'held'
+		return false
+	end 'goesOn'
+end 'EnclosingRun'
+
+typealias EnclosingRuns = Array with EnclosingRun
+
+// enclosingRuns are the runs that this process is part of and that still go on.
+function enclosingRuns() returns EnclosingRuns
+	var runs = EnclosingRuns.create(0)
+	let told = try Process.environmentVariable(enclosingRunsVariable) otherwise return runs
+	for line in told.split(enclosingRunEnd) 'lines'
+		let read = EnclosingRun.read(line)
+		if not read.isSome() then continue 'lines'
+		let run = read.unwrap()
+		if run.goesOn() then runs.push(run)
+	end 'lines'
+	return runs
+end 'enclosingRuns'
+
+// enclosingRunsWithin is the value of enclosingRunsVariable for the program of request, whose mark is held.
+function enclosingRunsWithin(request RunRequest, mark String) returns String
+	var text = ""
+	for run in enclosingRuns() 'runs'
+		text = "{text}{run.line()}{enclosingRunEnd}"
+	end 'runs'
+	return "{text}{EnclosingRun.of(request, mark: mark).line()}"
+end 'enclosingRunsWithin'
+
+// runKeyOf is what tells the run of the target or task entry of manifest with arguments from every other: a digest of the place of
+// the directory that holds the file, however its path is spelled, the kind of the file, of which a directory holds one, the entry
+// and the arguments. It is the directory's place and not the file's: two projects may share one project file through a link, and
+// a run that writes its project file again is still a run of the same project.
+function runKeyOf(manifest String, entry String, arguments StringArray) returns String
+	var places = project.Places.new()
+	let place = places.identityOf(project.parentDir(project.absolutePath(manifest)))
+	var hasher = table.Hasher.new()
+	hasher.addText(FilePath.canonicalForCompare(place))
+	hasher.addText(project.projectFileExtension if project.isProjectFilePath(manifest) else project.taskFileExtension)
+	hasher.addText(entry)
+	for argument in arguments 'arguments'
+		hasher.addText(argument)
+	end 'arguments'
+	return hasher.digest().hex()
+end 'runKeyOf'
+
+// refusedAgain is the refusal of request where this process is part of a run of the same target or task.
+export function refusedAgain(request RunRequest) returns Option with Step
+	return match consumes refusalInside(enclosingRuns(), manifest: request.manifest, entry: request.entry, arguments: request.arguments) 'refusal'
+		some(refusal) gives Option.some(Step.refused(refusal, basis: request.basis.clone()))
+		none gives Option.none
+	end 'refusal'
+end 'refusedAgain'
+
+// refusedAmong is the refusal of a command that runs every one of targets where this process is part of a run of one of them. It is
+// asked before the first of them runs, since the command ends in that refusal whatever the others describe.
+export function refusedAmong(projectFile String, targets DeclaredTargets) returns Option with Refusal
+	let runs = enclosingRuns()
+	for target in targets 'targets'
+		let refusal = refusalInside(runs, manifest: projectFile, entry: target.name, arguments: StringArray.create(0))
+		if refusal.isSome() then return refusal
+	end 'targets'
+	return Option.none
+end 'refusedAmong'
+
+function refusalInside(runs EnclosingRuns, manifest String, entry String, arguments StringArray) returns Option with Refusal
+	if runs.isEmpty() then return Option.none
+	let key = runKeyOf(manifest, entry: entry, arguments: arguments)
+	if not runs.containsWhere(function(run EnclosingRun) gives run.key == key) then return Option.none
+	let word = entryWordOf(entry)
+	let file = project.absolutePath(manifest)
+	if project.isProjectFilePath(manifest) then return Option.some(Refusal.saying("error: {file}: the target `{word}` started this command, which would run `{word}` again without end.\nRun the command outside `{word}`, as from a task of a `{project.taskFileExtension}` file, or have it name a target that does not start it.\n"))
+	return Option.some(Refusal.saying("error: {file}: the task `{word}` started this command, which would run `{word}` with the same words again without end.\nGive it other words, or have the task call the function it needs.\n"))
+end 'refusalInside'

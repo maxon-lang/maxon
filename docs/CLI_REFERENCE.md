@@ -1898,6 +1898,7 @@ debug: the text is of build 3f9c21aa04be7710, and app.mxdbg describes build 77d0
 | `SystemRoot` | `upgrade`, on Windows | Where Windows PowerShell is found to run the install script |
 | `MAXON_BUILD_DESCRIPTION` | the program of a project or task file (written, not read by the compiler) | The file the program's `Build` calls write the description of the build to; see [Describing a build](#describing-a-build) |
 | `MAXON_COMPILER` | the program of a project or task file (written, not read) | The path of the compiler running it, so the program can ask that compiler, for example for its `maxon version` |
+| `MAXON_ENCLOSING_RUNS` | every command that runs a target of a project file or a task | Set for the program of a target or a task to the runs of targets and tasks that it is part of, one a line, so that none of them is run inside itself: see [A target that runs the compiler](#a-target-that-runs-the-compiler). A line holds the run's key and the path of a file in the compiler's directory of temporary files that the compiler which started the run keeps locked until the run ends. A line whose file is not locked, as one left in a shell after the run, is passed over, and so is any other text. Not to be set by hand |
 | `MAXON_SECOND_STAGE` | `build` (project target) | Set to `1` for the program a build with `rebuild_with_output` runs; a build that finds it set ends at its own output. See [Building again with the written program](#building-again-with-the-written-program) |
 | `MAXON_MAX_PROCS` | `test`, `spec-test` | Sets the worker count of the runner's own processes, and reaches each program it starts |
 | `MAXON_TEST_SCRATCH`, `MAXON_TEST_PROJECT_SCRATCH` | `test`, `dap` (written, not read) | Set for each test process to its two scratch directories, read through [`TestScratch`](STDLIB_REFERENCE.md#testscratch). `dap` sets them for the test it launches, but for one that the launch's `env` names |
@@ -2191,6 +2192,40 @@ project. Two or more positionals are refused.
 | `--define=<name>=<value>` | `defines` | Both apply; for the same name, the command line's value wins |
 | `--no-debug-info` | `debug_info` | The sidecar is written unless the command line gives the flag or the description says `false` |
 | `--target=<cpu>-<os>` | *(no key)* | The built program uses the command line's target; the project file itself is always built for the host |
+
+#### A target that runs the compiler
+
+A target or a task is a program and may run `maxon` as any other. A command that reads its own project runs targets too, so
+a target that would be run inside itself is refused, by the command that would run it, before its program is compiled:
+
+```text
+error: /home/me/app/app.maxproj: the target `build` started this command, which would run `build` again without end.
+Run the command outside `build`, as from a task of a `.maxtasks` file, or have it name a target that does not start it.
+```
+
+That command exits 1, and what follows is the target's to decide: one that ends as the command did fails its build as any
+target that fails does. It makes no difference how the target was reached: through a target of another project that the
+first one built, or through a link or another spelling of the directory. A task that `maxon run` would run inside itself
+with the same words is refused in the same way.
+
+Everything else runs: a command on another project, whose targets may run commands of their own, and another target of the
+same project. So what a target of a project may ask of its own project follows from the targets that the command runs:
+
+| Command | The targets it runs |
+|---|---|
+| `build`, `lint`, `test` and `safeffi check` with no path, `build <directory>` | the project's one target |
+| `build <target>`, `lint <target>`, `test <target>`, `safeffi check <target>` | that target |
+| `check`, `lint`, `test`, `fix`, `qualify`, `rename`, `interp` and `safeffi check` of a path below the project file, and `rewrite --owners` and `rewrite --services` of one that holds a `spawn` | every target, to find the root that holds the path and its settings |
+| `safeffi generate` where the file of `--output=` is there already | every target, for the check it then makes in place of writing |
+| `lsp`, for a project that it serves | the targets that it checks |
+| `run <task>` | none; the task, and the targets of the directory that it delegates to |
+| `safeffi generate` that writes a new file, `check` and `lint` of the `.maxproj` or `.maxtasks` file itself, `build <file>`, `execute`, `fmt`, and every other command | none |
+
+A target that is delegated to runs once the program that delegates to it has ended, so it is not inside it; a cycle of
+delegations is refused by its depth (see [Delegating to another directory](#delegating-to-another-directory)).
+
+The compiler tells the program of the runs it is part of in `MAXON_ENCLOSING_RUNS`, and the program's children inherit it. A
+program that starts `maxon` with an environment that leaves the variable out starts it outside every run.
 
 #### Building again with the written program
 

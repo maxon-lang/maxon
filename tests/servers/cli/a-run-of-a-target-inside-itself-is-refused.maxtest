@@ -1,0 +1,213 @@
+// A target's program runs the compiler, which may run the target again. Each program of these cases first adds its name to a
+// journal beside the tree, and ends with an exit code of its own once the journal holds three, so that a compiler which lets a
+// target run itself ends too.
+let JournalVariable = "RUNS_JOURNAL"
+
+let AskedVariable = "RUNS_ASKED"
+
+let EnclosingRunsVariable = "MAXON_ENCLOSING_RUNS"
+
+let JournalName = "journal.txt"
+
+let RunnerHelpers = "let MostRuns = 3 as Count\n\nlet PastTheBound = 99 as ExitCode\n\nlet InnerFailed = 5 as ExitCode\n\nfunction variable(name String) returns String\n\treturn try Process.environmentVariable(name) otherwise \"\"\nend 'variable'\n\nfunction pathNamed(text String) returns FilePath\n\treturn try FilePath.from(text) otherwise panic(\"'\{text\}' is no path\")\nend 'pathNamed'\n\nfunction noted(name String)\n\tlet journal = pathNamed(variable(\"RUNS_JOURNAL\"))\n\tlet before = try File.readText(journal) otherwise \"\"\n\tlet lines = before.split(\"\\n\").count()\n\tif lines > MostRuns then Process.exit(PastTheBound)\n\ttry File.writeText(journal, content: \"\{before\}\{name\}\\n\") otherwise panic(\"the journal is not written\")\nend 'noted'\n\nfunction asked(directory String, words StringArray) returns ExitCode\n\tlet here = try Directory.currentPath() otherwise panic(\"no working directory\")\n\tvar command = Configuration.create(Executable.path(pathNamed(variable(\"MAXON_COMPILER\"))), deadline: 50000, workingDirectory: WorkingDirectory.at(here.join(directory)))\n\tcommand.arguments = words.clone()\n\tlet ran = try command.run() otherwise (e) 'unrun'\n\t\tpanic(\"the compiler did not run: \{e.displayReason()\}\")\n\tend 'unrun'\n\tprint(ran.stdout)\n\tprintError(ran.stderr)\n\treturn 0 if ran.succeeded() else InnerFailed\nend 'asked'\n"
+
+let RunnerReport = "Compiled the build runner (app.maxproj)\n"
+
+let InnerFailedExit = 5
+
+let OuterEnd = "error: app.maxproj exited with 5 and described no build\n"
+
+// asking is a target called name that notes itself, asks the compiler for words in directory, ends as the compiler did where it
+// failed, and otherwise describes a build.
+function asking(name String, directory String, words StringArray) returns String
+	var listed = ""
+	for word in words 'words'
+		listed = "\"{word}\"" if listed == "" else "{listed}, \"{word}\""
+	end 'words'
+	return "\nexport function {name}() returns ExitCode\n\tnoted(\"{name}\")\n\tlet code = asked(\"{directory}\", words: [{listed}])\n\tif code != 0 then return code\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend '{name}'\n"
+end 'asking'
+
+function plainTarget(name String) returns String
+	return "\nexport function {name}() returns ExitCode\n\tnoted(\"{name}\")\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend '{name}'\n"
+end 'plainTarget'
+
+// projectIn is the files of a project in directory, a path that ends in `/` or is empty, whose project file holds targets.
+function projectIn(directory String, targets String) returns harness.TreeFileArray
+	return [harness.TreeFile.make("{directory}{harness.StagedProjectFileName}", content: "{RunnerHelpers}{targets}"), harness.TreeFile.make("{directory}{harness.StagedProgramFileName}", content: harness.WellFormedMainSource)]
+end 'projectIn'
+
+function refusalOf(projectFile String, target String) returns String
+	return "error: <TREE>/{projectFile}: the target `{target}` started this command, which would run `{target}` again without end.\nRun the command outside `{target}`, as from a task of a `.maxtasks` file, or have it name a target that does not start it.\n"
+end 'refusalOf'
+
+function journalOf(staged harness.CommandCase) returns FilePath
+	return staged.root.join(JournalName)
+end 'journalOf'
+
+// runJournaled runs the compiler in directory of the case's tree with an empty journal, and with value under AskedVariable.
+function runJournaled(staged harness.CommandCase, directory String, arguments StringArray, value String = "", marks String = "") returns MxCollectedOutput
+	harness.writeStagedFile(journalOf(staged), content: "")
+	var overrides = EnvMap.create()
+	overrides.upsert(JournalVariable, value: "{journalOf(staged).path}")
+	overrides.upsert(AskedVariable, value: value.clone())
+	overrides.upsert(EnclosingRunsVariable, value: marks.clone())
+	return harness.spawnCompiler(arguments, staged: staged.tree.join(directory), environment: staged.environmentWith(overrides))
+end 'runJournaled'
+
+function expectJournal(staged harness.CommandCase, runs String, what String) throws TestFailure
+	try Expect.equal(harness.withoutCarriageReturns(harness.fileText(journalOf(staged))), expected: runs, message: "{what} ran other targets.")
+end 'expectJournal'
+
+function expectSucceeded(ran MxCollectedOutput, what String) throws TestFailure
+	try Expect.isTrue(ran.succeeded(), message: "{what} {ran.status.description()}. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+end 'expectSucceeded'
+
+let EveryCommandCaseDirName = "cli-run-of-a-target-inside-itself-every-command"
+
+test 'a command that a target runs on its own project is refused where it would run the target again, whichever command it is'
+	let target = "\nexport function build() returns ExitCode\n\tnoted(\"build\")\n\tlet code = asked(\".\", words: variable(\"{AskedVariable}\").split(\" \"))\n\tif code != 0 then return code\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+	var files = projectIn("", targets: target)
+	files.push(harness.TreeFile.make("main.maxtest", content: "test 'nothing'\n\ttry Expect.isTrue(true)\nend 'nothing'\n"))
+	let staged = harness.CommandCase.stagedIn(EveryCommandCaseDirName, files: files)
+	for asked in ["build", "build .", "check .", "check main.maxtest", "lint", "test", "test .", "fix .", "qualify .", "rename Vector=Array .", "interp .", "safeffi check"] 'commands'
+		let what = "`maxon build` of a project whose target runs `maxon {asked}`"
+		let ran = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName], value: asked)
+		try expectJournal(staged, runs: "build\n", what: what)
+		try Expect.equal(harness.normalizedOutput(ran.stderr, staged: staged.tree), expected: "{refusalOf(harness.StagedProjectFileName, target: "build")}{OuterEnd}", message: "{what} wrote another standard error.")
+		try Expect.isTrue(ran.status.exitCode().holds(InnerFailedExit), message: "{what} {ran.status.description()}.")
+	end 'commands'
+	harness.expectTree(staged.tree, tree: files, what: "the commands that a target runs on its own project")
+	try staged.expectTemporaryAreaEmpty("the commands that a target runs on its own project")
+	staged.discard()
+end 'a command that a target runs on its own project is refused where it would run the target again, whichever command it is'
+
+let RoundCaseDirName = "cli-run-of-a-target-inside-itself-through-another-project"
+
+test 'a target that comes back to itself through the target of another project is refused there'
+	var files = projectIn("a/", targets: asking("first", directory: "../b", words: ["build"]))
+	files.append(projectIn("b/", targets: asking("second", directory: "../a", words: ["check", "."])))
+	let staged = harness.CommandCase.stagedIn(RoundCaseDirName, files: files)
+	let what = "`maxon build` of `a`, which builds `b`, which checks `a`"
+	let ran = runJournaled(staged, directory: "a", arguments: [harness.BuildCommandName])
+	try expectJournal(staged, runs: "first\nsecond\n", what: what)
+	try staged.expectRun(ran, exitCode: InnerFailedExit, stdout: "{RunnerReport}{RunnerReport}", stderr: "{refusalOf("a/{harness.StagedProjectFileName}", target: "first")}{OuterEnd}{OuterEnd}", what: what)
+	staged.discard()
+end 'a target that comes back to itself through the target of another project is refused there'
+
+let ChainCaseDirName = "cli-run-of-a-target-inside-another-projects"
+
+test 'a target that builds another project whose target checks a third runs all three'
+	var files = projectIn("a/", targets: asking("first", directory: "../b", words: ["build"]))
+	files.append(projectIn("b/", targets: asking("second", directory: "../c", words: ["check", "."])))
+	files.append(projectIn("c/", targets: plainTarget("third")))
+	let staged = harness.CommandCase.stagedIn(ChainCaseDirName, files: files)
+	let what = "`maxon build` of `a`, which builds `b`, which checks `c`"
+	let ran = runJournaled(staged, directory: "a", arguments: [harness.BuildCommandName])
+	try expectJournal(staged, runs: "first\nsecond\nthird\n", what: what)
+	try expectSucceeded(ran, what: what)
+	staged.discard()
+end 'a target that builds another project whose target checks a third runs all three'
+
+let InsideSiblingCaseDirName = "cli-run-of-a-target-inside-another-of-its-project"
+
+test 'a target that builds another target of its project runs it, and is refused where that one builds it again'
+	let targets = "{asking("app", directory: ".", words: ["build", "tool"])}{plainTarget("tool")}{asking("left", directory: ".", words: ["build", "right"])}{asking("right", directory: ".", words: ["build", "left"])}"
+	let staged = harness.CommandCase.stagedIn(InsideSiblingCaseDirName, files: projectIn("", targets: targets))
+	let ends = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName, "app"])
+	try expectJournal(staged, runs: "app\ntool\n", what: "`maxon build app`")
+	try expectSucceeded(ends, what: "`maxon build app`")
+	let refused = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName, "left"])
+	try expectJournal(staged, runs: "left\nright\n", what: "`maxon build left`")
+	try Expect.equal(harness.normalizedOutput(refused.stderr, staged: staged.tree), expected: "{refusalOf(harness.StagedProjectFileName, target: "left")}{OuterEnd}{OuterEnd}", message: "`maxon build left` wrote another standard error.")
+	staged.discard()
+end 'a target that builds another target of its project runs it, and is refused where that one builds it again'
+
+let RootsCaseDirName = "cli-run-of-a-target-inside-itself-beside-others"
+
+test 'a command that runs every target of a project is refused before it runs any where one of them started it'
+	let staged = harness.CommandCase.stagedIn(RootsCaseDirName, files: projectIn("", targets: "{plainTarget("app")}{asking("tool", directory: ".", words: ["check", "."])}"))
+	let what = "`maxon build tool`, whose target runs `maxon check .`"
+	let ran = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName, "tool"])
+	try expectJournal(staged, runs: "tool\n", what: what)
+	try staged.expectRun(ran, exitCode: InnerFailedExit, stdout: RunnerReport, stderr: "{refusalOf(harness.StagedProjectFileName, target: "tool")}{OuterEnd}", what: what)
+	staged.discard()
+end 'a command that runs every target of a project is refused before it runs any where one of them started it'
+
+let SpelledCaseDirName = "cli-run-of-a-target-inside-itself-spelled-otherwise"
+
+let InsideLinkName = "link"
+
+test 'a target that reaches its own project through a link, a roundabout path or another case of its name is refused'
+	let target = "\nexport function build() returns ExitCode\n\tnoted(\"build\")\n\treturn asked(\"..\", words: [\"build\", variable(\"{AskedVariable}\")])\nend 'build'\n"
+	let staged = harness.CommandCase.stagedIn(SpelledCaseDirName, files: projectIn("project/", targets: target))
+	let link = staged.tree.join(InsideLinkName)
+	harness.plantedDirectoryLink(link, target: "{staged.tree.join("project").path}")
+	var spellings = ["project", InsideLinkName, "link/../project"]
+	#if os(Windows)
+		spellings.push("PROJECT")
+	#endif
+	for spelling in spellings 'spellings'
+		let what = "`maxon build` of a project whose target builds `{spelling}`"
+		let ran = runJournaled(staged, directory: "project", arguments: [harness.BuildCommandName], value: spelling)
+		try expectJournal(staged, runs: "build\n", what: what)
+		try Expect.contains(ran.stderr, needle: "the target `build` started this command, which would run `build` again without end.", message: "{what} was not refused.")
+	end 'spellings'
+	harness.removeFile(link)
+	staged.discard()
+end 'a target that reaches its own project through a link, a roundabout path or another case of its name is refused'
+
+let StaleCaseDirName = "cli-run-of-a-target-under-the-mark-of-a-run-that-ended"
+
+let KeptName = "kept.txt"
+
+test 'a mark that a run which has ended left in the environment refuses nothing, though its file is there, nor does a value that is no mark'
+	let target = "\nexport function build() returns ExitCode\n\tnoted(\"build\")\n\ttry File.writeText(pathNamed(variable(\"{AskedVariable}\")), content: variable(\"{EnclosingRunsVariable}\")) otherwise panic(\"the mark is not kept\")\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+	let staged = harness.CommandCase.stagedIn(StaleCaseDirName, files: projectIn("", targets: target))
+	let kept = staged.root.join(KeptName)
+	let first = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName], value: "{kept.path}")
+	try expectSucceeded(first, what: "the first `maxon build`")
+	let mark = harness.fileText(kept)
+	try Expect.isTrue(mark.contains(" "), message: "the target's program was given no mark of its run, but '{mark}'.")
+	let key = (try mark.split(" ").get(0) otherwise panic("a text splits into one part at least")).clone()
+	let markFile = harness.spelledPath(mark.sliceBytes(key.byteLength() + 1, endPos: mark.byteLength()))
+	try Expect.isFalse(File.exists(markFile), message: "the run that ended left its mark at {markFile.path}.")
+	harness.writeStagedFile(markFile, content: "")
+	for stale in [mark.clone(), "no mark", "{key} ", "{key} {staged.tree.join(harness.StagedProgramFileName).path}", "{mark}\n{mark}"] 'stale'
+		let what = "`maxon build` with {EnclosingRunsVariable} left at '{stale}'"
+		let ran = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName], value: "{kept.path}", marks: stale)
+		try expectJournal(staged, runs: "build\n", what: what)
+		try expectSucceeded(ran, what: what)
+		let given = harness.fileText(kept)
+		try Expect.isFalse(given.contains("\n"), message: "{what} handed the mark of the ended run on to the target: {given}")
+	end 'stale'
+	staged.discard()
+end 'a mark that a run which has ended left in the environment refuses nothing, though its file is there, nor does a value that is no mark'
+
+let InsideIgnoredCaseDirName = "cli-run-of-a-target-inside-itself-ignored"
+
+test 'a target runs the commands of its project that run no target, and goes on past a refused one'
+	let target = "\nexport function build() returns ExitCode\n\tnoted(\"build\")\n\tif asked(\".\", words: [\"fmt\", \"--check\", \"main.maxon\"]) != 0 then return 6\n\tif asked(\".\", words: [\"check\", \"app.maxproj\"]) != 0 then return 7\n\tif asked(\".\", words: [\"build\", \"main.maxon\", \"--output=../out/alone\"]) != 0 then return 8\n\tif asked(\".\", words: [\"check\", \".\"]) == 0 then return 9\n\tBuild.build(\".\", output: \"../out/program\")\n\treturn 0\nend 'build'\n"
+	let staged = harness.CommandCase.stagedIn(InsideIgnoredCaseDirName, files: projectIn("", targets: target))
+	_ = staged.outsideTreeOutput()
+	let ran = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName])
+	try expectJournal(staged, runs: "build\n", what: "`maxon build`")
+	try expectSucceeded(ran, what: "`maxon build`")
+	try Expect.equal(harness.normalizedOutput(ran.stderr, staged: staged.tree), expected: refusalOf(harness.StagedProjectFileName, target: "build"), message: "`maxon build` wrote another standard error.")
+	staged.discard()
+end 'a target runs the commands of its project that run no target, and goes on past a refused one'
+
+let TaskCaseDirName = "cli-run-of-a-task-inside-itself"
+
+test 'a task that runs itself with the same words is refused, and one that runs itself with other words runs'
+	let again = "\nexport function again() returns ExitCode\n\tnoted(\"again\")\n\treturn asked(\".\", words: [\"run\", \"again\", \"word\"])\nend 'again'\n"
+	let fewer = "\nexport function fewer() returns ExitCode\n\tnoted(\"fewer\")\n\tif CommandLine.args().count() == 1 then return 0\n\treturn asked(\".\", words: [\"run\", \"fewer\"])\nend 'fewer'\n"
+	let staged = harness.stagedTasks(TaskCaseDirName, source: "{RunnerHelpers}{again}{fewer}")
+	let refused = runJournaled(staged, directory: "", arguments: [harness.RunCommandName, "again", "word"])
+	try expectJournal(staged, runs: "again\n", what: "`maxon run again word`")
+	try Expect.isTrue(refused.status.exitCode().holds(InnerFailedExit), message: "`maxon run again word` {refused.status.description()}.")
+	try Expect.contains(refused.stderr, needle: "the task `again` started this command, which would run `again` with the same words again without end.\nGive it other words, or have the task call the function it needs.\n", message: "`maxon run again word` was not refused.")
+	let ends = runJournaled(staged, directory: "", arguments: [harness.RunCommandName, "fewer", "word"])
+	try expectJournal(staged, runs: "fewer\nfewer\n", what: "`maxon run fewer word`")
+	try expectSucceeded(ends, what: "`maxon run fewer word`")
+	staged.discard()
+end 'a task that runs itself with the same words is refused, and one that runs itself with other words runs'
