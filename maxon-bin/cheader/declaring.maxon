@@ -34,10 +34,11 @@ extension CParser
 	end 'readDeclaration'
 
 	// readBare reads a declaration with no declarator: `struct s { ... };`. An attribute before the `struct` is one that the compilers
-	// pass over there.
+	// pass over there, but for an `align` of cl's, which is the record's.
 	function readBare(mutates self, read CSpecifiers) throws Stop
 		if not read.madeRecord.isSome() and not read.madeEnum.isSome() and not read.isNamedTag then throw Stop.at(read.place, why: "a declaration of {types.textOf(read.typeId)} with no name")
-		let fault = read.effects.misplaced()
+		let isOfBody = read.madeRecord.isSome() and read.effects.ofBody.isSome() and not read.effects.isByWord and not read.alone.isSome()
+		let fault = read.effects.unplaced().misplaced() if isOfBody else read.effects.misplaced()
 		if not fault.isSome() then return
 		match types.formOf(read.typeId) 'form'
 			record(record) then self.blameRecord(record, fault: fault.clone().unwrap())
@@ -59,9 +60,9 @@ extension CParser
 		var declarator = try self.readDeclarator(CNaming.named)
 		var effects = read.effects.clone()
 		effects.join(declarator.effects)
-		effects.join(try self.readAttributes())
+		effects.join(try self.readDeclaredAttributes(CAttributePlace.afterDeclarator))
 		let label = try self.readLabel()
-		effects.join(try self.readAttributes())
+		effects.join(try self.readDeclaredAttributes(CAttributePlace.afterDeclarator))
 		let at = declarator.nameAt.clone().unwrap()
 		let typeId = try self.applied(declarator, base: read.typeId, effects: effects)
 		if read.storage == CStorage.typedefName 'typedef'
@@ -165,7 +166,7 @@ extension CParser
 			none gives Option.none as Option with CTypedefId
 		end 'before'
 		try self.checkFree(at, meaning: before, isKept: known.isSome())
-		var whole = try self.moded(typeId, effects: effects, name: name, place: declarator.place)
+		var whole = try self.modedTypedef(typeId, effects: effects, name: name, place: declarator.place)
 		if read.isUnknown then whole = try self.undecidedType(CUndecidedKind.contents, subject: name, why: libraryContents, place: declarator.place)
 		var fault = eitherOf(self.typedefFault(effects, declarator: declarator), other: self.clAlignmentFault(whole, asked: effects.alignment, place: declarator.place))
 		fault = eitherOf(fault, other: self.loweredFault(whole, asked: effects.alignment, place: declarator.place))
@@ -274,7 +275,8 @@ extension CParser
 		var reason = types.signatureAt(signature).undecided.clone()
 		if fault.isSome() then reason = Option.some(self.note(CUndecidedKind.declaration, subject: name, why: fault.clone().unwrap().why, place: fault.clone().unwrap().place))
 		let written = symbol.clone().unwrap() if symbol.isSome() else label.clone().unwrap() if label.isSome() else name.clone()
-		let made = CFunction.make(name.clone(), symbol: written, typeId: typeId, signature: signature, place: declarator.place, isInline: isInline, undecided: reason)
+		var made = CFunction.make(name.clone(), symbol: written, typeId: typeId, signature: signature, place: declarator.place, isInline: isInline, undecided: reason)
+		made.isFound = symbol.isSome()
 		if known.isSome() 'again'
 			self.declareAgain(known.clone().unwrap(), made: made, hasLabel: label.isSome())
 			return
@@ -308,30 +310,18 @@ extension CParser
 	function declareAgain(mutates self, id CFunctionId, made CFunction, hasLabel bool)
 		let first = table.itemAt(functions, at: id as Count).clone()
 		let isSame = types.isSameType(first.typeId, b: made.typeId)
-		let isFirstLabelled = first.symbol != first.name
+		let isFirstLabelled = first.symbol != first.name or not first.isFound
 		let isOneSymbol = not hasLabel or not isFirstLabelled or first.symbol == made.symbol
-		let hadPrototype = types.signatureAt(first.signature).hasPrototype
-		let better = made.clone() if not hadPrototype and types.signatureAt(made.signature).hasPrototype else first.clone()
-		let symbol = made.symbol.clone() if hasLabel else first.symbol.clone()
-		var undecided = self.joinedReason(first, made: made, better: better)
+		let isLater = not types.signatureAt(first.signature).hasPrototype and types.signatureAt(made.signature).hasPrototype
+		var whole = self.composedOf(first, other: made) if isSame else made.clone() if isLater else first.clone()
 		if not isSame or not isOneSymbol 'other'
 			let what = types.declaredText(first.typeId, inner: first.name) if not isSame else "the symbol '{first.symbol}'"
-			undecided = Option.some(self.note(CUndecidedKind.declaration, subject: first.name, why: "is declared another way at {self.positionText(first.place)}: '{what}'", place: made.place))
+			whole.undecided = Option.some(self.note(CUndecidedKind.declaration, subject: first.name, why: "is declared another way at {self.positionText(first.place)}: '{what}'", place: made.place))
 		end 'other'
-		table.setItemAt(functions, at: id as Count, value: CFunction.make(first.name.clone(), symbol: symbol, typeId: better.typeId, signature: better.signature, place: better.place, isInline: first.isInline or made.isInline, undecided: undecided))
+		whole.symbol = made.symbol.clone() if hasLabel else first.symbol.clone()
+		whole.isFound = made.isFound if hasLabel else first.isFound
+		table.setItemAt(functions, at: id as Count, value: whole)
 	end 'declareAgain'
-
-	// joinedReason is why a function of two declarations is not decided: a reason of its own of either, or that of the type which stands.
-	function joinedReason(first CFunction, made CFunction, better CFunction) returns Option with CUndecidedId
-		for each in [first.clone(), made.clone()] 'both'
-			let own = types.signatureAt(each.signature).undecided.clone()
-			if each.undecided.isSome() and not (own.isSome() and own.clone().unwrap() == each.undecided.clone().unwrap()) then return each.undecided.clone()
-		end 'both'
-		for each in [first.clone(), made.clone()] 'types'
-			if types.signatureAt(each.signature).hasPrototype and each.undecided.isSome() then return each.undecided.clone()
-		end 'types'
-		return better.undecided.clone()
-	end 'joinedReason'
 end 'CParser'
 
 function sameCount(a MaybeCount, b MaybeCount) returns bool

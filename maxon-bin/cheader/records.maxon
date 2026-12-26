@@ -14,16 +14,27 @@ end 'CMember'
 
 typealias CMembers = Array with CMember
 
+// CTypeLevel is a type behind the typedefs that it is written by, and whether one of them has an alignment or a qualifier.
+type CTypeLevel
+	var typeId as CTypeId
+	var isAligned as bool
+	var isQualified as bool
+
+	static function start(typeId CTypeId) returns CTypeLevel
+		return CTypeLevel{typeId: typeId, isAligned: false, isQualified: false}
+	end 'start'
+end 'CTypeLevel'
+
 // CTagHead is what stands before the braces of a record or an enum. place is its tag's, or its word's where it has none.
 type CTagHead
 	var kind as CWord
 	var keyword as String
-	var effects as CAttributes
+	var effects as CPlacedAttributes
 	var tagAt as MaybeCount
 	var place as Place
 
 	static function start(kind CWord, consumes keyword String, place Place) returns CTagHead
-		return CTagHead{kind: kind, keyword: keyword, effects: CAttributes.none(), tagAt: Option.none, place: place}
+		return CTagHead{kind: kind, keyword: keyword, effects: CPlacedAttributes.none(), tagAt: Option.none, place: place}
 	end 'start'
 end 'CTagHead'
 
@@ -37,6 +48,9 @@ type CBody
 		return CBody{members: CMembers.create(0), fault: Option.none, packing: packing}
 	end 'start'
 end 'CBody'
+
+// unsureElements is what is said of a type that hasUnsureElements finds.
+let unsureElements = "has elements whose typedef has an alignment and a qualifier, which gcc and clang do not read alike"
 
 extension CParser
 	// tagScope is the scope that a tag is declared in: cl keeps those of a list of parameters for the whole file.
@@ -69,7 +83,7 @@ extension CParser
 	function readTagHead(mutates self) returns CTagHead throws Stop
 		var head = CTagHead.start(self.word(), keyword: self.textAt(cursor), place: self.place())
 		self.step()
-		head.effects = try self.readAttributes()
+		head.effects = try self.readAttributes(CAttributePlace.afterKeyword)
 		if self.kind() == CTokenKind.name and self.word() == CWord.other 'tag'
 			head.tagAt = Option.some(cursor)
 			head.place = self.place()
@@ -102,7 +116,8 @@ extension CParser
 	// readRecord reads from `struct` or `union` to the end of its type.
 	function readRecord(mutates self, mutates read CSpecifiers) returns CTypeId throws Stop
 		let head = try self.readTagHead()
-		var effects = head.effects.clone()
+		read.effects.join(head.effects.declared)
+		var effects = head.effects.tagged.clone()
 		let isDefined = self.kind() == CTokenKind.leftBrace
 		if not head.tagAt.isSome() and not isDefined then try self.refuse("a {head.keyword} has its tag or its members")
 		let number = try self.numberOf(head, isDefined: isDefined)
@@ -110,8 +125,12 @@ extension CParser
 		if isDefined 'members'
 			if types.recordAt(id).isDefined then throw Stop.at(head.place, why: "{types.recordText(id)} is defined twice")
 			read.madeRecord = Option.some(id)
+			read.effects.fault = eitherOf(read.effects.fault, other: read.beforeBraces)
 			let body = try self.readMembers(id)
-			effects.join(try self.readAttributes())
+			if read.effects.ofBody.isSome() then effects.raise(read.effects.ofBody.clone().unwrap())
+			let after = try self.readAttributes(CAttributePlace.afterBraces)
+			takeBeside(read, after: after)
+			effects.join(after.tagged)
 			try self.layOut(id, body: body, effects: effects, place: head.place)
 		end 'members' else 'named'
 			read.isNamedTag = true
@@ -177,7 +196,7 @@ extension CParser
 	function skipWidth(mutates self) throws Stop
 		self.step()
 		_ = try self.constant("the width of a bit field")
-		_ = try self.readAttributes()
+		_ = try self.readAttributes(CAttributePlace.afterDeclarator)
 	end 'skipWidth'
 
 	function readNamedMember(mutates self, mutates body CBody, read CSpecifiers) throws Stop
@@ -190,7 +209,7 @@ extension CParser
 			try self.skipWidth()
 			return
 		end 'bits'
-		effects.join(try self.readAttributes())
+		effects.join(try self.readDeclaredAttributes(CAttributePlace.afterDeclarator))
 		let typeId = try self.moded(try self.applied(declarator, base: read.typeId, effects: effects), effects: effects, name: name, place: declarator.place)
 		if self.isFunction(typeId) or self.isVoid(typeId) then throw Stop.at(declarator.place, why: "a member of type {types.textOf(typeId)}")
 		var member = CMember.make(name.clone(), typeId: typeId, place: declarator.place)
@@ -240,7 +259,7 @@ extension CParser
 	function moded(mutates self, id CTypeId, effects CAttributes, name String, place Place) returns CTypeId throws Stop
 		if not effects.mode.isSome() or not effects.width.isSome() then return id
 		return match types.formOf(id) 'form'
-			integer(integer) gives try self.addType(CTypeForm.integer(ofWidth(effects.width.clone().unwrap(), isSigned: integer.isSigned(unit.cTarget))), qualifiers: CQualifiers.none(), depth: 0)
+			integer(integer) gives try self.modedInteger(id, integer: integer, width: effects.width.clone().unwrap(), name: name, place: place)
 			void or
 			float32 or
 			float64 or
@@ -253,6 +272,20 @@ extension CParser
 			undecided gives try self.undecidedType(CUndecidedKind.contents, subject: name, why: "has a mode of what is no integer", place: place)
 		end 'form'
 	end 'moded'
+
+	function modedInteger(mutates self, id CTypeId, integer CInteger, width CModeWidth, name String, place Place) returns CTypeId throws Stop
+		let why = "has a mode of what is no integer" if integer == CInteger.boolean else "has a 'mode' on a type with an alignment of its own"
+		if integer == CInteger.boolean or types.alignmentOf(id).unwrap() != types.sizeOf(id).unwrap() then return try self.undecidedType(CUndecidedKind.contents, subject: name, why: why, place: place)
+		return try self.addType(CTypeForm.integer(ofWidth(width, isSigned: integer.isSigned(unit.cTarget))), qualifiers: types.node(id).qualifiers.clone(), depth: 0)
+	end 'modedInteger'
+
+	// modedTypedef is what a typedef with a `mode` names. clang takes the `const` from it, and gcc does not.
+	function modedTypedef(mutates self, id CTypeId, effects CAttributes, name String, place Place) returns CTypeId throws Stop
+		let made = try self.moded(id, effects: effects, name: name, place: place)
+		if made == id or types.undecidedOf(made).isSome() or not types.isConst(id) then return made
+		if hasGcc(unit.cTarget) then return try self.undecidedType(CUndecidedKind.contents, subject: name, why: "has a 'mode' and a 'const', which gcc keeps and clang drops", place: place)
+		return try self.addType(types.node(made).form.clone(), qualifiers: CQualifiers.none(), depth: 0)
+	end 'modedTypedef'
 
 	// readBareMember reads a declaration of a member with no declarator: `struct { ... };`, whose members are the outer record's.
 	function readBareMember(mutates self, mutates body CBody, read CSpecifiers) throws Stop
@@ -281,7 +314,7 @@ extension CParser
 		var member = CMember.make("", typeId: read.typeId, place: read.place)
 		member.isPacked = read.effects.packed.isSome()
 		member.alignment = read.effects.alignment.clone()
-		body.fault = eitherOf(body.fault, other: read.effects.fault)
+		body.fault = eitherOf(eitherOf(body.fault, other: read.effects.fault), other: read.alone)
 		body.members.push(member)
 	end 'readBareMember'
 
@@ -364,6 +397,7 @@ extension CParser
 		if undecided.isSome() then return Option.some(self.spread(types.undecidedAt(undecided.clone().unwrap()), shown: shown, place: member.place))
 		let alignment = types.alignmentOf(member.typeId)
 		if not alignment.isSome() then return faultAt("has {shown}, of type {types.textOf(member.typeId)}, which is not defined", place: member.place)
+		if self.hasUnsureElements(member.typeId) then return faultAt("has {shown}, which {unsureElements}", place: member.place)
 		let isOpen = types.elementOf(member.typeId).isSome() and not types.lengthOf(member.typeId).isSome()
 		let size = 0 as Count if isOpen else types.sizeOf(member.typeId).unwrap()
 		let isTail = isOpen or types.lengthOf(member.typeId).holds(0)
@@ -379,6 +413,48 @@ extension CParser
 		if isTail and unit.cTarget.isCl() and layout.packing.isSome() then return faultAt("has an array of no elements, {shown}, under a #pragma pack", place: member.place)
 		return layout.add(member, bytes: size, natural: alignment.clone().unwrap(), kept: kept, isTail: isTail and isLast)
 	end 'addMember'
+
+	// hasUnsureElements is whether gcc and clang differ in the alignment of an array of the type. A typedef may give elements one, or
+	// an array: gcc drops it where a qualifier stands behind a typedef on the way or on what lies below, and clang keeps it.
+	function hasUnsureElements(id CTypeId) returns bool
+		if not hasGcc(unit.cTarget) or not types.elementOf(id).isSome() then return false
+		var next = id
+		var isElement = false
+		var isAligned = false
+		while true 'levels'
+			let level = self.levelOf(next)
+			let isQualified = types.node(next).qualifiers.isAny() or level.isQualified
+			if isQualified and isAligned then return true
+			if level.isAligned and isElement and level.isQualified then return true
+			isAligned = isAligned or (level.isAligned and (isElement or isQualified))
+			let element = types.elementOf(level.typeId)
+			if not element.isSome() then return false
+			next = element.clone().unwrap()
+			isElement = true
+		end 'levels'
+		panic("cheader: an array with no end")
+	end 'hasUnsureElements'
+
+	// levelOf is what the typedefs say that a type is written by.
+	function levelOf(id CTypeId) returns CTypeLevel
+		var level = CTypeLevel.start(id)
+		while true 'typedefs'
+			let typedef = types.typedefOf(level.typeId)
+			if not typedef.isSome() then return level
+			let held = types.typedefAt(typedef.clone().unwrap())
+			level.typeId = held.typeId
+			level.isAligned = level.isAligned or held.alignment.isSome()
+			level.isQualified = level.isQualified or types.node(held.typeId).qualifiers.isAny()
+		end 'typedefs'
+		panic("cheader: a typedef with no type")
+	end 'levelOf'
+
+	// isAligned is whether a typedef gives a type an alignment, or the elements of an array.
+	function isAligned(id CTypeId) returns bool
+		let level = self.levelOf(id)
+		let element = types.elementOf(level.typeId)
+		return level.isAligned or (element.isSome() and self.isAligned(element.clone().unwrap()))
+	end 'isAligned'
 
 	// innermost is what the elements of an array of arrays are, or the type itself where it is none.
 	function innermost(id CTypeId) returns CTypeId

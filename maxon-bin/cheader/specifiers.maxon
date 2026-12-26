@@ -16,6 +16,10 @@ type CSpecifiers
 	var storage as CStorage
 	var isInline as bool
 	var effects as CAttributes
+	// alone is why it is not known what the attributes do where the declaration has no declarator.
+	var alone as MaybeFault
+	// beforeBraces is why it is not known what they do where the braces of a type follow them.
+	var beforeBraces as MaybeFault
 	// made is the record or the enum whose braces stand here, and named one that only its tag names.
 	var madeRecord as MaybeRecord
 	var madeEnum as MaybeEnum
@@ -25,7 +29,7 @@ type CSpecifiers
 	var place as Place
 
 	static function start(place Place) returns CSpecifiers
-		return CSpecifiers{typeId: 0, storage: CStorage.none, isInline: false, effects: CAttributes.none(), madeRecord: Option.none, madeEnum: Option.none, isNamedTag: false, isUnknown: false, place: place}
+		return CSpecifiers{typeId: 0, storage: CStorage.none, isInline: false, effects: CAttributes.none(), alone: Option.none, beforeBraces: Option.none, madeRecord: Option.none, madeEnum: Option.none, isNamedTag: false, isUnknown: false, place: place}
 	end 'start'
 end 'CSpecifiers'
 
@@ -163,7 +167,7 @@ extension CParser
 
 	// qualified is a type with more qualifiers.
 	function qualified(mutates self, id CTypeId, more CQualifiers) returns CTypeId throws Stop
-		if not more.isConst and not more.isVolatile and not more.isRestrict then return id
+		if not more.isAny() then return id
 		let held = types.node(id).clone()
 		return try self.addType(held.form.clone(), qualifiers: held.qualifiers.joined(more), depth: self.depthOf(id))
 	end 'qualified'
@@ -253,12 +257,20 @@ extension CParser
 		var read = CSpecifiers.start(self.place())
 		var soFar = CReadWords.none()
 		var goesOn = true
+		var isAtStart = true
 		while goesOn 'words'
+			let place = CAttributePlace.afterType if soFar.hasType() else CAttributePlace.start if isAtStart else CAttributePlace.beforeType
 			if self.takesAttribute() 'attribute'
-				read.effects.join(try self.readAttribute())
+				isAtStart = isAtStart and self.spelling() == CAttributeSpelling.brackets
+				try self.readSpecifierAttribute(read, place: place)
 				continue 'words'
 			end 'attribute'
+			isAtStart = false
 			if self.takeQualifier(self.word(), qualifiers: soFar.qualifiers) then continue 'words'
+			if self.word() == CWord.alignasWord 'alignas'
+				try self.takeAlignas(read, place: place)
+				continue 'words'
+			end 'alignas'
 			goesOn = try self.readSpecifier(read, soFar: soFar, isMember: isMember)
 		end 'words'
 		if not soFar.typeId.isSome() then soFar.typeId = Option.some(try self.countedType(soFar.counted, place: read.place))
@@ -281,7 +293,6 @@ extension CParser
 			ignoredWord or
 			defaultConventionWord gives self.pass()
 			otherConventionWord gives self.takeOtherCall(read)
-			alignasWord gives try self.takeAlignas(read)
 			atomicWord gives try self.takeAtomic(soFar)
 			typeofWord gives try self.takeTypeof(soFar)
 			bitIntWord gives try self.takeBitInt(soFar)
@@ -311,6 +322,7 @@ extension CParser
 			volatileWord or
 			restrictWord or
 			attributeWord or
+			alignasWord or
 			declspecWord gives panic("cheader: a word of a declaration that was read before")
 			sizeofWord or
 			alignofWord or
@@ -342,10 +354,34 @@ extension CParser
 		return self.pass()
 	end 'takeOtherCall'
 
-	function takeAlignas(mutates self, mutates read CSpecifiers) returns bool throws Stop
-		read.effects.join(try self.readAlignas())
-		return true
+	function takeAlignas(mutates self, mutates read CSpecifiers, place CAttributePlace) throws Stop
+		let stands = CAttributePlace.afterBraces if read.madeRecord.isSome() or read.madeEnum.isSome() else place
+		let given = try self.readAlignas()
+		var placed = CPlacedAttributes.none()
+		placed.take(given, place: stands, spelling: CAttributeSpelling.alignas, cTarget: unit.cTarget)
+		self.takeSpecified(read, given: placed, place: stands, spelling: CAttributeSpelling.alignas)
 	end 'takeAlignas'
+
+	function readSpecifierAttribute(mutates self, mutates read CSpecifiers, place CAttributePlace) throws Stop
+		let spelling = self.spelling()
+		var given = CPlacedAttributes.none()
+		try self.readAttribute(given, place: place)
+		self.takeSpecified(read, given: given, place: place, spelling: spelling)
+	end 'readSpecifierAttribute'
+
+	// takeBeside joins what the attributes after the braces of a type say of what is declared.
+	function takeBeside(mutates read CSpecifiers, after CPlacedAttributes)
+		read.effects.join(after.declared)
+		read.alone = eitherOf(read.alone, other: after.declared.placedFault(passedOverText))
+	end 'takeBeside'
+
+	// takeSpecified joins what an attribute among the specifiers says with what those before it do.
+	function takeSpecified(mutates read CSpecifiers, given CPlacedAttributes, place CAttributePlace, spelling CAttributeSpelling)
+		read.effects.join(given.declared)
+		read.effects.join(given.tagged)
+		if isLostBeforeBraces(place, spelling: spelling, cTarget: unit.cTarget) then read.beforeBraces = eitherOf(read.beforeBraces, other: given.declared.placedFault(passedOverText))
+		if not countsAlone(place, spelling: spelling, cTarget: unit.cTarget) then read.alone = eitherOf(read.alone, other: given.declared.placedFault(passedOverText))
+	end 'takeSpecified'
 
 	// startType refuses a second type in one declaration.
 	function startType(soFar CReadWords) throws Stop
@@ -465,7 +501,9 @@ extension CParser
 		self.step()
 		let read = try self.readTypeName()
 		try self.expect(CTokenKind.rightParen, wanted: "the type of a '{word}' ends")
-		return try self.noMaxonType("_Atomic({types.textOf(read)})", place: place) if isAtomic else read
+		if isAtomic then return try self.noMaxonType("_Atomic({types.textOf(read)})", place: place)
+		if unit.cTarget.isCl() and self.isAligned(read) then return try self.undecidedType(CUndecidedKind.contents, subject: "a '{word}'", why: "is of {types.textOf(read)}, whose alignment cl drops there", place: place)
+		return read
 	end 'readTypeOperand'
 
 	// takesAttribute is whether an attribute stands next: `__attribute__`, `__declspec` or `[[`.
@@ -475,19 +513,31 @@ extension CParser
 		return not unit.cTarget.isCl() and self.kind() == CTokenKind.leftBracket and self.after() == CTokenKind.leftBracket
 	end 'takesAttribute'
 
-	// readAttributes reads the attributes that stand next to each other.
-	function readAttributes(mutates self) returns CAttributes throws Stop
-		var all = CAttributes.none()
+	// spelling is that of the attribute which stands next.
+	function spelling() returns CAttributeSpelling
+		if self.kind() != CTokenKind.name then return CAttributeSpelling.brackets
+		return CAttributeSpelling.declspec if self.word() == CWord.declspecWord else CAttributeSpelling.words
+	end 'spelling'
+
+	// readAttributes reads the attributes that stand next to each other at a place.
+	function readAttributes(mutates self, place CAttributePlace) returns CPlacedAttributes throws Stop
+		var all = CPlacedAttributes.none()
 		while self.takesAttribute() 'attributes'
-			all.join(try self.readAttribute())
+			try self.readAttribute(all, place: place)
 		end 'attributes'
 		return all
 	end 'readAttributes'
 
-	function readAttribute(mutates self) returns CAttributes throws Stop
+	// readDeclaredAttributes reads those at a place where nothing stands but what is declared.
+	function readDeclaredAttributes(mutates self, place CAttributePlace) returns CAttributes throws Stop
+		return (try self.readAttributes(place)).declared.clone()
+	end 'readDeclaredAttributes'
+
+	function readAttribute(mutates self, mutates placed CPlacedAttributes, place CAttributePlace) throws Stop
 		var all = CAttributes.none()
-		let isWord = self.kind() == CTokenKind.name
-		let isDeclspec = self.word() == CWord.declspecWord
+		let spelling = self.spelling()
+		let isWord = spelling != CAttributeSpelling.brackets
+		let isDeclspec = spelling == CAttributeSpelling.declspec
 		let open = CTokenKind.leftParen if isWord else CTokenKind.leftBracket
 		let close = CTokenKind.rightParen if isWord else CTokenKind.rightBracket
 		if isWord then self.step()
@@ -500,7 +550,7 @@ extension CParser
 		end 'names'
 		self.step()
 		if not isDeclspec then try self.expect(close, wanted: "an attribute ends")
-		return all
+		placed.take(all, place: place, spelling: spelling, cTarget: unit.cTarget)
 	end 'readAttribute'
 
 	function readOneAttribute(mutates self, mutates all CAttributes, isDeclspec bool) throws Stop
@@ -565,6 +615,7 @@ extension CParser
 		try self.expect(CTokenKind.leftParen, wanted: "an _Alignas has its operand")
 		if self.startsType(cursor) 'type'
 			let read = try self.readTypeName()
+			if self.hasUnsureElements(read) then blame(all.fault, why: "has the alignment of {types.textOf(read)}, which {unsureElements}", place: place)
 			match types.alignmentOf(read) 'alignment'
 				some(n) then all.raise(n)
 				none then blame(all.fault, why: "has the alignment of {types.textOf(read)}, which is not known", place: place)

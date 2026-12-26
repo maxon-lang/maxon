@@ -199,6 +199,11 @@ function functionPairs() returns Pairs
 	pairs.push(Pair.make("halfNamed", here: "(height CInt, width CInt)", there: "void halfNamed(int, int height);", answer: "differs from @: parameter 1 is named 'height', which is parameter 2 there: swapped?"))
 	pairs.push(Pair.make("otherType", here: "(size CInt, data ForeignPointer)", there: "void otherType(int data, void *size);", answer: "agrees"))
 	pairs.push(Pair.make("swappedStyle", here: "(line_height CInt, width CInt)", there: "void swappedStyle(int a, int LineHeight);", answer: "differs from @: parameter 1 is named 'line_height', which is parameter 2 there: swapped?"))
+	pairs.push(Pair.make("countedAgain", here: "(mutates v CInt)", there: "void countedAgain(int *v); void countedAgain(int v[4]);", answer: "differs from @: parameter 1 'v' is mutates CInt here and int [4] there: C may use 4 elements"))
+	pairs.push(Pair.make("namedAgain", here: "(height CInt, width CInt)", there: "void namedAgain(int, int); void namedAgain(int width, int height);", answer: "differs from @: parameter 1 is named 'height', which is parameter 2 there: swapped?\ndiffers from @: parameter 2 is named 'width', which is parameter 1 there: swapped?"))
+	pairs.push(Pair.make("ownInEither", here: "(height CInt, width CInt)", there: "void ownInEither(int height, int b); void ownInEither(int width, int height);", answer: "differs from @: parameter 2 is named 'width', which is parameter 1 there: swapped?"))
+	pairs.push(Pair.make("otherInEither", here: "(height CInt, width CInt)", there: "void otherInEither(int a, int b); void otherInEither(int c, int height);", answer: "differs from @: parameter 1 is named 'height', which is parameter 2 there: swapped?"))
+	pairs.push(Pair.make("renamedAgain", here: "(height CInt, width CInt)", there: "void renamedAgain(int w, int h); void renamedAgain(int a, int b);", answer: "agrees"))
 	return pairs
 end 'functionPairs'
 
@@ -258,3 +263,23 @@ end 'a function is told of whole'
 test 'a function that C calls takes and gives what the header says'
 	expectPairs(calledPairs(), types: "{ruleTypes}{ruleFunctionTypes}", prelude: ruleHeader, targets: 2)
 end 'a function that C calls takes and gives what the header says'
+
+test 'each function of C that has the symbol is compared'
+	let source = "foreign type Lib has library \"ucrtbase.dll\"\n\tforeign function f(n CInt)\n\tforeign function g(mutates v CInt)\nend 'Lib'\n"
+	let header = "void h(int n) __asm__(\"f\");\nvoid k(long long n) __asm__(\"f\");\nvoid g(int *v);\nvoid m(int v[4]) __asm__(\"g\");\n"
+	table.assertEqStr(comparedText(source, header: header, cTarget: cheader.CTarget.x64Linux), expected: "'f' is not decided: it has the symbol 'f', and so has another function at pairs.h:2: 'void k(long long)' (pairs.h:1)\n'g' differs from pairs.h:3: parameter 1 'v' is mutates CInt here and int [4] there: C may use 4 elements", label: "two functions of one symbol")
+end 'each function of C that has the symbol is compared'
+
+test 'a mode with a const is what the compiler makes of it'
+	let source = "foreign type Lib has library \"ucrtbase.dll\"\n\tforeign function f(mutates n CInt64)\nend 'Lib'\n"
+	let header = "typedef const int T __attribute__((mode(DI)));\nvoid f(T *n);\n"
+	let unsure = "'f' is not decided: parameter 1 'n' is mutates CInt64 here, and T has a 'mode' and a 'const', which gcc keeps and clang drops (pairs.h:1)"
+	table.assertEqStr(comparedText(source, header: header, cTarget: cheader.CTarget.x64Linux), expected: unsure, label: "by gcc and clang")
+	table.assertEqStr(comparedText(source, header: header, cTarget: cheader.CTarget.arm64Linux), expected: unsure, label: "by gcc and clang on arm64")
+	table.assertEqStr(comparedText(source, header: header, cTarget: cheader.CTarget.arm64Macos), expected: "'f' agrees", label: "by clang alone")
+end 'a mode with a const is what the compiler makes of it'
+
+test 'a block is not decided where it crosses'
+	let source = "foreign type Lib has library \"ucrtbase.dll\"\n\tforeign function f(b ForeignPointer)\n\tforeign function g(n CInt)\nend 'Lib'\n"
+	table.assertEqStr(comparedText(source, header: "void f(void (^ _Nonnull)(void));\nvoid g(int n);\n", cTarget: cheader.CTarget.arm64Macos), expected: "'f' is not decided: parameter 1 'b' is ForeignPointer here, and a block is no pointer to a function (pairs.h:1)\n'g' agrees", label: "a block")
+end 'a block is not decided where it crosses'

@@ -42,8 +42,9 @@ type BodyItem
 		return item
 	end 'made'
 
-	function same(other BodyItem) returns bool
-		return kind == other.kind and role == other.role and spaceBefore == other.spaceBefore and pastes == other.pastes and text == other.text and index == other.index
+	// same is whether two items say the same. White space after a `##`, which isPasted says stands before both, is no difference.
+	function same(other BodyItem, isPasted bool) returns bool
+		return kind == other.kind and role == other.role and (isPasted or spaceBefore == other.spaceBefore) and pastes == other.pastes and text == other.text and index == other.index
 	end 'same'
 end 'BodyItem'
 
@@ -166,16 +167,17 @@ type MacroTable
 		return true
 	end 'pop'
 
-	// same is whether two macros say the same, as a redefinition must: C counts whether space stands between two tokens, not how
-	// much.
+	// same is whether two macros say the same: C counts whether space stands between two tokens, not how much.
 	function same(a Macro, b Macro) returns bool
 		let count = a.itemCount()
 		if a.form != b.form or a.variadic != b.variadic or a.parameterCount != b.parameterCount or b.itemCount() != count then return false
 		for i in 0 upto a.parameterCount as Count 'parameters'
 			if self.parameterOf(a, index: i) != self.parameterOf(b, index: i) then return false
 		end 'parameters'
+		var isPasted = false
 		for i in 0 upto count 'items'
-			if not self.itemOf(a, index: i).same(self.itemOf(b, index: i)) then return false
+			if not self.itemOf(a, index: i).same(self.itemOf(b, index: i), isPasted: isPasted) then return false
+			isPasted = self.itemOf(a, index: i).pastes
 		end 'items'
 		return true
 	end 'same'
@@ -220,17 +222,27 @@ function defineMacro(mutates r Reader, line CTokens, place Place) throws Stop
 	macro.bodyEnd = wordOf(r.macros.items.count())
 	let held = r.macros.named(head.text)
 	if held > 0 and r.macros.at(held).isWritten() 'redefined'
-		if not r.macros.same(r.macros.at(held), b: macro) 'different'
-			let first = "by the compiler" if r.macros.at(held).predefined else "at {r.positionText(r.macros.at(held).place)}"
-			throw Stop.at(head.place, why: "'{r.spellings.textOf(head.text)}' is defined {first}, and otherwise here")
-		end 'different'
-		r.macros.items.truncate(macro.bodyStart as Count)
-		r.macros.parameters.truncate(macro.parameterStart as Count)
-		return
+		if r.macros.same(r.macros.at(held), b: macro) 'same'
+			r.macros.items.truncate(macro.bodyStart as Count)
+			r.macros.parameters.truncate(macro.parameterStart as Count)
+			return
+		end 'same'
+		try checkReplaced(r, held: r.macros.at(held).clone(), name: head)
 	end 'redefined'
 	r.macros.add(macro)
 	_ = r.unsettled.remove(head.text as Count)
 end 'defineMacro'
+
+// checkReplaced refuses a second definition of a macro, one of another text, where the compilers do not all take the later one, as
+// they do with a warning anywhere else: cl passes over it for some of the macros that it defines itself, and a header that Maxon
+// brings may ask first whether the macro is defined where the compiler's own header does not.
+function checkReplaced(r Reader, held Macro, name CToken) throws Stop
+	let path = r.sources.pathOf(r.file.source)
+	let isBrought = r.isInFile and path.startsWith("<") and r.found.has(path)
+	if not isBrought and not (held.predefined and r.cTarget.isCl()) then return
+	let first = "by the compiler" if held.predefined else "at {r.positionText(held.place)}"
+	throw Stop.at(name.place, why: "'{r.spellings.textOf(name.text)}' is defined {first}, and otherwise here")
+end 'checkReplaced'
 
 function wordOf(count Count) returns Word32
 	return try count as Word32 otherwise panic("cheader: a count past the bytes of a unit")

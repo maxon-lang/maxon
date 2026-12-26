@@ -106,7 +106,6 @@ test 'a declaration that the reader does not know ends the reading at its place'
 	declares("int f(void) = 0;", gives: "int f(void)\nrefused: main.c:1:13: '=' where a declaration ends")
 	declares("typedef int T; int g(void); int T(void);", gives: "int g(void)\nrefused: main.c:1:33: 'T' is declared before as something else")
 	declares("int f; int f(void);", gives: "refused: main.c:1:12: 'f' is declared before as something else")
-	declares("void (^f)(void);", gives: "refused: main.c:1:7: a block, which is no pointer to a function")
 	declaresOnWindows("asm(\"nop\");", gives: "refused: main.c:1:1: 'asm' is declared nowhere before it", elsewhere: "refused: main.c:1:1: an 'asm' outside a function, which may give a symbol another name")
 	declaresOnWindows("int __based(p) *f(void);", gives: "refused: main.c:1:5: a '__based' pointer, which the reader does not follow", elsewhere: "refused: main.c:1:13: 'p' is declared nowhere before it")
 	declaresOnWindows("void f(int a[static 4]);", gives: "refused: main.c:1:14: 'static' where cl has the length of an array", elsewhere: "void f(int [4])")
@@ -234,3 +233,62 @@ test 'the text of a declaration has its name, and what a body or a refusal of th
 	let cut = declaredBy(CTarget.x64Linux, text: "int f(int a,\n#error no\n")
 	if functionsOf(cut) != "refused: main.c:2:2: #error no" then panic("{functionsOf(cut)}")
 end 'the text of a declaration has its name, and what a body or a refusal of the tokens cuts short is not what is said'
+
+// declaresOnMacos is for what clang takes on macOS alone, where the other compilers have an error.
+function declaresOnMacos(text String, gives String, elsewhere String)
+	for cTarget in CTarget.allCases 'targets'
+		expectToldOn(cTarget, text: text, got: functionsOf(declaredBy(cTarget, text: text)), gives: gives.clone() if cTarget == CTarget.arm64Macos else elsewhere.clone())
+	end 'targets'
+end 'declaresOnMacos'
+
+// declaresByGcc is for what only gcc and clang take.
+function declaresByGcc(text String, gives String)
+	for cTarget in CTarget.allCases 'targets'
+		if not cTarget.isCl() then expectToldOn(cTarget, text: text, got: functionsOf(declaredBy(cTarget, text: text)), gives: gives)
+	end 'targets'
+end 'declaresByGcc'
+
+test 'a block leaves what has one not decided'
+	declaresOnMacos("void (^f)(void); int g(void);", gives: "int g(void)", elsewhere: "refused: main.c:1:7: a block, which is no pointer to a function")
+	declaresOnMacos("int f(void (^)(void)); int g(int);", gives: "int f(a block)\nint g(int)", elsewhere: "refused: main.c:1:13: a block, which is no pointer to a function")
+	declaresOnMacos("int (^f(void))(int);", gives: "a block f(void)", elsewhere: "refused: main.c:1:6: a block, which is no pointer to a function")
+	declaresOnMacos("typedef void (^T)(int); int f(T); int g(T *);", gives: "int f(T)\nint g(T *)", elsewhere: "refused: main.c:1:15: a block, which is no pointer to a function")
+	declaresOnMacos("int f(int ^);", gives: "refused: main.c:1:11: a block of what is no function", elsewhere: "refused: main.c:1:11: a block, which is no pointer to a function")
+end 'a block leaves what has one not decided'
+
+test 'the attributes of a parameter'
+	declaresByGcc("void f(int x __attribute__((mode(DI))));", gives: "void f(long)")
+	declaresByGcc("void f(int __attribute__((mode(DI))) x);", gives: "void f(long)")
+	declaresByGcc("void f(__attribute__((mode(DI))) int x);", gives: "void f(long)")
+	declaresByGcc("void f(int __attribute__((mode(DI))));", gives: "void f(long)")
+	declaresByGcc("void f(__attribute__((mode(DI))) int);", gives: "void f(long)")
+	declaresByGcc("void f([[gnu::mode(DI)]] int x);", gives: "void f(long)")
+	declaresByGcc("void f(int x [[gnu::mode(DI)]]);", gives: "void f(long)")
+	declaresByGcc("void f(unsigned x __attribute__((mode(DI))), const int y __attribute__((mode(DI))));", gives: "void f(unsigned long, const long)")
+	declaresByGcc("void f(int *x __attribute__((mode(DI))));", gives: "void f(int *) ! has a mode of what is no integer (1)")
+	declaresByGcc("void f(int [[gnu::mode(DI)]] x);", gives: "void f(int) ! has 'mode' where the compilers refuse it or do not all give it to the same (1)")
+	declaresByGcc("int __attribute__((mode(DI))) f(int);", gives: "int f(int) ! has 'mode' where the compilers pass over it (1)")
+	declaresByGcc("void f(int x __attribute__((aligned(16))));", gives: "void f(int) ! has 'aligned' where the compilers pass over it (1)")
+end 'the attributes of a parameter'
+
+test 'two declarations of one function are one of both'
+	declares("void f(int *); void f(int v[4]); void f(int *v);", gives: "void f(int [4])")
+	declares("void f(int v[4]); void f(int v[8]);", gives: "void f(int [8])")
+	declares("void f(void (*)()); void f(void (*)(int));", gives: "void f(void (*)(int))")
+	declares("void f(void (*)(int)); void f(void (*)());", gives: "void f(void (*)(int))")
+	declares("void f(int (*)[]); void f(int (*)[4]);", gives: "void f(int (*)[4])")
+	declares("void f(int (*)[], int (*)[3]); void f(int (*)[4], int (*)[]);", gives: "void f(int (*)[4], int (*)[3])")
+	declares("int (*f(void))(); int (*f(void))(int);", gives: "int (*f(void))(int)")
+	declares("void f(int v[4]); void f(int *v) \{ \}", gives: "void f(int [4])")
+end 'two declarations of one function are one of both'
+
+test 'a macro of a header that Maxon brings is another one by its text, not by white space at a paste'
+	declares("#define UINT32_C(c) c##U\n#include <stdint.h>\nint f(int a[UINT32_C(3)]);", gives: "int f(int [3])")
+	declares("#define UINT32_C(c) c##UL\n#include <stdint.h>\n", gives: "refused: <stdint.h>:177:9: 'UINT32_C' is defined at main.c:1, and otherwise here")
+end 'a macro of a header that Maxon brings is another one by its text, not by white space at a paste'
+
+test 'two functions of one symbol are one, or neither is decided'
+	expectToldOn(CTarget.x64Linux, text: "void h(int) __asm__(\"f\");\nvoid k(long long) __asm__(\"f\");", got: functionsOf(declaredBy(CTarget.x64Linux, text: "void h(int) __asm__(\"f\");\nvoid k(long long) __asm__(\"f\");")), gives: "void h(int) = f ! has the symbol 'f', and so has another function at main.c:2: 'void k(long long)' (1)\nvoid k(long long) = f ! has the symbol 'f', and so has another function at main.c:1: 'void h(int)' (2)")
+	expectToldOn(CTarget.x64Linux, text: "void f(int);\nvoid k(long long) __asm__(\"f\");\nvoid g(int);", got: functionsOf(declaredBy(CTarget.x64Linux, text: "void f(int);\nvoid k(long long) __asm__(\"f\");\nvoid g(int);")), gives: "void f(int) ! has the symbol 'f', and so has another function at main.c:2: 'void k(long long)' (1)\nvoid k(long long) = f ! has the symbol 'f', and so has another function at main.c:1: 'void f(int)' (2)\nvoid g(int)")
+	expectToldOn(CTarget.x64Linux, text: "void f(int *);\nvoid k(int v[4]) __asm__(\"f\");", got: functionsOf(declaredBy(CTarget.x64Linux, text: "void f(int *);\nvoid k(int v[4]) __asm__(\"f\");")), gives: "void f(int [4])\nvoid k(int [4]) = f")
+end 'two functions of one symbol are one, or neither is decided'
