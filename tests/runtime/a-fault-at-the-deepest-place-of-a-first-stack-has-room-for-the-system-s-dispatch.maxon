@@ -31,6 +31,10 @@ let testFrameOffset = 8 as Count
 
 let testRecordBytes = 16 as Count
 
+let testReadsStateBit = 0x8000000 as Count
+
+let testWideStateBits = 0xE0 as Count
+
 function main() returns ExitCode
 	// A program that waits has the scheduler, so main runs on a green thread.
 	sleepMs(0)
@@ -44,12 +48,19 @@ function main() returns ExitCode
 	let deepest = __Raw.wrappingAdd(__Raw.loadWord(shared, offset: testLowOffset), right: dispatchRoomBytes)
 	if frame < deepest or frame >= __Raw.wrappingAdd(deepest, right: testStep) then panic("the frame that faulted is not the deepest")
 	print("the stack is of the first size\n")
-	write(standardErrorStream, text: "the system wrote {__Raw.wrappingSub(frame, right: testLowest(shared))} bytes below the frame that faulted, of {dispatchRoomBytes}\n")
+	write(standardErrorStream, text: "the system wrote {__Raw.wrappingSub(frame, right: testLowest(shared))} bytes below the frame that faulted, of {dispatchRoomBytes}, {"with" if testSavesWide() else "without"} the registers of AVX-512\n")
 	// The claim is taken with no count of it (acquireLock), and given back as a lock is.
 	locksHeldStep(1)
 	unlock(scheduler, offset: schedExitClaimOffset)
 	return 0 if lotAwaited(lot, count: 1) == 1 else 1
 end 'main'
+
+// testSavesWide is whether the system saves the registers of AVX-512, which make its frame the largest: the three bits of XCR0 for them, where
+// cpuid says that the word is to be read.
+function testSavesWide() returns bool
+	if (__Raw.cpuid(1, subleaf: 0, register: 2) and testReadsStateBit) == 0 then return false
+	return (__Raw.xgetbv(0) and testWideStateBits) == testWideStateBits
+end 'testSavesWide'
 
 // testLowest is the lowest address of the stack whose word is no longer the pattern.
 function testLowest(shared Count) returns Count
