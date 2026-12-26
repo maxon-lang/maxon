@@ -1742,6 +1742,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 06:18:24 | e2315a1c | A test of a run's deadline judges an attempt only where it has seen the run's processes before that deadline (#1066) | 473090 | 9164 | 7771 | 7522 | 22437028 | 1764.9 | 1855.9 | eric-pc x64-windows | Lint +65.5% since f6d02133 | 4580 | 107865 | 0.3 | 0.7 | 1.5 | 33493 | — | 223046053389 (index 94.159176, 830a3317) |
 | 2026-12-26 06:27:32 | c14f6c7d | The stack of a green thread starts small, grows by being copied and shrinks as the green thread parks | 480995 | 8842 | 8309 | 8265 | 23772644 | 1776.8 | 1862.4 | eric-pc x64-windows | Lint +67.5% since f6d02133 | 4913 | 108935 | 4.2 | 2.0 | 2.1 | 34422 | — | 235842051571 (index 98.046334, per 1000 lines) |
 | 2026-12-26 06:32:05 | 10923b9f | An if of the inflater is written on one line | 480995 | 9009 | 8096 | 8220 | 23772644 | 1791.7 | 1885.3 | eric-pc x64-windows | Lint +68.3% since f6d02133 | 4909 | 108935 | 0.9 | 1.9 | 1.4 | 34597 | — | 236013360228 (index 98.041608, c14f6c7d) |
+| 2026-12-26 06:36:59 | f049aae2 | A traced child's case opens no FIFO where the tracer attaches, and lets it go once it stands stopped | 480995 | 8980 | 8371 | 8422 | 23772644 | 1798.2 | 1885.5 | eric-pc x64-windows | Lint +68.5% since f6d02133 | 4977 | 108935 | 6.5 | 1.0 | 1.5 | 34625 | — | 235969340921 (index 98.007426, 10923b9f) |
 
 ## Accepted rises
 
@@ -2643,6 +2644,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 06:18:24 | e2315a1c | eric-pc x64-windows | 6 | 49729654 | 10759.3 | 14390 | 1117.7 | 1.998 | 2.02 | 1.83 | — | 32991151 | 2.000 |
 | 2026-12-26 06:27:32 | c14f6c7d | eric-pc x64-windows | 6 | 50113077 | 10956.5 | 14515 | 1126.9 | 1.998 | 1.92 | 1.78 | — | 32989147 | 2.000 |
 | 2026-12-26 06:32:05 | 10923b9f | eric-pc x64-windows | 6 | 50113077 | 10956.5 | 14593 | 1122.8 | 1.998 | 2.11 | 1.83 | — | 32989147 | 2.000 |
+| 2026-12-26 06:36:59 | f049aae2 | eric-pc x64-windows | 6 | 50113077 | 10956.5 | 15625 | 1120.1 | 1.998 | 2.28 | 1.86 | — | 32989147 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
