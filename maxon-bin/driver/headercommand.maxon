@@ -1,4 +1,4 @@
-// The header side of `safeffi check`: what `--header=`, `--include=` and `--define=` ask, the reading of the headers, and what is
+// The header side of `safeffi check`: what `--header=`, `--include=` and `--safeffi-define=` ask, the reading of the headers, and what is
 // said of the answers after the report of the libraries.
 
 // HeaderOption is what a word of the command line is to the headers.
@@ -12,10 +12,10 @@ end 'HeaderOption'
 type HeaderRequest
 	var headers as StringArray
 	var directories as ast.StringList
-	// defines are the macros as `--define=` writes them, and defineLines those as lines of C.
+	// defines are the macros as `--safeffi-define=` writes them, and defineLines those as lines of C.
 	var defines as StringArray
 	var defineLines as String
-	// besides is the first of the words of `--include=` and `--define=`, which only the headers of `--header=` take.
+	// besides is the first of the words of `--include=` and `--safeffi-define=`, which only the headers of `--header=` take.
 	var besides as Option with String
 
 	static function new() returns HeaderRequest
@@ -32,13 +32,13 @@ type HeaderRequest
 			self.keepBesides(word)
 			return HeaderOption.taken
 		end 'include'
-		if not word.startsWith(commandline.defineFlag) then return HeaderOption.other
-		let written = afterPrefix(word, prefix: commandline.defineFlag)
+		if not word.startsWith(commandline.safeffiDefineFlag) then return HeaderOption.other
+		let written = afterPrefix(word, prefix: commandline.safeffiDefineFlag)
 		self.keepBesides(word)
 		return match cDefineOf(written) 'define'
 			line(text) gives self.define(written, line: text)
-			noName gives HeaderOption.malformed("{commandline.defineFlag} takes <name>[=<value>], the name one of C")
-			runsOn gives HeaderOption.malformed("the value of {commandline.defineFlag} ends on its line, with no comment left open")
+			noName gives HeaderOption.malformed("{commandline.safeffiDefineFlag} takes <name>[=<value>], the name one of C")
+			runsOn gives HeaderOption.malformed("the value of {commandline.safeffiDefineFlag} ends on its line, with no comment left open")
 		end 'define'
 	end 'take'
 
@@ -71,7 +71,7 @@ function headerDirectory(written String) returns String
 	return directory
 end 'headerDirectory'
 
-// CDefine is what `<name>[=<value>]` of `--define=` defines.
+// CDefine is what `<name>[=<value>]` of `--safeffi-define=` defines.
 union CDefine
 	line(text String)
 	noName
@@ -79,7 +79,7 @@ union CDefine
 	runsOn
 end 'CDefine'
 
-// cDefineOf is the line of C for what `--define=` writes: 1 where it gives no value, as a C compiler's `-D` defines it.
+// cDefineOf is the line of C for what `--safeffi-define=` writes: 1 where it gives no value, as a C compiler's `-D` defines it.
 function cDefineOf(written String) returns CDefine
 	let pair = written.split("=")
 	let name = (try pair.get(0) otherwise panic("driver: a text with no part")).clone()
@@ -214,9 +214,9 @@ type HeaderReport
 		end 'reading'
 	end 'addReading'
 
-	// readAsLine names what the answers rest on: the compiler that the headers are read as, the target, the defines and the C library.
+	// readAsLine names what the answers rest on: the compiler that the headers are read as, the target, the macros and the C library.
 	function readAsLine() returns String
-		let defined = "no defines" if defines.isEmpty() else "defines {defines.joined(separator: ", ")}"
+		let defined = "no macros" if defines.isEmpty() else "macros {defines.joined(separator: ", ")}"
 		return "headers read as {self.compiler()} for {target.name()} with {defined}; the C library's headers: {self.libraryText()}\n"
 	end 'readAsLine'
 
@@ -375,7 +375,7 @@ end 'placedNameJson'
 function headersJson(report HeaderReport, mutates doc JsonDoc) returns JsonNodeId
 	var fields = JsonFields.new()
 	fields.text(doc, key: "compiler", value: report.compiler())
-	addTexts(fields, doc: doc, key: "defines", texts: report.defines)
+	addTexts(fields, doc: doc, key: "macros", texts: report.defines)
 	match report.library 'library'
 		some(library) then fields.node("cLibrary", value: cLibraryJson(library, doc: doc))
 		none then break
