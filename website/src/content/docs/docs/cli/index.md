@@ -918,11 +918,17 @@ end 'Total'
 The header is taken as `--header=` of `check` takes one, and read as `check` reads it ([Comparing with C
 Headers](#comparing-with-c-headers)). The functions that are declared are those of the header and of what it includes
 that is not the C library's. The constants, the enumerations that no function names and the left-out macros and types
-are those of the header and of the headers in its directory or below it; a header found elsewhere, through `--include=`,
-gives only the types that the functions use. The library is read by its file: a DLL, an import library, which names the
-DLL it stands for, an ELF shared object or a Mach-O dynamic library or `.tbd`; a static library is refused, since `has
-library` cannot name one yet (E3931). The declarations are of one target, which the file's first comment names, and they
-are the same whatever host writes them.
+are those of the header and of the headers in its directory or below it that are not the C library's; a header found
+elsewhere, through `--include=`, gives only the types that the functions use. The library is read by its file: a DLL, an
+import library, which names the DLL it stands for, an ELF shared object or a Mach-O dynamic library or `.tbd`; a static
+library is refused, since `has library` cannot name one yet (E3931). The declarations are of one target, which the
+file's first comment names, and they are the same whatever host writes them.
+
+A directory of the C library holds other libraries' headers too (`/usr/include`). A header that stands in one is the C
+library's unless it was given or is one of a given header's own. Those are what that header includes with quotes from its
+own directory or below, and what they include so in turn (`zlib.h` and its `zconf.h`), but for a name that C or POSIX
+gives a header (`"stdio.h"`); and, where the given header's directory is itself inside the C library's (`curl/`,
+`openssl/`), what stands below it.
 
 Where the header does not settle a reading and a wrong one would run and be wrong, the file holds a **mark** in the
 place of a type, `DecidePointer`, `DecideOwner`, `DecideCallback` or `DecideType`, which names no type: replace each by

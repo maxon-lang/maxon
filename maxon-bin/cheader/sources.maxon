@@ -66,11 +66,16 @@ typealias SourcePairs = table.IntMap with bool
 
 typealias SourceSet = Array with bool
 
+typealias FileSources = table.StringMap with Count
+
 typealias ReachedFiles = Array with SourceSet
 
 // Sources are the files of a unit, each held once, and the order in which they are read.
 type Sources
 	var files as SourceList
+	// firstOfFile is, for each source, the first source of its file, which two paths may name, and byIdentity that of each identity.
+	var firstOfFile as Tallies
+	var byIdentity as FileSources
 	var entries as Entries
 	// entered is how many times each file was entered.
 	var entered as Tallies
@@ -82,16 +87,44 @@ type Sources
 	var asked as SourceNumbers
 	// askedPairs are those of asked, each by its pairKey.
 	var askedPairs as SourcePairs
+	// quotes holds, by the first source of a file, those that the file quotes as its own, and quoted each that is a given header or
+	// that such quotes reach from one.
+	var quotes as SourceNumbers
+	var quoted as SourceSet
 
 	static function new() returns Sources
-		return Sources{files: SourceList.create(0), entries: Entries.create(0), entered: Tallies.create(0), next: 1, given: Words32.create(0), asked: SourceNumbers.new(), askedPairs: SourcePairs.new()}
+		return Sources{files: SourceList.create(0), firstOfFile: Tallies.create(0), byIdentity: FileSources.new(), entries: Entries.create(0), entered: Tallies.create(0), next: 1, given: Words32.create(0), asked: SourceNumbers.new(), askedPairs: SourcePairs.new(), quotes: SourceNumbers.new(), quoted: SourceSet.create(0)}
 	end 'new'
 
 	function add(mutates self, consumes source Source) returns Count
+		let at = files.count()
+		let first = try byIdentity.get(source.identity) otherwise at
+		byIdentity.insert(source.identity.clone(), value: first)
+		firstOfFile.push(first)
 		files.push(source)
 		entered.push(0)
-		return table.predecessor(files.count())
+		quoted.push(false)
+		return at
 	end 'add'
+
+	// give takes a source for a header that the reading was asked for.
+	function give(mutates self, source Count)
+		given.push(wordOf(source))
+		markReached(table.itemAt(firstOfFile, at: source), edges: quotes, isReached: quoted)
+	end 'give'
+
+	// quote keeps that asker quotes source as its own, whichever of the two is met first.
+	function quote(mutates self, asker Count, source Count)
+		let from = table.itemAt(firstOfFile, at: asker)
+		let to = table.itemAt(firstOfFile, at: source)
+		table.pushPlace(quotes, key: from, place: to)
+		if table.itemAt(quoted, at: from) then markReached(to, edges: quotes, isReached: quoted)
+	end 'quote'
+
+	// isQuotedFromGiven is whether a source is a given header, or one that quotes reach from one.
+	function isQuotedFromGiven(source Count) returns bool
+		return table.itemAt(quoted, at: table.itemAt(firstOfFile, at: source))
+	end 'isQuotedFromGiven'
 
 	function ask(mutates self, asker Count, source Count)
 		let pair = table.pairKey(asker, value: source)
@@ -148,33 +181,18 @@ type Sources
 	// reachedFiles is, for each given header, whether each source is it or is asked for by one that it reaches. Two paths to one file
 	// are one source here.
 	function reachedFiles() returns ReachedFiles
-		var firsts = table.StringMap.new() as table.StringMap with Count
-		var one = Tallies.create(0)
-		for (at, file) in files.enumerated() 'files'
-			let first = try firsts.get(file.identity) otherwise at as Count
-			firsts.insert(file.identity.clone(), value: first)
-			one.push(first)
-		end 'files'
 		var askedByOne = SourceNumbers.new()
-		for (at, first) in one.enumerated() 'askers'
+		for (at, first) in firstOfFile.enumerated() 'askers'
 			for other in try (asked.get(at as Count)).clone() otherwise table.Places.create(0) 'asked'
-				table.pushPlace(askedByOne, key: first, place: table.itemAt(one, at: other))
+				table.pushPlace(askedByOne, key: first, place: table.itemAt(firstOfFile, at: other))
 			end 'asked'
 		end 'askers'
 		var all = ReachedFiles.create(0)
 		for header in given 'given'
 			var isReached = SourceSet.create(files.count())
-			var waiting = Tallies from [table.itemAt(one, at: header as Count)]
-			while not waiting.isEmpty() 'sources'
-				let source = waiting.pop()
-				if table.itemAt(isReached, at: source) then continue 'sources'
-				table.setItemAt(isReached, at: source, value: true)
-				for other in try (askedByOne.get(source)).clone() otherwise table.Places.create(0) 'asked'
-					waiting.push(other)
-				end 'asked'
-			end 'sources'
+			markReached(table.itemAt(firstOfFile, at: header as Count), edges: askedByOne, isReached: isReached)
 			var ofEach = SourceSet.create(0)
-			for first in one 'files'
+			for first in firstOfFile 'files'
 				ofEach.push(table.itemAt(isReached, at: first))
 			end 'files'
 			all.push(ofEach)
@@ -211,3 +229,16 @@ type Sources
 		return byteOrZero(self.textOf(entry.source as Count), at: table.predecessor(offset))
 	end 'byteBefore'
 end 'Sources'
+
+// markReached marks start, and each file that edges lead to from one that it marks. It goes past no file that is marked.
+function markReached(start Count, edges SourceNumbers, mutates isReached SourceSet)
+	var waiting = Tallies from [start]
+	while not waiting.isEmpty() 'files'
+		let file = waiting.pop()
+		if table.itemAt(isReached, at: file) then continue 'files'
+		table.setItemAt(isReached, at: file, value: true)
+		for other in try (edges.get(file)).clone() otherwise table.Places.create(0) 'edges'
+			waiting.push(other)
+		end 'edges'
+	end 'files'
+end 'markReached'

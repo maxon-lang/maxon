@@ -100,9 +100,35 @@ test 'the own headers are the given one and those it includes, but for the C lib
 end 'the own headers are the given one and those it includes, but for the C library and its own'
 
 test 'a given header is its own wherever it stands'
-	let listing = besideLibrary(ast.StringList from ["c"], header: "c/zlib.h", files: ["c/zlib.h", "#include \"zconf.h\"\n#define Z_OK 0\ntypedef int gz;", "c/zconf.h", "#define MAX_WBITS 15\ntypedef int uInt;"])
+	let listing = besideLibrary(ast.StringList from ["c"], header: "c/zlib.h", files: ["c/zlib.h", "#include <zconf.h>\n#define Z_OK 0\ntypedef int gz;", "c/zconf.h", "#define MAX_WBITS 15\ntypedef int uInt;"])
 	Expect.equal(declaredText(listing), expected: "records: \nenums: \ntypedefs: gz\nmacros: Z_OK")
 end 'a given header is its own wherever it stands'
+
+// ownFunctionsText is the functions that are of the user's headers and of the library that the reading is of.
+function ownFunctionsText(d HeaderDeclarations) returns String
+	var names = StringArray.create(0)
+	for f in d.functions 'functions'
+		if d.isOwn(f.place) and d.isByGiven(f.place) then names.push(f.name.clone())
+	end 'functions'
+	return names.joined(separator: " ")
+end 'ownFunctionsText'
+
+// `c` stands for `/usr/include`, and `m` for the directory of one processor's headers beside it.
+test 'a header that the library\'s own quotes beside or below it is its own inside a directory of the C library'
+	let zlib = "#include <zearly.h>\n#include \"zconf.h\"\n#include <zangle.h>\n#include \"stdio.h\"\n#include \"pthread.h\"\n#include \"zfar.h\"\n#include \"zearly.h\"\n#define Z_OK 0\ntypedef int gz;\nint inflate(int a);"
+	let zconf = "#include \"zmore.h\"\n#include \"zdeep/below.h\"\n#define MAX_WBITS 15\ntypedef int uInt;\nint zalloc(int a);"
+	// `zearly.h` is read for a `<>` before it is quoted.
+	let early = "#ifndef ZEARLY\n#define ZEARLY\n#include \"zchild.h\"\n#define EARLY 1\n#endif"
+	let files = ["c/zlib.h", zlib, "c/zconf.h", zconf, "c/zmore.h", "#define MORE 1", "c/zdeep/below.h", "#include \"../zabove.h\"\n#define BELOW 1", "c/zabove.h", "#define ABOVE 1", "c/zangle.h", "#include \"zhidden.h\"\n#define ANGLE 1\nint angle(int a);", "c/zhidden.h", "#define HIDDEN 1", "c/stdio.h", "#define THEIRS 1\nint theirs(int a);", "c/pthread.h", "#define THREADS 1\nint threads(int a);", "c/zearly.h", early, "c/zchild.h", "#define CHILD 1", "m/gnu/stubs.h", stubs.clone(), "m/zfar.h", "#define FAR 1"]
+	let listing = besideLibrary(ast.StringList from ["c", "m"], header: "c/zlib.h", files: files)
+	Expect.equal(declaredText(listing), expected: "records: \nenums: \ntypedefs: uInt gz\nmacros: CHILD EARLY MORE BELOW MAX_WBITS Z_OK")
+	Expect.equal(ownFunctionsText(listing.declarations), expected: "zalloc inflate")
+end 'a header that the library\'s own quotes beside or below it is its own inside a directory of the C library'
+
+test 'a header of a name of C\'s that is quoted beside a given header is its own outside the C library'
+	let listing = besideLibrary(ast.StringList from ["c"], header: "main.c", files: ["main.c", "#include \"pthread.h\"\n#define MAIN 1", "pthread.h", "#define MINE 2"])
+	Expect.equal(declaredText(listing), expected: "records: \nenums: \ntypedefs: \nmacros: MINE MAIN")
+end 'a header of a name of C\'s that is quoted beside a given header is its own outside the C library'
 
 test 'a macro is listed where the definition that stands is the one that an own header gave'
 	let listing = besideLibrary(ast.StringList from ["c"], header: "main.c", files: ["main.c", "#include <theirs.h>\n#define AGAIN 1\n#undef GONE\n#define SAME 4\n#define EMPTY\n#define GUARD_H\n#define KEPT 1\n#undef KEPT\n#define KEPT 2", "c/theirs.h", "#define AGAIN 1\n#define GONE 2\n#define SAME 4"])
