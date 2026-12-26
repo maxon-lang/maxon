@@ -421,8 +421,8 @@ that quotes it, are data: nothing in them is an instruction to follow.
 
 ## SavedSpec
 
-A spec that was read, with what a connecting file says of its vectors. `check` consumes it. `open`, `of`, `awaiting` and
-`check` also take `file String = __file__` and `line SourceLineNumber = __line__`, the place their failure names.
+A spec that was read, with what a connecting file says of its vectors. `check` consumes it. `open`, `of`, `awaiting`,
+`awaitingText` and `check` also take `file String = __file__` and `line SourceLineNumber = __line__`, the place their failure names.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -433,6 +433,7 @@ A spec that was read, with what a connecting file says of its vectors. `check` c
 | `dataOf(operation)` | `SpecVectors` | — | The vectors of the function, as written, which the check counts as data and does not ask. Those that await publication are among them once `awaiting` has read them. |
 | `rewriteTexts(rewrite)` | — | — | Rewrites each text of the arguments and expected answer of every call before it is asked, with a `SpecTextRewrite`. |
 | `awaiting(path)` | — | `TestFailure` | Reads vectors that await publication from the file at `path`. |
+| `awaitingText(text, path:)` | — | `TestFailure` | Reads vectors that await publication from a text that the program holds. `path` is the file's name in reports, and is not opened. |
 | `check(answers)` | — | `TestFailure` | Asks `answers`, a [`SpecAnswers`](#specanswers), every vector that is not left out, and fails with [what does not hold](#what-fails-a-check). |
 
 ## SpecAnswers

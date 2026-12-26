@@ -202,12 +202,24 @@ test 'a vectors line names a saved spec and may state from 1 to 64 parts'
 		some(found) gives found
 		none panic("a case with a vectors line names no saved spec")
 	end 'line'
+	if line.awaits then panic("a line without the word takes vectors that await publication")
 	if line.name() != "canra/sha-2" or line.partValues().joined(separator: " ") != "1/3 2/3 3/3" then panic("the line is read as {line.name()} with the parts {line.partValues().joined(separator: " ")}")
 end 'a vectors line names a saved spec and may state from 1 to 64 parts'
 
+test 'a vectors line that ends in awaiting takes the vectors that await publication, with its parts or without'
+	for tail in ["", " parts=2"] 'tails'
+		let read = vectorsOf(readTests(caseOf("<!-- vectors: canra/sha-2{tail} awaiting -->\n", blocks: readExit)).get(0))
+		let line = match consumes read 'line'
+			some(found) gives found
+			none panic("a case with a vectors line names no saved spec")
+		end 'line'
+		if not line.awaits or line.name() != "canra/sha-2" then panic("the line with `{tail}` is read as {line.name()}, awaiting {line.awaits}")
+	end 'tails'
+end 'a vectors line that ends in awaiting takes the vectors that await publication, with its parts or without'
+
 test 'a vectors line with another value, or a second one, is refused at its line'
 	let longOwner = "a_c-5678901234567890123456789012345678901"
-	for value in ["", "own", "own/", "/enc", "own/enc/more", "ow/enc", "Own/enc", "1wn/enc", "own-/enc", "{longOwner}/enc", "own/1enc", "own/Enc", "own/enc_", "own/../enc", "own/enc parts=0", "own/enc parts=65", "own/enc parts=+2", "own/enc parts=-1", "own/enc parts=", "own/enc parts=two", "own/enc part=2", "own/enc parts=2 more", "own/enc more"] 'values'
+	for value in ["", "own", "own/", "/enc", "own/enc/more", "ow/enc", "Own/enc", "1wn/enc", "own-/enc", "{longOwner}/enc", "own/1enc", "own/Enc", "own/enc_", "own/../enc", "own/enc parts=0", "own/enc parts=65", "own/enc parts=+2", "own/enc parts=-1", "own/enc parts=", "own/enc parts=two", "own/enc part=2", "own/enc parts=2 more", "own/enc more", "awaiting", "own/enc awaiting parts=2", "own/enc awaiting awaiting", "own/enc Awaiting"] 'values'
 		requireCommentRefused("vectors: {value}", needle: "vectors is <owner>/<name>", what: "vectors of `{value}`")
 	end 'values'
 	// The rule of a name is worded by the library alone.
@@ -232,6 +244,7 @@ end 'a case with a vectors line that reads the debug stream, feeds its input or 
 test 'a case with a vectors line whose program declares SpecText is refused at the declaration, and a comment or a text that holds the word declares nothing'
 	let main = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 	requireReadRefused(vectorsCaseOf("{main}let SpecText = \"x\"\n"), line: 14, needle: "the case declares SpecText", what: "a constant SpecText")
+	requireReadRefused(vectorsCaseOf("{main}let AwaitingText = \"x\"\n"), line: 14, needle: "the case declares AwaitingText", what: "a constant AwaitingText")
 	requireReadRefused(vectorsCaseOf("function SpecText() returns ExitCode\n\treturn 0\nend 'SpecText'\n{main}"), line: 11, needle: "the case declares SpecText", what: "a function SpecText")
 	requireReadRefused(vectorsCaseOf("#if os(Windows)\n\ttypealias SpecText = int(0 to 1)\n#end\n{main}"), line: 12, needle: "the case declares SpecText", what: "a typealias SpecText that one system builds")
 	requireReadRefused(vectorsCaseOf("{mainSection}// --- file: held/other.maxon\nexport let SpecText = \"x\"\n"), line: 16, needle: "the case declares SpecText", what: "a constant SpecText in a file of its own")

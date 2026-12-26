@@ -161,7 +161,6 @@ function followStepOf(chain HttpRedirectChain, head HttpResponse, limit HttpRedi
 	let (address, namesAuthority) = try redirectAddressOf(chain.request.requestUrl, location: location) otherwise return HttpRedirectStep.refuse(HttpRedirectRefusal.invalidLocation, location: location)
 	let scheme = try httpUrlSchemeOf(address.scheme) otherwise return HttpRedirectStep.refuse(HttpRedirectRefusal.unsupportedScheme, location: location)
 	let target = try httpConnectTargetOf(address) otherwise return HttpRedirectStep.refuse(HttpRedirectRefusal.invalidLocation, location: location)
-	if target.host.isEmpty() then return HttpRedirectStep.refuse(HttpRedirectRefusal.invalidLocation, location: location)
 	let current = try httpUrlSchemeOf(chain.request.requestUrl.scheme) otherwise panic("followStepOf: a request that was answered has a scheme of HttpUrlScheme")
 	if scheme == HttpUrlScheme.http and current == HttpUrlScheme.https then return HttpRedirectStep.refuse(HttpRedirectRefusal.insecure, location: location)
 	if chain.followed >= limit as Count then return HttpRedirectStep.refuse(HttpRedirectRefusal.tooMany, location: location)
@@ -176,7 +175,7 @@ function followStepOf(chain HttpRedirectChain, head HttpResponse, limit HttpRedi
 	if dropsBody then removeFields(headers, names: HttpContentFields)
 	var body = ""
 	if not dropsBody then body = chain.request.requestBody.clone()
-	let next = try HttpRequest.addressed(method, address: address, headers: headers, body: body) otherwise return HttpRedirectStep.refuse(HttpRedirectRefusal.invalidLocation, location: location)
+	let next = HttpRequest.addressed(method, address: address, headers: headers, body: body)
 	return HttpRedirectStep.follow(next, leavesOrigin: leavesOrigin)
 end 'followStepOf'
 
@@ -203,10 +202,10 @@ function redirectAddressOf(base url.URL, location String) returns (url.URL, bool
 	return (try url.URL.resolve(base, reference: reference), namesAuthority)
 end 'redirectAddressOf'
 
-// redirectReferenceOf is the reference a `Location` spells: each byte of its path and query that is a space or not ASCII
-// percent-encoded, and its fragment, which no request sends, as it came. A control byte is refused anywhere, here too since
-// `URL.parse` would see a path's only encoded or trimmed away, and a space or a byte that is not ASCII ahead of the path,
-// so that no host is one that the trim or an encoding made.
+// redirectReferenceOf is the reference a `Location` spells, with each byte that its path, query or fragment may not hold as
+// it is percent-encoded, as servers leave them. A control byte is refused anywhere, since `URL.parse` would see one only
+// encoded or trimmed away, and so is a space ahead of the path, so that no host is one that the trim made. Any other byte
+// there is left for `URL.parse` to refuse.
 function redirectReferenceOf(location String) returns String throws url.URLError
 	let bytes = location.toByteArray()
 	let pathStart = referencePathStart(bytes)
@@ -214,12 +213,13 @@ function redirectReferenceOf(location String) returns String throws url.URLError
 	var inFragment = false
 	for (at, b) in bytes.enumerated() 'eachByte'
 		if urlsyntax.urlByteIsControl(b) then throw url.URLError.invalidEncoding
-		if b == FragmentMark then inFragment = true
-		if inFragment or (b > Space and b < DeleteByte) 'asItIs'
+		if at < pathStart and b == Space then throw url.URLError.invalidHost
+		let startsFragment = b == FragmentMark and not inFragment
+		if startsFragment then inFragment = true
+		if at < pathStart or startsFragment or b == PercentSign or urlsyntax.urlIsReferenceByte(b) 'asItIs'
 			reference.push(b)
 			continue 'eachByte'
 		end 'asItIs'
-		if at < pathStart then throw url.URLError.invalidHost
 		reference.append("%{b:02X}".toByteArray())
 	end 'eachByte'
 	return String.from(reference)

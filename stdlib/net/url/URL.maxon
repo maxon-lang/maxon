@@ -97,8 +97,7 @@ public type URL implements core.Equatable, core.Stringable
 	public static function resolve(base URL, reference String) returns URL throws URLError
 		// Base must have a scheme
 		if base.scheme.isEmpty() then throw URLError.relativeWithoutBase
-		// `parse` refuses empty text, which RFC 3986 reads as a reference with no part: the base without its fragment.
-		let r = URL.withNoParts() if reference.isEmpty() else (try URL.parse(reference))
+		let r = try URL.referenceOf(reference)
 		// RFC 3986 5.2.2: a reference with a scheme or an authority keeps its own authority, path and query.
 		if not r.scheme.isEmpty() or r.storedHost.isSome() 'refAuthority'
 			let scheme = r.scheme.clone() if not r.scheme.isEmpty() else base.scheme.clone()
@@ -116,11 +115,16 @@ public type URL implements core.Equatable, core.Stringable
 			path = urlsyntax.urlRemoveDotSegments(urlsyntax.urlMergeBasePath(base.path, hasAuthority: base.storedHost.isSome(), refPath: r.path))
 			query = r.storedQuery
 		end 'relativePath'
-		let resolved = URL{scheme: base.scheme.clone(), path: urlPathAsRead(path, hasAuthority: base.storedHost.isSome()), storedUserinfo: base.storedUserinfo.clone(), storedHost: base.storedHost.clone(), storedPort: base.storedPort.clone(), storedQuery: query, storedFragment: r.storedFragment}
-		// The base without its fragment may end in whitespace that the fragment had before it, which the text's reading leaves out.
-		if reference.isEmpty() then return try URL.parse(resolved.toString()) otherwise panic("URL.resolve: parts that parsed make a text that parses")
-		return resolved
+		return URL{scheme: base.scheme.clone(), path: urlPathAsRead(path, hasAuthority: base.storedHost.isSome()), storedUserinfo: base.storedUserinfo.clone(), storedHost: base.storedHost.clone(), storedPort: base.storedPort.clone(), storedQuery: query, storedFragment: r.storedFragment}
 	end 'resolve'
+
+	// referenceOf reads a reference, which RFC 3986 (§4.4) lets be empty: the base without its fragment.
+	static function referenceOf(reference String) returns URL throws URLError
+		return try URL.parse(reference) otherwise (failure) 'refused'
+			if failure != URLError.emptyInput then throw failure
+			return URL.withNoParts()
+		end 'refused'
+	end 'referenceOf'
 
 	// --- Equatable ---
 

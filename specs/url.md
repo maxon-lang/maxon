@@ -23,6 +23,12 @@ print(url.scheme)    // "https"
 print(url.path)      // "/path"
 ```
 
+A URL holds only the characters that RFC 3986 lets its parts hold: `URL.parse` refuses a raw space, `"`, `<`, `>`, `\`, `^`,
+`` ` ``, `{`, `|`, `}`, a character that is not ASCII, and `[` or `]` outside an IP literal. Write such a character
+percent-encoded. A host of four numbers is an IPv4 address or refused: `http://256.1.1.1/` is `invalidHost`.
+
+`specs/canra-url.md` holds `URL` to the vectors of the saved spec `canra/url`.
+
 ### URL Components
 
 - `scheme` and `path` are fields, always available
@@ -659,8 +665,8 @@ invalidEncoding
 ```
 
 <!-- test: url.a-control-byte-is-refused-anywhere -->
-A control byte is `invalidEncoding` in every part of a URL, and in a reference that is resolved; the whitespace at the
-ends of a text is left out as ever.
+A control byte is refused in every part of a URL, and in a reference that is resolved, with the error of its part; the
+spaces, tabs and line ends at the ends of a text are left out as ever.
 ```maxon
 function verdict(spelled String) returns String
 	let url = try URL.parse(spelled) otherwise (e) 'refused'
@@ -685,17 +691,17 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
+invalidScheme
+invalidEncoding
+invalidHost
+invalidPath
 invalidEncoding
 invalidEncoding
 invalidEncoding
-invalidEncoding
-invalidEncoding
-invalidEncoding
-invalidEncoding
-invalidEncoding
+invalidPath
 [http://h/]
 [http://h/?q#f]
-invalidEncoding
+invalidPath
 invalidEncoding
 invalidEncoding
 [http://h/b]
@@ -763,7 +769,7 @@ end 'main'
 ```stdout
 http://[zz]:1/ -> invalidHost
 http://a b/ -> invalidHost
-http://:80/ -> invalidHost
+http://:80/ -> host= port=80
 http://[::1]x/ -> invalidHost
 http://exa^mple.com/ -> invalidHost
 http://host:99999/ -> invalidPort
@@ -1103,7 +1109,7 @@ function main() returns ExitCode
 	print("{shown("x:/a/b", reference: "..//h")}\n")
 	print("{shown("x:/a", reference: "y:/.//h")}\n")
 	print("{shown("x://o/a", reference: "/..//h/p")}\n")
-	print("{shown("x:/a #f", reference: "")}\n")
+	print("{shown("x:/a?q#f", reference: " ")}\n")
 	print("{shown("x:/a", reference: "/.//h")}\n")
 	return 0
 end 'main'
@@ -1116,7 +1122,7 @@ end 'main'
 [x:/.//h] path [/.//h], no host, the same again: true
 [y:/.//h] path [/.//h], no host, the same again: true
 [x://o//h/p] path [//h/p], o, the same again: true
-[x:/a] path [/a], no host, the same again: true
+[x:/a?q] path [/a], no host, the same again: true
 [x:/.//h] path [/.//h], no host, the same again: true
 ```
 

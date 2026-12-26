@@ -9,6 +9,10 @@ let WholeDirective = "vectors: own/enc"
 
 let ThreePartsDirective = "vectors: own/enc parts=3"
 
+let AwaitingDirective = "vectors: own/enc awaiting"
+
+let AwaitingFile = "awaiting/enc.jsonl"
+
 let SpecPartName = "MAXON_SPEC_PART"
 
 let TestVectorName = "MAXON_TEST_VECTOR"
@@ -149,6 +153,39 @@ test 'the slowest tests give the time of one part of a vectors case, and how man
 	if not ran.stdout.contains(" ms a run (3; ") then panic("the run counts no three runs: {ran.stdout}{ran.stderr}")
 	staged.discard()
 end 'the slowest tests give the time of one part of a vectors case, and how many parts ran'
+
+// awaitingCase is a capitals case that takes the vectors that await publication too.
+function awaitingCase(name String, directive String) returns String
+	let opened = "\tvar spec = try SavedSpec.of(SpecText, name: \"own/enc\")\n"
+	return capitalsCase(name, directive: directive).replace(opened, with: "{opened}\ttry spec.awaitingText(AwaitingText, path: \"{AwaitingFile}\")\n")
+end 'awaitingCase'
+
+// expectAwaitingRun runs `spec-test` over the cases beside the saved spec and a file of the lines that await publication.
+function expectAwaitingRun(lines String, cases StringArray, exitCode Count, stdout String)
+	var files = [harness.specFile(VectorsSpecName, cases: cases), harness.TreeFile.make("specs/{AwaitingFile}", content: lines)]
+	files.append(harness.savedSpecFilesOf("own", name: "enc", text: capitalsSpec("B"), hashed: capitalsSpec("B")))
+	let staged = harness.StagedSpecs.stage(VectorsCaseDirName, files: files)
+	harness.expectSpecRun(staged, ran: harness.ranSpecTest(staged, arguments: StringArray.create(0)), exitCode: exitCode, stdout: stdout, stderr: "")
+	staged.discard()
+end 'expectAwaitingRun'
+
+test 'a line that ends in awaiting runs the vectors that await publication with those of the spec, and counts them'
+	let counted = countsBlock("6 of 8 vectors pass, 2 left out, 1 data line").replace("      1 data: mark", with: "      1 awaiting: {AwaitingFile}\n      1 data: mark")
+	expectAwaitingRun(vectorLine("await-f", operation: "capitals", data: "f", result: "F"), cases: [awaitingCase("enc.awaiting", directive: AwaitingDirective)], exitCode: 0, stdout: "PASS {VectorsSpecName}.md: enc.awaiting\n{counted}{harness.passedSummary(1)}")
+end 'a line that ends in awaiting runs the vectors that await publication with those of the spec, and counts them'
+
+test 'a file of awaiting vectors and the word on the line go together'
+	let spelled = "{harness.TreePlaceholder}/specs/{AwaitingFile}"
+	let passedOver = harness.failedCompileLine(VectorsSpecName, testName: "enc.whole", why: "vectors: own/enc: {spelled} holds vectors that await publication and this line does not take them: end it with the word awaiting")
+	expectAwaitingRun(vectorLine("await-f", operation: "capitals", data: "f", result: "F"), cases: [capitalsCase("enc.whole", directive: WholeDirective)], exitCode: 1, stdout: "{passedOver}{harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0))}")
+	let missing = harness.failedCompileLine(VectorsSpecName, testName: "enc.awaiting", why: "vectors: own/enc: there is no file {spelled} of vectors that await publication: take the word awaiting off the line")
+	expectVectorsRun(capitalsSpec("B"), cases: [awaitingCase("enc.awaiting", directive: AwaitingDirective)], arguments: StringArray.create(0), exitCode: 1, stdout: "{missing}{harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0))}")
+end 'a file of awaiting vectors and the word on the line go together'
+
+test 'a program that never names AwaitingText fails, saying so'
+	let unnamed = harness.failedCompileLine(VectorsSpecName, testName: "enc.unnamed", why: "the program never names AwaitingText, so the vectors that await publication do not run: give AwaitingText to the spec's awaitingText")
+	expectAwaitingRun(vectorLine("await-f", operation: "capitals", data: "f", result: "F"), cases: [capitalsCase("enc.unnamed", directive: AwaitingDirective)], exitCode: 1, stdout: "{unnamed}{harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0))}")
+end 'a program that never names AwaitingText fails, saying so'
 
 test 'a crash in an answer names the vector it was running'
 	let staged = stagedVectors(capitalsSpec("B"), hashed: capitalsSpec("B"), cases: [capitalsCase("enc.crash", directive: ThreePartsDirective, first: "if data == \"b\" then panic(\"boom\")")])

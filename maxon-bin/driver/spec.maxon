@@ -1942,13 +1942,9 @@ type CaseProgram
 		return CaseProgram{source: source, sections: sections, declaration: declaration}
 	end 'make'
 
-	// of is the program of the test of the spec file text, specText being the saved spec of a case with a `vectors:` line.
-	static function of(test SpecTest, text String, specText Option with String) returns CaseProgram
-		var declaration = Option.none as Option with String
-		match specText 'saved'
-			some(saved) then declaration = Option.some(specTextDeclaration(saved))
-			none then break
-		end 'saved'
+	// of is the program of the test of the spec file text, declaration being that of the constants of a case with a `vectors:`
+	// line.
+	static function of(test SpecTest, text String, consumes declaration Option with String) returns CaseProgram
 		return CaseProgram.make(text.sliceBytes(test.sourceStart, endPos: test.sourceFinish).clone(), declaration: declaration)
 	end 'of'
 
@@ -2263,16 +2259,16 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 	let reason = skipReasonFor(job.test, text: file.text, target: options.target, honours: options.honours)
 	if reason.isSome() then return Staged.done(TestResult.unsupported(reason.unwrap()))
 	if not job.test.hasSource then return Staged.done(TestResult.failed("the test has no maxon block"))
-	var specText = Option.none as Option with String
+	var declaration = Option.none as Option with String
 	match vectorsOf(job.test) 'vectors'
-		some(line) then specText = Option.some(try savedSpecText(file.directory, line: line) otherwise (fault) 'unsaved'
+		some(line) then declaration = Option.some(try specDeclaration(file.directory, line: line) otherwise (fault) 'unsaved'
 			match fault 'why'
 				refused(reason) then return Staged.done(TestResult.failed("{vectorsDirective}{directiveSeparator} {line.name()}: {reason}"))
 			end 'why'
 		end 'unsaved')
 		none then break
 	end 'vectors'
-	let program = CaseProgram.of(job.test, text: file.text, specText: specText)
+	let program = CaseProgram.of(job.test, text: file.text, declaration: declaration.clone())
 	var errs = diag.ErrorList.create(0)
 	var build as SpecBuild
 	if carriesDirective(job.test, key: asyncTraceDirective) 'traced'
@@ -2296,7 +2292,7 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 		let fault = sidecarWalkFault(exe)
 		if fault.isSome() then return doneBuilt(TestResult.failed(fault.unwrap()), exe: exe, built: true, debugInfo: debugInfo)
 	end 'sidecar'
-	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file, build: build, specText: specText)))
+	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file, build: build, declaration: declaration)))
 end 'stageSpecTest'
 
 // compiledOnlyFailure is what a spec test that a compile-only run compiled, and that did not compile as its blocks say
@@ -2466,7 +2462,10 @@ function checkSpecTest(test SpecTest, text String, stem String, target ast.Targe
 		return Option.some(checkSpecError(test, text: text, stem: stem, target: target, errs: errs, sections: sections))
 	end 'expectsError'
 	if errs.count() > 0 'failed'
-		if carriesDirective(test, key: vectorsDirective) and unnamedSpecText(errs.get(0)) then return Option.some(TestResult.failed(neverNamedSpecText))
+		if carriesDirective(test, key: vectorsDirective) 'ownConstants'
+			let unnamed = neverNamedFault(errs.get(0))
+			if unnamed.isSome() then return Option.some(TestResult.failed(unnamed.unwrap()))
+		end 'ownConstants'
 		return Option.some(TestResult.failed("unexpected compile error: {oneLine(errs.get(0).code, limit: detailLimit)} {oneLine(errs.get(0).message, limit: detailLimit)}"))
 	end 'failed'
 	return Option.none
@@ -2580,9 +2579,9 @@ end 'runSpecProgram'
 // sanitizedSpecRun compiles the test's program again, as stageSpecTest compiled its plain build, on the twin of that build's
 // runtime given --sanitize (RunRuntimes.sanitizedOf), to exe, and runs it in the sanitized builds' directory, once, or once
 // for each part of a `vectors:` line: it fails only as sanitizedRun says, with the hash pins it ran under.
-function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, specText Option with String, exe String, serial Count, options CorpusOptions) returns TestResult
+function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, declaration Option with String, exe String, serial Count, options CorpusOptions) returns TestResult
 	var errs = diag.ErrorList.create(0)
-	let build = compileSpecSource(runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective)), exe: exe, test: test, program: CaseProgram.of(test, text: text, specText: specText), verifies: false, errs: errs)
+	let build = compileSpecSource(runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective)), exe: exe, test: test, program: CaseProgram.of(test, text: text, declaration: declaration.clone()), verifies: false, errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
 	let environment = environmentOf(test, options: options)
 	var hold = SanitizedHold.none()

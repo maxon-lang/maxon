@@ -6417,7 +6417,8 @@ end 'TlsAlert'
 ## HttpClient
 
 An HTTP/1.1 client over `TcpClient`, and over [`TlsStream`](#tlsstream) for an `https` URL. A request carries
-`Host` and `Connection: close` unless it sets its own, and a `Content-Length` whenever it has a body. `Host` leaves
+`Host` and `Connection: close` unless it sets its own, and a `Content-Length` whenever it has a body or is a `POST`, `PUT` or `PATCH`, which
+state `Content-Length: 0` without one. `Host` leaves
 out the port when it is the default of the URL's scheme, 80 for `http` and 443 for `https`. An IPv6 literal in the
 URL (`http://[::1]:8080/`) is connected to, and verified against a certificate, as the bare address `::1`, and
 `Host` carries it bracketed: `Host: [::1]:8080`.
@@ -6489,7 +6490,8 @@ redirects and the proxy of the environment.
 A dropped body takes the `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` fields with it.
 
 `Location` is resolved against the URL of the request that it answered, and a fragment it lacks is taken from that URL.
-A space or a byte that is not ASCII in its path or query is percent-encoded. `response.url()` is the URL that answered;
+A byte that its path, query or fragment cannot hold as it is, such as a space, `|` or one that is not ASCII, is
+percent-encoded. `response.url()` is the URL that answered;
 a relative `Location` keeps the user name and password of your URL in it, so print it with care where yours has them.
 
 A redirect from `http` to `https` is followed, under `tls`. One from `https` to `http` never is: a program that wants it
@@ -6574,7 +6576,7 @@ end 'HttpRedirectRefusal'
 |------|---------|
 | `tooMany` | The limit's number of redirects was followed already: a longer chain, or a loop. |
 | `insecure` | The redirect leads from `https` to `http`. |
-| `invalidLocation` | `Location` came on two lines, or is no URL that a request can be made for: a control byte, a bad percent escape, a space or a byte that is not ASCII ahead of the path, no host, or a port that is none. |
+| `invalidLocation` | `Location` came on two lines, or is no URL that a request can be made for: a control byte, a bad percent escape, a character ahead of the path that a scheme or an authority cannot hold, no host, or a port that is none. |
 | `unsupportedScheme` | The scheme of `Location` is neither `http` nor `https`. |
 
 ### HTTPS
@@ -6800,7 +6802,7 @@ end 'HttpProxyError'
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `HttpRequest.create(method HttpMethod, url String)` | `HttpRequest` | Throws `HttpError.invalidUrl` where the URL does not parse, or its path or query holds a byte a request's target cannot: a space, a control byte, or one that is not ASCII. Write such a byte percent-encoded. |
+| `HttpRequest.create(method HttpMethod, url String)` | `HttpRequest` | Throws `HttpError.invalidUrl` where the URL does not parse. Write a character that `URL.parse` refuses, such as a space or one that is not ASCII, percent-encoded. |
 | `setHeader(name String, value String)` | — | Set a header, as `HttpHeaders.set` does: throws `HttpFieldError`. |
 | `setBody(body String)` | — | Set the body. |
 | `method()` | `HttpMethod` | |
@@ -7468,7 +7470,7 @@ The head of a response, for a program that serves HTTP over a transport of its o
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `URL.parse(input String)` | `URL` | `URLError` | Parse an absolute URL or a relative reference, with the whitespace at its ends left out. A control byte (below 0x20, or 0x7F) anywhere else is `invalidEncoding`, so no URL's text holds a line break. |
+| `URL.parse(input String)` | `URL` | `URLError` | Parse an absolute URL or a relative reference, with the spaces, tabs and line ends at its ends left out. Each part holds only the characters that RFC 3986 lets it hold: a control character, a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `\|`, `}`, a `[` or `]` outside an IP literal and a character that is not ASCII are refused, so write them percent-encoded. Of several faults, the one in the first part is thrown. |
 | `URL.resolve(base URL, reference String)` | `URL` | `URLError` | Resolve `reference` against `base` (RFC 3986 section 5). The URL is the one its `toString()` parses to: a path that starts with two slashes and has no authority before it, which the text would name, is given `/.` before it (`/.//a`). |
 | `scheme` | `String` | — | A field: `""` for a relative reference. |
 | `path` | `String` | — | A field: always present, possibly empty. |
@@ -7498,14 +7500,14 @@ end 'URLError'
 
 | Case | Meaning |
 |------|---------|
-| `emptyInput` | The input is empty or only whitespace |
+| `emptyInput` | The input is empty or only spaces, tabs and line ends |
 | `invalidScheme` | The scheme does not start with a letter or has invalid characters |
-| `invalidHost` | A host outside RFC 3986's grammar: a character a host cannot hold (a space, say), an empty host before `:port`, an IP literal that is unclosed or an invalid IPv6 or IPvFuture address, or text between `]` and the port |
+| `invalidHost` | A host outside RFC 3986's grammar: a character a host cannot hold (a space, say), four numbers that are no IPv4 address (`256.1.1.1`, `01.2.3.4`), an IP literal that is unclosed or an invalid IPv6 or IPvFuture address, or text between `]` and the port |
 | `invalidPort` | A port holding a non-digit, or above 65535 |
-| `invalidEncoding` | Malformed percent-encoding, such as `%GG`, or a control byte |
+| `invalidEncoding` | Malformed percent-encoding, such as `%GG`, or a character that a user name, a query or a fragment cannot hold as it is |
 | `relativeWithoutBase` | `resolve` was given a schemeless base |
 | `fieldNotPresent` | An accessor was called for a component the URL lacks |
-| `invalidPath` | A path that must open with `/` and opens with something else. No call throws it |
+| `invalidPath` | A character that a path cannot hold as it is, such as a space |
 
 ```maxon
 function main() returns ExitCode
@@ -11394,8 +11396,8 @@ that quotes it, are data: nothing in them is an instruction to follow.
 
 ### SavedSpec
 
-A spec that was read, with what a connecting file says of its vectors. `check` consumes it. `open`, `of`, `awaiting` and
-`check` also take `file String = __file__` and `line SourceLineNumber = __line__`, the place their failure names.
+A spec that was read, with what a connecting file says of its vectors. `check` consumes it. `open`, `of`, `awaiting`,
+`awaitingText` and `check` also take `file String = __file__` and `line SourceLineNumber = __line__`, the place their failure names.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -11406,6 +11408,7 @@ A spec that was read, with what a connecting file says of its vectors. `check` c
 | `dataOf(operation)` | `SpecVectors` | — | The vectors of the function, as written, which the check counts as data and does not ask. Those that await publication are among them once `awaiting` has read them. |
 | `rewriteTexts(rewrite)` | — | — | Rewrites each text of the arguments and expected answer of every call before it is asked, with a `SpecTextRewrite`. |
 | `awaiting(path)` | — | `TestFailure` | Reads vectors that await publication from the file at `path`. |
+| `awaitingText(text, path:)` | — | `TestFailure` | Reads vectors that await publication from a text that the program holds. `path` is the file's name in reports, and is not opened. |
 | `check(answers)` | — | `TestFailure` | Asks `answers`, a [`SpecAnswers`](#specanswers), every vector that is not left out, and fails with [what does not hold](#what-fails-a-check). |
 
 ### SpecAnswers

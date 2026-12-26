@@ -801,9 +801,24 @@ release's version as its heading when the release is cut.
   such as `.5`, `5.`, `1.e5`, `1.0e`, `_1.0`, `1._0` and `1.0e1_0`, throwing `ParseError.invalidFormat`, where 0.7.0 read
   each of them as a number.
   Fix: write a digit on each side of the point and after the `e`, with no `_` in the exponent: `0.5`, `5.0`, `1.0e10`.
-- `URL.parse` and `URL.resolve` throw `URLError.invalidEncoding` for a control byte, below 0x20 or 0x7F, in the text left
-  once the whitespace at its ends is trimmed, where a user name, a fragment, a path or a query could hold a line break.
-  Fix: percent-encode the byte, as `%0A` for a line feed.
+- `URL.parse` and `URL.resolve` refuse a character that RFC 3986 does not let its part of a URL hold: a control character
+  (a line break among them), a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}`, a `[` or `]` outside an IP literal,
+  and a character that is not ASCII. 0.7.0 took them, so `http://good.test\@other.test/` was a URL of `other.test`. In a
+  path they throw `URLError.invalidPath`, and in a user name, a query or a fragment `URLError.invalidEncoding`. So does an
+  address in `HTTP_PROXY` or `HTTPS_PROXY`, whose user name or password must be percent-encoded.
+  Fix: percent-encode the character, as `%20` for a space and `%5B` for `[`.
+- `URL.parse` throws `URLError.invalidHost` for a host of four numbers that is no IPv4 address, such as `256.1.1.1` or
+  `01.2.3.4`, and takes an empty host before a port: `http://:80/` parses, with the host `""`.
+  Fix: write an address as four numbers from 0 to 255 with no leading zero, and test `host()` for `""` where one is needed.
+- `URL.parse` leaves out only spaces, tabs and line ends at the ends of its text, not other whitespace such as a no-break
+  space, which it refuses.
+  Fix: `trim()` the text before the call.
+- `URL.parse` throws the error of the first part that is at fault: `http://a b/%GG` is `invalidHost`, where it was
+  `invalidEncoding`.
+  Fix: where a program tells the errors apart, expect the one of the first part.
+- `HttpClient` sends `Content-Length: 0` with a `POST`, `PUT` or `PATCH` that has no body, where 0.7.0 sent no length and some
+  servers answered 411.
+  Fix: none is needed, unless a server or a test compares the bytes of the request: expect the field.
 - `X509.parse` throws `X509Error.invalidEncoding` for a certificate whose subjectAltName or nameConstraints holds a
   directoryName that is not a valid Name, where 0.7.0 read the certificate. `X509.verify` refuses such a leaf as
   `invalidCertificate` and leaves such a root or intermediate out.

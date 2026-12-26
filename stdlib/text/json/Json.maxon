@@ -300,8 +300,19 @@ public type Json
 	/// Parse a JSON document. The returned `JsonDoc` owns the full node arena;
 	/// `doc.root` is the top-level value's id. A byte order mark before the document is skipped.
 	public static function parse(text String) returns JsonDoc throws JsonError
-		let doc = JsonDoc.create()
-		var parser = JsonParser.create(text.clone(), doc: doc)
+		return try Json.documentOf(JsonParser.create(text.clone(), doc: JsonDoc.create()))
+	end 'parse'
+
+	/// `parse`, but the escape of half a surrogate pair stands for the three bytes that UTF-8's pattern gives its number, which
+	/// are not UTF-8. For the vectors of a Canra spec, which state a text that is none by such an escape.
+	export static function parseWithHalfPairs(text String) returns JsonDoc throws JsonError
+		var parser = JsonParser.create(text.clone(), doc: JsonDoc.create())
+		parser.takesHalfPairs = true
+		return try Json.documentOf(parser)
+	end 'parseWithHalfPairs'
+
+	static function documentOf(consumes reading JsonParser) returns JsonDoc throws JsonError
+		var parser = reading
 		parser.skipByteOrderMark()
 		parser.skipWhitespace()
 		let rootId = try parser.parseValue(0)
@@ -309,7 +320,7 @@ public type Json
 		if not parser.atEnd() then throw JsonError.trailingContent(parser.position())
 		parser.commitRoot(rootId)
 		return parser.doc
-	end 'parse'
+	end 'documentOf'
 
 	/// Serialize a `JsonDoc` rooted at `doc.root` to compact RFC 8259 output.
 	/// Throws for a value that JSON cannot hold (`JsonWriteError`).
@@ -374,6 +385,8 @@ type JsonParser
 	let text as String
 	export var pos = 0 as BytePos
 	public var doc as JsonDoc
+	// Whether the escape of half a surrogate pair is read (`Json.parseWithHalfPairs`) and not refused.
+	var takesHalfPairs = false
 
 	export static function create(consumes text String, consumes doc JsonDoc) returns JsonParser
 		return Self{text: text, doc: doc}
@@ -578,13 +591,23 @@ type JsonParser
 		let cu = try parseHex4()
 		if utf16IsLeadSurrogate(cu) 'high'
 			// Whatever is wrong with what follows, the first problem is the high half, which stands before it.
-			let low = try parseLowSurrogate() otherwise throw JsonError.invalidSurrogate(JsonPosition.of(text, offset: escape))
+			let afterHigh = pos
+			let low = try parseLowSurrogate() otherwise 'unpaired'
+				if not takesHalfPairs then throw JsonError.invalidSurrogate(JsonPosition.of(text, offset: escape))
+				pos = afterHigh
+				appendHalfPair(cu, out: out)
+				return
+			end 'unpaired'
 			utf8AppendCodepoint(utf16DecodeSurrogates(cu, low: low), out: out)
 			return
 		end 'high'
 		// Unpaired low-surrogate is rejected outright rather than substituted —
 		// silent U+FFFD would let bad input pass round-trip checks unnoticed.
-		if utf16IsTrailSurrogate(cu) then throw JsonError.invalidSurrogate(JsonPosition.of(text, offset: escape))
+		if utf16IsTrailSurrogate(cu) 'unpairedLow'
+			if not takesHalfPairs then throw JsonError.invalidSurrogate(JsonPosition.of(text, offset: escape))
+			appendHalfPair(cu, out: out)
+			return
+		end 'unpairedLow'
 		utf8AppendCodepoint(cu as Codepoint, out: out)
 	end 'decodeUnicodeEscape'
 

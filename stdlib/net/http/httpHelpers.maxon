@@ -84,10 +84,10 @@ type HttpConnectTarget
 end 'HttpConnectTarget'
 
 // httpHostIsRefused is whether a URL's host, bare and as its authority spells it, is one that no connection is made to: the
-// one rule, for a request's server and for a proxy. The two differ only for a bracketed IP literal, which `URL.parse` holds
+// one rule, for a request's server and for a proxy: an empty one (RFC 9110 §4.2.1) and an ambiguous one. The two texts differ only for a bracketed IP literal, which `URL.parse` holds
 // to its grammar, with no zone and no percent escape.
 function httpHostIsRefused(host String, authorityHost String) returns bool
-	return host == authorityHost and net.hostNameIsAmbiguous(host)
+	return host.isEmpty() or (host == authorityHost and net.hostNameIsAmbiguous(host))
 end 'httpHostIsRefused'
 
 // hostValueOf is the value of a Host field (RFC 9110 §7.2): a host and an optional port alone, by the rule the server reads
@@ -98,19 +98,16 @@ function hostValueOf(text String) returns HttpFieldValue throws HttpFieldError
 	return valueAt(bytes, start: 0, upTo: bytes.count())
 end 'hostValueOf'
 
-// The target a request's line asks for (RFC 9112 §3.2.1): a URL's path and query, by the rule the server reads one by. Only
-// `of` makes one.
+// The target a request's line asks for (RFC 9112 §3.2.1): a URL's path and query, whose bytes `URL.parse` holds to ones that
+// a request's line may hold. Only `of` makes one.
 type HttpRequestTarget
 	let text as String
 
-	static function of(address url.URL) returns HttpRequestTarget throws HttpError
+	static function of(address url.URL) returns HttpRequestTarget
 		var text = address.path.clone() if not address.path.isEmpty() else urlsyntax.UrlOriginFormRoot
 		if let query = try address.query() 'hasQuery'
 			text = "{text}?{query}"
 		end 'hasQuery'
-		for b in text.bytes() 'eachByte'
-			if not isTargetByte(b) then throw HttpError.invalidUrl
-		end 'eachByte'
 		return HttpRequestTarget{text: text}
 	end 'of'
 end 'HttpRequestTarget'
