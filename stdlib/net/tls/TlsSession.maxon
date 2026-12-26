@@ -154,9 +154,10 @@ export type TlsSession
 	var health as TlsConnectionHealth
 	var received as ByteArray
 	var closedByPeer as bool
+	var closeNotifyWritten as bool
 
 	export static function create(role TlsRole, firstRecordVersion TlsRecordVersion) returns TlsSession
-		return Self{input: TlsRecordInput.create(), writer: TlsRecordWriter.create(firstRecordVersion), transcript: TlsTranscript.create(), negotiation: TlsNegotiation.pending, alpn: TlsAlpnChoice.absent, keys: TlsTrafficSecrets.none, peerVerified: false, peerChain: ByteArrays.create(0), compatibility: false, role: role, health: TlsConnectionHealth.healthy, received: ByteArray.create(0), closedByPeer: false}
+		return Self{input: TlsRecordInput.create(), writer: TlsRecordWriter.create(firstRecordVersion), transcript: TlsTranscript.create(), negotiation: TlsNegotiation.pending, alpn: TlsAlpnChoice.absent, keys: TlsTrafficSecrets.none, peerVerified: false, peerChain: ByteArrays.create(0), compatibility: false, role: role, health: TlsConnectionHealth.healthy, received: ByteArray.create(0), closedByPeer: false, closeNotifyWritten: false}
 	end 'create'
 
 	// keepReceived keeps application data that came: the data itself where none is waiting, so a record's plaintext is not copied.
@@ -204,12 +205,16 @@ export type TlsSession
 
 	public function write(mutates self, data ByteArray) throws TlsHandshakeError
 		try requireConnected()
+		// No data may follow a close_notify (RFC 8446 6.1).
+		if closeNotifyWritten then throw TlsHandshakeError.internalError
 		try writer.writeApplicationData(data)
 	end 'write'
 
 	public function close(mutates self) throws TlsHandshakeError
 		try requireConnected()
+		if closeNotifyWritten then return
 		try writer.writeAlert(TlsAlertLevel.warning, alert: tlserror.TlsAlert.closeNotify)
+		closeNotifyWritten = true
 	end 'close'
 
 	function emit(mutates self, mutates flight ByteArray, message TlsHandshakeMessage) throws TlsHandshakeError

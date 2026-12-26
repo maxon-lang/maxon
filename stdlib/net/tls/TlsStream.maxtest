@@ -138,3 +138,37 @@ test 'A key update whose reply cannot be sent fails the next write and not the r
 	let (read, sent, _) = atAKeyUpdate(true)
 	if read != "data" or sent != "timedOut" then panic("read {read}, send {sent}")
 end 'A key update whose reply cannot be sent fails the next write and not the read'
+
+// shakeHands accepts its client and holds the session until the client has closed it.
+function shakeHands(mutates listener TlsListener) returns bool
+	var stream = try listener.accept() otherwise return false
+	try stream.handshake() otherwise 'unshaken'
+		stream.close()
+		return false
+	end 'unshaken'
+	_ = readOf(stream)
+	stream.close()
+	return true
+end 'shakeHands'
+
+test 'A session asked twice for its close_notify writes one, and seals nothing after it'
+	var listener = testListener()
+	let port = listener.port()
+	let held = async shakeHands(listener)
+	var client = testClient(port)
+	try client.connection.sealNotify() otherwise panic("a close_notify is sealed")
+	var first = ByteArray.create(0)
+	client.connection.takeRecords(first)
+	try client.connection.sealNotify() otherwise panic("a session asked again refuses nothing")
+	var second = ByteArray.create(0)
+	client.connection.takeRecords(second)
+	var sealed = true
+	try client.connection.seal("late".toByteArray()) otherwise 'refused'
+		sealed = false
+	end 'refused'
+	client.close()
+	_ = await held
+	listener.close()
+	if sealed then panic("data was sealed after the close_notify")
+	if first.isEmpty() or not second.isEmpty() then panic("the first wrote {first.count()} bytes and the second {second.count()}")
+end 'A session asked twice for its close_notify writes one, and seals nothing after it'
