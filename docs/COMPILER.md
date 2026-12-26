@@ -4581,8 +4581,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     stack. What a motion keeps (the return point of a step, `finish` and `until`, a walk's frame return and where its thread
     stood before the instruction it steps, a step owed to a signal's handler) is a `StackPlace`: the stack by name and the
     distance of the stack pointer from that stack's high end. The stack is the one of the thread's records that holds the
-    stack pointer at that stop, its ends read again each time: a green thread's, by its id, from its switch record
-    (`switchStackLowOffset`, `switchStackBaseOffset`); a thread's signal stack on Linux and macOS
+    stack pointer at that stop, its ends read again each time: a green thread's, by its id, from the one word that has both
+    (`greenStackOffset`, `stackClassUnit`), since the profiler holds one thread alone while others may move a stack; a thread's signal stack on Linux and macOS
     (`contextSignalStackOffset`, `faultStackGuarantee` bytes); or the thread's own, a worker's among them
     (`contextStackGuardOffset`, `contextStackRootOffset`). A frame on a worker's stack and one on the green stack it came
     from are so told each by its own end. A stack of no record never moves and is measured from the end of memory. The CPU
@@ -9093,6 +9093,8 @@ signal's, a thread with no context, and every call of a program without the sche
 against the bounds of the green thread's stack, and by nothing that it writes itself, so the answer holds wherever a handler lands,
 and not by whether the context names a green thread: `execute` reads the clock for the run log before it clears that word, and the
 preemption signal's handler reads one on the signal's stack.
+It reads the bounds as one word, the span of the stack: a thread names the green thread that it has just parked for a few instructions
+more, in which another thread may run that one and move its stack, and an end of each stack would hold what lies between the two.
 A site puts the host convention's arguments in their registers, and those past them from its stack pointer up, and names the code and
 the count of the words on the stack in two more registers (`rax` and `r11`, `x9` and `x10`); the door copies those words, for which it
 needs no signature. It keeps for its caller what the internal convention keeps and the system's does not, xmm6 to xmm15 by System V.
@@ -9470,8 +9472,9 @@ on no such stack: the worker of the library runs them, and calls C from where it
 **The growth of a stack.** `rt.moreStack` has the green thread's stack go over to a larger one (`stackGrown`, `runtime/stacks.maxon`, Go's
 `newstack` and `copystack`) and goes on in the function's body there. The limit of a stack lies 928 bytes above the lowest address that code
 may write (`stackUnderLimitBytes`): the 128 that a function which passed its check may take under the limit, and the 800 of the runtime's
-functions and the hand-written code there. On Windows 4,096 more hold the system's dispatch of an exception. A green thread starts with 2 KiB,
-or 8 KiB on Windows (`firstStackClass`), and each growth at least doubles that, up to 256 MiB (`stackReserveBytes`): a recursion without
+functions and the hand-written code there. On Windows 4,608 more hold the system's dispatch of an exception (`dispatchRoomBytes`),
+some 2,600 bytes with AVX2 and 1,600 more with AVX-512. A green thread starts with 2 KiB,
+or 8 KiB on Windows (`firstStackClass`), of which 2,656 lie above the limit, and each growth at least doubles that, up to 256 MiB (`stackReserveBytes`): a recursion without
 end comes to the limit of the largest, and ends in `panic: stack overflow` there (`stackOverflowed`). The program meets no fault, so the
 debugger keeps a trap at the start of that function, and a stop there is the
 fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/debugger/engine.maxon`). The machine model follows no
@@ -10166,10 +10169,10 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   listing the record stands for. `rt.fatalTraceback` is a row of `schedulerSwaps` (`maxon-bin/ir/linkswaps.maxon`), so a
   program without the scheduler links none of the scheduler through it.
 - **What a walk trusts.** A frame record is aligned, inside the stack and above the last one, or the list ends there. The lowest
-  address read is the frame record that the list starts from; for a fault it is the higher of the faulting stack pointer and the
-  stack's floor, since the stack pointer of a stack overflow is in the guard. On Windows the floor is the lowest address
-  committed: the listing's own frame record on the thread's own stack, where the handler stays, and on a green thread's, which
-  the handler leaves, the `StackLimit` that the door kept in its switch record.
+  address read is the frame record that the list starts from; for a fault on a thread's own stack it is the higher of the faulting
+  stack pointer and the stack's floor, since the stack pointer of a stack overflow is in the guard. On Windows that floor is the
+  listing's own frame record: the stack is committed down to there, since the handler stays on it. A green thread's stack has no
+  guard and is committed whole, so all of it may be read (`failingStart`).
 - **A stop inside the stack switch.** `rt.stackSwitch` loads the stack pointer of the stack it goes on before that stack's frame
   pointer and, on arm64, before its return address. Where the stopped code is in it and its stack pointer is the one of the
   switch record it goes on from (the context's `contextSwitchToOffset`), a walk takes that record's frame pointer, and the word at

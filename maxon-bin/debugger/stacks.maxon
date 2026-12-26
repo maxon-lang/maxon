@@ -30,6 +30,15 @@ type StackEnds
 		return StackEnds{name: name, low: low, high: high}
 	end 'make'
 
+	// ofSpan is the ends of the stack of a span of the runtime's (stackRecordSpanOffset): the end is a multiple of unit, and the bits
+	// below unit say how often the unit is doubled for the stack's size. The span of a green thread with no stack is 0, whose ends hold
+	// nothing.
+	static function ofSpan(consumes name StackName, span Count, unit Count) returns StackEnds
+		let class = ((span as Word) and (minus(unit, by: 1) as Word)) as Count
+		let high = minus(span, by: class)
+		return StackEnds.make(name, low: minus(high, by: ((unit as Word) shl class) as Count), high: high)
+	end 'ofSpan'
+
 	// unrecorded is the ends of a stack that the program keeps no record of, which is one it never moves: its places are
 	// measured from the end of memory, where an address wraps to 0.
 	static function unrecorded() returns StackEnds
@@ -75,12 +84,12 @@ type StackPlace
 end 'StackPlace'
 
 // StackRecords are the figures by which the ends of a thread's stacks are found in the program's records: a green thread's in
-// its switch record, and the thread's own and its signals' in its context.
+// the one word of its record that has both, and the thread's own and its signals' in its context.
 type StackRecords
 	var contextGreen as Count
 	var greenId as Count
-	var greenLow as Count
-	var greenHigh as Count
+	var greenStack as Count
+	var stackUnit as Count
 	var ownLow as Count
 	var ownHigh as Count
 	// none on Windows, which has no signal stack
@@ -90,7 +99,6 @@ type StackRecords
 	// read is the records a sidecar describes, none for a sidecar that lacks a figure of them.
 	static function read(reader mxdbg.MxdbgReader) returns Option with StackRecords
 		var lacks = false
-		let switchRecord = figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks)
 		let signalWord = figureOf(reader, name: mxdbg.ContextSignalStackOffsetFigureName, lacks: lacks)
 		let signalLow = match programTarget(reader).system 'system'
 			linux or
@@ -98,18 +106,20 @@ type StackRecords
 			windows gives Option.none as Option with Count
 			wasi gives panic("debugger: no debug session walks a Wasi program")
 		end 'system'
-		let records = StackRecords{contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenId: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), greenLow: plus(switchRecord, by: figureOf(reader, name: mxdbg.SwitchStackLowOffsetFigureName, lacks: lacks)), greenHigh: plus(switchRecord, by: figureOf(reader, name: mxdbg.SwitchStackBaseOffsetFigureName, lacks: lacks)), ownLow: figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), ownHigh: figureOf(reader, name: mxdbg.ContextStackRootOffsetFigureName, lacks: lacks), signalLow: signalLow, signalBytes: figureOf(reader, name: mxdbg.FaultStackGuaranteeFigureName, lacks: lacks)}
+		let records = StackRecords{contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenId: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), greenStack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), stackUnit: figureOf(reader, name: mxdbg.StackClassUnitFigureName, lacks: lacks), ownLow: figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), ownHigh: figureOf(reader, name: mxdbg.ContextStackRootOffsetFigureName, lacks: lacks), signalLow: signalLow, signalBytes: figureOf(reader, name: mxdbg.FaultStackGuaranteeFigureName, lacks: lacks)}
 		if lacks then return Option.none
 		return Option.some(records)
 	end 'read'
 
 	// endsHolding is the stack that holds sp among those of the thread of a context, 0 for a thread with none yet. The green
-	// thread is asked first: the low end of the thread's own stack is not known everywhere.
+	// thread is asked first: the low end of the thread's own stack is not known everywhere. A thread names the green thread that it has
+	// just parked, which another may run and move while the profiler holds this one alone: its ends come of one word, so that they are
+	// never one of each stack.
 	function endsHolding(memory M, context Count, thread Count, sp Count) uses M returns StackEnds where M implements ProgramMemory
 		if context == 0 then return StackEnds.unrecorded()
 		let green = memory.knownWord(plus(context, by: contextGreen))
 		if green != 0 'green'
-			let ends = StackEnds.make(StackName.green(memory.knownWord(plus(green, by: greenId))), low: memory.knownWord(plus(green, by: greenLow)), high: memory.knownWord(plus(green, by: greenHigh)))
+			let ends = StackEnds.ofSpan(StackName.green(memory.knownWord(plus(green, by: greenId))), span: memory.knownWord(plus(green, by: greenStack)), unit: stackUnit)
 			if ends.holds(sp) then return ends
 		end 'green'
 		if signalLow.isSome() 'signals'

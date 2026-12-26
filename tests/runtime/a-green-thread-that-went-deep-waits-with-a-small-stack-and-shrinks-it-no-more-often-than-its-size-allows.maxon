@@ -1,7 +1,10 @@
 // A green thread that has gone deep gives up what it does not use of its stack at its next park, and the block that its area keeps. One that
 // goes deep again before each park grows its stack anew after each time it shrank, so it may shrink again only once the scheduler's clock has
 // gone on by a time that its size gives (shrinkRestShift). The monitor is held here, which alone moves that clock on, so the stack shrinks
-// once in many rounds, and then once more as the clock is set on.
+// once in many rounds, and then once more as the clock is set on. A thread that needs no processor readies the green thread each time that it
+// has parked, and the green thread looks at what the park has left it with as it goes on: a stack grows for a call that has no room, and
+// those that it makes there fit in what a shrink leaves.
+// with: runtime/threads
 // with: runtime/watches
 // model-gap: growth
 // unsupported-targets: wasm32-wasi
@@ -20,6 +23,9 @@ let testWaitingBytes = 16384 as Count
 // testRestNanos is more than a stack of the sizes here waits to shrink again.
 let testRestNanos = 1000000000 as Count
 
+// testParks is how often the green thread parks: once, and then in the rounds before and after the clock is moved on.
+let testParks = 1 + 2 * testRounds
+
 let testObjectBytes = 64 as Count
 
 function main() returns ExitCode
@@ -32,14 +38,8 @@ function main() returns ExitCode
 		holdMonitor(scheduler)
 		exitBlocking()
 		let g = greenSpawn(__Raw.codeAddress("testGoesDeep"))
-		greenReady(g)
-		testSwitched(g)
-		let bytes = spanBytes(switchedStackSpan(g))
-		print("waiting: {"at most 16 KiB" if bytes <= testWaitingBytes else "{bytes}"}, {"no block" if __Raw.loadWord(greenArea(g), offset: stackRecordAreaSpareOffset) == noAreaBlock else "a block"} of the area kept\n")
-		print("{testRounds} rounds with the clock still: the stack shrank {testShrinks(g, rounds: testRounds)} times more\n")
-		__Raw.storeRelease(scheduler, offset: schedClockOffset, value: __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedClockOffset), right: testRestNanos))
-		print("with the clock moved on: {testShrinks(g, rounds: testRounds)} time\n")
-		greenSetArgument(g, index: 0, value: set)
+		testHoldsChange(scheduler, clear: 0, add: testWatch)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testReadies"), argument: g)
 		greenReady(g)
 		_ = greenAwait(g)
 		releaseMonitor(scheduler)
@@ -48,35 +48,46 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Windows) or os(Linux) or os(macOS)
+	// testReadies readies the green thread each time that it has parked.
+	function testReadies(context Count)
+		let g = testThreadArgument(context)
+		for _ in 0 upto testParks 'parks'
+			watchOnThread(__Raw.codeAddress("hasParked"), argument: g)
+			readyFromTestThread(schedulerOf(context), g: g)
+		end 'parks'
+		endTestThread(context)
+	end 'testReadies'
+
+	function testGoesDeep(g Count) returns Count
+		let scheduler = schedulerOfThread()
+		testDeep(g)
+		greenPark(awaitsWaitReason, subject: noParkSubject)
+		let bytes = spanBytes(switchedStackSpan(g))
+		let kept = __Raw.loadWord(greenArea(g), offset: stackRecordAreaSpareOffset) != noAreaBlock
+		print("deep: over 64 KiB, waiting: {"at most 16 KiB" if bytes <= testWaitingBytes else "{bytes}"}, {"a block" if kept else "no block"} of the area kept\n")
+		print("{testRounds} rounds with the clock still: the stack shrank {testShrinks(g, rounds: testRounds)} times more\n")
+		__Raw.storeRelease(scheduler, offset: schedClockOffset, value: __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedClockOffset), right: testRestNanos))
+		print("with the clock moved on: {testShrinks(g, rounds: testRounds)} time\n")
+		return 0
+	end 'testGoesDeep'
+
 	// testShrinks is in how many of a number of rounds, in each of which the green thread goes deep and parks, its stack is small after.
 	function testShrinks(g Count, rounds Count) returns Count
 		var shrinks = 0 as Count
 		for _ in 0 upto rounds 'rounds'
-			greenReady(g)
-			testSwitched(g)
+			testDeep(g)
+			greenPark(awaitsWaitReason, subject: noParkSubject)
 			if spanBytes(switchedStackSpan(g)) <= testWaitingBytes then shrinks = __Raw.wrappingAdd(shrinks, right: 1)
 		end 'rounds'
 		return shrinks
 	end 'testShrinks'
 
-	// testSwitched has the other green thread run until it has parked again.
-	function testSwitched(g Count)
-		while __Raw.loadAcquire(g, offset: greenStatusOffset) != greenWaiting 'runs'
-			greenYield()
-		end 'runs'
-	end 'testSwitched'
-
-	function testGoesDeep(g Count) returns Count
-		greenSetArgument(g, index: 0, value: unset)
-		var told = false
-		while greenArgument(g, index: 0) != set 'rounds'
-			if testDown(testDepth) != testDepth then panic("a level is lost")
-			if not told then write(standardOutputStream, text: "deep: {"over 64 KiB" if spanBytes(switchedStackSpan(g)) > testDeepBytes else "{spanBytes(switchedStackSpan(g))}"}, ")
-			told = true
-			greenPark(awaitsWaitReason, subject: noParkSubject)
-		end 'rounds'
-		return 0
-	end 'testGoesDeep'
+	// testDeep has the green thread go deep and come back, on a stack that is large then.
+	function testDeep(g Count)
+		if testDown(testDepth) != testDepth then panic("a level is lost")
+		let bytes = spanBytes(switchedStackSpan(g))
+		if bytes <= testDeepBytes then panic("a stack that went deep has {bytes} bytes")
+	end 'testDeep'
 
 	// testDown takes as much of the stack as of its area, whose object it gives to a function.
 	function testDown(n Count) returns Count
