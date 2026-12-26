@@ -144,16 +144,17 @@ type SpecJob
 	end 'leftOutResult'
 end 'SpecJob'
 
-// SpecFile is a spec file whose tests a run runs: its text, which the tests are ranges of, and its name without its
-// directory and extension, and the feature its front matter names.
+// SpecFile is a spec file whose tests a run runs: its text, which the tests are ranges of, its name without its directory
+// and extension, the absolute path of its directory, and the feature its front matter names.
 type SpecFile
 	var text as String
 	var stem as String
+	var directory as String
 	var feature as Option with String
 
-	static function make(consumes text String, consumes stem String) returns SpecFile
+	static function make(consumes text String, consumes stem String, consumes directory String) returns SpecFile
 		let feature = frontMatterField(text, key: featureKey)
-		return SpecFile{text: text, stem: stem, feature: feature}
+		return SpecFile{text: text, stem: stem, directory: directory, feature: feature}
 	end 'make'
 end 'SpecFile'
 
@@ -271,17 +272,19 @@ type SharedExecutable
 	end 'make'
 end 'SharedExecutable'
 
-// SpecPending is a test of a spec file that compiled, whose executable is run once, and then, where the run sanitizes, compiled
-// again with the sanitizer and run once more; build is what the compile says of the executable.
+// SpecPending is a test of a spec file that compiled, whose executable is run, and then, where the run sanitizes, compiled
+// again with the sanitizer and run again; build is what the compile says of the executable, and specText the saved spec that
+// the program of a case with a `vectors:` line was given, which its sanitized build is given too.
 type SpecPending
 	var index as Count
 	var exe as String
 	var test as SpecTest
 	var file as Count
 	var build as SpecBuild
+	var specText as Option with String
 
-	static function make(index Count, consumes exe String, consumes test SpecTest, file Count, consumes build SpecBuild) returns SpecPending
-		return SpecPending{index: index, exe: exe, test: test, file: file, build: build}
+	static function make(index Count, consumes exe String, consumes test SpecTest, file Count, consumes build SpecBuild, consumes specText Option with String) returns SpecPending
+		return SpecPending{index: index, exe: exe, test: test, file: file, build: build, specText: specText}
 	end 'make'
 end 'SpecPending'
 
@@ -1305,11 +1308,11 @@ function ranSpecTest(runtimes RunRuntimes, pending SpecPending, file SpecFile, o
 	var result = checkSpecRun(pending.test, text: file.text, exe: pending.exe, serial: pending.index, build: pending.build, deadlineMs: runDeadlineMs(options.deadlineMs, startsHostProcess: pending.build.startsHostProcess), options: options)
 	if result.outcome == TestOutcome.testPassed 'timed'
 		result.runNanos = elapsedSince(started)
-		result.runs = 1
+		result.runs = programRunsOf(pending.test)
 		result.startsHostProcess = pending.build.startsHostProcess
 	end 'timed'
 	if result.outcome == TestOutcome.testPassed and options.sanitizes 'sanitized'
-		let sanitized = sanitizedSpecRun(runtimes, test: pending.test, text: file.text, exe: sanitizedExe, serial: pending.index, options: options)
+		let sanitized = sanitizedSpecRun(runtimes, test: pending.test, text: file.text, specText: pending.specText.clone(), exe: sanitizedExe, serial: pending.index, options: options)
 		result = keepingTimes(sanitized, earlier: result)
 	end 'sanitized'
 	_ = discarded(pending.exe, debugInfo: buildsWithDebugInfo(pending.test, target: options.target))
@@ -1325,9 +1328,10 @@ function interpretedAfter(native TestResult, compiled CompiledProgram, expect Ex
 	return result
 end 'interpretedAfter'
 
-// keepingTimes is result with the time of the runs of the executable that earlier says.
+// keepingTimes is result with the time of the runs of the executable that earlier says, and the report of those runs.
 function keepingTimes(consumes result TestResult, earlier TestResult) returns TestResult
 	var kept = result
+	kept.report = earlier.report.clone()
 	kept.runNanos = earlier.runNanos
 	kept.runs = earlier.runs
 	kept.startsHostProcess = earlier.startsHostProcess

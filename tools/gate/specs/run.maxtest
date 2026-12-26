@@ -55,6 +55,33 @@ test 'a variable is named once in WSLENV'
 	if wslVariables("B", name: "A") != "B:A" then panic("{wslVariables("B", name: "A")}")
 end 'a variable is named once in WSLENV'
 
+// rootWithSavedSpec is a repository of the trees a stamp follows, each with one file, whose saved spec holds text.
+function rootWithSavedSpec(root String, text String)
+	for tree in ["specs", "runtime", "stdlib", ".canra"] 'trees'
+		try sys.makeDirectories(sys.inRoot(root, path: tree)) otherwise panic("{tree} is not made")
+		try sys.writeText(sys.inRoot(root, path: "{tree}/held"), text: tree.clone()) otherwise panic("{tree} is not written")
+	end 'trees'
+	try sys.writeText(sys.inRoot(root, path: ".canra/saved.spec.md"), text: text.clone()) otherwise panic("the saved spec is not written")
+	try sys.writeText(sys.inRoot(root, path: "compiler"), text: "compiler") otherwise panic("the compiler is not written")
+end 'rootWithSavedSpec'
+
+function stampOfRoot(root String) returns String
+	return try stampOf(root, compiler: "compiler", runFlags: StringArray.create(0)) otherwise panic("no stamp of {root}")
+end 'stampOfRoot'
+
+// The spec cases that run a saved spec's vectors pass or fail by its text.
+test 'a changed saved spec changes the stamp, so no kept pass of the old text is replayed'
+	let root = try sys.scratchDirectory("gate-stamp-") otherwise panic("no scratch directory")
+	rootWithSavedSpec(root, text: "published")
+	let before = stampOfRoot(root)
+	let again = stampOfRoot(root)
+	rootWithSavedSpec(root, text: "changed")
+	let after = stampOfRoot(root)
+	sys.removeTree(root)
+	if before != again then panic("two stamps of one repository differ")
+	if before == after then panic("a changed saved spec leaves the stamp as it was:\n{after}")
+end 'a changed saved spec changes the stamp, so no kept pass of the old text is replayed'
+
 // The prefix and the flags the gate gives and reads are the runner's.
 test 'the runs use the runners words'
 	let spec = try sys.readText(sys.inRoot(repositoryRoot, path: "maxon-bin/driver/spec.maxon")) otherwise panic("spec.maxon is not there")

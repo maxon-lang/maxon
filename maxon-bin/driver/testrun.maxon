@@ -1617,17 +1617,22 @@ function testProcessArguments(select String, token String) returns StringArray
 end 'testProcessArguments'
 
 // testProcessVariables are the variables that every process of tests is given, each as NAME=VALUE: its two scratch directories,
-// the run's copy of the compiler, the one vector it is to check, or empty, and an empty part of a spec, so that no value of the
-// user's environment leaves vectors out.
+// the run's copy of the compiler, and what assignSpecVariables gives of saved specs, with no part of one.
 function testProcessVariables(outside String, inside String, compiler String, vector String) returns StringArray
 	var variables = StringArray.create(0)
 	assigned(variables, name: TestScratch.outsideCheckoutVariable, value: outside)
 	assigned(variables, name: TestScratch.insideProjectVariable, value: inside)
 	assigned(variables, name: TestCompiler.variable, value: compiler)
-	assigned(variables, name: testVectorVariable, value: vector)
-	assigned(variables, name: specPartVariable, value: "")
+	assignSpecVariables(variables, vector: vector, part: "")
 	return variables
 end 'testProcessVariables'
+
+// assignSpecVariables gives a process that checks saved specs the one vector it is to check and the part of a spec, each
+// empty where it is to check them all. Both are always given, so that no value of the user's environment leaves vectors out.
+function assignSpecVariables(mutates variables StringArray, vector String, part String)
+	assigned(variables, name: testVectorVariable, value: vector)
+	assigned(variables, name: specPartVariable, value: part)
+end 'assignSpecVariables'
 
 // runLaunch runs the executable of tests once in directory, with the arguments and variables of a process of tests and the run's
 // hash pins (startedRun).
@@ -1703,6 +1708,29 @@ function spellsThrownError(errorType String, errorCase String) returns bool
 	return true
 end 'spellsThrownError'
 
+// WrappedRecord is a record that a line ends with, and what the program wrote on the line before it.
+type WrappedRecord
+	var record as ProtocolRecord
+	var before as String
+
+	static function make(consumes record ProtocolRecord, consumes before String) returns WrappedRecord
+		return WrappedRecord{record: record, before: before}
+	end 'make'
+end 'WrappedRecord'
+
+// wrappedRecordOf is the record of the launch of token that the line text ends with, or none where it ends with none.
+function wrappedRecordOf(text String, token String) returns Option with WrappedRecord
+	let parts = text.split(ir.testProtocolWrapper)
+	let count = parts.count()
+	if count < 3 or parts.get(count - 1) != "" then return Option.none
+	let body = parts.get(count - 2)
+	let record = protocolRecord(body.split(ir.testProtocolSeparator), token: token)
+	if not record.isSome() then return Option.none
+	let written = "{ir.testProtocolWrapper}{body}{ir.testProtocolWrapper}"
+	let before = try text.byteLength() - written.byteLength() otherwise panic("test: a record is longer than its line")
+	return Option.some(WrappedRecord.make(record.unwrap(), before: text.sliceBytes(0, endPos: before).clone()))
+end 'wrappedRecordOf'
+
 // withoutReturn is a line without the CR before its line break, where it has one.
 function withoutReturn(line String) returns String
 	if not line.endsWith("\r") then return line.clone()
@@ -1739,21 +1767,15 @@ type StreamWalk
 	// after what the program wrote there with no line break of its own.
 	function line(mutates self, raw String) returns Option with String
 		let text = withoutReturn(raw)
-		let parts = text.split(ir.testProtocolWrapper)
-		let count = parts.count()
-		if count >= 3 and parts.get(count - 1) == "" 'wrapped'
-			let body = parts.get(count - 2)
-			let record = protocolRecord(body.split(ir.testProtocolSeparator), token: token)
-			if record.isSome() and not self.misplaces(record.clone().unwrap()) 'record'
-				let written = "{ir.testProtocolWrapper}{body}{ir.testProtocolWrapper}"
-				let before = try text.byteLength() - written.byteLength() otherwise panic("test: a record is longer than its line")
-				var kept as Option with String
-				kept = Option.none
-				if before > 0 then kept = self.output(text.sliceBytes(0, endPos: before).clone())
-				self.take(record.unwrap())
-				return kept
-			end 'record'
-		end 'wrapped'
+		let found = wrappedRecordOf(text, token: token)
+		if found.isSome() and not self.misplaces(found.clone().unwrap().record) 'record'
+			let wrapped = found.unwrap()
+			var kept as Option with String
+			kept = Option.none
+			if wrapped.before != "" then kept = self.output(wrapped.before.clone())
+			self.take(wrapped.record.clone())
+			return kept
+		end 'record'
 		return self.output(text)
 	end 'line'
 
@@ -1772,7 +1794,7 @@ type StreamWalk
 	// it. Such a line is output as any other is.
 	function misplaces(record ProtocolRecord) returns bool
 		return match record 'record'
-			ofSpec(saved) gives not inFlight or not self.follows(saved)
+			ofSpec(saved) gives not inFlight or not current.specs.follows(saved)
 			began or
 			ended or
 			failedAt or
@@ -1780,17 +1802,6 @@ type StreamWalk
 			completed gives false
 		end 'record'
 	end 'misplaces'
-
-	function follows(saved SavedRecord) returns bool
-		return match saved 'saved'
-			reasoned(name, _) gives current.specs.hasChecked(name)
-			opened or
-			vectorBegan or
-			checked or
-			asked or
-			refused gives true
-		end 'saved'
-	end 'follows'
 
 	function begin(mutates self, index Count)
 		close()

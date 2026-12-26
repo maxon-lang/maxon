@@ -106,8 +106,18 @@ let recordIndent = "    "
 // recordLine is a test's record in the run's report: its prefix, its key and what became of it, each line of that after the
 // first indented (recordIndent).
 function recordLine(prefix String, key String, detail String) returns String
-	return "{prefix} {key}: {detail.replace("\n", with: "\n{recordIndent}")}\n"
+	return "{prefix} {key}: {indentedRecord(detail)}\n"
 end 'recordLine'
+
+// indentedRecord is text whose lines after the first stand under a record's line.
+function indentedRecord(text String) returns String
+	return text.replace("\n", with: "\n{recordIndent}")
+end 'indentedRecord'
+
+// passedRecord is the record of a test that passed and has a report to print under it.
+function passedRecord(key String, report String) returns String
+	return "{passPrefix} {key}\n{recordIndent}{indentedRecord(report)}\n"
+end 'passedRecord'
 
 // The value that a member of a set has in the map that holds the set.
 let setMember = 1 as Count
@@ -566,6 +576,8 @@ let runsAloneValue = "alone"
 
 let networkDirective = "network"
 
+let vectorsDirective = "vectors"
+
 let networkLiveValue = "live"
 
 // stdinAfterPrefix starts the one form of stdinDirective, `after "<line>"`.
@@ -594,7 +606,8 @@ function directiveSkip(directive String, honours RunHonours) returns Option with
 		stdin or
 		runs or
 		tier or
-		process gives Option.none
+		process or
+		vectors gives Option.none
 		network gives honours.networkSkip()
 		host gives honours.hostSkip(hostCapabilityOf(valueOf(directive)))
 	end 'directive'
@@ -604,7 +617,7 @@ end 'directiveSkip'
 // refuses: one of the two would overrule the other without a word.
 function setsOwnVariable(assignment String) returns bool
 	let name = assignedName(assignment)
-	return name == ir.maxProcsVariable or name == ir.preemptVariable or name == ir.asyncTraceVariable or name == ir.trackDescendantsVariable or name == ir.moveStacksVariable
+	return name == ir.maxProcsVariable or name == ir.preemptVariable or name == ir.asyncTraceVariable or name == ir.trackDescendantsVariable or name == ir.moveStacksVariable or name == specPartVariable or name == testVectorVariable
 end 'setsOwnVariable'
 
 // environmentOf is the assignments (NAME=VALUE) that the test's directives make for its program alone: maxon's runner sets
@@ -1184,15 +1197,20 @@ type SpecRun
 	end 'skippedForHost'
 
 	// notePass counts a test that passed, and says so when a run that reports new passes finds one that this host is not held
-	// to yet: one that is not listed, or, on a host that records, one under a scope that leaves it out.
-	function notePass(mutates self, job SpecJob)
+	// to yet: one that is not listed, or, on a host that records, one under a scope that leaves it out. A test with a report
+	// has it printed in every run.
+	function notePass(mutates self, job SpecJob, report String)
 		passed = offsetBy(passed, by: 1)
 		keptKeys.push(job.key.clone())
 		if options.record then self.recordScope(job)
 		if options.reportsNew() and not held.has(job.key) and (recordsHere or not listed.has(job.key)) 'fresh'
 			print("{newPrefix} {job.key}\n")
 		end 'fresh'
-		if options.verbose then print("{passPrefix} {job.key}\n")
+		if report != "" 'reported'
+			print(passedRecord(job.key, report: report))
+		end 'reported' else if options.verbose 'named'
+			print("{passPrefix} {job.key}\n")
+		end 'named'
 	end 'notePass'
 
 	// recordScope has the next list hold the scope of a test that this host passed: a new pass is scoped to the host, a scoped row
@@ -1236,9 +1254,9 @@ type SpecRun
 		end 'byHand' else if counted.outcome == TestOutcome.testFailed 'failed'
 			failed = offsetBy(failed, by: 1)
 			if holds and options.requirePassed 'lost'
-				self.noteLost(job.key, what: counted.detail)
+				self.noteLost(job.key, what: counted.said())
 			end 'lost' else 'new'
-				print(recordLine(failPrefix, key: job.key, detail: counted.detail))
+				print(recordLine(failPrefix, key: job.key, detail: counted.said()))
 			end 'new'
 			if inList then keptKeys.push(job.key.clone())
 		end 'failed' else if counted.outcome == TestOutcome.testUnsupported 'unsupported'
@@ -1257,7 +1275,7 @@ type SpecRun
 				end 'lost'
 			end 'kept'
 		end 'unsupported' else 'passed'
-			self.notePass(job)
+			self.notePass(job, report: counted.report)
 			slowest.note(job.key, result: counted)
 			if counted.startsHostProcess and counted.runs > 0 'tool'
 				toolRuns.push("{job.key} {millisText(counted.runNanos / counted.runs)} ms")
@@ -1819,6 +1837,10 @@ function loadStagedCases(mutates p ast.Project, target ast.Target, mutates memor
 				let from = offsetBy(test.sourceStart, by: section.start)
 				caseFiles.push(project.SourceFile.make(sectionPath(root, section: section), text: project.excerptText(text, from: from, until: offsetBy(from, by: section.text.byteLength()))))
 			end 'sections'
+			match analysedSpecText(test) 'constant'
+				some(line) then caseFiles.push(project.SourceFile.make(FilePath.joinedSpelling(root, name: specTextFileName), text: line.clone()))
+				none then break
+			end 'constant'
 			var paths = ast.StringList.create(0)
 			for file in caseFiles 'paths'
 				paths.push(file.path.clone())
@@ -1895,10 +1917,48 @@ let stagedCaseModule = "specCase"
 // (loadStagedPrograms).
 let stagedProgramModule = "libraryTest"
 
-// fragmentText is the file that a case's one block of source makes, as the runner compiles it.
-function fragmentText(test SpecTest, source String) returns String
-	return "{fragmentHeader}{test.name}\n{source}\n"
+// fragmentText is the file that a case's one block of source makes, as the runner compiles it: the header line, the block, and
+// after it declaration, the constant of a case that has one, so that no line of the block moves.
+function fragmentText(test SpecTest, source String, declaration Option with String) returns String
+	let fragment = "{fragmentHeader}{test.name}\n{source}\n"
+	return match declaration 'constant'
+		some(line) gives "{fragment}{line}"
+		none gives fragment
+	end 'constant'
 end 'fragmentText'
+
+// CaseProgram is what a compile of a case is made of: its block, the files of a multi-file one, and the declaration of the
+// constant that the runner gives the program of a case with a `vectors:` line.
+type CaseProgram
+	var source as String
+	var sections as SourceSections
+	var declaration as Option with String
+
+	static function make(consumes source String, consumes declaration Option with String) returns CaseProgram
+		let sections = splitSections(source)
+		return CaseProgram{source: source, sections: sections, declaration: declaration}
+	end 'make'
+
+	// of is the program of the test of the spec file text, specText being the saved spec of a case with a `vectors:` line.
+	static function of(test SpecTest, text String, specText Option with String) returns CaseProgram
+		var declaration = Option.none as Option with String
+		match specText 'saved'
+			some(saved) then declaration = Option.some(specTextDeclaration(saved))
+			none then break
+		end 'saved'
+		return CaseProgram.make(text.sliceBytes(test.sourceStart, endPos: test.sourceFinish).clone(), declaration: declaration)
+	end 'of'
+
+	// files are the files of a multi-file case, the constant in one of its own.
+	function files() returns project.SourceFileList
+		var files = sectionFiles(sections)
+		match declaration 'constant'
+			some(line) then files.push(project.SourceFile.make(FilePath.joinedSpelling(projectRoot, name: specTextFileName), text: line.clone()))
+			none then break
+		end 'constant'
+		return files
+	end 'files'
+end 'CaseProgram'
 
 // sharedLibraryFromTests is how many tests a run names from which it compiles the standard library once for all of them
 // (SharedRuntime): that compile takes about half a second, which a test that is compiled on it saves some fifteen milliseconds
@@ -1971,7 +2031,7 @@ function addSpecJobs(spec LoadedSpec, file Count, tally SpecRun, kept ReplayedRe
 		let replayed = replayedResult(kept, at: jobs.count(), key: key, reruns: tally.rerunsUnlessPassed(key))
 		jobs.push(Job.spec(SpecJob.make(file, key: key, test: test.clone(), listed: listed, byHand: tally.leavesOut(test), replayed: replayed)))
 	end 'tests'
-	files.push(SpecFile.make(spec.text.clone(), stem: fileStem(spec.path)))
+	files.push(SpecFile.make(spec.text.clone(), stem: fileStem(spec.path), directory: project.parentDir(project.absolutePath(spec.path))))
 end 'addSpecJobs'
 
 let mostShards = 256 as Count
@@ -2200,23 +2260,31 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 	let reason = skipReasonFor(job.test, text: file.text, target: options.target, honours: options.honours)
 	if reason.isSome() then return Staged.done(TestResult.unsupported(reason.unwrap()))
 	if not job.test.hasSource then return Staged.done(TestResult.failed("the test has no maxon block"))
-	let source = file.text.sliceBytes(job.test.sourceStart, endPos: job.test.sourceFinish)
-	let sections = splitSections(source)
+	var specText = Option.none as Option with String
+	match vectorsOf(job.test) 'vectors'
+		some(line) then specText = Option.some(try savedSpecText(file.directory, line: line) otherwise (fault) 'unsaved'
+			match fault 'why'
+				refused(reason) then return Staged.done(TestResult.failed("{vectorsDirective}{directiveSeparator} {line.name()}: {reason}"))
+			end 'why'
+		end 'unsaved')
+		none then break
+	end 'vectors'
+	let program = CaseProgram.of(job.test, text: file.text, specText: specText)
 	var errs = diag.ErrorList.create(0)
 	var build as SpecBuild
 	if carriesDirective(job.test, key: asyncTraceDirective) 'traced'
-		build = compileSpecSource(runtimes.traced, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
+		build = compileSpecSource(runtimes.traced, exe: exe, test: job.test, program: program, verifies: options.verifiesIr, errs: errs)
 	end 'traced' else 'untraced'
-		build = compileSpecSource(runtimes.shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
+		build = compileSpecSource(runtimes.shared, exe: exe, test: job.test, program: program, verifies: options.verifiesIr, errs: errs)
 	end 'untraced'
-	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, target: options.target, errs: errs, sections: sections)
+	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, target: options.target, errs: errs, sections: program.sections)
 	let debugInfo = buildsWithDebugInfo(job.test, target: options.target)
 	if options.compilesOnly 'compiledOnly'
 		let built = errs.count() == 0
 		if not checked.isSome() then return doneBuilt(TestResult.of(TestOutcome.testPassed), exe: exe, built: built, debugInfo: debugInfo)
 		let result = checked.unwrap()
 		if result.outcome == TestOutcome.testFailed 'failed'
-			return compiledOnlyFailure(runtimes.host, test: job.test, file: file, exe: exe, built: built, source: source, sections: sections, failure: result, options: options)
+			return compiledOnlyFailure(runtimes.host, test: job.test, file: file, exe: exe, built: built, program: program, failure: result, options: options)
 		end 'failed'
 		return doneBuilt(result, exe: exe, built: built, debugInfo: debugInfo)
 	end 'compiledOnly'
@@ -2225,7 +2293,7 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 		let fault = sidecarWalkFault(exe)
 		if fault.isSome() then return doneBuilt(TestResult.failed(fault.unwrap()), exe: exe, built: true, debugInfo: debugInfo)
 	end 'sidecar'
-	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file, build: build)))
+	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file, build: build, specText: specText)))
 end 'stageSpecTest'
 
 // compiledOnlyFailure is what a spec test that a compile-only run compiled, and that did not compile as its blocks say
@@ -2233,7 +2301,7 @@ end 'stageSpecTest'
 // needs no host of that target. One that the host runs is left to the host's own run when the host's compile of it does not
 // compile as they say either, and fails when it does, since a compile for another target may not fail where the host's does
 // not. The executable is at exe, which the compile for the target made when built, as the host's may.
-function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, exe String, built bool, source String, sections SourceSections, consumes failure TestResult, options CorpusOptions) returns Staged
+function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, exe String, built bool, program CaseProgram, consumes failure TestResult, options CorpusOptions) returns Staged
 	var debugInfo = buildsWithDebugInfo(test, target: options.target)
 	if targetSkip(test, target: hostTarget()).isSome() then return doneBuilt(failure, exe: exe, built: built, debugInfo: debugInfo)
 	if options.target.name() == hostTarget().name() 'host'
@@ -2242,10 +2310,10 @@ function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, e
 		return doneBuilt(skipped, exe: exe, built: built, debugInfo: debugInfo)
 	end 'host'
 	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(host, exe: exe, test: test, source: source, sections: sections, verifies: false, errs: errs)
+	_ = compileSpecSource(host, exe: exe, test: test, program: program, verifies: false, errs: errs)
 	let hostBuilt = errs.count() == 0
 	debugInfo = debugInfo or buildsWithDebugInfo(test, target: hostTarget())
-	let checked = checkSpecTest(test, text: file.text, stem: file.stem, target: hostTarget(), errs: errs, sections: sections)
+	let checked = checkSpecTest(test, text: file.text, stem: file.stem, target: hostTarget(), errs: errs, sections: program.sections)
 	if checked.isSome() and checked.unwrap().outcome == TestOutcome.testFailed 'hostFails'
 		return doneBuilt(TestResult.unsupported(hostFailsReason), exe: exe, built: built or hostBuilt, debugInfo: debugInfo)
 	end 'hostFails'
@@ -2278,24 +2346,24 @@ type SpecBuild
 	end 'none'
 end 'SpecBuild'
 
-// compileSpecSource compiles the maxon block of a test, split into sections, as the runner does: a fragment under maxon's
-// header line, or the files of a multi-file block. An executable is made at exe when there is no error; verifies checks
+// compileSpecSource compiles the program of a test as the runner does: a fragment under maxon's header line, or the files of
+// a multi-file block. An executable is made at exe when there is no error; verifies checks
 // the IR and the allocation of every function (--verify-ir). A block with library or runtime sections is compiled against a
 // library or runtime of its own, staged beside exe for the length of the compile (StagedTiers).
-function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList) returns SpecBuild
-	let staged = stagedSections(source)
-	if staged.count() == 0 then return compileOnRuntime(shared, exe: exe, test: test, source: source, sections: sections, verifies: verifies, errs: errs)
+function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, mutates errs diag.ErrorList) returns SpecBuild
+	let staged = stagedSections(program.source)
+	if staged.count() == 0 then return compileOnRuntime(shared, exe: exe, test: test, program: program, verifies: verifies, errs: errs)
 	let tiers = StagedTiers.stage(shared.scratches, home: shared.p.home, sections: staged, root: tiersRootOf(exe))
 	let onTiers = tiers.runtimeFrom(shared, errs: errs)
 	var build = SpecBuild.none()
-	if errs.count() == 0 then build = compileOnRuntime(onTiers, exe: exe, test: test, source: source, sections: sections, verifies: verifies, errs: errs)
+	if errs.count() == 0 then build = compileOnRuntime(onTiers, exe: exe, test: test, program: program, verifies: verifies, errs: errs)
 	tiers.relocateErrors(errs)
 	tiers.remove()
 	return build
 end 'compileSpecSource'
 
 // compileOnRuntime is compileSpecSource's compile of the program on the runtime and library of shared.
-function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList) returns SpecBuild
+function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, mutates errs diag.ErrorList) returns SpecBuild
 	var options = testOptions(shared.blankOptions())
 	options.checkedTier = diag.CodeTier.lint
 	options.verifyIr = verifies
@@ -2317,8 +2385,8 @@ function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, sourc
 	end 'shared' else 'cached'
 		takeCache(options, dir: shared.cacheDir, compiler: shared.compiler)
 	end 'cached'
-	if sections.count() == 0 then return SpecBuild.of(compileSourceWith(shared, path: fragmentToken, text: fragmentText(test, source: source), output: exe, options: options, errs: errs).generated)
-	return SpecBuild.of(compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(sectionFiles(sections)), output: exe, options: options, errs: errs).generated)
+	if program.sections.count() == 0 then return SpecBuild.of(compileSourceWith(shared, path: fragmentToken, text: fragmentText(test, source: program.source, declaration: program.declaration), output: exe, options: options, errs: errs).generated)
+	return SpecBuild.of(compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(program.files()), output: exe, options: options, errs: errs).generated)
 end 'compileOnRuntime'
 
 // expectsCompileError is whether the test lists the compile errors it expects (a maxoncstderr block).
@@ -2386,11 +2454,16 @@ end 'targetRefusal'
 // not expect it is no verdict: the test is unsupported on the target (targetRefusal).
 function checkSpecTest(test SpecTest, text String, stem String, target ast.Target, mutates errs diag.ErrorList, sections SourceSections) returns Option with TestResult
 	let refused = targetRefusal(test, text: text, target: target, errs: errs)
-	if refused.isSome() then return Option.some(TestResult.unsupported(refused.unwrap()))
+	if refused.isSome() 'refused'
+		// A skip would leave the saved spec's vectors unrun on the target with no line of the case saying so.
+		if carriesDirective(test, key: vectorsDirective) then return Option.some(TestResult.failed("{refused.unwrap()}; a case with a {vectorsDirective} line is not skipped for that: make the call another way, or leave the target out with {targetsDirective}"))
+		return Option.some(TestResult.unsupported(refused.unwrap()))
+	end 'refused'
 	if resultFence(test, base: compilerErrorFence, target: target).isSome() 'expectsError'
 		return Option.some(checkSpecError(test, text: text, stem: stem, target: target, errs: errs, sections: sections))
 	end 'expectsError'
 	if errs.count() > 0 'failed'
+		if carriesDirective(test, key: vectorsDirective) and unnamedSpecText(errs.get(0)) then return Option.some(TestResult.failed(neverNamedSpecText))
 		return Option.some(TestResult.failed("unexpected compile error: {oneLine(errs.get(0).code, limit: detailLimit)} {oneLine(errs.get(0).message, limit: detailLimit)}"))
 	end 'failed'
 	return Option.none
@@ -2477,7 +2550,11 @@ let caseReportSubject = "case"
 // or else nothing; build is what its compile says of it. A failure names the hash pins the program ran under (ranUnderPins).
 function checkSpecRun(test SpecTest, text String, exe String, serial Count, build SpecBuild, deadlineMs Count, options CorpusOptions) returns TestResult
 	let environment = environmentOf(test, options: options)
-	let result = checkTracedRun(test, text: text, exe: exe, serial: serial, build: build, deadlineMs: deadlineMs, options: options, environment: environment) if tracesLog(test) else checkedSpecRun(test, text: text, run: runSpecProgram(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment, directory: options.workingDirectory), options: options, build: build, traced: TestResult.of(TestOutcome.testPassed))
+	var result as TestResult
+	match vectorsOf(test) 'vectors'
+		some(line) then result = checkVectorRuns(test, text: text, line: line, exe: exe, serial: serial, build: build, deadlineMs: deadlineMs, options: options, environment: environment)
+		none then result = checkTracedRun(test, text: text, exe: exe, serial: serial, build: build, deadlineMs: deadlineMs, options: options, environment: environment) if tracesLog(test) else checkedSpecRun(test, text: text, run: runSpecProgram(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment, directory: options.workingDirectory), options: options, build: build, traced: TestResult.of(TestOutcome.testPassed))
+	end 'vectors'
 	return ranUnderPins(result, environment: environment, pins: options.pins)
 end 'checkSpecRun'
 
@@ -2498,17 +2575,21 @@ function runSpecProgram(test SpecTest, exe String, serial Count, deadlineMs Coun
 end 'runSpecProgram'
 
 // sanitizedSpecRun compiles the test's program again, as stageSpecTest compiled its plain build, on the twin of that build's
-// runtime given --sanitize (RunRuntimes.sanitizedOf), to exe, and runs it once in the sanitized builds' directory: it fails
-// only as sanitizedRun says, with the hash pins it ran under.
-function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, exe String, serial Count, options CorpusOptions) returns TestResult
-	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
+// runtime given --sanitize (RunRuntimes.sanitizedOf), to exe, and runs it in the sanitized builds' directory, once, or once
+// for each part of a `vectors:` line: it fails only as sanitizedRun says, with the hash pins it ran under.
+function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, specText Option with String, exe String, serial Count, options CorpusOptions) returns TestResult
 	var errs = diag.ErrorList.create(0)
-	let build = compileSpecSource(runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective)), exe: exe, test: test, source: source, sections: splitSections(source), verifies: false, errs: errs)
+	let build = compileSpecSource(runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective)), exe: exe, test: test, program: CaseProgram.of(test, text: text, specText: specText), verifies: false, errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
 	let environment = environmentOf(test, options: options)
 	var hold = SanitizedHold.none()
 	hold.leaks = expectsLeakExit(test, text: text, target: options.target)
-	let result = sanitizedRun(runSpecProgram(test, exe: exe, serial: serial, deadlineMs: runDeadlineMs(options.deadlineMs, startsHostProcess: build.startsHostProcess), options: options, environment: environment, directory: options.sanitizedDirectory), hold: hold)
+	let deadlineMs = runDeadlineMs(options.deadlineMs, startsHostProcess: build.startsHostProcess)
+	var result as TestResult
+	match vectorsOf(test) 'vectors'
+		some(line) then result = sanitizedVectorRuns(test, line: line, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment, hold: hold)
+		none then result = sanitizedRun(runSpecProgram(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment, directory: options.sanitizedDirectory), hold: hold)
+	end 'vectors'
 	_ = project.deleteFile(exe)
 	return ranUnderPins(result, environment: environment, pins: options.pins)
 end 'sanitizedSpecRun'
@@ -2580,20 +2661,25 @@ end 'expectsLeakExit'
 
 function checkSpecOutput(test SpecTest, text String, out ProgramOutput, compiledFor ast.Target, build SpecBuild) returns TestResult
 	let code = target.shellExitCodeOf(out.status)
-	let exitText = fenceText(test, text: text, base: exitFence, target: compiledFor)
-	if exitText.isSome() 'pinned'
-		let parsed = parseCount(trimSpace(exitText.unwrap()))
-		if not parsed.isSome() then return TestResult.failed("the exitcode block is not a number")
-		let want = parsed.unwrap()
-		if want != (code as Count) 'differs'
-			let how = "crash: exit" if target.isException(code as Count) else "wrong exit code:"
-			return TestResult.failed("{how} {target.exitCodeText(code as Count)}, expected {want}{streamsNote(out.stdout, stderr: out.stderr)}")
-		end 'differs'
-	end 'pinned'
+	let exit = exitFault(test, text: text, code: code, compiledFor: compiledFor)
+	if exit.isSome() then return TestResult.failed("{exit.unwrap()}{streamsNote(out.stdout, stderr: out.stderr)}")
 	let stdoutResult = checkStream(test, text: text, base: stdoutFence, target: compiledFor, actual: withoutCarriageReturns(out.stdout, loneToo: false))
 	if stdoutResult.outcome == TestOutcome.testFailed then return stdoutResult
 	return checkStderr(test, text: text, target: compiledFor, actual: withoutCarriageReturns(out.stderr, loneToo: false), code: code, build: build)
 end 'checkSpecOutput'
+
+// exitFault is why a program that ended with code does not end as the test's exitcode block for compiledFor says, or nothing
+// where it does or the test has no such block.
+function exitFault(test SpecTest, text String, code ExitCode, compiledFor ast.Target) returns Option with String
+	let exitText = fenceText(test, text: text, base: exitFence, target: compiledFor)
+	if not exitText.isSome() then return Option.none
+	let parsed = parseCount(trimSpace(exitText.unwrap()))
+	if not parsed.isSome() then return Option.some("the exitcode block is not a number")
+	let want = parsed.unwrap()
+	if want == (code as Count) then return Option.none
+	let how = "crash: exit" if target.isException(code as Count) else "wrong exit code:"
+	return Option.some("{how} {target.exitCodeText(code as Count)}, expected {want}")
+end 'exitFault'
 
 // checkStderr is checkStream for standard error, whose block maxon wrote with its runner's name for the file of a fragment,
 // which is `<fragment>` here. The block is held without its blocks of calls, and the output without its traces: each trace

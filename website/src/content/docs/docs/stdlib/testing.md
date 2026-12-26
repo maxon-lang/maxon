@@ -193,8 +193,8 @@ as `12 rewritten: expected answers changed by rewriteTexts`.
 
 [Saved specs in a test run](/docs/cli/#saved-specs-in-a-test-run) says what else a run reports of its specs, and how
 `--vector=<id>` asks one vector alone. That flag and the parts of a spec reach a check in the variables `MAXON_TEST_VECTOR`
-and `MAXON_SPEC_PART`, which `check` reads only in a test that `maxon test` started: a program run otherwise asks every
-vector.
+and `MAXON_SPEC_PART`, which `check` reads only in a program that a runner started with its token, a test of `maxon test` or a
+case of `maxon spec-test` with a `vectors:` line: a program run otherwise asks every vector.
 
 A check that does not hold fails at the line of `check`, as a matcher of `Expect` does. Without its last `leaveOut` line,
 the file above fails so:
@@ -401,7 +401,7 @@ It sees only the answers, so it has limits:
 - An argument that no answer reads.
 - A reason, an id, the path of `awaiting` or an argument's name that no report of one line can hold: a control character,
   or the text `@@maxon-test@@`.
-- Under `maxon test`, a `MAXON_SPEC_PART` that is not `K/N` with 1 <= K <= N.
+- In a program that a runner started with its token, a `MAXON_SPEC_PART` that is not `K/N` with 1 <= K <= N.
 
 A spec is not opened at all, and the test fails there, where `open` finds no spec of that name, a file or directory below
 `.canra` is a symbolic link, a file has more than 64 MiB, the metadata is damaged or is another spec's, the spec file does

@@ -186,3 +186,53 @@ end 'a line without its colon is no value, and a colon with nothing after it is 
 test 'a positions line is a comment line no directive claims, as any unknown word is'
 	requireCommentRefused("positions: moved", needle: "no directive claims the comment line <!-- positions: moved -->", what: "a positions mark")
 end 'a positions line is a comment line no directive claims, as any unknown word is'
+
+// vectorsCaseOf is a case whose vectors line stands on line 9 and whose program's first line is line 11.
+function vectorsCaseOf(program String) returns String
+	return stagingCaseOf("<!-- vectors: t/enc -->\n", program: program)
+end 'vectorsCaseOf'
+
+test 'a vectors line names a saved spec and may state from 1 to 64 parts'
+	let longestOwner = "Ab-901234567890123456789012345678901234"
+	for line in ["vectors: canra/base64", "vectors: canra/sha-2 parts=1", "vectors: a/b parts=64", "vectors:  t/enc \t parts=08 ", "vectors: {longestOwner}/enc"] 'lines'
+		if readTests(caseOf("<!-- {line} -->\n", blocks: readExit)).count() != 1 then panic("the line {line} is not read")
+	end 'lines'
+	let parted = vectorsOf(readTests(caseOf("<!-- vectors: canra/sha-2 parts=3 -->\n", blocks: readExit)).get(0))
+	let line = match consumes parted 'line'
+		some(found) gives found
+		none panic("a case with a vectors line names no saved spec")
+	end 'line'
+	if line.name() != "canra/sha-2" or line.partValues().joined(separator: " ") != "1/3 2/3 3/3" then panic("the line is read as {line.name()} with the parts {line.partValues().joined(separator: " ")}")
+end 'a vectors line names a saved spec and may state from 1 to 64 parts'
+
+test 'a vectors line with another value, or a second one, is refused at its line'
+	let longOwner = "Ab-9012345678901234567890123456789012345"
+	for value in ["", "t", "t/", "/enc", "t/enc/more", "t_t/enc", "{longOwner}/enc", "t/1enc", "t/Enc", "t/enc_", "t/../enc", "t/enc parts=0", "t/enc parts=65", "t/enc parts=+2", "t/enc parts=-1", "t/enc parts=", "t/enc parts=two", "t/enc part=2", "t/enc parts=2 more", "t/enc more"] 'values'
+		requireCommentRefused("vectors: {value}", needle: "vectors is <owner>/<name>", what: "vectors of `{value}`")
+	end 'values'
+	requireCommentRefused("vectors", needle: "vectors takes a value", what: "vectors without its colon")
+	requireReadRefused(caseOf("<!-- vectors: t/enc -->\n<!-- vectors: t/other -->\n", blocks: readExit), line: 10, needle: "a second vectors line", what: "a repeated vectors line")
+end 'a vectors line with another value, or a second one, is refused at its line'
+
+test 'a case with a vectors line that reads the debug stream, feeds its input or expects a compile error is refused at that line'
+	requireReadRefused(caseOf("<!-- vectors: t/enc -->\n<!-- stdin: after \"go\" -->\n", blocks: readExit), line: 9, needle: "leave out its stdin line", what: "a stdin line beside vectors")
+	requireReadRefused(caseOf("<!-- LogTrace -->\n<!-- vectors: t/enc -->\n", blocks: readExit), line: 10, needle: "reads no debug stream", what: "a LogTrace line beside vectors")
+	requireReadRefused(caseOf("<!-- vectors: t/enc -->\n", blocks: "{readExit}```log-trace\nx\n```\n"), line: 9, needle: "reads no debug stream", what: "a log-trace block beside vectors")
+	requireReadRefused(caseOf("<!-- vectors: t/enc -->\n", blocks: "```maxoncstderr:x64-windows\nerror E3102: x\n```\n"), line: 9, needle: "is refused before it runs", what: "a maxoncstderr block beside vectors")
+end 'a case with a vectors line that reads the debug stream, feeds its input or expects a compile error is refused at that line'
+
+test 'a case with a vectors line whose program declares SpecText is refused at the declaration, and a comment or a text that holds the word declares nothing'
+	let main = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+	requireReadRefused(vectorsCaseOf("{main}let SpecText = \"x\"\n"), line: 14, needle: "the case declares SpecText", what: "a constant SpecText")
+	requireReadRefused(vectorsCaseOf("function SpecText() returns ExitCode\n\treturn 0\nend 'SpecText'\n{main}"), line: 11, needle: "the case declares SpecText", what: "a function SpecText")
+	requireReadRefused(vectorsCaseOf("#if os(Windows)\n\ttypealias SpecText = int(0 to 1)\n#end\n{main}"), line: 12, needle: "the case declares SpecText", what: "a typealias SpecText that one system builds")
+	requireReadRefused(vectorsCaseOf("{mainSection}// --- file: held/other.maxon\nexport let SpecText = \"x\"\n"), line: 16, needle: "the case declares SpecText", what: "a constant SpecText in a file of its own")
+	let mentioned = vectorsCaseOf("// let SpecText = 1\n/// SpecText\nfunction main() returns ExitCode\n\tlet words = \"let SpecText = 2\"\n\tlet SpecTexts = words.byteLength()\n\treturn 0 if SpecTexts > 0 else 1\nend 'main'\n")
+	if readTests(mentioned).count() != 1 then panic("a case that only mentions SpecText is not read")
+	if readTests(caseOf("", blocks: readExit).replace("return 0\n", with: "return 0\nlet SpecText = 1\n")).count() != 1 then panic("a case with no vectors line may not declare SpecText")
+end 'a case with a vectors line whose program declares SpecText is refused at the declaration, and a comment or a text that holds the word declares nothing'
+
+test 'an env line may not set a variable that a vectors case is run under'
+	requireCommentRefused("env: MAXON_SPEC_PART=1/2", needle: "sets itself", what: "the variable of the part of a spec")
+	requireCommentRefused("env: MAXON_TEST_VECTOR=a", needle: "sets itself", what: "the variable of one vector")
+end 'an env line may not set a variable that a vectors case is run under'

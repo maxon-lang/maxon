@@ -68,6 +68,7 @@ enum Directive
 	runs
 	tier
 	process
+	vectors
 
 	function key() returns String
 		return match self 'directive'
@@ -87,6 +88,7 @@ enum Directive
 			runs gives runsDirective
 			tier gives project.tierDirective
 			process gives processDirective
+			vectors gives vectorsDirective
 		end 'directive'
 	end 'key'
 
@@ -108,7 +110,8 @@ enum Directive
 			stdin or
 			runs or
 			tier or
-			process gives false
+			process or
+			vectors gives false
 		end 'directive'
 	end 'isFlag'
 
@@ -129,7 +132,8 @@ enum Directive
 			stdin or
 			runs or
 			tier or
-			process gives Option.none
+			process or
+			vectors gives Option.none
 		end 'directive'
 	end 'traceFamily'
 
@@ -152,6 +156,7 @@ enum Directive
 			runs gives onlyValueFault(self, value: value, only: runsAloneValue)
 			tier gives tierFault(value)
 			process gives onlyValueFault(self, value: value, only: processOwnValue)
+			vectors gives vectorsFault(value)
 		end 'directive'
 	end 'valueFault'
 end 'Directive'
@@ -371,6 +376,9 @@ function readCase(c SpecCase, doc MarkdownDocument, text String, grantsStaging b
 	try checkHeldSchedule(c, test: test) otherwise (fault) 'schedule'
 		earliest.note(fault)
 	end 'schedule'
+	try checkVectorsCase(c, test: test, text: text) otherwise (fault) 'vectors'
+		earliest.note(fault)
+	end 'vectors'
 	return Option.some(test)
 end 'readCase'
 
@@ -383,6 +391,28 @@ function checkHeldSchedule(c SpecCase, test SpecTest) throws SpecFault
 		throw SpecFault.refused(placed.line, reason: "{scheduleDirective} holds the order of a trace on one processor: the case carries {Markdown.commentText(asyncTraceDirective)} and {Markdown.commentText("{procsDirective}{directiveSeparator} {heldProcs}")} too")
 	end 'comments'
 end 'checkHeldSchedule'
+
+// checkVectorsCase refuses, at its line, a vectors line of a case that cannot run its program once for each part and take the
+// records of each run, and, at its own line, a declaration of the constant that the runner declares in the case's program.
+function checkVectorsCase(c SpecCase, test SpecTest, text String) throws SpecFault
+	for placed in c.comments 'comments'
+		if Markdown.commentKey(placed.comment.body) != vectorsDirective then continue 'comments'
+		if holdsResultFence(test, base: compilerErrorFence) then throw SpecFault.refused(placed.line, reason: "a case with a {vectorsDirective} line runs its program, and one with a {compilerErrorFence} block is refused before it runs: leave one of them out")
+		if tracesLog(test) then throw SpecFault.refused(placed.line, reason: "a case with a {vectorsDirective} line runs its program once for each part and reads its records, and reads no debug stream: leave out {logTraceDirective} and its {logTraceFence} block")
+		if carriesDirective(test, key: stdinDirective) then throw SpecFault.refused(placed.line, reason: "a case with a {vectorsDirective} line runs its program once for each part, and feeds none of them: leave out its {stdinDirective} line")
+		if not test.hasSource then return
+		let declared = declaredSpecText(text.sliceBytes(test.sourceStart, endPos: test.sourceFinish))
+		if declared.isSome() then throw SpecFault.refused(lineAtOffset(text, offset: offsetBy(test.sourceStart, by: declared.unwrap())), reason: "the case declares {specTextName}, which the runner declares in the program of a case with a {vectorsDirective} line: give this declaration another name")
+	end 'comments'
+end 'checkVectorsCase'
+
+// holdsResultFence is whether a test has a result block of the kind base, for any target.
+function holdsResultFence(test SpecTest, base String) returns bool
+	for fence in test.fences 'fences'
+		if fenceBase(fence.name) == base then return true
+	end 'fences'
+	return false
+end 'holdsResultFence'
 
 // runsOn is whether a test's procs line gives that count.
 function runsOn(test SpecTest, procs String) returns bool
@@ -669,7 +699,7 @@ function envFault(value String) returns Option with String
 	if not findText(value, needle: assignedValueSeparator).isSome() then return Option.some("an {envDirective} line is NAME=VALUE, not {value}")
 	let name = assignedName(value)
 	if not isVariableName(name) then return Option.some("{name} is no variable's name: letters, digits and _, not starting with a digit")
-	if setsOwnVariable(value) then return Option.some("{name} is a variable the runner sets itself: its directive sets it")
+	if setsOwnVariable(value) then return Option.some("{name} is a variable the runner sets itself: delete the line, and where a directive sets it ({procsDirective}, {preemptDirective}, {scheduleDirective}, {vectorsDirective}), use that")
 	let assigned = assignedValue(value)
 	for at in 0 upto assigned.byteLength() 'bytes'
 		if assigned.byteAt(at) < spaceByte or assigned.byteAt(at) == deleteByte then return Option.some("the value of {name} holds a control character")

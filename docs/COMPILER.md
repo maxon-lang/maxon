@@ -434,6 +434,14 @@ a parallel loop, on every core, as the runner runs them (`maxon-bin/driver/fixru
 library checked once for its target, and the results are taken in in the order of the tests, so the files written and the lines printed
 are those of one test after another. `gate specs --record` records `specs/passed.txt` (see "Tests").
 
+A case with a `<!-- vectors: <owner>/<name> [parts=N] -->` line runs the vectors of a saved Canra spec (SPECS.md, "Saved Canra
+specs"). The runner reads the line and the saved text (`maxon-bin/driver/specvectors.maxon`), declares the constant `SpecText` in
+the case's program, after its block or in a file of its own, and compiles it once, as it does any case, and again for
+`--sanitize`; it runs the executable once for each part (`maxon-bin/driver/specvectorsrun.maxon`), takes the records that
+`testing/specs` writes out of each run's standard error, and holds each run to one check of the spec that held. The runner is
+built by a seed whose library lacks `testing/specs`, so the records' tags, the two variables and the layout of the saved specs are
+spelled in `maxon-bin/` too. `maxon fix` gives a case's program an empty `SpecText`, which it only checks.
+
 ### Comparing a release with the checkout
 
 Before a release, run `.\tools\gate.ps1 compare 0.6.0 0.7.0` on Windows (`./tools/gate.sh compare 0.6.0 0.7.0`
@@ -1103,8 +1111,8 @@ Every step prints its time when it ends with the processors it used (the machine
 passed or failed, with its steps by time and their processor use, the total, and then the table of the lanes and phases of a concurrent run: each lane's wall time and busy time (its steps' summed), each phase's bound (the larger of its longest lane's wall time and its busy time over the processor count, the least a run of its lanes at once takes), the bounds summed with their share of the run's wall time, and the processor count. The steps that run alone (the steps before the suites, the prelude, the proof that the seed reproduces itself) are a phase of one lane each; a step of the second phase may run before the end of the first in this one process. The spec step replays instead of running when it can: a full spec run
 of the gate or of `gate specs --record` with no file named keeps the result of every test in `bin\spec-results.txt`
 (`spec-test specs --save-results=`) and, when it has ended and nothing it read changed while it ran, a stamp of everything the results
-follow in `bin\spec-results.stamp`: the compiler executable's bytes, every file of `specs/` but `passed.txt`, of `runtime/` and of
-`stdlib/`, the runner's flags and the environment its programs inherit (`MAXON_MAX_PROCS`,
+follow in `bin\spec-results.stamp`: the compiler executable's bytes, every file of `specs/` but `passed.txt`, of `runtime/`, of
+`stdlib/` and of `.canra/` (the saved specs whose texts the spec tests with a `vectors:` line are given), the runner's flags and the environment its programs inherit (`MAXON_MAX_PROCS`,
 `MAXON_HASH_SEED`, `MAXON_HASH_TIER`, `MAXON_RUN_CACHE_ROOT`). The gate's `spec-test specs --require-passed` whose stamp is the same takes the results from the
 file (`--replay-results=`) and counts them against the current `specs/passed.txt`, but runs again every test of that list that did not pass in the kept run
 (failed, lost or skipped), so a failure by chance (a timing test on a loaded machine) is never the verdict of a retry, and the run writes the results of every test again

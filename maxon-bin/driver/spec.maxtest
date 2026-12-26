@@ -375,7 +375,7 @@ function describedProgram(made TestDirectory, name String, source String) return
 	var test = SpecTest.make(name.clone())
 	test.directives.push(debugInfoDirective.clone())
 	var errs = diag.ErrorList.create(0)
-	let build = compileSpecSource(shared, exe: stagedExecutable(made.path, name: name, target: hostTarget()), test: test, source: source, sections: SourceSections.create(0), verifies: false, errs: errs)
+	let build = compileSpecSource(shared, exe: stagedExecutable(made.path, name: name, target: hostTarget()), test: test, program: CaseProgram.make(source.clone(), declaration: Option.none), verifies: false, errs: errs)
 	if errs.count() > 0 then panic("spec: the program {name} does not compile: {joinErrors(errs)}")
 	return build
 end 'describedProgram'
@@ -510,7 +510,7 @@ function describes(made TestDirectory, shared SharedRuntime, name String, direct
 	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
 	var errs = diag.ErrorList.create(0)
 	let source = parsed.text.sliceBytes(parsed.test.sourceStart, endPos: parsed.test.sourceFinish)
-	_ = compileSpecSource(shared, exe: exe, test: parsed.test, source: source, sections: SourceSections.create(0), verifies: false, errs: errs)
+	_ = compileSpecSource(shared, exe: exe, test: parsed.test, program: CaseProgram.make(source.clone(), declaration: Option.none), verifies: false, errs: errs)
 	if errs.count() > 0 then panic("spec: the program {name} does not compile: {joinErrors(errs)}")
 	return existsAt(mxdbg.sidecarPathOf(exe))
 end 'describes'
@@ -554,7 +554,7 @@ end 'hostRuntimes'
 
 // stagedCase stages a parsed case as the runner does, to the executable at exe.
 function stagedCase(runtimes RunRuntimes, parsed ParsedSpec, exe String, options CorpusOptions) returns Staged
-	return stageSpecTest(runtimes, job: jobOf("s.md: s.{parsed.test.name}", test: parsed.test), file: SpecFile.make(parsed.text.clone(), stem: "s"), index: 0, exe: exe, options: options)
+	return stageSpecTest(runtimes, job: jobOf("s.md: s.{parsed.test.name}", test: parsed.test), file: SpecFile.make(parsed.text.clone(), stem: "s", directory: "."), index: 0, exe: exe, options: options)
 end 'stagedCase'
 
 // stagedRanCase stages the case as the runner does and runs what it staged, holding the sidecar to be beside the executable until
@@ -571,7 +571,7 @@ function stagedRanCase(made TestDirectory, name String, directives String, endin
 	end 'staged'
 	if not existsAt(mxdbg.sidecarPathOf(exe)) then panic("spec: the staged case {name} has no sidecar beside its executable")
 	let result = match consumes pending 'pending'
-		spec(value) gives ranSpecTest(runtimes, pending: value, file: SpecFile.make(parsed.text.clone(), stem: "s"), options: options, sanitizedExe: stagedExecutable(made.path, name: "{name}-sanitized", target: hostTarget()))
+		spec(value) gives ranSpecTest(runtimes, pending: value, file: SpecFile.make(parsed.text.clone(), stem: "s", directory: "."), options: options, sanitizedExe: stagedExecutable(made.path, name: "{name}-sanitized", target: hostTarget()))
 		corpus(_) gives panic("spec: the case {name} is staged as a program of the corpus")
 	end 'pending'
 	if not existsAt(marker) then panic("spec: the program of {name} found no sidecar beside it as it ran: {result.detail}")
@@ -691,3 +691,123 @@ test 'a later worker of a run that writes blocks refuses a spec file that it rea
 	if readsOtherTexts(told, mintable: firstRead("first\n")) then panic("the text the first worker read is another one")
 	if not readsOtherTexts(told, mintable: firstRead("second\n")) then panic("another text is the one the first worker read")
 end 'a later worker of a run that writes blocks refuses a spec file that it reads as another text than the first'
+
+// hardText holds every printable ASCII byte, a tab and line feeds, so the quotes, the backslash and both braces too.
+function hardText() returns String
+	var bytes = ByteArray.create(0)
+	for code in 32 upto 127 'printable'
+		bytes.push(code as Byte)
+	end 'printable'
+	let printable = String.from(bytes)
+	return "{printable}\n\t{printable}\n\\n \\\{ \{0\} \\\\\" '\n\n"
+end 'hardText'
+
+// printedSpecText is what a program that prints SpecText writes, compiled as a case with a vectors line is, where SpecText
+// holds text.
+function printedSpecText(made TestDirectory, shared SharedRuntime, name String, source String, text String) returns String
+	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	var errs = diag.ErrorList.create(0)
+	_ = compileSpecSource(shared, exe: exe, test: SpecTest.make(name.clone()), program: CaseProgram.make(source.clone(), declaration: Option.some(specTextDeclaration(text))), verifies: false, errs: errs)
+	if errs.count() > 0 then panic("spec: the program {name} does not compile: {joinErrors(errs)}")
+	return match consumes runExecutable(exe, runner: TargetRunner.native, directory: made.path, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: 10000, pins: HashPins.forRun(), serial: 0, runEnd: Option.none) 'run'
+		ran(out) gives withoutCarriageReturns(out.stdout, loneToo: false)
+		leftRunning(_, _) panic("spec: the program {name} left a process running")
+		cannotStart(reason) panic("spec: the program {name} did not start: {reason}")
+		timedOut(report) panic("spec: the program {name} did not end: {report}")
+	end 'run'
+end 'printedSpecText'
+
+test 'SpecText holds the saved text byte for byte, in a one-file block and in a multi-file one'
+	var made = TestDirectory.make("spec", of: "spec-text")
+	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
+	let text = hardText()
+	let printing = "function main() returns ExitCode\n\tprint(SpecText)\n\treturn 0\nend 'main'\n"
+	table.assertEqStr(printedSpecText(made, shared: shared, name: "one-file", source: printing, text: text), expected: text, label: "a one-file block")
+	table.assertEqStr(printedSpecText(made, shared: shared, name: "two-files", source: "// --- file: main.maxon\n{printing.replace("return 0", with: "return other()")}// --- file: other.maxon\nfunction other() returns ExitCode\n\treturn 0\nend 'other'\n", text: text), expected: text, label: "a multi-file block")
+	made.ended()
+end 'SpecText holds the saved text byte for byte, in a one-file block and in a multi-file one'
+
+test 'fix gives back a one-file block without the constant that the runner declares after it, a declaration that a fix added below it kept'
+	let block = "function main() returns ExitCode\n\treturn 0\nend 'main'"
+	let test = parsedCase("fixed", directives: "<!-- vectors: t/enc -->\n", source: "{block}\n", blocks: "```exitcode\n0\n```\n").test.clone()
+	let added = "\nfunction coreAnchor()\nend 'coreAnchor'"
+	let declaration = analysedSpecText(test)
+	for after in ["", "{added}\n"] 'afters'
+		var files = project.SourceFileList.create(0)
+		files.push(project.SourceFile.make(fragmentToken, text: "{fragmentText(test, source: block, declaration: declaration)}{after}"))
+		let outcome = FixOutcome.undone(files, left: Option.none, said: "", rounds: 0)
+		let wanted = block.clone() if after == "" else "{block}\n{added}"
+		table.assertEqStr(fixedBlock(block, sections: SourceSections.create(0), outcome: outcome, declaration: declaration), expected: wanted, label: "the block fixed with `{after}` after the constant")
+	end 'afters'
+end 'fix gives back a one-file block without the constant that the runner declares after it, a declaration that a fix added below it kept'
+
+// A compile for a target needs no runner of it, so the verdict of a refused one is held without wasmtime.
+test 'a call the target lacks fails a case with a vectors line as it is staged, and skips any other'
+	var made = TestDirectory.make("spec", of: "refused-target")
+	let saved = "```test-vectors\n```\n"
+	let folder = FilePath.joinedSpelling(made.path, name: ".canra/specs/t/enc")
+	try project.makeDirectories(folder) otherwise (unmade) 'unmade'
+		panic("spec: {unmade.reason()}")
+	end 'unmade'
+	writeTestFile(FilePath.joinedSpelling(folder, name: "enc.spec.md"), text: saved)
+	writeTestFile(FilePath.joinedSpelling(folder, name: "metadata.json"), text: "\{\"owner\": \"t\", \"name\": \"enc\", \"version\": \"1\", \"content_hash\": \"{Hex.encode(sha256(saved.toByteArray()))}\"\}\n")
+	let target = targetOrPanic("wasm32-wasi")
+	var options = CorpusOptions.new(made.process.options(project.findHome()))
+	options.target = target.clone()
+	let shared = prepareSharedRuntime(target, given: made.process.options(project.findHome()))
+	let scratches = made.process.registry.handle
+	let runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(scratches), traced: SharedRuntime.none(scratches), sanitized: SharedRuntime.none(scratches), sanitizedTraced: SharedRuntime.none(scratches))
+	let reading = "function main() returns ExitCode\n\t_ = try File.readText(try FilePath.from(\"a\") otherwise return 1) otherwise return 0\n\treturn 0\nend 'main'\n"
+	for directives in ["<!-- vectors: t/enc -->\n", ""] 'cases'
+		let parsed = parsedCase("reads", directives: directives, source: reading, blocks: "```exitcode\n0\n```\n")
+		let exe = stagedExecutable(made.path, name: "reads", target: target)
+		let staged = stageSpecTest(runtimes, job: jobOf("s.md: s.reads", test: parsed.test), file: SpecFile.make(parsed.text.clone(), stem: "s", directory: made.path.clone()), index: 0, exe: exe, options: options)
+		let result = match consumes staged 'staged'
+			done(verdict) gives verdict
+			needsRun(_) panic("spec: a case that the target refuses is staged to run")
+		end 'staged'
+		let wanted = TestOutcome.testUnsupported if directives == "" else TestOutcome.testFailed
+		if result.outcome != wanted or not result.detail.startsWith("unsupported on wasm32-wasi: E3104 'File.readText'") then panic("spec: the case with `{directives}` ends {result.outcome}: {result.detail}")
+	end 'cases'
+	made.ended()
+end 'a call the target lacks fails a case with a vectors line as it is staged, and skips any other'
+
+// savedOutcome is the text of the saved spec `t/enc` as a spec file in directory finds it, or why it is refused.
+function savedOutcome(directory String) returns String
+	let line = match consumes vectorsLineOf("t/enc") 'read'
+		ok(found) gives found
+		refused(reason) panic("spec: {reason}")
+	end 'read'
+	return try savedSpecText(directory, line: line) otherwise (fault) 'refused'
+		match fault 'why'
+			refused(reason) then return reason.clone()
+		end 'why'
+	end 'refused'
+end 'savedOutcome'
+
+test 'a saved spec is read from the first directory upward that holds saved specs or a project file, and refused where its metadata is not its own'
+	var made = TestDirectory.make("spec", of: "saved-spec")
+	let held = FilePath.joinedSpelling(made.path, name: "project")
+	let below = FilePath.joinedSpelling(held, name: "specs/deeper")
+	let folder = FilePath.joinedSpelling(held, name: ".canra/specs/t/enc")
+	for directory in [below.clone(), folder.clone()] 'made'
+		try project.makeDirectories(directory) otherwise (unmade) 'unmade'
+			panic("spec: {unmade.reason()}")
+		end 'unmade'
+	end 'made'
+	let text = "a saved text\n"
+	let hash = Hex.encode(sha256(text.toByteArray()))
+	writeTestFile(FilePath.joinedSpelling(folder, name: "enc.spec.md"), text: text)
+	let metadata = FilePath.joinedSpelling(folder, name: "metadata.json")
+	writeTestFile(metadata, text: "\{\"owner\": \"t\", \"name\": \"enc\", \"version\": \"1\", \"content_hash\": \"{hash}\"\}")
+	table.assertEqStr(savedOutcome(below), expected: text, label: "the spec of the project above")
+	for (written, needle) in [("not json", "is not one JSON value"), ("[]", "is not an object"), ("\{\"owner\": \"t\"\}", "lacks the key 'name'"), ("\{\"owner\": \"t\", \"extra\": \"x\"\}", "unknown key 'extra'"), ("\{\"owner\": \"t\", \"owner\": \"t\"\}", "repeats the key 'owner'"), ("\{\"owner\": \"t\", \"name\": \"enc\", \"version\": 1, \"content_hash\": \"{hash}\"\}", "'version' is not text"), ("\{\"owner\": \"t\", \"name\": \"other\", \"version\": \"1\", \"content_hash\": \"{hash}\"\}", "is the metadata of the spec \"t/other\"")] 'damaged'
+		writeTestFile(metadata, text: written)
+		let outcome = savedOutcome(below)
+		if not outcome.contains(needle) or not outcome.contains(metadata) then panic("spec: metadata of `{written}` is refused with: {outcome}")
+	end 'damaged'
+	writeTestFile(FilePath.joinedSpelling(below, name: "held.maxproj"), text: "")
+	let nearer = savedOutcome(below)
+	if not nearer.startsWith("no saved spec t/enc: ") or not nearer.contains("specs/deeper") then panic("spec: a project file does not mark the root: {nearer}")
+	made.ended()
+end 'a saved spec is read from the first directory upward that holds saved specs or a project file, and refused where its metadata is not its own'

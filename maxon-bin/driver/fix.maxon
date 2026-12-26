@@ -1512,11 +1512,25 @@ function withoutFinalNewline(text String) returns borrowed String
 	return text.sliceBytes(0, endPos: finish)
 end 'withoutFinalNewline'
 
-// fixedBlock is the maxon block of a test after fixing: the file, which is checked under the header line that the runner puts
-// above it, or each section of a multi-file block in its place.
-function fixedBlock(source String, sections SourceSections, outcome FixOutcome) returns String
+// withoutSpecText is the fixed text of a one-file case without line, the declaration that the runner puts after its block. It is
+// found by its place, since a fix may add a declaration after it.
+function withoutSpecText(text String, line String) returns String
+	let declared = declaredSpecTextInFile(text)
+	if not declared.isSome() then panic("fix: a fix deleted the declaration that the runner puts after a block")
+	let at = declared.unwrap()
+	if not matchesAt(text, at: at, needle: line) then panic("fix: a fix changed the declaration that the runner puts after a block")
+	return "{withoutFinalNewline(text.sliceBytes(0, endPos: at))}\n{text.sliceBytes(offsetBy(at, by: line.byteLength()), endPos: text.byteLength())}"
+end 'withoutSpecText'
+
+// fixedBlock is the maxon block of a test after fixing: the file, which is checked between the header line that the runner
+// puts above it and the declaration it puts below, where it puts one, or each section of a multi-file block in its place.
+function fixedBlock(source String, sections SourceSections, outcome FixOutcome, declaration Option with String) returns String
 	if sections.count() == 0 'single'
-		let text = outcome.fileAt(0).text.clone()
+		var text = outcome.fileAt(0).text.clone()
+		match declaration 'constant'
+			some(line) then text = withoutSpecText(text, line: line)
+			none then break
+		end 'constant'
 		var at = 0 as Count
 		while at < text.byteLength() and text.byteAt(at) != newlineByte 'header'
 			at = offsetBy(at, by: 1)
@@ -1586,7 +1600,7 @@ function unreportedCodeOf(shared SharedRuntimes, exe String, test SpecTest, text
 	let expected = expectedFirstCode(test, text: text, target: fixTarget(test))
 	if not expected.isSome() then return Option.none
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
-	compileAsRun(shared, exe: exe, test: test, source: source, sections: splitSections(source), errs: found)
+	compileAsRun(shared, exe: exe, test: test, source: source, errs: found)
 	if found.count() == 0 'compiled'
 		left = discarded(exe)
 		return Option.none
@@ -1596,8 +1610,8 @@ function unreportedCodeOf(shared SharedRuntimes, exe String, test SpecTest, text
 end 'unreportedCodeOf'
 
 // compileAsRun compiles the source of a test as the runner does, for the test's fix target, to the executable at exe.
-function compileAsRun(shared SharedRuntimes, exe String, test SpecTest, source String, sections SourceSections, mutates errs diag.ErrorList)
-	_ = compileSpecSource(try shared.get(fixTargetOf(test)) otherwise panic("shared: index out of range"), exe: exe, test: test, source: source, sections: sections, verifies: false, errs: errs)
+function compileAsRun(shared SharedRuntimes, exe String, test SpecTest, source String, mutates errs diag.ErrorList)
+	_ = compileSpecSource(try shared.get(fixTargetOf(test)) otherwise panic("shared: index out of range"), exe: exe, test: test, program: CaseProgram.make(source.clone(), declaration: analysedSpecText(test)), verifies: false, errs: errs)
 end 'compileAsRun'
 
 // maxTestPasses bounds the passes of fixing one spec test (fixSpecTestAt). Most tests take one pass, and a test whose fixes make
@@ -1744,7 +1758,7 @@ function mendAroundExpected(shared SharedRuntimes, libraries FixLibraries, lanes
 	prog.kept = Kept.of(test, expected: expected, display: display, sections: sections, tryOnly: tryOnly)
 	let outcome = fixProgram(prog, libraries: libraries, lanes: lanes, expected: Option.none, only: Option.none, choices: choices)
 	if not outcome.anyChanged() then return false
-	let fixed = fixedBlock(source, sections: sections, outcome: outcome)
+	let fixed = fixedBlock(source, sections: sections, outcome: outcome, declaration: analysedSpecText(test))
 	let verdict = checkedFixed(shared, exe: exe, test: test, text: text, display: display, fixed: fixed, result: result)
 	if verdict.outcome != TestOutcome.testPassed and verdict.mint.count() == 0 then return false
 	result.say(outcome.said)
@@ -1758,7 +1772,7 @@ end 'mendAroundExpected'
 function checkedFixed(shared SharedRuntimes, exe String, test SpecTest, text String, display String, fixed String, mutates result FixResult) returns TestResult
 	let sections = splitSections(fixed)
 	var errs = diag.ErrorList.create(0)
-	compileAsRun(shared, exe: exe, test: test, source: fixed, sections: sections, errs: errs)
+	compileAsRun(shared, exe: exe, test: test, source: fixed, errs: errs)
 	if errs.count() == 0 then result.left = discarded(exe)
 	return checkSpecError(test, text: text, stem: fileStem(display), target: fixTarget(test), errs: errs, sections: sections)
 end 'checkedFixed'
@@ -1777,14 +1791,14 @@ end 'pushFixed'
 function specProgram(test SpecTest, display String, source String, sections SourceSections, given Options) returns FixProgram
 	if sections.count() == 0 'single'
 		var files = project.SourceFileList.create(0)
-		files.push(project.SourceFile.make(fragmentToken, text: fragmentText(test, source: source)))
+		files.push(project.SourceFile.make(fragmentToken, text: fragmentText(test, source: source, declaration: analysedSpecText(test))))
 		var prog = FixProgram.make(fragmentToken, name: "{display}: {test.name}", single: true, files: files, candidates: runTargets(test), given: given)
 		prog.inLibrary = stagedInLibrary(test)
 		prog.stagedModule = stagedModule(test)
 		prog.endsOwners = true
 		return prog
 	end 'single'
-	var prog = FixProgram.make(projectRoot, name: "{display}: {test.name}", single: false, files: sectionFiles(sections), candidates: runTargets(test), given: given)
+	var prog = FixProgram.make(projectRoot, name: "{display}: {test.name}", single: false, files: CaseProgram.make(source.clone(), declaration: analysedSpecText(test)).files(), candidates: runTargets(test), given: given)
 	prog.inLibrary = stagedInLibrary(test)
 	prog.stagedModule = stagedModule(test)
 	prog.qualifies = spansDirectories(prog.files)
@@ -1828,7 +1842,7 @@ function fixSpecTest(shared SharedRuntimes, libraries FixLibraries, lanes CheckL
 		return
 	end 'trap'
 	result.tally.countChange(outcome)
-	let fixed = fixedBlock(source, sections: sections, outcome: outcome)
+	let fixed = fixedBlock(source, sections: sections, outcome: outcome, declaration: analysedSpecText(test))
 	var mint = syntax.Edits.create(0)
 	if expected.isSome() then mint = checkedFixed(shared, exe: exe, test: test, text: text, display: display, fixed: fixed, result: result).mint.clone()
 	pushFixed(result, test: test, fixed: fixed, mint: mint)

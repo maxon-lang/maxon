@@ -263,7 +263,8 @@ A directive that takes a value is written with its colon (`<!-- Args: -->` is an
 | `<!-- procs: N -->` | Run the program with `MAXON_MAX_PROCS=N` in its environment, pinning the scheduler's processor count; `N` is decimal digits with an optional leading `+`, from 1 to 2147483647, the same values the scheduler honours |
 | `<!-- preempt: off -->` | Run the program with `MAXON_PREEMPT=off` in its environment, so the monitor takes no processor from the thread holding it; `off` is the only value |
 | `<!-- schedule: held -->` | Run the program with `MAXON_ASYNC_TRACE=held` in its environment, so that the host's timing chooses no step of the scheduler and an `AsyncTrace` case has one trace: the monitor makes no round; a processor with nothing to run waits for the event of a green thread that waits on the network (`GoBlockNet`), such as a dial, before it stops; an accept or a receive with no deadline waits where it is, holding its processor, until what it takes has arrived, so it never parks; and a timer fires only once the processor has stopped, so a sleep that leaves nothing else to run is always `GoSleep`, `ProcStop`, `ProcStart`, `GoUnblock`. A case whose trace holds a dial, an accept, a receive or a sleep carries it. An accept or a receive that another green thread of the program has yet to answer would wait for good. `held` is the only value, and a case that carries it without `<!-- AsyncTrace -->` and `<!-- procs: 1 -->` is a parse failure |
-| `<!-- env: NAME=VALUE -->` | Run the program with `NAME` set to `VALUE` in its environment, on every lane. Repeatable, one variable per line. `NAME` is letters, digits and `_`, not starting with a digit, and is none of the variables the harness sets itself (`MAXON_MAX_PROCS`, `MAXON_PREEMPT`, `MAXON_ASYNC_TRACE`, `MAXON_TRACK_DESCENDANTS`, which it sets on macOS; use `procs`, `preempt` and `schedule` for the first three); `VALUE` is printable text and may be empty. A line with no `=`, a name set twice, or a value holding a control character is a parse failure. `MAXON_HASH_SEED` or `MAXON_HASH_TIER` set here replaces the run's value for this case's program |
+| `<!-- env: NAME=VALUE -->` | Run the program with `NAME` set to `VALUE` in its environment, on every lane. Repeatable, one variable per line. `NAME` is letters, digits and `_`, not starting with a digit, and is none of the variables the harness sets itself (`MAXON_MAX_PROCS`, `MAXON_PREEMPT`, `MAXON_ASYNC_TRACE`, `MAXON_TRACK_DESCENDANTS`, which it sets on macOS, and `MAXON_SPEC_PART` and `MAXON_TEST_VECTOR`, which it sets for a case with a `vectors:` line; use `procs`, `preempt`, `schedule` and `vectors` for those a directive sets); `VALUE` is printable text and may be empty. A line with no `=`, a name set twice, or a value holding a control character is a parse failure. `MAXON_HASH_SEED` or `MAXON_HASH_TIER` set here replaces the run's value for this case's program |
+| `<!-- vectors: <owner>/<name> [parts=N] -->` | Run the case's program over the vectors of the saved Canra spec `<owner>/<name>`, whose text the program names `SpecText`; with `parts=N` (1 to 64, decimal digits) the one executable is run N times, each run over one part of the vectors. The owner is at most 39 letters, digits and hyphens, and the name is small letters, digits and hyphens that starts with a letter. See [Saved Canra specs](#saved-canra-specs) |
 | `<!-- stdin: after "<line>" -->` | Give the program a stdin that blocks: it writes one line (`hello`) and closes the pipe once the program's stdout shows `<line>`, so the read blocks and then completes. The line is one non-empty double-quoted run, matched against whole stdout lines exactly. The feed waits on the program's output alone, so the order "the program printed `<line>`, then the read returned" holds by construction; a program that never prints `<line>` keeps a stdin that blocks until its deadline. Without the marker stdin is the null device and every read answers at once with EOF, whatever the runner's own standard input is |
 | `<!-- runs: alone -->` | Run the case's program with no other case's program running beside it: the harness runs a spec's `alone` cases as a job of their own, after every other job has finished, and starts nothing else while it runs. It is for a program whose peak memory is set by a runtime limit, such as a green thread's stack grown to its 256 MiB maximum; `alone` is the only value |
 | `<!-- tier: stdlib -->`, `<!-- tier: stdlib/<module> -->` | Compile the case as library-tier source: its files are staged inside a private copy of `stdlib/`, so the case may name what only sources of the `stdlib/` and `runtime/` the running compiler compiles with and of the `maxon-bin/` of the checkout that built it or pins it as its seed may (`__Builtins`, `.managed`, `__ManagedMemory`, `cstring`; E3185 elsewhere) and sees the unmarked declarations of `stdlib/` that a program outside it cannot (E3008). An unmarked declaration is visible in its declaring directory alone, so `stdlib` stages the case at the `stdlib/` root, which holds no file of the library, and `stdlib/<module>` (for example `stdlib/net/tls`) stages it in that module's directory, where it sees that module's unmarked declarations and no other module's, and compiles with the module's files of tests that are not run by hand, whose helpers it may call (the replay seams of `stdlib/net/tls`); a directory that is no module of the library is a parse failure naming it. `maxon lint` of the library reads such a case as module code, as it reads a file of tests: its uses count as uses of that module's declarations (a seam that only staged cases call is no `E3219`), and nothing of the case is judged. It is for a case whose subject is that surface; a case that only uses one reaches it through the safe standard-library API. The case runs in a program of its own. The directive stages a case only in a spec file below the `specs/` of the compiler's home, which only a checkout's compiler has; in any other `.md` file it is a fault of the file, refused at the directive's line, and no case of the file runs. |
@@ -288,6 +289,10 @@ case that expects another code, its compile for that target is no verdict, and t
 `unsupported on <target>: E3104 <the refusal, naming the entry>`, whatever the other errors of its compile. The reason is the
 compiler's own, so no spec file keeps a list of the targets that lack an entry. A case of the run's passed list that falls to `E3104` is
 LOST under `--require-passed`, as any listed case that is skipped; a case that expects `E3104` is judged against its block.
+
+A case with a `vectors:` line is the exception: a target that refuses it with `E3104` FAILS it, naming the target and the call, so
+that no target leaves the vectors of a saved spec unrun with nothing in the file saying so. Its `unsupported-targets` line leaves
+such a target out, as it does for any case.
 
 `wasm32-wasi` is one of the targets a marker may name, for a case it cannot serve for a reason that is no `E3104` refusal:
 `<!-- unsupported-targets: wasm32-wasi -->`. A case that only `wasm32-wasi` runs, because it is about a WebAssembly program, names the four
@@ -323,6 +328,9 @@ parse failure naming the file and line, and the run exits 1. It refuses:
   whole body, so `<!-- DebugInfos -->` is a comment line that no directive claims;
 - a valued directive with an unrecognized value, an `env` line that sets a variable the harness sets itself, and
   a `tier` that names no directory of the library;
+- a `vectors` line on a case with a `stdin` line, a `LogTrace` line, a ` ```log-trace ` block or a ` ```maxoncstderr `
+  block, and a case with a `vectors` line whose program declares `SpecText` at the top level of a file, refused at the
+  declaration;
 - an `unsupported-targets` list that names a target twice, names one this compiler does not have, or
   names every one;
 - a tagged fence outside any case other than ` ```text `, a case with no ` ```maxon ` block, a second ` ```maxon `
@@ -476,8 +484,8 @@ iteration order, differs from run to run; a case whose subject is one seed or on
 
 ### How a run compiles
 
-Each case is compiled alone, as a program of its own, and run once from an executable of its own; there is no batching of
-cases into shared programs. A run of many cases compiles the standard library once, after the runtime, and links every case
+Each case is compiled alone, as a program of its own, and run from an executable of its own, once, or once for each part of its
+`vectors:` line; there is no batching of cases into shared programs. A run of many cases compiles the standard library once, after the runtime, and links every case
 with those units, so a case adds, parses and checks only its own modules. A case whose compile cannot share that library (one
 with `<!-- DebugInfo -->` or `<!-- Bootstrap -->`, or one that stages a library or runtime file of its own) is compiled on the run's own build cache.
 `docs/COMPILER.md`, "The spec tests", has the details. `<!-- process: own -->` is accepted and needs nothing, since every
@@ -501,7 +509,7 @@ case runs in a process of its own.
 # Only two spec files, held to their rows of specs/passed.txt; the record rewrites their rows and writes every other row back
 ./maxon-bin/.maxon/maxon.exe spec-test specs --only=strings.md --only=arrays.md --require-passed --record-passed
 
-# Every case that passes is built again with --sanitize and run once more: it fails for a `sanitizer:` report or a timeout alone
+# Every case that passes is built again with --sanitize and run again: it fails for a `sanitizer:` report or a timeout alone
 ./maxon-bin/.maxon/maxon.exe spec-test --sanitize --filter=arithmetic/
 ```
 
@@ -588,11 +596,79 @@ Exact copies of published [Canra](https://canra.dev) specifications for standard
 `content_hash`). `.canra/.gitattributes` sets `* -text` so checkouts on Windows keep the exact bytes. The gate
 verifies the layout, ASCII-only bytes (no carriage returns), and SHA-256 hashes offline whenever `.canra/` changes.
 
+### A case that runs a saved spec's vectors
+
+A case connects a saved spec to the functions it describes with a `vectors:` line and a program that checks the spec's text with
+[`SavedSpec.of`](STDLIB_REFERENCE.md#saved-specs):
+
+````markdown
+<!-- test: canra-base64.vectors -->
+<!-- vectors: canra/base64 -->
+```maxon
+type Base64Answers implements SpecAnswers
+	...
+end 'Base64Answers'
+
+function check() throws TestFailure
+	var spec = try SavedSpec.of(SpecText, name: "canra/base64")
+	spec.leaveOut(SpecSet.argument("pad", value: "false"), reason: "Base64.encode always pads")
+	try spec.check(Base64Answers.create())
+end 'check'
+
+function main() returns ExitCode
+	try check() otherwise return 1
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+````
+
+**The text.** The runner reads the saved file from the project of the spec file: the first directory from the spec file's own
+upward that holds `.canra/specs` or a `.maxproj`, and the spec file's directory where none does. The bytes of
+`<name>.spec.md` must have the SHA-256 that `metadata.json` states. A file that is missing, a link, too large or changed, or
+metadata that is damaged or another spec's, fails the case, `--compile-only` included, naming the file and the fix. The text is
+the constant `SpecText` of the case's program, declared after its block, so no line of the block moves; the program declares no
+`SpecText` of its own, and one that never names it fails, since it checks no saved spec. It reaches every compile of the case,
+and nothing is written into the tree. `SavedSpec.of` opens no file,
+so the case runs on every target, `wasm32-wasi` included.
+
+**The runs.** The case is compiled once. With `parts=N` its executable is run N times, one after another, each with
+`MAXON_SPEC_PART=K/N`, which gives the check every N-th vector from the K-th on; with no parts it is run once, with the
+variable empty. Every run has `MAXON_TEST_VECTOR` empty, both whatever the runner's environment holds, and the token of the run
+as `--descendant-token=`, after the arguments of the case's `Args` line, which has `testing/specs` write its records. Each run has
+the case's own deadline and is held to the case's blocks. Under `--sanitize` the sanitized build runs the same parts.
+
+**The verdict.** The records are taken out of standard error before it is compared with the case's block or shown in a failure.
+The case passes when every run passes and holds exactly one check of the spec that the line names, of the part asked for, that
+held. A run fails with what its records say: it made no check of the spec, it checked another spec or the same one twice,
+`SavedSpec.of` threw, a spec was opened and never checked, a check held with a vector neither run nor left out (the program
+set `MAXON_TEST_VECTOR` itself), or a check failed, whether or not the program went on past the failure. A failed check's
+message, which names the vectors that fail, is shown with it, and a run that crashes or runs past its deadline names the vector
+it was running (`while vector canra/base64 encode-032 ran`). A case with parts says which part each failure is of.
+
+**The counts.** Every run of the runner prints what the case's checks counted, whether it passes or not and without `--verbose`,
+under its `PASS`, `FAIL` or `LOST` line, in the form [`maxon test` prints them](CLI_REFERENCE.md#saved-specs-in-a-test-run):
+
+```text
+PASS canra-base64.md: canra-base64.vectors
+    canra/base64: 44 of 190 vectors pass, 146 left out
+      29 left out: Base64 has the standard alphabet alone
+```
+
+With parts there is one summary for the case: the vectors, passes and failures of the parts added, the reasons' counts added, and
+the data lines, which every part counts whole, once. Where a run made no check, more than one, or one of another part,
+each check that was made is shown apart, with its part. The counts are kept with the result in the file of `--save-results=`, so
+a replayed pass prints them too.
+
+### The saved specs
+
 | Spec | Stdlib | Maxon cases |
 |---|---|---|
-| `sha-2` | `stdlib/crypto/sha2/Sha2.maxon` | `specs/sha2.md` |
+| `sha-2` | `stdlib/crypto/sha2/Sha2.maxon` | `specs/canra-sha-2.md`, `specs/sha2.md`, `specs/sha256.md` |
 | `hmac` | `stdlib/crypto/sha2/Hmac.maxon`, `stdlib/crypto/sha2/Hkdf.maxon` | `specs/hmac.md`, `specs/hkdf.md` |
-| `base64` | `stdlib/text/base64/Base64.maxon` | `specs/base64.md` |
+| `base64` | `stdlib/text/base64/Base64.maxon` | `specs/canra-base64.md`, `specs/base64.md` |
 | `pem` | `stdlib/crypto/pem/Pem.maxon` | `specs/pem.md` |
 | `secure-random-bytes` | `stdlib/random/Random.maxon` | `specs/random.md` |
 | `aes` | `stdlib/crypto/aes/Aes.maxon`, `stdlib/crypto/aes/AesBitsliced.maxon`, `stdlib/crypto/aes/AesGcm.maxon` | `specs/aes.md`, `specs/aes-gcm.md` |

@@ -149,13 +149,56 @@ type SavedCheck
 		return SavedCheck{name: name.clone(), vectors: vectors, passed: passed, failed: failed, data: data, part: part, outcome: outcome, reasons: SavedReasons.create(0)}
 	end 'make'
 
+	// combined is the one check that the checks of the parts of a spec make together, where each part counts its own vectors and
+	// every part counts the data lines whole.
+	static function combined(checks SavedChecks) returns SavedCheck
+		var total = (try checks.first() otherwise panic("test: no check to combine")).clone()
+		total.part = Option.none
+		for i in 1 upto checks.count() 'others'
+			total.add(checks.get(i))
+		end 'others'
+		return total
+	end 'combined'
+
+	function add(mutates self, other SavedCheck)
+		vectors = summed(vectors, more: other.vectors)
+		passed = summed(passed, more: other.passed)
+		failed = summed(failed, more: other.failed)
+		if other.outcome == SavedCheckOutcome.failed then outcome = SavedCheckOutcome.failed
+		var matched = project.CountList.create(0)
+		for reason in other.reasons 'reasons'
+			self.addCounted(reason, matched: matched)
+		end 'reasons'
+	end 'add'
+
+	// addCounted adds a reason of a part to the first of the same kind and words that no reason of that part has been added to,
+	// which matched holds, so that two lines that give one reason stay two.
+	function addCounted(mutates self, reason SavedReason, mutates matched project.CountList)
+		for at in 0 upto reasons.count() 'held'
+			if matched.contains(at) then continue 'held'
+			var held = reasons.get(at).clone()
+			if held.kind != reason.kind or held.reason != reason.reason then continue 'held'
+			if reason.kind != SavedReasonKind.data then held.count = summed(held.count, more: reason.count)
+			reasons.set(at, value: held)
+			matched.push(at)
+			return
+		end 'held'
+		matched.push(reasons.count())
+		reasons.push(reason.clone())
+	end 'addCounted'
+
 	function leftOutCount() returns Count
 		var total = 0 as Count
 		for reason in reasons 'reasons'
-			if reason.kind == SavedReasonKind.leftOut then total = try total + reason.count otherwise panic("test: a count of a spec past its range")
+			if reason.kind == SavedReasonKind.leftOut then total = summed(total, more: reason.count)
 		end 'reasons'
 		return total
 	end 'leftOutCount'
+
+	// accounted is how many of the vectors the counts say ran or were left out.
+	function accounted() returns Count
+		return summed(summed(passed, more: failed), more: self.leftOutCount())
+	end 'accounted'
 
 	// lines are how a report says the check under its test, each indented below indent.
 	function lines(indent String) returns String
@@ -196,6 +239,10 @@ type SavedCheck
 end 'SavedCheck'
 
 typealias SavedChecks = Array with SavedCheck
+
+function summed(count Count, more Count) returns Count
+	return try count + more otherwise panic("test: a count of a spec past its range")
+end 'summed'
 
 // SavedAsked is what one check of a spec says of the vector that the run asks for; reason is why it leaves it out.
 type SavedAsked
@@ -240,7 +287,26 @@ type SpecLog
 		return checks.containsWhere(function(check SavedCheck) gives check.name == name)
 	end 'hasChecked'
 
-	// take records what record says; a reason belongs to a check, so hasChecked holds of its spec.
+	// follows is whether record has a place after what the log holds: a reason belongs to a check of its spec.
+	function follows(record SavedRecord) returns bool
+		return match record 'record'
+			reasoned(name, _) gives self.hasChecked(name)
+			opened or
+			vectorBegan or
+			checked or
+			asked or
+			refused gives true
+		end 'record'
+	end 'follows'
+
+	// takesInPlace takes record where it follows the log, and is whether it did.
+	function takesInPlace(mutates self, consumes record SavedRecord) returns bool
+		if not self.follows(record) then return false
+		self.take(record)
+		return true
+	end 'takesInPlace'
+
+	// take records what record says, which follows the log.
 	function take(mutates self, consumes record SavedRecord)
 		match consumes record 'record'
 			opened(name, origin) then self.open(name, origin: origin)
