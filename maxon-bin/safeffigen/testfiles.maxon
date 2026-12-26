@@ -1,0 +1,150 @@
+// The two files of tests of the declarations of a header: a complete one, that the library has every function, and one with a
+// test of each function whose values nothing declares, so that one compile asks for the first of each test's.
+
+export type ForeignTests
+	export let complete as String
+	export let calls as String
+
+	static function of(consumes complete String, consumes calls String) returns ForeignTests
+		return ForeignTests{complete: complete, calls: calls}
+	end 'of'
+end 'ForeignTests'
+
+// unknownPrefix starts each name that a test of a function leaves for the user to declare.
+let unknownPrefix = "decide"
+
+// TestNames are the names that a test declares or binds, and those that it leaves to the user for a result, none of them one
+// that the declarations give the top of their file.
+type TestNames
+	let lib as String
+	let result as String
+	let failure as String
+	let name as String
+	let reason as String
+	let missing as String
+	let expected as String
+	let done as String
+	// taken are those and the names of the declarations, which no parameter's name may then be.
+	var taken as StringArray
+
+	static function of(topNames StringArray) returns TestNames
+		var scope = scopeOf(topNames)
+		let lib = localName(scope, wanted: "lib")
+		let result = localName(scope, wanted: "result")
+		let failure = localName(scope, wanted: "failure")
+		let name = localName(scope, wanted: "name")
+		let reason = localName(scope, wanted: "reason")
+		let missing = localName(scope, wanted: "missing")
+		let expected = localName(scope, wanted: "{unknownPrefix}Result")
+		let done = localName(scope, wanted: "{unknownPrefix}Done")
+		var taken = topNames.clone()
+		taken.append([lib.clone(), result.clone(), failure.clone(), name.clone(), reason.clone(), missing.clone(), expected.clone(), done.clone()])
+		return TestNames{lib: lib, result: result, failure: failure, name: name, reason: reason, missing: missing, expected: expected, done: done, taken: taken}
+	end 'of'
+
+	// unknowns are the names that stand for the arguments of the parameters, in their order.
+	function unknowns(parameters ForeignParts) returns StringArray
+		var wanted = WantedNames.create(0)
+		for part in parameters 'parameters'
+			let first = part.name.sliceBytes(0, endPos: 1).clone().toUpper()
+			wanted.push(WantedName.made("{unknownPrefix}{first}{part.name.sliceBytes(1, endPos: part.name.byteLength())}", place: syntax.NamedPlace.constant))
+		end 'parameters'
+		var scope = scopeOf(taken)
+		return scope.give(wanted, takes: takesLocal)
+	end 'unknowns'
+end 'TestNames'
+
+// localName takes in scope the name wanted, or one like it that is free.
+function localName(mutates scope ScopeNames, wanted String) returns String
+	let name = scope.renamed(WantedName.made(wanted.clone(), place: syntax.NamedPlace.constant), takes: takesLocal)
+	scope.take(name)
+	return name
+end 'localName'
+
+function scopeOf(taken StringArray) returns ScopeNames
+	var scope = ScopeNames.new()
+	for name in taken 'taken'
+		scope.take(name)
+	end 'taken'
+	return scope
+end 'scopeOf'
+
+function takesLocal(place syntax.NamedPlace, name String) returns bool
+	return syntax.takesName(place, name: name)
+end 'takesLocal'
+
+// testFilesOf are the files of tests of file, whose foreign type typeName stands in the file declarations.
+export function testFilesOf(file ForeignFile, typeName String, declarations String) returns ForeignTests
+	let names = TestNames.of(file.topNames)
+	return ForeignTests.of(formattedTests(completeText(names, typeName: typeName, declarations: declarations)), calls: formattedTests(callsText(file, names: names, typeName: typeName, declarations: declarations)))
+end 'testFilesOf'
+
+function formattedTests(text String) returns String
+	return match syntax.formatSource("generated.maxtest", text: text) 'formatted'
+		formatted(written) gives written.clone()
+		refused(errors) gives panic("safeffigen: the tests do not format: {table.itemAt(errors, at: 0).message}\n{text}")
+	end 'formatted'
+end 'formattedTests'
+
+function testBlock(title String, lines StringArray) returns String
+	return "test '{title}'\n{lines.joined()}end '{title}'\n"
+end 'testBlock'
+
+function completeText(names TestNames, typeName String, declarations String) returns String
+	var head = [commentLine("The test of `{typeName}` in {declarations}, written by `maxon safeffi generate`: the library has every function that it declares.")]
+	head.push(commentLine("No test holds the layout of a record: Maxon reads no layout from a library's debug information."))
+	var lines = ["\tvar {names.lib} = try {typeName}.open() otherwise ({names.failure}) 'unopened'\n"]
+	lines.push("\t\tmatch {names.failure} 'failure'\n")
+	lines.push("\t\t\tsymbolNotFound({names.name}) then panic(\"the library lacks \{{names.name}\}\")\n")
+	lines.push("\t\t\tlibraryNotFound({names.name}, {names.reason}) then panic(\"the library \{{names.name}\} does not load: \{{names.reason}\}\")\n")
+	lines.push("\t\t\tworkerNotStarted({names.reason}) then panic(\"no worker process starts: \{{names.reason}\}\")\n")
+	lines.push("\t\tend 'failure'\n\tend 'unopened'\n")
+	lines.push("\tlet {names.missing} = try {names.lib}.missingFunctions() otherwise ({names.failure}) 'unanswered'\n")
+	lines.push("\t\tpanic(\"the library does not answer: \{{names.failure}\}\")\n\tend 'unanswered'\n")
+	lines.push("\t{names.lib}.close()\n")
+	lines.push("\tif not {names.missing}.isEmpty() then panic(\"the library lacks \{{names.missing}.joined(\", \")\}\")\n")
+	return "{head.joined(separator: "\n")}\n\n{testBlock("the library has every function that {typeName} declares", lines: lines)}"
+end 'completeText'
+
+function callsText(file ForeignFile, names TestNames, typeName String, declarations String) returns String
+	var head = [commentLine("A test of each function of `{typeName}` in {declarations}, written by `maxon safeffi generate` for you to finish. Nothing declares")]
+	head.push(commentLine("a name that starts with `{unknownPrefix}`: declare each before the line that names it, so that each test asks for what the function's"))
+	head.push(commentLine("documentation answers. End a foreign pointer that a call gives you by `abandon()` or by the function that consumes it."))
+	var blocks = ["{head.joined(separator: "\n")}\n"]
+	for written in file.functions 'functions'
+		blocks.push(callTest(written, file: file, names: names, typeName: typeName))
+	end 'functions'
+	return blocks.joined(separator: "\n")
+end 'callsText'
+
+// callTest calls the function written with an unknown name for each argument, and holds its result, where it can be compared,
+// or what it did, to another.
+function callTest(written ForeignFunction, file ForeignFile, names TestNames, typeName String) returns String
+	var arguments = StringArray.create(0)
+	for (at, unknown) in names.unknowns(written.parameters).enumerated() 'arguments'
+		let label = "" if at == 0 else "{table.itemAt(written.parameters, at: at as Count).name}: "
+		arguments.push("{label}{unknown}")
+	end 'arguments'
+	let binding = "let {names.result} = " if written.result.isSome() else ""
+	var lines = ["\tvar {names.lib} = try {typeName}.open() otherwise panic(\"the library does not open\")\n"]
+	lines.push("\t{binding}try {names.lib}.{written.name}({arguments.joined(separator: ", ")}) otherwise ({names.failure}) 'failed'\n")
+	lines.push("\t\tpanic(\"{written.name} failed: \{{names.failure}\}\")\n\tend 'failed'\n")
+	lines.push("\t{names.lib}.close()\n")
+	if written.result.isSome() and isCompared(written.result.clone().unwrap(), numberTypes: file.numberTypes) 'compared'
+		lines.push("\tif {names.result} != {names.expected} then panic(\"{written.name} gave \{{names.result}\}\")\n")
+	end 'compared' else 'done'
+		lines.push("\tif not {names.done} then panic(\"{written.name} did not do what its documentation says\")\n")
+	end 'done'
+	return testBlock("{written.name} gives what its documentation says", lines: lines)
+end 'callTest'
+
+// isCompared is whether `!=` and an interpolation take a value of the part's type, which the declarations say: a mark names no
+// type yet.
+function isCompared(part ForeignPart, numberTypes StringArray) returns bool
+	if part.mark.isSome() then return false
+	if part.typeText == boolText or part.typeText == textText or numberTypes.contains(part.typeText) then return true
+	for scalar in ast.ForeignScalar.allCases 'scalars'
+		if scalar.name == part.typeText then return true
+	end 'scalars'
+	return false
+end 'isCompared'

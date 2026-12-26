@@ -16,3 +16,8 @@ struct large large_out(void);
 typedef enum later later;
 void incomplete(later *p);
 void scoped(enum first *p);
+struct hollow { int before; int rows[2][0]; int after; };
+void hollow_record(struct hollow *p);
+void hollow_rows(int (*p)[2][0]);
+void hollow_parameter(int p[3][0]);
+void unsized_rows(int (*p)[2][-1]);

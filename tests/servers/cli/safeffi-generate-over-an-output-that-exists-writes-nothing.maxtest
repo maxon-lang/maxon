@@ -68,3 +68,36 @@ test 'safeffi generate over an output that is no Maxon says that it cannot tell 
 	harness.expectTree(generating.treeCase.tree, tree: generating.files, what: "a second run of `maxon safeffi generate`")
 	generating.discard()
 end 'safeffi generate over an output that is no Maxon says that it cannot tell what is declared'
+
+// declarationsCase is a directory of declarations and their header with no `main`, and the library beside the tree.
+function declarationsCase(name String, declarations String) returns SafeffiCase
+	let files = [harness.TreeFile.make("total.h", content: ExistingHeader), harness.TreeFile.make("decls.maxon", content: declarations)]
+	return SafeffiCase.stagedAlone("{ExistingCaseDirName}-{name}", files: files, libraries: ["total.dll"])
+end 'declarationsCase'
+
+test 'safeffi check of declarations with no main reports them, as a file and as a directory'
+	let checking = declarationsCase("check-alone", declarations: DeclaresBothTotals)
+	for path in ["decls.maxon", "."] 'paths'
+		let ran = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, path.clone(), X64WindowsFlag, "--library=../total.dll"], staged: checking.treeCase.tree)
+		checking.expect(ran, exitCode: 0, stdout: "total.dll (../total.dll): 2 of 2 functions found\n", stderr: "", what: "`maxon safeffi check {path}` of declarations alone")
+	end 'paths'
+	checking.discard()
+end 'safeffi check of declarations with no main reports them, as a file and as a directory'
+
+test 'safeffi generate over declarations with no main reports what agrees and what is not declared'
+	let generating = declarationsCase("alone", declarations: DeclaresOneTotal)
+	let ran = generating.generate("total.h", flags: ExistingFlags)
+	expectReported(generating, ran: ran, after: "\n1 agrees\n{MissingOfEveryRow}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stderr), expected: "", message: "a second run over declarations alone wrote on standard error")
+	generating.discard()
+end 'safeffi generate over declarations with no main reports what agrees and what is not declared'
+
+test 'safeffi generate takes --define= into the check of an output that exists'
+	let generating = declarationsCase("defined", declarations: "let totalLibrary = \"absent.dll\"\n\nforeign type Total has library totalLibrary\n\tforeign function total(a CInt, b CInt) returns CInt\nend 'Total'\n")
+	var flags = ExistingFlags.clone()
+	flags.push("--define=totalLibrary=total.dll")
+	let ran = generating.generate("total.h", flags: flags)
+	expectReported(generating, ran: ran, after: "\n1 agrees\n{MissingOfEveryRow}")
+	try Expect.isTrue(harness.withoutCarriageReturns(ran.stdout).startsWith("total.dll (../total.dll): 1 of 1 function found\n"), message: "the check did not read the library that --define= names: {ran.stdout}{ran.stderr}")
+	generating.discard()
+end 'safeffi generate takes --define= into the check of an output that exists'

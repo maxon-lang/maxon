@@ -19,3 +19,9 @@ int open(int a);
 int lastError(void);
 int __hidden(void);
 int with$dollar(void);
+
+struct creates { int create; int create_; };
+struct reversed { int create_; int create; };
+struct alone { int create; };
+struct reserved { int __create; };
+void factories(struct creates a, struct reversed b, struct alone c, struct reserved d);

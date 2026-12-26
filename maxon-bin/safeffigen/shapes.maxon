@@ -449,6 +449,8 @@ extension Shapes
 			let undecided = d.types.undecidedOf(inner)
 			var one = 1 as Count
 			let shown = "has the field '{fieldName(field, at: at as Count)}'"
+			let unheld = self.unheldArray(field.typeId)
+			if unheld.isSome() then return refusedRecord("{shown}, {unheld.unwrap()}")
 			let record = d.types.recordOf(inner)
 			if record.isSome() 'record'
 				let within = reach.verdicts.expect(record.clone().unwrap() as Count, what: "the verdict on a field's record")
@@ -467,6 +469,27 @@ extension Shapes
 			none gives refusedRecord("has a layout that is not known")
 		end 'shape'
 	end 'judged'
+
+	// unheldArray is what an array is that no `FixedArray` holds, however deep in it that stands, or none.
+	function unheldArray(id cheader.CTypeId) returns Option with String
+		var inner = id
+		while true 'arrays'
+			let element = d.types.elementOf(inner)
+			if not element.isSome() then return Option.none
+			let unheld = self.unheldLength(d.types.arrayLengthOf(inner).unwrap())
+			if unheld.isSome() then return unheld
+			inner = element.unwrap()
+		end 'arrays'
+		panic("safeffigen: an array with no element")
+	end 'unheldArray'
+
+	function unheldLength(length cheader.CArrayLength) returns Option with String
+		return match length 'length'
+			exactly(count) gives Option.some("an array of no elements") if count == 0 else Option.none as Option with String
+			unwritten gives Option.some("an array with no length")
+			undecided(why) gives Option.some("an array, and {self.undecidedText(why)}")
+		end 'length'
+	end 'unheldLength'
 
 	// elementsOf is how many elements an array of arrays has in all, at most one more than a record may hold, and 1 for no array.
 	function elementsOf(id cheader.CTypeId) returns Count
@@ -519,20 +542,61 @@ extension Shapes
 		if why.isSome() then throw LeftOut.because("names {self.recordText(id)}, which {why.unwrap()}")
 	end 'requirePointee'
 
-	// fieldText is the type of a field, or of an element of an array: every pointer is an address, the one pointer that a field may hold.
-	function fieldText(id cheader.CTypeId, made MadeName, mutates reach Reach) returns String throws LeftOut
+	// fieldForm is the type of a field, or of an element of an array: every pointer is an address, the one pointer that a field may
+	// hold.
+	function fieldForm(id cheader.CTypeId, made MadeName, mutates reach Reach) returns FieldForm throws LeftOut
 		self.see(id, reach: reach)
-		var lengths = ""
-		var inner = id
-		while true 'arrays'
-			let element = d.types.elementOf(inner)
-			if not element.isSome() then break 'arrays'
-			lengths = "{lengths}FixedArray with {exactLength(d.types.arrayLengthOf(inner).unwrap())} "
-			inner = element.unwrap()
-		end 'arrays'
-		if d.types.pointedAt(inner).isSome() then return "{lengths}{pointerText}"
-		return "{lengths}{try self.valueText(inner, made: made, reach: reach)}"
-	end 'fieldText'
+		let element = d.types.elementOf(id)
+		if element.isSome() 'array'
+			let each = try self.fieldForm(element.clone().unwrap(), made: made, reach: reach)
+			return FieldForm.array(exactLength(d.types.arrayLengthOf(id).unwrap()), element: each)
+		end 'array'
+		if d.types.pointedAt(id).isSome() then return FieldForm.address
+		let written = try self.valueText(id, made: made, reach: reach)
+		return match d.types.formOf(id).clone() 'form'
+			integer(integer) gives FieldForm.boolean if integer == cheader.CInteger.boolean else FieldForm.integer(written)
+			enumeration gives FieldForm.integer(written)
+			float32 or
+			float64 gives FieldForm.floating(written)
+			record(record) gives FieldForm.record(record, written: written)
+			void or
+			pointer or
+			array or
+			function or
+			typedef or
+			undecided gives panic("safeffigen: '{d.types.textOf(id)}' is the type of no field")
+		end 'form'
+	end 'fieldForm'
+
+	// zeroText is the value that C's `= {0}` gives what has the form.
+	function zeroText(form FieldForm) returns String
+		return match form 'form'
+			integer gives "0"
+			floating gives "0.0"
+			boolean gives "false"
+			address gives "{pointerText}.none"
+			record(id, written) gives "{written}.{self.factoryOf(id)}()"
+			array(_, element) gives self.arrayZeroText(element)
+		end 'form'
+	end 'zeroText'
+
+	// arrayZeroText is the zero of an array: `FixedArray.create()` gives zero elements only where they are numbers or `bool`.
+	function arrayZeroText(element FieldForm) returns String
+		return match element 'form'
+			integer or
+			floating or
+			boolean gives "FixedArray.create()"
+			address or
+			record or
+			array gives "FixedArray.create(value: {self.zeroText(element)})"
+		end 'form'
+	end 'arrayZeroText'
+
+	// factoryOf is the name of the factory of the file's record of C's.
+	function factoryOf(id cheader.CRecordId) returns String
+		let names = memberNames(wantedFields(d.types.recordAt(id)))
+		return table.itemAt(names, at: table.predecessor(names.count())).clone()
+	end 'factoryOf'
 
 	// valueText is a number or a record.
 	function valueText(id cheader.CTypeId, made MadeName, mutates reach Reach) returns String throws LeftOut
@@ -545,6 +609,49 @@ extension Shapes
 		panic("safeffigen: '{d.types.textOf(id)}' is the type of no value")
 	end 'valueText'
 end 'Shapes'
+
+// FieldForm is how the type of a field, or of an element of an array, is written.
+union FieldForm
+	integer(written String)
+	floating(written String)
+	boolean
+	address
+	record(id cheader.CRecordId, written String)
+	array(length Count, element FieldForm)
+
+	function text() returns String
+		return match self 'form'
+			integer(written) gives written.clone()
+			floating(written) gives written.clone()
+			boolean gives boolText.clone()
+			address gives pointerText.clone()
+			record(_, written) gives written.clone()
+			array(length, element) gives "FixedArray with {length} {element.text()}"
+		end 'form'
+	end 'text'
+end 'FieldForm'
+
+typealias FieldForms = Array with FieldForm
+
+// factoryName is the name that the factory of a record takes where no field of it does: the library's for one that gives zeros.
+let factoryName = "create"
+
+// wantedFields are the names that the fields of a record of C's want.
+function wantedFields(held cheader.CRecord) returns WantedNames
+	var wanted = WantedNames.create(0)
+	for (at, field) in held.fields.enumerated() 'fields'
+		wanted.push(WantedName.ofC(field.name, fallback: fieldName(field, at: at as Count), place: syntax.NamedPlace.field))
+	end 'fields'
+	return wanted
+end 'wantedFields'
+
+// memberNames are the names in the file of the fields that a record wants, and last that of its factory.
+function memberNames(consumes fields WantedNames) returns StringArray
+	var wanted = fields
+	wanted.push(WantedName.made(factoryName.clone(), place: syntax.NamedPlace.field))
+	var scope = ScopeNames.new()
+	return scope.give(wanted, takes: function(place syntax.NamedPlace, name String) gives takesField(place, name: name))
+end 'memberNames'
 
 // mostReasonBytes is how much of a reason is said where one holds another.
 let mostReasonBytes = 300 as Count
@@ -600,18 +707,17 @@ extension Shapes
 	// sizedArray is an array parameter whose length the header writes: a record that holds as many, since C does not say where a
 	// shorter one ends. It is none where a pointer says as much.
 	function sizedArray(parameter cheader.CParameter, consumes key ItemKey, made MadeName, mutates reach Reach) returns Option with ForeignPart throws LeftOut
-		if not isExact(d.types.arrayLengthOf(parameter.written).unwrap()) then return Option.none
+		if self.unheldArray(parameter.written).isSome() then return Option.none
 		let elements = self.elementsOf(parameter.written)
-		if elements == 0 then return Option.none
 		try self.requirePointee(parameter.written, reach: reach)
 		let record = d.types.recordOf(self.innermost(parameter.written))
 		let each = self.verdictOf(record.unwrap(), reach: reach).numbers if record.isSome() else 1 as Count
 		if (try elements * each otherwise ast.maxCLeaves + 1) > ast.maxCLeaves then return Option.none
-		_ = try self.fieldText(parameter.written, made: made, reach: reach)
+		_ = try self.fieldForm(parameter.written, made: made, reach: reach)
 		let name = self.asked(key, name: "", made: made, place: parameter.place, reach: reach)
 		let element = d.types.elementOf(parameter.written).unwrap()
 		let outer = exactLength(d.types.arrayLengthOf(parameter.written).unwrap())
-		let instead = arrayText(try self.fieldText(element, made: made, reach: reach))
+		let instead = arrayText((try self.fieldForm(element, made: made, reach: reach)).text())
 		let assumption = "C declares `{d.types.textOf(parameter.written)}`: exactly {outer} elements; where C takes another number, write `{instead}`"
 		return Option.some(ForeignPart.assumed(ast.Convention.convLet if d.types.isConst(parameter.written) else ast.Convention.convMutates, typeText: name, assumption: assumption))
 	end 'sizedArray'
@@ -646,8 +752,9 @@ extension Shapes
 		try self.requirePointee(to, reach: reach)
 		if d.types.pointedAt(to).isSome() then return self.addressPart(to, isConst: isConst, said: said, reach: reach)
 		if d.types.elementOf(to).isSome() 'array'
-			if not isExact(d.types.arrayLengthOf(to).unwrap()) then throw LeftOut.because("points at an array with no length")
-			return arraysPart(try self.fieldText(to, made: made, reach: reach), isConst: isConst)
+			let unheld = self.unheldArray(to)
+			if unheld.isSome() then throw LeftOut.because("points at {unheld.unwrap()}")
+			return arraysPart((try self.fieldForm(to, made: made, reach: reach)).text(), isConst: isConst)
 		end 'array'
 		return self.numberPart(try self.valueText(to, made: made, reach: reach), isByte: self.isByte(to), isConst: isConst, said: said)
 	end 'pointerPart'
@@ -770,14 +877,6 @@ extension Shapes
 		return markedPointer(choices, said: said)
 	end 'addressPart'
 end 'Shapes'
-
-function isExact(length cheader.CArrayLength) returns bool
-	return match length 'length'
-		exactly gives true
-		unwritten or
-		undecided gives false
-	end 'length'
-end 'isExact'
 
 // markedPointer is a parameter that the user decides. Where a null is said to be allowed and no other choice takes one, an address is
 // a choice too.

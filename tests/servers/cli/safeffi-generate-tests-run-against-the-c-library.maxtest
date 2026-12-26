@@ -1,0 +1,200 @@
+// The two files of tests that `safeffi generate --tests` writes, run against the C library of the host.
+
+let LibraryTestsCaseDirName = "cli-safeffi-generate-tests-run"
+
+let CompleteTestsName = "crt.maxtest"
+
+let CallsTestsName = "crt_calls.maxtest"
+
+// A settlement is a text and what stands in its place.
+typealias Settlements = Array with StringArray
+
+// CLibrary is the C library of the host: a file that it keeps, or what a stub must say of it where it keeps none.
+union CLibrary
+	onDisk(path String)
+	stub(text String)
+end 'CLibrary'
+
+let ThreeFunctionsHeader = "#include <stddef.h>\n\nint abs(int number);\nsize_t strlen(const char *text);\nint atoi(const char *text);\n"
+
+let ShapesHeader = "#include <stddef.h>\n\ntypedef struct iobuf FILE;\ntypedef struct \{\n\tint quot;\n\tint rem;\n\} div_t;\n\nint abs(int number);\nsize_t strlen(const char *text);\nlong strtol(const char *text, char **end, int base);\ndiv_t div(int numer, int denom);\nint memcmp(const div_t *left, const div_t *right, size_t count);\nvoid qsort(void *base, size_t count, size_t width, int (*compare)(const void *, const void *));\nFILE *fopen(const char *path, const char *mode);\nint fclose(FILE *stream);\n"
+
+// UsersDeclarations are the types of the user's own that the settlements of the callback and of the array name.
+let UsersDeclarations = "type Cell\n\texport let value as CInt\nend 'Cell'\n\ntypealias Ints = Array with CInt\n\n"
+
+// ConsumedStream is the one place to settle that holds no mark: only the documentation of `fclose` says that it ends the stream.
+let ConsumedStream = "(stream FILE)"
+
+// ShapeSettlements is what settles the declarations of ShapesHeader: each mark, and the `consumes` of ConsumedStream.
+let ShapeSettlements = [["end DecidePointer", "sets end ForeignPointer"], ["left DecidePointer, right DecidePointer", "left div_t, right div_t"], ["function(mutates Crt, DecidePointer, DecidePointer)", "function(mutates Crt, Cell, Cell)"], ["base DecideType", "mutates base Ints"], ["compare DecideCallback", "compare qsort_compare"], ["returns DecideOwner", "returns Option with FILE"], [ConsumedStream, "(consumes stream FILE)"]]
+
+#if os(Windows)
+	let NothingFile = "NUL"
+
+	function hostCLibrary() returns CLibrary
+		let windows = try Process.environmentVariable("SystemRoot") otherwise panic("the gate could not run — no SystemRoot")
+		return CLibrary.onDisk("{windows}/System32/ucrtbase.dll")
+	end 'hostCLibrary'
+#endif
+
+#if os(Linux)
+	let NothingFile = "/dev/null"
+
+	let CLibraryPlaces = ["/lib/x86_64-linux-gnu/libc.so.6", "/lib/aarch64-linux-gnu/libc.so.6", "/lib64/libc.so.6", "/usr/lib64/libc.so.6", "/usr/lib/libc.so.6"]
+
+	function hostCLibrary() returns CLibrary
+		for place in CLibraryPlaces 'places'
+			let file = try FilePath.from(place) otherwise panic("the gate could not run — {place} is no path")
+			if File.exists(file) then return CLibrary.onDisk(place.clone())
+		end 'places'
+		panic("the gate could not run — no libc.so.6 in {CLibraryPlaces.joined(", ")}")
+	end 'hostCLibrary'
+#endif
+
+#if os(macOS)
+	let NothingFile = "/dev/null"
+
+	// macOS keeps its C library in no file: a stub in the form of the SDK's names it and what the header declares of it.
+	let CLibraryStub = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ x86_64-macos, arm64-macos, arm64e-macos ]\ninstall-name:    '/usr/lib/libSystem.B.dylib'\nexports:\n  - targets:         [ x86_64-macos, arm64-macos, arm64e-macos ]\n    symbols:         [ _abs, _strlen, _atoi, _strtol, _div, _memcmp, _qsort, _fopen, _fclose ]\n...\n"
+
+	function hostCLibrary() returns CLibrary
+		return CLibrary.stub(CLibraryStub.clone())
+	end 'hostCLibrary'
+#endif
+
+// cLibraryOf names the C library of the host for `--library=`, with a stub staged beside the tree where the host keeps none
+// in a file.
+function cLibraryOf(generating SafeffiCase) returns String
+	return match hostCLibrary() 'library'
+		onDisk(path) gives path.clone()
+		stub(text) gives stagedStub(generating, text: text)
+	end 'library'
+end 'cLibraryOf'
+
+function stagedStub(generating SafeffiCase, text String) returns String
+	let name = "libSystem.tbd"
+	generating.stageBeside(name, content: text.toByteArray())
+	return "../{name}"
+end 'stagedStub'
+
+function libraryCase(name String, header String) returns SafeffiCase
+	return SafeffiCase.stagedAlone("{LibraryTestsCaseDirName}-{name}", files: [harness.TreeFile.make("crt.h", content: header)], libraries: StringArray.create(0))
+end 'libraryCase'
+
+// generatedWithTests writes the declarations of crt.h for the host, and their tests.
+function generatedWithTests(generating SafeffiCase) throws TestFailure
+	let ran = harness.spawnCompiler([SafeffiCommandWord, SafeffiGenerateVerb, "crt.h", "--library={cLibraryOf(generating)}", "--type=Crt", "--output=crt.maxon", "--tests"], staged: generating.treeCase.tree)
+	try Expect.isTrue(ran.status.exitCode().holds(0), message: "`maxon safeffi generate --tests` {ran.status.description()}: {ran.stderr}")
+end 'generatedWithTests'
+
+function stagedText(generating SafeffiCase, name String) returns String
+	return harness.fileText(generating.treeCase.tree.join(name))
+end 'stagedText'
+
+// replacedOnce is text with the one place of old made new.
+function replacedOnce(text String, old String, made String) returns String throws TestFailure
+	try Expect.equal(text.split(old).count(), expected: 2 as Count, message: "`{old}` is not once in:\n{text}")
+	return text.replace(old, with: made)
+end 'replacedOnce'
+
+// insertedBefore is text with lines standing before the one place of anchor, which stays as it was.
+function insertedBefore(text String, anchor String, lines String) returns String throws TestFailure
+	return try replacedOnce(text, old: anchor, made: "{lines}{anchor}")
+end 'insertedBefore'
+
+function rewrite(generating SafeffiCase, name String, settlements Settlements) throws TestFailure
+	var text = stagedText(generating, name: name)
+	for settlement in settlements 'settlements'
+		let old = try settlement.get(0) otherwise panic("the gate could not run — a settlement of no text")
+		let made = try settlement.get(1) otherwise panic("the gate could not run — a settlement of no replacement")
+		text = try replacedOnce(text, old: old, made: made)
+	end 'settlements'
+	harness.writeStagedFile(generating.treeCase.tree.join(name), content: text)
+end 'rewrite'
+
+// expectOnlyAdded holds every line of written to stand in settled, in their order.
+function expectOnlyAdded(written String, settled String) throws TestFailure
+	let after = settled.split("\n")
+	var at = 0 as Count
+	for line in written.split("\n") 'lines'
+		while at < after.count() and after.get(at) != line 'sought'
+			at = at + 1
+		end 'sought'
+		try Expect.isTrue(at < after.count(), message: "a generated line is gone from the settled file: {line}")
+		at = try at + 1 otherwise panic("the gate could not run — a line past a Count")
+	end 'lines'
+end 'expectOnlyAdded'
+
+// expectChangedOnlyAtMarks holds each line of the settled declarations to the one that was written, but for a line with a mark and
+// the line of ConsumedStream.
+function expectChangedOnlyAtMarks(written String, settled String) throws TestFailure
+	let before = written.split("\n")
+	let after = settled.split("\n")
+	try Expect.equal(after.count(), expected: before.count(), message: "a settlement added or removed a line:\n{settled}")
+	for (at, line) in before.enumerated() 'lines'
+		if line.contains("Decide") or line.contains(ConsumedStream) then continue 'lines'
+		let kept = try after.get(at) otherwise panic("the gate could not run — a line past the count")
+		try Expect.equal(kept, expected: line, message: "a generated line that had no mark is changed: {line}")
+	end 'lines'
+end 'expectChangedOnlyAtMarks'
+
+function tested(generating SafeffiCase, path String) returns MxCollectedOutput
+	return harness.spawnCompiler(["test", path.clone()], staged: generating.treeCase.tree)
+end 'tested'
+
+function expectPassed(ran MxCollectedOutput, count Count, what String) throws TestFailure
+	try Expect.isTrue(ran.status.exitCode().holds(0), message: "{what} {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.isTrue(harness.withoutCarriageReturns(ran.stdout).contains(" {count} pass\n"), message: "{what} did not pass {count}:\n{ran.stdout}{ran.stderr}")
+end 'expectPassed'
+
+test 'safeffi generate --tests writes a complete test that passes against the C library and names what it lacks'
+	let generating = libraryCase("three", header: ThreeFunctionsHeader)
+	try generatedWithTests(generating)
+	try expectPassed(tested(generating, path: CompleteTestsName), count: 1, what: "the complete test")
+	try rewrite(generating, name: "crt.maxon", settlements: [["end 'Crt'\n", "\tforeign function not_in_any_library() returns CInt\nend 'Crt'\n"]])
+	let lacking = tested(generating, path: CompleteTestsName)
+	try Expect.isTrue(lacking.status.exitCode().holds(1), message: "the complete test of a function that the library lacks {lacking.status.description()}")
+	try Expect.contains("{lacking.stdout}{lacking.stderr}", needle: "the library lacks not_in_any_library", message: "the complete test does not name the function that the library lacks:\n{lacking.stdout}{lacking.stderr}")
+	generating.discard()
+end 'safeffi generate --tests writes a complete test that passes against the C library and names what it lacks'
+
+test 'safeffi generate --tests writes a test of each function, and one compile asks for a name of each'
+	let generating = libraryCase("unfinished", header: ThreeFunctionsHeader)
+	try generatedWithTests(generating)
+	let open = tested(generating, path: ".")
+	try Expect.isTrue(open.status.exitCode().holds(2), message: "`maxon test` of the unfinished tests {open.status.description()}:\n{open.stdout}{open.stderr}")
+	let errors = harness.withoutCarriageReturns(open.stderr)
+	try Expect.equal(errors.split("error E").count(), expected: 4 as Count, message: "not one error for each unfinished test:\n{errors}")
+	for name in ["decideNumber", "decideText"] 'unknown'
+		try Expect.contains(errors, needle: "Undefined variable '{name}'", message: "no unfinished test names {name}:\n{errors}")
+	end 'unknown'
+	try expectPassed(tested(generating, path: CompleteTestsName), count: 1, what: "the complete test beside the unfinished ones")
+	generating.discard()
+end 'safeffi generate --tests writes a test of each function, and one compile asks for a name of each'
+
+test 'the unfinished tests pass once each name is declared, with no generated line rewritten'
+	let generating = libraryCase("shapes", header: ShapesHeader)
+	try generatedWithTests(generating)
+	let declared = stagedText(generating, name: "crt.maxon")
+	try rewrite(generating, name: "crt.maxon", settlements: ShapeSettlements)
+	try expectChangedOnlyAtMarks(declared, settled: stagedText(generating, name: "crt.maxon"))
+	try rewrite(generating, name: "crt.maxon", settlements: [["type div_t\n", "{UsersDeclarations}type div_t\n"]])
+	let written = stagedText(generating, name: CallsTestsName)
+	var settled = written.clone()
+	settled = try insertedBefore(settled, anchor: "\tlet result = try lib.abs(", lines: "\tlet decideNumber = -3\n\tlet decideResult = 3\n")
+	settled = try insertedBefore(settled, anchor: "\tlet result = try lib.strlen(", lines: "\tlet decideText = \"four\"\n\tlet decideResult = 4 as CSize\n")
+	settled = try insertedBefore(settled, anchor: "\tlet result = try lib.strtol(", lines: "\tlet decideText = \"42x\"\n\tvar decideEnd as ForeignPointer\n\tlet decideBase = 10\n\tlet decideResult = 42\n")
+	settled = try insertedBefore(settled, anchor: "\tlet result = try lib.div(", lines: "\tlet decideNumer = 17\n\tlet decideDenom = 5\n")
+	settled = try insertedBefore(settled, anchor: "\tif not decideDone then panic(\"div ", lines: "\tlet decideDone = result.quot == 3 and result.rem == 2\n")
+	settled = try insertedBefore(settled, anchor: "\tlet result = try lib.memcmp(", lines: "\tvar decideLeft = div_t.create()\n\tdecideLeft.quot = 1\n\tdecideLeft.rem = 2\n\tvar decideRight = div_t.create()\n\tdecideRight.quot = 1\n\tdecideRight.rem = 2\n\tlet decideCount = 8\n\tlet decideResult = 0\n")
+	settled = try insertedBefore(settled, anchor: "\ttry lib.qsort(", lines: "\tvar decideBase = [5, -3, 9, 1] as Ints\n\tlet decideCount = 4\n\tlet decideWidth = 4\n")
+	settled = try insertedBefore(settled, anchor: "\tif not decideDone then panic(\"qsort ", lines: "\tlet decideDone = (try decideBase.get(0) otherwise 0) == -3\n")
+	settled = try insertedBefore(settled, anchor: "\tlet result = try lib.fopen(", lines: "\tlet decidePath = \"{NothingFile}\"\n\tlet decideMode = \"r\"\n")
+	settled = try insertedBefore(settled, anchor: "\tif not decideDone then panic(\"fopen ", lines: "\tmatch consumes result 'result'\n\t\tsome(held) then held.abandon()\n\t\tnone then panic(\"no stream\")\n\tend 'result'\n\tlet decideDone = true\n")
+	settled = try insertedBefore(settled, anchor: "\tlet result = try lib.fclose(", lines: "\tlet opened = try lib.fopen(\"{NothingFile}\", mode: \"r\") otherwise panic(\"no stream\")\n\tlet decideStream = opened.unwrap()\n\tlet decideResult = 0\n")
+	settled = "{settled}\nfunction decideCompare(mutates _ Crt, a Cell, b Cell) returns CInt\n\treturn -1 if a.value < b.value else 1\nend 'decideCompare'\n"
+	harness.writeStagedFile(generating.treeCase.tree.join(CallsTestsName), content: settled)
+	try expectOnlyAdded(written, settled: settled)
+	try expectPassed(tested(generating, path: "."), count: 9, what: "the finished tests")
+	generating.discard()
+end 'the unfinished tests pass once each name is declared, with no generated line rewritten'

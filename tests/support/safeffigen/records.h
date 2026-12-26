@@ -49,3 +49,6 @@ void with_pack(struct packed *p);
 void with_pack8(struct packed8 p);
 void with_past(struct past **p);
 void with_holds(struct holds p);
+
+struct flags { _Bool on[2]; inner rows[2][2]; };
+void with_flags(struct flags f);

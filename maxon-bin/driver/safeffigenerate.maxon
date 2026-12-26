@@ -7,6 +7,9 @@ let bareProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 // memberIndent stands before the names under a heading of the report.
 let memberIndent = "    "
 
+// callsTestsSuffix ends the name, before the extension, of the file of tests that the user finishes.
+let callsTestsSuffix = "_calls"
+
 // GenerationLine is what the command line of `safeffi generate` asks. library and typeName are as written.
 type GenerationLine
 	var header as String
@@ -64,10 +67,25 @@ function safeffiGenerate(paths StringArray, flags StringArray, output String, op
 		refused(why) then return refusedGeneration(why)
 	end 'generated'
 	if File.exists(outputPath) then return checkedInstead(line, header: headerName, wanted: wanted, options: options)
-	try writeNewFiles([NewFile.make(outputPath, text: written.text.clone())])
-	print(writtenReport(written, line: line, header: headerName))
+	var files = [NewFile.make(outputPath, text: written.text.clone())]
+	var tests = ""
+	if options.checksTests then tests = try addTestFiles(files, file: written, line: line)
+	try writeNewFiles(files)
+	print(writtenReport(written, line: line, header: headerName, tests: tests))
 	return 0
 end 'safeffiGenerate'
+
+// addTestFiles adds to files the files of tests of the declarations, named after theirs, and gives the lines of the report on
+// them.
+function addTestFiles(mutates files NewFiles, file safeffigen.ForeignFile, line GenerationLine) returns String throws ast.OutputRefusal
+	let stem = try line.output.cutSuffix(project.sourceExtension) otherwise panic("driver: an output of declarations that ends in no {project.sourceExtension}")
+	let complete = "{stem}{ast.testFileExtension}"
+	let calls = "{stem}{callsTestsSuffix}{ast.testFileExtension}"
+	let tests = safeffigen.testFilesOf(file, typeName: line.typeName, declarations: fileNameOf(line.output, system: hostTarget().system))
+	files.push(NewFile.make(try ast.outputPathOf(complete), text: tests.complete.clone()))
+	files.push(NewFile.make(try ast.outputPathOf(calls), text: tests.calls.clone()))
+	return "wrote {complete}: a test that the library has every function of `{line.typeName}`; no test holds the layout of a record\nwrote {calls}: a test of each function for you to finish, where each `decide` name stands\n"
+end 'addTestFiles'
 
 function refusedGeneration(reason String) returns ExitCode
 	return refusedSafeffi(commandline.safeffiGenerateVerb, reason: reason, code: diagnosticsExitCode)
@@ -221,10 +239,11 @@ function headedLines(groups safeffigen.NoteGroups) returns String
 	return lines.joined(separator: "")
 end 'headedLines'
 
-// writtenReport says what was written, each place to decide by its function, then each assumption and each reason to leave
-// something out once, with the names it is of, and last the notes on the whole file.
-function writtenReport(file safeffigen.ForeignFile, line GenerationLine, header String) returns String
-	var report = "wrote {line.output}: `{line.typeName}`, {counted(file.functions.count(), one: "function", many: "functions")} of {header} for {line.cTarget.rawValue}\n"
+// writtenReport says what was written, tests being its lines on the files of tests, then each place to decide by its
+// function, then each assumption and each reason to leave something out once, with the names it is of, and last the notes on
+// the whole file.
+function writtenReport(file safeffigen.ForeignFile, line GenerationLine, header String, tests String) returns String
+	var report = "wrote {line.output}: `{line.typeName}`, {counted(file.functions.count(), one: "function", many: "functions")} of {header} for {line.cTarget.rawValue}\n{tests}"
 	if not file.marks.isEmpty() 'marks'
 		var marked = safeffigen.NoteGroups.new()
 		for note in file.marks 'notes'

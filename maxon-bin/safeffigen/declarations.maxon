@@ -1,5 +1,8 @@
 // The text of each declaration of the file, by the shapes of its parts.
 
+// arrayFieldName is the one field of the record that a parameter's array of a written size is.
+let arrayFieldName = "values"
+
 extension Shapes
 	// requireFunction throws where a function is left out whatever its types are.
 	function requireFunction(id Count, found FoundLibrary) throws LeftOut
@@ -109,24 +112,33 @@ extension Shapes
 	function recordDeclaration(item Item, name String, mutates reach Reach, mutates notes ForeignFile) returns String throws LeftOut
 		let id = recordIdOf(item.key.number)
 		let held = d.types.recordAt(id).clone()
-		var wanted = WantedNames.create(0)
-		for (at, field) in held.fields.enumerated() 'names'
-			wanted.push(WantedName.ofC(field.name, fallback: fieldName(field, at: at as Count), place: syntax.NamedPlace.field))
-		end 'names'
-		var scope = ScopeNames.new()
-		let names = scope.give(wanted, takes: function(place syntax.NamedPlace, field String) gives takesField(place, name: field))
-		var lines = StringArray.create(0)
+		let names = memberNames(wantedFields(held))
+		var forms = FieldForms.create(0)
 		for (at, field) in held.fields.enumerated() 'fields'
 			let written = table.itemAt(names, at: at as Count).clone()
-			let text = try self.fieldText(field.typeId, made: MadeName.inItem(item.key, part: fieldName(field, at: at as Count), within: d.types.recordText(id), isNamed: not field.name.isEmpty()), reach: reach)
-			lines.push("\tvar {written} as {text}\n")
+			forms.push(try self.fieldForm(field.typeId, made: MadeName.inItem(item.key, part: fieldName(field, at: at as Count), within: d.types.recordText(id), isNamed: not field.name.isEmpty()), reach: reach))
 			let to = d.types.pointedAt(field.typeId)
 			if not to.isSome() then continue 'fields'
 			if self.isPlainChar(to.clone().unwrap()) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a text; where C only reads the record, `{textText}` is valid"))
 			if d.types.isFunction(to.unwrap()) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a function: `keep(f).pointer()` or `ForeignPointer.none`"))
 		end 'fields'
-		return "{commentLine(self.recordComment(item, id: id))}\ntype {name}\n{lines.joined()}end '{name}'\n"
+		return self.recordBlock(self.recordComment(item, id: id), name: name, names: names, forms: forms)
 	end 'recordDeclaration'
+
+	// recordBlock is a `type` of the file: its fields, and the factory that gives it with every field zero. names are those of the
+	// fields and, after them, the factory's.
+	function recordBlock(comment String, name String, names StringArray, forms FieldForms) returns String
+		var fields = StringArray.create(0)
+		var zeros = StringArray.create(0)
+		for (at, form) in forms.enumerated() 'fields'
+			let field = table.itemAt(names, at: at as Count).clone()
+			fields.push("\tvar {field} as {form.text()}\n")
+			zeros.push("{field}: {self.zeroText(form)}")
+		end 'fields'
+		let factory = table.itemAt(names, at: forms.count()).clone()
+		let zeroed = "\tstatic function {factory}() returns Self\n\t\treturn Self\{{zeros.joined(separator: ", ")}\}\n\tend '{factory}'\n"
+		return "{commentLine(comment)}\ntype {name}\n{fields.joined()}\n{zeroed}end '{name}'\n"
+	end 'recordBlock'
 
 	function recordComment(item Item, id cheader.CRecordId) returns String
 		if not item.name.isEmpty() then return d.types.recordText(id)
@@ -147,7 +159,9 @@ extension Shapes
 
 	function arrayDeclaration(item Item, name String, mutates reach Reach) returns String throws LeftOut
 		let parameter = self.parameterOf(item)
-		return "{commentLine(self.parameterComment(item))}\ntype {name}\n\tvar values as {try self.fieldText(parameter.written, made: item.made, reach: reach)}\nend '{name}'\n"
+		let names = memberNames([WantedName.made(arrayFieldName.clone(), place: syntax.NamedPlace.field)])
+		let form = try self.fieldForm(parameter.written, made: item.made, reach: reach)
+		return self.recordBlock(self.parameterComment(item), name: name, names: names, forms: [form])
 	end 'arrayDeclaration'
 
 	function callbackDeclaration(item Item, name String, mutates reach Reach, mutates notes ForeignFile) returns String throws LeftOut
