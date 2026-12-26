@@ -702,7 +702,10 @@
 	// closeStack takes the memory of the stack of a span away and makes its addresses a guard, so that whoever uses one faults.
 	function closeStack(span Count)
 		let bytes = mappedBytes(spanBytes(span))
-		if unusedPages(spanLow(span), bytes: bytes) != 0 or failed(guardPage(spanLow(span), bytes: bytes)) then panic("a green thread's stack cannot be closed")
+		let unused = unusedPages(spanLow(span), bytes: bytes)
+		if unused != 0 then pagesRefused(noArena, errno: unused, reason: "the memory of a stack that a green thread left cannot be given back to the system")
+		let guarded = guardPage(spanLow(span), bytes: bytes)
+		if failed(guarded) then pagesRefused(noArena, errno: errnoOf(guarded), reason: "a stack that a green thread left cannot be made a guard")
 	end 'closeStack'
 
 	// unmapSignalStack unmaps the signal stack of a thread that has ended, its guard page with it, as the thread's start mapped them.
@@ -713,9 +716,8 @@
 
 	// releaseStack gives the mapping of the stack of a span back to the system.
 	function releaseStack(span Count)
-		if failed(unmapBlock(__Raw.wrappingSub(spanLow(span), right: stackGuardBytes), bytes: __Raw.wrappingAdd(stackGuardBytes, right: mappedBytes(spanBytes(span))))) 'failed'
-			panic("a green thread's stack cannot be given back to the system")
-		end 'failed'
+		let unmapped = unmapBlock(__Raw.wrappingSub(spanLow(span), right: stackGuardBytes), bytes: __Raw.wrappingAdd(stackGuardBytes, right: mappedBytes(spanBytes(span))))
+		if failed(unmapped) then pagesRefused(noArena, errno: errnoOf(unmapped), reason: stackKeptReason)
 	end 'releaseStack'
 #endif
 
