@@ -54,7 +54,7 @@ type TlsX509Peer implements TlsPeerAuthenticator
 	export var platformUnavailable as bool
 
 	public static function create(roots ByteArrays, now UnixSeconds, purpose x509.X509Purpose) returns TlsX509Peer
-		return Self{anchors: x509.X509RootPool.create(roots), now: now, purpose: purpose, refusal: TlsPeerRefusal.none, source: TlsAnchorSource.pool, platformTime: 0, platformUnavailable: false}
+		return Self.trusting(x509.X509RootPool.create(roots, acceptUnsupported: false), now: now, purpose: purpose)
 	end 'create'
 
 	export static function trusting(anchors frozen with x509.X509RootPool, now UnixSeconds, purpose x509.X509Purpose) returns TlsX509Peer
@@ -63,14 +63,18 @@ type TlsX509Peer implements TlsPeerAuthenticator
 
 	// overSystem is the peer of the system's roots on disk, which the options' load has kept (tlsSystemRootsStatus).
 	export static function overSystem(now UnixSeconds, purpose x509.X509Purpose) returns TlsX509Peer
-		return Self{anchors: x509.X509RootPool.create(ByteArrays.create(0)), now: now, purpose: purpose, refusal: TlsPeerRefusal.none, source: TlsAnchorSource.systemRoots, platformTime: 0, platformUnavailable: false}
+		return Self.withoutPool(TlsAnchorSource.systemRoots, now: now, platformTime: 0, purpose: purpose)
 	end 'overSystem'
 
 	// overPlatform is the peer that the platform's verification of each chain decides, at the time given, 0 for the
 	// platform's clock, then held to Go's checks after it (tlsPlatformVerify).
 	export static function overPlatform(time UnixSeconds, purpose x509.X509Purpose) returns TlsX509Peer
-		return Self{anchors: x509.X509RootPool.create(ByteArrays.create(0)), now: time, purpose: purpose, refusal: TlsPeerRefusal.none, source: TlsAnchorSource.platform, platformTime: time, platformUnavailable: false}
+		return Self.withoutPool(TlsAnchorSource.platform, now: time, platformTime: time, purpose: purpose)
 	end 'overPlatform'
+
+	static function withoutPool(source TlsAnchorSource, now UnixSeconds, platformTime UnixSeconds, purpose x509.X509Purpose) returns TlsX509Peer
+		return Self{anchors: x509.X509RootPool.create(ByteArrays.create(0), acceptUnsupported: false), now: now, purpose: purpose, refusal: TlsPeerRefusal.none, source: source, platformTime: platformTime, platformUnavailable: false}
+	end 'withoutPool'
 
 	function verifyChain(mutates self, leaf x509.Certificate, intermediates TlsCertificateList, host x509.X509VerifyHost) throws TlsHandshakeError
 		if source == TlsAnchorSource.platform 'platform'
@@ -93,13 +97,13 @@ type TlsX509Peer implements TlsPeerAuthenticator
 				refusal = TlsPeerRefusal.refused(x509error.X509VerifyError.unknownAuthority)
 				throw tlsVerifyFailure(x509error.X509VerifyError.unknownAuthority)
 			end 'unknown'
-			_ = try x509.X509.verifyUnder(leafDer, intermediates: intermediateDers, anchors: x509.X509RootPool.create(candidates), host: host, now: now, purpose: purpose) otherwise (failure) 'refusedBySystem'
+			_ = try x509.X509.verifyUnder(leafDer, intermediates: intermediateDers, anchors: x509.X509RootPool.create(candidates, acceptUnsupported: true), host: host, now: now, purpose: purpose, acceptUnsupported: false) otherwise (failure) 'refusedBySystem'
 				refusal = TlsPeerRefusal.refused(failure)
 				throw tlsVerifyFailure(failure)
 			end 'refusedBySystem'
 			return
 		end 'system'
-		_ = try x509.X509.verifyUnder(leafDer, intermediates: intermediateDers, anchors: anchors, host: host, now: now, purpose: purpose) otherwise (failure) 'refused'
+		_ = try x509.X509.verifyUnder(leafDer, intermediates: intermediateDers, anchors: anchors, host: host, now: now, purpose: purpose, acceptUnsupported: false) otherwise (failure) 'refused'
 			refusal = TlsPeerRefusal.refused(failure)
 			throw tlsVerifyFailure(failure)
 		end 'refused'
@@ -122,6 +126,24 @@ function tlsCertificates(installed RootCertificates) returns ByteArrays
 	return certificates
 end 'tlsCertificates'
 
+// tlsGivenCertificate parses a certificate that a program gives TLS, a root or its own, or says why it cannot be used: one of an
+// algorithm this library does not verify by is certificateRejected(unsupportedAlgorithm), any other invalidCertificate.
+function tlsGivenCertificate(der ByteArray, acceptUnsupported bool) returns x509.Certificate throws tlserror.TlsError
+	return try x509.X509.parse(der, acceptUnsupported: acceptUnsupported) otherwise (failure) 'unparsed'
+		let reason = x509.x509ParseRefusal(failure)
+		if reason == x509error.X509VerifyError.unsupportedAlgorithm then throw tlserror.TlsError.certificateRejected(reason)
+		throw tlserror.TlsError.invalidCertificate
+	end 'unparsed'
+end 'tlsGivenCertificate'
+
+function tlsGivenRoots(roots ByteArrays, acceptUnsupported bool) returns TlsCertificateList throws tlserror.TlsError
+	var given = TlsCertificateList.create(0)
+	for root in roots 'eachRoot'
+		given.push(try tlsGivenCertificate(root, acceptUnsupported: acceptUnsupported))
+	end 'eachRoot'
+	return given
+end 'tlsGivenRoots'
+
 function tlsRawCertificates(certificates TlsCertificateList) returns ByteArrays
 	var ders = ByteArrays.create(0)
 	for certificate in certificates 'eachCertificate'
@@ -138,11 +160,14 @@ function tlsVerifyCertificateVerify(session TlsSession, peer TlsPeerAuthenticato
 end 'tlsVerifyCertificateVerify'
 
 // tlsAuthenticateChain parses every certificate the peer sent, here and only here, as Go's handshake does before it verifies
-// them: one that does not parse is told bad_certificate (or unsupported_certificate), whatever the trust source.
+// them: one that does not parse is told bad_certificate (or, the leaf, unsupported_certificate), whatever the trust source.
+// An intermediate of an algorithm this library does not verify by is discarded and the chain judged without it, as X509.verify
+// does: a server may send its SHA-1 root along, which the path to the system's own copy does not need.
 function tlsAuthenticateChain(chain ByteArrays, host x509.X509VerifyHost, mutates peer TlsPeerAuthenticator, mutates session TlsSession) returns x509.Certificate throws TlsHandshakeError
 	var certificates = TlsCertificateList.create(0)
 	for der in chain 'eachCertificate'
 		let certificate = try x509.X509.parse(der) otherwise (failure) 'unparsed'
+			if failure == x509.X509Error.unsupportedAlgorithm and not certificates.isEmpty() then continue 'eachCertificate'
 			throw tlsParseFailure(failure)
 		end 'unparsed'
 		certificates.push(certificate)

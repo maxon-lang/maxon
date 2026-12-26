@@ -1175,7 +1175,7 @@ error E2004: <fragment>:3:13: Undefined variable 'TlsReplacedClientHello'
 
 <!-- test: tls-handshake.a-peer-certificate-that-does-not-parse-is-a-bad-certificate-before-any-trust-source-is-asked -->
 <!-- tier: stdlib/net/tls -->
-A certificate the peer sent that does not parse, the leaf or an intermediate, is refused where the chain is authenticated, before any trust source is asked, as Go's handshake parses every certificate it is sent before it verifies them: the peer is told bad_certificate, whatever the platform would answer for it.
+A malformed certificate the peer sent, the leaf or an intermediate, is refused where the chain is authenticated, before any trust source is asked, as Go's handshake parses every certificate it is sent before it verifies them: the peer is told bad_certificate, whatever the platform would answer for it. An algorithm that the library does not verify by is no such fault: a leaf with one is unsupported_certificate, and an intermediate with one is discarded.
 ```maxon
 function fromHex(hex String) returns ByteArray
 	var bytes = ByteArray.create(0)

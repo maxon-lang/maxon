@@ -1,14 +1,20 @@
-// A certificate whose public key is one nothing verifies by parses, and is refused with unsupportedAlgorithm where that key
-// is used to check a signature: RFC 5280 names a key by an algorithm identifier, and this library speaks ECDSA over P-256
+// A certificate whose public key is one nothing verifies by is read with acceptUnsupported, and is refused with
+// unsupportedAlgorithm where that key is used to check a signature; by default it does not parse, so as a root it is
+// discarded and as a leaf it is refused: RFC 5280 names a key by an algorithm identifier, and this library speaks ECDSA over P-256
 // and P-384 only. A key on P-521 (RFC 5480's secp521r1) is valid, as are the roots of the system's bundle that hold one.
 // The e-Szigno TLS Root CA 2023 below, a P-521 root signed with ecdsa-with-SHA512 (an algorithm nothing verifies either),
 // is one of them. The chain after it was generated once with openssl 3.0 in a scratch directory (the DER below as hex),
 // valid from 2026-12-20 (verified at 2027-01-01): a P-521 root, `req -x509 -sha256`, and an EC P-256 leaf for example.test
-// that it signed with `-sha256`.
+// that it signed with `-sha256`. The last chain, made with openssl 3.0 too and valid from 2026-12-26, is the other way
+// round: a P-256 root and a leaf for example.test that holds a P-521 key, which no signature of the chain is checked with.
+//> by default: refused: unsupportedAlgorithm, refused: unsupportedAlgorithm
+//> by default, an issuer with the key: refused: unknownAuthority
+//> by default, a leaf with the key: refused: unsupportedAlgorithm
 //> e-Szigno: parsed, key unknown true, signature unknown true
 //> root: parsed, key unknown true
 //> leaf: parsed, key ecP256 true
-//> refused: true
+//> refused: unsupportedAlgorithm
+//> a leaf with the key: verified
 
 let szignoHex = "308202cf30820231a003020102020d00e86f187bd6396b984a49980a300a06082a8648ce3d0403043075310b30090603550406130248553111300f06035504070c08427564617065737431163014060355040a0c0d4d6963726f736563204c74642e3117301506035504610c0e56415448552d32333538343439373122302006035504030c19652d537a69676e6f20544c5320526f6f742043412032303233301e170d3233303731373134303030305a170d3338303731373134303030305a3075310b30090603550406130248553111300f06035504070c08427564617065737431163014060355040a0c0d4d6963726f736563204c74642e3117301506035504610c0e56415448552d32333538343439373122302006035504030c19652d537a69676e6f20544c5320526f6f74204341203230323330819b301006072a8648ce3d020106052b81040023038186000400680fdfa27c3caa7488610a8dc24ca5012214d4f76077429c0a3860a18c673eb363e9fa91b08b4be639df02c230015200bfdf8ced59ad3265ab095950b519c2681c00e0055fda50261cc3ac0422c53a4defe9575836a3c11953100ad1cd3fef4b351a438f42134cb92c1a9cbe30b6c4dedc4b9de4a43ccb2ed9addfdf7d09df2e92ffa1a3633061300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106301d0603551d0e04160414598402625a4678f55ddc8f0a102823dcd5d6fb45301f0603551d23041830168014598402625a4678f55ddc8f0a102823dcd5d6fb45300a06082a8648ce3d04030403818b003081870242012ddaaef52e78b666b89fb6707f6674cfec8e7cfec001799ace5202e7c3d10c7a6dcbb55eee17a49bdb0476ee2929e8affbadac52f4d72bd6778410bdc5d2286834024135765a75f3928608f5b21e0af6650bda76c752ff0b1e80702230c333db18ed84d78becedd3a86381b5567c47c756309468736bd22ea9b9d92c1c29bd0cbab9658b"
 
@@ -16,23 +22,40 @@ let rootHex = "3082021730820178a00302010202147a744096aa65b5437b7020a3a58d558058c
 
 let leafHex = "308201fc3082015ea0030201020214094cdf88973a2c90bc5b7011de44c49cde513aad300a06082a8648ce3d04030230153113301106035504030c0a502d35323120526f6f74301e170d3236313232303137343734305a170d3237313232303137343734305a30173115301306035504030c0c6578616d706c652e746573743059301306072a8648ce3d020106082a8648ce3d030107034200045bd9661a863bf7e8a8f94d08996bdbd334dd04c9fb078054ad6db459f21fb7904c61d28286e4005790584f71ba0ef6d4e84d4d3cf5a3cf0cff567cc767c97475a3818930818630090603551d1304023000300b0603551d0f04040302078030130603551d25040c300a06082b0601050507030130170603551d110410300e820c6578616d706c652e74657374301d0603551d0e041604142e2c79171246f15dc051530d6e93f338326f1093301f0603551d2304183016801429aeb9c87c8618601dd143768b826fed28cf23a2300a06082a8648ce3d04030203818b003081870242014c605c6dde6215a915d7ab7274125c587f5613772ef1dd911330029d1715527e3b0ff94cb219224529cbc00bd4b5f22d02d45db6e25b1aa266498ebaf0cfab8a320241679cd7fdc8b7a5e61afc74d319dde379705467d5bcff1820d352451f411655ddc282f236d71a714be8b633f9a46f4e28a2e57822d2fbf4a224174a4588088eed1c"
 
-function outcome(leaf ByteArray, roots ByteArrays) returns String
-	_ = try X509.verify(leaf, intermediates: ByteArrays.create(0), roots: roots, host: X509VerifyHost.named("example.test"), now: 1798761600) otherwise (error) 'refused'
-		return "refused: {error == X509VerifyError.unsupportedAlgorithm}"
+let knownRootHex = "3082018f30820135a003020102021411b885489da1762734c1ebbdc44e70e23f0bd50e300a06082a8648ce3d04030230153113301106035504030c0a502d32353620526f6f74301e170d3236313232363230343333345a170d3336313232333230343333345a30153113301106035504030c0a502d32353620526f6f743059301306072a8648ce3d020106082a8648ce3d0301070342000493c6a1e7b2e2d20e9bc607929bfea6be07a2ea58fc2a88716ac4e3441d5a80a702885797ed28eb03b422a1c30adc58eda952b23c5744f9be7c3a3b5678a1d534a3633061301d0603551d0e04160414eaa4ed6f1b49774433c3d6bb61a7125fd434a8fb301f0603551d23041830168014eaa4ed6f1b49774433c3d6bb61a7125fd434a8fb300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020204300a06082a8648ce3d04030203480030450221009bd9104e9ab321546c7ed2283cb098c6937ed2038e72129fae01dbac043ba53f02205ab7900f7e257ea94993d83884642e075a2d7a592be0d354929e45bbf086c9fe"
+
+let unknownLeafHex = "308201c83082016da003020102020107300a06082a8648ce3d04030230153113301106035504030c0a502d32353620526f6f74301e170d3236313232363230343333345a170d3237313232363230343333345a30173115301306035504030c0c6578616d706c652e7465737430819b301006072a8648ce3d020106052b81040023038186000401e364e2766b2fbf3d8d62c1c3951b1c18d86d50cc711a08fabfda2bc82c8e84bec35797c0c98dc09cad5ec8a7520028edc4f9b4bdc0aa965b5f13a8fe1ab322983001a41a13623cf5cb660e3610c9da172b0ef6b10ec2f93e22056f32b91365385f468cdbb879c94640a138400b68a7a4d74fd7c05ccf5cf8e650c379a21e896dc7271fa3693067300c0603551d130101ff0402300030170603551d110410300e820c6578616d706c652e74657374301d0603551d0e0416041450c397203068a68f66529a50760fcc2260082fcf301f0603551d23041830168014eaa4ed6f1b49774433c3d6bb61a7125fd434a8fb300a06082a8648ce3d0403020349003046022100b65e1574b6b987d641d12f44f2c456864b319f74233a1594d4895dba4cb2a130022100e11d5284b72e87561f36ce11b623e55ab7b8f0bf1311e5b8e027614a7947d5d3"
+
+function outcome(leaf ByteArray, roots ByteArrays, acceptUnsupported bool) returns String
+	_ = try X509.verify(leaf, intermediates: ByteArrays.create(0), roots: roots, host: X509VerifyHost.named("example.test"), now: 1798761600, acceptUnsupported: acceptUnsupported) otherwise (error) 'refused'
+		return "refused: {error}"
 	end 'refused'
 	return "verified"
 end 'outcome'
+
+function parseOutcome(der ByteArray) returns String
+	_ = try X509.parse(der) otherwise (error) 'refused'
+		return "refused: {error}"
+	end 'refused'
+	return "parsed"
+end 'parseOutcome'
 
 function main() returns ExitCode
 	let szignoDer = try Hex.decode(szignoHex) otherwise return 1
 	let rootDer = try Hex.decode(rootHex) otherwise return 1
 	let leafDer = try Hex.decode(leafHex) otherwise return 1
-	let szigno = try X509.parse(szignoDer) otherwise return 1
+	let knownRootDer = try Hex.decode(knownRootHex) otherwise return 1
+	let unknownLeafDer = try Hex.decode(unknownLeafHex) otherwise return 1
+	print("by default: {parseOutcome(szignoDer)}, {parseOutcome(rootDer)}\n")
+	print("by default, an issuer with the key: {outcome(leafDer, roots: ByteArrays from [rootDer.clone()], acceptUnsupported: false)}\n")
+	print("by default, a leaf with the key: {outcome(unknownLeafDer, roots: ByteArrays from [knownRootDer.clone()], acceptUnsupported: false)}\n")
+	let szigno = try X509.parse(szignoDer, acceptUnsupported: true) otherwise return 1
 	print("e-Szigno: parsed, key unknown {szigno.publicKey().algorithm == X509KeyAlgorithm.unknown}, signature unknown {szigno.signatureAlgorithm == X509SignatureAlgorithm.unknown}\n")
-	let root = try X509.parse(rootDer) otherwise return 1
+	let root = try X509.parse(rootDer, acceptUnsupported: true) otherwise return 1
 	print("root: parsed, key unknown {root.publicKey().algorithm == X509KeyAlgorithm.unknown}\n")
 	let leaf = try X509.parse(leafDer) otherwise return 1
 	print("leaf: parsed, key ecP256 {leaf.publicKey().algorithm == X509KeyAlgorithm.ecP256}\n")
-	print("{outcome(leafDer, roots: ByteArrays from [rootDer])}\n")
+	print("{outcome(leafDer, roots: ByteArrays from [rootDer], acceptUnsupported: true)}\n")
+	print("a leaf with the key: {outcome(unknownLeafDer, roots: ByteArrays from [knownRootDer], acceptUnsupported: true)}\n")
 	return 0
 end 'main'

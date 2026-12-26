@@ -6029,7 +6029,7 @@ nothing and replaces what the option held. A configuration that no handshake cou
 | Member | Throws | Description |
 |--------|--------|-------------|
 | `TlsClientOptions.create()` | — | The defaults. |
-| `setTrustedRoots(roots RootCertificates)` | `TlsError` | The DER roots a server's chain must end in, in place of the system's. An empty list is `invalidConfiguration`. |
+| `setTrustedRoots(roots RootCertificates, acceptUnsupported bool = false)` | `TlsError` | The DER roots a server's chain must end in, in place of the system's. An empty list is `invalidConfiguration`, and a root that does not parse `invalidCertificate`. A root that signs itself with SHA-1, or has another algorithm this library does not verify by, is `certificateRejected(unsupportedAlgorithm)`; `acceptUnsupported: true` keeps it. The certificates a server sends are read as without it. |
 | `setServerName(name String)` | `TlsError` | The name to verify and to send, in place of the host. An empty name is `invalidConfiguration`. |
 | `setProtocols(protocols TlsProtocolArray)` | `TlsError` | The versions to offer, `TlsProtocol.tls13` and `TlsProtocol.tls12`. An empty array is `invalidConfiguration`. |
 | `setCipherSuites(suites TlsCipherSuiteArray)` | `TlsError` | The cipher suites to offer, in order of preference, in place of the defaults. An empty array is `invalidConfiguration`; a suite of a version that is not offered is not sent. |
@@ -6094,8 +6094,8 @@ clients meanwhile.
 | `setProtocols(protocols TlsProtocolArray)` | `TlsError` | The versions to accept. An empty array is `invalidConfiguration`. |
 | `setCipherSuites(suites TlsCipherSuiteArray)` | `TlsError` | The cipher suites to accept, in order of preference, in place of the defaults. An empty array is `invalidConfiguration`. |
 | `setApplicationProtocols(names StringArray)` | `TlsError` | The ALPN protocols, in order of preference. A client that offers ALPN and none of them is refused with `no_application_protocol`; a client that offers none is accepted without one. |
-| `requestClientCertificates(roots RootCertificates)` | `TlsError` | Ask clients for a certificate. One that is presented must chain to `roots` for the client authentication purpose, or the handshake ends; a client that presents none is accepted. |
-| `requireClientCertificates(roots RootCertificates)` | `TlsError` | The same, and a client that presents none is refused with `certificate_required` (TLS 1.3) or `handshake_failure` (TLS 1.2). No roots is `invalidConfiguration`. |
+| `requestClientCertificates(roots RootCertificates, acceptUnsupported bool = false)` | `TlsError` | Ask clients for a certificate. One that is presented must chain to `roots` for the client authentication purpose, or the handshake ends; a client that presents none is accepted. `bind` refuses a root that does not parse with `invalidCertificate`, and one that signs itself with SHA-1, or has another algorithm this library does not verify by, with `certificateRejected(unsupportedAlgorithm)`; `acceptUnsupported: true` keeps the latter. The certificates a client sends are read as without it. |
+| `requireClientCertificates(roots RootCertificates, acceptUnsupported bool = false)` | `TlsError` | The same, and a client that presents none is refused with `certificate_required` (TLS 1.3) or `handshake_failure` (TLS 1.2). No roots is `invalidConfiguration`. |
 | `setHandshakeDeadline(milliseconds SocketDeadlineMs)` | — | How long a connection's handshake may take, from its first `send`, `readSome` or `handshake()`, before that call throws `handshakeTimedOut`; `0` waits with no deadline. |
 | `setVerificationTime(seconds UnixSeconds)` | — | The Unix time client certificates are checked at, in place of the clock. |
 
@@ -6128,7 +6128,7 @@ PKCS #8 (P-256, P-384, Ed25519 or RSA), SEC1 `ECPrivateKey` (P-256 or P-384) or 
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `TlsIdentity.fromDer(chain ByteArrays, key ByteArray)` | `TlsIdentity` | `TlsError` | `invalidCertificate` for an empty chain or a first certificate that is not X.509; `invalidPrivateKey` for a key that cannot be read (an element left after it, an EC scalar that is zero or not below the curve order, an RSA modulus outside 2048 to 4096 bits, a SEC1 curve that differs from the PKCS #8 one) or whose public key is not the first certificate's. |
+| `TlsIdentity.fromDer(chain ByteArrays, key ByteArray)` | `TlsIdentity` | `TlsError` | `invalidCertificate` for an empty chain or a first certificate that is not X.509; `certificateRejected(unsupportedAlgorithm)` for a first certificate with an algorithm this library does not verify by, SHA-1 with RSA among them; `invalidPrivateKey` for a key that cannot be read (an element left after it, an EC scalar that is zero or not below the curve order, an RSA modulus outside 2048 to 4096 bits, a SEC1 curve that differs from the PKCS #8 one) or whose public key is not the first certificate's. |
 | `TlsIdentity.fromPem(certificates String, key String)` | `TlsIdentity` | `TlsError` | The `CERTIFICATE` blocks of `certificates`, in order, and the first `PRIVATE KEY`, `EC PRIVATE KEY` or `RSA PRIVATE KEY` block of `key`, which may be the same text. `invalidPem` for text that is not PEM or a `key` with no key block. |
 
 ## TlsStream
@@ -6360,7 +6360,7 @@ end 'TlsError'
 | `trustStoreUnavailable` | The system's trust cannot be read. |
 | `invalidConfiguration` | An option no handshake could use. |
 | `invalidCertificate`, `invalidPrivateKey`, `invalidPem` | A `TlsIdentity` input could not be used. |
-| `certificateRejected(reason)` | This side refused the peer's chain, for the `X509VerifyError` `reason`: `hostnameMismatch`, `unknownAuthority`, `expired`, and the others. The alert sent is `bad_certificate`, `unknown_ca`, `certificate_expired` or `unsupported_certificate`. |
+| `certificateRejected(reason)` | This side refused the peer's chain, for the `X509VerifyError` `reason`: `hostnameMismatch`, `unknownAuthority`, `expired`, and the others; or a root or an identity that the program gave has an algorithm this library does not verify by (`unsupportedAlgorithm`). The alert sent is `bad_certificate`, `unknown_ca`, `certificate_expired` or `unsupported_certificate`. |
 | `protocolError(alert)` | This side ended the connection and sent `alert`: a malformed or unexpected message, no common version (`protocolVersion`), no common ALPN protocol (`noApplicationProtocol`), a missing client certificate (`certificateRequired`, `handshakeFailure`), a record longer than a record can be (`recordOverflow`). |
 | `peerAlert(alert)` | The peer sent a fatal alert, or close_notify before the handshake finished. In TLS 1.3 a server decides about a client certificate after the client's handshake is complete, so the client reads that alert from its first `readSome`. |
 | `peerAlertUnrecognised(code)` | The peer sent an alert whose code `TlsAlert` does not name. |
@@ -9594,8 +9594,8 @@ are checked with [`Ecdsa`](#ecdsa), [`Rsa`](#rsa) and [`Ed25519`](#ed25519).
 
 | Function | Returns | Throws | Description |
 |----------|---------|--------|-------------|
-| `X509.parse(der ByteArray)` | `Certificate` | `X509Error` | The certificate one DER X.509 v1 or v3 certificate encodes. |
-| `X509.verify(leaf ByteArray, intermediates ByteArrays, roots ByteArrays, host X509VerifyHost, now UnixSeconds, purpose X509Purpose = X509Purpose.serverAuth)` | `ByteArrays` | `X509VerifyError` | The chain from `leaf` to one of `roots`, leaf first, each certificate exactly as passed in, valid at `now` for `purpose`: the TLS server `host`, or a TLS client. |
+| `X509.parse(der ByteArray, acceptUnsupported bool = false)` | `Certificate` | `X509Error` | The certificate one DER X.509 v1 or v3 certificate encodes. |
+| `X509.verify(leaf ByteArray, intermediates ByteArrays, roots ByteArrays, host X509VerifyHost, now UnixSeconds, purpose X509Purpose = X509Purpose.serverAuth, acceptUnsupported bool = false)` | `ByteArrays` | `X509VerifyError` | The chain from `leaf` to one of `roots`, leaf first, each certificate exactly as passed in, valid at `now` for `purpose`: the TLS server `host`, or a TLS client. |
 
 `purpose` is an `X509Purpose`, `serverAuth` (a TLS client verifying a server) or `clientAuth` (a TLS server
 verifying a client). `host` is an `X509VerifyHost`: `X509VerifyHost.named(name)` carries the DNS name or IP
@@ -9606,6 +9606,13 @@ address literal a client connected to, and `X509VerifyHost.none` is the absence 
 v3), the serial, the signature algorithm (the TBSCertificate's copy must equal the outer one byte for
 byte), issuer, validity, subject, the public key, the unique identifiers, the extensions, and the signature.
 
+`acceptUnsupported` is an opt-in to certificates whose signature or public key has an algorithm this library does not
+verify by, SHA-1 with RSA among them. Without it `parse` throws `unsupportedAlgorithm`, and `verify` refuses such a leaf
+and leaves such a root or intermediate out. With it they are read, the algorithm told as `sha1WithRsaEncryption` or
+`unknown`, and `verify` keeps such a root, whose own signature nobody checks: some systems still trust roots that sign
+themselves with SHA-1. Nothing verifies by such an algorithm either way: a chain that needs a signature made with one, or
+checked with such a key, is `X509VerifyError.unsupportedAlgorithm`.
+
 ### X509Error
 
 `X509Error` is what `X509.parse` throws: the first failing step of its decoding.
@@ -9614,7 +9621,7 @@ byte), issuer, validity, subject, the public key, the unique identifiers, the ex
 |------------------|------|
 | `invalidEncoding` | Anything that is not strict DER (definite minimal lengths, single-octet tags, minimal INTEGERs, no encoded DEFAULT, a SET OF in order), an OBJECT IDENTIFIER arc above 2^63 - 1, or not the RFC 5280 structure. RSASSA-PSS parameters are read whole first, so an encoded DEFAULT there is `invalidEncoding` even when the parameters are also unsupported. |
 | `unsupportedVersion` | A version other than v1 or v3. |
-| `unsupportedAlgorithm` | A signature or key algorithm outside the tables below, or RSASSA-PSS parameters other than SHA-2 with MGF1 over the same hash and a salt as long as the digest. |
+| `unsupportedAlgorithm` | A signature or key algorithm outside the tables below, unless `acceptUnsupported` is `true`, or RSASSA-PSS parameters other than SHA-2 with MGF1 over the same hash and a salt as long as the digest. |
 | `unhandledCriticalExtension` | A critical extension not listed below, or a critical nameConstraints holding a subtree that is neither a dNSName nor an iPAddress. |
 | `duplicateExtension` | Two extensions with the same OID. |
 
@@ -9623,8 +9630,7 @@ byte), issuer, validity, subject, the public key, the unique identifiers, the ex
 A certificate's signature algorithm. The supported ones are `ecdsaWithSha256`, `ecdsaWithSha384`,
 `sha256WithRsaEncryption`, `sha384WithRsaEncryption`, `sha512WithRsaEncryption` (with NULL or absent
 parameters), `rsassaPssSha256`, `rsassaPssSha384`, `rsassaPssSha512` and `ed25519`. `sha1WithRsaEncryption` and
-`unknown`, any other algorithm, parse, as in Go, so a certificate is not refused for an algorithm until its signature
-is checked, which refuses both (`X509VerifyError.unsupportedAlgorithm`): a trust anchor's own signature is never checked.
+`unknown`, any other algorithm, are read only with `acceptUnsupported: true`, and nothing verifies by either.
 
 ```maxon
 enum X509SignatureAlgorithm
@@ -9646,8 +9652,7 @@ end 'X509SignatureAlgorithm'
 
 The algorithm of a certificate's public key: `rsa`, `ecP256` and `ecP384` (an uncompressed point) and `ed25519`. Key
 sizes and whether a point is on its curve are not checked by `parse`. `unknown`, any other key (an elliptic curve other than
-P-256 and P-384, DSA, an RSASSA-PSS key, ...), parses, so a certificate is not refused for its key until the key is used,
-which refuses it (`X509VerifyError.unsupportedAlgorithm`).
+P-256 and P-384, DSA, an RSASSA-PSS key, ...), is read only with `acceptUnsupported: true`, and nothing verifies by it.
 
 ```maxon
 enum X509KeyAlgorithm
@@ -9822,7 +9827,7 @@ intermediates cannot make the search exponential; each signature is verified at 
 | `X509VerifyError` case | When |
 |------------------------|------|
 | `invalidCertificate` | The leaf does not parse. |
-| `unsupportedAlgorithm` | The leaf's algorithm is not supported, a P-256 key signs with SHA-384 or a P-384 key with SHA-256, or an issuer's RSA modulus is outside 2048 to 4096 bits. |
+| `unsupportedAlgorithm` | The leaf's algorithm is not supported, a link is signed with an unsupported algorithm or has to be checked with such a key (`acceptUnsupported`), a P-256 key signs with SHA-384 or a P-384 key with SHA-256, or an issuer's RSA modulus is outside 2048 to 4096 bits. |
 | `expired`, `notYetValid` | A certificate in the chain is not valid at `now`. |
 | `incompatibleKeyUsage` | A certificate's extended key usage lists neither the purpose nor anyExtendedKeyUsage. |
 | `hostnameMismatch` | `serverAuth` only: no subjectAltName entry of the leaf names `host`. |

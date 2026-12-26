@@ -28,9 +28,9 @@ public union X509VerifyHost
 	none
 end 'X509VerifyHost'
 
-/// A certificate's signature algorithm. `sha1WithRsaEncryption` and `unknown`, any other algorithm, parse, as
-/// in Go, so a certificate is not refused for an algorithm until its signature is checked, which refuses
-/// both (`X509VerifyError.unsupportedAlgorithm`): a trust anchor's own signature is never checked.
+/// A certificate's signature algorithm. `sha1WithRsaEncryption` and `unknown`, any other algorithm, are read only
+/// with `acceptUnsupported: true`. Nothing verifies by either: a chain that needs such a signature is refused
+/// (`X509VerifyError.unsupportedAlgorithm`).
 public enum X509SignatureAlgorithm
 	ecdsaWithSha256
 	ecdsaWithSha384
@@ -46,8 +46,8 @@ public enum X509SignatureAlgorithm
 end 'X509SignatureAlgorithm'
 
 /// The algorithm of a certificate's public key. `unknown`, any key this library does not verify by (an elliptic curve
-/// other than P-256 and P-384, DSA, RSASSA-PSS keys, ...), parses, so a certificate is not refused for its key until
-/// the key is used, which refuses it (`X509VerifyError.unsupportedAlgorithm`).
+/// other than P-256 and P-384, DSA, RSASSA-PSS keys, ...), is read only with `acceptUnsupported: true`. Nothing verifies
+/// by it: a chain that needs a signature checked with such a key is refused (`X509VerifyError.unsupportedAlgorithm`).
 public enum X509KeyAlgorithm
 	rsa
 	ecP256
@@ -891,14 +891,14 @@ export type X509RootPool
 	let derRoots as ByteArrays
 	let parsedRoots as X509Candidates
 
-	export static function create(roots ByteArrays) returns frozen with X509RootPool
+	export static function create(roots ByteArrays, acceptUnsupported bool) returns frozen with X509RootPool
 		// A pool is shared between connections, which needs every record it reaches to have no owner
 		// outside it, so it parses from a copy of its own.
-		return freeze(Self.build(roots.clone()))
+		return freeze(Self.build(roots.clone(), acceptUnsupported: acceptUnsupported))
 	end 'create'
 
-	export static function build(roots ByteArrays) returns X509RootPool
-		return Self{derRoots: roots.clone(), parsedRoots: x509Pool(roots, isRoot: true, excluded: ByteArrays.create(0))}
+	export static function build(roots ByteArrays, acceptUnsupported bool) returns X509RootPool
+		return Self{derRoots: roots.clone(), parsedRoots: x509Pool(roots, isRoot: true, excluded: ByteArrays.create(0), acceptUnsupported: acceptUnsupported)}
 	end 'build'
 
 	export function der() returns ByteArrays
@@ -1011,8 +1011,10 @@ end 'X509PathSearch'
 public type X509
 	/// The certificate one DER X.509 v1 or v3 certificate encodes, or the `X509Error` of the first failing
 	/// step: the outer structure, version, serial, signature algorithm, issuer, validity, subject, public
-	/// key, unique identifiers, extensions and signature, each in turn.
-	public static function parse(der ByteArray) returns Certificate throws X509Error
+	/// key, unique identifiers, extensions and signature, each in turn. A signature or key algorithm that this
+	/// library does not verify by, SHA-1 with RSA among them, is `unsupportedAlgorithm`; `acceptUnsupported: true`
+	/// reads such a certificate, its algorithm told as `sha1WithRsaEncryption` or `unknown`.
+	public static function parse(der ByteArray, acceptUnsupported bool = false) returns Certificate throws X509Error
 		let top = try x509TopElements(der)
 		let tbs = try top.get(x509TbsPart) otherwise panic("a certificate has three elements")
 		var x509Reader = X509Reader.over(tbs)
@@ -1020,11 +1022,11 @@ public type X509
 		let version = try x509Version(cursor)
 		var x509Reader2 = X509Reader.over(try cursor.takeTagged(x509TagInteger))
 		let serialNumber = try x509Reader2.readSignedInteger()
-		let algorithm = try x509SignatureField(try cursor.takeTagged(x509TagSequence), outer: try top.get(x509SignatureAlgorithmPart) otherwise panic("a certificate has three elements"))
+		let algorithm = try x509SignatureField(try cursor.takeTagged(x509TagSequence), outer: try top.get(x509SignatureAlgorithmPart) otherwise panic("a certificate has three elements"), acceptUnsupported: acceptUnsupported)
 		let issuer = try x509Name(try cursor.take())
 		let validity = try x509Validity(try cursor.takeTagged(x509TagSequence))
 		let subject = try x509Name(try cursor.take())
-		let publicKey = try x509PublicKey(try cursor.take())
+		let publicKey = try x509PublicKey(try cursor.take(), acceptUnsupported: acceptUnsupported)
 		try x509UniqueIdentifiers(cursor, version: version)
 		let extensions = try x509Extensions(cursor, version: version)
 		if not cursor.isAtEnd() then throw X509Error.invalidEncoding
@@ -1040,15 +1042,18 @@ public type X509
 	/// `host`, `clientAuth` takes `X509VerifyHost.none`, and any other pairing is `invalidArgument`.
 	/// Candidate chains are searched depth first, roots before intermediates, each in the order given; the
 	/// first that passes every check is returned, and when none does, the first candidate's error is thrown.
-	public static function verify(leaf ByteArray, intermediates ByteArrays, roots ByteArrays, host X509VerifyHost, now UnixSeconds, purpose X509Purpose = X509Purpose.serverAuth) returns ByteArrays throws x509error.X509VerifyError
-		return try verifyUnder(leaf, intermediates: intermediates, anchors: X509RootPool.create(roots), host: host, now: now, purpose: purpose)
+	/// An intermediate or a root that `parse` refuses is discarded. `acceptUnsupported: true` reads each certificate
+	/// as `parse` does with it, so a root that signs itself with SHA-1 is kept: nothing checks a root's own signature.
+	/// A link that needs such an algorithm is `unsupportedAlgorithm` either way.
+	public static function verify(leaf ByteArray, intermediates ByteArrays, roots ByteArrays, host X509VerifyHost, now UnixSeconds, purpose X509Purpose = X509Purpose.serverAuth, acceptUnsupported bool = false) returns ByteArrays throws x509error.X509VerifyError
+		return try verifyUnder(leaf, intermediates: intermediates, anchors: X509RootPool.create(roots, acceptUnsupported: acceptUnsupported), host: host, now: now, purpose: purpose, acceptUnsupported: acceptUnsupported)
 	end 'verify'
 
-	export static function verifyUnder(leaf ByteArray, intermediates ByteArrays, anchors frozen with X509RootPool, host X509VerifyHost, now UnixSeconds, purpose X509Purpose) returns ByteArrays throws x509error.X509VerifyError
+	// verifyUnder's acceptUnsupported is of the leaf and the intermediates: the pool's roots were read by its own.
+	export static function verifyUnder(leaf ByteArray, intermediates ByteArrays, anchors frozen with X509RootPool, host X509VerifyHost, now UnixSeconds, purpose X509Purpose, acceptUnsupported bool) returns ByteArrays throws x509error.X509VerifyError
 		let target = try x509PeerHost(host, purpose: purpose)
-		let certificate = try X509.parse(leaf) otherwise (error) 'unparsed'
-			if error == X509Error.unsupportedAlgorithm then throw x509error.X509VerifyError.unsupportedAlgorithm
-			throw x509error.X509VerifyError.invalidCertificate
+		let certificate = try X509.parse(leaf, acceptUnsupported: acceptUnsupported) otherwise (error) 'unparsed'
+			throw x509ParseRefusal(error)
 		end 'unparsed'
 		try x509CheckValidity(certificate, now: now)
 		if not certificate.allows(purpose) then throw x509error.X509VerifyError.incompatibleKeyUsage
@@ -1056,11 +1061,22 @@ public type X509
 			throw x509error.X509VerifyError.hostnameMismatch
 		end 'otherHost'
 		if anchors.der().contains(leaf) then return ByteArrays from [leaf.clone()]
-		let candidates = x509Pool(intermediates, isRoot: false, excluded: anchors.der())
+		let candidates = x509Pool(intermediates, isRoot: false, excluded: anchors.der(), acceptUnsupported: acceptUnsupported)
 		var search = X509PathSearch.create(anchors.parsed(), intermediates: candidates, host: target, purpose: purpose, now: now)
 		return try search.run(X509Candidate.create(certificate, der: leaf, isRoot: false))
 	end 'verifyUnder'
 end 'X509'
+
+// x509ParseRefusal is why a chain is refused that holds a certificate `X509.parse` refused.
+export function x509ParseRefusal(error X509Error) returns x509error.X509VerifyError
+	return match error 'error'
+		unsupportedAlgorithm gives x509error.X509VerifyError.unsupportedAlgorithm
+		invalidEncoding or
+		unsupportedVersion or
+		unhandledCriticalExtension or
+		duplicateExtension gives x509error.X509VerifyError.invalidCertificate
+	end 'error'
+end 'x509ParseRefusal'
 
 function x509Tag(element ByteArray) returns Byte
 	return try element.get(0) otherwise panic("an element has an identifier octet")
@@ -1132,20 +1148,14 @@ function x509AlgorithmParts(element ByteArray) returns (ByteArray, ByteArrays) t
 	return (oid, items)
 end 'x509AlgorithmParts'
 
-function x509SignatureField(inner ByteArray, outer ByteArray) returns X509SignatureAlgorithm throws X509Error
+function x509SignatureField(inner ByteArray, outer ByteArray, acceptUnsupported bool) returns X509SignatureAlgorithm throws X509Error
 	let (oid, parameters) = try x509AlgorithmParts(inner)
 	if inner != outer then throw X509Error.invalidEncoding
-	if oid == x509OidRsassaPss 'pss'
-		return try x509PssAlgorithm(try parameters.get(0) otherwise throw X509Error.unsupportedAlgorithm)
-	end 'pss'
-	let algorithm = x509PlainSignatureAlgorithm(oid)
-	// An algorithm this library does not verify takes any parameters: the certificate parses, and its signature is refused
-	// where it is checked. One it knows takes the parameters its definition gives.
-	if algorithm == X509SignatureAlgorithm.unknown then return algorithm
-	let isRsa = algorithm == X509SignatureAlgorithm.sha1WithRsaEncryption or algorithm == X509SignatureAlgorithm.sha256WithRsaEncryption or algorithm == X509SignatureAlgorithm.sha384WithRsaEncryption or algorithm == X509SignatureAlgorithm.sha512WithRsaEncryption
-	if not parameters.isEmpty() and not (isRsa and x509IsNullParameters(parameters)) 'parameters'
-		throw X509Error.unsupportedAlgorithm
-	end 'parameters'
+	let algorithm = try x509ListedSignatureAlgorithm(oid, parameters: parameters) otherwise (failure) 'unlisted'
+		if failure != X509Error.unsupportedAlgorithm or not acceptUnsupported then throw failure
+		let isSha1 = oid == x509OidSha1WithRsaEncryption or oid == x509OidSha1WithRsaSignatureOiw
+		return X509SignatureAlgorithm.sha1WithRsaEncryption if isSha1 else X509SignatureAlgorithm.unknown
+	end 'unlisted'
 	return algorithm
 end 'x509SignatureField'
 
@@ -1153,18 +1163,23 @@ function x509IsNullParameters(parameters ByteArrays) returns bool
 	return parameters.count() == 1 and (parameters.get(0)) == x509ParametersNull
 end 'x509IsNullParameters'
 
-// x509PlainSignatureAlgorithm is the algorithm a signature's OID names, `unknown` for one it does not name, as Go's
-// getSignatureAlgorithmFromAI never fails: parsing a certificate never fails on its signature's algorithm.
-function x509PlainSignatureAlgorithm(oid ByteArray) returns X509SignatureAlgorithm
+// x509ListedSignatureAlgorithm is the algorithm of an identifier this library verifies by, its parameters included; every other
+// is unsupportedAlgorithm.
+function x509ListedSignatureAlgorithm(oid ByteArray, parameters ByteArrays) returns X509SignatureAlgorithm throws X509Error
+	if oid == x509OidRsassaPss 'pss'
+		return try x509PssAlgorithm(try parameters.get(0) otherwise throw X509Error.unsupportedAlgorithm)
+	end 'pss'
+	if parameters.isEmpty() or x509IsNullParameters(parameters) 'rsa'
+		if oid == x509OidSha256WithRsaEncryption then return X509SignatureAlgorithm.sha256WithRsaEncryption
+		if oid == x509OidSha384WithRsaEncryption then return X509SignatureAlgorithm.sha384WithRsaEncryption
+		if oid == x509OidSha512WithRsaEncryption then return X509SignatureAlgorithm.sha512WithRsaEncryption
+	end 'rsa'
+	if not parameters.isEmpty() then throw X509Error.unsupportedAlgorithm
 	if oid == x509OidEcdsaWithSha256 then return X509SignatureAlgorithm.ecdsaWithSha256
 	if oid == x509OidEcdsaWithSha384 then return X509SignatureAlgorithm.ecdsaWithSha384
-	if oid == x509OidSha256WithRsaEncryption then return X509SignatureAlgorithm.sha256WithRsaEncryption
-	if oid == x509OidSha384WithRsaEncryption then return X509SignatureAlgorithm.sha384WithRsaEncryption
-	if oid == x509OidSha512WithRsaEncryption then return X509SignatureAlgorithm.sha512WithRsaEncryption
 	if oid == x509OidEd25519 then return X509SignatureAlgorithm.ed25519
-	if oid == x509OidSha1WithRsaEncryption or oid == x509OidSha1WithRsaSignatureOiw then return X509SignatureAlgorithm.sha1WithRsaEncryption
-	return X509SignatureAlgorithm.unknown
-end 'x509PlainSignatureAlgorithm'
+	throw X509Error.unsupportedAlgorithm
+end 'x509ListedSignatureAlgorithm'
 
 function x509HashAlgorithm(element ByteArray) returns sha2.HashAlgorithm throws X509Error
 	let (oid, parameters) = try x509AlgorithmParts(element)
@@ -1345,38 +1360,39 @@ function x509Time(element ByteArray) returns UnixSeconds throws X509Error
 	return try x509Reader.readTime()
 end 'x509Time'
 
-function x509PublicKey(element ByteArray) returns X509PublicKey throws X509Error
+function x509PublicKey(element ByteArray, acceptUnsupported bool) returns X509PublicKey throws X509Error
 	if x509Tag(element) != x509TagSequence then throw X509Error.invalidEncoding
 	var x509Reader = X509Reader.over(element)
 	let (identifier, key) = try x509TwoElements(try x509Reader.sequenceElements(), first: x509TagSequence, second: x509TagBitString)
 	let (oid, parameters) = try x509AlgorithmParts(identifier)
 	var x509Reader2 = X509Reader.over(key)
 	let bits = try x509Reader2.readBitString()
-	let algorithm = try x509KeyAlgorithm(oid, parameters: parameters)
+	let algorithm = try x509KeyAlgorithm(oid, parameters: parameters, acceptUnsupported: acceptUnsupported)
 	if bits.unusedBits != 0 and algorithm != X509KeyAlgorithm.unknown then throw X509Error.invalidEncoding
 	try x509CheckKeyBytes(bits.bytes(), algorithm: algorithm)
 	return X509PublicKey.create(algorithm, der: element, keyBytes: bits.bytes())
 end 'x509PublicKey'
 
-// x509KeyAlgorithm is the algorithm a SubjectPublicKeyInfo names, `unknown` for one it does not name, whatever its parameters, as
-// x509PlainSignatureAlgorithm is for a signature. The parameters stay strict for the keys it knows: rsaEncryption takes NULL
-// (RFC 3279), Ed25519 none (RFC 8410) and id-ecPublicKey a namedCurve, an OBJECT IDENTIFIER (RFC 5480), whichever curve.
-function x509KeyAlgorithm(oid ByteArray, parameters ByteArrays) returns X509KeyAlgorithm throws X509Error
-	if oid == rsa.rsaEncryptionOid 'rsa'
-		if not x509IsNullParameters(parameters) then throw X509Error.unsupportedAlgorithm
-		return X509KeyAlgorithm.rsa
-	end 'rsa'
-	if oid == x509OidEd25519 'ed25519'
-		if not parameters.isEmpty() then throw X509Error.unsupportedAlgorithm
-		return X509KeyAlgorithm.ed25519
-	end 'ed25519'
-	if oid != x509OidEcPublicKey then return X509KeyAlgorithm.unknown
+function x509KeyAlgorithm(oid ByteArray, parameters ByteArrays, acceptUnsupported bool) returns X509KeyAlgorithm throws X509Error
+	let algorithm = try x509ListedKeyAlgorithm(oid, parameters: parameters) otherwise (failure) 'unlisted'
+		if not acceptUnsupported then throw failure
+		return X509KeyAlgorithm.unknown
+	end 'unlisted'
+	return algorithm
+end 'x509KeyAlgorithm'
+
+// x509ListedKeyAlgorithm is the algorithm of a key this library verifies by, its parameters included, and every other is
+// unsupportedAlgorithm: rsaEncryption takes NULL (RFC 3279), Ed25519 none (RFC 8410) and id-ecPublicKey the namedCurve of P-256
+// or P-384 (RFC 5480).
+function x509ListedKeyAlgorithm(oid ByteArray, parameters ByteArrays) returns X509KeyAlgorithm throws X509Error
+	if oid == rsa.rsaEncryptionOid and x509IsNullParameters(parameters) then return X509KeyAlgorithm.rsa
+	if oid == x509OidEd25519 and parameters.isEmpty() then return X509KeyAlgorithm.ed25519
+	if oid != x509OidEcPublicKey then throw X509Error.unsupportedAlgorithm
 	let curve = try parameters.get(0) otherwise throw X509Error.unsupportedAlgorithm
-	if x509Tag(curve) != x509TagObjectIdentifier then throw X509Error.unsupportedAlgorithm
 	if curve == x509ParametersP256 then return X509KeyAlgorithm.ecP256
 	if curve == x509ParametersP384 then return X509KeyAlgorithm.ecP384
-	return X509KeyAlgorithm.unknown
-end 'x509KeyAlgorithm'
+	throw X509Error.unsupportedAlgorithm
+end 'x509ListedKeyAlgorithm'
 
 function x509CheckKeyBytes(key ByteArray, algorithm X509KeyAlgorithm) throws X509Error
 	let isWellFormed = match algorithm 'form'
@@ -1693,10 +1709,10 @@ function x509HasBoundedArcs(content ByteArray) returns bool
 	return true
 end 'x509HasBoundedArcs'
 
-function x509Pool(ders ByteArrays, isRoot bool, excluded ByteArrays) returns X509Candidates
+function x509Pool(ders ByteArrays, isRoot bool, excluded ByteArrays, acceptUnsupported bool) returns X509Candidates
 	var pool = X509Candidates.create(0)
 	for der in ders 'eachCertificate'
-		let certificate = try X509.parse(der) otherwise continue
+		let certificate = try X509.parse(der, acceptUnsupported: acceptUnsupported) otherwise continue
 		if not excluded.contains(der) then pool.push(X509Candidate.create(certificate, der: der, isRoot: isRoot))
 	end 'eachCertificate'
 	return pool

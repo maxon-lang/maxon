@@ -2074,8 +2074,8 @@ are checked with [`Ecdsa`](#ecdsa), [`Rsa`](#rsa) and [`Ed25519`](#ed25519).
 
 | Function | Returns | Throws | Description |
 |----------|---------|--------|-------------|
-| `X509.parse(der ByteArray)` | `Certificate` | `X509Error` | The certificate one DER X.509 v1 or v3 certificate encodes. |
-| `X509.verify(leaf ByteArray, intermediates ByteArrays, roots ByteArrays, host X509VerifyHost, now UnixSeconds, purpose X509Purpose = X509Purpose.serverAuth)` | `ByteArrays` | `X509VerifyError` | The chain from `leaf` to one of `roots`, leaf first, each certificate exactly as passed in, valid at `now` for `purpose`: the TLS server `host`, or a TLS client. |
+| `X509.parse(der ByteArray, acceptUnsupported bool = false)` | `Certificate` | `X509Error` | The certificate one DER X.509 v1 or v3 certificate encodes. |
+| `X509.verify(leaf ByteArray, intermediates ByteArrays, roots ByteArrays, host X509VerifyHost, now UnixSeconds, purpose X509Purpose = X509Purpose.serverAuth, acceptUnsupported bool = false)` | `ByteArrays` | `X509VerifyError` | The chain from `leaf` to one of `roots`, leaf first, each certificate exactly as passed in, valid at `now` for `purpose`: the TLS server `host`, or a TLS client. |
 
 `purpose` is an `X509Purpose`, `serverAuth` (a TLS client verifying a server) or `clientAuth` (a TLS server
 verifying a client). `host` is an `X509VerifyHost`: `X509VerifyHost.named(name)` carries the DNS name or IP
@@ -2086,6 +2086,13 @@ address literal a client connected to, and `X509VerifyHost.none` is the absence 
 v3), the serial, the signature algorithm (the TBSCertificate's copy must equal the outer one byte for
 byte), issuer, validity, subject, the public key, the unique identifiers, the extensions, and the signature.
 
+`acceptUnsupported` is an opt-in to certificates whose signature or public key has an algorithm this library does not
+verify by, SHA-1 with RSA among them. Without it `parse` throws `unsupportedAlgorithm`, and `verify` refuses such a leaf
+and leaves such a root or intermediate out. With it they are read, the algorithm told as `sha1WithRsaEncryption` or
+`unknown`, and `verify` keeps such a root, whose own signature nobody checks: some systems still trust roots that sign
+themselves with SHA-1. Nothing verifies by such an algorithm either way: a chain that needs a signature made with one, or
+checked with such a key, is `X509VerifyError.unsupportedAlgorithm`.
+
 ### X509Error
 
 `X509Error` is what `X509.parse` throws: the first failing step of its decoding.
@@ -2094,7 +2101,7 @@ byte), issuer, validity, subject, the public key, the unique identifiers, the ex
 |------------------|------|
 | `invalidEncoding` | Anything that is not strict DER (definite minimal lengths, single-octet tags, minimal INTEGERs, no encoded DEFAULT, a SET OF in order), an OBJECT IDENTIFIER arc above 2^63 - 1, or not the RFC 5280 structure. RSASSA-PSS parameters are read whole first, so an encoded DEFAULT there is `invalidEncoding` even when the parameters are also unsupported. |
 | `unsupportedVersion` | A version other than v1 or v3. |
-| `unsupportedAlgorithm` | A signature or key algorithm outside the tables below, or RSASSA-PSS parameters other than SHA-2 with MGF1 over the same hash and a salt as long as the digest. |
+| `unsupportedAlgorithm` | A signature or key algorithm outside the tables below, unless `acceptUnsupported` is `true`, or RSASSA-PSS parameters other than SHA-2 with MGF1 over the same hash and a salt as long as the digest. |
 | `unhandledCriticalExtension` | A critical extension not listed below, or a critical nameConstraints holding a subtree that is neither a dNSName nor an iPAddress. |
 | `duplicateExtension` | Two extensions with the same OID. |
 
@@ -2103,8 +2110,7 @@ byte), issuer, validity, subject, the public key, the unique identifiers, the ex
 A certificate's signature algorithm. The supported ones are `ecdsaWithSha256`, `ecdsaWithSha384`,
 `sha256WithRsaEncryption`, `sha384WithRsaEncryption`, `sha512WithRsaEncryption` (with NULL or absent
 parameters), `rsassaPssSha256`, `rsassaPssSha384`, `rsassaPssSha512` and `ed25519`. `sha1WithRsaEncryption` and
-`unknown`, any other algorithm, parse, as in Go, so a certificate is not refused for an algorithm until its signature
-is checked, which refuses both (`X509VerifyError.unsupportedAlgorithm`): a trust anchor's own signature is never checked.
+`unknown`, any other algorithm, are read only with `acceptUnsupported: true`, and nothing verifies by either.
 
 ```maxon
 enum X509SignatureAlgorithm
@@ -2126,8 +2132,7 @@ end 'X509SignatureAlgorithm'
 
 The algorithm of a certificate's public key: `rsa`, `ecP256` and `ecP384` (an uncompressed point) and `ed25519`. Key
 sizes and whether a point is on its curve are not checked by `parse`. `unknown`, any other key (an elliptic curve other than
-P-256 and P-384, DSA, an RSASSA-PSS key, ...), parses, so a certificate is not refused for its key until the key is used,
-which refuses it (`X509VerifyError.unsupportedAlgorithm`).
+P-256 and P-384, DSA, an RSASSA-PSS key, ...), is read only with `acceptUnsupported: true`, and nothing verifies by it.
 
 ```maxon
 enum X509KeyAlgorithm
@@ -2302,7 +2307,7 @@ intermediates cannot make the search exponential; each signature is verified at 
 | `X509VerifyError` case | When |
 |------------------------|------|
 | `invalidCertificate` | The leaf does not parse. |
-| `unsupportedAlgorithm` | The leaf's algorithm is not supported, a P-256 key signs with SHA-384 or a P-384 key with SHA-256, or an issuer's RSA modulus is outside 2048 to 4096 bits. |
+| `unsupportedAlgorithm` | The leaf's algorithm is not supported, a link is signed with an unsupported algorithm or has to be checked with such a key (`acceptUnsupported`), a P-256 key signs with SHA-384 or a P-384 key with SHA-256, or an issuer's RSA modulus is outside 2048 to 4096 bits. |
 | `expired`, `notYetValid` | A certificate in the chain is not valid at `now`. |
 | `incompatibleKeyUsage` | A certificate's extended key usage lists neither the purpose nor anyExtendedKeyUsage. |
 | `hostnameMismatch` | `serverAuth` only: no subjectAltName entry of the leaf names `host`. |

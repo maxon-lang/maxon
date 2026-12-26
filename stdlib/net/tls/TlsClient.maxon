@@ -32,10 +32,14 @@ public type TlsClientOptions
 		return Self{settings: TlsClientConfig.defaults(x509.X509VerifyHost.none), trust: TlsTrust.system, serverName: TlsServerName.fromHost, verificationTime: TlsVerificationTime.current, handshakeDeadlineMs: DefaultHandshakeDeadlineMs}
 	end 'create'
 
-	/// The DER roots a server chain must end in, in place of the system's.
-	public function setTrustedRoots(mutates self, roots RootCertificates) throws tlserror.TlsError
+	/// The DER roots a server chain must end in, in place of the system's. A root that signs itself with SHA-1, or has an
+	/// algorithm this library does not verify by, is refused with `certificateRejected(unsupportedAlgorithm)`, and one that
+	/// does not parse with `invalidCertificate`. `acceptUnsupported: true` keeps such a root, whose own signature nobody
+	/// checks; nothing verifies by such an algorithm, and the server's own certificates are read as without it.
+	public function setTrustedRoots(mutates self, roots RootCertificates, acceptUnsupported bool = false) throws tlserror.TlsError
 		if roots.isEmpty() then throw tlserror.TlsError.invalidConfiguration
-		trust = TlsTrust.custom(x509.X509RootPool.create(tlsCertificates(roots)))
+		let given = try tlsGivenRoots(tlsCertificates(roots), acceptUnsupported: acceptUnsupported)
+		trust = TlsTrust.custom(x509.X509RootPool.create(tlsRawCertificates(given), acceptUnsupported: acceptUnsupported))
 	end 'setTrustedRoots'
 
 	/// The name to verify and send in place of the host.

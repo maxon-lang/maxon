@@ -120,10 +120,16 @@ end 'tlsMacosChecks'
 
 typealias TlsCertificateList = Array with x509.Certificate
 
+// tlsParsedChain parses a chain the platform built, leaf first. Its last certificate is a root the system trusts, so it is read
+// whatever algorithm it is signed with; the others are read by the default rule, as on a system whose roots this library reads.
 function tlsParsedChain(chain ByteArrays) returns TlsCertificateList throws x509error.X509VerifyError
 	var certificates = TlsCertificateList.create(0)
-	for der in chain 'eachCertificate'
-		certificates.push(try x509.X509.parse(der) otherwise throw x509error.X509VerifyError.invalidCertificate)
+	let rootAt = try chain.count() - 1 otherwise return certificates
+	for (index, der) in chain.enumerated() 'eachCertificate'
+		let certificate = try x509.X509.parse(der, acceptUnsupported: index == rootAt) otherwise (failure) 'unparsed'
+			throw x509.x509ParseRefusal(failure)
+		end 'unparsed'
+		certificates.push(certificate)
 	end 'eachCertificate'
 	return certificates
 end 'tlsParsedChain'

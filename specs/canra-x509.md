@@ -17,17 +17,14 @@ spec's text.
 | `parse` | `X509.parse(der)` | every field of the spec's `Certificate`, each read from the `Certificate`, or the name of the `X509Error` |
 | `verify` | `X509.verify(leaf, intermediates: ders, roots: ders, host: h, now: seconds, purpose: p)` | the chain, or the name of the `X509VerifyError` |
 
-The case disputes the vectors in which the spec refuses a certificate for an algorithm that the library does not
-verify, SHA-1 with RSA among them. `X509.parse` reads such a certificate, with `X509SignatureAlgorithm.unknown` or
-`sha1WithRsaEncryption`, or `X509KeyAlgorithm.unknown`, and the algorithm is refused where a signature is checked:
-systems trust roots that are signed by themselves with SHA-1, a signature that nothing checks.
-
 The spec's `blob` lines are data: a text `@name` is the hexadecimal text of a whole blob, its parts joined in increasing
 order, and `@name[start:end]` that of its bytes from `start` up to `end`.
 
 The case leaves out, class by class, a purpose that `X509Purpose` does not name, and the post-quantum part of the spec,
 ML-DSA and ML-KEM with their `InvalidKeyUsage`, which the library lacks, by the tags that name its algorithms. A class of
-ML-DSA or ML-KEM is left out whole, also where a vector's answer does not turn on the algorithm.
+ML-DSA or ML-KEM is left out whole, also where a vector's answer does not turn on the algorithm. Four vectors, left out by
+their ids, hold a certificate signed with ML-DSA and no tag that says so: each expects a fault that stands after the
+algorithm, at which `X509.parse` stops.
 
 ## Tests
 
@@ -322,19 +319,7 @@ function checkX509() throws TestFailure
 		spec.leaveOut(SpecSet.tag(algorithm.clone()), reason: "the library has no ML-DSA or ML-KEM")
 	end 'eachPostQuantumTag'
 	spec.leaveOut(SpecSet.tag("key-length"), reason: "the library has no ML-DSA or ML-KEM, so it checks no length of such a key")
-	let unverified = [
-		"parse-err-001", "parse-err-014", "parse-err-015", "parse-err-034", "parse-err-086", "parse-err-087",
-		"parse-err-088", "parse-err-089", "parse-err-090", "parse-err-134", "parse-err-136", "parse-err-217",
-		"parse-err-218", "parse-err-638", "parse-err-639", "parse-err-640", "parse-err-641", "parse-err-642",
-		"parse-err-643", "parse-err-644", "parse-err-645", "parse-err-646", "parse-err-647", "parse-err-648",
-		"parse-err-649", "parse-err-650", "parse-err-651", "parse-err-652", "parse-err-653", "parse-err-654",
-		"parse-err-655", "parse-err-656", "parse-err-657", "parse-err-658", "parse-err-659", "parse-err-660",
-		"parse-err-661", "parse-err-662", "parse-err-663", "parse-err-664", "parse-err-665", "parse-err-666",
-		"parse-err-667"
-	]
-	spec.dispute(unverified, reason: "X509.parse reads a certificate of an algorithm that the library does not verify: systems trust roots signed by themselves with SHA-1")
-	spec.dispute(["parse-err-057", "parse-err-579", "parse-err-585"], reason: "X509.parse reads on past such an algorithm, so a later fault decides the error")
-	spec.dispute(["verify-err-011"], reason: "X509.verify refuses an algorithm where it checks a signature, and with no issuer it checks none")
+	spec.leaveOut(SpecSet.vectors(["parse-err-131", "parse-err-132", "parse-err-133", "parse-err-137"]), reason: "the library has no ML-DSA, so it refuses the certificate before the fault")
 	try spec.check(X509Answers.create())
 end 'checkX509'
 

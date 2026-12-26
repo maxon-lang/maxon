@@ -796,6 +796,23 @@ release's version as its heading when the release is cut.
   directoryName that is not a valid Name, where 0.7.0 read the certificate. `X509.verify` refuses such a leaf as
   `invalidCertificate` and leaves such a root or intermediate out.
   Fix: reissue the certificate with a well-formed directoryName.
+- `X509.parse` throws `X509Error.unsupportedAlgorithm` for a certificate whose signature or public key has an algorithm the
+  library does not verify by (SHA-1 with RSA, ECDSA with SHA-512, P-521, DSA and others), where 0.7.0 read it, and
+  `X509.verify` leaves such a root or intermediate out: a chain that ends in a root signed by itself with SHA-1 is
+  `unknownAuthority`.
+  Fix: pass `acceptUnsupported: true` to `X509.parse` or `X509.verify`. Nothing verifies by such an algorithm with it either.
+- `TlsClientOptions.setTrustedRoots`, a listener whose options ask for client certificates, and `TlsIdentity` refuse a root,
+  or an own first certificate, with such an algorithm: `TlsError.certificateRejected(unsupportedAlgorithm)`.
+  `setTrustedRoots` also refuses a root that does not parse, with `invalidCertificate`, where 0.7.0 left it out in silence.
+  The roots that the system trusts are taken as before.
+  Fix: replace the certificate, or pass `acceptUnsupported: true` to `setTrustedRoots`, `requestClientCertificates` or
+  `requireClientCertificates` to keep the root. Leave a root that does not parse out of the list.
+- A TLS handshake leaves out an intermediate with such an algorithm and judges the chain without it, where 0.7.0 kept it. A
+  chain that needs it is refused as `unknownAuthority`: 0.7.0 refused it as `unsupportedAlgorithm` where the library verifies
+  the chain, and took it where macOS or Windows does and trusted it. An intermediate of such an algorithm that the platform
+  found itself is refused as `unsupportedAlgorithm`.
+  Fix: have the server send intermediates signed with a supported algorithm. Where a program tells the errors apart, expect
+  `unknownAuthority`.
 - `X509.parse` reads a certificate whose authorityKeyIdentifier holds an authorityCertSerialNumber that is empty or is no
   minimal INTEGER, where 0.7.0 threw `X509Error.invalidEncoding`, and `X509.verify` takes such a certificate where 0.7.0
   refused it as a leaf and left it out as a root or an intermediate.
