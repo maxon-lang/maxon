@@ -469,20 +469,25 @@ function switchToScheduler(context Count, intent Count)
 	// Go's schedule throws on m.locks: the count is the thread's, and a green thread that runs again on another thread would leave
 	// this one counting a lock it no longer holds, which its next blocking call would refuse.
 	if __Raw.loadWord(context, offset: contextLocksOffset) != 0 then lockFatal("a green thread switched away while its thread holds a lock of the runtime's")
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
-	if __Raw.runningStackRecord() != from then switchOffStack(context)
-	__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
-	shiftGreenHeap(context, g: g, arriving: false)
-	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
+	#if os(Windows) or os(Linux) or os(macOS)
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+		if __Raw.runningStackRecord() != from then switchOffStack(context)
+		__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
+		shiftGreenHeap(context, g: g, arriving: false)
+		if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
+			switchStacks(context, from: from, onto: threadSwitch(context))
+			shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
+			return
+		end 'unkept'
+		shiftGreenClock(g, arriving: false)
 		switchStacks(context, from: from, onto: threadSwitch(context))
+		shiftGreenClock(g, arriving: true)
 		shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
-		return
-	end 'unkept'
-	shiftGreenClock(g, arriving: false)
-	switchStacks(context, from: from, onto: threadSwitch(context))
-	shiftGreenClock(g, arriving: true)
-	shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'switchToScheduler'
 
 // switchOffStack is the fatal error of a switch of the green thread away while another stack than its own is in use. Go's mcall throws on
