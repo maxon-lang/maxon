@@ -134,7 +134,7 @@ test 'a cross-built host reaches what only it runs'
 end 'a cross-built host reaches what only it runs'
 
 // The parts of the gate (--part) are the whole of it, each lane in exactly one but the corpus, which corpusParts share, and the steps that make CI's jobs long are where
-// the parts put them: the fuzz steps and x64 Linux's memcheck in `fuzz`, the compiles for the other targets and what is
+// the parts put them: `selftest` alone in `selftest`, the fuzz steps and x64 Linux's memcheck in `fuzz`, the compiles for the other targets and what is
 // compiled and not run in `cross1` and `cross2`, the spec tests in `specs`, the corpus in `run1` and `run2`, the server tests and the behaviours in `servers`,
 // everything else in `main`.
 test 'the parts of the gate are the whole of it'
@@ -148,6 +148,7 @@ test 'the parts of the gate are the whole of it'
 			let wantBy = corpusParts().count() if lane == nativeLane else 1
 			if runBy != wantBy then panic("{h.target}: the lane {lane} is run by {runBy} parts, want {wantBy}")
 		end 'lanes'
+		if inPart(suite, part: partSelftest) != [selftestStep.clone()] then panic("{h.target}: the selftest part is {inPart(suite, part: partSelftest).joined(separator: ",")}")
 		if h.crossBuilt() then continue 'hosts'
 		let wantBuilds = [stressProgramsStep.clone(), "lint tools/stress", "benchmarks compile", examplesStep.clone(), "self compiles for arm64", "cache", cacheRerunStep.clone()]
 		var wantCross = StringArray.create(0)
@@ -185,11 +186,9 @@ test 'the parts of the gate are the whole of it'
 		let servers = inPart(suite, part: partServers)
 		if not servers.contains(serverTestsStep) or not servers.contains("behaviours") then panic("{h.target}: the servers part is {servers.joined(separator: ",")}")
 		let rest = inPart(suite, part: partMain)
-		for want in ["selftest", "debug info"] 'wanted'
-			if not rest.contains(want) then panic("{h.target}: the main part has no step {want}")
-		end 'wanted'
+		if not rest.contains("debug info") then panic("{h.target}: the main part has no step debug info")
 		for name in rest 'names'
-			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) or wantBuilds.contains(name) or wantSpecs.contains(name) or wantRun.contains(name) or name == serverTestsStep or name == "behaviours" or name == memcheckStep then panic("{h.target}: the main part has the step {name}")
+			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) or wantBuilds.contains(name) or wantSpecs.contains(name) or wantRun.contains(name) or name == selftestStep or name == serverTestsStep or name == "behaviours" or name == memcheckStep then panic("{h.target}: the main part has the step {name}")
 		end 'names'
 	end 'hosts'
 end 'the parts of the gate are the whole of it'
@@ -228,6 +227,7 @@ test 'a lane is in the part the table names'
 		for lane in [checksLane, debugInfoLane] 'main'
 			expectPart(h, lane: lane, part: partMain)
 		end 'main'
+		expectPart(h, lane: selftestLane, part: partSelftest)
 		expectPart(h, lane: specsLane, part: partSpecs)
 		if placedParts(nativeLane, host: h) != corpusParts() then panic("{h.target}: the corpus is in the parts {placedParts(nativeLane, host: h).joined(separator: ",")}")
 		expectPart(h, lane: wasmLane, part: partWasm)
@@ -255,7 +255,7 @@ test 'a part that is no part fails'
 	if (try checkedPart("") otherwise Option.some("x")).isSome() then panic("no part is refused")
 	for refused in ["main+fast", "fuzz,specs", "run", "cross"] 'refused'
 		_ = try checkedPart(refused) otherwise (error) 'refusal'
-			if not error.text().contains("the parts are main, servers, fuzz, cross1, cross2, specs, run1, run2, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
+			if not error.text().contains("the parts are main, selftest, servers, fuzz, cross1, cross2, specs, run1, run2, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
 			continue 'refused'
 		end 'refusal'
 		panic("{refused} was accepted")

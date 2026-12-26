@@ -3,14 +3,14 @@
 // what it must pass.
 //
 // The steps are in lanes that share nothing but the compiler and the checkout: `prelude` is what the others need and runs
-// first, `checks` the compiler's own suites and the generated programs, `fuzz` the fuzz steps, `builds` what is compiled and
-// not run here, `cross` the compiles for the targets whose executables the host does not run, but for one that `builds` has
-// (compileLane), `debug-info` the debug info,
-// which runs the host's own program that overflows its stack, `specs` the spec tests, and a lane for each other target whose
-// executables the host runs. Within a lane the order is the order here. The lanes are in two phases, the second beginning when
-// the first has ended: the reruns of the programs that schedule behaviours under one worker are the one thing here that a
-// loaded machine fails (a timer that fires late reorders what such a program prints), so they run when the other lanes are
-// done. Every step runs in this process, lane by lane, and the first that fails stops the run.
+// first, `checks` the compiler's own suites and the generated programs, `selftest` the tests of the compiler's modules, `fuzz`
+// the fuzz steps, `builds` what is compiled and not run here, `cross` the compiles for the targets whose executables the host
+// does not run, but for one that `builds` has (compileLane), `debug-info` the debug info, which runs the host's own program that
+// overflows its stack, `specs` the spec tests, and a lane for each other target whose executables the host runs. Within a lane
+// the order is the order here. The lanes are in two phases, the second beginning when the first has ended: the reruns of the
+// programs that schedule behaviours under one worker are the one thing here that a loaded machine fails (a timer that fires
+// late reorders what such a program prints), so they run when the other lanes are done. Every step runs in this process, lane
+// by lane, and the first that fails stops the run.
 
 // behaviourWorkers are the worker counts that the programs that schedule behaviours run under again after the corpus has
 // run with the machine's: a bug of the runtime's memory ordering showed only at four workers, so the counts reach past two.
@@ -28,6 +28,9 @@ let usage = "usage: gate suites <compiler> [--host-only] [--part=<parts>] [--cap
 export let preludeLane = "prelude"
 
 let checksLane = "checks"
+
+// selftest takes long enough to need a CI job of its own, and a part holds whole lanes.
+let selftestLane = "selftest"
 
 let serversLane = "servers"
 
@@ -93,6 +96,8 @@ let wasmRunTests = "maxon-bin/driver/wasmrun.manual.maxtest"
 
 export let partMain = "main"
 
+let partSelftest = "selftest"
+
 let partServers = "servers"
 
 let partFuzz = "fuzz"
@@ -132,14 +137,14 @@ end 'crossBuiltOnlyWhy'
 
 // allParts are the parts of the gate, in the order CI's jobs list them.
 function allParts() returns StringArray
-	return [partMain, partServers, partFuzz, partCrossFirst, partCrossSecond, partSpecs, partRunFirst, partRunSecond, partWasm]
+	return [partMain, partSelftest, partServers, partFuzz, partCrossFirst, partCrossSecond, partSpecs, partRunFirst, partRunSecond, partWasm]
 end 'allParts'
 
 // everyLaneParts are the parts that each lane of CI runs, but one that has no lane on its host. A part of allParts that is not one of them is run by
 // the jobs of one lane alone, the row of targets.tsv that names it: its work needs no more of a host than any
 // native one has, and one host's run of it is every host's.
 function everyLaneParts() returns StringArray
-	return [partMain, partServers, partFuzz, partCrossFirst, partCrossSecond, partSpecs, partRunFirst, partRunSecond]
+	return [partMain, partSelftest, partServers, partFuzz, partCrossFirst, partCrossSecond, partSpecs, partRunFirst, partRunSecond]
 end 'everyLaneParts'
 
 // corpusParts are the parts that share the corpus of the host's own target, each running the shard of it that its place here gives
@@ -184,6 +189,7 @@ function laneParts(lane String, host Host) returns StringArray
 	if lane == crossLane or lane == libraryLane then return [partCrossFirst]
 	if lane == buildsLane then return [partCrossSecond]
 	if lane == checksLane or lane == debugInfoLane then return [partMain]
+	if lane == selftestLane then return [partSelftest]
 	// A half of the corpus still takes most of its job's budget on a slow runner, so its reruns are in a job that has room for them.
 	if lane == serversLane or lane == "{nativeLane}{behavioursSuffix}" then return [partServers]
 	if lane == specsLane then return [partSpecs]
@@ -327,7 +333,7 @@ end 'Host'
 
 // ownLanes are the lanes of the host's own target: a lane for another target is left out of a host-only run.
 function ownLanes() returns StringArray
-	return [checksLane, serversLane, fuzzLane, buildsLane, crossLane, libraryLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
+	return [checksLane, selftestLane, serversLane, fuzzLane, buildsLane, crossLane, libraryLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
 end 'ownLanes'
 
 // crossBuiltLanes are the lanes run natively by a host with the cross-built-compiler CI role: the compiler's
@@ -336,7 +342,7 @@ end 'ownLanes'
 // and the corpus and the reruns of the programs that schedule behaviours for its target. What is compiled and not run (the lanes builds and cross) is the building host's. No other
 // host runs its target's executables: the gate uses no emulator.
 function crossBuiltLanes() returns StringArray
-	return [checksLane, serversLane, fuzzLane, libraryLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
+	return [checksLane, selftestLane, serversLane, fuzzLane, libraryLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
 end 'crossBuiltLanes'
 
 // makesModelRuns is whether the corpus step of the host runs the tests of the runtime on the machine model. That run is x64
@@ -583,7 +589,7 @@ export type Suite
 		var all = Steps.create(0)
 		// The tests of tools/gate/land that run git are manual files, which the gate's tests leave out for their time.
 		all.push(Step.make(realGitStep, lane: checksLane, work: Work.realGit))
-		all.push(Step.make(selftestStep, lane: checksLane, work: Work.selftest))
+		all.push(Step.make(selftestStep, lane: selftestLane, work: Work.selftest))
 		for tree in trees() 'trees'
 			all.push(Step.make(tree.step, lane: tree.lane, work: Work.compilesTree(tree.clone())))
 			all.push(Step.make(tree.lintStep(), lane: tree.lane, work: Work.lintsTree(tree.clone())))
@@ -667,7 +673,7 @@ export type Suite
 	// phases are the lanes of each phase that the run has, the second beginning when the first has ended.
 	export function phases() returns Phases
 		var first = StringArray.create(0)
-		first.append([checksLane, serversLane, fuzzLane, buildsLane, crossLane, libraryLane, debugInfoLane, specsLane, nativeLane, wasmLane])
+		first.append([checksLane, selftestLane, serversLane, fuzzLane, buildsLane, crossLane, libraryLane, debugInfoLane, specsLane, nativeLane, wasmLane])
 		var second = StringArray.create(0)
 		second.push("{nativeLane}{behavioursSuffix}")
 		for t in otherRunTargets(host) 'others'
