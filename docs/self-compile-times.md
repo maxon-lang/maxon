@@ -1740,6 +1740,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 05:57:58 | 601485a4 | The byte sink of a file is a type of its own, FileSink | 473090 | 8794 | 7695 | 7515 | 22436516 | 1746.4 | 1832.4 | eric-pc x64-windows | Lint +63.6% since f6d02133 | 4585 | 107813 | 2.5 | 2.0 | 1.2 | 33117 | — | 223061136764 (index 94.095593, 43561ca7) |
 | 2026-12-26 06:14:57 | 830a3317 | A run's deadline on Linux asks the child's pidfd before it says that the child still ran | 473090 | 8792 | 7960 | 7480 | 22437028 | 1743.6 | 1832.6 | eric-pc x64-windows | Lint +64.6% since f6d02133 | 4573 | 107865 | 5.4 | 1.7 | 0.3 | 33309 | — | 223047846499 (index 94.061791, 601485a4) |
 | 2026-12-26 06:18:24 | e2315a1c | A test of a run's deadline judges an attempt only where it has seen the run's processes before that deadline (#1066) | 473090 | 9164 | 7771 | 7522 | 22437028 | 1764.9 | 1855.9 | eric-pc x64-windows | Lint +65.5% since f6d02133 | 4580 | 107865 | 0.3 | 0.7 | 1.5 | 33493 | — | 223046053389 (index 94.159176, 830a3317) |
+| 2026-12-26 06:27:32 | c14f6c7d | The stack of a green thread starts small, grows by being copied and shrinks as the green thread parks | 480995 | 8842 | 8309 | 8265 | 23772644 | 1776.8 | 1862.4 | eric-pc x64-windows | Lint +67.5% since f6d02133 | 4913 | 108935 | 4.2 | 2.0 | 2.1 | 34422 | — | 235842051571 (index 98.046334, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2639,6 +2640,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 05:57:58 | 601485a4 | eric-pc x64-windows | 6 | 49728529 | 10759.0 | 14265 | 1114.9 | 1.998 | 2.47 | 1.84 | — | 32991135 | 2.000 |
 | 2026-12-26 06:14:57 | 830a3317 | eric-pc x64-windows | 6 | 49729654 | 10759.3 | 14234 | 1118.9 | 1.998 | 2.19 | 1.86 | — | 32991151 | 2.000 |
 | 2026-12-26 06:18:24 | e2315a1c | eric-pc x64-windows | 6 | 49729654 | 10759.3 | 14390 | 1117.7 | 1.998 | 2.02 | 1.83 | — | 32991151 | 2.000 |
+| 2026-12-26 06:27:32 | c14f6c7d | eric-pc x64-windows | 6 | 50113077 | 10956.5 | 14515 | 1126.9 | 1.998 | 1.92 | 1.78 | — | 32989147 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
