@@ -326,9 +326,9 @@ end 'readFile'
 
 // pathNode is the node at the path of the call's first argument, with the entry's error word set to what the path reached, an
 // access's case (reachedNode).
-function pathNode(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String) returns Option with Count throws Halt
+function pathNode(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, last LastLink = LastLink.followed) returns Option with Count throws Halt
 	let path = try pathArg(vm, f: f, x: x, index: 0)
-	let reach = try reached(vm, row: row, text: path)
+	let reach = try reached(vm, row: row, text: path, last: last)
 	return try reachedNode(vm, f: f, x: x, reach: reach, cases: accessCases())
 end 'pathNode'
 
@@ -484,22 +484,30 @@ function entryOsFileStat(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	giveNum(vm, x: x, n: modified.seconds)
 end 'entryOsFileStat'
 
-// entryOsFileMode is the word of a node's kind and permission bits (MachineFiles.modeWord). No node is a link, so whether the
-// call follows one changes nothing.
+// The argument of rt.os.fileMode that says whether a link at the end of its path is followed.
+let fileModeFollowArg = 1 as Count
+
+// entryOsFileMode is the word of a node's kind and permission bits (MachineFiles.modeWord), a link's own where the call does not
+// follow it.
 function entryOsFileMode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let found = try pathNode(vm, f: f, x: x, row: "rt.os.fileMode")
+	let last = LastLink.followed if argNum(vm, f: f, x: x, i: fileModeFollowArg) != 0 else LastLink.kept
+	let found = try pathNode(vm, f: f, x: x, row: "rt.os.fileMode", last: last)
 	if not found.isSome() then return
 	giveNum(vm, x: x, n: vm.machine.files.modeWord(found.unwrap()))
 end 'entryOsFileMode'
 
-// entryOsReadLink is the text a symbolic link holds: no node of the machine is one, so a node there is notALink, as readlink's
-// EINVAL is.
+// entryOsReadLink is the text a symbolic link holds: any other node is notALink, as readlink's EINVAL is.
 function entryOsReadLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try pathArg(vm, f: f, x: x, index: 0)
-	match consumes try reached(vm, row: "rt.os.readLink", text: path) 'reached'
-		node(_) then try errorWord(vm, f: f, x: x, word: caseWord(ast.errorLinkNotALink))
-		refused(refusal) then try errorWord(vm, f: f, x: x, word: linkCases().word(Option.some(refusal)))
-	end 'reached'
+	let reach = try reached(vm, row: "rt.os.readLink", text: path, last: LastLink.kept)
+	let found = try reachedNode(vm, f: f, x: x, reach: reach, cases: linkCases())
+	if not found.isSome() then return
+	let n = found.unwrap()
+	if not vm.machine.files.isLink(n) 'other'
+		try errorWord(vm, f: f, x: x, word: caseWord(ast.errorLinkNotALink))
+		return
+	end 'other'
+	giveText(vm, x: x, text: vm.machine.files.linkTarget(n))
 end 'entryOsReadLink'
 
 // The places of rt.os.setTimes's arguments that hold the seconds of the time last read and of the time last written.

@@ -70,6 +70,54 @@
 
 	let eperm = linuxEperm
 
+	// The names of the held directory's calls (posix.maxon): the flags and modes of the at family and the errnos they read.
+	let openNoFollow = linuxOpenNoFollow
+
+	let sharedDirectoryMode = linuxDirectoryMode
+
+	let ownerDirectoryMode = linuxOwnerDirectoryMode
+
+	let atRemoveDirectory = linuxAtRemoveDirectory
+
+	let renameExclusive = linuxRenameNoReplace
+
+	let renameSwap = linuxRenameExchange
+
+	let enoent = linuxEnoent
+
+	let eacces = linuxEacces
+
+	let eexist = linuxEexist
+
+	let enotempty = linuxEnotempty
+
+	let ebusy = linuxEbusy
+
+	let etxtbsy = linuxEtxtbsy
+
+	let enotdir = linuxEnotdir
+
+	let eloop = linuxEloop
+
+	let eisdir = linuxEisdir
+
+	let enametoolong = linuxEnametoolong
+
+	let eilseq = linuxEilseq
+
+	let enxio = linuxEnxio
+
+	let enodev = linuxEnodev
+
+	let exdev = linuxExdev
+
+	let eopnotsupp = linuxEopnotsupp
+
+	let enotsup = linuxEopnotsupp
+
+	// The errno by which symlinkat refuses a file system that has no links.
+	let noLinksErrno = linuxEperm
+
 	let timespecBytes = linuxTimespecBytes
 
 	let timespecNanosOffset = linuxTimespecNanosOffset
@@ -141,10 +189,10 @@
 		return __Raw.syscall2(linuxSysFchmod, arg1: fd, arg2: bits)
 	end 'sysFchmod'
 
-	function statCString(cPath Count, stat Count, followLinks bool) returns Count
+	function statCString(cPath Count, stat Count, followLinks bool, directory Count = atCwd()) returns Count
 		let flags = noFlags if followLinks else linuxAtSymlinkNoFollow
 		enterBlocking()
-		let result = __Raw.syscall4(linuxSysNewfstatat, arg1: atCwd(), arg2: cPath, arg3: stat, arg4: flags)
+		let result = __Raw.syscall4(linuxSysNewfstatat, arg1: directory, arg2: cPath, arg3: stat, arg4: flags)
 		exitBlocking()
 		return result
 	end 'statCString'
@@ -552,11 +600,12 @@
 		return __Raw.wrappingSub(linuxNiceBias, right: __Raw.syscall2(linuxSysGetpriority, arg1: linuxPrioProcess, arg2: 0))
 	end 'osPriority'
 
-	// openPathBytes is the fd of the file that the bytes of a path name, opened with flags, or -errno.
-	function openPathBytes(path Count, length Count, flags Count, mode Count) returns Count
+	// openPathBytes is the fd of the file that the bytes of a path name, taken against the directory of an fd where they are
+	// relative, opened with flags, or -errno.
+	function openPathBytes(path Count, length Count, flags Count, mode Count, directory Count = atCwd()) returns Count
 		let cPath = cPathOfBytes(path, length: length)
 		enterBlocking()
-		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: flags, arg4: mode)
+		let fd = __Raw.syscall4(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags, arg4: mode)
 		exitBlocking()
 		freeUncounted(cPath)
 		return fd
@@ -625,20 +674,17 @@
 	// the list, since a FIFO is never run and so never busy. Any other fd has the flag cleared again (F_SETFL), before anything
 	// else sees it, so that it waits as an open file's fd does (fileEntryOf decides that from what it is). An open that a file
 	// system holds (a hung NFS server's, a FUSE daemon's) holds every spawn back as long.
-	function openWriterBytes(path Count, length Count, flags Count, mode Count, forkLock Count) returns Count
+	function openWriterBytes(path Count, length Count, flags Count, mode Count, forkLock Count, directory Count = atCwd()) returns Count
 		let cPath = cPathOfBytes(path, length: length)
 		enterBlocking()
 		holdForkShared(forkLock)
-		var fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: flags or linuxOpenNonblock, arg4: mode)
+		var fd = __Raw.syscall4(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags or linuxOpenNonblock, arg4: mode)
 		if not failed(fd) then listWriter(forkLock, fd: fd)
 		releaseForkShared(forkLock)
 		if failed(fd) and errnoOf(fd) == linuxEnxio 'unreadFifo'
-			fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: flags, arg4: mode)
+			fd = __Raw.syscall4(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags, arg4: mode)
 		end 'unreadFifo' else if not failed(fd) 'opened'
-			let status = fdStatusFlags(fd)
-			if not failed(status) and (status and linuxOpenNonblock) != 0 'waits'
-				setFdStatusFlags(fd, flags: __Raw.wrappingSub(status, right: linuxOpenNonblock))
-			end 'waits'
+			makeBlocking(fd)
 		end 'opened'
 		exitBlocking()
 		freeUncounted(cPath)
@@ -770,6 +816,24 @@
 		endWithError(errorAddress, osError: osErrorOf(result), table: renameFailures())
 	end 'osRename'
 
+	// createdAt is the fd of a new file of a name of a directory, open to write and on the writers' list, or -errno.
+	function createdAt(directory Count, name String, mode Count) returns Count
+		return openWriterBytes(__Raw.stringBytes(name), length: __Raw.stringLength(name), flags: linuxOpenCreateNew or linuxOpenNoFollow, mode: mode, forkLock: forkLockMade(), directory: directory)
+	end 'createdAt'
+
+	// The calls of the at family that the held directory's entries make, each giving the kernel's result or -errno.
+	function makeDirectoryAt(directory Count, cPath Count, mode Count) returns Count
+		return __Raw.syscall3(linuxSysMkdirat, arg1: directory, arg2: cPath, arg3: mode)
+	end 'makeDirectoryAt'
+
+	function makeLinkAt(cTarget Count, directory Count, cPath Count) returns Count
+		return __Raw.syscall3(linuxSysSymlinkat, arg1: cTarget, arg2: directory, arg3: cPath)
+	end 'makeLinkAt'
+
+	function renameAtCall(directory Count, oldPath Count, newDirectory Count, newPath Count, flags Count) returns Count
+		return __Raw.syscall5(linuxSysRenameat2, arg1: directory, arg2: oldPath, arg3: newDirectory, arg4: newPath, arg5: flags)
+	end 'renameAtCall'
+
 	// osRenameNew moves a file or a directory to a destination that must not be there, which the system itself checks:
 	// renameat2 with RENAME_NOREPLACE, the check and the move one step, fails EEXIST where it is there. A file system that has no RENAME_NOREPLACE
 	// (EINVAL), or a kernel that has no renameat2 (ENOSYS), moves it as maxon's runtime and Go's do there: a link of the source
@@ -780,7 +844,7 @@
 		let oldPath = cPathOf(source)
 		let newPath = cPathOf(destination)
 		enterBlocking()
-		var result = __Raw.syscall5(linuxSysRenameat2, arg1: atCwd(), arg2: oldPath, arg3: atCwd(), arg4: newPath, arg5: linuxRenameNoReplace)
+		var result = renameAtCall(atCwd(), oldPath: oldPath, newDirectory: atCwd(), newPath: newPath, flags: linuxRenameNoReplace)
 		let refusal = osErrorOf(result)
 		if refusal == linuxEinval or refusal == linuxEnosys 'noExclusiveRename'
 			result = __Raw.syscall5(linuxSysLinkat, arg1: atCwd(), arg2: oldPath, arg3: atCwd(), arg4: newPath, arg5: noFlags)
@@ -795,10 +859,10 @@
 		endWithError(errorAddress, osError: osErrorOf(result), table: renameFailures())
 	end 'osRenameNew'
 
-	// unlinkPath is unlinkat of a zero-terminated path relative to the working directory: with no flags it refuses a directory, and
-	// with linuxAtRemoveDirectory it removes an empty one, as rmdir does.
-	function unlinkPath(cPath Count, flags Count) returns Count
-		return __Raw.syscall3(linuxSysUnlinkat, arg1: atCwd(), arg2: cPath, arg3: flags)
+	// unlinkPath is unlinkat of a zero-terminated path relative to the directory of an fd: with no flags it refuses a directory,
+	// and with linuxAtRemoveDirectory it removes an empty one, as rmdir does.
+	function unlinkPath(cPath Count, flags Count, directory Count = atCwd()) returns Count
+		return __Raw.syscall3(linuxSysUnlinkat, arg1: directory, arg2: cPath, arg3: flags)
 	end 'unlinkPath'
 
 	// resolveLinksMost is the most links one resolve follows, Go's bound (walkSymlinks).

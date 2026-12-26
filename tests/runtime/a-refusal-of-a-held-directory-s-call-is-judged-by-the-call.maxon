@@ -1,0 +1,35 @@
+// What an errno of a call of a held directory is, as a case of __HeldDirectoryError: one errno means different things from
+// different calls, and unsupported, after which nothing has changed, is judged here since no test has a file system that lacks a
+// rename's flag or links.
+// unsupported-targets: x64-windows, wasm32-wasi
+//> a rename the system or the file system does not have is unsupported: yes
+//> a rename across file systems is unsupported: yes
+//> a rename onto a taken name is not: yes
+//> a file system without links is unsupported: yes
+//> a link through a file has no path, and through a loop of links fails: yes
+//> the refusals that make a rename unsupported are no lack of another call: yes
+//> a file or a link where another kind is asked for is otherKind: yes
+//> an open of a socket or of a device with no driver is otherKind: yes
+//> a directory that holds an entry is notEmpty: yes
+//> a refusal of the operation is notPermitted and of access accessDenied: yes
+//> a name the file system cannot hold is invalidName: yes
+
+function claim(label String, held bool)
+	let verdict = "yes" if held else "no"
+	write(standardOutputStream, text: "{label}: {verdict}\n")
+end 'claim'
+
+function main() returns ExitCode
+	claim("a rename the system or the file system does not have is unsupported", held: renameFailureOf(enosys) == heldUnsupported and renameFailureOf(einval) == heldUnsupported and renameFailureOf(enotsup) == heldUnsupported and renameFailureOf(eopnotsupp) == heldUnsupported)
+	claim("a rename across file systems is unsupported", held: renameFailureOf(exdev) == heldUnsupported)
+	claim("a rename onto a taken name is not", held: renameFailureOf(eexist) == heldAlreadyExists and renameFailureOf(enoent) == heldNotFound)
+	claim("a file system without links is unsupported", held: createLinkFailureOf(noLinksErrno) == heldUnsupported and createLinkFailureOf(eopnotsupp) == heldUnsupported and createLinkFailureOf(enosys) == heldUnsupported)
+	claim("a link through a file has no path, and through a loop of links fails", held: createLinkFailureOf(enotdir) == heldNotFound and createLinkFailureOf(eloop) == heldFailed)
+	claim("the refusals that make a rename unsupported are no lack of another call", held: heldFailureOf(einval) == heldFailed and heldFailureOf(enosys) == heldFailed and heldFailureOf(exdev) == heldFailed)
+	claim("a file or a link where another kind is asked for is otherKind", held: heldFailureOf(enotdir) == heldOtherKind and heldFailureOf(eloop) == heldOtherKind and heldFailureOf(eisdir) == heldOtherKind)
+	claim("an open of a socket or of a device with no driver is otherKind", held: openedFileFailureOf(enxio) == heldOtherKind and openedFileFailureOf(enodev) == heldOtherKind and openedFileFailureOf(eopnotsupp) == heldOtherKind)
+	claim("a directory that holds an entry is notEmpty", held: deleteDirectoryFailureOf(enotempty) == heldNotEmpty and deleteDirectoryFailureOf(eexist) == heldNotEmpty)
+	claim("a refusal of the operation is notPermitted and of access accessDenied", held: heldFailureOf(eperm) == heldNotPermitted and heldFailureOf(eacces) == heldAccessDenied)
+	claim("a name the file system cannot hold is invalidName", held: heldFailureOf(enametoolong) == heldInvalidName and heldFailureOf(eilseq) == heldInvalidName)
+	return 0
+end 'main'

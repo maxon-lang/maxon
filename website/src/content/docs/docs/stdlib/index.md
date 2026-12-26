@@ -155,7 +155,7 @@ library: a program passes a function or a tuple where one is asked, and it holds
 
 Everything that is pure computation (strings, collections, `Json`, `Base64`, `Pem`, `DerReader`, the SHA-2, HMAC
 and HKDF functions, `Hasher`, `Math`, `URL` parsing) works on every target, and so do `Random` and `SeededRandom`. Operating-system facilities are available on `x64-windows`,
-`arm64-macos`, `arm64-linux` and `x64-linux`. On `wasm32-wasi` a program is one thread with no scheduler and reaches the host through WASI's clocks, random numbers, standard output and error, arguments and environment: a call of a file, a directory, standard input, a process, a socket or the scheduler (green threads, `async`, `spawn`, services) is refused at compile time with `E3104`, naming the runtime entry it lowers to.
+`arm64-macos`, `arm64-linux` and `x64-linux`. On `wasm32-wasi` a program is one thread with no scheduler and reaches the host through WASI's clocks, random numbers, standard output and error, arguments and environment: a call of a file, a directory, standard input, a process, a socket or the scheduler (green threads, `async`, `spawn`, services) is refused at compile time with `E3104`, naming the runtime entry it lowers to. `File.createLink` is refused the same way on `x64-windows`.
 
 ### Text at the operating-system boundary
 
@@ -170,10 +170,10 @@ a program need not be well-formed UTF-8 (see [String](/docs/stdlib/text/#string)
 
 ### Compiler-managed resources
 
-Files, directory searches and sockets are held by compiler-managed handle types (`__ManagedFile`,
-`__ManagedDirectory`, `__ManagedSocket`) that release the operating-system resource when their last
-reference goes out of scope. Programs use them through the library types (`File`, `Directory`,
-`TcpClient`, `TcpListener`); names beginning with `__` are reserved for the compiler and the library.
+Open files and sockets are held by handle types of the library (`__ManagedFile`, `__ManagedSocket`) that have
+no copy and no drop: a handle is released by its `close()` alone, which the compiler requires on every path
+(`E3919`). Programs use them through the library types (`File`, `Directory`, `TcpClient`, `TcpListener`);
+names beginning with `__` are reserved for the compiler and the library.
 
 ### The library tier
 

@@ -1078,3 +1078,133 @@ end 'main'
 ```
 ```stdout
 ```
+
+<!-- test: create-link-is-read-back-and-read-through -->
+<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+`File.createLink` stores its target as given: a relative one is read from the link's directory, an absolute one as it is, and
+one that names nothing makes a link all the same.
+```maxon
+function said(link FilePath)
+	let stored = try File.readLink(link) otherwise "(unread)"
+	let through = try File.readText(link) otherwise "(nothing)"
+	let mode = try File.linkMode(link) otherwise panic("no mode of the link")
+	print("{link.filename()}: {mode.kind.name}, holds {stored.replace(link.path.replace(link.filename(), with: ""), with: "BASE/")}, reads {through}\n")
+end 'said'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("create-link-*") otherwise return 1
+	try File.writeText(base.join("target"), content: "kept") otherwise return 2
+	let relative = base.join("relative")
+	let absolute = base.join("absolute")
+	let dangling = base.join("dangling")
+	try File.createLink(relative, target: "target") otherwise return 3
+	try File.createLink(absolute, target: base.join("target").path) otherwise return 4
+	try File.createLink(dangling, target: "nowhere/at all") otherwise return 5
+	said(relative)
+	said(absolute)
+	said(dangling)
+	print("dangling exists {File.exists(dangling)}\n")
+	if not Directory.removeTree(base).isEmpty() then return 6
+	return 0
+end 'main'
+```
+```stdout
+relative: symbolicLink, holds target, reads kept
+absolute: symbolicLink, holds BASE/target, reads kept
+dangling: symbolicLink, holds nowhere/at all, reads (nothing)
+dangling exists false
+```
+```exitcode
+0
+```
+
+<!-- test: create-link-over-an-entry-throws-already-exists -->
+<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+An entry at the path of the link, a dangling link included, is `alreadyExists`, and stays as it was.
+```maxon
+function answered(path FilePath)
+	var answer = "made"
+	try File.createLink(path, target: "other") otherwise (e) 'refused'
+		answer = "{e.name}, {e.failure().name}"
+	end 'refused'
+	let mode = try File.linkMode(path) otherwise panic("no entry at the path")
+	print("{path.filename()}: {answer}; still a {mode.kind.name}\n")
+end 'answered'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("create-over-*") otherwise return 1
+	let existing = base.join("file")
+	let directory = base.join("directory")
+	let dangling = base.join("dangling")
+	try File.writeText(existing, content: "kept") otherwise return 2
+	try Directory.createAll(directory) otherwise return 3
+	try File.createLink(dangling, target: "nowhere") otherwise return 4
+	answered(existing)
+	answered(directory)
+	answered(dangling)
+	let text = try File.readText(existing) otherwise return 5
+	let stored = try File.readLink(dangling) otherwise return 6
+	print("the file holds {text}, the link {stored}, nowhere exists {File.exists(base.join("nowhere"))}\n")
+	if not Directory.removeTree(base).isEmpty() then return 7
+	return 0
+end 'main'
+```
+```stdout
+file: alreadyExists, alreadyExists; still a regular
+directory: alreadyExists, alreadyExists; still a directory
+dangling: alreadyExists, alreadyExists; still a symbolicLink
+the file holds kept, the link nowhere, nowhere exists false
+```
+```exitcode
+0
+```
+
+<!-- test: create-link-refuses-a-missing-parent-and-a-target-no-link-holds -->
+<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+A path whose parent is missing or is a file is `notFound`, and an empty target or one with a NUL byte `invalidTarget`, which
+makes nothing.
+```maxon
+function answered(path FilePath, target String) returns String
+	try File.createLink(path, target: target) otherwise (e) 'refused'
+		return "{e.name}, {e.failure().name}"
+	end 'refused'
+	return "made"
+end 'answered'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("create-refused-*") otherwise return 1
+	let link = base.join("link")
+	try File.writeText(base.join("file"), content: "kept") otherwise return 2
+	print("missing parent: {answered(base.join("missing").join("link"), target: "x")}\n")
+	print("file as parent: {answered(base.join("file").join("link"), target: "x")}\n")
+	print("empty target: {answered(link, target: "")}\n")
+	print("NUL in target: {answered(link, target: "a\0b")}\n")
+	let entries = try Directory.list(base) otherwise return 3
+	print("entries {entries.count()}\n")
+	if not Directory.removeTree(base).isEmpty() then return 4
+	return 0
+end 'main'
+```
+```stdout
+missing parent: notFound, notFound
+file as parent: notFound, notFound
+empty target: invalidTarget, failed
+NUL in target: invalidTarget, failed
+entries 1
+```
+```exitcode
+0
+```
+
+<!-- test: create-link-is-refused-where-there-is-no-link-call -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`File.createLink` has no implementation on wasm32-wasi, so a program that reaches it is refused at the call.
+```maxon
+function main() returns ExitCode
+	try File.createLink(FilePath from "link", target: "target") otherwise return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: <fragment>:3:11: 'File.createLink' lowers to the runtime entry 'rt.at.createLink', which has no wasm32-wasi implementation
+```

@@ -302,11 +302,7 @@ let infoReadOnlyFlag = 2
 let infoNotReportedFlag = 4
 
 #if os(Windows)
-	// What FilePath.from refuses: the control characters and these. A path's native separator is a backslash.
-	let lastControlByte = 31
-
-	let invalidPathBytes = "<>\"|?*"
-
+	// A path's native separator is a backslash.
 	let pathSeparator = 0x5C
 
 	let otherSeparator = 0x2F
@@ -1723,25 +1719,20 @@ let nanosPerFileTimeStep = 100 as Count
 	end 'writeFile'
 #endif
 
-// pathBytesAllowed is whether a number of bytes at an address hold no character that the host does not allow in a path: a
-// zero byte, which ends a path's text in every system call and so names no file, and on Windows the other control characters
-// and `<>"|?*`, the extended prefix not counted.
+// pathBytesAllowed is whether a number of bytes at an address hold no character that the host does not allow in a path
+// (pathRefusesByte), Windows' extended prefix not counted. A zero byte ends a path's text in every system call, so it names no
+// file.
 function pathBytesAllowed(source Count, length Count) returns bool
 	sanitizeRange("rt.pathBytesAllowed", address: source, count: length)
 	#if os(Windows)
+		let windowsRules = true
 		let first = extendedPrefixUnits if hasExtendedPrefixBytes(source, length: length) else 0 as Count
 	#else
+		let windowsRules = false
 		let first = 0 as Count
 	#endif
 	for i in first upto length 'check'
-		let byte = __Raw.loadByte(source, offset: i)
-		if byte == 0 then return false
-		#if os(Windows)
-			if byte <= lastControlByte then return false
-			for j in 0 upto stringLength(invalidPathBytes) 'invalid'
-				if byte == stringByteAt(invalidPathBytes, index: j) then return false
-			end 'invalid'
-		#endif
+		if pathRefusesByte(__Raw.loadByte(source, offset: i), windowsRules: windowsRules) then return false
 	end 'check'
 	return true
 end 'pathBytesAllowed'

@@ -1,0 +1,72 @@
+// The one judgment of whether a text is the name of one entry of a directory, by a system's rules, which every call that takes
+// such a name asks before the system is asked anything.
+
+let WindowsColon = 58
+
+let WindowsDot = 46
+
+let WindowsSpace = 32
+
+// isEntryName is whether name is the name of one entry of a directory by rules: not empty, `.` or `..`, with no separator
+// and no byte that no path holds (pathRefusesByte). Windows' rules also refuse a `:`, which names a stream or a drive, a last
+// dot or space, which Windows drops, and a device name, since the calls that open a name in a held directory make names that
+// no other program of Windows can open.
+function isEntryName(name String, rules filepath.PathRules) returns bool
+	if name.isEmpty() or name == "." or name == ".." then return false
+	let windowsRules = rules == filepath.PathRules.windows
+	for at in 0 upto name.byteLength() 'bytes'
+		let byte = name.byteAtOrPanic(at)
+		if pathRefusesByte(byte, windowsRules: windowsRules) or filepath.FilePath.isSeparatorBy(byte, rules: rules) then return false
+		if windowsRules and byte == WindowsColon then return false
+	end 'bytes'
+	if not windowsRules then return true
+	let last = name.byteAtOrPanic((try name.byteLength() - 1 otherwise panic("isEntryName: the name is not empty")) as Count)
+	return last != WindowsDot and last != WindowsSpace and not isWindowsDeviceName(name)
+end 'isEntryName'
+
+// isWindowsDeviceName is whether Windows opens a device for name whatever directory it is asked in: what is before its first
+// dot, trailing spaces apart, in any case of its ASCII letters.
+function isWindowsDeviceName(name String) returns bool
+	var stemEnd = 0 as Count
+	while stemEnd < name.byteLength() and name.byteAtOrPanic(stemEnd) != WindowsDot 'stem'
+		stemEnd = stemEnd + 1
+	end 'stem'
+	while stemEnd > 0 and name.byteAtOrPanic(stemEnd - 1) == WindowsSpace 'spaces'
+		stemEnd = stemEnd - 1
+	end 'spaces'
+	return match name.sliceBytes(0, endPos: stemEnd).toUpper() 'device'
+		"CON" or
+		"PRN" or
+		"AUX" or
+		"NUL" or
+		"CONIN$" or
+		"CONOUT$" or
+		"COM0" or
+		"COM1" or
+		"COM2" or
+		"COM3" or
+		"COM4" or
+		"COM5" or
+		"COM6" or
+		"COM7" or
+		"COM8" or
+		"COM9" or
+		"COM¹" or
+		"COM²" or
+		"COM³" or
+		"LPT0" or
+		"LPT1" or
+		"LPT2" or
+		"LPT3" or
+		"LPT4" or
+		"LPT5" or
+		"LPT6" or
+		"LPT7" or
+		"LPT8" or
+		"LPT9" or
+		"LPT¹" or
+		"LPT²" or
+		"LPT³" gives true
+		default gives false
+	end 'device'
+end 'isWindowsDeviceName'

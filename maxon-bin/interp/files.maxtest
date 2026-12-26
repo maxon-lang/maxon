@@ -120,8 +120,8 @@ test 'a handle writes on from its position and an append handle at the end of th
 	expectOutput("handles", out: runMain(p, main: net.b.idle()), wanted: "0 0 0 0 0 0 {exists} 0 abcdgh ")
 end 'a handle writes on from its position and an append handle at the end of the file'
 
-function reportMode(mutates net Net, path ir.Reg)
-	let follow = net.b.konst(0)
+function reportMode(mutates net Net, path ir.Reg, followLinks ir.Word = 0)
+	let follow = net.b.konst(followLinks)
 	let mode = net.entry(ir.Rt.rtOsFileMode, args: ir.regs2(path, b: follow), kind: ir.IrKind.kindScalar)
 	net.report(mode)
 end 'reportMode'
@@ -328,9 +328,13 @@ test 'a run of the other family s paths halts at its first path naming both syst
 	expectReadHalts(target, path: "note", why: HaltReason.pathRules, fragment: wanted)
 end 'a run of the other family s paths halts at its first path naming both systems'
 
-// linuxVm is a run of a Linux machine, which a host of either POSIX family holds the path rules of.
+// posixVm is a run of a machine of a POSIX system, whose path rules a host of either POSIX family holds.
+function posixVm(system ast.TargetSystem) returns Vm
+	return Vm.new(Program.new(), limit: defaultStepLimit, argv: ast.StringList.create(0), seed: seedOfTest(0), stdin: ByteArray.create(0), machine: Machine.starting(ast.Target.make(ast.Target.host().arch, system: system), rootSeed: seedOfTest(0)))
+end 'posixVm'
+
 function linuxVm() returns Vm
-	return Vm.new(Program.new(), limit: defaultStepLimit, argv: ast.StringList.create(0), seed: seedOfTest(0), stdin: ByteArray.create(0), machine: Machine.starting(ast.Target.make(ast.Target.host().arch, system: ast.TargetSystem.linux), rootSeed: seedOfTest(0)))
+	return posixVm(ast.TargetSystem.linux)
 end 'linuxVm'
 
 function expectNoEntry(refusal Refusal, what String)
@@ -383,3 +387,383 @@ test 'the program directory is held exactly and the system roots are the only na
 		if files.answersMiss(configuration, name: "passwd") then panic("a Linux /etc answers a miss of passwd")
 	end 'systems'
 end 'the program directory is held exactly and the system roots are the only names /etc lacks'
+
+// linkTreeVm is a run of a POSIX machine whose working directory holds the file `file` of "one" and the directory `dir`, which
+// holds the file `inner` of "two" and the empty directory `sub`.
+function linkTreeVm(system ast.TargetSystem = ast.TargetSystem.linux) returns Vm
+	var vm = posixVm(system)
+	written(vm, path: "file", content: "one")
+	madeAt(vm, path: "dir")
+	written(vm, path: "dir/inner", content: "two")
+	madeAt(vm, path: "dir/sub")
+	return vm
+end 'linkTreeVm'
+
+function madeAt(mutates vm Vm, path String)
+	if not (try madeDirectory(vm, row: testRow, text: path) otherwise panic("a directory in the working directory halted")) then panic("{path} was not made")
+end 'madeAt'
+
+function expectNoDirectoryMade(mutates vm Vm, path String)
+	if (try madeDirectory(vm, row: testRow, text: path) otherwise panic("a directory at {path} halted")) then panic("a directory was made at {path}")
+end 'expectNoDirectoryMade'
+
+// linked makes a link of the machine's files under a name of the directory at a path, which no row of a program makes.
+function linked(mutates vm Vm, directory String, name String, target String)
+	let into = nodeOf(vm, path: directory)
+	let at = calendarReading(vm)
+	_ = vm.machine.files.madeLink(into, name: name, target: target, at: at)
+end 'linked'
+
+// runOverLinks runs main on the machine of the project's target, whose working directory holds the file `file` of "one" and a
+// link under each name to the target beside it, which no program makes, and gives its standard output.
+function runOverLinks(p ast.Project, main ir.IrFunction, names ast.StringList, targets ast.StringList) returns String
+	var prog = Program.new()
+	var paths = CountLists.create(0)
+	let modules = modulesOf(main, others: ir.IrFunctionList.create(0))
+	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: main.decl)
+	var vm = Vm.new(prog, limit: defaultStepLimit, argv: ast.StringList.create(0), seed: seedOfTest(0), stdin: ByteArray.create(0), machine: Machine.starting(targetOf(p), rootSeed: seedOfTest(0)))
+	written(vm, path: "file", content: "one")
+	for i in 0 upto names.count() 'links'
+		linked(vm, directory: ".", name: names.get(i), target: try targets.get(i) otherwise panic("a link with no target"))
+	end 'links'
+	layoutFaults(vm)
+	var job = Interp.new(vm)
+	executeProcess(job, p: p, modules: modules, paths: paths)
+	finishProcess(job.m.vm)
+	if job.m.vm.violations.count() != 0 or job.m.vm.halted.isSome() then panic("{job.m.vm.violations.count()} violations, halted {job.m.vm.halted.isSome()}")
+	return String.from(job.m.vm.stdout.clone())
+end 'runOverLinks'
+
+// entryAtName is the node a directory holds under a name, a link among them as itself.
+function entryAtName(mutates vm Vm, directory String, name String) returns Count
+	let into = nodeOf(vm, path: directory)
+	let held = vm.machine.files.entryOf(into, name: name)
+	if not held.isSome() then panic("{directory} holds no {name}")
+	return held.unwrap()
+end 'entryAtName'
+
+function textOfFile(mutates vm Vm, path String) returns String
+	let n = nodeOf(vm, path: path)
+	return String.from(vm.machine.files.nodeAt(n).bytes.clone())
+end 'textOfFile'
+
+function expectText(mutates vm Vm, path String, wanted String)
+	let held = textOfFile(vm, path: path)
+	if held != wanted then panic("{path} holds '{held}', not '{wanted}'")
+end 'expectText'
+
+function expectSameNode(mutates vm Vm, path String, wanted String)
+	if nodeOf(vm, path: path) != nodeOf(vm, path: wanted) then panic("{path} is not {wanted}")
+end 'expectSameNode'
+
+// expectWrittenThrough writes by a path that leads through a link and reads what it wrote at the path that the link stands for.
+function expectWrittenThrough(mutates vm Vm, path String, held String)
+	written(vm, path: path, content: "new")
+	expectText(vm, path: held, wanted: "new")
+	expectSameNode(vm, path: path, wanted: held)
+end 'expectWrittenThrough'
+
+function expectReach(consumes reach Reach, wanted Refusal, what String)
+	match consumes reach 'reach'
+		node(_) then panic("{what} was not refused")
+		refused(refusal) then expectSameRefusal(refusal, wanted: wanted, what: what)
+	end 'reach'
+end 'expectReach'
+
+function expectSameRefusal(refusal Refusal, wanted Refusal, what String)
+	if refusal != wanted then panic("{what} was refused otherwise: {refusal.name}, not {wanted.name}")
+end 'expectSameRefusal'
+
+function expectRefused(refused Option with Refusal, wanted Refusal, what String)
+	if not refused.isSome() then panic("{what} was not refused")
+	expectSameRefusal(refused.clone().unwrap(), wanted: wanted, what: what)
+end 'expectRefused'
+
+function expectDone(refused Option with Refusal, what String)
+	if refused.isSome() then panic("{what} was refused: {refused.clone().unwrap().name}")
+end 'expectDone'
+
+function lookedAt(mutates vm Vm, path String) returns Reach
+	return try reached(vm, row: testRow, text: path) otherwise panic("a look at {path} halted")
+end 'lookedAt'
+
+function movedTo(mutates vm Vm, source String, dest String, replace bool = true) returns Option with Refusal
+	return try moved(vm, row: testRow, source: source, dest: dest, replace: replace) otherwise panic("a move of {source} halted")
+end 'movedTo'
+
+function fileDeleted(mutates vm Vm, path String) returns Option with Refusal
+	return try deletedFile(vm, row: testRow, text: path) otherwise panic("a delete of {path} halted")
+end 'fileDeleted'
+
+function directoryDeleted(mutates vm Vm, path String) returns Option with Refusal
+	return try deletedDirectory(vm, row: testRow, text: path) otherwise panic("a directory delete of {path} halted")
+end 'directoryDeleted'
+
+function opening(mutates vm Vm, path String, existing ExistingFile) returns Reach
+	return try madeFile(vm, row: testRow, text: path, existing: existing, executable: false) otherwise panic("an open of {path} halted")
+end 'opening'
+
+function listingOf(mutates vm Vm, path String) returns ast.StringList
+	match consumes try listed(vm, row: testRow, text: path, suffix: "") otherwise panic("a listing of {path} halted") 'listing'
+		paths(entries) then return entries
+		refused(refusal) then panic("{path} was not listed: {refusal.name}")
+	end 'listing'
+end 'listingOf'
+
+test 'a link to a file is read, written and appended to through'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linkTreeVm()
+	linked(vm, directory: ".", name: "link", target: "file")
+	var appended = 0 as Count
+	match consumes opening(vm, path: "link", existing: ExistingFile.kept) 'append'
+		node(n) then appended = n
+		refused(refusal) then panic("an append through the link was refused: {refusal.name}")
+	end 'append'
+	if appended != nodeOf(vm, path: "file") then panic("an append through the link opened another node")
+	expectText(vm, path: "link", wanted: "one")
+	expectWrittenThrough(vm, path: "link", held: "file")
+	let kept = entryAtName(vm, directory: ".", name: "link")
+	if not vm.machine.files.isLink(kept) then panic("a write through a link replaced it")
+end 'a link to a file is read, written and appended to through'
+
+test 'a link to a directory in the middle of a path leads into it'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linkTreeVm()
+	linked(vm, directory: ".", name: "d", target: "dir")
+	expectSameNode(vm, path: "d", wanted: "dir")
+	expectSameNode(vm, path: "d/", wanted: "dir")
+	expectText(vm, path: "d/inner", wanted: "two")
+	expectWrittenThrough(vm, path: "d/made", held: "dir/made")
+	expectDone(movedTo(vm, source: "d/made", dest: "d/renamed"), what: "a rename inside a link")
+	expectDone(fileDeleted(vm, path: "d/renamed"), what: "a delete inside a link")
+	expectReach(lookedAt(vm, path: "dir/renamed"), wanted: Refusal.noEntry, what: "what was deleted through the link")
+end 'a link to a directory in the middle of a path leads into it'
+
+test 'a link s target is followed from the link s directory or the root, and a dot-dot after it leaves the real directory'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linkTreeVm()
+	let work = vm.machine.files.plainPath(vm.working)
+	linked(vm, directory: "dir/sub", name: "up", target: "../inner")
+	linked(vm, directory: ".", name: "absolute", target: "{work}/file")
+	linked(vm, directory: ".", name: "deep", target: "dir/sub")
+	linked(vm, directory: ".", name: "parent", target: "dir/sub/..")
+	linked(vm, directory: ".", name: "outer", target: "deep/up")
+	expectText(vm, path: "dir/sub/up", wanted: "two")
+	expectText(vm, path: "absolute", wanted: "one")
+	expectText(vm, path: "deep/up", wanted: "two")
+	expectText(vm, path: "deep/../inner", wanted: "two")
+	expectText(vm, path: "parent/inner", wanted: "two")
+	expectText(vm, path: "outer", wanted: "two")
+end 'a link s target is followed from the link s directory or the root, and a dot-dot after it leaves the real directory'
+
+test 'a dangling link names nothing to a look, is a name taken to an exclusive open, and a write makes its target'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linkTreeVm()
+	linked(vm, directory: ".", name: "dangling", target: "dir/later")
+	expectNoDirectoryMade(vm, path: "dangling")
+	expectReach(opening(vm, path: "dangling", existing: ExistingFile.refused), wanted: Refusal.exists, what: "an exclusive open of a dangling link")
+	expectReach(lookedAt(vm, path: "dangling"), wanted: Refusal.noEntry, what: "a look through a dangling link")
+	written(vm, path: "dangling", content: "late")
+	expectText(vm, path: "dir/later", wanted: "late")
+end 'a dangling link names nothing to a look, is a name taken to an exclusive open, and a write makes its target'
+
+// MAXSYMLINKS is 40 in Linux and 32 in XNU, counted over the whole path.
+test 'a walk follows forty links of a path on Linux and thirty-two on macOS'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	expectLinkBound(ast.TargetSystem.linux, most: 40)
+	expectLinkBound(ast.TargetSystem.macos, most: 32)
+end 'a walk follows forty links of a path on Linux and thirty-two on macOS'
+
+// chained makes the links c1 to c<length> in the working directory, the first to `file` and each other to the one before.
+function chained(mutates vm Vm, length Count)
+	var target = "file"
+	for i in 0 upto length 'links'
+		let name = "c{table.successor(i)}"
+		linked(vm, directory: ".", name: name, target: target)
+		target = name
+	end 'links'
+end 'chained'
+
+// throughSelf is the path of `file` by way of the link `self` a number of times.
+function throughSelf(times Count) returns String
+	var path = "file"
+	for _ in 0 upto times 'times'
+		path = "self/{path}"
+	end 'times'
+	return path
+end 'throughSelf'
+
+function expectLinkBound(system ast.TargetSystem, most Count)
+	var vm = linkTreeVm(system)
+	let past = table.successor(most)
+	chained(vm, length: past)
+	linked(vm, directory: ".", name: "self", target: ".")
+	linked(vm, directory: ".", name: "loop", target: "loop")
+	expectSameNode(vm, path: "c{most}", wanted: "file")
+	expectReach(lookedAt(vm, path: "c{past}"), wanted: Refusal.tooManyLinks, what: "a chain past the bound")
+	expectSameNode(vm, path: throughSelf(most), wanted: "file")
+	expectReach(lookedAt(vm, path: throughSelf(past)), wanted: Refusal.tooManyLinks, what: "a path past the bound")
+	expectReach(lookedAt(vm, path: "loop"), wanted: Refusal.tooManyLinks, what: "a loop")
+	if Refusal.tooManyLinks.failure() != Failure.other then panic("ELOOP is not the runtime's other failure")
+end 'expectLinkBound'
+
+// expectLookHalts fails unless a look at a path halts the run as outside the machine, with the fragment in the halt's text.
+function expectLookHalts(mutates vm Vm, path String, fragment String)
+	_ = try reached(vm, row: testRow, text: path) otherwise 'halted'
+		expectHaltedOutside(vm, fragment: fragment)
+		return
+	end 'halted'
+	panic("a look at {path} did not halt")
+end 'expectLookHalts'
+
+function expectHaltedOutside(vm Vm, fragment String)
+	let halted = vm.halted.clone().unwrap()
+	if halted.reason != HaltReason.outsideMachine or not table.contains(halted.text, fragment: fragment) then panic("halted with: {halted.text}")
+end 'expectHaltedOutside'
+
+test 'a link to what the machine does not hold halts the run naming the path'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linkTreeVm()
+	linked(vm, directory: ".", name: "out", target: "/proc/version")
+	expectLookHalts(vm, path: "out", fragment: "reaching /work/out")
+end 'a link to what the machine does not hold halts the run naming the path'
+
+test 'a delete, a rename and a directory delete act on the link itself'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linkTreeVm()
+	linked(vm, directory: ".", name: "link", target: "file")
+	expectDone(fileDeleted(vm, path: "link"), what: "a delete of a link")
+	expectReach(lookedAt(vm, path: "link"), wanted: Refusal.noEntry, what: "a deleted link")
+	expectText(vm, path: "file", wanted: "one")
+	linked(vm, directory: ".", name: "link", target: "file")
+	let made = entryAtName(vm, directory: ".", name: "link")
+	expectDone(movedTo(vm, source: "link", dest: "dir/moved"), what: "a rename of a link")
+	if entryAtName(vm, directory: "dir", name: "moved") != made then panic("a rename moved what the link names")
+	expectText(vm, path: "file", wanted: "one")
+	expectReach(lookedAt(vm, path: "dir/moved"), wanted: Refusal.noEntry, what: "a relative link moved away from its target")
+	linked(vm, directory: ".", name: "onto", target: "file")
+	written(vm, path: "spare", content: "spare")
+	expectDone(movedTo(vm, source: "spare", dest: "onto"), what: "a rename onto a link")
+	let replaced = entryAtName(vm, directory: ".", name: "onto")
+	if vm.machine.files.isLink(replaced) then panic("a rename onto a link did not replace it")
+	expectText(vm, path: "onto", wanted: "spare")
+	expectText(vm, path: "file", wanted: "one")
+	linked(vm, directory: ".", name: "taken", target: "gone")
+	expectRefused(movedTo(vm, source: "file", dest: "taken", replace: false), wanted: Refusal.exists, what: "an exclusive rename onto a dangling link")
+	linked(vm, directory: ".", name: "d", target: "dir/sub")
+	expectRefused(directoryDeleted(vm, path: "d"), wanted: Refusal.wrongKind, what: "a directory delete of a link to an empty directory")
+	expectRefused(movedTo(vm, source: "dir", dest: "d"), wanted: Refusal.notDirectory, what: "a directory renamed onto a link to one")
+	expectDone(fileDeleted(vm, path: "d"), what: "a delete of a link to a directory")
+	_ = nodeOf(vm, path: "dir/sub")
+end 'a delete, a rename and a directory delete act on the link itself'
+
+test 'a listing holds a link s name and lists the directory that a link leads to'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linkTreeVm()
+	linked(vm, directory: ".", name: "d", target: "dir")
+	linked(vm, directory: ".", name: "dangling", target: "gone")
+	let here = listingOf(vm, path: ".")
+	for name in ["d", "dangling", "dir", "file"] 'names'
+		if not here.contains(listedPath(".", name: name)) then panic("the working directory's listing lacks {name}")
+	end 'names'
+	let through = listingOf(vm, path: "d")
+	if through.count() != 2 or not through.contains(listedPath("d", name: "inner")) or not through.contains(listedPath("d", name: "sub")) then panic("a listing through a link is not its directory's")
+end 'a listing holds a link s name and lists the directory that a link leads to'
+
+// exchangedNow exchanges two entries at a reading of the calendar, which it gives.
+function exchangedNow(mutates vm Vm, first Count, firstName String, second Count, secondName String) returns FileTime
+	let at = calendarReading(vm)
+	vm.machine.files.exchanged(first, firstName: firstName, second: second, secondName: secondName, at: at)
+	return at
+end 'exchangedNow'
+
+test 'two entries change places in one step, and each directory moved has its new parent'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linkTreeVm()
+	let work = vm.working
+	let directory = nodeOf(vm, path: "dir")
+	let plain = nodeOf(vm, path: "file")
+	let sub = nodeOf(vm, path: "dir/sub")
+	_ = exchangedNow(vm, first: work, firstName: "file", second: work, secondName: "dir")
+	if nodeOf(vm, path: "file") != directory or nodeOf(vm, path: "dir") != plain then panic("a file and a directory did not change places")
+	expectText(vm, path: "file/inner", wanted: "two")
+	expectText(vm, path: "dir", wanted: "one")
+	expectSameNode(vm, path: "file/..", wanted: ".")
+	let second = exchangedNow(vm, first: work, firstName: "dir", second: directory, secondName: "sub")
+	if nodeOf(vm, path: "dir") != sub or nodeOf(vm, path: "file/sub") != plain then panic("entries of two directories did not change places")
+	expectSameNode(vm, path: "dir/..", wanted: ".")
+	if vm.machine.files.above(plain) != directory or vm.machine.files.above(sub) != work then panic("an exchanged node kept its parent")
+	if vm.machine.files.physicalPath(sub) != "{vm.machine.files.plainPath(work)}/dir" then panic("{vm.machine.files.physicalPath(sub)}")
+	if modifiedOf(vm, node: work).nanos != second.nanos or modifiedOf(vm, node: directory).nanos != second.nanos then panic("an exchange did not write both directories")
+end 'two entries change places in one step, and each directory moved has its new parent'
+
+// The answers are those of the Linux kernel, and of the runtime where it reads more than one errno (endDirectoryDelete).
+test 'a separator after a name asks for a directory, as each Linux call answers it'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linkTreeVm()
+	linked(vm, directory: ".", name: "link", target: "file")
+	linked(vm, directory: ".", name: "d", target: "dir")
+	linked(vm, directory: ".", name: "empty", target: "dir/sub")
+	linked(vm, directory: ".", name: "dangling", target: "gone")
+	linked(vm, directory: ".", name: "slashed", target: "gone/")
+	linked(vm, directory: ".", name: "loop", target: "loop")
+	expectReach(lookedAt(vm, path: "link/"), wanted: Refusal.notDirectory, what: "a look at a link to a file with a separator")
+	expectReach(lookedAt(vm, path: "dangling/"), wanted: Refusal.noEntry, what: "a look at a dangling link with a separator")
+	for path in ["file/", "link/", "d/", "dangling/", "loop/"] 'files'
+		expectRefused(fileDeleted(vm, path: path), wanted: Refusal.notDirectory, what: "a delete of {path}")
+	end 'files'
+	expectRefused(fileDeleted(vm, path: "dir/"), wanted: Refusal.isDirectory, what: "a delete of dir/")
+	for path in ["file", "link", "empty", "empty/", "d/", "dangling", "loop"] 'kinds'
+		expectRefused(directoryDeleted(vm, path: path), wanted: Refusal.wrongKind, what: "a directory delete of {path}")
+	end 'kinds'
+	for path in ["file/", "link/", "dangling/", "loop/"] 'missing'
+		expectRefused(directoryDeleted(vm, path: path), wanted: Refusal.noEntry, what: "a directory delete of {path}")
+	end 'missing'
+	for pair in [["d/", "x"], ["link/", "x"], ["link", "x/"], ["file", "new/"], ["file", "dir/"], ["dir", "link/"]] 'renames'
+		let source = try pair.get(0) otherwise panic("a pair")
+		let dest = try pair.get(1) otherwise panic("a pair")
+		expectRefused(movedTo(vm, source: source, dest: dest), wanted: Refusal.notDirectory, what: "a rename of {source} to {dest}")
+	end 'renames'
+	expectRefused(movedTo(vm, source: "file", dest: "new/", replace: false), wanted: Refusal.notDirectory, what: "an exclusive rename to new/")
+	expectReach(lookedAt(vm, path: "new"), wanted: Refusal.noEntry, what: "the destination of a refused rename")
+	for path in ["new/", "file/", "d/", "loop/", "slashed"] 'creates'
+		expectReach(opening(vm, path: path, existing: ExistingFile.emptied), wanted: Refusal.isDirectory, what: "a creating open of {path}")
+	end 'creates'
+	expectReach(opening(vm, path: "new/", existing: ExistingFile.refused), wanted: Refusal.isDirectory, what: "an exclusive open of new/")
+	expectReach(opening(vm, path: "slashed", existing: ExistingFile.refused), wanted: Refusal.exists, what: "an exclusive open of a link")
+	expectText(vm, path: "file", wanted: "one")
+	expectNoDirectoryMade(vm, path: "dangling/")
+	madeAt(vm, path: "fresh/")
+	expectDone(movedTo(vm, source: "fresh", dest: "again/"), what: "a rename of a directory to a name with a separator")
+end 'a separator after a name asks for a directory, as each Linux call answers it'
+
+// A look follows a link that a separator ends on every POSIX system; what a macOS machine answers a call that acts on such a name,
+// or that makes a file at a name a separator ends where no entry is, the model does not hold.
+test 'a macOS machine halts where it does not hold what a separator after a name means'
+	if not hostHoldsPathRules(ast.TargetSystem.macos) then return
+	var vm = linkTreeVm(ast.TargetSystem.macos)
+	linked(vm, directory: ".", name: "d", target: "dir")
+	expectSameNode(vm, path: "d/", wanted: "dir")
+	expectReach(opening(vm, path: "file/", existing: ExistingFile.emptied), wanted: Refusal.notDirectory, what: "a creating open of file/")
+	expectReach(opening(vm, path: "dir/", existing: ExistingFile.emptied), wanted: Refusal.isDirectory, what: "a creating open of dir/")
+	expectRefused(movedTo(vm, source: "file", dest: "new/"), wanted: Refusal.notDirectory, what: "a rename to new/")
+	expectDeleteHalts(vm, path: "d/", fragment: "a separator after the symbolic link")
+	var other = linkTreeVm(ast.TargetSystem.macos)
+	expectCreateHalts(other, path: "new/", fragment: "a separator after a name to make")
+end 'a macOS machine halts where it does not hold what a separator after a name means'
+
+function expectDeleteHalts(mutates vm Vm, path String, fragment String)
+	_ = try deletedFile(vm, row: testRow, text: path) otherwise 'halted'
+		expectHaltedOutside(vm, fragment: fragment)
+		return
+	end 'halted'
+	panic("a delete of {path} did not halt")
+end 'expectDeleteHalts'
+
+function expectCreateHalts(mutates vm Vm, path String, fragment String)
+	_ = try madeFile(vm, row: testRow, text: path, existing: ExistingFile.emptied, executable: false) otherwise 'halted'
+		expectHaltedOutside(vm, fragment: fragment)
+		return
+	end 'halted'
+	panic("a creating open of {path} did not halt")
+end 'expectCreateHalts'

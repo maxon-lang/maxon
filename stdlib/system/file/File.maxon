@@ -103,7 +103,11 @@ let ModePermissionMask = 0xFFF
 
 // modeAt is the FileMode of the word __Builtins.fileModeWord gives for the path.
 function modeAt(path filepath.FilePath, followLinks bool) returns FileMode throws FileAccessError
-	let word = try __Builtins.fileModeWord(path.path, followLinks)
+	return fileModeOfWord(try __Builtins.fileModeWord(path.path, followLinks))
+end 'modeAt'
+
+// fileModeOfWord is the FileMode of a word of a file's kind and permissions, as the runtime writes one (posixModeWord).
+export function fileModeOfWord(word Count) returns FileMode
 	let kind = match (word shr ModeKindShift) and ModeKindMask 'kind'
 		0 gives FileKind.regular
 		1 gives FileKind.directory
@@ -118,7 +122,54 @@ function modeAt(path filepath.FilePath, followLinks bool) returns FileMode throw
 	if (word and ModeNoPermissionsFlag) != 0 then return FileMode.make(kind, permissions: FilePermissions.notReported)
 	let bits = (word and ModePermissionMask) as PermissionBits
 	return FileMode.make(kind, permissions: FilePermissions.bits(bits))
-end 'modeAt'
+end 'fileModeOfWord'
+
+/// Why `File.createLink` made no link: `unsupported` is a file system that has no symbolic links, `notPermitted` a refusal of
+/// the operation itself, and `invalidTarget` a text that no link holds, an empty one or one with a NUL byte.
+public enum FileCreateLinkError implements Error
+	notFound
+	accessDenied
+	alreadyExists
+	unsupported
+	notPermitted
+	invalidTarget
+	failed
+
+	public function failure() returns FileFailure
+		return match self 'cause'
+			notFound gives FileFailure.notFound
+			accessDenied gives FileFailure.accessDenied
+			alreadyExists gives FileFailure.alreadyExists
+			unsupported or
+			notPermitted or
+			invalidTarget or
+			failed gives FileFailure.failed
+		end 'cause'
+	end 'failure'
+end 'FileCreateLinkError'
+
+function createLinkErrorOf(cause __HeldDirectoryError) returns FileCreateLinkError
+	return match cause 'cause'
+		notFound gives FileCreateLinkError.notFound
+		accessDenied gives FileCreateLinkError.accessDenied
+		alreadyExists gives FileCreateLinkError.alreadyExists
+		unsupported gives FileCreateLinkError.unsupported
+		notPermitted gives FileCreateLinkError.notPermitted
+		notEmpty or
+		busy or
+		otherKind or
+		invalidName or
+		failed gives FileCreateLinkError.failed
+	end 'cause'
+end 'createLinkErrorOf'
+
+// isLinkTarget is whether a symbolic link holds the text, which every call that makes one asks before the system is asked.
+export function isLinkTarget(target String) returns bool
+	return not target.isEmpty() and not target.contains("\0")
+end 'isLinkTarget'
+
+// The directory of a call of atCreateLink that takes a path of the working directory, which the call does not read.
+let UnreadDirectory = 0 as Count
 
 let FileReadFailedReason = "reading the file failed"
 
@@ -277,6 +328,16 @@ extension File
 	public static function info(path filepath.FilePath) returns FileInfo throws FileAccessError
 		return try __Builtins.fileInfo(path.path)
 	end 'info'
+
+	/// Make a symbolic link at `path` that holds `target` as given: a relative one is read from the directory of the link,
+	/// and one that names nothing makes a link all the same. An entry at `path`, a dangling link included, is
+	/// `alreadyExists`.
+	public static function createLink(path filepath.FilePath, target String) throws FileCreateLinkError
+		if not isLinkTarget(target) then throw FileCreateLinkError.invalidTarget
+		try __Builtins.atCreateLink(UnreadDirectory, path.path, target, true) otherwise (e) 'refused'
+			throw createLinkErrorOf(e)
+		end 'refused'
+	end 'createLink'
 
 	/// The text a symbolic link holds.
 	public static function readLink(path filepath.FilePath) returns String throws FileLinkError

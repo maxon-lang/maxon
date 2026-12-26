@@ -73,3 +73,38 @@ test 'a Windows machine starts at the normal class and takes every class'
 	let wide = priorityRun(target, asked: steps4(4294967360, b: 0, c: 2097152, d: 4294967296))
 	if wide != "32 0 64 2 64 2 64 2 64 " then panic("wide: {wide}")
 end 'a Windows machine starts at the normal class and takes every class'
+
+function reportFlag(mutates net Net, entry ir.Rt, path String)
+	let key = net.b.text(path)
+	let flag = net.b.runtime(entry, kind: ir.IrKind.kindScalar, args: ir.regs1(key))
+	net.b.writeAnswer(flag)
+end 'reportFlag'
+
+test 'the rows of a look follow a link, and linkMode and readLink answer for the link itself'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	var net = Net.over(Fn.main(p))
+	let link = net.b.text("link")
+	reportMode(net, path: link, followLinks: 1)
+	reportMode(net, path: link)
+	let slashed = net.b.text("d/")
+	reportMode(net, path: slashed)
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "link", given: true)
+	reportFlag(net, entry: ir.Rt.rtOsExists, path: "link")
+	reportFlag(net, entry: ir.Rt.rtOsExists, path: "dangling")
+	reportFlag(net, entry: ir.Rt.rtOsIsDirectory, path: "d")
+	reportGiven(net, entry: ir.Rt.rtOsReadLink, argument: "link", given: true)
+	reportGiven(net, entry: ir.Rt.rtOsReadLink, argument: "dangling", given: true)
+	for refused in ["file", "d/", "missing", "link/"] 'refused'
+		reportGiven(net, entry: ir.Rt.rtOsReadLink, argument: refused, given: false)
+	end 'refused'
+	let out = runOverLinks(p, main: net.b.idle(), names: ["link", "dangling", "d"], targets: ["file", "gone", "."])
+	// A kind is its word from the twelfth bit: 0 a file, 1 a directory, 2 a link, whose Linux mode is every access bit.
+	let fileWord = 0x1A4
+	let linkWord = 2 * 4096 + 0x1FF
+	let directoryWord = 4096 + 0x1ED
+	let notALink = ast.errorLinkNotALink + 1
+	let notFound = ast.errorLinkNotFound + 1
+	let wanted = "{fileWord}/0 {linkWord}/0 {directoryWord}/0 0 one 1 0 1 0 file 0 gone {notALink} {notALink} {notFound} {notFound} "
+	if out != wanted then panic("{out}, not {wanted}")
+end 'the rows of a look follow a link, and linkMode and readLink answer for the link itself'

@@ -7201,10 +7201,18 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   out of it, and a start that needs its path fails in the step of the directory. A Windows machine holds every process's directory
   open: a rename or delete of it is `busy`, and a rename of one above it `accessDenied`. A POSIX machine removes no directory by a
   last name `.` (`deleteFailed`) or `..` (`notEmpty`) and renames none by either (`busy`), as `rmdir` and `rename` refuse them.
+  A POSIX machine follows the symbolic links of a path as the system does, a relative target from the link's directory, up to 40
+  links on a path on Linux and 32 on macOS, past which the call fails as at the system's `ELOOP`. A delete, a rename, a directory or
+  a link made, an exclusive open, `File.linkMode` and `File.readLink` take a link that ends the path as itself. The run stops where the
+  machine does not hold what a system answers: at a link on a Windows machine, and on macOS at a separator after a name that a call
+  deletes, renames or makes a file or a directory at, where that name is a link or, for a file to make, is not there.
   The machine's paths follow the host's `FilePath` rules, so a run whose target's system is of the other family (a Linux target
   interpreted on Windows) stops at its first path, naming both systems, and the corpus runs such a program natively alone.
-  What it holds open is one table of descriptors (`maxon-bin/interp/descriptors.maxon`), shared by its files and its loopback
-  sockets: a word is a row from 1 that is never given again, `descriptorOf(vm, word, kind)` is the one check of every word an entry is
+  A held directory (`__HeldDirectory`, `maxon-bin/interp/heldnames.maxon`) names its node, whatever becomes of the paths that led
+  there, and each of its calls looks one name up in that node, following no link; the run stops where a name is not there in a
+  directory whose names the machine does not all hold.
+  What it holds open is one table of descriptors (`maxon-bin/interp/descriptors.maxon`), shared by its files, its held
+  directories and its loopback sockets: a word is a row from 1 that is never given again, `descriptorOf(vm, word, kind)` is the one check of every word an entry is
   handed, and a word of the other kind or of a closed socket is an interpreter panic. Its environment is the run's own table
   (`maxon-bin/interp/environment.maxon`), which every environment row reads and writes and no process shares: a POSIX machine starts
   with `PATH=/usr/bin` and `PWD=/work` (the image's working directory), a Windows one (by the project's target) with
@@ -7274,7 +7282,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   thread until the holder unlocks or closes (or its process ends), so a wait that nothing can end is the run's deadlock, whose line
   names the file by the path that the waiter wrote, as the runtime's does ("A wait for a file's lock"); `quiesce` is answered beside
   such a wait; and a child's wait that only another process's handle could end stops the run (see "Children"). `__Builtins.directoryResolve`
-  gives the path from the root, `.` and `..` walked (the machine holds no link), `\\?\` before it on Windows.
+  gives the path from the root, each link followed and `.` and `..` walked, `\\?\` before it on Windows. On Linux it follows up to
+  255 links, as the runtime's own walk does.
 - **The process opens itself, and the signals it sends itself run** (the interpreter's `processes.maxon`
   and `interrupts.maxon`). `rt.os.processOpen` of the process id the machine gives (`Process.id()`) opens a handle in the descriptor
   table, with a start that is the calendar's first second (a checked start that differs finds no process); its identity and close

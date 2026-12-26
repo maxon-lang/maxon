@@ -1,11 +1,12 @@
 /// Type-safe filesystem path with platform-aware separator.
 /// @category System
+// The two bytes that separate names, `/` by every system's rules and `\` by Windows'.
+let SlashByte = 47
+
+let BackslashByte = 92
+
 #if os(Windows)
 	let pathSeparator = "\\"
-
-	let pathSeparatorByte = 92
-
-	let otherSeparatorByte = 47
 
 	// ':' after a drive letter.
 	let DriveColonByte = 58
@@ -27,8 +28,18 @@
 	let DeviceUncVolume = "unc"
 #else
 	let pathSeparator = "/"
+#endif
 
-	let pathSeparatorByte = 47
+/// Which system's rules read a path's text: Linux's and macOS's, or Windows'.
+export enum PathRules
+	posix
+	windows
+end 'PathRules'
+
+#if os(Windows)
+	export let hostPathRules = PathRules.windows
+#else
+	export let hostPathRules = PathRules.posix
 #endif
 
 public enum PathResolveError implements Error
@@ -146,12 +157,16 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 	/// Whether `byte` separates two names of a path on this host: `/` on Linux and macOS, where `\` is a byte of a
 	/// name, and `\` or `/` on Windows. Every reading of a path's separators asks it.
 	public static function isSeparator(byte Byte) returns bool
-		#if os(Windows)
-			return byte == pathSeparatorByte or byte == otherSeparatorByte
-		#else
-			return byte == pathSeparatorByte
-		#endif
+		return isSeparatorBy(byte, rules: hostPathRules)
 	end 'isSeparator'
+
+	/// Whether `byte` separates two names of a path by the rules given.
+	export static function isSeparatorBy(byte Byte, rules PathRules) returns bool
+		return match rules 'rules'
+			posix gives byte == SlashByte
+			windows gives byte == SlashByte or byte == BackslashByte
+		end 'rules'
+	end 'isSeparatorBy'
 
 	/// How many leading bytes of `spelling` are its root, which `normalize` keeps as it is and `parent` stops at: every
 	/// leading `/` on Linux and macOS; on Windows `C:\`, a drive-relative `C:`, a UNC `\\server\share\`, a device path's

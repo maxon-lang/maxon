@@ -120,6 +120,14 @@
 		return fdControl(fd, command: copyCloseOnExec, argument: lowest)
 	end 'fdCopiedFrom'
 
+	// makeBlocking clears the O_NONBLOCK of an open that was not to wait, before anything else sees the fd.
+	function makeBlocking(fd Count)
+		let status = fdStatusFlags(fd)
+		if not failed(status) and (status and openNonblock) != 0 'waits'
+			setFdStatusFlags(fd, flags: __Raw.wrappingSub(status, right: openNonblock))
+		end 'waits'
+	end 'makeBlocking'
+
 	function fileCreationMode(how Count) returns Count
 		if how == openToCreatePrivate then return privateFileMode
 		if how == openToCreateExecutable or how == openToWriteExecutable then return executableFileMode
@@ -709,4 +717,226 @@
 			panic("a green thread's stack cannot be given back to the system")
 		end 'failed'
 	end 'releaseStack'
+#endif
+
+// The held directory (rt.at), Go's os.Root on unix (os/root_unix.go over internal/syscall/unix's at*.go): each call takes a
+// directory's fd and one name of an entry of it, which the library has judged, and makes a call of the at family that follows
+// no link there. Where one errno has two meanings, a look made after the refusal chooses between them; no look comes before a
+// use.
+#if os(Linux) or os(macOS)
+	// The cases of __HeldDirectoryError, by their position in the enum.
+	let heldNotFound = 0
+
+	let heldAccessDenied = 1
+
+	let heldAlreadyExists = 2
+
+	let heldNotEmpty = 3
+
+	let heldBusy = 4
+
+	let heldOtherKind = 5
+
+	let heldUnsupported = 6
+
+	let heldNotPermitted = 7
+
+	let heldInvalidName = 8
+
+	let heldFailed = 9
+
+	// heldFailureOf is the case of __HeldDirectoryError that an errno of a call of these is, where the call gives it no
+	// meaning of its own.
+	function heldFailureOf(errno Count) returns Count
+		if errno == enoent then return heldNotFound
+		if errno == eacces then return heldAccessDenied
+		if errno == eperm then return heldNotPermitted
+		if errno == eexist then return heldAlreadyExists
+		if errno == enotempty then return heldNotEmpty
+		if errno == ebusy or errno == etxtbsy then return heldBusy
+		// A file or a link where a directory is asked for, a link that O_NOFOLLOW refuses, a directory where a file is asked
+		// for.
+		if errno == enotdir or errno == eloop or errno == eisdir then return heldOtherKind
+		if errno == enametoolong or errno == eilseq then return heldInvalidName
+		return heldFailed
+	end 'heldFailureOf'
+
+	// An open of a socket, or of a device that has no driver, is refused before its kind can be read.
+	function openedFileFailureOf(errno Count) returns Count
+		if errno == enxio or errno == enodev or errno == eopnotsupp then return heldOtherKind
+		return heldFailureOf(errno)
+	end 'openedFileFailureOf'
+
+	// symlinkat's refusal of a file system that has no links is noLinksErrno, the system's own. The one call whose path may
+	// have more than a name, File.createLink's, passes through directories: a file among them is a path that is not there,
+	// and a loop of links is no kind of the entry.
+	function createLinkFailureOf(errno Count) returns Count
+		if errno == noLinksErrno or errno == eopnotsupp or errno == enosys then return heldUnsupported
+		if errno == enotdir then return heldNotFound
+		if errno == eloop then return heldFailed
+		return heldFailureOf(errno)
+	end 'createLinkFailureOf'
+
+	// A directory that holds an entry is EEXIST to rmdir on some file systems.
+	function deleteDirectoryFailureOf(errno Count) returns Count
+		if errno == eexist then return heldNotEmpty
+		return heldFailureOf(errno)
+	end 'deleteDirectoryFailureOf'
+
+	// The refusals of a rename that a kernel or a file system without the flag gives, and EXDEV, another file system, across
+	// which no system moves in one step. No link-and-unlink or plain rename stands in: nothing has moved. Linux gives EINVAL
+	// for a directory moved below itself too.
+	function renameFailureOf(errno Count) returns Count
+		if errno == enosys or errno == einval or errno == enotsup or errno == eopnotsupp or errno == exdev then return heldUnsupported
+		return heldFailureOf(errno)
+	end 'renameFailureOf'
+
+	// openedAt is the fd of the entry of a name of a directory opened with flags, or -errno.
+	function openedAt(directory Count, name String, flags Count) returns Count
+		return openPathBytes(__Raw.stringBytes(name), length: __Raw.stringLength(name), flags: flags, mode: 0, directory: directory)
+	end 'openedAt'
+
+	// atOpen is Go's os.OpenRoot: the path's links are followed, the program having named it. An ENOTDIR is a file at the
+	// path where something is there, and no entry where the path runs through a file.
+	function atOpen(path String, errorAddress Count) returns Count
+		let fd = openPath(path, flags: openDirectoryFlags, mode: 0)
+		if not failed(fd) 'held'
+			succeed(errorAddress)
+			return fd
+		end 'held'
+		let errno = errnoOf(fd)
+		if errno == enotdir 'kind'
+			failWith(errorAddress, errorCase: heldOtherKind if osExists(path) else heldNotFound)
+			return 0
+		end 'kind'
+		// A loop of links is a path that cannot be followed, not an entry of another kind.
+		failWith(errorAddress, errorCase: heldFailed if errno == eloop else heldFailureOf(errno))
+		return 0
+	end 'atOpen'
+
+	function atOpenDirectory(directory Count, name String, errorAddress Count) returns Count
+		let fd = openedAt(directory, name: name, flags: openDirectoryFlags or openNoFollow)
+		endWithCase(errorAddress, osError: osErrorOf(fd), errorCase: heldFailureOf(osErrorOf(fd)))
+		return fd
+	end 'atOpenDirectory'
+
+	// atOpenFile opens without waiting, so a FIFO with no writer does not hold the call, and judges the kind of what it
+	// opened: anything but a regular file is closed again.
+	function atOpenFile(directory Count, name String, errorAddress Count) returns Count
+		let fd = openedAt(directory, name: name, flags: openReadOnly or openNoFollow or openNonblock)
+		if failed(fd) 'refused'
+			endWithCase(errorAddress, osError: osErrorOf(fd), errorCase: openedFileFailureOf(osErrorOf(fd)))
+			return 0
+		end 'refused'
+		var kind as Count
+		let read = fdKind(fd, kind: kind)
+		if not read or kind != posixModeRegular 'refusedKind'
+			_ = closeFileHandle(fd, writes: false)
+			failWith(errorAddress, errorCase: heldOtherKind if read else heldFailed)
+			return 0
+		end 'refusedKind'
+		makeBlocking(fd)
+		succeed(errorAddress)
+		return fileBoxOf(fd, entry: noEntry, writes: false, lockRecord: noFileLock)
+	end 'atOpenFile'
+
+	// O_CREAT with O_EXCL fails EEXIST at a link too, so no create goes through one.
+	function atCreateFile(directory Count, name String, executable bool, errorAddress Count) returns Count
+		let fd = createdAt(directory, name: name, mode: executableFileMode if executable else ordinaryFileMode)
+		if failed(fd) 'refused'
+			endWithCase(errorAddress, osError: osErrorOf(fd), errorCase: heldFailureOf(osErrorOf(fd)))
+			return 0
+		end 'refused'
+		succeed(errorAddress)
+		return fileBoxOf(fd, entry: noEntry, writes: true, lockRecord: noFileLock)
+	end 'atCreateFile'
+
+	function atCreateDirectory(directory Count, name String, ownerOnly bool, errorAddress Count)
+		let cName = cPathOf(name)
+		enterBlocking()
+		let result = makeDirectoryAt(directory, cPath: cName, mode: ownerDirectoryMode if ownerOnly else sharedDirectoryMode)
+		exitBlocking()
+		freeUncounted(cName)
+		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: heldFailureOf(osErrorOf(result)))
+	end 'atCreateDirectory'
+
+	function atCreateLink(directory Count, path String, target String, inWorkingDirectory bool, errorAddress Count)
+		let cPath = cPathOf(path)
+		let cTarget = cPathOf(target)
+		let base = atCwd() if inWorkingDirectory else directory
+		enterBlocking()
+		let result = makeLinkAt(cTarget, directory: base, cPath: cPath)
+		exitBlocking()
+		freeUncounted(cTarget)
+		freeUncounted(cPath)
+		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: createLinkFailureOf(osErrorOf(result)))
+	end 'atCreateLink'
+
+	function atMode(directory Count, name String, errorAddress Count) returns Count
+		let cName = cPathOf(name)
+		let stat = newStat()
+		let result = statCString(cName, stat: stat, followLinks: false, directory: directory)
+		let mode = statMode(stat)
+		freeUncounted(stat)
+		freeUncounted(cName)
+		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: heldFailureOf(osErrorOf(result)))
+		return 0 if failed(result) else posixModeWord(mode)
+	end 'atMode'
+
+	// macOS refuses an unlink of a directory with EPERM, which a look then tells from a file that may not be removed. Linux
+	// answers EISDIR.
+	function atDeleteFile(directory Count, name String, errorAddress Count)
+		let cName = cPathOf(name)
+		let result = unlinkedAt(directory, cPath: cName, flags: noFlags)
+		var isDirectory = false
+		if failed(result) and errnoOf(result) == eperm 'refused'
+			let stat = newStat()
+			isDirectory = not failed(statCString(cName, stat: stat, followLinks: false, directory: directory)) and statIsDirectory(stat)
+			freeUncounted(stat)
+		end 'refused'
+		freeUncounted(cName)
+		if isDirectory 'directory'
+			failWith(errorAddress, errorCase: heldOtherKind)
+			return
+		end 'directory'
+		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: heldFailureOf(osErrorOf(result)))
+	end 'atDeleteFile'
+
+	function atDeleteDirectory(directory Count, name String, errorAddress Count)
+		let cName = cPathOf(name)
+		let result = unlinkedAt(directory, cPath: cName, flags: atRemoveDirectory)
+		freeUncounted(cName)
+		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: deleteDirectoryFailureOf(osErrorOf(result)))
+	end 'atDeleteDirectory'
+
+	// unlinkedAt is unlinkPath of a name of a directory, in the blocking bracket.
+	function unlinkedAt(directory Count, cPath Count, flags Count) returns Count
+		enterBlocking()
+		let result = unlinkPath(cPath, flags: flags, directory: directory)
+		exitBlocking()
+		return result
+	end 'unlinkedAt'
+
+	function atMoveNew(directory Count, name String, to Count, toName String, errorAddress Count)
+		renamedAt(directory, name: name, to: to, toName: toName, flags: renameExclusive, errorAddress: errorAddress)
+	end 'atMoveNew'
+
+	function atExchange(directory Count, name String, other Count, otherName String, errorAddress Count)
+		renamedAt(directory, name: name, to: other, toName: otherName, flags: renameSwap, errorAddress: errorAddress)
+	end 'atExchange'
+
+	function renamedAt(directory Count, name String, to Count, toName String, flags Count, errorAddress Count)
+		let cName = cPathOf(name)
+		let cToName = cPathOf(toName)
+		enterBlocking()
+		let result = renameAtCall(directory, oldPath: cName, newDirectory: to, newPath: cToName, flags: flags)
+		exitBlocking()
+		freeUncounted(cName)
+		freeUncounted(cToName)
+		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: renameFailureOf(osErrorOf(result)))
+	end 'renamedAt'
+
+	function atClose(directory Count, errorAddress Count)
+		endWithCase(errorAddress, osError: closeFileHandle(directory, writes: false), errorCase: heldFailed)
+	end 'atClose'
 #endif

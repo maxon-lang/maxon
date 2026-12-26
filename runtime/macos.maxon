@@ -225,6 +225,54 @@
 
 	let eperm = macosEperm
 
+	// The names of the held directory's calls (posix.maxon): the flags and modes of the at family and the errnos they read.
+	let openNoFollow = macosOpenNoFollow
+
+	let sharedDirectoryMode = macosDirectoryMode
+
+	let ownerDirectoryMode = macosOwnerDirectoryMode
+
+	let atRemoveDirectory = macosAtRemoveDirectory
+
+	let renameExclusive = macosRenameExclusive
+
+	let renameSwap = macosRenameSwap
+
+	let enoent = macosEnoent
+
+	let eacces = macosEacces
+
+	let eexist = macosEexist
+
+	let enotempty = macosEnotempty
+
+	let ebusy = macosEbusy
+
+	let etxtbsy = macosEtxtbsy
+
+	let enotdir = macosEnotdir
+
+	let eloop = macosEloop
+
+	let eisdir = macosEisdir
+
+	let enametoolong = macosEnametoolong
+
+	let eilseq = macosEilseq
+
+	let enxio = macosEnxio
+
+	let enodev = macosEnodev
+
+	let exdev = macosExdev
+
+	let eopnotsupp = macosEopnotsupp
+
+	let enotsup = macosEnotsup
+
+	// The errno by which symlinkat refuses a file system that has no links.
+	let noLinksErrno = macosEnotsup
+
 	let timespecBytes = macosTimespecBytes
 
 	let timespecNanosOffset = macosTimespecNanosOffset
@@ -289,14 +337,10 @@
 		return checkedInt(__Raw.callImport2("fchmod", arg1: fd, arg2: bits))
 	end 'sysFchmod'
 
-	function statCString(cPath Count, stat Count, followLinks bool) returns Count
+	function statCString(cPath Count, stat Count, followLinks bool, directory Count = atCwd()) returns Count
+		let flags = noFlags if followLinks else macosAtSymlinkNoFollow
 		enterBlocking()
-		var result = 0 as Count
-		if followLinks 'follow'
-			result = checkedInt(__Raw.callImport2("stat", arg1: cPath, arg2: stat))
-		end 'follow' else 'link'
-			result = checkedInt(__Raw.callImport2("lstat", arg1: cPath, arg2: stat))
-		end 'link'
+		let result = checkedInt(__Raw.callImport4("fstatat", arg1: directory, arg2: cPath, arg3: stat, arg4: flags))
 		exitBlocking()
 		return result
 	end 'statCString'
@@ -384,20 +428,21 @@
 		return checkedInt(__Raw.callImport3("__sigaction", arg1: signal, arg2: noNewAction, arg3: found))
 	end 'signalActionReadResult'
 
-	// openHeld is the fd of the file at a C path, or -errno, for an open that may wait for the other end of a FIFO. XNU's
+	// openHeld is the fd of the file at a C path, taken against the directory of an fd where it is relative (the working directory
+	// where none is given), or -errno, for an open that may wait for the other end of a FIFO. XNU's
 	// fifo_open counts an end that comes and never looks again, so an open that a signal breaks off (EINTR, SA_RESTART or not)
 	// may have lost an end that came as the signal did, and the open made again waits for one that never comes. So the thread
 	// blocks every signal meanwhile, where the program has a scheduler: the monitor takes those sent to the process, and those
 	// sent to the thread wait for the open's end. Without a scheduler no handler of the runtime's returns. A stop, the
 	// terminal's or a debugger's, still breaks the open off, so it is made again. Linux's fifo_open gives success once the other
-	// end has come, so nothing is blocked there. open is variadic, so the mode is passed on the stack.
-	function openHeld(path Count, flags Count, mode Count) returns Count
+	// end has come, so nothing is blocked there. openat is variadic, so the mode is passed on the stack.
+	function openHeld(path Count, flags Count, mode Count, directory Count = atCwd()) returns Count
 		let held = schedulerOfThread() != noScheduler
 		var kept = 0 as Count
 		if held then kept = everySignalBlocked()
-		var fd = checkedInt(__Raw.callImport3("open", arg1: path, arg2: flags, arg3: mode))
+		var fd = checkedInt(__Raw.callImport4("openat", arg1: directory, arg2: path, arg3: flags, arg4: mode))
 		while interrupted(fd) 'again'
-			fd = checkedInt(__Raw.callImport3("open", arg1: path, arg2: flags, arg3: mode))
+			fd = checkedInt(__Raw.callImport4("openat", arg1: directory, arg2: path, arg3: flags, arg4: mode))
 		end 'again'
 		if held 'givenBack'
 			if not changeSignalMask(signalMaskBecomes, set: kept) then panic("cannot give a thread its signals back after an open")
@@ -407,10 +452,10 @@
 
 	// openPathBytes is openHeld of the file that the bytes of a path name. errno is read before exitBlocking, which may move the
 	// green thread to another thread, whose errno is its own.
-	function openPathBytes(path Count, length Count, flags Count, mode Count) returns Count
+	function openPathBytes(path Count, length Count, flags Count, mode Count, directory Count = atCwd()) returns Count
 		let cPath = cPathOfBytes(path, length: length)
 		enterBlocking()
-		let fd = openHeld(cPath, flags: flags, mode: mode)
+		let fd = openHeld(cPath, flags: flags, mode: mode, directory: directory)
 		exitBlocking()
 		freeUncounted(cPath)
 		return fd
@@ -420,6 +465,28 @@
 	function openPath(path String, flags Count, mode Count) returns Count
 		return openPathBytes(__Raw.stringBytes(path), length: __Raw.stringLength(path), flags: flags, mode: mode)
 	end 'openPath'
+
+	// createdAt is the fd of a new file of a name of a directory, open to write, or -errno.
+	function createdAt(directory Count, name String, mode Count) returns Count
+		return openPathBytes(__Raw.stringBytes(name), length: __Raw.stringLength(name), flags: macosOpenCreateNew or macosOpenNoFollow, mode: mode, directory: directory)
+	end 'createdAt'
+
+	// The calls of the at family that the held directory's entries make, each giving what libSystem returned or -errno.
+	function makeDirectoryAt(directory Count, cPath Count, mode Count) returns Count
+		return checkedInt(__Raw.callImport3("mkdirat", arg1: directory, arg2: cPath, arg3: mode))
+	end 'makeDirectoryAt'
+
+	function makeLinkAt(cTarget Count, directory Count, cPath Count) returns Count
+		return checkedInt(__Raw.callImport3("symlinkat", arg1: cTarget, arg2: directory, arg3: cPath))
+	end 'makeLinkAt'
+
+	function renameAtCall(directory Count, oldPath Count, newDirectory Count, newPath Count, flags Count) returns Count
+		return checkedInt(__Raw.callImport5("renameatx_np", arg1: directory, arg2: oldPath, arg3: newDirectory, arg4: newPath, arg5: flags))
+	end 'renameAtCall'
+
+	function unlinkPath(cPath Count, flags Count, directory Count = atCwd()) returns Count
+		return checkedInt(__Raw.callImport3("unlinkat", arg1: directory, arg2: cPath, arg3: flags))
+	end 'unlinkPath'
 
 	// openReading opens a file to read, and openReplacing opens one to replace, made with the executable mode when it is not
 	// there: each gives the fd or -errno.

@@ -149,7 +149,7 @@ library: a program passes a function or a tuple where one is asked, and it holds
 
 Everything that is pure computation (strings, collections, `Json`, `Base64`, `Pem`, `DerReader`, the SHA-2, HMAC
 and HKDF functions, `Hasher`, `Math`, `URL` parsing) works on every target, and so do `Random` and `SeededRandom`. Operating-system facilities are available on `x64-windows`,
-`arm64-macos`, `arm64-linux` and `x64-linux`. On `wasm32-wasi` a program is one thread with no scheduler and reaches the host through WASI's clocks, random numbers, standard output and error, arguments and environment: a call of a file, a directory, standard input, a process, a socket or the scheduler (green threads, `async`, `spawn`, services) is refused at compile time with `E3104`, naming the runtime entry it lowers to.
+`arm64-macos`, `arm64-linux` and `x64-linux`. On `wasm32-wasi` a program is one thread with no scheduler and reaches the host through WASI's clocks, random numbers, standard output and error, arguments and environment: a call of a file, a directory, standard input, a process, a socket or the scheduler (green threads, `async`, `spawn`, services) is refused at compile time with `E3104`, naming the runtime entry it lowers to. `File.createLink` is refused the same way on `x64-windows`.
 
 ### Text at the operating-system boundary
 
@@ -164,10 +164,10 @@ a program need not be well-formed UTF-8 (see [String](#string)).
 
 ### Compiler-managed resources
 
-Files, directory searches and sockets are held by compiler-managed handle types (`__ManagedFile`,
-`__ManagedDirectory`, `__ManagedSocket`) that release the operating-system resource when their last
-reference goes out of scope. Programs use them through the library types (`File`, `Directory`,
-`TcpClient`, `TcpListener`); names beginning with `__` are reserved for the compiler and the library.
+Open files and sockets are held by handle types of the library (`__ManagedFile`, `__ManagedSocket`) that have
+no copy and no drop: a handle is released by its `close()` alone, which the compiler requires on every path
+(`E3919`). Programs use them through the library types (`File`, `Directory`, `TcpClient`, `TcpListener`);
+names beginning with `__` are reserved for the compiler and the library.
 
 ### The library tier
 
@@ -1793,6 +1793,7 @@ and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard o
 | `File.info(path FilePath)` | `FileInfo` | `FileAccessError` | Size, timestamps and attributes, from one OS call. |
 | `File.mode(path FilePath)` | `FileMode` | `FileAccessError` | The kind (a `FileKind`) and the permission bits (`FilePermissions`) of the file, of what a symbolic link names, as Go's `os.Stat` reads them. |
 | `File.linkMode(path FilePath)` | `FileMode` | `FileAccessError` | The same, of a symbolic link itself, as Go's `os.Lstat` reads them. |
+| `File.createLink(path FilePath, target String)` | — | `FileCreateLinkError` | Make a symbolic link at `path` that holds `target` as it is written: a relative target is read from the link's directory, and one that names nothing makes a link all the same. An entry at `path`, a dangling link included, is `alreadyExists` and is left as it was. An empty target, or one with a NUL byte, is `invalidTarget`, and a file system that has no symbolic links is `unsupported`. Refused on `x64-windows` and `wasm32-wasi` with E3104 ([Target support](#target-support)). |
 | `File.readLink(path FilePath)` | `String` | `FileLinkError` | The text a symbolic link holds, as Go's `os.Readlink` reads it; on Windows a mount point's too. A path that is no link throws `notALink`. |
 | `File.setTimes(path FilePath, accessedTime: Timestamp, modifiedTime: Timestamp)` | — | `FileAccessError` | Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`. |
 
@@ -1852,15 +1853,44 @@ file that is not there, and the file named by the bytes before the NUL is left a
 | `FileAccessError` | `notFound`, `accessDenied`, `busy`, `failed` |
 | `FileWriteError` | `failed`, `notFound`, `accessDenied`, `alreadyExists`, `busy`, `partialFileLeft` |
 | `FileRenameError` | `failed`, `notFound`, `accessDenied`, `busy`, `alreadyExists` |
+| `FileCreateLinkError` | `notFound`, `accessDenied`, `alreadyExists`, `unsupported`, `notPermitted`, `invalidTarget`, `failed` |
 
 `alreadyExists` reports a name collision during exclusive creation or rename. `partialFileLeft` reports
 that cleanup of a file the operation created failed. Every one of these enums has
 `failure()`, which returns the cause as a `FileFailure` — `notFound`, `accessDenied`, `alreadyExists`, `busy`
-or `failed` (`partialFileLeft` gives `failed`) — so one `match` handles the causes of any file operation.
+or `failed` (`partialFileLeft`, `unsupported`, `notPermitted` and `invalidTarget` give `failed`) — so one `match` handles the causes of any file operation.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `FileAccessError.failure()`, `FileWriteError.failure()`, `FileRenameError.failure()`, `FileReplaceError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. |
+
+### FileCreateLinkError
+
+```maxon
+enum FileCreateLinkError implements Error
+	notFound
+	accessDenied
+	alreadyExists
+	unsupported
+	notPermitted
+	invalidTarget
+	failed
+end 'FileCreateLinkError'
+```
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `FileCreateLinkError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. |
+
+| `FileCreateLinkError` case | Why no link was made |
+|----------------------------|----------------------|
+| `notFound` | A directory on the way to `path` is missing, or is a file |
+| `accessDenied` | The process may not write in the directory or search the way to it |
+| `alreadyExists` | An entry is at `path`, a dangling link among them |
+| `unsupported` | The file system has no symbolic links |
+| `notPermitted` | The system refuses the process the operation |
+| `invalidTarget` | The target is empty or holds a NUL byte, which no link holds |
+| `failed` | Any other refusal |
 
 ```maxon
 function main() returns ExitCode

@@ -392,6 +392,24 @@ test 'a quiesce beside a wait for a lock of the program s own is answered'
 	expectOutput("quiesce", out: run.outcome(0), wanted: "0 1/0 0 0/0 quiet 1/0 taken 0 ")
 end 'a quiesce beside a wait for a lock of the program s own is answered'
 
+// writeResolved resolves a path that names something, and writes the error word and the path that it gives.
+function writeResolved(mutates net Net, path String)
+	let spelled = textBytes(net.b, text: path)
+	let resolved = net.entry(ir.Rt.rtDirectoryResolve, args: ir.regs1(spelled), kind: ir.IrKind.kindManaged)
+	net.reportError()
+	writeBuffer(net.b, buffer: resolved)
+	net.b.drop(resolved)
+	net.b.drop(spelled)
+end 'writeResolved'
+
+// reportUnresolved resolves a path that the entry refuses, and writes the error word.
+function reportUnresolved(mutates net Net, path String)
+	let spelled = textBytes(net.b, text: path)
+	_ = net.entry(ir.Rt.rtDirectoryResolve, args: ir.regs1(spelled), kind: ir.IrKind.kindManaged)
+	net.reportError()
+	net.b.drop(spelled)
+end 'reportUnresolved'
+
 // The resolve of a path is its one path from the root, `.` and `..` walked, in the extended spelling on Windows; a name an open
 // directory lacks is notFound.
 test 'a path resolves to its one path from the root'
@@ -402,19 +420,30 @@ test 'a path resolves to its one path from the root'
 	let made = net.b.runtime(ir.Rt.rtOsCreateDirectory, kind: ir.IrKind.kindScalar, args: ir.regs1(directory))
 	net.b.writeAnswer(made)
 	writeText(net, path: "made{separator}file", content: "")
-	let spelled = textBytes(net.b, text: "made{separator}..{separator}.{separator}made{separator}file")
-	let resolved = net.entry(ir.Rt.rtDirectoryResolve, args: ir.regs1(spelled), kind: ir.IrKind.kindManaged)
-	net.reportError()
-	writeBuffer(net.b, buffer: resolved)
-	net.b.drop(resolved)
-	net.b.drop(spelled)
-	let missing = textBytes(net.b, text: "missing")
-	_ = net.entry(ir.Rt.rtDirectoryResolve, args: ir.regs1(missing), kind: ir.IrKind.kindManaged)
-	net.reportError()
-	net.b.drop(missing)
+	writeResolved(net, path: "made{separator}..{separator}.{separator}made{separator}file")
+	reportUnresolved(net, path: "missing")
 	let files = hostFiles()
 	let prefix = extendedPrefix if files.windowsMachine() else ""
 	let notFound = ast.errorDirectoryNotFound + 1
 	let wanted = "1 0 0 {prefix}{files.plainPath(files.working)}{separator}made{separator}file {notFound} "
 	expectOutput("resolve", out: runMain(p, main: net.b.idle()), wanted: wanted)
 end 'a path resolves to its one path from the root'
+
+// Linux's directoryResolve follows the links itself (walkLinks), to the bound of Go's walkSymlinks, where the kernel's walk stops
+// at forty; macOS's asks the kernel.
+test 'a resolve gives the path past every link, more of them on Linux than the kernel follows'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var names = ["c1"]
+	var targets = ["file"]
+	for i in 2 upto 257 'links'
+		names.push("c{i}")
+		targets.push("c{i - 1}")
+	end 'links'
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	var net = Net.over(Fn.main(p))
+	writeResolved(net, path: "c255")
+	reportUnresolved(net, path: "c256")
+	let out = runOverLinks(p, main: net.b.idle(), names: names, targets: targets)
+	let wanted = "0 /work/file {ast.errorDirectoryResolveFailed + 1} "
+	if out != wanted then panic("{out}, not {wanted}")
+end 'a resolve gives the path past every link, more of them on Linux than the kernel follows'

@@ -1,0 +1,358 @@
+// The held directory's entries (runtime/posix.maxon's rt.at), over the machine's files: a directory's descriptor names its node,
+// and a name is looked up in that node with no link followed.
+
+// The mode of a directory that its owner alone may use.
+let madeOwnerDirectoryPermissions = 0x1C0 as Count
+
+// The places of the entries' arguments: the directory and the name of one entry of it, then what a call takes besides, the
+// other side of a move or an exchange among it.
+let heldDirectoryArg = 0 as Count
+
+let heldNameArg = 1 as Count
+
+let heldExecutableArg = 2 as Count
+
+let heldOwnerOnlyArg = 2 as Count
+
+let heldTargetArg = 2 as Count
+
+let heldWorkingArg = 3 as Count
+
+let heldOtherDirectoryArg = 2 as Count
+
+let heldOtherNameArg = 3 as Count
+
+// heldCaseOf is the case of __HeldDirectoryError that a refusal is, as the runtime sorts the errno that stands for it
+// (heldFailureOf): a path through a file finds nothing.
+function heldCaseOf(refusal Refusal) returns Count
+	return match refusal 'refusal'
+		noEntry or
+		notDirectory gives ast.errorHeldNotFound
+		isDirectory or
+		wrongKind gives ast.errorHeldOtherKind
+		denied gives ast.errorHeldAccessDenied
+		exists gives ast.errorHeldAlreadyExists
+		notEmpty gives ast.errorHeldNotEmpty
+		busy gives ast.errorHeldBusy
+		invalidName gives ast.errorHeldInvalidName
+		directoryTooLong or
+		invalidDirectory or
+		tooManyLinks gives ast.errorHeldFailed
+	end 'refusal'
+end 'heldCaseOf'
+
+function refusedHeld(mutates vm Vm, f ir.IrFunction, x ir.Instr, refusal Refusal) throws Halt
+	try failWith(vm, f: f, x: x, errorCase: heldCaseOf(refusal))
+end 'refusedHeld'
+
+// endedHeld ends an entry that gives nothing, with the case of its refusal or with none.
+function endedHeld(mutates vm Vm, f ir.IrFunction, x ir.Instr, refused Option with Refusal) throws Halt
+	if refused.isSome() 'refused'
+		try refusedHeld(vm, f: f, x: x, refusal: refused.clone().unwrap())
+		return
+	end 'refused'
+	try succeed(vm, f: f, x: x)
+end 'endedHeld'
+
+// heldNode is the node of the directory whose word is the call's argument at index.
+function heldNode(vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns Count
+	return descriptorOf(vm, word: countArg(vm, f: f, x: x, i: index), kind: DescriptorKind.directory)
+end 'heldNode'
+
+// namedEntry is the node a held directory holds under a name, or the refusal: a removed directory gives no name, and the
+// absence of one in a closed directory that the machine does not hold exactly halts the run (absentRefusal).
+function namedEntry(mutates vm Vm, row String, directory Count, name String) returns Reach throws Halt
+	if vm.machine.files.removed(directory) then return Reach.refused(Refusal.noEntry)
+	let found = vm.machine.files.entryOf(directory, name: name)
+	if found.isSome() then return Reach.node(found.unwrap())
+	let shown = listedPath(vm.machine.files.physicalPath(directory), name: name)
+	return Reach.refused(try absentRefusal(vm, row: row, text: shown, directory: directory, name: name, outside: HaltReason.outsideMachine))
+end 'namedEntry'
+
+// calledEntry is namedEntry of the directory and the name that are the call's first arguments.
+function calledEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String) returns Reach throws Halt
+	let name = try pathArg(vm, f: f, x: x, index: heldNameArg)
+	return try namedEntry(vm, row: row, directory: heldNode(vm, f: f, x: x, index: heldDirectoryArg), name: name)
+end 'calledEntry'
+
+// makingRefusal is the refusal to make a name in a directory, or none where it is open and holds nothing under the name.
+function makingRefusal(vm Vm, directory Count, name String) returns Option with Refusal
+	if vm.machine.files.removed(directory) then return Option.some(Refusal.noEntry)
+	if vm.machine.files.entryOf(directory, name: name).isSome() then return Option.some(Refusal.exists)
+	if not vm.machine.files.nodeAt(directory).open then return Option.some(Refusal.denied)
+	return Option.none
+end 'makingRefusal'
+
+// giveHeld ends an entry that gives a new descriptor.
+function giveHeld(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind DescriptorKind, row Count) throws Halt
+	try succeed(vm, f: f, x: x)
+	let word = vm.descriptors.open(kind, row: row)
+	giveCount(vm, x: x, n: word)
+end 'giveHeld'
+
+// giveFileHandle ends an entry that opens a node of a file, as a __ManagedFile's word.
+function giveFileHandle(mutates vm Vm, f ir.IrFunction, x ir.Instr, node Count, way HandleWay) throws Halt
+	let row = vm.files.open(node, way: way, path: vm.machine.files.physicalPath(node))
+	try giveHeld(vm, f: f, x: x, kind: DescriptorKind.file, row: row)
+end 'giveFileHandle'
+
+function entryAtOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let path = try pathArg(vm, f: f, x: x, index: 0)
+	match consumes try reached(vm, row: "rt.at.open", text: path) 'reached'
+		node(n) then try heldDirectoryOf(vm, f: f, x: x, n: n)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'reached'
+end 'entryAtOpen'
+
+// heldDirectoryOf ends an open of a directory with a node that was reached, which anything else than a directory refuses.
+function heldDirectoryOf(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Halt
+	if not vm.machine.files.isDirectory(n) 'other'
+		try refusedHeld(vm, f: f, x: x, refusal: Refusal.wrongKind)
+		return
+	end 'other'
+	try giveHeld(vm, f: f, x: x, kind: DescriptorKind.directory, row: n)
+end 'heldDirectoryOf'
+
+function entryAtOpenDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match consumes try calledEntry(vm, f: f, x: x, row: "rt.at.openDirectory") 'entry'
+		node(n) then try heldDirectoryOf(vm, f: f, x: x, n: n)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'entry'
+end 'entryAtOpenDirectory'
+
+function entryAtOpenFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match consumes try calledEntry(vm, f: f, x: x, row: "rt.at.openFile") 'entry'
+		node(n) then try heldFileOf(vm, f: f, x: x, n: n)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'entry'
+end 'entryAtOpenFile'
+
+// heldFileOf opens a node that a name was found to hold, a regular file alone, to read.
+function heldFileOf(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Halt
+	if vm.machine.files.isDirectory(n) or vm.machine.files.isLink(n) 'other'
+		try refusedHeld(vm, f: f, x: x, refusal: Refusal.wrongKind)
+		return
+	end 'other'
+	try contentOf(vm, row: "rt.at.openFile", n: n)
+	try giveFileHandle(vm, f: f, x: x, node: n, way: HandleWay.reads)
+end 'heldFileOf'
+
+// madeName is the name that the call's first arguments ask to make in a held directory.
+function madeName(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns NewName throws Halt
+	let name = try pathArg(vm, f: f, x: x, index: heldNameArg)
+	return NewName.at(heldNode(vm, f: f, x: x, index: heldDirectoryArg), name: name)
+end 'madeName'
+
+function entryAtCreateFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match consumes try madeName(vm, f: f, x: x) 'name'
+		at(directory, name) then try createdFileAt(vm, f: f, x: x, directory: directory, name: name)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'name'
+end 'entryAtCreateFile'
+
+function createdFileAt(mutates vm Vm, f ir.IrFunction, x ir.Instr, directory Count, name String) throws Halt
+	let refusal = makingRefusal(vm, directory: directory, name: name)
+	if refusal.isSome() 'refused'
+		try refusedHeld(vm, f: f, x: x, refusal: refusal.clone().unwrap())
+		return
+	end 'refused'
+	let executable = argNum(vm, f: f, x: x, i: heldExecutableArg) != 0
+	match consumes createdIn(vm, directory: directory, name: name, executable: executable) 'made'
+		node(n) then try giveFileHandle(vm, f: f, x: x, node: n, way: HandleWay.writes)
+		refused(denial) then try refusedHeld(vm, f: f, x: x, refusal: denial)
+	end 'made'
+end 'createdFileAt'
+
+function entryAtCreateDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match consumes try madeName(vm, f: f, x: x) 'name'
+		at(directory, name) then try createdDirectoryAt(vm, f: f, x: x, directory: directory, name: name)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'name'
+end 'entryAtCreateDirectory'
+
+function createdDirectoryAt(mutates vm Vm, f ir.IrFunction, x ir.Instr, directory Count, name String) throws Halt
+	let refusal = makingRefusal(vm, directory: directory, name: name)
+	if not refusal.isSome() 'makes'
+		let at = calendarReading(vm)
+		let made = vm.machine.files.make(directory, name: name, kind: NodeKind.directory, executable: false, at: at)
+		if argNum(vm, f: f, x: x, i: heldOwnerOnlyArg) != 0 then vm.machine.files.nodeAt(made).permissions = madeOwnerDirectoryPermissions
+	end 'makes'
+	try endedHeld(vm, f: f, x: x, refused: refusal)
+end 'createdDirectoryAt'
+
+// A NewName is where a call makes a name, or the refusal of the path that says it.
+union NewName
+	at(directory Count, name String)
+	refused(refusal Refusal)
+end 'NewName'
+
+// linkName is the name that File.createLink's path asks for, taken from the working directory. An entry there, a link among
+// them, is taken, and symlinkat finds no place for a new name that a separator follows.
+function linkName(mutates vm Vm, path String) returns NewName throws Halt
+	match consumes try located(vm, row: "rt.at.createLink", text: path, last: LastLink.entry) 'place'
+		found(_, _) then return NewName.refused(Refusal.exists)
+		absent(directory, name, separated) then return newName(directory, name: name, separated: separated)
+		refused(refusal) then return NewName.refused(refusal)
+	end 'place'
+end 'linkName'
+
+function newName(directory Count, name String, separated bool) returns NewName
+	if separated then return NewName.refused(Refusal.noEntry)
+	return NewName.at(directory, name: name.clone())
+end 'newName'
+
+function entryAtCreateLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let name = try pathArg(vm, f: f, x: x, index: heldNameArg)
+	let target = try pathArg(vm, f: f, x: x, index: heldTargetArg)
+	// The working directory's call reads no directory word.
+	let into = try linkName(vm, path: name) if argNum(vm, f: f, x: x, i: heldWorkingArg) != 0 else NewName.at(heldNode(vm, f: f, x: x, index: heldDirectoryArg), name: name.clone())
+	match consumes into 'into'
+		at(directory, made) then try linkedAt(vm, f: f, x: x, directory: directory, name: made, target: target)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'into'
+end 'entryAtCreateLink'
+
+// linkedAt makes the link. symlinkat finds no file under the empty target, and the runtime hands it that for one with a NUL.
+function linkedAt(mutates vm Vm, f ir.IrFunction, x ir.Instr, directory Count, name String, target String) throws Halt
+	let refusal = Option.some(Refusal.noEntry) if target == "" or target.contains("\0") else makingRefusal(vm, directory: directory, name: name)
+	if not refusal.isSome() 'makes'
+		let at = calendarReading(vm)
+		_ = vm.machine.files.madeLink(directory, name: name, target: target, at: at)
+	end 'makes'
+	try endedHeld(vm, f: f, x: x, refused: refusal)
+end 'linkedAt'
+
+function entryAtMode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match consumes try calledEntry(vm, f: f, x: x, row: "rt.at.mode") 'entry'
+		node(n) then try giveMode(vm, f: f, x: x, n: n)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'entry'
+end 'entryAtMode'
+
+function giveMode(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Halt
+	try succeed(vm, f: f, x: x)
+	giveNum(vm, x: x, n: vm.machine.files.modeWord(n))
+end 'giveMode'
+
+function entryAtDeleteFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match consumes try calledEntry(vm, f: f, x: x, row: "rt.at.deleteFile") 'entry'
+		node(n) then try unlinked(vm, f: f, x: x, n: n)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'entry'
+end 'entryAtDeleteFile'
+
+// unlinked removes a node that a name was found to hold, which a directory is not.
+function unlinked(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Halt
+	var refusal = try changeRefusal(vm, row: "rt.at.deleteFile", n: n, fileOnly: true)
+	if not refusal.isSome() then refusal = deletedNode(vm, n: n)
+	try endedHeld(vm, f: f, x: x, refused: refusal)
+end 'unlinked'
+
+function entryAtDeleteDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match consumes try calledEntry(vm, f: f, x: x, row: "rt.at.deleteDirectory") 'entry'
+		node(n) then try removedIfDirectory(vm, f: f, x: x, n: n)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'entry'
+end 'entryAtDeleteDirectory'
+
+function removedIfDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Halt
+	var refusal = Option.some(Refusal.wrongKind)
+	if vm.machine.files.isDirectory(n) then refusal = removedDirectory(vm, n: n)
+	try endedHeld(vm, f: f, x: x, refused: refusal)
+end 'removedIfDirectory'
+
+// Move is the two sides of rt.at.moveNew and rt.at.exchange: a name of a held directory each.
+type Move
+	var directory as Count
+	var name as String
+	var other as Count
+	var otherName as String
+
+	static function make(directory Count, consumes name String, other Count, consumes otherName String) returns Move
+		return Move{directory: directory, name: name, other: other, otherName: otherName}
+	end 'make'
+end 'Move'
+
+function moveArgs(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Move throws Halt
+	let name = try pathArg(vm, f: f, x: x, index: heldNameArg)
+	let otherName = try pathArg(vm, f: f, x: x, index: heldOtherNameArg)
+	return Move.make(heldNode(vm, f: f, x: x, index: heldDirectoryArg), name: name, other: heldNode(vm, f: f, x: x, index: heldOtherDirectoryArg), otherName: otherName)
+end 'moveArgs'
+
+// A MoveAnswer is how a move or an exchange ends: done, refused, or, where the system has no such step, unsupported.
+union MoveAnswer
+	done
+	refused(refusal Refusal)
+	unsupported
+end 'MoveAnswer'
+
+function endedMove(mutates vm Vm, f ir.IrFunction, x ir.Instr, consumes answer MoveAnswer) throws Halt
+	match consumes answer 'answer'
+		done then try succeed(vm, f: f, x: x)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+		unsupported then try failWith(vm, f: f, x: x, errorCase: ast.errorHeldUnsupported)
+	end 'answer'
+end 'endedMove'
+
+function answerOf(consumes refused Option with Refusal) returns MoveAnswer
+	return match consumes refused 'refused'
+		some(refusal) gives MoveAnswer.refused(refusal)
+		none gives MoveAnswer.done
+	end 'refused'
+end 'answerOf'
+
+function entryAtMoveNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let move = try moveArgs(vm, f: f, x: x)
+	let answer = try movedNew(vm, move: move)
+	try endedMove(vm, f: f, x: x, answer: answer)
+end 'entryAtMoveNew'
+
+// movedNew is renameat2's RENAME_NOREPLACE, in Linux's order: the source not held, a name taken, a directory that would be
+// moved below itself (EINVAL), then what may not be changed.
+function movedNew(mutates vm Vm, move Move) returns MoveAnswer throws Halt
+	var source = 0 as Count
+	match consumes try namedEntry(vm, row: "rt.at.moveNew", directory: move.directory, name: move.name) 'source'
+		node(n) then source = n
+		refused(refusal) then return MoveAnswer.refused(refusal)
+	end 'source'
+	if vm.machine.files.removed(move.other) then return MoveAnswer.refused(Refusal.noEntry)
+	if vm.machine.files.entryOf(move.other, name: move.otherName).isSome() then return MoveAnswer.refused(Refusal.exists)
+	if vm.machine.files.isDirectory(source) and vm.machine.files.within(move.other, directory: source) then return MoveAnswer.unsupported
+	let held = try changeRefusal(vm, row: "rt.at.moveNew", n: source, fileOnly: false)
+	if held.isSome() then return answerOf(held)
+	return answerOf(movedInto(vm, source: source, directory: move.other, name: move.otherName, replaced: Option.none))
+end 'movedNew'
+
+function entryAtExchange(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let move = try moveArgs(vm, f: f, x: x)
+	let answer = try exchangedEntries(vm, move: move)
+	try endedMove(vm, f: f, x: x, answer: answer)
+end 'entryAtExchange'
+
+// exchangedEntries is renameat2's RENAME_EXCHANGE: both names are held, neither directory lies within what the other side
+// gives it (EINVAL), and both may be changed.
+function exchangedEntries(mutates vm Vm, move Move) returns MoveAnswer throws Halt
+	var sides = project.CountList.create(0)
+	for (directory, name) in [(move.directory, move.name.clone()), (move.other, move.otherName.clone())] 'names'
+		match consumes try namedEntry(vm, row: "rt.at.exchange", directory: directory, name: name) 'side'
+			node(n) then sides.push(n)
+			refused(refusal) then return MoveAnswer.refused(refusal)
+		end 'side'
+	end 'names'
+	let first = try sides.get(0) otherwise panic("interp: an exchange with no first side")
+	let second = try sides.get(1) otherwise panic("interp: an exchange with no second side")
+	if vm.machine.files.within(move.other, directory: first) or vm.machine.files.within(move.directory, directory: second) then return MoveAnswer.unsupported
+	for n in sides 'held'
+		let held = try changeRefusal(vm, row: "rt.at.exchange", n: n, fileOnly: false)
+		if held.isSome() then return answerOf(held)
+	end 'held'
+	let at = calendarReading(vm)
+	vm.machine.files.exchanged(move.directory, firstName: move.name, second: move.other, secondName: move.otherName, at: at)
+	return MoveAnswer.done
+end 'exchangedEntries'
+
+function entryAtClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	_ = heldNode(vm, f: f, x: x, index: heldDirectoryArg)
+	vm.descriptors.retire(countArg(vm, f: f, x: x, i: heldDirectoryArg))
+	try succeed(vm, f: f, x: x)
+end 'entryAtClose'
