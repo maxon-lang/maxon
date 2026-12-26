@@ -1850,6 +1850,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 22:17:21 | 5501db50 | The header comparison tests check a program once for each target, on one parse of the library | 496580 | 8994 | 8246 | 8221 | 24886308 | 1880.8 | 1974.2 | eric-pc x64-windows | Lint +15.9% since 96e129da | 4966 | 117233 | 3.8 | 2.8 | 0.9 | 24794 | — | 243017316431 (index 96.836982, 990da622) |
 | 2026-12-26 22:27:48 | 6c44fe8a | `safeffi generate` names each declaration from the header alone, and adds to declarations that are there without panics | 497086 | 9032 | 8223 | 8560 | 24956068 | 1876.5 | 1967.6 | eric-pc x64-windows | Lint +20.0% since 96e129da | 5015 | 117233 | 2.2 | 2.5 | 0.6 | 25675 | — | 243662675049 (index 96.911072, 5501db50) |
 | 2026-12-26 22:36:44 | 94b49c02 | The land skill names the gate's steps server harness, interp roots and cli lint | 497086 | 8946 | 8237 | 8204 | 24956068 | 1876.5 | 1967.3 | eric-pc x64-windows | Lint +16.4% since 96e129da | 4990 | 117233 | 1.7 | 1.7 | 2.4 | 24909 | — | 243803090104 (index 96.891761, 6c44fe8a) |
+| 2026-12-26 22:38:53 | 30e1e171 | A run is refused inside itself while its compiler lives, and what a review of 786 found is fixed | 497243 | 9104 | 8647 | 8422 | 24968164 | 1876.5 | 1968.6 | eric-pc x64-windows | Lint +16.4% since 96e129da | 5010 | 117295 | 3.9 | 1.9 | 1.5 | 24931 | — | 243973832816 (index 96.929963, 94b49c02) |
 
 ## Accepted rises
 
@@ -2859,6 +2860,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 22:17:21 | 5501db50 | eric-pc x64-windows | 6 | 50691244 | 10954.5 | 14828 | 1132.0 | 1.998 | 2.17 | 1.84 | — | 33277235 | 2.000 |
 | 2026-12-26 22:27:48 | 6c44fe8a | eric-pc x64-windows | 6 | 50691244 | 10954.5 | 15015 | 1128.0 | 1.998 | 2.01 | 1.80 | — | 33277235 | 2.000 |
 | 2026-12-26 22:36:44 | 94b49c02 | eric-pc x64-windows | 6 | 50691244 | 10954.5 | 14953 | 1132.9 | 1.998 | 2.09 | 1.80 | — | 33277235 | 2.000 |
+| 2026-12-26 22:38:53 | 30e1e171 | eric-pc x64-windows | 6 | 50690609 | 10954.5 | 15218 | 1134.8 | 1.998 | 2.08 | 1.81 | — | 33277210 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
