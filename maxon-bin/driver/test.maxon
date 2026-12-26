@@ -77,6 +77,20 @@ let networkPrefix = "// network:"
 // kind of gap, one of model.directiveKindNames. The corpus holds the program's model run to ending in exactly that.
 let modelGapPrefix = "// model-gap:"
 
+// A program whose verdict the move mode (commandline.moveStacksFlag) cannot give says so: a kind of reason, one of
+// MoveGapKind, then what in the program meets the mode. A run of the mode runs it and leaves it out of its counts, and names it;
+// one where stacks move at every check fails it when it passes, since the reason no longer holds.
+let moveGapPrefix = "// move-gap:"
+
+// MoveGapKind is why the move mode cannot judge a program: it holds on to an address of its frame, it measures stacks, it
+// recurses without bound, or it reads what an area's give leaves behind.
+enum MoveGapKind
+	frameAddress = "frame-address"
+	measuresStacks = "measures-stacks"
+	unboundedRecursion = "unbounded-recursion"
+	readsGivenRoom = "reads-given-room"
+end 'MoveGapKind'
+
 // modelJobSuffix is what a test of the runtime's job that runs it on the machine model adds to the name of the program's own.
 let modelJobSuffix = " [model]"
 
@@ -217,6 +231,8 @@ type Expectation
 	// modelGap is the kind of gap that the program's run on the machine model ends in (modelGapPrefix), which the program says
 	// when that run cannot give what its other directives expect.
 	var modelGap as Option with model.GapKind
+	// moveGap is what the program's move-gap directive says (moveGapPrefix), none where it has none.
+	var moveGap as Option with String
 	// modelled is whether the job runs the program on the machine model, as the job of its own name runs it natively.
 	var modelled as bool
 	// modelHarness is what the program's model-harness directive says (modelHarnessPrefix), none where it is no harness.
@@ -239,7 +255,7 @@ type Expectation
 	var texts as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, modelled: false, modelHarness: Option.none, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, moveGap: Option.none, modelled: false, modelHarness: Option.none, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -505,7 +521,9 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 			some(kind) then expect.modelGap = Option.some(kind)
 			none then panic("test: {file}: malformed model-gap: {value} names no kind of gap: write one of {model.directiveKindNames()}")
 		end 'kind'
-	end 'modelGap' else if line.startsWith(modelHarnessPrefix) 'modelHarness'
+	end 'modelGap' else if line.startsWith(moveGapPrefix) 'moveGap'
+		expect.moveGap = Option.some(moveGapSaid(trimSpace(afterPrefix(line, prefix: moveGapPrefix)), file: file))
+	end 'moveGap' else if line.startsWith(modelHarnessPrefix) 'modelHarness'
 		applyModelHarness(expect, line: line, file: file)
 	end 'modelHarness' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
 		let answer = trimSpace(afterPrefix(line, prefix: expectSchedulerPrefix))
@@ -526,6 +544,22 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 		stdout.push(newlineByte)
 	end 'stdout'
 end 'applyDirective'
+
+// moveGapSaid is the value of a move-gap directive, which names a kind of reason and says after a colon what meets the mode.
+function moveGapSaid(value String, file String) returns String
+	var kinds = ast.StringList.create(0)
+	for kind in MoveGapKind.allCases 'kinds'
+		kinds.push("{kind.rawValue}")
+	end 'kinds'
+	let shape = "write `{moveGapPrefix} <kind>: <what meets the mode>`, the kind one of {kinds.joined(separator: ", ")}"
+	let found = findText(value, needle: ":")
+	if not found.isSome() then panic("test: {file}: malformed move-gap: {shape}")
+	let colon = found.unwrap()
+	let kind = value.sliceBytes(0, endPos: colon).clone()
+	if not kinds.contains(kind) then panic("test: {file}: malformed move-gap: {kind} names no kind of reason: {shape}")
+	if trimSpace(value.sliceBytes(offsetBy(colon, by: 1), endPos: value.byteLength()).clone()).isEmpty() then panic("test: {file}: malformed move-gap: {shape}")
+	return value.clone()
+end 'moveGapSaid'
 
 // mentionsConcurrency is whether a line has a word that every program that runs the scheduler has, or names a support file, whose own
 // lines may have one and which this does not read.
