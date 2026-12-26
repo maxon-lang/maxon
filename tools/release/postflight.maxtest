@@ -1,0 +1,811 @@
+// `release postflight`: every outcome of every row, over a scripted `gh`, scripted pages and registries and, for what the tag
+// holds, a repository of a test's own. GitHub's answers are cut down from those of a published release.
+
+let postflightCommit = "730d3a904eda59dad8407c552f8000ec83fc00c2"
+
+let postflightRunUrl = "https://github.com/maxon-lang/maxon/actions/runs/51315337884"
+
+let postflightRunId = "51315337884"
+
+let postflightJobId = "158525409556"
+
+let postflightBlogUrl = "https://maxon.dev/blog/maxon-0-7-0/"
+
+let postflightNotesUrl = "https://maxon.dev/docs/release-notes/"
+
+let postflightShUrl = "https://maxon.dev/install.sh"
+
+let postflightGalleryUrl = "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery"
+
+let postflightVsxUrl = "https://open-vsx.org/api/maxon-lang/maxon-lsp-client"
+
+let postflightLatestUrl = "https://github.com/maxon-lang/maxon/releases/latest"
+
+let postflightReleaseCommand = "gh api repos/maxon-lang/maxon/releases/tags/v0.7.0"
+
+let postflightCommitCommand = "gh api repos/maxon-lang/maxon/commits/v0.7.0"
+
+let postflightJobsCommand = "gh api repos/maxon-lang/maxon/actions/runs/51315337884/jobs?per_page=100&page=1"
+
+let postflightLogCommand = "gh api repos/maxon-lang/maxon/actions/jobs/158525409556/logs"
+
+function postflightShown(row Row) returns String
+	var lines = ["{row.outcome.rawValue} {row.name}: {row.reason}"]
+	lines.append(row.below.clone())
+	return lines.joined(separator: "\n")
+end 'postflightShown'
+
+// The text, or a mark where there is none.
+function postflightTextOf(text Option with String) returns String
+	match text 'text'
+		some(value) then return value.clone()
+		none then return "(none)"
+	end 'text'
+end 'postflightTextOf'
+
+function postflightTestVersion() returns ReleaseVersion
+	match consumes ReleaseVersion.parse("0.7.0") 'version'
+		some(version) then return version
+		none then panic("0.7.0 is a version")
+	end 'version'
+end 'postflightTestVersion'
+
+function postflightTestTargets() returns ReleaseTargets
+	return try releaseTargets("../..") otherwise (error) 'refused'
+		panic("{error.message()}")
+	end 'refused'
+end 'postflightTestTargets'
+
+// --- The command line ---
+
+// The verb run in `root` over the doors given, on a clock of its own.
+function postflightRan(args StringArray, root String, mutates processes P, mutates http ScriptedHttp, mutates terminal RecordedTerminal) uses P returns ExitCode where P implements ProcessDoor
+	var clock = FixedClock.make()
+	return runPostflight(args, root: root, processes: processes, http: http, clock: clock, terminal: terminal)
+end 'postflightRan'
+
+// Runs the verb where every door panics when it is used, and expects what it says and its status.
+function postflightExpectRefused(args StringArray, root String, errors String, status ExitCode) throws TestFailure
+	var processes = ScriptedProcesses.make()
+	var http = ScriptedHttp.make()
+	var terminal = RecordedTerminal.make()
+	let ran = postflightRan(args, root: root, processes: processes, http: http, terminal: terminal)
+	try Expect.equal(terminal.errors, expected: errors)
+	try Expect.equal(terminal.output, expected: "")
+	try Expect.equal(ran, expected: status)
+end 'postflightExpectRefused'
+
+function postflightExpectUsageError(args StringArray, message String) throws TestFailure
+	try postflightExpectRefused(args, root: "../..", errors: "{message}\n", status: 2)
+end 'postflightExpectUsageError'
+
+test 'postflight refuses an unknown argument, no version and a word that is no version'
+	try postflightExpectUsageError(["0.7.0", "--dry-run"], message: "release: unknown argument '--dry-run' (see --help)")
+	try postflightExpectUsageError(StringArray.create(0), message: "release: pass the published version, e.g. release postflight 0.2.2")
+	try postflightExpectUsageError(["0.7"], message: "release: \"0.7\" is not a version — pass X.Y.Z, e.g. 0.2.2")
+end 'postflight refuses an unknown argument, no version and a word that is no version'
+
+test 'postflight says its usage when asked, and asks nothing'
+	for flag in ["-h", "--help"] 'flags'
+		var processes = ScriptedProcesses.make()
+		var http = ScriptedHttp.make()
+		var terminal = RecordedTerminal.make()
+		Expect.equal(postflightRan([flag.clone()], root: "../..", processes: processes, http: http, terminal: terminal), expected: 0)
+		Expect.startsWith(terminal.output, needle: "release postflight <X.Y.Z>\n")
+	end 'flags'
+end 'postflight says its usage when asked, and asks nothing'
+
+test 'postflight stops where the table of targets cannot be read'
+	try postflightExpectRefused(["0.7.0"], root: "no-such-root", errors: "release: cannot read tools/scripts/targets/targets.tsv, the table every target is read from\n", status: 1)
+end 'postflight stops where the table of targets cannot be read'
+
+// --- The release's assets ---
+
+let postflightPublishedAssets = ["maxon-0.7.0-arm64-linux.tar.gz", "maxon-0.7.0-arm64-macos.tar.gz", "maxon-0.7.0-x64-linux.tar.gz", "maxon-0.7.0-x64-windows.zip", "SHA256SUMS"]
+
+function postflightReleaseJson(assets StringArray) returns String
+	var entries = StringArray.create(0)
+	for name in assets 'assets'
+		entries.push("\{\"url\":\"https://api.github.com/repos/maxon-lang/maxon/releases/assets/1\",\"name\":\"{name}\",\"state\":\"uploaded\"\}")
+	end 'assets'
+	return "\{\"tag_name\":\"v0.7.0\",\"name\":\"maxon 0.7.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{entries.joined(separator: ",")}]\}"
+end 'postflightReleaseJson'
+
+function postflightAssetsOver(mutates gh ScriptedProcesses) returns String
+	let none = Option.none as Option with String
+	return postflightShown(postflightAssets(postflightTestVersion(), targets: postflightTestTargets(), ghUnavailable: none, processes: gh))
+end 'postflightAssetsOver'
+
+function postflightAssetsAttached(assets StringArray) returns String
+	var gh = ScriptedProcesses.make()
+	gh.on(postflightReleaseCommand, stdout: postflightReleaseJson(assets))
+	return postflightAssetsOver(gh)
+end 'postflightAssetsAttached'
+
+test 'release-assets passes where every target\'s archive and the checksums are attached'
+	Expect.equal(postflightAssetsAttached(postflightPublishedAssets), expected: "PASS release-assets: every target's archive and SHA256SUMS are attached")
+end 'release-assets passes where every target\'s archive and the checksums are attached'
+
+test 'release-assets names what is missing, in the order a release attaches it'
+	Expect.equal(postflightAssetsAttached(["maxon-0.7.0-x64-linux.tar.gz", "maxon-0.7.0-arm64-macos.tar.gz"]), expected: "FAIL release-assets: v0.7.0 is missing: maxon-0.7.0-x64-windows.zip maxon-0.7.0-arm64-linux.tar.gz SHA256SUMS")
+	// A missing asset is named before one that nothing reads.
+	Expect.equal(postflightAssetsAttached(["maxon-0.7.0-x64-linux.tar.gz", "maxon-0.7.0-arm64-macos.tar.gz", "maxon-0.7.0-arm64-linux.tar.gz", "maxon-0.7.0-x64-windows.zip", "notes.txt"]), expected: "FAIL release-assets: v0.7.0 is missing: SHA256SUMS")
+	Expect.equal(postflightAssetsAttached(["maxon-0.6.0-x64-windows.zip", "maxon-0.7.0-arm64-linux.tar.gz", "maxon-0.7.0-arm64-macos.tar.gz", "maxon-0.7.0-x64-linux.tar.gz", "SHA256SUMS"]), expected: "FAIL release-assets: v0.7.0 is missing: maxon-0.7.0-x64-windows.zip")
+end 'release-assets names what is missing, in the order a release attaches it'
+
+test 'release-assets names what nothing downstream reads'
+	var assets = postflightPublishedAssets.clone()
+	assets.push("maxon-0.6.0-x64-windows.zip")
+	assets.push("NOTES.md")
+	Expect.equal(postflightAssetsAttached(assets), expected: "FAIL release-assets: v0.7.0 carries assets nothing downstream reads: maxon-0.6.0-x64-windows.zip NOTES.md")
+end 'release-assets names what nothing downstream reads'
+
+test 'release-assets fails where gh reads no release, with what gh said'
+	var absent = ScriptedProcesses.make()
+	absent.on(postflightReleaseCommand, stdout: "\{\"message\":\"Not Found\",\"status\":\"404\"\}", stderr: "gh: Not Found (HTTP 404)\n", status: 1)
+	Expect.equal(postflightAssetsOver(absent), expected: "FAIL release-assets: gh cannot read a release v0.7.0\n         gh: Not Found (HTTP 404)")
+	let unlisted = "FAIL release-assets: gh cannot read a release v0.7.0\n         release: gh api repos/maxon-lang/maxon/releases/tags/v0.7.0 answered no list"
+	var none = ScriptedProcesses.make()
+	none.on(postflightReleaseCommand, stdout: "\{\"tag_name\":\"v0.7.0\"\}")
+	Expect.equal(postflightAssetsOver(none), expected: unlisted)
+	var nameless = ScriptedProcesses.make()
+	nameless.on(postflightReleaseCommand, stdout: "\{\"assets\":[\{\"id\":1\}]\}")
+	Expect.equal(postflightAssetsOver(nameless), expected: unlisted)
+end 'release-assets fails where gh reads no release, with what gh said'
+
+test 'release-assets is skipped where gh can answer nothing, which asks it nothing'
+	var gh = ScriptedProcesses.make()
+	let reason = Option.some("the GitHub CLI (gh) is not on PATH")
+	let row = postflightAssets(postflightTestVersion(), targets: postflightTestTargets(), ghUnavailable: reason, processes: gh)
+	Expect.equal(postflightShown(row), expected: "SKIPPED release-assets: the GitHub CLI (gh) is not on PATH")
+end 'release-assets is skipped where gh can answer nothing, which asks it nothing'
+
+// --- releases/latest ---
+
+function postflightLatestOver(mutates http ScriptedHttp) returns String
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	return postflightShown(postflightLatest("v0.7.0", http: http, clock: clock, terminal: terminal))
+end 'postflightLatestOver'
+
+function postflightLatestAt(tag String) returns String
+	var http = ScriptedHttp.make()
+	let landed = "https://github.com/maxon-lang/maxon/releases/tag/{tag}"
+	http.redirects(postflightLatestUrl, location: landed)
+	http.answers(landed, body: "<html>")
+	return postflightLatestOver(http)
+end 'postflightLatestAt'
+
+test 'latest-redirect passes where releases/latest lands on the tag, and fails where it lands elsewhere'
+	Expect.equal(postflightLatestAt("v0.7.0"), expected: "PASS latest-redirect: releases/latest resolves to v0.7.0")
+	Expect.equal(postflightLatestAt("v0.6.0"), expected: "FAIL latest-redirect: releases/latest resolves to https://github.com/maxon-lang/maxon/releases/tag/v0.6.0, not v0.7.0 — the installers take that one")
+end 'latest-redirect passes where releases/latest lands on the tag, and fails where it lands elsewhere'
+
+test 'latest-redirect fails where releases/latest names no release'
+	var missing = ScriptedHttp.make()
+	missing.answers(postflightLatestUrl, status: 404)
+	Expect.equal(postflightLatestOver(missing), expected: "FAIL latest-redirect: releases/latest answered HTTP 404, so it names no release")
+	var unreachable = ScriptedHttp.make()
+	unreachable.fails(postflightLatestUrl, failure: TransportFailure.connectFailed)
+	Expect.equal(postflightLatestOver(unreachable), expected: "FAIL latest-redirect: releases/latest answered no connection, so it names no release")
+	var insecure = ScriptedHttp.make()
+	insecure.redirects(postflightLatestUrl, location: "http://github.com/x")
+	Expect.equal(postflightLatestOver(insecure), expected: "FAIL latest-redirect: releases/latest answered a redirect that is not followed, so it names no release\n         {postflightLatestUrl} redirects to http://github.com/x, which is not https")
+end 'latest-redirect fails where releases/latest names no release'
+
+// --- The site's pages ---
+
+// An HTTP door whose one URL answers with the status and the body.
+function postflightPage(url String, body String, status HttpStatusNumber = 200) returns ScriptedHttp
+	var http = ScriptedHttp.make()
+	http.answers(url, status: status, body: body)
+	return http
+end 'postflightPage'
+
+// An HTTP door whose one URL answers with a body that the connection cuts short, every time it is asked.
+function postflightCut(url String) returns ScriptedHttp
+	var http = ScriptedHttp.make()
+	http.fails(url, failure: TransportFailure.cutShort)
+	return http
+end 'postflightCut'
+
+function postflightBlogOver(mutates http ScriptedHttp) returns String
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	return postflightShown(postflightBlogPost(postflightTestVersion(), http: http, clock: clock, terminal: terminal))
+end 'postflightBlogOver'
+
+test 'blog-post passes where the post is served and fails where it is not'
+	var served = postflightPage(postflightBlogUrl, body: "<h1>maxon 0.7.0</h1>")
+	Expect.equal(postflightBlogOver(served), expected: "PASS blog-post: {postflightBlogUrl}")
+	var missing = postflightPage(postflightBlogUrl, body: "", status: 404)
+	Expect.equal(postflightBlogOver(missing), expected: "FAIL blog-post: {postflightBlogUrl} returns 404 — the release notes link to it")
+	var away = ScriptedHttp.make()
+	away.redirects(postflightBlogUrl, location: "ftp://maxon.dev/")
+	Expect.equal(postflightBlogOver(away), expected: "FAIL blog-post: {postflightBlogUrl} returns a redirect that is not followed — the release notes link to it\n         {postflightBlogUrl} redirects to ftp://maxon.dev/, which is not https")
+end 'blog-post passes where the post is served and fails where it is not'
+
+test 'blog-post is not served by an answer that is cut short, which is asked again first'
+	var http = postflightCut(postflightBlogUrl)
+	Expect.equal(postflightBlogOver(http), expected: "FAIL blog-post: {postflightBlogUrl} returns no whole response — the release notes link to it")
+	Expect.equal(http.calls.count(), expected: 6)
+end 'blog-post is not served by an answer that is cut short, which is asked again first'
+
+function postflightNotesOver(mutates http ScriptedHttp) returns String
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	return postflightShown(postflightNotesPage(postflightTestVersion(), http: http, clock: clock, terminal: terminal))
+end 'postflightNotesOver'
+
+function postflightNotesHold(body String) returns String
+	var http = postflightPage(postflightNotesUrl, body: body)
+	return postflightNotesOver(http)
+end 'postflightNotesHold'
+
+let postflightNamedRow = "PASS release-notes-page: https://maxon.dev/docs/release-notes/ names 0.7.0"
+
+let postflightUnnamedRow = "FAIL release-notes-page: https://maxon.dev/docs/release-notes/ is served but does not name 0.7.0 — it was built before the tag"
+
+test 'release-notes-page passes where the page names the version'
+	for body in ["<h2 id=\"070--2026-12-23\">0.7.0 — 2026-12-23</h2>", "0.7.0", "Upgrade to v0.7.0.", "(0.7.0)", "0.7.0- and", "0.7.01 then 0.7.0 again", "10.7.0 and 0.7.0", "0.7.0</a>", "é0.7.0é"] 'bodies'
+		Expect.equal(postflightNotesHold(body), expected: postflightNamedRow, message: body)
+	end 'bodies'
+end 'release-notes-page passes where the page names the version'
+
+test 'release-notes-page does not find the version inside a longer one'
+	for body in ["0.7.00 — 2026-12-23", "10.7.0 — 2026-12-23", "1.0.7.0", "0.7.0.1", "0.7.0-rc1", "0.7.0-rc.1", "0.7.0b", "", "0.6.0 — 2026-12-05"] 'bodies'
+		Expect.equal(postflightNotesHold(body), expected: postflightUnnamedRow, message: body)
+	end 'bodies'
+end 'release-notes-page does not find the version inside a longer one'
+
+test 'release-notes-page fails where the page is not served whole'
+	var missing = postflightPage(postflightNotesUrl, body: "0.7.0", status: 503)
+	Expect.equal(postflightNotesOver(missing), expected: "FAIL release-notes-page: {postflightNotesUrl} returns 503")
+	var cut = postflightCut(postflightNotesUrl)
+	Expect.equal(postflightNotesOver(cut), expected: "FAIL release-notes-page: {postflightNotesUrl} returns no whole response")
+end 'release-notes-page fails where the page is not served whole'
+
+// --- The served installers ---
+
+let postflightScript = "#!/bin/sh\necho installing é\n"
+
+// A repository whose tag v0.7.0 holds the installer with that text.
+function postflightTaggedRepository(script String) returns TestRepository
+	let repository = TestRepository.make()
+	repository.write("website/public/install.sh", text: script)
+	_ = repository.commit("release")
+	repository.tag("v0.7.0")
+	return repository
+end 'postflightTaggedRepository'
+
+// The row of install.sh, with git in the repository and `gh` scripted.
+function postflightInstallerIn(repository TestRepository, mutates doors PostflightDoors, mutates http ScriptedHttp, ghUnavailable Option with String) returns String
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	return postflightShown(postflightInstaller("install.sh", root: repository.path(), tag: "v0.7.0", ghUnavailable: ghUnavailable, processes: doors, http: http, clock: clock, terminal: terminal))
+end 'postflightInstallerIn'
+
+// A process door that runs git and scripts every other program.
+type PostflightDoors implements ProcessDoor
+	var git as GitProcesses
+	var gh as ScriptedProcesses
+
+	static function make(consumes gh ScriptedProcesses) returns Self
+		return Self{git: GitProcesses.make(), gh: gh}
+	end 'make'
+
+	function run(mutates self, request ProcessRequest) returns ProcessOutcome
+		if request.program == "git" then return self.git.run(request)
+		return self.gh.run(request)
+	end 'run'
+end 'PostflightDoors'
+
+function postflightServes(tagged String, served String) returns String
+	let repository = postflightTaggedRepository(tagged)
+	var doors = PostflightDoors.make(ScriptedProcesses.make())
+	var http = postflightPage(postflightShUrl, body: served)
+	let none = Option.none as Option with String
+	let row = postflightInstallerIn(repository, doors: doors, http: http, ghUnavailable: none)
+	repository.remove()
+	return row
+end 'postflightServes'
+
+let postflightSameRow = "PASS served-install.sh: https://maxon.dev/install.sh is the copy at v0.7.0, byte for byte"
+
+let postflightDiffersRow = "FAIL served-install.sh: https://maxon.dev/install.sh differs from website/public/install.sh at v0.7.0 — the deploy did not reach the site\n         Every shipped compiler's `maxon upgrade` fetches this file at run time."
+
+test 'served-install.sh passes where the site serves the tag\'s copy byte for byte'
+	Expect.equal(postflightServes(postflightScript, served: postflightScript), expected: postflightSameRow)
+end 'served-install.sh passes where the site serves the tag\'s copy byte for byte'
+
+test 'served-install.sh fails where the site serves another file, one byte of it'
+	for served in ["#!/bin/sh\necho installing é \n", "#!/bin/sh\r\necho installing é\r\n", "#!/bin/sh\necho installing e\u0301\n", "#!/bin/sh\necho installing é", ""] 'others'
+		Expect.equal(postflightServes(postflightScript, served: served), expected: postflightDiffersRow, message: served)
+	end 'others'
+end 'served-install.sh fails where the site serves another file, one byte of it'
+
+test 'served-install.sh fails where the site does not serve it whole'
+	let repository = postflightTaggedRepository(postflightScript)
+	var doors = PostflightDoors.make(ScriptedProcesses.make())
+	let none = Option.none as Option with String
+	var missing = postflightPage(postflightShUrl, body: "", status: 404)
+	Expect.equal(postflightInstallerIn(repository, doors: doors, http: missing, ghUnavailable: none), expected: "FAIL served-install.sh: {postflightShUrl} returns 404")
+	var cut = postflightCut(postflightShUrl)
+	Expect.equal(postflightInstallerIn(repository, doors: doors, http: cut, ghUnavailable: none), expected: "FAIL served-install.sh: {postflightShUrl} returns no whole response")
+	repository.remove()
+end 'served-install.sh fails where the site does not serve it whole'
+
+let postflightFileCommand = "gh api repos/maxon-lang/maxon/contents/website/public/install.sh?ref=v0.7.0 -H Accept: application/vnd.github.raw"
+
+let postflightNoCopyRow = "SKIPPED served-install.sh: no copy of website/public/install.sh at v0.7.0 here — run: git fetch origin --tags"
+
+test 'served-install.sh asks GitHub for the tag\'s copy where the tag was not fetched'
+	let repository = TestRepository.make()
+	_ = repository.commit("untagged")
+	var gh = ScriptedProcesses.make()
+	gh.on(postflightFileCommand, stdout: postflightScript)
+	var doors = PostflightDoors.make(gh)
+	let none = Option.none as Option with String
+	var http = postflightPage(postflightShUrl, body: postflightScript)
+	Expect.equal(postflightInstallerIn(repository, doors: doors, http: http, ghUnavailable: none), expected: postflightSameRow)
+	repository.remove()
+end 'served-install.sh asks GitHub for the tag\'s copy where the tag was not fetched'
+
+test 'served-install.sh is skipped where neither the repository nor GitHub has the tag\'s copy'
+	let repository = TestRepository.make()
+	_ = repository.commit("untagged")
+	var http = ScriptedHttp.make()
+	var refused = ScriptedProcesses.make()
+	refused.on(postflightFileCommand, stderr: "gh: Not Found (HTTP 404)\n", status: 1)
+	var asked = PostflightDoors.make(refused)
+	let none = Option.none as Option with String
+	Expect.equal(postflightInstallerIn(repository, doors: asked, http: http, ghUnavailable: none), expected: postflightNoCopyRow)
+	var unasked = PostflightDoors.make(ScriptedProcesses.make())
+	Expect.equal(postflightInstallerIn(repository, doors: unasked, http: http, ghUnavailable: Option.some("no gh")), expected: postflightNoCopyRow)
+	repository.remove()
+end 'served-install.sh is skipped where neither the repository nor GitHub has the tag\'s copy'
+
+// --- The extension on its two registries ---
+
+function postflightManifestOf(version String, fields String = ",\"publisher\":\"maxon-lang\"") returns String
+	return "\{\"name\":\"maxon-lsp-client\",\"version\":\"{version}\"{fields}\}\n"
+end 'postflightManifestOf'
+
+// A repository with the release v0.6.0 and after it the release v0.7.0, which changes the extension as given.
+function postflightExtensionRepository(manifest String, changelog String) returns TestRepository
+	let repository = TestRepository.make()
+	repository.write("vscode-extension/package.json", text: postflightManifestOf("2026.10.1"))
+	repository.write("vscode-extension/CHANGELOG.md", text: "## 2026.10.1\n")
+	_ = repository.commit("first release")
+	repository.tag("v0.6.0")
+	repository.write("vscode-extension/package.json", text: manifest)
+	repository.write("vscode-extension/CHANGELOG.md", text: changelog)
+	repository.write("vscode-extension/src/extension.ts", text: "// changed\n")
+	_ = repository.commit("second release")
+	repository.tag("v0.7.0")
+	return repository
+end 'postflightExtensionRepository'
+
+function postflightPublishingRepository() returns TestRepository
+	return postflightExtensionRepository(postflightManifestOf("2026.12.0"), changelog: "## 2026.12.0\n")
+end 'postflightPublishingRepository'
+
+// What the Marketplace and Open VSX answer of an extension whose newest version is the one given.
+function postflightGalleryAnswer(version String) returns String
+	return "\{\"results\":[\{\"extensions\":[\{\"publisher\":\{\"publisherName\":\"maxon-lang\"\},\"extensionName\":\"maxon-lsp-client\",\"versions\":[\{\"version\":\"{version}\",\"flags\":\"validated\"\}]\}],\"pagingToken\":null,\"resultMetadata\":[]\}]\}"
+end 'postflightGalleryAnswer'
+
+function postflightVsxAnswer(version String) returns String
+	return "\{\"namespace\":\"maxon-lang\",\"name\":\"maxon-lsp-client\",\"version\":\"{version}\",\"verified\":false\}"
+end 'postflightVsxAnswer'
+
+// Both registries' rows for the repository, whose tag v0.7.0 is fetched or not.
+function postflightRegistryRows(repository TestRepository, fetched bool, mutates http ScriptedHttp) returns String
+	var processes = GitProcesses.make()
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	var commit = Option.none as Option with String
+	if fetched then commit = Option.some(postflightCommit.clone())
+	let shipped = postflightExtensionAt("v0.7.0", root: repository.path(), localCommit: commit, processes: processes)
+	var rows = StringArray.create(0)
+	for registry in postflightRegistries 'registries'
+		let row = postflightExtensionRow(registry, shipped: shipped, tag: "v0.7.0", showsDetail: registry == PostflightRegistry.openvsx, http: http, clock: clock, terminal: terminal)
+		rows.push(postflightShown(row))
+	end 'registries'
+	return rows.joined(separator: "\n")
+end 'postflightRegistryRows'
+
+function postflightRegistriesServe(mutates http ScriptedHttp) returns String
+	let repository = postflightPublishingRepository()
+	let rows = postflightRegistryRows(repository, fetched: true, http: http)
+	repository.remove()
+	return rows
+end 'postflightRegistriesServe'
+
+function postflightBothAnswer(gallery String, vsx String) returns ScriptedHttp
+	var http = ScriptedHttp.make()
+	http.answers(postflightGalleryUrl, body: gallery)
+	http.answers(postflightVsxUrl, body: vsx)
+	return http
+end 'postflightBothAnswer'
+
+test 'the registries pass where each serves the manifest\'s version at the tag'
+	var http = postflightBothAnswer(postflightGalleryAnswer("2026.12.0"), vsx: postflightVsxAnswer("2026.12.0"))
+	Expect.equal(postflightRegistriesServe(http), expected: "PASS extension-marketplace: serves maxon-lang.maxon-lsp-client 2026.12.0, the manifest's at v0.7.0\nPASS extension-openvsx: serves maxon-lang.maxon-lsp-client 2026.12.0, the manifest's at v0.7.0")
+end 'the registries pass where each serves the manifest\'s version at the tag'
+
+test 'the Marketplace is asked by a query that only reads, and Open VSX by a GET'
+	var http = postflightBothAnswer(postflightGalleryAnswer("2026.12.0"), vsx: postflightVsxAnswer("2026.12.0"))
+	_ = postflightRegistriesServe(http)
+	var asked = StringArray.create(0)
+	for call in http.calls 'calls'
+		let body = postflightTextOf(call.body)
+		let content = try call.headers.get("Content-Type") otherwise "-"
+		let accept = try call.headers.get("Accept") otherwise "-"
+		asked.push("{call.method == HttpMethod.post} {call.url} {content} {accept} {body}")
+	end 'calls'
+	Expect.equal(asked.joined(separator: "\n"), expected: "true {postflightGalleryUrl} application/json application/json;api-version=3.0-preview.1 \{\"filters\":[\{\"criteria\":[\{\"filterType\":7,\"value\":\"maxon-lang.maxon-lsp-client\"\}]\}],\"flags\":513\}\nfalse {postflightVsxUrl} - - (none)")
+end 'the Marketplace is asked by a query that only reads, and Open VSX by a GET'
+
+test 'a registry that serves another version fails'
+	var http = postflightBothAnswer(postflightGalleryAnswer("2026.10.1"), vsx: postflightVsxAnswer("2026.12.00"))
+	Expect.equal(postflightRegistriesServe(http), expected: "FAIL extension-marketplace: serves maxon-lang.maxon-lsp-client 2026.10.1, not 2026.12.0 — the manifest's at v0.7.0\nFAIL extension-openvsx: serves maxon-lang.maxon-lsp-client 2026.12.00, not 2026.12.0 — the manifest's at v0.7.0")
+end 'a registry that serves another version fails'
+
+test 'a registry whose answer names no version fails'
+	let expected = "FAIL extension-marketplace: {postflightGalleryUrl} serves no version of maxon-lang.maxon-lsp-client\nFAIL extension-openvsx: {postflightVsxUrl} serves no version of maxon-lang.maxon-lsp-client"
+	var empty = postflightBothAnswer("\{\"results\":[\{\"extensions\":[]\}]\}", vsx: "\{\"error\":\"Extension not found\"\}")
+	Expect.equal(postflightRegistriesServe(empty), expected: expected)
+	var html = postflightBothAnswer("<html>", vsx: "\{\"version\":\"\"\}")
+	Expect.equal(postflightRegistriesServe(html), expected: expected)
+	var versionless = postflightBothAnswer("\{\"results\":[\{\"extensions\":[\{\"versions\":[]\}]\}]\}", vsx: "\{\"version\":null\}")
+	Expect.equal(postflightRegistriesServe(versionless), expected: expected)
+end 'a registry whose answer names no version fails'
+
+test 'a registry that does not answer whole fails'
+	var missing = ScriptedHttp.make()
+	missing.answers(postflightGalleryUrl, status: 400)
+	missing.fails(postflightVsxUrl, failure: TransportFailure.cutShort)
+	Expect.equal(postflightRegistriesServe(missing), expected: "FAIL extension-marketplace: {postflightGalleryUrl} returns 400\nFAIL extension-openvsx: {postflightVsxUrl} returns no whole response")
+	var cut = ScriptedHttp.make()
+	cut.fails(postflightGalleryUrl, failure: TransportFailure.cutShort)
+	cut.answers(postflightVsxUrl, status: 404)
+	Expect.equal(postflightRegistriesServe(cut), expected: "FAIL extension-marketplace: {postflightGalleryUrl} returns no whole response\nFAIL extension-openvsx: {postflightVsxUrl} returns 404")
+end 'a registry that does not answer whole fails'
+
+// The rows for a repository whose v0.7.0 changes the extension as given, asking no registry.
+function postflightRowsWithoutAsking(manifest String, changelog String, fetched bool) returns String
+	let repository = postflightExtensionRepository(manifest, changelog: changelog)
+	var http = ScriptedHttp.make()
+	let rows = postflightRegistryRows(repository, fetched: fetched, http: http)
+	repository.remove()
+	return rows
+end 'postflightRowsWithoutAsking'
+
+function postflightSkippedRows(reason String) returns String
+	return "SKIPPED extension-marketplace: {reason}\nSKIPPED extension-openvsx: {reason}"
+end 'postflightSkippedRows'
+
+test 'the registries are skipped where the tag was not fetched'
+	Expect.equal(postflightRowsWithoutAsking(postflightManifestOf("2026.12.0"), changelog: "## 2026.12.0\n", fetched: false), expected: postflightSkippedRows("no tag v0.7.0 here to ask the extension gate at — run: git fetch origin --tags"))
+end 'the registries are skipped where the tag was not fetched'
+
+test 'the registries are skipped where the gate at the tag publishes nothing'
+	let repository = TestRepository.make()
+	repository.write("vscode-extension/package.json", text: postflightManifestOf("2026.10.1"))
+	_ = repository.commit("first release")
+	repository.tag("v0.6.0")
+	repository.write("README.md", text: "other\n")
+	_ = repository.commit("second release")
+	repository.tag("v0.7.0")
+	var http = ScriptedHttp.make()
+	Expect.equal(postflightRegistryRows(repository, fetched: true, http: http), expected: postflightSkippedRows("the gate at v0.7.0 answers 'skip': this release publishes no extension"))
+	repository.remove()
+end 'the registries are skipped where the gate at the tag publishes nothing'
+
+let postflightRefusedRows = "FAIL extension-marketplace: the extension gate refuses v0.7.0, so it cannot have published the extension it changed\nFAIL extension-openvsx: the extension gate refuses v0.7.0, so it cannot have published the extension it changed"
+
+test 'the registries fail where the gate refuses the tag, and what the gate said is shown once'
+	let rows = postflightRowsWithoutAsking(postflightManifestOf("2026.12.0"), changelog: "## 2026.10.1\n", fetched: true)
+	Expect.equal(rows, expected: "{postflightRefusedRows}\n         release: the newest heading of vscode-extension/CHANGELOG.md is `## 2026.10.1`, not `## 2026.12.0`.\n           Add `## 2026.12.0` above it, over what this version changes.")
+	let versionless = postflightRowsWithoutAsking("\{\"name\":\"maxon-lsp-client\"\}\n", changelog: "## 2026.12.0\n", fetched: true)
+	Expect.equal(versionless, expected: "{postflightRefusedRows}\n         release: vscode-extension/package.json at v0.7.0 declares no version")
+end 'the registries fail where the gate refuses the tag, and what the gate said is shown once'
+
+test 'the registries fail where the tag\'s manifest does not name the extension'
+	let rows = postflightRowsWithoutAsking(postflightManifestOf("2026.12.0", fields: ""), changelog: "## 2026.12.0\n", fetched: true)
+	Expect.equal(rows, expected: "FAIL extension-marketplace: vscode-extension/package.json at v0.7.0 declares no publisher\nFAIL extension-openvsx: vscode-extension/package.json at v0.7.0 declares no publisher")
+end 'the registries fail where the tag\'s manifest does not name the extension'
+
+// --- The workflows' runs ---
+
+// One run of `actions/workflows/<name>.yml/runs`, newest first where there are several. A conclusion of `null` is written so.
+function postflightRunJson(id String, event String, branch String, status String, conclusion String) returns String
+	let ended = "null" if conclusion == "null" else "\"{conclusion}\""
+	return "\{\"id\":{id},\"name\":\"website\",\"head_branch\":\"{branch}\",\"head_sha\":\"{postflightCommit}\",\"event\":\"{event}\",\"status\":\"{status}\",\"conclusion\":{ended},\"html_url\":\"https://github.com/maxon-lang/maxon/actions/runs/{id}\",\"run_attempt\":1\}"
+end 'postflightRunJson'
+
+function postflightRunsJson(runs StringArray) returns String
+	return "\{\"total_count\":{runs.count()},\"workflow_runs\":[{runs.joined(separator: ",")}]\}"
+end 'postflightRunsJson'
+
+function postflightDispatched(status String = "completed", conclusion String = "success") returns String
+	return postflightRunJson(postflightRunId, event: "workflow_dispatch", branch: "v0.7.0", status: status, conclusion: conclusion)
+end 'postflightDispatched'
+
+function postflightRunsCommand(workflow String) returns String
+	return "gh api repos/maxon-lang/maxon/actions/workflows/{workflow}.yml/runs?head_sha={postflightCommit}&per_page=100&page=1"
+end 'postflightRunsCommand'
+
+function postflightWorkflowRow(mutates gh ScriptedProcesses) returns String
+	let runs = PostflightRuns.at(postflightCommit.clone())
+	return postflightShown(postflightWorkflow("docker", tag: "v0.7.0", runs: runs, processes: gh))
+end 'postflightWorkflowRow'
+
+function postflightWorkflowOver(runs StringArray) returns String
+	var gh = ScriptedProcesses.make()
+	gh.on(postflightRunsCommand("docker"), stdout: postflightRunsJson(runs))
+	return postflightWorkflowRow(gh)
+end 'postflightWorkflowOver'
+
+test 'a workflow\'s row says what became of its dispatched run'
+	Expect.equal(postflightWorkflowOver([postflightDispatched()]), expected: "PASS workflow-docker: ran at v0.7.0 and succeeded")
+	for conclusion in ["failure", "cancelled", "skipped", "timed_out", "startup_failure", "a-conclusion-of-tomorrow"] 'conclusions'
+		Expect.equal(postflightWorkflowOver([postflightDispatched(conclusion: conclusion)]), expected: "FAIL workflow-docker: {conclusion} — {postflightRunUrl}")
+	end 'conclusions'
+	Expect.equal(postflightWorkflowOver([postflightDispatched(conclusion: "null")]), expected: "FAIL workflow-docker: null — {postflightRunUrl}")
+	for status in ["queued", "in_progress", "waiting"] 'statuses'
+		Expect.equal(postflightWorkflowOver([postflightDispatched(status: status, conclusion: "null")]), expected: "SKIPPED workflow-docker: still {status} — {postflightRunUrl}")
+	end 'statuses'
+end 'a workflow\'s row says what became of its dispatched run'
+
+let postflightMissingRow = "FAIL workflow-docker: MISSING — no docker run at v0.7.0; publish dispatches it, so it never started"
+
+test 'only the newest run that a dispatch started at the tag counts'
+	let pushed = postflightRunJson("1", event: "push", branch: "main", status: "completed", conclusion: "success")
+	let pushedTag = postflightRunJson("2", event: "push", branch: "v0.7.0", status: "completed", conclusion: "success")
+	let onBranch = postflightRunJson("3", event: "workflow_dispatch", branch: "main", status: "completed", conclusion: "success")
+	let failed = postflightDispatched(conclusion: "failure")
+	let older = postflightRunJson("4", event: "workflow_dispatch", branch: "v0.7.0", status: "completed", conclusion: "success")
+	Expect.equal(postflightWorkflowOver([pushed.clone(), pushedTag.clone(), onBranch.clone()]), expected: postflightMissingRow)
+	Expect.equal(postflightWorkflowOver(StringArray.create(0)), expected: postflightMissingRow)
+	Expect.equal(postflightWorkflowOver([pushed, pushedTag, onBranch, failed, older]), expected: "FAIL workflow-docker: failure — {postflightRunUrl}")
+end 'only the newest run that a dispatch started at the tag counts'
+
+test 'every page of the runs is read for the dispatched one'
+	var first = StringArray.create(0)
+	for id in 0 upto 100 'runs'
+		first.push(postflightRunJson("{id}", event: "push", branch: "main", status: "completed", conclusion: "success"))
+	end 'runs'
+	var gh = ScriptedProcesses.make()
+	gh.on(postflightRunsCommand("docker"), stdout: postflightRunsJson(first))
+	gh.on("gh api repos/maxon-lang/maxon/actions/workflows/docker.yml/runs?head_sha={postflightCommit}&per_page=100&page=2", stdout: postflightRunsJson([postflightDispatched()]))
+	Expect.equal(postflightWorkflowRow(gh), expected: "PASS workflow-docker: ran at v0.7.0 and succeeded")
+end 'every page of the runs is read for the dispatched one'
+
+test 'a workflow whose runs gh cannot list fails, with what gh said'
+	var refused = ScriptedProcesses.make()
+	refused.on(postflightRunsCommand("docker"), stderr: "gh: Server Error (HTTP 500)\n", status: 1)
+	Expect.equal(postflightWorkflowRow(refused), expected: "FAIL workflow-docker: gh could not list docker runs at v0.7.0\n         gh: Server Error (HTTP 500)")
+	var short = ScriptedProcesses.make()
+	short.on(postflightRunsCommand("docker"), stdout: postflightRunsJson(["\{\"event\":\"workflow_dispatch\",\"head_branch\":\"v0.7.0\"\}"]))
+	Expect.equal(postflightWorkflowRow(short), expected: "FAIL workflow-docker: gh could not list docker runs at v0.7.0\n         release: gh api repos/maxon-lang/maxon/actions/workflows/docker.yml/runs?head_sha={postflightCommit} answered an entry with no id")
+end 'a workflow whose runs gh cannot list fails, with what gh said'
+
+test 'a workflow and the deploy are skipped where their runs cannot be asked for, which asks gh nothing'
+	var gh = ScriptedProcesses.make()
+	let runs = PostflightRuns.unanswerable("gh is on PATH but not authenticated — run: gh auth login")
+	Expect.equal(postflightShown(postflightWorkflow("docker", tag: "v0.7.0", runs: runs, processes: gh)), expected: "SKIPPED workflow-docker: gh is on PATH but not authenticated — run: gh auth login")
+	Expect.equal(postflightShown(postflightDeployed("v0.7.0", runs: runs, processes: gh)), expected: "SKIPPED website-deployed: gh is on PATH but not authenticated — run: gh auth login")
+end 'a workflow and the deploy are skipped where their runs cannot be asked for, which asks gh nothing'
+
+// --- The website's deployment ---
+
+function postflightJobsJson(deploy String) returns String
+	return "\{\"total_count\":2,\"jobs\":[\{\"id\":158524740019,\"name\":\"build\",\"status\":\"completed\",\"conclusion\":\"success\"\}{deploy}]\}"
+end 'postflightJobsJson'
+
+function postflightDeployJobJson(conclusion String) returns String
+	let ended = "null" if conclusion == "null" else "\"{conclusion}\""
+	let status = "in_progress" if conclusion == "null" else "completed"
+	return ",\{\"id\":{postflightJobId},\"run_id\":{postflightRunId},\"name\":\"deploy\",\"status\":\"{status}\",\"conclusion\":{ended}\}"
+end 'postflightDeployJobJson'
+
+// The lines of a deploy job's log: a byte order mark, a time before each line, the script that the runner echoes in a group,
+// and then what the script wrote.
+function postflightLogOf(written StringArray) returns String
+	var lines = ["\uFEFF2026-12-23T11:00:11.4938240Z Current runner version: '2.335.1'"]
+	lines.push("2026-12-23T11:00:36.7633537Z ##[group]Run set -euo pipefail")
+	lines.push("2026-12-23T11:00:36.7633831Z \x1b[36;1mset -euo pipefail\x1b[0m")
+	lines.push("2026-12-23T11:00:36.7634900Z \x1b[36;1m  echo \"##[notice]no CLOUDFLARE_API_TOKEN/CLOUDFLARE_ACCOUNT_ID — nothing deployed. Deployment complete\"\x1b[0m")
+	lines.push("2026-12-23T11:00:36.7656241Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail \{0\}")
+	lines.push("2026-12-23T11:00:36.7657910Z ##[endgroup]")
+	for line in written 'written'
+		lines.push("2026-12-23T11:00:55.2371319Z {line}")
+	end 'written'
+	lines.push("2026-12-23T11:00:55.3112738Z Post job cleanup.")
+	return "{lines.joined(separator: "\n")}\n"
+end 'postflightLogOf'
+
+let postflightDeployedLine = "✨ Deployment complete! Take a peek over at https://c4aaf4ea.maxon-dev.pages.dev"
+
+// `gh` scripted with the website's run and its jobs.
+function postflightDeploying(run String, jobs String) returns ScriptedProcesses
+	var gh = ScriptedProcesses.make()
+	gh.on(postflightRunsCommand("website"), stdout: postflightRunsJson([run.clone()]))
+	gh.on(postflightJobsCommand, stdout: jobs)
+	return gh
+end 'postflightDeploying'
+
+function postflightDeployRow(mutates gh ScriptedProcesses) returns String
+	let runs = PostflightRuns.at(postflightCommit.clone())
+	return postflightShown(postflightDeployed("v0.7.0", runs: runs, processes: gh))
+end 'postflightDeployRow'
+
+function postflightDeployWrote(written StringArray) returns String
+	var gh = postflightDeploying(postflightDispatched(), jobs: postflightJobsJson(postflightDeployJobJson("success")))
+	gh.on(postflightLogCommand, stdout: postflightLogOf(written))
+	return postflightDeployRow(gh)
+end 'postflightDeployWrote'
+
+test 'website-deployed passes where the deploy step wrote that the deployment is complete'
+	Expect.equal(postflightDeployWrote(["Uploading... (252/252)", postflightDeployedLine]), expected: "PASS website-deployed: Deploy to Cloudflare Pages reported 'Deployment complete'")
+end 'website-deployed passes where the deploy step wrote that the deployment is complete'
+
+test 'website-deployed fails where the step found no credential, as the runner writes its notice'
+	Expect.equal(postflightDeployWrote(["##[notice]no CLOUDFLARE_API_TOKEN/CLOUDFLARE_ACCOUNT_ID — nothing deployed."]), expected: "FAIL website-deployed: Deploy to Cloudflare Pages found no Cloudflare credential and deployed nothing — {postflightRunUrl}")
+end 'website-deployed fails where the step found no credential, as the runner writes its notice'
+
+test 'website-deployed reads what the step wrote, never the script that the runner echoes'
+	Expect.equal(postflightDeployWrote(["Uploading... (252/252)"]), expected: "FAIL website-deployed: Deploy to Cloudflare Pages never reported 'Deployment complete' — {postflightRunUrl}")
+end 'website-deployed reads what the step wrote, never the script that the runner echoes'
+
+test 'website-deployed fails where the deploy was skipped, whatever its run says'
+	var gh = postflightDeploying(postflightDispatched(), jobs: postflightJobsJson(postflightDeployJobJson("skipped")))
+	Expect.equal(postflightDeployRow(gh), expected: "FAIL website-deployed: deploy SKIPPED — its build failed and the run still reports success — {postflightRunUrl}")
+end 'website-deployed fails where the deploy was skipped, whatever its run says'
+
+test 'website-deployed is skipped while the deploy job has no conclusion'
+	var gh = postflightDeploying(postflightDispatched(status: "in_progress", conclusion: "null"), jobs: postflightJobsJson(postflightDeployJobJson("null")))
+	Expect.equal(postflightDeployRow(gh), expected: "SKIPPED website-deployed: deploy has not finished — {postflightRunUrl}")
+end 'website-deployed is skipped while the deploy job has no conclusion'
+
+test 'website-deployed is skipped while the run has not yet listed its deploy job, and fails where a finished one has none'
+	var waiting = postflightDeploying(postflightDispatched(status: "in_progress", conclusion: "null"), jobs: postflightJobsJson(""))
+	Expect.equal(postflightDeployRow(waiting), expected: "SKIPPED website-deployed: deploy has not finished — {postflightRunUrl}")
+	var finished = postflightDeploying(postflightDispatched(), jobs: postflightJobsJson(""))
+	Expect.equal(postflightDeployRow(finished), expected: "FAIL website-deployed: the website run at v0.7.0 has no deploy job — {postflightRunUrl}")
+end 'website-deployed is skipped while the run has not yet listed its deploy job, and fails where a finished one has none'
+
+test 'website-deployed is skipped where the log is gone, with what gh said'
+	var gh = postflightDeploying(postflightDispatched(), jobs: postflightJobsJson(postflightDeployJobJson("success")))
+	gh.on(postflightLogCommand, stderr: "gh: Server Error (HTTP 410)\n", status: 1)
+	Expect.equal(postflightDeployRow(gh), expected: "SKIPPED website-deployed: the run's logs are gone, so the deploy step's own output cannot be read — {postflightRunUrl}\n         gh: Server Error (HTTP 410)")
+end 'website-deployed is skipped where the log is gone, with what gh said'
+
+test 'website-deployed fails where gh cannot list the runs or the jobs, or there is no dispatched run'
+	var unlisted = ScriptedProcesses.make()
+	unlisted.on(postflightRunsCommand("website"), stderr: "gh: HTTP 502\n", status: 1)
+	Expect.equal(postflightDeployRow(unlisted), expected: "FAIL website-deployed: gh could not list website runs at v0.7.0\n         gh: HTTP 502")
+	var missing = ScriptedProcesses.make()
+	missing.on(postflightRunsCommand("website"), stdout: postflightRunsJson([postflightRunJson("1", event: "push", branch: "main", status: "completed", conclusion: "success")]))
+	Expect.equal(postflightDeployRow(missing), expected: "FAIL website-deployed: no website run at v0.7.0 — publish starts it, so a missing run means it never did")
+	var jobless = ScriptedProcesses.make()
+	jobless.on(postflightRunsCommand("website"), stdout: postflightRunsJson([postflightDispatched()]))
+	jobless.on(postflightJobsCommand, stderr: "gh: HTTP 502\n", status: 1)
+	Expect.equal(postflightDeployRow(jobless), expected: "FAIL website-deployed: gh could not list the jobs of the website run at v0.7.0 — {postflightRunUrl}\n         gh: HTTP 502")
+end 'website-deployed fails where gh cannot list the runs or the jobs, or there is no dispatched run'
+
+// --- The tag's commit ---
+
+function postflightRunsText(runs PostflightRuns) returns String
+	match runs 'runs'
+		unanswerable(reason) then return "unanswerable: {reason}"
+		at(commit) then return "at {commit}"
+	end 'runs'
+end 'postflightRunsText'
+
+function postflightRunsFor(localCommit Option with String, mutates gh ScriptedProcesses) returns String
+	let none = Option.none as Option with String
+	return postflightRunsText(postflightRunsAt("v0.7.0", localCommit: localCommit, ghUnavailable: none, processes: gh))
+end 'postflightRunsFor'
+
+test 'the runs are asked at the commit this repository has for the tag'
+	let repository = postflightTaggedRepository(postflightScript)
+	var git = GitProcesses.make()
+	let commit = postflightTextOf(postflightLocalCommit(repository.path(), tag: "v0.7.0", processes: git))
+	let absent = postflightTextOf(postflightLocalCommit(repository.path(), tag: "v9.9.9", processes: git))
+	let head = repository.git(["rev-parse", "HEAD"]).trim().clone()
+	repository.remove()
+	Expect.equal(commit, expected: head)
+	Expect.equal(absent, expected: "(none)")
+	var gh = ScriptedProcesses.make()
+	Expect.equal(postflightRunsFor(Option.some(postflightCommit.clone()), gh: gh), expected: "at {postflightCommit}")
+end 'the runs are asked at the commit this repository has for the tag'
+
+test 'GitHub names the tag\'s commit where the tag was not fetched, and an error names none'
+	let unfetched = Option.none as Option with String
+	var named = ScriptedProcesses.make()
+	named.on(postflightCommitCommand, stdout: "\{\"sha\":\"{postflightCommit}\",\"node_id\":\"C_x\"\}")
+	Expect.equal(postflightRunsFor(unfetched, gh: named), expected: "at {postflightCommit}")
+	let unresolved = "unanswerable: v0.7.0 does not resolve to a commit here — run: git fetch origin --tags"
+	var refused = ScriptedProcesses.make()
+	refused.on(postflightCommitCommand, stdout: "\{\"message\":\"No commit found for SHA: v0.7.0\"\}", stderr: "gh: No commit found for SHA: v0.7.0 (HTTP 422)\n", status: 1)
+	Expect.equal(postflightRunsFor(unfetched, gh: refused), expected: unresolved)
+	var shaless = ScriptedProcesses.make()
+	shaless.on(postflightCommitCommand, stdout: "\{\"message\":\"x\"\}")
+	Expect.equal(postflightRunsFor(unfetched, gh: shaless), expected: unresolved)
+end 'GitHub names the tag\'s commit where the tag was not fetched, and an error names none'
+
+// --- The whole verb ---
+
+// A repository that holds v0.7.0 as published: its installers, an extension it publishes and the table of targets.
+function postflightReleasedRepository() returns TestRepository
+	let repository = postflightPublishingRepository()
+	let table = try File.readText(try FilePath.from("../scripts/targets/targets.tsv") otherwise panic("no path")) otherwise panic("cannot read the table of targets")
+	repository.write("tools/scripts/targets/targets.tsv", text: table)
+	repository.write("website/public/install.sh", text: postflightScript)
+	repository.write("website/public/install.ps1", text: "Write-Host installing\r\n")
+	_ = repository.commit("the installers")
+	_ = repository.git(["tag", "--force", "v0.7.0"])
+	return repository
+end 'postflightReleasedRepository'
+
+// Every answer of a release with nothing wrong.
+function postflightHealthyGh(commit String) returns ScriptedProcesses
+	var gh = ScriptedProcesses.make()
+	gh.on("gh auth status")
+	gh.on(postflightReleaseCommand, stdout: postflightReleaseJson(postflightPublishedAssets))
+	for workflow in downstreamWorkflows 'workflows'
+		gh.on("gh api repos/maxon-lang/maxon/actions/workflows/{workflow}.yml/runs?head_sha={commit}&per_page=100&page=1", stdout: postflightRunsJson([postflightDispatched()]))
+	end 'workflows'
+	gh.on(postflightJobsCommand, stdout: postflightJobsJson(postflightDeployJobJson("success")))
+	gh.on(postflightLogCommand, stdout: postflightLogOf([postflightDeployedLine]))
+	return gh
+end 'postflightHealthyGh'
+
+function postflightHealthySite() returns ScriptedHttp
+	var http = ScriptedHttp.make()
+	let landed = "https://github.com/maxon-lang/maxon/releases/tag/v0.7.0"
+	http.redirects(postflightLatestUrl, location: landed)
+	http.answers(landed)
+	http.answers(postflightBlogUrl)
+	http.answers(postflightNotesUrl, body: "<h2>0.7.0 — 2026-12-23</h2>")
+	http.answers(postflightShUrl, body: postflightScript)
+	http.answers("https://maxon.dev/install.ps1", body: "Write-Host installing\r\n")
+	http.answers(postflightGalleryUrl, body: postflightGalleryAnswer("2026.12.0"))
+	http.answers(postflightVsxUrl, body: postflightVsxAnswer("2026.12.0"))
+	return http
+end 'postflightHealthySite'
+
+test 'a release with nothing wrong passes every row, and each question is asked once'
+	let repository = postflightReleasedRepository()
+	let commit = repository.git(["rev-parse", "HEAD"]).trim().clone()
+	var doors = PostflightDoors.make(postflightHealthyGh(commit))
+	var http = postflightHealthySite()
+	var terminal = RecordedTerminal.make()
+	let status = postflightRan(["v0.7.0"], root: repository.path(), processes: doors, http: http, terminal: terminal)
+	repository.remove()
+	Expect.equal(terminal.output, expected: "release: v0.7.0\n\nPASS     release-assets            every target's archive and SHA256SUMS are attached\nPASS     latest-redirect           releases/latest resolves to v0.7.0\nPASS     blog-post                 {postflightBlogUrl}\nPASS     release-notes-page        {postflightNotesUrl} names 0.7.0\nPASS     served-install.sh         {postflightShUrl} is the copy at v0.7.0, byte for byte\nPASS     served-install.ps1        https://maxon.dev/install.ps1 is the copy at v0.7.0, byte for byte\nPASS     extension-marketplace     serves maxon-lang.maxon-lsp-client 2026.12.0, the manifest's at v0.7.0\nPASS     extension-openvsx         serves maxon-lang.maxon-lsp-client 2026.12.0, the manifest's at v0.7.0\nPASS     website-deployed          Deploy to Cloudflare Pages reported 'Deployment complete'\nPASS     workflow-website          ran at v0.7.0 and succeeded\nPASS     workflow-homebrew         ran at v0.7.0 and succeeded\nPASS     workflow-docker           ran at v0.7.0 and succeeded\nPASS     workflow-vscode-extension ran at v0.7.0 and succeeded\nPASS     workflow-install-script   ran at v0.7.0 and succeeded\n\nrelease: 14 passed, 0 failed, 0 skipped\n")
+	Expect.equal(terminal.errors, expected: "")
+	Expect.equal(status, expected: 0)
+	try doors.gh.script.expectAllGiven()
+	try http.script.expectAllGiven()
+end 'a release with nothing wrong passes every row, and each question is asked once'
+
+test 'every row is asked though others fail, and a failure is the status'
+	let repository = postflightReleasedRepository()
+	var gh = ScriptedProcesses.make()
+	gh.onMissing("gh auth status")
+	var doors = PostflightDoors.make(gh)
+	var http = ScriptedHttp.make()
+	for url in [postflightLatestUrl, postflightBlogUrl, postflightNotesUrl, postflightShUrl, "https://maxon.dev/install.ps1", postflightGalleryUrl, postflightVsxUrl] 'urls'
+		http.fails(url, failure: TransportFailure.connectFailed)
+	end 'urls'
+	var terminal = RecordedTerminal.make()
+	let status = postflightRan(["0.7.0"], root: repository.path(), processes: doors, http: http, terminal: terminal)
+	repository.remove()
+	Expect.contains(terminal.output, needle: "\nrelease: 0 passed, 7 failed, 7 skipped\nrelease: SKIPPED tested nothing and is not a pass — release-assets website-deployed workflow-website workflow-homebrew workflow-docker workflow-vscode-extension workflow-install-script\n")
+	Expect.equal(terminal.errors, expected: "release: FAILED — latest-redirect blog-post release-notes-page served-install.sh served-install.ps1 extension-marketplace extension-openvsx\n")
+	Expect.equal(status, expected: 1)
+end 'every row is asked though others fail, and a failure is the status'
