@@ -1792,6 +1792,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 14:11:14 | f53c69fc | spec-test runs the vectors of a saved Canra spec on every target | 487181 | 8980 | 8137 | 8117 | 24159460 | 1819.6 | 1914.2 | eric-pc x64-windows | Lint +69.6% since 2ae42ed1 | 4886 | 112563 | 5.2 | 1.6 | 1.8 | 35436 | — | 235982150471 (index 98.292729, 3af7684d) |
 | 2026-12-26 14:24:11 | 280a50f6 | The library's tar runs the vectors of canra/tar, and an extraction bounds a name's depth | 487181 | 8988 | 7994 | 8352 | 24159460 | 1819.8 | 1913.1 | eric-pc x64-windows | Lint +69.9% since 2ae42ed1 | 4907 | 112576 | 4.9 | 0.2 | 0.3 | 35514 | — | 236285651087 (index 98.439064, f53c69fc) |
 | 2026-12-26 15:00:06 | 39af19c0 | A foreign type names the C functions that its libraries lack | 487243 | 8952 | 8485 | 8067 | 24176932 | 1823.1 | 1914.7 | eric-pc x64-windows | Lint +69.4% since 2ae42ed1 | 4931 | 112579 | 1.9 | 1.9 | 0.2 | 35413 | — | 236199834472 (index 98.392648, per 1000 lines) |
+| 2026-12-26 15:03:35 | 107679ee | CI sets Go up for the part fuzz, and arm64 macOS gives that part a job of its own | 487243 | 9113 | 8434 | 8099 | 24176932 | 1822.4 | 1915.7 | eric-pc x64-windows | Lint +70.4% since 2ae42ed1 | 4889 | 112579 | 2.4 | 2.7 | 0.1 | 35607 | — | 236264513310 (index 98.371039, 39af19c0) |
 
 ## Accepted rises
 
@@ -2743,6 +2744,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 14:11:14 | f53c69fc | eric-pc x64-windows | 6 | 50592727 | 10943.4 | 15421 | 1122.3 | 1.998 | 1.87 | 1.78 | — | 33255070 | 2.000 |
 | 2026-12-26 14:24:11 | 280a50f6 | eric-pc x64-windows | 6 | 50593294 | 10943.4 | 14546 | 1133.8 | 1.998 | 2.10 | 1.81 | — | 33255637 | 2.000 |
 | 2026-12-26 15:00:06 | 39af19c0 | eric-pc x64-windows | 6 | 50593856 | 10943.5 | 14640 | 1142.4 | 1.998 | 2.14 | 1.82 | — | 33255665 | 2.000 |
+| 2026-12-26 15:03:35 | 107679ee | eric-pc x64-windows | 6 | 50593856 | 10943.5 | 14796 | 1122.8 | 1.998 | 2.07 | 1.79 | — | 33255665 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
