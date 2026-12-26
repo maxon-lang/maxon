@@ -438,7 +438,8 @@ function main() returns ExitCode
 				failed or
 				closed or
 				outputHeld or
-				secure then panic("unreachable: a read of a peer that sent and closed ends in its bytes, its close or its deadline")
+				secure or
+				compressed then panic("unreachable: a read of a peer that sent and closed ends in its bytes, its close or its deadline")
 			end 'why'
 			try client.setReadDeadline(0) otherwise panic("unreachable: the reading side is still open")
 		end 'failed'
@@ -596,7 +597,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-readAvailable: the read timed out
+readAvailable: the stream timed out
 trySend: timedOut
 tryAccept: timedOut
 readAvailable: read abc
@@ -1013,6 +1014,7 @@ function readNothing(mutates client TcpClient, parkedFrom SharedSegment) returns
 			timedOut then code = 3
 			secure then panic("unreachable: a plain socket's read throws no TLS failure")
 			outputHeld then panic("unreachable: a socket's read throws no child's held output")
+			compressed then panic("unreachable: a socket's read decompresses nothing")
 		end 'which'
 	end 'readErr'
 	return code

@@ -1,0 +1,67 @@
+// Code bound to ByteSink writes arrays and views of them to whatever sink it is given, and ends a sink that it gives up on
+// with abandon, which is that sink's own destructor. A BytesSink keeps what was written, in order, and finish gives it.
+type Counting implements ByteSink
+	var left as Count
+	var taken as Count
+
+	static function taking(writes Count) returns Self
+		return Self{left: writes, taken: 0}
+	end 'taking'
+
+	function writeBytes(mutates self, content ArrayView with Byte) throws StreamError
+		if self.left == 0 then throw StreamError.failed("the sink is full")
+		self.left = self.left - 1
+		self.taken = try self.taken + content.count() otherwise panic("Counting.writeBytes: a count past the largest")
+		print("took {content.count()}\n")
+	end 'writeBytes'
+
+	function abandon(destructs self)
+		print("abandoned after {self.taken} bytes\n")
+	end 'abandon'
+end 'Counting'
+
+function write(mutates sink S, text String) uses S throws StreamError where S implements ByteSink
+	let bytes = text.toByteArray()
+	try sink.writeBytes(bytes)
+	try sink.writeBytes(try bytes.slice(1, endIndex: 3) otherwise panic("write: a text of three bytes or more"))
+	try sink.writeBytes(ByteArray.create(0))
+end 'write'
+
+function writeAndGiveUp(consumes sink S, text String) uses S where S implements ByteSink
+	var held = sink
+	try write(held, text: text) otherwise (e) 'refused'
+		print("{e.displayReason()}\n")
+	end 'refused'
+	held.abandon()
+end 'writeAndGiveUp'
+
+function kept() returns String
+	var sink = BytesSink.create()
+	try write(sink, text: "abcdef") otherwise panic("kept: a BytesSink refuses no write")
+	try sink.writeBytes("!".toByteArray()) otherwise panic("kept: a BytesSink refuses no write")
+	return String.from(sink.finish())
+end 'kept'
+
+function empty() returns Count
+	var sink = BytesSink.create()
+	return sink.finish().count()
+end 'empty'
+
+function main() returns ExitCode
+	print("kept {kept()}\n")
+	print("empty {empty()}\n")
+	writeAndGiveUp(BytesSink.create(), text: "xyz")
+	writeAndGiveUp(Counting.taking(5), text: "xyz")
+	writeAndGiveUp(Counting.taking(1), text: "xyz")
+	return 0
+end 'main'
+
+//> kept abcdefbc!
+//> empty 0
+//> took 3
+//> took 2
+//> took 0
+//> abandoned after 5 bytes
+//> took 3
+//> the stream failed: the sink is full
+//> abandoned after 3 bytes

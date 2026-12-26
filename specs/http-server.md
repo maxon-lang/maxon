@@ -1495,7 +1495,8 @@ function trickle(consumes client TcpClient) returns String
 				failed or
 				closed or
 				outputHeld or
-				secure then ended = true
+				secure or
+				compressed then ended = true
 			end 'cause'
 			if ended 'peerEnded'
 				try client.close() otherwise ignore

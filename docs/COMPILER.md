@@ -1618,8 +1618,9 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `stdlib/` is not, in modules and group directories, and the root holds no file, nor does a group directory (a `.maxon` file in
   either is `E3928`, which for the root names the module to move it to), so they list only modules. The modules are
   `core` and `_helpers` and `math` and `random` (`Random`, `RandomSource` and `SeededRandom`) and `services` (the stop and backlog policies, this compiler's own) and `testing` (`TestFailure`) at the
-  root, and in five group
+  root, and in six group
   directories:
+  - `compress`: `compresserror` (`CompressionError`) and `crc32` (`Crc32`), this compiler's own;
   - `crypto`: `aead`, `aes`, `chacha`, `poly1305`, `sha2`, `curves`, `rsa`, `der`, `pem`, `x509`;
   - `net`: `net`, `http` (`HttpClient` and `HttpServer`), `tls`, `url`, `urlsyntax` (a URL's parse into parts, its hosts and its percent-encoding, which `URL` and `FilePath`'s file URLs share, so a program that resolves a path compiles no `URL`, `CharacterSet` or `Set`);
   - `text`: `string`, `character`, `characterset`, `generalcategory` (the general category of a code point, and the whitespace and newlines that `CharacterSet` and a URL's parse trim), `unicode`, `ascii`, `parsable`, `base64`, `hex`, `strconv`, `json`, `markdown` (`Markdown`, `MarkdownComment` and `MarkdownDocument.scan`: the structure of a Markdown document, its fenced blocks, the cases of a spec file and its comment lines, and the white space around a line's content, this compiler's own, the one answer to what a fence is that the formatter, the spec runner, the gate's samples step and the converter read alike), `lineif` (`writeLineIfs`: Maxon text in `fmt`'s layout with its block ifs in the single-line form where that says the same, this compiler's own, for the programs that write Maxon as text, `tools/convert/` and `tools/gen/`);
@@ -1677,7 +1678,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `stdlib/files.txt` has no line for and no conversion touches: `collections/` `List.maxon`, `Map.maxon`, `Set.maxon`, `SlotMap.maxon` and `Slots.maxon`; the core's
   `Character.maxon`, `InitableFromArrayLiteral.maxon`, `Option.maxon`, `Reading.maxon` and `Timestamp.maxon`; `crypto/curves/P256.maxon`, P-256's own arithmetic of 64-bit words, where
   maxon's `NistCurves.maxon` has the generic field alone (see "Where it differs from Maxon" in DIFFERENCES.md), and `SlotField.maxon`, with `crypto/sha2/Sha1.maxon` and
-  `crypto/x509error/X509VerifyError.maxon`; `random/`'s `RandomSource.maxon` and `SeededRandom.maxon`; every file of `services/` and of `net/tlserror`; in `net`, `net/http`'s `acceptor`, `answer`, `chunked`, `conn`,
+  `crypto/x509error/X509VerifyError.maxon`; `random/`'s `RandomSource.maxon` and `SeededRandom.maxon`; every file of `compress/`, of `services/` and of `net/tlserror`; in `net`, `net/http`'s `acceptor`, `answer`, `chunked`, `conn`,
   `exchange`, `HttpServer`, `httpTransport` and `requestHead`, `net/net`'s `managedSocket`, `resolver` and `tcpStreamReader`, `net/tls`'s `RootCertificates`, `TlsConnection`, `TlsPlatformTrust`,
   `tlsStreamReader`, `tlsSuiteOrder` and `TlsSystemRoots`, and `net/urlsyntax`'s `urlSyntax`; in `system/`, `console/Console.maxon`, `debuggee/`'s `Mach`, `managedDebugWatch`, `managedExceptionClaim`, `managedHandle`, `managedHeldThreads` and `managedPages`,
   `environment/ProcessEnvironment.maxon`, `file/`'s `fileStamp`, `fileStreamReader` and `managedFile`, every file of `filelock/`, `machinecpu/` and `machinepin/`,

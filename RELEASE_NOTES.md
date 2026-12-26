@@ -753,6 +753,18 @@ release's version as its heading when the release is cut.
   `bitsFromText` answers `malformed`, where 0.7.0 read each of them as a number.
   Fix: write a digit on each side of the point and after the `e`, with no `_` in the exponent: `0.5`, `5.0`, `1.0e10`.
 
+#### Streams
+
+- `StreamError` has a case `compressed(error)`, for compressed data that cannot be decompressed, and since it is thrown by
+  writes too, its `displayReason()` says `the stream timed out` and `the stream failed: <reason>` where it said `the read
+  timed out` and `the read failed: <reason>`. A `match` that names every case of a `StreamError` is `E2026`.
+  Fix: add a `compressed(error)` arm, or `compressed` to an arm that shares its action, and expect the new texts where a
+  program's output or a comparison holds the old ones.
+
+- `StreamReader` is a `ByteSource`, with a public `readSome(most)`, so a program's extension that declares a member of
+  that name on a `StreamReader` is `E3006`.
+  Fix: give the extension's member another name, or remove it and call the reader's `readSome`.
+
 #### Files
 
 - `writeNewFile` creates its path exclusively. If the path already exists, the call leaves it intact and reports

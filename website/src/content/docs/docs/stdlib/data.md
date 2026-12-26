@@ -234,6 +234,66 @@ end 'main'
 invalidLength
 ```
 
+## Compression
+
+The checksums and formats of compressed data.
+
+### CompressionError
+
+Why compressed data could not be decompressed. A stream of compressed data throws it as
+[`StreamError.compressed`](/docs/stdlib/io/#streamerror).
+
+```maxon
+union CompressionError implements Error
+	malformed(reason String)
+	cutOff
+	checksum
+	sizeDiffers
+	unsupported(feature String)
+	tooLarge
+end 'CompressionError'
+```
+
+| `CompressionError` case | When |
+|-------------------------|------|
+| `malformed(reason)` | The data breaks the rules of its format; `reason` says which |
+| `cutOff` | The data ends before its format says it does |
+| `checksum` | The content does not have the checksum that the data's trailer names |
+| `sizeDiffers` | The content's length is not the one that the data's trailer names |
+| `unsupported(feature)` | The data keeps to its format and needs `feature`, which is not provided |
+| `tooLarge` | The content is longer than the `most` that the caller allowed it |
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | Renders any case as one line. |
+
+### Crc32
+
+`Crc32` is the CRC-32 that gzip and zip hold their data to: the reflected polynomial `0xEDB88320`, the sum
+complemented where it starts and where it is read. A sum depends only on the bytes passed to `update`, so
+every way of splitting them gives one value. It finds damage, not a change made on purpose: use
+[`sha256`](#sha2) for that.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Crc32.create()` | `Crc32` | The sum of no bytes. |
+| `update(data ArrayView with Byte)` | — | Add `data` to the sum. |
+| `value()` | `Word32` | The CRC-32 of every byte passed to `update`. It does not end the sum: more updates may follow. |
+
+```maxon
+function main() returns ExitCode
+	var crc = Crc32.create()
+	crc.update("12345".toByteArray())
+	crc.update("6789".toByteArray())
+	print("{crc.value():08x}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+cbf43926
+```
+
 ## Pem
 
 `Pem` reads and writes PEM text (RFC 7468): the `-----BEGIN CERTIFICATE-----` blocks that carry

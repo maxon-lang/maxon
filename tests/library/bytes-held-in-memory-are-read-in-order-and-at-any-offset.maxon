@@ -1,0 +1,113 @@
+// A BytesSource gives its content in order, as many bytes to a read as it is asked for, and at any offset without moving
+// where the next read in order begins. A read across the end gives what is there, and one at or past the end nothing. A
+// StreamReader is itself a source: a read of it gives the bytes it holds buffered, and only where it holds none, what its
+// own source gives.
+typealias ByteArrays = Array with ByteArray
+
+typealias MemoryReader = StreamReader with BytesSource
+
+typealias Pieces = StreamReader with Chunks
+
+type Chunks implements ByteSource
+	var pieces as ByteArrays
+	var next as Count
+
+	static function over(consumes pieces ByteArrays) returns Chunks
+		return Self{pieces: pieces, next: 0}
+	end 'over'
+
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		let at = self.next
+		if at >= self.pieces.count() then return ByteArray.create(0)
+		self.next = at + 1
+		print("source asked for {most}\n")
+		return self.pieces.get(at).clone()
+	end 'readSome'
+end 'Chunks'
+
+function shown(read ByteArray) returns String
+	return "[{String.from(read)}]"
+end 'shown'
+
+function inOrderAndAtOffsets() throws StreamError
+	var source = BytesSource.over("abcdefgh".toByteArray())
+	print("size {try source.size()}\n")
+	print("some {shown(try source.readSome(3))}\n")
+	print("across the end {shown(try source.readAt(6, most: 10))}\n")
+	print("at the start {shown(try source.readAt(0, most: 2))}\n")
+	print("at the end {shown(try source.readAt(8, most: 1))}\n")
+	print("past the end {shown(try source.readAt(18446744073709551615, most: 9223372036854775807))}\n")
+	print("some {shown(try source.readSome(2))}\n")
+	print("the rest {shown(try source.readSome(9223372036854775807))}\n")
+	print("ended {shown(try source.readSome(1))}{shown(try source.readSome(1))}\n")
+	print("size {try source.size()}\n")
+end 'inOrderAndAtOffsets'
+
+function nothingHeld() throws StreamError
+	var source = BytesSource.over(ByteArray.create(0))
+	print("empty {try source.size()} {shown(try source.readSome(4))} {shown(try source.readAt(0, most: 4))}\n")
+	var reader = StreamReader.over(source)
+	print("empty reader {shown(try reader.readSome(4))}\n")
+end 'nothingHeld'
+
+function bufferedFirst() throws StreamError
+	var reader = StreamReader.over(Chunks.over(ByteArrays from ["one\ntwo".toByteArray(), "three".toByteArray()]))
+	print("some {shown(try reader.readSome(100))}\n")
+	print("unread {reader.unreadBytes()}\n")
+	var lines = StreamReader.over(Chunks.over(ByteArrays from ["one\ntwo".toByteArray(), "three".toByteArray()]))
+	report(try lines.readLine())
+	print("buffered {shown(try lines.readSome(2))} {shown(try lines.readSome(100))}\n")
+	print("then {shown(try lines.readSome(100))}\n")
+	print("ended {shown(try lines.readSome(100))}{shown(try lines.readSome(100))}\n")
+end 'bufferedFirst'
+
+function report(read LineOrEnd)
+	match read 'read'
+		line(text) then print("line {text}\n")
+		ended then print("ended\n")
+	end 'read'
+end 'report'
+
+function aReaderOverAReader() throws StreamError
+	var inner = StreamReader.over(BytesSource.over("first\nsecond\nthird".toByteArray()))
+	report(try inner.readLine())
+	var outer = StreamReader.over(inner)
+	report(try outer.readLine())
+	print("outer {shown(try outer.readToEnd())}\n")
+	print("inner {shown(try outer.source.readToEnd())}\n")
+end 'aReaderOverAReader'
+
+function main() returns ExitCode
+	try inOrderAndAtOffsets() otherwise return 1
+	try nothingHeld() otherwise return 2
+	try bufferedFirst() otherwise return 3
+	try aReaderOverAReader() otherwise return 4
+	return 0
+end 'main'
+
+//> size 8
+//> some [abc]
+//> across the end [gh]
+//> at the start [ab]
+//> at the end []
+//> past the end []
+//> some [de]
+//> the rest [fgh]
+//> ended [][]
+//> size 8
+//> empty 0 [] []
+//> empty reader []
+//> source asked for 100
+//> some [one
+//> two]
+//> unread 0
+//> source asked for 65536
+//> line one
+//> buffered [tw] [o]
+//> source asked for 100
+//> then [three]
+//> ended [][]
+//> line first
+//> line second
+//> outer [third]
+//> inner []

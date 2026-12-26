@@ -1,0 +1,95 @@
+// A FileWriter takes bytes as any ByteSink does, and abandoning it leaves the file on the disk with what was written. A
+// FileSource reads at any offset as any ByteStore does, leaving where its next read in order begins as it was. However much
+// a read is asked for, it gives no more than it has room for, 16 MiB, and File.readRange reads on to the range's end.
+let OneReadMost = (16 * 1024 * 1024) as Count
+
+let PastOneRead = 5 as Count
+
+function shown(read ByteArray) returns String
+	return "[{String.from(read)}]"
+end 'shown'
+
+function writeAndAbandon(consumes sink S, content ByteArray) uses S throws StreamError where S implements ByteSink
+	var held = sink
+	try held.writeBytes(content) otherwise (e) 'first'
+		held.abandon()
+		throw e
+	end 'first'
+	try held.writeBytes(try content.slice(2, endIndex: 5) otherwise panic("writeAndAbandon: five bytes or more")) otherwise (e) 'second'
+		held.abandon()
+		throw e
+	end 'second'
+	held.abandon()
+end 'writeAndAbandon'
+
+function storeRead(mutates store S, offset Count, most ReadCapacity) uses S returns String throws StreamError where S implements ByteStore
+	return "{try store.size()} {shown(try store.readAt(offset, most: most))}"
+end 'storeRead'
+
+function readBetween(mutates source FileSource) throws StreamError
+	print("some {shown(try source.readSome(3))}\n")
+	print("at 6 {try storeRead(source, offset: 6, most: 100)}\n")
+	print("some {shown(try source.readSome(2))}\n")
+	print("at 0 {shown(try source.readAt(0, most: 4))}\n")
+	print("at the end {shown(try source.readAt(13, most: 1))}\n")
+	print("past the end {shown(try source.readAt(1000, most: 1))}\n")
+	print("past any file {shown(try source.readAt(18446744073709551615, most: 9223372036854775807))}\n")
+	print("the rest {shown(try source.readSome(9223372036854775807))}\n")
+	print("ended {shown(try source.readSome(1))}\n")
+end 'readBetween'
+
+function small(path FilePath) returns ExitCode
+	let writer = try FileWriter.open(path) otherwise return 1
+	try writeAndAbandon(writer, content: "abcdefghij".toByteArray()) otherwise return 2
+	print("left {try File.readText(path) otherwise return 3}\n")
+	var reader = try File.openRead(path) otherwise return 4
+	try readBetween(reader.source) otherwise 'unread'
+		try reader.source.close() otherwise ignore
+		return 5
+	end 'unread'
+	try reader.source.close() otherwise return 6
+	return 0
+end 'small'
+
+function large(path FilePath) returns ExitCode
+	var content = ByteArray.create(0)
+	content.resize(OneReadMost + PastOneRead)
+	try content.set(content.count() - 1, value: 33) otherwise return 7
+	try File.writeBinary(path, content: content) otherwise return 8
+	var reader = try File.openRead(path) otherwise return 9
+	let one = try reader.source.readAt(0, most: 9223372036854775807) otherwise 'unread'
+		try reader.source.close() otherwise ignore
+		return 10
+	end 'unread'
+	try reader.source.close() otherwise return 11
+	print("one read {one.count()}\n")
+	let range = try File.readRange(path, offset: 1, length: 9223372036854775807) otherwise return 12
+	print("the range {range.count()} ends {try range.last() otherwise return 13}\n")
+	let exact = try File.readRange(path, offset: 0, length: OneReadMost + 1) otherwise return 14
+	print("a range {exact.count()}\n")
+	return 0
+end 'large'
+
+function main() returns ExitCode
+	let path = try FilePath.from("maxon_byte_sink_and_store_{Process.id()}.bin") otherwise return 15
+	var code = small(path)
+	if code == 0 then code = large(path)
+	try File.delete(path) otherwise return 16
+	return code
+end 'main'
+
+//> left abcdefghijcde
+//> some [abc]
+//> at 6 13 [ghijcde]
+//> some [de]
+//> at 0 [abcd]
+//> at the end []
+//> past the end []
+//> past any file []
+//> the rest [fghijcde]
+//> ended []
+//> one read 16777216
+//> the range 16777220 ends 33
+//> a range 16777217
+
+// unsupported-targets: wasm32-wasi
