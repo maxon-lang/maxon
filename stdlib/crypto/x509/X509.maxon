@@ -85,8 +85,6 @@ export typealias X509Chain = Array with X509Candidate
 
 export typealias X509Candidates = Array with X509Candidate
 
-typealias X509PartIndices = Array with ElementIndex
-
 typealias X509CheckedLinks = Array with X509CheckedLink
 
 typealias X509SignatureAttempts = int(0 to 100)
@@ -112,10 +110,6 @@ typealias X509TaggedField = (Count, ByteArray)
 typealias X509TaggedFields = Array with X509TaggedField
 
 typealias X509OidArc = int(0 to i64.max)
-
-typealias X509DecimalOctet = int(0 to 999)
-
-typealias X509Hextet = int(0 to 65535)
 
 let x509TagBoolean = 0x01
 
@@ -267,10 +261,6 @@ let x509DefaultedExtensionParts = 2
 
 let x509RangeHalves = 2
 
-let x509LeadingGap = 1
-
-let x509TrailingGapOffset = 2
-
 let x509OidEcdsaWithSha256 = ByteArray from [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02]
 
 let x509OidEcdsaWithSha384 = ByteArray from [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x03]
@@ -342,8 +332,6 @@ let x509ArcDigitMask = 0x7F
 
 let x509ArcContinuation = 0x80
 
-let x509DecimalBase = 10
-
 let x509JointIsoItuArc = 2
 
 let x509ArcsPerRoot = 40
@@ -381,20 +369,6 @@ let x509MaxLabelBytes = 63
 let x509MaxNameBytes = 253
 
 let x509MinWildcardLabels = 3
-
-let x509Ipv4Parts = 4
-
-let x509MaxDecimalDigits = 3
-
-let x509MaxOctet = 255
-
-let x509MaxHextetDigits = 4
-
-let x509HextetRadix = 16 as parsable.Radix
-
-let x509HextetBytes = 2
-
-let x509ByteMask = 0xFF
 
 /// One AttributeTypeAndValue of a name.
 public type X509Attribute
@@ -2009,13 +1983,10 @@ end 'x509ClientHost'
 
 function x509Host(host String) returns X509Host
 	let bytes = host.toByteArray()
-	if let ipv4 = try x509Ipv4(bytes) 'ipv4'
-		return X509Host.ipAddress(ipv4)
-	end 'ipv4'
-	if bytes.contains(x509Colon) 'ipv6'
-		let ipv6 = try x509Ipv6(bytes) otherwise return X509Host.invalid
-		return X509Host.ipAddress(ipv6)
-	end 'ipv6'
+	if let address = try net.addressLiteral(bytes.managed) 'address'
+		return X509Host.ipAddress(address)
+	end 'address'
+	if bytes.contains(x509Colon) then return X509Host.invalid
 	let name = x509WithoutTrailingDot(bytes)
 	let labels = x509Split(name, separator: x509Dot)
 	if name.isEmpty() or name.count() > x509MaxNameBytes or not x509AreHostLabels(labels) then return X509Host.invalid
@@ -2035,93 +2006,6 @@ export function x509WithoutTrailingDot(bytes ByteArray) returns ByteArray
 	if bytes.isEmpty() or (bytes.get(bytes.count() - 1)) != x509Dot then return bytes.clone()
 	return bytes.slice(0, endIndex: bytes.count() - 1).toArray()
 end 'x509WithoutTrailingDot'
-
-function x509Ipv4(bytes ByteArray) returns ByteArray throws X509Malformation
-	let parts = x509Split(bytes, separator: x509Dot)
-	var address = ByteArray.create(0)
-	if parts.count() != x509Ipv4Parts then throw X509Malformation.malformed
-	for part in parts 'eachPart'
-		address.push(try x509Ipv4Octet(part))
-	end 'eachPart'
-	return address
-end 'x509Ipv4'
-
-function x509Ipv4Octet(part ByteArray) returns Byte throws X509Malformation
-	let first = try part.get(0) otherwise throw X509Malformation.malformed
-	if part.count() > x509MaxDecimalDigits or (first == x509AsciiZero and part.count() > 1) 'shape'
-		throw X509Malformation.malformed
-	end 'shape'
-	var value = 0 as X509DecimalOctet
-	for symbol in part 'eachDigit'
-		if symbol < x509AsciiZero or symbol > x509AsciiNine then throw X509Malformation.malformed
-		value = try value * x509DecimalBase + ((symbol - x509AsciiZero) as X509DecimalOctet) otherwise panic("out of range")
-	end 'eachDigit'
-	if value > x509MaxOctet then throw X509Malformation.malformed
-	return value as Byte
-end 'x509Ipv4Octet'
-
-function x509Ipv6(bytes ByteArray) returns ByteArray throws X509Malformation
-	let parts = x509Split(bytes, separator: x509Colon)
-	let last = try parts.get(parts.count() - 1) otherwise panic("a split has a part")
-	let hasTail = last.contains(x509Dot)
-	var tail = ByteArray.create(0)
-	if hasTail then tail = try x509Ipv4(last)
-	let gaps = x509InnerGaps(parts)
-	try x509CheckGaps(parts, gaps: gaps)
-	var address = ByteArray.create(0)
-	for (iter, part) in parts.enumerated() 'eachPart'
-		if gaps.contains(iter) 'gap'
-			try x509FillGap(address, parts: parts, tailBytes: tail.count())
-		end 'gap' else if not part.isEmpty() and not (hasTail and (try iter + 1 otherwise panic("out of range")) == parts.count()) 'hextet'
-			try x509AppendHextet(address, part: part)
-		end 'hextet'
-	end 'eachPart'
-	address.append(tail)
-	if address.count() != x509Ipv6AddressBytes then throw X509Malformation.malformed
-	return address
-end 'x509Ipv6'
-
-function x509InnerGaps(parts ByteArrays) returns X509PartIndices
-	var gaps = X509PartIndices.create(0)
-	for (iter, part) in parts.enumerated() 'eachPart'
-		if iter > 0 and (try iter + 1 otherwise panic("out of range")) < parts.count() and part.isEmpty() 'empty'
-			gaps.push(iter)
-		end 'empty'
-	end 'eachPart'
-	return gaps
-end 'x509InnerGaps'
-
-function x509CheckGaps(parts ByteArrays, gaps X509PartIndices) throws X509Malformation
-	let first = try parts.get(0) otherwise panic("a split has a part")
-	let last = try parts.get(parts.count() - 1) otherwise panic("a split has a part")
-	let leading = X509PartIndices from [x509LeadingGap]
-	let trailing = X509PartIndices from [try parts.count() - x509TrailingGapOffset otherwise panic("out of range")]
-	if gaps.count() > 1 or (first.isEmpty() and gaps != leading) or (last.isEmpty() and gaps != trailing) 'malformed'
-		throw X509Malformation.malformed
-	end 'malformed'
-end 'x509CheckGaps'
-
-function x509FillGap(mutates address ByteArray, parts ByteArrays, tailBytes Count) throws X509Malformation
-	var present = tailBytes
-	for part in parts 'eachPart'
-		if not part.isEmpty() then present = try present + x509HextetBytes otherwise panic("out of range")
-	end 'eachPart'
-	if tailBytes > 0 then present = try present - x509HextetBytes otherwise panic("out of range")
-	if present >= x509Ipv6AddressBytes then throw X509Malformation.malformed
-	for _ in present upto x509Ipv6AddressBytes 'eachZero'
-		address.push(0)
-	end 'eachZero'
-end 'x509FillGap'
-
-function x509AppendHextet(mutates address ByteArray, part ByteArray) throws X509Malformation
-	if part.isEmpty() or part.count() > x509MaxHextetDigits then throw X509Malformation.malformed
-	let value = try X509Hextet.fromDigits(String.from(part), base: x509HextetRadix) otherwise throw X509Malformation.malformed
-	address.push(try (value shr x509BitsPerByte) as Byte otherwise panic("out of range"))
-	address.push((value and x509ByteMask) as Byte)
-end 'x509AppendHextet'
-
-function x509ParsableAnchor(anchored parsable.ParseError)
-end 'x509ParsableAnchor'
 
 function x509HostMatches(certificate Certificate, host X509Host) returns bool
 	let names = try certificate.subjectAltName() otherwise return false

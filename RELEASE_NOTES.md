@@ -886,6 +886,9 @@ release's version as its heading when the release is cut.
 - A `TlsStream` whose write deadline has passed when its peer asks for new keys (a TLS 1.3 KeyUpdate) does not send the reply,
   and the read goes on: every later `send` throws `timedOut`, as in Go. 0.7.0 sent the reply where the connection had room.
   Fix: `setWriteDeadline(0)` once the sends that a deadline bounds are done.
+- `TcpClient.connect` and `TcpListener.bind` throw `resolveFailed` for an IPv6 literal that writes `::` after all eight of
+  its groups, as `1:2:3:4:5:6:7:8::`, which is no address. 0.7.0 read the eight groups and left the `::` out.
+  Fix: write the address without the `::`.
 
 #### Threads
 
