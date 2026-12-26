@@ -1213,7 +1213,8 @@ release's version as its heading when the release is cut.
   `freeze(value)` at a parameter that reads the contents leaked it. One refusal is new: a promise whose call is given an interface value that another call lends
   (`async show(petOf(dog))`) stays in its scope also where `dog` is a constant (`E3212`); to hand it on, pass a clone.
 - `File.replace(path, content: bytes, guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter)` creates or replaces
-  a file in one rename. Choose `FileGuarantee.durable` to request persistence as well. With `BesideSweep.byWriter` the call
+  a file in one rename. On Linux and macOS the new file keeps the old one's owner and group where the system lets the
+  process give them, and never its set-user-ID or set-group-ID bit. Choose `FileGuarantee.durable` to request persistence as well. With `BesideSweep.byWriter` the call
   first removes the temporary files that ended writers left beside the path, and with `byDirectoryOwner` it leaves them to
   the directory's owner. `FileWriter.openNew` accepts an optional `mode:`.
 - A `match` arm can change a payload in place: `port(mutates p) then p.wait()` binds the payload where it lies in the subject,

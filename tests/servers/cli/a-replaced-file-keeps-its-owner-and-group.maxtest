@@ -1,0 +1,189 @@
+// On Linux and macOS `File.replace` gives the new file the owner and group of the one it replaces where the system allows
+// that, and never its set-ID bits. A built program replaces files that `chmod` and `chgrp` set up, and `stat`
+// reads the owner. The files of another user or group, and the run as root, take `sudo -n`, which asks for no password; where it
+// is refused they are left out.
+
+#if not os(Windows)
+	let ReplacedOwnerCaseDirName = "cli-a-replaced-file-keeps-its-owner-and-group"
+
+	let ReplacerProgram = "function main() returns ExitCode\n\tlet arguments = CommandLine.args()\n\tlet named = try arguments.get(1) otherwise panic(\"no path\")\n\tlet path = try FilePath.from(named) otherwise panic(\"no path\")\n\ttry File.replace(path, content: \"new\".toByteArray(), guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter) otherwise panic(\"cannot replace\")\n\treturn 0\nend 'main'\n"
+
+	let RootUser = "0"
+
+	// The group of root on Linux (`root`) and on macOS (`wheel`).
+	let RootGroup = "0"
+
+	// The user and the group of the number 1, `daemon`'s, which a run as root gives a file to.
+	let OtherUser = "1"
+
+	// Permission bits as `chmod` reads them and as `File.mode` gives them.
+	let PlainBits = ModeAsked.make("640", bits: 0x1A0)
+
+	let BothIdBits = ModeAsked.make("6755", bits: 0xDED)
+
+	let GroupIdBits = ModeAsked.make("2755", bits: 0x5ED)
+
+	let OwnerIdBits = ModeAsked.make("4750", bits: 0x9E8)
+
+	// `OwnerIdBits` as a replacement leaves them, without the set-user-ID bit.
+	let OwnerIdBitsGone = ModeAsked.make("750", bits: 0x1E8)
+
+	let NoIdBits = ModeAsked.make("755", bits: 0x1ED)
+
+	type ModeAsked
+		export var text as String
+		export var bits as Count
+
+		static function make(consumes text String, bits Count) returns ModeAsked
+			return ModeAsked{text: text, bits: bits}
+		end 'make'
+	end 'ModeAsked'
+
+	test 'a replaced file keeps its owner and group, and never its set-ID bits'
+		let replacer = harness.debuggeeIn(ReplacedOwnerCaseDirName, source: ReplacerProgram)
+		let caseDir = harness.testScratchDir().join(ReplacedOwnerCaseDirName)
+		let work = harness.stagingDir("{caseDir.join("work").path}")
+		let user = idOf("-u")
+		let primary = idOf("-g")
+		let plain = madeFile(work, name: "plain", group: "", mode: PlainBits)
+		// The group that a new file gets in this directory, which a replacement starts with.
+		let madeGroup = groupOf(plain)
+		replaced(replacer, path: plain, asRoot: false)
+		try expectFile(plain, owner: user, group: madeGroup, mode: PlainBits)
+		let setIds = madeFile(work, name: "set-ids", group: primary, mode: BothIdBits)
+		replaced(replacer, path: setIds, asRoot: false)
+		try expectFile(setIds, owner: user, group: primary, mode: NoIdBits)
+		// A group that a new file does not get, which only a change of group keeps.
+		var other = ""
+		var holdsRootGroup = false
+		for group in idOf("-G").split(" ") 'groups'
+			if group == RootGroup then holdsRootGroup = true
+			if group != madeGroup then other = group.clone()
+		end 'groups'
+		if other.isEmpty() 'alone'
+			printError("the user is in no second group, so no change of group is tested\n")
+		end 'alone' else 'another'
+			let grouped = madeFile(work, name: "grouped", group: other, mode: GroupIdBits)
+			replaced(replacer, path: grouped, asRoot: false)
+			try expectFile(grouped, owner: user, group: other, mode: NoIdBits)
+		end 'another'
+		if user == RootUser 'root'
+			printError("the run is root's, so no owner and no group is refused here\n")
+			let theirs = madeFile(work, name: "of-another", group: "", mode: OwnerIdBits)
+			_ = harness.runSystemTool("chown", arguments: ["{OtherUser}:{OtherUser}", "{theirs.path}"], what: "giving {theirs.path} away")
+			_ = harness.runSystemTool("chmod", arguments: [OwnerIdBits.text.clone(), "{theirs.path}"], what: "setting the mode of {theirs.path}")
+			replaced(replacer, path: theirs, asRoot: false)
+			try expectFile(theirs, owner: OtherUser, group: OtherUser, mode: OwnerIdBitsGone)
+		end 'root' else 'user'
+			if sudoRuns() 'sudo'
+				try keptByRoot(replacer, work: work, user: user, group: primary)
+				try refusedToTheUser(replacer, work: work, user: user, madeGroup: madeGroup, other: other)
+				if holdsRootGroup 'member'
+					printError("the user is in group 0, so no file of a group that it is not in is replaced\n")
+				end 'member' else 'stranger'
+					try keptGroupTheUserIsNotIn(replacer, work: work, user: user)
+				end 'stranger'
+			end 'sudo' else 'refused'
+				printError("`sudo -n` is refused, so no file of another user's is replaced and nothing runs as root\n")
+			end 'refused'
+		end 'user'
+		harness.discardStagedDir(caseDir)
+	end 'a replaced file keeps its owner and group, and never its set-ID bits'
+
+	// Root replaces the user's file, which keeps that user and that group, and a set-ID file of its own.
+	function keptByRoot(replacer FilePath, work FilePath, user String, group String) throws TestFailure
+		let mine = madeFile(work, name: "replaced-by-root", group: group, mode: OwnerIdBits)
+		replaced(replacer, path: mine, asRoot: true)
+		try expectFile(mine, owner: user, group: group, mode: OwnerIdBitsGone)
+		// A file that root makes there has the ids that root's replacement starts with, so no change of owner comes before the mode.
+		let roots = work.join("of-root-replaced-by-root")
+		asRootDoes(["touch", "{roots.path}"])
+		asRootDoes(["chmod", BothIdBits.text.clone(), "{roots.path}"])
+		let rootsGroup = groupOf(roots)
+		replaced(replacer, path: roots, asRoot: true)
+		try expectFile(roots, owner: RootUser, group: rootsGroup, mode: NoIdBits)
+	end 'keptByRoot'
+
+	// The user replaces files of root's: the owner is refused, and a group of the user's is kept.
+	function refusedToTheUser(replacer FilePath, work FilePath, user String, madeGroup String, other String) throws TestFailure
+		let roots = madeFile(work, name: "of-root", group: "", mode: NoIdBits)
+		asRootDoes(["chown", RootUser, "{roots.path}"])
+		asRootDoes(["chmod", BothIdBits.text.clone(), "{roots.path}"])
+		replaced(replacer, path: roots, asRoot: false)
+		try expectFile(roots, owner: user, group: madeGroup, mode: NoIdBits)
+		if other.isEmpty() then return
+		let rootsGrouped = madeFile(work, name: "of-root-in-my-group", group: "", mode: NoIdBits)
+		asRootDoes(["chown", "{RootUser}:{other}", "{rootsGrouped.path}"])
+		asRootDoes(["chmod", BothIdBits.text.clone(), "{rootsGrouped.path}"])
+		replaced(replacer, path: rootsGrouped, asRoot: false)
+		try expectFile(rootsGrouped, owner: user, group: other, mode: NoIdBits)
+	end 'refusedToTheUser'
+
+	// A file of the user's in a directory whose group the user is not in: a replacement has that group with no change of group.
+	function keptGroupTheUserIsNotIn(replacer FilePath, work FilePath, user String) throws TestFailure
+		let shared = harness.stagingDir("{work.join("of-root-group").path}")
+		asRootDoes(["chgrp", RootGroup, "{shared.path}"])
+		// Linux gives a new file the group of its directory only where that has set-group-ID, and macOS always does.
+		asRootDoes(["chmod", "2755", "{shared.path}"])
+		let held = madeFile(shared, name: "in-root-group", group: "", mode: NoIdBits)
+		asRootDoes(["chmod", GroupIdBits.text.clone(), "{held.path}"])
+		replaced(replacer, path: held, asRoot: false)
+		try expectFile(held, owner: user, group: RootGroup, mode: NoIdBits)
+	end 'keptGroupTheUserIsNotIn'
+
+	function idOf(flag String) returns String
+		return harness.runSystemTool("id", arguments: [flag.clone()], what: "asking id {flag}").stdout.trim().clone()
+	end 'idOf'
+
+	// statField is what `stat` prints of the file for a field of its owner (`%u`) or group (`%g`).
+	function statField(path FilePath, field String) returns String
+		#if os(macOS)
+			let formatFlag = "-f"
+		#else
+			let formatFlag = "-c"
+		#endif
+		return harness.runSystemTool("stat", arguments: [formatFlag, field.clone(), "{path.path}"], what: "reading the ids of {path.path}").stdout.trim().clone()
+	end 'statField'
+
+	function groupOf(path FilePath) returns String
+		return statField(path, field: "%g")
+	end 'groupOf'
+
+	function madeFile(work FilePath, name String, group String, mode ModeAsked) returns FilePath
+		let path = work.join(name)
+		harness.writeStagedFile(path, content: "old")
+		if not group.isEmpty() then _ = harness.runSystemTool("chgrp", arguments: [group.clone(), "{path.path}"], what: "giving {path.path} a group")
+		_ = harness.runSystemTool("chmod", arguments: [mode.text.clone(), "{path.path}"], what: "setting the mode of {path.path}")
+		return path
+	end 'madeFile'
+
+	function sudoRuns() returns bool
+		let asked = try harness.runIn(Executable.name("sudo"), arguments: ["-n", "true"], staged: harness.testScratchDir()) otherwise return false
+		return asked.succeeded()
+	end 'sudoRuns'
+
+	function asRootDoes(words StringArray)
+		var arguments = ["-n"]
+		arguments.append(words.clone())
+		_ = harness.runSystemTool("sudo", arguments: arguments, what: "asking root to {harness.joined(words, separator: " ")}")
+	end 'asRootDoes'
+
+	function replaced(replacer FilePath, path FilePath, asRoot bool)
+		if asRoot 'root'
+			asRootDoes(["{replacer.path}", "{path.path}"])
+			return
+		end 'root'
+		let ran = harness.spawnIn(Executable.path(replacer.clone()), arguments: ["{path.path}"], staged: harness.testScratchDir(), what: "the replacement of {path.path}")
+		if not ran.succeeded() then panic("the replacement of {path.path} {ran.status.description()}: {ran.stderr}")
+	end 'replaced'
+
+	function expectFile(path FilePath, owner String, group String, mode ModeAsked) throws TestFailure
+		let content = try File.readText(path) otherwise panic("cannot read {path.path}")
+		try Expect.equal(content, expected: "new", message: "{path.path} was not replaced")
+		let bits = match (try File.mode(path) otherwise panic("cannot read the mode of {path.path}")).permissions 'permissions'
+			bits(value) gives value as Count
+			notReported gives panic("no permission bits of {path.path}")
+		end 'permissions'
+		try Expect.equal("{statField(path, field: "%u")}:{groupOf(path)} {bits}", expected: "{owner}:{group} {mode.bits}", message: "the owner, group and mode of {path.path}")
+	end 'expectFile'
+#endif

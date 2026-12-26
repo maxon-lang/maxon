@@ -137,7 +137,9 @@
 		return ordinaryFileMode
 	end 'fileCreationMode'
 
-	// A replacement belongs to its creator. It must never inherit the old owner's set-ID bits.
+	// A replacement never inherits the set-ID bits: its owner, group and mode are those of what the path names when it is
+	// replaced and its content was made before, so a hard link to a set-ID program put at the path in between would have that
+	// content run with the program's rights.
 	let fileAccessBits = 0x1FF as Count
 
 	function setFileHandlePermissions(fd Count, bits Count) returns Count
@@ -150,6 +152,50 @@
 		exitBlocking()
 		return osErrorOf(result)
 	end 'setFileHandlePermissions'
+
+	// fchown's id that leaves what the file has: (uid_t)-1 and (gid_t)-1, both 32 bits.
+	let unchangedId = 0xFFFFFFFF as Count
+
+	function changeFileOwner(fd Count, owner Count, group Count) returns bool
+		enterBlocking()
+		var result = sysFchown(fd, owner: owner, group: group)
+		while interrupted(result) 'again'
+			result = sysFchown(fd, owner: owner, group: group)
+		end 'again'
+		exitBlocking()
+		return not failed(result)
+	end 'changeFileOwner'
+
+	// giveFileOwner gives the file of fd, whose struct stat is at stat, an owner and a group, with no call where it has both. A
+	// process that may not give a file to another user may still give it a group that it is a member of.
+	function giveFileOwner(fd Count, stat Count, owner Count, group Count)
+		let ownerDiffers = statOwner(stat) != owner
+		let groupDiffers = statGroup(stat) != group
+		if not ownerDiffers and not groupDiffers then return
+		if changeFileOwner(fd, owner: owner, group: group) then return
+		if ownerDiffers and groupDiffers then _ = changeFileOwner(fd, owner: unchangedId, group: group)
+	end 'giveFileOwner'
+
+	// keepOwnerOfHandle gives the file of fd the owner and group of the file at replaced, as far as the system allows, and gives
+	// the mode word (posixModeWord) of what one lstat found there. A link's owner and group are not taken.
+	function keepOwnerOfHandle(fd Count, replaced String, errorAddress Count) returns Count
+		let stat = newStat()
+		var osError = osErrorOf(statPath(replaced, stat: stat, followLinks: false))
+		let mode = statMode(stat)
+		if osError == 0 and posixModeKind(mode and posixModeTypeMask) != modeKindSymbolicLink 'taken'
+			let owner = statOwner(stat)
+			let group = statGroup(stat)
+			osError = osErrorOf(statFd(fd, stat: stat))
+			if osError == 0 then giveFileOwner(fd, stat: stat, owner: owner, group: group)
+		end 'taken'
+		freeUncounted(stat)
+		if osError != 0 'failed'
+			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
+			return 0
+		end 'failed'
+		succeed(errorAddress)
+		return posixModeWord(mode)
+	end 'keepOwnerOfHandle'
 
 	// As in Go's File.Sync, the system can hold the call, and a signal can interrupt it.
 	function syncFileHandle(fd Count, directory bool) returns Count

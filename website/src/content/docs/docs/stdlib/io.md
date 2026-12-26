@@ -149,9 +149,11 @@ end 'FileGuarantee'
   this order but cannot verify survival of a power loss. That depends on the file system and storage device.
 
 Use a stable, trusted parent directory on a local file system that supports atomic rename. Replacement changes
-only the final directory entry. A final symbolic link is itself replaced. Its referent and other hard links
-to the old file stay intact. A directory cannot be replaced. The new file has its own owner and group, those of a
-file that the process creates there, and neither the old file's POSIX access list nor its extended attributes.
+only the final directory entry. A final symbolic link is itself replaced. Its referent stays intact. A directory
+cannot be replaced. The old file's extended attributes, access lists and other hard links, which keep the old
+content, do not pass to the new file. On Linux and macOS the new file takes the owner and the group of the file it
+replaces as far as the system lets the process give them: root gives both, and another user can give a group that it
+is a member of. Where either is not given, the new file has what a file that the process creates there has.
 On Windows it has its own owner and access control list. Windows uses the directory's inherited permissions and can refuse replacement of a read-only file or
 a file held open without delete sharing. On Unix, directory permissions can allow replacement of a read-only file.
 The compiler reports `E3104` for `File.replace` on `wasm32-wasi`.
@@ -160,7 +162,8 @@ The temporary file is the `written` file beside the target that [`besideOf`](#pi
 `maxon.tmp-<space>-<pid>-new-<nanoseconds>-<tag>`, which is no longer for a longer target. Creation is exclusive, and a name that is taken is followed by one
 of a later reading of the clock, up to 10,000 names. The name must fit the file system's limits. On Unix the
 temporary file is private while written (mode 0600 subject to the umask). Before the rename it takes the old
-file's read, write and execute bits, with set-user-ID, set-group-ID and sticky bits cleared. For a missing target
+file's owner and group, as above, and then its read, write and execute bits. It never has a set-user-ID, set-group-ID or
+sticky bit, also where it has the old file's owner and group. For a missing target
 or a symbolic link, an empty, exclusively created sibling, the temporary name with `.mode` appended, supplies the
 ordinary creation mode (0666 subject to the umask) and is removed. This leaves the process's umask unchanged.
 

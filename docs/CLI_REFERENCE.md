@@ -77,9 +77,12 @@ write a file's new text to a file beside it and rename that over it, so a write 
 leaves the old text or the new and never part of one. A command that is stopped while it writes can leave that file beside
 the source, named `maxon.tmp-…` whatever the source is called; the next write of the source removes it. The file written is the one the path names
 physically: a symbolic link stays a link and its target is written, and a file keeps the case of its name. On Linux and
-macOS the permissions are kept. The new file belongs to the user who ran the command, so that a command run as another
-user, as with `sudo`, leaves the source owned by that one; its POSIX access list and extended attributes are not carried
-over. Another hard link to the old file keeps the old text. On Windows it takes the access rules of its directory and none of the old file's attributes. A
+macOS the read, write and execute permissions are kept, and the owner and the group as far as the system lets the user who
+ran the command give them: root, as under `sudo`, gives both, and another user can give a group that they are a member of.
+Where either is not given, the new file has the user's own. It never has a set-user-ID or set-group-ID bit, whoever ran the
+command. The old file's extended attributes, access lists and other hard links, which keep the old text, do not pass to
+the new one. On Windows the new file belongs to the user who ran the command and takes the access rules of its directory
+and none of the old file's attributes. A
 read-only file is refused, as is a file whose directory takes no new one. Windows refuses to replace a file that another
 program holds open: the command waits up to two seconds for it, then says so.
 

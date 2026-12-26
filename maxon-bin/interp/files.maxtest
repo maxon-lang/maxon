@@ -126,7 +126,7 @@ function reportMode(mutates net Net, path ir.Reg, followLinks ir.Word = 0)
 	net.report(mode)
 end 'reportMode'
 
-test 'a private exclusive file takes the access bits before it replaces an executable'
+test 'a private exclusive file takes the owner and the mode of an executable before it replaces it'
 	var p = ir.irProject()
 	var net = Net.over(Fn.main(p))
 	let old = opened(net, path: "program", how: ir.fileOpenToCreateExecutable)
@@ -138,6 +138,8 @@ test 'a private exclusive file takes the access bits before it replaces an execu
 	let staged = net.b.text("staged")
 	reportMode(net, path: staged)
 	writeOpened(net, handle: fresh, text: "complete")
+	let keptMode = net.entry(ir.Rt.rtFileKeepOwner, args: ir.regs2(fresh, b: target), kind: ir.IrKind.kindScalar)
+	net.report(keptMode)
 	let setUserAndExecutable = net.b.konst(0x9ED)
 	_ = net.entry(ir.Rt.rtFileSetPermissions, args: ir.regs2(fresh, b: setUserAndExecutable), kind: ir.IrKind.kindScalar)
 	net.reportError()
@@ -157,8 +159,9 @@ test 'a private exclusive file takes the access bits before it replaces an execu
 	let posixOnly = refused if windows else 0
 	let executable = modeNoPermissionsFlag if windows else madeExecutablePermissions
 	let initial = modeNoPermissionsFlag if windows else madePrivatePermissions
-	expectOutput("replacement", out: runMain(p, main: net.b.idle()), wanted: "0 0 {executable}/0 {exists} 0 {initial}/0 0 {posixOnly} 0 0 0 {posixOnly} {refused} {executable}/0 0 complete ")
-end 'a private exclusive file takes the access bits before it replaces an executable'
+	let kept = "0/{ast.errorAccessFailed + 1}" if windows else "{madeExecutablePermissions}/0"
+	expectOutput("replacement", out: runMain(p, main: net.b.idle()), wanted: "0 0 {executable}/0 {exists} 0 {initial}/0 0 {kept} {posixOnly} 0 0 0 {posixOnly} {refused} {executable}/0 0 complete ")
+end 'a private exclusive file takes the owner and the mode of an executable before it replaces it'
 
 // A path the image does not hold in a closed directory, as /proc is to a POSIX machine, is outside the machine: the run halts,
 // naming the row and the path, and gives no answer.
