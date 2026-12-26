@@ -28,8 +28,10 @@
 	end 'newProfRecord'
 
 	// countProfSignals has the running thread count its SIGPROFs in a record from here on. A thread of the test's takes the record as
-	// its argument or after it has read its argument, since the record goes to the same word of its context.
+	// its argument or after it has read its argument, since the record goes to the same word of its context. A green thread has to be pinned: a
+	// print may bring it back on another thread, whose signals this one's record never has.
 	export function countProfSignals(record Count)
+		if __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset) != noGreen and schedPinDepth() == 0 then panic("a green thread that counts its thread's signals is not pinned to it")
 		let context = __Raw.threadContext()
 		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: record)
 		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("profSignal"))
@@ -65,8 +67,10 @@
 		return cpuTimerIn(__Raw.loadAcquire(context, offset: contextCpuTimerOffset))
 	end 'timerOf'
 
-	// ownTimerMade gives the running thread a timer of a rate in place of any that it has, and is whether it has one now.
+	// ownTimerMade gives the running thread a timer of a rate in place of any that it has, and is whether it has one now. A green thread has to be
+	// pinned, as for countProfSignals.
 	export function ownTimerMade(rate Count) returns bool
+		if __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset) != noGreen and schedPinDepth() == 0 then panic("a green thread that gives its thread a timer is not pinned to it")
 		let context = __Raw.threadContext()
 		// A thread of a test's joins no profile, which gives a thread's word its id.
 		if __Raw.loadAcquire(context, offset: contextCpuTimerOffset) == 0 then __Raw.storeRelease(context, offset: contextCpuTimerOffset, value: __Raw.syscall0(linuxSysGettid))
@@ -122,9 +126,11 @@
 	// timersLeft is how many timers of timer_create the process has that no thread's context names: each of the ids below a new timer's,
 	// since Linux gives none again. It takes the running thread's timer away, and nothing may arm or delete one meanwhile.
 	export function timersLeft() returns Count
+		_ = schedPin()
 		if not ownTimerMade(1) then panic("the thread was refused a timer")
 		let probe = __Raw.wrappingSub(timerOf(__Raw.threadContext()), right: 1)
 		ownTimerDeleted()
+		schedUnpin()
 		var left = 0 as Count
 		for id in 0 upto probe 'ids'
 			if not timerHeld(id) and not failed(__Raw.syscall1(linuxSysTimerDelete, arg1: id)) then left = __Raw.wrappingAdd(left, right: 1)

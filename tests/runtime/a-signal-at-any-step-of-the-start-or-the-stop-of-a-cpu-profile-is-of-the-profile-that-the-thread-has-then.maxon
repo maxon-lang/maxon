@@ -8,8 +8,9 @@
 // good.
 //
 // On the machine model a timer of the thread's own processor time sends the signal, which counts its steps, one step later in each round, until
-// one comes past the call. No other system's timer is so fine: there a thread of the test's sends SIGPROF without end, and the test goes on
-// until a start and a stop have had one that was a sample. Its signals may come faster than the handler ends, and then fill the ring in one round.
+// one comes past the call. No other system's timer is so fine: there a thread of the test's sends SIGPROF without end over some rounds. Its signals
+// may come faster than the handler ends, and then fill the ring in one round, and however many rounds there are, none is sure to have one at the few
+// instructions where it is a sample. So the last round has one signal, sent where it has to be one.
 // with: runtime/cpuprofiles
 // with: runtime/frames
 // with: runtime/looks
@@ -25,7 +26,7 @@
 //> a signal past a stop, or queued in one, is a sample of no profile: yes
 //> every sample ends with the callers: yes
 
-// testRounds is the fewest rounds of each kind where no timer counts steps, and testMostSteps more steps than a start or a stop takes.
+// testRounds is how many rounds of each kind a thread sends signals over where no timer counts steps, and testMostSteps more steps than a start or a stop takes.
 let testRounds = 400 as Count
 
 let testMostSteps = 100000 as Count
@@ -85,15 +86,12 @@ end 'main'
 		#if os(Linux)
 			if onModel() then __Raw.storeWord(words, offset: testTimerOffset, value: testTimerMade())
 		#endif
-		var senders = 0 as Count
 		// The handler of an ask of the monitor's would take steps of the thread's.
 		if onModel() then holdMonitor(schedulerOfThread())
-		if not onModel() then senders = sendersAt(__Raw.threadContext(), count: 1)
 		print("a start: {testSwept(words, kind: testStarts)}\n")
 		print("a start with the mark of a profile that is over: {testSwept(words, kind: testStartsLate)}\n")
 		print("a stop: {testSwept(words, kind: testStops)}\n")
 		if onModel() then releaseMonitor(schedulerOfThread())
-		if not onModel() then sendersStopped(senders)
 		print("a signal past a stop, or queued in one, is a sample of no profile: {"yes" if __Raw.loadWord(words, offset: testAfterOffset) == 0 else "no"}\n")
 		print("every sample ends with the callers: {noneKept(words, offset: testStrangeOffset)}\n")
 	end 'testChanges'
@@ -127,21 +125,47 @@ end 'main'
 		return "it never ended"
 	end 'testSwept'
 
-	// testSent has a thread's signals come wherever they do.
+	// testSent has a thread's signals come wherever they do, and then one come where it has to be a sample.
 	function testSent(words Count, kind Count) returns String
-		var sampled = 0 as Count
-		var rounds = 0 as Count
-		while rounds < testRounds or sampled == 0 'rounds'
-			var came as bool
-			sampled = __Raw.wrappingAdd(sampled, right: testRound(words, kind: kind, nanos: 0, came: came))
-			rounds = __Raw.wrappingAdd(rounds, right: 1)
+		var came as bool
+		let senders = sendersAt(__Raw.threadContext(), count: 1)
+		for _ in 0 upto testRounds 'rounds'
+			_ = testRound(words, kind: kind, nanos: 0, came: came)
 		end 'rounds'
-		return "right at each step"
+		sendersStopped(senders)
+		let samples = testRound(words, kind: kind, nanos: 0, came: came, aimed: true)
+		return "right at each step" if samples == 1 else "{samples} samples of the signal that has to be one"
 	end 'testSent'
 
+	// testAim has the running thread get one signal: before a stop, or in a start once the thread has the new profile's mark.
+	function testAim(kind Count)
+		if kind == testStops 'stops'
+			signalOwnThread(profileSignal)
+			return
+		end 'stops'
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldWalkMeet or testStepMarked)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testAims"), argument: __Raw.threadContext())
+	end 'testAim'
+
+	// testAims lets the start's walk go on from each thread of the test's that it is held at until it has given the target its mark, and there
+	// signals the target, which makes the walk itself.
+	function testAims(context Count)
+		let scheduler = schedulerOf(context)
+		let target = testThreadArgument(context)
+		while true 'holds'
+			holdUntil(scheduler, hold: testHoldWalkMeet, bits: testWalkMeetHeld, value: testWalkMeetHeld)
+			if __Raw.loadAcquire(target, offset: contextProfileMarkOffset) == __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset) then break 'holds'
+			testHoldsChange(scheduler, clear: testWalkMeetHeld, add: 0)
+		end 'holds'
+		sampledBySignal(cpuProfileMade(scheduler), thread: __Raw.loadAcquire(target, offset: contextThreadOffset))
+		testHoldsChange(scheduler, clear: testHoldWalkMeet or testStepMarked or testWalkMeetHeld, add: 0)
+		endTestThread(context)
+	end 'testAims'
+
 	// testRound makes one change with the signal after so much of the thread's processor time, and gives how many samples there are of it: came is whether
-	// it came before the change was over.
-	function testRound(words Count, kind Count, nanos Count, sets came bool) returns Count
+	// it came before the change was over. An aimed round has the signal of testAim.
+	function testRound(words Count, kind Count, nanos Count, sets came bool, aimed bool = false) returns Count
 		let scheduler = schedulerOfThread()
 		let context = __Raw.threadContext()
 		let profile = cpuProfileMade(scheduler)
@@ -161,6 +185,7 @@ end 'main'
 			__Raw.storeRelease(context, offset: contextProfileMarkOffset, value: over)
 		end 'starts'
 		let before = testSamples(profile)
+		if aimed then testAim(kind)
 		testArmed(words, nanos: nanos)
 		setProfileRate(scheduler, profile: profile, rate: rate)
 		came = testDisarmed(words)
