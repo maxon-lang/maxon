@@ -1858,6 +1858,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 23:18:08 | b111aafd | CI checks the saved Canra specs every week and keeps one issue of what is out of date | 497315 | 9004 | 8473 | 8226 | 24971556 | 1872.5 | 1966.9 | eric-pc x64-windows | Lint +15.9% since 96e129da | 4975 | 117379 | 3.4 | 1.4 | 1.0 | 24824 | — | 243761154300 (index 96.721022, 834f773e) |
 | 2026-12-26 23:24:11 | 6be7f33b | On macOS and Windows a name lookup no longer holds the coroutines beside it, and a cancel or a deadline ends the wait | 497318 | 8992 | 8555 | 8762 | 24975076 | 1879.6 | 1972.8 | eric-pc x64-windows | Lint +16.1% since 96e129da | 4957 | 117798 | 3.3 | 1.1 | 0.7 | 24886 | — | 243963084030 (index 96.734735, per 1000 lines) |
 | 2026-12-26 23:31:39 | a72955c5 | A checkout's file of tasks is judged by the release it pins, and a hover describes a built-in typealias | 497831 | 9099 | 8384 | 8617 | 24994916 | 1877.8 | 1974.0 | eric-pc x64-windows | Lint +16.3% since 96e129da | 5007 | 117798 | 3.0 | 1.9 | 1.5 | 24939 | — | 244087511260 (index 96.773359, 6be7f33b) |
+| 2026-12-26 23:33:46 | b584e7ab | The case of a run that ends as a dump goes to list it freezes the world as the fatal door does, and no Windows monitor ends it | 497842 | 9526 | 8674 | 8394 | 24995236 | 1881.9 | 1975.6 | eric-pc x64-windows | Lint +19.7% since 96e129da | 5015 | 117791 | 0.7 | 1.9 | 0.5 | 25673 | — | 244062278155 (index 96.760265, a72955c5) |
 
 ## Accepted rises
 
@@ -2875,6 +2876,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 23:18:08 | b111aafd | eric-pc x64-windows | 6 | 50691682 | 10954.6 | 15359 | 1132.2 | 1.998 | 2.31 | 1.87 | — | 33277244 | 2.000 |
 | 2026-12-26 23:24:11 | 6be7f33b | eric-pc x64-windows | 6 | 50734060 | 10960.8 | 15187 | 1135.5 | 1.998 | 2.08 | 1.82 | — | 33277247 | 2.000 |
 | 2026-12-26 23:31:39 | a72955c5 | eric-pc x64-windows | 6 | 50734060 | 10960.8 | 15218 | 1139.9 | 1.998 | 2.14 | 1.82 | — | 33277249 | 2.000 |
+| 2026-12-26 23:33:46 | b584e7ab | eric-pc x64-windows | 6 | 50733516 | 10960.8 | 14937 | 1132.2 | 1.998 | 2.21 | 1.83 | — | 33276705 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
