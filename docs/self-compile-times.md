@@ -1820,6 +1820,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 18:49:18 | 50cbd078 | Archive reads, writes and extracts zip files | 493583 | 10615 | 9146 | 8497 | 24744100 | 1872.1 | 1966.5 | eric-pc x64-windows | Lint +112.9% since 2ae42ed1 | 5043 | 116689 | 3.7 | 3.2 | 1.7 | 45277 | — | 242018506344 (index 97.662140, a879773c) |
 | 2026-12-26 19:02:02 | ca071bb4 | The x509 specs run from their Canra vectors | 493584 | 9308 | 8598 | 8727 | 24744548 | 1862.8 | 1956.0 | eric-pc x64-windows | Lint +115.6% since 2ae42ed1 | 5202 | 116747 | 7.2 | 1.7 | 0.2 | 45843 | — | 241947464079 (index 97.581677, 50cbd078) |
 | 2026-12-26 19:16:49 | e86aba6d | A program writes no name that starts with `__`, but for the four it is given | 493650 | 9605 | 8344 | 8995 | 24746788 | 1867.6 | 1958.9 | eric-pc x64-windows | Lint +110.2% since 2ae42ed1 | 4935 | 116747 | 7.7 | 2.3 | 0.4 | 44698 | — | 241825967046 (index 97.546411, ca071bb4) |
+| 2026-12-26 19:17:30 | 29660fce | The timer's watch tells a rise that an earlier, partly mended one hid | 493650 | 9129 | 8556 | 8271 | 24746788 | 1859.9 | 1955.8 | eric-pc x64-windows | Lint +105.6% since d386001d | 4914 | 116747 | 5.4 | 2.0 | 0.4 | 43737 | — | 242042961862 (index 97.759833, e86aba6d) |
 
 ## Accepted rises
 
@@ -2799,6 +2800,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 18:49:18 | 50cbd078 | eric-pc x64-windows | 6 | 50667568 | 10951.6 | 15000 | 1131.3 | 1.998 | 1.96 | 1.78 | — | 33276245 | 2.000 |
 | 2026-12-26 19:02:02 | ca071bb4 | eric-pc x64-windows | 6 | 50667588 | 10951.6 | 16000 | 1131.8 | 1.998 | 2.12 | 1.81 | — | 33276269 | 2.000 |
 | 2026-12-26 19:16:49 | e86aba6d | eric-pc x64-windows | 6 | 50667585 | 10951.8 | 14921 | 1129.1 | 1.998 | 2.30 | 1.83 | — | 33276266 | 2.000 |
+| 2026-12-26 19:17:30 | 29660fce | eric-pc x64-windows | 6 | 50667585 | 10951.8 | 14609 | 1133.8 | 1.998 | 2.21 | 1.82 | — | 33276266 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
