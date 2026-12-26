@@ -1,8 +1,10 @@
 // A thread that a signal stopped in a function of the program's without a frame record is listed with that function's caller, which the map of
 // the code tells for certain, so no mark of a guess stands after it. The map says nothing of the entry stub's routines: a caller that is found
 // for one of them is marked as only likely, and the list says that one more may be missing. Code of the system's keeps the guess alone, since
-// the list says by itself that it goes on outside. A return that lies outside of the stack is not read, as x64's does with the stack pointer
-// at the stack's end. arm64's is in the link register, which lies on no stack, and names the caller even then.
+// the list says by itself that it goes on outside. Where nothing names a caller of it, the list says that one may be missing, unless the
+// thread left for that code by a call that its record holds and its frame records lead to, as where it waits there. A return that lies
+// outside of the stack is not read, as x64's does with the stack pointer at the stack's end. arm64's is in the link register, which lies on
+// no stack, and names the caller even then.
 //
 // The registers are made by the test over a real chain of frame records: a stop at one instruction is no signal's to time.
 // with: runtime/frames
@@ -12,6 +14,8 @@
 //> in a leaf of the program's: yes
 //> in the entry stub's code: yes
 //> in the system's code: yes
+//> in the system's code with no caller to find: yes
+//> in the system's code under a call into it: yes
 //> in a leaf with the stack pointer at the end of the stack: yes
 
 // testInCode is how far into a function or a routine an address in it lies.
@@ -38,6 +42,8 @@ function main() returns ExitCode
 	report("in a leaf of the program's", ok: codeKindAt(leaf) == codeProgramLeaf and testLists(leaf, above: false, named: Named.certain, missing: false))
 	report("in the entry stub's code", ok: testLists(__Raw.wrappingAdd(__Raw.greenStartAddress(), right: testInCode), above: false, named: Named.likely, missing: true))
 	report("in the system's code", ok: testLists(testNowhere, above: false, named: Named.likely, missing: false))
+	report("in the system's code with no caller to find", ok: testLists(testNowhere, above: false, named: Named.none, missing: true))
+	report("in the system's code under a call into it", ok: __Raw.onWorkerStack(__Raw.codeAddress("testCalledInto"), arg1: 0) == set)
 	#if arch(arm64)
 		let ended = testLists(leaf, above: true, named: Named.certain, missing: false)
 	#else
@@ -61,16 +67,39 @@ function testCaller(n Count) returns Count
 end 'testCaller'
 
 // testLists is whether the list of the running thread, as stopped at a place, goes on from it as named and missing say, and then with the
-// calls of the frame records. The stack pointer is at a return into testCaller, or above says that it is at the stack's end.
+// calls of the frame records. The stack pointer is at a return into testCaller, or above says that it is at the stack's end. Where no
+// caller is named, neither the stack nor the link register holds a return into the code.
 function testLists(place Count, above bool, named Named, missing bool) returns bool
-	let returned = __Raw.wrappingAdd(__Raw.codeAddress("testCaller"), right: testInCode)
+	let returned = testNowhere if named == Named.none else __Raw.wrappingAdd(__Raw.codeAddress("testCaller"), right: testInCode)
 	let own = callersFrame()
 	let slot = __Raw.wrappingSub(own, right: testSlotBelow)
-	__Raw.storeWord(slot, offset: 0, value: returned)
-	let g = greenCurrent()
-	let stack = spanEnd(switchedStackSpan(g)) if above else slot
+	testHolds(slot, word: returned)
+	let stack = spanEnd(switchedStackSpan(greenCurrent())) if above else slot
 	let frame = 0 as Count if above else own
 	let registers = stoppedWith(place, stackPointer: stack, framePointer: frame, link: returned)
+	return testListed(registers, own: own, place: place, returned: returned, named: named, missing: missing)
+end 'testLists'
+
+// testCalledInto runs off the green thread's stack by a call that the thread's record holds, as the system's code does, and is stopped
+// there with no caller to find in the registers or at the stack pointer.
+function testCalledInto(word Count) returns Count
+	let room = __Raw.frameBuffer(x64LeafReturnWords * wordBytes)
+	testHolds(room, word: testNowhere)
+	let own = callersFrame()
+	let registers = stoppedWith(testNowhere, stackPointer: room, framePointer: own, link: testNowhere)
+	return set if testListed(registers, own: own, place: testNowhere, returned: testNowhere, named: Named.none, missing: false) else unset
+end 'testCalledInto'
+
+// testHolds writes a word to each place at a stack pointer where a leaf's return may be looked for.
+function testHolds(stackPointer Count, word Count)
+	for i in 0 upto x64LeafReturnWords 'words'
+		__Raw.storeWord(stackPointer, offset: frameWordsBytes(i), value: word)
+	end 'words'
+end 'testHolds'
+
+// testListed is whether the list of the stop that registers are of is as testLists says.
+function testListed(registers Count, own Count, place Count, returned Count, named Named, missing bool) returns bool
+	let g = greenCurrent()
 	var first as Count
 	var fp as Count
 	var low as Count
@@ -94,4 +123,4 @@ function testLists(place Count, above bool, named Named, missing bool) returns b
 	end 'records'
 	__Raw.storeByte(wanted, offset: past, value: dumpLineEnd)
 	return bytesEqual(line, other: wanted, count: __Raw.wrappingAdd(past, right: 1))
-end 'testLists'
+end 'testListed'

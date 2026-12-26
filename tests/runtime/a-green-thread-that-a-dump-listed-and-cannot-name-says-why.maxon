@@ -1,0 +1,62 @@
+// A dump lists the calls of each green thread as offsets and then by name. One that was listed as offsets and cannot be listed again says
+// why in the pass of names: a thread that the freeze has missed takes the hold off its status for a moment as it goes to run it (execute,
+// leaveListed). One that had no list of offsets has no line there.
+//
+// The moment is made by the test, which writes the status, and so is the pass of names, by the word of the line that says it: no run can be
+// stopped between two instructions of execute.
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-stderr: changing threads, its stack unavailable
+//> a green thread listed as offsets says why it has no names: yes
+//> one that had no list of offsets has no line of names: yes
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: 0, add: testWatch)
+	let waiter = greenSpawn(__Raw.codeAddress("testWaits"))
+	greenReady(waiter)
+	awaitParked(waiter)
+	_ = testListed(scheduler, g: waiter, names: false)
+	__Raw.storeRelease(waiter, offset: greenStatusOffset, value: greenRunning)
+	report("a green thread listed as offsets says why it has no names", ok: testSays(testListed(scheduler, g: waiter, names: true), g: waiter, text: " changing threads, its stack unavailable"))
+	// The list's own green thread runs, so it has no list of offsets.
+	_ = testListed(scheduler, g: greenCurrent(), names: false)
+	report("one that had no list of offsets has no line of names", ok: not testEnded(testListed(scheduler, g: greenCurrent(), names: true)))
+	// The waiting green thread is not to run again.
+	__Raw.exitProcess(0)
+end 'main'
+
+function report(name String, ok bool)
+	print("{name}: {"yes" if ok else "no"}\n")
+end 'report'
+
+function testWaits(g Count) returns Count
+	greenPark(awaitsWaitReason, subject: g)
+	return 0
+end 'testWaits'
+
+// testListed is the line that a pass of a trace makes of a green thread, whose rest is zeroes.
+function testListed(scheduler Count, g Count, names bool) returns Count
+	let room = alloc(traceListBytes)
+	fillWords(room, bytes: traceListBytes, word: 0)
+	let line = traceLine(room)
+	if names then __Raw.storeWord(line, offset: traceStateOffset, value: mxdbgOriginRuntime)
+	dumpGreenStack(line, scheduler: scheduler, g: g, status: heldForList(g), switched: false, now: 0)
+	return line
+end 'testListed'
+
+// testEnded is whether a line was ended and so written: nothing else puts a line's end in it.
+function testEnded(line Count) returns bool
+	for at in 0 upto dumpLineBytes 'bytes'
+		if __Raw.loadByte(line, offset: at) == dumpLineEnd then return true
+	end 'bytes'
+	return false
+end 'testEnded'
+
+// testSays is whether the line of a green thread was written, its head and then a text.
+function testSays(line Count, g Count, text String) returns bool
+	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
+	let past = dumpText(wanted, at: dumpGreenHead(wanted, g: g, now: 0), text: text)
+	__Raw.storeByte(wanted, offset: past, value: dumpLineEnd)
+	return bytesEqual(line, other: wanted, count: __Raw.wrappingAdd(past, right: 1))
+end 'testSays'

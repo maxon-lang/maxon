@@ -488,8 +488,10 @@ end 'traceFrames'
 // place that the line goes on at. Its frame record holds that caller where it has one, and the list then has it from there. Else the map
 // of the code tells where the return lies (stoppedReturn), as for a sample of a CPU profile, and the caller is as certain as
 // the others, and so it is for rt.stackSwitch (switchReturn). The map says nothing of the rest of the entry stub's code and of the system's,
-// so there a caller is only likely (traceLikely), and where none is found, or the stub's code may have been called by one that has no record,
-// the list says that one may be missing. Code that rt.returnPreempt goes on in has made a call, and so has its frame record.
+// so there a caller is only likely (traceLikely). Behind the stub's code, which may have been called by one that has no record, the list
+// says that one may be missing. Behind the system's, outside the code, it says so where no likely caller is found, unless the records lead
+// to the call by which the thread left for that code (leadsToRecordedCall): a thread that waits there says no such thing. Code that
+// rt.returnPreempt goes on in has made a call, and so has its frame record.
 //
 // The link puts traceLikely in its place in a program without the scheduler, which has no map.
 function traceCaller(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
@@ -508,7 +510,10 @@ function traceCaller(line Count, at Count, g Count, first Count, registers Count
 			if returnReadable(slot, link: link, low: low, high: high) and (saved or isListedFrom(low, registers: registers)) then return traceCall(line, at: at, place: placeOfCall(returnHeld(g, slot: slot)))
 		end 'known' else if not saved 'likely'
 			past = traceLikely(line, at: at, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
-			if kind == codeOutside and high != noStackTop then return past
+			if kind == codeOutside and high != noStackTop 'outside'
+				if likelyReturn(g, registers: registers, fp: fp, low: low, high: high) != noReturn then return past
+				if leadsToRecordedCall(g, fp: fp, low: low, high: high) then return past
+			end 'outside'
 		end 'likely'
 		// A line whose last call has a long name is written out first (dumpLineBytes).
 		if past >= traceLineMost then past = traceText(line, at: past, text: "")
@@ -528,6 +533,23 @@ function isListedFrom(low Count, registers Count) returns bool
 	#endif
 end 'isListedFrom'
 
+// leadsToRecordedCall is whether the chain of records from fp comes to the call by which the running thread left for the system's code,
+// or for the worker's stack: its system record holds the return into the code that made that call (Go's m.libcallpc, from which its
+// sigprof walks). The program's caller is then listed, whatever records the system's code keeps, Windows's none.
+function leadsToRecordedCall(g Count, fp Count, low Count, high Count) returns bool
+	let context = __Raw.threadContext()
+	if not recordedCall(context) then return false
+	let called = returnHeld(g, slot: __Raw.wrappingAdd(context, right: contextSystemRecordOffset + systemRecordPcOffset))
+	var frame = fp
+	var least = low
+	var most = high
+	var slot = 0 as Count
+	while nextFrameRecord(g, frame: frame, low: least, high: most, slot: slot) 'records'
+		if returnHeld(g, slot: slot) == called then return true
+	end 'records'
+	return false
+end 'leadsToRecordedCall'
+
 // switchReturn is the address of the word that holds the return of rt.stackSwitch at a stop in it: the one at the stack pointer, on x64 at
 // each of its instructions and on arm64 between the load of the new stack's pointer and the pop (switchedOnto), and else the one that keeps
 // arm64's link register, which the switch pushes and leaves as it is.
@@ -538,14 +560,13 @@ function switchReturn(registers Count, stackPointer Count) returns Count
 	return stackPointer
 end 'switchReturn'
 
-// traceLikely puts in a line, marked, where a leaf that has made no frame returns to, which no record of its chain holds, as far as
-// the registers of the stopped code tell, and gives the place that the line goes on at. That is on arm64 the link register,
-// Go's unwinder taking lr for a frameless function, and on x64 the first address of the code among the words at the stack pointer that lie below the first frame record, at fp, or below the stack's top, high, where fp holds no record. A function that has its frame
-// may give one that it does not return to, which by name is left out where the sidecar says so (nameFramed); the one the first record
-// holds is listed already. A stack pointer below low, as an overflow leaves it, is not read from, and one in neither stack, high being
-// noStackTop, leaves the stopped code alone listed.
-function traceLikely(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
-	if registers == noRegisters or high == noStackTop then return at
+// likelyReturn is where a leaf that has made no frame returns to, which no record of its chain holds, as far as the registers of the
+// stopped code tell, or noReturn. That is on arm64 the link register, Go's unwinder taking lr for a frameless function, and on x64 the
+// first address of the code among the words at the stack pointer that lie below the first frame record, at fp, or below the stack's top,
+// high, where fp holds no record. The one the first record holds is listed already, and is no answer. A stack pointer below low, as an
+// overflow leaves it, is not read from, and one in neither stack, high being noStackTop, leaves the stopped code alone listed.
+function likelyReturn(g Count, registers Count, fp Count, low Count, high Count) returns Count
+	if registers == noRegisters or high == noStackTop then return noReturn
 	var past = high
 	var frame = fp
 	var least = low
@@ -573,7 +594,15 @@ function traceLikely(line Count, at Count, g Count, first Count, registers Count
 			word = __Raw.wrappingAdd(word, right: wordBytes)
 		end 'words'
 	#endif
-	if returned == listed or (__Raw.loadWord(line, offset: traceStateOffset) != tracesOffsets and nameFramed(line, place: first)) then return at
+	return noReturn if returned == listed else returned
+end 'likelyReturn'
+
+// traceLikely puts in a line, marked, the likely caller of the function that was stopped at first (likelyReturn), and gives the place
+// that the line goes on at. A function that has its frame may give one that it does not return to, which by name is left out where the
+// sidecar says so (nameFramed).
+function traceLikely(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
+	let returned = likelyReturn(g, registers: registers, fp: fp, low: low, high: high)
+	if returned == noReturn or (__Raw.loadWord(line, offset: traceStateOffset) != tracesOffsets and nameFramed(line, place: first)) then return at
 	let seen = __Raw.loadWord(line, offset: traceSeenOffset)
 	let marked = traceCall(line, at: at, place: placeOfCall(returned))
 	if __Raw.loadWord(line, offset: traceSeenOffset) == seen and __Raw.loadWord(line, offset: traceStateOffset) != tracesOffsets then return marked

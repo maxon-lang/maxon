@@ -13,6 +13,8 @@
 //   maxon: SIGQUIT: runtime state
 //   event queue: <who holds its claim>
 //   take until: none | in N ns | N ns ago
+//   takes in hand: N
+//   blocking calls without a processor: N
 //   event waiters: N
 //   live: N
 //   made processors: N of N
@@ -25,7 +27,7 @@
 //   processor N: idle | running | syscall | illegal 0x<word>, tick N, thread none | 0x<address>, run queue N,
 //     run next none | 0x<address>, live N, earliest timer none | in N ns | N ns ago
 //   thread N at 0x<address>: processor none | N | illegal 0x<address>, green thread <green>, idle <flag>, spinning <flag>,
-//     blocking call <flag>, locked to <green>
+//     blocking call <flag>, locked to <green>[, ended]
 //   entry 0x<address>: <kind>, read <state>, write <state>, closing N, waiting N[, child | process <end>]
 //     <mode> armed on socket 0x<address>: armed word 0x<word>, agrees | disagrees
 //       service 0x<address>: gate <gate>, tail idle | 0x<slot> of record 0x<address> | illegal 0x<word>
@@ -455,9 +457,13 @@ function greenStatus(g Count) returns Count
 	return __Raw.wrappingSub(word, right: word and greenListed)
 end 'greenStatus'
 
-// dumpUnlisted ends the line of a green thread whose calls cannot be listed, which has none to name.
-function dumpUnlisted(line Count, length Count)
-	if __Raw.loadWord(line, offset: traceStateOffset) == tracesOffsets then dumpLine(line, length: length)
+// dumpUnlisted ends the line of a green thread whose calls cannot be listed. In the pass of names it has none to name, and no line,
+// unless its calls were listed as offsets: a thread that the freeze missed takes the hold off for a moment as it goes to run the green
+// thread (leaveListed).
+function dumpUnlisted(line Count, g Count, length Count)
+	let state = __Raw.loadWord(line, offset: traceStateOffset)
+	if state == tracesStopped then return
+	if state == tracesOffsets or __Raw.loadWord(g, offset: greenTracedOffset) == set then dumpLine(line, length: length)
 end 'dumpUnlisted'
 
 // dumpGreenHead begins a green thread's line, up to what is listed of its stack, and gives the place after it.
@@ -521,19 +527,19 @@ function dumpGreenStack(line Count, scheduler Count, g Count, status Count, swit
 		end 'called' else 'late'
 			said = dumpText(line, at: at, text: " running on another thread, which did not stop in time")
 		end 'late'
-		dumpUnlisted(line, length: dumpText(line, at: said, text: ", its stack unavailable"))
+		dumpUnlisted(line, g: g, length: dumpText(line, at: said, text: ", its stack unavailable"))
 		return
 	end 'running'
 	// Behind the refusal: one that has finished has no stack either (finished).
 	let span = __Raw.loadAcquire(g, offset: greenStackOffset)
 	if span == noStack 'unstarted'
-		dumpUnlisted(line, length: dumpText(line, at: at, text: " not started"))
+		dumpUnlisted(line, g: g, length: dumpText(line, at: at, text: " not started"))
 		return
 	end 'unstarted'
 	let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
 	let sp = __Raw.loadWord(record, offset: switchSpOffset)
 	if sp < spanLow(span) or sp >= spanEnd(span) 'lost'
-		dumpUnlisted(line, length: dumpHex(line, at: dumpText(line, at: at, text: " stack pointer out of its stack "), n: sp))
+		dumpUnlisted(line, g: g, length: dumpHex(line, at: dumpText(line, at: at, text: " stack pointer out of its stack "), n: sp))
 		return
 	end 'lost'
 	let returned = returnHeld(g, slot: sp)
@@ -547,6 +553,7 @@ function dumpGreenStack(line Count, scheduler Count, g Count, status Count, swit
 		// Without the stub's record the list starts in the stub, and says that a caller may be missing (traceCaller).
 		_ = stopPassed(first, frame: fp, low: low, high: high)
 	end 'asked'
+	if __Raw.loadWord(line, offset: traceStateOffset) == tracesOffsets then __Raw.storeWord(g, offset: greenTracedOffset, value: set)
 	traceFrames(line, at: at, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
 end 'dumpGreenStack'
 

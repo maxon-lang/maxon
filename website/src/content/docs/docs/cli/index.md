@@ -1917,8 +1917,9 @@ hold:
   stopped in the middle of its code. In a program without the scheduler, and where the code that was stopped is a routine of the runtime's
   own whose caller nothing tells for certain, the program writes the caller that it finds in a register or at the top of the stack. It can be wrong.
 - `...a caller may be missing...`: the function before it may have been called by another than the next number, and nothing tells which:
-  the code stopped in such a routine of the runtime's, or the word that would hold its return is not to be read. A likely caller
-  may stand before it.
+  the code stopped in such a routine of the runtime's, the word that would hold its return is not to be read, or, in a program with
+  the scheduler, the stop is outside the program's code and neither a likely caller nor the call by which the program left its code
+  tells where it came from. A likely caller may stand before it.
 - `...212 left out...`: a list of more than 100 calls shows the innermost 50, the number left out and the outermost 50.
 
 Calls that were inlined share one offset; each has a [line of names](#names) of its own.
@@ -1978,8 +1979,9 @@ then a line for each call, innermost first:
 - **The cut is that of the offsets**: the same number is left out. Hidden calls count among the 50 at each end and inlined
   ones do not, so a block can have fewer lines than its list has numbers, or more.
 - A thread that had no list of offsets, such as one that has not started, has no block; one that ran on another thread as
-  the lists were written may have stopped since, and then has one. The sections of a sanitizer's report keep their offsets
-  alone; `--symbolize` names them.
+  the lists were written may have stopped since, and then has one. One that had a list and that another thread has gone on to run
+  since has a block that says why it has no names, such as `changing threads, its stack unavailable`. The sections of a
+  sanitizer's report keep their offsets alone; `--symbolize` names them.
 
 **Which programs have a sidecar.** `maxon build` writes it beside the executable, and `maxon execute` and `maxon test`
 beside the one they build and run, so their programs name their calls. So do the program of a task of `maxon run` and that
