@@ -57,7 +57,7 @@ end 'switchedStackSpan'
 // stack pointer.
 function stackLimit(span Count) returns Count
 	#if os(Windows)
-		return __Raw.wrappingAdd(spanLow(span), right: stackUnderLimitBytes + dispatchRoomBytes)
+		return __Raw.wrappingAdd(spanLow(span), right: __Raw.wrappingAdd(dispatchRoom(), right: stackUnderLimitBytes))
 	#else
 		return __Raw.wrappingAdd(spanLow(span), right: stackUnderLimitBytes)
 	#endif
@@ -88,9 +88,53 @@ let stackChanges = 2 as Count
 
 #if os(Windows) or os(Linux) or os(macOS)
 	#if os(Windows)
-		// dispatchRoomBytes is the room for the system's dispatch of an exception, Go's stackSystem: some 2,600 bytes with AVX2, and 1,600 more
-		// for the registers of AVX-512.
-		let dispatchRoomBytes = 4608 as Count
+		// startAboveLimit is what the smallest first stack of a host has above its limit.
+		let startAboveLimit = 2656 as Count
+
+		// hostStackDoublings is how often the first stack is doubled for the frame that this host writes at an exception (stackDoublingsFor).
+		function hostStackDoublings() returns Count
+			return __Raw.loadWord(__Raw.hostStackDoublingsAddress(), offset: 0)
+		end 'hostStackDoublings'
+
+		// dispatchRoom is the room for the system's dispatch of an exception, Go's stackSystem, under the limit of every stack: all of the host's
+		// smallest first stack but startAboveLimit and what code takes under the limit. That is 4,608 bytes of 8 KiB, for some 2,600 with AVX2
+		// and 4,200 with AVX-512. A host that writes more starts its green threads on a larger stack.
+		function dispatchRoom() returns Count
+			return __Raw.wrappingSub(stackClassBytes(__Raw.wrappingAdd(startStackClass, right: hostStackDoublings())), right: stackUnderLimitBytes + startAboveLimit)
+		end 'dispatchRoom'
+
+		// dispatchBesideContext is what a dispatch writes beside the context that InitializeContext says the length of: the exception's record,
+		// what aligns the two, and the frames of the system's own code down to the handler. It was 841 to 953 bytes on each of the
+		// processors measured, with AVX2, AVX-512 and AMX.
+		let dispatchBesideContext = 1024 as Count
+
+		// stackDoublingsFor is how often the first stack is doubled where the system's context takes contextBytes: 0 but on a processor whose
+		// tile registers of AMX, 8 KiB of them, the system saves for every process.
+		function stackDoublingsFor(contextBytes Count) returns Count
+			let wanted = __Raw.wrappingAdd(contextBytes, right: dispatchBesideContext + stackUnderLimitBytes + startAboveLimit)
+			var doublings = 0 as Count
+			while stackClassBytes(__Raw.wrappingAdd(startStackClass, right: doublings)) < wanted 'doubles'
+				doublings = __Raw.wrappingAdd(doublings, right: 1)
+			end 'doubles'
+			return doublings
+		end 'stackDoublingsFor'
+
+		// everyContextPart are the flags of a context with all that the system saves of a thread: CONTEXT_ALL and CONTEXT_XSTATE.
+		let everyContextPart = 0x10005F as Count
+
+		// savedContextBytes is the length of the context that the system writes at an exception on this processor, 0 where it does not say.
+		function savedContextBytes() returns Count
+			let length = __Raw.frameBuffer(wordBytes)
+			__Raw.storeWord(length, offset: 0, value: 0)
+			// Without a buffer the call fails and gives the length.
+			_ = __Raw.callImport4("InitializeContext", arg1: 0, arg2: everyContextPart, arg3: 0, arg4: length)
+			return __Raw.loadWord32(length, offset: 0)
+		end 'savedContextBytes'
+
+		// firstStackAtStart sizes the stack that green threads start with for this host, before there is one.
+		function firstStackAtStart()
+			__Raw.storeWord(__Raw.hostStackDoublingsAddress(), offset: 0, value: stackDoublingsFor(savedContextBytes()))
+		end 'firstStackAtStart'
 	#endif
 
 	// retiredStacks is how many of the stacks that a move left are kept, out of reach, before the first of them goes back to the system.

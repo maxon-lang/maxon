@@ -4,11 +4,12 @@
 // once in many rounds, and then once more as the clock is set on. A thread that needs no processor readies the green thread each time that it
 // has parked, and the green thread looks at what the park has left it with as it goes on: a stack grows for a call that has no room, and
 // those that it makes there fit in what a shrink leaves.
+// with: runtime/modelled
 // with: runtime/threads
 // with: runtime/watches
 // model-gap: growth
 // unsupported-targets: wasm32-wasi
-//> deep: over 64 KiB, waiting: at most 16 KiB, no block of the area kept
+//> deep: over 64 KiB, waiting: a small stack, no block of the area kept
 //> 200 rounds with the clock still: the stack shrank 0 times more
 //> with the clock moved on: 1 time
 
@@ -18,7 +19,8 @@ let testRounds = 200 as Count
 
 let testDeepBytes = 65536 as Count
 
-let testWaitingBytes = 16384 as Count
+// testLeastSmall is what a stack at rest has at most where a first stack is less than half of it.
+let testLeastSmall = 16384 as Count
 
 // testRestNanos is more than a stack of the sizes here waits to shrink again.
 let testRestNanos = 1000000000 as Count
@@ -32,7 +34,7 @@ function main() returns ExitCode
 	#if os(Windows) or os(Linux) or os(macOS)
 		sleepMs(0)
 		// The model starts green threads on a stack that this depth neither grows nor leaves too large.
-		__Raw.storeWord(__Raw.stackDoublingsAddress(), offset: 0, value: 0)
+		modelStacksDoubled(0)
 		let scheduler = schedulerOfThread()
 		enterBlocking()
 		holdMonitor(scheduler)
@@ -64,12 +66,19 @@ end 'main'
 		greenPark(awaitsWaitReason, subject: noParkSubject)
 		let bytes = spanBytes(switchedStackSpan(g))
 		let kept = __Raw.loadWord(greenArea(g), offset: stackRecordAreaSpareOffset) != noAreaBlock
-		print("deep: over 64 KiB, waiting: {"at most 16 KiB" if bytes <= testWaitingBytes else "{bytes}"}, {"a block" if kept else "no block"} of the area kept\n")
+		print("deep: over 64 KiB, waiting: {"a small stack" if bytes <= testSmallBytes() else "{bytes}"}, {"a block" if kept else "no block"} of the area kept\n")
 		print("{testRounds} rounds with the clock still: the stack shrank {testShrinks(g, rounds: testRounds)} times more\n")
 		__Raw.storeRelease(scheduler, offset: schedClockOffset, value: __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedClockOffset), right: testRestNanos))
 		print("with the clock moved on: {testShrinks(g, rounds: testRounds)} time\n")
 		return 0
 	end 'testGoesDeep'
+
+	// testSmallBytes is what the green thread's stack has at most as it waits: twice a first one, whose room under the limit is most of it on
+	// Windows, so that a shrink to the first size would leave no quarter of it in use.
+	function testSmallBytes() returns Count
+		let twice = stackClassBytes(__Raw.wrappingAdd(firstStackClass(), right: 1))
+		return twice if twice > testLeastSmall else testLeastSmall
+	end 'testSmallBytes'
 
 	// testShrinks is in how many of a number of rounds, in each of which the green thread goes deep and parks, its stack is small after.
 	function testShrinks(g Count, rounds Count) returns Count
@@ -77,7 +86,7 @@ end 'main'
 		for _ in 0 upto rounds 'rounds'
 			testDeep(g)
 			greenPark(awaitsWaitReason, subject: noParkSubject)
-			if spanBytes(switchedStackSpan(g)) <= testWaitingBytes then shrinks = __Raw.wrappingAdd(shrinks, right: 1)
+			if spanBytes(switchedStackSpan(g)) <= testSmallBytes() then shrinks = __Raw.wrappingAdd(shrinks, right: 1)
 		end 'rounds'
 		return shrinks
 	end 'testShrinks'

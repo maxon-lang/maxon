@@ -1,6 +1,7 @@
 // On Windows a fault's handler runs on the stack that failed, below what the system's dispatch of the exception took there, and
-// leaves a green thread's stack for the worker's before it claims the exit and lists the calls: nothing is written a page below
-// the faulting frame. main, on a green thread, takes away the access to the page that starts that far below its frame, and faults.
+// leaves a green thread's stack for the worker's before it claims the exit and lists the calls: nothing is written below the room that
+// the runtime keeps for the dispatch (dispatchRoom). main, on a green thread, takes away the access to a page of its stack that starts
+// right below that room, and faults.
 // A write there on the way would fault inside the fatal door, which ends the listing before the second green thread's line.
 // with: runtime/frames
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
@@ -11,9 +12,8 @@
 
 let testPageBytes = 4096 as Count
 
-// testFarInPage is how far into its page the faulting frame record lies at least, so that the protected page starts this far
-// below it at least and a page at most.
-let testFarInPage = 3968 as Count
+// testNear is how far above a page's end the room under the faulting frame record ends at most.
+let testNear = 128 as Count
 
 // PAGE_NOACCESS of VirtualProtectEx.
 let testNoAccess = 1 as Count
@@ -36,14 +36,12 @@ function sleeping(g Count) returns Count
 	return g
 end 'sleeping'
 
-// descending calls itself until its frame record lies testFarInPage into its page, protects the page below that one and faults.
+// descending calls itself until the room under its frame record ends right above a page that its stack holds, protects that page and faults.
 function descending(calls Count) returns Count
-	let frame = callersFrame()
-	let within = frame and (testPageBytes - 1)
-	if within < testFarInPage then return __Raw.wrappingAdd(descending(__Raw.wrappingAdd(calls, right: 1)), right: 1)
-	let protected = __Raw.wrappingSub(__Raw.wrappingSub(frame, right: within), right: testPageBytes)
-	// The write commits the page, which the system grows the stack by from above.
-	__Raw.storeWord(protected, offset: testPageBytes - wordBytes, value: 0)
+	let deepest = __Raw.wrappingSub(callersFrame(), right: dispatchRoom())
+	let within = deepest and (testPageBytes - 1)
+	let protected = __Raw.wrappingSub(__Raw.wrappingSub(deepest, right: within), right: testPageBytes)
+	if within >= testNear or protected < spanLow(switchedStackSpan(greenCurrent())) then return __Raw.wrappingAdd(descending(__Raw.wrappingAdd(calls, right: 1)), right: 1)
 	let old = __Raw.frameBuffer(wordBytes)
 	if __Raw.callImport5("VirtualProtectEx", arg1: testOwnProcess, arg2: protected, arg3: testPageBytes, arg4: testNoAccess, arg5: old) == 0 then return calls
 	return __Raw.loadWord(0, offset: 0)
