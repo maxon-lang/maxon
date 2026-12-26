@@ -1394,6 +1394,37 @@ type ProofGen
 		self.line("")
 	end 'scenario'
 
+	// updatesFunction writes a function whose one condition holds two to four updates by constants, some checked and some whose
+	// result goes nowhere. Each failure gives its own number, or a value that the updates before it made.
+	function updatesFunction(mutates self)
+		self.line("{kwFunction} updates(n Count) {kwReturns} Count")
+		self.indentMore()
+		self.line("{kwVar} a = n")
+		self.line("{kwVar} b = n")
+		self.line("{kwIf} n > 3 'far'")
+		self.indentMore()
+		let count = self.pickFrom(2, n: 3)
+		for k in 0 upto count 'updates'
+			let place = "a" if self.chance(50) else "b"
+			let amount = self.pickFrom(1, n: 9)
+			let given = place.clone() if self.chance(30) else "{k}"
+			let form = self.pick(4)
+			if form == 0 'unchecked'
+				self.line("{place} = {place} xor {amount}")
+			end 'unchecked' else if form == 1 'unused'
+				self.line("_ = {proofHandled("n + {amount}", fallback: "{kwReturn} {given}")}")
+			end 'unused' else 'checked'
+				self.line("{place} = {proofHandled("{place} + {amount}", fallback: "{kwReturn} {given}")}")
+			end 'checked'
+		end 'updates'
+		self.indentLess()
+		self.line("{kwEnd} 'far'")
+		self.line("{kwReturn} a xor (b mod 1000)")
+		self.indentLess()
+		self.line("{kwEnd} 'updates'")
+		self.line("")
+	end 'updatesFunction'
+
 	// mainFunction prints each scenario's checksum, then the checksum of them all.
 	function mainFunction(mutates self, scenarios Count, hasTexts bool)
 		self.line("{kwFunction} main() {kwReturns} ExitCode")
@@ -1405,6 +1436,12 @@ type ProofGen
 			self.line("total = mix(total, v: r{k})")
 		end 'each'
 		if hasTexts then self.line("total = mix(total, v: {textsName}())")
+		// Read out of an array, a value is no constant that a copy of the function could fold.
+		self.line("{kwFor} given {kwIn} [2, 40, 18446744073709551610, 18446744073709551615] {kwAs} Counts 'given'")
+		self.indentMore()
+		self.line(printed("updates(given)"))
+		self.indentLess()
+		self.line("{kwEnd} 'given'")
 		self.line(printed("total"))
 		if self.chance(proofTrapPercent) 'trap'
 			self.line("{kwLet} past = fresh(idx(2), salt: 1)")
@@ -1424,6 +1461,7 @@ type ProofGen
 		end 'each'
 		let hasTexts = not texts.isEmpty()
 		out.append(texts)
+		self.updatesFunction()
 		self.mainFunction(scenarios, hasTexts: hasTexts)
 	end 'start'
 

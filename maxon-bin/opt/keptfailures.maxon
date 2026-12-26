@@ -1,0 +1,51 @@
+// KeptFailures holds the conversion of branches to updates, under --verify-ir, to keeping every operation that can fail,
+// each with its handler: one that the program makes for its failure alone gives a value that nothing reads, so nothing else
+// in the IR misses it. The order of the operations is not held.
+
+// noHandlerName is the key of a failure block that defines no register at its start.
+let noHandlerName = 0 as Count
+
+type KeptFailures
+	// By the first register that a failure block defines, plus 1: how many operations fail into such a block.
+	var before as Array with Count
+	var after as Array with Count
+
+	static function new() returns KeptFailures
+		return KeptFailures{before: Array.create(0), after: Array.create(0)}
+	end 'new'
+
+	function learn(mutates self, f ir.IrFunction)
+		countFailures(f, counts: before)
+	end 'learn'
+
+	// passed is what is wrong with f, which the pass changed since learn, or none.
+	function passed(mutates self, f ir.IrFunction) returns Option with String
+		countFailures(f, counts: after)
+		for i in 0 upto before.count() 'handlers'
+			let had = table.itemAt(before, at: i)
+			let has = table.itemAt(after, at: i)
+			if had != has 'lost'
+				let handler = "with no register" if i == noHandlerName else "that starts with %{ir.regOf(table.predecessor(i))}"
+				return Option.some("{has} of the {had} operations that fail into the block {handler} are left")
+			end 'lost'
+		end 'handlers'
+		return Option.none
+	end 'passed'
+end 'KeptFailures'
+
+function countFailures(f ir.IrFunction, mutates counts Array with Count)
+	table.resetCounts(counts, n: table.successor(f.regs.count()))
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let fail = ir.failTarget(f.instrAt(k))
+			if fail != ir.noBlock then table.countUp(counts, at: handlerName(f, b: ir.blockIndex(fail)))
+		end 'instrs'
+	end 'blocks'
+end 'countFailures'
+
+function handlerName(f ir.IrFunction, b Count) returns Count
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		if f.instrAt(k).dst != ir.noReg then return table.successor(ir.regIndex(f.instrAt(k).dst))
+	end 'instrs'
+	return noHandlerName
+end 'handlerName'

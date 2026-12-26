@@ -125,6 +125,8 @@ export type Optimizer
 	var debugFlow as ir.Flow
 	// readGuards holds licm to the guards of what it moves under --verify-ir.
 	var readGuards as ReadGuards
+	// keptFailures holds the conversion of branches to the failures of the program under --verify-ir.
+	var keptFailures as KeptFailures
 	// clock times the passes for --timings.
 	export var clock as table.PhaseClock
 	// shares splits a module's functions among passes of their own (onEachFunction).
@@ -132,7 +134,7 @@ export type Optimizer
 
 	// new is the passes of a build for arch, which verifies what they leave where it says so.
 	export static function new(verifies bool, arch ast.TargetArch) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(Option.none)}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(Option.none)}
 	end 'new'
 
 	// looks are what the inline of the module asked of the functions it calls.
@@ -305,14 +307,13 @@ export function sourceOf(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFun
 	return Option.some(f)
 end 'sourceOf'
 
-// expectGuarded stops the compile where licm moved a read or a division of f past what guards it (readguards.maxon).
-function expectGuarded(mutates o Optimizer, f ir.IrFunction)
-	o.debugFlow.build(f)
-	match o.readGuards.passed(f, flow: o.debugFlow) 'fault'
-		some(text) then panic("opt: {o.ownership.nameOf(f)} after the phase {OptPhase.licm.name}: {text}")
+// expectHeld stops the compile where a phase broke a rule that it alone is held to, which fault says.
+function expectHeld(o Optimizer, f ir.IrFunction, phase OptPhase, consumes fault Option with String)
+	match consumes fault 'fault'
+		some(text) then panic("opt: {o.ownership.nameOf(f)} after the phase {phase.name}: {text}")
 		none then break
 	end 'fault'
-end 'expectGuarded'
+end 'expectHeld'
 
 // refine runs the passes that come after leaf inlining on f and the bodies of its closures and behaviours. A function
 // with a refusal is never compiled, so it is left as it is.
@@ -322,7 +323,14 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 		refine(o, f: f.bodies.get(i), tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
 	end 'bodies'
 	if f.blocks.count() == 0 then return
-	if o.converter.convert(f) then o.checked(f, phase: OptPhase.conversion)
+	if o.verifies then o.keptFailures.learn(f)
+	if o.converter.convert(f) 'converted'
+		o.checked(f, phase: OptPhase.conversion)
+		if o.verifies 'failures'
+			let fault = o.keptFailures.passed(f)
+			expectHeld(o, f: f, phase: OptPhase.conversion, fault: fault)
+		end 'failures'
+	end 'converted'
 	o.lap(OptPhase.conversion)
 	splitAccesses(o, f: f)
 	o.facts.find(f, flow: o.analysis.flow)
@@ -347,7 +355,11 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 		o.lap(OptPhase.licm)
 		if hoisted 'hoisted'
 			o.checked(f, phase: OptPhase.licm)
-			if o.verifies then expectGuarded(o, f: f)
+			if o.verifies 'guards'
+				o.debugFlow.build(f)
+				let fault = o.readGuards.passed(f, flow: o.debugFlow)
+				expectHeld(o, f: f, phase: OptPhase.licm, fault: fault)
+			end 'guards'
 			if o.licm.carried then construct(o, f: f)
 			reanalyze(o, f: f)
 		end 'hoisted'

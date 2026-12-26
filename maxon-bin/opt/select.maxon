@@ -3,9 +3,24 @@
 // update computed on both ways with an amount of the constant where c holds and 0 where it does not, and a jump. A branch
 // on data the processor cannot predict (a scan that counts the bytes above a digit) costs a misprediction on every few
 // iterations and a taken branch on every other; the update costs one or two operations. A checked update keeps its check
-// and its failure block: with an amount of 0 it cannot fail, so it fails exactly when the side it came from would have. A
+// and its failure block, though the side may pass its value nowhere, and the updates keep their order: with an amount of 0
+// none can fail, so the first to fail is the one that would have on the side. A
 // counter of the side (ir.isCounter) neither refuses the conversion nor runs on the other way: the side keeps its counters
 // alone, and the branch to it.
+
+// SideNode is what an instruction of a side is to its conversion.
+enum SideNode
+	// constant is read by the updates, which take its value, so it is not made again.
+	constant
+	// counter stays in the side, with the branch to it.
+	counter
+	// update cannot fail: it is made on both ways where the side passes its result on, and else nothing needs it.
+	update
+	// check is an update that can fail: it is made on both ways, whoever reads its result, as its failure is the program's.
+	check
+	// other runs only on its side, so the side stays one.
+	other
+end 'SideNode'
 
 // Converter is the state of the pass, kept from one function to the next.
 export type Converter
@@ -23,6 +38,12 @@ export type Converter
 	// 0 where the side passes what the other side passes.
 	var updates as Array with Count
 	var passed as ir.RegList
+	// By instruction of that side: the register that holds its update on both ways, or noReg.
+	var made as ir.RegList
+	// By register: how many reads of it are left to find, once countedReads says that the function's were counted.
+	var reads as Array with Count
+	var countedReads as bool
+	var regs as ir.RegList
 	var anchors as ir.PastAnchors
 	// What anchors.joinPaths is given of a function whose registers are read as themselves, and what it gives back.
 	var names as ir.RegList
@@ -30,7 +51,7 @@ export type Converter
 	var differing as ir.RegList
 
 	export static function new() returns Converter
-		return Converter{converted: 0, editor: Editor.new(), entries: Array.create(0), definedAt: Array.create(0), rewritten: Array.create(0), updates: Array.create(0), passed: ir.RegList.create(0), anchors: ir.PastAnchors.new(), names: ir.RegList.create(0), defs: ir.Defs.new(), differing: ir.RegList.create(0)}
+		return Converter{converted: 0, editor: Editor.new(), entries: Array.create(0), definedAt: Array.create(0), rewritten: Array.create(0), updates: Array.create(0), passed: ir.RegList.create(0), made: ir.RegList.create(0), reads: Array.create(0), countedReads: false, regs: ir.RegList.create(0), anchors: ir.PastAnchors.new(), names: ir.RegList.create(0), defs: ir.Defs.new(), differing: ir.RegList.create(0)}
 	end 'new'
 
 	// convert turns the conditional updates of f into unconditional ones, and gives whether it turned any. f is in SSA
@@ -60,6 +81,7 @@ export type Converter
 		table.resetCounts(entries, n: f.blocks.count())
 		table.resetCounts(definedAt, n: f.regs.count())
 		ir.resetFlags(rewritten, n: f.blocks.count())
+		countedReads = false
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				let fail = ir.failTarget(f.instrAt(k))
@@ -85,7 +107,7 @@ export type Converter
 			return false
 		end 'joins'
 		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
-			if f.instrAt(k).op != ir.Opcode.opConst and not ir.isCounter(f.instrAt(k)) and not self.isUpdate(f, k: k, s: s) then return false
+			if self.sideNode(f, k: k, s: s) == SideNode.other then return false
 		end 'instrs'
 		table.resetCounts(updates, n: otherCount)
 		var any = false
@@ -100,24 +122,39 @@ export type Converter
 			try updates.set(i, value: at) otherwise panic("updates: index out of range")
 			any = true
 		end 'args'
-		if not any then return false
+		if not any or not self.keepsItsValues(f, s: s) then return false
 		let mask = self.maskOf(f, p: p, holds: holds)
-		passed.clear()
-		for i in 0 upto otherCount 'args'
-			let there = f.argAt(sum(otherStart, b: i))
-			if (try updates.get(i) otherwise panic("updates: index out of range")) == 0 'same'
-				passed.push(there)
-				continue 'args'
-			end 'same'
-			let k = table.predecessor(try updates.get(i) otherwise panic("updates: index out of range"))
-			let amount = self.amountOf(f, p: p, k: k, mask: mask)
+		made.clear()
+		let first = f.blockAt(s).first
+		for k in first upto f.blockAt(s).endAt 'updates'
+			let runs = match self.sideNode(f, k: k, s: s) 'node'
+				constant or
+				counter gives false
+				update gives updates.contains(table.successor(k))
+				check gives true
+				other gives panic("opt: a side is converted with an instruction that is no update")
+			end 'node'
+			if not runs 'unneeded'
+				made.push(ir.noReg)
+				continue 'updates'
+			end 'unneeded'
 			let update = f.instrAt(k).clone()
+			let amount = self.amountOf(f, p: p, k: k, mask: mask)
 			let kind = f.regAt(ir.regIndex(update.dst))
 			let result = f.newReg(kind)
 			// The update runs on both ways now, so it is the branch's statement, not the side's.
-			editor.append(p, x: ir.newBin(result, op: ir.binOp(update), left: there, right: amount, unsigned: ir.binUnsigned(update), fail: ir.failTarget(update)), span: ir.termSpanAt(f, b: p))
-			passed.push(result)
-		end 'args'
+			editor.append(p, x: ir.newBin(result, op: ir.binOp(update), left: ir.binLeft(update), right: amount, unsigned: ir.binUnsigned(update), fail: ir.failTarget(update)), span: ir.termSpanAt(f, b: p))
+			made.push(result)
+		end 'updates'
+		passed.clear()
+		for i in 0 upto otherCount 'passes'
+			let at = try updates.get(i) otherwise panic("updates: index out of range")
+			if at == 0 'same'
+				passed.push(f.argAt(sum(otherStart, b: i)))
+				continue 'passes'
+			end 'same'
+			passed.push(try made.get(try at - 1 - first otherwise panic("opt: an update before its block")) otherwise panic("made: index out of range"))
+		end 'passes'
 		let start = f.args.count()
 		f.args.append(passed.clone())
 		let n = ir.indexOf(passed.count())
@@ -147,6 +184,39 @@ export type Converter
 		converted = table.successor(converted)
 		return true
 	end 'convertSide'
+
+	// keepsItsValues is whether nothing outside block s reads what s defines but by the arguments it passes on. Only the
+	// failure block of an instruction of s could.
+	function keepsItsValues(mutates self, f ir.IrFunction, s Count) returns bool
+		var checks = false
+		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
+			if self.sideNode(f, k: k, s: s) == SideNode.check then checks = true
+		end 'instrs'
+		if not checks then return true
+		if not countedReads 'count'
+			ir.countReads(f, counts: reads, scratch: regs)
+			countedReads = true
+		end 'count'
+		regs.clear()
+		ir.blockReads(f, b: s, out: regs)
+		for r in regs 'inside'
+			let at = table.itemAt(definedAt, at: ir.regIndex(r))
+			if at != 0 and self.inBlock(f, k: at - 1, b: s) then table.setItemAt(reads, at: ir.regIndex(r), value: table.predecessor(table.itemAt(reads, at: ir.regIndex(r))))
+		end 'inside'
+		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'outside'
+			let r = f.instrAt(k).dst
+			if r != ir.noReg and table.itemAt(reads, at: ir.regIndex(r)) > 0 then return false
+		end 'outside'
+		return true
+	end 'keepsItsValues'
+
+	function sideNode(f ir.IrFunction, k Count, s Count) returns SideNode
+		let x = f.instrAt(k)
+		if x.op == ir.Opcode.opConst then return SideNode.constant
+		if ir.isCounter(x) then return SideNode.counter
+		if not self.isUpdate(f, k: k, s: s) then return SideNode.other
+		return SideNode.update if ir.failTarget(x) == ir.noBlock else SideNode.check
+	end 'sideNode'
 
 	// isUpdate is whether instruction k of block s adds, subtracts, ors or xors a constant into a value defined outside
 	// s: an operation of which 0 is the identity on the right, so an amount of 0 leaves the value as it is.

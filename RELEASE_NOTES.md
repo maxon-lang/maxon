@@ -1211,6 +1211,9 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- An `if` whose body only adds, subtracts, `or`s or `xor`s constants could lose a checked operation whose result went unused,
+  so a program that should take its `otherwise` went on with a wrong value; two checks there could also fail in the wrong
+  order.
 - A read of an array element at an index that does not change inside two nested loops could run before the check of that
   index, and so reach outside the array: a program that should panic in its `otherwise panic(...)` ended in an invalid memory
   access. A read after an inner loop that never ends could run before that loop. 0.7.0 has both faults.

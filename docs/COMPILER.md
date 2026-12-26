@@ -5506,7 +5506,8 @@ what a later pass such as reference counting or an optimization changes.
   lays out in that block (`Verifier.noLoneJumps`), so a pass after the last fold that leaves one fails `--verify-ir`. A
   definition of debug that names a register some path to its block does not define is refused too (`ir.strays`; see "Names
   in the IR"). Loop-invariant code motion is held to moving no read and no division past a branch or a check
-  that guards it (`opt.ReadGuards`). It checks them over `ir.Flow` (`maxon-bin/ir/flow.maxon`), the analysis that the optimizer builds on
+  that guards it (`opt.ReadGuards`), and the conversion of a branch to updates to keeping each operation that can fail, with its handler
+  (`opt.KeptFailures`). It checks them over `ir.Flow` (`maxon-bin/ir/flow.maxon`), the analysis that the optimizer builds on
   too: the blocks cut into segments after each instruction that can fail (whose failure edge leaves from there, and whose
   result is defined only at the start of the next segment), where each register is defined (`Defs`), and the segments'
   `ir.Graph` (`maxon-bin/ir/graph.maxon`): built from an edge list, it holds the successor and predecessor lists as `table.Csr`
@@ -7616,7 +7617,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `within(i, count: xs.count())`, a call the analysis does not look into, so it runs only inside and is proven by the facts
   around it alone, and the other arm makes the same access with its handler, so a wrong proof is still caught there. About
   3% of programs end, after their checksums, in an unproven bare read outside its array (a panic that the executable must
-  end with too), half of them at one far index in the inner of two loops. Each program prints a checksum; an access the analysis proved that the interpreter finds outside its array
+  end with too), half of them at one far index in the inner of two loops. Each program also runs
+  a function whose condition holds a few updates by constants, whose checks fail each in its own way. Each program prints a checksum; an access the analysis proved that the interpreter finds outside its array
   (`proven access out of range`), or an executable whose output is not the interpreter's, is a failure, which names the seed and
   keeps the program under `--keep=DIR` (the compiler's temporary directory, in `maxon-fuzz-proofs`, without it). The checker
   may refuse a program for what it knows of the code (a statically known index outside a `FixedArray`, a divisor that is 0), up to
