@@ -1,0 +1,64 @@
+// Linux answers EPERM to the making of a symbolic link both in an immutable directory and on a file system without links, and
+// atCreateLink tells the two by a write check of the directory that holds the link, which is EPERM of an immutable one alone.
+// The immutable flag takes a privilege, so this program runs itself under a filter that has the kernel give those answers
+// (refused_calls).
+// with: refused_calls
+// with: runtime/members
+// model-gap: files
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> a link that is refused in a directory that takes a write: unsupported
+//> a link that is refused in a directory whose write check is refused too: notPermitted
+//> the directory of a: .
+//> the directory of a/b: a/
+//> the directory of a/b/c: a/b/
+//> the directory of /a: /
+
+let linkVerb = "link"
+
+let filteredRunDeadlineMs = 10000 as WaitDeadlineMs
+
+#if os(Linux)
+	function main() returns ExitCode
+		let args = CommandLine.args()
+		if args.count() == 3 and args.get(1) == linkVerb then return linked(args.get(2))
+		var unset = 0 as Count
+		let link = "{osTemporaryPath(__Raw.addressOf(unset))}/maxon-refused-link-{itoa(osProcessId(), unsigned: true)}"
+		print("a link that is refused in a directory that takes a write: {underFilter(linkCalls, link: link)}\n")
+		print("a link that is refused in a directory whose write check is refused too: {underFilter(linkAndAccessCalls, link: link)}\n")
+		for path in ["a", "a/b", "a/b/c", "/a"] 'paths'
+			let holder = holderPathOf(path)
+			print("the directory of {path}: {stringOfBytes(holder, length: terminatedLength(holder))}\n")
+			freeUncounted(holder)
+		end 'paths'
+		return 0
+	end 'main'
+
+	// linked makes a link at a path and says what atCreateLink answered.
+	function linked(path String) returns ExitCode
+		var refused = 0 as Count
+		atCreateLink(0, path: path, target: "nowhere", inWorkingDirectory: true, errorAddress: __Raw.addressOf(refused))
+		print(answerOf(refused))
+		return 0
+	end 'linked'
+
+	// answerOf names the case at an error address, which failWith writes one above its number: 0 is none.
+	function answerOf(refused Count) returns String
+		if refused == heldUnsupported + 1 then return "unsupported"
+		if refused == heldNotPermitted + 1 then return "notPermitted"
+		return "another answer, {refused}"
+	end 'answerOf'
+
+	// underFilter is what linked says in a run of this program that is refused the calls of a list.
+	function underFilter(calls String, link String) returns String
+		let arguments = ["-e", filterScript.clone(), prctlNumber.clone(), calls.clone(), ownPath(), linkVerb.clone(), link.clone()]
+		let ran = try Subprocess.run(Executable.name("perl"), arguments: arguments, deadline: filteredRunDeadlineMs) otherwise (e) 'unrun'
+			return "not run: {e.name}"
+		end 'unrun'
+		if not ran.succeeded() then return "the run failed: {ran.stderr}"
+		return ran.stdout.clone()
+	end 'underFilter'
+#else
+	function main() returns ExitCode
+		return 0
+	end 'main'
+#endif

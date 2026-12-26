@@ -85,7 +85,7 @@ function main() returns ExitCode
 	try File.writeText(inner.join("f.txt"), content: "x") otherwise return 2
 	let link = base.join("link")
 	if Directory.exists(link) 'stale'
-		try Directory.delete(link) otherwise return 3
+		try File.delete(link) otherwise return 3
 	end 'stale'
 	let made = try MxSubprocess.run(Executable.name("cmd"), arguments: ["/c", "mklink", "/J", "{link.path}", "{base.join("real").path}"], deadline: childRunDeadlineMs) otherwise (e) 'notRun'
 		print("mklink was not run: {e.displayReason()}\n")
@@ -103,7 +103,7 @@ function main() returns ExitCode
 	print("{theJunction.equals(root.join("real"))}\n")
 	print("{file.isAbsolute()}\n")
 	print("{file.path.contains("?")}\n")
-	try Directory.delete(link) otherwise return 9
+	try File.delete(link) otherwise return 9
 	try File.delete(inner.join("f.txt")) otherwise return 10
 	try Directory.delete(inner) otherwise return 11
 	try Directory.delete(base.join("real")) otherwise return 12

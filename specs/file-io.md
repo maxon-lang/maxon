@@ -1618,48 +1618,6 @@ entries 1
 0
 ```
 
-<!-- test: create-link-in-an-immutable-directory-is-not-permitted -->
-<!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
-`File.createLink` in a directory that is immutable is `notPermitted`, not `unsupported`: Linux answers the link call alike for
-such a directory and for a file system without symbolic links. Where the process may set no immutable flag, the case says so on
-standard error. It prints only what differs from that.
-```maxon
-let flagToolDeadlineMs = 30000 as WaitDeadlineMs
-
-function flagged(directory FilePath, word String) returns bool
-	let ran = try Subprocess.run(Executable.name("chattr"), arguments: [word.clone(), directory.path.clone()], deadline: flagToolDeadlineMs) otherwise return false
-	return ran.succeeded()
-end 'flagged'
-
-function answered(link FilePath) returns String
-	try File.createLink(link, target: "nowhere") otherwise (e) 'refused'
-		return e.name.clone()
-	end 'refused'
-	return "made"
-end 'answered'
-
-function main() returns ExitCode
-	let base = try Directory.createTemporary("immutable-link-*") otherwise return 1
-	let held = base.join("held")
-	try Directory.createAll(held) otherwise return 2
-	if not flagged(held, word: "+i") 'unflagged'
-		printError("no immutable flag was set: the process may set none here\n")
-		if not Directory.removeTree(base).isEmpty() then return 3
-		return 0
-	end 'unflagged'
-	let answer = answered(held.join("link"))
-	if not flagged(held, word: "-i") then return 4
-	if answer != "notPermitted" then print("File.createLink answered {answer}\n")
-	if not Directory.removeTree(base).isEmpty() then return 5
-	return 0
-end 'main'
-```
-```stdout
-```
-```exitcode
-0
-```
-
 <!-- test: create-link-is-refused-where-there-is-no-link-call -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 `File.createLink` has no implementation on wasm32-wasi, so a program that reaches it is refused at the call.
