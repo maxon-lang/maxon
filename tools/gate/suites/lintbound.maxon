@@ -1,0 +1,127 @@
+let lintMetricsPrefix = "gate-lint-metrics-"
+
+let lintMetricsFileName = "metrics.tsv"
+
+let lintMetricsFlag = "--metrics="
+
+let lintBoundSource = "tools/gate/suites/lintbound.maxon"
+
+let lintTestlessRow = "testless"
+
+let lintLaterTargetRow = "later_target"
+
+let lintLaterRemadeRow = "later_remade"
+
+let lintTestlessRan = "ran"
+
+let lintTestlessSkipped = "skipped"
+
+let lintModeWhole = "whole"
+
+let lintModeIncremental = "incremental"
+
+let lintRootModuleLabel = "(root)"
+
+let lintMetricsColumns = 4 as Count
+
+let remadeBoundX64Windows = 18 as Count
+
+let remadeBoundX64Linux = 18 as Count
+
+let remadeBoundArm64Linux = 18 as Count
+
+let remadeBoundArm64Macos = 17 as Count
+
+let remadeBoundWasm32Wasi = 31 as Count
+
+type LaterTargetMetric
+	var target as String
+	var mode as String
+	var remadeCount as Count
+
+	static function make(consumes target String, consumes mode String, remadeCount Count) returns LaterTargetMetric
+		return LaterTargetMetric{target: target, mode: mode, remadeCount: remadeCount}
+	end 'make'
+end 'LaterTargetMetric'
+
+type LaterRemadeMetric
+	var target as String
+	var module as String
+	var movedBy as String
+
+	static function make(consumes target String, consumes module String, consumes movedBy String) returns LaterRemadeMetric
+		return LaterRemadeMetric{target: target, module: module, movedBy: movedBy}
+	end 'make'
+end 'LaterRemadeMetric'
+
+typealias LaterTargetMetrics = Array with LaterTargetMetric
+
+typealias LaterRemadeMetrics = Array with LaterRemadeMetric
+
+function compilerLintRemadeBound(target String) returns Option with Count
+	if target == "x64-windows" then return Option.some(remadeBoundX64Windows)
+	if target == "x64-linux" then return Option.some(remadeBoundX64Linux)
+	if target == "arm64-linux" then return Option.some(remadeBoundArm64Linux)
+	if target == "arm64-macos" then return Option.some(remadeBoundArm64Macos)
+	if target == "wasm32-wasi" then return Option.some(remadeBoundWasm32Wasi)
+	return Option.none
+end 'compilerLintRemadeBound'
+
+function remadeModuleLines(remades LaterRemadeMetrics, target String) returns String
+	var lines = StringArray.create(0)
+	for item in remades 'remades'
+		if item.target != target then continue 'remades'
+		let name = lintRootModuleLabel.clone() if item.module == "" else item.module.clone()
+		lines.push("  {name} ({item.movedBy})")
+	end 'remades'
+	if lines.isEmpty() then return ""
+	return "\n{lines.joined(separator: "\n")}"
+end 'remadeModuleLines'
+
+function checkCompilerLintMetrics(metricsText String) throws sys.Failure
+	var sawTestless = false
+	var targets = LaterTargetMetrics.create(0)
+	var remades = LaterRemadeMetrics.create(0)
+	for rawLine in metricsText.lines() 'lines'
+		let line = try rawLine.cutSuffix("\r") otherwise rawLine.clone()
+		if line == "" then continue 'lines'
+		let cols = line.split("\t")
+		if cols.isEmpty() then continue 'lines'
+		let kind = cols.get(0)
+		if kind != lintTestlessRow and kind != lintLaterTargetRow and kind != lintLaterRemadeRow then continue 'lines'
+		if cols.count() != lintMetricsColumns then throw sys.fail("lint {compilerRoot}: malformed metrics row ({cols.count()} columns, expected {lintMetricsColumns}): {line}")
+		if kind == lintTestlessRow 'testless'
+			sawTestless = true
+			let status = cols.get(1)
+			let scope = cols.get(2)
+			let modules = cols.get(3)
+			if status == lintTestlessRan 'ran'
+				let detail = "{scope}: {modules}" if modules != "" else scope.clone()
+				throw sys.fail("lint {compilerRoot}: testless pass ran ({detail}); a .maxtest declaration collided with non-test code and forced a second full pass")
+			end 'ran' else if status != lintTestlessSkipped 'unknownStatus'
+				throw sys.fail("lint {compilerRoot}: unknown testless status `{status}` in metrics row: {line}")
+			end 'unknownStatus'
+		end 'testless' else if kind == lintLaterTargetRow 'laterTarget'
+			let target = cols.get(1).clone()
+			let mode = cols.get(2).clone()
+			let countText = cols.get(3)
+			let remadeCount = try Count.fromString(countText) otherwise throw sys.fail("lint {compilerRoot}: invalid remade count `{countText}` for target {target}")
+			targets.push(LaterTargetMetric.make(target, mode: mode, remadeCount: remadeCount))
+		end 'laterTarget' else 'laterRemade'
+			remades.push(LaterRemadeMetric.make(cols.get(1).clone(), module: cols.get(2).clone(), movedBy: cols.get(3).clone()))
+		end 'laterRemade'
+	end 'lines'
+	if not sawTestless then throw sys.fail("lint {compilerRoot}: metrics output is missing a `{lintTestlessRow}` row")
+	for entry in targets 'targets'
+		if entry.mode == lintModeWhole then throw sys.fail("lint {compilerRoot}: later target {entry.target} fell back to a {lintModeWhole} compile ({entry.remadeCount} modules)")
+		if entry.mode != lintModeIncremental then throw sys.fail("lint {compilerRoot}: unknown {lintLaterTargetRow} mode `{entry.mode}` for target {entry.target}")
+		let bound = match compilerLintRemadeBound(entry.target) 'bound'
+			some(limit) gives limit
+			none throws sys.fail("lint {compilerRoot}: unknown target `{entry.target}` in metrics; add it to compilerLintRemadeBound in {lintBoundSource}")
+		end 'bound'
+		if entry.remadeCount > bound 'exceeded'
+			let details = remadeModuleLines(remades, target: entry.target)
+			throw sys.fail("lint {compilerRoot}: target {entry.target} remade {entry.remadeCount} modules (bound {bound}){details}\nIf a module rightly varies by target, raise its bound in compilerLintRemadeBound in {lintBoundSource}.")
+		end 'exceeded'
+	end 'targets'
+end 'checkCompilerLintMetrics'

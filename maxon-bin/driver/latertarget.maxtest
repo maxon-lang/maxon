@@ -396,3 +396,34 @@ test 'a module kept for a later target that names a shape which a private body c
 	let mid = "export function many(consumes x T, n Count) uses T returns Count where T implements Droppable\n\tlet t = (x, n, n, n, pick.word(), n, n)\n\tlet s = (n, n, n, n, pick.word(), n, n)\n\treturn try t.4 + s.4 otherwise n\nend 'many'\n"
 	requireLater("shape", files: [LaterFile.of("pick", text: pick), LaterFile.of("mid", text: mid), LaterFile.of("top", text: topSource().replace("pick.word()", with: "mid.many(2, n: 3)")), LaterFile.of("", text: printing("top.shown()"))], remade: "x64-linux: pick, top", codes: noCodes())
 end 'a module kept for a later target that names a shape which a private body composes for the first target alone finds it for that one too'
+
+test 'an exported constant whose value shrinks on a later target breaks a ranged cast in its importer'
+	let pick = onLinux("export let limit = 1\n", other: "export let limit = 10\n")
+	let main = "function main() returns ExitCode\n\tlet n = 5 as int(0 to pick.limit)\n\tprint(\"\{n\}\\n\")\n\treturn 0\nend 'main'\n"
+	requirePick("constant-value-error", pick: pick, main: main, remade: wholeAgain, codes: ["E3"])
+end 'an exported constant whose value shrinks on a later target breaks a ranged cast in its importer'
+
+test 'an exported record whose field layout differs on a later target breaks arithmetic in its importer'
+	let main = "function main() returns ExitCode\n\tlet n = try pick.Box.make().held + 1 otherwise 0\n\tprint(\"\{n\}\\n\")\n\treturn 0\nend 'main'\n"
+	requirePick("layout-error", pick: boxSource(), main: main, remade: wholeAgain, codes: ["E2004"])
+end 'an exported record whose field layout differs on a later target breaks arithmetic in its importer'
+
+test 'an exported signature whose parameter type differs on a later target breaks its caller'
+	let pick = onLinux("export function word(n String) returns Count\n\treturn n.byteLength()\nend 'word'\n", other: "export function word(n Count) returns Count\n\treturn n\nend 'word'\n")
+	requirePick("signature-error", pick: pick, main: printing("pick.word(1)"), remade: wholeAgain, codes: ["E3"])
+end 'an exported signature whose parameter type differs on a later target breaks its caller'
+
+test 'a generic body that differs on a later target breaks its importer instantiation'
+	let pick = "export function finish(x T) uses T\n{indented(onLinux("print(\"\{x\}\\n\")\n", other: "panic(\"stop \{x\}\")\n"))}end 'finish'\n"
+	requirePick("generic-body-error", pick: pick, main: "function word(n Count) returns Count\n\tif n == 1 then return 2\n\tpick.finish(n)\nend 'word'\n\n{printing("word(1)")}", remade: wholeAgain, codes: ["E3"])
+end 'a generic body that differs on a later target breaks its importer instantiation'
+
+test 'a member declared on one system alone fails its caller on a later target'
+	let pick = "export type Tool\n\texport var id as Count\n\n\texport static function make() returns Tool\n\t\treturn Tool\{id: 1\}\n\tend 'make'\n\n\t#if os(Windows)\n\t\texport function onlyWindows() returns Count\n\t\t\treturn id\n\t\tend 'onlyWindows'\n\t#endif\nend 'Tool'\n"
+	requirePick("member-one-system", pick: pick, main: printing("pick.Tool.make().onlyWindows()"), remade: wholeAgain, codes: ["E4006"])
+end 'a member declared on one system alone fails its caller on a later target'
+
+test 'a target directive inside a non-generic body that changes nothing others read does not remake its importer'
+	let pick = "export function word() returns Count\n{indented(onLinux("return 2\n", other: "return 1\n"))}end 'word'\n"
+	requirePick("body-only-directive", pick: pick, main: printing("pick.word()"), remade: pickRemade, codes: noCodes())
+end 'a target directive inside a non-generic body that changes nothing others read does not remake its importer'

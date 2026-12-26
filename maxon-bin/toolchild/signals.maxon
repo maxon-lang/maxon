@@ -39,7 +39,7 @@ function holdProgramEnd(point ProgramEndPoint)
 		end 'values'
 		panic("toolchild: {programEndHoldVariable} is '{value}', and its values are {values}")
 	end 'elsewhere'
-	var watch = try InterruptWatch.watch(signalsToEnd) otherwise panic("toolchild.holdProgramEnd: a signal that asks to end is not watched")
+	var watch = try InterruptWatch.watch(signalsToEnd()) otherwise panic("toolchild.holdProgramEnd: a signal that asks to end is not watched")
 	printError("{commandline.programName}: signals: held at {point}\n")
 	_ = watch.next()
 	_ = watch.cancel()
@@ -128,9 +128,9 @@ export service CommandSignals implements Ends has stopPolicy Drain
 		end 'signals'
 		self.signalled()
 		letGo(exchange(self.phase, value: SignalPhase.starting))
-		#if not os(Windows)
+		if host.system() != host.System.windows 'dump'
 			_ = cancelled(exchange(self.dump, value: SignalWatch.on(try InterruptWatch.notify([Signal.quit], message: self.handle.post(CommandSignals.Message.signalled)) otherwise panic("toolchild.CommandSignals: SIGQUIT is not watched"))))
-		#endif
+		end 'dump'
 		return true
 	end 'programStarts'
 
@@ -272,11 +272,10 @@ function cancelled(consumes watch SignalWatch) returns Signals
 end 'cancelled'
 
 // signalsToEnd are the signals that ask a process to end and that this host gives one.
-#if os(Windows)
-	let signalsToEnd = [Signal.interrupt, Signal.terminate]
-#else
-	let signalsToEnd = [Signal.interrupt, Signal.terminate, Signal.hangup]
-#endif
+function signalsToEnd() returns Signals
+	if host.system() == host.System.windows then return [Signal.interrupt, Signal.terminate]
+	return [Signal.interrupt, Signal.terminate, Signal.hangup]
+end 'signalsToEnd'
 
 // groupSignals are those that a terminal's keys and its hangup, or a shell's, send to a whole group or console, so that a program there is
 // told of them itself. SIGTERM is none, though `kill %1` and `timeout` send it to a group too: whoever stops a service sends it to the
@@ -291,7 +290,7 @@ end 'orderedBy'
 
 function unignoredEnds() returns Signals
 	var taken = Signals.create(0)
-	for signal in signalsToEnd 'signals'
+	for signal in signalsToEnd() 'signals'
 		if not isIgnored(signal) then taken.push(signal)
 	end 'signals'
 	return taken
@@ -308,7 +307,7 @@ end 'isIgnored'
 // them, is for the command to tell of.
 function endedBy(scratches scratch.Registry.handle, number SignalNumber)
 	let wanted = number
-	if not signalsToEnd.containsWhere(function(signal Signal) gives hasHostNumber(signal, number: wanted)) then return
+	if not signalsToEnd().containsWhere(function(signal Signal) gives hasHostNumber(signal, number: wanted)) then return
 	endAs(scratches, ending: scratch.ProcessEnd.signalled(number))
 end 'endedBy'
 
@@ -335,14 +334,11 @@ end 'programHad'
 // endBy is the end of a process that a signal ended: by that signal, or on Windows, whose console has none, with the code that its default
 // ends a process with.
 function endBy(signal Signal) returns scratch.ProcessEnd
-	#if os(Windows)
-		return scratch.ProcessEnd.exited(target.controlCExit as ExitCode)
-	#else
-		return match hostNumber(signal) 'number'
-			some(number) gives scratch.ProcessEnd.signalled(number)
-			none panic("toolchild.endBy: this host has no number for {signal}")
-		end 'number'
-	#endif
+	if host.system() == host.System.windows then return scratch.ProcessEnd.exited(ast.exitCodeOf(target.controlCExit))
+	return match hostNumber(signal) 'number'
+		some(number) gives scratch.ProcessEnd.signalled(number)
+		none panic("toolchild.endBy: this host has no number for {signal}")
+	end 'number'
 end 'endBy'
 
 function hasHostNumber(signal Signal, number SignalNumber) returns bool

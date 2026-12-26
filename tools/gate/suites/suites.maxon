@@ -851,9 +851,30 @@ export type Suite
 			built or
 			seedBuiltAndTested or
 			tested or
-			testedAndTimed then try self.compile(tree.lintCommand())
+			testedAndTimed then try self.lintProjectTree(tree)
 		end 'upkeep'
 	end 'lintTree'
+
+	function lintProjectTree(tree Tree) throws sys.Failure
+		if tree.root != compilerRoot 'other'
+			try self.compile(tree.lintCommand())
+			return
+		end 'other'
+		let scratch = try sys.scratchDirectory(lintMetricsPrefix)
+		let metricsFile = FilePath.joinedSpelling(scratch, name: lintMetricsFileName)
+		var args = tree.lintCommand()
+		args.push("{lintMetricsFlag}{metricsFile}")
+		try self.compile(args) otherwise (error) 'failed'
+			sys.removeTree(scratch)
+			throw error
+		end 'failed'
+		let metricsText = try sys.readText(metricsFile) otherwise (error) 'readFailed'
+			sys.removeTree(scratch)
+			throw error
+		end 'readFailed'
+		sys.removeTree(scratch)
+		try checkCompilerLintMetrics(metricsText)
+	end 'lintProjectTree'
 
 	// eachCheckedTarget runs the compiler's command for each target whose branches of the runtime and the library differ, but those
 	// whose `compiles for` step compiles every unit of the table.
