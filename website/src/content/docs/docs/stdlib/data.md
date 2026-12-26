@@ -669,9 +669,9 @@ entries throw nothing:
   or another program removed it or made something else of it while it was added. `path` is the one that failed.
 - `sizeDiffers`: a file added grew or shrank while it was read, or its content is not of the size that the
   system states for it, as under `/proc` and `/sys`. Its size is taken first, and the content is read in pieces.
-- `unsupported`: a device, a FIFO, a socket or another special file, a junction on Windows among them, in a
-  tree or given to `addFile`, which takes a regular file alone; and a name or a link's text that is not UTF-8
-  or has more than 65,535 bytes, a directory's name counted with the `/` that the archive states.
+- `unsupported`: a device, a FIFO, a socket or another special file in a tree or given to `addFile`, which takes a
+  regular file alone; a junction of Windows in a tree; and a name or a link's text that is not UTF-8 or has more
+  than 65,535 bytes, a directory's name counted with the `/` that the archive states.
 - `unsafePath`: a link's text that is empty or holds a zero byte.
 - `unwritten`: a write of the archive's file, or its close, failed.
 
@@ -891,7 +891,7 @@ end 'ExistingFiles'
 | `ExistingFiles` case | What is at the name of a file or a link of the archive |
 |----------------------|------------------------------------------|
 | `refuse` | It stops the extraction, `ExtractError.inTheWay`, before anything has changed |
-| `replace` | The archive's takes the place of a file or a link, as a new file: the old one's mode, owner, group and access list are not carried over, and another name of it keeps the old content. A device, a FIFO or a socket stops the extraction, `ExtractError.inTheWay`. A program that runs from the old file runs on. Windows lets no such file be removed, so there it stops the extraction, `ExtractError.uncreated` with `busy`, before anything has changed |
+| `replace` | The archive's takes the place of a file or a link, as a new file: the old one's mode, owner, group and access list are not carried over, and another name of it keeps the old content. A device, a FIFO, a socket or, on Windows, a folder that a volume is mounted in stops the extraction, `ExtractError.inTheWay`. A program that runs from the old file runs on. Windows lets no such file be removed, so there it stops the extraction, `ExtractError.uncreated` with `busy`, before anything has changed |
 | `keep` | It stays, a device, a FIFO or a socket too, and the archive's is left out |
 
 A link, and on Windows a junction, is replaced or kept itself, and what it leads to is never touched. Three

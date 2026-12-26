@@ -57,45 +57,39 @@ end 'kindThere'
 // extraction. A directory of the archive goes into one that is there alone, and never through a link.
 function isThere(held directory.__HeldDirectory, name String, isDirectory bool, existing ExistingFiles) returns bool throws NameRefusal
 	match try kindThere(held, name: name) 'there'
-		some(kind) then try requireNotInTheWay(held, name: name, kind: kind, isDirectory: isDirectory, existing: existing)
+		some(kind) then try requireNotInTheWay(kind, isDirectory: isDirectory, existing: existing)
 		none then return false
 	end 'there'
 	return true
 end 'isThere'
 
-function requireNotInTheWay(held directory.__HeldDirectory, name String, kind file.FileKind, isDirectory bool, existing ExistingFiles) throws NameRefusal
-	let stops = kind != file.FileKind.directory if isDirectory else stopsFile(held, name: name, kind: kind, existing: existing)
+function requireNotInTheWay(kind file.FileKind, isDirectory bool, existing ExistingFiles) throws NameRefusal
+	let stops = kind != file.FileKind.directory if isDirectory else stopsFile(kind, existing: existing)
 	if stops then throw NameRefusal.inTheWay(kind)
 end 'requireNotInTheWay'
 
 // Whether what is at the name of a file or a link of the archive, of the kind `kind`, stops the extraction.
-function stopsFile(held directory.__HeldDirectory, name String, kind file.FileKind, existing ExistingFiles) returns bool
+function stopsFile(kind file.FileKind, existing ExistingFiles) returns bool
 	return match existing 'existing'
 		refuse gives true
-		replace gives not isReplaced(held, name: name, kind: kind)
+		replace gives not isReplaced(kind)
 		keep gives kind == file.FileKind.directory
 	end 'existing'
 end 'stopsFile'
 
-// Whether the archive's file takes the place of what is there: of a file or a link alone. A junction of Windows is a link, and
-// has the kind of every reparse point that no other kind names.
-function isReplaced(held directory.__HeldDirectory, name String, kind file.FileKind) returns bool
+function isReplaced(kind file.FileKind) returns bool
 	return match kind 'kind'
 		regular or
-		symbolicLink gives true
-		irregular gives isJunction(held, name: name)
+		symbolicLink or
+		junction gives true
 		directory or
 		namedPipe or
 		socket or
 		device or
-		characterDevice gives false
+		characterDevice or
+		irregular gives false
 	end 'kind'
 end 'isReplaced'
-
-function isJunction(held directory.__HeldDirectory, name String) returns bool
-	_ = try held.readLink(name) otherwise return false
-	return true
-end 'isJunction'
 
 // Go to the directory of the extraction that holds `node`. What has become no directory meanwhile, a link among them, is in the
 // way: the open is the check.

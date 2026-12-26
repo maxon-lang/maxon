@@ -1,0 +1,48 @@
+// A junction to the root of a drive, which holds `\??\Q:\`, is a link: Windows counts no such name as a mounted volume, and only a
+// volume's root by GUID is one. Its text is the drive's root as a path.
+//
+// Where the entry leads: to the root of a drive whose letter this machine has nothing at (absentDrive), so nowhere. It is read and
+// deleted as that one entry, and it is gone before the directory that holds it is deleted.
+// with: runtime/windowsentries
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> a junction to a drive's root: a link, junction; linkMode junction; text its target
+//> followed, it is there false
+//> File.delete done true, there false
+
+// The bits of what GetLogicalDrives gives, one for each letter from A on.
+let lettersOfDrives = 26 as Count
+
+let lastDrive = 25 as Count
+
+// The letters that an old machine's floppy disks have, and C.
+let lettersLeftOut = 3 as Count
+
+// absentDrive is the root of the last drive that the system lists none of and says nothing is at.
+function absentDrive() returns String
+	let drives = dword(__Raw.callHost0(libraryFunction(libraryLoaded("kernel32.dll"), name: "GetLogicalDrives")))
+	if drives == 0 then panic("the system lists no drive")
+	for before in 0 upto lettersOfDrives - lettersLeftOut 'letters'
+		let drive = lastDrive - before
+		let room = __Raw.stringRoom(1)
+		__Raw.storeByte(room, offset: 0, value: (asciiUpperA + drive) as Byte)
+		let root = "{stringOfRoom(room, length: 1)}:\\"
+		if ((drives shr drive) and 1) == 0 and leadsNowhere(root) then return root
+	end 'letters'
+	panic("every letter has a drive")
+end 'absentDrive'
+
+function main() returns ExitCode
+	var refused = 0 as Count
+	let base = scratchOf("drive-root")
+	let junction = "{base}\\junction"
+	let root = absentDrive()
+	reparsePointTo(junction, target: root)
+	write(standardOutputStream, text: "a junction to a drive's root: {entryAtPath(junction)}; linkMode {linkModeNamed(junction)}; text {linkTextNamed(junction, target: root)}\n")
+	write(standardOutputStream, text: "followed, it is there {osExists(junction)}\n")
+	osDelete(junction, errorAddress: __Raw.addressOf(refused))
+	let there = osEntryExists(junction)
+	write(standardOutputStream, text: "File.delete done {refused == 0}, there {there}\n")
+	if there then mountPointCut(junction)
+	directoryCut(base)
+	return 0
+end 'main'

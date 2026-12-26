@@ -404,9 +404,9 @@ It sees only the answers, so it has limits:
 - In a program that a runner started with its token, a `MAXON_SPEC_PART` that is not `K/N` with 1 <= K <= N.
 
 A spec is not opened at all, and the test fails there, where `open` finds no spec of that name, a file or directory below
-`.canra` is a symbolic link, a file has more than 64 MiB, the metadata is damaged or is another spec's, the spec file does
-not have the SHA-256 that the metadata states, or its text is refused ([above](#a-specs-text)). `of` refuses such a text,
-and a name that is blank or holds a control character or `@@maxon-test@@`; `awaiting` refuses a file that it cannot read
+`.canra` is a symbolic link or a junction, a file has more than 64 MiB, the metadata is damaged or is another spec's,
+the spec file does not have the SHA-256 that the metadata states, or its text is refused ([above](#a-specs-text)). `of`
+refuses such a text, and a name that is blank or holds a control character or `@@maxon-test@@`; `awaiting` refuses a file that it cannot read
 or whose text is refused. Under `maxon test`, a test that opens a spec and never checks it fails too, and so does one in
 which a check fails, or `open`, `of` or `awaiting` throws, though the test catches the error.
 

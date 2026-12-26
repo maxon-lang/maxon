@@ -47,8 +47,9 @@ extension FileInfo
 end 'FileInfo'
 
 /// What kind of file a path names, as `File.mode` and `File.linkMode` read it: a regular file, a directory, a symbolic link
-/// (only `linkMode` sees one, since `mode` follows it), a named pipe, a socket, a block device, a character device, or
-/// something none of these is (a Windows mount point or reparse point of another tag).
+/// (only `linkMode` sees one, since `mode` follows it), a named pipe, a socket, a block device, a character device, a
+/// junction of Windows (only `linkMode` sees one, as with a symbolic link), or something none of these is (on Windows a
+/// volume mounted in a folder, or a reparse point of another tag).
 public enum FileKind
 	regular
 	directory
@@ -58,6 +59,7 @@ public enum FileKind
 	device
 	characterDevice
 	irregular
+	junction
 end 'FileKind'
 
 /// The twelve permission bits of a POSIX mode: read, write and execute for the owner, the group and others, with
@@ -117,6 +119,7 @@ export function fileModeOfWord(word Count) returns FileMode
 		5 gives FileKind.device
 		6 gives FileKind.characterDevice
 		7 gives FileKind.irregular
+		8 gives FileKind.junction
 		default panic("File.mode: a kind the runtime does not write")
 	end 'kind'
 	if (word and ModeNoPermissionsFlag) != 0 then return FileMode.make(kind, permissions: FilePermissions.notReported)
@@ -320,10 +323,11 @@ extension File
 		try __Builtins.fileRenameNew(from.path, to.path)
 	end 'renameNew'
 
-	/// Delete a file, or a link of any kind, one to a directory, a junction and one whose target is gone among them: the link goes
-	/// and what it names stays. A directory is `accessDenied`. A path that ends in a separator names the directory it leads to,
-	/// never the file or the link before the separator, and nothing is deleted: a directory there, through a link too, is
-	/// `accessDenied`, and anything else is `notFound`, so take the separator off to remove the entry.
+	/// Delete a file, or a link of any kind, one to a directory, a junction and one whose target is gone among them: the
+	/// link goes and what it names stays. A directory is `accessDenied`, and so is, on Windows, a folder that a volume is
+	/// mounted in. A path that ends in a separator names the directory it leads to, never the file or the link before the
+	/// separator, and nothing is deleted: a directory there, through a link too, is `accessDenied`, and anything else is
+	/// `notFound`, so take the separator off to remove the entry.
 	public static function delete(path filepath.FilePath) throws FileAccessError
 		try __Builtins.fileDelete(path.path)
 	end 'delete'
@@ -350,7 +354,8 @@ extension File
 		end 'refused'
 	end 'createLink'
 
-	/// The text a symbolic link holds.
+	/// The text a symbolic link holds, and on Windows a junction, an absolute one as a path that can be opened. A path that is no
+	/// link is `notALink`, on Windows a folder that a volume is mounted in among them.
 	public static function readLink(path filepath.FilePath) returns String throws FileLinkError
 		return try __Builtins.fileReadLink(path.path)
 	end 'readLink'
@@ -365,14 +370,14 @@ extension File
 		return stream.StreamReader.over(try FileSource.open(path.path))
 	end 'openRead'
 
-	/// The kind and the permissions of the file at `path`, of what a symbolic link names where `path` is one, as Go's
-	/// `os.Stat` reads them.
+	/// The kind and the permissions of the file at `path`, of what it names where `path` is a symbolic link or a junction,
+	/// as Go's `os.Stat` reads them.
 	public static function mode(path filepath.FilePath) returns FileMode throws FileAccessError
 		return try modeAt(path, followLinks: true)
 	end 'mode'
 
-	/// The kind and the permissions of the file at `path`, of a symbolic link itself where `path` is one, as Go's
-	/// `os.Lstat` reads them.
+	/// The kind and the permissions of the file at `path`, of a symbolic link or a junction itself where `path` is one, as
+	/// Go's `os.Lstat` reads them.
 	public static function linkMode(path filepath.FilePath) returns FileMode throws FileAccessError
 		return try modeAt(path, followLinks: false)
 	end 'linkMode'

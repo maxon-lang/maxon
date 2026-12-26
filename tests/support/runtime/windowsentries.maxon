@@ -1,0 +1,167 @@
+// The entries that a test of the runtime makes in a directory of its own on Windows, and what the runtime says of them. A mount
+// point is written with no privilege and no mount manager, by the reparse data that a junction and a mounted volume both have.
+//
+// No entry of a test leads to the root of a volume that is there: a delete that judged one wrong would empty it. What stands
+// for a mounted volume names volumeOfNone, and reparsePointTo refuses any root that is there.
+
+#if os(Windows)
+	// volumeOfNone is the root of a volume of the nil GUID, which names no volume: Windows makes a volume's GUID as a new one
+	// (ExUuidCreate), and no maker of GUIDs gives the nil one.
+	export let volumeOfNone = "\\\\?\\Volume\{00000000-0000-0000-0000-000000000000\}\\"
+
+	// fsctlDeleteReparsePoint is FSCTL_DELETE_REPARSE_POINT, which takes the tag and no data.
+	let fsctlDeleteReparsePoint = 0x000900AC as Count
+
+	// scratchOf makes a directory of this process's own for a test and gives its path.
+	export function scratchOf(name String) returns String
+		var refused = 0 as Count
+		let base = "{osTemporaryPath(__Raw.addressOf(refused))}\\maxon-{name}-{itoa(osProcessId(), unsigned: true)}"
+		if refused != 0 or not osCreateDirectory(base) then panic("{base} could not be made")
+		return base
+	end 'scratchOf'
+
+	export function directoryMade(path String)
+		if not osCreateDirectory(path) then panic("{path} could not be made")
+	end 'directoryMade'
+
+	export function fileMade(path String)
+		var refused = 0 as Count
+		osWriteTextMode(path, content: "bytes", executable: false, errorAddress: __Raw.addressOf(refused))
+		if refused != 0 then panic("{path} could not be made")
+	end 'fileMade'
+
+	// directoryCut deletes an empty directory of a test, and fileCut a file.
+	export function directoryCut(path String)
+		var refused = 0 as Count
+		osDeleteDirectory(path, errorAddress: __Raw.addressOf(refused))
+		if refused != 0 then panic("{path} could not be deleted")
+	end 'directoryCut'
+
+	export function fileCut(path String)
+		var refused = 0 as Count
+		osDelete(path, errorAddress: __Raw.addressOf(refused))
+		if refused != 0 then panic("{path} could not be deleted")
+	end 'fileCut'
+
+	export function directoryHeld(path String) returns Count
+		var refused = 0 as Count
+		let directory = atOpen(path, errorAddress: __Raw.addressOf(refused))
+		if refused != 0 then panic("{path} could not be held")
+		return directory
+	end 'directoryHeld'
+
+	// openedEntry is a handle of the entry of name of a held directory, with access.
+	export function openedEntry(directory Count, name String, access Count) returns Count
+		var handle = 0 as Count
+		let status = heldEntryStatus(directory, name: name, access: access, disposition: ntFileOpen, options: 0, handleAddress: __Raw.addressOf(handle))
+		if not ntSuccess(status) then panic("{name} could not be opened: status {itoa(status, unsigned: true)}")
+		return handle
+	end 'openedEntry'
+
+	// leadsNowhere is whether Windows says that nothing is at a path, every link followed.
+	export function leadsNowhere(path String) returns bool
+		let record = __Raw.frameBuffer(statRecordBytes)
+		let wide = widePathOf(path)
+		let win32 = statAt(wide, followSurrogates: true, record: record)
+		freeUncounted(wide)
+		return saysNotThere(win32)
+	end 'leadsNowhere'
+
+	// reparsePointMade makes a directory at a path that holds the reparse data of bytes bytes.
+	export function reparsePointMade(path String, data Count, bytes Count)
+		let wide = widePathOf(path)
+		var name as Count
+		var units as Count
+		if not ntPathOf(wide, name: name, units: units) then panic("{path} has no path of the system's")
+		freeUncounted(wide)
+		let status = linkedAt(0, name: name, units: units, data: data, bytes: bytes, toDirectory: true)
+		freeUncounted(name)
+		if not ntSuccess(status) then panic("{path} could not be made a reparse point: status {itoa(status, unsigned: true)}")
+	end 'reparsePointMade'
+
+	// reparsePointTo makes a mount point at a path that leads to an absolute target, a drive's or one behind `\\?\`: a mounted
+	// volume where that is exactly a volume's root by GUID, and a junction otherwise.
+	export function reparsePointTo(path String, target String)
+		let text = wideOf(target)
+		let targetUnits = wideLength(text)
+		let substitute = allocUncounted(unitOffset(__Raw.wrappingAdd(targetUnits, right: linkFormGrowthUnits)))
+		let units = storeSubstituteName(text, units: targetUnits, form: linkFormOf(text, units: targetUnits), into: substitute)
+		freeUncounted(text)
+		let ofVolume = units <= __Raw.stringLength(volumeRootForm) and spells(substitute, units: units, at: 0, form: volumePrefix)
+		let isRoot = ofVolume or units <= __Raw.wrappingAdd(devicePrefixUnits, right: driveRootUnits)
+		if isRoot and not leadsNowhere(target) then panic("{target} is the root of a volume that is there, where no entry of a test leads")
+		let bytes = mountPointReparseBytes(units, printUnits: 0)
+		let data = allocUncounted(bytes)
+		storeMountPointReparse(data, substitute: substitute, substituteUnits: units, print: substitute, printUnits: 0)
+		freeUncounted(substitute)
+		reparsePointMade(path, data: data, bytes: bytes)
+		freeUncounted(data)
+	end 'reparsePointTo'
+
+	// mountPointCut takes the reparse data of a mount point away through a handle of the entry itself, and then deletes the
+	// empty directory that is left, which leads nowhere: no delete of the runtime takes a mounted volume.
+	export function mountPointCut(path String)
+		var win32 = 0 as Count
+		let file = openWide(widePathOf(path), access: genericWrite, disposition: openExisting, flags: fileFlagOpenReparsePoint or fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		if file == invalidHandle then panic("{path} could not be opened: Win32 error {itoa(win32, unsigned: true)}")
+		let header = __Raw.frameBuffer(reparseHeaderBytes)
+		__Raw.storeWord(header, offset: 0, value: ioReparseTagMountPoint)
+		var returned = 0 as Count
+		win32 = win32ErrorUnless(__Raw.callImport8("DeviceIoControl", arg1: file, arg2: fsctlDeleteReparsePoint, arg3: header, arg4: reparseHeaderBytes, arg5: 0, arg6: 0, arg7: __Raw.addressOf(returned), arg8: 0))
+		closeHandle(file)
+		if win32 != 0 then panic("{path} could not be made a plain directory: Win32 error {itoa(win32, unsigned: true)}")
+		directoryCut(path)
+	end 'mountPointCut'
+
+	function kindNamed(kind ModeKind) returns String
+		if kind == modeKindRegular then return "regular"
+		if kind == modeKindDirectory then return "directory"
+		if kind == modeKindSymbolicLink then return "symbolicLink"
+		if kind == modeKindJunction then return "junction"
+		if kind == modeKindIrregular then return "irregular"
+		return "kind {itoa(kind as Count, unsigned: true)}"
+	end 'kindNamed'
+
+	// entryNamed is the class and the kind of the entry of a stat record.
+	export function entryNamed(record Count) returns String
+		var kind as ModeKind
+		let class = entryOfRecord(record, kind: kind)
+		if class == entryClassFile then return "a file, {kindNamed(kind)}"
+		if class == entryClassDirectory then return "a directory, {kindNamed(kind)}"
+		if class == entryClassLink then return "a link, {kindNamed(kind)}"
+		return "a mounted volume, {kindNamed(kind)}"
+	end 'entryNamed'
+
+	// entryAtPath is entryNamed of the entry at a path itself.
+	export function entryAtPath(path String) returns String
+		let record = __Raw.frameBuffer(statRecordBytes)
+		let wide = widePathOf(path)
+		let win32 = statAt(wide, followSurrogates: false, record: record)
+		freeUncounted(wide)
+		if win32 != 0 then return "refused with Win32 error {itoa(win32, unsigned: true)}"
+		return entryNamed(record)
+	end 'entryAtPath'
+
+	// linkModeNamed is the kind that File.linkMode gives a path.
+	export function linkModeNamed(path String) returns String
+		var refused = 0 as Count
+		let word = osFileMode(path, followLinks: false, errorAddress: __Raw.addressOf(refused))
+		if refused != 0 then return "refused with case {itoa(refused - 1, unsigned: true)}"
+		return kindOfWord(word)
+	end 'linkModeNamed'
+
+	// kindOfWord is the kind that a word of osFileMode and of atMode holds.
+	export function kindOfWord(word Count) returns String
+		return kindNamed(try ((word xor modeNoPermissionsFlag) shr modeKindShift) as ModeKind otherwise panic("a mode word of no kind"))
+	end 'kindOfWord'
+
+	// linkTextNamed is the text of the link at a path, `its target` where that is what the test asks for, or the refusal.
+	export function linkTextNamed(path String, target String) returns String
+		var refused = 0 as Count
+		let text = osReadLink(path, errorAddress: __Raw.addressOf(refused))
+		if refused == linkNotALink + 1 then return "notALink"
+		if refused == linkFailed + 1 then return "failed"
+		if refused != 0 then return "refused with case {itoa(refused - 1, unsigned: true)}"
+		return "its target" if text == target else text
+	end 'linkTextNamed'
+#endif

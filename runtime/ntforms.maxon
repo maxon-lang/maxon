@@ -77,11 +77,29 @@ function createStatusFailureOf(status Count) returns Count
 	return takingStatusFailureOf(status)
 end 'createStatusFailureOf'
 
+// lacksReparsePoints is whether an NTSTATUS refuses a request about a reparse point since the file system has none, which holds
+// no link then: [MS-FSA] 2.1.5.10 has a file system that does not implement the request fail it with
+// STATUS_INVALID_DEVICE_REQUEST, and [MS-SMB2] 3.3.5.15 a server that does not take it with STATUS_NOT_SUPPORTED.
+function lacksReparsePoints(status Count) returns bool
+	return status == ntStatusInvalidDeviceRequest or status == ntStatusNotSupported
+end 'lacksReparsePoints'
+
+// The Win32 errors that the system makes of the two statuses of lacksReparsePoints: ERROR_INVALID_FUNCTION and
+// ERROR_NOT_SUPPORTED.
+let win32InvalidFunction = 1 as Count
+
+let win32NotSupported = 50 as Count
+
+// lacksReparsePointsByWin32 is lacksReparsePoints of the error of a Win32 call.
+function lacksReparsePointsByWin32(win32 Count) returns bool
+	return win32 == win32InvalidFunction or win32 == win32NotSupported
+end 'lacksReparsePointsByWin32'
+
 // A file among the directories that a path of File.createLink passes through is a path that is not there, and a file system
 // without reparse points refuses the request itself.
 function createLinkStatusFailureOf(status Count) returns Count
 	if status == ntStatusNotADirectory then return heldNotFound
-	if status == ntStatusInvalidDeviceRequest or status == ntStatusNotSupported then return heldUnsupported
+	if lacksReparsePoints(status) then return heldUnsupported
 	return createStatusFailureOf(status)
 end 'createLinkStatusFailureOf'
 
@@ -188,7 +206,7 @@ function storeUnitsFrom(into Count, at Count, path Count, from Count, units Coun
 	return out
 end 'storeUnitsFrom'
 
-// The `UNC\` by which a prefix spells a share, after the prefix's four units, and the units past both.
+// The `UNC\` by which a prefix spells a share, after the prefix's four units (spells), and the units past both.
 let shareMarker = "unc\\"
 
 let sharePrefixedUnits = 8 as Count
@@ -196,16 +214,68 @@ let sharePrefixedUnits = 8 as Count
 // The units of a share's `UNC` after a prefix that stand for the first backslash of the path it spells.
 let shareSkippedMarkerUnits = 7 as Count
 
-// namesShare is whether a prefixed path of units units spells a share by `UNC\`, in either case.
-function namesShare(path Count, units Count) returns bool
-	if units < sharePrefixedUnits then return false
-	for i in 0 upto __Raw.stringLength(shareMarker) 'each'
-		var unit = unitAt(path, index: __Raw.wrappingAdd(devicePrefixUnits, right: i))
+// digitOfForm stands in a form for any hexadecimal digit.
+let digitOfForm = 0x30 as Count
+
+// spells is whether a path of units units goes on from its unit at with a form, a text of lower-case letters that the path
+// may hold in either case, as Windows compares names.
+function spells(path Count, units Count, at Count, form String) returns bool
+	let length = __Raw.stringLength(form)
+	if units < __Raw.wrappingAdd(at, right: length) then return false
+	for i in 0 upto length 'each'
+		var unit = unitAt(path, index: __Raw.wrappingAdd(at, right: i))
 		if isLetterUnit(unit) then unit = unit or asciiCaseOffset
-		if unit != stringByteAt(shareMarker, index: i) as Count then return false
+		let asked = stringByteAt(form, index: i) as Count
+		let fits = hexValue(unit) < fmtHexDigitSpan if asked == digitOfForm else unit == asked
+		if not fits then return false
 	end 'each'
 	return true
-end 'namesShare'
+end 'spells'
+
+// The object manager's prefix, by which a link holds an absolute path, and the start of a volume's name by GUID behind it.
+let objectManagerPrefix = "\\??\\"
+
+let volumePrefix = "\\??\\volume\{"
+
+// volumeRootForm is the form of the name of a volume's root, which a directory that the volume is mounted in holds
+// (MOUNTMGR_IS_VOLUME_NAME of mountmgr.h, with its last separator).
+let volumeRootForm = "\\??\\volume\{00000000-0000-0000-0000-000000000000\}\\"
+
+// isVolumeRoot is whether a substitute name of units units is a volume's root by GUID, and no folder below it.
+function isVolumeRoot(name Count, units Count) returns bool
+	return units == __Raw.stringLength(volumeRootForm) and spells(name, units: units, at: 0, form: volumeRootForm)
+end 'isVolumeRoot'
+
+// The prefixes that Win32 takes a share and a volume's name by GUID behind.
+let shareLinkPrefix = "\\\\"
+
+let volumeLinkPrefix = "\\\\?\\"
+
+// linkText is the UTF-8 of a link's substitute name of units units, as a path that Windows' calls take: a relative one as it
+// is, and an absolute one by the object manager's prefix as Go's normaliseLinkPath writes it, a drive without the prefix
+// (`C:\x`), a share by two backslashes (`\\server\share`) and a volume by GUID behind `\\?\`.
+function linkText(name Count, units Count, relative bool) returns String
+	var prefix = ""
+	var skipped = 0 as Count
+	if not relative and spells(name, units: units, at: 0, form: objectManagerPrefix) 'absolute'
+		if units >= devicePrefixUnits + drivePrefixUnits and isDrivePrefix(unitAt(name, index: devicePrefixUnits), colon: unitAt(name, index: devicePrefixUnits + 1)) 'drive'
+			skipped = devicePrefixUnits
+		end 'drive' else if spells(name, units: units, at: devicePrefixUnits, form: shareMarker) 'share'
+			prefix = shareLinkPrefix
+			skipped = sharePrefixedUnits
+		end 'share' else if spells(name, units: units, at: 0, form: volumePrefix) 'volume'
+			prefix = volumeLinkPrefix
+			skipped = devicePrefixUnits
+		end 'volume'
+	end 'absolute'
+	let kept = __Raw.wrappingSub(units, right: skipped)
+	if kept >= textUnitLimit then panic("link text too long to convert")
+	let prefixBytes = __Raw.stringLength(prefix)
+	let room = __Raw.stringRoom(__Raw.wrappingAdd(prefixBytes, right: kept * maxUtf8BytesPerUnit))
+	copyBytes(__Raw.stringBytes(prefix), target: room, count: prefixBytes)
+	let written = utf8FromUtf16(__Raw.wrappingAdd(name, right: unitOffset(skipped)), units: kept, dst: __Raw.wrappingAdd(room, right: prefixBytes))
+	return stringOfRoom(room, length: __Raw.wrappingAdd(prefixBytes, right: written))
+end 'linkText'
 
 // The most units that a form adds to a path: the `\??\UNC\` of a share in the place of its two backslashes.
 let linkFormGrowthUnits = 6 as Count
@@ -226,14 +296,17 @@ end 'storeSubstituteName'
 function storePrintName(path Count, units Count, form Count, into Count) returns Count
 	if form != linkDevice then return storeUnitsFrom(into, at: 0, path: path, from: 0, units: units)
 	if units < devicePrefixUnits then return 0
-	if not namesShare(path, units: units) then return storeUnitsFrom(into, at: 0, path: path, from: devicePrefixUnits, units: units)
+	if not spells(path, units: units, at: devicePrefixUnits, form: shareMarker) then return storeUnitsFrom(into, at: 0, path: path, from: devicePrefixUnits, units: units)
 	// The backslash that ends `UNC\` is the second of the two, after the one written first.
 	storeUnit(into, index: 0, value: backslashByte)
 	return storeUnitsFrom(into, at: 1, path: path, from: shareSkippedMarkerUnits, units: units)
 end 'storePrintName'
 
-// REPARSE_DATA_BUFFER of a symbolic link ([MS-FSCC] 2.1.2.4, and Go's reparse_windows.go): the tag, the bytes that follow the
-// first eight, where each of its two names lies among the bytes after its flags and how long each is, the flags and the names.
+// REPARSE_DATA_BUFFER of a symbolic link and of a mount point ([MS-FSCC] 2.1.2.4 and 2.1.2.5, and Go's reparse_windows.go):
+// the tag, the bytes that follow the first eight, where each of its two names lies among the bytes of its names and how long
+// each is, a symbolic link's flags, and the names.
+let reparseHeaderBytes = 8
+
 let reparseDataLengthOffset = 4
 
 let reparseSubstituteOffsetOffset = 8
@@ -248,14 +321,16 @@ let reparseSymlinkFlagsOffset = 16
 
 let reparseSymlinkPathOffset = 20
 
-// The bytes of a symbolic link's data before its names, which follow the first eight.
-let symlinkFieldBytes = 12
+let reparseMountPointPathOffset = 16
 
 // symlinkFlagRelative is SYMLINK_FLAG_RELATIVE: the link's text is a relative path, which is given as it is.
 let symlinkFlagRelative = 1
 
 // ioReparseTagSymlink is IO_REPARSE_TAG_SYMLINK.
 let ioReparseTagSymlink = 0xA000000C
+
+// ioReparseTagMountPoint is IO_REPARSE_TAG_MOUNT_POINT, a junction's and a mounted volume's.
+let ioReparseTagMountPoint = 0xA0000003
 
 // maximumReparseDataBytes is MAXIMUM_REPARSE_DATA_BUFFER_SIZE, room for any reparse point's data.
 let maximumReparseDataBytes = 16384
@@ -268,27 +343,54 @@ end 'symlinkReparseBytes'
 // storeSymlinkReparse writes the reparse data of a symbolic link at a buffer of symlinkReparseBytes: the substitute name, and
 // the print name after it.
 function storeSymlinkReparse(into Count, substitute Count, substituteUnits Count, print Count, printUnits Count, relative bool)
-	let substituteBytes = unitOffset(substituteUnits)
-	let printBytes = unitOffset(printUnits)
-	__Raw.storeWord32(into, offset: 0, value: ioReparseTagSymlink)
-	__Raw.storeWord16(into, offset: reparseDataLengthOffset, value: __Raw.wrappingAdd(symlinkFieldBytes, right: __Raw.wrappingAdd(substituteBytes, right: printBytes)))
+	__Raw.storeWord32(into, offset: reparseSymlinkFlagsOffset, value: symlinkFlagRelative if relative else 0)
+	storeReparseNames(into, tag: ioReparseTagSymlink, pathOffset: reparseSymlinkPathOffset, substitute: substitute, substituteUnits: substituteUnits, print: print, printUnits: printUnits, printAt: substituteUnits, bytes: symlinkReparseBytes(substituteUnits, printUnits: printUnits))
+end 'storeSymlinkReparse'
+
+// mountPointReparseBytes is the bytes of the reparse data of a mount point whose names are of these units, each with its
+// terminator, which the system refuses the data without (FsRtlValidateReparsePointBuffer).
+function mountPointReparseBytes(substituteUnits Count, printUnits Count) returns Count
+	return __Raw.wrappingAdd(reparseMountPointPathOffset, right: unitOffset(__Raw.wrappingAdd(__Raw.wrappingAdd(substituteUnits, right: printUnits), right: 2)))
+end 'mountPointReparseBytes'
+
+// storeMountPointReparse writes the reparse data of a mount point at a buffer of mountPointReparseBytes: the substitute name,
+// which is absolute, by the object manager's prefix, and the print name after it.
+function storeMountPointReparse(into Count, substitute Count, substituteUnits Count, print Count, printUnits Count)
+	let printAt = __Raw.wrappingAdd(substituteUnits, right: 1)
+	storeReparseNames(into, tag: ioReparseTagMountPoint, pathOffset: reparseMountPointPathOffset, substitute: substitute, substituteUnits: substituteUnits, print: print, printUnits: printUnits, printAt: printAt, bytes: mountPointReparseBytes(substituteUnits, printUnits: printUnits))
+	let names = __Raw.wrappingAdd(into, right: reparseMountPointPathOffset)
+	storeUnit(names, index: substituteUnits, value: 0)
+	storeUnit(names, index: __Raw.wrappingAdd(printAt, right: printUnits), value: 0)
+end 'storeMountPointReparse'
+
+// storeReparseNames writes what the reparse data of either tag has, of bytes bytes in all: the tag, the length, and the names
+// from pathOffset on, the print name at the unit printAt of them.
+function storeReparseNames(into Count, tag Count, pathOffset Count, substitute Count, substituteUnits Count, print Count, printUnits Count, printAt Count, bytes Count)
+	__Raw.storeWord32(into, offset: 0, value: tag)
+	__Raw.storeWord16(into, offset: reparseDataLengthOffset, value: __Raw.wrappingSub(bytes, right: reparseHeaderBytes))
 	__Raw.storeWord16(into, offset: reparseDataLengthOffset + 2, value: 0)
 	__Raw.storeWord16(into, offset: reparseSubstituteOffsetOffset, value: 0)
-	__Raw.storeWord16(into, offset: reparseSubstituteLengthOffset, value: substituteBytes)
-	__Raw.storeWord16(into, offset: reparsePrintOffsetOffset, value: substituteBytes)
-	__Raw.storeWord16(into, offset: reparsePrintLengthOffset, value: printBytes)
-	__Raw.storeWord32(into, offset: reparseSymlinkFlagsOffset, value: symlinkFlagRelative if relative else 0)
-	let names = __Raw.wrappingAdd(into, right: reparseSymlinkPathOffset)
+	__Raw.storeWord16(into, offset: reparseSubstituteLengthOffset, value: unitOffset(substituteUnits))
+	__Raw.storeWord16(into, offset: reparsePrintOffsetOffset, value: unitOffset(printAt))
+	__Raw.storeWord16(into, offset: reparsePrintLengthOffset, value: unitOffset(printUnits))
+	let names = __Raw.wrappingAdd(into, right: pathOffset)
 	_ = storeUnitsFrom(names, at: 0, path: substitute, from: 0, units: substituteUnits)
-	_ = storeUnitsFrom(names, at: substituteUnits, path: print, from: 0, units: printUnits)
-end 'storeSymlinkReparse'
+	_ = storeUnitsFrom(names, at: printAt, path: print, from: 0, units: printUnits)
+end 'storeReparseNames'
+
+// substituteNameOf is where the substitute name of a link's reparse data lies, whose names start at pathOffset, and sets its
+// units.
+function substituteNameOf(data Count, pathOffset Count, sets units Count) returns Count
+	units = __Raw.loadWord16(data, offset: reparseSubstituteLengthOffset) / wideUnitBytes
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(data, right: pathOffset), right: __Raw.loadWord16(data, offset: reparseSubstituteOffsetOffset))
+end 'substituteNameOf'
 
 // volumeUnitsOf is the units of the drive (`C:`) or of the share (`\\server\share`) that a path of a drive or of a share
 // starts with, which a rooted target of a link in it is taken from, or those of either behind a device prefix.
 function volumeUnitsOf(path Count, units Count) returns Count
 	if units >= drivePrefixUnits and isDrivePrefix(unitAt(path, index: 0), colon: unitAt(path, index: 1)) then return drivePrefixUnits
 	var at = 2 as Count
-	if linkFormOf(path, units: units) == linkDevice and namesShare(path, units: units) then at = sharePrefixedUnits
+	if linkFormOf(path, units: units) == linkDevice and spells(path, units: units, at: devicePrefixUnits, form: shareMarker) then at = sharePrefixedUnits
 	var names = 0 as Count
 	while at < units 'share'
 		if unitAt(path, index: at) == backslashByte 'ends'

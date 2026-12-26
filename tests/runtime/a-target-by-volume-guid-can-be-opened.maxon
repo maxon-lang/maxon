@@ -1,0 +1,64 @@
+// The text of a junction to a folder of a volume by GUID is a path that can be opened, `\\?\Volume{...}\...`, where the junction
+// holds the object manager's `\??\Volume{...}\...`, which no call of Win32 takes.
+//
+// Where the entry leads: to the directory `target` that the test makes beside it, named by the GUID of the volume it is on, and
+// never to the root of that volume.
+// with: runtime/windowsentries
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> the target is a folder of a volume by GUID true
+//> a junction to it: a link, junction; text its target
+//> the file below the text is there true, and below the junction true
+//> File.delete done true, there false, the file still there true
+
+// finalPathByGuid is FILE_NAME_NORMALIZED | VOLUME_NAME_GUID, GetFinalPathNameByHandleW's path with a volume's GUID.
+let finalPathByGuid = 1 as Count
+
+// guidPathOf is the path of a directory by the GUID of its volume.
+function guidPathOf(path String) returns String
+	var win32 = 0 as Count
+	let handle = openLinkTarget(widePathOf(path), win32Address: __Raw.addressOf(win32))
+	if handle == invalidHandle then panic("{path} could not be opened: Win32 error {itoa(win32, unsigned: true)}")
+	let buffer = allocUncounted(longPathUnits * wideUnitBytes)
+	let units = dword(__Raw.callImport4("GetFinalPathNameByHandleW", arg1: handle, arg2: buffer, arg3: longPathUnits, arg4: finalPathByGuid))
+	_ = closeFileHandle(handle, writes: false)
+	if units == 0 or units >= longPathUnits then panic("{path} has no name by the GUID of its volume")
+	let text = stringOfUnits(buffer, units: units)
+	freeUncounted(buffer)
+	return text
+end 'guidPathOf'
+
+// isFolderByGuid is whether a path goes on past the root of a volume by GUID.
+function isFolderByGuid(path String) returns bool
+	let text = wideOf(path)
+	let units = wideLength(text)
+	let substitute = allocUncounted(unitOffset(__Raw.wrappingAdd(units, right: linkFormGrowthUnits)))
+	let substituteUnits = storeSubstituteName(text, units: units, form: linkFormOf(text, units: units), into: substitute)
+	let below = spells(substitute, units: substituteUnits, at: 0, form: volumeRootForm) and substituteUnits > __Raw.stringLength(volumeRootForm)
+	freeUncounted(text)
+	freeUncounted(substitute)
+	return below
+end 'isFolderByGuid'
+
+function main() returns ExitCode
+	var refused = 0 as Count
+	let base = scratchOf("volume-guid")
+	let target = "{base}\\target"
+	let kept = "{target}\\kept"
+	let junction = "{base}\\junction"
+	directoryMade(target)
+	fileMade(kept)
+	let byGuid = guidPathOf(target)
+	if not isFolderByGuid(byGuid) then panic("{byGuid} is no folder of a volume by GUID")
+	write(standardOutputStream, text: "the target is a folder of a volume by GUID true\n")
+	reparsePointTo(junction, target: byGuid)
+	write(standardOutputStream, text: "a junction to it: {entryAtPath(junction)}; text {linkTextNamed(junction, target: byGuid)}\n")
+	let text = osReadLink(junction, errorAddress: __Raw.addressOf(refused))
+	if refused != 0 then panic("the junction gives no text")
+	write(standardOutputStream, text: "the file below the text is there {osExists("{text}\\kept")}, and below the junction {osExists("{junction}\\kept")}\n")
+	osDelete(junction, errorAddress: __Raw.addressOf(refused))
+	write(standardOutputStream, text: "File.delete done {refused == 0}, there {osEntryExists(junction)}, the file still there {osExists(kept)}\n")
+	fileCut(kept)
+	directoryCut(target)
+	directoryCut(base)
+	return 0
+end 'main'

@@ -1,0 +1,51 @@
+// Directory.removeTree of a tree that a volume is mounted in removes everything else, leaves the mounted volume and the
+// directories above it, and answers the mounted volume alone. It goes into no link and into no mounted volume.
+//
+// Where the entries lead: `mounted` to the root of a volume that is not there (volumeOfNone), so that a removal that went into it
+// would find nothing; `junction` to the directory `outside` that the test makes beside the tree. The tree is not removed unless
+// `mounted` is judged a mounted volume, leads nowhere and is refused by Directory.delete.
+// with: runtime/windowsentries
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> in the tree: a mounted volume, irregular
+//> left: 1, the mounted volume true
+//> there: the mounted volume true, the file false, the directory false, the junction false, the file outside true
+//> once it is no longer mounted, left: 0, there false
+
+function filePathOf(path String) returns FilePath
+	return try FilePath.from(path) otherwise panic("{path} is no path")
+end 'filePathOf'
+
+function main() returns ExitCode
+	var refused = 0 as Count
+	let base = scratchOf("remove-tree")
+	let outside = "{base}\\outside"
+	let kept = "{outside}\\kept"
+	let tree = "{base}\\tree"
+	let file = "{tree}\\file"
+	let inner = "{tree}\\inner"
+	let junction = "{tree}\\junction"
+	let mounted = "{tree}\\mounted"
+	directoryMade(outside)
+	fileMade(kept)
+	directoryMade(tree)
+	fileMade(file)
+	directoryMade(inner)
+	fileMade("{inner}\\file")
+	reparsePointTo(junction, target: outside)
+	reparsePointTo(mounted, target: volumeOfNone)
+	let judged = entryAtPath(mounted)
+	write(standardOutputStream, text: "in the tree: {judged}\n")
+	osDeleteDirectory(mounted, errorAddress: __Raw.addressOf(refused))
+	if judged != "a mounted volume, irregular" or not leadsNowhere(mounted) or refused != directoryDeleteFailed + 1 then panic("the tree is left: its mounted volume is not judged as one")
+	let left = Directory.removeTree(filePathOf(tree))
+	let first = try left.get(0) otherwise panic("nothing was left")
+	write(standardOutputStream, text: "left: {itoa(left.count() as Count, unsigned: true)}, the mounted volume {first.path == mounted}\n")
+	write(standardOutputStream, text: "there: the mounted volume {osEntryExists(mounted)}, the file {osEntryExists(file)}, the directory {osEntryExists(inner)}, the junction {osEntryExists(junction)}, the file outside {osExists(kept)}\n")
+	mountPointCut(mounted)
+	let after = Directory.removeTree(filePathOf(tree))
+	write(standardOutputStream, text: "once it is no longer mounted, left: {itoa(after.count() as Count, unsigned: true)}, there {osEntryExists(tree)}\n")
+	fileCut(kept)
+	directoryCut(outside)
+	directoryCut(base)
+	return 0
+end 'main'

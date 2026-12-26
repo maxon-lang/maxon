@@ -1,0 +1,113 @@
+// A junction and a volume mounted in a directory have one reparse tag, and the stored name alone tells them: exactly the root of
+// a volume by GUID is a mounted volume, which is irregular, no link and no delete's to take; every other name is a junction's, a
+// folder of a volume by GUID among them. A tag of a third party that stands for another name is a link that holds no text.
+//
+// Where the entries lead: `junction` to a directory that the test makes beside it; `folder`, `device` and `mounted` to a folder,
+// to the device and to the root of a volume that is not there (volumeOfNone); `unknown` nowhere, no system knowing its tag.
+// with: runtime/windowsentries
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> a directory: a directory, directory; linkMode directory, held directory; text notALink, held otherKind
+//> a junction: a link, junction; linkMode junction, held junction; text its target, held its target
+//> a junction to a folder of a volume by GUID: a link, junction; linkMode junction, held junction; text its target, held its target
+//> a junction to a volume with no last separator: a link, junction; linkMode junction, held junction; text its target, held its target
+//> a mounted volume: a mounted volume, irregular; linkMode irregular, held irregular; text notALink, held otherKind
+//> a link of an unknown tag: a link, irregular; linkMode irregular, held irregular; text failed, held failed
+//> followed, the junction is a directory true, the mounted volume is there false
+//> the mounted volume: File.delete accessDenied true, Directory.delete deleteFailed true, held deleteFile otherKind true, held deleteDirectory otherKind true, there true
+//> the junction: Directory.delete deleteFailed true, held deleteDirectory otherKind true, File.delete done true, there false, its directory's file there true
+//> held deleteFile of a junction done true, there false, and of the link of an unknown tag done true, there false
+
+// unknownTag has the bit of a tag that stands for another name, and not that of a tag of Microsoft's: its data starts with the
+// GUID of its owner (REPARSE_GUID_DATA_BUFFER), which is followed by a word here.
+let unknownTag = 0x20000713 as Count
+
+let ownerGuidOffset = 8 as Count
+
+let ownerGuidWord = 0x713713713713 as Count
+
+let unknownDataBytes = 32 as Count
+
+let unknownDataLength = 8 as Count
+
+function unknownLinkMade(path String)
+	let data = __Raw.frameBuffer(unknownDataBytes)
+	fillWords(data, bytes: unknownDataBytes, word: 0)
+	__Raw.storeWord32(data, offset: 0, value: unknownTag)
+	__Raw.storeWord16(data, offset: reparseDataLengthOffset, value: unknownDataLength)
+	__Raw.storeWord(data, offset: ownerGuidOffset, value: ownerGuidWord)
+	reparsePointMade(path, data: data, bytes: unknownDataBytes)
+end 'unknownLinkMade'
+
+// heldTextNamed is linkTextNamed of the entry of a name of a held directory.
+function heldTextNamed(directory Count, name String, target String) returns String
+	var refused = 0 as Count
+	let text = atReadLink(directory, name: name, errorAddress: __Raw.addressOf(refused))
+	if refused == heldOtherKind + 1 then return "otherKind"
+	if refused == heldFailed + 1 then return "failed"
+	if refused != 0 then return "refused with case {itoa(refused - 1, unsigned: true)}"
+	return "its target" if text == target else text
+end 'heldTextNamed'
+
+function told(label String, base String, directory Count, name String, target String)
+	let path = "{base}\\{name}"
+	var refused = 0 as Count
+	let held = atMode(directory, name: name, errorAddress: __Raw.addressOf(refused))
+	if refused != 0 then panic("{name} has no mode in its held directory")
+	write(standardOutputStream, text: "{label}: {entryAtPath(path)}; linkMode {linkModeNamed(path)}, held {kindOfWord(held)}; text {linkTextNamed(path, target: target)}, held {heldTextNamed(directory, name: name, target: target)}\n")
+end 'told'
+
+function main() returns ExitCode
+	var refused = 0 as Count
+	let refusal = __Raw.addressOf(refused)
+	let base = scratchOf("mount-point")
+	let target = "{base}\\target"
+	let kept = "{target}\\kept"
+	let junction = "{base}\\junction"
+	let folder = "{base}\\folder"
+	let device = "{base}\\device"
+	let mounted = "{base}\\mounted"
+	let unknown = "{base}\\unknown"
+	let ofFolder = "{volumeOfNone}folder"
+	let ofDevice = "\\\\?\\Volume\{00000000-0000-0000-0000-000000000000\}"
+	directoryMade(target)
+	fileMade(kept)
+	reparsePointTo(junction, target: target)
+	reparsePointTo(folder, target: ofFolder)
+	reparsePointTo(device, target: ofDevice)
+	reparsePointTo(mounted, target: volumeOfNone)
+	unknownLinkMade(unknown)
+	let directory = directoryHeld(base)
+	told("a directory", base: base, directory: directory, name: "target", target: "")
+	told("a junction", base: base, directory: directory, name: "junction", target: target)
+	told("a junction to a folder of a volume by GUID", base: base, directory: directory, name: "folder", target: ofFolder)
+	told("a junction to a volume with no last separator", base: base, directory: directory, name: "device", target: ofDevice)
+	told("a mounted volume", base: base, directory: directory, name: "mounted", target: volumeOfNone)
+	told("a link of an unknown tag", base: base, directory: directory, name: "unknown", target: "")
+	write(standardOutputStream, text: "followed, the junction is a directory {osIsDirectory(junction)}, the mounted volume is there {osExists(mounted)}\n")
+	osDelete(mounted, errorAddress: refusal)
+	let asFile = refused == fileAccessDenied + 1
+	osDeleteDirectory(mounted, errorAddress: refusal)
+	let asDirectory = refused == directoryDeleteFailed + 1
+	atDeleteFile(directory, name: "mounted", errorAddress: refusal)
+	let heldAsFile = refused == heldOtherKind + 1
+	atDeleteDirectory(directory, name: "mounted", errorAddress: refusal)
+	let heldAsDirectory = refused == heldOtherKind + 1
+	write(standardOutputStream, text: "the mounted volume: File.delete accessDenied {asFile}, Directory.delete deleteFailed {asDirectory}, held deleteFile otherKind {heldAsFile}, held deleteDirectory otherKind {heldAsDirectory}, there {osEntryExists(mounted)}\n")
+	osDeleteDirectory(junction, errorAddress: refusal)
+	let asEmpty = refused == directoryDeleteFailed + 1
+	atDeleteDirectory(directory, name: "junction", errorAddress: refusal)
+	let heldAsEmpty = refused == heldOtherKind + 1
+	osDelete(junction, errorAddress: refusal)
+	write(standardOutputStream, text: "the junction: Directory.delete deleteFailed {asEmpty}, held deleteDirectory otherKind {heldAsEmpty}, File.delete done {refused == 0}, there {osEntryExists(junction)}, its directory's file there {osExists(kept)}\n")
+	atDeleteFile(directory, name: "folder", errorAddress: refusal)
+	let folderGone = refused == 0
+	atDeleteFile(directory, name: "unknown", errorAddress: refusal)
+	write(standardOutputStream, text: "held deleteFile of a junction done {folderGone}, there {osEntryExists(folder)}, and of the link of an unknown tag done {refused == 0}, there {osEntryExists(unknown)}\n")
+	_ = closeFileHandle(directory, writes: false)
+	mountPointCut(mounted)
+	mountPointCut(device)
+	fileCut(kept)
+	directoryCut(target)
+	directoryCut(base)
+	return 0
+end 'main'

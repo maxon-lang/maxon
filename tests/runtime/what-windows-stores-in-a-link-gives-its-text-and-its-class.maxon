@@ -1,0 +1,110 @@
+// What Windows stores in a link, read back (runtime/ntforms.maxon): the text of a substitute name, whether it is a mounted
+// volume's, and the reparse data of a mount point; and which entries each delete takes (takenByDelete). None of it calls the
+// system, so every target checks it.
+// unsupported-targets: wasm32-wasi
+//> \??\C:\a -> C:\a
+//> \??\C:\ -> C:\
+//> \??\C: -> C:
+//> \??\UNC\s\sh\a -> \\s\sh\a
+//> \??\unc\s\sh -> \\s\sh
+//> \??\Volume{01234567-89ab-CDEF-0123-456789abcdef}\ -> \\?\Volume{01234567-89ab-CDEF-0123-456789abcdef}\, a mounted volume's
+//> \??\volume{01234567-89ab-CDEF-0123-456789abcdef}\ -> \\?\volume{01234567-89ab-CDEF-0123-456789abcdef}\, a mounted volume's
+//> \??\Volume{01234567-89ab-CDEF-0123-456789abcdef} -> \\?\Volume{01234567-89ab-CDEF-0123-456789abcdef}
+//> \??\Volume{01234567-89ab-CDEF-0123-456789abcdef}\d -> \\?\Volume{01234567-89ab-CDEF-0123-456789abcdef}\d
+//> \??\Volume{01234567-89ab-CDEF-0123-456789abcdeg}\ -> \\?\Volume{01234567-89ab-CDEF-0123-456789abcdeg}\
+//> \??\Volume{0123456789ab-CDEF-0123-456789abcdef01}\ -> \\?\Volume{0123456789ab-CDEF-0123-456789abcdef01}\
+//> \\?\Volume{01234567-89ab-CDEF-0123-456789abcdef}\ -> \\?\Volume{01234567-89ab-CDEF-0123-456789abcdef}\
+//> \??\pipe\a -> \??\pipe\a
+//> \??\ -> \??\
+//> C:\a -> C:\a
+//> é\b -> é\b
+//> relative \??\C:\a -> \??\C:\a
+//> mount point of \??\C:\f, print C:\f: 44 bytes, tag 2684354563, data 36, substitute at 0 of 16, print at 18 of 8, names \??\C:\f, C:\f, ends 0 and 0
+//> mount point of \??\C:\f, print : 36 bytes, tag 2684354563, data 28, substitute at 0 of 16, print at 18 of 0, names \??\C:\f, , ends 0 and 0
+//> file takes a regular file, a socket, an irregular entry
+//> directory takes a directory
+//> link takes a symbolic link, a junction
+//> fileOrLink takes a regular file, a symbolic link, a socket, an irregular entry, a junction
+
+let unwrittenUnit = 0x5555 as Count
+
+// kindsOfMode is how many kinds a ModeKind tells.
+let kindsOfMode = 9 as Count
+
+function read(stored String, relative bool)
+	let name = wideOf(stored)
+	let units = wideLength(name)
+	let text = linkText(name, units: units, relative: relative)
+	let mounted = isVolumeRoot(name, units: units)
+	freeUncounted(name)
+	let prefix = "relative " if relative else ""
+	let suffix = ", a mounted volume's" if mounted else ""
+	write(standardOutputStream, text: "{prefix}{stored} -> {text}{suffix}\n")
+end 'read'
+
+function word16(data Count, offset Count) returns String
+	return itoa(__Raw.loadWord16(data, offset: offset), unsigned: true)
+end 'word16'
+
+function mountPoint(substitute String, print String)
+	let substituteName = wideOf(substitute)
+	let printName = wideOf(print)
+	let substituteUnits = wideLength(substituteName)
+	let printUnits = wideLength(printName)
+	let bytes = mountPointReparseBytes(substituteUnits, printUnits: printUnits)
+	let data = allocUncounted(bytes)
+	// Every unit is one that the writer is to write.
+	for i in 0 upto bytes / wideUnitBytes 'unwritten'
+		storeUnit(data, index: i, value: unwrittenUnit)
+	end 'unwritten'
+	storeMountPointReparse(data, substitute: substituteName, substituteUnits: substituteUnits, print: printName, printUnits: printUnits)
+	freeUncounted(substituteName)
+	freeUncounted(printName)
+	var units as Count
+	let stored = substituteNameOf(data, pathOffset: reparseMountPointPathOffset, units: units)
+	let shown = __Raw.wrappingAdd(__Raw.wrappingAdd(data, right: reparseMountPointPathOffset), right: __Raw.loadWord16(data, offset: reparsePrintOffsetOffset))
+	write(standardOutputStream, text: "mount point of {substitute}, print {print}: {itoa(bytes, unsigned: true)} bytes, tag {itoa(__Raw.loadWord32(data, offset: 0), unsigned: true)}, data {word16(data, offset: reparseDataLengthOffset)}, ")
+	write(standardOutputStream, text: "substitute at {word16(data, offset: reparseSubstituteOffsetOffset)} of {word16(data, offset: reparseSubstituteLengthOffset)}, print at {word16(data, offset: reparsePrintOffsetOffset)} of {word16(data, offset: reparsePrintLengthOffset)}, ")
+	write(standardOutputStream, text: "names {stringOfUnits(stored, units: units)}, {stringOfUnits(shown, units: printUnits)}, ends {itoa(unitAt(stored, index: units), unsigned: true)} and {itoa(unitAt(shown, index: printUnits), unsigned: true)}\n")
+	freeUncounted(data)
+end 'mountPoint'
+
+function takes(name String, deletion Deletion)
+	var taken = ""
+	for kind in 0 upto kindsOfMode 'kinds'
+		let entry = kind as ModeKind
+		if not takenByDelete(classOfKind(entry), deletion: deletion) then continue 'kinds'
+		let separator = "" if taken.isEmpty() else ", "
+		if entry == modeKindRegular then taken = "{taken}{separator}a regular file"
+		if entry == modeKindDirectory then taken = "{taken}{separator}a directory"
+		if entry == modeKindSymbolicLink then taken = "{taken}{separator}a symbolic link"
+		if entry == modeKindSocket then taken = "{taken}{separator}a socket"
+		if entry == modeKindIrregular then taken = "{taken}{separator}an irregular entry"
+		if entry == modeKindJunction then taken = "{taken}{separator}a junction"
+		if takenByDelete(entryClassMountedVolume, deletion: deletion) then panic("a delete takes a mounted volume")
+	end 'kinds'
+	write(standardOutputStream, text: "{name} takes {taken}\n")
+end 'takes'
+
+function main() returns ExitCode
+	for stored in ["\\??\\C:\\a", "\\??\\C:\\", "\\??\\C:", "\\??\\UNC\\s\\sh\\a", "\\??\\unc\\s\\sh"] 'paths'
+		read(stored, relative: false)
+	end 'paths'
+	let guid = "\{01234567-89ab-CDEF-0123-456789abcdef\}"
+	for stored in ["\\??\\Volume{guid}\\", "\\??\\volume{guid}\\", "\\??\\Volume{guid}", "\\??\\Volume{guid}\\d"] 'volumes'
+		read(stored, relative: false)
+	end 'volumes'
+	read("\\??\\Volume\{01234567-89ab-CDEF-0123-456789abcdeg\}\\", relative: false)
+	read("\\??\\Volume\{0123456789ab-CDEF-0123-456789abcdef01\}\\", relative: false)
+	for stored in ["\\\\?\\Volume{guid}\\", "\\??\\pipe\\a", "\\??\\", "C:\\a", "é\\b"] 'others'
+		read(stored, relative: false)
+	end 'others'
+	read("\\??\\C:\\a", relative: true)
+	mountPoint("\\??\\C:\\f", print: "C:\\f")
+	mountPoint("\\??\\C:\\f", print: "")
+	takes("file", deletion: Deletion.file)
+	takes("directory", deletion: Deletion.directory)
+	takes("link", deletion: Deletion.link)
+	takes("fileOrLink", deletion: Deletion.fileOrLink)
+	return 0
+end 'main'

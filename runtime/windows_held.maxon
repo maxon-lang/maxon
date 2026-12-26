@@ -139,15 +139,6 @@
 		return status
 	end 'heldEntryStatus'
 
-	// handleRecord is statHandle of an open handle, in the blocking bracket.
-	function handleRecord(handle Count, record Count) returns Count
-		let scratch = __Raw.frameBuffer(findDataBytes)
-		enterBlocking()
-		let win32 = statHandle(handle, record: record, scratch: scratch)
-		exitBlocking()
-		return win32
-	end 'handleRecord'
-
 	// heldEntry opens the entry of a name of a directory with access and fills a stat record with what it is, or fails the
 	// entry and gives false, with nothing left open.
 	function heldEntry(directory Count, name String, access Count, record Count, errorAddress Count, sets handle Count) returns bool
@@ -158,7 +149,7 @@
 			failWith(errorAddress, errorCase: heldStatusFailureOf(status))
 			return false
 		end 'refused'
-		let win32 = handleRecord(opened, record: record)
+		let win32 = statHandle(opened, record: record)
 		if win32 != 0 'unread'
 			_ = closeFileHandle(opened, writes: false)
 			endWithError(errorAddress, osError: win32, table: heldFailures())
@@ -197,7 +188,7 @@
 			return 0
 		end 'refused'
 		let record = __Raw.frameBuffer(statRecordBytes)
-		win32 = handleRecord(handle, record: record)
+		win32 = statHandle(handle, record: record)
 		if win32 != 0 'unread'
 			_ = closeFileHandle(handle, writes: false)
 			endWithError(errorAddress, osError: win32, table: heldFailures())
@@ -345,16 +336,15 @@
 	end 'atIsWritableByThisUserAlone'
 
 	function atDeleteFile(directory Count, name String, errorAddress Count)
-		removedEntry(directory, name: name, takesDirectory: false, errorAddress: errorAddress)
+		removedEntry(directory, name: name, deletion: Deletion.fileOrLink, errorAddress: errorAddress)
 	end 'atDeleteFile'
 
 	function atDeleteDirectory(directory Count, name String, errorAddress Count)
-		removedEntry(directory, name: name, takesDirectory: true, errorAddress: errorAddress)
+		removedEntry(directory, name: name, deletion: Deletion.directory, errorAddress: errorAddress)
 	end 'atDeleteDirectory'
 
-	// removedEntry removes the entry of a name, of the kind that takesDirectory asks for (takenByDelete), through the handle
-	// that was looked at.
-	function removedEntry(directory Count, name String, takesDirectory bool, errorAddress Count)
+	// removedEntry removes the entry of a name, where the deletion takes it, through the handle that was looked at.
+	function removedEntry(directory Count, name String, deletion Deletion, errorAddress Count)
 		let record = __Raw.frameBuffer(statRecordBytes)
 		let wide = wideOf(name)
 		var handle as Count
@@ -369,7 +359,8 @@
 			endWithError(errorAddress, osError: win32, table: heldFailures())
 			return
 		end 'unread'
-		if not takenByDelete(recordKind(record), takesDirectory: takesDirectory) 'other'
+		var kind as ModeKind
+		if not takenByDelete(entryOfRecord(record, kind: kind), deletion: deletion) 'other'
 			_ = closeFileHandle(handle, writes: false)
 			failWith(errorAddress, errorCase: heldOtherKind)
 			return
@@ -392,7 +383,7 @@
 		let readsAttributes = status != ntStatusAccessDenied
 		if not readsAttributes then status = ntOpened(root, name: name, units: units, access: deleteAccess, disposition: ntFileOpen, options: ntUnsynchronizedEntryOptions, handleAddress: __Raw.addressOf(opened))
 		if not ntSuccess(status) then return status
-		win32 = handleRecord(opened, record: record) if readsAttributes else unreadRecord(opened, record: record)
+		win32 = statHandle(opened, record: record) if readsAttributes else unreadRecord(opened, record: record)
 		if win32 == 0 'judged'
 			handle = opened
 		end 'judged' else 'unjudged'
@@ -401,16 +392,18 @@
 		return status
 	end 'openedForDelete'
 
-	// unreadRecord fills the stat record of an entry whose handle reads no attributes, and gives the Win32 error or 0. The
-	// handle still tells a directory from what is none, which a file's delete takes whichever it is. A directory may be a link
-	// to one, which nothing here tells, so it is refused as a denied access: no entry of an unjudged kind is deleted.
+	// unreadRecord fills the stat record of an entry whose handle reads no attributes, as far as entryOfRecord reads it, and gives
+	// the Win32 error or 0. The handle still tells a directory from what is none, and gives the reparse data. An entry of a
+	// file system that has none is no link. Any other error of either is the record's: no entry whose class is not known is
+	// deleted.
 	function unreadRecord(handle Count, record Count) returns Count
 		let information = __Raw.frameBuffer(standardInformationBytes)
 		let win32 = standardInformation(handle, information: information)
 		if win32 != 0 then return win32
-		if __Raw.loadByte(information, offset: standardDirectoryOffset) != 0 then return win32AccessDenied
 		fillWords(record, bytes: statRecordBytes, word: 0)
-		return 0
+		if __Raw.loadByte(information, offset: standardDirectoryOffset) != 0 then __Raw.storeWord(record, offset: statRecordAttributesOffset, value: fileAttributeDirectory)
+		let unread = reparseTold(handle, record: record)
+		return 0 if unread == win32NotAReparsePoint or lacksReparsePointsByWin32(unread) else unread
 	end 'unreadRecord'
 
 	// setInformation is NtSetInformationFile of a handle, in the blocking bracket.

@@ -1,0 +1,60 @@
+// A delete whose handle may read no attributes (openedForDelete, whose second open asks DELETE alone) still judges the entry, by
+// what that handle does tell: whether it is a directory, and its reparse data. A link to a directory is no directory then either,
+// and a mounted volume is no delete's to take. The test opens each entry with DELETE alone and judges and deletes it by the
+// functions that the delete calls, since no test can bring a program to an entry that refuses the first open.
+//
+// Where the entries lead: `junction` to the directory `target` that the test makes beside it; `mounted` to the root of a volume
+// that is not there (volumeOfNone).
+// with: runtime/windowsentries
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> a file: a file, regular; Directory.delete refused true, File.delete done true, there false
+//> a junction: a link, junction; Directory.delete refused true, File.delete done true, there false
+//> a mounted volume: a mounted volume, irregular; Directory.delete refused true, File.delete done false, there true
+//> a directory: a directory, directory; File.delete refused true, Directory.delete done true, there false
+//> what the junction led to: a file there true
+//> the errors of a file system without reparse points are told true, a denied access is not true
+
+// deletedUnread has the entry of a name judged and deleted through a handle that may do nothing else, first by the deletion that
+// is to be refused and then by the other.
+function deletedUnread(label String, base String, name String, refusedBy Deletion, refusedName String, takenBy Deletion, takenName String)
+	let directory = directoryHeld(base)
+	let handle = openedEntry(directory, name: name, access: deleteAccess)
+	let record = __Raw.frameBuffer(statRecordBytes)
+	let win32 = unreadRecord(handle, record: record)
+	if win32 != 0 then panic("{name} is not judged: Win32 error {itoa(win32, unsigned: true)}")
+	let refused = disposedEntry(handle, record: record, deletion: refusedBy) != 0
+	let done = disposedEntry(handle, record: record, deletion: takenBy) == 0
+	_ = closeFileHandle(handle, writes: false)
+	_ = closeFileHandle(directory, writes: false)
+	write(standardOutputStream, text: "{label}: {entryNamed(record)}; {refusedName} refused {refused}, {takenName} done {done}, there {osEntryExists("{base}\\{name}")}\n")
+end 'deletedUnread'
+
+// deletedAsLinkOrFile is deletedUnread of an entry that is no directory.
+function deletedAsLinkOrFile(label String, base String, name String)
+	deletedUnread(label, base: base, name: name, refusedBy: Deletion.directory, refusedName: "Directory.delete", takenBy: Deletion.fileOrLink, takenName: "File.delete")
+end 'deletedAsLinkOrFile'
+
+function main() returns ExitCode
+	let base = scratchOf("unread")
+	let target = "{base}\\target"
+	let kept = "{target}\\kept"
+	let mounted = "{base}\\mounted"
+	directoryMade(target)
+	fileMade(kept)
+	fileMade("{base}\\file")
+	directoryMade("{base}\\directory")
+	reparsePointTo("{base}\\junction", target: target)
+	reparsePointTo(mounted, target: volumeOfNone)
+	deletedAsLinkOrFile("a file", base: base, name: "file")
+	deletedAsLinkOrFile("a junction", base: base, name: "junction")
+	deletedAsLinkOrFile("a mounted volume", base: base, name: "mounted")
+	deletedUnread("a directory", base: base, name: "directory", refusedBy: Deletion.fileOrLink, refusedName: "File.delete", takenBy: Deletion.directory, takenName: "Directory.delete")
+	write(standardOutputStream, text: "what the junction led to: a file there {osExists(kept)}\n")
+	let told = lacksReparsePointsByWin32(win32ErrorOfStatus(ntStatusInvalidDeviceRequest)) and lacksReparsePointsByWin32(win32ErrorOfStatus(ntStatusNotSupported))
+	write(standardOutputStream, text: "the errors of a file system without reparse points are told {told}, a denied access is not {not lacksReparsePointsByWin32(win32ErrorOfStatus(ntStatusAccessDenied))}\n")
+	mountPointCut(mounted)
+	fileCut(kept)
+	directoryCut(target)
+	directoryCut(base)
+	return 0
+end 'main'

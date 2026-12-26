@@ -2,6 +2,7 @@
 // FileDispositionInformationEx (removedPlainly), what each call of a held directory answers for the name that such a delete
 // leaves being deleted while another handle is open, and the look at a handle that reads no attributes (unreadRecord). The
 // runtime's functions are called on handles of the test's own.
+// with: runtime/windowsentries
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 //> a file: deleted true, there false
 //> a read-only file: deleted true, there false
@@ -11,19 +12,11 @@
 //> a look at it and a move of it: mode notFound true, identity notFound true, readLink notFound true, requireReplaceable notFound true, moveNew notFound true
 //> once the last handle is closed: there false
 //> a handle of a file that reads no attributes: judged true, a regular file true
-//> a handle of a directory that reads no attributes: refused as a denied access true
+//> a handle of a directory that reads no attributes: judged true, a directory true, deleted true, there false
 
 function said(label String)
 	write(standardOutputStream, text: "{label}: ")
 end 'said'
-
-// openedEntry is a handle of the entry of name of a held directory, with access.
-function openedEntry(directory Count, name String, access Count) returns Count
-	var handle = 0 as Count
-	let status = heldEntryStatus(directory, name: name, access: access, disposition: ntFileOpen, options: 0, handleAddress: __Raw.addressOf(handle))
-	if not ntSuccess(status) then panic("{name} could not be opened: status {itoa(status, unsigned: true)}")
-	return handle
-end 'openedEntry'
 
 // deletedPlainly is the NTSTATUS of removedPlainly of the entry of name, through a handle opened as a delete opens it.
 function deletedPlainly(directory Count, name String) returns Count
@@ -54,25 +47,6 @@ function isReadOnly(path String) returns bool
 	return (__Raw.loadWord(record, offset: statRecordAttributesOffset) and fileAttributeReadOnly) != 0
 end 'isReadOnly'
 
-function made(path String)
-	var refused = 0 as Count
-	osWriteTextMode(path, content: "bytes", executable: false, errorAddress: __Raw.addressOf(refused))
-	if refused != 0 then panic("{path} could not be made")
-end 'made'
-
-// judgedUnread is what unreadRecord gives a handle of the entry of name that may delete it and do nothing else, with the
-// entry's kind in record.
-function judgedUnread(directory Count, name String, record Count) returns Count
-	let wide = wideOf(name)
-	var handle = 0 as Count
-	let status = ntOpened(directory, name: wide, units: wideLength(wide), access: deleteAccess, disposition: ntFileOpen, options: ntUnsynchronizedEntryOptions, handleAddress: __Raw.addressOf(handle))
-	freeUncounted(wide)
-	if not ntSuccess(status) then panic("{name} could not be opened to delete alone")
-	let win32 = unreadRecord(handle, record: record)
-	_ = closeFileHandle(handle, writes: false)
-	return win32
-end 'judgedUnread'
-
 function main() returns ExitCode
 	var refused = 0 as Count
 	let refusal = __Raw.addressOf(refused)
@@ -82,20 +56,21 @@ function main() returns ExitCode
 	let full = "{base}\\full"
 	let inner = "{full}\\inner"
 	let pending = "{base}\\pending"
+	let unread = "{base}\\unread"
 	if not osCreateDirectory(base) then panic("the directory could not be made")
 	let directory = atOpen(base, errorAddress: refusal)
 	if refused != 0 then panic("the directory could not be held")
-	made(file)
+	fileMade(file)
 	said("a file")
 	var deleted = ntSuccess(deletedPlainly(directory, name: "file"))
 	write(standardOutputStream, text: "deleted {deleted}, there {osEntryExists(file)}\n")
-	made(file)
+	fileMade(file)
 	madeReadOnly(directory, name: "file")
 	said("a read-only file")
 	deleted = ntSuccess(deletedPlainly(directory, name: "file"))
 	write(standardOutputStream, text: "deleted {deleted}, there {osEntryExists(file)}\n")
 	if not osCreateDirectory(empty) or not osCreateDirectory(full) then panic("the directories could not be made")
-	made(inner)
+	fileMade(inner)
 	madeReadOnly(directory, name: "empty")
 	madeReadOnly(directory, name: "full")
 	said("an empty read-only directory")
@@ -104,7 +79,7 @@ function main() returns ExitCode
 	said("a full read-only directory")
 	let status = deletedPlainly(directory, name: "full")
 	write(standardOutputStream, text: "refused as not empty {status == ntStatusDirectoryNotEmpty}, read-only still {isReadOnly(full)}\n")
-	made(pending)
+	fileMade(pending)
 	let other = openedEntry(directory, name: "pending", access: fileReadAttributesAccess or synchronizeAccess)
 	if not ntSuccess(deletedPlainly(directory, name: "pending")) then panic("pending could not be deleted")
 	said("a name being deleted")
@@ -130,13 +105,20 @@ function main() returns ExitCode
 	_ = closeFileHandle(other, writes: false)
 	said("once the last handle is closed")
 	write(standardOutputStream, text: "there {osEntryExists(pending)}\n")
-	made(file)
+	fileMade(file)
 	let record = __Raw.frameBuffer(statRecordBytes)
 	said("a handle of a file that reads no attributes")
-	let ofFile = judgedUnread(directory, name: "file", record: record)
-	write(standardOutputStream, text: "judged {ofFile == 0}, a regular file {recordKind(record) == modeKindRegular}\n")
+	let ofFile = openedEntry(directory, name: "file", access: deleteAccess)
+	let fileJudged = unreadRecord(ofFile, record: record) == 0
+	_ = closeFileHandle(ofFile, writes: false)
+	write(standardOutputStream, text: "judged {fileJudged}, a regular file {recordKind(record) == modeKindRegular}\n")
+	directoryMade(unread)
 	said("a handle of a directory that reads no attributes")
-	write(standardOutputStream, text: "refused as a denied access {judgedUnread(directory, name: "full", record: record) == win32AccessDenied}\n")
+	let ofDirectory = openedEntry(directory, name: "unread", access: deleteAccess)
+	let directoryJudged = unreadRecord(ofDirectory, record: record) == 0
+	let gone = disposedEntry(ofDirectory, record: record, deletion: Deletion.directory) == 0
+	_ = closeFileHandle(ofDirectory, writes: false)
+	write(standardOutputStream, text: "judged {directoryJudged}, a directory {recordKind(record) == modeKindDirectory}, deleted {gone}, there {osEntryExists(unread)}\n")
 	_ = closeFileHandle(directory, writes: false)
 	osDelete(file, errorAddress: refusal)
 	if refused == 0 then osDelete(inner, errorAddress: refusal)

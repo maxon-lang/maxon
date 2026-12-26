@@ -861,6 +861,20 @@ release's version as its heading when the release is cut.
 - On Windows `File.createText` and `FileWriter.openNew` at a symbolic link whose target is gone throw `alreadyExists`, as they
   do on Linux and macOS, where 0.7.0 made the file that the link names.
   Fix: delete the link first, or create the file at the path that it names (`File.readLink`).
+- `FileKind` has the case `junction`, and on Windows `File.linkMode` of a junction is `FileKind.junction`, not
+  `irregular`.
+  Fix: add a `junction` arm to each `match` on a `FileKind` (`E2026`), and test for `junction` where the program took
+  `irregular` for a junction.
+- On Windows a volume mounted in a folder is no link and no delete removes it: `File.readLink` of the folder throws
+  `notALink`, where 0.7.0 gave the volume's name (`\??\Volume{…}\`), and `Directory.delete` of it throws `deleteFailed`, where
+  0.7.0 removed the folder. `Directory.removeTree` of a tree that holds one leaves it and answers it, where 0.7.0 removed
+  the folder too.
+  Fix: take the volume off its folder first (`mountvol <folder> /D`), and then delete the folder. Where `File.readLink` told
+  whether a volume is mounted, compare `File.linkMode(path).kind` with `FileKind.irregular`, which such a folder is.
+- On Windows `File.readLink` of a link or a junction to a folder of a volume by its GUID gives a path that can be opened,
+  `\\?\Volume{…}\…`, where 0.7.0 gave `\??\Volume{…}\…`, which Windows' calls do not take. A link that holds no text the system
+  reads, such as one that WSL makes, throws `failed`, where 0.7.0 threw `notALink`.
+  Fix: use the text as it is, and remove code that wrote `\\?\` for its `\??\`. Match `failed` where such a link is met.
 - On Windows `File.delete` removes a link to a directory, a symbolic link or a junction, as it removes every link on Linux and
   macOS, where 0.7.0 threw `accessDenied`, and `Directory.delete` of one throws `deleteFailed` and leaves it, where 0.7.0 removed
   it.

@@ -502,7 +502,7 @@ function linkKind(path FilePath) returns String
 		return e.name.clone()
 	end 'refused'
 	#if os(Windows)
-		return "the link's own" if mode.kind == FileKind.irregular else mode.kind.name.clone()
+		return "the link's own" if mode.kind == FileKind.junction else mode.kind.name.clone()
 	#else
 		return "the link's own" if mode.kind == FileKind.symbolicLink else mode.kind.name.clone()
 	#endif
