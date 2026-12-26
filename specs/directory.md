@@ -737,6 +737,181 @@ end 'main'
 42
 ```
 
+<!-- test: delete-refuses-a-link-of-any-kind-as-failed-and-leaves-it -->
+<!-- unsupported-targets: wasm32-wasi -->
+`Directory.delete` of a link is `deleteFailed`, whether it names a file, a directory or nothing: the link stays, and so does
+what it names, an empty directory among it. On Windows a junction is such a link too; a symbolic link there takes an elevated or
+a developer's process, and the case says on standard error where it could make none. The case prints only what differs from that.
+```maxon
+let linkToolDeadlineMs = 30000 as WaitDeadlineMs
+
+function ranTool(tool String, arguments StringArray) returns bool
+	let ran = try Subprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: linkToolDeadlineMs) otherwise return false
+	return ran.succeeded()
+end 'ranTool'
+
+function symbolicLink(link FilePath, target FilePath, toDirectory bool) returns bool
+	#if os(Windows)
+		var arguments = ["/c", "mklink", link.path.clone(), target.path.clone()]
+		if toDirectory then arguments = ["/c", "mklink", "/D", link.path.clone(), target.path.clone()]
+		return ranTool("cmd", arguments: arguments)
+	#else
+		return ranTool("ln", arguments: ["-s", target.path.clone(), link.path.clone()])
+	#endif
+end 'symbolicLink'
+
+#if os(Windows)
+	function junction(link FilePath, target FilePath)
+		if not ranTool("cmd", arguments: ["/c", "mklink", "/J", link.path.clone(), target.path.clone()]) then panic("no junction {link.path}")
+	end 'junction'
+
+	function plantJunctions(base FilePath, mutates links FilePathArray)
+		links.push(base.join("junction"))
+		junction(base.join("junction"), target: base.join("directory"))
+		links.push(base.join("junction-to-empty"))
+		junction(base.join("junction-to-empty"), target: base.join("empty"))
+		let gone = base.join("gone")
+		try Directory.createAll(gone) otherwise panic("cannot make {gone.path}")
+		links.push(base.join("dangling-junction"))
+		junction(base.join("dangling-junction"), target: gone)
+		try Directory.delete(gone) otherwise panic("cannot remove {gone.path}")
+	end 'plantJunctions'
+#endif
+
+function plantSymbolicLinks(base FilePath, mutates links FilePathArray)
+	if not symbolicLink(base.join("file-link"), target: base.join("file"), toDirectory: false) 'unmade'
+		#if os(Windows)
+			printError("no symbolic link was made: the process is neither elevated nor a developer's\n")
+			return
+		#else
+			panic("no symbolic link")
+		#endif
+	end 'unmade'
+	links.push(base.join("file-link"))
+	if not symbolicLink(base.join("directory-link"), target: base.join("directory"), toDirectory: true) then panic("no directory link")
+	links.push(base.join("directory-link"))
+	if not symbolicLink(base.join("link-to-empty"), target: base.join("empty"), toDirectory: true) then panic("no directory link")
+	links.push(base.join("link-to-empty"))
+	if not symbolicLink(base.join("dangling-file-link"), target: base.join("nowhere"), toDirectory: false) then panic("no dangling link")
+	links.push(base.join("dangling-file-link"))
+	if not symbolicLink(base.join("dangling-directory-link"), target: base.join("nowhere"), toDirectory: true) then panic("no dangling link")
+	links.push(base.join("dangling-directory-link"))
+end 'plantSymbolicLinks'
+
+function entryThere(path FilePath) returns bool
+	_ = try File.linkMode(path) otherwise return false
+	return true
+end 'entryThere'
+
+function judge(link FilePath)
+	var answer = "done"
+	try Directory.delete(link) otherwise (refusal) 'refused'
+		answer = refusal.name.clone()
+	end 'refused'
+	let there = entryThere(link)
+	if answer != "deleteFailed" or not there then print("{link.filename()}: Directory.delete answered {answer}, the link there {there}\n")
+end 'judge'
+
+function expectKept(path FilePath)
+	let text = try File.readText(path) otherwise "(unread)"
+	if text != "kept" then print("{path.filename()} holds '{text}'\n")
+end 'expectKept'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("refuse-link-*") otherwise return 1
+	let directory = base.join("directory")
+	try File.writeText(base.join("file"), content: "kept") otherwise return 2
+	try Directory.createAll(directory) otherwise return 3
+	try File.writeText(directory.join("inner"), content: "kept") otherwise return 4
+	try Directory.createAll(base.join("empty")) otherwise return 5
+	var links = FilePathArray.create(0)
+	#if os(Windows)
+		plantJunctions(base, links: links)
+	#endif
+	plantSymbolicLinks(base, links: links)
+	for link in links 'each'
+		judge(link)
+	end 'each'
+	expectKept(base.join("file"))
+	expectKept(directory.join("inner"))
+	if not Directory.isDirectory(base.join("empty")) then print("the empty directory is gone\n")
+	if not Directory.removeTree(base).isEmpty() then return 6
+	return 0
+end 'main'
+```
+```stdout
+```
+```exitcode
+0
+```
+
+<!-- test: delete-judges-the-kind-of-an-entry-that-another-process-holds -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+An entry of the kind that a delete does not take is refused as that, held or not: a directory that another process works in is
+`accessDenied` to `File.delete`, and a file held open without delete sharing is `deleteFailed` to `Directory.delete`. The call
+that takes the kind is `busy`. Only Windows refuses to delete what another process holds.
+```maxon
+let holderEndMs = 30000 as WaitDeadlineMs
+
+let holderAnnouncement = "holding"
+
+function holderArguments(file FilePath, worked FilePath) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("-NoProfile")
+	arguments.push("-NonInteractive")
+	arguments.push("-Command")
+	arguments.push("$ErrorActionPreference = 'Stop'; $held = [System.IO.File]::Open('{file.path}', 'Open', 'Read', 'Read'); [System.IO.Directory]::SetCurrentDirectory('{worked.path}'); [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); [void][Console]::In.ReadToEnd()")
+	return arguments
+end 'holderArguments'
+
+function heldAnnounced(mutates holder StreamingSubprocess) returns bool
+	var output = try holder.takeStdout() otherwise return false
+	let announcement = try output.readLine() otherwise return false
+	return match announcement 'announcement'
+		line(text) gives text.trim() == holderAnnouncement
+		ended gives false
+	end 'announcement'
+end 'heldAnnounced'
+
+function asFile(path FilePath) returns String
+	try File.delete(path) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "done"
+end 'asFile'
+
+function asDirectory(path FilePath) returns String
+	try Directory.delete(path) otherwise (refusal) 'refused'
+		return refusal.name.clone()
+	end 'refused'
+	return "done"
+end 'asDirectory'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("delete-held-*") otherwise return 1
+	let file = base.join("file")
+	let worked = base.join("worked")
+	try File.writeText(file, content: "kept") otherwise return 2
+	try Directory.createAll(worked) otherwise return 3
+	var holder = try StreamingSubprocess.spawn(Executable.name("powershell"), arguments: holderArguments(file, worked: worked)) otherwise return 4
+	if not heldAnnounced(holder) then return 5
+	print("a directory a process works in: File.delete {asFile(worked)}, Directory.delete {asDirectory(worked)}\n")
+	print("a file another process holds: File.delete {asFile(file)}, Directory.delete {asDirectory(file)}\n")
+	holder.closeStdin()
+	_ = try holder.wait(deadline: WaitDeadline.within(holderEndMs)) otherwise return 6
+	holder.release()
+	if not Directory.removeTree(base, waitForBusy: Directory.afterRunWait).isEmpty() then return 7
+	return 0
+end 'main'
+```
+```stdout
+a directory a process works in: File.delete accessDenied, Directory.delete busy
+a file another process holds: File.delete busy, Directory.delete deleteFailed
+```
+```exitcode
+0
+```
+
 <!-- test: delete-refuses-a-differently-cased-spelling-of-an-existing-file -->
 <!-- unsupported-targets: x64-windows -->
 Whether a path names an entry is the file system's answer, not a comparison of spellings: on a volume that
