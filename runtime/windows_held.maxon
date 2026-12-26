@@ -1,0 +1,596 @@
+// The held directory (rt.at) and File.createLink on Windows, Go's os.Root there (os/root_windows.go over
+// internal/syscall/windows' at_windows.go and symlink_windows.go). Each call opens the one name relative to the directory's
+// handle with FILE_OPEN_REPARSE_POINT, so that no link there is followed, looks at what that handle is, and does nothing
+// through a handle of the wrong kind. OBJ_DONT_REPARSE is not asked for: it refuses the open of a link that is to be read,
+// deleted or moved.
+
+#if os(Windows)
+	// OBJ_CASE_INSENSITIVE, as Windows compares names.
+	let objectCaseInsensitive = 0x40 as Count
+
+	// NtCreateFile's dispositions, FILE_OPEN and FILE_CREATE, and its options (Go's types_windows.go).
+	let ntFileOpen = 1 as Count
+
+	let ntFileCreate = 2 as Count
+
+	let ntDirectoryFile = 0x1 as Count
+
+	let ntSynchronousIoNonalert = 0x20 as Count
+
+	let ntNonDirectoryFile = 0x40 as Count
+
+	let ntOpenForBackupIntent = 0x4000 as Count
+
+	let ntOpenReparsePoint = 0x00200000 as Count
+
+	// The options of every open: a handle whose calls end before they return, and the backup privilege where the process has
+	// it, without which no directory is opened.
+	let ntOpenOptions = ntSynchronousIoNonalert or ntOpenForBackupIntent
+
+	// The options of an open of an entry itself.
+	let ntEntryOptions = ntOpenOptions or ntOpenReparsePoint
+
+	// FILE_GENERIC_READ and FILE_GENERIC_WRITE, which NtCreateFile takes in the place of CreateFileW's generic rights, and
+	// FILE_READ_ATTRIBUTES, which the look at a handle needs and CreateFileW adds by itself.
+	let fileGenericRead = 0x120089 as Count
+
+	let fileGenericWrite = 0x120116 as Count
+
+	let fileReadAttributesAccess = 0x80 as Count
+
+	// FILE_INFORMATION_CLASS values (wdm.h): FileBasicInformation, FileRenameInformation, FileDispositionInformation and
+	// FileDispositionInformationEx.
+	let fileInformationBasic = 4 as Count
+
+	let fileInformationRename = 10 as Count
+
+	let fileInformationDisposition = 13 as Count
+
+	let fileInformationDispositionEx = 64 as Count
+
+	// FILE_DISPOSITION_INFORMATION_EX's Flags: FILE_DISPOSITION_DELETE, FILE_DISPOSITION_POSIX_SEMANTICS, by which the name
+	// goes at once though others hold the file open, and FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE.
+	let dispositionPosixDelete = 0x13 as Count
+
+	let dispositionExBytes = 4 as Count
+
+	// FILE_DISPOSITION_INFORMATION is one BOOLEAN, DeleteFile.
+	let dispositionBytes = 1 as Count
+
+	// FILE_BASIC_INFORMATION: four times, each 0 for one that stays as it is, and the attributes, 0 for attributes that stay.
+	let basicInformationBytes = 40 as Count
+
+	let basicAttributesOffset = 32 as Count
+
+	// FILE_RENAME_INFORMATION: ReplaceIfExists, the RootDirectory that the new name is relative to, FileNameLength in bytes
+	// and the name. Its size is that of the structure with one unit of a name.
+	let renameInformationBytes = 24 as Count
+
+	let renameRootOffset = 8 as Count
+
+	let renameNameLengthOffset = 16 as Count
+
+	let renameNameOffset = 20 as Count
+
+	// FSCTL_SET_REPARSE_POINT (Go's reparse_windows.go).
+	let fsctlSetReparsePoint = 0x000900A4 as Count
+
+	// SE_CREATE_SYMBOLIC_LINK_PRIVILEGE (wdm.h).
+	let createSymbolicLinkPrivilege = 35 as Count
+
+	// The room of a link's making: the privilege's number, the state that RtlAcquirePrivilege gives and RtlReleasePrivilege
+	// takes back, and the disposition of a link that was not made.
+	let linkPrivilegeOffset = 0 as Count
+
+	let linkStateOffset = 8 as Count
+
+	let linkDispositionOffset = 16 as Count
+
+	let linkScratchBytes = 24 as Count
+
+	// The cases that a Win32 error of a call here is.
+	function heldFailures() returns Count
+		return failureCases(heldNotFound, accessDenied: heldAccessDenied, busy: heldBusy, alreadyExists: heldAlreadyExists, other: heldFailed)
+	end 'heldFailures'
+
+	// endWithStatus ends an entry that did a call of ntdll with no error where the status says success, and with a case.
+	function endWithStatus(errorAddress Count, status Count, errorCase Count)
+		endWithCase(errorAddress, osError: 0 if ntSuccess(status) else status, errorCase: errorCase)
+	end 'endWithStatus'
+
+	// ntOpened opens or makes, by disposition, the name of units units at name relative to the handle root (storeObjectName),
+	// stores the handle at handleAddress and gives the NTSTATUS.
+	function ntOpened(root Count, name Count, units Count, access Count, disposition Count, options Count, handleAddress Count) returns Count
+		let create = ntdllFunction("NtCreateFile")
+		let block = __Raw.frameBuffer(ntOpenBytes)
+		storeObjectName(block, root: root, name: name, units: units, flags: objectCaseInsensitive)
+		enterBlocking()
+		let status = ntCreateFileCall(create, block: block, access: access, attributes: fileAttributeNormal, share: fileShareAll, disposition: disposition, options: options)
+		exitBlocking()
+		__Raw.storeWord(handleAddress, offset: 0, value: __Raw.loadWord(block, offset: openHandleOffset))
+		return status
+	end 'ntOpened'
+
+	// heldEntryStatus is ntOpened of the entry of a name of a directory itself, with the options besides those of every such
+	// open.
+	function heldEntryStatus(directory Count, name String, access Count, disposition Count, options Count, handleAddress Count) returns Count
+		let wide = wideOf(name)
+		let units = wideLength(wide)
+		var status = ntStatusNameTooLong
+		if units <= ntNameUnitsMost then status = ntOpened(directory, name: wide, units: units, access: access, disposition: disposition, options: ntEntryOptions or options, handleAddress: handleAddress)
+		freeUncounted(wide)
+		return status
+	end 'heldEntryStatus'
+
+	// handleRecord is statHandle of an open handle, in the blocking bracket.
+	function handleRecord(handle Count, record Count) returns Count
+		let scratch = __Raw.frameBuffer(findDataBytes)
+		enterBlocking()
+		let win32 = statHandle(handle, record: record, scratch: scratch)
+		exitBlocking()
+		return win32
+	end 'handleRecord'
+
+	// heldEntry opens the entry of a name of a directory with access and fills a stat record with what it is, or fails the
+	// entry and gives false, with nothing left open.
+	function heldEntry(directory Count, name String, access Count, record Count, errorAddress Count, sets handle Count) returns bool
+		var opened = 0 as Count
+		let status = heldEntryStatus(directory, name: name, access: access, disposition: ntFileOpen, options: 0, handleAddress: __Raw.addressOf(opened))
+		handle = opened
+		if not ntSuccess(status) 'refused'
+			failWith(errorAddress, errorCase: heldStatusFailureOf(status))
+			return false
+		end 'refused'
+		let win32 = handleRecord(opened, record: record)
+		if win32 != 0 'unread'
+			_ = closeFileHandle(opened, writes: false)
+			endWithError(errorAddress, osError: win32, table: heldFailures())
+			return false
+		end 'unread'
+		return true
+	end 'heldEntry'
+
+	// heldDirectoryOf ends an open of a directory with the handle of what was opened, which anything else than a directory
+	// refuses.
+	function heldDirectoryOf(handle Count, record Count, errorAddress Count) returns Count
+		if recordKind(record) != modeKindDirectory 'other'
+			_ = closeFileHandle(handle, writes: false)
+			failWith(errorAddress, errorCase: heldOtherKind)
+			return 0
+		end 'other'
+		succeed(errorAddress)
+		return handle
+	end 'heldDirectoryOf'
+
+	// atOpen follows the links of the path, the program having named it, as Go's os.OpenRoot does.
+	function atOpen(path String, errorAddress Count) returns Count
+		var win32 = 0 as Count
+		let handle = openWide(widePathOf(path), access: fileGenericRead, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		if handle == invalidHandle 'refused'
+			endWithError(errorAddress, osError: win32, table: heldFailures())
+			return 0
+		end 'refused'
+		let record = __Raw.frameBuffer(statRecordBytes)
+		win32 = handleRecord(handle, record: record)
+		if win32 != 0 'unread'
+			_ = closeFileHandle(handle, writes: false)
+			endWithError(errorAddress, osError: win32, table: heldFailures())
+			return 0
+		end 'unread'
+		return heldDirectoryOf(handle, record: record, errorAddress: errorAddress)
+	end 'atOpen'
+
+	function atOpenDirectory(directory Count, name String, errorAddress Count) returns Count
+		let record = __Raw.frameBuffer(statRecordBytes)
+		var handle as Count
+		if not heldEntry(directory, name: name, access: fileGenericRead, record: record, errorAddress: errorAddress, handle: handle) then return 0
+		return heldDirectoryOf(handle, record: record, errorAddress: errorAddress)
+	end 'atOpenDirectory'
+
+	// atOpenFile gives a regular file alone. A deduplicated file is one, and a reparse point: its handle that left the reparse
+	// point alone reads the stub and not the data, so the file is opened again (dataHandle).
+	function atOpenFile(directory Count, name String, errorAddress Count) returns Count
+		let record = __Raw.frameBuffer(statRecordBytes)
+		var handle as Count
+		if not heldEntry(directory, name: name, access: fileGenericRead, record: record, errorAddress: errorAddress, handle: handle) then return 0
+		if recordKind(record) != modeKindRegular 'other'
+			_ = closeFileHandle(handle, writes: false)
+			failWith(errorAddress, errorCase: heldOtherKind)
+			return 0
+		end 'other'
+		if (__Raw.loadWord(record, offset: statRecordAttributesOffset) and fileAttributeReparsePoint) != 0 'deduplicated'
+			var data as Count
+			if not dataHandle(handle, errorAddress: errorAddress, data: data) then return 0
+			handle = data
+		end 'deduplicated'
+		succeed(errorAddress)
+		return fileBoxOf(handle, entry: noEntry, writes: false, lockRecord: noFileLock)
+	end 'atOpenFile'
+
+	// dataHandle opens the file of the handle looked again, by no name relative to it, which is the same file whatever has
+	// become of its name since (Go's openatFallback), with its reparse point left to the system, and closes looked. A reparse
+	// point set on the file meanwhile would lead elsewhere, so the two identities are compared.
+	function dataHandle(looked Count, errorAddress Count, sets data Count) returns bool
+		var opened = 0 as Count
+		let status = ntOpened(looked, name: 0, units: 0, access: fileGenericRead, disposition: ntFileOpen, options: ntOpenOptions, handleAddress: __Raw.addressOf(opened))
+		data = opened
+		if not ntSuccess(status) 'refused'
+			_ = closeFileHandle(looked, writes: false)
+			failWith(errorAddress, errorCase: heldStatusFailureOf(status))
+			return false
+		end 'refused'
+		let same = sameFileHandles(looked, second: opened)
+		_ = closeFileHandle(looked, writes: false)
+		if not same 'another'
+			_ = closeFileHandle(opened, writes: false)
+			failWith(errorAddress, errorCase: heldOtherKind)
+			return false
+		end 'another'
+		return true
+	end 'dataHandle'
+
+	// FILE_CREATE takes no name that an entry holds, a link among them. Windows has no executable mode.
+	function atCreateFile(directory Count, name String, executable bool, errorAddress Count) returns Count
+		var handle = 0 as Count
+		let status = heldEntryStatus(directory, name: name, access: fileGenericWrite or fileReadAttributesAccess, disposition: ntFileCreate, options: ntNonDirectoryFile, handleAddress: __Raw.addressOf(handle))
+		if not ntSuccess(status) 'refused'
+			failWith(errorAddress, errorCase: createStatusFailureOf(status))
+			return 0
+		end 'refused'
+		succeed(errorAddress)
+		return fileBoxOf(handle, entry: noEntry, writes: true, lockRecord: noFileLock)
+	end 'atCreateFile'
+
+	// The new directory takes the access rules that its parent gives, whether or not ownerOnly asks for fewer, as a directory
+	// that Windows extracts into has those of what it lies in.
+	function atCreateDirectory(directory Count, name String, ownerOnly bool, errorAddress Count)
+		var handle = 0 as Count
+		let status = heldEntryStatus(directory, name: name, access: fileGenericRead, disposition: ntFileCreate, options: ntDirectoryFile, handleAddress: __Raw.addressOf(handle))
+		if ntSuccess(status) then _ = closeFileHandle(handle, writes: false)
+		endWithStatus(errorAddress, status: status, errorCase: createStatusFailureOf(status))
+	end 'atCreateDirectory'
+
+	function atMode(directory Count, name String, errorAddress Count) returns Count
+		let record = __Raw.frameBuffer(statRecordBytes)
+		var handle as Count
+		if not heldEntry(directory, name: name, access: fileReadAttributesAccess or synchronizeAccess, record: record, errorAddress: errorAddress, handle: handle) then return 0
+		_ = closeFileHandle(handle, writes: false)
+		succeed(errorAddress)
+		return recordModeWord(record)
+	end 'atMode'
+
+	// A directory link and a junction are links, not directories (recordKind), so deleteFile takes them and deleteDirectory
+	// refuses them.
+	function atDeleteFile(directory Count, name String, errorAddress Count)
+		removedEntry(directory, name: name, takesDirectory: false, errorAddress: errorAddress)
+	end 'atDeleteFile'
+
+	function atDeleteDirectory(directory Count, name String, errorAddress Count)
+		removedEntry(directory, name: name, takesDirectory: true, errorAddress: errorAddress)
+	end 'atDeleteDirectory'
+
+	// removedEntry removes the entry of a name, a directory where takesDirectory and anything else otherwise, through the
+	// handle that was looked at.
+	function removedEntry(directory Count, name String, takesDirectory bool, errorAddress Count)
+		let record = __Raw.frameBuffer(statRecordBytes)
+		var handle as Count
+		if not heldEntry(directory, name: name, access: deleteAccess or fileReadAttributesAccess or synchronizeAccess, record: record, errorAddress: errorAddress, handle: handle) then return
+		if (recordKind(record) == modeKindDirectory) != takesDirectory 'other'
+			_ = closeFileHandle(handle, writes: false)
+			failWith(errorAddress, errorCase: heldOtherKind)
+			return
+		end 'other'
+		let status = removedThrough(handle, record: record)
+		_ = closeFileHandle(handle, writes: false)
+		endWithStatus(errorAddress, status: status, errorCase: heldStatusFailureOf(status))
+	end 'removedEntry'
+
+	// setInformation is NtSetInformationFile of a handle, in the blocking bracket.
+	function setInformation(handle Count, information Count, length Count, class Count) returns Count
+		let set = ntdllFunction("NtSetInformationFile")
+		let ioStatus = __Raw.frameBuffer(ioStatusBytes)
+		enterBlocking()
+		let status = dword(__Raw.callHost5(set, arg1: handle, arg2: ioStatus, arg3: information, arg4: length, arg5: class))
+		exitBlocking()
+		return status
+	end 'setInformation'
+
+	// removedThrough has the entry of a handle deleted when the handle is closed, as Go's Deleteat does: by
+	// FileDispositionInformationEx, and where the system or the file system does not know it, the plain way.
+	function removedThrough(handle Count, record Count) returns Count
+		let flags = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(flags, offset: 0, value: dispositionPosixDelete)
+		let status = setInformation(handle, information: flags, length: dispositionExBytes, class: fileInformationDispositionEx)
+		if not dispositionFallsBack(status) then return status
+		return removedPlainly(handle, record: record)
+	end 'removedThrough'
+
+	// removedPlainly deletes by FileDispositionInformation, which refuses a read-only file: the attribute is taken away first,
+	// through a second handle of the same file, and given back where the delete is refused (Go's deleteatFallback).
+	function removedPlainly(handle Count, record Count) returns Count
+		let attributes = __Raw.loadWord(record, offset: statRecordAttributesOffset)
+		let readOnly = (attributes and fileAttributeReadOnly) != 0
+		var writer = 0 as Count
+		if readOnly 'held'
+			let opened = ntOpened(handle, name: 0, units: 0, access: fileWriteAttributes or synchronizeAccess, disposition: ntFileOpen, options: ntEntryOptions, handleAddress: __Raw.addressOf(writer))
+			if not ntSuccess(opened) then return opened
+			var writable = __Raw.wrappingSub(attributes, right: fileAttributeReadOnly)
+			if writable == 0 then writable = fileAttributeNormal
+			let written = setAttributes(writer, attributes: writable)
+			if not ntSuccess(written) 'refused'
+				_ = closeFileHandle(writer, writes: false)
+				return written
+			end 'refused'
+		end 'held'
+		let delete = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(delete, offset: 0, value: 1)
+		let status = setInformation(handle, information: delete, length: dispositionBytes, class: fileInformationDisposition)
+		if readOnly 'restore'
+			if not ntSuccess(status) then _ = setAttributes(writer, attributes: attributes)
+			_ = closeFileHandle(writer, writes: false)
+		end 'restore'
+		return status
+	end 'removedPlainly'
+
+	function setAttributes(handle Count, attributes Count) returns Count
+		let information = __Raw.frameBuffer(basicInformationBytes)
+		fillWords(information, bytes: basicInformationBytes, word: 0)
+		__Raw.storeWord32(information, offset: basicAttributesOffset, value: attributes)
+		return setInformation(handle, information: information, length: basicInformationBytes, class: fileInformationBasic)
+	end 'setAttributes'
+
+	// atMoveNew moves the entry itself, a link among them, by FileRenameInformation with ReplaceIfExists 0 (Go's Renameat,
+	// which replaces). NTFS refuses a directory that a handle below it is open in, the other directory's among them.
+	function atMoveNew(directory Count, name String, to Count, toName String, errorAddress Count)
+		var handle = 0 as Count
+		var status = heldEntryStatus(directory, name: name, access: deleteAccess or synchronizeAccess, disposition: ntFileOpen, options: 0, handleAddress: __Raw.addressOf(handle))
+		if not ntSuccess(status) 'refused'
+			failWith(errorAddress, errorCase: heldStatusFailureOf(status))
+			return
+		end 'refused'
+		// NTFS takes a move of an entry to its own name as done, where that name is taken.
+		if isSameName(directory, name: name, other: to, otherName: toName) 'itself'
+			_ = closeFileHandle(handle, writes: false)
+			failWith(errorAddress, errorCase: heldAlreadyExists)
+			return
+		end 'itself'
+		status = renamedTo(handle, root: to, name: toName)
+		_ = closeFileHandle(handle, writes: false)
+		endWithStatus(errorAddress, status: status, errorCase: renameStatusFailureOf(status))
+	end 'atMoveNew'
+
+	// isSameName is whether two names of held directories are one: the same bytes, of one directory however it is held. A
+	// name that differs in case alone is not, since a move to it changes how the entry is spelled.
+	function isSameName(directory Count, name String, other Count, otherName String) returns bool
+		let length = __Raw.stringLength(name)
+		if length != __Raw.stringLength(otherName) or not bytesEqual(__Raw.stringBytes(name), other: __Raw.stringBytes(otherName), count: length) then return false
+		return sameFileHandles(directory, second: other)
+	end 'isSameName'
+
+	// sameFileHandles is whether two open handles are of one file.
+	function sameFileHandles(first Count, second Count) returns bool
+		let one = __Raw.frameBuffer(fileIdentityBytes)
+		let two = __Raw.frameBuffer(fileIdentityBytes)
+		return logFileIdentity(first, identity: one) == 0 and logFileIdentity(second, identity: two) == 0 and sameIdentity(one, second: two)
+	end 'sameFileHandles'
+
+	function renamedTo(handle Count, root Count, name String) returns Count
+		let wide = wideOf(name)
+		let units = wideLength(wide)
+		var status = ntStatusNameTooLong
+		if units <= ntNameUnitsMost 'fits'
+			let bytes = units * wideUnitBytes
+			let length = renameInformationBytes + bytes
+			let information = allocUncounted(length)
+			__Raw.storeWord(information, offset: renameRootOffset, value: root)
+			__Raw.storeWord32(information, offset: renameNameLengthOffset, value: bytes)
+			copyBytes(wide, target: __Raw.wrappingAdd(information, right: renameNameOffset), count: bytes)
+			status = setInformation(handle, information: information, length: length, class: fileInformationRename)
+			freeUncounted(information)
+		end 'fits'
+		freeUncounted(wide)
+		return status
+	end 'renamedTo'
+
+	// Windows has no call that has two entries change places.
+	function atExchange(directory Count, name String, other Count, otherName String, errorAddress Count)
+		failWith(errorAddress, errorCase: heldUnsupported)
+	end 'atExchange'
+
+	// atCreateLink is File.createLink's too, whose path is made the NT path of the file it names and opened with no root.
+	function atCreateLink(directory Count, path String, target String, inWorkingDirectory bool, errorAddress Count)
+		if not inWorkingDirectory 'held'
+			let name = wideOf(path)
+			linkMade(directory, name: name, units: wideLength(name), target: target, errorAddress: errorAddress)
+			freeUncounted(name)
+			return
+		end 'held'
+		// A name that a separator follows is no name for a new link, as POSIX's symlinkat answers, where Windows would make a
+		// directory link of it.
+		let length = __Raw.stringLength(path)
+		if length != 0 and isPathSeparator(__Raw.loadByte(__Raw.stringBytes(path), offset: __Raw.wrappingSub(length, right: 1)) as Count) 'separated'
+			failWith(errorAddress, errorCase: heldAlreadyExists if osEntryExists(path) else heldNotFound)
+			return
+		end 'separated'
+		var name as Count
+		var units as Count
+		if not ntPathOf(path, name: name, units: units) 'unresolved'
+			failWith(errorAddress, errorCase: heldNotFound)
+			return
+		end 'unresolved'
+		linkMade(0, name: name, units: units, target: target, errorAddress: errorAddress)
+		freeUncounted(name)
+	end 'atCreateLink'
+
+	// ntPathOf is a new zero-terminated NT path of the file that a path names, `\??\` and the full path Windows resolves it
+	// to, which the caller frees with freeUncounted. It gives false, with no path, for a path that names none.
+	function ntPathOf(path String, sets name Count, sets units Count) returns bool
+		name = 0
+		units = 0
+		var wide = wideOfBytes(__Raw.stringBytes(path), length: pathExtentOf(__Raw.stringBytes(path), length: __Raw.stringLength(path)))
+		if wideLength(wide) == 0 'empty'
+			freeUncounted(wide)
+			return false
+		end 'empty'
+		if not hasDevicePrefix(wide, units: wideLength(wide)) 'resolved'
+			let full = fullWidePath(wide, slack: 0)
+			freeUncounted(wide)
+			if full == 0 then return false
+			wide = full
+		end 'resolved'
+		let length = wideLength(wide)
+		name = allocUncounted(unitOffset(__Raw.wrappingAdd(length, right: linkFormGrowthUnits + 1)))
+		units = storeSubstituteName(wide, units: length, form: linkFormOf(wide, units: length), into: name)
+		freeUncounted(wide)
+		return true
+	end 'ntPathOf'
+
+	// linkMade makes a symbolic link that holds target at the name of units units relative to the handle root, 0 for a whole
+	// NT path, as Go's os.Symlink writes it: each `/` as `\`, which no link is followed by, and a drive-relative target as
+	// the absolute path it names now, as CreateSymbolicLinkW takes it.
+	function linkMade(root Count, name Count, units Count, target String, errorAddress Count)
+		if units > ntNameUnitsMost 'long'
+			failWith(errorAddress, errorCase: heldInvalidName)
+			return
+		end 'long'
+		var text = wideOf(target)
+		backslashed(text, units: wideLength(text))
+		var form = linkFormOf(text, units: wideLength(text))
+		if form == linkDriveRelative 'volumeRelative'
+			let full = fullWidePath(text, slack: 0)
+			freeUncounted(text)
+			if full == 0 'unresolved'
+				failWith(errorAddress, errorCase: heldFailed)
+				return
+			end 'unresolved'
+			text = full
+			form = linkFormOf(text, units: wideLength(text))
+		end 'volumeRelative'
+		var toDirectory as bool
+		if not lookedAtTarget(root, name: name, units: units, target: text, form: form, toDirectory: toDirectory) 'unplaced'
+			freeUncounted(text)
+			failWith(errorAddress, errorCase: heldFailed)
+			return
+		end 'unplaced'
+		let textUnits = wideLength(text)
+		let room = unitOffset(__Raw.wrappingAdd(textUnits, right: linkFormGrowthUnits))
+		let substitute = allocUncounted(room)
+		let substituteUnits = storeSubstituteName(text, units: textUnits, form: form, into: substitute)
+		let print = allocUncounted(room)
+		let printUnits = storePrintName(text, units: textUnits, form: form, into: print)
+		freeUncounted(text)
+		let bytes = symlinkReparseBytes(substituteUnits, printUnits: printUnits)
+		var data = 0 as Count
+		if bytes <= maximumReparseDataBytes 'fits'
+			data = allocUncounted(bytes)
+			storeSymlinkReparse(data, substitute: substitute, substituteUnits: substituteUnits, print: print, printUnits: printUnits, relative: form == linkRelative or form == linkRooted)
+		end 'fits'
+		freeUncounted(substitute)
+		freeUncounted(print)
+		if data == 0 'tooLong'
+			failWith(errorAddress, errorCase: heldInvalidName)
+			return
+		end 'tooLong'
+		let status = linkedAt(root, name: name, units: units, data: data, bytes: bytes, toDirectory: toDirectory)
+		freeUncounted(data)
+		endWithStatus(errorAddress, status: status, errorCase: createLinkStatusFailureOf(status))
+	end 'linkMade'
+
+	// lookedAtTarget sets whether what a target names, taken from the link's own directory, is a directory: the one look that
+	// follows links, for the link's kind alone, a directory link or a file link (Go's os.Symlink). A target that names
+	// nothing makes a file link. It gives false where the target is taken from a directory that has no path.
+	function lookedAtTarget(root Count, name Count, units Count, target Count, form Count, sets toDirectory bool) returns bool
+		toDirectory = false
+		var base = 0 as Count
+		var baseUnits = 0 as Count
+		if form == linkRelative or form == linkRooted 'fromLink'
+			var directory as Count
+			var directoryUnits as Count
+			if not linkDirectory(root, name: name, units: units, directory: directory, directoryUnits: directoryUnits) then return false
+			base = directory
+			baseUnits = directoryUnits
+		end 'fromLink'
+		let targetUnits = wideLength(target)
+		let look = allocUncounted(unitOffset(__Raw.wrappingAdd(__Raw.wrappingAdd(baseUnits, right: targetUnits), right: linkFormGrowthUnits)))
+		storeUnit(look, index: storeLookPath(form, target: target, units: targetUnits, base: base, baseUnits: baseUnits, into: look), value: 0)
+		freeUncounted(base)
+		let system = systemWidePath(look)
+		toDirectory = directoryAt(system)
+		freeUncounted(system)
+		return true
+	end 'lookedAtTarget'
+
+	// linkDirectory sets a new path, in the form Win32 takes, of the directory that holds the link: of a held directory the
+	// path that the system names its handle by, and of a whole NT path what is before its last name.
+	function linkDirectory(root Count, name Count, units Count, sets directory Count, sets directoryUnits Count) returns bool
+		directory = 0
+		directoryUnits = 0
+		if root == 0 'whole'
+			var cut = units
+			while cut > 0 and unitAt(name, index: cut - 1) != backslashByte 'last'
+				cut = cut - 1
+			end 'last'
+			if cut > 0 then cut = cut - 1
+			directory = allocUncounted(unitOffset(__Raw.wrappingAdd(cut, right: 1)))
+			directoryUnits = storePrintName(name, units: cut, form: linkDevice, into: directory)
+			return true
+		end 'whole'
+		let named = allocUncounted(longPathUnits * wideUnitBytes)
+		var length as Count
+		if not handlePath(root, buffer: named, units: length) 'unnamed'
+			freeUncounted(named)
+			return false
+		end 'unnamed'
+		directory = allocUncounted(unitOffset(length))
+		directoryUnits = storePrintName(named, units: length, form: linkFormOf(named, units: length), into: directory)
+		freeUncounted(named)
+		return true
+	end 'linkDirectory'
+
+	// linkedAt makes the link and sets its reparse data, a directory link where toDirectory, and gives the NTSTATUS. Where
+	// the process holds the privilege of a symbolic link and has not enabled it, or has no Developer Mode, the first try is
+	// refused: it is made once more with the privilege enabled for this thread alone, which the release gives up before the
+	// blocking bracket ends, on the same thread.
+	function linkedAt(root Count, name Count, units Count, data Count, bytes Count, toDirectory bool) returns Count
+		let create = ntdllFunction("NtCreateFile")
+		let control = ntdllFunction("NtFsControlFile")
+		let set = ntdllFunction("NtSetInformationFile")
+		let acquire = ntdllFunction("RtlAcquirePrivilege")
+		let release = ntdllFunction("RtlReleasePrivilege")
+		let block = __Raw.frameBuffer(ntOpenBytes)
+		let scratch = __Raw.frameBuffer(linkScratchBytes)
+		storeObjectName(block, root: root, name: name, units: units, flags: objectCaseInsensitive)
+		let options = ntEntryOptions or (ntDirectoryFile if toDirectory else ntNonDirectoryFile)
+		let disposition = __Raw.wrappingAdd(scratch, right: linkDispositionOffset)
+		enterBlocking()
+		var status = linkedOnce(create, control: control, set: set, block: block, data: data, bytes: bytes, options: options, disposition: disposition)
+		if status == ntStatusPrivilegeNotHeld 'unprivileged'
+			__Raw.storeWord(scratch, offset: linkPrivilegeOffset, value: createSymbolicLinkPrivilege)
+			let privilege = __Raw.wrappingAdd(scratch, right: linkPrivilegeOffset)
+			let state = __Raw.wrappingAdd(scratch, right: linkStateOffset)
+			// RtlAcquirePrivilege(Privilege, NumPriv, Flags, ReturnedState), with no flags for a token of this thread's own.
+			if ntSuccess(__Raw.callHost4(acquire, arg1: privilege, arg2: 1, arg3: 0, arg4: state)) 'enabled'
+				status = linkedOnce(create, control: control, set: set, block: block, data: data, bytes: bytes, options: options, disposition: disposition)
+				_ = __Raw.callHost1(release, arg1: __Raw.loadWord(scratch, offset: linkStateOffset))
+			end 'enabled'
+		end 'unprivileged'
+		exitBlocking()
+		return status
+	end 'linkedAt'
+
+	// linkedOnce creates the entry of the name that a block holds and sets the reparse data on it, removing the entry through
+	// the same handle where the data is refused (Go's symlinkat). Its caller holds the blocking bracket.
+	function linkedOnce(create Count, control Count, set Count, block Count, data Count, bytes Count, options Count, disposition Count) returns Count
+		let made = ntCreateFileCall(create, block: block, access: fileWriteAttributes or deleteAccess or synchronizeAccess, attributes: fileAttributeNormal, share: fileShareAll, disposition: ntFileCreate, options: options)
+		if not ntSuccess(made) then return made
+		let handle = __Raw.loadWord(block, offset: openHandleOffset)
+		let ioStatus = __Raw.wrappingAdd(block, right: openStatusOffset)
+		let linked = dword(__Raw.callHost10(control, arg1: handle, arg2: 0, arg3: 0, arg4: 0, arg5: ioStatus, arg6: fsctlSetReparsePoint, arg7: data, arg8: bytes, arg9: 0, arg10: 0))
+		if not ntSuccess(linked) 'refused'
+			__Raw.storeByte(disposition, offset: 0, value: 1)
+			_ = __Raw.callHost5(set, arg1: handle, arg2: ioStatus, arg3: disposition, arg4: dispositionBytes, arg5: fileInformationDisposition)
+		end 'refused'
+		closeHandle(handle)
+		return linked
+	end 'linkedOnce'
+#endif

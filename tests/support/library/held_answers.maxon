@@ -1,0 +1,76 @@
+// What the programs of a held directory's answers share: the tree that each plants, what stands at a name of it, and the
+// calls that both make.
+
+export function plant() returns FilePath
+	let base = try Directory.createTemporary("held-answers-*") otherwise panic("no temporary directory")
+	writeText(base.join("f"), text: "file")
+	try Directory.createAll(base.join("d")) otherwise panic("cannot make d")
+	writeText(base.join("d").join("inner"), text: "inner")
+	try Directory.createAll(base.join("e")) otherwise panic("cannot make e")
+	link(base.join("lf"), target: "f")
+	link(base.join("ld"), target: "d")
+	link(base.join("dl"), target: "nowhere")
+	return base
+end 'plant'
+
+export function writeText(path FilePath, text String)
+	try File.writeText(path, content: text) otherwise panic("cannot write {path.path}")
+end 'writeText'
+
+export function link(path FilePath, target String)
+	try File.createLink(path, target: target) otherwise (e) 'refused'
+		if e == FileCreateLinkError.notPermitted then panic("no symbolic link was made: the process is neither elevated nor in Developer Mode")
+		panic("cannot link {path.path}: {e.name}")
+	end 'refused'
+end 'link'
+
+export function described(base FilePath, name String) returns String
+	let path = base.join(name)
+	let found = try File.linkMode(path) otherwise return "nothing"
+	return match found.kind 'kind'
+		regular gives "file {textAt(path)}"
+		directory gives "directory"
+		symbolicLink gives "link {targetOf(path)}"
+		namedPipe or
+		socket or
+		device or
+		characterDevice or
+		irregular gives "other"
+	end 'kind'
+end 'described'
+
+export function textAt(path FilePath) returns String
+	return try File.readText(path) otherwise panic("cannot read {path.path}")
+end 'textAt'
+
+export function targetOf(path FilePath) returns String
+	return try File.readLink(path) otherwise panic("cannot read the link {path.path}")
+end 'targetOf'
+
+export function hold(path FilePath) returns __HeldDirectory
+	return try __HeldDirectory.open(path) otherwise panic("cannot hold {path.path}")
+end 'hold'
+
+export function release(consumes held __HeldDirectory)
+	try held.close() otherwise panic("cannot close a held directory")
+end 'release'
+
+export function writeAndClose(consumes opened __ManagedFile, text String)
+	var writing = opened
+	_ = try writing.write(text.addressableBytes()) otherwise panic("cannot write")
+	try writing.close() otherwise panic("cannot close")
+end 'writeAndClose'
+
+export function moved(held __HeldDirectory, name String, to __HeldDirectory, other String) returns String
+	try held.moveNew(name, to: to, as: other) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "done"
+end 'moved'
+
+export function exchanged(held __HeldDirectory, name String, with __HeldDirectory, other String) returns String
+	try held.exchange(name, with: with, as: other) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "done"
+end 'exchanged'

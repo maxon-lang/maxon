@@ -1080,18 +1080,49 @@ end 'main'
 ```
 
 <!-- test: create-link-is-read-back-and-read-through -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: wasm32-wasi -->
 `File.createLink` stores its target as given: a relative one is read from the link's directory, an absolute one as it is, and
-one that names nothing makes a link all the same.
+one that names nothing makes a link all the same. On Windows each `/` of the target is written `\`, without which the link
+would lead nowhere. The case prints only what differs from that.
 ```maxon
-function said(link FilePath)
+// native-only: outsideMachine on windows
+#if os(Windows)
+	let storedOfSlashes = "nowhere\\at all"
+#else
+	let storedOfSlashes = "nowhere/at all"
+#endif
+
+// Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
+// is held to notPermitted and the lack is said on standard error.
+function mayLink() returns bool
+	#if os(Windows)
+		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
+		var made = true
+		try File.createLink(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != FileCreateLinkError.notPermitted then print("File.createLink is refused as {e.name}\n")
+			printError("no symbolic link was made: the process is neither elevated nor in Developer Mode\n")
+			made = false
+		end 'refused'
+		_ = Directory.removeTree(probe)
+		return made
+	#else
+		return true
+	#endif
+end 'mayLink'
+
+function expect(said String, wanted String)
+	if said != wanted then print("'{said}' where '{wanted}' was expected\n")
+end 'expect'
+
+function described(link FilePath) returns String
 	let stored = try File.readLink(link) otherwise "(unread)"
 	let through = try File.readText(link) otherwise "(nothing)"
 	let mode = try File.linkMode(link) otherwise panic("no mode of the link")
-	print("{link.filename()}: {mode.kind.name}, holds {stored.replace(link.path.replace(link.filename(), with: ""), with: "BASE/")}, reads {through}\n")
-end 'said'
+	return "{link.filename()}: {mode.kind.name}, holds {stored.replace(link.path.replace(link.filename(), with: ""), with: "BASE/")}, reads {through}"
+end 'described'
 
 function main() returns ExitCode
+	if not mayLink() then return 0
 	let base = try Directory.createTemporary("create-link-*") otherwise return 1
 	try File.writeText(base.join("target"), content: "kept") otherwise return 2
 	let relative = base.join("relative")
@@ -1100,35 +1131,54 @@ function main() returns ExitCode
 	try File.createLink(relative, target: "target") otherwise return 3
 	try File.createLink(absolute, target: base.join("target").path) otherwise return 4
 	try File.createLink(dangling, target: "nowhere/at all") otherwise return 5
-	said(relative)
-	said(absolute)
-	said(dangling)
-	print("dangling exists {File.exists(dangling)}\n")
+	expect(described(relative), wanted: "relative: symbolicLink, holds target, reads kept")
+	expect(described(absolute), wanted: "absolute: symbolicLink, holds BASE/target, reads kept")
+	expect(described(dangling), wanted: "dangling: symbolicLink, holds {storedOfSlashes}, reads (nothing)")
+	if File.exists(dangling) then print("a dangling link exists\n")
 	if not Directory.removeTree(base).isEmpty() then return 6
 	return 0
 end 'main'
 ```
 ```stdout
-relative: symbolicLink, holds target, reads kept
-absolute: symbolicLink, holds BASE/target, reads kept
-dangling: symbolicLink, holds nowhere/at all, reads (nothing)
-dangling exists false
 ```
 ```exitcode
 0
 ```
 
 <!-- test: create-link-over-an-entry-throws-already-exists -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
-An entry at the path of the link, a dangling link included, is `alreadyExists`, and stays as it was.
+<!-- unsupported-targets: wasm32-wasi -->
+An entry at the path of the link, a dangling link included, is `alreadyExists`, and stays as it was. The case prints only
+what differs from that.
 ```maxon
-function answered(path FilePath)
+// Windows makes a symbolic link only for an elevated process or in Developer Mode. Where this process makes none, the refusal
+// is held to notPermitted and the lack is said on standard error.
+function mayLink() returns bool
+	#if os(Windows)
+		let probe = try Directory.createTemporary("may-link-*") otherwise panic("no temporary directory")
+		var made = true
+		try File.createLink(probe.join("link"), target: "nowhere") otherwise (e) 'refused'
+			if e != FileCreateLinkError.notPermitted then print("File.createLink is refused as {e.name}\n")
+			printError("no symbolic link was made: the process is neither elevated nor in Developer Mode\n")
+			made = false
+		end 'refused'
+		_ = Directory.removeTree(probe)
+		return made
+	#else
+		return true
+	#endif
+end 'mayLink'
+
+function expect(said String, wanted String)
+	if said != wanted then print("'{said}' where '{wanted}' was expected\n")
+end 'expect'
+
+function answered(path FilePath) returns String
 	var answer = "made"
 	try File.createLink(path, target: "other") otherwise (e) 'refused'
 		answer = "{e.name}, {e.failure().name}"
 	end 'refused'
 	let mode = try File.linkMode(path) otherwise panic("no entry at the path")
-	print("{path.filename()}: {answer}; still a {mode.kind.name}\n")
+	return "{path.filename()}: {answer}; still a {mode.kind.name}"
 end 'answered'
 
 function main() returns ExitCode
@@ -1138,29 +1188,29 @@ function main() returns ExitCode
 	let dangling = base.join("dangling")
 	try File.writeText(existing, content: "kept") otherwise return 2
 	try Directory.createAll(directory) otherwise return 3
-	try File.createLink(dangling, target: "nowhere") otherwise return 4
-	answered(existing)
-	answered(directory)
-	answered(dangling)
+	expect(answered(existing), wanted: "file: alreadyExists, alreadyExists; still a regular")
+	expect(answered(directory), wanted: "directory: alreadyExists, alreadyExists; still a directory")
+	if mayLink() 'linked'
+		try File.createLink(dangling, target: "nowhere") otherwise return 4
+		expect(answered(dangling), wanted: "dangling: alreadyExists, alreadyExists; still a symbolicLink")
+		let stored = try File.readLink(dangling) otherwise return 6
+		expect(stored, wanted: "nowhere")
+		if File.exists(base.join("nowhere")) then print("the dangling link's target was made\n")
+	end 'linked'
 	let text = try File.readText(existing) otherwise return 5
-	let stored = try File.readLink(dangling) otherwise return 6
-	print("the file holds {text}, the link {stored}, nowhere exists {File.exists(base.join("nowhere"))}\n")
+	expect(text, wanted: "kept")
 	if not Directory.removeTree(base).isEmpty() then return 7
 	return 0
 end 'main'
 ```
 ```stdout
-file: alreadyExists, alreadyExists; still a regular
-directory: alreadyExists, alreadyExists; still a directory
-dangling: alreadyExists, alreadyExists; still a symbolicLink
-the file holds kept, the link nowhere, nowhere exists false
 ```
 ```exitcode
 0
 ```
 
 <!-- test: create-link-refuses-a-missing-parent-and-a-target-no-link-holds -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: wasm32-wasi -->
 A path whose parent is missing or is a file is `notFound`, and an empty target or one with a NUL byte `invalidTarget`, which
 makes nothing.
 ```maxon

@@ -7210,7 +7210,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   interpreted on Windows) stops at its first path, naming both systems, and the corpus runs such a program natively alone.
   A held directory (`__HeldDirectory`, `maxon-bin/interp/heldnames.maxon`) names its node, whatever becomes of the paths that led
   there, and each of its calls looks one name up in that node, following no link; the run stops where a name is not there in a
-  directory whose names the machine does not all hold.
+  directory whose names the machine does not all hold. A Windows machine does not follow links, since Windows follows a
+  directory link and a file link by rules of their own, and its links are of those two kinds, decided as each is made:
+  `File.delete` refuses a directory link and `Directory.delete` removes one. `createLink` there stores `\` for each `/` of a
+  target, and stops the run at a drive-relative or prefixed target and at a link on the way to what a target names. There
+  `exchange` is `unsupported`, and `moveNew` of a directory below which the process holds a file or a directory open, as
+  `File.rename` of one, is `accessDenied`.
   What it holds open is one table of descriptors (`maxon-bin/interp/descriptors.maxon`), shared by its files, its held
   directories and its loopback sockets: a word is a row from 1 that is never given again, `descriptorOf(vm, word, kind)` is the one check of every word an entry is
   handed, and a word of the other kind or of a closed socket is an interpreter panic. Its environment is the run's own table

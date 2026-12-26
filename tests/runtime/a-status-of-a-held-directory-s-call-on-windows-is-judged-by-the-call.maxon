@@ -1,0 +1,45 @@
+// What an NTSTATUS of a call of a held directory is on Windows, as a case of __HeldDirectoryError: one status means different
+// things from different calls. It is judged on every target, since no test has a file system that lacks a step, and the
+// judgment calls no system.
+// unsupported-targets: wasm32-wasi
+//> a name or a directory that is not there is notFound: yes
+//> an entry that is being deleted is notFound: yes
+//> a refusal of access is accessDenied and of the privilege notPermitted: yes
+//> a taken name is alreadyExists and a directory that holds an entry notEmpty: yes
+//> a file another holds or a running executable is busy: yes
+//> an entry of another kind is otherKind: yes
+//> a name no file system holds is invalidName: yes
+//> a status with no meaning of its own is failed: yes
+//> a create over an entry of either kind is alreadyExists: yes
+//> a link through a file has no path: yes
+//> a file system without reparse points is unsupported: yes
+//> a rename the file system does not have, or across volumes, is unsupported: yes
+//> a rename onto a taken name is not: yes
+//> a directory with an open handle below it is accessDenied: yes
+//> the disposition that a system or file system does not know is made the plain way: yes
+//> another refusal of a disposition is not: yes
+
+function claim(label String, held bool)
+	let verdict = "yes" if held else "no"
+	write(standardOutputStream, text: "{label}: {verdict}\n")
+end 'claim'
+
+function main() returns ExitCode
+	claim("a name or a directory that is not there is notFound", held: heldStatusFailureOf(0xC0000034) == heldNotFound and heldStatusFailureOf(0xC000003A) == heldNotFound and heldStatusFailureOf(0xC000000F) == heldNotFound and heldStatusFailureOf(0xC00000BE) == heldNotFound)
+	claim("an entry that is being deleted is notFound", held: heldStatusFailureOf(0xC0000056) == heldNotFound and heldStatusFailureOf(0xC0000123) == heldNotFound)
+	claim("a refusal of access is accessDenied and of the privilege notPermitted", held: heldStatusFailureOf(0xC0000022) == heldAccessDenied and heldStatusFailureOf(0xC0000061) == heldNotPermitted)
+	claim("a taken name is alreadyExists and a directory that holds an entry notEmpty", held: heldStatusFailureOf(0xC0000035) == heldAlreadyExists and heldStatusFailureOf(0xC0000101) == heldNotEmpty)
+	claim("a file another holds or a running executable is busy", held: heldStatusFailureOf(0xC0000043) == heldBusy and heldStatusFailureOf(0xC0000121) == heldBusy)
+	claim("an entry of another kind is otherKind", held: heldStatusFailureOf(0xC0000103) == heldOtherKind and heldStatusFailureOf(0xC00000BA) == heldOtherKind)
+	claim("a name no file system holds is invalidName", held: heldStatusFailureOf(0xC0000033) == heldInvalidName and heldStatusFailureOf(0xC000003B) == heldInvalidName and heldStatusFailureOf(0xC0000106) == heldInvalidName)
+	claim("a status with no meaning of its own is failed", held: heldStatusFailureOf(0xC000000D) == heldFailed and heldStatusFailureOf(0xC00000D4) == heldFailed and heldStatusFailureOf(0xC0000010) == heldFailed)
+	claim("a create over an entry of either kind is alreadyExists", held: createStatusFailureOf(0xC00000BA) == heldAlreadyExists and createStatusFailureOf(0xC0000103) == heldAlreadyExists and createStatusFailureOf(0xC0000035) == heldAlreadyExists and createStatusFailureOf(0xC000003A) == heldNotFound)
+	claim("a link through a file has no path", held: createLinkStatusFailureOf(0xC0000103) == heldNotFound and createLinkStatusFailureOf(0xC000003A) == heldNotFound and createLinkStatusFailureOf(0xC00000BA) == heldAlreadyExists)
+	claim("a file system without reparse points is unsupported", held: createLinkStatusFailureOf(0xC0000010) == heldUnsupported and createLinkStatusFailureOf(0xC00000BB) == heldUnsupported and createLinkStatusFailureOf(0xC0000061) == heldNotPermitted)
+	claim("a rename the file system does not have, or across volumes, is unsupported", held: renameStatusFailureOf(0xC000000D) == heldUnsupported and renameStatusFailureOf(0xC0000010) == heldUnsupported and renameStatusFailureOf(0xC00000BB) == heldUnsupported and renameStatusFailureOf(0xC00000D4) == heldUnsupported)
+	claim("a rename onto a taken name is not", held: renameStatusFailureOf(0xC0000035) == heldAlreadyExists and renameStatusFailureOf(0xC0000034) == heldNotFound)
+	claim("a directory with an open handle below it is accessDenied", held: renameStatusFailureOf(0xC0000022) == heldAccessDenied)
+	claim("the disposition that a system or file system does not know is made the plain way", held: dispositionFallsBack(0xC0000003) and dispositionFallsBack(0xC000000D) and dispositionFallsBack(0xC00000BB))
+	claim("another refusal of a disposition is not", held: not dispositionFallsBack(0) and not dispositionFallsBack(0xC0000121) and not dispositionFallsBack(0xC0000101))
+	return 0
+end 'main'

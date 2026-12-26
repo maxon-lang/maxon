@@ -1,9 +1,11 @@
 // Every call of a held directory on each kind of entry, and what it leaves at the name, natively and under the interpreter.
 // openDirectory, openFile and mode follow no link; the calls that make a name find a link there taken; deleteFile removes a
-// link and not what it names; moveNew never replaces; exchange swaps two entries in one step; and a handle keeps its directory
-// however the paths to it change.
+// link and not what it names; moveNew never replaces; and a handle keeps its directory however the paths to it change.
+// The interpreter does not follow a link of a Windows machine.
 // tier: stdlib/system/directory
-// unsupported-targets: x64-windows, wasm32-wasi
+// with: library/held_answers
+// unsupported-targets: wasm32-wasi
+// native-only: outsideMachine on windows
 //> openDirectory: f otherKind, file file; d done, directory; lf otherKind, link f; ld otherKind, link d; dl otherKind, link nowhere; m notFound, nothing
 //> openFile: f done, file file; d otherKind, directory; lf otherKind, link f; ld otherKind, link d; dl otherKind, link nowhere; m notFound, nothing
 //> createFile: f alreadyExists, file file; d alreadyExists, directory; lf alreadyExists, link f; ld alreadyExists, link d; dl alreadyExists, link nowhere; m done, file made
@@ -16,18 +18,11 @@
 //> deleteDirectory of an empty directory: done, nothing
 //> open: f otherKind, lf otherKind, dl notFound, m notFound, f/below notFound, ld done
 //> moveNew onto f: alreadyExists, onto e: alreadyExists, onto dl: alreadyExists, of nothing: notFound
-//> moveNew below itself: unsupported
 //> moveNew of f, d and dl into e: done done done; file file, file inner, link nowhere, nothing
-//> exchange of f and g: done; file second, file file
-//> exchange of f and d: done; directory, file second
-//> exchange of lf and g: done; link f, file file
-//> exchange of dl and f/inner: done; file inner, link nowhere
-//> exchange with nothing: notFound notFound
 //> the held directory that was moved away: file kept; the link's directory holds 0; openDirectory: otherKind
 //> a file put at a free name: alreadyExists, file another's
 //> a directory removed while held: createFile notFound, mode notFound
 //> createLink past a file: notFound, over a link to nothing: alreadyExists, to a name with a separator: notFound
-//> the private directory is its owner's alone: true, the other is createAll's: true, the program runs: true
 
 typealias ByteMemory = __ManagedMemory with Byte
 
@@ -42,57 +37,6 @@ enum HeldCall
 	deleteDirectory
 end 'HeldCall'
 
-function plant() returns FilePath
-	let base = try Directory.createTemporary("held-answers-*") otherwise panic("no temporary directory")
-	writeText(base.join("f"), text: "file")
-	try Directory.createAll(base.join("d")) otherwise panic("cannot make d")
-	writeText(base.join("d").join("inner"), text: "inner")
-	try Directory.createAll(base.join("e")) otherwise panic("cannot make e")
-	link(base.join("lf"), target: "f")
-	link(base.join("ld"), target: "d")
-	link(base.join("dl"), target: "nowhere")
-	return base
-end 'plant'
-
-function writeText(path FilePath, text String)
-	try File.writeText(path, content: text) otherwise panic("cannot write {path.path}")
-end 'writeText'
-
-function link(path FilePath, target String)
-	try File.createLink(path, target: target) otherwise panic("cannot link {path.path}")
-end 'link'
-
-function described(base FilePath, name String) returns String
-	let path = base.join(name)
-	let found = try File.linkMode(path) otherwise return "nothing"
-	return match found.kind 'kind'
-		regular gives "file {textAt(path)}"
-		directory gives "directory"
-		symbolicLink gives "link {targetOf(path)}"
-		namedPipe or
-		socket or
-		device or
-		characterDevice or
-		irregular gives "other"
-	end 'kind'
-end 'described'
-
-function textAt(path FilePath) returns String
-	return try File.readText(path) otherwise panic("cannot read {path.path}")
-end 'textAt'
-
-function targetOf(path FilePath) returns String
-	return try File.readLink(path) otherwise panic("cannot read the link {path.path}")
-end 'targetOf'
-
-function hold(path FilePath) returns __HeldDirectory
-	return try __HeldDirectory.open(path) otherwise panic("cannot hold {path.path}")
-end 'hold'
-
-function release(consumes held __HeldDirectory)
-	try held.close() otherwise panic("cannot close a held directory")
-end 'release'
-
 function readAndClose(consumes opened __ManagedFile) returns String
 	var reading = opened
 	var managed = try ByteMemory.create(64, 1) otherwise panic("no room to read in")
@@ -100,12 +44,6 @@ function readAndClose(consumes opened __ManagedFile) returns String
 	try reading.close() otherwise panic("cannot close")
 	return String.init(managed)
 end 'readAndClose'
-
-function writeAndClose(consumes opened __ManagedFile, text String)
-	var writing = opened
-	_ = try writing.write(text.addressableBytes()) otherwise panic("cannot write")
-	try writing.close() otherwise panic("cannot close")
-end 'writeAndClose'
 
 function openedDirectory(held __HeldDirectory, name String) returns String
 	let inner = try held.openDirectory(name) otherwise (e) 'refused'
@@ -195,20 +133,6 @@ function onEvery(call HeldCall)
 	print("{line}\n")
 end 'onEvery'
 
-function moved(held __HeldDirectory, name String, to __HeldDirectory, other String) returns String
-	try held.moveNew(name, to: to, as: other) otherwise (e) 'refused'
-		return e.name.clone()
-	end 'refused'
-	return "done"
-end 'moved'
-
-function exchanged(held __HeldDirectory, name String, with __HeldDirectory, other String) returns String
-	try held.exchange(name, with: with, as: other) otherwise (e) 'refused'
-		return e.name.clone()
-	end 'refused'
-	return "done"
-end 'exchanged'
-
 function refusals()
 	let base = plant()
 	let held = hold(base.clone())
@@ -241,10 +165,6 @@ function moves()
 	let base = plant()
 	let held = hold(base.clone())
 	print("moveNew onto f: {moved(held, name: "d", to: held, other: "f")}, onto e: {moved(held, name: "d", to: held, other: "e")}, onto dl: {moved(held, name: "f", to: held, other: "dl")}, of nothing: {moved(held, name: "m", to: held, other: "n")}\n")
-	try Directory.createAll(base.join("d").join("below")) otherwise panic("cannot make d/below")
-	let below = hold(base.join("d").join("below"))
-	print("moveNew below itself: {moved(held, name: "d", to: below, other: "d")}\n")
-	release(below)
 	let into = hold(base.join("e"))
 	let answers = "{moved(held, name: "f", to: into, other: "f")} {moved(held, name: "d", to: into, other: "d")} {moved(held, name: "dl", to: into, other: "dl")}"
 	print("moveNew of f, d and dl into e: {answers}; {described(base, name: "e/f")}, {described(base, name: "e/d/inner")}, {described(base, name: "e/dl")}, {described(base, name: "f")}\n")
@@ -252,26 +172,6 @@ function moves()
 	release(held)
 	_ = Directory.removeTree(base)
 end 'moves'
-
-function exchanges()
-	let base = plant()
-	writeText(base.join("g"), text: "second")
-	let held = hold(base.clone())
-	let inner = hold(base.join("d"))
-	let files = exchanged(held, name: "f", with: held, other: "g")
-	print("exchange of f and g: {files}; {described(base, name: "f")}, {described(base, name: "g")}\n")
-	let mixed = exchanged(held, name: "f", with: held, other: "d")
-	print("exchange of f and d: {mixed}; {described(base, name: "f")}, {described(base, name: "d")}\n")
-	let linked = exchanged(held, name: "lf", with: held, other: "g")
-	print("exchange of lf and g: {linked}; {described(base, name: "g")}, {described(base, name: "lf")}\n")
-	// The directory that `inner` holds is at f.
-	let across = exchanged(held, name: "dl", with: inner, other: "inner")
-	print("exchange of dl and f/inner: {across}; {described(base, name: "dl")}, {described(base, name: "f/inner")}\n")
-	print("exchange with nothing: {exchanged(held, name: "m", with: held, other: "lf")} {exchanged(held, name: "lf", with: held, other: "m")}\n")
-	release(inner)
-	release(held)
-	_ = Directory.removeTree(base)
-end 'exchanges'
 
 // races stands between a call that takes a directory and the one that uses it, with no wait: the program is the other writer.
 function races()
@@ -307,28 +207,9 @@ function linked(path FilePath, target String) returns String
 	return "done"
 end 'linked'
 
-function permissionsOf(path FilePath) returns PermissionBits
-	let mode = try File.mode(path) otherwise panic("no mode of {path.path}")
-	return match mode.permissions 'kept'
-		bits(value) gives value
-		notReported gives panic("no permission bits")
-	end 'kept'
-end 'permissionsOf'
-
 function links()
 	let base = plant()
 	print("createLink past a file: {linked(base.join("f").join("x"), target: "t")}, over a link to nothing: {linked(base.join("dl"), target: "t")}, to a name with a separator: {linked(base.join("new/"), target: "t")}\n")
-	let held = hold(base.clone())
-	try held.createDirectory("private", ownerOnly: true) otherwise panic("cannot make the private directory")
-	try held.createDirectory("shared", ownerOnly: false) otherwise panic("cannot make the shared directory")
-	try Directory.createAll(base.join("usual")) otherwise panic("cannot make the usual directory")
-	let program = try held.createFile("program", executable: true) otherwise panic("cannot make the program")
-	writeAndClose(program, text: "x")
-	let mode = try held.mode("program") otherwise panic("no mode of the program")
-	release(held)
-	let private = permissionsOf(base.join("private"))
-	let alone = (private and 0o077) == 0 and (private and 0o700) == 0o700
-	print("the private directory is its owner's alone: {alone}, the other is createAll's: {permissionsOf(base.join("shared")) == permissionsOf(base.join("usual"))}, the program runs: {mode.isExecutableByOwner()}\n")
 	_ = Directory.removeTree(base)
 end 'links'
 
@@ -339,7 +220,6 @@ function main() returns ExitCode
 	refusals()
 	opens()
 	moves()
-	exchanges()
 	races()
 	links()
 	return 0

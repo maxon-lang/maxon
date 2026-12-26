@@ -137,34 +137,11 @@
 
 	let afdGroupLastRoom = (afdGroupSockets - 1) as Count
 
-	let afdDeviceNameMaximumBytes = (afdDeviceNameBytes + 2) as Count
-
-	// The AFD device that a handle is opened on, whose last part names the opener only, and the room of the OBJECT_ATTRIBUTES,
-	// UNICODE_STRING and IO_STATUS_BLOCK that NtCreateFile reads and writes, and the handle.
+	// The AFD device that a handle is opened on, whose last part names the opener only.
 	let afdDeviceName = "\\Device\\Afd\\MaxonPoll"
 
-	let afdDeviceNameBytes = 42 as Count
-
-	let afdOpenBytes = 88 as Count
-
-	let objectAttributesBytes = 48 as Count
-
-	let objectNameOffset = 16 as Count
-
-	let unicodeStringOffset = 48 as Count
-
-	let unicodeMaximumOffset = 50 as Count
-
-	let unicodeBufferOffset = 56 as Count
-
-	let openStatusOffset = 64 as Count
-
-	let openHandleOffset = 80 as Count
-
-	// NtCreateFile's access SYNCHRONIZE, its sharing (FILE_SHARE_READ | FILE_SHARE_WRITE) and FILE_OPEN, and the notification mode
+	// NtCreateFile's sharing (FILE_SHARE_READ | FILE_SHARE_WRITE) and FILE_OPEN, and the notification mode
 	// FILE_SKIP_SET_EVENT_ON_HANDLE: no event of the handle is set, and a poll that completes at once is still a packet.
-	let synchronizeAccess = 0x100000 as Count
-
 	let afdShare = 3 as Count
 
 	let afdOpenExisting = 1 as Count
@@ -562,13 +539,9 @@
 	// afdOpen opens an AFD handle (\Device\Afd) that completes its polls on the event queue, and gives it or 0.
 	function afdOpen(scheduler Count) returns Count
 		let name = wideOf(afdDeviceName)
-		let block = allocUncounted(afdOpenBytes)
-		__Raw.storeWord32(block, offset: 0, value: objectAttributesBytes)
-		__Raw.storeWord(block, offset: objectNameOffset, value: __Raw.wrappingAdd(block, right: unicodeStringOffset))
-		__Raw.storeWord16(block, offset: unicodeStringOffset, value: afdDeviceNameBytes)
-		__Raw.storeWord16(block, offset: unicodeMaximumOffset, value: afdDeviceNameMaximumBytes)
-		__Raw.storeWord(block, offset: unicodeBufferOffset, value: name)
-		let status = dword(__Raw.callHost11(winsockFunction(ntCreateFileSlot), arg1: __Raw.wrappingAdd(block, right: openHandleOffset), arg2: synchronizeAccess, arg3: block, arg4: __Raw.wrappingAdd(block, right: openStatusOffset), arg5: 0, arg6: 0, arg7: afdShare, arg8: afdOpenExisting, arg9: 0, arg10: 0, arg11: 0))
+		let block = allocUncounted(ntOpenBytes)
+		storeObjectName(block, root: 0, name: name, units: wideLength(name), flags: 0)
+		let status = ntCreateFileCall(winsockFunction(ntCreateFileSlot), block: block, access: synchronizeAccess, attributes: 0, share: afdShare, disposition: afdOpenExisting, options: 0)
 		let handle = __Raw.loadWord(block, offset: openHandleOffset)
 		freeUncounted(block)
 		freeUncounted(name)

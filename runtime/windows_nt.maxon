@@ -1,0 +1,62 @@
+// ntdll's NtCreateFile, which opens a name relative to a directory's handle and with options that CreateFileW has none of: the
+// room that a call of it reads and writes, and the call. The AFD poll of a socket (windows_poll.maxon) and a held directory
+// (windows_held.maxon) open by it.
+
+#if os(Windows)
+	// The room of one call: the OBJECT_ATTRIBUTES, the UNICODE_STRING that it points at, the IO_STATUS_BLOCK and the handle
+	// (Go's types_windows.go, OBJECT_ATTRIBUTES and IO_STATUS_BLOCK, and NTUnicodeString).
+	let ntOpenBytes = 88 as Count
+
+	let objectAttributesBytes = 48 as Count
+
+	let objectRootOffset = 8 as Count
+
+	let objectNameOffset = 16 as Count
+
+	let objectFlagsOffset = 24 as Count
+
+	let objectSecurityOffset = 32 as Count
+
+	let objectQualityOffset = 40 as Count
+
+	let unicodeStringOffset = 48 as Count
+
+	let unicodeMaximumOffset = 50 as Count
+
+	let unicodeBufferOffset = 56 as Count
+
+	let openStatusOffset = 64 as Count
+
+	let openHandleOffset = 80 as Count
+
+	// synchronizeAccess is SYNCHRONIZE, which a handle is waited on by.
+	let synchronizeAccess = 0x100000 as Count
+
+	// The most units of a name: its bytes and its terminator's are each held in 16 bits.
+	let ntNameUnitsMost = 32766 as Count
+
+	// storeObjectName writes into a block of ntOpenBytes the OBJECT_ATTRIBUTES of the name of units units at name, followed by
+	// its terminator, relative to the directory of the handle root: 0 for the root where the name is a whole NT path, and
+	// 0 units, with no name, for root's own file. flags are its OBJ_ values. No handle that the call makes is inherited.
+	function storeObjectName(block Count, root Count, name Count, units Count, flags Count)
+		let bytes = unitOffset(units)
+		__Raw.storeWord(block, offset: 0, value: objectAttributesBytes)
+		__Raw.storeWord(block, offset: objectRootOffset, value: root)
+		__Raw.storeWord(block, offset: objectNameOffset, value: __Raw.wrappingAdd(block, right: unicodeStringOffset))
+		__Raw.storeWord(block, offset: objectFlagsOffset, value: flags)
+		__Raw.storeWord(block, offset: objectSecurityOffset, value: 0)
+		__Raw.storeWord(block, offset: objectQualityOffset, value: 0)
+		__Raw.storeWord(block, offset: unicodeStringOffset, value: 0)
+		__Raw.storeWord16(block, offset: unicodeStringOffset, value: bytes)
+		__Raw.storeWord16(block, offset: unicodeMaximumOffset, value: 0 if units == 0 else unitOffset(__Raw.wrappingAdd(units, right: 1)))
+		__Raw.storeWord(block, offset: unicodeBufferOffset, value: name)
+	end 'storeObjectName'
+
+	// ntCreateFileCall is NtCreateFile, at create, of the name that a block holds (storeObjectName), with no allocation size and
+	// no extended attributes, and gives its NTSTATUS; the handle is at openHandleOffset where it succeeded. Its caller holds the
+	// blocking bracket where it has one.
+	function ntCreateFileCall(create Count, block Count, access Count, attributes Count, share Count, disposition Count, options Count) returns Count
+		__Raw.storeWord(block, offset: openHandleOffset, value: 0)
+		return dword(__Raw.callHost11(create, arg1: __Raw.wrappingAdd(block, right: openHandleOffset), arg2: access, arg3: block, arg4: __Raw.wrappingAdd(block, right: openStatusOffset), arg5: 0, arg6: attributes, arg7: share, arg8: disposition, arg9: options, arg10: 0, arg11: 0))
+	end 'ntCreateFileCall'
+#endif
