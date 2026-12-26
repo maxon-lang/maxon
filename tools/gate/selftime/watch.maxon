@@ -20,7 +20,10 @@
 // the base's rows hold the noise that the record's own may not have shown.
 //
 // A rise that stays is one rise, named by the commit of its first row: it goes on until a row is both within the base's line and past
-// the line below the rise's own level, and a row past the line above that level is a further rise, with a commit of its own.
+// the line below the rise's own level, and a row past the line above that level is a further rise, with a commit of its own. The level
+// follows the figure down, so that a rise which is partly mended does not hide the next one below its first height. That takes
+// watchMinRows rows in turn past the line below it that agree with one another: one low row would leave the usual ones after it
+// reading as a rise. The line at the level is the wider of the base's and the noise that the rows at the level show.
 //
 // A control that differs says what the machine now takes for the controlled commit, not from when: the rows that follow that
 // commit's, up to the control, are judged again against the base it begins, so a rise that stood over the commit is still the same
@@ -174,11 +177,10 @@ end 'perThousandLines'
 
 // spreadPercent is the range of the figures, from the least to the most, in percent of their median: the noise of one measurement of them.
 function spreadPercent(values sys.Figures) returns FullRangeFloat
-	var least = try values.get(0) otherwise panic("selftime: the spread of no figures")
-	var most = least
+	let most = greatest(values)
+	var least = most
 	for value in values 'values'
 		if value < least then least = value
-		if value > most then most = value
 	end 'values'
 	if most == least then return 0.0
 	return (most - least) / sys.median(values) * sys.percent
@@ -188,6 +190,14 @@ function larger(a FullRangeFloat, b FullRangeFloat) returns FullRangeFloat
 	if a > b then return a
 	return b
 end 'larger'
+
+function greatest(values sys.Figures) returns FullRangeFloat
+	var most = try values.get(0) otherwise panic("selftime: the greatest of no figures")
+	for value in values 'values'
+		most = larger(most, b: value)
+	end 'values'
+	return most
+end 'greatest'
 
 type Sample
 	var normalized as FullRangeFloat
@@ -249,15 +259,48 @@ type Start
 	end 'words'
 end 'Start'
 
-// Rise is a rise that stands: the commit of its first row and that row's normalized figure, its level.
+// Rise is a rise that stands: the commit of its first row and its level, that row's normalized figure until rows below it lower it.
 type Rise
 	var since as String
 	var level as FullRangeFloat
+	// rows are up to watchRows figures at the level, and noise is the widest spread of such rows, of the rises under this one too.
+	var rows as sys.Figures
+	var noise as FullRangeFloat
 
-	static function make(since String, level FullRangeFloat) returns Rise
-		return Rise{since: since.clone(), level: level}
+	static function make(since String, level FullRangeFloat, noise FullRangeFloat) returns Rise
+		var rows = sys.Figures.create(0)
+		rows.push(level)
+		return Rise{since: since.clone(), level: level, rows: rows, noise: noise}
 	end 'make'
+
+	// against judges a figure by the level, given the base's line.
+	function against(normalized FullRangeFloat, line FullRangeFloat) returns Outcome
+		return self.compared(normalized, with: level, line: line)
+	end 'against'
+
+	// compared judges a figure by another at about this rise's level.
+	function compared(normalized FullRangeFloat, with FullRangeFloat, line FullRangeFloat) returns Outcome
+		return outcomeOf(sys.percentOver(normalized, base: with), line: larger(line, b: noise))
+	end 'compared'
+
+	// join takes figures in at the level.
+	function join(mutates self, figures sys.Figures)
+		for figure in figures 'figures'
+			if rows.count() == watchRows then break
+			rows.push(figure)
+		end 'figures'
+		if rows.count() >= watchMinRows then noise = larger(noise, b: spreadPercent(rows))
+	end 'join'
+
+	// lower brings the level down to the greatest of the figures, so that the others are not the floor that the usual ones rise from.
+	function lower(mutates self, figures sys.Figures)
+		level = greatest(figures)
+		rows = sys.Figures.create(0)
+		self.join(figures)
+	end 'lower'
 end 'Rise'
+
+typealias Rises = Array with Rise
 
 // Judgement is what the replay says of one row's figure.
 type Judgement
@@ -274,8 +317,8 @@ type Judgement
 	var start as Start
 	// since is the commit of the row that began the rise that the row's continues, none for a new rise.
 	var since as Option with String
-	// over is the commit of the standing rise that a new rise is a further step over.
-	var over as Option with String
+	// over is the standing rise that a new rise is a further step over.
+	var over as Option with Rise
 	// base is the base that the row is in or was judged within, none for a row in no agreement with one.
 	var base as Option with Count
 
@@ -318,14 +361,16 @@ type Base
 	var start as Start
 	// generation counts the bases after the machine's first.
 	var generation as Count
-	// standing is the rise that the rows so far end in.
-	var standing as Option with Rise
+	// standing are the rises that the rows so far end in, each a further step over the one before it.
+	var standing as Rises
+	// lower are the figures of the last rows, all past the line below the level of the last rise and within it of one another.
+	var lower as sys.Figures
 	// accepting is whether an accepted rise waits for a row that can begin the base: its own, or where that row is measured again
 	// into one that no base takes, the next that can.
 	var accepting as bool
 
 	static function unstarted(figure Watched) returns Base
-		return Base{figure: figure, window: sys.Figures.create(0), windowRuns: 0.0, inheritedRows: 0.0, inheritedRuns: 0.0, start: Start.make("", origin: Origin.first, after: ""), generation: 0, standing: Option.none, accepting: false}
+		return Base{figure: figure, window: sys.Figures.create(0), windowRuns: 0.0, inheritedRows: 0.0, inheritedRuns: 0.0, start: Start.make("", origin: Origin.first, after: ""), generation: 0, standing: Rises.create(0), lower: sys.Figures.create(0), accepting: false}
 	end 'unstarted'
 
 	function rowsLine() returns FullRangeFloat
@@ -351,7 +396,7 @@ type Base
 		windowRuns = sample.runs
 		start = at.clone()
 		generation = try generation + 1 otherwise panic("selftime: bases past the count")
-		standing = Option.none
+		self.clearRises()
 		accepting = false
 	end 'restart'
 
@@ -365,10 +410,10 @@ type Base
 		judged.rowsLine = self.rowsLine()
 		judged.runsLine = self.runsLine(sample.runs)
 		judged.outcome = outcomeOf(judged.rise, line: judged.line())
-		if judged.outcome != Outcome.rose or not standing.isSome() then return judged
-		let rise = standing.clone().unwrap()
-		if outcomeOf(sys.percentOver(sample.normalized, base: rise.level), line: judged.line()) == Outcome.rose 'step'
-			judged.over = Option.some(rise.since.clone())
+		if judged.outcome != Outcome.rose or standing.count() == 0 then return judged
+		let rise = standing.last().clone()
+		if rise.against(sample.normalized, line: judged.line()) == Outcome.rose 'step'
+			judged.over = Option.some(rise)
 		end 'step' else 'same'
 			judged.since = Option.some(rise.since.clone())
 		end 'same'
@@ -390,10 +435,10 @@ type Base
 		var judged = self.judge(sample, commit: row.commit)
 		if row.state != RowState.quietHost then return judged
 		match judged.outcome 'run'
-			rose then self.stand(judged, level: sample.normalized)
+			rose then self.stand(judged)
 			within then self.settle(sample, line: judged.line())
 			unjudged or
-			fell then standing = Option.none
+			fell then self.clearRises()
 		end 'run'
 		if accepting and row.fullWidth 'accept'
 			self.restart(sample, at: Start.make(row.commit, origin: Origin.accepted, after: ""))
@@ -411,15 +456,55 @@ type Base
 		return judged
 	end 'place'
 
-	// stand makes a new rise, a further one over an earlier rise among them, the standing one.
-	function stand(mutates self, judged Judgement, level FullRangeFloat)
-		if not judged.since.isSome() then standing = Option.some(Rise.make(judged.commit, level: level))
+	// clearRises ends every standing rise.
+	function clearRises(mutates self)
+		standing = Rises.create(0)
+		lower = sys.Figures.create(0)
+	end 'clearRises'
+
+	// stand takes a risen row in: a new rise stands over the others, and a row of the standing one moves its level or joins it. A row
+	// that brings the level down to that of an earlier rise is that rise's.
+	function stand(mutates self, mutates judged Judgement)
+		if not judged.since.isSome() 'new'
+			let noise = standing.last().noise if standing.count() > 0 else 0.0
+			standing.push(Rise.make(judged.commit, level: judged.normalized, noise: noise))
+			lower = sys.Figures.create(0)
+			return
+		end 'new'
+		judged.since = Option.some(self.follow(judged.normalized, line: judged.line()))
 	end 'stand'
 
-	// settle ends the standing rise where a row within the base's line has also come down past the line from the rise's level.
+	// follow moves the last rise by a row that goes on with it, and gives the commit of the rise that the row is then of.
+	function follow(mutates self, normalized FullRangeFloat, line FullRangeFloat) returns String
+		var rise = try standing.pop() otherwise panic("selftime: a row goes on with no standing rise")
+		if rise.against(normalized, line: line) == Outcome.fell 'below'
+			if lower.count() > 0 and rise.compared(normalized, with: greatest(lower), line: line) != Outcome.within then lower = sys.Figures.create(0)
+			lower.push(normalized)
+			if lower.count() < watchMinRows 'few'
+				let goesOn = rise.since.clone()
+				standing.push(rise)
+				return goesOn
+			end 'few'
+			let level = greatest(lower)
+			while standing.count() > 0 and standing.last().against(level, line: line) != Outcome.rose 'earlier'
+				rise = standing.pop()
+			end 'earlier'
+			if rise.against(level, line: line) == Outcome.fell then rise.lower(lower)
+		end 'below' else 'level'
+			// The low rows that the figure came back from are noise of the level.
+			lower.push(normalized)
+			rise.join(lower)
+		end 'level'
+		lower = sys.Figures.create(0)
+		let since = rise.since.clone()
+		standing.push(rise)
+		return since
+	end 'follow'
+
+	// settle ends the standing rises where a row within the base's line has also come down past the line from the level of the last.
 	function settle(mutates self, sample Sample, line FullRangeFloat)
-		if not standing.isSome() then return
-		if outcomeOf(sys.percentOver(sample.normalized, base: standing.clone().unwrap().level), line: line) == Outcome.fell then standing = Option.none
+		if standing.count() == 0 then return
+		if standing.last().against(sample.normalized, line: line) == Outcome.fell then self.clearRises()
 	end 'settle'
 
 	// takeControl judges a control's figure against that of the row of its commit, and begins the base at the control where they
@@ -588,7 +673,10 @@ type Findings
 		if not judged.since.isSome() 'new'
 			cells.push(rise.clone())
 			var clause = "{comparison(figure, judged: judged, change: judged.rise, side: "over")}, since {judged.commit}"
-			if judged.over.isSome() then clause = "{clause}, a further rise over the one since {judged.over.clone().unwrap()}"
+			match judged.over.clone() 'over'
+				some(earlier) then clause = "{clause}, a further rise over the one since {earlier.since}, {sys.percentOver(judged.normalized, base: earlier.level):.1}% over its level {earlier.level:.2}"
+				none then break
+			end 'over'
 			rises.push(clause)
 			return
 		end 'new'

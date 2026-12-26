@@ -927,8 +927,12 @@ it replaced, and a machine's first base judges nothing until it has three. The o
 the figure per thousand lines (`C2 +x%`, `Cached +x%`, `Peak MB +x%` or `Lint +x%` in the Watch cell).
 
 A rise that stays is one rise. Later rows say `since <sha>` with the commit of its first row. Busy, unsettled and throttled
-rows neither end nor restart it. It ends at a row both within the base's line and more than the line below the level of
-that first row. A row more than the line above that level marks a further rise. Each comparison names its base, the level,
+rows neither end nor restart it. It ends at a row both within the base's line and more than the line below the rise's level,
+which is that of its first row. Three rows in turn that are more than the line below the level, and within it of one another,
+bring the level down to the greatest of them. Where that is the level of an earlier rise, later rows say `since` that one again.
+A row more than the line above the level marks a further rise, with how far above it is, so a rise that was partly mended hides
+no later one. The line at a level is the wider of the base's and the spread of up to five rows there, low rows that the figure
+came back from included, and a further rise keeps the noise of the one under it. Each comparison names its base, the level,
 the commit it starts at and whether it starts there as the host's first base, by an acceptance or by a control. A fall past
 the line is a `GAIN` in the output and stays out of the base until accepted. A WATCH never fails the timing.
 

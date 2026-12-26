@@ -54,12 +54,19 @@ function flat(c2 Count) returns Record
 	return recordOf(coordinator, date: "2026-11-01", commit: "aaaa{c2}", lines: 190000, c2: c2, cached: 0)
 end 'flat'
 
+// commitAt is the commit of the row at the place of tableOf: c0 to c9, then d10 and on, since a commit that begins another's is the
+// same one (sameCommit).
+function commitAt(place Count) returns String
+	if place < 10 then return "c{place}"
+	return "d{place}"
+end 'commitAt'
+
 // tableOf is a table with the records' rows, each of its own commit.
 function tableOf(history Records) returns String
 	var text = tableHead.clone()
 	for (i, r) in history.enumerated() 'rows'
 		var each = r.clone()
-		each.commit = "c{i}"
+		each.commit = commitAt(i as Count)
 		text = "{text}{each.row()}\n"
 	end 'rows'
 	return "{text}{tableTail()}"
@@ -1181,7 +1188,7 @@ test 'a standing rise that grows past the line over its own level is a new rise'
 	expectCell(watched(flat(2280), history: risen(2)), cell: "C2 +14.0% since c5")
 	let step = watched(flat(2400), history: risen(2))
 	expectCell(step, cell: "C2 +20.0%")
-	if not step.fresh() or not step.words.contains(", since aaaa2400, a further rise over the one since c5") then panic("the words of a further step are {step.words}")
+	if not step.fresh() or not step.words.contains(", since aaaa2400, a further rise over the one since c5, 9.1% over its level 11.58") then panic("the words of a further step are {step.words}")
 	var history = risen(2)
 	history.push(flat(2400))
 	expectCell(watched(flat(2420), history: history), cell: "C2 +21.0% since c7")
@@ -1192,6 +1199,76 @@ test 'a standing rise that grows past the line over its own level is a new rise'
 	expectCell(crept, cell: "C2 +15.0%")
 	if not crept.words.contains("a further rise over the one since c5") then panic("the words are {crept.words}")
 end 'a standing rise that grows past the line over its own level is a new rise'
+
+// measuredLint is a row of the machine whose lint took the milliseconds, over the lines that its build compiled.
+function measuredLint(commit String, lines Count, library Count, lint Count) returns Record
+	var r = recordOf(coordinator, date: "2026-12-26", commit: commit, lines: lines, c2: 2000, cached: 0)
+	r.library = library
+	r.lint = nanos(lint)
+	return r
+end 'measuredLint'
+
+// mendedLint is a table of lints whose rise from about 14300 ms was first to 35000, then to 72000 and was then mended back to the
+// first: c5 and c6 begin the two rises, and the rows from c9 on are those of f53c69fc, 280a50f6 and 39af19c0.
+function mendedLint() returns Records
+	var history = Records.create(0)
+	for lint in [14456, 14248, 14206, 14408, 14483] 'base'
+		history.push(measuredLint("base", lines: 323748, library: 88919, lint: lint))
+	end 'base'
+	history.push(measuredLint("ead8f754", lines: 486411, library: 112514, lint: 35600))
+	for lint in [72043, 72171, 72057] 'doubled'
+		history.push(measuredLint("doubled", lines: 486411, library: 112559, lint: lint))
+	end 'doubled'
+	history.push(measuredLint("f53c69fc", lines: 487181, library: 112563, lint: 35436))
+	history.push(measuredLint("280a50f6", lines: 487181, library: 112576, lint: 35514))
+	history.push(measuredLint("39af19c0", lines: 487243, library: 112579, lint: 35413))
+	return history
+end 'mendedLint'
+
+// expectOf fails unless the record's row goes on with the rise since the commit.
+function expectOf(record Record, history Records, since String)
+	let judged = watched(record, history: history)
+	if judged.fresh() or not judged.cell.endsWith(" since {since}") then panic("the row is not of the rise since {since}: {judged.text()}")
+end 'expectOf'
+
+test 'a rise below the first height of a standing one that was mended is told once, with its commit'
+	var history = mendedLint()
+	expectOf(measuredLint("107679ee", lines: 487243, library: 112579, lint: 35607), history: history, since: "c5")
+	history.push(measuredLint("107679ee", lines: 487243, library: 112579, lint: 35607))
+	let told = watched(measuredLint("d386001d", lines: 487321, library: 112579, lint: 43175), history: history)
+	if not told.fresh() or not told.words.contains(", since d386001d, a further rise over the one since c5, 21.") then panic("the rise at d386001d is hidden: {told.text()}")
+	history.push(measuredLint("d386001d", lines: 487321, library: 112579, lint: 43175))
+	for lint in [43170, 43049, 43094, 43367, 42889, 43539] 'later'
+		expectOf(measuredLint("later", lines: 487336, library: 112723, lint: lint), history: history, since: "d13")
+		history.push(measuredLint("later", lines: 487336, library: 112723, lint: lint))
+	end 'later'
+end 'a rise below the first height of a standing one that was mended is told once, with its commit'
+
+test 'low rows that the figure comes back from lower no level, and are its noise'
+	var history = risen(2)
+	history.push(flat(2100))
+	history.push(flat(2100))
+	let back = watched(flat(2210), history: history)
+	expectCell(back, cell: "C2 +10.5% since c5")
+	if back.fresh() then panic("the usual figure after two low rows reads as new: {back.words}")
+	history.push(flat(2210))
+	expectCell(watched(flat(2300), history: history), cell: "C2 +15.0% since c5")
+	expectCell(watched(flat(2400), history: history), cell: "C2 +20.0%")
+end 'low rows that the figure comes back from lower no level, and are its noise'
+
+test 'low rows at several heights are not one level'
+	var history = spread(2000)
+	history.append(repeated(flat(4000), times: 3))
+	for c2 in [3700, 2500, 2510] 'falling'
+		history.push(flat(c2))
+	end 'falling'
+	expectCell(watched(flat(2800), history: history), cell: "C2 +40.0% since c5")
+	history.push(flat(2490))
+	expectCell(watched(flat(2500), history: history), cell: "C2 +25.0% since c5")
+	let step = watched(flat(2800), history: history)
+	expectCell(step, cell: "C2 +40.0%")
+	if not step.fresh() then panic("a rise over the lowered level is not new: {step.text()}")
+end 'low rows at several heights are not one level'
 
 test 'the words name the commit that the base starts at and how it started'
 	let first = watched(flat(2200), history: spread(2000))
