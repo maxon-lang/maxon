@@ -85,28 +85,28 @@ end 'refusesAbsentRawType'
 // RawDoor is which door of maxon's raw surface a function is, which a module outside the library tiers may not reach: a raw
 // static function, a hidden member, a raw member of a type that is not raw (a door such as `SlotKey.fromWord`), or a method of
 // a type of the raw surface. Any other static function of such a type is called on its name, which refusesRawType refuses.
-union RawDoor
+export union RawDoor
 	rawCall(ownerName String, instead String)
 	hidden(ownerName String)
 	rawMember(door ast.RawSurface)
 end 'RawDoor'
 
 // rawDoorOf is which door of the raw surface the function target is, none where it is none.
-function rawDoorOf(p ast.Project, ms ast.ModuleState, target ast.FuncID) returns Option with RawDoor
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy
+export function rawDoorOf(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, target ast.FuncID) returns Option with RawDoor
+	let owner = ast.funcEntry(ft, funcReads: p.funcs, f: target).ownerTy
 	if owner == ast.noType then return Option.none
-	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
-	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name.clone()
+	let origin = ast.originOf(tt, reads: p.types, t: owner)
+	let name = ast.funcEntry(ft, funcReads: p.funcs, f: target).name.clone()
 	match consumes ast.rawCallInstead(p.builtins, owner: origin, name: name) 'call'
-		some(instead) then return Option.some(RawDoor.rawCall(ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone(), instead: instead))
+		some(instead) then return Option.some(RawDoor.rawCall(ast.typeEntry(tt, reads: p.types, t: origin).name.clone(), instead: instead))
 		none then break
 	end 'call'
-	if ast.rawMemberHidden(p.builtins, owner: origin, name: name) then return Option.some(RawDoor.hidden(ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone()))
+	if ast.rawMemberHidden(p.builtins, owner: origin, name: name) then return Option.some(RawDoor.hidden(ast.typeEntry(tt, reads: p.types, t: origin).name.clone()))
 	match consumes ast.rawMemberSurface(p.builtins, owner: origin, name: name.clone()) 'member'
 		some(door) then return Option.some(RawDoor.rawMember(door))
 		none then break
 	end 'member'
-	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).hasReceiver then return Option.none
+	if not ast.funcEntry(ft, funcReads: p.funcs, f: target).hasReceiver then return Option.none
 	return match consumes ast.rawMethodSurface(p.builtins, origin: origin) 'method'
 		some(door) gives Option.some(RawDoor.rawMember(door))
 		none gives Option.none
@@ -118,7 +118,7 @@ end 'rawDoorOf'
 function refusesRawCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
 	if checksLibraryTier(c, p: p) then return false
 	var door as RawDoor
-	match consumes rawDoorOf(p, ms: ms, target: target) 'door'
+	match consumes rawDoorOf(p, tt: ms.types, ft: ms.funcs, target: target) 'door'
 		some(found) then door = found
 		none then return false
 	end 'door'
@@ -130,7 +130,7 @@ end 'refusesRawCall'
 // declares at site, where it is a door of the raw surface, and is whether it did: a call through the bound reaches it as a
 // direct call would.
 function refusesRawWitness(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, m ast.FuncID, mutates errs diag.ErrorList) returns bool
-	match consumes rawDoorOf(p, ms: ms, target: m) 'door'
+	match consumes rawDoorOf(p, tt: ms.types, ft: ms.funcs, target: m) 'door'
 		some(door) then refuseRawDoor(c, p: p, ms: ms, node: site, target: m, door: door, errs: errs)
 		none then return false
 	end 'door'

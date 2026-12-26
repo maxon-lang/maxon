@@ -1,0 +1,102 @@
+// A name that starts with `__` is the library's and the compiler's own, and the raw surface is the library tiers' alone
+// (E3185): an editor offers and describes neither to a program, and both to the library's own source. `__DebugStream` is the
+// built-in a program names by such a name.
+
+let OwnNamesLibraryDirName = "system/directory"
+
+let OwnNamesLibraryFileName = "heldDirectory.maxon"
+
+// The lines of the program's main, counted from 0, and the characters that follow each receiver's dot on them.
+let StringLine = 2
+
+let SpecCopyLine = 3
+
+let HeldErrorLine = 4
+
+let RawHandleLine = 5
+
+let IntrinsicsLine = 6
+
+let DebugStreamLine = 7
+
+let FailureLine = 8
+
+let AfterStringDot = 7
+
+let AfterSpecCopyDot = 16
+
+let AfterHeldErrorDot = 26
+
+let AfterRawHandleDot = 19
+
+let AfterIntrinsicsDot = 16
+
+let AfterDebugStreamDot = 19
+
+// The characters of the names that are hovered.
+let ReceiverName = 5
+
+let SpecCopyMethodName = 16
+
+let HeldErrorCaseName = 26
+
+let IntrinsicName = 16
+
+let DebugStreamMethodName = 19
+
+let FailureName = 31
+
+test 'completion offers a program no member of a type that is the library own'
+	try expectNothingOffered(programOfOwnNames(), line: SpecCopyLine, character: AfterSpecCopyDot, after: "`__SpecCopy.`")
+	try expectNothingOffered(programOfOwnNames(), line: HeldErrorLine, character: AfterHeldErrorDot, after: "`__HeldDirectoryError.`")
+end 'completion offers a program no member of a type that is the library own'
+
+test 'completion offers a program no raw surface by name or by method'
+	try expectNothingOffered(programOfOwnNames(), line: RawHandleLine, character: AfterRawHandleDot, after: "`__ManagedFile.`")
+	try expectNothingOffered(programOfOwnNames(), line: IntrinsicsLine, character: AfterIntrinsicsDot, after: "`__Builtins.`")
+	let members = try completionLabelsFor(programOfOwnNames(), line: StringLine, character: AfterStringDot, after: "`s.`")
+	try Expect.isTrue(completionOffersLabel(members, label: "byteLength"), message: "completion after `s.` did not offer `byteLength`, so the negative below would pass on an empty list.")
+	try Expect.isFalse(completionOffersLabel(members, label: "cstr"), message: "completion after `s.` offered `cstr`, which the compiler refuses a program as raw surface (E3185).")
+end 'completion offers a program no raw surface by name or by method'
+
+test 'completion offers a program the built-in it names by a reserved name'
+	let members = try completionLabelsFor(programOfOwnNames(), line: DebugStreamLine, character: AfterDebugStreamDot, after: "`__DebugStream.`")
+	try Expect.isTrue(completionOffersLabel(members, label: "enabled"), message: "completion after `__DebugStream.` did not offer `enabled`, a method that every program may call.")
+end 'completion offers a program the built-in it names by a reserved name'
+
+test 'hover describes to a program nothing of a name that is the library own'
+	try expectNoHover(programOfOwnNames(), line: SpecCopyLine, character: ReceiverName, note: "`__SpecCopy` is a type that is the library's own.")
+	try expectNoHover(programOfOwnNames(), line: SpecCopyLine, character: SpecCopyMethodName, note: "`__SpecCopy.isName` is a method of a type that is the library's own.")
+	try expectNoHover(programOfOwnNames(), line: HeldErrorLine, character: HeldErrorCaseName, note: "`__HeldDirectoryError.busy` is a case of a type that is the library's own.")
+	try expectNoHover(programOfOwnNames(), line: FailureLine, character: FailureName, note: "`failure` is a method of a type that is the library's own.")
+	try expectNoHover(programOfOwnNames(), line: RawHandleLine, character: ReceiverName, note: "`__ManagedFile` is a type of the raw surface.")
+	try expectNoHover(programOfOwnNames(), line: IntrinsicsLine, character: IntrinsicName, note: "`__Builtins.cpuCount` is raw surface.")
+end 'hover describes to a program nothing of a name that is the library own'
+
+test 'hover describes to a program the built-in it names by a reserved name'
+	try expectHoverRendersAtUri(TestDocumentUri, source: programOfOwnNames(), line: DebugStreamLine, character: DebugStreamMethodName, needle: "function enabled() returns bool", note: "`__DebugStream.enabled` is a method that every program may call.")
+end 'hover describes to a program the built-in it names by a reserved name'
+
+test 'the library own source is offered and described its own names'
+	let file = harness.stdlibTierIn(harness.checkoutRoot()).join(OwnNamesLibraryDirName).join(OwnNamesLibraryFileName)
+	let own = harness.fileText(file)
+	let readerLine = own.split("\n").count() as LspCoordinate
+	let line = readerLine + 1
+	let source = "{own}\n{libraryReaderOfOwnNames()}"
+	let members = try completionLabelsForAtUri(fileUriOf(file), source: source, line: line, character: AfterHeldErrorDot, after: "`__HeldDirectoryError.` in {file.path}")
+	try Expect.isTrue(completionOffersLabel(members, label: "busy"), message: "completion after `__HeldDirectoryError.` in the library's own {file.path} did not offer `busy`.")
+	try expectHoverRendersAtUri(fileUriOf(file), source: source, line: line, character: FailureName, needle: "function failure()", note: "the library's own {file.path} is described its own method.")
+end 'the library own source is offered and described its own names'
+
+function expectNothingOffered(source String, line LspCoordinate, character LspCoordinate, after String) throws TestFailure
+	let labels = try completionLabelsFor(source, line: line, character: character, after: after)
+	try Expect.equal(labels.joined(separator: " "), expected: "", message: "completion after {after} in a program offered members that the program is not to name.")
+end 'expectNothingOffered'
+
+function programOfOwnNames() returns String
+	return "function main() returns ExitCode\n\tlet s = \"x\"\n\t_ = s.byteLength()\n\t_ = __SpecCopy.isName(s)\n\t_ = __HeldDirectoryError.busy\n\t_ = __ManagedFile.openRead(s)\n\t_ = __Builtins.cpuCount()\n\t_ = __DebugStream.enabled()\n\t_ = __HeldDirectoryError.busy.failure()\n\treturn 0\nend 'main'\n"
+end 'programOfOwnNames'
+
+function libraryReaderOfOwnNames() returns String
+	return "function libraryOwnNamesReader() returns bool\n\t_ = __HeldDirectoryError.busy.failure()\n\treturn true\nend 'libraryOwnNamesReader'\n"
+end 'libraryReaderOfOwnNames'

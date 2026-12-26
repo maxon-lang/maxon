@@ -1,6 +1,6 @@
 // The library's reference documents every declaration of the library's public surface (stdlibSurface), and names nothing that
-// neither the library nor the compiler's built-in tables declare. It is read by a grammar of the markdown alone
-// (StdlibReference), whose only knowledge of the program is the names that are declared.
+// neither the library nor the compiler's built-in tables declare, nor any name that is the library's own. It is read by a
+// grammar of the markdown alone (StdlibReference), whose only knowledge of the program is the names that are declared.
 
 // referencePath is how the audit's report names the reference, from the checkout's root, and referenceFromHere is where this
 // file's directory, which its test process starts in, reads it.
@@ -60,17 +60,25 @@ end 'Heading'
 
 typealias Headings = Array with Heading
 
-// ReferenceEntry is a name that the reference documents: the type that owns it, or none for a top-level entry; the line of the
-// row, or of the case in a Maxon block; the `##` section it is in; and whether a Maxon block documents it.
+// EntryForm is what of the reference documents a name: a row of a table, a case in a Maxon block, or a heading, which is an
+// entry only for a name that is the library's own.
+enum EntryForm
+	row
+	blockCase
+	heading
+end 'EntryForm'
+
+// ReferenceEntry is a name that the reference documents: the type that owns it, or none for a top-level entry; the line that
+// documents it; the `##` section it is in; and what documents it.
 type ReferenceEntry
 	var owner as Option with String
 	var name as String
 	var line as Count
 	var section as String
-	var inBlock as bool
+	var form as EntryForm
 
-	static function make(consumes owner Option with String, consumes name String, line Count, consumes section String, inBlock bool) returns ReferenceEntry
-		return ReferenceEntry{owner: owner, name: name, line: line, section: section, inBlock: inBlock}
+	static function make(consumes owner Option with String, consumes name String, line Count, consumes section String, form EntryForm) returns ReferenceEntry
+		return ReferenceEntry{owner: owner, name: name, line: line, section: section, form: form}
 	end 'make'
 
 	function spelling() returns String
@@ -129,6 +137,7 @@ type StdlibReference
 				let entered = heading.unwrap()
 				if entered.level == sectionLevel then section = entered.text.clone()
 				if entered.namesOwner then reference.ownerHeadings.insert(entered.text.clone(), value: true)
+				if ast.isReservedName(entered.text) then reference.entries.push(ReferenceEntry.make(Option.none, name: entered.text.clone(), line: lineNumber, section: section.clone(), form: EntryForm.heading))
 				enterHeading(headings, heading: entered)
 				continue 'lines'
 			end 'heading'
@@ -161,7 +170,7 @@ type StdlibReference
 				some(held) then memberEntries.insert(memberSpelling(Option.some(held.clone()), name: name), value: true)
 				none then topLevelEntries.insert(name.clone(), value: true)
 			end 'owner'
-			entries.push(ReferenceEntry.make(owner.clone(), name: name.clone(), line: line, section: section.clone(), inBlock: false))
+			entries.push(ReferenceEntry.make(owner.clone(), name: name.clone(), line: line, section: section.clone(), form: EntryForm.row))
 		end 'spans'
 	end 'addEntries'
 
@@ -174,7 +183,7 @@ type StdlibReference
 			for c in casesDeclared(decl) 'cases'
 				let spelling = memberSpelling(Option.some(decl.name()), name: c)
 				blockCases.insert(spelling, value: true)
-				entries.push(ReferenceEntry.make(Option.some(decl.name()), name: c.clone(), line: caseLine(blockLines, name: c, fenceLine: fenceLine), section: section.clone(), inBlock: true))
+				entries.push(ReferenceEntry.make(Option.some(decl.name()), name: c.clone(), line: caseLine(blockLines, name: c, fenceLine: fenceLine), section: section.clone(), form: EntryForm.blockCase))
 			end 'cases'
 		end 'decls'
 	end 'addBlockCases'
@@ -202,9 +211,10 @@ function isCase(kind ApiKind) returns bool
 	return kind == ApiKind.enumCase or kind == ApiKind.unionCase
 end 'isCase'
 
-// blockDecls are the declarations that the compiler's parser reads in a Maxon block, none where it refuses the block.
+// blockDecls are the declarations that the compiler's parser reads in a Maxon block, none where it refuses the block. They
+// are read as a file of the library tier is (everyBranch), so that a block declaring a reserved name is seen and refused.
 function blockDecls(block String) returns ast.DeclList
-	return match consumes syntax.parseFile(0 as diag.ModuleID, path: referencePath, text: block.clone(), everyBranch: false) 'parsed'
+	return match consumes syntax.parseFile(0 as diag.ModuleID, path: referencePath, text: block.clone(), everyBranch: true) 'parsed'
 		ok(module) gives module.decls.clone()
 		recovered(module, _) gives module.decls.clone()
 		err(_, _) gives ast.DeclList.create(0)
@@ -256,7 +266,7 @@ function headingOf(line String, names DeclaredNames) returns Option with Heading
 	end 'hashes'
 	if level == 0 or level >= line.byteLength() or line.byteAt(level) != spaceByte then return Option.none
 	let text = line.sliceBytes(level, endPos: line.byteLength()).trim().clone()
-	let namesOwner = level >= shallowestOwnerLevel and level <= deepestOwnerLevel and isIdentifier(text) and names.isType(text)
+	let namesOwner = level >= shallowestOwnerLevel and level <= deepestOwnerLevel and isIdentifier(text) and (names.isType(text) or ast.isReservedName(text))
 	return Option.some(Heading.make(level, text: text, namesOwner: namesOwner))
 end 'headingOf'
 
@@ -287,10 +297,11 @@ function openOwners(headings Headings) returns StringArray
 end 'openOwners'
 
 // nearestOwnerOf is the type of the innermost open owner heading that has a member of the name, or none: a subsection whose
-// heading happens to name another type (`### Reading` under `## Array`) does not hide its section's type.
+// heading happens to name another type (`### Reading` under `## Array`) does not hide its section's type. A name that is the
+// library's own has no declared members to be found by, and is its innermost heading's.
 function nearestOwnerOf(headings Headings, name String, names DeclaredNames) returns Option with String
 	for owner in openOwners(headings) 'owners'
-		if names.hasMember(owner, name: name) then return Option.some(owner.clone())
+		if names.hasMember(owner, name: name) or ast.namesReserved(Option.some(owner.clone()), name: name) then return Option.some(owner.clone())
 	end 'owners'
 	return Option.none
 end 'nearestOwnerOf'
@@ -375,7 +386,8 @@ function startsIdentifier(b Byte) returns bool
 	return ast.isIdentByte(b) and (b < zeroDigitByte or b > nineDigitByte)
 end 'startsIdentifier'
 
-// ReferenceAudit is what the reference misses of the library's public surface, and what it names that nothing declares.
+// ReferenceAudit is what the reference misses of the library's public surface, and what it may not name: what nothing
+// declares, and what is the library's own.
 type ReferenceAudit
 	var missing as ApiFeatures
 	var stale as ReferenceEntries
@@ -392,7 +404,7 @@ type ReferenceAudit
 		end 'surface'
 		var stale = ReferenceEntries.create(0)
 		for entry in reference.entries 'entries'
-			if not declares(names, entry: entry) then stale.push(entry.clone())
+			if ast.namesReserved(entry.owner.clone(), name: entry.name) or not declares(names, entry: entry) then stale.push(entry.clone())
 		end 'entries'
 		return ReferenceAudit{missing: missing, stale: stale}
 	end 'of'
@@ -412,7 +424,7 @@ type ReferenceAudit
 		end 'missing'
 		keyed.sort()
 		var out = StringArray.create(0)
-		out.push("{referencePath}: {topLevel} top-level declarations and {try missing.count() - topLevel otherwise panic("more top-level findings than findings")} members of the library have no entry, and {stale.count()} entries name nothing that is declared")
+		out.push("{referencePath}: {topLevel} top-level declarations and {try missing.count() - topLevel otherwise panic("more top-level findings than findings")} members of the library have no entry, and {stale.count()} entries name nothing of its public surface")
 		var group = "\t"
 		for line in keyed 'keyed'
 			let parts = line.split("\t")
@@ -429,12 +441,29 @@ type ReferenceAudit
 				out.push("stale, in ## {entry.section}:")
 				section = entry.section.clone()
 			end 'section'
-			let fix = "remove the case from the block or correct its name" if entry.inBlock else "remove the row or correct its name"
-			out.push("  {referencePath}:{entry.line} documents {entry.spelling()}, which stdlib does not declare: {fix}")
+			out.push("  {referencePath}:{entry.line} documents {entry.spelling()}, {staleReason(entry)}")
 		end 'stale'
 		return out.joined(separator: "\n")
 	end 'report'
 end 'ReferenceAudit'
+
+// staleReason is why the entry may not stand in the reference, and what to do about it.
+function staleReason(entry ReferenceEntry) returns String
+	if ast.namesReserved(entry.owner.clone(), name: entry.name) 'own'
+		let what = match entry.form 'form'
+			row gives "the row"
+			blockCase gives "the case from the block"
+			heading gives "the heading and what it heads"
+		end 'form'
+		return "a name that starts with `{ast.reservedPrefix}`, which is the library's own: remove {what}"
+	end 'own'
+	let fix = match entry.form 'form'
+		row gives "remove the row or correct its name"
+		blockCase gives "remove the case from the block or correct its name"
+		heading panic("a heading is an entry only for a name that is the library's own")
+	end 'form'
+	return "which stdlib does not declare: {fix}"
+end 'staleReason'
 
 // declares is whether what the entry names is declared: a member of its owner, or a top-level name.
 function declares(names DeclaredNames, entry ReferenceEntry) returns bool
@@ -529,6 +558,24 @@ end 'a public member spelled Owner.member is documented wherever the document sp
 test 'a type that E3185 refuses a program to name is no part of the surface, with its members and its extensions'
 	expectReferenceAudit("public type Gate\nend 'Gate'\n\npublic type __ManagedFile\n\tpublic function close()\n\tend 'close'\nend '__ManagedFile'\n\nextension __ManagedFile\n\tpublic function flush()\n\tend 'flush'\nend '__ManagedFile'\n", reference: "# Reference\n## Gate", missing: "", stale: "")
 end 'a type that E3185 refuses a program to name is no part of the surface, with its members and its extensions'
+
+// ownNames is a library of one public type, beside declarations that are all the library's own by the prefix of a name.
+function ownNames() returns String
+	return linesOf(["public type Gate", "\tpublic function open()", "\tend 'open'", "\tpublic function __latch()", "\tend '__latch'", "end 'Gate'", "", "public type __Copy", "\tpublic function save()", "\tend 'save'", "end '__Copy'", "", "extension __Copy", "\tpublic function load()", "\tend 'load'", "end '__Copy'", "", "public enum __State", "\theld", "end '__State'", "", "public function __probe()", "end '__probe'"])
+end 'ownNames'
+
+test 'a declaration whose name starts with __ needs no entry, and neither do its members'
+	expectReferenceAudit(ownNames(), reference: "# Reference\n## Gate\n| Member | Description |\n|---|---|\n| `open()` | Open the gate. |", missing: "", stale: "")
+end 'a declaration whose name starts with __ needs no entry, and neither do its members'
+
+test 'an entry, a heading or a case for a name that starts with __ is refused'
+	let audit = auditOfLibrary(ownNames(), reference: linesOf(["# Reference", "## Gate", "| Member | Description |", "|---|---|", "| `open()` | Open the gate. |", "| `__latch()` | Latch it. |", "| `__Copy.save()` | Save a copy. |", "## __Copy", "| Member | Description |", "|---|---|", "| `load()` | Load a copy. |", "## __State", "```maxon", "enum __State", "\theld", "end '__State'", "```", "## Probes", "| Name | Description |", "|---|---|", "| `__probe()` | Probe. |"]))
+	expectAudit(audit, missing: "", stale: "Gate.__latch __Copy.save __Copy __Copy.load __State __State.held __probe")
+	let report = audit.report()
+	for line in ["docs/STDLIB_REFERENCE.md:6 documents Gate.__latch, a name that starts with `__`, which is the library's own: remove the row", "docs/STDLIB_REFERENCE.md:8 documents __Copy, a name that starts with `__`, which is the library's own: remove the heading and what it heads", "docs/STDLIB_REFERENCE.md:15 documents __State.held, a name that starts with `__`, which is the library's own: remove the case from the block"] 'lines'
+		if not report.contains(line) then panic("the report has no line \"{line}\": {report}")
+	end 'lines'
+end 'an entry, a heading or a case for a name that starts with __ is refused'
 
 function modeDeclaration() returns String
 	return linesOf(["public enum Mode", "\tajar", "\tshut", "end 'Mode'"])

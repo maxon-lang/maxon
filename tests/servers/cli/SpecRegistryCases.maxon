@@ -21,18 +21,24 @@ function refusingProxy() returns TcpListener
 	return listener
 end 'refusingProxy'
 
-// The environment in which every request of the compiler goes to the proxy at `port`. Both spellings of `HTTPS_PROXY`
-// name it, since on Windows they are one variable.
+// The environment in which every request of the compiler goes to the proxy at `port`.
 function proxiedEnvironment(port NetworkPort) returns EnvMap
 	var variables = EnvMap.create()
-	for name in ["HTTPS_PROXY", "https_proxy"] 'proxied'
-		variables.upsert(name.clone(), value: "http://{ProxyHost}:{port}")
-	end 'proxied'
-	for name in ["HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"] 'cleared'
-		variables.upsert(name.clone(), value: "")
-	end 'cleared'
+	setProxyVariable(variables, upper: "HTTPS_PROXY", lower: "https_proxy", value: "http://{ProxyHost}:{port}")
+	setProxyVariable(variables, upper: "HTTP_PROXY", lower: "http_proxy", value: "")
+	setProxyVariable(variables, upper: "NO_PROXY", lower: "no_proxy", value: "")
 	return variables
 end 'proxiedEnvironment'
+
+// A client reads a proxy variable under both spellings, so a child is given both and takes neither from the machine. Windows
+// reads a variable's name without regard to case: the two are one variable there, which an environment names once, and whose
+// one name replaces whichever spelling the machine has set.
+function setProxyVariable(mutates variables EnvMap, upper String, lower String, value String)
+	variables.upsert(upper.clone(), value: value.clone())
+	#if not os(Windows)
+		variables.upsert(lower.clone(), value: value.clone())
+	#endif
+end 'setProxyVariable'
 
 // Answers the next connection to the proxy with its refusal and gives the first line that the connection sent.
 function refusedRequestLine(mutates proxy TcpListener) returns String

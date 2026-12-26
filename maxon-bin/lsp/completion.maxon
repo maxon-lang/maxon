@@ -204,7 +204,7 @@ function membersOffered(snapshot Snapshot, path String) returns OfferedList
 end 'membersOffered'
 
 // pushMembers pushes the members of the receiver's type that the module reaches: a value's fields and methods, and a type's
-// cases and methods.
+// cases and methods. A module outside the library tiers is offered nothing that is kept from programs.
 function pushMembers(p ast.Project, module Count, receiver ast.NodeID, mutates into OfferedList)
 	var through as Receiver
 	match consumes receiverType(p, module: module, receiver: receiver) 'typed'
@@ -213,23 +213,25 @@ function pushMembers(p ast.Project, module Count, receiver ast.NodeID, mutates i
 	end 'typed'
 	let typed = through.ty
 	let from = p.moduleAt(module).id
+	let library = p.moduleAt(module).tier.inLibraryTier()
 	let content = ast.contentType(ast.TypeSlot.none(), reads: p.types, t: typed)
 	if through.isValue and ast.hasTypeKind(ast.TypeSlot.none(), reads: p.types, t: content, kind: ast.TypeKind.builtinService) 'handle'
 		pushHandleMembers(p, handle: content, through: through, from: from, into: into)
 		return
 	end 'handle'
 	let origin = ast.originOf(ast.TypeSlot.none(), reads: p.types, t: typed)
+	if not library and typeKeptFromPrograms(p, t: origin) then return
 	let entry = typeEntryOf(p, t: origin)
 	for field in entry.fields 'fields'
-		if through.isValue and ast.isVisibleFrom(p, v: field.level, owner: entry.decl.module, from: from) then pushOffered(field.name, kind: CompletionKind.field, into: into)
+		if through.isValue and (library or not ast.isReservedName(field.name)) and ast.isVisibleFrom(p, v: field.level, owner: entry.decl.module, from: from) then pushOffered(field.name, kind: CompletionKind.field, into: into)
 	end 'fields'
-	if through.isValue and p.moduleAt(module).tier.inLibraryTier() 'views'
+	if through.isValue and library 'views'
 		for view in p.builtins.views 'each'
 			if view.owner == origin then pushOffered(view.name, kind: CompletionKind.field, into: into)
 		end 'each'
 	end 'views'
 	for each in entry.cases 'cases'
-		if not through.isValue then pushOffered(each.name, kind: CompletionKind.enumMember, into: into)
+		if not through.isValue and (library or not ast.isReservedName(each.name)) then pushOffered(each.name, kind: CompletionKind.enumMember, into: into)
 	end 'cases'
 	for method in entry.methods 'methods'
 		pushMethod(p, func: method.func, through: through, from: from, into: into)
@@ -326,6 +328,7 @@ function pushMethod(p ast.Project, func ast.FuncID, through Receiver, from diag.
 	let entry = funcEntryOf(p, func: func)
 	// No source can name an unrun body, which only the compiler calls.
 	if not through.reaches(entry) or ast.unrunMessageName(entry.name).isSome() or not ast.isVisibleFrom(p, v: ast.visibilityOf(entry.visibility), owner: entry.module, from: from) then return
+	if not moduleOf(p, id: from).tier.inLibraryTier() and methodKeptFromPrograms(p, func: func) then return
 	pushOffered(entry.name, kind: CompletionKind.method, into: into)
 end 'pushMethod'
 
