@@ -1787,6 +1787,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 13:44:30 | a210b8fb | The test's own code in the place of a clock's finds its record by its thread, not by the host convention | 486411 | 8867 | 8349 | 8299 | 24013348 | 1820.4 | 1911.2 | eric-pc x64-windows | Lint +245.8% since 2ae42ed1 | 4886 | 112559 | 4.1 | 0.4 | 0.1 | 72171 | — | 235718733269 (index 98.176240, 32e6ab86) |
 | 2026-12-26 13:44:56 | 403c8d1b | Two spec cases of links that main's CI failed hold on its runners | 486411 | 8989 | 8114 | 8245 | 24013348 | 1819.7 | 1910.8 | eric-pc x64-windows | Lint +243.9% since 2ae42ed1 | 4900 | 112563 | 2.9 | 2.9 | 0.4 | 71776 | — | 236078252100 (index 98.283996, a210b8fb) |
 | 2026-12-26 13:55:42 | c22d938b | A name that hangs on a switch which changes between two standard headers has no answer | 486417 | 8994 | 8352 | 8284 | 24013476 | 1817.5 | 1910.5 | eric-pc x64-windows | Lint +250.6% since 2ae42ed1 | 4904 | 112563 | 1.3 | 0.8 | 0.4 | 73176 | — | 236183834373 (index 98.198803, 403c8d1b) |
+| 2026-12-26 14:03:33 | 69980049 | The tests of an entry that grants nothing have one on every Windows host | 486417 | 9417 | 8522 | 8473 | 24013476 | 1819.7 | 1914.0 | eric-pc x64-windows | Lint +248.7% since 2ae42ed1 | 4894 | 112563 | 5.9 | 2.7 | 1.3 | 72770 | — | 235778500367 (index 98.224674, c22d938b) |
 
 ## Accepted rises
 
@@ -2733,6 +2734,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 13:44:30 | a210b8fb | eric-pc x64-windows | 6 | 50468728 | 10941.3 | 14578 | 1136.6 | 1.998 | 2.08 | 1.81 | — | 33132717 | 2.000 |
 | 2026-12-26 13:44:56 | 403c8d1b | eric-pc x64-windows | 6 | 50468728 | 10941.3 | 15140 | 1135.8 | 1.998 | 2.30 | 1.88 | — | 33132717 | 2.000 |
 | 2026-12-26 13:55:42 | c22d938b | eric-pc x64-windows | 6 | 50468728 | 10941.3 | 15031 | 1137.5 | 1.998 | 2.16 | 1.84 | — | 33132717 | 2.000 |
+| 2026-12-26 14:03:33 | 69980049 | eric-pc x64-windows | 6 | 50468728 | 10941.3 | 15265 | 1125.8 | 1.998 | 2.30 | 1.88 | — | 33132717 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
