@@ -6415,8 +6415,8 @@ its length and its bytes.
   within one callback never gets so far. A fault that C does not handle there ends the worker by its own code, as it does where no callback is around it. The unwind data is given to the system
   as the worker starts (`foreignSlotsDescribed`), and with it a debugger and the dispatch of an exception walk from the program's
   code through the entry to C's, and find in every register that Win64 has a callee keep what C had there. The entry stores
-  the ones that the internal convention keeps as well for that alone, and never loads them, but for `rbx`: the frames of the program between are told by their frame pointers.
-  `rbx` is the frame's register in the unwind data, since the stack pointer goes below the entry's stack record after the prologue.
+  the ones that the internal convention keeps as well for that alone, and never loads them: the frames of the program between are told by their frame pointers, and by nothing else.
+  So no other register finds the entry's frame for an unwinder, and the prologue takes the room of the entry's stack record too: the stack pointer stays.
 - **On Linux and macOS the image has the frames of its code** as C's unwinder reads them (`maxon-bin/backend/frametable.maxon`): an `.eh_frame`, which an ELF
   image has behind a header that a `PT_GNU_EH_FRAME` names, and a Mach-O as `__TEXT,__eh_frame` alone. The code of the program has one row, of the frame
   record that its functions have, the stubs and the entry have their own. The entry's tells of each instruction that moves its frame, so that a walk from the
