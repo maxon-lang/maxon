@@ -1,0 +1,23 @@
+// A program that leaves the limit of a file's size at 0 ends as it would without the move mode: there the end of the program
+// appends the count of its moves to the file that MAXON_MOVE_COUNT_FILE names, and the system would answer that write with
+// SIGXFSZ, which ends a program that has no handler.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// The machine model sets no limit, so the case reads a file first, which the model ends at.
+// model-gap: files
+//> no file may grow
+
+function main() returns ExitCode
+	let run = async testKept()
+	print("{await run}\n")
+	return 0
+end 'main'
+
+function testKept() returns String
+	sleep(1)
+	_ = openReading("/proc/self/exe")
+	let limit = __Raw.frameBuffer(fileLimitBytes)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitFsize, arg3: 0, arg4: limit)) then panic("a limit was not told")
+	__Raw.storeWord(limit, offset: 0, value: 0)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitFsize, arg3: limit, arg4: 0)) then panic("a limit was not set")
+	return "no file may grow"
+end 'testKept'

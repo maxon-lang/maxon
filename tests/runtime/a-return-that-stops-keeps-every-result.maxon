@@ -7,6 +7,7 @@
 // with: runtime/threads
 // with: runtime/lots
 // with: runtime/returns
+// with: runtime/frames
 // unsupported-targets: wasm32-wasi
 //> every return gave its result, and each stopped its caller
 //> the runtime's calls gave theirs over many changed returns
@@ -28,11 +29,16 @@ function main() returns ExitCode
 	let ending = alloc(wordBytes)
 	__Raw.storeWord(ending, offset: 0, value: unset)
 	let spinners = lotStarted(__Raw.codeAddress("testSpinner"), argument: ending, count: procCount(scheduler))
+	// An ask of the monitor's would change a return before the one that a function has changed.
+	enterBlocking()
+	holdMonitor(scheduler)
+	exitBlocking()
 	let stops = stopsTaken()
 	for i in 1 to testRounds 'rounds'
 		testRound(i)
 	end 'rounds'
 	let taken = __Raw.wrappingSub(stopsTaken(), right: stops)
+	releaseMonitor(scheduler)
 	if taken < testRounds * 5 then panic("{testRounds} rounds of 5 changed returns took {taken} stops")
 	print("every return gave its result, and each stopped its caller\n")
 	testRuntimeCalls()
@@ -77,18 +83,24 @@ function testPlus(i Count, n Count) returns Count
 end 'testPlus'
 
 function testWord(i Count) returns Count
-	stopAsReturned(__Raw.framePointer())
+	stackStands()
+	stopAsReturned(callersFrame())
+	stackMovesOn()
 	return __Raw.wrappingAdd(i, right: 7)
 end 'testWord'
 
 function testText(i Count) returns String
 	let text = "round {i}"
-	stopAsReturned(__Raw.framePointer())
+	stackStands()
+	stopAsReturned(callersFrame())
+	stackMovesOn()
 	return text
 end 'testText'
 
 function testFloat(half FullRangeFloat) returns FullRangeFloat
-	stopAsReturned(__Raw.framePointer())
+	stackStands()
+	stopAsReturned(callersFrame())
+	stackMovesOn()
 	return half * 3.0
 end 'testFloat'
 
@@ -97,7 +109,9 @@ function testThrown(i Count, fails bool) returns Count
 end 'testThrown'
 
 function testMayThrow(i Count, fails bool) returns Count throws TestError
-	stopAsReturned(__Raw.framePointer())
+	stackStands()
+	stopAsReturned(callersFrame())
+	stackMovesOn()
 	if fails then throw TestError.refused
 	return i
 end 'testMayThrow'

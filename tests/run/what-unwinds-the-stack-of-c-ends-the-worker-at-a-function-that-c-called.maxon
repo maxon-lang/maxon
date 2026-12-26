@@ -3,6 +3,7 @@
 // the end of the thread, which is one. macOS ends a thread without unwinding it, and there the worker's watch over the thread ends the worker. A walk
 // that only looks goes on to the C that called, and says where that is. Outside of any such call a program that has callbacks is as one without: an
 // exception that nobody takes comes back to who raised it, and so does a forced unwind, and the end of the thread is the end of the process.
+// What ends the worker there runs whatever C has in the registers by then: on arm64 C has a number of its own in x28, the runtime's register.
 // with: sharedobjects
 // with: library_code
 // with: recorded_c
@@ -17,6 +18,7 @@
 //> a walk: the C that called is there: true, and nothing after it: as due
 //> after it: 5
 //> a forced unwind: within protocolBroken, the call ended
+//> a forced unwind with C's own x28: within protocolBroken, the call ended
 //> the end of the thread: within as due, the call ended
 //> nobody takes an exception: 5
 //> nobody stops a forced unwind: as due
@@ -74,6 +76,9 @@ typealias Order = function(mutates Unwinds, ForeignPointer, ForeignPointer) retu
 	let unstopped = "5"
 #endif
 
+// No address of anything: a read by it ends the worker by a signal.
+let numberOfX28 = 0x2828000000000000 as CUint64
+
 // Walk is what mx_walked fills: the function that says where a frame is, how many there are, and where each is.
 type Walk
 	export let ip as ForeignPointer
@@ -95,6 +100,8 @@ foreign type Unwinds has library libraries
 	foreign function _Unwind_Backtrace(each ForeignPointer, mutates walk Walk) returns CInt
 	foreign function _Unwind_RaiseException(exception ForeignPointer) returns CInt
 	foreign function _Unwind_ForcedUnwind(exception ForeignPointer, stop ForeignPointer, argument ForeignPointer) returns CInt
+	// It goes on in code with the first three, with number in x28 on arm64 and no frame of its own.
+	foreign function mx_goes_on_with_x28(exception ForeignPointer, stop ForeignPointer, argument ForeignPointer, number CUint64, code ForeignPointer)
 	foreign function pthread_exit(result ForeignPointer)
 	foreign function calloc(count CSize, bytes CSize) returns ForeignPointer
 	foreign function dlopen(name String, mode CInt) returns ForeignPointer
@@ -178,6 +185,17 @@ function forcedAlone(mutates c Unwinds)
 	c.within = back.clone()
 end 'forcedAlone'
 
+function forcedWithOwnX28(mutates c Unwinds)
+	let exception = try c.exception() otherwise panic("calloc")
+	let stop = codeIn(c, library: libraryOfCName, name: "mx_goes_on")
+	let unwinds = codeIn(c, library: unwinder, name: "_Unwind_ForcedUnwind")
+	try c.mx_goes_on_with_x28(exception, stop: stop, argument: ForeignPointer.none, number: numberOfX28, code: unwinds) otherwise (e) 'failed'
+		c.within = callText(e)
+		return
+	end 'failed'
+	c.within = "it went on"
+end 'forcedWithOwnX28'
+
 function threadEnds(mutates c Unwinds)
 	try c.pthread_exit(ForeignPointer.none) otherwise (e) 'failed'
 		c.within = callText(e)
@@ -244,6 +262,7 @@ function main() returns ExitCode
 	let top = libraryPlaced(libraryOfCName, image: imageOfC())
 	walked()
 	inside("a forced unwind", way: forcedAlone)
+	inside("a forced unwind with C's own x28", way: forcedWithOwnX28)
 	inside("the end of the thread", way: threadEndsInFunction)
 	outside("nobody takes an exception", way: raisedAlone)
 	outside("nobody stops a forced unwind", way: forcedUnstopped)

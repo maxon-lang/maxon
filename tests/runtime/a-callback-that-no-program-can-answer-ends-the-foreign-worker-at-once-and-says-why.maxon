@@ -1,5 +1,5 @@
-// What ends the worker of a foreign library around a callback, and what the call says then. A callback from a thread that C made, one after which C
-// jumped over another, and a function that returns with other callbacks waited for than it began with break the protocol. A callback while
+// What ends the worker of a foreign library around a callback, and what the call says then. A callback from a thread that C made, one on
+// another thread than the one that serves, one after which C jumped over another, and a function that returns with other callbacks waited for than it began with break the protocol. A callback while
 // a library is loaded or while the worker closes has nobody to answer it, and ends the worker at once, not after the 5 s that a close waits. One
 // whose arguments have no room is too large. An end that is C's own is no such reason, with the code that the worker ends itself with or with
 // a reason that C wrote. Code that comes between, as a handler of a signal does, and calls back while the worker lays out what C is given breaks the
@@ -18,9 +18,12 @@
 // deadline-ms: 30000
 //> answered: returned 8, then returned 8
 //> a thread of C's: protocol broken, then ended
+//> another thread than the one that serves: protocol broken, then ended
 //> a slot that nothing was bound to: protocol broken, then ended
 //> a jump over a callback, the call in it, 0 bytes above: protocol broken, the call around it: ended, then ended
 //> a jump over a callback, the call in it, 8 bytes above: protocol broken, the call around it: ended, then ended
+//> a jump over a callback, the call in it, 16 bytes above: protocol broken, the call around it: ended, then ended
+//> a jump over a callback, the call in it, 200 bytes above: protocol broken, the call around it: ended, then ended
 //> a return with another depth: protocol broken, then ended
 //> the unwind handler: protocol broken, then ended
 //> a gigabyte of arguments: too large, then ended
@@ -85,6 +88,8 @@
 
 	let kindUnbound = 15 as Count
 
+	let kindElsewhere = 16 as Count
+
 	// What the callback does, the first word that C gives it: to give the second plus 1, or one of these.
 	let asksAnswer = 0 as Count
 
@@ -114,6 +119,8 @@
 	// More words than the areas of a section have room for.
 	let largeCount = 134217728 as Count
 
+	typealias Distances = Array with Count
+
 	let ownEnd = 3 as Count
 
 	let changedErrno = 11 as Count
@@ -130,6 +137,7 @@
 		if kind == kindCalls then return asked(address, words: words, first: word, second: 7)
 		if kind == kindThread then startsThread()
 		if kind == kindThreadEnds then endsThread()
+		if kind == kindElsewhere then callsElsewhere(served)
 		if kind == kindJumps then return asked(address, words: words, first: asksJump, second: word)
 		// The frame lies a number of bytes above that of the callback that the call is made in, or as high.
 		if kind == kindJumpsInside then return handCalledIn(address, frame: __Raw.wrappingAdd(wordAt(levelNow(), offset: servedLevelFrame), right: word), words: words, count: 0)
@@ -146,8 +154,8 @@
 		if kind == kindInterrupts then return asked(address, words: words, first: asksAnswer, second: interruptedWord)
 		// The address of the slot after the one that was bound.
 		if kind == kindUnbound then return asked(__Raw.wrappingAdd(address, right: handStubBytes), words: words, first: asksAnswer, second: 7)
-		if kind == kindAtLoad then callsAtLoad()
-		if kind == kindAtExit then return __Raw.codeAddress("callsLate")
+		if kind == kindAtLoad then callsAtLoad(slotStub(handSlot(address)))
+		if kind == kindAtExit then return slotStub(0)
 		return 0
 	end 'acts'
 
@@ -157,6 +165,16 @@
 		__Raw.storeWord(words, offset: wordBytes, value: second)
 		return handCalled(address, words: words, count: 2)
 	end 'asked'
+
+	// noArguments is the entry routine of a callback that C gives nothing, which is asked for an answer.
+	function noArguments(_ Count, area Count) returns Count
+		let until = fieldAt(area, offset: headedBytes(givenWords, count: 2, each: wordBytes))
+		foreignEntryRoom(until)
+		__Raw.storeWord(area, offset: givenCount, value: 2)
+		__Raw.storeWord(area, offset: givenWords, value: asksAnswer)
+		__Raw.storeWord(area, offset: givenWords + wordBytes, value: 0)
+		return until
+	end 'noArguments'
 
 	// interruptedResult is a result routine during which C calls the first slot, once.
 	function interruptedResult(_ Count, area Count) returns Count
@@ -177,10 +195,17 @@
 		return wordAt(area, offset: givenResult)
 	end 'resultBetween'
 
-	// callsLate is what C calls where no call of the program's runs, or on a thread of its own: it calls the first slot.
-	function callsLate() returns Count
-		return handCalled(__Raw.codeStartAddress(), words: 0, count: 0)
-	end 'callsLate'
+	// callsElsewhere is a callback on another thread than the one that serves, which the worker's record says.
+	function callsElsewhere(served Count)
+		__Raw.storeWord(served, offset: servedThread, value: __Raw.wrappingAdd(wordAt(served, offset: servedThread), right: 1))
+		_ = handCalled(__Raw.codeStartAddress(), words: 0, count: 0)
+	end 'callsElsewhere'
+
+	// slotStub is the stub that the compiler wrote for a slot, which C calls where no code of the test's calls it: a function of the test's has no stack
+	// record of its own there.
+	function slotStub(slot Count) returns Count
+		return fieldAt(__Raw.foreignSlotsAddress(), offset: servedEntries(slot, each: foreignSlotStubBytes))
+	end 'slotStub'
 
 	// errorsKept is 1 where the errors that C had are back after others were set.
 	function errorsKept(served Count) returns Count
@@ -196,7 +221,7 @@
 
 	#if os(Windows)
 		function startsThread()
-			let thread = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: __Raw.codeAddress("callsLate"), arg4: 0, arg5: 0, arg6: 0)
+			let thread = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: slotStub(0), arg4: 0, arg5: 0, arg6: 0)
 			_ = __Raw.callImport2("WaitForSingleObject", arg1: thread, arg2: waitForever)
 		end 'startsThread'
 
@@ -207,12 +232,12 @@
 			_ = __Raw.callHost1(libraryFunction(kernel, name: "ExitThread"), arg1: ownEnd)
 		end 'endsThread'
 
-		// callsAtLoad has the loader call callsLate for the next DLL that is loaded.
-		function callsAtLoad()
+		// callsAtLoad has the loader call a stub for the next DLL that is loaded.
+		function callsAtLoad(stub Count)
 			let name = wideOf("ntdll.dll")
 			var cookie = 0 as Count
 			let register = libraryFunction(libraryFrom(name, places: loadLibrarySearchSystem32), name: "LdrRegisterDllNotification")
-			_ = __Raw.callHost4(register, arg1: 0, arg2: __Raw.codeAddress("callsLate"), arg3: 0, arg4: __Raw.addressOf(cookie))
+			_ = __Raw.callHost4(register, arg1: 0, arg2: stub, arg3: 0, arg4: __Raw.addressOf(cookie))
 			freeUncounted(name)
 		end 'callsAtLoad'
 
@@ -245,23 +270,26 @@
 	#if os(Linux)
 		// startsThread starts a thread as C does, and waits for the end of the worker.
 		function startsThread()
-			threadStarted(__Raw.codeAddress("callsLate"))
+			threadStarted(slotStub(0))
 			_ = yieldsOn()
 		end 'startsThread'
 
 		// endsThread ends the thread that serves, and starts one that goes on until the process ends.
 		function endsThread()
-			threadStarted(__Raw.codeAddress("yieldsOn"))
+			threadStarted(cFunction("pause"))
 			_ = __Raw.syscall1(linuxSysExit, arg1: ownEnd)
 		end 'endsThread'
 
 		function threadStarted(code Count)
 			let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
-			let create = foreignFunctionIn(served, library: 0, name: __Raw.stringBytes("thrd_create"))
 			let place = servedPages(servedBytes)
 			// The stub of dlsym gives C two words. The third, what the thread's function gets, is not read.
-			_ = roleCalled(served, kind: workerImportDlsym, address: create, first: place, second: code)
+			_ = roleCalled(served, kind: workerImportDlsym, address: cFunction("thrd_create"), first: place, second: code)
 		end 'threadStarted'
+
+		function cFunction(name String) returns Count
+			return foreignFunctionIn(wordAt(__Raw.foreignWorkersAddress(), offset: 0), library: 0, name: __Raw.stringBytes(name))
+		end 'cFunction'
 
 		function yieldsOn() returns Count
 			while true 'yields'
@@ -269,9 +297,9 @@
 			end 'yields'
 		end 'yieldsOn'
 
-		// callsAtLoad has the worker call callsLate for dlopen, as code of a library that runs while it is loaded would.
-		function callsAtLoad()
-			__Raw.storeWord(__Raw.foreignImportsAddress(), offset: servedEntries(workerImportDlopen, each: wordBytes), value: __Raw.codeAddress("callsLate"))
+		// callsAtLoad has the worker call a stub for dlopen, as code of a library that runs while it is loaded would.
+		function callsAtLoad(stub Count)
+			__Raw.storeWord(__Raw.foreignImportsAddress(), offset: servedEntries(workerImportDlopen, each: wordBytes), value: stub)
 		end 'callsAtLoad'
 
 		function lastErrorSet(code Count)
@@ -311,13 +339,13 @@
 	#if os(macOS)
 		// startsThread starts a thread as C does, and waits for the end of the worker.
 		function startsThread()
-			threadStarted(__Raw.codeAddress("callsLate"))
+			threadStarted(slotStub(0))
 			restsForGood()
 		end 'startsThread'
 
 		// endsThread ends the thread that serves, and starts one that goes on until the process ends.
 		function endsThread()
-			threadStarted(__Raw.codeAddress("restsForGood"))
+			threadStarted(cFunction("pause"))
 			_ = __Raw.callHost1(cFunction("pthread_exit"), arg1: 0)
 		end 'endsThread'
 
@@ -330,18 +358,11 @@
 			return foreignFunctionIn(wordAt(__Raw.foreignWorkersAddress(), offset: 0), library: macosRtldDefault, name: __Raw.stringBytes(name))
 		end 'cFunction'
 
-		// callsAtLoad has the loader call loaded for each library that it loads from now on. It calls it for those that it has, too, as it takes
-		// it, which the environment keeps from calling back.
-		function callsAtLoad()
-			_ = __Raw.callHost1(cFunction("_dyld_register_func_for_add_image"), arg1: __Raw.codeAddress("loaded"))
-			if __Raw.callHost3(cFunction("setenv"), arg1: __Raw.stringBytes(loadCalls), arg2: __Raw.stringBytes("1"), arg3: 1) != 0 then panic("the calls at a load were not asked for")
+		// callsAtLoad has the loader call a stub for each library that it loads from now on. It calls it for those that it has, too, as it takes it, while
+		// the call of C still runs: those are callbacks that the program answers.
+		function callsAtLoad(stub Count)
+			_ = __Raw.callHost1(cFunction("_dyld_register_func_for_add_image"), arg1: stub)
 		end 'callsAtLoad'
-
-		function loaded(_ Count, slide Count)
-			if __Raw.callHost1(cFunction("getenv"), arg1: __Raw.stringBytes(loadCalls)) != 0 then _ = callsLate()
-		end 'loaded'
-
-		let loadCalls = "MX_CALLS_AT_A_LOAD"
 
 		function lastErrorSet(code Count)
 		end 'lastErrorSet'
@@ -457,8 +478,9 @@
 		benchEnded(bench)
 	end 'tellsLoad'
 
-	// outcomeAtLoad has C call back as another library is loaded.
+	// outcomeAtLoad has C call back as another library is loaded. What the loader calls a stub with is nothing that a callback of the test takes.
 	function outcomeAtLoad(bench Count) returns String
+		__Raw.storeWord(wordAt(bench, offset: benchType), offset: foreignCallbackTypeEntryOffset, value: __Raw.codeAddress("noArguments"))
 		_ = outcomeOf(bench, kind: kindAtLoad, word: 0)
 		let worker = wordAt(bench, offset: benchWorker)
 		return outcomeName(worker, status: foreignLoad(worker, library: libraryToLoad))
@@ -489,9 +511,12 @@
 	function harness() returns ExitCode
 		tells("answered: ", kind: kindCalls)
 		tells("a thread of C's: ", kind: kindThread)
+		tells("another thread than the one that serves: ", kind: kindElsewhere)
 		tells("a slot that nothing was bound to: ", kind: kindUnbound)
-		tells("", kind: kindJumps)
-		tells("", kind: kindJumps, word: wordBytes)
+		// Within the record that an entry has of C's registers, up to its last word.
+		for above in [0, wordBytes, wordBytes * 2, foreignFrameBytes - wordBytes] as Distances 'distances'
+			tells("", kind: kindJumps, word: above)
+		end 'distances'
 		tells("a return with another depth: ", kind: kindDepth)
 		tells("the unwind handler: ", kind: kindUnwinds)
 		tells("a gigabyte of arguments: ", kind: kindLarge)

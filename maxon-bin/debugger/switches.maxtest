@@ -5,7 +5,8 @@
 
 	let oneProcessor = "MAXON_MAX_PROCS=1"
 
-	let switchCaller = "runtime::switchStacks"
+	// A function of the runtime that calls rt.stackSwitch.
+	let switchCaller = "runtime::switchToScheduler"
 
 	// threadCalls and greenCalls end a walk of the first thread's own stack and of main's once it has run, and unrunCalls is the whole
 	// walk of main's before it has.
@@ -44,15 +45,52 @@
 		return StackWalk.of(engine.reader, frames: frames, textBase: engine.frameWalk.textBase, identity: engine.placeOn(engine.thread, sp: outermost))
 	end 'engineWalk'
 
-	// SwitchPlace is an instruction that a program was stopped at on its way through a switch, and what the debugger's own walk, which
-	// has the thread's base from its host, finds there.
+	// Where a thread has the address of the record of the stack in use (backend's stackrecord.maxon): two words below the address that
+	// its thread pointer holds on x64, and in x28 on arm64.
+	let stackWordBelow = 16 as Count
+
+	let arm64StackWordNumber = 28 as Count
+
+	// runningRecord is the word for the running stack of the debugger's stopped thread.
+	function runningRecord(engine DebugEngine with PtraceHost) returns Count
+		return match ast.Target.host().arch 'arch'
+			x64 gives engine.host.knownWord(minus(engine.host.threadBase(engine.thread).unwrap(), by: stackWordBelow))
+			arm64 gives engine.host.registers(engine.thread).unwrap().numbered(arm64StackWordNumber)
+			wasm32 gives panic("no debugger runs on wasm32 Linux")
+		end 'arch'
+	end 'runningRecord'
+
+	// RunningRecord is the word for the running stack of the debugger's stopped thread, and the record of the green thread's stack that the
+	// thread's context names.
+	type RunningRecord
+		var word as Count
+		var green as Count
+
+		static function of(engine DebugEngine with PtraceHost) returns RunningRecord
+			let context = engine.host.knownWord(engine.host.threadBase(engine.thread).unwrap()) if ast.Target.host().arch == ast.TargetArch.x64 else engine.host.threadBase(engine.thread).unwrap()
+			let green = engine.host.knownWord(plus(context, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)))
+			return RunningRecord{word: runningRecord(engine), green: plus(green, by: figureNamed(mxdbg.GreenSwitchOffsetFigureName))}
+		end 'of'
+
+		// names is whether the word names the stack of the thread's green thread, or the thread's own, whose record own is, 0 before the first
+		// look: the thread is main's, whose context is at one place in every run.
+		function names(mutates own Count, ownStack bool) returns bool
+			if not ownStack then return word == green
+			if own == 0 then own = word
+			return word != 0 and word != green and word == own
+		end 'names'
+	end 'RunningRecord'
+
+	// SwitchPlace is an instruction that a program was stopped at on its way through a switch, what the debugger's own walk, which
+	// has the thread's base from its host, finds there, and what the word for the running stack holds.
 	type SwitchPlace
 		var pc as Count
 		var switched as bool
+		var record as RunningRecord
 		var walk as StackWalk
 
-		static function make(pc Count, switched bool, consumes walk StackWalk) returns SwitchPlace
-			return SwitchPlace{pc: pc, switched: switched, walk: walk}
+		static function make(pc Count, switched bool, consumes record RunningRecord, consumes walk StackWalk) returns SwitchPlace
+			return SwitchPlace{pc: pc, switched: switched, record: record, walk: walk}
 		end 'make'
 	end 'SwitchPlace'
 
@@ -82,10 +120,10 @@
 		end 'report'
 	end 'stopSignalAfterStep'
 
-	// switchPlace takes the program to its nth switch and as many instructions into it as steps says, from the first of the function
-	// that calls rt.stackSwitch; none where they leave that function.
-	function switchPlace(mutates engine DebugEngine with PtraceHost, entry Count, caller Count, nth Count, steps Count) returns Option with SwitchPlace
-		let missed = reachFrom(engine, entry: entry, offset: caller, name: switchCaller, nth: nth)
+	// switchPlace takes the program to its nth switch and as many instructions into it as steps says, from the first of rt.stackSwitch; none
+	// where they leave it.
+	function switchPlace(mutates engine DebugEngine with PtraceHost, entry Count, start Count, nth Count, steps Count) returns Option with SwitchPlace
+		let missed = reachFrom(engine, entry: entry, offset: start, name: ir.rtSymbol(ir.Rt.rtStackSwitch), nth: nth)
 		if missed.isSome() then panic("{missed.unwrap()}")
 		let thread = engine.thread
 		let left = engine.host.registers(thread).unwrap().stackPointer()
@@ -95,10 +133,10 @@
 		let registers = engine.host.registers(thread).unwrap()
 		let textBase = engine.frameWalk.textBase
 		let name = functionNameAt(engine.reader, offset: minus(registers.pc, by: textBase))
-		if name != switchCaller and name != ir.rtSymbol(ir.Rt.rtStackSwitch) then return Option.none
+		if name != ir.rtSymbol(ir.Rt.rtStackSwitch) then return Option.none
 		let sp = registers.stackPointer()
 		let switched = sp > left or minus(left, by: sp) > switchDepthBytes
-		return Option.some(SwitchPlace.make(registers.pc, switched: switched, walk: engineWalk(engine)))
+		return Option.some(SwitchPlace.make(registers.pc, switched: switched, record: RunningRecord.of(engine), walk: engineWalk(engine)))
 	end 'switchPlace'
 
 	// leaveStopped lets the program go with every thread stopped where it stands: a SIGSTOP that waits for a thread is taken before the
@@ -143,11 +181,11 @@
 
 	// sampledSwitch samples a program at one instruction of its nth switch, in a run of its own, and is the place, none past the switch.
 	// A walk that differs from the debugger's joins wrong.
-	function sampledSwitch(built BuiltProgram, caller Count, nth Count, steps Count, mutates wrong StringArray) returns Option with SwitchPlace
+	function sampledSwitch(built BuiltProgram, start Count, nth Count, steps Count, mutates wrong StringArray) returns Option with SwitchPlace
 		let reader = built.reader()
 		let textRva = FrameWalk.textRvaOf(reader)
 		var engine = launchedEngine(singleProcessor(built), reader: reader)
-		let stood = switchPlace(engine, entry: codeEntryOf(built.exe.path, textRva: textRva).unwrap(), caller: caller, nth: nth, steps: steps)
+		let stood = switchPlace(engine, entry: codeEntryOf(built.exe.path, textRva: textRva).unwrap(), start: start, nth: nth, steps: steps)
 		if stood.isSome() 'stood'
 			let place = stood.clone().unwrap()
 			let thread = engine.thread
@@ -165,12 +203,13 @@
 	end 'endsAStack'
 
 	// sampleSwitch samples every instruction of the nth switch, which goes off the stack that ends in left and on the one that ends in
-	// reached.
-	function sampleSwitch(built BuiltProgram, caller Count, nth Count, left String, reached String, mutates wrong StringArray)
+	// reached. The word for the running stack names the stack it stands on at each, but at the first past the load of the stack pointer: that
+	// is the switch's own, which sets the word there.
+	function sampleSwitch(built BuiltProgram, start Count, nth Count, left String, reached String, mutates own Count, mutates wrong StringArray)
 		var steps = 0 as Count
 		var onNew = false
 		while true 'instructions'
-			let stood = sampledSwitch(built, caller: caller, nth: nth, steps: steps, wrong: wrong)
+			let stood = sampledSwitch(built, start: start, nth: nth, steps: steps, wrong: wrong)
 			if not stood.isSome() then break
 			let place = stood.unwrap()
 			let calls = reached.clone() if place.switched else left.clone()
@@ -178,6 +217,7 @@
 			// The program's own records name the stack: main's is its one green thread's.
 			let owner = threadStackKey if calls == threadCalls else mainGreenStackKey
 			if not place.walk.identity.key().startsWith(owner) then panic("switch {nth}, {steps} instructions in: {place.walk.text()} is not of a {owner}stack")
+			if onNew == place.switched and not place.record.names(own, ownStack: calls == threadCalls) then panic("switch {nth}, {steps} instructions in: the word for the running stack, {hexWord(place.record.word)}, is not of a {owner}stack")
 			onNew = place.switched
 			steps = table.successor(steps)
 		end 'instructions'
@@ -186,20 +226,21 @@
 
 	function sampleEverySwitch()
 		let built = BuiltProgram.build("switches", source: switchingSource, options: StringArray.create(0))
-		let caller = deliveryTarget(built.reader(), name: switchCaller)
+		let start = deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtStackSwitch))
 		var wrong = StringArray.create(0)
+		var own = 0 as Count
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
-		sampleSwitch(built, caller: caller, nth: 1, left: threadCalls, reached: unrunCalls, wrong: wrong)
-		sampleSwitch(built, caller: caller, nth: 2, left: greenCalls, reached: threadCalls, wrong: wrong)
-		sampleSwitch(built, caller: caller, nth: 3, left: threadCalls, reached: greenCalls, wrong: wrong)
+		sampleSwitch(built, start: start, nth: 1, left: threadCalls, reached: unrunCalls, own: own, wrong: wrong)
+		sampleSwitch(built, start: start, nth: 2, left: greenCalls, reached: threadCalls, own: own, wrong: wrong)
+		sampleSwitch(built, start: start, nth: 3, left: threadCalls, reached: greenCalls, own: own, wrong: wrong)
 		Scheduler.unpinFromMachine()
 		built.discard()
 		if not wrong.isEmpty() then panic("{wrong.count()} walks of the sampler are of no one stack:\n{wrong.joined(separator: "\n")}")
 	end 'sampleEverySwitch'
 
-	test 'the sampler walks a thread at every instruction of a switch of stacks to the start of the stack it stands on'
+	test 'the sampler walks a thread at every instruction of a switch of stacks to the start of the stack it stands on, which its word for the running stack names'
 		if ast.Target.host().system == ast.TargetSystem.linux then sampleEverySwitch()
-	end 'the sampler walks a thread at every instruction of a switch of stacks to the start of the stack it stands on'
+	end 'the sampler walks a thread at every instruction of a switch of stacks to the start of the stack it stands on, which its word for the running stack names'
 
 	// stubbedSource runs routines of the stub: a wipe after a cipher, a long copy, the start of a thread, and a spin that the monitor
 	// stops. It watches SIGINT, whose handler it has only then.
@@ -238,7 +279,7 @@
 
 	// enterStub takes the program to the first instruction of a routine.
 	function enterStub(mutates engine DebugEngine with PtraceHost, entry Count, stop StubStop)
-		let at = deliveryTarget(engine.reader, name: stop.name)
+		let at = deliveryTarget(engine, name: stop.name)
 		match stop.signal 'signal'
 			none then requireReached(reachFrom(engine, entry: entry, offset: at, name: stop.name))
 			some(signal) then deliverInSpin(engine, entry: entry, signal: signal)
@@ -253,7 +294,7 @@
 
 	// A step that delivers a signal ends at the first instruction of its handler.
 	function deliverInSpin(mutates engine DebugEngine with PtraceHost, entry Count, signal String)
-		requireReached(reachFrom(engine, entry: entry, offset: deliveryTarget(engine.reader, name: spinName), name: spinName))
+		requireReached(reachFrom(engine, entry: entry, offset: deliveryTarget(engine, name: spinName), name: spinName))
 		let thread = engine.thread as DebuggeeThreadId
 		if not engine.host.trace.resume(thread, signal: signalOf(signal), stepping: true) then panic("the spin takes no {signal}")
 		if stopSignalAfterStep(engine.host.trace, thread: thread) != signalOf(trapSignalName) then panic("{signal} entered no handler")
@@ -263,31 +304,57 @@
 	// the program holds.
 	function passCall(engine DebugEngine with PtraceHost)
 		let back = table.itemAt(engine.stoppedFrames(), at: 1).clone()
-		let thread = engine.thread as DebuggeeThreadId
-		let general = try engine.host.trace.registers(thread) otherwise panic("a stopped thread's registers cannot be read")
-		let raised = try general.with(TraceStackPointerOffset as RegisterOffset, word: registerWordOf(back.sp)) otherwise panic("a thread's registers without its stack pointer")
-		let returned = try raised.with(TraceProgramCounterOffset as RegisterOffset, word: registerWordOf(back.pc)) otherwise panic("a thread's registers without its pc")
-		try engine.host.trace.setRegisters(thread, block: returned) otherwise panic("a stopped thread's registers cannot be written")
+		returnTo(engine, pc: back.pc, sp: back.sp)
 	end 'passCall'
 
+	// passSystemCall is passCall at the first instruction of code of the system's, of which the walk knows no frame: its return is where
+	// the call has just left it.
+	function passSystemCall(engine DebugEngine with PtraceHost)
+		let registers = engine.host.registers(engine.thread).unwrap()
+		let sp = registers.stackPointer()
+		match registers.linkRegister() 'link'
+			some(link) then returnTo(engine, pc: link, sp: sp)
+			none then returnTo(engine, pc: engine.host.knownWord(sp), sp: plus(sp, by: wordBytes))
+		end 'link'
+	end 'passSystemCall'
+
+	// returnTo has the thread go on at an address with a stack pointer.
+	function returnTo(engine DebugEngine with PtraceHost, pc Count, sp Count)
+		let thread = engine.thread as DebuggeeThreadId
+		let general = try engine.host.trace.registers(thread) otherwise panic("a stopped thread's registers cannot be read")
+		let raised = try general.with(TraceStackPointerOffset as RegisterOffset, word: registerWordOf(sp)) otherwise panic("a thread's registers without its stack pointer")
+		let returned = try raised.with(TraceProgramCounterOffset as RegisterOffset, word: registerWordOf(pc)) otherwise panic("a thread's registers without its pc")
+		try engine.host.trace.setRegisters(thread, block: returned) otherwise panic("a stopped thread's registers cannot be written")
+	end 'returnTo'
+
 	// walkStub takes the thread through the routine it stands at the start of, and holds the walk at each instruction that runs to the
-	// callers it had at the first, on the stack it had them on. A walk that differs joins wrong. It gives how many instructions ran.
+	// callers it had at the first, on the stack it had them on. A walk that differs joins wrong. So does a call at which the word for the
+	// running stack is not what it was at the first, or, of a signal's handler, is: the code it calls runs with the record of the thread's
+	// handlers in use. A routine is left with the word it was entered with, but on arm64 a handler that has called code: there the return
+	// from the signal gives the word back. It gives how many instructions ran.
 	function walkStub(mutates engine DebugEngine with PtraceHost, stop StubStop, mutates wrong StringArray) returns Count
 		let thread = engine.thread
 		let textBase = engine.frameWalk.textBase
 		let first = engineWalk(engine)
 		if not first.names.startsWith("{stop.name} ") then panic("{stop.name} is entered with the walk {first.text()}")
 		let entered = engine.host.registers(thread).unwrap().stackPointer()
+		let record = runningRecord(engine)
 		var seen = CodePlaces.new()
+		var called = false
 		for _ in 0 upto mostStubSteps 'steps'
 			let registers = engine.host.registers(thread).unwrap()
 			let inside = functionNameAt(engine.reader, offset: minus(registers.pc, by: textBase)) == stop.name
 			let sp = registers.stackPointer()
-			if not inside and (sp >= entered or not stop.comesBack) then return seen.count()
-			if not inside 'called'
+			let left = not inside and sp >= entered
+			let handles = stop.signal.isSome() and (not left or (called and ast.Target.host().arch == ast.TargetArch.arm64))
+			let now = runningRecord(engine)
+			if not inside and (now == 0 or (now != record) != handles) then wrong.push("the word for the running stack is {hexWord(now)} where {stop.name}, entered with {hexWord(record)}, {"is left" if left else "calls"}")
+			if left or (not inside and not stop.comesBack) then return seen.count()
+			if not inside 'outside'
+				called = true
 				passCall(engine)
 				continue 'steps'
-			end 'called'
+			end 'outside'
 			if not seen.has(registers.pc) 'new'
 				seen.insert(registers.pc, value: true)
 				let found = engineWalk(engine)
@@ -298,26 +365,117 @@
 		panic("{stop.name} did not return")
 	end 'walkStub'
 
+	// StubbedProgram is the program of stubbedSource, stepped by debuggers that stay on one machine until it is done with.
+	type StubbedProgram
+		var built as BuiltProgram
+		var entry as Count
+
+		static function make(name String) returns StubbedProgram
+			let built = BuiltProgram.build(name, source: stubbedSource, options: StringArray.create(0))
+			if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+			let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(built.code.reader)).unwrap()
+			return StubbedProgram{built: built, entry: entry}
+		end 'make'
+
+		function launched() returns DebugEngine with PtraceHost
+			return launchedEngine(singleProcessor(built), reader: built.reader())
+		end 'launched'
+
+		function done()
+			Scheduler.unpinFromMachine()
+			built.discard()
+		end 'done'
+	end 'StubbedProgram'
+
 	function walkEveryStub()
-		let built = BuiltProgram.build("stubs", source: stubbedSource, options: StringArray.create(0))
-		let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(built.code.reader)).unwrap()
+		let program = StubbedProgram.make("stubs")
 		var wrong = StringArray.create(0)
-		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
 		for stop in stubStops() 'stubs'
-			var engine = launchedEngine(singleProcessor(built), reader: built.reader())
-			enterStub(engine, entry: entry, stop: stop)
+			var engine = program.launched()
+			enterStub(engine, entry: program.entry, stop: stop)
 			let ran = walkStub(engine, stop: stop, wrong: wrong)
 			engine.terminate()
 			if ran < 2 then panic("the walk of {stop.name} saw {ran} of its instructions")
 		end 'stubs'
-		Scheduler.unpinFromMachine()
-		built.discard()
+		program.done()
 		if not wrong.isEmpty() then panic("{wrong.count()} walks lose the callers of a routine of the stub:\n{wrong.joined(separator: "\n")}")
 	end 'walkEveryStub'
 
 	test 'a thread at every instruction of the routines of the entry stub that have a caller is walked to the callers it had at the first'
 		if ast.Target.host().system == ast.TargetSystem.linux then walkEveryStub()
 	end 'a thread at every instruction of the routines of the entry stub that have a caller is walked to the callers it had at the first'
+
+	// The most stops at rt.hostCall before the one that a green thread's read of the clock makes.
+	let mostDoorStops = 64 as Count
+
+	// doorOnGreen takes the thread, which stands in the first call of rt.hostCall, to the first that main's green thread makes.
+	function doorOnGreen(mutates engine DebugEngine with PtraceHost, door Count)
+		for _ in 0 upto mostDoorStops 'stops'
+			requireReached(stopOnceAt(engine, offset: door, name: ir.rtSymbol(ir.Rt.rtHostCall)))
+			let sp = engine.host.registers(engine.thread).unwrap().stackPointer()
+			if engine.placeOn(engine.thread, sp: sp).key().startsWith(mainGreenStackKey) then return
+		end 'stops'
+		panic("no green thread calls rt.hostCall")
+	end 'doorOnGreen'
+
+	// stepDoor takes the thread through the call of the door that it stands at the first instruction of. The word names the stack that the
+	// stack pointer is on at each instruction, but at those beside a change of the stack pointer, before the word follows it out and
+	// after it has gone ahead of it back, with the limit's word between on x64: code of the door's. It gives how many instructions of the
+	// door it saw off the green thread's stack.
+	function stepDoor(mutates engine DebugEngine with PtraceHost, mutates own Count) returns Count
+		let thread = engine.thread
+		let door = ir.rtSymbol(ir.Rt.rtHostCall)
+		let entered = engine.host.registers(thread).unwrap().stackPointer()
+		let began = engine.placeOn(thread, sp: entered).key().startsWith(threadStackKey)
+		var stood = began
+		var ahead = 0 as Count
+		let beside = 3 as Count if ast.Target.host().arch == ast.TargetArch.x64 else 1
+		var called = false
+		var off = 0 as Count
+		for _ in 0 upto mostStubSteps 'steps'
+			let registers = engine.host.registers(thread).unwrap()
+			let sp = registers.stackPointer()
+			let ownStack = engine.placeOn(thread, sp: sp).key().startsWith(threadStackKey)
+			let inside = functionNameAt(engine.reader, offset: minus(registers.pc, by: engine.frameWalk.textBase)) == door
+			let record = RunningRecord.of(engine)
+			let named = record.names(own, ownStack: ownStack)
+			let crossed = ownStack != stood
+			let place = "{hexWord(registers.pc)}, the stack pointer {hexWord(sp)}"
+			if ahead >= beside and not crossed then panic("the word for the running stack leaves the stack {place} too soon")
+			if not inside and not named then panic("the word for the running stack is {hexWord(record.word)} in the code that {door} calls or goes back to, at {place}")
+			if not inside and ownStack == began and (sp > entered or minus(entered, by: sp) == 0) 'returned'
+				if not called then panic("{door} called nothing")
+				return off
+			end 'returned'
+			ahead = 0 if named or crossed else table.successor(ahead)
+			stood = ownStack
+			if not inside 'called'
+				called = true
+				passSystemCall(engine)
+				continue 'steps'
+			end 'called'
+			if ownStack != began then off = table.successor(off)
+			stepOne(engine.host.trace, thread: thread as DebuggeeThreadId)
+		end 'steps'
+		panic("{door} did not return")
+	end 'stepDoor'
+
+	function stepEveryDoor()
+		let program = StubbedProgram.make("doors")
+		let door = deliveryTarget(program.built.code, name: ir.rtSymbol(ir.Rt.rtHostCall))
+		var engine = program.launched()
+		var own = 0 as Count
+		requireReached(reachFrom(engine, entry: program.entry, offset: door, name: ir.rtSymbol(ir.Rt.rtHostCall)))
+		if stepDoor(engine, own: own) != 0 then panic("a call from the thread's own stack left it")
+		doorOnGreen(engine, door: door)
+		if stepDoor(engine, own: own) < 2 then panic("a call from the green thread's stack did not leave it")
+		engine.terminate()
+		program.done()
+	end 'stepEveryDoor'
+
+	test 'the word for the running stack names the stack that a thread stands on at every instruction of rt.hostCall, but beside a change of the stack pointer'
+		if ast.Target.host().system == ast.TargetSystem.linux then stepEveryDoor()
+	end 'the word for the running stack names the stack that a thread stands on at every instruction of rt.hostCall, but beside a change of the stack pointer'
 
 	// The memory of the arm64 case, among the words of placeWalkWord: the two switch records, and the words that the two stacks go on at.
 	let threadRecordAt = 0x2200 as Count
@@ -388,15 +546,15 @@
 		end 'step'
 	end 'Arm64Thread'
 
-	// placeSwitched makes a stack that went off by the switch at a word: the return into switchStacks and that function's frame record,
+	// placeSwitched makes a stack that went off by the switch at a word: the return into switchCaller and that function's frame record,
 	// whose caller's is the first of the stack, and the record that the switch goes back by.
 	function placeSwitched(mutates words project.CountList, code ImageCode, record Count, at Count, caller String, first String)
 		let frame = plus(at, by: target.switchReturnBytes(ast.TargetArch.arm64))
 		let outer = plus(frame, by: 0x200)
-		placeWalkWord(words, address: at, value: plus(deliveryTarget(code.reader, name: switchCaller), by: returnInto))
+		placeWalkWord(words, address: at, value: plus(deliveryTarget(code, name: switchCaller), by: returnInto))
 		placeWalkWord(words, address: frame, value: outer)
-		placeWalkWord(words, address: plus(frame, by: wordBytes), value: plus(deliveryTarget(code.reader, name: caller), by: returnInto))
-		placeWalkWord(words, address: plus(outer, by: wordBytes), value: plus(deliveryTarget(code.reader, name: first), by: wordBytes))
+		placeWalkWord(words, address: plus(frame, by: wordBytes), value: plus(deliveryTarget(code, name: caller), by: returnInto))
+		placeWalkWord(words, address: plus(outer, by: wordBytes), value: plus(deliveryTarget(code, name: first), by: wordBytes))
 		placeSwitchRecord(words, record: record, sp: at, fp: frame)
 	end 'placeSwitched'
 
@@ -408,7 +566,7 @@
 	// walkArm64Switch runs the arm64 code from a stack that calls the switch, whose record would go back to it, to the stack of another
 	// record, and walks the thread at every instruction.
 	function walkArm64Switch(code ImageCode, consumes words project.CountList, from Count, onto Count, left String, reached String)
-		let switchStart = deliveryTarget(code.reader, name: ir.rtSymbol(ir.Rt.rtStackSwitch))
+		let switchStart = deliveryTarget(code, name: ir.rtSymbol(ir.Rt.rtStackSwitch))
 		let switchCode = code.codeOf(code.reader.functionAt(switchStart).unwrap()).unwrap()
 		let pair = minus(figureNamed(mxdbg.ContextSwitchToOffsetFigureName), by: wordBytes)
 		let spAt = figureNamed(mxdbg.SwitchSpOffsetFigureName)
@@ -424,6 +582,7 @@
 		setRegister(thread.registers, number: target.framePointerNumber(ast.TargetArch.arm64), value: thread.word(plus(from, by: figureNamed(mxdbg.SwitchRbpOffsetFigureName))))
 		placeSwitchRecord(thread.words, record: from, sp: 0, fp: 0)
 		setRegister(thread.registers, number: 0, value: plus(walkContext, by: pair))
+		setRegister(thread.registers, number: arm64StackWordNumber, value: from)
 		let walk = FrameWalk.of(code.reader, imageBase: 0, textRva: 0)
 		var at = 0 as Count
 		var switched = false
@@ -439,28 +598,30 @@
 			if at == 0 or arrives then identity = Option.some(found.identity.clone())
 			let right = (found.names == reached if switched else found.names == left) and found.identity.same(identity.clone().unwrap())
 			if not right then panic("{at} bytes into arm64's rt.stackSwitch, {"past" if switched else "before"} the load of the stack pointer: the walk is {found.text()}")
+			// The instruction past the load of the stack pointer sets the word.
+			if not arrives and table.itemAt(thread.registers, at: arm64StackWordNumber) != (onto if switched else from) then panic("{at} bytes into arm64's rt.stackSwitch, {"past" if switched else "before"} the load of the stack pointer: x28 is not the record of the stack that the thread is on")
 			if not thread.step(arm64InstructionAt(switchCode, at: at)) then break
 			at = plus(at, by: arm64InstructionBytes)
 		end 'instructions'
 		if not switched then panic("arm64's rt.stackSwitch returned on the stack it began on")
 	end 'walkArm64Switch'
 
-	test 'a thread at every instruction of arm64 rt.stackSwitch, as the compiler emits it, is walked to the start of the stack it stands on'
+	test 'a thread at every instruction of arm64 rt.stackSwitch, as the compiler emits it, is walked to the start of the stack it stands on, whose record x28 holds'
 		let built = BuiltProgram.build("switches-arm64", source: switchingSource, options: ["--target=arm64-linux"])
-		let threadNames = "rt.stackSwitch runtime::switchStacks runtime::execute rt.threadStart"
-		let greenNames = "rt.stackSwitch runtime::switchStacks runtime::switchToScheduler rt.greenStart"
+		let threadNames = "rt.stackSwitch {switchCaller} runtime::execute rt.threadStart"
+		let greenNames = "rt.stackSwitch {switchCaller} runtime::parkGreen rt.greenStart"
 		var words = project.CountList.create(0)
 		for _ in 0 upto walkMemoryWords 'zero'
 			words.push(0)
 		end 'zero'
 		placeSwitched(words, code: built.code, record: threadRecordAt, at: threadStackAt, caller: "runtime::execute", first: ir.rtSymbol(ir.Rt.rtThreadStart))
 		var unrun = words.clone()
-		placeSwitched(words, code: built.code, record: greenRecordAt, at: greenStackAt, caller: "runtime::switchToScheduler", first: ir.rtSymbol(ir.Rt.rtGreenStart))
+		placeSwitched(words, code: built.code, record: greenRecordAt, at: greenStackAt, caller: "runtime::parkGreen", first: ir.rtSymbol(ir.Rt.rtGreenStart))
 		walkArm64Switch(built.code, words: words.clone(), from: threadRecordAt, onto: greenRecordAt, left: threadNames, reached: greenNames)
 		walkArm64Switch(built.code, words: words, from: greenRecordAt, onto: threadRecordAt, left: greenNames, reached: threadNames)
-		placeWalkWord(unrun, address: greenStackAt, value: deliveryTarget(built.code.reader, name: ir.rtSymbol(ir.Rt.rtGreenStart)))
+		placeWalkWord(unrun, address: greenStackAt, value: deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtGreenStart)))
 		placeSwitchRecord(unrun, record: greenRecordAt, sp: greenStackAt, fp: deepestFramePointer)
 		walkArm64Switch(built.code, words: unrun, from: threadRecordAt, onto: greenRecordAt, left: threadNames, reached: unrunCalls)
 		built.discard()
-	end 'a thread at every instruction of arm64 rt.stackSwitch, as the compiler emits it, is walked to the start of the stack it stands on'
+	end 'a thread at every instruction of arm64 rt.stackSwitch, as the compiler emits it, is walked to the start of the stack it stands on, whose record x28 holds'
 #endif

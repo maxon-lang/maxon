@@ -26,6 +26,21 @@ test 'the entry of an arm64 Linux program that can open a foreign library calls 
 end 'the entry of an arm64 Linux program that can open a foreign library calls the role before the context, and is a plain one but for the call'
 
 // Up to its return the branch writes x9 to x14 and x17 alone, so x0 is C's fini in both ways out.
+// emitOwnAreasGolden is the code that gives a thread its areas at the stack pointer, whose context is in x9.
+function emitOwnAreasGolden(mutates golden ByteArray)
+	target.pushU32(golden, v: 0xD14053FF) // sub sp, sp, #81920
+	target.pushU32(golden, v: 0xD10103FF) // sub sp, sp, #64
+	target.pushU32(golden, v: 0x910103EA) // add x10, sp, #64
+	target.pushU32(golden, v: 0xF900852A) // str x10, [x9, #264]
+	target.pushU32(golden, v: 0x9140394A) // add x10, x10, #57344
+	target.pushU32(golden, v: 0xF900892A) // str x10, [x9, #272]
+	target.pushU32(golden, v: 0x914043EA) // add x10, sp, #65536
+	target.pushU32(golden, v: 0x9101014A) // add x10, x10, #64
+	target.pushU32(golden, v: 0xF901152A) // str x10, [x9, #552]
+	target.pushU32(golden, v: 0x9140094A) // add x10, x10, #8192
+	target.pushU32(golden, v: 0xF901192A) // str x10, [x9, #560]
+end 'emitOwnAreasGolden'
+
 test 'the role of a foreign worker on arm64 Linux leaves x0 to C, whose start it calls with the stack aligned, or is refused by system calls alone'
 	let u = servingUnitOf(arm64Linux)
 	var golden = ByteArray.create(0)
@@ -74,10 +89,15 @@ test 'the role of a foreign worker on arm64 Linux leaves x0 to C, whose start it
 	target.pushU32(golden, v: 0xD4000001) // svc #0
 	expectSectionCode(u, symbol: foreignRoleSymbol, golden: golden)
 	golden.clear()
+	target.pushU32(golden, v: 0x90000009) // adrp x9, g.mainContext
+	target.pushU32(golden, v: 0x91000129) // add x9, x9, :lo12:g.mainContext
+	target.pushU32(golden, v: 0x9104013C) // add x28, x9, #256
+	emitOwnAreasGolden(golden)
 	target.pushU32(golden, v: 0xAA0103E0) // mov x0, x1
 	target.pushU32(golden, v: 0x90000001) // adrp x1, the signal handler
 	target.pushU32(golden, v: 0x91000021) // add x1, x1, :lo12:the signal handler
-	target.pushU32(golden, v: 0x14000000) // b rt.serveForeign
+	target.pushU32(golden, v: 0x94000000) // bl rt.serveForeign
+	target.pushU32(golden, v: 0xD4200000) // brk #0
 	expectSectionCode(u, symbol: foreignRoleMainSymbol, golden: golden)
 	golden.clear()
 	target.pushU32(golden, v: 0xD65F03C0) // ret
@@ -206,6 +226,9 @@ function arm64WorkerProgram() returns CodeUnit
 	requireWord(u, held: arm64InternalArg(0), code: 13)
 	u.asm.arm64Address(stubTemp, symbol: foreignSignalSymbol)
 	requireWord(u, held: arm64InternalArg(1), code: 14)
+	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.arm64AddImm(stubTemp, src: stubTemp, value: contextSwitchOffset)
+	requireWord(u, held: arm64StackWord, code: 15)
 	u.asm.arm64CallSymbol(foreignSignalSymbol)
 	exitArm64Linux(u, code: servedExitCode as FullRangeInt)
 	u.asm.endLabels()
@@ -298,11 +321,104 @@ test 'the role of a foreign worker on arm64 macOS gives the main context its fra
 	target.pushU32(golden, v: 0x90000009) // adrp x9, g.mainContext
 	target.pushU32(golden, v: 0x91000129) // add x9, x9, :lo12:g.mainContext
 	target.pushU32(golden, v: 0xF900093D) // str x29, [x9, #16]
+	target.pushU32(golden, v: 0x90000009) // adrp x9, g.mainContext
+	target.pushU32(golden, v: 0x91000129) // add x9, x9, :lo12:g.mainContext
+	emitOwnAreasGolden(golden)
 	target.pushU32(golden, v: 0x90000011) // adrp x17, g.processStart
 	target.pushU32(golden, v: 0xF9400220) // ldr x0, [x17, :lo12:g.processStart]
 	target.pushU32(golden, v: 0xD2800001) // mov x1, #0
 	target.pushU32(golden, v: 0x94000000) // bl rt.serveForeign
+	target.pushU32(golden, v: 0x910003BF) // mov sp, x29
 	target.pushU32(golden, v: 0xA8C17BFD) // ldp x29, x30, [sp], #16
 	target.pushU32(golden, v: 0xD65F03C0) // ret
 	expectSectionCode(u, symbol: foreignRoleSymbol, golden: golden)
 end 'the role of a foreign worker on arm64 macOS gives the main context its frame record as the top of the stack and calls the life of a worker'
+
+test 'what a function of macOS calls the runtime by keeps the x28 of C in its frame, and has a record and an area of its own in use'
+	let u = startUnitOf(arm64Macos, coverage: Option.none, heapProfile: Option.none)
+	var golden = ByteArray.create(0)
+	target.pushU32(golden, v: 0xA9BF7BFD) // stp x29, x30, [sp, #-16]!
+	target.pushU32(golden, v: 0x910003FD) // mov x29, sp
+	target.pushU32(golden, v: 0xD10043FF) // sub sp, sp, #16
+	target.pushU32(golden, v: 0xF81F03BC) // stur x28, [x29, #-16]
+	target.pushU32(golden, v: 0xD10CC3FF) // sub sp, sp, #816
+	target.pushU32(golden, v: 0xF90003FF) // str xzr, [sp]
+	target.pushU32(golden, v: 0xF90007FF) // str xzr, [sp, #8]
+	target.pushU32(golden, v: 0xF9000BFF) // str xzr, [sp, #16]
+	target.pushU32(golden, v: 0xF9000FFF) // str xzr, [sp, #24]
+	target.pushU32(golden, v: 0xF90013FF) // str xzr, [sp, #32]
+	target.pushU32(golden, v: 0xF90017FF) // str xzr, [sp, #40]
+	target.pushU32(golden, v: 0x9100C3FC) // add x28, sp, #48
+	target.pushU32(golden, v: 0xF90007FC) // str x28, [sp, #8]
+	target.pushU32(golden, v: 0x910C039C) // add x28, x28, #768
+	target.pushU32(golden, v: 0xF9000BFC) // str x28, [sp, #16]
+	target.pushU32(golden, v: 0x910003FC) // mov x28, sp
+	target.pushU32(golden, v: 0xF9400009) // ldr x9, [x0]
+	target.pushU32(golden, v: 0xF9400400) // ldr x0, [x0, #8]
+	target.pushU32(golden, v: 0xD63F0120) // blr x9
+	target.pushU32(golden, v: 0xF85F03BC) // ldur x28, [x29, #-16]
+	target.pushU32(golden, v: 0x910003BF) // mov sp, x29
+	target.pushU32(golden, v: 0xA8C17BFD) // ldp x29, x30, [sp], #16
+	target.pushU32(golden, v: 0xD65F03C0) // ret
+	expectSectionCode(u, symbol: ir.rtSymbol(ir.Rt.rtCalledByC), golden: golden)
+end 'what a function of macOS calls the runtime by keeps the x28 of C in its frame, and has a record and an area of its own in use'
+
+// The word that the test's C has in x28 as it calls, and the one that it gives and is given.
+let wordOfC = 0x5C5C
+
+let wordGiven = 0x1234
+
+let wordTaken = 0x4321
+
+let calledFunctionSymbol = "own::called"
+
+// rt.calledByC under a name of the test's, since no runtime but macOS's has it.
+let ownCalledByCSymbol = "own::calledByC"
+
+// arm64CalledByCProgram is a program whose entry is C to rt.calledByC: it calls that with x28 a word of its own, and exits with ownExitCode where the
+// function was called with its word and with a stack record in use that lies above the stack pointer, has no limit and has an area above
+// itself, and where the result, x28 and the stack pointer are as C has them after a call. Any other exit code says which was not so.
+function arm64CalledByCProgram() returns CodeUnit
+	var u = CodeUnit.new()
+	let sp = target.Arm64Register.sp
+	emitArm64CalledByC(u, symbol: ownCalledByCSymbol)
+	beginOwn(u, symbol: ir.rtSymbol(ir.Rt.rtEntry))
+	u.asm.arm64ReserveStack(calledByCBytes)
+	u.asm.arm64Address(stubTemp, symbol: calledFunctionSymbol)
+	u.asm.arm64Store(sp, disp: calledByCFunctionOffset, src: stubTemp)
+	u.asm.arm64MovImm(stubTemp, value: wordGiven)
+	u.asm.arm64Store(sp, disp: calledByCArgumentOffset, src: stubTemp)
+	u.asm.arm64MovImm(arm64StackWord, value: wordOfC)
+	u.asm.arm64Mov(stubReserve, src: sp)
+	u.asm.arm64Mov(arm64LinuxHostArg(0), src: sp)
+	u.asm.arm64CallSymbol(ownCalledByCSymbol)
+	u.asm.arm64MovImm(stubTemp, value: wordTaken)
+	requireWord(u, held: arm64LinuxHostArg(0), code: 1)
+	u.asm.arm64MovImm(stubTemp, value: wordOfC)
+	requireWord(u, held: arm64StackWord, code: 2)
+	u.asm.arm64Mov(stubTemp, src: sp)
+	requireWord(u, held: stubReserve, code: 3)
+	exitArm64Linux(u, code: ownExitCode as FullRangeInt)
+	beginOwn(u, symbol: calledFunctionSymbol)
+	requireAlignedStack(u, code: 4)
+	u.asm.arm64MovImm(stubTemp, value: wordGiven)
+	requireWord(u, held: arm64InternalArg(0), code: 5)
+	u.asm.arm64Mov(stubTemp, src: sp)
+	requireWord(u, held: arm64StackWord, code: 6)
+	u.asm.arm64Load(stubSecond, base: arm64StackWord, disp: arm64Disp(stackRecordLimitOffset))
+	u.asm.arm64MovImm(stubTemp, value: 0)
+	requireWord(u, held: stubSecond, code: 7)
+	u.asm.arm64Load(stubSecond, base: arm64StackWord, disp: arm64Disp(stackRecordAreaTopOffset))
+	u.asm.arm64AddImm(stubTemp, src: arm64StackWord, value: stackRecordBytes)
+	requireWord(u, held: stubSecond, code: 8)
+	u.asm.arm64MovImm(arm64InternalResult, value: wordTaken)
+	u.asm.arm64Ret()
+	u.asm.endLabels()
+	return u
+end 'arm64CalledByCProgram'
+
+test 'C that calls the runtime on arm64 has its x28, its stack and its result, and what it calls has a stack record of its own'
+	let linked = linkedAlone(arm64CalledByCProgram(), platform: arm64Linux)
+	if ast.Target.host().name() != arm64Linux.name() then return
+	runImage(linked.image, name: "maxon_called_by_c", expectedCode: ownExitCode, expectedOutput: "")
+end 'C that calls the runtime on arm64 has its x28, its stack and its result, and what it calls has a stack record of its own'

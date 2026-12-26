@@ -1,0 +1,38 @@
+// The child of a clone runs on the stack of the thread that made it, with that stack's record and area, and ends in its execve with no give
+// of what its functions took. So the area of the thread is as it was once a program was started, and once one could not be: the green
+// thread is pinned, so that each start is its thread's.
+// model-gap: files
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> 40 starts, 20 of which failed, left 0 bytes taken, and no block
+
+let testStarts = 40 as Count
+
+function main() returns ExitCode
+	schedPin()
+	// The first start makes what each later one finds.
+	_ = started("/bin/true")
+	let top = testArea(stackRecordAreaTopOffset)
+	let block = testArea(stackRecordAreaBlockOffset)
+	var failed = 0 as Count
+	for i in 0 upto testStarts 'starts'
+		if not started("/bin/true" if i mod 2 == 0 else "/nonexistent/program") then failed = __Raw.wrappingAdd(failed, right: 1)
+	end 'starts'
+	let taken = __Raw.wrappingSub(testArea(stackRecordAreaTopOffset), right: top)
+	print("{testStarts} starts, {failed} of which failed, left {taken} bytes taken, and {"no block" if testArea(stackRecordAreaBlockOffset) == block else "a block"}\n")
+	return 0
+end 'main'
+
+function started(path String) returns bool
+	let file = try FilePath.from(path) otherwise panic("a path that is none")
+	let out = try MxSubprocess.run(Executable.path(file), arguments: StringArray.create(0), deadline: 60000) otherwise return false
+	return out.status.exitCode().isSome()
+end 'started'
+
+// testArea is a word of the record of the thread's own stack.
+function testArea(offset Count) returns Count
+	return __Raw.onWorkerStack(__Raw.codeAddress("testWord"), arg1: offset)
+end 'testArea'
+
+function testWord(offset Count) returns Count
+	return __Raw.loadWord(__Raw.runningStackRecord(), offset: offset)
+end 'testWord'

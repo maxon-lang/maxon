@@ -77,6 +77,18 @@ let networkPrefix = "// network:"
 // kind of gap, one of model.directiveKindNames. The corpus holds the program's model run to ending in exactly that.
 let modelGapPrefix = "// model-gap:"
 
+// A program whose verdict the move mode (commandline.moveStacksFlag) cannot give says so: a kind of reason, one of
+// MoveGapKind, then what in the program meets the mode. A run of the mode runs it with a move at every check, whatever the
+// run's own n is, so that each run of the mode sees a mark whose reason no longer holds: the case passes, and fails the run.
+// Else the run leaves it out of its counts, and names it.
+let moveGapPrefix = "// move-gap:"
+
+// MoveGapKind is why the move mode cannot judge a program: it measures stacks, or it reads what an area's give leaves behind.
+enum MoveGapKind
+	measuresStacks = "measures-stacks"
+	readsGivenRoom = "reads-given-room"
+end 'MoveGapKind'
+
 // modelJobSuffix is what a test of the runtime's job that runs it on the machine model adds to the name of the program's own.
 let modelJobSuffix = " [model]"
 
@@ -217,6 +229,8 @@ type Expectation
 	// modelGap is the kind of gap that the program's run on the machine model ends in (modelGapPrefix), which the program says
 	// when that run cannot give what its other directives expect.
 	var modelGap as Option with model.GapKind
+	// moveGap is what the program's move-gap directive says (moveGapPrefix), none where it has none.
+	var moveGap as Option with String
 	// modelled is whether the job runs the program on the machine model, as the job of its own name runs it natively.
 	var modelled as bool
 	// modelHarness is what the program's model-harness directive says (modelHarnessPrefix), none where it is no harness.
@@ -239,7 +253,7 @@ type Expectation
 	var texts as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, modelled: false, modelHarness: Option.none, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, moveGap: Option.none, modelled: false, modelHarness: Option.none, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -505,7 +519,9 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 			some(kind) then expect.modelGap = Option.some(kind)
 			none then panic("test: {file}: malformed model-gap: {value} names no kind of gap: write one of {model.directiveKindNames()}")
 		end 'kind'
-	end 'modelGap' else if line.startsWith(modelHarnessPrefix) 'modelHarness'
+	end 'modelGap' else if line.startsWith(moveGapPrefix) 'moveGap'
+		expect.moveGap = Option.some(moveGapSaid(trimSpace(afterPrefix(line, prefix: moveGapPrefix)), file: file))
+	end 'moveGap' else if line.startsWith(modelHarnessPrefix) 'modelHarness'
 		applyModelHarness(expect, line: line, file: file)
 	end 'modelHarness' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
 		let answer = trimSpace(afterPrefix(line, prefix: expectSchedulerPrefix))
@@ -526,6 +542,22 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 		stdout.push(newlineByte)
 	end 'stdout'
 end 'applyDirective'
+
+// moveGapSaid is the value of a move-gap directive, which names a kind of reason and says after a colon what meets the mode.
+function moveGapSaid(value String, file String) returns String
+	var kinds = ast.StringList.create(0)
+	for kind in MoveGapKind.allCases 'kinds'
+		kinds.push("{kind.rawValue}")
+	end 'kinds'
+	let shape = "write `{moveGapPrefix} <kind>: <what meets the mode>`, the kind one of {kinds.joined(separator: ", ")}"
+	let found = findText(value, needle: ":")
+	if not found.isSome() then panic("test: {file}: malformed move-gap: {shape}")
+	let colon = found.unwrap()
+	let kind = value.sliceBytes(0, endPos: colon).clone()
+	if not kinds.contains(kind) then panic("test: {file}: malformed move-gap: {kind} names no kind of reason: {shape}")
+	if trimSpace(value.sliceBytes(offsetBy(colon, by: 1), endPos: value.byteLength()).clone()).isEmpty() then panic("test: {file}: malformed move-gap: {shape}")
+	return value.clone()
+end 'moveGapSaid'
 
 // mentionsConcurrency is whether a line has a word that every program that runs the scheduler has, or names a support file, whose own
 // lines may have one and which this does not read.
@@ -826,6 +858,11 @@ type CorpusOptions
 	var sanitizes as bool
 	// workerCounts are the worker counts each executable runs under, each set for it alone (MAXON_MAX_PROCS).
 	var workerCounts as project.CountList
+	// stackMoves is what MAXON_MOVE_STACKS is set to for each executable alone (commandline.moveStacksFlag), 0 for a run that sets none.
+	var stackMoves as Count
+	// moveCountFile is the file that each executable of a run that moves stacks appends how often it moved one to
+	// (MAXON_MOVE_COUNT_FILE), in the scratch of the run that supervises the workers; "" for a run that moves none.
+	var moveCountFile as String
 	// pins are the hash seed and tier drawn once for the run, which every program it starts is given.
 	var pins as HashPins
 	// workingDirectory is where the spec tests' programs run (madeRunDirectory), one for the run. A program of the corpus runs in
@@ -856,8 +893,21 @@ type CorpusOptions
 	var runCache as String
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, skipsModel: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, shard: SuiteShard.whole(), runCache: ""}
+		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, skipsModel: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), stackMoves: 0, moveCountFile: "", pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, shard: SuiteShard.whole(), runCache: ""}
 	end 'new'
+
+	// programAssignments are the assignments (NAME=VALUE) that the run makes for each executable of one program alone. With
+	// everyCheck, a run that moves stacks moves them at every check of this program.
+	function programAssignments(everyCheck bool) returns StringArray
+		var assignments = StringArray.create(0)
+		if stackMoves > 0 'moves'
+			var every = stackMoves
+			if everyCheck then every = 1
+			assignments.push("{ir.moveStacksVariable}={every}")
+			if not moveCountFile.isEmpty() then assignments.push("{ir.moveCountFileVariable}={moveCountFile}")
+		end 'moves'
+		return assignments
+	end 'programAssignments'
 
 	// takeRunner makes the runner of the run's choice (madeRunner), in the run's own directory dir, on the runtime that the run's
 	// compiles share. A run takes it before the first thing it starts, its probes of the host among them.
@@ -892,10 +942,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	var paths = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
 		if rest.get(i).startsWith(commandline.executablesFlag) 'executables'
-			executables = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.executablesFlag)) 'cap'
-				some(n) gives n
-				none gives 0
-			end 'cap'
+			executables = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.executablesFlag))
 			if executables < 1 'malformed'
 				printError("test: {commandline.executablesFlag} takes a number of executables from 1\n")
 				return refused
@@ -911,10 +958,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'scheduledDir' else if rest.get(i).startsWith(commandline.workerCountsFlag) 'workerCounts'
 			let words = afterPrefix(rest.get(i), prefix: commandline.workerCountsFlag).split(commaText)
 			for w in 0 upto words.count() 'counts'
-				let count = match consumes parseCount(words.get(w)) 'count'
-					some(n) gives n
-					none gives 0
-				end 'count'
+				let count = positiveFlagValue(words.get(w))
 				if count < 1 'malformed'
 					printError("test: {commandline.workerCountsFlag} takes worker counts from 1, apart by commas\n")
 					return refused
@@ -922,7 +966,13 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 				corpus.workerCounts.push(count)
 			end 'counts'
 			corpusFlags = true
-		end 'workerCounts' else if rest.get(i) == commandline.verboseFlag 'verbose'
+		end 'workerCounts' else if rest.get(i).startsWith(commandline.moveStacksFlag) 'moveStacks'
+			corpus.stackMoves = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.moveStacksFlag))
+			if corpus.stackMoves < 1 'malformed'
+				printError("test: {commandline.moveStacksFlag} takes a number of entry checks from 1\n")
+				return refused
+			end 'malformed'
+		end 'moveStacks' else if rest.get(i) == commandline.verboseFlag 'verbose'
 			options.verbose = true
 		end 'verbose' else if rest.get(i) == commandline.updatePositionsFlag 'positions'
 			corpus.updatePositions = true
@@ -935,10 +985,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'noModel' else if rest.get(i) == commandline.manualFlag 'manual'
 			corpus.includesManual = true
 		end 'manual' else if rest.get(i).startsWith(commandline.slowestFlag) 'slowest'
-			corpus.slowest = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.slowestFlag)) 'count'
-				some(n) gives n
-				none gives 0
-			end 'count'
+			corpus.slowest = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.slowestFlag))
 			if corpus.slowest < 1 'malformed'
 				printError("test: {commandline.slowestFlag} takes a number of tests from 1\n")
 				return refused
@@ -949,10 +996,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			corpus.comparesDebugInfo = true
 			corpusFlags = true
 		end 'compareDebugInfo' else if rest.get(i).startsWith(commandline.deadlineMsFlag) 'deadline'
-			let deadlineMs = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.deadlineMsFlag)) 'deadlineMs'
-				some(n) gives n
-				none gives 0
-			end 'deadlineMs'
+			let deadlineMs = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.deadlineMsFlag))
 			if deadlineMs < 1 'malformed'
 				printError("test: {commandline.deadlineMsFlag} takes a number of milliseconds from 1\n")
 				return refused
@@ -961,10 +1005,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'deadline' else if rest.get(i) == commandline.networkFlag 'network'
 			corpus.honours.includesNetwork = true
 		end 'network' else if rest.get(i).startsWith(commandline.repeatFlag) 'repeat'
-			let runs = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.repeatFlag)) 'runs'
-				some(n) gives n
-				none gives 0
-			end 'runs'
+			let runs = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.repeatFlag))
 			if runs < 1 'malformed'
 				printError("test: {commandline.repeatFlag} takes a number of runs from 1\n")
 				return refused
@@ -1084,6 +1125,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	corpus.runtimeSwitches = given.runtimeSwitches.clone()
 	// The plain build is the run that is judged: the sanitized one is compiled again from it (CorpusOptions.sanitizes).
 	corpus.runtimeSwitches.sanitizes = false
+	if corpus.stackMoves > 0 then corpus.runtimeSwitches.keepsEntryChecks = true
 	if mode == TestMode.specs 'specs'
 		if corpusFlags 'corpusFlags'
 			printError("test: {commandline.behavioursFlag}, {commandline.noModelFlag}, {commandline.repeatFlag}N, {commandline.scheduledDirFlag}<dir> and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
@@ -1370,7 +1412,9 @@ function superviseCorpus(options CorpusOptions) returns ExitCode throws ast.Outp
 	let runScratch = try corpusScratch(options)
 	var settings = WorkerSettings.create(0)
 	tellRunCache(runScratch, settings: settings)
-	let code = supervised(TestRun.corpus(options, settings: settings), runScratch: runScratch, pins: options.pins, commandLine: options.base.commandLine)
+	var counted = options.clone()
+	if counted.stackMoves > 0 then counted.moveCountFile = tellMoveCountFile(runScratch, settings: settings)
+	let code = supervised(TestRun.corpus(counted, settings: settings), runScratch: runScratch, pins: options.pins, commandLine: options.base.commandLine)
 	let unrecorded = writeScheduledRecord(options)
 	if unrecorded.isSome() then return refusedCorpus(unrecorded.unwrap())
 	return code
@@ -1398,6 +1442,7 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	let runScratch = try corpusScratch(options)
 	corpus.takeRunner(shared, dir: runScratch.directory)
 	corpus.runCache = toldRunCache(told)
+	corpus.moveCountFile = toldMoveCountFile(told)
 	corpus.honours = try probedHonours(corpus, jobs: selected, shared: shared)
 	let unready = takeScheduled(corpus, jobs: selected, wholeRun: wholeRun)
 	if unready.isSome() 'refused'
@@ -1704,6 +1749,8 @@ end 'stageKept'
 function pendingRun(expect Expectation, consumes compiled CompiledProgram, startsHostProcess bool, index Count, exe String, runs Count, interprets bool, sanitizes bool, options CorpusOptions) returns Staged
 	var expected = expect.clone()
 	expected.deadlineMs = runDeadlineMs(expect.statedDeadlineMs, startsHostProcess: startsHostProcess)
+	// A program whose stacks move takes several times as long as one whose stacks do not.
+	if options.stackMoves > 0 then expected.deadlineMs = max(expected.deadlineMs, movedCaseDeadlineMs)
 	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expected, compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: options.copies > 1)))
 end 'pendingRun'
 
@@ -1773,7 +1820,7 @@ function runNativeRuns(exe String, expect Expectation, runs Count, options Corpu
 		let workers = counts.get(at)
 		for number in 0 upto runs 'runs'
 			let directory = RunDirectory.make(runScratch, name: "{serial}-{workers}-{number}")
-			let result = heldToItsDirectory(runNative(exe, expect: expect, runner: options.runner, workers: workers, pins: options.pins, serial: serial, directory: directory.path), directory: directory, run: FailedRun.native)
+			let result = heldToItsDirectory(runNative(exe, expect: expect, options: options, workers: workers, serial: serial, directory: directory.path), directory: directory, run: FailedRun.native)
 			if result.outcome == TestOutcome.testFailed then return failedRun(result, number: number + 1, runs: runs, workers: workers)
 		end 'runs'
 	end 'counts'
@@ -1901,6 +1948,9 @@ function runDeadlineMs(stated Option with Count, startsHostProcess bool) returns
 	return testRunDeadlineMs
 end 'runDeadlineMs'
 
+// movedCaseDeadlineMs is the least deadline of an executable of the corpus in the move mode (moveStacksFlag).
+let movedCaseDeadlineMs = 60000 as Count
+
 // programReportSubject is what a program of the corpus is called in the report of the processes it left running.
 let programReportSubject = "program"
 
@@ -1976,10 +2026,10 @@ end 'compiledSource'
 
 // runNative runs the executable and checks its output and exit code against what the program expects. The memory limit
 // of the directive is not enforced. The program runs in directory.
-function runNative(exe String, expect Expectation, runner TargetRunner, workers Count, pins HashPins, serial Count, directory String) returns TestResult
-	var environment = StringArray.create(0)
+function runNative(exe String, expect Expectation, options CorpusOptions, workers Count, serial Count, directory String) returns TestResult
+	var environment = options.programAssignments(expect.moveGap.isSome())
 	if workers > 0 then environment.push("{ir.maxProcsVariable}={workers}")
-	match consumes runExecutable(exe, runner: runner, directory: directory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: pins, serial: serial, runEnd: Option.none) 'run'
+	match consumes runExecutable(exe, runner: options.runner, directory: directory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none) 'run'
 		ran(out) then return checkProgramRun(out, running: ast.StringList.create(0), exe: exe, expect: expect)
 		leftRunning(out, running) then return checkProgramRun(out, running: running, exe: exe, expect: expect)
 		cannotStart(reason) then return TestResult.failed("cannot run {exe}: {reason}")
@@ -2115,7 +2165,7 @@ function sanitizedProgramRun(sanitized SharedRuntime, file String, exe String, e
 	var errs = diag.ErrorList.create(0)
 	_ = compileProjectWith(sanitized, path: file, output: exe, options: testOptions(sanitized.blankOptions()), errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
-	var environment = StringArray.create(0)
+	var environment = options.programAssignments(expect.moveGap.isSome())
 	if expect.frees.count() > 0 then environment.push(freeLogAssignment())
 	let directory = RunDirectory.make(runScratch, name: "{serial}-sanitized")
 	let run = runExecutable(exe, runner: options.runner, directory: directory.path, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)

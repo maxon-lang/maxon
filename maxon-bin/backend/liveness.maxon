@@ -142,9 +142,12 @@ type Operands
 			target then self.gatherTarget(fn, x: x, convs: convs)
 			copy then self.gatherCopy(x)
 			spill then self.addRead(x.a, slot: 0)
+			areaBase or
 			reload then self.addWrite(x.a)
 			restore then return
 			parallelCopy then self.gatherParallelCopy(fn, x: x)
+			areaTake or
+			areaGive then physWrites = implicitDefs(x, convs: convs) and not reserved
 			frameSetup or
 			frameTeardown or
 			counter then return
@@ -202,6 +205,21 @@ type Operands
 		physReads = lv.physInAt(k)
 		physWrites = lv.physOutAt(k)
 	end 'load'
+
+	// isRead and isWritten are whether the instruction reads or defines the virtual register r.
+	function isRead(r MReg) returns bool
+		for i in 0 upto readLen 'reads'
+			if self.readAt(i) == r then return true
+		end 'reads'
+		return false
+	end 'isRead'
+
+	function isWritten(r MReg) returns bool
+		for i in 0 upto writeLen 'writes'
+			if self.writeAt(i) == r then return true
+		end 'writes'
+		return false
+	end 'isWritten'
 
 	function readAt(at Count) returns borrowed MReg
 		return try reads.get(at) otherwise panic("Operands.reads: an index past the end")
@@ -836,7 +854,7 @@ type Liveness
 	// value is live into any block. The layout is a dominance order, so the definition has been taken in.
 	function takeCross(mutates self, fn MirFunction, v Count, b Count)
 		let home = self.defBlockAt(v)
-		if home == noBlock then panic("backend: virtual register {vregAt(v)} is read but never defined")
+		if home == noBlock then panic("backend: {fn.symbol}: virtual register {vregAt(v)} is read but never defined")
 		if self.numberAt(v) == noDef 'new'
 			let c = classIndex(fn.classAt(v))
 			table.setItemAt(numberOf, at: v, value: indexOfCount(valueOf.count()))

@@ -520,35 +520,59 @@ test 'a walk that found no frame of the program is named by where the thread sto
 	if not truncated.endsWith(" @{unwalkedThread} truncated") then panic("a walk that stopped at the frame limit is named '{truncated}'")
 end 'a walk that found no frame of the program is named by where the thread stood, and a truncated one by its thread'
 
-// The green thread of walkWords' context in the walks below, and two places its stack lies.
+// The green thread of walkWords' context in the walks below, and the high ends of two stacks that it has, with the thread's own stack
+// between the two.
 let namedGreen = 0x3000 as Count
 
-let namedStackBytes = 0x100 as Count
+let firstNamedStack = 0x10000 as Count
 
-let firstNamedStack = 0x3800 as Count
+let ownNamedLow = 0x18000 as Count
 
-let movedNamedStack = 0x3A00 as Count
+let ownNamedHigh = 0x1C000 as Count
 
-// greenStackName is what a walk of one frame on green thread id's stack is named, the stack running from low up.
-function greenStackName(code ImageCode, id Count, low Count) returns String
+let movedNamedStack = 0x20000 as Count
+
+// namedStackClass is how often the size of a stack is doubled for the two, over the smallest.
+let namedStackClass = 1 as Count
+
+// greenStackName is what a walk of one frame on green thread id's stack is named, the stack running down from high.
+function greenStackName(code ImageCode, id Count, high Count) returns String
+	return stackNameAt(code, id: id, high: high, sp: minus(high, by: wordBytes))
+end 'greenStackName'
+
+// stackNameAt is what a walk of one frame whose stack pointer is sp is named, where the thread names green thread id.
+function stackNameAt(code ImageCode, id Count, high Count, sp Count) returns String
 	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)
 	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)), value: namedGreen)
 	placeWalkWord(words, address: plus(namedGreen, by: figureNamed(mxdbg.GreenIdOffsetFigureName)), value: id)
-	let record = plus(namedGreen, by: figureNamed(mxdbg.GreenSwitchOffsetFigureName))
-	let high = plus(low, by: namedStackBytes)
-	placeWalkWord(words, address: plus(record, by: figureNamed(mxdbg.SwitchStackLowOffsetFigureName)), value: low)
-	placeWalkWord(words, address: plus(record, by: figureNamed(mxdbg.SwitchStackBaseOffsetFigureName)), value: high)
+	placeWalkWord(words, address: plus(namedGreen, by: figureNamed(mxdbg.GreenStackOffsetFigureName)), value: plus(high, by: namedStackClass))
+	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackGuardOffsetFigureName)), value: ownNamedLow)
+	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackRootOffsetFigureName)), value: ownNamedHigh)
 	var physical = PhysicalFrames.create(0)
-	physical.push(PhysicalFrame.make(plus(walkSpinStart, by: 4), sp: minus(high, by: wordBytes), fp: 0, link: Option.none, top: true))
+	physical.push(PhysicalFrame.make(plus(walkSpinStart, by: 4), sp: sp, fp: 0, link: Option.none, top: true))
 	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
 	let outermost = walk.outermostPlace(WordMemory.of(walkMemoryBase, words: words), base: Option.some(walkTsdSlot()), thread: namedThread, physical: physical)
 	return namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: walkSpinStart, physical: physical, outermost: outermost, thread: namedThread, module: Option.none))
-end 'greenStackName'
+end 'stackNameAt'
 
 test 'the walks of one green thread\'s stack before and after it moved are of one stack, and a later green thread\'s on its memory of another'
 	let code = walkCode("x64-linux", arch: ast.TargetArch.x64)
-	let first = greenStackName(code, id: 5, low: firstNamedStack)
-	table.assertEqStr(greenStackName(code, id: 5, low: movedNamedStack), expected: first, label: "the stack once it moved")
-	let later = greenStackName(code, id: 6, low: firstNamedStack)
+	let first = greenStackName(code, id: 5, high: firstNamedStack)
+	table.assertEqStr(greenStackName(code, id: 5, high: movedNamedStack), expected: first, label: "the stack once it moved")
+	let later = greenStackName(code, id: 6, high: firstNamedStack)
 	if later == first then panic("green thread 6's stack is named as green thread 5's: '{later}'")
 end 'the walks of one green thread\'s stack before and after it moved are of one stack, and a later green thread\'s on its memory of another'
+
+test 'a thread that stands on its own stack, between two that the green thread it still names goes over to, is told by its own'
+	let code = walkCode("x64-linux", arch: ast.TargetArch.x64)
+	let below = 8 * wordBytes
+	let own = StackPlace.of(StackEnds.make(StackName.own(namedThread), low: ownNamedLow, high: ownNamedHigh), sp: minus(ownNamedHigh, by: below))
+	for high in [firstNamedStack, movedNamedStack] as project.CountList 'stacks'
+		let named = stackNameAt(code, id: 5, high: high, sp: minus(ownNamedHigh, by: below))
+		if not named.endsWith("@{own.key()}") then panic("the thread's own stack is named '{named}'")
+	end 'stacks'
+	// The smallest address of the stack is of it, and the one below is not.
+	let lowest = minus(movedNamedStack, by: 2 * figureNamed(mxdbg.StackClassUnitFigureName))
+	if not stackNameAt(code, id: 5, high: movedNamedStack, sp: lowest).contains("green thread 5") then panic("the low end of a stack is not of it")
+	if stackNameAt(code, id: 5, high: movedNamedStack, sp: minus(lowest, by: wordBytes)).contains("green thread 5") then panic("what lies below a stack is of it")
+end 'a thread that stands on its own stack, between two that the green thread it still names goes over to, is told by its own'

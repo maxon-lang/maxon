@@ -1,6 +1,7 @@
 // The stacks lane builds the program of each seed natively with debug info and judges it by the truth it carries
 // (fuzz.StacksProgram), never by the interpreter. The executable runs once under each of stacksWorkerCounts in
-// MAXON_MAX_PROCS, which overrides the fuzzer's own environment, so a seed reproduces from its number alone.
+// MAXON_MAX_PROCS, which overrides the fuzzer's own environment, so a seed reproduces from its number alone. A seed whose
+// stacks move (FuzzOptions.movesOf) has MAXON_MOVE_STACKS set as well.
 
 typealias WorkerCounts = Array with Count
 
@@ -83,26 +84,27 @@ function statedCalls(calls fuzz.StacksCalls) returns StringArray
 end 'statedCalls'
 
 // stacksRunsFault is why the first of the runs of the executable that fails the seed does, or none where each agrees.
-function stacksRunsFault(exe String, program fuzz.StacksProgram, code LinkedCode, pins HashPins, mutates tally FuzzTally) returns Option with String
+function stacksRunsFault(exe String, program fuzz.StacksProgram, code LinkedCode, pins HashPins, moves Count, mutates tally FuzzTally) returns Option with String
 	let counts = stacksWorkerCounts()
 	for (at, workers) in counts.enumerated() 'runs'
-		var environment = StringArray.create(0)
+		var environment = movedStacksAssignments(moves)
 		environment.push("{ir.maxProcsVariable}={workers}")
 		var fault = Option.none as Option with String
-		match consumes executedGenerated(exe, pins: pins, serial: at as Count, environment: environment, tally: tally) 'run'
+		match consumes executedGenerated(exe, pins: pins, serial: at as Count, environment: environment, tally: tally, deadlineMs: runDeadlineOf(moves)) 'run'
 			ran(out) then fault = stacksRunFault(out, program: program, code: code)
 			noOutput(why, _) then fault = Option.some(why)
 			overran then return Option.none
 		end 'run'
-		if fault.isSome() then return Option.some("run {table.successor(at as Count)} of {counts.count()}, {ir.maxProcsVariable}={workers}: {fault.clone().unwrap()}")
+		let moved = ", {ir.moveStacksVariable}={moves}" if moves > 0 else ""
+		if fault.isSome() then return Option.some("run {table.successor(at as Count)} of {counts.count()}, {ir.maxProcsVariable}={workers}{moved}: {fault.clone().unwrap()}")
 	end 'runs'
 	return Option.none
 end 'stacksRunsFault'
 
-function stacksFault(shared SharedRuntime, program fuzz.StacksProgram, pins HashPins, mutates tally FuzzTally) returns Option with String throws ast.OutputRefusal
-	let options = nativeOptions(shared, lane: FuzzLane.stacks)
+function stacksFault(shared SharedRuntime, program fuzz.StacksProgram, pins HashPins, moves Count, mutates tally FuzzTally) returns Option with String throws ast.OutputRefusal
+	let options = keptForMoves(nativeOptions(shared, lane: FuzzLane.stacks), moves: moves)
 	let built = try builtTemporarily(shared, program: fuzz.GeneratedProgram.oneFile(program.source.clone()), options: options)
-	let fault = Option.some("the generator wrote a program that does not compile: {built.failure.clone().unwrap()}") if built.failure.isSome() else stacksRunsFault(built.exe, program: program, code: built.generated.code, pins: pins, tally: tally)
+	let fault = Option.some("the generator wrote a program that does not compile: {built.failure.clone().unwrap()}") if built.failure.isSome() else stacksRunsFault(built.exe, program: program, code: built.generated.code, pins: pins, moves: moves, tally: tally)
 	built.remove()
 	return fault
 end 'stacksFault'
@@ -110,7 +112,7 @@ end 'stacksFault'
 // judgeStacks judges the program of a seed of the stacks generator and adds what it came to to the tally.
 function judgeStacks(options FuzzOptions, seed Count, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
 	let program = fuzz.generateStacks(seed)
-	let fault = try stacksFault(shared, program: program, pins: options.pins, tally: tally)
+	let fault = try stacksFault(shared, program: program, pins: options.pins, moves: options.movesOf(seed), tally: tally)
 	judgedSeed(options, seed: seed, fault: fault, tally: tally)
 	if not fault.isSome() and stacksExitCode(program.ending) != 0 then tally.trapped = table.successor(tally.trapped)
 end 'judgeStacks'

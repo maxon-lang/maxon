@@ -1,0 +1,361 @@
+// A lend section lends locals of its frame (a String, a tuple, a union, a closure, an interface's value and an integer) to the
+// iterations of a loop, which read them, then to a coroutine and to a callee, each of which changes them for the next to read.
+// Every holder runs a recursion that has the stack of its green thread grow before it reads or writes what it was lent. The
+// section runs a recursion as deep while the coroutine holds them and sleeps after each holder, so that its own stack grows and
+// is shrunk. What a holder is lent by value beside them, a tuple and an interface's value made at its call, is read after the
+// growth as well. Only a program that waits holds one: the stack of main's own thread never moves.
+
+// lendSectionsPercent is how often a program that waits holds a lend section.
+let lendSectionsPercent = 70
+
+// How often a section's values are lent to a loop before its holders, and to one holder alone.
+let lendLoopPercent = 50
+
+let lendOneHolderPercent = 60
+
+// The bytes of stack that a lend section's recursion takes: past a first stack, and far enough past for several growths.
+let lendLeastBytes = 16384 as Count
+
+let lendMostBytes = 524288 as Count
+
+// lendLevelBytes is the least that a level of the recursion takes beside its locals, taken low so that the recursion reaches
+// the bytes it draws.
+let lendLevelBytes = 48 as Count
+
+let lendMaxLocals = 16 as Count
+
+let lendMinIterations = 2 as Count
+
+let lendExtraIterations = 7 as Count
+
+let lendMaxValue = 1000 as Count
+
+// The states that the lent values go through: as the section makes them, and as each of its two changing holders leaves them.
+let lendStates = 3 as Count
+
+// StacksLent is what a lend section lends, by the state where a value changes.
+type StacksLent
+	var number as Count
+	// depth is how deep the recursion of the section goes, which is what it gives.
+	var depth as Count
+	var texts as StringArray
+	var firsts as project.CountList
+	var second as Count
+	// shown is what the union's payload reads as, and held the union as the program makes it.
+	var shown as StringArray
+	var held as StringList
+	var adds as project.CountList
+	var reads as project.CountList
+	var counts as project.CountList
+	// byValue are the parts of the tuple and the field of the value that a holder is lent by value.
+	var byValue as project.CountList
+
+	static function new(number Count, depth Count) returns Self
+		return Self{number: number, depth: depth, texts: StringArray.create(0), firsts: project.CountList.create(0), second: 0, shown: StringArray.create(0), held: StringList.create(0), adds: project.CountList.create(0), reads: project.CountList.create(0), counts: project.CountList.create(0), byValue: project.CountList.create(0)}
+	end 'new'
+
+	function duoName() returns String
+		return "Duo{number}"
+	end 'duoName'
+
+	function opName() returns String
+		return "Op{number}"
+	end 'opName'
+
+	function heldName() returns String
+		return "Held{number}"
+	end 'heldName'
+
+	function readerName() returns String
+		return "Reader{number}"
+	end 'readerName'
+
+	function addsName() returns String
+		return "Adds{number}"
+	end 'addsName'
+
+	function deepenName() returns String
+		return "deepen{number}"
+	end 'deepenName'
+
+	function shownName() returns String
+		return "shown{number}"
+	end 'shownName'
+
+	// types are those of the lent locals, in the order of names.
+	function types() returns StringList
+		return [StacksType.text.written(), self.duoName(), self.heldName(), self.opName(), self.readerName(), "Level"]
+	end 'types'
+
+	// opLiteral is the closure of a state, which adds its number to what it is given.
+	function opLiteral(state Count) returns String
+		return "{kwFunction}(x Level) {kwGives} {kwTry} x + {table.itemAt(adds, at: state)} {orOutOfRange()}"
+	end 'opLiteral'
+
+	function duoLiteral(state Count) returns String
+		return "({table.itemAt(firsts, at: state)} {kwAs} Level, {second} {kwAs} Level)"
+	end 'duoLiteral'
+
+	function readerLiteral(state Count) returns String
+		return "{self.addsName()}.create({table.itemAt(reads, at: state)})"
+	end 'readerLiteral'
+
+	// wrong is the statement that prints what of the section is wrong where condition holds.
+	function wrong(condition String, what String, stage String) returns String
+		return "{kwIf} {condition} {kwThen} {printedText("wrong lend {number} {what} {stage}")}"
+	end 'wrong'
+
+	// deepened has a function's stack grow, and checks what the recursion gives.
+	function deepened(stage String) returns String
+		return self.wrong("{self.deepenName()}(0) != {depth}", what: "depth", stage: stage)
+	end 'deepened'
+
+	// checks are the statements that find every lent local as state leaves it.
+	function checks(state Count, stage String) returns StringList
+		let text = try texts.get(state) otherwise panic("fuzz: no state {state} of a lent String")
+		let shownText = try shown.get(state) otherwise panic("fuzz: no state {state} of a lent union")
+		let added = table.itemAt(adds, at: state)
+		let read = table.itemAt(reads, at: state)
+		return [self.wrong("text != {quoted(text)}", what: "text", stage: stage), self.wrong("duo.0 != {table.itemAt(firsts, at: state)}", what: "duo.0", stage: stage), self.wrong("duo.1 != {second}", what: "duo.1", stage: stage), self.wrong("{self.shownName()}(held) != {quoted(shownText)}", what: "held", stage: stage), self.wrong("op(1) != {table.successor(added)}", what: "op", stage: stage), self.wrong("reader.read(1) != {table.successor(read)}", what: "reader", stage: stage), self.wrong("count != {table.itemAt(counts, at: state)}", what: "count", stage: stage)]
+	end 'checks'
+
+	// changes are the statements that leave every lent local as state has it, from the state before.
+	function changes(state Count) returns StringList
+		let held2 = try held.get(state) otherwise panic("fuzz: no state {state} of a lent union")
+		return ["text = \"{braced("text")}+{state}\"", "duo = ({kwTry} duo.0 + 1 {orOutOfRange()}, duo.1)", "held = {held2}", "op = {self.opLiteral(state)}", "reader = {self.readerLiteral(state)}", "count = {kwTry} count + 1 {orOutOfRange()}"]
+	end 'changes'
+end 'StacksLent'
+
+// lendNames are the names of the lent locals, as every holder and the section have them.
+function lendNames() returns StringList
+	return ["text", "duo", "held", "op", "reader", "count"]
+end 'lendNames'
+
+// drawnDistinct is a number of at most lendMaxValue past least that the signature does not hold.
+function drawnDistinct(mutates w StacksWriter, mutates signature StacksSignature, least Count) returns Count
+	var value = w.rand.atLeast(least, extra: lendMaxValue)
+	while signature.holds("{value}") 'taken'
+		value = table.successor(value)
+	end 'taken'
+	_ = signature.taken("{value}")
+	return value
+end 'drawnDistinct'
+
+// drawnLent draws what section number lends and how deep its recursion goes.
+function drawnLent(mutates w StacksWriter, number Count, locals Count) returns StacksLent
+	let bytes = w.rand.atLeast(lendLeastBytes, extra: lendMostBytes - lendLeastBytes)
+	let level = try lendLevelBytes + 8 * locals otherwise panic("fuzz: a frame past memory")
+	if level == 0 then panic("fuzz: a level of no bytes")
+	var lent = StacksLent.new(number, depth: bytes / level)
+	var signature = StacksSignature.new()
+	var word = drawnWord(w, words: argumentWords)
+	for state in 0 upto lendStates 'states'
+		if state > 0 then word = "{word}+{state}"
+		lent.texts.push(word.clone())
+		lent.adds.push(drawnDistinct(w, signature: signature, least: 1))
+		lent.reads.push(drawnDistinct(w, signature: signature, least: 1))
+	end 'states'
+	let first = drawnDistinct(w, signature: signature, least: 1)
+	lent.second = drawnDistinct(w, signature: signature, least: 1)
+	let count = drawnDistinct(w, signature: signature, least: 1)
+	for state in 0 upto lendStates 'counted'
+		lent.firsts.push(try first + state otherwise panic("fuzz: a value past memory"))
+		lent.counts.push(try count + state otherwise panic("fuzz: a value past memory"))
+		if state == 1 'number'
+			let value = drawnDistinct(w, signature: signature, least: 1)
+			lent.shown.push("{value}")
+			lent.held.push("{lent.heldName()}.count({value})")
+		end 'number' else 'word'
+			let kept = "{drawnWord(w, words: argumentWords)}{state}"
+			lent.shown.push(kept.clone())
+			lent.held.push("{lent.heldName()}.word({quoted(kept)})")
+		end 'word'
+	end 'counted'
+	for _ in 0 upto 3 'values'
+		lent.byValue.push(drawnDistinct(w, signature: signature, least: 1))
+	end 'values'
+	return lent
+end 'drawnLent'
+
+// declareLent declares the types that the section lends, and the recursion of its holders, with that many locals in a level.
+function declareLent(mutates w StacksWriter, lent StacksLent, locals Count)
+	let overflow = orOutOfRange()
+	let reader = lent.readerName()
+	let adds = lent.addsName()
+	w.declareLevel()
+	w.declareOnce("Levels", declaration: ["{kwTypealias} Levels = Array {kwWith} Level"])
+	w.declare(["{kwTypealias} {lent.duoName()} = (Level, Level)"])
+	w.declare(["{kwTypealias} {lent.opName()} = {kwFunction}(Level) {kwReturns} Level"])
+	w.declare(["{kwUnion} {lent.heldName()}", "\tword(text {StacksType.text.written()})", "\tcount(value Level)", "{kwEnd} '{lent.heldName()}'"])
+	w.declare(block("{kwFunction} {lent.shownName()}(held {lent.heldName()}) {kwReturns} {StacksType.text.written()}", label: lent.shownName(), body: block("{kwReturn} {kwMatch} held 'held'", label: "held", body: ["word(text) {kwGives} \"{braced("text")}\"", "count(value) {kwGives} \"{braced("value")}\""])))
+	var members = StringList.create(0)
+	members.push("{kwVar} by {kwAs} Level")
+	members.push("")
+	members.append(block("{kwStatic} {kwFunction} create(by Level) {kwReturns} {adds}", label: "create", body: ["{kwReturn} {adds}{openBrace}by: by{closeBrace}"]))
+	declareImplemented(w, face: reader, method: "{kwFunction} read(x Level) {kwReturns} Level", label: "read", header: "{kwType} {adds} {kwImplements} {reader}", name: adds, members: members, body: ["{kwReturn} {kwTry} x + {kwSelf}.by {overflow}"])
+	w.declareOnce("sink", declaration: sinkDeclaration())
+	var body = StringList.create(0)
+	// The sum starts from what the sink gave, so that it may fail for any count of locals.
+	let summed = levelLocals(body, depth: lent.depth, locals: locals, first: "n")
+	body.push("{kwLet} below = {lent.deepenName()}(depth + 1)")
+	body.push("{kwLet} kept = {kwTry} {summed.joined(separator: " + ")} {overflow}")
+	body.push("{kwIf} kept == 0 {kwThen} {kwReturn} 0")
+	body.push("{kwReturn} {kwTry} below + 1 {overflow}")
+	w.declare(block("{kwFunction} {lent.deepenName()}(depth Level) {kwReturns} Level", label: lent.deepenName(), body: body))
+end 'declareLent'
+
+// heldBody is what a holder that changes the lent values does with them: it finds them as state leaves them once its stack has
+// grown, leaves them as the next state, sleeps, and finds them so once its stack has grown again.
+function heldBody(lent StacksLent, state Count) returns StringList
+	let next = table.successor(state)
+	let by = "by value"
+	var body = StringList.create(0)
+	body.push(lent.deepened("in a holder"))
+	body.append(lent.checks(state, stage: "in a holder"))
+	body.append(lent.changes(next))
+	body.push("got = {next}")
+	body.push("sleep(1)")
+	body.push(lent.deepened("after a holder slept"))
+	body.append(lent.checks(next, stage: "after a holder changed it"))
+	body.push(lent.wrong("pair.0 != {table.itemAt(lent.byValue, at: 0)} {kwOr} pair.1 != {table.itemAt(lent.byValue, at: 1)}", what: "pair", stage: by))
+	body.push(lent.wrong("made.read(1) != {table.successor(table.itemAt(lent.byValue, at: 2))}", what: "made", stage: by))
+	body.push("{kwReturn} {state}")
+	return body
+end 'heldBody'
+
+// lentCallee is a holder, whose parameters are the lent values, `got`, which it sets to the state it leaves, and the two it
+// is lent by value.
+function lentCallee(lent StacksLent, stem String, prefix String, gotMode String) returns StacksCallee
+	var names = lendNames()
+	var types = lent.types()
+	var declarations = StringList.create(0)
+	for name in names 'lent'
+		declarations.push("{kwMutates} {name}")
+	end 'lent'
+	names.push("got")
+	types.push("Level")
+	declarations.push("{gotMode} got")
+	names.push("pair")
+	types.push(lent.duoName())
+	declarations.push("pair")
+	names.push("made")
+	types.push(lent.readerName())
+	declarations.push("made")
+	return StacksCallee.lending(stem.clone(), prefix: prefix.clone(), number: lent.number, names: names, declarations: declarations, types: types, result: "Level")
+end 'lentCallee'
+
+// lentArguments are what a holder is given: the lent locals, got, and the values made at the call.
+function lentArguments(lent StacksLent, got String) returns StringList
+	var arguments = lendNames()
+	arguments.push(got.clone())
+	arguments.push("({table.itemAt(lent.byValue, at: 0)}, {table.itemAt(lent.byValue, at: 1)})")
+	arguments.push("{lent.addsName()}.create({table.itemAt(lent.byValue, at: 2)})")
+	return arguments
+end 'lentArguments'
+
+// lentLoop has iterations read what the section lends, and gives the statements of the section that run them and find their sum.
+function lentLoop(mutates w StacksWriter, lent StacksLent) returns StringList
+	let iterations = w.rand.atLeast(lendMinIterations, extra: lendExtraIterations)
+	let overflow = orOutOfRange()
+	let text = try lent.texts.get(0) otherwise panic("fuzz: no first state of a lent String")
+	let shownText = try lent.shown.get(0) otherwise panic("fuzz: no first state of a lent union")
+	var each = 0 as Count
+	for part in [table.itemAt(lent.adds, at: 0), table.itemAt(lent.reads, at: 0), table.itemAt(lent.firsts, at: 0), lent.second, table.itemAt(lent.counts, at: 0), text.byteLength(), shownText.byteLength()] as project.CountList 'parts'
+		each = try each + part otherwise panic("fuzz: a sum past memory")
+	end 'parts'
+	// An iteration at index i adds i twice, once through the closure and once through the interface.
+	let sum = try iterations * each + iterations * (iterations - 1) otherwise panic("fuzz: a sum past memory")
+	var body = StringList.create(0)
+	body.push("sleep(1)")
+	body.push(lent.deepened("in a loop"))
+	body.push("o = {kwTry} op(i {kwAs} Level) + reader.read(i {kwAs} Level) + duo.0 + duo.1 + count + text.byteLength() {kwAs} Level + {lent.shownName()}(held).byteLength() {kwAs} Level {overflow}")
+	var out = StringList.create(0)
+	out.push("{kwVar} out = Levels.filled({iterations}, value: 0)")
+	out.append(block("{kwParallel} (i, o) {kwIn} out.enumerated() 'iterations'", label: "iterations", body: body))
+	out.push("{kwVar} summed = 0 {kwAs} Level")
+	out.append(block("{kwFor} one {kwIn} out 'sum'", label: "sum", body: ["summed = {kwTry} summed + one {overflow}"]))
+	out.push(lent.wrong("summed != {sum}", what: "sum", stage: "of a loop"))
+	return out
+end 'lentLoop'
+
+// StacksHolders are the holders of a section that change what they are lent, each whether it is a coroutine.
+typealias StacksHolders = Array with bool
+
+// drawnHolders are the holders of a section that change what they are lent, as whether each is a coroutine: one of either
+// kind, or both in a drawn order. A frame keeps an object in one home for all of its uses, so a lend to one kind alone leaves
+// that kind to decide the home.
+function drawnHolders(mutates w StacksWriter) returns StacksHolders
+	if w.rand.chance(lendOneHolderPercent) then return [w.rand.chance(evenPercent)] as StacksHolders
+	let coroutineFirst = w.rand.chance(evenPercent)
+	return [coroutineFirst, not coroutineFirst] as StacksHolders
+end 'drawnHolders'
+
+// lentToCoroutine are the statements by which the section lends its values to a coroutine that leaves them as the state after
+// state, and runs its recursion and sleeps while the coroutine holds them.
+function lentToCoroutine(mutates w StacksWriter, lent StacksLent, state Count) returns StringList
+	let task = lentCallee(lent, stem: "later", prefix: "Later", gotMode: kwMutates)
+	var body = StringList.create(0)
+	body.push("sleep(1)")
+	body.append(heldBody(lent, state: state))
+	w.sleepingFunction(task, signature: "({task.parameters()}) {kwReturns} {task.result}", leading: StringList.create(0), body: body)
+	var statements = StringList.create(0)
+	statements.push("{kwVar} left{state} = 0 {kwAs} Level")
+	statements.push("{kwLet} holding = {kwAsync} {task.functionName()}({paired(task.names, values: lentArguments(lent, got: "left{state}"), between: ": ", bareFirst: true)})")
+	statements.push(lent.deepened("beside a coroutine"))
+	statements.push("sleep(1)")
+	statements.push("{kwLet} was{state} = {kwAwait} holding")
+	return statements
+end 'lentToCoroutine'
+
+// lentToCallee are the statements by which the section lends its values to a callee, through a door, that leaves them as the
+// state after state.
+function lentToCallee(mutates w StacksWriter, lent StacksLent, state Count) returns StringList
+	let callee = lentCallee(lent, stem: "renew", prefix: "Renew", gotMode: kwSets)
+	let door = w.oneOfDoors([StacksDoor.directCall, StacksDoor.methodCall, StacksDoor.functionValue, StacksDoor.interfaceValue] as StacksDoors)
+	w.calleeBehind(door, callee: callee, body: heldBody(lent, state: state))
+	var statements = StringList.create(0)
+	statements.push("{kwVar} left{state} {kwAs} Level")
+	statements.append(callLines(door, callee: callee, arguments: lentArguments(lent, got: "left{state}"), into: "was{state}"))
+	return statements
+end 'lentToCallee'
+
+// lendSection writes a section that lends its locals to a loop, where it draws one, and to the holders that change them.
+function lendSection(mutates w StacksWriter, number Count)
+	let locals = w.rand.atLeast(1, extra: lendMaxLocals)
+	let lent = drawnLent(w, number: number, locals: locals)
+	declareLent(w, lent: lent, locals: locals)
+	var section = StringList.create(0)
+	section.push("{kwVar} text = {quoted(try lent.texts.get(0) otherwise panic("fuzz: no first state of a lent String"))}")
+	section.push("{kwVar} duo = {lent.duoLiteral(0)}")
+	section.push("{kwVar} held = {try lent.held.get(0) otherwise panic("fuzz: no first state of a lent union")}")
+	section.push("{kwVar} op = {lent.opLiteral(0)}")
+	section.push("{kwVar} reader {kwAs} {lent.readerName()}")
+	section.push("reader = {lent.readerLiteral(0)}")
+	section.push("{kwVar} count = {table.itemAt(lent.counts, at: 0)} {kwAs} Level")
+	if w.rand.chance(lendLoopPercent) 'loop'
+		// The stack is grown first, so that the park for the loop shrinks it while the iterations hold the values.
+		section.push(lent.deepened("before a loop"))
+		section.append(lentLoop(w, lent: lent))
+		section.append(lent.checks(0, stage: "after the loop"))
+	end 'loop'
+	for (state, coroutine) in drawnHolders(w).enumerated() 'holders'
+		let now = state as Count
+		let after = "after the coroutine" if coroutine else "after the callee"
+		section.append(lentToCoroutine(w, lent: lent, state: now) if coroutine else lentToCallee(w, lent: lent, state: now))
+		section.push(lent.wrong("was{now} != {now} {kwOr} left{now} != {table.successor(now)}", what: "state", stage: after))
+		section.append(lent.checks(table.successor(now), stage: after))
+		section.push("sleep(1)")
+		section.append(lent.checks(table.successor(now), stage: "after a sleep"))
+	end 'holders'
+	// The section runs in a coroutine of its own, whose stack is a first one: the stack of main's green thread is as large as
+	// the deepest section before it has made it, and would not grow again.
+	section.push("{kwReturn} 0")
+	let lending = StacksCallee.make("lending", prefix: "Lending", number: number, names: StringList.create(0), types: StringList.create(0), result: "Level")
+	w.sleepingFunction(lending, signature: "() {kwReturns} Level", leading: StringList.create(0), body: section)
+	var run = StringList.create(0)
+	run.push("{kwLet} run = {kwAsync} {lending.functionName()}()")
+	run.push("{kwLet} ran = {kwAwait} run")
+	run.push(lent.wrong("ran != 0", what: "run", stage: "of its coroutine"))
+	sectionLine(w, body: run, line: "lend {number} ok")
+	declareSection(w, number: number, names: StringList.create(0), arguments: StacksArguments.create(0), body: run)
+end 'lendSection'

@@ -1,16 +1,25 @@
 // AES-GCM's seal leaves nothing of its scratch behind: once it returns, the stack its calls took below its caller's is
-// zero and so are the vector registers that the internal convention lets a call change, where the pass it makes, called
-// without the wipe, leaves words in both.
+// zero and so are the area above its caller's room and the vector registers that the internal convention lets a call change, where the
+// pass it makes, called without the wipe, leaves words in all three.
+// with: runtime/frames
 // with: runtime/residue
 // model-gap: residue
+// move-gap: reads-given-room: every give goes the slow way in the mode, so the entry gives its area back that way after its wipe; the words the scan finds are that give's frames (return addresses, frame pointers, the kept registers with the entry's own arguments) and, in the area, the header of the cut room and the fill, none of the key
 //> stack wiped 1
+//> area wiped 1
 //> registers wiped 1
 //> stack left 1
+//> area left 1
 //> registers left 1
 
-// testSlackBytes is what the scan leaves out at the top of the callees' stack: the caller's frame below its marker and
+// testSlackBytes is what the scan leaves out at the top of the callees' stack: the caller's frame below its record and
 // the frame of the seal itself, which holds the seal's return address and saved registers but no scratch of the pass.
 let testSlackBytes = 256 as Count
+
+// The words that testSeal finds not zero, those of the stack in the low half and those of the area in the high one.
+let testCountBits = 32 as Count
+
+let testCountMask = 0xFFFFFFFF as Count
 
 // testBelowBytes is how far under the computed depth the scan starts, so that a depth that falls short shows.
 let testBelowBytes = 256 as Count
@@ -40,10 +49,12 @@ function main() returns ExitCode
 	let output = residueBox(testTextBytes + testTagBytes, seed: 0)
 	let registers = alloc(testVectorRegistersBytes + wordBytes)
 	let wiped = testSeal(output, keyBlock: keyBlock, nonce: nonce, additional: additional, text: text, registers: registers, wiping: true)
-	report("stack wiped", ok: wiped == 0)
+	report("stack wiped", ok: (wiped and testCountMask) == 0)
+	report("area wiped", ok: wiped shr testCountBits == 0)
 	report("registers wiped", ok: testNonzeroRegisters(registers, count: __Raw.loadWord(registers, offset: testVectorRegistersBytes)) == 0)
 	let left = testSeal(output, keyBlock: keyBlock, nonce: nonce, additional: additional, text: text, registers: registers, wiping: false)
-	report("stack left", ok: left > 0)
+	report("stack left", ok: (left and testCountMask) > 0)
+	report("area left", ok: left shr testCountBits > 0)
 	report("registers left", ok: testNonzeroRegisters(registers, count: __Raw.loadWord(registers, offset: testVectorRegistersBytes)) > 0)
 	free(registers)
 	free(output)
@@ -58,13 +69,13 @@ end 'main'
 
 // testSeal seals the text, by aesGcmSealSpans (__Builtins.aesGcmSeal's entry) or, not wiping, by the pass it makes, then
 // stores the vector registers and gives how many words of the stack below its own the calls left that are not zero,
-// past the slack at the top, of a stack that was zero before them. It calls nothing between the seal and the scan but the store of the registers, whose one
-// word lies in the slack.
+// past the slack at the top, and how many of the area above its room, of a stack and an area that were zero before them. It calls nothing
+// between the seal and the scan but the store of the registers, whose one word lies in the slack.
 function testSeal(output Count, keyBlock Count, nonce Count, additional Count, text Count, registers Count, wiping bool) returns Count
-	var marker = 0 as Count
-	let top = __Raw.addressOf(marker)
-	let depth = __Raw.wrappingAdd(__Raw.calleeStackDepth(), right: testBelowBytes)
-	__Raw.wipeStack(depth, floor: 0)
+	let top = callersFrame()
+	let depths = __Raw.calleeStackDepth()
+	let depth = __Raw.wrappingAdd(depths and testCountMask, right: testBelowBytes)
+	__Raw.wipeStack(__Raw.wrappingAdd(depths, right: testBelowBytes))
 	if wiping 'wiping'
 		aesGcmSealSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, plaintext: text, plaintextAt: 0, plaintextCount: testTextBytes)
 	end 'wiping' else 'leaving'
@@ -72,15 +83,22 @@ function testSeal(output Count, keyBlock Count, nonce Count, additional Count, t
 	end 'leaving'
 	let count = __Raw.storeVectorRegisters(registers)
 	__Raw.storeWord(registers, offset: testVectorRegistersBytes, value: count)
+	let area = __Raw.loadWord(__Raw.runningStackRecord(), offset: stackRecordAreaTopOffset)
+	let inArea = testNonzero(area, past: __Raw.wrappingAdd(area, right: depths shr testCountBits))
+	let inStack = testNonzero(__Raw.wrappingSub(top, right: depth), past: __Raw.wrappingSub(top, right: testSlackBytes))
+	return (try inArea shl testCountBits otherwise panic("more words than a half counts")) or inStack
+end 'testSeal'
+
+// testNonzero is copied into testSeal, whose calls would write over the words that it counts.
+function testNonzero(from Count, past Count) returns Count
 	var nonzero = 0 as Count
-	var at = __Raw.wrappingSub(top, right: depth)
-	let limit = __Raw.wrappingSub(top, right: testSlackBytes)
-	while at < limit 'scan'
+	var at = from
+	while at < past 'scan'
 		if __Raw.loadWord(at, offset: 0) != 0 then nonzero = __Raw.wrappingAdd(nonzero, right: 1)
 		at = __Raw.wrappingAdd(at, right: wordBytes)
 	end 'scan'
 	return nonzero
-end 'testSeal'
+end 'testNonzero'
 
 // testNonzeroRegisters is how many of the stored vector registers are not zero.
 function testNonzeroRegisters(registers Count, count Count) returns Count

@@ -1,7 +1,9 @@
 // C calls functions of the program from code that has a number of its own in each register that AAPCS64 has a callee keep: x19 to x28, the low halves
 // of d8 to d15, the frame pointer and the stack pointer, and a way to round in FPCR that is not the usual one. Linux's C also has a number in x18,
 // which macOS gives to no program. C has every one of them after the call, also where the function computed with floats, called C that rounds
-// another way and C that called the program again.
+// another way and C that called the program again, and where C leaves the function by longjmp. The worker ends before it tells of a call that was
+// left so, and C says by the code that it exits with what it found: 100 for all kept, and else a number from 1 up for the first of x19 to x28 and
+// d8 to d15 that is not.
 // with: sharedobjects
 // with: recorded_c
 // with: foreigners
@@ -14,14 +16,20 @@
 // native-only: foreignLibrary
 //> computes: all kept, 3
 //> calls again: inside: all kept, 6, and outside: all kept, 106
+//> a jump over the function: exited(100)
+//> a jump over it after two calls that came back: exited(100)
 
 typealias Words = Array with CUint64
 
 typealias Computes = function(mutates Registers, CInt64) returns CInt64
 
 foreign type Registers has library recordedLibraryName
+	export var within as String
 	foreign function mx_keeps_registers(f Computes, mutates record Words, number CInt64) returns CInt64
 	foreign function mx_rounds_up()
+	// It calls the function with number and each number below it down to 1, then with 0, which is to jump, and exits.
+	foreign function mx_exits_after_a_jump(f Computes, mutates record Words, number CInt64)
+	foreign function mx_jumps_back()
 end 'Registers'
 
 // The words of the record of mx_keeps_registers: what each of x19 to x28 and of d8 to d15 has before the call, then x18 and FPCR, then what each has
@@ -113,9 +121,26 @@ function callsAgain(mutates c Registers, number CInt64) returns CInt64
 	return given
 end 'callsAgain'
 
+// jumpsAtNone computes, and with the number 0 calls C that jumps to the C that called.
+function jumpsAtNone(mutates c Registers, number CInt64) returns CInt64
+	if number != 0 then return summed(c, number: number)
+	try c.mx_jumps_back() otherwise (e) 'failed'
+		c.within = callText(e)
+	end 'failed'
+	return number
+end 'jumpsAtNone'
+
+function jumpedOver(title String, before CInt64)
+	var c = try Registers.open("no jump") otherwise panic("a worker did not start")
+	var record = recordMade(0x4444000000000000)
+	try c.mx_exits_after_a_jump(jumpsAtNone, record: record, number: before) otherwise ignore
+	print("{title}: {c.within}\n")
+	c.close()
+end 'jumpedOver'
+
 function main() returns ExitCode
 	let top = recordedLibraryPlaced()
-	var c = try Registers.open() otherwise panic("a worker did not start")
+	var c = try Registers.open("") otherwise panic("a worker did not start")
 	var record = recordMade(0x1111000000000000)
 	let first = try c.mx_keeps_registers(computes, record: record, number: 1) otherwise panic("the call of C failed")
 	print("computes: {kept(record)}, {first}\n")
@@ -124,6 +149,8 @@ function main() returns ExitCode
 	let second = try c.mx_keeps_registers(callsAgain, record: outer, number: 1) otherwise panic("the call of C failed")
 	print("{kept(outer)}, {second}\n")
 	c.close()
+	jumpedOver("a jump over the function", before: 0)
+	jumpedOver("a jump over it after two calls that came back", before: 2)
 	recordedLibraryRemoved(top)
 	return 0
 end 'main'

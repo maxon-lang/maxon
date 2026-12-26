@@ -1,0 +1,55 @@
+// The record of the stack in use in the fatal door that a fault goes through, looked at by code of the test's in place of the door's wait for
+// the exit claim, its first act, which it calls through its address. The door makes blocking calls, whose end switches a green thread away
+// where the monitor has taken the processor meanwhile and no other is idle; a green thread for each processor spins, so that it would be
+// so here. The door is on no green thread's stack, and a switch from there would leave a stack that is another thread's to write.
+// with: runtime/frames
+// with: runtime/lots
+
+// wasm32-wasi has no fault that the runtime hears of.
+#if os(Windows) or os(Linux) or os(macOS)
+	// The naps of the door's blocking call, of freezeWait each: far past the time after which the monitor takes a processor.
+	let fatalNaps = 50 as Count
+
+	// watchFatalRecord is called right before the fault. The green thread stays on its thread, whose context has the lot of the spinners.
+	export function watchFatalRecord()
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+		__Raw.storeWord(__Raw.threadContext(), offset: contextTestArgumentOffset, value: lotStarted(__Raw.codeAddress("testSpins"), argument: 0, count: procCount(scheduler)))
+		__Raw.storeWord(scheduler, offset: schedClaimWaitCodeOffset, value: __Raw.codeAddress("testClaimed"))
+	end 'watchFatalRecord'
+
+	// testSpins waits until the door is entered, and then keeps its processor.
+	function testSpins(g Count) returns Count
+		greenPark(awaitsWaitReason, subject: noParkSubject)
+		while true 'spin'
+			__Raw.spinPause()
+		end 'spin'
+		panic("a loop without an end ended")
+	end 'testSpins'
+
+	// The second look comes after the write of the first line too, which is a call into the system on Windows and macOS.
+	function testClaimed(scheduler Count) returns Count
+		reportFatalRecord("in the door")
+		let context = __Raw.threadContext()
+		for i in 0 upto procCount(scheduler) 'spinners'
+			greenReady(lotMember(__Raw.loadWord(context, offset: contextTestArgumentOffset), index: i))
+		end 'spinners'
+		enterBlocking()
+		for _ in 0 upto fatalNaps 'naps'
+			freezeWait()
+		end 'naps'
+		exitBlocking()
+		if __Raw.threadContext() != context then write(standardOutputStream, text: "the door goes on on another thread\n")
+		reportFatalRecord("after a blocking call")
+		return exitClaimWait(scheduler)
+	end 'testClaimed'
+
+	function reportFatalRecord(name String)
+		let context = __Raw.threadContext()
+		let used = __Raw.runningStackRecord() == __Raw.wrappingAdd(context, right: contextHandlerRecordOffset)
+		let frame = callersFrame()
+		let top = spanEnd(switchedStackSpan(__Raw.loadWord(context, offset: contextGreenOffset)))
+		let off = frame < spanLow(switchedStackSpan(__Raw.loadWord(context, offset: contextGreenOffset))) or frame > top
+		write(standardOutputStream, text: "{name}: the handlers' record {"yes" if used else "no"}, off the green thread's stack {"yes" if off else "no"}\n")
+	end 'reportFatalRecord'
+#endif

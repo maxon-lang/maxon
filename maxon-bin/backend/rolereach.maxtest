@@ -73,6 +73,48 @@ test 'a role ends at the functions that it stops at, and goes on past every othe
 	expectRole(graph, role: roleStopping(roleOther), expected: "the test's role reaches the thread context: role::root -> role::middle -> role::deep", label: "a stop that lies on no way of the role")
 end 'a role ends at the functions that it stops at, and goes on past every other'
 
+// withArea is an image whose role goes from its root over roleMiddle to roleDeep, and back up from there where it says so, with an area of so
+// many bytes for each.
+function withArea(bytes Count, comesBack bool) returns CodeUnit
+	var u = CodeUnit.new()
+	addSection(u, symbol: roleEntry, stack: 0, returns: true, calls: [roleRoot])
+	for (symbol, calls) in [(roleRoot, [roleMiddle, roleDeep]), (roleMiddle, [roleDeep]), (roleDeep, [roleMiddle] if comesBack else StringArray.create(0))] 'sections'
+		addSection(u, symbol: symbol, stack: 0, returns: true, calls: calls)
+		u.setSectionArea(bytes)
+	end 'sections'
+	return u
+end 'withArea'
+
+function roleWithin(bytes Count) returns RoleReach
+	return RoleReach.make("the test's role", roots: ast.StringList from [roleRoot], calls: RoleCalls.create(0), areaBytes: Option.some(bytes))
+end 'roleWithin'
+
+test 'a role with a bound of its areas is held to it by its longest chain of calls, and has no chain that comes back'
+	expectRole(withArea(16, comesBack: false), role: roleWithin(48), expected: "", label: "as much as it has")
+	expectRole(withArea(16, comesBack: false), role: roleWithin(47), expected: "the test's role takes 48 bytes of areas from role::root, past the 47 that it has", label: "a byte more")
+	expectRole(withArea(16, comesBack: true), role: roleWithin(4096), expected: "the test's role comes back to a function that it runs in, so its areas have no bound: role::root -> role::middle", label: "a chain that comes back")
+	expectRole(withArea(16, comesBack: true), role: roleOf(RoleCalls.create(0)), expected: "", label: "a role with no bound")
+end 'a role with a bound of its areas is held to it by its longest chain of calls, and has no chain that comes back'
+
+// callbackImage is an image whose slots call the code that serves a callback, which gives C the slots' address again as a nested call does, with an
+// area of so many bytes.
+function callbackImage(bytes Count) returns CodeUnit
+	var u = CodeUnit.new()
+	let slots = ir.rtSymbol(ir.Rt.rtForeignSlots)
+	let entered = ir.rtSymbol(ir.Rt.rtForeignEntered)
+	addSection(u, symbol: roleEntry, stack: 0, returns: true, calls: [slots.clone()])
+	addSection(u, symbol: slots, stack: 0, returns: true, calls: [slots.clone(), entered.clone()])
+	addSection(u, symbol: entered, stack: 0, returns: true, calls: [slots.clone()])
+	u.setSectionArea(bytes)
+	return u
+end 'callbackImage'
+
+test 'what a callback runs in a worker with no context of its own stays within the area of its entry, and a slot that it gives to C is no call'
+	let role = RoleReach.ofCallbacksInC(ast.StringList.create(0), signatures: ast.ForeignSignatures.create(0))
+	expectRole(callbackImage(entryAreaBytes), role: role, expected: "", label: "as much as the entry has")
+	expectRole(callbackImage(entryAreaBytes + 16), role: role, expected: "the foreign worker's callback entry takes {entryAreaBytes + 16} bytes of areas from {ir.rtSymbol(ir.Rt.rtForeignSlots)}, past the {entryAreaBytes} that it has", label: "16 bytes more")
+end 'what a callback runs in a worker with no context of its own stays within the area of its entry, and a slot that it gives to C is no call'
+
 function roleStopping(at String) returns RoleReach
 	return RoleReach.make("the test's role", roots: ast.StringList from [roleRoot], calls: RoleCalls.create(0), stops: ast.StringList from [at.clone()])
 end 'roleStopping'
@@ -125,6 +167,25 @@ test 'a role whose root the image has not is refused, since nothing of it would 
 	end 'child'
 	expectPanicOfSecondRun(lacksRootOption, expected: "link: the test's role names {roleRoot}, whose code is not in the image")
 end 'a role whose root the image has not is refused, since nothing of it would be read'
+
+let endReadsContextOption = "stops-at-a-thread-s-end"
+
+// linkThreadEnd holds an image whose function for the end of a worker's thread calls the door of the system's calls, which reads the context, and
+// roleDeep, which says what deep has.
+function linkThreadEnd(consumes deep SectionNotes)
+	let door = ir.rtSymbol(ir.Rt.rtHostCall)
+	let linked = DepthLink.of(imageOf([RoleSection.make(threadEndFunction, calls: [door.clone(), roleDeep]), RoleSection.make(door, calls: StringArray.create(0), notes: [SectionNote.readsContext, SectionNote.callsRegister]), RoleSection.make(roleDeep, calls: StringArray.create(0), notes: deep)]))
+	requireThreadEndReach(linked.links, units: linked.units, symbols: linked.symbols, defined: linked.defined)
+end 'linkThreadEnd'
+
+test 'what macOS calls as a thread of a worker ends may call into the system but read no context, which the thread has no more'
+	linkThreadEnd(SectionNotes.create(0))
+	if startedWith(endReadsContextOption) 'child'
+		linkThreadEnd([SectionNote.readsContext])
+		return
+	end 'child'
+	expectPanicOfSecondRun(endReadsContextOption, expected: "link: the end of the foreign worker's thread reaches the thread context: {threadEndFunction} -> {roleDeep}")
+end 'what macOS calls as a thread of a worker ends may call into the system but read no context, which the thread has no more'
 
 // noted is what a section says that a walk of a role asks.
 function noted(section CodeSection) returns String
@@ -230,6 +291,12 @@ let x64RexMask = 0xF8 as Count
 
 let x64SegmentDispAt = 4 as Count
 
+// The ModRM byte of a read at fs with no register in its address, as the words of the running stack are read, which lie below fs. The
+// context is read at a register that holds its place.
+let x64AbsoluteRm = 4 as Count
+
+let x64RmMask = 7 as Count
+
 let arm64ReadRegisterMask = 0xFFFFFFE0 as Count
 
 let arm64ReadTpidr = 0xD53BD040 as Count
@@ -248,7 +315,8 @@ function holdsX64ContextRead(code ByteArray, first Count, past Count, system ast
 		if target.sum(at, b: x64SegmentDispAt + 4) > past then return false
 		if codeByte(code, at: at) != prefix or (codeByte(code, at: target.sum(at, b: 1)) and x64RexMask) != x64RexWide or codeByte(code, at: target.sum(at, b: 2)) != x64LoadOpcode then continue 'bytes'
 		// Windows' stack switch reads the bounds of the stack from the TEB, past which its slots lie.
-		if system == ast.TargetSystem.linux or target.readLittle(code, at: target.sum(at, b: x64SegmentDispAt), width: 4) == target.tebTlsSlotsOffset then return true
+		let reads = (codeByte(code, at: target.sum(at, b: 3)) and x64RmMask) != x64AbsoluteRm if system == ast.TargetSystem.linux else target.readLittle(code, at: target.sum(at, b: x64SegmentDispAt), width: 4) == target.tebTlsSlotsOffset
+		if reads then return true
 	end 'bytes'
 	return false
 end 'holdsX64ContextRead'

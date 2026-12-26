@@ -217,18 +217,35 @@ type BlockScan
 			try demand.set(at, value: addCounts(held, b: instrNeed(try readCount.get(c) otherwise panic("readCount: index out of range"), writes: try writeCount.get(c) otherwise panic("writeCount: index out of range"), shares: shares))) otherwise panic("demand: index out of range")
 			try kept.set(at, value: held) otherwise panic("kept: index out of range")
 			if logging and addCounts(held, b: maxOf(try readCount.get(c) otherwise panic("readCount: index out of range"), b: try writeCount.get(c) otherwise panic("writeCount: index out of range"))) > (try pools.get(c) otherwise panic("pools: index out of range")) 'over'
-				self.logPoint(b, c: c, across: held, k: k)
+				self.logPoint(fn, lv: lv, b: b, c: c, across: held, k: k)
 			end 'over'
 		end 'classes'
 	end 'point'
 
-	function logPoint(mutates self, b Count, c Count, across Count, k Count)
+	// logPoint logs the point at instruction k, unless its values fit the pool without the address of the function's area. That address
+	// is no value of the program's, and only stands where an object's frame would name it by the frame pointer, so it counts nowhere.
+	function logPoint(mutates self, fn MirFunction, lv Liveness, b Count, c Count, across Count, k Count)
+		var held = across
+		var dying = try readCount.get(c) otherwise panic("readCount: index out of range")
+		var defined = try writeCount.get(c) otherwise panic("writeCount: index out of range")
+		if classAt(c) == RegClass.gpr 'bases'
+			for base in fn.areaBases 'each'
+				if ops.isWritten(base) 'defined'
+					defined = table.predecessor(defined)
+				end 'defined' else if self.isLive(lv, r: base) 'across'
+					held = table.predecessor(held)
+				end 'across' else if ops.isRead(base) 'dies'
+					dying = table.predecessor(dying)
+				end 'dies'
+			end 'each'
+			if addCounts(held, b: maxOf(dying, b: defined)) <= (try pools.get(c) otherwise panic("pools: index out of range")) then return
+		end 'bases'
 		logBlock.push(b)
 		logClass.push(c)
 		logAt.push(k)
-		logT.push(across)
-		logD.push(try readCount.get(c) otherwise panic("readCount: index out of range"))
-		logF.push(try writeCount.get(c) otherwise panic("writeCount: index out of range"))
+		logT.push(held)
+		logD.push(dying)
+		logF.push(defined)
 	end 'logPoint'
 
 	// step moves the live set from after the instruction x, the i-th of the block, to before it. The spill of a dead
@@ -430,9 +447,12 @@ function isProgramWork(x MInstr) returns bool
 		spill or
 		reload or
 		restore or
+		areaBase or
 		parallelCopy or
 		frameSetup or
 		frameTeardown or
+		areaTake or
+		areaGive or
 		counter gives false
 	end 'kind'
 end 'isProgramWork'
@@ -575,9 +595,12 @@ function spillCodeCounts(fn MirFunction) returns SpillCodeCounts
 				restore then countSpillCode(counts.restores, onHotPath: counts.hotRestores, hot: hot)
 				target or
 				copy or
+				areaBase or
 				parallelCopy or
 				frameSetup or
 				frameTeardown or
+				areaTake or
+				areaGive or
 				counter then continue 'instrs'
 			end 'kind'
 		end 'instrs'

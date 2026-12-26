@@ -1,0 +1,568 @@
+// The check of the stack's addresses, on allocated functions of a few instructions whose registers the tests give. Each case
+// runs on both architectures but where a form is one's alone. Instruction 0 is the prologue.
+
+// AddrCode writes a function of one architecture by the roles of its registers: one and two are registers that a call may
+// change, kept is one that a call keeps, and box holds the address of memory that is no stack's.
+type AddrCode
+	var fn as MirFunction
+	var one as MReg
+	var two as MReg
+	var kept as MReg
+	var box as MReg
+	var fp as MReg
+
+	static function make(arch ast.TargetArch) returns AddrCode
+		let fn = newTestMir("addresses", arch: arch)
+		return match arch 'arch'
+			x64 gives AddrCode{fn: fn, one: mirPhys(target.X64Register.rcx), two: mirPhys(target.X64Register.rdx), kept: mirPhys(target.X64Register.rbx), box: mirPhys(target.X64Register.rsi), fp: mirPhys(target.X64Register.rbp)}
+			arm64 gives AddrCode{fn: fn, one: arm64PhysReg(target.Arm64Register.x0), two: arm64PhysReg(target.Arm64Register.x1), kept: arm64PhysReg(target.Arm64Register.x19), box: arm64PhysReg(target.Arm64Register.x9), fp: arm64PhysReg(target.Arm64Register.x29)}
+			wasm32 gives panic("wasm32 has no stack addresses")
+		end 'arch'
+	end 'make'
+
+	function op(mutates self, x64 X64Form, arm64 Arm64Form, a MReg, b MReg, c MReg, aux Imm32, imm FullRangeInt)
+		fn.emit(newMachine(mirForm(fn.arch, x64: x64, arm64: arm64), a: a, b: b, c: c, aux: aux, imm: imm))
+	end 'op'
+
+	// objectAt is the displacement of a word of the frame, the nth from the frame pointer.
+	function objectAt(n Count) returns Imm32
+		return match fn.arch 'arch'
+			x64 gives spillSlotOffset(try n as SpillSlot otherwise panic("a word past the frame"))
+			arm64 gives arm64WordDisp(n)
+			wasm32 gives panic("wasm32 has no frame")
+		end 'arch'
+	end 'objectAt'
+
+	// address sets dst to the address of the nth word of the frame.
+	function address(mutates self, dst MReg, n Count)
+		self.offset(dst, src: fp, disp: self.objectAt(n))
+	end 'address'
+
+	function offset(mutates self, dst MReg, src MReg, disp Imm32)
+		let inDisp = fn.arch == ast.TargetArch.x64
+		self.op(X64Form.leaRegBaseDisp, arm64: Arm64Form.addRegImm, a: dst, b: src, c: noMReg, aux: disp if inDisp else 0, imm: 0 if inDisp else disp as FullRangeInt)
+	end 'offset'
+
+	function store(mutates self, base MReg, disp Imm32, src MReg)
+		self.storeBy(X64Form.storeBaseDispReg, arm64: Arm64Form.str64Off, base: base, disp: disp, src: src)
+	end 'store'
+
+	// storeBy is a store by a form of each architecture, whose operands x64 has the base first of and arm64 the word stored.
+	function storeBy(mutates self, x64 X64Form, arm64 Arm64Form, base MReg, disp Imm32, src MReg)
+		let baseFirst = fn.arch == ast.TargetArch.x64
+		self.op(x64, arm64: arm64, a: base if baseFirst else src, b: src if baseFirst else base, c: noMReg, aux: disp, imm: 0)
+	end 'storeBy'
+
+	function load(mutates self, dst MReg, base MReg, disp Imm32)
+		self.op(X64Form.loadRegBaseDisp, arm64: Arm64Form.ldr64Off, a: dst, b: base, c: noMReg, aux: disp, imm: 0)
+	end 'load'
+
+	// call calls a function with the words in args.
+	function call(mutates self, args RegMask)
+		let callee = fn.addSymbol("callee", addend: 0)
+		fn.emit(newMachineCall(mirForm(fn.arch, x64: X64Form.callRel32, arm64: Arm64Form.bl), a: noMReg, ref: MRef.symbol, aux: callee, argRegs: args))
+	end 'call'
+
+	function spill(mutates self, r MReg, slot SpillSlot)
+		fn.emit(newSlotMove(MKind.spill, reg: r, slot: slot))
+	end 'spill'
+
+	function reload(mutates self, r MReg, slot SpillSlot)
+		fn.emit(newSlotMove(MKind.reload, reg: r, slot: slot))
+	end 'reload'
+
+	// jumpTo ends the block with a jump, and starts the block next.
+	function jumpTo(mutates self, block MBlockID, next MBlockID)
+		mirJump(fn, target: block, args: MRegList.create(0))
+		fn.writeBlock(next)
+	end 'jumpTo'
+
+	// goOn jumps to a new block and starts it.
+	function goOn(mutates self) returns MBlockID
+		let block = fn.addBlock()
+		self.jumpTo(block, next: block)
+		return block
+	end 'goOn'
+
+	// split leaves the block along one of two edges, neither with arguments, as every edge of an allocated function is, starts
+	// the block that the second enters and gives the one that the first does.
+	function split(mutates self) returns MBlockID
+		let taken = fn.addBlock()
+		let other = fn.addBlock()
+		mirCmpImm(fn, value: box, imm: 0)
+		mirBranch(fn, cond: MCond.equal, target: taken, args: MRegList.create(0))
+		self.jumpTo(other, next: other)
+		return taken
+	end 'split'
+
+	// done returns a value and gives the faults of the function, areas being its objects in an area.
+	function done(mutates self, value MReg, areas FrameObjects) returns String
+		mirReturn(fn, value: value)
+		return self.faults(areas)
+	end 'done'
+
+	function faults(mutates self, areas FrameObjects) returns String
+		fn.endBlock()
+		var out = ""
+		for fault in checkStackAddresses(fn, areas: areas, convs: Conventions.make(ast.Target.make(fn.arch, system: ast.TargetSystem.linux))) 'list'
+			if out != "" then out = "{out}, "
+			out = "{out}{fault.rule.name} {fault.at} by {fault.madeAt}"
+		end 'list'
+		return out
+	end 'faults'
+end 'AddrCode'
+
+typealias AddrCase = function(ast.TargetArch) returns String
+
+// expectFaults holds a case to its faults on both architectures.
+function expectFaults(what String, given AddrCase, expected String)
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'targets'
+		let found = given(arch)
+		if found != expected then panic("{ast.archName(arch)}, {what}: found \"{found}\", expected \"{expected}\"")
+	end 'targets'
+end 'expectFaults'
+
+function noAreas() returns FrameObjects
+	return FrameObjects.create(0)
+end 'noAreas'
+
+// wordInArea is an object of one word, the nth of the frame, that lies in an area.
+function wordInArea(c AddrCode, n Count) returns FrameObjects
+	return FrameObjects from [FrameObject.make(c.objectAt(n), bytes: 8)]
+end 'wordInArea'
+
+function storedAddress(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.one, n: 1)
+	c.store(c.box, disp: 8, src: c.one)
+	return c.done(c.box, areas: noAreas())
+end 'storedAddress'
+
+function passedAddress(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.one, n: 1)
+	c.call(regBit(physicalNumber(c.one)))
+	return c.done(c.box, areas: noAreas())
+end 'passedAddress'
+
+function returnedAddress(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.kept, n: 1)
+	return c.done(c.kept, areas: noAreas())
+end 'returnedAddress'
+
+function heldAddress(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.kept, n: 1)
+	c.call(0)
+	c.load(c.one, base: c.kept, disp: 0)
+	return c.done(c.one, areas: noAreas())
+end 'heldAddress'
+
+test 'an address that is stored, passed, returned or held over a call is refused'
+	expectFaults("stored", given: storedAddress, expected: "stored 2 by 1")
+	expectFaults("passed", given: passedAddress, expected: "passed 2 by 1")
+	expectFaults("returned", given: returnedAddress, expected: "returned 4 by 1")
+	expectFaults("held over a call", given: heldAddress, expected: "heldOverCall 2 by 1")
+end 'an address that is stored, passed, returned or held over a call is refused'
+
+function usedInPlace(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.kept, n: 3)
+	c.store(c.kept, disp: 0, src: c.box)
+	c.offset(c.one, src: c.kept, disp: 8)
+	c.load(c.two, base: c.one, disp: 0)
+	c.call(regBit(physicalNumber(c.two)))
+	c.address(c.kept, n: 3)
+	c.load(c.one, base: c.kept, disp: 0)
+	c.address(c.box, n: 3)
+	c.op(X64Form.cmpRegReg, arm64: Arm64Form.cmpRegReg, a: c.kept, b: c.box, c: noMReg, aux: 0, imm: 0)
+	return c.done(c.one, areas: noAreas())
+end 'usedInPlace'
+
+// heldTwice holds two addresses over calls of one block, one of them until the last call and the other past it.
+function heldTwice(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.kept, n: 1)
+	c.address(c.one, n: 3)
+	c.spill(c.one, slot: 5)
+	c.call(0)
+	c.load(c.one, base: c.kept, disp: 0)
+	c.call(0)
+	c.reload(c.one, slot: 5)
+	c.load(c.one, base: c.one, disp: 0)
+	c.call(0)
+	return c.done(c.box, areas: noAreas())
+end 'heldTwice'
+
+test 'each call that an address is held over is refused, and none after its last use'
+	expectFaults("two addresses", given: heldTwice, expected: "heldOverCall 4 by 1, heldOverCall 4 by 2, heldOverCall 6 by 2")
+end 'each call that an address is held over is refused, and none after its last use'
+
+test 'an address that is loaded from, stored to, offset, compared and made again after a call is let through'
+	expectFaults("used in place", given: usedInPlace, expected: "")
+end 'an address that is loaded from, stored to, offset, compared and made again after a call is let through'
+
+// spilledOverCall spills an address, calls, and stores what the slot holds then, which another spill wrote where again.
+function spilledOverCall(arch ast.TargetArch, again bool) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.one, n: 0)
+	c.spill(c.one, slot: 4)
+	c.call(0)
+	if again then c.spill(c.box, slot: 4)
+	c.reload(c.two, slot: 4)
+	c.store(c.box, disp: 0, src: c.two)
+	return c.done(c.box, areas: noAreas())
+end 'spilledOverCall'
+
+test 'an address is followed through a spill slot, until the slot is written again'
+	expectFaults("a spill", given: function(arch ast.TargetArch) gives spilledOverCall(arch, again: false), expected: "stored 5 by 1, heldOverCall 3 by 1")
+	expectFaults("a slot written again", given: function(arch ast.TargetArch) gives spilledOverCall(arch, again: true), expected: "")
+end 'an address is followed through a spill slot, until the slot is written again'
+
+// joinedAddress copies an address before one of the two jumps to a block, as an edge's copy does, and a word of the box or
+// the same address before the other, and stores the difference of what the block finds and the address.
+function joinedAddress(arch ast.TargetArch, both bool, difference bool) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.kept, n: 1)
+	let taken = c.split()
+	let after = c.fn.addBlock()
+	c.fn.emit(newCopy(c.one, src: c.kept))
+	c.jumpTo(after, next: taken)
+	if both 'address'
+		c.fn.emit(newCopy(c.one, src: c.kept))
+	end 'address' else 'word'
+		c.load(c.one, base: c.box, disp: 0)
+	end 'word'
+	c.jumpTo(after, next: after)
+	if difference 'takenFrom'
+		c.op(X64Form.subRegReg, arm64: Arm64Form.subRegReg, a: c.kept, b: c.kept, c: c.one, aux: 0, imm: 0)
+		c.store(c.box, disp: 0, src: c.kept)
+	end 'takenFrom' else 'stored'
+		c.store(c.box, disp: 0, src: c.one)
+	end 'stored'
+	return c.done(c.box, areas: noAreas())
+end 'joinedAddress'
+
+test 'an address is followed along the copies of an edge, and one way in is enough'
+	expectFaults("an address on both ways", given: function(arch ast.TargetArch) gives joinedAddress(arch, both: true, difference: false), expected: "stored 9 by 1")
+	expectFaults("an address on one way", given: function(arch ast.TargetArch) gives joinedAddress(arch, both: false, difference: false), expected: "stored 9 by 1")
+end 'an address is followed along the copies of an edge, and one way in is enough'
+
+test 'the difference of two addresses is no address, and the one with a word that is an address on one way alone is refused'
+	expectFaults("two addresses", given: function(arch ast.TargetArch) gives joinedAddress(arch, both: true, difference: true), expected: "")
+	expectFaults("an address and a word that may be one", given: function(arch ast.TargetArch) gives joinedAddress(arch, both: false, difference: true), expected: "stored 10 by 1")
+end 'the difference of two addresses is no address, and the one with a word that is an address on one way alone is refused'
+
+// loopedAddress puts an address in a register at the end of a loop's body, whose head stores that register.
+function loopedAddress(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	let head = c.goOn()
+	c.store(c.box, disp: 0, src: c.one)
+	let done = c.split()
+	c.address(c.one, n: 2)
+	c.jumpTo(head, next: done)
+	return c.done(c.box, areas: noAreas())
+end 'loopedAddress'
+
+function loopedOverCall(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.kept, n: 2)
+	let head = c.goOn()
+	c.load(c.one, base: c.kept, disp: 0)
+	c.call(0)
+	let done = c.split()
+	c.jumpTo(head, next: done)
+	return c.done(c.box, areas: noAreas())
+end 'loopedOverCall'
+
+test 'an address is followed around a loop'
+	expectFaults("stored in the next turn", given: loopedAddress, expected: "stored 2 by 6")
+	expectFaults("read in the next turn", given: loopedOverCall, expected: "heldOverCall 4 by 1")
+end 'an address is followed around a loop'
+
+// exchanged exchanges an address with a word, stores the register that the address was in and then the other.
+function exchanged(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.one, n: 1)
+	var out = MInstrList.create(0)
+	pushExchange(out, a: c.two, other: c.one, arch: arch, class: RegClass.gpr, level: ast.CpuLevel.baseline, wide: false)
+	for x in out 'exchange'
+		c.fn.emit(x.clone())
+	end 'exchange'
+	// The exchange is one instruction on one architecture and three on the other.
+	for _ in out.count() upto 3 'padding'
+		c.load(c.kept, base: c.box, disp: 0)
+	end 'padding'
+	c.store(c.box, disp: 0, src: c.one)
+	c.store(c.box, disp: 8, src: c.two)
+	return c.done(c.box, areas: noAreas())
+end 'exchanged'
+
+// madeWithWord stores what a form of each architecture makes of a word and an address.
+function madeWithWord(arch ast.TargetArch, x64 X64Form, arm64 Arm64Form) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.one, n: 1)
+	c.op(x64, arm64: arm64, a: c.two, b: c.two, c: c.one, aux: 0, imm: 0)
+	c.store(c.box, disp: 0, src: c.two)
+	return c.done(c.box, areas: noAreas())
+end 'madeWithWord'
+
+// A mask aligns an address, which is one still.
+test 'an address is followed through an exchange, a choice, a sum and a mask'
+	expectFaults("an exchange", given: exchanged, expected: "stored 6 by 1")
+	expectFaults("a choice", given: function(arch ast.TargetArch) gives madeWithWord(arch, x64: X64Form.cmovccRegReg, arm64: Arm64Form.cselRegReg), expected: "stored 3 by 1")
+	expectFaults("a sum", given: function(arch ast.TargetArch) gives madeWithWord(arch, x64: X64Form.addRegReg, arm64: Arm64Form.addRegReg), expected: "stored 3 by 1")
+	expectFaults("a mask", given: function(arch ast.TargetArch) gives madeWithWord(arch, x64: X64Form.andRegReg, arm64: Arm64Form.andRegReg), expected: "stored 3 by 1")
+end 'an address is followed through an exchange, a choice, a sum and a mask'
+
+function framePointerPassed(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.fn.emit(newCopy(c.one, src: c.fp))
+	c.call(regBit(physicalNumber(c.one)))
+	return c.done(c.box, areas: noAreas())
+end 'framePointerPassed'
+
+function framePointerStored(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.store(c.fp, disp: c.objectAt(1), src: c.fp)
+	return c.done(c.box, areas: noAreas())
+end 'framePointerStored'
+
+test 'the frame pointer itself is an address'
+	expectFaults("passed", given: framePointerPassed, expected: "passed 2 by 1")
+	expectFaults("stored", given: framePointerStored, expected: "stored 1 by 1")
+end 'the frame pointer itself is an address'
+
+// callersFrameRead reads the caller's frame pointer from the frame record and what lies there, after a call where held says so.
+function callersFrameRead(arch ast.TargetArch, held bool) returns String
+	var c = AddrCode.make(arch)
+	c.load(c.kept, base: c.fp, disp: 0)
+	if held then c.call(0)
+	c.load(c.one, base: c.kept, disp: 0)
+	return c.done(c.box, areas: noAreas())
+end 'callersFrameRead'
+
+function callersFrameHeld(arch ast.TargetArch) returns String
+	return callersFrameRead(arch, held: true)
+end 'callersFrameHeld'
+
+function callersFrameUsed(arch ast.TargetArch) returns String
+	return callersFrameRead(arch, held: false)
+end 'callersFrameUsed'
+
+test 'the frame pointer that the frame record holds is an address when it is loaded'
+	expectFaults("held", given: callersFrameHeld, expected: "heldOverCall 2 by 1")
+	expectFaults("used", given: callersFrameUsed, expected: "")
+end 'the frame pointer that the frame record holds is an address when it is loaded'
+
+// A callee that would give the address back, keep it, or store it in another object it was given is given none: each such call is
+// refused, and what comes back from it needs no following.
+function givenBack(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.one, n: 1)
+	c.call(regBit(physicalNumber(c.one)))
+	c.fn.emit(newCopy(c.kept, src: resultOfCall(arch)))
+	c.call(0)
+	c.load(c.one, base: c.kept, disp: 0)
+	return c.done(c.one, areas: noAreas())
+end 'givenBack'
+
+function resultOfCall(arch ast.TargetArch) returns MReg
+	return physOfNumber(internalResult(arch, float: false))
+end 'resultOfCall'
+
+function listPushed(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.two, n: 1)
+	c.call(regBit(physicalNumber(c.one)) or regBit(physicalNumber(c.two)))
+	return c.done(c.box, areas: noAreas())
+end 'listPushed'
+
+function pushedInPlace(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.two, n: 1)
+	c.load(c.one, base: c.box, disp: 8)
+	c.op(X64Form.storeBaseIndex8DispReg, arm64: Arm64Form.str64Idx, a: c.box if arch == ast.TargetArch.x64 else c.two, b: c.one if arch == ast.TargetArch.x64 else c.box, c: c.two if arch == ast.TargetArch.x64 else c.one, aux: 0, imm: 0)
+	return c.done(c.box, areas: noAreas())
+end 'pushedInPlace'
+
+// pairOfAddresses gives a callee two objects of the frame, of which it could store the one's address in the other.
+function pairOfAddresses(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.one, n: 1)
+	c.address(c.two, n: 3)
+	c.call(regBit(physicalNumber(c.one)) or regBit(physicalNumber(c.two)))
+	c.load(c.one, base: c.fp, disp: c.objectAt(1))
+	c.load(c.two, base: c.one, disp: 0)
+	return c.done(c.two, areas: noAreas())
+end 'pairOfAddresses'
+
+// pairInPlace stores the one's address in the other itself, inside the frame.
+function pairInPlace(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.one, n: 1)
+	c.store(c.fp, disp: c.objectAt(3), src: c.one)
+	return c.done(c.box, areas: noAreas())
+end 'pairInPlace'
+
+test 'a callee that would give an address back, keep it or store it is given none'
+	expectFaults("given back", given: givenBack, expected: "passed 2 by 1")
+	expectFaults("kept in a list", given: listPushed, expected: "passed 2 by 1")
+	expectFaults("kept in a list in place", given: pushedInPlace, expected: "stored 3 by 1")
+	expectFaults("stored in another object by a callee", given: pairOfAddresses, expected: "passed 3 by 1, passed 3 by 2")
+	expectFaults("stored in another object in place", given: pairInPlace, expected: "stored 2 by 1")
+end 'a callee that would give an address back, keep it or store it is given none'
+
+// twoHomes is a String's inline bytes written by the frame pointer into an object whose address is taken from an area, which
+// box stands for, and passed on.
+function twoHomes(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.store(c.fp, disp: c.objectAt(1), src: c.two)
+	c.fn.emit(newCopy(c.one, src: c.box))
+	c.call(regBit(physicalNumber(c.one)))
+	c.load(c.one, base: c.fp, disp: c.objectAt(1))
+	return c.done(c.one, areas: wordInArea(c, n: 1))
+end 'twoHomes'
+
+function besideArea(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.store(c.fp, disp: c.objectAt(0), src: c.two)
+	c.store(c.fp, disp: c.objectAt(2), src: c.two)
+	c.spill(c.two, slot: 3)
+	return c.done(c.box, areas: wordInArea(c, n: 1))
+end 'besideArea'
+
+function insideArea(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.storeBy(X64Form.storeBaseDispReg8, arm64: Arm64Form.strbOff, base: c.fp, disp: try c.objectAt(1) + 7 otherwise panic("an object past the frame"), src: c.two)
+	c.spill(c.two, slot: 1)
+	return c.done(c.box, areas: wordInArea(c, n: 1))
+end 'insideArea'
+
+function reachedByAddress(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	for n in 1 to 2 'words'
+		c.address(c.one, n: n)
+		c.load(c.two, base: c.one, disp: 0)
+	end 'words'
+	c.offset(c.one, src: c.one, disp: -8 if arch == ast.TargetArch.arm64 else 8)
+	c.op(X64Form.cmpRegReg, arm64: Arm64Form.cmpRegReg, a: c.one, b: c.box, c: noMReg, aux: 0, imm: 0)
+	return c.done(c.box, areas: wordInArea(c, n: 1))
+end 'reachedByAddress'
+
+// indexedArea adds a word that is not known to the address of an object of an area, and to that of one beside it.
+function indexedArea(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	for n in 1 to 2 'words'
+		c.address(c.one, n: n)
+		c.op(X64Form.addRegReg, arm64: Arm64Form.addRegReg, a: c.one, b: c.one, c: c.two, aux: 0, imm: 0)
+		c.load(c.kept, base: c.one, disp: 0)
+	end 'words'
+	c.op(X64Form.loadRegBaseIndex1Disp, arm64: Arm64Form.ldr64Idx1, a: c.kept, b: c.one, c: c.two, aux: 0, imm: 0)
+	return c.done(c.box, areas: wordInArea(c, n: 1))
+end 'indexedArea'
+
+// joinedArea reads through an address that is an area's object on one way.
+function joinedArea(arch ast.TargetArch) returns String
+	var c = AddrCode.make(arch)
+	c.address(c.one, n: 1)
+	let taken = c.split()
+	c.address(c.one, n: 2)
+	c.jumpTo(taken, next: taken)
+	c.load(c.two, base: c.one, disp: 0)
+	return c.done(c.box, areas: wordInArea(c, n: 1))
+end 'joinedArea'
+
+test 'an access of the frame where an object lies in an area is refused, however its address is made'
+	expectFaults("written by the frame pointer and passed on from the area", given: twoHomes, expected: "otherHome 1 by 1, otherHome 4 by 4")
+	expectFaults("the words beside it", given: besideArea, expected: "")
+	expectFaults("a byte of it, and a spill slot in it", given: insideArea, expected: "otherHome 1 by 1, otherHome 2 by 2")
+	expectFaults("through an address made of the frame pointer", given: reachedByAddress, expected: "otherHome 2 by 1, otherHome 6 by 3")
+	expectFaults("past an index", given: indexedArea, expected: "otherHome 3 by 1")
+	expectFaults("on one way", given: joinedArea, expected: "otherHome 7 by 1")
+end 'an access of the frame where an object lies in an area is refused, however its address is made'
+
+function x64Alone(form X64Form, a MReg, b MReg, c MReg, imm FullRangeInt) returns String
+	var code = AddrCode.make(ast.TargetArch.x64)
+	code.address(code.one, n: 1)
+	code.fn.emit(newX64Target(form, a: a, b: b, c: c, aux: 0, imm: imm))
+	return code.done(code.box, areas: noAreas())
+end 'x64Alone'
+
+test 'the forms of x64 alone: an argument that is pushed, a vector register, a word that goes with a repeated store, a multiply'
+	let rcx = mirPhys(target.X64Register.rcx)
+	let xmm = physOfCount(target.x64FirstVector)
+	Expect.equal(x64Alone(X64Form.pushReg, a: rcx, b: noMReg, c: noMReg, imm: 0), expected: "stored 2 by 1")
+	Expect.equal(x64Alone(X64Form.movqXmmReg, a: xmm, b: rcx, c: noMReg, imm: 0), expected: "inVector 2 by 1")
+	Expect.equal(x64Alone(X64Form.storeBaseDispImm32, a: rcx, b: noMReg, c: noMReg, imm: 0), expected: "")
+	var product = AddrCode.make(ast.TargetArch.x64)
+	product.address(mirPhys(target.X64Register.rax), n: 1)
+	product.fn.emit(newX64Target(X64Form.mulReg, a: product.box, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	product.store(product.box, disp: 0, src: product.two)
+	Expect.equal(product.done(product.box, areas: noAreas()), expected: "stored 3 by 1")
+end 'the forms of x64 alone: an argument that is pushed, a vector register, a word that goes with a repeated store, a multiply'
+
+// zeroedByString is the clearing of the slots from the nth word up to the frame pointer by one rep stosq.
+function zeroedByString(n Count, area Count, value target.X64Register) returns String
+	var c = AddrCode.make(ast.TargetArch.x64)
+	c.address(mirPhys(target.X64Register.rdi), n: n)
+	c.address(mirPhys(value), n: n)
+	c.fn.emit(newX64Target(X64Form.repStosq, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	return c.done(c.box, areas: wordInArea(c, n: area))
+end 'zeroedByString'
+
+test 'a repeated store runs over every object above its start, and what it stores is stored'
+	Expect.equal(zeroedByString(3, area: 5, value: target.X64Register.rbx), expected: "")
+	Expect.equal(zeroedByString(3, area: 1, value: target.X64Register.rbx), expected: "otherHome 3 by 1")
+	Expect.equal(zeroedByString(3, area: 5, value: target.X64Register.rax), expected: "stored 3 by 2")
+end 'a repeated store runs over every object above its start, and what it stores is stored'
+
+test 'the number of the stack pointer is the zero register of arm64 where an operand names no stack'
+	let sp = arm64PhysReg(target.Arm64Register.sp)
+	var zero = AddrCode.make(ast.TargetArch.arm64)
+	// An address used in place, without which the function is not walked.
+	zero.address(zero.kept, n: 1)
+	zero.store(zero.box, disp: 0, src: sp)
+	zero.fn.emit(newArm64Target(Arm64Form.subRegReg, a: zero.one, b: sp, c: zero.two, aux: 0, imm: 0))
+	zero.store(zero.box, disp: 0, src: zero.one)
+	Expect.equal(zero.done(zero.box, areas: noAreas()), expected: "")
+	var stack = AddrCode.make(ast.TargetArch.arm64)
+	stack.fn.emit(newArm64Target(Arm64Form.addRegImm, a: stack.one, b: sp, c: noMReg, aux: 0, imm: 0))
+	stack.store(sp, disp: 0, src: stack.one)
+	Expect.equal(stack.done(stack.box, areas: noAreas()), expected: "stored 2 by 1")
+end 'the number of the stack pointer is the zero register of arm64 where an operand names no stack'
+
+test 'the address of the arguments that arm64s prologue leaves in a register is followed'
+	var c = AddrCode.make(ast.TargetArch.arm64)
+	c.fn.incomingStack = true
+	let incoming = arm64PhysReg(arm64IncomingBase)
+	c.load(c.one, base: incoming, disp: 0)
+	c.store(c.box, disp: 0, src: incoming)
+	Expect.equal(c.done(c.one, areas: noAreas()), expected: "stored 2 by 0")
+end 'the address of the arguments that arm64s prologue leaves in a register is followed'
+
+test 'an offset past the immediate of arm64 names the object that the two additions reach'
+	var c = AddrCode.make(ast.TargetArch.arm64)
+	let far = 1024 as Count
+	for low in [16, 24] 'reached'
+		c.fn.emit(newArm64Target(Arm64Form.addRegImmHigh, a: c.one, b: c.fp, c: noMReg, aux: 0, imm: 2))
+		c.fn.emit(newArm64Target(Arm64Form.addRegImm, a: c.one, b: c.one, c: noMReg, aux: 0, imm: low))
+		c.load(c.two, base: c.one, disp: 0)
+	end 'reached'
+	Expect.equal(c.done(c.box, areas: wordInArea(c, n: far)), expected: "otherHome 3 by 1")
+end 'an offset past the immediate of arm64 names the object that the two additions reach'
+
+test 'a call of the system is given no address either, and what it leaves is followed'
+	var c = AddrCode.make(ast.TargetArch.x64)
+	let rsi = mirPhys(target.X64Register.rsi)
+	c.address(rsi, n: 1)
+	c.address(c.kept, n: 1)
+	c.fn.emit(newMachineCall(kernelCallForm(ast.TargetArch.x64), a: noMReg, ref: MRef.none, aux: 0, argRegs: regBit(physicalNumber(rsi))))
+	c.load(c.one, base: c.kept, disp: 0)
+	Expect.equal(c.done(c.one, areas: noAreas()), expected: "passed 3 by 1, heldOverCall 3 by 2")
+end 'a call of the system is given no address either, and what it leaves is followed'
+
+test 'a fault names its rule and its instructions'
+	Expect.equal(AddressFault.make(AddressRule.stored, block: 2, at: 7, madeAt: 3).text(), expected: "block 2, instruction 7: the stack address that instruction 3 makes is stored")
+end 'a fault names its rule and its instructions'

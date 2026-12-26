@@ -1,0 +1,53 @@
+// The world is frozen for a dump while a green thread's stack goes over to another again and again. The thread gives up no stack from then
+// on, which the dump may be reading, and goes on to the stop that it is asked for, so that the dump lists its calls.
+// with: runtime/moves
+// with: runtime/watches
+// model-gap: growth
+// unsupported-targets: wasm32-wasi
+// expect-exit: 2
+// expect-stderr: id 1002: 0x
+// expect-stderr: maxon: SIGQUIT: end of runtime state
+
+let testMovingId = 1002 as Count
+
+let testPlacedOffset = 0 as Count
+
+let testWordsBytes = 8 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		testHoldsChange(scheduler, clear: 0, add: testHoldFreeze)
+		let words = alloc(testWordsBytes)
+		__Raw.storeWord(words, offset: testPlacedOffset, value: 0)
+		moveStacksReady(scheduler, moves: 1)
+		emptyStackCaches(scheduler)
+		let g = greenSpawn(__Raw.codeAddress("testMoving"))
+		__Raw.storeWord(g, offset: greenIdOffset, value: testMovingId)
+		greenSetArgument(g, index: 0, value: words)
+		greenReady(g)
+		awaitCount(words, offset: testPlacedOffset, count: 1)
+		if not askDump(osProcessId()) then panic("the program could not ask itself for its dump")
+		while true 'dumped'
+			freezeWait()
+		end 'dumped'
+	#endif
+	return 1
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testMoving(g Count) returns Count
+		countTold(greenArgument(g, index: 0), offset: testPlacedOffset)
+		while testDescend(3) == 6 'moves'
+			__Raw.spinPause()
+		end 'moves'
+		return 0
+	end 'testMoving'
+
+	// testDescend calls itself, so it keeps its check in every link.
+	function testDescend(n Count) returns Count
+		if n == 0 then return 0
+		return __Raw.wrappingAdd(testDescend(__Raw.wrappingSub(n, right: 1)), right: n)
+	end 'testDescend'
+#endif

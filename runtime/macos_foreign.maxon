@@ -330,10 +330,13 @@
 	end 'foreignEndCode'
 
 	// The worker's directory of the program's file, with its last separator and a terminator, after the record that every system has.
-	let servedDirectory = servedEndKey + wordBytes
+	let servedDirectory = servedEndCall + calledByCBytes
 
 	// The key whose destructor sees the end of the serving thread (servingThreadEnded).
 	let servedEndKey = servedPosixBytes
+
+	// The key's value, by which the system calls that function: its code and the served record (rt.calledByC).
+	let servedEndCall = servedEndKey + wordBytes
 
 	// How long the serving thread waits, as it ends, for the threads that end already, as those that a library has joined.
 	let servedLastThreadNanos = nanosPerSecond
@@ -365,7 +368,8 @@
 		let coreless = not failed(writeFileLimit(none, resource: coreFileResource))
 		let unstopped = setAction(readBehindSignal, handler: signalIgnore, flags: noFlags) and setAction(writeBehindSignal, handler: signalIgnore, flags: noFlags)
 		__Raw.storeWord(served, offset: servedThread, value: foreignThread())
-		let endSeen = intResult(__Raw.callImport2("pthread_key_create", arg1: fieldAt(served, offset: servedEndKey), arg2: __Raw.codeAddress("servingThreadEnded"))) == 0 and servingEndSeen(served)
+		storeCallByC(served, offset: servedEndCall, code: __Raw.codeAddress("servingThreadEnded"), argument: served)
+		let endSeen = intResult(__Raw.callImport2("pthread_key_create", arg1: fieldAt(served, offset: servedEndKey), arg2: __Raw.calledByCAddress())) == 0 and servingEndSeen(served)
 		if not coreless or not unstopped or not endSeen then servedRefusalWritten(foreignSettingsRefused)
 		servedChecked(served, view: servedMapped(wordAt(served, offset: foreignSection)))
 		__Raw.storeWord(served, offset: servedErrnoPlace, value: __Raw.callImport0("__error"))
@@ -377,12 +381,19 @@
 		serveRequests(served)
 	end 'serveForeign'
 
+	// storeCallByC stores at an address the two words by which rt.calledByC calls a function of the runtime's, of its code and its one word: what the
+	// system calls has no stack record in use, and x28 is the system's there.
+	function storeCallByC(address Count, offset Count, code Count, argument Count)
+		__Raw.storeWord(address, offset: __Raw.wrappingAdd(offset, right: calledByCFunctionOffset), value: code)
+		__Raw.storeWord(address, offset: __Raw.wrappingAdd(offset, right: calledByCArgumentOffset), value: argument)
+	end 'storeCallByC'
+
 	// servingEndSeen gives the running thread the value for which its end calls servingThreadEnded, and says whether the system took it.
 	function servingEndSeen(served Count) returns bool
-		return intResult(__Raw.callImport2("pthread_setspecific", arg1: wordAt(served, offset: servedEndKey), arg2: served)) == 0
+		return intResult(__Raw.callImport2("pthread_setspecific", arg1: wordAt(served, offset: servedEndKey), arg2: fieldAt(served, offset: servedEndCall))) == 0
 	end 'servingEndSeen'
 
-	// servingThreadEnded is what libpthread calls on the serving thread as C ends it, by pthread_exit or a cancel, and never as the process
+	// servingThreadEnded is what libpthread calls, by rt.calledByC, on the serving thread as C ends it, by pthread_exit or a cancel, and never as the process
 	// exits. The system tells the program of the end of a process alone, so the worker ends here where other threads go on, and by the system's
 	// exit: C's could wait for one of them. A last thread goes on to libpthread's own end, C's exit(0), which writes out the buffers of C's
 	// streams; it comes here again after the destructors of the libraries' keys, one of which may have started a thread. A process that C forked

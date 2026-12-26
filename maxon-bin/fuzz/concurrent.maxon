@@ -62,7 +62,14 @@ let pieceHeld = 10 as Count
 
 let pieceRequested = 11 as Count
 
-let pieceKinds = 12 as Count
+let pieceFramed = 12 as Count
+
+let pieceKinds = 13 as Count
+
+// The levels of a recursion that a piece of lent frame values runs, past what a first stack holds.
+let concLeastDepth = 30 as Count
+
+let concExtraDepth = 300 as Count
 
 // The naps in milliseconds of a coroutine that may be asked to end early: one it sleeps out, and one far past what a run
 // is given, which only the request ends.
@@ -271,7 +278,9 @@ type ConcGen
 			self.heldPiece()
 		end 'held' else if kind == pieceRequested 'requested'
 			self.requestedPiece()
-		end 'requested' else 'unknown'
+		end 'requested' else if kind == pieceFramed 'framed'
+			self.framedPiece()
+		end 'framed' else 'unknown'
 			panic("fuzz: {kind} is no kind of piece")
 		end 'unknown'
 	end 'piece'
@@ -382,6 +391,62 @@ type ConcGen
 		self.line("h = mix(h, v: mix({gc}, v: mix({gn}, v: mix({n}, v: {c}.value))))")
 		self.line("h = mix(h, v: numOf({c}.label.byteLength()))")
 	end 'lendsPiece'
+
+	function depth(mutates self) returns Count
+		return rng.atLeast(concLeastDepth, extra: concExtraDepth)
+	end 'depth'
+
+	// framedPiece writes a function that lends the locals of its frame to a callee, to a coroutine and to the iterations of a
+	// loop, while it and they recurse deep and sleep, and runs it in a coroutine of its own, whose stack is a first one. It
+	// folds what each found and left.
+	function framedPiece(mutates self)
+		let fn = self.fresh("framed")
+		var body = StringList.create(0)
+		let first = self.literal()
+		let second = self.literal()
+		let kept = self.literal()
+		let added = self.literal()
+		let read = self.literal()
+		body.push("{kwVar} text = \"held{self.literal()}\"")
+		body.push("{kwVar} duo = ({first} {kwAs} Num, {second} {kwAs} Num)")
+		body.push("{kwVar} held = Held.word(\"word{kept}\")")
+		body.push("{kwVar} op = {kwFunction}(x Num) {kwGives} mix(x, v: {added})")
+		body.push("{kwVar} reader {kwAs} Reader")
+		body.push("reader = Adds.create({read})")
+		body.push("{kwVar} h = {self.literal()} {kwAs} Num")
+		body.push("{kwVar} got {kwAs} Num")
+		body.push("setDeep(got, depth: {self.depth()}, seed: h)")
+		body.push("h = mix(h, v: got)")
+		let values = "text, duo: duo, held: held, op: op, reader: reader"
+		// A frame keeps an object in one home for all of its uses, so the values are lent to a callee or to a coroutine, one
+		// alone, which leaves that lend to decide the home.
+		let holder = rng.pick(3)
+		var lends = ""
+		if holder == 0 'callee'
+			body.push("h = mix(h, v: renewHeld({values}, depth: {self.depth()}, by: {self.literal()}))")
+		end 'callee' else if holder == 1 'changes'
+			lends = self.fresh("q")
+			body.push("{kwLet} {lends} = {kwAsync} renewHeld({values}, depth: {self.depth()}, by: {self.literal()})")
+		end 'changes' else 'reads'
+			lends = self.fresh("q")
+			body.push("{kwLet} {lends} = {kwAsync} readHeld({values}, depth: {self.depth()})")
+		end 'reads'
+		body.push("h = mix(h, v: deepened({self.depth()}, seed: h))")
+		if rng.chance(halfTheTime) then body.push("sleep(1)")
+		if not lends.isEmpty() then body.push("h = mix(h, v: {kwAwait} {lends})")
+		body.push("h = mix(h, v: heldSum({values}))")
+		body.push("{kwVar} out = Nums.filled({self.length()}, value: 0)")
+		body.push("{kwParallel} (i, o) {kwIn} out.enumerated() 'lent'")
+		body.push("\tsleep(1)")
+		body.push("\to = mix(deepened({self.depth()}, seed: numOf(i {kwAs} Count)), v: heldSum({values}))")
+		body.push("{kwEnd} 'lent'")
+		body.push("{kwReturn} mix(h, v: mix(sumOf(out), v: heldSum({values})))")
+		helpers.append(block("{kwFunction} {fn}() {kwReturns} Num", label: fn, body: body))
+		helpers.push("")
+		let p = self.fresh("q")
+		self.line("{kwLet} {p} = {kwAsync} {fn}()")
+		self.line("h = mix(h, v: {kwAwait} {p})")
+	end 'framedPiece'
 
 	// helperPiece writes a function that changes each element of an array it is lent, and calls it.
 	function helperPiece(mutates self)
