@@ -1762,6 +1762,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 09:45:45 | 5c0db832 | The walk for a frame's homes runs until an address stops changing, and reads no parameter too early | 483243 | 8837 | 8138 | 8190 | 23853220 | 1805.3 | 1896.7 | eric-pc x64-windows | Lint +233.9% since ad119e4c | 4905 | 110081 | 3.1 | 1.8 | 0.2 | 69018 | — | 235052557562 (index 97.205161, 74cba0d9) |
 | 2026-12-26 09:53:08 | 3792a1aa | Json reads whole numbers exactly and refuses nesting past 512 | 483249 | 8809 | 8486 | 8054 | 23857764 | 1806.8 | 1896.8 | eric-pc x64-windows | Lint +234.6% since ad119e4c | 4902 | 110195 | 3.8 | 0.4 | 1.4 | 69176 | — | 235145804410 (index 97.260559, 5c0db832) |
 | 2026-12-26 09:59:53 | 65f6172d | The case of an end at the exit asks for a held thread itself, and compiles again | 483249 | 8834 | 8126 | 8374 | 23857764 | 1802.6 | 1897.5 | eric-pc x64-windows | Lint +234.9% since ad119e4c | 4949 | 110195 | 2.5 | 2.9 | 0.8 | 69238 | — | 235201631499 (index 97.298758, 3792a1aa) |
+| 2026-12-26 10:05:54 | 140b5dac | Only Windows lowers hostStackDoublingsAddress | 483249 | 8884 | 8252 | 8050 | 23857764 | 1809.3 | 1896.7 | eric-pc x64-windows | Lint +233.2% since ad119e4c | 4885 | 110195 | 3.7 | 1.6 | 1.6 | 68887 | — | 234983653357 (index 97.293994, 65f6172d) |
 
 ## Accepted rises
 
@@ -2683,6 +2684,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 09:45:45 | 5c0db832 | eric-pc x64-windows | 6 | 50173847 | 10962.5 | 14593 | 1123.5 | 1.998 | 2.16 | 1.83 | — | 32994205 | 2.000 |
 | 2026-12-26 09:53:08 | 3792a1aa | eric-pc x64-windows | 6 | 50173972 | 10962.5 | 14671 | 1126.0 | 1.998 | 2.13 | 1.83 | — | 32994330 | 2.000 |
 | 2026-12-26 09:59:53 | 65f6172d | eric-pc x64-windows | 6 | 50173972 | 10962.5 | 15187 | 1131.4 | 1.998 | 2.12 | 1.86 | — | 32994330 | 2.000 |
+| 2026-12-26 10:05:54 | 140b5dac | eric-pc x64-windows | 6 | 50173980 | 10962.5 | 15421 | 1119.4 | 1.998 | 2.08 | 1.85 | — | 32994330 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
