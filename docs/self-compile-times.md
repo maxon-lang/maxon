@@ -1814,6 +1814,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 18:06:14 | d22c0ea8 | A name that starts with __ is no part of the library's surface, and no editor offers it to a program | 493242 | 8960 | 8244 | 8174 | 24717860 | 1859.0 | 1954.8 | eric-pc x64-windows | Lint +105.2% since 2ae42ed1 | 5003 | 116680 | 5.4 | 2.6 | 0.2 | 43608 | — | 241761096700 (index 97.986130, e5c1c212) |
 | 2026-12-26 18:10:57 | 77997cb5 | New threads draw different random numbers, and an open on Linux is made again after EINTR | 493242 | 9341 | 8664 | 8276 | 24717988 | 1863.6 | 1956.4 | eric-pc x64-windows | Lint +104.4% since 2ae42ed1 | 4994 | 116689 | 4.5 | 0.9 | 1.2 | 43445 | — | 242000098907 (index 97.968988, d22c0ea8) |
 | 2026-12-26 18:17:35 | 1083ce76 | Run cheap file-reading gate steps first, add --only, and parameterize CacheKeeping | 493262 | 9160 | 8267 | 8652 | 24718884 | 1860.2 | 1953.1 | eric-pc x64-windows | Lint +108.7% since 2ae42ed1 | 4926 | 116689 | 2.6 | 0.7 | 0.6 | 44352 | — | 242166161472 (index 98.070975, 77997cb5) |
+| 2026-12-26 18:19:50 | e0bf0aff | A header that a given one quotes is the library's own inside a directory of the C library | 493316 | 9272 | 8686 | 8633 | 24720740 | 1865.9 | 1960.0 | eric-pc x64-windows | Lint +105.5% since 2ae42ed1 | 4996 | 116689 | 4.4 | 0.1 | 0.6 | 43672 | — | 242278359689 (index 97.940599, 1083ce76) |
 
 ## Accepted rises
 
@@ -2787,6 +2788,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 18:06:14 | d22c0ea8 | eric-pc x64-windows | 6 | 50666004 | 10951.5 | 14656 | 1136.1 | 1.998 | 2.16 | 1.82 | — | 33274989 | 2.000 |
 | 2026-12-26 18:10:57 | 77997cb5 | eric-pc x64-windows | 6 | 50666297 | 10951.5 | 15093 | 1133.0 | 1.998 | 1.80 | 1.76 | — | 33274989 | 2.000 |
 | 2026-12-26 18:17:35 | 1083ce76 | eric-pc x64-windows | 6 | 50666297 | 10951.5 | 15328 | 1133.3 | 1.998 | 2.27 | 1.88 | — | 33274989 | 2.000 |
+| 2026-12-26 18:19:50 | e0bf0aff | eric-pc x64-windows | 6 | 50666297 | 10951.5 | 15000 | 1125.7 | 1.998 | 2.29 | 1.87 | — | 33274989 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
