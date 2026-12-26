@@ -191,14 +191,14 @@ directive is the whole of its `#` word: `#ifos(Windows)` is the unknown directiv
 ## Lexical Elements
 
 Maxon source is UTF-8 text, and a UTF-8 byte order mark at the start of a file is accepted: the code starts after it, as
-after a shebang line. A U+FEFF anywhere else is **E1010**. Lines end with LF or CRLF. Outside
+after a shebang line. A U+FEFF anywhere else in code is **E1010**. Lines end with LF or CRLF. Outside
 string literals and comments, every character belongs to a token. Any other character there — `?`, `;`,
 `|`, `&`, `$`, `%`, `~`, `^`, a backtick or a non-ASCII character — is **E1010** (`Unexpected character`).
 
-Some characters are refused wherever they stand, a comment and a literal included: a control character other than a
-tab, a line feed and the CR of a CRLF (**E1900**), the line terminators NEL, LS and PS (**E1901**), and the
-bidirectional controls U+202A to U+202E and U+2066 to U+2069 (**E1902**). A literal writes one as an escape
-(`'\u0085'`).
+Some characters are refused wherever they stand, a comment and a literal included: an ASCII control character (U+0000
+to U+001F, U+007F) other than a tab, a line feed and the CR of a CRLF (**E1900**), the line terminators NEL, LS and PS
+(**E1901**), and the bidirectional controls U+202A to U+202E and U+2066 to U+2069 (**E1902**). A literal writes one as
+an escape (`'\u0085'`).
 
 ### Comments
 
@@ -437,8 +437,10 @@ Numbers, `bool`, `Character` and `String` interpolate directly. A type interpola
   without it the float keeps its shortest round-trip spelling. A width never changes the digits.
 - `String` and `Character`: `[width]q` — the value prints as a valid Maxon literal, between double quotes
   for a `String` and single quotes for a `Character`, with the escapes a literal spells: `\"` and `\\`, `\{`
-  and `\}` in a `String`, `\'` in a `Character`, `\n`, `\t` and `\r`, and every other control character as
-  `\uXXXX`. `width` pads the quoted text on the left with spaces. Every other type prints plain under `q`.
+  and `\}` in a `String`, `\'` in a `Character`, `\n`, `\t` and `\r`. Every other control character (U+0000 to
+  U+001F and U+007F to U+009F), the line terminators LS and PS and the bidirectional controls, none of which a
+  literal holds as it is, print as `\uXXXX`. A byte that is no well-formed UTF-8 prints as it is. `width` pads the
+  quoted text on the left with spaces. Every other type prints plain under `q`.
 
 ```maxon
 function main() returns ExitCode

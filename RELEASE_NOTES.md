@@ -49,6 +49,12 @@ release's version as its heading when the release is cut.
   Fix: take U+FFFD as the mark of a bad byte. Where the bytes themselves are wanted, read them with `bytes()` or `byteAt`:
   a `String` keeps them as they are.
 
+- `{value:q}` of a `String` or a `Character` writes U+0080 to U+009F, the line terminators U+2028 and U+2029 and the
+  bidirectional controls U+202A to U+202E and U+2066 to U+2069 as `\uXXXX`. 0.7.0 wrote them as they are, so quoted
+  text could start a terminal's control sequence (U+009B) or reorder the line around it, and was no literal that compiles.
+  `Expect`'s failure messages quote their values this way.
+  Fix: where a program or a test compares quoted text that holds one of these characters, expect its escape (`\u009B`).
+
 - `utf8DecodeAt` gives U+FFFD for a byte that starts no well-formed UTF-8 sequence, where 0.7.0 gave the byte itself, so
   that 0x80 was U+0080 and 0xE9 was U+00E9.
   Fix: ask `utf8SequenceWidth(s, pos: at)`, which is 0 for such a byte, and take the byte with `s.byteAt(at as Count)`.

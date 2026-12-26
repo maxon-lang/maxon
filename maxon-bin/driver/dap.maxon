@@ -52,6 +52,9 @@ let valueContexts = ["hover", "watch", "variables", "clipboard"]
 
 let dapSuccessExit = 0 as ExitCode
 
+// unreadSeqText is the `request_seq` of an answer to a message that has no number `seq`.
+let unreadSeqText = "0"
+
 // DapPhase is where the adapter's one launch stands.
 enum DapPhase
 	unlaunched
@@ -60,9 +63,20 @@ enum DapPhase
 	ended
 end 'DapPhase'
 
+// DapWholeArgument are the arguments of a live program's requests that the protocol defines as whole numbers.
+enum DapWholeArgument
+	threadId
+	frameId
+	variablesReference
+	startFrame
+	levels
+	column
+end 'DapWholeArgument'
+
 // DapRequest is one request of the client, its arguments kept parsed for the asks that answer it.
 type DapRequest
-	var seq as Count
+	// seq is the text of the request's `seq`, which `request_seq` gives back.
+	var seq as String
 	var command as String
 	var doc as JsonDoc
 	var arguments as Option with JsonNodeId
@@ -70,11 +84,11 @@ type DapRequest
 	// of reads a message's envelope; a message without `seq` or `command` is answered as request 0 of no command, which is refused.
 	static function of(consumes doc JsonDoc) returns DapRequest
 		let root = doc.root
-		let seq = try doc.getInt(root, key: "seq") otherwise 0
+		let seq = seqTextOf(doc)
 		let command = try doc.getString(root, key: "command") otherwise ""
 		var arguments = ArgumentsAt.none
 		if doc.hasChild(root, key: "arguments") then arguments = Option.some(try doc.getChild(root, key: "arguments") otherwise panic("dap: arguments vanished"))
-		return DapRequest{seq: try seq as Count otherwise 0, command: command.clone(), doc: doc, arguments: arguments}
+		return DapRequest{seq: seq, command: command.clone(), doc: doc, arguments: arguments}
 	end 'of'
 
 	function has(key String) returns bool
@@ -88,15 +102,29 @@ type DapRequest
 
 	function number(key String) returns Option with Count
 		if not self.has(key) then return Option.none
-		let n = try doc.getInt(arguments.clone().unwrap(), key: key) otherwise return Option.none
-		return Option.some(try n as Count otherwise return Option.none)
+		return match consumes jsonrpc.wholeMember(doc, object: arguments.clone().unwrap(), key: key) 'member'
+			some(whole) gives Option.some(try whole as Count otherwise return Option.none)
+			none gives Option.none
+		end 'member'
 	end 'number'
 
-	function numberOr(key String, absent Count) returns Count
-		let n = self.number(key)
-		if not n.isSome() then return absent
-		return n.unwrap()
+	// numberOr reads an argument that mistypedNumber has passed.
+	function numberOr(argument DapWholeArgument, absent Count) returns Count
+		if not self.has(argument.name) then return absent
+		return self.number(argument.name).unwrap()
 	end 'numberOr'
+
+	// mistypedNumber is the first of the request's whole-number arguments that is there and is no whole number from 0.
+	function mistypedNumber() returns Option with String
+		for argument in DapWholeArgument.allCases 'arguments'
+			if self.has(argument.name) and not self.number(argument.name).isSome() then return Option.some(argument.name)
+		end 'arguments'
+		return Option.none
+	end 'mistypedNumber'
+
+	function wrongType(argument String) returns String
+		return "`{command}`'s argument `{argument}` is not the type the protocol defines"
+	end 'wrongType'
 
 	function textOr(key String, absent String) returns String
 		return heldText(self.text(key), absent: absent)
@@ -142,6 +170,12 @@ type DapRequest
 		return Option.some(out)
 	end 'assignments'
 end 'DapRequest'
+
+function seqTextOf(doc JsonDoc) returns String
+	let node = try doc.getChild(doc.root, key: "seq") otherwise return unreadSeqText
+	if doc.get(node).kind != JsonKind.jsonNumber then return unreadSeqText
+	return jsonrpc.writtenNumber(doc, node: node)
+end 'seqTextOf'
 
 // FrameRef is what a frame id names: the logical frame of a number on the stopped thread, or on a green thread where one is named.
 type FrameRef
@@ -388,6 +422,11 @@ type DapServer implements debugger.SessionClient
 			self.refuse(request, message: "unsupported request: {request.command}")
 			return
 		end 'unsupported'
+		let mistyped = request.mistypedNumber()
+		if mistyped.isSome() 'mistyped'
+			self.refuse(request, message: request.wrongType(mistyped.unwrap()))
+			return
+		end 'mistyped'
 		match operation 'operation'
 			initialize or
 			launch or
@@ -430,7 +469,7 @@ type DapServer implements debugger.SessionClient
 			self.respond(request, body: stackTraceBody(StringArray.create(0), total: 0))
 			return
 		end 'parked'
-		let green = greenOfThreadId(request.numberOr("threadId", absent: mainThreadId))
+		let green = greenOfThreadId(request.numberOr(DapWholeArgument.threadId, absent: mainThreadId))
 		let walked = (debugger.DebugCommand.backtrace if self.onStoppedThread(green) else debugger.DebugCommand.greenBacktrace(green))
 		self.ask(request, ask: debugger.SessionAsk.perform(walked))
 	end 'stackTrace'
@@ -461,7 +500,7 @@ type DapServer implements debugger.SessionClient
 	end 'unselectAsk'
 
 	function scopes(mutates self, consumes request DapRequest)
-		let frameId = request.numberOr("frameId", absent: 0)
+		let frameId = request.numberOr(DapWholeArgument.frameId, absent: 0)
 		if frameId == 0 or frameId > frames.count() 'unknown'
 			self.refuse(request, message: "frame {frameId} is not a frame of the program's last stop")
 			return
@@ -471,7 +510,7 @@ type DapServer implements debugger.SessionClient
 	end 'scopes'
 
 	function variables(mutates self, consumes request DapRequest)
-		let reference = request.numberOr("variablesReference", absent: 0)
+		let reference = request.numberOr(DapWholeArgument.variablesReference, absent: 0)
 		if reference == 0 or reference > references.count() 'unknown'
 			self.refuse(request, message: "variables {reference} is not a reference of the program's last stop")
 			return
@@ -500,7 +539,7 @@ type DapServer implements debugger.SessionClient
 		if context == replContext 'repl'
 			self.ask(request, ask: debugger.SessionAsk.line(expression))
 		end 'repl' else if valueContexts.contains(context) 'value'
-			let frameId = request.numberOr("frameId", absent: 0)
+			let frameId = request.numberOr(DapWholeArgument.frameId, absent: 0)
 			if frameId != 0 and not self.frameAsks(frameId) 'unknown'
 				self.refuse(request, message: "frame {frameId} is not a frame of the program's last stop")
 				return
@@ -515,7 +554,7 @@ type DapServer implements debugger.SessionClient
 
 	function completions(mutates self, consumes request DapRequest)
 		let text = request.textOr("text", absent: "")
-		let units = numbering.columnIn(request.numberOr("column", absent: 0))
+		let units = numbering.columnIn(request.numberOr(DapWholeArgument.column, absent: 0))
 		let typed = lsp.LineIndex.of(text)
 		// A line has no more UTF-16 code units than bytes, so the bound keeps every column within a position's.
 		let bounded = units if units < text.byteLength() else text.byteLength()
@@ -587,7 +626,9 @@ type DapServer implements debugger.SessionClient
 			name = try doc.getString(node, key: "name") otherwise ""
 			if name == "" then return Asked.refused("a function breakpoint needs `name`")
 		end 'function' else 'source'
-			let asked = try doc.getInt(node, key: "line") otherwise -1
+			let given = jsonrpc.wholeMember(doc, object: node, key: "line")
+			if not given.isSome() then return Asked.refused("a source breakpoint needs `line`, a whole number")
+			let asked = given.unwrap()
 			let line = (numbering.lineIn(asked as Count) if asked >= 0 else DebuggerLine.none)
 			if not line.isSome() then return Asked.refused("line {asked} is before the first line of the source")
 			name = "{path}:{line.unwrap()}"
@@ -641,8 +682,8 @@ type DapServer implements debugger.SessionClient
 
 	// answerStack windows the walk by startFrame and levels, giving each frame shown an id until the program moves.
 	function answerStack(mutates self, request DapRequest, sorted Collected, sources debugger.SourceFiles)
-		let start = request.numberOr("startFrame", absent: 0)
-		let levels = request.numberOr("levels", absent: 0)
+		let start = request.numberOr(DapWholeArgument.startFrame, absent: 0)
+		let levels = request.numberOr(DapWholeArgument.levels, absent: 0)
 		let total = sorted.walk.count()
 		let window = try start + levels otherwise total
 		let stop = total if levels == 0 or window > total else window

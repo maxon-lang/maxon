@@ -1,0 +1,29 @@
+// Numbers that a reader of a machine word, or of a whole number, spells otherwise.
+let GivenSeqs = ["9007199254740993", "18446744073709551615", "1.5", "1e3"]
+
+// Refused by name before any launch, so the case needs no debug host.
+let RefusedCommand = "attach"
+
+let SeqExitDeadlineMs = 10000
+
+test 'the seq of a request is answered as the text that came'
+	let what = "`{DapCommandName}`"
+	var server = harness.spawnServer(harness.testedCompilerPath(), arguments: [DapCommandName], environment: Environment.inherit, what: what)
+	var reader = harness.FramedReader.over(harness.serverOutput(server, what: what))
+	var answers = StringArray.create(0)
+	for seq in GivenSeqs 'asked'
+		try harness.writeFramed(server, body: "\{\"seq\":{seq},\"type\":\"request\",\"command\":\"{RefusedCommand}\"\}") otherwise panic("the request of seq {seq} could not be sent")
+		answers.push(try reader.next() otherwise panic("no answer to the request of seq {seq}"))
+	end 'asked'
+	server.closeStdin()
+	let status = try server.wait(WaitDeadline.within(SeqExitDeadlineMs)) otherwise panic("the adapter did not exit once its input closed")
+	server.release()
+	try Expect.isTrue(status.isSuccess(), message: "the adapter {status.description()}")
+	var at = 0 as Count
+	for seq in GivenSeqs 'answered'
+		let answer = try Json.parse(try answers.get(at) otherwise panic("an answer vanished")) otherwise panic("an answer is not JSON")
+		let echoed = try answer.getChild(answer.root, key: RequestSeqKey) otherwise panic("an answer has no `{RequestSeqKey}`")
+		try Expect.equal(try answer.numberText(echoed) otherwise "no number", expected: seq.clone(), message: "`{RequestSeqKey}` is not the request's `seq`")
+		at = at + 1
+	end 'answered'
+end 'the seq of a request is answered as the text that came'

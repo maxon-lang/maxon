@@ -1,0 +1,100 @@
+let FractionTimeoutCaseLabel = "a-fraction-is-kept-in-a-stop-timeout"
+
+let FractionWholeCaseLabel = "a-fraction-is-refused-in-a-whole-number"
+
+let HalfASecond = "0.5"
+
+let UnderAMillisecond = "0.0005"
+
+let FractionTimeoutArgument = "stopTimeoutSeconds"
+
+let FractionThatAFloatRoundsDown = ".00000000000000000001"
+
+// A launch that is only asked: the adapter answers it, and the client goes no further.
+type OneLaunchSession implements DapSession
+	let arguments as String
+	export var answer as JsonDoc
+
+	static function create(executable FilePath, argument String) returns OneLaunchSession
+		return Self{arguments: "\{\"program\":{Json.quote(executable.path)},{argument}\}", answer: JsonDoc.create()}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		self.answer = try client.request(LaunchCommand, argumentsJson: self.arguments)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'OneLaunchSession'
+
+// Every request of a stopped program that takes a whole number, each given one with a fraction.
+type FractionsSession implements DapSession
+	let executable as FilePath
+	let source as FilePath
+	let anchored as SourceLine
+	export var breakpoints as JsonDoc
+	export var taken as StringArray
+
+	static function create(executable FilePath, source FilePath, anchored SourceLine) returns FractionsSession
+		return Self{executable: executable.clone(), source: source.clone(), anchored: anchored, breakpoints: JsonDoc.create(), taken: StringArray.create(0)}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		self.breakpoints = try client.request(SetBreakpointsCommand, argumentsJson: "\{\"source\":\{\"path\":{Json.quote(self.source.path)}\},\"breakpoints\":[\{\"line\":{self.anchored}.5\},\{\"line\":{self.anchored}\}]\}")
+		_ = try client.request(ConfigurationDoneCommand)
+		let thread = dapBodyNumber(try client.awaitEvent(StoppedEvent), key: "threadId")
+		let frame = dapFrameIdAt(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(thread)), frame: 0)
+		let locals = dapScopeReference(try client.request(ScopesCommand, argumentsJson: dapScopesArguments(frame)), name: LocalsScopeName)
+		try self.ask(client, command: StackTraceCommand, argumentsJson: "\{\"threadId\":{thread}.5\}", argument: "threadId")
+		try self.ask(client, command: StackTraceCommand, argumentsJson: "\{\"threadId\":{thread},\"startFrame\":0.5\}", argument: "startFrame")
+		try self.ask(client, command: StackTraceCommand, argumentsJson: "\{\"threadId\":{thread},\"levels\":1.5\}", argument: "levels")
+		try self.ask(client, command: ScopesCommand, argumentsJson: "\{\"frameId\":{frame}.5\}", argument: "frameId")
+		try self.ask(client, command: VariablesCommand, argumentsJson: "\{\"variablesReference\":{locals}.5\}", argument: "variablesReference")
+		try self.ask(client, command: EvaluateCommand, argumentsJson: "\{\"expression\":\"total\",\"context\":\"{HoverContext}\",\"frameId\":{frame}.5\}", argument: "frameId")
+		try self.ask(client, command: ScopesCommand, argumentsJson: "\{\"frameId\":{frame}{FractionThatAFloatRoundsDown}\}", argument: "frameId")
+		try self.ask(client, command: CompletionsCommand, argumentsJson: "\{\"text\":\"p\",\"column\":2.5\}", argument: "column")
+		try self.ask(client, command: ContinueCommand, argumentsJson: "\{\"threadId\":{thread}.5\}", argument: "threadId")
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+
+	// ask records a request that was not refused by the name of the argument it gave a fraction.
+	function ask(mutates self, mutates client DapClient, command String, argumentsJson String, argument String) throws DapClientError
+		let answer = try client.request(command, argumentsJson: argumentsJson)
+		if not dapSuccess(answer) and dapRefusal(answer).contains("`{argument}`") then return
+		self.taken.push("{command}.{argument}")
+	end 'ask'
+end 'FractionsSession'
+
+test 'a launch stop timeout of a fraction of a second is accepted, and one under a millisecond is refused by name'
+	if not (try harness.sessionsRun()) then return
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: FractionTimeoutCaseLabel, fixture: SteppingFixtureName)
+	let executable = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged)
+	var half = OneLaunchSession.create(executable, argument: "\"{FractionTimeoutArgument}\":{HalfASecond}")
+	try dapRunSession(half, completing: "answer the launch")
+	try Expect.isTrue(dapSuccess(half.answer), message: "`{FractionTimeoutArgument}: {HalfASecond}` is a number of seconds `--stop-timeout=` accepts; it answered {dapDescribed(half.answer)}")
+	var tiny = OneLaunchSession.create(executable, argument: "\"{FractionTimeoutArgument}\":{UnderAMillisecond}")
+	try dapRunSession(tiny, completing: "answer the launch")
+	try Expect.isFalse(dapSuccess(tiny.answer), message: "{UnderAMillisecond} s is under a millisecond")
+	try Expect.contains(dapRefusal(tiny.answer), needle: FractionTimeoutArgument, message: "the refusal names the argument; it said: {dapRefusal(tiny.answer)}")
+	harness.discardStagedDir(staged)
+end 'a launch stop timeout of a fraction of a second is accepted, and one under a millisecond is refused by name'
+
+test 'a fraction where the protocol takes a whole number is refused by name'
+	if not (try harness.sessionsRun()) then return
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: FractionWholeCaseLabel, fixture: SteppingFixtureName)
+	let source = staged.join(harness.StagedProgramFileName)
+	let executable = harness.buildStagedSource(source, staged: staged)
+	var workers = OneLaunchSession.create(executable, argument: "\"maxProcs\":2.5")
+	try dapRunSession(workers, completing: "answer the launch")
+	try Expect.isFalse(dapSuccess(workers.answer), message: "`maxProcs: 2.5` is no count of workers; it answered {dapDescribed(workers.answer)}")
+	try Expect.contains(dapRefusal(workers.answer), needle: "`maxProcs`", message: "the refusal names the argument; it said: {dapRefusal(workers.answer)}")
+	var session = FractionsSession.create(executable, source: source, anchored: anchorLine(source, anchor: InnerLoopAnchor))
+	try dapRunSession(session, completing: "ask every request with a fraction")
+	try Expect.isFalse(dapBreakpointVerified(session.breakpoints, index: 0), message: "a line with a fraction is no line; it answered {dapDescribed(session.breakpoints)}")
+	try Expect.isTrue(dapBreakpointHasMessage(session.breakpoints, index: 0), message: "the unverified breakpoint says why; it answered {dapDescribed(session.breakpoints)}")
+	try Expect.isTrue(dapBreakpointVerified(session.breakpoints, index: 1), message: "the request's other breakpoint still arms; it answered {dapDescribed(session.breakpoints)}")
+	try Expect.equal(session.taken.joined(separator: " "), expected: "", message: "each of these requests took a fraction for a whole number")
+	harness.discardStagedDir(staged)
+end 'a fraction where the protocol takes a whole number is refused by name'

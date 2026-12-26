@@ -1,5 +1,8 @@
 let BuildOutputStem = "program"
 
+// The bound of a whole-number argument that only its reader's width bounds.
+let MostWholeArgument = i64.max as JsonInt
+
 // Subject is what a call works on: nothing named (the working directory), a path, or inline source the server stages.
 union Subject
 	unnamed
@@ -56,9 +59,8 @@ function argumentsProblem(tool Tool, doc JsonDoc, arguments JsonNodeId) returns 
 	for name in doc.get(arguments).keys 'names'
 		let declared = declaredArgument(tool, name: name)
 		if not declared.isSome() then return Option.some("'{name}' is not an argument of {tool.name}")
-		let value = try doc.getChild(arguments, key: name) otherwise panic("argumentsProblem: a key of the object names no member")
 		let argument = try tool.arguments.get(declared.unwrap()) otherwise panic("argumentsProblem: the argument was just found")
-		let problem = valueProblem(argument, doc: doc, value: value)
+		let problem = valueProblem(argument, doc: doc, given: arguments)
 		if problem.isSome() then return problem
 	end 'names'
 	for argument in tool.arguments 'required'
@@ -124,8 +126,7 @@ end 'putUsesQuestion'
 
 function putPosition(mutates fields jsonrpc.ObjectBuilder, mutates question JsonDoc, doc JsonDoc, given JsonNodeId)
 	for name in [LineArgument, CharacterArgument] 'position'
-		let value = try doc.getInt(given, key: name) otherwise panic("putPosition: '{name}' was checked to be a coordinate")
-		fields.putNumber(question, key: name, number: value)
+		fields.putNumber(question, key: name, number: wholeOf(doc, given: given, name: name))
 	end 'position'
 end 'putPosition'
 
@@ -177,20 +178,21 @@ function declaredArgument(tool Tool, name String) returns Option with Count
 	return Option.none
 end 'declaredArgument'
 
-function valueProblem(argument Argument, doc JsonDoc, value JsonNodeId) returns Option with String
+function valueProblem(argument Argument, doc JsonDoc, given JsonNodeId) returns Option with String
+	let value = try doc.getChild(given, key: argument.name) otherwise panic("valueProblem: a key of the object names no member")
 	let kind = doc.get(value).kind
 	let fits = match argument.kind 'kind'
 		text gives kind == JsonKind.jsonString and not doc.get(value).stringValue.isEmpty()
 		flag gives kind == JsonKind.jsonBool
 		textList gives kind == JsonKind.jsonArray and isTextList(doc, list: value)
-		seconds gives kind == JsonKind.jsonNumber and isWholeSeconds(doc.get(value).numberValue)
-		fractionalSeconds gives kind == JsonKind.jsonNumber and isStopTimeout(doc.get(value).numberValue)
-		lineCount gives kind == JsonKind.jsonNumber and isLineCount(doc.get(value).numberValue)
-		threadId gives kind == JsonKind.jsonNumber and isWholeFrom(doc.get(value).numberValue, least: 1)
-		frameNumber gives kind == JsonKind.jsonNumber and isWholeFrom(doc.get(value).numberValue, least: 0)
-		coordinate gives kind == JsonKind.jsonNumber and isWholeFrom(doc.get(value).numberValue, least: 0) and doc.get(value).numberValue <= LastCoordinate as JsonFloat
+		seconds gives isWholeWithin(doc, given: given, name: argument.name, least: FewestTimeoutSeconds, most: MostTimeoutSeconds)
+		fractionalSeconds gives kind == JsonKind.jsonNumber and debugger.stopTimeoutMsOfSeconds(doc.get(value).numberValue).isSome()
+		lineCount gives isWholeWithin(doc, given: given, name: argument.name, least: 1, most: debugger.traceLinesKept as JsonInt)
+		threadId gives isWholeWithin(doc, given: given, name: argument.name, least: 1, most: MostWholeArgument)
+		frameNumber gives isWholeWithin(doc, given: given, name: argument.name, least: 0, most: MostWholeArgument)
+		coordinate gives isWholeWithin(doc, given: given, name: argument.name, least: 0, most: LastCoordinate)
 		environment gives kind == JsonKind.jsonObject and isTextObject(doc, object: value)
-		workerCount gives kind == JsonKind.jsonNumber and isWorkerCount(doc.get(value).numberValue)
+		workerCount gives isWholeWithin(doc, given: given, name: argument.name, least: debugger.fewestWorkers as JsonInt, most: debugger.mostWorkers as JsonInt)
 		symbolQuery gives kind == JsonKind.jsonString and not doc.get(value).stringValue.isEmpty()
 	end 'kind'
 	if fits and argument.kind == ArgumentKind.environment then return environmentProblem(argument, doc: doc, object: value)
@@ -213,7 +215,7 @@ function kindPhrase(kind ArgumentKind) returns String
 		flag gives "true or false"
 		textList gives "a list of text"
 		seconds gives "a whole number of seconds, {FewestTimeoutSeconds}-{MostTimeoutSeconds}"
-		fractionalSeconds gives "a number of seconds, {FewestStopTimeoutSeconds}-{MostStopTimeoutSeconds}"
+		fractionalSeconds gives "a number of seconds, {debugger.fewestStopTimeoutSeconds}-{MostStopTimeoutSeconds}"
 		lineCount gives "a whole number of lines, 1-{debugger.traceLinesKept}"
 		threadId gives "a green thread's id, a whole number from 1"
 		frameNumber gives "a frame's number, a whole number from 0"
@@ -232,10 +234,6 @@ function isTextObject(doc JsonDoc, object JsonNodeId) returns bool
 	return true
 end 'isTextObject'
 
-function isWorkerCount(value JsonFloat) returns bool
-	return value == trunc(value) and value >= debugger.fewestWorkers as JsonFloat and value <= debugger.mostWorkers as JsonFloat
-end 'isWorkerCount'
-
 function isTextList(doc JsonDoc, list JsonNodeId) returns bool
 	let count = try doc.arrayLength(list) otherwise panic("isTextList: an array has a length")
 	for at in 0 upto count 'items'
@@ -245,21 +243,18 @@ function isTextList(doc JsonDoc, list JsonNodeId) returns bool
 	return true
 end 'isTextList'
 
-function isWholeSeconds(value JsonFloat) returns bool
-	return value == trunc(value) and value >= FewestTimeoutSeconds as JsonFloat and value <= MostTimeoutSeconds as JsonFloat
-end 'isWholeSeconds'
+// isWholeWithin is whether the argument is a whole number from least to most.
+function isWholeWithin(doc JsonDoc, given JsonNodeId, name String, least JsonInt, most JsonInt) returns bool
+	return match consumes jsonrpc.wholeMember(doc, object: given, key: name) 'member'
+		some(whole) gives whole >= least and whole <= most
+		none gives false
+	end 'member'
+end 'isWholeWithin'
 
-function isLineCount(value JsonFloat) returns bool
-	return value == trunc(value) and value >= 1 as JsonFloat and value <= debugger.traceLinesKept as JsonFloat
-end 'isLineCount'
-
-function isWholeFrom(value JsonFloat, least JsonFloat) returns bool
-	return value == trunc(value) and value >= least
-end 'isWholeFrom'
-
-function isStopTimeout(value JsonFloat) returns bool
-	return value >= FewestStopTimeoutSeconds and value <= MostStopTimeoutSeconds as JsonFloat
-end 'isStopTimeout'
+// wholeOf is the number of an argument that argumentsProblem held to be whole.
+function wholeOf(doc JsonDoc, given JsonNodeId, name String) returns JsonInt
+	return try doc.getInt(given, key: name) otherwise panic("wholeOf: '{name}' was checked to be a whole number")
+end 'wholeOf'
 
 function textOf(doc JsonDoc, given JsonNodeId, name String) returns String
 	return try doc.getString(given, key: name) otherwise panic("textOf: '{name}' was checked to be text")
@@ -289,7 +284,7 @@ end 'listOf'
 
 function deadlineOf(doc JsonDoc, given JsonNodeId) returns DurationMs
 	var seconds = DefaultTimeoutSeconds
-	if doc.hasChild(given, key: TimeoutArgument) then seconds = try doc.getInt(given, key: TimeoutArgument) otherwise panic("deadlineOf: the timeout was checked to be whole")
+	if doc.hasChild(given, key: TimeoutArgument) then seconds = wholeOf(doc, given: given, name: TimeoutArgument)
 	let ms = try seconds * MillisecondsPerSecond otherwise panic("deadlineOf: the timeout was checked to be within its range")
 	return try ms as DurationMs otherwise panic("deadlineOf: the timeout was checked to be within its range")
 end 'deadlineOf'

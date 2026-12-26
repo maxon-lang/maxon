@@ -4,7 +4,7 @@ end 'expectText'
 
 function idText(id RequestId) returns String
 	return match id 'id'
-		number(value) gives "{value}"
+		number(written) gives written.clone()
 		text(value) gives value.clone()
 		unaddressed gives "null"
 	end 'id'
@@ -66,17 +66,17 @@ test 'the error codes are the numbers of the protocol'
 end 'the error codes are the numbers of the protocol'
 
 test 'a response, a notification and a request are written with their members'
-	expectText(errorResponseText(RequestId.number(3), failure: Failure.of(ErrorCode.internalError, text: "Internal error - m")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":\{\"code\":-32603,\"message\":\"Internal error - m\"\}\}", what: "error response")
+	expectText(errorResponseText(RequestId.number("3"), failure: Failure.of(ErrorCode.internalError, text: "Internal error - m")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":\{\"code\":-32603,\"message\":\"Internal error - m\"\}\}", what: "error response")
 	expectText(errorResponseText(RequestId.text("k"), failure: Failure.of(ErrorCode.serverNotInitialized, text: "wait")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":\"k\",\"error\":\{\"code\":-32002,\"message\":\"wait\"\}\}", what: "text id")
 	var results = JsonDoc.create()
 	let flag = results.add(JsonNode.boolNode(true))
-	expectText(resultResponseText(RequestId.number(1), doc: results, result: flag), expected: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true\}", what: "result response")
+	expectText(resultResponseText(RequestId.number("1"), doc: results, result: flag), expected: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true\}", what: "result response")
 	var notice = JsonDoc.create()
 	let params = notice.add(JsonNode.nullNode())
 	expectText(notificationText("a/b", doc: notice, params: params), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"a/b\",\"params\":null\}", what: "notification")
 	var asked = JsonDoc.create()
 	let askedParams = asked.add(JsonNode.stringNode("p"))
-	expectText(requestText(RequestId.number(12), method: "c/d", doc: asked, params: askedParams), expected: "\{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"c/d\",\"params\":\"p\"\}", what: "request")
+	expectText(requestText(RequestId.number("12"), method: "c/d", doc: asked, params: askedParams), expected: "\{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"c/d\",\"params\":\"p\"\}", what: "request")
 end 'a response, a notification and a request are written with their members'
 
 test 'an object is built member by member and a subtree is copied between documents'
@@ -95,3 +95,28 @@ test 'an object is built member by member and a subtree is copied between docume
 	expectText(Json.stringify(target), expected: "\{\"name\":\"n\",\"count\":4,\"on\":false\}", what: "copied object")
 	if padding == copied then panic("the copy reused a node")
 end 'an object is built member by member and a subtree is copied between documents'
+
+test 'a numeric id is read and written as the text that came, and is compared as that text'
+	for id in ["9007199254740993", "-9223372036854775808", "18446744073709551615", "1.5", "1.0", "1e3", "-0"] 'spellings'
+		expectText(shape("\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"m\"\}"), expected: "request {id} m jsonNull", what: "the id read")
+		var doc = JsonDoc.create()
+		let flag = doc.add(JsonNode.boolNode(true))
+		expectText(resultResponseText(RequestId.number(id.clone()), doc: doc, result: flag), expected: "\{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":true\}", what: "the id written")
+	end 'spellings'
+	if RequestId.number("1").sameAs(RequestId.number("1.0")) then panic("two spellings of a number are one id")
+	if not RequestId.number("1.0").sameAs(RequestId.number("1.0")) then panic("an id does not name itself")
+end 'a numeric id is read and written as the text that came, and is compared as that text'
+
+function wholeText(number String) returns String
+	let doc = try Json.parse("\{\"n\":{number}\}") otherwise panic("not JSON: {number}")
+	return match consumes wholeMember(doc, object: doc.root, key: "n") 'member'
+		some(whole) gives "{whole}"
+		none gives "none"
+	end 'member'
+end 'wholeText'
+
+test 'a member is whole where its digits leave nothing after the point'
+	for (written, read) in [("2", "2"), ("2.0", "2"), ("-3", "-3"), ("1.5e1", "15"), ("100e-2", "1"), ("0.0e-9", "0"), ("2.5", "none"), ("15e-1", "none"), ("1.00000000000000000001", "none"), ("1e-99999999999999999999", "none"), ("\"2\"", "none"), ("1e30", "none")] 'spellings'
+		expectText(wholeText(written), expected: read, what: written)
+	end 'spellings'
+end 'a member is whole where its digits leave nothing after the point'

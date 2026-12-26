@@ -1706,9 +1706,10 @@ E0000
 ### Quoting Format Specifier - A String
 
 `{value:q}` is the quoting specifier. A `String` prints between double quotes with the escapes a string literal
-spells: `\"` and `\\`, `\{` and `\}`, `\n`, `\t` and `\r`, and every other control character as `\uXXXX`, so the
-output is always a valid string literal. The text is otherwise unchanged, so a printable character, `'` and any
-non-ASCII text pass through.
+spells: `\"` and `\\`, `\{` and `\}`, `\n`, `\t` and `\r`. Every other control character (U+0000 to U+001F and U+007F to
+U+009F), the line terminators LS and PS and the bidirectional controls, none of which a literal holds as it is, print
+as `\uXXXX`, so the output of well-formed text is a valid string literal. The text is otherwise unchanged: a printable
+character, `'` and other non-ASCII text pass through, and so does a byte that is no well-formed UTF-8.
 
 <!-- test: quote-format-string-plain -->
 ```maxon
@@ -1850,6 +1851,101 @@ end 'main'
 ```
 ```stdout
 '{' '}'
+```
+
+<!-- test: quote-format-escapes-the-control-characters-past-ascii -->
+```maxon
+function main() returns ExitCode
+	let controls = "a\u007F\u0080\u0085\u009B\u009Fb"
+	let introducer = '\u009B'
+	let beside = "\u00A0"
+	print("{controls:q}\n")
+	print("{introducer:q}\n")
+	print("[{introducer:12q}]\n")
+	print("[{controls:40q}]\n")
+	let quoted = "{beside:q}"
+	let asItIs = "\"{beside}\""
+	print("{quoted == asItIs}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+"a\u007F\u0080\u0085\u009B\u009Fb"
+'\u009B'
+[    '\u009B']
+[      "a\u007F\u0080\u0085\u009B\u009Fb"]
+true
+```
+
+<!-- test: quote-format-escapes-the-line-terminators -->
+```maxon
+function main() returns ExitCode
+	let terminators = "a\u2028b\u2029c"
+	let separator = '\u2028'
+	let beside = "\u2027\u202F"
+	print("{terminators:q}\n")
+	print("[{separator:10q}]\n")
+	let quoted = "{beside:q}"
+	let asItIs = "\"{beside}\""
+	print("{quoted == asItIs}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+"a\u2028b\u2029c"
+[  '\u2028']
+true
+```
+
+<!-- test: quote-format-escapes-the-bidirectional-controls -->
+```maxon
+function main() returns ExitCode
+	let turned = "\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069"
+	let override = '\u202E'
+	let beside = "\u061C\u200E\u200F\u2065\u206A"
+	print("{turned:q}\n")
+	print("{override:q}\n")
+	let quoted = "{beside:q}"
+	let asItIs = "\"{beside}\""
+	print("{quoted == asItIs}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+"\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069"
+'\u202E'
+true
+```
+
+<!-- test: quote-format-writes-a-byte-that-is-no-utf-8-as-it-is -->
+The bytes are a lead byte before an ASCII byte, a lead byte before another lead, U+009B, a continuation byte alone, a
+sequence cut short and a lead byte at the end. Only U+009B is escaped.
+
+```maxon
+function main() returns ExitCode
+	let text = String.from(b"\xC2A\xC2\xE2\xC2\x9B\x9B\xE2\x80\xC2")
+	let quoted = "{text:q}"
+	for byte in quoted.bytes() 'each'
+		print("{byte:02X} ")
+	end 'each'
+	print("\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+22 C2 41 C2 E2 5C 75 30 30 39 42 9B E2 80 C2 22
 ```
 
 ### Quoting Format Specifier - Width

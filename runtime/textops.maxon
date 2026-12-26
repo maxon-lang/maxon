@@ -123,6 +123,31 @@ function strIsSurrogate(code Count) returns bool
 	return code >= strSurrogateFirst and code <= strSurrogateLast
 end 'strIsSurrogate'
 
+// The characters past ASCII that a source file holds neither in code nor in a literal: the line terminators NEL, LS and PS,
+// and the bidirectional controls, which are the embeddings and overrides U+202A to U+202E and the isolates U+2066 to U+2069.
+// The lexer refuses each and a quoted text escapes each.
+let strNextLine = 133 as Count
+
+let strLineSeparator = 8232 as Count
+
+let strParagraphSeparator = 8233 as Count
+
+let strBidiEmbeddingFirst = 8234 as Count
+
+let strBidiEmbeddingLast = 8238 as Count
+
+let strBidiIsolateFirst = 8294 as Count
+
+let strBidiIsolateLast = 8297 as Count
+
+function strIsLineTerminator(code Count) returns bool
+	return code == strNextLine or code == strLineSeparator or code == strParagraphSeparator
+end 'strIsLineTerminator'
+
+function strIsBidiControl(code Count) returns bool
+	return (code >= strBidiEmbeddingFirst and code <= strBidiEmbeddingLast) or (code >= strBidiIsolateFirst and code <= strBidiIsolateLast)
+end 'strIsBidiControl'
+
 // strRankOfScalar is how many scalar values come before a scalar value.
 function strRankOfScalar(code Count) returns Count
 	if code > strSurrogateLast then return strSub(code, right: strSurrogateCount)
@@ -933,7 +958,11 @@ let fmtHexDigitSpan = 16 as Count
 
 let fmtQuoteMarkBytes = 2 as Count
 
-let fmtUnicodeLeadZeros = 2 as Count
+// The digits of a `\uXXXX` escape, which hold every code point that a quoted text escapes.
+let fmtUnicodeDigits = 4 as Count
+
+// The control characters past ASCII are U+0080 to this.
+let fmtHighControlLast = 0x9F as Count
 
 function fmtPutByte(mutates room StrRoom, at Count, byte Byte) returns Count
 	strRoomPut(room, at: at, byte: byte)
@@ -972,6 +1001,17 @@ function fmtPutLead(mutates room StrRoom, length Count, used Count, negative boo
 	return at
 end 'fmtPutLead'
 
+// fmtPutDigits writes the lowest places digits of value in a radix, so that the last is just before stop.
+function fmtPutDigits(mutates room StrRoom, stop Count, value Count, radix Count, places Count, letters String)
+	var at = stop
+	var rest = value
+	for _ in 0 upto places 'places'
+		at = strSub(at, right: 1)
+		strRoomPut(room, at: at, byte: letters.byteAt(try rest mod radix otherwise panic("a radix is not 0")))
+		rest = try rest / radix otherwise panic("a radix is not 0")
+	end 'places'
+end 'fmtPutDigits'
+
 function formatInteger(n Count, radix Count, flags Count, width Count) returns String
 	var negative = false
 	var magnitude = n
@@ -991,13 +1031,7 @@ function formatInteger(n Count, radix Count, flags Count, width Count) returns S
 	let length = fmtFieldLength(width, used: used)
 	var room = strRoomNew(length)
 	let stop = strAdd(fmtPutLead(room, length: length, used: used, negative: negative, zeroFill: (flags and fmtZeroFill) != 0), right: places)
-	var at = stop
-	rest = magnitude
-	for _ in 0 upto places 'places'
-		at = strSub(at, right: 1)
-		strRoomPut(room, at: at, byte: letters.byteAt(try rest mod radix otherwise panic("a radix is not 0")))
-		rest = try rest / radix otherwise panic("a radix is not 0")
-	end 'places'
+	fmtPutDigits(room, stop: stop, value: magnitude, radix: radix, places: places, letters: letters)
 	return fmtSealed(room, length: length, written: stop)
 end 'formatInteger'
 
@@ -1021,7 +1055,21 @@ function fmtIsEscaped(b Byte, single bool) returns bool
 	return b == fmtDoubleQuote or b == fmtOpenBrace or b == fmtCloseBrace
 end 'fmtIsEscaped'
 
-function fmtEscapeLetter(b Byte) returns Byte
+// fmtEscapedBytes is how many bytes of the text the escape that starts at a position stands for, and 0 where none starts
+// there. A byte that starts no well-formed sequence, one that continues a sequence among them, decodes as U+FFFD, so it is
+// written as it is.
+function fmtEscapedBytes(text String, at Count, single bool) returns Count
+	let b = text.byteAt(at)
+	if b < strAsciiLimit then return 1 if fmtIsEscaped(b, single: single) else 0
+	let length = strSequenceLengthAt(text, at: at)
+	let code = strCodePoint(text, at: at, length: length) as Count
+	if code <= fmtHighControlLast or strIsLineTerminator(code) or strIsBidiControl(code) then return length
+	return 0
+end 'fmtEscapedBytes'
+
+function fmtEscapeLetter(code Count) returns Byte
+	if code >= strAsciiCodeLimit then return fmtUnicodeLetter
+	let b = code as Byte
 	if b == fmtNewline then return fmtNewlineLetter
 	if b == fmtReturn then return fmtReturnLetter
 	if b == fmtTab then return fmtTabLetter
@@ -1030,22 +1078,19 @@ function fmtEscapeLetter(b Byte) returns Byte
 	panic("a byte that a quoted text writes as it is has no escape")
 end 'fmtEscapeLetter'
 
-function fmtEscapeLength(b Byte) returns Count
-	if fmtEscapeLetter(b) == fmtUnicodeLetter then return fmtUnicodeEscapeBytes
+function fmtEscapeLength(code Count) returns Count
+	if fmtEscapeLetter(code) == fmtUnicodeLetter then return fmtUnicodeEscapeBytes
 	return fmtShortEscapeBytes
 end 'fmtEscapeLength'
 
-function fmtPutEscape(mutates room StrRoom, at Count, b Byte) returns Count
-	let letter = fmtEscapeLetter(b)
+function fmtPutEscape(mutates room StrRoom, at Count, code Count) returns Count
+	let letter = fmtEscapeLetter(code)
 	var next = fmtPutByte(room, at: at, byte: fmtBackslash)
 	next = fmtPutByte(room, at: next, byte: letter)
 	if letter != fmtUnicodeLetter then return next
-	let code = b as Count
-	let high = fmtDigitsUpper.byteAt(code / fmtHexDigitSpan)
-	let low = fmtDigitsUpper.byteAt(code mod fmtHexDigitSpan)
-	next = fmtPutRepeated(room, at: next, byte: fmtZeroDigit, count: fmtUnicodeLeadZeros)
-	next = fmtPutByte(room, at: next, byte: high)
-	return fmtPutByte(room, at: next, byte: low)
+	let stop = strAdd(next, right: fmtUnicodeDigits)
+	fmtPutDigits(room, stop: stop, value: code, radix: fmtHexDigitSpan, places: fmtUnicodeDigits, letters: fmtDigitsUpper)
+	return stop
 end 'fmtPutEscape'
 
 function formatQuoted(text String, single bool, width Count) returns String
@@ -1054,18 +1099,21 @@ function formatQuoted(text String, single bool, width Count) returns String
 	let size = text.byteLength()
 	var length = strAdd(size, right: fmtQuoteMarkBytes)
 	for i in 0 upto size 'measure'
-		let b = text.byteAt(i)
-		if fmtIsEscaped(b, single: single) then length = strAdd(length, right: strSub(fmtEscapeLength(b), right: 1))
+		let taken = fmtEscapedBytes(text, at: i, single: single)
+		if taken > 0 'escaped'
+			let code = strCodePoint(text, at: i, length: taken) as Count
+			length = strAdd(length, right: strSub(fmtEscapeLength(code), right: taken))
+		end 'escaped'
 	end 'measure'
 	var room = strRoomNew(length)
 	var at = fmtPutByte(room, at: 0, byte: mark)
 	var done = 0 as Count
 	for i in 0 upto size 'each'
-		let b = text.byteAt(i)
-		if fmtIsEscaped(b, single: single) 'escaped'
+		let taken = fmtEscapedBytes(text, at: i, single: single)
+		if taken > 0 'escaped'
 			at = fmtPutSpan(room, at: at, text: text, from: done, until: i)
-			at = fmtPutEscape(room, at: at, b: b)
-			done = strAdd(i, right: 1)
+			at = fmtPutEscape(room, at: at, code: strCodePoint(text, at: i, length: taken) as Count)
+			done = strAdd(i, right: taken)
 		end 'escaped'
 	end 'each'
 	at = fmtPutSpan(room, at: at, text: text, from: done, until: size)

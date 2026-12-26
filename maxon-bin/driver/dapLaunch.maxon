@@ -59,15 +59,15 @@ type DapLaunch
 			end 'read'
 		end 'test' else 'program'
 			let spelled = request.text(DapLaunchArgument.program.name)
-			if not spelled.isSome() then return DapLaunchRead.refused(wrongType(DapLaunchArgument.program.name))
+			if not spelled.isSome() then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.program.name))
 			target = LaunchTarget.program(spelled.unwrap())
 		end 'program'
 		var launch = debugger.ProgramLaunch.make("", arguments: StringArray.create(0))
 		let arguments = request.texts(DapLaunchArgument.args.name)
-		if not arguments.isSome() then return DapLaunchRead.refused(wrongType(DapLaunchArgument.args.name))
+		if not arguments.isSome() then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.args.name))
 		launch.arguments = arguments.unwrap()
 		let assignments = request.assignments(DapLaunchArgument.env.name)
-		if not assignments.isSome() then return DapLaunchRead.refused(wrongType(DapLaunchArgument.env.name))
+		if not assignments.isSome() then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.env.name))
 		for spelling in assignments.unwrap() 'env'
 			let refusal = launch.assign(spelling)
 			if refusal.isSome() then return DapLaunchRead.refused("`{DapLaunchArgument.env.name}`: {refusal.unwrap()}")
@@ -81,17 +81,17 @@ type DapLaunch
 		end 'workers'
 		if request.has(DapLaunchArgument.cwd.name) 'cwd'
 			let directory = request.text(DapLaunchArgument.cwd.name)
-			if not directory.isSome() then return DapLaunchRead.refused(wrongType(DapLaunchArgument.cwd.name))
+			if not directory.isSome() then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.cwd.name))
 			let absolute = absolutePath(directory.unwrap())
 			if not absolute.isSome() or not isDirectory(absolute.clone().unwrap()) then return DapLaunchRead.refused("`{DapLaunchArgument.cwd.name}` is not a directory")
 			launch.workingDirectory = absolute
 		end 'cwd'
 		var budgetMs = debugger.defaultStopTimeoutMs
 		if request.has(DapLaunchArgument.stopTimeoutSeconds.name) 'timeout'
-			let seconds = request.number(DapLaunchArgument.stopTimeoutSeconds.name)
-			if not seconds.isSome() then return DapLaunchRead.refused(wrongType(DapLaunchArgument.stopTimeoutSeconds.name))
-			let ms = debugger.stopTimeoutMs("{seconds.unwrap()}")
-			if not ms.isSome() then return DapLaunchRead.refused("`{DapLaunchArgument.stopTimeoutSeconds.name}` is not a number of seconds from 0.001 to {debugger.mostStopTimeoutSeconds}")
+			let seconds = request.doc.get(request.node(DapLaunchArgument.stopTimeoutSeconds.name).unwrap())
+			if seconds.kind != JsonKind.jsonNumber then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.stopTimeoutSeconds.name))
+			let ms = debugger.stopTimeoutMsOfSeconds(seconds.numberValue)
+			if not ms.isSome() then return DapLaunchRead.refused("`{DapLaunchArgument.stopTimeoutSeconds.name}` is not a number of seconds from {debugger.fewestStopTimeoutSeconds} to {debugger.mostStopTimeoutSeconds}")
 			budgetMs = ms.unwrap()
 		end 'timeout'
 		let stopOnEntry = request.flag(DapLaunchArgument.stopOnEntry.name, absent: false)
@@ -107,19 +107,15 @@ end 'TestTargetRead'
 
 function readTestTarget(request DapRequest) returns TestTargetRead
 	let at = request.node(DapLaunchArgument.test.name)
-	if not at.isSome() then return TestTargetRead.refused(wrongType(DapLaunchArgument.test.name))
+	if not at.isSome() then return TestTargetRead.refused(request.wrongType(DapLaunchArgument.test.name))
 	let obj = at.unwrap()
-	if request.doc.get(obj).kind != JsonKind.jsonObject then return TestTargetRead.refused(wrongType(DapLaunchArgument.test.name))
+	if request.doc.get(obj).kind != JsonKind.jsonObject then return TestTargetRead.refused(request.wrongType(DapLaunchArgument.test.name))
 	let path = try request.doc.getString(obj, key: testPathField) otherwise return TestTargetRead.refused("`{DapLaunchArgument.test.name}.{testPathField}` must be a string")
 	if path == "" then return TestTargetRead.refused("`{DapLaunchArgument.test.name}.{testPathField}` must not be empty")
 	let select = try request.doc.getString(obj, key: testSelectField) otherwise return TestTargetRead.refused("`{DapLaunchArgument.test.name}.{testSelectField}` must be a string")
 	if select == "" then return TestTargetRead.refused("`{DapLaunchArgument.test.name}.{testSelectField}` must not be empty")
 	return TestTargetRead.read(LaunchTarget.test(path.clone(), select: select.clone()))
 end 'readTestTarget'
-
-function wrongType(argument String) returns String
-	return "`launch`'s argument `{argument}` is not the type the protocol defines"
-end 'wrongType'
 
 // DapLaunchRead is a launch request read, or why it cannot be launched.
 union DapLaunchRead

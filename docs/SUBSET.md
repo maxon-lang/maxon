@@ -3292,8 +3292,9 @@ with zeros after the sign, the width is a minimum, and the base is `x`, `X`, `o`
 among them) writes a sign only for a type that may be negative and the others write the bit pattern of the 64-bit word; for
 a float `[0][width][.precision]`: the places are rounded half to even from the exact value of the double, and without them
 the shortest text that reads back as it, with the sign before the fill and `inf` and `nan` as they are; for a `String`
-`[width]q` writes it as a literal with the escapes `\"`, `\\`, `\{`, `\}`, `\n`, `\r`, `\t` and `\u00XX` of the other control
-characters, padded on the left with spaces. A width or a precision past `u32.max` is `E2011`. The text is made by
+`[width]q` writes it as a literal with the escapes `\"`, `\\`, `\{`, `\}`, `\n`, `\r`, `\t` and `\uXXXX` of the other control
+characters (the C1 ones too), of LS and PS and of the bidirectional controls ("Source text"), padded on the left with
+spaces; bytes that are no well-formed UTF-8 are written as they are. A width or a precision past `u32.max` is `E2011`. The text is made by
 `formatInteger`, `formatPadded`, `formatQuoted` and `formatFixed` of `runtime/textops.maxon`, which the interpreter shares,
 from the exact decimal of the double that `ftoaExact` writes (`runtime/floats.maxon`, `ast.floatExactText`). A value of a type of the
 program is given the specifier by its own `toString(format String)` (a `FormattedStringable`), which the interpolation calls

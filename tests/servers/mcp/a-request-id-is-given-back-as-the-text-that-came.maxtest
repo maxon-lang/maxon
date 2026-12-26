@@ -1,0 +1,39 @@
+// Ids that a reader of the number as a float or a machine word spells otherwise, and a string.
+let GivenIds = ["9007199254740993", "-9223372036854775808", "9223372036854775807", "18446744073709551615", "1.5", "1.0", "1e3", "-0", "\"a-text\""]
+
+let NullId = "null"
+
+// The id of an answer as it is written.
+function writtenId(answer JsonDoc) returns String
+	let id = try answer.getChild(answer.root, key: "id") otherwise panic("an answer has no `id`: {Json.stringify(answer)}")
+	return match answer.get(id).kind 'kind'
+		jsonNumber gives try answer.numberText(id) otherwise panic("a number node has no text")
+		jsonString gives Json.quote(answer.get(id).stringValue)
+		jsonNull gives NullId
+		jsonBool or
+		jsonArray or
+		jsonObject gives panic("an answer's `id` is no id: {Json.stringify(answer)}")
+	end 'kind'
+end 'writtenId'
+
+function pingWithId(id String) returns String
+	return "\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"{PingMethod}\"\}"
+end 'pingWithId'
+
+test 'a request id is given back as the text that came'
+	var requests = StringArray.create(0)
+	for id in GivenIds 'ids'
+		requests.push(pingWithId(id))
+	end 'ids'
+	requests.push(pingWithId(NullId))
+	let answers = answersOf(requests, answers: requests.count())
+	var at = 0 as Count
+	for id in GivenIds 'answered'
+		let answer = try answers.get(at) otherwise panic("no answer to the id {id}")
+		try Expect.equal(writtenId(answer), expected: id.clone(), message: "the answer's id is not the request's")
+		at = at + 1
+	end 'answered'
+	let refused = try answers.get(at) otherwise panic("no answer to the null id")
+	try Expect.equal(writtenId(refused), expected: NullId, message: "a refused id is answered as null")
+	try Expect.equal(rpcErrorCode(refused), expected: -32600, message: "a null id is an invalid request")
+end 'a request id is given back as the text that came'
