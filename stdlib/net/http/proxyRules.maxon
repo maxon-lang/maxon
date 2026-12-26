@@ -1,0 +1,163 @@
+// Which proxy a URL gets, by the values of the environment's variables, after Go's golang.org/x/net/http/httpproxy.
+
+typealias HttpPrefixBits = int(0 to 128)
+
+let EveryHostEntry = "*"
+
+let LoopbackName = "localhost"
+
+let BitsPerByte = 8
+
+// The prefix that an IPv6 block of IPv4-mapped addresses has before the bits of the IPv4 block.
+let MappedPrefixBits = 96 as HttpPrefixBits
+
+// The variables' values, each empty where it is unset: an empty variable counts as unset.
+type HttpProxyVariables
+	let upperHttpsProxy as String
+	let lowerHttpsProxy as String
+	let upperHttpProxy as String
+	let lowerHttpProxy as String
+	let upperNoProxy as String
+	let lowerNoProxy as String
+	let requestMethod as String
+
+	static function create(upperHttpsProxy String = "", lowerHttpsProxy String = "", upperHttpProxy String = "", lowerHttpProxy String = "", upperNoProxy String = "", lowerNoProxy String = "", requestMethod String = "") returns HttpProxyVariables
+		return HttpProxyVariables{upperHttpsProxy: upperHttpsProxy.clone(), lowerHttpsProxy: lowerHttpsProxy.clone(), upperHttpProxy: upperHttpProxy.clone(), lowerHttpProxy: lowerHttpProxy.clone(), upperNoProxy: upperNoProxy.clone(), lowerNoProxy: lowerNoProxy.clone(), requestMethod: requestMethod.clone()}
+	end 'create'
+end 'HttpProxyVariables'
+
+union HttpProxyChoice
+	direct
+	through(address String) // as its variable spells it
+	untrustedInCgi
+end 'HttpProxyChoice'
+
+// The host and port that a connection would dial, as the rules compare them.
+type HttpAskedHost
+	let name as String // in lower case, without a dot at its end
+	let address as core.Option with ByteArray // of a literal, an IPv4-mapped one as IPv4
+	let port as NetworkPort
+
+	static function of(host String, port NetworkPort) returns HttpAskedHost
+		var address = core.Option.none as core.Option with ByteArray
+		if let literal = try net.addressLiteral(host.addressableBytes()) 'literal'
+			address = core.Option.some(net.unmapped(literal))
+		end 'literal'
+		return HttpAskedHost{name: withoutEndingDot(host.toLower()), address: address, port: port}
+	end 'of'
+
+	function isLoopback() returns bool
+		return match address 'address'
+			some(bytes) gives net.isLoopback(bytes)
+			none gives name == LoopbackName
+		end 'address'
+	end 'isLoopback'
+end 'HttpAskedHost'
+
+// `host` is the URL's, without the brackets of an IPv6 address.
+function httpProxyChoiceOf(scheme HttpUrlScheme, host String, port NetworkPort, variables HttpProxyVariables) returns HttpProxyChoice
+	let proxy = match scheme 'scheme'
+		http gives firstSet(variables.upperHttpProxy, lower: variables.lowerHttpProxy)
+		https gives firstSet(variables.upperHttpsProxy, lower: variables.lowerHttpsProxy)
+	end 'scheme'
+	if proxy.isEmpty() then return HttpProxyChoice.direct
+	let asked = HttpAskedHost.of(host, port: port)
+	if asked.isLoopback() or noProxyHolds(firstSet(variables.upperNoProxy, lower: variables.lowerNoProxy), asked: asked) 'excluded'
+		return HttpProxyChoice.direct
+	end 'excluded'
+	// A CGI program's HTTP_PROXY can be what a client sent as its `Proxy` header. Unlike Go, this is asked after the exclusions:
+	// a host that takes no proxy has none to refuse.
+	if scheme == HttpUrlScheme.http and not variables.requestMethod.isEmpty() then return HttpProxyChoice.untrustedInCgi
+	return HttpProxyChoice.through(proxy)
+end 'httpProxyChoiceOf'
+
+function firstSet(upper String, lower String) returns String
+	return lower.clone() if upper.isEmpty() else upper.clone()
+end 'firstSet'
+
+function withoutEndingDot(name String) returns String
+	let cut = try name.cutSuffix(".") otherwise name
+	return cut.clone()
+end 'withoutEndingDot'
+
+function noProxyHolds(list String, asked HttpAskedHost) returns bool
+	for spelled in list.split(",") 'entries'
+		let entry = generalcategory.trimmedOfWhitespaceAndNewlines(spelled).toLower()
+		if noProxyEntryHolds(entry, asked: asked) then return true
+	end 'entries'
+	return false
+end 'noProxyHolds'
+
+// An entry is `*`, a CIDR block, or a name or an address with an optional port, an IPv6 address with a port in brackets.
+function noProxyEntryHolds(entry String, asked HttpAskedHost) returns bool
+	if entry == EveryHostEntry then return true
+	if entry.contains("/") then return noProxyBlockHolds(entry, asked: asked)
+	if entry.startsWith("[") then return noProxyBracketedHolds(entry, asked: asked)
+	let parts = entry.split(":")
+	// With two colons or more it can only be a bare IPv6 address, which has no port.
+	if parts.count() > 2 then return noProxyAddressHolds(entry, asked: asked)
+	let host = try parts.get(0) otherwise panic("a split has a part")
+	if parts.count() == 2 'ported'
+		let port = parts.get(1)
+		if not noProxyPortHolds(port, asked: asked) then return false
+	end 'ported'
+	return noProxyAddressHolds(host, asked: asked) or noProxyNameHolds(withoutEndingDot(host), asked: asked)
+end 'noProxyEntryHolds'
+
+function noProxyBracketedHolds(entry String, asked HttpAskedHost) returns bool
+	let inside = try entry.cutPrefix("[") otherwise panic("the entry opens with a bracket")
+	let parts = inside.split("]")
+	if parts.count() != 2 then return false
+	let address = parts.get(0)
+	let after = parts.get(1)
+	if not address.contains(":") then return false
+	if after.isEmpty() then return noProxyAddressHolds(address, asked: asked)
+	let port = try after.cutPrefix(":") otherwise return false
+	return noProxyPortHolds(port, asked: asked) and noProxyAddressHolds(address, asked: asked)
+end 'noProxyBracketedHolds'
+
+// An empty port is every port, as Go's SplitHostPort gives it.
+function noProxyPortHolds(text String, asked HttpAskedHost) returns bool
+	if text.isEmpty() then return true
+	let port = try NetworkPort.fromDigits(text) otherwise return false
+	return port == asked.port
+end 'noProxyPortHolds'
+
+function noProxyAddressHolds(text String, asked HttpAskedHost) returns bool
+	let address = try net.addressLiteral(text.addressableBytes()) otherwise return false
+	return asked.address.holds(net.unmapped(address))
+end 'noProxyAddressHolds'
+
+// Names are matched by their text alone, so none of them holds an address. `.a.com` and `*.a.com` are the names under a.com.
+function noProxyNameHolds(entry String, asked HttpAskedHost) returns bool
+	if asked.address.isSome() then return false
+	let below = try entry.cutPrefix("*") otherwise entry
+	if below.startsWith(".") then return isUnder(asked.name, suffix: below)
+	return asked.name == entry or isUnder(asked.name, suffix: ".{entry}")
+end 'noProxyNameHolds'
+
+// A dot alone is the suffix of no domain.
+function isUnder(name String, suffix String) returns bool
+	return suffix != "." and name.endsWith(suffix)
+end 'isUnder'
+
+function noProxyBlockHolds(entry String, asked HttpAskedHost) returns bool
+	let parts = entry.split("/")
+	if parts.count() != 2 then return false
+	let spelled = parts.get(0)
+	let length = parts.get(1)
+	var network = try net.addressLiteral(spelled.addressableBytes()) otherwise return false
+	var bits = try HttpPrefixBits.fromDigits(length) otherwise return false
+	let width = try network.count() * BitsPerByte otherwise panic("an address has 4 or 16 bytes")
+	if bits > width then return false
+	// A block of mapped addresses alone is an IPv4 block, as Go's IPNet reads it.
+	let plain = net.unmapped(network.clone())
+	if plain.count() < network.count() and bits >= MappedPrefixBits 'mapped'
+		network = plain
+		bits = (bits - MappedPrefixBits) as HttpPrefixBits
+	end 'mapped'
+	return match asked.address 'address'
+		some(address) gives address.count() == network.count() and net.addressHasPrefix(address, prefix: network, bits: bits as Count)
+		none gives false
+	end 'address'
+end 'noProxyBlockHolds'

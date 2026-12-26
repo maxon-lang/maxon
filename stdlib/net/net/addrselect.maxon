@@ -52,19 +52,20 @@ type PolicyEntry
 		end 'pad'
 		return PolicyEntry{prefix: prefix, bits: bits, precedence: precedence, label: label}
 	end 'of'
-
-	function contains(address ByteArray) returns bool
-		for (i, b) in prefix.enumerated() 'bytes'
-			let covered = dnsTimes(i as Count, by: byteBits)
-			if covered >= bits then return true
-			let remaining = dnsMinus(bits, less: covered)
-			let theirs = try address.get(i) otherwise return false
-			if remaining >= byteBits and theirs != b then return false
-			if remaining < byteBits and (theirs shr (byteBits - remaining)) != (b shr (byteBits - remaining)) then return false
-		end 'bytes'
-		return true
-	end 'contains'
 end 'PolicyEntry'
+
+// addressHasPrefix is whether an address begins with the first `bits` bits of a prefix, which is at least as long as they.
+export function addressHasPrefix(address ByteArray, prefix ByteArray, bits Count) returns bool
+	for (i, b) in prefix.enumerated() 'bytes'
+		let covered = dnsTimes(i as Count, by: byteBits)
+		if covered >= bits then return true
+		let remaining = dnsMinus(bits, less: covered)
+		let theirs = try address.get(i) otherwise return false
+		if remaining >= byteBits and theirs != b then return false
+		if remaining < byteBits and (theirs shr (byteBits - remaining)) != (b shr (byteBits - remaining)) then return false
+	end 'bytes'
+	return true
+end 'addressHasPrefix'
 
 typealias PolicyEntries = Array with PolicyEntry
 
@@ -139,24 +140,29 @@ function addressIsMapped(wide ByteArray) returns bool
 	return true
 end 'addressIsMapped'
 
+// isLoopback is Go's IP.IsLoopback: 127/8 and ::1, an IPv4-mapped address as its IPv4 one.
+export function isLoopback(address ByteArray) returns bool
+	let plain = unmapped(address.clone())
+	if plain.count() == ipv4Bytes then return plain.get(0) == ipv4LoopbackFirst
+	for (i, b) in plain.enumerated() 'bytes'
+		let wanted = 1 as Byte if i == ipv6Bytes - 1 else 0
+		if b != wanted then return false
+	end 'bytes'
+	return true
+end 'isLoopback'
+
 // classifyScope is Go's classifyScope: RFC 6724 3.1's scope of an address.
 function classifyScope(wide ByteArray) returns Count
 	let mapped = addressIsMapped(wide)
 	let first = try wide.get(0) otherwise 0
 	let second = try wide.get(1) otherwise 0
-	var loopback = false
+	let loopback = isLoopback(wide)
 	var linkLocal = false
 	if mapped 'four'
 		let a = try wide.get(mappedPrefixBytes) otherwise 0
 		let b = try wide.get(mappedPrefixBytes + 1) otherwise 0
-		loopback = a == ipv4LoopbackFirst
 		linkLocal = a == ipv4LinkLocalFirst and b == ipv4LinkLocalSecond
 	end 'four' else 'six'
-		var allZero = true
-		for (i, byte) in wide.enumerated() 'leading'
-			if i < ipv6Bytes - 1 and byte != 0 then allZero = false
-		end 'leading'
-		loopback = allZero and (try wide.last() otherwise 0) == 1
 		linkLocal = first == ipv6LinkLocalFirst and (second and ipv6LinkLocalMask) == ipv6LinkLocalSecond
 	end 'six'
 	if loopback or linkLocal then return scopeLinkLocal
@@ -172,7 +178,7 @@ function addressAttributesOf(address ByteArray, table PolicyEntries) returns Add
 	let wide = addressAs16(address)
 	let scope = classifyScope(wide)
 	for entry in table 'table'
-		if entry.contains(wide) then return AddressAttributes.of(scope, precedence: entry.precedence, label: entry.label)
+		if addressHasPrefix(wide, prefix: entry.prefix, bits: entry.bits) then return AddressAttributes.of(scope, precedence: entry.precedence, label: entry.label)
 	end 'table'
 	panic("addrselect: the policy table ends with the prefix of every address")
 end 'addressAttributesOf'

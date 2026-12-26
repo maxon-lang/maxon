@@ -1,0 +1,86 @@
+// The rules alone, over URLs as a request reads them: nothing is read from the environment and no name is resolved.
+
+function chosen(target String, variables HttpProxyVariables) returns String
+	let address = try url.URL.parse(target) otherwise panic("no URL: {target}")
+	let asked = try httpConnectTargetOf(address) otherwise panic("no target: {target}")
+	return match httpProxyChoiceOf(asked.scheme, host: asked.host, port: asked.port, variables: variables) 'choice'
+		direct gives "direct"
+		through(proxy) gives "through {proxy}"
+		untrustedInCgi gives "untrustedInCgi"
+	end 'choice'
+end 'chosen'
+
+function expectChoice(row String, target String, variables HttpProxyVariables, wanted String)
+	let got = chosen(target, variables: variables)
+	if got != wanted then panic("{row}, {target}: {got}, and not {wanted}")
+end 'expectChoice'
+
+function expectExclusion(list String, target String, wanted String)
+	let variables = HttpProxyVariables.create(upperHttpsProxy: "p:1", upperHttpProxy: "p:1", upperNoProxy: list)
+	expectChoice("NO_PROXY=[{list}]", target: target, variables: variables, wanted: wanted)
+end 'expectExclusion'
+
+// A NO_PROXY, a URL, and whether the list keeps the URL from the proxy.
+typealias ExclusionRow = (String, String, bool)
+
+test 'Each scheme has its own variable, the upper case one first, and an empty one is unset'
+	let none = HttpProxyVariables.create()
+	expectChoice("nothing set", target: "http://a.com/", variables: none, wanted: "direct")
+	expectChoice("nothing set", target: "https://a.com/", variables: none, wanted: "direct")
+	let http = HttpProxyVariables.create(upperHttpProxy: "H:1")
+	expectChoice("HTTP_PROXY", target: "http://a.com/", variables: http, wanted: "through H:1")
+	expectChoice("HTTP_PROXY", target: "https://a.com/", variables: http, wanted: "direct")
+	let https = HttpProxyVariables.create(upperHttpsProxy: "S:1")
+	expectChoice("HTTPS_PROXY", target: "https://a.com/", variables: https, wanted: "through S:1")
+	expectChoice("HTTPS_PROXY", target: "http://a.com/", variables: https, wanted: "direct")
+	let lower = HttpProxyVariables.create(lowerHttpsProxy: "s:2", lowerHttpProxy: "h:2")
+	expectChoice("lower case", target: "http://a.com/", variables: lower, wanted: "through h:2")
+	expectChoice("lower case", target: "https://a.com/", variables: lower, wanted: "through s:2")
+	let both = HttpProxyVariables.create(upperHttpsProxy: "S:1", lowerHttpsProxy: "s:2", upperHttpProxy: "H:1", lowerHttpProxy: "h:2")
+	expectChoice("both", target: "http://a.com/", variables: both, wanted: "through H:1")
+	expectChoice("both", target: "https://a.com/", variables: both, wanted: "through S:1")
+	let emptied = HttpProxyVariables.create(upperHttpsProxy: "", lowerHttpsProxy: "s:2", upperHttpProxy: "", lowerHttpProxy: "h:2")
+	expectChoice("empty upper case", target: "http://a.com/", variables: emptied, wanted: "through h:2")
+	expectChoice("empty upper case", target: "https://a.com/", variables: emptied, wanted: "through s:2")
+	let spelled = HttpProxyVariables.create(upperHttpProxy: " HTTP://Ann:p%40ss@Proxy.Example:3128/ ")
+	expectChoice("an address is not read", target: "http://a.com/", variables: spelled, wanted: "through  HTTP://Ann:p%40ss@Proxy.Example:3128/ ")
+end 'Each scheme has its own variable, the upper case one first, and an empty one is unset'
+
+test 'NO_PROXY is read in upper case first, and an empty one is unset'
+	let both = HttpProxyVariables.create(upperHttpProxy: "p:1", upperNoProxy: "a.com", lowerNoProxy: "b.com")
+	expectChoice("both", target: "http://a.com/", variables: both, wanted: "direct")
+	expectChoice("both", target: "http://b.com/", variables: both, wanted: "through p:1")
+	let lower = HttpProxyVariables.create(upperHttpProxy: "p:1", upperNoProxy: "", lowerNoProxy: "b.com")
+	expectChoice("lower case", target: "http://b.com/", variables: lower, wanted: "direct")
+end 'NO_PROXY is read in upper case first, and an empty one is unset'
+
+test 'A loopback host is reached directly'
+	for target in ["http://localhost/", "http://LocalHost:8080/", "http://localhost./", "https://localhost:8443/", "http://127.0.0.1/", "http://127.255.0.9/", "http://[::1]/", "https://[0:0:0:0:0:0:0:1]:1/", "http://[::ffff:127.0.0.1]/", "http://[::ffff:7f00:2]/"] 'loopback'
+		expectExclusion("", target: target, wanted: "direct")
+	end 'loopback'
+	for target in ["http://localhost.example/", "http://a.localhost/", "http://126.0.0.1/", "http://128.0.0.1/", "http://0.0.0.0/", "http://[::]/", "http://[::2]/", "http://[100::1]/", "http://[::ffff:128.0.0.1]/"] 'other'
+		expectExclusion("", target: target, wanted: "through p:1")
+	end 'other'
+end 'A loopback host is reached directly'
+
+// The rows are by name, port, address and CIDR block in turn.
+test 'What NO_PROXY keeps from the proxy, and what it does not'
+	let rows = [("a.com", "http://a.com/", true), ("a.com", "http://x.y.a.com/", true), ("a.com", "http://A.COM/", true), ("A.Com", "http://a.com/", true), ("b.com,a.com", "http://a.com/", true), (" b.com ,\t a.com \n", "http://a.com/", true), ("a.com", "http://a.com./", true), ("a.com.", "http://a.com./", true), ("a.com.", "http://x.a.com/", true), (".a.com", "http://x.a.com/", true), ("*.a.com", "http://x.y.a.com/", true), (".a.com", "http://x.a.com./", true), ("*", "http://a.com/", true), ("b.com,*", "https://10.0.0.1/", true), ("*", "http://[2001:db8::1]/", true), ("a.com:80", "http://a.com/", true), ("a.com:443", "https://a.com/", true), ("a.com:8080", "http://x.a.com:8080/", true), (".a.com:80", "http://x.a.com/", true), ("a.com.:80", "http://a.com/", true), ("a.com:", "http://a.com:8080/", true), (":80,a.com", "http://a.com:8080/", true), ("10.0.0.1:80", "http://10.0.0.1/", true), ("10.0.0.1:8080", "http://10.0.0.1:8080/", true), ("[2001:db8::1]:443", "https://[2001:db8::1]/", true), ("[::ffff:10.0.0.1]:80", "http://10.0.0.1/", true), ("10.0.0.1", "http://10.0.0.1/", true), ("2001:db8::1", "http://[2001:db8::1]/", true), ("[2001:db8::1]", "http://[2001:db8::1]/", true), ("2001:DB8:0:0:0:0:0:1", "http://[2001:db8::1]/", true), ("2001:db8::0.0.0.1", "http://[2001:db8::1]/", true), ("10.0.0.1", "http://[::ffff:10.0.0.1]/", true), ("::ffff:a00:1", "http://10.0.0.1/", true), ("10.0.0.0/8", "http://10.200.3.4/", true), ("10.1.2.3/8", "http://10.9.9.9/", true), ("10.0.0.128/25", "http://10.0.0.200/", true), ("10.0.0.7/32", "http://10.0.0.7/", true), ("0.0.0.0/0", "http://203.0.113.7/", true), ("10.0.0.0/8", "http://[::ffff:10.1.1.1]/", true), ("::ffff:10.0.0.0/104", "http://10.5.5.5/", true), ("::ffff:0:0/96", "http://203.0.113.7/", true), ("2001:db8::/32", "http://[2001:db8:1::5]/", true), ("2001:db8:ffff::/33", "http://[2001:db8:8000::1]/", true), ("2001:db8::1/128", "http://[2001:db8::1]/", true), ("::/0", "http://[2001:db8::1]/", true), ("a.com,10.0.0.0/8", "http://10.0.0.1:8080/", true), ("", "http://a.com/", false), (" , ,", "http://a.com/", false), ("a.com", "http://xa.com/", false), ("a.com", "http://a.com.example/", false), ("x.a.com", "http://a.com/", false), (".a.com", "http://a.com/", false), ("*.a.com", "http://a.com/", false), ("*a.com", "http://a.com/", false), ("a.*", "http://a.com/", false), (".", "http://a.com./", false), ("*.", "http://a.com/", false), ("a.com b.com", "http://a.com/", false), ("http://a.com", "http://a.com/", false), ("a.com/8", "http://a.com/", false), ("0.1", "http://10.0.0.1/", false), (".0.1", "http://10.0.0.1/", false), ("a.com:8080", "http://a.com/", false), ("a.com:443", "http://a.com/", false), ("a.com:80", "https://a.com/", false), ("10.0.0.1:8080", "http://10.0.0.1/", false), ("[2001:db8::1]:8080", "http://[2001:db8::1]/", false), ("a.com:x", "http://a.com/", false), ("a.com:65616", "http://a.com/", false), ("a.com:-1", "http://a.com/", false), ("a.com:80:80", "http://a.com/", false), (":80", "http://a.com/", false), ("10.0.0.1", "http://10.0.0.2/", false), ("2001:db8::1", "http://[2001:db8::2]/", false), ("[10.0.0.1]", "http://10.0.0.1/", false), ("[10.0.0.1]:80", "http://10.0.0.1/", false), ("[a.com]:80", "http://a.com/", false), ("[2001:db8::1", "http://[2001:db8::1]/", false), ("[2001:db8::1]x", "http://[2001:db8::1]/", false), ("[2001:db8::1]80", "http://[2001:db8::1]/", false), ("[[2001:db8::1]]", "http://[2001:db8::1]/", false), ("10.0.0.0/8", "http://11.0.0.1/", false), ("10.0.0.128/25", "http://10.0.0.100/", false), ("10.0.0.7/32", "http://10.0.0.6/", false), ("2001:db8::/32", "http://[2001:db9::1]/", false), ("2001:db8::1/128", "http://[2001:db8::]/", false), ("10.0.0.0/8", "http://ten.example/", false), ("0.0.0.0/0", "http://name.example/", false), ("0.0.0.0/0", "http://[2001:db8::1]/", false), ("::/0", "http://10.0.0.1/", false), ("10.0.0.0/8", "http://[a00::1]/", false), ("10.0.0.0/33", "http://10.0.0.0/", false), ("2001:db8::/129", "http://[2001:db8::]/", false), ("10.0.0.0/", "http://10.0.0.0/", false), ("10.0.0.0/x", "http://10.0.0.0/", false), ("10.0.0.0/-1", "http://10.0.0.0/", false), ("10.0.0.0/8/8", "http://10.0.0.1/", false), ("10.0.0.0/8:80", "http://10.0.0.1/", false), ("[2001:db8::]/32", "http://[2001:db8::1]/", false), ("10/8", "http://10.0.0.1/", false), ("/8", "http://10.0.0.1/", false)]
+	for (list, target, held) in rows 'rows'
+		expectExclusion(list, target: target, wanted: "direct" if held else "through p:1")
+	end 'rows'
+end 'What NO_PROXY keeps from the proxy, and what it does not'
+
+test 'In a CGI program HTTP_PROXY is refused where it would serve the request'
+	let upper = HttpProxyVariables.create(upperHttpsProxy: "S:1", upperHttpProxy: "H:1", upperNoProxy: "a.com", requestMethod: "GET")
+	expectChoice("HTTP_PROXY", target: "http://b.com/", variables: upper, wanted: "untrustedInCgi")
+	expectChoice("HTTPS_PROXY", target: "https://b.com/", variables: upper, wanted: "through S:1")
+	expectChoice("an excluded host", target: "http://a.com/", variables: upper, wanted: "direct")
+	expectChoice("a loopback host", target: "http://localhost/", variables: upper, wanted: "direct")
+	let lower = HttpProxyVariables.create(lowerHttpProxy: "h:2", requestMethod: "POST")
+	expectChoice("http_proxy", target: "http://b.com/", variables: lower, wanted: "untrustedInCgi")
+	let unset = HttpProxyVariables.create(upperHttpsProxy: "S:1", requestMethod: "GET")
+	expectChoice("no HTTP_PROXY", target: "http://b.com/", variables: unset, wanted: "direct")
+	let empty = HttpProxyVariables.create(upperHttpProxy: "H:1", requestMethod: "")
+	expectChoice("an empty REQUEST_METHOD", target: "http://b.com/", variables: empty, wanted: "through H:1")
+end 'In a CGI program HTTP_PROXY is refused where it would serve the request'
