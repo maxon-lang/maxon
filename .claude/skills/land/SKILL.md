@@ -185,7 +185,7 @@ Only its last landing is a substantial one:
 - **An earlier landing is `gate land --earlier`.** It runs the least that keeps main usable: the compiler is built from its own sources
   (`compiler through C1`), the cases that the diff changes pass (the case steps, and `stdlib's tests` and `debug info` for a changed
   test of theirs) and the support files that it changes are linted (`lint support files`), which no case step does for every
-  target. It runs no `layout`, `single-line ifs`, other lint, ledger, page or other step, compares no self compile
+  target, and `server harness` runs for a changed source of the server tests. It runs no `layout`, `single-line ifs`, other lint, ledger, page or other step, compares no self compile
   time, and gets no review. Its line says `an earlier landing of its task`: keep the commit it names.
 - **The last landing is `gate land --completes=<commit>,...`**, with every commit that the task's earlier landings put on main. Its
   focused gate is over the paths that they and the branch change, and not over what only other work changed in between; the self
@@ -270,6 +270,9 @@ step that selects nothing prints `ran no case` and why.
 | a tree of `tools/gate/suites/trees.maxon` (`runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/wsllauncher/`, `tools/benchrun/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/probes/`, `tools/stress/`) | that tree's `lint <tree>` (`maxon lint`, with `--tests` for a tree that holds files of tests: `check`, `build` and `test` run none of the lint rules). The library's, ~10 s, judges it whole against its uses, so `tests/library/` and `tests/support/` call for it too |
 | a driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`) | `lint driver files`, which lints every driver file, `maxon.maxtasks` with the pinned release that judges it |
 | `tools/stress/`, `tools/probes/` | `stress programs`: every program of `tools/stress/` built as `tools/probes/` stages it, none run (`lint tools/stress` lints them as it stages them) |
+| a `.maxon` or `.maxtest` file below `tests/servers/`, a deleted one too | `server harness`: `test tests/servers --filter=tests/servers/harness/`, the harness's own tests, which read every source of the server tests and hold each to their rules (a few seconds) |
+| a `.maxon` file below `maxon-bin/interp/` or `maxon-bin/cells/` | `interp roots`: `test maxon-bin/interp --filter=roots.maxtest` |
+| a `.maxon` file below `stdlib/` | `cli lint`: the cases of `tests/servers/cli` that lint the library |
 | `stdlib/archive/`, `stdlib/compress/`, `tools/probes/` | `archive probe`: `probes archives` over a few hundred seeds (`tools/probes/README.md`); CI's `fuzz archives` runs many more |
 | `.github/workflows/`, `.github/actions/`, `tools/ci/`, `tools/scripts/targets/targets.tsv`, a `.sh` file under `tools/`, the seed pin or `tools/gate/seed-build-flags` | `CI workflows`: `tools/ci/` built by the seed, then `bin/ci workflows`, which holds every workflow to its rule |
 | `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`, `vscode-extension/`, `RELEASE_NOTES.md` | `site pages` (`gate site --check`, `tools/sitesync/` built by the seed, which checks every repository path the documents cite: regenerate with `./tools/gate.sh site` and commit the pages) |
