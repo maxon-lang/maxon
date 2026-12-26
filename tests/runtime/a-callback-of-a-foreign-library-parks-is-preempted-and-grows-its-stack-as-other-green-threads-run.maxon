@@ -12,14 +12,14 @@
 // deadline-ms: 30000
 //> awaits another that is called back too: returned 23
 //> computes until another has run: returned 5
-//> a hundred thousand calls deep: returned 100000
+//> many calls deep: returned from each: true
 //> yields and calls the library again: returned 24
 //> cancelled between the binding of two functions and the start of C: returned 11, each ran once: true, left bound: 0
 //> looks only with a processor for the other side: true
 //> at one processor:
 //> awaits another that is called back too: returned 23
 //> computes until another has run: returned 5
-//> a hundred thousand calls deep: returned 100000
+//> many calls deep: returned from each: true
 //> yields and calls the library again: returned 24
 //> cancelled between the binding of two functions and the start of C: returned 11, each ran once: true, left bound: 0
 //> looks only with a processor for the other side: true
@@ -63,6 +63,9 @@ let oneProcessorMode = "one"
 
 	let depth = 100000 as Count
 
+	// Where every call moves the stack, each copies all of it, so the bytes go by the square of the depth: 80 GB for the depth above.
+	let movedDepth = 10000 as Count
+
 	let runBoundMs = 20000 as Count
 
 	// calls is the C function: it calls the callback with its second word.
@@ -100,7 +103,7 @@ let oneProcessorMode = "one"
 			end 'computing'
 			gives(area, result: greenAwait(setter))
 		end 'computes'
-		if asks == asksDepth then gives(area, result: deep(depth))
+		if asks == asksDepth then gives(area, result: deep(chosenDepth()))
 		if asks == asksYield 'yields'
 			greenYield()
 			let inner = called(bench, asks: asksPlain)
@@ -125,6 +128,10 @@ let oneProcessorMode = "one"
 		__Raw.storeRelease(greenArgument(g, index: 0), offset: benchFlag, value: 1)
 		return 5
 	end 'setsFlag'
+
+	function chosenDepth() returns Count
+		return depth if stackMoves(schedulerOfThread()) == 0 else movedDepth
+	end 'chosenDepth'
 
 	function deep(left Count) returns Count
 		if left == 0 then return 0
@@ -221,7 +228,7 @@ let oneProcessorMode = "one"
 		let bench = benchOf(other)
 		print("awaits another that is called back too: returned {called(bench, asks: asksAwait)}\n")
 		print("computes until another has run: returned {called(bench, asks: asksCompute)}\n")
-		print("a hundred thousand calls deep: returned {called(bench, asks: asksDepth)}\n")
+		print("many calls deep: returned from each: {called(bench, asks: asksDepth) == chosenDepth()}\n")
 		print("yields and calls the library again: returned {called(bench, asks: asksYield)}\n")
 		print("cancelled between the binding of two functions and the start of C: {cancelledBetween(bench)}\n")
 		let looks = wordAt(foreignCallbacks(wordAt(bench, offset: benchWorker)), offset: callbacksSpin) != 0

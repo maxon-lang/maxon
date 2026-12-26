@@ -9,8 +9,8 @@
 // unsupported-targets: wasm32-wasi
 // model-gap: files
 // deadline-ms: 60000
-//> 3 libraries, sides that look first: 6000 calls, wrong 0
-//> 3 libraries, sides that sleep at once: 6000 calls, wrong 0
+//> 3 libraries, sides that look first: wrong 0
+//> 3 libraries, sides that sleep at once: wrong 0
 
 #if os(Windows) or os(Linux) or os(macOS)
 	typealias HoldLength = int(1 to 50000)
@@ -20,6 +20,9 @@
 	let libraries = 3 as Count
 
 	let calls = 2000 as Count
+
+	// Where every call of a function moves the stack, a call of a library takes some 60 times as long.
+	let movedCalls = 400 as Count
 
 	let mostCallbacks = 3 as Count
 
@@ -103,12 +106,16 @@
 		return right
 	end 'calledRight'
 
+	function chosenCalls() returns Count
+		return calls if stackMoves(schedulerOfThread()) == 0 else movedCalls
+	end 'chosenCalls'
+
 	// callsMany makes the calls of one library, and gives how many went wrong.
 	function callsMany(g Count) returns Count
 		let bench = greenArgument(g, index: 0)
 		var seed = greenArgument(g, index: 1)
 		var wrong = 0 as Count
-		for _ in 0 upto calls 'calls'
+		for _ in 0 upto chosenCalls() 'calls'
 			seed = held(seed)
 			if not calledRight(bench, seed: seed, callbacks: seed mod (mostCallbacks + 1)) then wrong = __Raw.wrappingAdd(wrong, right: 1)
 		end 'calls'
@@ -148,8 +155,8 @@
 	end 'round'
 
 	function harness() returns ExitCode
-		print("{libraries} libraries, sides that look first: {libraries * calls} calls, wrong {round(true)}\n")
-		print("{libraries} libraries, sides that sleep at once: {libraries * calls} calls, wrong {round(false)}\n")
+		print("{libraries} libraries, sides that look first: wrong {round(true)}\n")
+		print("{libraries} libraries, sides that sleep at once: wrong {round(false)}\n")
 		return 0
 	end 'harness'
 #else
