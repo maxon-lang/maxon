@@ -857,11 +857,20 @@ release's version as its heading when the release is cut.
 - `HttpClient` follows a redirect, a 301, 302, 303, 307 or 308 with a `Location`, where it returned the 3xx: `send`, `get`,
   `post`, `put` and `delete` give the answer of the request that the redirect asks for, and throw
   `HttpError.redirectRefused` for one that leads from `https` to `http`, one whose `Location` is no `http` or `https` URL,
-  and one past 10 redirects.
-  Fix: where the 3xx itself is wanted, make an `HttpRequest` and pass `redirects: HttpRedirects.returned` to
-  `HttpClient.send`.
-- `HttpError` has the case `redirectRefused(reason, location)`, and `StatusCode` the cases `seeOther`, `temporaryRedirect`
-  and `permanentRedirect`, so 303, 307 and 308 are no longer `other`.
+  and one past 10 redirects. A redirect to another origin takes no `Authorization` or `Cookie` with it, but a 307 or 308,
+  and a 301 or 302 to a method other than `POST`, send the body to that origin too; and a server can send the client to an
+  address of the client's own machine or network.
+  Fix: where the 3xx itself is wanted, or where a URL or a server is not trusted, make an `HttpRequest`, pass
+  `redirects: HttpRedirects.returned` to `HttpClient.send`, and judge each `Location` yourself.
+- `HttpClient` sends each request through the proxy that `HTTPS_PROXY`, for an `https` URL, or `HTTP_PROXY`, for an
+  `http` one, names, where either case of the name is set and `NO_PROXY` does not cover the URL; a `localhost` or loopback
+  URL goes direct.
+  Fix: where a request must not go by the environment's proxy, pass `proxy: HttpProxy.direct` to `HttpClient.send`.
+- A `Proxy-Authorization` set on a request no longer reaches a server: `HttpClient.send` leaves it out of a direct
+  request and of one through a tunnel, and sends it only on an `http` request to a proxy that has no user name of its own.
+  Fix: give a proxy its user name and password with `HttpProxyServer.setCredentials`, or in its address.
+- `HttpError` has the cases `redirectRefused(reason, location)` and `proxyFailed(error)`, and `StatusCode` the cases
+  `seeOther`, `temporaryRedirect` and `permanentRedirect`, so 303, 307 and 308 are no longer `other`.
   Fix: add the cases to a `match` that names every one (E2026), and match those three statuses by name.
 - `HttpServer` answers 414 where a request line is longer than `ServerConfig.maxRequestLineBytes`, which was a 431, and 501 for a
   method of more than 34 bytes and for a transfer coding it does not know before a last `chunked`, which were each a 400.

@@ -97,6 +97,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -277,6 +278,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -472,6 +474,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -632,6 +635,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -822,6 +826,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -1003,6 +1008,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -1254,6 +1260,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -1631,6 +1638,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -1847,6 +1855,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -2001,6 +2010,7 @@ function refusedFromHttps(securePort NetworkPort, location String) returns Strin
 		return match error 'why'
 			redirectRefused(reason, sent) gives "{reason.name} location-as-sent={sent == location}"
 			invalidUrl or
+			proxyFailed or
 			connectFailed or
 			sendFailed or
 			recvFailed or
@@ -2115,6 +2125,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -2314,6 +2325,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -2798,6 +2810,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -3035,6 +3048,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or
@@ -3118,6 +3132,270 @@ end 'exchangeOver'
 ```
 ```stdout
 a request beside a silent client: 200 [answered]
+```
+```exitcode
+0
+```
+
+
+<!-- test: http-tls.a-callers-proxy-authorization-reaches-a-proxy-alone -->
+A `Proxy-Authorization` that the caller set reaches no server, neither on a direct request nor through a tunnel, and
+is absent from the `CONNECT` that asks for one. It is sent on an http request to a proxy that has no credentials of its
+own. A tunnel carries a handshake that verifies the server's name, so a certificate for another name is `tlsFailed`.
+```maxon
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 'letter'
+		return symbol - 0x57
+	end 'letter'
+	return try symbol - 0x30 otherwise panic("out of range")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function serverOptions() returns TlsServerOptions
+	let identity = try TlsIdentity.fromDer(ByteArrays from [fromHex(httpLeafHex)], key: fromHex(httpKeyHex)) otherwise panic("the case's identity was refused")
+	var options = TlsServerOptions.create(identity)
+	options.setVerificationTime(verificationTime)
+	return options
+end 'serverOptions'
+
+function clientOptions() returns TlsClientOptions
+	var options = TlsClientOptions.create()
+	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
+	options.setVerificationTime(verificationTime)
+	return options
+end 'clientOptions'
+
+let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
+let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
+let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
+let verificationTime = 1767225600
+
+type FieldHandler implements HttpHandler
+	static function create() returns FieldHandler
+		return FieldHandler{}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let seen = match live.request.field(HttpFieldName from "Proxy-Authorization") 'field'
+			found(value) gives value.clone()
+			absent gives "none"
+		end 'field'
+		let body = "{live.request.method.name} {live.request.target()} proxy-authorization={seen}"
+		return live.respondWith(StatusCode.ok, body: body, contentType: HttpFieldValue.plainText)
+	end 'handle'
+end 'FieldHandler'
+
+let RelayBytes = 16384
+
+typealias OpenSides = int(0 to 2)
+
+// The tunnel's two connections, each side's bytes copied to the other as they come, until both sides have ended.
+service Relay implements Ends has stopPolicy Drain
+	var near as TcpClient
+	var far as TcpClient
+	var sides as OpenSides
+
+	static function create(consumes near TcpClient, consumes far TcpClient) returns Self
+		return Self{near: near, far: far, sides: 2}
+	end 'create'
+
+	export function begin(mutates self)
+		self.near.notifyReadable(self.handle.post(Relay.Message.fromClient))
+		self.far.notifyReadable(self.handle.post(Relay.Message.fromServer))
+	end 'begin'
+
+	export function fromClient(mutates self)
+		var more = true
+		while more 'reads'
+			match consumes try self.near.readAvailable(RelayBytes) otherwise ReadAttempt.ended 'read'
+				bytes(data) then _ = try self.far.send(String.from(data)) otherwise 0
+				wouldBlock then more = false
+				ended then break 'reads'
+			end 'read'
+		end 'reads'
+		if not more 'waits'
+			self.near.notifyReadable(self.handle.post(Relay.Message.fromClient))
+			return
+		end 'waits'
+		try self.far.shutdownWrite() otherwise ignore
+		self.ended(self.handle)
+	end 'fromClient'
+
+	export function fromServer(mutates self)
+		var more = true
+		while more 'reads'
+			match consumes try self.far.readAvailable(RelayBytes) otherwise ReadAttempt.ended 'read'
+				bytes(data) then _ = try self.near.send(String.from(data)) otherwise 0
+				wouldBlock then more = false
+				ended then break 'reads'
+			end 'read'
+		end 'reads'
+		if not more 'waits'
+			self.far.notifyReadable(self.handle.post(Relay.Message.fromServer))
+			return
+		end 'waits'
+		try self.near.shutdownWrite() otherwise ignore
+		self.ended(self.handle)
+	end 'fromServer'
+
+	function ended(mutates self, me Relay.handle)
+		self.sides = try self.sides - 1 otherwise panic("a side ends once")
+		if self.sides == 0 then me.requestStop()
+	end 'ended'
+
+	function finish(consumes self)
+		var client = self.near
+		var server = self.far
+		try client.close() otherwise ignore
+		try server.close() otherwise ignore
+	end 'finish'
+end 'Relay'
+
+// The proxy: it answers a `CONNECT` with a tunnel to the server, on the loopback, and copies the bytes through it, and
+// any other request itself, until one asks for /end. It gives the heads it read, each on a line, a bar for each line's end.
+function tunnelProxy(mutates listener TcpListener, port NetworkPort) returns String
+	var heads = ""
+	while true 'eachRequest'
+		var near = try listener.accept() otherwise return heads
+		var head = ""
+		while not head.endsWith("\r\n\r\n") 'head'
+			let part = try near.readSome(RelayBytes) otherwise ByteArray.create(0)
+			if part.isEmpty() then break 'head'
+			head = "{head}{String.from(part)}"
+		end 'head'
+		if head.startsWith("GET /end ") 'over'
+			try near.close() otherwise ignore
+			break 'eachRequest'
+		end 'over'
+		let lines = head.split("\r\n")
+		heads = "{heads}{lines.joined("|")}\n"
+		if not head.startsWith("CONNECT ") 'notAsked'
+			_ = try near.send("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nby-proxy") otherwise 0
+			try near.close() otherwise ignore
+			continue 'eachRequest'
+		end 'notAsked'
+		var far = try TcpClient.connect("127.0.0.1", port: port) otherwise 'unreached'
+			try near.close() otherwise ignore
+			continue 'eachRequest'
+		end 'unreached'
+		_ = try near.send("HTTP/1.1 200 Connection established\r\n\r\n") otherwise 0
+		let relay = spawn Relay.create(near, far: far)
+		let stopped = relay.stopped()
+		try relay.begin() otherwise panic("a running service takes the send")
+		await stopped
+		relay.stop()
+	end 'eachRequest'
+	return heads
+end 'tunnelProxy'
+
+function stopProxy(port NetworkPort)
+	var conn = try TcpClient.connect("127.0.0.1", port: port) otherwise return
+	_ = try conn.send("GET /end HTTP/1.1\r\n\r\n") otherwise 'unsent'
+		try conn.close() otherwise ignore
+		return
+	end 'unsent'
+	try conn.close() otherwise ignore
+end 'stopProxy'
+
+function describeHttp(error HttpError) returns String
+	return match error 'why'
+		tlsFailed(cause) gives "tlsFailed({cause.name})"
+		invalidUrl or
+		proxyFailed or
+		connectFailed or
+		sendFailed or
+		recvFailed or
+		invalidResponse or
+		unsupportedScheme or
+		timedOut or
+		bodyTooLarge or
+		redirectRefused gives error.name
+	end 'why'
+end 'describeHttp'
+
+function outcomeOf(url String, proxy HttpProxy) returns String
+	var request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "bad-url"
+	try request.setHeader("Proxy-Authorization", value: "Basic Y2FsbGVyOg==") otherwise return "bad-field"
+	let response = try HttpClient.send(request, tls: clientOptions(), proxy: proxy) otherwise (error) 'failed'
+		return describeHttp(error)
+	end 'failed'
+	return "{response.statusCode().number()} [{response.body()}]"
+end 'outcomeOf'
+
+function proxyAt(port NetworkPort, named bool) returns HttpProxy
+	var server = try HttpProxyServer.at("127.0.0.1:{port}") otherwise panic("a proxy's address")
+	if named then try server.setCredentials("ann", password: "p@ss") otherwise panic("a user name and password")
+	return HttpProxy.through(server)
+end 'proxyAt'
+
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(FieldHandler.create()))
+end 'serving'
+
+function main() returns ExitCode
+	for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD"] 'proxyVariables'
+		try Process.removeEnvironmentVariable(name) otherwise return 1
+	end 'proxyVariables'
+	let secure = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 2
+	let securePort = secure.port()
+	let secureOrigin = serving(secure)
+	let plain = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+	let plainPort = plain.port()
+	let plainOrigin = serving(plain)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	let proxyPort = listener.port()
+	let proxy = async tunnelProxy(listener, port: securePort)
+	print("direct https: {outcomeOf("https://localhost:{securePort}/direct", proxy: HttpProxy.direct)}\n")
+	print("direct http: {outcomeOf("http://localhost:{plainPort}/direct", proxy: HttpProxy.direct)}\n")
+	for named in [false, true] 'eachProxy'
+		print("tunnel: {outcomeOf("https://localhost:{securePort}/tunnelled", proxy: proxyAt(proxyPort, named: named))}\n")
+		print("http: {outcomeOf("http://origin.test/", proxy: proxyAt(proxyPort, named: named))}\n")
+	end 'eachProxy'
+	print("another name: {outcomeOf("https://other.test:{securePort}/", proxy: proxyAt(proxyPort, named: false))}\n")
+	stopProxy(proxyPort)
+	let heads = await proxy
+	print(heads.replace(":{securePort}", with: ":PORT"))
+	try listener.close() otherwise ignore
+	secureOrigin.stop(1000)
+	plainOrigin.stop(1000)
+	return 0
+end 'main'
+```
+```stdout
+direct https: 200 [get /direct proxy-authorization=none]
+direct http: 200 [get /direct proxy-authorization=none]
+tunnel: 200 [get /tunnelled proxy-authorization=none]
+http: 200 [by-proxy]
+tunnel: 200 [get /tunnelled proxy-authorization=none]
+http: 200 [by-proxy]
+another name: tlsFailed(certificateRejected)
+CONNECT localhost:PORT HTTP/1.1|Host: localhost:PORT||
+GET http://origin.test/ HTTP/1.1|Host: origin.test|Connection: close|Proxy-Authorization: Basic Y2FsbGVyOg==||
+CONNECT localhost:PORT HTTP/1.1|Host: localhost:PORT|Proxy-Authorization: Basic YW5uOnBAc3M=||
+GET http://origin.test/ HTTP/1.1|Host: origin.test|Connection: close|Proxy-Authorization: Basic YW5uOnBAc3M=||
+CONNECT other.test:PORT HTTP/1.1|Host: other.test:PORT||
 ```
 ```exitcode
 0

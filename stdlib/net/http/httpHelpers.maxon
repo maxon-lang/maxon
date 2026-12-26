@@ -64,15 +64,21 @@ function httpDefaultPortOf(scheme HttpUrlScheme) returns NetworkPort
 end 'httpDefaultPortOf'
 
 // Where a request's connection goes, and the authority its Host names: the host and port of its URL, held to a Host's grammar.
+// `endpoint` is the two with the port always named, as a proxy is asked for a tunnel.
 type HttpConnectTarget
 	public let host as String
 	public let authority as HttpFieldValue
+	public let endpoint as HttpFieldValue
 	public let port as NetworkPort
 	public let scheme as HttpUrlScheme
 
 	static function create(consumes host String, authorityHost String, port NetworkPort, scheme HttpUrlScheme) returns HttpConnectTarget throws HttpError
-		let authority = authorityHost.clone() if port == httpDefaultPortOf(scheme) else "{authorityHost}:{port}"
-		return HttpConnectTarget{host: host, authority: try hostValueOf(authority) otherwise throw HttpError.invalidUrl, port: port, scheme: scheme}
+		let endpoint = try hostValueOf("{authorityHost}:{port}") otherwise throw HttpError.invalidUrl
+		var authority = endpoint.clone()
+		if port == httpDefaultPortOf(scheme) 'unnamed'
+			authority = try hostValueOf(authorityHost) otherwise throw HttpError.invalidUrl
+		end 'unnamed'
+		return HttpConnectTarget{host: host, authority: authority, endpoint: endpoint, port: port, scheme: scheme}
 	end 'create'
 end 'HttpConnectTarget'
 
@@ -120,11 +126,17 @@ function httpConnectTargetOf(url url.URL) returns HttpConnectTarget throws HttpE
 	return try HttpConnectTarget.create(host, authorityHost: authorityHost, port: port, scheme: scheme)
 end 'httpConnectTargetOf'
 
-function httpBuildRequest(request HttpRequest, target HttpConnectTarget) returns String
+function httpBuildRequest(request HttpRequest, target HttpConnectTarget, forProxy core.Option with HttpProxyServer = core.Option.none) returns String
 	var head = ByteArray.create(HeadRoomBytes, zeroed: false)
-	writeRequestHead(head, request: request, target: target)
+	writeRequestHead(head, request: request, target: target, forProxy: forProxy)
 	return "{String.from(head)}{request.requestBody}"
 end 'httpBuildRequest'
+
+function httpConnectHeadOf(target HttpConnectTarget, server HttpProxyServer) returns String
+	var head = ByteArray.create(HeadRoomBytes, zeroed: false)
+	writeConnectHead(head, target: target, server: server)
+	return String.from(head)
+end 'httpConnectHeadOf'
 
 function httpStatusAllowsContent(code StatusCode) returns bool
 	let number = code.number() as StatusNumber

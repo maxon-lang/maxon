@@ -8,7 +8,7 @@
 /// @category Network
 /// HTTP client errors. `tlsFailed` carries the `TlsError` of a handshake or a TLS session that failed.
 /// `redirectRefused` says why a redirect was not followed, and carries the `Location` as the server sent it, which is the
-/// server's text and may hold anything a field's value may.
+/// server's text and may hold anything a field's value may. `proxyFailed` carries why a request did not go by its proxy.
 public union HttpError implements Error
 	invalidUrl
 	connectFailed
@@ -20,6 +20,7 @@ public union HttpError implements Error
 	bodyTooLarge
 	tlsFailed(error tlserror.TlsError)
 	redirectRefused(reason HttpRedirectRefusal, location String)
+	proxyFailed(error HttpProxyError)
 end 'HttpError'
 
 /// HTTP request methods
@@ -360,6 +361,9 @@ end 'HttpClientLimits'
 /// Stateless HTTP/1.1 client. All methods are static.
 /// A response body is framed by a chunked `Transfer-Encoding` or by `Content-Length`, never both, and is otherwise read until
 /// the server closes the connection; over TLS that close must be a close_notify.
+/// A request goes by the proxy that the environment names for its URL, if it names one (`HttpProxy`). A `Proxy-Authorization`
+/// that the request sets reaches only a proxy that is asked to make an http request and has no credentials of its own, and
+/// never a server: give a proxy its user name and password with `HttpProxyServer.setCredentials`.
 public type HttpClient
 	/// Send an HTTP request and return the response. `redirects` says what a redirect gets: `followed`, the default with 10,
 	/// makes the request its `Location` asks for and returns the answer to that; `returned` returns the redirect itself.
@@ -367,12 +371,15 @@ public type HttpClient
 	/// body of the response returned is longer than `limits.maxBodyBytes`; the body of a redirect that is followed is not
 	/// read. An https URL is fetched over TLS under `tls`, and a failure of its handshake or session is `tlsFailed`; a
 	/// redirect to another origin takes neither the client certificate nor the server name of `tls`. A redirect that is
-	/// not followed throws `redirectRefused`.
-	public static function send(request HttpRequest, limits HttpClientLimits = HttpClientLimits.create(), tls tls.TlsClientOptions = tls.TlsClientOptions.create(), redirects HttpRedirects = HttpRedirects.followed(DefaultRedirectLimit)) returns HttpResponse throws HttpError
+	/// not followed throws `redirectRefused`. `proxy` says which proxy each request goes by: the one the environment names,
+	/// by default. Its time is within `limits.timeoutMs`, and a proxy that cannot be used or does not let the request
+	/// through throws `proxyFailed`.
+	public static function send(request HttpRequest, limits HttpClientLimits = HttpClientLimits.create(), tls tls.TlsClientOptions = tls.TlsClientOptions.create(), redirects HttpRedirects = HttpRedirects.followed(DefaultRedirectLimit), proxy HttpProxy = HttpProxy.fromEnvironment) returns HttpResponse throws HttpError
 		let start = Clock.nowMs()
+		let proxying = HttpProxying.of(proxy)
 		var chain = try HttpRedirectChain.from(request, tls: tls, redirects: redirects)
 		while true 'eachRequest'
-			match consumes try httpHop(chain, start: start, limits: limits) 'hop'
+			match consumes try httpHop(chain, proxying: proxying, start: start, limits: limits) 'hop'
 				answered(response) then return response
 				redirected(next, leavesOrigin) then chain.advance(next, leavesOrigin: leavesOrigin)
 			end 'hop'
@@ -490,21 +497,29 @@ union HttpHop
 	redirected(next HttpRequest, leavesOrigin bool)
 end 'HttpHop'
 
-// The chain's next request, over a connection of its own, which is closed whatever comes of it.
-function httpHop(chain HttpRedirectChain, start InstantMs, limits HttpClientLimits) returns HttpHop throws HttpError
-	let target = try httpConnectTargetOf(chain.request.requestUrl)
-	let rawRequest = httpBuildRequest(chain.request, target: target)
-	let connectBudgetMs = try remainingBudget(start, timeoutMs: limits.timeoutMs)
-	let client = try net.TcpClient.connect(target.host, port: target.port, deadlineMs: connectBudgetMs) otherwise (cause) 'connFail'
-		throw HttpError.timedOut if cause == net.NetworkError.timedOut else HttpError.connectFailed
+// A connection to `host`, made within what is left of the budget; `refusal` is what a connection not made throws.
+function httpDial(host String, port NetworkPort, consumes refusal HttpError, start InstantMs, timeoutMs HttpExchangeDeadlineMs) returns net.TcpClient throws HttpError
+	let budgetMs = try remainingBudget(start, timeoutMs: timeoutMs)
+	let client = try net.TcpClient.connect(host, port: port, deadlineMs: budgetMs) otherwise (cause) 'connFail'
+		throw HttpError.timedOut if cause == net.NetworkError.timedOut else refusal
 	end 'connFail'
+	return client
+end 'httpDial'
+
+// The chain's next request, over a connection of its own, which is closed whatever comes of it.
+function httpHop(chain HttpRedirectChain, proxying HttpProxying, start InstantMs, limits HttpClientLimits) returns HttpHop throws HttpError
+	let target = try httpConnectTargetOf(chain.request.requestUrl)
+	let route = try proxying.routeFor(target)
+	let forProxy = route.headReader()
+	let rawRequest = httpBuildRequest(chain.request, target: target, forProxy: forProxy)
+	let client = try route.connect(target, start: start, timeoutMs: limits.timeoutMs)
 	var transport = try transportOver(client, target: target, tls: chain.tls, start: start, timeoutMs: limits.timeoutMs)
 	try boundByTheDeadline(transport, start: start, timeoutMs: limits.timeoutMs) otherwise (cause) 'spent'
 		transport.close()
 		throw cause
 	end 'spent'
 	var inbound = stream.StreamReader.over(transport)
-	let hop = try exchangeOver(inbound, rawRequest: rawRequest, chain: chain, limits: limits) otherwise (cause) 'failed'
+	let hop = try exchangeOver(inbound, rawRequest: rawRequest, chain: chain, limits: limits, askedProxy: forProxy.isSome()) otherwise (cause) 'failed'
 		inbound.source.close()
 		throw cause
 	end 'failed'
@@ -512,12 +527,21 @@ function httpHop(chain HttpRedirectChain, start InstantMs, limits HttpClientLimi
 	return hop
 end 'httpHop'
 
-// The head is read apart from the body, which stays unread where the redirect is followed.
-function exchangeOver(mutates inbound HttpTransportReader, rawRequest String, chain HttpRedirectChain, limits HttpClientLimits) returns HttpHop throws HttpError
-	try inbound.source.send(rawRequest) otherwise (cause) 'sendFail'
+// httpAsk sends a request and reads the head of the answer to it.
+function httpAsk(mutates inbound HttpTransportReader, request String) returns (HttpResponse, FieldFacts) throws HttpError
+	try inbound.source.send(request) otherwise (cause) 'unsent'
 		throw clientWriteFault(cause)
-	end 'sendFail'
-	let (response, facts) = try receiveHead(inbound)
+	end 'unsent'
+	return try receiveHead(inbound)
+end 'httpAsk'
+
+// The head is read apart from the body, which stays unread where the redirect is followed. `askedProxy` says that the
+// head is a proxy's, whose 407 is its refusal and no response of the server's.
+function exchangeOver(mutates inbound HttpTransportReader, rawRequest String, chain HttpRedirectChain, limits HttpClientLimits, askedProxy bool) returns HttpHop throws HttpError
+	let (response, facts) = try httpAsk(inbound, request: rawRequest)
+	if askedProxy and response.code.number() == ProxyAuthenticationRequiredStatus 'unauthenticated'
+		throw HttpError.proxyFailed(HttpProxyError.refused(response.code.clone()))
+	end 'unauthenticated'
 	let framing = try httpResponseFramingOf(response, facts: facts, method: chain.request.httpMethod)
 	match consumes httpRedirectStepOf(chain, head: response) 'step'
 		stop then return HttpHop.answered(try withFramedBody(inbound, response: response, framing: framing, cap: limits.maxBodyBytes, from: chain.request.requestUrl))
@@ -553,7 +577,7 @@ function receiveHead(mutates inbound HttpTransportReader) returns (HttpResponse,
 	var headBytesLeft = MaxResponseHeadBytes as BytePos
 	for _ in 0 to MostInterimResponses 'eachHead'
 		let head = try readResponseHead(inbound, cap: headBytesLeft)
-		headBytesLeft = try headBytesLeft - head.byteLength() otherwise panic("receiveResponse: a head read within the cap")
+		headBytesLeft = try headBytesLeft - head.byteLength() otherwise panic("receiveHead: a head read within the cap")
 		match consumes try httpResponseStatusOf(head) 'status'
 			final(response, facts) then return (response, facts)
 			interim then continue

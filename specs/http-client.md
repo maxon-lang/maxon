@@ -90,6 +90,7 @@ one arm that exits 7. An `https` URL to the same port is dialled, and is a `conn
 function exitOf(url String) returns ExitCode
 	let response = try HttpClient.get(url) otherwise (e) 'refused'
 		return match e 'why'
+			proxyFailed gives 12
 			unsupportedScheme gives 7
 			invalidUrl gives 2
 			connectFailed gives 3
@@ -598,6 +599,7 @@ function outcomeOf(request HttpRequest, byDefault bool, redirects HttpRedirects)
 		return match e 'why'
 			redirectRefused(reason, location) gives "{reason.name} [{location}]"
 			invalidUrl or
+			proxyFailed or
 			connectFailed or
 			sendFailed or
 			recvFailed or
@@ -1069,6 +1071,7 @@ function outcomeOf(url String) returns String
 		return match e 'why'
 			redirectRefused(reason, location) gives "{reason.name} [{location}]"
 			invalidUrl or
+			proxyFailed or
 			connectFailed or
 			sendFailed or
 			recvFailed or
@@ -2409,6 +2412,514 @@ function main() returns ExitCode
 	let result = try await p otherwise 99
 	return result
 end 'main'
+```
+```exitcode
+0
+```
+
+### A request goes by a proxy
+
+<!-- test: http-client.a-request-goes-by-the-proxy-it-names -->
+A proxy that the program names is asked for the whole URL, without the URL's own user name and password, and is the
+one that reads the `Proxy-Authorization`: its own credentials, in place of the caller's.
+```maxon
+let RequestBytes = 4096
+
+// The peer is the proxy: it answers the one head it reads, and gives that head back with a bar for each line's end.
+function proxyPeer(mutates listener TcpListener, answer String) returns String
+	var conn = try listener.accept() otherwise return "accept-failed"
+	var head = ""
+	while not head.endsWith("\r\n\r\n") 'head'
+		let part = try conn.readSome(RequestBytes) otherwise ByteArray.create(0)
+		if part.isEmpty() then break 'head'
+		head = "{head}{String.from(part)}"
+	end 'head'
+	_ = try conn.send(answer) otherwise 0
+	try conn.close() otherwise ignore
+	let lines = head.split("\r\n")
+	return lines.joined("|")
+end 'proxyPeer'
+
+// A client that never dialled would leave the peer waiting to accept.
+function knock(port NetworkPort)
+	var conn = try TcpClient.connect("127.0.0.1", port: port) otherwise return
+	try conn.close() otherwise ignore
+end 'knock'
+
+function fetchThrough(port NetworkPort) returns String
+	var request = try HttpRequest.create(HttpMethod.get, url: "http://user:pw@127.0.0.1:1/a?q=1#part") otherwise return "bad-url"
+	try request.setHeader("X-Demo", value: "here") otherwise return "bad-field"
+	try request.setHeader("Proxy-Authorization", value: "Basic Y2FsbGVyOg==") otherwise return "bad-field"
+	let server = try HttpProxyServer.at("http://ann:p%40ss@127.0.0.1:{port}") otherwise return "bad-proxy"
+	let response = try HttpClient.send(request, proxy: HttpProxy.through(server)) otherwise (error) 'failed'
+		return "error {error.name}"
+	end 'failed'
+	return "{response.statusCode().number()} [{response.body()}]"
+end 'fetchThrough'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let port = listener.port()
+	let peer = async proxyPeer(listener, answer: "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nby-way!")
+	print("{fetchThrough(port)}\n")
+	knock(port)
+	print("{await peer}\n")
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+200 [by-way!]
+GET http://127.0.0.1:1/a?q=1 HTTP/1.1|Host: 127.0.0.1:1|Connection: close|Proxy-Authorization: Basic YW5uOnBAc3M=|X-Demo: here||
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.a-proxy-of-the-environment-that-asks-for-credentials-refuses -->
+`HTTP_PROXY` names the proxy of an http URL, and a 407 to the request is the proxy's refusal, `proxyFailed`, and no
+response of the server's.
+```maxon
+let RequestBytes = 4096
+
+function proxyPeer(mutates listener TcpListener, answer String) returns String
+	var conn = try listener.accept() otherwise return "accept-failed"
+	var head = ""
+	while not head.endsWith("\r\n\r\n") 'head'
+		let part = try conn.readSome(RequestBytes) otherwise ByteArray.create(0)
+		if part.isEmpty() then break 'head'
+		head = "{head}{String.from(part)}"
+	end 'head'
+	_ = try conn.send(answer) otherwise 0
+	try conn.close() otherwise ignore
+	let lines = head.split("\r\n")
+	let line = try lines.get(0) otherwise "no line"
+	return line.clone()
+end 'proxyPeer'
+
+function knock(port NetworkPort)
+	var conn = try TcpClient.connect("127.0.0.1", port: port) otherwise return
+	try conn.close() otherwise ignore
+end 'knock'
+
+function describeProxy(cause HttpProxyError) returns String
+	return match cause 'cause'
+		refused(status) gives "refused({status.number()})"
+		invalidAddress or
+		unsupportedScheme or
+		invalidCredentials or
+		untrustedInCgi or
+		connectFailed gives cause.name
+	end 'cause'
+end 'describeProxy'
+
+function describeHttp(error HttpError) returns String
+	match error 'error'
+		proxyFailed(cause) then return "proxyFailed({describeProxy(cause)})"
+		invalidUrl or
+		connectFailed or
+		sendFailed or
+		recvFailed or
+		invalidResponse or
+		unsupportedScheme or
+		timedOut or
+		bodyTooLarge or
+		tlsFailed or
+		redirectRefused then return error.name
+	end 'error'
+end 'describeHttp'
+
+// 0.0.0.0 is no loopback address by the rule, so the environment's proxy is asked for it, and it names this machine.
+function fetch() returns String
+	let response = try HttpClient.get("http://0.0.0.0:1/private") otherwise (error) 'failed'
+		return describeHttp(error)
+	end 'failed'
+	return "answered {response.statusCode().number()}"
+end 'fetch'
+
+function main() returns ExitCode
+	for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD"] 'proxyVariables'
+		try Process.removeEnvironmentVariable(name) otherwise return 1
+	end 'proxyVariables'
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 2
+	let port = listener.port()
+	try Process.setEnvironmentVariable("HTTP_PROXY", value: "127.0.0.1:{port}") otherwise panic("the variable is set")
+	let peer = async proxyPeer(listener, answer: "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\nContent-Length: 4\r\n\r\nwho?")
+	print("{fetch()}\n")
+	knock(port)
+	print("{await peer}\n")
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+proxyFailed(refused(407))
+GET http://0.0.0.0:1/private HTTP/1.1
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.the-environment-names-the-proxy -->
+`HTTP_PROXY` names the proxy of an http URL and `HTTPS_PROXY` that of an https one, in upper case or lower, and each
+`send` reads them anew. An empty variable is unset, a value that is no proxy's address refuses the request that would
+take it, and `REQUEST_METHOD` refuses the `HTTP_PROXY` of a CGI program. A named proxy and `HttpProxy.direct` take none
+of it.
+```maxon
+let RequestBytes = 4096
+
+let SecondProxy = "B"
+
+// A proxy that answers each request with its own name, and a CONNECT with a refusal of its own, until one asks for /end.
+function proxyPeer(mutates listener TcpListener, name String, connectStatus String)
+	while true 'eachRequest'
+		var conn = try listener.accept() otherwise return
+		var head = ""
+		while not head.endsWith("\r\n\r\n") 'head'
+			let part = try conn.readSome(RequestBytes) otherwise ByteArray.create(0)
+			if part.isEmpty() then break 'head'
+			head = "{head}{String.from(part)}"
+		end 'head'
+		if head.startsWith("GET /end ") 'over'
+			try conn.close() otherwise ignore
+			break 'eachRequest'
+		end 'over'
+		let status = connectStatus.clone() if head.startsWith("CONNECT ") else "200 OK"
+		_ = try conn.send("HTTP/1.1 {status}\r\nContent-Length: {name.byteLength()}\r\n\r\n{name}") otherwise 0
+		try conn.close() otherwise ignore
+	end 'eachRequest'
+end 'proxyPeer'
+
+function stopPeer(port NetworkPort)
+	var conn = try TcpClient.connect("127.0.0.1", port: port) otherwise return
+	_ = try conn.send("GET /end HTTP/1.1\r\n\r\n") otherwise 'unsent'
+		try conn.close() otherwise ignore
+		return
+	end 'unsent'
+	try conn.close() otherwise ignore
+end 'stopPeer'
+
+function describeProxy(cause HttpProxyError) returns String
+	return match cause 'cause'
+		refused(status) gives "refused({status.number()})"
+		invalidAddress or
+		unsupportedScheme or
+		invalidCredentials or
+		untrustedInCgi or
+		connectFailed gives cause.name
+	end 'cause'
+end 'describeProxy'
+
+function describeHttp(error HttpError) returns String
+	match error 'error'
+		proxyFailed(cause) then return "proxyFailed({describeProxy(cause)})"
+		invalidUrl or
+		connectFailed or
+		sendFailed or
+		recvFailed or
+		invalidResponse or
+		unsupportedScheme or
+		timedOut or
+		bodyTooLarge or
+		tlsFailed or
+		redirectRefused then return error.name
+	end 'error'
+end 'describeHttp'
+
+function outcomeOf(url String, proxy HttpProxy) returns String
+	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "bad-url"
+	let response = try HttpClient.send(request, proxy: proxy) otherwise (error) 'failed'
+		return describeHttp(error)
+	end 'failed'
+	return "{response.statusCode().number()} {response.body()}"
+end 'outcomeOf'
+
+function clearProxyVariables()
+	for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD"] 'proxyVariables'
+		try Process.removeEnvironmentVariable(name) otherwise panic("a variable is removed")
+	end 'proxyVariables'
+end 'clearProxyVariables'
+
+// Each setting is `NAME=value`, in the order it is set; the values `A` and `B` stand for the two proxies' addresses.
+function setVariables(settings String, a String, b String)
+	clearProxyVariables()
+	for setting in settings.split(" ") 'eachSetting'
+		if setting.isEmpty() then continue 'eachSetting'
+		let parts = setting.split("=")
+		let name = try parts.get(0) otherwise panic("a setting has a name")
+		let spelled = try parts.get(1) otherwise panic("a setting has a value")
+		var value = spelled.clone()
+		if spelled == "A" then value = a.clone()
+		if spelled == SecondProxy then value = b.clone()
+		try Process.setEnvironmentVariable(name, value: value) otherwise panic("a variable is set")
+	end 'eachSetting'
+end 'setVariables'
+
+function main() returns ExitCode
+	var first = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var second = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	let firstPort = first.port()
+	let secondPort = second.port()
+	let peerA = async proxyPeer(first, name: "A", connectStatus: "403 Forbidden")
+	let peerB = async proxyPeer(second, name: "B", connectStatus: "451 Unavailable")
+	let a = "127.0.0.1:{firstPort}"
+	let b = "127.0.0.1:{secondPort}"
+	// A host that only a proxy can take, and an address that no connection reaches, which a request for it says by
+	// connectFailed where it goes direct.
+	let origin = "http://origin.test/"
+	let unreached = "http://255.255.255.255:9/"
+	let rows = [("", unreached.clone()), ("HTTP_PROXY=A", origin.clone()), ("http_proxy=B", origin.clone()), ("http_proxy=B HTTP_PROXY=A", origin.clone()), ("HTTP_PROXY= http_proxy=B", origin.clone()), ("HTTP_PROXY= http_proxy=", unreached.clone()), ("HTTP_PROXY=http://", origin.clone()), ("HTTP_PROXY=https://127.0.0.1:1", origin.clone()), ("HTTPS_PROXY=A", "https://origin.test/"), ("https_proxy=B", "https://origin.test/"), ("HTTP_PROXY=A NO_PROXY=255.255.255.255", unreached.clone()), ("HTTP_PROXY=A no_proxy=255.255.255.255", unreached.clone()), ("HTTP_PROXY=A REQUEST_METHOD=GET", origin.clone()), ("HTTP_PROXY=A REQUEST_METHOD=GET NO_PROXY=255.255.255.255", unreached.clone())]
+	for (settings, url) in rows 'rows'
+		setVariables(settings, a: a, b: b)
+		print("[{settings}] {url}: {outcomeOf(url, proxy: HttpProxy.fromEnvironment)}\n")
+	end 'rows'
+	let named = try HttpProxyServer.at(b) otherwise panic("a proxy's address")
+	setVariables("HTTP_PROXY=A REQUEST_METHOD=GET NO_PROXY=*", a: a, b: b)
+	print("named: {outcomeOf(origin, proxy: HttpProxy.through(named))}\n")
+	setVariables("HTTP_PROXY=A", a: a, b: b)
+	print("direct: {outcomeOf(unreached, proxy: HttpProxy.direct)}\n")
+	clearProxyVariables()
+	stopPeer(firstPort)
+	stopPeer(secondPort)
+	await peerA
+	await peerB
+	try first.close() otherwise ignore
+	try second.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+[] http://255.255.255.255:9/: connectFailed
+[HTTP_PROXY=A] http://origin.test/: 200 A
+[http_proxy=B] http://origin.test/: 200 B
+[http_proxy=B HTTP_PROXY=A] http://origin.test/: 200 A
+[HTTP_PROXY= http_proxy=B] http://origin.test/: 200 B
+[HTTP_PROXY= http_proxy=] http://255.255.255.255:9/: connectFailed
+[HTTP_PROXY=http://] http://origin.test/: proxyFailed(invalidAddress)
+[HTTP_PROXY=https://127.0.0.1:1] http://origin.test/: proxyFailed(unsupportedScheme)
+[HTTPS_PROXY=A] https://origin.test/: proxyFailed(refused(403))
+[https_proxy=B] https://origin.test/: proxyFailed(refused(451))
+[HTTP_PROXY=A NO_PROXY=255.255.255.255] http://255.255.255.255:9/: connectFailed
+[HTTP_PROXY=A no_proxy=255.255.255.255] http://255.255.255.255:9/: connectFailed
+[HTTP_PROXY=A REQUEST_METHOD=GET] http://origin.test/: proxyFailed(untrustedInCgi)
+[HTTP_PROXY=A REQUEST_METHOD=GET NO_PROXY=255.255.255.255] http://255.255.255.255:9/: connectFailed
+named: 200 B
+direct: connectFailed
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.a-chain-by-a-proxy -->
+Each request of a chain of redirects is judged by its own URL: one that `NO_PROXY` covers goes direct where the one
+before it went by the proxy. A second request that does go by the proxy has the proxy's credentials again, though it is
+for another origin, and the caller's `Authorization` only the first has.
+```maxon
+let RequestBytes = 4096
+
+// The proxy: it redirects the request for /narrowed to an address that no connection reaches and the one for /start to
+// another host, and answers anything else, until one asks for /end. It gives the heads it read, each on a line.
+function proxyPeer(mutates listener TcpListener) returns String
+	var heads = ""
+	while true 'eachRequest'
+		var conn = try listener.accept() otherwise return heads
+		var head = ""
+		while not head.endsWith("\r\n\r\n") 'head'
+			let part = try conn.readSome(RequestBytes) otherwise ByteArray.create(0)
+			if part.isEmpty() then break 'head'
+			head = "{head}{String.from(part)}"
+		end 'head'
+		if head.startsWith("GET /end ") 'over'
+			try conn.close() otherwise ignore
+			break 'eachRequest'
+		end 'over'
+		let lines = head.split("\r\n")
+		heads = "{heads}{lines.joined("|")}\n"
+		var answer = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone"
+		if head.contains("/narrowed ") then answer = "HTTP/1.1 302 Found\r\nLocation: http://255.255.255.255:9/next\r\nContent-Length: 0\r\n\r\n"
+		if head.contains("/start ") then answer = "HTTP/1.1 302 Found\r\nLocation: http://two.test/next\r\nContent-Length: 0\r\n\r\n"
+		_ = try conn.send(answer) otherwise 0
+		try conn.close() otherwise ignore
+	end 'eachRequest'
+	return heads
+end 'proxyPeer'
+
+function stopPeer(port NetworkPort)
+	var conn = try TcpClient.connect("127.0.0.1", port: port) otherwise return
+	_ = try conn.send("GET /end HTTP/1.1\r\n\r\n") otherwise 'unsent'
+		try conn.close() otherwise ignore
+		return
+	end 'unsent'
+	try conn.close() otherwise ignore
+end 'stopPeer'
+
+function describeProxy(cause HttpProxyError) returns String
+	return match cause 'cause'
+		refused(status) gives "refused({status.number()})"
+		invalidAddress or
+		unsupportedScheme or
+		invalidCredentials or
+		untrustedInCgi or
+		connectFailed gives cause.name
+	end 'cause'
+end 'describeProxy'
+
+function describeHttp(error HttpError) returns String
+	match error 'error'
+		proxyFailed(cause) then return "proxyFailed({describeProxy(cause)})"
+		invalidUrl or
+		connectFailed or
+		sendFailed or
+		recvFailed or
+		invalidResponse or
+		unsupportedScheme or
+		timedOut or
+		bodyTooLarge or
+		tlsFailed or
+		redirectRefused then return error.name
+	end 'error'
+end 'describeHttp'
+
+function fetch(url String) returns String
+	var request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "bad-url"
+	try request.setHeader("Authorization", value: "Bearer mine") otherwise return "bad-field"
+	let response = try HttpClient.send(request) otherwise (error) 'failed'
+		return describeHttp(error)
+	end 'failed'
+	return "{response.statusCode().number()} {response.body()}"
+end 'fetch'
+
+function main() returns ExitCode
+	for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD"] 'proxyVariables'
+		try Process.removeEnvironmentVariable(name) otherwise return 1
+	end 'proxyVariables'
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 2
+	let port = listener.port()
+	let peer = async proxyPeer(listener)
+	try Process.setEnvironmentVariable("HTTP_PROXY", value: "http://ann:secret@127.0.0.1:{port}") otherwise panic("the variable is set")
+	try Process.setEnvironmentVariable("NO_PROXY", value: "255.255.255.255") otherwise panic("the variable is set")
+	print("{fetch("http://one.test/narrowed")}\n")
+	print("{fetch("http://one.test/start")}\n")
+	stopPeer(port)
+	print(await peer)
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+connectFailed
+200 done
+GET http://one.test/narrowed HTTP/1.1|Host: one.test|Connection: close|Authorization: Bearer mine|Proxy-Authorization: Basic YW5uOnNlY3JldA==||
+GET http://one.test/start HTTP/1.1|Host: one.test|Connection: close|Authorization: Bearer mine|Proxy-Authorization: Basic YW5uOnNlY3JldA==||
+GET http://two.test/next HTTP/1.1|Host: two.test|Connection: close|Proxy-Authorization: Basic YW5uOnNlY3JldA==||
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.what-a-proxy-does-not-let-through -->
+A 502 to an http request is the response. A `CONNECT` answered with 407 is the proxy's refusal, `refused`; a proxy that
+closes without an answer to it is `invalidResponse`, one that never answers is `timedOut` when the send's time is up,
+and one that no connection reaches is `connectFailed`, both of them `proxyFailed`'s.
+```maxon
+let RequestBytes = 4096
+
+// The proxy, which answers by the host it is asked for, until a request asks for /end.
+function proxyPeer(mutates listener TcpListener)
+	while true 'eachRequest'
+		var conn = try listener.accept() otherwise return
+		var head = ""
+		while not head.endsWith("\r\n\r\n") 'head'
+			let part = try conn.readSome(RequestBytes) otherwise ByteArray.create(0)
+			if part.isEmpty() then break 'head'
+			head = "{head}{String.from(part)}"
+		end 'head'
+		if head.startsWith("GET /end ") 'over'
+			try conn.close() otherwise ignore
+			break 'eachRequest'
+		end 'over'
+		if head.contains("bad-gateway.test") then _ = try conn.send("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 4\r\n\r\ngone") otherwise 0
+		if head.contains("unknown.test") then _ = try conn.send("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n") otherwise 0
+		// The client is left waiting until it gives up and closes.
+		while head.contains("silent.test") 'silent'
+			let part = try conn.readSome(RequestBytes) otherwise ByteArray.create(0)
+			if part.isEmpty() then break 'silent'
+		end 'silent'
+		try conn.close() otherwise ignore
+	end 'eachRequest'
+end 'proxyPeer'
+
+function stopPeer(port NetworkPort)
+	var conn = try TcpClient.connect("127.0.0.1", port: port) otherwise return
+	_ = try conn.send("GET /end HTTP/1.1\r\n\r\n") otherwise 'unsent'
+		try conn.close() otherwise ignore
+		return
+	end 'unsent'
+	try conn.close() otherwise ignore
+end 'stopPeer'
+
+function describeProxy(cause HttpProxyError) returns String
+	return match cause 'cause'
+		refused(status) gives "refused({status.number()})"
+		invalidAddress or
+		unsupportedScheme or
+		invalidCredentials or
+		untrustedInCgi or
+		connectFailed gives cause.name
+	end 'cause'
+end 'describeProxy'
+
+function describeHttp(error HttpError) returns String
+	match error 'error'
+		proxyFailed(cause) then return "proxyFailed({describeProxy(cause)})"
+		invalidUrl or
+		connectFailed or
+		sendFailed or
+		recvFailed or
+		invalidResponse or
+		unsupportedScheme or
+		timedOut or
+		bodyTooLarge or
+		tlsFailed or
+		redirectRefused then return error.name
+	end 'error'
+end 'describeHttp'
+
+function outcomeOf(url String, port NetworkPort, limits HttpClientLimits) returns String
+	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "bad-url"
+	let server = try HttpProxyServer.at("127.0.0.1:{port}") otherwise return "bad-proxy"
+	let response = try HttpClient.send(request, limits: limits, proxy: HttpProxy.through(server)) otherwise (error) 'failed'
+		return describeHttp(error)
+	end 'failed'
+	return "{response.statusCode().number()} [{response.body()}]"
+end 'outcomeOf'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let port = listener.port()
+	let peer = async proxyPeer(listener)
+	var closing = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	let closed = closing.port()
+	try closing.close() otherwise ignore
+	for url in ["http://bad-gateway.test/", "https://unknown.test/", "https://closes.test/"] 'answers'
+		print("{url} {outcomeOf(url, port: port, limits: HttpClientLimits.create())}\n")
+	end 'answers'
+	var soon = HttpClientLimits.create()
+	soon.timeoutMs = 300
+	print("https://silent.test/ {outcomeOf("https://silent.test/", port: port, limits: soon)}\n")
+	print("a closed port {outcomeOf("http://origin.test/", port: closed, limits: HttpClientLimits.create())}\n")
+	stopPeer(port)
+	await peer
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+http://bad-gateway.test/ 502 [gone]
+https://unknown.test/ proxyFailed(refused(407))
+https://closes.test/ invalidResponse
+https://silent.test/ timedOut
+a closed port proxyFailed(connectFailed)
 ```
 ```exitcode
 0

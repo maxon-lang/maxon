@@ -131,6 +131,18 @@ test 'a refused token, a rate limit and a certificate that is rejected are not t
 	try Expect.equal(untrusted.sender.sent.count(), expected: 1)
 end 'a refused token, a rate limit and a certificate that is rejected are not tried again'
 
+test 'a proxy that did not let a read through is tried again where another try can pass, and is never named'
+	var unreached = scripted([ScriptedExchange.fails(HttpError.proxyFailed(HttpProxyError.connectFailed)), ScriptedExchange.fails(HttpError.proxyFailed(HttpProxyError.refused(StatusCode.serviceUnavailable))), answer(200, body: "\{\"n\":1\}")])
+	try Expect.equal(got(unreached, path: "x"), expected: "1")
+	try expectTries(unreached, tries: 3, pauses: "1000 2000")
+	var unauthenticated = scripted([ScriptedExchange.fails(HttpError.proxyFailed(HttpProxyError.refused(StatusCode.other(407))))])
+	try Expect.equal(got(unauthenticated, path: "x"), expected: "GET https://api.github.com/x failed: the proxy answered HTTP 407")
+	try Expect.equal(unauthenticated.sender.sent.count(), expected: 1)
+	var unread = scripted([ScriptedExchange.fails(HttpError.proxyFailed(HttpProxyError.invalidAddress))])
+	try Expect.equal(got(unread, path: "x"), expected: "GET https://api.github.com/x failed: the proxy's address is not valid")
+	try Expect.equal(unread.sender.sent.count(), expected: 1)
+end 'a proxy that did not let a read through is tried again where another try can pass, and is never named'
+
 test 'an answer that is no JSON is a failure that quotes its start'
 	var github = scripted([answer(200, body: "<html>busy</html>")])
 	try Expect.equal(got(github, path: "x"), expected: "GitHub's answer to GET https://api.github.com/x is no JSON: <html>busy</html>")

@@ -2434,6 +2434,7 @@ function describeHttp(error HttpError) returns String
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
 		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
+		proxyFailed or
 		connectFailed or
 		sendFailed or
 		recvFailed or

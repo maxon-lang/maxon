@@ -34,6 +34,9 @@ let KeptAliveField = "Connection: keep-alive\r\n"
 
 let ClosingField = "Connection: close\r\n"
 
+// The method of a request for a tunnel, which is no HttpMethod: a program makes no such request.
+let ConnectMethod = "CONNECT"
+
 // What a head says of its connection itself: nothing where an HTTP/1.1 connection is kept, which is its default; keep-alive
 // where an HTTP/1.0 one is, which it is not (RFC 9112 §9.3); close where the connection closes after it.
 enum ConnectionStatement
@@ -96,9 +99,21 @@ function hostOf(request HttpRequest, target HttpConnectTarget) returns HttpField
 	return target.authority.clone()
 end 'hostOf'
 
-function writeRequestHead(mutates out ByteArray, request HttpRequest, target HttpConnectTarget)
+// `forProxy` is the proxy that is asked to make the request: its line names the whole URL (RFC 9112 §3.2.2). A head without
+// one is read by the server, directly or through a tunnel, and carries no Proxy-Authorization, the caller's included.
+function writeRequestHead(mutates out ByteArray, request HttpRequest, target HttpConnectTarget, forProxy core.Option with HttpProxyServer)
+	var fields = request.requestHeaders.clone()
 	writeText(out, text: httpMethodToString(request.httpMethod))
 	writeText(out, text: StartLineSeparator)
+	match forProxy 'reader'
+		some(server) then httpHoldProxyCredentials(fields, server: server)
+		none then _ = fields.remove(ProxyAuthorizationField)
+	end 'reader'
+	if forProxy.isSome() 'absolute'
+		writeText(out, text: httpSchemeText(target.scheme))
+		writeText(out, text: SchemeAuthoritySeparator)
+		target.authority.writeTo(out)
+	end 'absolute'
 	writeText(out, text: request.target.text)
 	writeText(out, text: StartLineSeparator)
 	writeText(out, text: HttpSentVersion)
@@ -108,9 +123,24 @@ function writeRequestHead(mutates out ByteArray, request HttpRequest, target Htt
 	if not request.requestHeaders.has(HttpFieldName.connection.name()) then writeConnection(out, statement: ConnectionStatement.closing)
 	let length = request.requestBody.byteLength()
 	if length > 0 then writeLengthField(out, length: length as Count)
-	writeCallerFields(out, headers: request.requestHeaders, stated: HttpFieldName.host)
+	writeCallerFields(out, headers: fields, stated: HttpFieldName.host)
 	writeText(out, text: HttpLineBreak)
 end 'writeRequestHead'
+
+// writeConnectHead asks a proxy for a tunnel to the target, which its Host names too (RFC 9110 §9.3.6).
+function writeConnectHead(mutates out ByteArray, target HttpConnectTarget, server HttpProxyServer)
+	writeText(out, text: ConnectMethod)
+	writeText(out, text: StartLineSeparator)
+	target.endpoint.writeTo(out)
+	writeText(out, text: StartLineSeparator)
+	writeText(out, text: HttpSentVersion)
+	writeText(out, text: HttpLineBreak)
+	writeField(out, name: HttpFieldName.host, value: target.endpoint)
+	var fields = HttpHeaders.create()
+	httpHoldProxyCredentials(fields, server: server)
+	writeCallerFields(out, headers: fields, stated: HttpFieldName.host)
+	writeText(out, text: HttpLineBreak)
+end 'writeConnectHead'
 
 // writeStatusStart writes a status line up to its reason.
 function writeStatusStart(mutates out ByteArray, code StatusCode)

@@ -299,8 +299,37 @@ function isTransient(error HttpError) returns bool
 		#endif
 		bodyTooLarge gives false
 		tlsFailed(cause) gives isTransientTls(cause)
+		#if bootstrap(false)
+			proxyFailed(cause) gives isTransientProxy(cause)
+		#endif
 	end 'error'
 end 'isTransient'
+
+#if bootstrap(false)
+	// A proxy that no connection reaches, or that answers for its server with a 5xx, may let another try through.
+	function isTransientProxy(cause HttpProxyError) returns bool
+		return match cause 'cause'
+			connectFailed gives true
+			refused(status) gives status.number() >= serverErrorFirst and status.number() <= serverErrorLast
+			invalidAddress or
+			unsupportedScheme or
+			invalidCredentials or
+			untrustedInCgi gives false
+		end 'cause'
+	end 'isTransientProxy'
+
+	// The reason, without the proxy's address, which may hold a password.
+	function proxyErrorText(cause HttpProxyError) returns String
+		return match cause 'cause'
+			invalidAddress gives "the proxy's address is not valid"
+			unsupportedScheme gives "a proxy of that scheme is not supported"
+			invalidCredentials gives "the proxy's user name or password is not valid"
+			untrustedInCgi gives "HTTP_PROXY is not trusted under CGI"
+			connectFailed gives "no connection to the proxy"
+			refused(status) gives "the proxy answered HTTP {status.number()}"
+		end 'cause'
+	end 'proxyErrorText'
+#endif
 
 // A connection that broke under TLS is tried again; a certificate, an alert or a broken configuration is not.
 function isTransientTls(cause TlsError) returns bool
@@ -345,6 +374,7 @@ function httpErrorText(error HttpError) returns String
 		bodyTooLarge gives "the answer is too large"
 		#if bootstrap(false)
 			redirectRefused(reason, _) gives "a redirect was not followed: {reason.name}"
+			proxyFailed(cause) gives proxyErrorText(cause)
 		#endif
 		tlsFailed(cause) gives "the TLS connection broke" if isTransientTls(cause) else "the TLS session was refused"
 	end 'error'

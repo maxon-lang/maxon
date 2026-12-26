@@ -5693,7 +5693,8 @@ Available on `x64-windows`, `arm64-macos`, `arm64-linux` and `x64-linux`; refuse
 `wasm32-wasi`. Windows and macOS resolve host names through the platform resolver (`GetAddrInfoW` and
 `getaddrinfo`, asked for both address families), which returns every address the name has, in the order the
 system gives them; on Windows a call that fails with `WSATRY_AGAIN` is made again, up to two calls within 5 s.
-A call of the platform resolver is not bounded by a deadline. On Windows a non-ASCII host name reaches the
+A call of the platform resolver is not bounded by a deadline, `deadlineMs` or another: it runs to its end, and a
+deadline that passed meanwhile ends what would follow it. On Windows a non-ASCII host name reaches the
 resolver in its Unicode form, and Windows applies IDNA to it; the other targets hand the name's UTF-8 bytes to
 their resolver as they are.
 
@@ -6292,6 +6293,8 @@ out the port when it is the default of the URL's scheme, 80 for `http` and 443 f
 URL (`http://[::1]:8080/`) is connected to, and verified against a certificate, as the bare address `::1`, and
 `Host` carries it bracketed: `Host: [::1]:8080`.
 
+A request goes by the proxy that the environment names for its URL, if it names one: see [Proxies](#proxies).
+
 A response body is `Content-Length` bytes, or a `Transfer-Encoding: chunked` one, which is decoded (a chunk
 extension after `;` is ignored, and the trailer section is discarded), or is read until the server closes the
 connection where the response has neither. A response to `HEAD`, and a `204` or `304`,
@@ -6303,8 +6306,10 @@ end at two places: one with both a `Content-Length` and a `Transfer-Encoding`, t
 than one `chunked`, `chunked` in HTTP/1.0, a status line that is not HTTP/1.x's, or a chunk line or trailer that is malformed.
 
 Every exchange has a deadline: `HttpClientLimits.timeoutMs`, 30000 by default, covers the whole `send`, from the
-first connect to the last body byte, every request of a chain of [redirects](#redirects) included, and throws
-`HttpError.timedOut` when it passes, also where the server never stops sending. A response whose body is longer than
+first connect, that of a proxy too, to the last body byte, every request of a chain of [redirects](#redirects) included, and throws
+`HttpError.timedOut` when it passes, also where the server never stops sending. One wait is not bounded: on macOS and
+Windows the platform resolver looks a host name up ([TcpClient](#tcpclient)), and a call of it cannot be cut short, so a
+slow lookup holds a `send` past its deadline, which then throws `timedOut`. A response whose body is longer than
 `HttpClientLimits.maxBodyBytes` throws `HttpError.bodyTooLarge`, however it is framed; the default is
 `HttpBodyCap.unbounded`.
 
@@ -6317,14 +6322,14 @@ TLS as over TCP.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `HttpClient.send(request HttpRequest, limits HttpClientLimits = HttpClientLimits.create(), tls TlsClientOptions = TlsClientOptions.create(), redirects HttpRedirects = HttpRedirects.followed(10))` | `HttpResponse` | Send a request within `limits` and [follow the redirects](#redirects) that answer it, as `redirects` says. `tls` configures the handshake of each `https` request. |
+| `HttpClient.send(request HttpRequest, limits HttpClientLimits = HttpClientLimits.create(), tls TlsClientOptions = TlsClientOptions.create(), redirects HttpRedirects = HttpRedirects.followed(10), proxy HttpProxy = HttpProxy.fromEnvironment)` | `HttpResponse` | Send a request within `limits` and [follow the redirects](#redirects) that answer it, as `redirects` says. `tls` configures the handshake of each `https` request, and `proxy` says which [proxy](#proxies) each request goes by. |
 | `HttpClient.get(url String)` | `HttpResponse` | `GET`. |
 | `HttpClient.post(url String, body String)` | `HttpResponse` | `POST` with a body. |
 | `HttpClient.put(url String, body String)` | `HttpResponse` | `PUT` with a body. |
 | `HttpClient.delete(url String)` | `HttpResponse` | `DELETE`. |
 
-All throw `HttpError`. `get`, `post`, `put` and `delete` use the default limits, the default TLS options and the default
-redirects.
+All throw `HttpError`. `get`, `post`, `put` and `delete` use the default limits, the default TLS options, the default
+redirects and the proxy of the environment.
 
 ### Redirects
 
@@ -6357,9 +6362,14 @@ of the request you sent:
   rest of `tls`, its trust roots among it, holds for every request.
 
 What one redirect drops stays dropped for the rest of the chain, also when a later one leads back. **Every other field
-is sent on**, so a secret in a field of your own, such as `X-Api-Key`, goes to whichever server a redirect names: use
-`returned` where it must not. A `Host` you set is kept where `Location` is relative and left out where it names a host.
-No `Referer` is added.
+is sent on**, so a secret in a field of your own, such as `X-Api-Key`, goes to whichever server a redirect names. **So is
+the body** where the next request keeps it: a 307 or 308 sends it to the other origin, and so does a 301 or 302 to a
+method other than `POST`, from `post` and `put` too. A `Host` you set is kept where `Location` is relative and left out
+where it names a host. No `Referer` is added.
+
+A `Location` may name any host, so a server can send the client to an address of its own machine or network, direct even
+where the request before it went by a proxy. A program that fetches URLs that it does not trust, or whose fields or body
+must not leave the origin it sent them to, takes `HttpRedirects.returned` and judges each `Location` itself.
 
 A redirect that is not followed throws `HttpError.redirectRefused(reason, location)`. `location` is the `Location` as
 the server sent it: it is the server's text and may hold anything that a field's value may, so treat it as untrusted.
@@ -6369,6 +6379,7 @@ function fetchFrom(url String) returns String
 	let response = try HttpClient.get(url) otherwise (error) 'failed'
 		return match error 'which'
 			redirectRefused(reason, _) gives "redirect refused: {reason.name}"
+			proxyFailed(cause) gives "no proxy: {cause.name}"
 			tlsFailed(cause) gives "TLS failed: {cause.name}"
 			invalidUrl or
 			connectFailed or
@@ -6466,6 +6477,7 @@ function describe(error HttpError) returns String
 		timedOut or
 		bodyTooLarge gives error.name
 		redirectRefused(reason, _) gives "redirect refused: {reason.name}"
+		proxyFailed(cause) gives "no proxy: {cause.name}"
 	end 'which'
 end 'describe'
 
@@ -6493,12 +6505,153 @@ function fetch(url String, root ByteArray, identity TlsIdentity) returns String
 end 'fetch'
 ```
 
+### Proxies
+
+`HttpClient.send` reaches a server through an HTTP proxy where its `proxy` says so. The proxy itself is reached over
+plain `http`, also for an `https` URL. A proxy that is reached over `https`, and a SOCKS proxy, are not supported.
+
+#### HttpProxy
+
+Which proxy a `send` uses.
+
+```maxon
+union HttpProxy
+	fromEnvironment
+	direct
+	through(server HttpProxyServer)
+end 'HttpProxy'
+```
+
+| Case | Meaning |
+|------|---------|
+| `fromEnvironment` | The default: the proxy that the environment names for the URL, if it names one. `get`, `post`, `put` and `delete` use it. |
+| `direct` | No proxy, whatever the environment names. |
+| `through(server)` | `server`, for every host, loopback too; `NO_PROXY` is not read. |
+
+With `fromEnvironment`, an `https` URL takes `HTTPS_PROXY` and an `http` URL takes `HTTP_PROXY`, the upper case name
+first and then the lower (`https_proxy`, `http_proxy`); an empty variable counts as unset. The value is an address as
+`HttpProxyServer.at` takes it. A URL goes direct where its host is `localhost` or a loopback address, or where
+`NO_PROXY` (or `no_proxy`) covers it. That variable is a list of entries separated by commas:
+
+| Entry | Covers |
+|-------|--------|
+| `*` | Every host. |
+| `example.com` | That name and every name under it. |
+| `.example.com`, `*.example.com` | The names under `example.com`, not the name itself. |
+| `10.0.0.5`, `::1` | That address, where the URL names the host by its address. |
+| `10.0.0.0/8`, `fd00::/8` | The addresses of that block. |
+
+A name or an address may carry a port (`example.com:8080`, `[::1]:8080`), and then covers that port alone. Names are
+compared by their text, in any case: a name is never resolved to be compared with an address. Spaces around an entry are
+left out, and an entry of another form, such as a URL or `<local>`, covers nothing.
+
+Only these variables are read: not `ALL_PROXY`, not the proxy settings of the system, and no PAC file.
+
+The variables are read once for each `send`, and each request of a chain of [redirects](#redirects) is then judged by
+its own URL, so one may go by a proxy and the next direct.
+
+Under CGI, where `REQUEST_METHOD` is set, a client's `Proxy` header arrives as `HTTP_PROXY`: an `http` URL that would
+take a proxy from the environment fails with `proxyFailed(untrustedInCgi)`.
+
+#### HttpProxyServer
+
+A proxy's address, with the user name and password that it is sent.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `HttpProxyServer.at(url String)` | `HttpProxyServer` | The proxy at `http://host:port`, or `host:port`. The port is 80 where none is named. A user name and password ahead of the host (`http://name:secret@host:port`) are percent-decoded. Throws `HttpError.proxyFailed` with `invalidAddress`, `unsupportedScheme` or `invalidCredentials`. |
+| `setCredentials(user String, password String)` | none | Send this user name and password, taken as they are, in place of any of the address. Throws `HttpError.proxyFailed(invalidCredentials)` for a user name with a colon, or for a control byte in either. |
+
+In an address, write the bytes of a user name or password that would end their part of it percent-encoded: `@` as
+`%40`, `/` as `%2F`, `?` as `%3F`, `#` as `%23` and `%` itself as `%25`, so the password `p@ss` is
+`http://name:p%40ss@host:port`. `setCredentials` takes both as they are. A user name can hold no colon.
+
+The user name and password are sent as Basic credentials (`Proxy-Authorization`), which anyone who reads the
+connection to the proxy can decode. A server never receives them. No other scheme is spoken: a proxy that asks for
+NTLM, Negotiate or Digest answers 407, which is `proxyFailed(refused(407))`.
+
+```maxon
+function proxyTrouble(cause HttpProxyError) returns String
+	return match cause 'why'
+		refused(status) gives "the proxy answered {status.number()}"
+		invalidAddress or
+		unsupportedScheme or
+		invalidCredentials or
+		untrustedInCgi or
+		connectFailed gives cause.name
+	end 'why'
+end 'proxyTrouble'
+
+function fetchThroughProxy(url String, password String) returns String
+	var proxy = try HttpProxyServer.at("proxy.example.com:3128") otherwise return "bad proxy address"
+	try proxy.setCredentials("build", password: password) otherwise return "bad credentials"
+	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "bad url"
+	let response = try HttpClient.send(request, proxy: HttpProxy.through(proxy)) otherwise (error) 'failed'
+		return match error 'which'
+			proxyFailed(cause) gives proxyTrouble(cause)
+			redirectRefused or
+			tlsFailed or
+			invalidUrl or
+			connectFailed or
+			sendFailed or
+			recvFailed or
+			invalidResponse or
+			unsupportedScheme or
+			timedOut or
+			bodyTooLarge gives error.name
+		end 'which'
+	end 'failed'
+	return "{response.statusCode().number()}"
+end 'fetchThroughProxy'
+```
+
+#### What the proxy is sent
+
+For an `http` URL the client sends the proxy the request itself, with the whole URL in its request line
+(`GET http://example.com/path HTTP/1.1`), without the URL's user name, password and fragment. For an `https` URL it
+asks for a tunnel (`CONNECT example.com:443`) and, on any 2xx, runs TLS through it with the server, under `tls`: the
+server's certificate must match the URL's host, and the proxy sees the host and port and no more. The body of another
+answer to a `CONNECT` is not read. A byte that the proxy sends behind the head of its 2xx fails the request:
+`invalidResponse` where it came with the head, and `tlsFailed` where it reaches the handshake.
+`HttpClientLimits.timeoutMs` covers the proxy too.
+
+A `Proxy-Authorization` that you set on a request reaches only a proxy: it is sent on an `http` request to a proxy
+that has no credentials of its own, and left out of a direct request, of a `CONNECT` and of everything that goes through
+a tunnel. To give a proxy a user name and password, also for an `https` URL, use `setCredentials` or the address.
+The user name and password of the proxy are sent with every request that goes by it, those of a chain of
+[redirects](#redirects) included, while a `Proxy-Authorization` of yours that a redirect drops stays dropped.
+
+#### HttpProxyError
+
+Why a request did not go by its proxy, carried by `HttpError.proxyFailed`. No case carries the proxy's address, which
+may hold a password.
+
+```maxon
+union HttpProxyError
+	invalidAddress
+	unsupportedScheme
+	invalidCredentials
+	untrustedInCgi
+	connectFailed
+	refused(status StatusCode)
+end 'HttpProxyError'
+```
+
+| Case | Meaning |
+|------|---------|
+| `invalidAddress` | The proxy's address does not parse, names no host, or has a path, a query or a fragment. |
+| `unsupportedScheme` | The address is for a proxy that is not reached over plain `http`, such as `https` or SOCKS. |
+| `invalidCredentials` | A user name with a colon, or a user name or password with a control byte. |
+| `untrustedInCgi` | The environment names a proxy for an `http` URL under CGI. |
+| `connectFailed` | No connection to the proxy could be made. |
+| `refused(status)` | The proxy answered a `CONNECT` with a status that is no 2xx, or an `http` request with 407. Any other status of an `http` request is the response. |
+
 ### HttpClientLimits
 
 | Member | Type | Description |
 |--------|------|-------------|
 | `HttpClientLimits.create()` | `HttpClientLimits` | The defaults: `timeoutMs` 30000, `maxBodyBytes` `unbounded`. |
-| `timeoutMs` | `HttpExchangeDeadlineMs` | Milliseconds for the whole `send`, every connect and every request of a chain of redirects included. `int(1 to 4294967295)`. |
+| `timeoutMs` | `HttpExchangeDeadlineMs` | Milliseconds for the whole `send`, every connect and every request of a chain of redirects included; a lookup of a name on macOS and Windows can outlast it (above). `int(1 to 4294967295)`. |
 | `maxBodyBytes` | `HttpBodyCap` | The most that the body of the returned response may hold: `unbounded`, or `atMost(bytes HttpByteCap)`. |
 
 ### HttpRequest
@@ -6587,7 +6740,8 @@ end 'HttpMethod'
 
 ### HttpError
 
-A union, matched and not compared with `==`. `tlsFailed` carries the `TlsError` of a handshake or a TLS session that failed.
+A union, matched and not compared with `==`. `tlsFailed` carries the `TlsError` of a handshake or a TLS session that failed,
+and `proxyFailed` the `HttpProxyError` of a request that did not go by its proxy.
 
 ```maxon
 union HttpError
@@ -6601,6 +6755,7 @@ union HttpError
 	bodyTooLarge
 	tlsFailed(error TlsError)
 	redirectRefused(reason HttpRedirectRefusal, location String)
+	proxyFailed(error HttpProxyError)
 end 'HttpError'
 ```
 
@@ -6616,6 +6771,7 @@ end 'HttpError'
 | `bodyTooLarge` | The body is longer than `HttpClientLimits.maxBodyBytes`. |
 | `tlsFailed(error)` | A TLS failure other than a timeout; `error` is the `TlsError`. |
 | `redirectRefused(reason, location)` | A [redirect](#redirects) was not followed: `reason` is the `HttpRedirectRefusal`, `location` the `Location` as the server sent it. |
+| `proxyFailed(error)` | The request did not go by its [proxy](#proxies): `error` is the `HttpProxyError`. |
 
 ### StatusCode
 

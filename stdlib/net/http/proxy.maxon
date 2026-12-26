@@ -1,0 +1,264 @@
+// How `HttpClient.send` goes through a proxy: which one a request has, an address and its credentials, and the CONNECT that
+// opens a tunnel. proxyRules.maxon says which variable's address a URL gets.
+
+/// Which proxy `HttpClient.send` reaches a server through.
+///
+/// `fromEnvironment`, the default, takes `HTTPS_PROXY` for an https URL and `HTTP_PROXY` for an http one, the upper case
+/// name first and then the lower, an empty variable counting as unset. A `localhost` or loopback URL, and one that
+/// `NO_PROXY` covers, goes direct. The variables are read once for each `send`, and each request of a chain of redirects is
+/// then judged by its own URL.
+public union HttpProxy
+	/// The one that the environment names for the URL, if it names one.
+	fromEnvironment
+	/// None, whatever the environment names.
+	direct
+	/// This one, for every host, loopback too, and `NO_PROXY` is not read.
+	through(server HttpProxyServer)
+end 'HttpProxy'
+
+/// Why a request did not go by its proxy. None carries the proxy's address, which may hold a password.
+public union HttpProxyError implements Error
+	/// The address is no host and port: it does not parse, names no host, or has a path, a query or a fragment.
+	invalidAddress
+	/// The address is for a proxy that is not reached over plain `http`, such as `https` or SOCKS.
+	unsupportedScheme
+	/// A user name with a colon, or a user name or password with a control byte.
+	invalidCredentials
+	/// The program runs as CGI (`REQUEST_METHOD` is set), where a client can set `HTTP_PROXY` by a `Proxy` header.
+	untrustedInCgi
+	/// No connection to the proxy could be made.
+	connectFailed
+	/// The proxy answered a tunnel's request with a status that is no 2xx, or a request with 407.
+	refused(status StatusCode)
+end 'HttpProxyError'
+
+let SchemeAuthoritySeparator = "://"
+
+let UserPasswordSeparator = ":"
+
+let PercentSign = 37 as Byte
+
+let BasicSchemeText = "Basic "
+
+let ProxyAuthorizationField = "Proxy-Authorization"
+
+let PastSuccessStatuses = 300
+
+let ProxyAuthenticationRequiredStatus = 407
+
+/// An HTTP proxy, reached over plain `http`: its address, and the user name and password it is sent, if it has any.
+public type HttpProxyServer
+	let host as String
+	let port as NetworkPort
+	var credentials as core.Option with HttpFieldValue
+
+	/// The proxy at `url`, which is `http://host:port`, or `host:port`; the port is 80 where none is named. A user name and
+	/// password ahead of the host (`http://name:secret@host:port`) are percent-decoded and sent to the proxy. Throws
+	/// `HttpError.proxyFailed` with `invalidAddress`, `unsupportedScheme` or `invalidCredentials`.
+	public static function at(url String) returns HttpProxyServer throws HttpError
+		let spelled = generalcategory.trimmedOfWhitespaceAndNewlines(url)
+		var whole = spelled.clone()
+		if not whole.contains(SchemeAuthoritySeparator) then whole = "{HttpScheme}{SchemeAuthoritySeparator}{spelled}"
+		return try HttpProxyServer.read(whole)
+	end 'at'
+
+	/// Send the proxy this user name and password, taken as they are, in place of any of its address. Throws
+	/// `HttpError.proxyFailed(invalidCredentials)` for a user name with a colon, or for a control byte in either.
+	public function setCredentials(mutates self, user String, password String) throws HttpError
+		self.credentials = core.Option.some(try httpBasicCredentialsOf(user.toByteArray(), password: password.toByteArray()))
+	end 'setCredentials'
+
+	// read is `at` of an address that has its scheme.
+	static function read(whole String) returns HttpProxyServer throws HttpError
+		let address = try url.URL.parse(whole) otherwise throw HttpError.proxyFailed(HttpProxyError.invalidAddress)
+		if address.scheme != HttpScheme then throw HttpError.proxyFailed(HttpProxyError.unsupportedScheme)
+		let host = try address.host() otherwise throw HttpError.proxyFailed(HttpProxyError.invalidAddress)
+		if host.isEmpty() then throw HttpError.proxyFailed(HttpProxyError.invalidAddress)
+		// A path is most often that of a PAC file, which is not the address of a proxy.
+		if not address.path.isEmpty() and address.path != urlsyntax.UrlOriginFormRoot then throw HttpError.proxyFailed(HttpProxyError.invalidAddress)
+		if let query = try address.query() 'queried'
+			throw HttpError.proxyFailed(HttpProxyError.invalidAddress)
+		end 'queried'
+		if let fragment = try address.fragment() 'marked'
+			throw HttpError.proxyFailed(HttpProxyError.invalidAddress)
+		end 'marked'
+		let port = try address.port() otherwise httpDefaultPortOf(HttpUrlScheme.http)
+		var credentials = core.Option.none as core.Option with HttpFieldValue
+		if let userinfo = try address.userinfo() 'named'
+			let (user, password) = httpUserAndPasswordOf(userinfo)
+			credentials = core.Option.some(try httpBasicCredentialsOf(user, password: password))
+		end 'named'
+		return HttpProxyServer{host: host, port: port, credentials: credentials}
+	end 'read'
+end 'HttpProxyServer'
+
+// httpUserAndPasswordOf splits a URL's userinfo at its first colon and then decodes each half, so an encoded colon stays
+// in the half that holds it.
+function httpUserAndPasswordOf(userinfo String) returns (ByteArray, ByteArray)
+	var user = ByteArray.create(0)
+	var password = ByteArray.create(0)
+	var past = false
+	for b in userinfo.bytes() 'eachByte'
+		if not past and b == UserPasswordSeparator.byteAt(0) 'separator'
+			past = true
+			continue 'eachByte'
+		end 'separator'
+		if past 'second'
+			password.push(b)
+		end 'second' else 'first'
+			user.push(b)
+		end 'first'
+	end 'eachByte'
+	return (httpPercentDecoded(user), httpPercentDecoded(password))
+end 'httpUserAndPasswordOf'
+
+// Every `%` of the text is followed by two hex digits, which `URL.parse` holds a URL to.
+function httpPercentDecoded(text ByteArray) returns ByteArray
+	var decoded = ByteArray.create(0)
+	var at = 0 as Count
+	while at < text.count() 'eachByte'
+		let b = text.get(at)
+		if b != PercentSign 'asItIs'
+			decoded.push(b)
+			at = at + 1
+			continue 'eachByte'
+		end 'asItIs'
+		let high = httpEncodedDigit(text, at: at + 1)
+		let low = httpEncodedDigit(text, at: at + 2)
+		decoded.push(try high * 16 + low otherwise panic("httpPercentDecoded: two hex digits are a byte"))
+		at = at + 3
+	end 'eachByte'
+	return decoded
+end 'httpPercentDecoded'
+
+function httpEncodedDigit(text ByteArray, at Count) returns Byte
+	let b = try text.get(at) otherwise panic("httpEncodedDigit: an escape of a parsed URL is whole")
+	return match urlsyntax.urlHexDigitOf(b) 'reading'
+		value(digit) gives digit as Byte
+		notAHexDigit panic("httpEncodedDigit: an escape of a parsed URL is hex")
+	end 'reading'
+end 'httpEncodedDigit'
+
+// The field that carries a user name and password (RFC 7617), which holds no control byte and no colon in the name.
+function httpBasicCredentialsOf(user ByteArray, password ByteArray) returns HttpFieldValue throws HttpError
+	var pair = ByteArray.create(0)
+	for b in user 'userByte'
+		if b == UserPasswordSeparator.byteAt(0) then throw HttpError.proxyFailed(HttpProxyError.invalidCredentials)
+		pair.push(b)
+	end 'userByte'
+	pair.append(UserPasswordSeparator.toByteArray())
+	pair.append(password.clone())
+	for b in pair 'eachByte'
+		if b < Space or b == DeleteByte then throw HttpError.proxyFailed(HttpProxyError.invalidCredentials)
+	end 'eachByte'
+	return try HttpFieldValue.of("{BasicSchemeText}{base64.Base64.encode(pair)}") otherwise panic("httpBasicCredentialsOf: base64 is a field's value")
+end 'httpBasicCredentialsOf'
+
+// The Proxy-Authorization of a head that `server` reads is its own where it has credentials, and otherwise what `headers`
+// holds.
+function httpHoldProxyCredentials(mutates headers HttpHeaders, server HttpProxyServer)
+	if not server.credentials.isSome() then return
+	_ = headers.remove(ProxyAuthorizationField)
+	let name = try HttpFieldName.of(ProxyAuthorizationField) otherwise panic("httpHoldProxyCredentials: a field's name")
+	headers.hold(name, value: server.credentials.clone().unwrap())
+end 'httpHoldProxyCredentials'
+
+// Where the requests of a send go, by the `proxy` it was given. The environment is read here, once for the send.
+union HttpProxying
+	never
+	always(server HttpProxyServer)
+	byEnvironment(variables HttpProxyVariables)
+
+	static function of(proxy HttpProxy) returns HttpProxying
+		return match proxy 'which'
+			fromEnvironment gives HttpProxying.byEnvironment(httpProxyVariablesOfEnvironment())
+			direct gives HttpProxying.never
+			through(server) gives HttpProxying.always(server.clone())
+		end 'which'
+	end 'of'
+
+	// The route of a request for `target`. An address of the environment is read only where a request needs it.
+	function routeFor(target HttpConnectTarget) returns HttpRoute throws HttpError
+		match self 'which'
+			never then return HttpRoute.direct
+			always(server) then return HttpRoute.by(server, scheme: target.scheme)
+			byEnvironment(variables) then return try httpEnvironmentRoute(target, variables: variables)
+		end 'which'
+	end 'routeFor'
+end 'HttpProxying'
+
+function httpProxyVariablesOfEnvironment() returns HttpProxyVariables
+	return HttpProxyVariables.create(upperHttpsProxy: Process.environmentVariableOrEmpty("HTTPS_PROXY"), lowerHttpsProxy: Process.environmentVariableOrEmpty("https_proxy"), upperHttpProxy: Process.environmentVariableOrEmpty("HTTP_PROXY"), lowerHttpProxy: Process.environmentVariableOrEmpty("http_proxy"), upperNoProxy: Process.environmentVariableOrEmpty("NO_PROXY"), lowerNoProxy: Process.environmentVariableOrEmpty("no_proxy"), requestMethod: Process.environmentVariableOrEmpty("REQUEST_METHOD"))
+end 'httpProxyVariablesOfEnvironment'
+
+function httpEnvironmentRoute(target HttpConnectTarget, variables HttpProxyVariables) returns HttpRoute throws HttpError
+	match httpProxyChoiceOf(target.scheme, host: target.host, port: target.port, variables: variables) 'choice'
+		direct then return HttpRoute.direct
+		through(address) then return HttpRoute.by(try HttpProxyServer.at(address), scheme: target.scheme)
+		untrustedInCgi then throw HttpError.proxyFailed(HttpProxyError.untrustedInCgi)
+	end 'choice'
+end 'httpEnvironmentRoute'
+
+// How one request reaches its server. What a proxy does for it is decided by `by` and nowhere else.
+union HttpRoute
+	direct
+	forwarded(server HttpProxyServer) // asked to make the http request itself
+	tunnelled(server HttpProxyServer) // asked for a tunnel to an https server, whose requests it does not read
+
+	static function by(server HttpProxyServer, scheme HttpUrlScheme) returns HttpRoute
+		return match scheme 'scheme'
+			http gives HttpRoute.forwarded(server.clone())
+			https gives HttpRoute.tunnelled(server.clone())
+		end 'scheme'
+	end 'by'
+
+	// The proxy that reads the request's own head, if one does.
+	function headReader() returns core.Option with HttpProxyServer
+		return match self 'route'
+			forwarded(server) gives core.Option.some(server.clone())
+			direct or
+			tunnelled gives core.Option.none
+		end 'route'
+	end 'headReader'
+
+	// The connection that a request for `target` is sent over.
+	function connect(target HttpConnectTarget, start InstantMs, timeoutMs HttpExchangeDeadlineMs) returns net.TcpClient throws HttpError
+		match self 'route'
+			direct then return try httpDial(target.host, port: target.port, refusal: HttpError.connectFailed, start: start, timeoutMs: timeoutMs)
+			forwarded(server) then return try httpDialProxy(server, start: start, timeoutMs: timeoutMs)
+			tunnelled(server) then return try httpTunnelThrough(try httpDialProxy(server, start: start, timeoutMs: timeoutMs), server: server, target: target, start: start, timeoutMs: timeoutMs)
+		end 'route'
+	end 'connect'
+end 'HttpRoute'
+
+function httpDialProxy(server HttpProxyServer, start InstantMs, timeoutMs HttpExchangeDeadlineMs) returns net.TcpClient throws HttpError
+	return try httpDial(server.host, port: server.port, refusal: HttpError.proxyFailed(HttpProxyError.connectFailed), start: start, timeoutMs: timeoutMs)
+end 'httpDialProxy'
+
+// httpTunnelThrough asks `server`, which `client` is connected to, for a tunnel to the target, and gives the connection
+// back as that tunnel. The connection is closed where this fails.
+function httpTunnelThrough(consumes client net.TcpClient, server HttpProxyServer, target HttpConnectTarget, start InstantMs, timeoutMs HttpExchangeDeadlineMs) returns net.TcpClient throws HttpError
+	var transport = HttpTransport.plain(client)
+	try boundByTheDeadline(transport, start: start, timeoutMs: timeoutMs) otherwise (cause) 'spent'
+		transport.close()
+		throw cause
+	end 'spent'
+	var inbound = stream.StreamReader.over(transport)
+	try httpOpenTunnel(inbound, head: httpConnectHeadOf(target, server: server)) otherwise (cause) 'refused'
+		inbound.source.close()
+		throw cause
+	end 'refused'
+	let tunnel = inbound.source.takePlain()
+	inbound.source.close()
+	return tunnel
+end 'httpTunnelThrough'
+
+// The body of a refusal is not read, and what a 2xx says of a body means nothing (RFC 9110 §9.3.6).
+function httpOpenTunnel(mutates inbound HttpTransportReader, head String) throws HttpError
+	let (response, _) = try httpAsk(inbound, request: head)
+	if response.code.number() >= PastSuccessStatuses 'refused'
+		throw HttpError.proxyFailed(HttpProxyError.refused(response.code.clone()))
+	end 'refused'
+	// The client's handshake speaks first in a tunnel, so a byte behind the head is not the server's.
+	if inbound.unreadBytes() > 0 then throw HttpError.invalidResponse
+end 'httpOpenTunnel'

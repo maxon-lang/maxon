@@ -1,0 +1,192 @@
+// A proxy's address and credentials, the bytes of the heads that a proxy reads, and the CONNECT's answers, which a peer on
+// the loopback writes.
+
+// addressText is what `HttpProxyServer.at` reads of a text: the host and port it dials, or the error.
+function addressText(spelled String) returns String
+	let server = try HttpProxyServer.at(spelled) otherwise (error) 'refused'
+		return proxyErrorText(error)
+	end 'refused'
+	return "{server.host} {server.port}"
+end 'addressText'
+
+// credentialsText is the field that a proxy's address makes, `none` where it names no user, or the error.
+function credentialsText(spelled String) returns String
+	let server = try HttpProxyServer.at(spelled) otherwise (error) 'refused'
+		return proxyErrorText(error)
+	end 'refused'
+	return fieldText(server)
+end 'credentialsText'
+
+function fieldText(server HttpProxyServer) returns String
+	return match server.credentials 'held'
+		some(value) gives value.value()
+		none gives "none"
+	end 'held'
+end 'fieldText'
+
+function setText(user String, password String) returns String
+	var server = try HttpProxyServer.at("http://set:before@p") otherwise panic("a proxy's address")
+	try server.setCredentials(user, password: password) otherwise (error) 'refused'
+		return "{proxyErrorText(error)}, {fieldText(server)} kept"
+	end 'refused'
+	return fieldText(server)
+end 'setText'
+
+function proxyErrorText(error HttpError) returns String
+	match error 'error'
+		proxyFailed(cause) then return proxyCauseText(cause)
+		invalidUrl or
+		connectFailed or
+		sendFailed or
+		recvFailed or
+		invalidResponse or
+		unsupportedScheme or
+		timedOut or
+		bodyTooLarge or
+		tlsFailed or
+		redirectRefused then return error.name
+	end 'error'
+end 'proxyErrorText'
+
+function proxyCauseText(cause HttpProxyError) returns String
+	return match cause 'cause'
+		refused(status) gives "refused({status.number()})"
+		invalidAddress or
+		unsupportedScheme or
+		invalidCredentials or
+		untrustedInCgi or
+		connectFailed gives cause.name
+	end 'cause'
+end 'proxyCauseText'
+
+function expectRead(spelled String, got String, want String)
+	if got != want then panic("[{spelled}] gave [{got}], want [{want}]")
+end 'expectRead'
+
+typealias ProxyRow = (String, String)
+
+test 'A proxy is a host and a port, over http, and nothing else'
+	let rows = [("http://proxy.example:3128", "proxy.example 3128"), ("proxy.example:3128", "proxy.example 3128"), ("proxy.example", "proxy.example 80"), ("http://proxy.example", "proxy.example 80"), ("http://proxy.example/", "proxy.example 80"), ("HTTP://Proxy.Example:3128/", "Proxy.Example 3128"), ("localhost:3128", "localhost 3128"), ("10.0.0.1:8080", "10.0.0.1 8080"), ("[::1]:3128", "::1 3128"), ("http://[2001:db8::1]", "2001:db8::1 80"), (" proxy:1\n", "proxy 1"), ("\thttp://proxy:1 ", "proxy 1"), ("ann:x@proxy:1", "proxy 1"), ("", "invalidAddress"), ("   ", "invalidAddress"), ("http://", "invalidAddress"), ("http://:80", "invalidAddress"), (":80", "invalidAddress"), ("http:///", "invalidAddress"), ("http:proxy:1", "invalidAddress"), ("//proxy:1", "invalidAddress"), ("http://proxy/path", "invalidAddress"), ("proxy:1/proxy.pac", "invalidAddress"), ("http://proxy//", "invalidAddress"), ("http://proxy?x=1", "invalidAddress"), ("http://proxy/?", "invalidAddress"), ("http://proxy#", "invalidAddress"), ("proxy:x", "invalidAddress"), ("proxy:65536", "invalidAddress"), ("pro xy:1", "invalidAddress"), ("pro\r\nxy:1", "invalidAddress"), ("proxy:1\r\nX-A: b", "invalidAddress"), ("http://pr\u00e9xy", "invalidAddress"), ("::1", "invalidAddress"), ("http://u:p@ss@proxy", "invalidAddress"), ("http://u:80#x@proxy", "invalidAddress"), ("http://u:80/x@proxy", "invalidAddress"), ("http://u:80?x@proxy", "invalidAddress"), ("https://proxy:443", "unsupportedScheme"), ("https://proxy/path", "unsupportedScheme"), ("socks5://proxy:1080", "unsupportedScheme"), ("SOCKS5H://proxy:1080", "unsupportedScheme"), ("socks4://proxy", "unsupportedScheme"), ("ftp://proxy", "unsupportedScheme")]
+	for (spelled, want) in rows 'rows'
+		expectRead(spelled, got: addressText(spelled), want: want)
+	end 'rows'
+end 'A proxy is a host and a port, over http, and nothing else'
+
+test 'The user name and password of an address are percent-decoded into Basic credentials'
+	let rows = [("http://p", "none"), ("p:1", "none"), ("http://ann:secret@p", "Basic YW5uOnNlY3JldA=="), ("ann:secret@p:1", "Basic YW5uOnNlY3JldA=="), ("http://ann:p%40ss%2Fword@p", "Basic YW5uOnBAc3Mvd29yZA=="), ("http://ann:a:b@p", "Basic YW5uOmE6Yg=="), ("http://%61nn:%62@p", "Basic YW5uOmI="), ("http://ann:@p", "Basic YW5uOg=="), ("http://ann@p", "Basic YW5uOg=="), ("http://@p", "Basic Og=="), ("http://ann:%c3%a9@p", "Basic YW5uOsOp"), ("http://ann:\u00e9@p", "Basic YW5uOsOp"), ("http://ann:%FF@p", "Basic YW5uOv8="), ("http://ann:%2541@p", "Basic YW5uOiU0MQ=="), ("http://a%3Ab:x@p", "invalidCredentials"), ("http://ann:x%0Ay@p", "invalidCredentials"), ("http://ann:x%0D@p", "invalidCredentials"), ("http://a%00:x@p", "invalidCredentials"), ("http://ann:%7F@p", "invalidCredentials"), ("http://an%09n:x@p", "invalidCredentials"), ("http://ann:x\r\nX-A: b@p", "invalidCredentials"), ("http://ann:%zz@p", "invalidAddress"), ("http://ann:%4@p", "invalidAddress")]
+	for (spelled, want) in rows 'rows'
+		expectRead(spelled, got: credentialsText(spelled), want: want)
+	end 'rows'
+end 'The user name and password of an address are percent-decoded into Basic credentials'
+
+test 'setCredentials takes a user name and a password as they are'
+	expectRead("ann", got: setText("ann", password: "p@ss/word"), want: "Basic YW5uOnBAc3Mvd29yZA==")
+	expectRead("a percent", got: setText("ann", password: "%41"), want: "Basic YW5uOiU0MQ==")
+	expectRead("no password", got: setText("ann", password: ""), want: "Basic YW5uOg==")
+	expectRead("nothing", got: setText("", password: ""), want: "Basic Og==")
+	expectRead("non-ASCII", got: setText("ann", password: "\u00e9"), want: "Basic YW5uOsOp")
+	let kept = "Basic c2V0OmJlZm9yZQ== kept"
+	expectRead("a colon", got: setText("a:b", password: "x"), want: "invalidCredentials, {kept}")
+	expectRead("a line feed", got: setText("ann", password: "x\ny"), want: "invalidCredentials, {kept}")
+	expectRead("a tab", got: setText("an\tn", password: "x"), want: "invalidCredentials, {kept}")
+	expectRead("a delete", got: setText("ann", password: "\u007f"), want: "invalidCredentials, {kept}")
+end 'setCredentials takes a user name and a password as they are'
+
+let CallersField = "Basic Y2FsbGVyOg=="
+
+function proxyRequest(url String) returns HttpRequest
+	return try HttpRequest.create(HttpMethod.get, url: url) otherwise panic("a request for {url}")
+end 'proxyRequest'
+
+// headFor is the head of a request for `url` that sets the caller's Proxy-Authorization: for the server where `proxy` is
+// empty, and for the proxy of that address otherwise.
+function headFor(url String, proxy String) returns String
+	var request = proxyRequest(url)
+	try request.setHeader("proxy-authorization", value: CallersField) otherwise panic("a field")
+	let target = try httpConnectTargetOf(request.url()) otherwise panic("a target for {url}")
+	var forProxy = core.Option.none as core.Option with HttpProxyServer
+	if not proxy.isEmpty() 'named'
+		forProxy = core.Option.some(try HttpProxyServer.at(proxy) otherwise panic("a proxy's address"))
+	end 'named'
+	return httpBuildRequest(request, target: target, forProxy: forProxy)
+end 'headFor'
+
+test 'A head for a proxy asks for the whole URL, with no user, password or fragment'
+	expectRead("credentials", got: headFor("http://user:pw@example.com:80/a/b?q=1#part", proxy: "http://ann:secret@p"), want: "GET http://example.com/a/b?q=1 HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\nProxy-Authorization: Basic YW5uOnNlY3JldA==\r\n\r\n")
+	expectRead("no credentials", got: headFor("http://[2001:db8::1]:8080", proxy: "p:1"), want: "GET http://[2001:db8::1]:8080/ HTTP/1.1\r\nHost: [2001:db8::1]:8080\r\nConnection: close\r\nproxy-authorization: {CallersField}\r\n\r\n")
+end 'A head for a proxy asks for the whole URL, with no user, password or fragment'
+
+test 'A head for a server never carries Proxy-Authorization'
+	expectRead("direct", got: headFor("http://example.com:8080/a", proxy: ""), want: "GET /a HTTP/1.1\r\nHost: example.com:8080\r\nConnection: close\r\n\r\n")
+end 'A head for a server never carries Proxy-Authorization'
+
+test 'The Host of a caller stays in its field, and the line keeps the authority of the URL'
+	var request = proxyRequest("http://example.com/")
+	try request.setHeader("Host", value: "other.example") otherwise panic("a field")
+	request.setBody("b")
+	let target = try httpConnectTargetOf(request.url()) otherwise panic("a target")
+	let server = try HttpProxyServer.at("p:1") otherwise panic("a proxy's address")
+	expectRead("Host", got: httpBuildRequest(request, target: target, forProxy: core.Option.some(server)), want: "GET http://example.com/ HTTP/1.1\r\nHost: other.example\r\nConnection: close\r\nContent-Length: 1\r\n\r\nb")
+end 'The Host of a caller stays in its field, and the line keeps the authority of the URL'
+
+function connectHead(url String, proxy String) returns String
+	let address = try url.URL.parse(url) otherwise panic("no URL: {url}")
+	let target = try httpConnectTargetOf(address) otherwise panic("a target for {url}")
+	let server = try HttpProxyServer.at(proxy) otherwise panic("a proxy's address")
+	return httpConnectHeadOf(target, server: server)
+end 'connectHead'
+
+test 'A CONNECT names the host and port, and is its own Host'
+	expectRead("the default port", got: connectHead("https://user:pw@example.com/a?q=1", proxy: "p:1"), want: "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+	expectRead("IPv6", got: connectHead("https://[2001:db8::1]:8443/", proxy: "http://ann:secret@p"), want: "CONNECT [2001:db8::1]:8443 HTTP/1.1\r\nHost: [2001:db8::1]:8443\r\nProxy-Authorization: Basic YW5uOnNlY3JldA==\r\n\r\n")
+end 'A CONNECT names the host and port, and is its own Host'
+
+// tunnelPeer answers one CONNECT with `answer`, gives it `more` of its own once that is sent, and reports the head it read
+// and how the client's side ended.
+function tunnelPeer(mutates listener net.TcpListener, answer String, more String) returns String
+	var connection = try listener.accept() otherwise return "accept-failed"
+	var head = ""
+	while not head.endsWith(HeadBlockTerminator) 'head'
+		let part = try connection.readSome(HttpReadChunkBytes) otherwise ByteArray.create(0)
+		if part.isEmpty() then break 'head'
+		head = "{head}{String.from(part)}"
+	end 'head'
+	_ = try connection.send("{answer}{more}") otherwise 0
+	let after = try connection.readSome(HttpReadChunkBytes) otherwise ByteArray.create(0)
+	try connection.close() otherwise ignore
+	let lines = head.split(HttpLineBreak)
+	let line = try lines.get(0) otherwise "no line"
+	return "{line} then [{String.from(after)}]"
+end 'tunnelPeer'
+
+// tunnelled is what a CONNECT that is answered with `answer` comes to: the connection, on which it says `through`, or the error.
+function tunnelled(mutates listener net.TcpListener, answer String, more String) returns String
+	let port = listener.port()
+	let peer = async tunnelPeer(listener, answer: answer, more: more)
+	let outcome = tunnelTo(port)
+	return "{outcome}: {await peer}"
+end 'tunnelled'
+
+function tunnelTo(port NetworkPort) returns String
+	let server = try HttpProxyServer.at("127.0.0.1:{port}") otherwise panic("a proxy's address")
+	let address = try url.URL.parse("https://example.com/") otherwise panic("no URL")
+	let target = try httpConnectTargetOf(address) otherwise panic("a target")
+	let client = try net.TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection")
+	var through = try httpTunnelThrough(client, server: server, target: target, start: Clock.nowMs(), timeoutMs: 10000) otherwise (error) 'refused'
+		return proxyErrorText(error)
+	end 'refused'
+	_ = try through.send("through") otherwise panic("a send into the tunnel")
+	try through.close() otherwise ignore
+	return "open"
+end 'tunnelTo'
+
+test 'A tunnel opens on a 2xx alone, with nothing behind its head'
+	var listener = try net.TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	let asked = "CONNECT example.com:443 HTTP/1.1"
+	let rows = [("HTTP/1.1 200 Connection established\r\n\r\n", "open: {asked} then [through]"), ("HTTP/1.0 200\r\n\r\n", "open: {asked} then [through]"), ("HTTP/1.1 299 So be it\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n", "open: {asked} then [through]"), ("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n", "open: {asked} then [through]"), ("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 4\r\n\r\nbody", "refused(407): {asked} then []"), ("HTTP/1.1 403 Forbidden\r\n\r\n", "refused(403): {asked} then []"), ("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\n\r\n", "refused(302): {asked} then []"), ("HTTP/1.1 101 Switching Protocols\r\n\r\n", "invalidResponse: {asked} then []"), ("SSH-2.0-OpenSSH\r\n\r\n", "invalidResponse: {asked} then []"), ("HTTP/1.1 200 OK\r\n\r\nHTTP/1.1 200 OK\r\n\r\n", "invalidResponse: {asked} then []")]
+	for (answer, want) in rows 'rows'
+		expectRead(answer, got: tunnelled(listener, answer: answer, more: ""), want: want)
+	end 'rows'
+	expectRead("a byte behind the head", got: tunnelled(listener, answer: "HTTP/1.1 200 OK\r\n\r\n", more: "x"), want: "invalidResponse: {asked} then []")
+	try listener.close() otherwise ignore
+end 'A tunnel opens on a 2xx alone, with nothing behind its head'
