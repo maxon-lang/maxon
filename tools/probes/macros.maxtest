@@ -77,14 +77,36 @@ test 'cl prints the macros of a file after its text, those that it defines itsel
 	expectText(sectionsText(text, compiler: CompilerKind.cl), want: "0 [_WIN32: 1] h1.c\n1 [A: 1, _WIN32: 1] C:\\k\\a.h")
 end 'cl prints the macros of a file after its text, those that it defines itself among them'
 
+// expectAsked holds the names that the conditions of text ask for to names, and the numbers they hold numbered against to numbers.
+function expectAsked(text String, names String, numbered String, numbers String)
+	let asked = askedIn(text)
+	expectText(asked.names.joined(separator: " "), want: names)
+	expectText((try asked.numbers.get(numbered) otherwise panic("no numbers of {numbered}")).joined(separator: " "), want: numbers)
+end 'expectAsked'
+
 test 'the names of the conditionals and the directives of a text are found over joined lines'
 	let text = "#ifndef _A_H\n# if defined(B) || \\\r\n  C > 0x10\n#elif D2\n#define E 1\n#  undef F\n#undef F\n#undefined G\n#endif\n"
-	expectText(askedIn(text).names.joined(separator: " "), want: "_A_H defined B C D2")
+	expectAsked(text, names: "_A_H defined B C D2", numbered: "C", numbers: "0x10")
 	expectText(askedIn(text).valued.joined(separator: " "), want: "defined C D2")
-	expectText((try askedIn(text).numbers.get("C") otherwise panic("no numbers of C")).joined(separator: " "), want: "0x10")
 	expectText(directiveNames(text, directive: "undef").joined(separator: " "), want: "F")
 	expectText(directiveNames(text, directive: "define").joined(separator: " "), want: "E")
 end 'the names of the conditionals and the directives of a text are found over joined lines'
+
+test 'a condition asks for no name of a file, and for none in a string or a character constant'
+	let text = "#if __has_include(<linux/openat2.h>) || __has_include_next (\"sys/unix.h\") || __has_embed( <asm/x.h> limit(8))\n#endif\n#if __has_include(NAME) && vax < TOP\n#endif\n#if L'a' - 'b' > 0 || WIDE < 'c'\n#endif\n"
+	expectText(askedIn(text).names.joined(separator: " "), want: "__has_include __has_include_next __has_embed limit NAME vax TOP WIDE")
+end 'a condition asks for no name of a file, and for none in a string or a character constant'
+
+test 'a condition asks for no name in its comments, and goes on past one over several lines'
+	let text = "#if defined A /* not\n this */ || B // for i386\n#endif\n/*\n#if C\n*/\n// see dir/*.h\n#ifdef D\n#endif\n"
+	expectAsked(text, names: "defined A B D", numbered: "B", numbers: "")
+end 'a condition asks for no name in its comments, and goes on past one over several lines'
+
+test 'a comment is a space, and what starts one in a string or in a line comment starts none'
+	expectText(withoutComments("a \"/*\" b // c/*\nd /* e\nf */ g\nh\n"), want: "a \"/*\" b  \nd   g\n\nh\n")
+	expectText(withoutComments("#define A(/* x */ y) y\nB\n"), want: "#define A(  y) y\nB\n")
+	expectText("{isReadOnce("// see dir/*\n#pragma once\n")}", want: "true")
+end 'a comment is a space, and what starts one in a string or in a line comment starts none'
 
 test 'a name is of the headers that define it in every run, in the usual ones, in the plain ones and in any'
 	let plain = preprocessed(["__GNUC__ 4"], given: ["ALL 1;USUAL 2;WORD WORD;__inline inline", "CALL(x) x"])

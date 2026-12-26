@@ -661,7 +661,7 @@ let definedOperator = "defined"
 function askedIn(text String) returns Asked
 	var asked = Asked.create()
 	let joined = text.replace("\r", with: "").replace("\\\n", with: " ")
-	for line in joined.lines() 'lines'
+	for line in withoutComments(joined).lines() 'lines'
 		let hashed = try line.trim().cutPrefix("#") otherwise continue 'lines'
 		let directive = hashed.trimStart()
 		if not directive.startsWith("if") and not directive.startsWith("elif") then continue 'lines'
@@ -669,7 +669,7 @@ function askedIn(text String) returns Asked
 		let word = directive.sliceBytes(0, endPos: ending)
 		let takesValue = word == "if" or word == "elif"
 		var before = ""
-		let condition = directive.sliceBytes(ending, endPos: directive.byteLength()).clone()
+		let condition = codeOfCondition(directive.sliceBytes(ending, endPos: directive.byteLength()).clone())
 		let numbers = numbersIn(condition)
 		for name in wordsIn(condition) 'words'
 			if takesValue and before != definedOperator 'valued'
@@ -683,37 +683,120 @@ function askedIn(text String) returns Asked
 	return asked
 end 'askedIn'
 
-let commentStart = "/*"
+function isQuote(byte Byte) returns bool
+	return byte == '"' or byte == '\''
+end 'isQuote'
 
-let commentEnd = "*/"
+// literalPast is past the string or the character constant whose quote is at at. One that its line does not close ends with the line.
+function literalPast(text String, at Count) returns Count
+	let quote = text.byteAt(at)
+	var past = next(at)
+	while past < text.byteLength() 'bytes'
+		let byte = text.byteAt(past)
+		if byte == quote then return next(past)
+		if byte == '\n' then break 'bytes'
+		past = next(past)
+		if byte == '\\' and past < text.byteLength() then past = next(past)
+	end 'bytes'
+	return past
+end 'literalPast'
 
-let lineComment = "//"
+function startsComment(text String, at Count) returns bool
+	if text.byteAt(at) != '/' or next(at) >= text.byteLength() then return false
+	let second = text.byteAt(next(at))
+	return second == '*' or second == '/'
+end 'startsComment'
 
-// withoutComments is a text with its comments left out, but for the ends of their lines.
+// commentPast is past the comment that starts at at: a block one ends with its `*/`, and one of a line before the line does.
+function commentPast(text String, at Count) returns Count
+	let isBlock = text.byteAt(next(at)) == '*'
+	var past = next(next(at))
+	while past < text.byteLength() 'bytes'
+		let byte = text.byteAt(past)
+		if not isBlock and byte == '\n' then break 'bytes'
+		if isBlock and byte == '*' and next(past) < text.byteLength() and text.byteAt(next(past)) == '/' then return next(next(past))
+		past = next(past)
+	end 'bytes'
+	return past
+end 'commentPast'
+
+// withoutComments is a text with a space for each comment, as a preprocessor has it: one over several lines ends no line, and the
+// ends that it holds follow the line that it stands on.
 function withoutComments(text String) returns String
 	var parts = StringArray.create(0)
-	for (at, piece) in text.split(commentStart).enumerated() 'pieces'
-		if at == 0 'first'
-			parts.push(piece.clone())
-			continue 'pieces'
-		end 'first'
-		var isEnded = false
-		for (after, rest) in piece.split(commentEnd).enumerated() 'rests'
-			if after == 0 'comment'
-				parts.push("\n".repeated(try piece.split("\n").count() - 1 otherwise 0))
-				continue 'rests'
-			end 'comment'
-			if isEnded then parts.push(commentEnd)
-			parts.push(rest.clone())
-			isEnded = true
-		end 'rests'
-	end 'pieces'
-	var lines = StringArray.create(0)
-	for line in parts.joined(separator: " ").lines() 'lines'
-		lines.push((try line.split(lineComment).get(0) otherwise panic("macros: a line with no part")).clone())
-	end 'lines'
-	return lines.joined(separator: "\n")
+	var owed = 0 as Count
+	var from = 0 as Count
+	var at = 0 as Count
+	while at < text.byteLength() 'bytes'
+		let byte = text.byteAt(at)
+		if isQuote(byte) 'literal'
+			at = literalPast(text, at: at)
+			continue 'bytes'
+		end 'literal'
+		if byte == '\n' and owed > 0 'owed'
+			parts.push(text.sliceBytes(from, endPos: next(at)).clone())
+			parts.push("\n".repeated(owed))
+			owed = 0
+			from = next(at)
+		end 'owed'
+		if not startsComment(text, at: at) 'code'
+			at = next(at)
+			continue 'bytes'
+		end 'code'
+		parts.push(text.sliceBytes(from, endPos: at).clone())
+		parts.push(" ")
+		from = commentPast(text, at: at)
+		let held = text.sliceBytes(at, endPos: from).clone().countOccurrences("\n")
+		owed = try owed + held otherwise panic("macros: more lines than a count holds")
+		at = from
+	end 'bytes'
+	parts.push(text.sliceBytes(from, endPos: text.byteLength()).clone())
+	parts.push("\n".repeated(owed))
+	return parts.joined(separator: "")
 end 'withoutComments'
+
+// fileOperators are those of a condition whose operand between `<` and `>` names a file.
+let fileOperators = ["__has_include", "__has_include_next", "__has_embed"]
+
+let literalPrefixes = ["L", "U", "u", "u8"]
+
+// codeOfCondition is a condition with a space for what no preprocessor reads a name in: each string, each character constant with its
+// prefix, and each `<...>` name of a file.
+function codeOfCondition(condition String) returns String
+	var parts = StringArray.create(0)
+	var at = 0 as Count
+	// The last two tokens that are no space.
+	var last = ""
+	var earlier = ""
+	while at < condition.byteLength() 'tokens'
+		let byte = condition.byteAt(at)
+		var past = next(at)
+		var isKept = true
+		if isQuote(byte) 'literal'
+			past = literalPast(condition, at: at)
+			isKept = false
+		end 'literal' else if byte == '<' and last == "(" and fileOperators.contains(earlier) 'file'
+			while past < condition.byteLength() and condition.byteAt(past) != '>' 'name'
+				past = next(past)
+			end 'name'
+			if past < condition.byteLength() then past = next(past)
+			isKept = false
+		end 'file' else if isMacroByte(byte) 'word'
+			while past < condition.byteLength() and isMacroByte(condition.byteAt(past)) 'rest'
+				past = next(past)
+			end 'rest'
+			isKept = past == condition.byteLength() or not isQuote(condition.byteAt(past)) or not literalPrefixes.contains(condition.sliceBytes(at, endPos: past).clone())
+		end 'word'
+		let token = condition.sliceBytes(at, endPos: past).clone()
+		parts.push(token.clone() if isKept else " ")
+		if byte != ' ' and byte != '\t' 'token'
+			earlier = last.clone()
+			last = token
+		end 'token'
+		at = past
+	end 'tokens'
+	return parts.joined(separator: "")
+end 'codeOfCondition'
 
 // wordsIn are the names in a line, without the numbers.
 function wordsIn(line String) returns StringArray
