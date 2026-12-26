@@ -13,16 +13,45 @@ let HoldingLine = "profile: hold: holding a parked thread until the exit"
 
 let HeldThroughExitLine = "profile: hold: held through the exit"
 
-test 'a thread held through the exit of its process is dropped, not walked from what the exit left of it'
-	let staged = harness.builtFixtureCalling(FixturesDirName, caseLabel: "profile-a-thread-held-through-its-process-exit-is-dropped", fixture: ExitHoldFixtureName)
+function builtExitHold(caseLabel String) returns FilePath
+	return harness.builtFixtureCalling(FixturesDirName, caseLabel: caseLabel, fixture: ExitHoldFixtureName)
+end 'builtExitHold'
+
+// profiledThroughExit runs the profile of the program built in staged with a thread held through the exit, with options besides its own.
+function profiledThroughExit(staged FilePath, consumes options StringArray) throws TestFailure
 	let meeting = harness.Rendezvous.open()
 	let what = "`{ProfileRunLabel}` of the exit-hold fixture"
-	let arguments = profileArguments(harness.builtExecutable(staged), options: ["{MinPercentFlagPrefix}{NoFloorShare}", FastestSamplingFlag, "{EnvFlagPrefix}{TwoProcessorPin}"], programArguments: ["{meeting.port()}"])
+	var profileOptions = ["{MinPercentFlagPrefix}{NoFloorShare}", FastestSamplingFlag, "{EnvFlagPrefix}{TwoProcessorPin}"]
+	profileOptions.append(options)
+	let arguments = profileArguments(harness.builtExecutable(staged), options: profileOptions, programArguments: ["{meeting.port()}"])
 	var (profile, stdout, kept, heard) = harness.spawnedUntil(arguments, environment: Environment.inheritUpdating([ExitHoldVariable: ExitHoldOn]), what: what, needle: HoldingLine, boundMs: ProfileRunDeadlineMs as DurationMs)
 	meeting.close()
 	let run = try harness.finishedAfterRelease(profile, stdout: stdout, kept: kept, heard: heard, what: what, hold: "it held a parked thread")
 	try Expect.isTrue(run.status.isSuccess(), message: "{what} did not complete a measurement. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
 	try Expect.isTrue(harness.outputLines(run.stderr).contains(HeldThroughExitLine), message: "the profile held no parked thread through the exit, so the case sampled nothing in the window it exists for. It wrote to stderr: {run.stderr}")
 	try expectEveryStackNamed(run.stdout, because: "A thread held while the exit of its process began, walked from what the exit left of it, is a sample of no frame the thread stood in.")
+end 'profiledThroughExit'
+
+test 'a thread held through the exit of its process is dropped, not walked from what the exit left of it'
+	let staged = builtExitHold("profile-a-thread-held-through-its-process-exit-is-dropped")
+	try profiledThroughExit(staged, options: StringArray.create(0))
 	harness.discardStagedDir(staged)
 end 'a thread held through the exit of its process is dropped, not walked from what the exit left of it'
+
+#if os(macOS)
+	// A thread parks on macOS by a condition under a mutex, which its waker takes too: held while it has the mutex, it keeps the
+	// waker and the waker's processor, and the program never comes to its exit. MAXON_TEST_HOLD_SEMA_MUTEX has each thread that
+	// parks keep its mutex for many ticks of the profile first, so that the ticks find it there.
+	let SemaMutexHold = "MAXON_TEST_HOLD_SEMA_MUTEX=on"
+
+	// About one run in a hundred finds no thread with its mutex before one that waits, and shows nothing.
+	let SemaMutexRuns = 2
+
+	test 'a thread that parks is held through the exit only once it waits in the system, without the mutex its waker takes'
+		let staged = builtExitHold("profile-a-thread-that-parks-is-held-once-it-waits")
+		for _ in 0 upto SemaMutexRuns 'runs'
+			try profiledThroughExit(staged, options: ["{EnvFlagPrefix}{SemaMutexHold}"])
+		end 'runs'
+		harness.discardStagedDir(staged)
+	end 'a thread that parks is held through the exit only once it waits in the system, without the mutex its waker takes'
+#endif

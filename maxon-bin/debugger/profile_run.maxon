@@ -18,8 +18,11 @@
 	let exitHoldingLine = "profile: hold: holding a parked thread until the exit\n"
 
 	// parkFunctionName is the runtime's park of a thread with no processor (Go's mPark), as a walk names it: no green thread waits
-	// on such a thread, so the exit hold can keep it past the program's end.
+	// on such a thread, so the exit hold can keep it past the program's end once it waits in the system (waitsInSystem).
 	let parkFunctionName = "runtime::waitStopped"
+
+	// macosSystemCallEncoding is `svc #0x80`, the instruction before the pc of a macOS thread in a call of the system.
+	let macosSystemCallEncoding = 0xD4001001 as Count
 
 	export typealias ProfileRateHz = int(1 to 10000)
 
@@ -389,7 +392,7 @@
 		// have taken what the walk read, and one read after the resume could have begun after the walk.
 		function stackOf(mutates self, thread Count) returns Option with HeldStack
 			var walked = self.walked(thread)
-			if exitHold and self.parks(walked) 'exitHold'
+			if exitHold and self.parks(walked) and self.waitsInSystem(thread, pc: walked.pc) 'exitHold'
 				exitHold = false
 				self.heldThroughExit(thread)
 				walked = self.walked(thread)
@@ -430,6 +433,23 @@
 			end 'frames'
 			return false
 		end 'parks'
+
+		// waitsInSystem is whether a thread held in the runtime's park stands in the system's wait, so that the program can go on to
+		// its exit without it. On macOS the park is a condition under a mutex (the runtime's semasleep), which the thread holds until
+		// the system has the wait, and the wake of a thread held before that waits for the mutex for good, with a processor of the
+		// program's. No other system's park takes a lock.
+		function waitsInSystem(mutates self, thread Count, pc Count) returns bool
+			#if os(macOS)
+				let held = self.heldThread(thread)
+				let memory = HeldMemory.over(self.processCell.take(), held: held)
+				let before = memory.readHeld(minus(pc, by: arm64InstructionBytes), count: arm64InstructionBytes)
+				self.processCell.fill(memory.process)
+				holding.fill(memory.held)
+				return before.isSome() and word(before.unwrap(), at: 0, width: arm64InstructionBytes) == macosSystemCallEncoding
+			#else
+				return true
+			#endif
+		end 'waitsInSystem'
 
 		// heldThroughExit keeps the held thread held until the exit of its process begins or the run's deadline passes,
 		// MAXON_PROFILE_EXIT_HOLD's testing hold (CLI_REFERENCE.md, "Environment"), and writes on standard error that it holds the

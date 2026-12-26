@@ -2149,6 +2149,7 @@ function semasleep(block Count)
 	#if os(macOS)
 		let mutex = __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset)
 		_ = __Raw.callImport1("pthread_mutex_lock", arg1: mutex)
+		if holdStands(testHoldSemaMutex) then semaMutexHold()
 		while not takeSemaCount(block) 'sleep'
 			_ = __Raw.callImport2("pthread_cond_wait", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset), arg2: mutex)
 		end 'sleep'
@@ -2338,6 +2339,17 @@ end 'shortWaitsHeld'
 #endif
 
 #if os(macOS)
+	// semaMutexHoldNanos outlasts several ticks of the fastest profile.
+	let semaMutexHoldNanos = 2000000 as Count
+
+	function semaMutexHold()
+		let context = __Raw.threadContext()
+		let deadline = __Raw.wrappingAdd(nanotime(context), right: semaMutexHoldNanos)
+		while timeLeft(context, deadline: deadline) != 0 'held'
+			procyield(mutexActiveSpinSize)
+		end 'held'
+	end 'semaMutexHold'
+
 	// semasleepFor is Go's os_darwin.go semasleep with a timeout, which says whether it took the count: under the block's mutex, the
 	// count taken where there is one, else pthread_cond_timedwait_relative_np for what is left of the time, through the timespec of
 	// the thread's block, until its deadline (timeLeft).
@@ -2523,6 +2535,9 @@ function makeScheduler(mainContext Count) returns Count
 		#endif
 		scheduleHoldAtStart(scheduler)
 		if switchedOn(connectHoldVariable) then testHoldsChange(scheduler, clear: 0, add: testHoldConnect)
+		#if os(macOS)
+			if switchedOn(semaMutexHoldVariable) then testHoldsChange(scheduler, clear: 0, add: testHoldSemaMutex)
+		#endif
 		startMonitor(scheduler)
 		#if os(Linux) or os(macOS)
 			initDump(mainContext)
