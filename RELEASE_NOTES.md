@@ -1030,15 +1030,15 @@ release's version as its heading when the release is cut.
 
 ### Changed
 
-- A green thread starts on a stack of 2 KiB (8 KiB on Windows) that grows as its calls need, up to 256 MiB, and gives back
+- A green thread starts on a stack of 2 KiB (8 KiB on Windows, 16 KiB where Windows saves AMX tile registers) that grows as its calls need, up to 256 MiB, and gives back
   what it does not use as the green thread waits, where 0.7.0 reserved 256 MiB of address space and a guard page for each.
   With Linux's default limits hundreds of thousands of coroutines can wait at once, where 0.7.0 ended near 32,000
   (`cannot guard a green thread's stack`); ones that wait after deep calls hold far less memory; and starting many is faster.
   In return a build takes about 5% longer, and a coroutine that calls some 50 KiB deep at once and then ends takes about 14 µs, where it
   took 7.5.
   Nothing is to be set. A green thread that outgrows its stack ends the program with `panic: stack overflow`, with no
-  `at rip=0x… diag_base=0x…` after it. On a Windows processor that saves more at a fault than a small stack has room for,
-  as one with AMX tile registers may, a fault there ends the program with
+  `at rip=0x… diag_base=0x…` after it. Where Windows writes more at a fault than it told the program at its start,
+  a fault on a small stack ends the program with
   `fatal error: exception dispatched below green thread stack bottom` in place of the panic and its trace.
 - `Array.sort` and `Array.sortBy` move records that the array holds by pointer instead of copying them: sorting 100 or more
   such records that are in no order takes a fifth to two fifths of the time. No sort allocates a merge buffer for input

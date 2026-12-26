@@ -1017,8 +1017,8 @@
   out only where it proves that what runs without one fits under the limit of the stack, and keeps one in every recursion.
   The interpreter schedules behaviours too, and fails a program that leaks a value. A native program that is not built with `--count-allocations` cannot
   tell that it leaked, and a program that panics or traps does not free what it holds.
-- **A green thread's stack against Go's.** The same: one contiguous block, 2 KiB at first and 8 KiB on Windows, with no
-  guard page; a check at a function's entry, left out where the calls below it fit in the room under the limit; a copy to
+- **A green thread's stack against Go's.** The same: one contiguous block, 2 KiB at first and 8 KiB on Windows (16 KiB, unlike
+  Go, where Windows saves the tile registers of AMX at an exception, which take more than Go's room), with no guard page; a check at a function's entry, left out where the calls below it fit in the room under the limit; a copy to
   a stack of twice the size, or more times that, when a function finds too little room, made on the thread's own stack;
   a shrink while less than a quarter is used; a library's code on the thread's own stack. Not the same: there are no
   stack maps. An object whose address leaves its function lies in a second stack beside the first, a chain of blocks that

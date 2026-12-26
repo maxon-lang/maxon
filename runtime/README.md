@@ -415,8 +415,8 @@ maxon's is code that emits IR, so it is the reference rather than a source the c
 green thread like any other: it is preempted after 10 ms and its processor is handed off in a blocking call, as a
 goroutine's is. Where it differs from Go, and why:
 
-- **Stacks move, and the objects lent out of a frame do not.** A green thread starts on 2 KiB, 8 KiB on Windows, and its stack is copied to a
-  larger one as Go's is. A borrow is an address, and no map says where a copy would find it, so an object whose address leaves its
+- **Stacks move, and the objects lent out of a frame do not.** A green thread starts on 2 KiB, 8 KiB on Windows or as much more as
+  its frame of an exception needs, and its stack is copied to a larger one as Go's is. A borrow is an address, and no map says where a copy would find it, so an object whose address leaves its
   function lies in the stack's area, a second stack of blocks that stay where they are (`areas.maxon`). There is no collection to shrink a
   stack, as Go's does, so a park does (`shrinkStack`).
 - **A library's code runs on the worker's stack.** Every call of a DLL's or libSystem's function, the clone that starts a

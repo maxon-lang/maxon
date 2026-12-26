@@ -9060,7 +9060,7 @@ are a `Count`:
 | `__Raw.foreignSlotsAddress()` | the address of `rt.foreign.slots`, the stubs that C calls the functions of the program by (see "Foreign types"), on x64-windows, x64-linux, arm64-linux and arm64-macos |
 | `__Raw.foreignCallbackType(function, record: address)` | writes the record of the type of a function value that C could call at an address (see "Foreign types"), and gives the word of the value; on x64-windows, x64-linux, arm64-linux and arm64-macos |
 | `__Raw.moveStack(code, arg1)` | `rt.moveStack`: runs a function of the runtime on the worker's stack that may have the running green thread's stack go over to another; it is given the word and the lowest address of that stack that holds anything, and gives how far the stack has moved |
-| `__Raw.stackDoublingsAddress()` | the address of `g.stackDoublings`, how many times the stack that a green thread starts with is doubled first: 0 but in a run of the machine model |
+| `__Raw.stackDoublingsAddress()` | the address of `g.stackDoublings`, how many times the stack that a green thread starts with is doubled first: 0 but in a run of the machine model, and on Windows where its frame of an exception needs a larger one |
 | `__Raw.counterFrequencyAddress()` | the address of `g.counterFrequency`, where a Windows program keeps the performance counter's frequency once it has read the clock |
 | `__Raw.codeStartAddress()` | the address of `rt.codeStart`, the first byte of the program's code, which the link defines in every build: a return address less it is the code offset a sidecar's tables hold, as the heap profile writes its frames |
 | `__Raw.storeVectorRegisters(at)` | `rt.vectorRegistersStore`: stores the vector registers the internal convention lets a call change at `at`, sixteen bytes each in the order of their numbers, and gives how many; a test reads through it that a wipe zeroed them |
@@ -9501,9 +9501,13 @@ on no such stack: the worker of the library runs them, and calls C from where it
 **The growth of a stack.** `rt.moreStack` has the green thread's stack go over to a larger one (`stackGrown`, `runtime/stacks.maxon`, Go's
 `newstack` and `copystack`) and goes on in the function's body there. The limit of a stack lies 928 bytes above the lowest address that code
 may write (`stackUnderLimitBytes`): the 128 that a function which passed its check may take under the limit, and the 800 of the runtime's
-functions and the hand-written code there. On Windows 4,608 more hold the system's dispatch of an exception (`dispatchRoomBytes`),
-some 2,600 bytes with AVX2 and 1,600 more with AVX-512. A green thread starts with 2 KiB,
-or 8 KiB on Windows (`firstStackClass`), of which 2,656 lie above the limit, and each growth at least doubles that, up to 256 MiB (`stackReserveBytes`): a recursion without
+functions and the hand-written code there. On Windows 4,608 more hold the system's dispatch of an exception (`dispatchRoom`),
+some 2,600 bytes with AVX2 and 4,200 with AVX-512. A green thread starts with 2 KiB,
+or 8 KiB on Windows (`firstStackClass`), of which 2,656 lie above the limit. Where Windows saves more for every process, its first stacks are larger:
+the program asks once at its start how long the context of a thread is (`savedContextBytes`, `InitializeContext`), and doubles the first stack
+until that and what a dispatch writes beside it fit under the same 2,656 (`stackDoublingsFor`). With the tile registers of AMX the system
+writes some 12,500 bytes, and a green thread starts with 16 KiB, 12,800 of them for the dispatch. The check at a function's entry is the same,
+since it compares with the limit that the stack's record holds. Each growth at least doubles a stack, up to 256 MiB (`stackReserveBytes`): a recursion without
 end comes to the limit of the largest, and ends in `panic: stack overflow` there (`stackOverflowed`). The program meets no fault, so the
 debugger keeps a trap at the start of that function, and a stop there is the
 fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/debugger/engine.maxon`). The machine model follows no
@@ -9527,7 +9531,7 @@ growth, so it doubles the first stack eleven times (`g.stackDoublings`).
   code without a check, is proved by the link (`requireStackRoom`). `MAXON_MOVE_STACKS` gives each stack a mapping of its own above a page
   that nobody may touch (`mappedStack`), so a write below the low end is a fault there.
 - **Windows' dispatch of an exception** writes its frame right below the stack pointer, on the green thread's stack. One that is larger than the
-  room kept for it, as it may be on a processor with tile registers, has written past the low end. So `rt.fault` compares first where it was called
+  room kept for it, as it is where the system wrote more than it said at the start, has written past the low end. So `rt.fault` compares first where it was called
   itself with the low end of the stack that the exception came from, and ends the process at once with `fatal error: exception dispatched
   below green thread stack bottom`, by no code of the runtime's. The arenas of the page heap are reserved from the top of the address space down,
   so every such stack lies above the stacks of the threads, and the header of an arena lies below the lowest stack in it.

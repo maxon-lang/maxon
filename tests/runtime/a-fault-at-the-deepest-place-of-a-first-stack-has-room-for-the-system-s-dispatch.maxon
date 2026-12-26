@@ -1,12 +1,14 @@
 // Windows writes the frame of an exception below the stack pointer of the code that raised it, on the green thread's own stack, with no
 // guard under it. The room that lies under a stack's limit holds that frame wherever code may stand: a fault at the deepest place that the
 // link lets any code go to, on a stack of the first size, writes its panic line and its trace. The fault waits for the exit claim, which
-// main has, while main looks how far down the system wrote and says so on standard error.
+// main has, while main looks how far down the system wrote and says so on standard error, after what the processor and the system said
+// before the fault: that line names the machine where the room is too small.
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 // with: runtime/frames
 // with: runtime/looks
 // with: runtime/lots
 // expect-exit: 2
+// expect-stderr: bytes long, a first stack doubled
 // expect-stderr: bytes below the frame that faulted, of
 // expect-stderr: panic: nil pointer or invalid memory access at rip=0x
 // expect-stderr: stack trace, build
@@ -33,11 +35,13 @@ let testRecordBytes = 16 as Count
 
 let testReadsStateBit = 0x8000000 as Count
 
-let testWideStateBits = 0xE0 as Count
+// The first of the three leaves of cpuid that hold the processor's name.
+let testNameLeaf = 0x80000002 as Count
 
 function main() returns ExitCode
 	// A program that waits has the scheduler, so main runs on a green thread.
 	sleepMs(0)
+	write(standardErrorStream, text: "on {testProcessor()}, XCR0 {testStates()}, the system says a context is {savedContextBytes()} bytes long, a first stack doubled {stackDoublings()} times\n")
 	let scheduler = schedulerOfThread()
 	let shared = alloc(testRecordBytes)
 	exitClaimLock(scheduler)
@@ -45,22 +49,41 @@ function main() returns ExitCode
 	let claim = __Raw.wrappingAdd(scheduler, right: schedExitClaimOffset)
 	if not lookUntil(UnsignalledState.asleepOnRuntimeLock(claim, sleepers: 1), withinNanos: testFaultNanos) then panic("the fault never waited for the exit claim")
 	let frame = __Raw.loadWord(shared, offset: testFrameOffset)
-	let deepest = __Raw.wrappingAdd(__Raw.loadWord(shared, offset: testLowOffset), right: dispatchRoomBytes)
+	let deepest = __Raw.wrappingAdd(__Raw.loadWord(shared, offset: testLowOffset), right: dispatchRoom())
 	if frame < deepest or frame >= __Raw.wrappingAdd(deepest, right: testStep) then panic("the frame that faulted is not the deepest")
 	print("the stack is of the first size\n")
-	write(standardErrorStream, text: "the system wrote {__Raw.wrappingSub(frame, right: testLowest(shared))} bytes below the frame that faulted, of {dispatchRoomBytes}, {"with" if testSavesWide() else "without"} the registers of AVX-512\n")
+	write(standardErrorStream, text: "the system wrote {__Raw.wrappingSub(frame, right: testLowest(shared))} bytes below the frame that faulted, of {dispatchRoom()}\n")
 	// The claim is taken with no count of it (acquireLock), and given back as a lock is.
 	locksHeldStep(1)
 	unlock(scheduler, offset: schedExitClaimOffset)
 	return 0 if lotAwaited(lot, count: 1) == 1 else 1
 end 'main'
 
-// testSavesWide is whether the system saves the registers of AVX-512, which make its frame the largest: the three bits of XCR0 for them, where
-// cpuid says that the word is to be read.
-function testSavesWide() returns bool
-	if (__Raw.cpuid(1, subleaf: 0, register: 2) and testReadsStateBit) == 0 then return false
-	return (__Raw.xgetbv(0) and testWideStateBits) == testWideStateBits
-end 'testSavesWide'
+// testStates is XCR0, a bit for each part of the registers that the system saves, or 0 where cpuid says that the word is not to be read.
+function testStates() returns Count
+	if (__Raw.cpuid(1, subleaf: 0, register: 2) and testReadsStateBit) == 0 then return 0
+	return __Raw.xgetbv(0)
+end 'testStates'
+
+// testProcessor is the name that the processor gives itself: four letters in each register of three leaves of cpuid.
+function testProcessor() returns String
+	var name = ""
+	for part in 0 upto 3 'leaves'
+		let leaf = __Raw.wrappingAdd(testNameLeaf, right: part)
+		name = "{name}{testLetters(__Raw.cpuid(leaf, subleaf: 0, register: 0))}{testLetters(__Raw.cpuid(leaf, subleaf: 0, register: 1))}"
+		name = "{name}{testLetters(__Raw.cpuid(leaf, subleaf: 0, register: 2))}{testLetters(__Raw.cpuid(leaf, subleaf: 0, register: 3))}"
+	end 'leaves'
+	return name
+end 'testProcessor'
+
+function testLetters(register Count) returns String
+	var text = ""
+	for place in 0 upto 4 'letters'
+		let letter = (register shr (place * 8)) and 0xFF
+		if letter != 0 then text = "{text}{charFromCodepoint(letter)}"
+	end 'letters'
+	return text
+end 'testLetters'
 
 // testLowest is the lowest address of the stack whose word is no longer the pattern.
 function testLowest(shared Count) returns Count
@@ -84,7 +107,7 @@ function testDeep(g Count) returns Count
 		__Raw.storeWord(at, offset: 0, value: testPattern)
 		at = __Raw.wrappingAdd(at, right: wordBytes)
 	end 'fill'
-	return testDescend(shared, floor: __Raw.wrappingAdd(spanLow(span), right: dispatchRoomBytes))
+	return testDescend(shared, floor: __Raw.wrappingAdd(spanLow(span), right: dispatchRoom()))
 end 'testDeep'
 
 // testDescend calls itself until its frame is less than testStep above a floor, and reads nil there.
