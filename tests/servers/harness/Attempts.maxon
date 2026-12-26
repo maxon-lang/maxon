@@ -1,0 +1,203 @@
+// The server tests' counterpart of tests/support's attempts, which they cannot name: a project's sources lie below one directory.
+// A deadline that must come is counted inside the `maxon` under test, and none is both short and sure to come after what a test is
+// about on a slow machine. So a test makes attempts, each with twice the deadline of the one before it, and the number decides
+// nothing: an attempt is judged only where the test itself has seen everything it needs before the deadline could come, by a clock
+// read before the start. A judged attempt is final, right or wrong; one that is not judged says nothing, and what it started is
+// ended before the next. What holds in every attempt fails the test at once: the run answers by its deadline, and no earlier.
+// An attempt may begin while less than AttemptsBeginWithinMs has gone by since the first, and each has AttemptMarginMs past its
+// deadline to end in, so the last ends under the deadline that `maxon test` gives the process.
+
+// Each attempt that is not judged has lasted its deadline at least, so from a first deadline of up to 10 s the last attempt ends
+// within twice this and the margin.
+let AttemptsBeginWithinMs = 40000
+
+let AttemptMarginMs = 30000
+
+// Every wait of a test's attempts ends by this long after the first began, under the deadline that `maxon test` gives the process.
+let EveryWaitEndsByMs = 115000
+
+// PastEveryAttemptMs is for what must still be waiting when any attempt's deadline comes.
+public let PastEveryAttemptMs = 120000
+
+// attemptBoundMs is how long an attempt with the deadline has to end in.
+public function attemptBoundMs(deadlineMs WaitDeadlineMs) returns WaitDeadlineMs
+	return try deadlineMs + AttemptMarginMs otherwise panic("the deadline of an attempt is too long")
+end 'attemptBoundMs'
+
+// The line that the coroutine holding an answer says at a rendezvous, which ends the wait there: no program says it.
+let AnsweredLine = "the run has answered"
+
+public union Came
+	inTime(said String)
+	// What was to be seen came, said being what told it, but only after the deadline could have.
+	late(said String, reason String)
+	notInTime(reason String)
+
+	// told is what was said to the test, in time or late.
+	public function told() returns Option with String
+		return match self 'came'
+			inTime(said) gives Option.some(said.clone())
+			late(said, _) gives Option.some(said.clone())
+			notInTime gives Option.none
+		end 'came'
+	end 'told'
+
+	public function isInTime() returns bool
+		return match self 'came'
+			inTime gives true
+			late or
+			notInTime gives false
+		end 'came'
+	end 'isInTime'
+
+	// line is what told the test of it, asked of an attempt that is judged.
+	public function line() returns String
+		return match self 'came'
+			inTime(said) gives said.clone()
+			late(_, what) panic("nothing was said in time: {what}")
+			notInTime(what) panic("nothing was said in time: {what}")
+		end 'came'
+	end 'line'
+end 'Came'
+
+public type Attempt
+	public let deadlineMs as WaitDeadlineMs
+	let begunMs as InstantMs
+	let firstBegunMs as InstantMs
+	let history as String
+
+	static function of(deadlineMs WaitDeadlineMs, firstBegunMs InstantMs, history String) returns Attempt
+		return Self{deadlineMs: deadlineMs, begunMs: Clock.nowMs(), firstBegunMs: firstBegunMs, history: history.clone()}
+	end 'of'
+
+	public function elapsedMs() returns DurationMs
+		return Clock.elapsedMs(self.begunMs)
+	end 'elapsedMs'
+
+	// inTime is whether what the test has seen by now was there before the deadline could come.
+	public function inTime() returns bool
+		return self.elapsedMs() < self.deadlineMs as DurationMs
+	end 'inTime'
+
+	// requireNotEarly holds an answer of the deadline that came answeredMs after the attempt began to the deadline.
+	public function requireNotEarly(answeredMs DurationMs)
+		if answeredMs < self.deadlineMs as DurationMs then panic("the run answered by its deadline of {self.deadlineMs} ms after {answeredMs} ms")
+	end 'requireNotEarly'
+
+	// waitMs is how long a wait goes on for what is certain to come within dueMs: the allowance against a hang past that, within
+	// what the process has.
+	public function waitMs(dueMs DurationMs = 0) returns WaitDeadlineMs
+		let allowed = try dueMs + AttemptMarginMs otherwise panic("a wait of an attempt is too long")
+		let left = Clock.remainingMs(self.firstBegunMs, deadlineMs: EveryWaitEndsByMs)
+		return try (allowed if allowed < left else left) as WaitDeadlineMs otherwise panic("{self.history}no time is left to wait in")
+	end 'waitMs'
+
+	// leftMs is what is left of the attempt's bound.
+	function leftMs() returns DurationMs
+		return Clock.remainingMs(self.begunMs, deadlineMs: attemptBoundMs(self.deadlineMs) as DurationMs)
+	end 'leftMs'
+
+	// came waits for the program that step names at meeting, for as long as the run has not answered.
+	public function came(mutates meeting Rendezvous, step String) returns Came
+		return self.cameBy(meeting, step: step, byMs: self.deadlineMs as DurationMs)
+	end 'came'
+
+	// cameBy is came for a program that is in time within byMs of the attempt's beginning.
+	public function cameBy(mutates meeting Rendezvous, step String, byMs DurationMs) returns Came
+		let left = try self.leftMs() as SocketDeadlineMs otherwise panic("{self.history}{step} had not come at the attempt's bound")
+		let said = try meeting.heard(left) otherwise (e) 'unheard'
+			return Came.notInTime("{step}: {e.explained()}")
+		end 'unheard'
+		if said == AnsweredLine then return Came.notInTime("{step} had not come when the run answered")
+		return self.sawBy(said.clone(), step: step, byMs: byMs)
+	end 'cameBy'
+
+	// saw is what the test has seen by now of step, said being what told it.
+	public function saw(said String, step String) returns Came
+		return self.sawBy(said.clone(), step: step, byMs: self.deadlineMs as DurationMs)
+	end 'saw'
+
+	function sawBy(said String, step String, byMs DurationMs) returns Came
+		return Came.inTime(said.clone()) if self.elapsedMs() < byMs else Came.late(said.clone(), reason: "{step} came only after it")
+	end 'sawBy'
+end 'Attempt'
+
+public type Attempts
+	var nextDeadlineMs as WaitDeadlineMs
+	var history as String
+	let firstBegunMs as InstantMs
+
+	public static function from(firstDeadlineMs WaitDeadlineMs) returns Attempts
+		return Self{nextDeadlineMs: firstDeadlineMs, history: "no attempt could be judged", firstBegunMs: Clock.nowMs()}
+	end 'from'
+
+	// deadlineMs is the deadline of the next attempt, for what a test stages before it.
+	public function deadlineMs() returns WaitDeadlineMs
+		return self.nextDeadlineMs
+	end 'deadlineMs'
+
+	// next is the next attempt, whose clock is read here, so it is taken just before the run is started.
+	public function next(mutates self) returns Attempt
+		if Clock.elapsedMs(self.firstBegunMs) >= AttemptsBeginWithinMs then panic("{self.history}; no further attempt, as {AttemptsBeginWithinMs} ms had gone by since the first")
+		self.history = "{self.history}; deadline {self.nextDeadlineMs} ms: "
+		return Attempt.of(self.nextDeadlineMs, firstBegunMs: self.firstBegunMs, history: self.history)
+	end 'next'
+
+	// judges is whether the attempt that found came can be judged. Where it cannot, what had not come is recorded and the next
+	// deadline is twice this one.
+	public function judges(mutates self, consumes came Came) returns bool
+		match came 'came'
+			inTime then return true
+			late(_, what) then self.history = "{self.history}{what}"
+			notInTime(what) then self.history = "{self.history}{what}"
+		end 'came'
+		self.nextDeadlineMs = try self.nextDeadlineMs * 2 otherwise panic("twice a deadline inside the bound is too long")
+		return false
+	end 'judges'
+end 'Attempts'
+
+// Judged is the loop of the attempts of a test whose attempt gives a Result where it can be judged.
+public type Judged uses Result
+	public typealias Attempted = function(mutates Attempts) returns Option with Result
+
+	// until makes attempts, the first with firstDeadlineMs, until one gives its result. The attempt stages its run, begins it with
+	// Attempts.next, and gives nothing where Attempts.judges says that it cannot be judged.
+	public static function until(firstDeadlineMs WaitDeadlineMs, attempt Attempted) returns Result
+		var attempts = Attempts.from(firstDeadlineMs)
+		while true 'attempts'
+			match consumes attempt(attempts) 'made'
+				some(result) then return result
+				none then continue 'attempts'
+			end 'made'
+		end 'attempts'
+	end 'until'
+end 'Judged'
+
+// answeredAt is the answer of an attempt's run and how long after the attempt began it came, at which the wait at the rendezvous
+// on port ends.
+public function answeredAt(consumes running Promise with Answer, attempt Attempt, port Option with NetworkPort = Option.none) uses Answer returns (Answer, DurationMs) where Answer implements Droppable
+	let guard = async endsAtTheBound(attempt.clone())
+	let answer = await running
+	let answeredMs = attempt.elapsedMs()
+	match port 'waiting'
+		some(at) then _ = saidAt(at, said: AnsweredLine)
+		none then break
+	end 'waiting'
+	guard.cancel()
+	return (answer, answeredMs)
+end 'answeredAt'
+
+// comeAndAnswered waits, beside an attempt's run, for the program that step names to come to meeting, and is the run's answer,
+// how long after the attempt began it came, and what came. The program stays held until the meeting lets it go.
+public function comeAndAnswered(consumes running Promise with Answer, attempt Attempt, mutates meeting Rendezvous, step String) uses Answer returns (Answer, DurationMs, Came) where Answer implements Droppable
+	let answering = async answeredAt(running, attempt: attempt.clone(), port: Option.some(meeting.port()))
+	let came = attempt.came(meeting, step: step)
+	let (answer, answeredMs) = await answering
+	return (answer, answeredMs, came)
+end 'comeAndAnswered'
+
+// endsAtTheBound ends the test where an attempt's run has not answered by its bound: a read of a server's answer has none.
+function endsAtTheBound(attempt Attempt)
+	sleep(attempt.leftMs() as Milliseconds)
+	if attempt.leftMs() == 0 then panic("{attempt.history}its run had not answered {AttemptMarginMs} ms after its deadline")
+end 'endsAtTheBound'

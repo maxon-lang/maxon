@@ -2,36 +2,28 @@ let StoppedRunCaseDirName = "mcp-spec-test-removes-the-document-of-a-stopped-run
 
 let StoppedRunTempDirName = "mcp-spec-test-stopped-run-temp"
 
-let StoppedRunBoundSeconds = 2
+let FirstStoppedRunBoundMs = 2000
 
 // FakeOrderEndedExitCode is commandline.orderEndedExitCode, which the fake compiler exits with at the order, as the compiler
 // does.
 let FakeOrderEndedExitCode = 130
 
-test 'spec_test past its deadline answers an error, removes its results file, ends its child tree and keeps serving'
-	let meeting = harness.Rendezvous.open()
-	let afterWrite = "{harness.ownIdentityText()}\t{identityToldStatement(Json.quote(portText(meeting)))}\n{AwaitTheOrderStatements}\treturn {FakeOrderEndedExitCode}\n"
+// stoppedRunStage is a checkout whose compiler writes its results, tells its identity at port and waits for the order.
+function stoppedRunStage(port String) returns CallStage
+	let afterWrite = "{harness.ownIdentityText()}\t{identityToldStatement(Json.quote(port))}\n{AwaitTheOrderStatements}\treturn {FakeOrderEndedExitCode}\n"
 	let source = "{saveResultsFakeCompilerSource("maxon-spec-results 1\n", afterWrite: afterWrite)}\n{harness.cameToSource()}"
 	let (caseDir, specs) = stagedFakeCompilerCheckout(StoppedRunCaseDirName, source: source)
 	let temp = harness.freshCaseDir(StoppedRunTempDirName)
-	var session = McpSession.start(environment: tempAreaAt(temp))
-	session.handshake()
-	session.send(toolCallRequest(2, tool: SpecTestTool, argumentsJson: specTestArguments(specs, extra: [secondsMember(StoppedRunBoundSeconds)])))
-	let late = session.response()
-	let identity = toldIdentity(meeting, launchedBy: late)
-	let leftWhileServing = harness.filesUnder(temp).count()
-	let next = session.call(3, tool: VersionTool)
-	let code = session.close()
-	let ended = treeEnded(identity)
-	harness.discardStagedDir(temp)
-	harness.discardStagedDir(caseDir)
+	return CallStage.of([pathMember(specs)], environment: tempAreaAt(temp), counted: Option.some(temp.clone()), discards: [temp.clone(), caseDir.clone()])
+end 'stoppedRunStage'
+
+test 'spec_test past its deadline answers an error, removes its results file, ends its child tree and keeps serving'
+	let call = endedAtDeadline(SpecTestTool, stage: function(port) gives stoppedRunStage(port), step: "the compiler the call runs", firstDeadlineMs: FirstStoppedRunBoundMs)
+	let late = call.late.clone()
 	try expectTextCopyMatchesStructured(late)
-	try expectTextCopyMatchesStructured(next)
-	try Expect.isTrue(toolCallIsError(late), message: "a run stopped at its bound must answer isError: {toolCallText(late)}")
+	try expectTextCopyMatchesStructured(call.next)
 	try Expect.contains(structuredText(late, key: ErrorKey), needle: DeadlineMarker, message: "the answer must say the call ran past its deadline: {toolCallText(late)}")
 	try Expect.isFalse(structuredHas(late, key: "total"), message: "a timed-out run must not answer counts: {toolCallText(late)}")
-	try Expect.equal(leftWhileServing, expected: 0, message: "the stopped run's results file outlived the call's answer in the server's scratch directory")
-	try Expect.isTrue(ended, message: "the child {identity} is still alive after its deadline ended the call's tree")
-	try Expect.isFalse(toolCallIsError(next), message: "the call after a timed-out `spec_test` was not answered as a success: {toolCallText(next)}")
-	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	try Expect.equal(call.filesLeft.clone().unwrap(), expected: 0, message: "the stopped run's results file outlived the call's answer in the server's scratch directory")
+	try expectEndedAtDeadline(call)
 end 'spec_test past its deadline answers an error, removes its results file, ends its child tree and keeps serving'

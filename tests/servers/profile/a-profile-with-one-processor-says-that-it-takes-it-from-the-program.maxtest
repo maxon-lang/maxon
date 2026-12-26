@@ -1,12 +1,14 @@
 // A profile that may run on the program's one processor alone displaces the program whenever it wakes to look at it, so it takes few
 // captures or none however long it runs: the report says that, and what mends it, in place of the advice to run longer.
 #if os(Linux)
+	typealias ConfinedRuns = harness.Judged with MxCollectedOutput
+
 	// The program inherits the profile's one processor.
 	let OneProcessorVariable = "MAXON_AFFINITY"
 
 	let OnlyProcessor = "0"
 
-	let ConfinedTimeoutMs = 2000
+	let FirstConfinedTimeoutMs = 2000
 
 	let ConfinedPartialPrefix = "PARTIAL: "
 
@@ -18,26 +20,47 @@
 
 	let OneProcessorField = "\"oneProcessor\":true"
 
-	function confinedRun(staged FilePath, options StringArray) returns MxCollectedOutput throws TestFailure
-		var given = ["{TimeoutFlagPrefix}{ConfinedTimeoutMs}"]
+	function confinedProfile(consumes staged FilePath, options StringArray) returns MxCollectedOutput
+		return runProfiler(staged, options: options, environment: Environment.inheritUpdating([OneProcessorVariable: OnlyProcessor]))
+	end 'confinedProfile'
+
+	// confinedRun is a profile of the attempt, held to its end at the attempt's deadline.
+	function confinedRun(staged FilePath, attempt harness.Attempt, options StringArray) returns MxCollectedOutput
+		var given = ["{TimeoutFlagPrefix}{attempt.deadlineMs}"]
 		for option in options 'eachOption'
 			given.push(option.clone())
 		end 'eachOption'
-		let run = runProfiler(staged, options: given, environment: Environment.inheritUpdating([OneProcessorVariable: OnlyProcessor]))
-		try Expect.isTrue(run.status.exitCode().holds(RefusedExitCode), message: "`{ProfileRunLabel}` {run.status.description()} at the timeout of a program that never ends. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+		let running = async confinedProfile(staged.clone(), options: given.clone())
+		let (run, answeredMs) = await async harness.answeredAt(running, attempt: attempt.clone())
+		if not run.status.exitCode().holds(RefusedExitCode) then panic("`{ProfileRunLabel}` {run.status.description()} at the timeout of a program that never ends. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+		attempt.requireNotEarly(answeredMs)
 		return run
 	end 'confinedRun'
 
+	// confinedAttempt is one attempt: the report, where it can be judged.
+	function confinedAttempt(mutates attempts harness.Attempts, staged FilePath) returns Option with MxCollectedOutput
+		let attempt = attempts.next()
+		let text = confinedRun(staged, attempt: attempt, options: StringArray.create(0))
+		let lines = harness.outputLines(text.stdout)
+		if not reportHasLineStartingWith(lines, prefix: ConfinedPartialPrefix) then panic("a run cut off at its timeout is not reported as partial. It printed:{harness.LineFeed}{text.stdout}")
+		// The product's own count may decide here: it only withholds a verdict, and a profile that never counts a look fails for it.
+		let looked = reportHasLineStartingWith(lines, prefix: WaitingLinePrefix) and not reportHasLineStartingWith(lines, prefix: NoneWaitedPrefix)
+		let came = harness.Came.inTime("looked") if looked else harness.Came.notInTime("no look found the program waiting")
+		if not attempts.judges(came) then return Option.none
+		return Option.some(text)
+	end 'confinedAttempt'
+
 	test 'a profile with one processor says that it takes it from the program'
 		let staged = builtFixture("profile-a-profile-with-one-processor", fixture: CpuBandFixtureName)
-		let text = try confinedRun(staged, options: StringArray.create(0))
+		let lentStaged = staged.clone()
+		let text = ConfinedRuns.until(FirstConfinedTimeoutMs, attempt: function(attempts) gives confinedAttempt(attempts, staged: lentStaged))
+		// The document's field needs no look, so its run is no attempt that is judged: it has the first deadline and a clock of its own.
+		var apart = harness.Attempts.from(FirstConfinedTimeoutMs)
+		let json = confinedRun(staged, attempt: apart.next(), options: ["--json"])
+		harness.discardStagedDir(staged)
 		let lines = harness.outputLines(text.stdout)
-		try Expect.isTrue(reportHasLineStartingWith(lines, prefix: ConfinedPartialPrefix), message: "a run cut off at its timeout is not reported as partial. It printed:{harness.LineFeed}{text.stdout}")
-		try Expect.isFalse(reportHasLineStartingWith(lines, prefix: NoneWaitedPrefix), message: "the report counts no look that found the program waiting for the processor that the profile was on. It printed:{harness.LineFeed}{text.stdout}")
 		let waiting = lines.filter(function(line String) gives line.startsWith(WaitingLinePrefix) and line.endsWith(OneProcessorAdvice))
 		try Expect.equal(waiting.count(), expected: 1, message: "the report does not say that the profile may use one processor only. It printed:{harness.LineFeed}{text.stdout}")
-		let json = try confinedRun(staged, options: ["--json"])
 		try Expect.isTrue(json.stdout.contains(OneProcessorField), message: "the document does not hold {OneProcessorField}. It printed:{harness.LineFeed}{json.stdout}")
-		harness.discardStagedDir(staged)
 	end 'a profile with one processor says that it takes it from the program'
 #endif

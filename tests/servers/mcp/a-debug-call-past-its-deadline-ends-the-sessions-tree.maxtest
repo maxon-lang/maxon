@@ -1,26 +1,59 @@
+typealias LateDebugs = harness.Judged with LateDebug
+
 let DebugDeadlineCaseDirName = "mcp-a-debug-call-past-its-deadline"
 
 let LateContinueId = 3
 
 let AfterDeadlineId = 4
 
-let DebugDeadlineSeconds = 10
+let FirstDebugDeadlineMs = 2000
 
-test 'a debug call past its deadline is answered the deadline error and ends the sessions tree'
+// LateDebug is what the case found: a session whose late continue was judged, or that the case ends at the start.
+union LateDebug
+	judged(late JsonDoc, next JsonDoc, code ExitInt, program ProcessIdentity, gone bool, deadlineMs WaitDeadlineMs)
+	endedAtStart
+end 'LateDebug'
+
+// lateDebugAttempt starts a session on the sleeper and resumes it under the attempt's deadline.
+function lateDebugAttempt(mutates attempts harness.Attempts, executable FilePath, caseDir FilePath) returns Option with LateDebug
+	var meeting = harness.Rendezvous.open()
 	var session = McpSession.start()
-	let hold = try holdSession(session, caseDirName: DebugDeadlineCaseDirName, continueId: LateContinueId, extra: [secondsMember(DebugDeadlineSeconds)])
-	if not hold.isSome() then return
-	let held = hold.unwrap()
-	let late = session.response()
-	let gone = treeEnded(held.identity)
-	let next = session.call(AfterDeadlineId, tool: DebugLocalsTool)
-	let code = session.close()
-	harness.discardStagedDir(held.caseDir)
-	try Expect.equal(responseId(late), expected: LateContinueId, message: "the next answer is the late `{DebugContinueTool}`'s")
-	try Expect.isTrue(toolCallIsError(late), message: "a `{DebugContinueTool}` past its {DebugDeadlineSeconds} s deadline was answered as a success: {toolCallText(late)}")
-	try Expect.contains(toolCallText(late), needle: DeadlineMarker, message: "the answer must say the call ran past its deadline")
+	let started = try startHeld(session, argumentsJson: sleeperArgumentsJson(executable, meeting: meeting)) otherwise (e) 'unstarted'
+		session.managed.abort()
+		panic("the held session did not start: {e.message()}")
+	end 'unstarted'
+	let ends = try endsAtStart(session, started: started, cleanupDirs: [caseDir.clone()]) otherwise panic("the debug_start that ends the case is not the refusal of the host: {toolCallText(started)}")
+	if ends 'refused'
+		meeting.close()
+		return Option.some(LateDebug.endedAtStart)
+	end 'refused'
+	let attempt = attempts.next()
+	let request = toolCallRequest(LateContinueId, tool: DebugContinueTool, argumentsJson: argumentsOf([secondsMember(wholeSeconds(attempt.deadlineMs))]))
+	let (served, answers, came, gone) = calledAtDeadline(session, requests: [request], deadlineId: LateContinueId, attempt: attempt, meeting: meeting, step: "the program under the debugger, resumed,")
+	var open = served
+	if not attempts.judges(came.clone()) 'unjudged'
+		_ = open.close()
+		return Option.none
+	end 'unjudged'
+	let next = open.call(AfterDeadlineId, tool: DebugLocalsTool)
+	let code = open.close()
+	return Option.some(LateDebug.judged(answerTo(answers, id: LateContinueId), next: next, code: code, program: identityCame(came.line()), gone: gone, deadlineMs: attempt.deadlineMs))
+end 'lateDebugAttempt'
+
+function expectLateDebug(late JsonDoc, next JsonDoc, code ExitInt, program ProcessIdentity, gone bool, caseDir FilePath) throws TestFailure
+	harness.discardStagedDir(caseDir)
 	try Expect.equal(debugState(late), expected: EndedState, message: "the deadline ends the session")
-	try Expect.isTrue(gone, message: "the program {held.identity} is still alive after the deadline ended the session's tree")
+	try Expect.isTrue(gone, message: "the program {program} is still alive after the deadline ended the session's tree")
 	try Expect.contains(toolRefusal(next), needle: DebugStartTool, message: "the deadline ended the session, so the next call has none: {toolCallText(next)}")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'expectLateDebug'
+
+test 'a debug call past its deadline is answered the deadline error and ends the sessions tree'
+	let executable = harness.debuggeeIn(DebugDeadlineCaseDirName, source: sleeperSource())
+	let caseDir = harness.testScratchDir().join(DebugDeadlineCaseDirName)
+	let lentCaseDir = caseDir.clone()
+	match LateDebugs.until(FirstDebugDeadlineMs, attempt: function(attempts) gives lateDebugAttempt(attempts, executable: executable, caseDir: lentCaseDir)) 'found'
+		judged(late, next, code, program, gone, _) then try expectLateDebug(late, next: next, code: code, program: program, gone: gone, caseDir: caseDir)
+		endedAtStart then return
+	end 'found'
 end 'a debug call past its deadline is answered the deadline error and ends the sessions tree'

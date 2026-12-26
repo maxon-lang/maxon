@@ -1,6 +1,10 @@
+typealias IdleReap = (Count, Count, String)
+
+typealias IdleReaps = harness.Judged with IdleReap
+
 let SessionIdHexLength = 32
 
-let HttpSessionLifecyclePastIdleMs = 1500
+let FirstReapTimeoutMs = 1000
 
 function lifecycleServerName(answer HttpWireAnswer) returns String throws McpClientError
 	let doc = try answer.bodyDoc()
@@ -49,13 +53,40 @@ function runDeleteLifecycleCheck(mutates server HttpMcpServer) returns (HttpWire
 	return (before, missing, unknown, deleted, after)
 end 'runDeleteLifecycleCheck'
 
-function runIdleReapCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
+// runIdleReapCheck is the answer of the request made before the client goes idle, what it makes of the attempt, and the
+// answer of the one made after, where the attempt can be judged.
+function runIdleReapCheck(mutates server HttpMcpServer, attempt harness.Attempt) returns (HttpWireAnswer, harness.Came, Option with HttpWireAnswer) throws McpClientError
 	let sessionId = try server.initializeOk()
 	let before = try server.address.post(methodRequest(2, method: ToolsListMethod), sessionId: sessionId)
-	sleep(HttpSessionLifecyclePastIdleMs)
-	let after = try server.address.post(methodRequest(3, method: ToolsListMethod), sessionId: sessionId)
-	return (before, after)
+	let seen = attempt.saw("{before.statusCode}", step: "the answer of the request before the client went idle")
+	if seen.isInTime() and before.statusCode == HttpOkStatus 'idle'
+		// Half again the timeout, past the sweep that its passing makes due.
+		let pastIdle = try attempt.deadlineMs + attempt.deadlineMs / 2 otherwise panic("the sleep past the timeout is out of range")
+		sleep(pastIdle as Milliseconds)
+		let after = try server.address.post(methodRequest(3, method: ToolsListMethod), sessionId: sessionId)
+		return (before, seen, Option.some(after))
+	end 'idle'
+	return (before, seen, Option.none)
 end 'runIdleReapCheck'
+
+// idleReapAttempt is one attempt: where it can be judged, the statuses of the requests before and after the client went idle,
+// and the timeout it went idle past.
+function idleReapAttempt(mutates attempts harness.Attempts) returns Option with IdleReap
+	let timeout = "{McpIdleTimeoutOptionPrefix}{wholeSeconds(attempts.deadlineMs())}"
+	var server = try startHttpServer([timeout.clone()]) otherwise panic("the HTTP server did not start")
+	let attempt = attempts.next()
+	let (before, seen, after) = try runIdleReapCheck(server, attempt: attempt) otherwise (e) 'failed'
+		server.managed.abort()
+		panic("{e.message()}")
+	end 'failed'
+	let code = try stopHttpServer(server) otherwise panic("the HTTP server did not stop")
+	if code != 0 then panic("the HTTP server exited {code} at the end of its input")
+	// The sweep's refusal is the one answer that an attempt which cannot be judged allows.
+	if before.statusCode != HttpOkStatus and before.statusCode != HttpNotFoundStatus then panic("the request before the client went idle answered {before.statusCode}: {before.body}")
+	if not attempts.judges(seen) then return Option.none
+	if before.statusCode != HttpOkStatus then panic("a session was swept before it could have been idle for its timeout")
+	return Option.some((before.statusCode, after.unwrap().statusCode, timeout))
+end 'idleReapAttempt'
 
 function runMaxSessionsCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer, Option with String, HttpWireAnswer) throws McpClientError
 	let (first, firstId) = try server.initializeSession()
@@ -122,14 +153,9 @@ test 'a DELETE ends the session and missing or unknown DELETE ids are refused'
 end 'a DELETE ends the session and missing or unknown DELETE ids are refused'
 
 test 'a session left idle past the timeout is reaped'
-	var server = try startHttpServer(["{McpIdleTimeoutOptionPrefix}{HttpIdleTimeoutSeconds}"])
-	let (before, after) = try runIdleReapCheck(server) otherwise (e) 'failed'
-		throw abortManagedTest(server.managed, reason: e.message())
-	end 'failed'
-	let code = try stopHttpServer(server)
-	try Expect.equal(code, expected: 0)
-	try Expect.equal(before.statusCode, expected: HttpOkStatus)
-	try Expect.equal(after.statusCode, expected: HttpNotFoundStatus, message: "a session idle past `{McpIdleTimeoutOptionPrefix}{HttpIdleTimeoutSeconds}` must be swept; it answered {after.statusCode}")
+	let (before, after, timeout) = IdleReaps.until(FirstReapTimeoutMs, attempt: function(attempts) gives idleReapAttempt(attempts))
+	try Expect.equal(before, expected: HttpOkStatus)
+	try Expect.equal(after, expected: HttpNotFoundStatus, message: "a session idle past `{timeout}` must be swept; it answered {after}")
 end 'a session left idle past the timeout is reaped'
 
 test 'an initialize past --max-sessions is refused 429'

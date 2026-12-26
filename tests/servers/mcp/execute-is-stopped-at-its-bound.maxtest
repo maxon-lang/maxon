@@ -3,25 +3,30 @@
 
 let BoundCaseDirName = "mcp-execute-is-stopped-at-its-bound"
 
-let BoundSeconds = 10
-
-let SleepingProgramMs = 60000
-
-let WellShortOfTheSleepMs = 40000
+let FirstBoundMs = 2000
 
 let StartedLine = "started sleeping"
 
-let SleepingSource = "function main() returns ExitCode\n\tprint(\"started sleeping\\n\")\n\tsleep(60000)\n\tprint(\"slept\\n\")\n\treturn 0\nend 'main'\n"
+let ResumedLine = "slept"
+
+// heldSource is a program that prints, tells its identity and is held by the test, so an answer that comes did not wait for the
+// program to end.
+function heldSource() returns String
+	return "function main() returns ExitCode\n\tlet port = (try CommandLine.args().get(1) otherwise panic(\"name the port\")).clone()\n\tprint(\"started sleeping\\n\")\n{harness.ownIdentityText()}\tif not cameTo(port, said: ownIdentity, held: true) then return 1\n\tprint(\"slept\\n\")\n\treturn 0\nend 'main'\n\n{harness.cameToSource()}"
+end 'heldSource'
+
+function heldStage(program FilePath, port String) returns CallStage
+	return CallStage.of([pathMember(program), argumentsMember([port.clone()])])
+end 'heldStage'
 
 test 'execute stops a program that outlasts its bound and answers what it printed instead of waiting for it'
-	let program = harness.stagedProgram(BoundCaseDirName, source: SleepingSource)
+	let program = harness.stagedProgram(BoundCaseDirName, source: heldSource())
 	builtAhead(program)
-	let started = Clock.nowMs()
-	let answer = callTool(ExecuteTool, argumentsJson: argumentsOf([pathMember(program), secondsMember(BoundSeconds)]))
-	let tookMs = Clock.elapsedMs(started)
+	let call = endedAtDeadline(ExecuteTool, stage: function(port) gives heldStage(program, port: port), step: "the program's first line", firstDeadlineMs: FirstBoundMs)
 	harness.discardStagedDir(harness.testScratchDir().join(BoundCaseDirName))
-	try Expect.isTrue(toolCallIsError(answer), message: "a program sleeping {SleepingProgramMs} ms under a {BoundSeconds} s bound must be stopped and the call answered as a failure: {toolCallText(answer)}")
+	let answer = call.late.clone()
+	try expectEndedAtDeadline(call)
 	try Expect.contains(structuredText(answer, key: ErrorKey), needle: DeadlineMarker, message: "the answer must say the call ran past its deadline: {toolCallText(answer)}")
 	try Expect.contains(structuredText(answer, key: StdoutKey), needle: StartedLine, message: "a stop that came before the program printed `{StartedLine}` stopped the compile and proves nothing about the run: {toolCallText(answer)}")
-	try Expect.lessThan(tookMs, than: WellShortOfTheSleepMs, message: "the call took {tookMs} ms, so nothing stopped the {SleepingProgramMs} ms program at its {BoundSeconds} s bound")
+	try Expect.isFalse(structuredText(answer, key: StdoutKey).contains(ResumedLine), message: "the call was answered after its program was no longer held, so nothing stopped it at its bound: {toolCallText(answer)}")
 end 'execute stops a program that outlasts its bound and answers what it printed instead of waiting for it'

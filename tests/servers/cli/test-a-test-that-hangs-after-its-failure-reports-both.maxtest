@@ -1,29 +1,76 @@
+typealias LedgerRuns = harness.Judged with MxCollectedOutput
+
 let HangsAfterFailureCaseDirName = "cli-test-a-test-that-hangs-after-its-failure-reports-both"
 
 let HeldLockFileName = "held.lock"
 
+let WokenFileName = "hang.woken"
+
+let WokenPollMs = 10
+
+// wokenInTime waits, while the deadline cannot have come, for the ledger's cancelled coroutine to write marker.
+function wokenInTime(marker FilePath, attempt harness.Attempt) returns harness.Came
+	let step = "the test woken from its cancel"
+	while attempt.inTime() 'unwritten'
+		if not (try File.readText(marker) otherwise "").isEmpty() then return attempt.saw("written", step: step)
+		sleep(WokenPollMs)
+	end 'unwritten'
+	return harness.Came.notInTime("{step} had not come before it")
+end 'wokenInTime'
+
 // hangingLedger is a test that fails while it holds a lock, having started a coroutine that the end of the test waits for and that
 // then asks for a lock which the case, another process, holds: only the deadline ends it. The coroutine sleeps until the cancel
 // that the test's end gives it, so it is in the wait for that lock only once the test has failed, and it holds a loan of the
-// test's words, which ties it to the test.
-function hangingLedger(held FilePath) returns String
-	return "typealias Words = Array with String\n\nenum Boom implements Error\n\tbang\nend 'Boom'\n\nfunction boom(fails bool) throws Boom\n\tif fails then throw Boom.bang\nend 'boom'\n\nfunction ledgerLock() returns FilePath\n\treturn (try TestScratch.outsideCheckout() otherwise panic(\"no scratch directory\")).join(\"ledger.lock\")\nend 'ledgerLock'\n\nfunction countedUnderLock(words Words) returns Count\n\tsleep(600000)\n\tlet lock = try FileLock.acquire(heldLock(), kind: FileLockKind.exclusive) otherwise panic(\"the lock cannot be taken\")\n\ttry lock.release() otherwise panic(\"the lock cannot be released\")\n\treturn words.count()\nend 'countedUnderLock'\n\ntest 'fails and hangs'\n\tvar words = Words.create(0)\n\twords.push(\"lent\")\n\tlet lock = try FileLock.acquire(ledgerLock(), kind: FileLockKind.exclusive) otherwise panic(\"the lock cannot be taken\")\n\tlet counted = async countedUnderLock(words)\n\tScheduler.yield()\n\tprintError(\"before the failure\\n\")\n\ttry boom(true)\n\ttry lock.release() otherwise panic(\"the lock cannot be released\")\n\t_ = await counted\nend 'fails and hangs'\n\nfunction heldLock() returns FilePath\n\treturn try FilePath.from({Json.quote(held.path)}) otherwise panic(\"the held lock's path\")\nend 'heldLock'\n"
+// test's words, which ties it to the test. As it wakes it writes woken, a file: a cancelled coroutine can connect to nothing.
+function hangingLedger(held FilePath, woken FilePath) returns String
+	let ledger = "typealias Words = Array with String\n\nenum Boom implements Error\n\tbang\nend 'Boom'\n\nfunction boom(fails bool) throws Boom\n\tif fails then throw Boom.bang\nend 'boom'\n\nfunction ledgerLock() returns FilePath\n\treturn (try TestScratch.outsideCheckout() otherwise panic(\"no scratch directory\")).join(\"ledger.lock\")\nend 'ledgerLock'\n\nfunction countedUnderLock(words Words) returns Count\n\tasleepUntilCancelled()\n\tlet lock = try FileLock.acquire(heldLock(), kind: FileLockKind.exclusive) otherwise panic(\"the lock cannot be taken\")\n\ttry lock.release() otherwise panic(\"the lock cannot be released\")\n\treturn words.count()\nend 'countedUnderLock'\n\ntest 'fails and hangs'\n\tvar words = Words.create(0)\n\twords.push(\"lent\")\n\tlet lock = try FileLock.acquire(ledgerLock(), kind: FileLockKind.exclusive) otherwise panic(\"the lock cannot be taken\")\n\tlet counted = async countedUnderLock(words)\n\tScheduler.yield()\n\tprintError(\"before the failure\\n\")\n\ttry boom(true)\n\ttry lock.release() otherwise panic(\"the lock cannot be released\")\n\t_ = await counted\nend 'fails and hangs'\n\nfunction heldLock() returns FilePath\n\treturn try FilePath.from({Json.quote(held.path)}) otherwise panic(\"the held lock's path\")\nend 'heldLock'\n"
+	// Below the test, whose failing line the report names.
+	let asleep = "function asleepUntilCancelled()\n\tsleep(600000)\n\tlet woken = try FilePath.from({Json.quote(woken.path)}) otherwise panic(\"the marker's path\")\n\ttry File.writeText(woken, content: \"woken\") otherwise panic(\"the marker cannot be written\")\nend 'asleepUntilCancelled'\n"
+	return "{ledger}\n{asleep}"
 end 'hangingLedger'
 
-let HangDeadline = "--timeout=700"
+let FirstHangDeadlineMs = 700
 
-test 'test reports the error of a test that fails and then hangs with its deadline'
-	let lockFile = harness.testScratchDir().join(HeldLockFileName)
+function ranLedger(consumes staged harness.CommandCase, deadlineMs WaitDeadlineMs) returns MxCollectedOutput
+	return staged.runWithEnvironment(testRunArguments(["--timeout={deadlineMs}"]), overrides: harness.pinnedHashOverrides())
+end 'ranLedger'
+
+// ledgerAttempt is one attempt: the run, where it can be judged.
+function ledgerAttempt(mutates attempts harness.Attempts, staged harness.CommandCase, lockFile FilePath, woken FilePath) returns Option with MxCollectedOutput
 	let lock = try FileLock.acquire(lockFile, kind: FileLockKind.exclusive) otherwise (e) 'untaken'
 		panic("the gate could not run: could not take the lock {lockFile.path}: {e.name}")
 	end 'untaken'
-	let staged = harness.CommandCase.stagedIn(HangsAfterFailureCaseDirName, files: [harness.TreeFile.make("ledger.maxtest", content: hangingLedger(lockFile))])
-	let ran = staged.runWithEnvironment(testRunArguments([HangDeadline]), overrides: harness.pinnedHashOverrides())
+	let attempt = attempts.next()
+	let running = async ranLedger(staged.clone(), deadlineMs: attempt.deadlineMs)
+	let answering = async harness.answeredAt(running, attempt: attempt.clone())
+	let came = wokenInTime(woken, attempt: attempt)
+	let (ran, answeredMs) = await answering
+	if File.exists(woken) 'written'
+		try File.delete(woken) otherwise panic("the gate could not run: could not delete {woken.path}")
+	end 'written'
 	try lock.release() otherwise panic("the gate could not run: could not give up the program's lock {lockFile.path}")
 	try File.delete(lockFile) otherwise panic("the gate could not run: could not delete the lock file {lockFile.path}")
+	if not ran.stdout.contains("TIMED OUT") then panic("the run failed with no test at its deadline: {ran.stdout}{ran.stderr}")
+	attempt.requireNotEarly(answeredMs)
+	if not attempts.judges(came) then return Option.none
+	return Option.some(ran)
+end 'ledgerAttempt'
+
+function expectFailureAndHang(ran MxCollectedOutput) throws TestFailure
 	for part in ["  ✗ fails and hangs                               TIMED OUT\n", "TIMED OUT  ledger.maxtest > fails and hangs\n  threw Boom.bang\n  at ledger.maxtest:29\n  before the failure\n  still running when the process hit its deadline, and was killed\n  maxon: SIGQUIT: runtime state\n", "{ThrewTrailer}\n 0 pass\n 1 fail\n"] 'parts'
-		Expect.contains(ran.stdout, needle: part, message: "a test that timed out keeps its error and what it wrote. The run wrote {ran.stdout}{ran.stderr}")
+		try Expect.contains(ran.stdout, needle: part, message: "a test that timed out keeps its error and what it wrote. The run wrote {ran.stdout}{ran.stderr}")
 	end 'parts'
-	Expect.isTrue(ran.status.exitCode().holds(1), message: "a run in which a test timed out fails")
+	try Expect.isTrue(ran.status.exitCode().holds(1), message: "a run in which a test timed out fails")
+end 'expectFailureAndHang'
+
+test 'test reports the error of a test that fails and then hangs with its deadline'
+	let lockFile = harness.testScratchDir().join(HeldLockFileName)
+	let woken = harness.testScratchDir().join(WokenFileName)
+	let staged = harness.CommandCase.stagedIn(HangsAfterFailureCaseDirName, files: [harness.TreeFile.make("ledger.maxtest", content: hangingLedger(lockFile, woken: woken))])
+	// Built before the attempts, so that a deadline is spent on the run and not on the build of the ledger.
+	_ = staged.runWithEnvironment(testRunArguments(["--compile-only"]), overrides: harness.pinnedHashOverrides())
+	let lentStaged = staged.clone()
+	let ran = LedgerRuns.until(FirstHangDeadlineMs, attempt: function(attempts) gives ledgerAttempt(attempts, staged: lentStaged, lockFile: lockFile, woken: woken))
 	staged.discard()
+	try expectFailureAndHang(ran)
 end 'test reports the error of a test that fails and then hangs with its deadline'

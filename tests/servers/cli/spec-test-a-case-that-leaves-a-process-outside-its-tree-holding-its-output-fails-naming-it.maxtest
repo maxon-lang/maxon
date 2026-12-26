@@ -1,3 +1,7 @@
+typealias HeldCaseRun = (MxCollectedOutput, harness.StagedSpecs)
+
+typealias HeldCaseRuns = harness.Judged with HeldCaseRun
+
 let HeldCaseDirName = "cli-spec-test-a-case-that-leaves-a-process-outside-its-tree-holding-its-output-fails-naming-it"
 
 let HeldSpecName = "held"
@@ -8,17 +12,14 @@ let LoopbackAddress = "127.0.0.1"
 
 let HeldCaseName = "held.holds-its-output"
 
-// The deadline the run gives the case (--deadline-ms), at which the runner's wait for the case's output ends; how long the process
-// the case leaves would run if nothing ended it, past that deadline; and how long it is waited for once it is killed.
-let HeldDeadlineMs = 10000
+// The deadline that the first attempt gives the case (--deadline-ms), at which the runner's wait for the case's output ends; how
+// long past that deadline the process the case leaves would run if nothing ended it; and how long it is waited for once it is
+// killed.
+let FirstHeldDeadlineMs = 10000
 
-let HolderLifeSeconds = 30
+let HolderOutlivesDeadlineSeconds = 30
 
 let HolderEndsWithinMs = 30000
-
-// How long the case waits for the process that left the group to say so: under the case's deadline, so that a process that never
-// comes ends the case with its own status and not with the deadline.
-let LeftWithinMs = 8000
 
 // heldCaseStatements are the statements of a case that runs the system's shell as a child that shares the case's output and error,
 // and that starts a process in the background, which leaves its group (perl's setpgrp, which is setpgid(0, 0)) and holds those
@@ -26,11 +27,13 @@ let LeftWithinMs = 8000
 // reads, outside the tree the runner ends at the case's exit. The case waits until the process has left the group, which perl
 // says by running the case's own program again (`say`) to tell the case so over a loopback connection, since the end at the
 // case's exit reaches a member of the run's group that has not left it yet, which a process is until perl has started.
-function heldCaseStatements() returns StringArray
+// The case then says its id at the test's port and is held there, so that the test has its process before it exits. Its wait for
+// the process outlasts every deadline, so a slow process ends the case by its deadline and not by the case's own status.
+function heldCaseStatements(port NetworkPort, lifeSeconds Count) returns StringArray
 	var statements = ["if CommandLine.args().count() > 1 then return say()", "let me = try Process.executablePath() otherwise return 2", "let listener = try TcpListener.bind(\"{LoopbackAddress}\", port: 0) otherwise return 3"]
 	statements.push("var command = Configuration.create(Executable.name(\"sh\"), deadline: {harness.ChildRunDeadlineMs})")
 	statements.push("command.arguments.push(\"-c\")")
-	statements.push("command.arguments.push(\"/usr/bin/perl -e 'setpgrp(0, 0); system($ARGV[0], q(say), $ARGV[1]); exec q(sleep), $ARGV[2]' \\\"$0\\\" \\\"$1\\\" {HolderLifeSeconds} </dev/null & echo $! > ../{HeldPidFile}\")")
+	statements.push("command.arguments.push(\"/usr/bin/perl -e 'setpgrp(0, 0); system($ARGV[0], q(say), $ARGV[1]); exec q(sleep), $ARGV[2]' \\\"$0\\\" \\\"$1\\\" {lifeSeconds} </dev/null & echo $! > ../{HeldPidFile}\")")
 	statements.push("command.arguments.push(me.path.clone())")
 	statements.push("command.arguments.push(\"\{listener.port()\}\")")
 	statements.push("command.standardOutput = OutputDestination.inherit")
@@ -39,7 +42,8 @@ function heldCaseStatements() returns StringArray
 	statements.push("\ttry listener.close() otherwise ignore")
 	statements.push("\treturn 3")
 	statements.push("end 'unrun'")
-	statements.push("if not cameFrom(listener, boundMs: {LeftWithinMs}) then return 3")
+	statements.push("if not cameFrom(listener, boundMs: {harness.PastEveryAttemptMs}) then return 3")
+	statements.push("if not cameTo(\"{port}\", said: \"\{Process.id()\}\", held: true) then return 3")
 	statements.push("print(\"started\\n\")")
 	statements.push("return 0")
 	return statements
@@ -47,9 +51,9 @@ end 'heldCaseStatements'
 
 // heldCaseSource is the program of the case: its `say` mode tells the case over the connection, from the process that leaves the
 // group, that it has left it.
-function heldCaseSource() returns String
+function heldCaseSource(port NetworkPort, lifeSeconds Count) returns String
 	let say = harness.functionSource("say", statements: ["_ = cameTo(try CommandLine.args().get(2) otherwise panic(\"the process was given no port\"), said: \"left\", held: false)", "return 0"])
-	return harness.sourceText([harness.cameToSource(), harness.cameFromSource(), say, "", harness.functionSource("main", statements: heldCaseStatements())])
+	return harness.sourceText([harness.cameToSource(), harness.cameFromSource(), say, "", harness.functionSource("main", statements: heldCaseStatements(port, lifeSeconds: lifeSeconds))])
 end 'heldCaseSource'
 
 // endHolder ends the process the case left, which the runner's tree does not reach on macOS, and waits for it.
@@ -68,6 +72,56 @@ function endHolder(staged harness.StagedSpecs, ran MxCollectedOutput)
 	handle.close()
 end 'endHolder'
 
+// caseExited is whether the case, held at meeting having said its id, has exited, waited for while the deadline cannot have come.
+function caseExited(mutates meeting harness.Rendezvous, said String, attempt harness.Attempt) returns harness.Came
+	let pid = try Pid.fromString(said) otherwise panic("the case said '{said}', which is not a process id")
+	let handle = try Process.open(pid) otherwise return harness.Came.notInTime("the case's program had ended before it could be opened")
+	meeting.letGo()
+	let left = try (attempt.deadlineMs as DurationMs) - attempt.elapsedMs() otherwise 0
+	let wait = try left as WaitDeadlineMs otherwise 1
+	let found = try handle.waitExit(WaitDeadline.within(wait)) otherwise panic("the case's program {pid} could not be waited for")
+	handle.close()
+	let ended = match found 'found'
+		ended(_) gives true
+		stillRunning gives false
+	end 'found'
+	return harness.Came.inTime(said.clone()) if ended and attempt.inTime() else harness.Came.notInTime("the case's program had not exited before it")
+end 'caseExited'
+
+function ranHeld(consumes staged harness.StagedSpecs, deadlineMs WaitDeadlineMs) returns MxCollectedOutput
+	return harness.ranSpecTest(staged, arguments: ["{harness.DeadlineMsFlag}{deadlineMs}"], deadline: harness.attemptBoundMs(deadlineMs))
+end 'ranHeld'
+
+// What the runner says of output held at its deadline after the case exited.
+let HeldAtDeadlineText = " at its deadline, after it exited"
+
+// heldAttempt is one attempt: the run and what it staged, where it can be judged.
+function heldAttempt(mutates attempts harness.Attempts) returns Option with HeldCaseRun
+	var meeting = harness.Rendezvous.open()
+	let lifeSeconds = (attempts.deadlineMs() / 1000) + HolderOutlivesDeadlineSeconds as Count
+	let holding = harness.specCase(HeldCaseName, directives: StringArray.create(0), source: heldCaseSource(meeting.port(), lifeSeconds: lifeSeconds), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("started")])
+	let staged = harness.StagedSpecs.stage(HeldCaseDirName, files: [harness.specFile(HeldSpecName, cases: [holding])])
+	let attempt = attempts.next()
+	let running = async ranHeld(staged.clone(), deadlineMs: attempt.deadlineMs)
+	let answering = async harness.answeredAt(running, attempt: attempt.clone(), port: Option.some(meeting.port()))
+	var came = attempt.came(meeting, step: "the case that has heard the process leave its group")
+	match came.clone() 'left'
+		inTime(said) then came = caseExited(meeting, said: said, attempt: attempt)
+		late or
+		notInTime then break
+	end 'left'
+	let (ran, answeredMs) = await answering
+	meeting.close()
+	if not ran.stdout.contains(HeldAtDeadlineText) and not ran.stdout.contains("ran past its deadline of {attempt.deadlineMs} ms") then panic("the run failed with no case at its deadline: {ran.stdout}{ran.stderr}")
+	attempt.requireNotEarly(answeredMs)
+	if not attempts.judges(came) 'unjudged'
+		if File.exists(staged.dir.join(HeldPidFile)) then endHolder(staged, ran: ran)
+		staged.discard()
+		return Option.none
+	end 'unjudged'
+	return Option.some((ran, staged.clone()))
+end 'heldAttempt'
+
 // On macOS a run's tree is the process groups the run holds, so a process the case's child starts that leaves its group is outside it
 // and holds the case's output pipes after the case has ended; the run waits for that output until the case's deadline, which the
 // process outlives, and says the case left it running, holding its output. On
@@ -76,15 +130,13 @@ end 'endHolder'
 // the tree there.
 test 'a case that leaves a process outside its tree holding its output fails, naming it, where the tree is groups, and the process is ended'
 	#if os(macOS)
-		let holding = harness.specCase(HeldCaseName, directives: StringArray.create(0), source: heldCaseSource(), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("started")])
-		let staged = harness.StagedSpecs.stage(HeldCaseDirName, files: [harness.specFile(HeldSpecName, cases: [holding])])
-		let ran = harness.ranSpecTest(staged, arguments: ["{harness.DeadlineMsFlag}{HeldDeadlineMs}"])
+		let (ran, staged) = HeldCaseRuns.until(FirstHeldDeadlineMs, attempt: function(attempts) gives heldAttempt(attempts))
 		endHolder(staged, ran: ran)
 		staged.discard()
 		try Expect.isTrue(ran.status.exitCode().holds(1), message: "the run exits 1 for the case that left a process holding its output: {ran.stdout}{ran.stderr}")
 		try Expect.contains(ran.stdout, needle: "FAIL {HeldSpecName}.md: {HeldCaseName}: the case left ", message: "the failure says the case left a process running, and does not say it ran past its deadline: {ran.stdout}")
 		try Expect.contains(ran.stdout, needle: " running: ", message: "the failure counts what the case left: {ran.stdout}")
-		try Expect.contains(ran.stdout, needle: "a process outside its tree that held its standard output and standard error at its deadline, after it exited", message: "the failure names the held output: {ran.stdout}")
+		try Expect.contains(ran.stdout, needle: "a process outside its tree that held its standard output and standard error{HeldAtDeadlineText}", message: "the failure names the held output: {ran.stdout}")
 		try Expect.contains(ran.stdout, needle: harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0)), message: "the run ends with the case failed: {ran.stdout}")
 	#endif
 end 'a case that leaves a process outside its tree holding its output fails, naming it, where the tree is groups, and the process is ended'

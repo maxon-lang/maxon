@@ -12,6 +12,11 @@ let ModeArgument = 1
 
 let PortArgument = 2
 
+// Where a test says so: the port at which the lingering program's holder is held by the test.
+let TestPortArgument = 3
+
+let LingerTestPortArgument = 2
+
 let LoopbackHost = "127.0.0.1"
 
 let HolderMode = "hold"
@@ -47,7 +52,7 @@ let LingerMs = 60000
 
 let ProgramExitStatus = 7
 
-function startHolder(me FilePath, port NetworkPort, ownSession bool)
+function startHolder(me FilePath, port NetworkPort, ownSession bool, testPort String)
 	var config = Configuration.create(Executable.name(HolderShell), deadline: ShellRunDeadlineMs)
 	var arguments = StringArray.create(0)
 	#if os(Windows)
@@ -64,9 +69,10 @@ function startHolder(me FilePath, port NetworkPort, ownSession bool)
 	#else
 		arguments.push("-c")
 		let launcher = SessionLauncher if ownSession else ""
-		arguments.push("{launcher}\"$0\" {HolderMode} \"$1\" &")
+		arguments.push("{launcher}\"$0\" {HolderMode} \"$1\" \"$2\" &")
 		arguments.push(me.path.clone())
 		arguments.push("{port}")
+		arguments.push(testPort.clone())
 	#endif
 	config.arguments = arguments.clone()
 	config.standardOutput = OutputDestination.inherit
@@ -79,6 +85,11 @@ function runHolder() returns ExitCode
 	print("{HolderLinePrefix}{own.identity()}\n")
 	own.close()
 	if not cameTo((try CommandLine.args().get(PortArgument) otherwise "").clone(), said: HolderLine, held: false) then return 4
+	let testPort = (try CommandLine.args().get(TestPortArgument) otherwise "").clone()
+	if not testPort.isEmpty() 'heldByTheTest'
+		if not cameTo(testPort, said: HolderLine, held: true) then return 4
+		return 0
+	end 'heldByTheTest'
 	var tick = 1 as Tally
 	while tick <= TickCount 'ticking'
 		print("{TickPrefix}{tick}\n")
@@ -97,7 +108,8 @@ function main() returns ExitCode
 	end 'asTheHolder'
 	let listener = try TcpListener.bind(LoopbackHost, port: 0) otherwise return 6
 	let own = mode == LingerMode
-	startHolder(me, port: listener.port(), ownSession: own)
+	let testPort = (try CommandLine.args().get(LingerTestPortArgument) otherwise "").clone()
+	startHolder(me, port: listener.port(), ownSession: own, testPort: testPort)
 	if not cameFrom(listener, boundMs: HolderUpWithinMs) then return 5
 	if own 'lingering'
 		sleep(LingerMs)

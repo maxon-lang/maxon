@@ -1,29 +1,83 @@
+typealias IdleSweeps = harness.Judged with IdleSweep
+
 let IdleDebugCaseDirName = "mcp-http-idle-debug"
+
+let FirstIdleDebugTimeoutMs = 1000
+
+// IdleSweep is what the case found: the session of a judged attempt swept, or that the case ends at the start.
+union IdleSweep
+	swept(gone bool, deletable bool, code ExitInt, program ProcessIdentity, seconds Count)
+	endedAtStart
+end 'IdleSweep'
+
+// idleRequestFailed is what a request that failed makes of its attempt: the refusal of a session swept once the timeout could
+// have passed leaves the attempt unjudged, and anything else fails the test.
+function idleRequestFailed(mutates server HttpMcpServer, attempt harness.Attempt, reason String) returns harness.Came
+	if attempt.inTime() or not reason.contains("answered {HttpNotFoundStatus}") 'wrong'
+		server.managed.abort()
+		panic("{reason}")
+	end 'wrong'
+	return harness.Came.notInTime("a request came only after the session was swept")
+end 'idleRequestFailed'
+
+// idleSweepAttempt stops a session's program at its sleep and leaves the client idle. No gap between its requests reached the
+// timeout where all of them were answered before it had passed once.
+function idleSweepAttempt(mutates attempts harness.Attempts, executable FilePath, dirs FilePaths) returns Option with IdleSweep
+	var server = try startHttpServer(["{McpIdleTimeoutOptionPrefix}{wholeSeconds(attempts.deadlineMs())}"]) otherwise panic("the HTTP server did not start")
+	var meeting = harness.Rendezvous.open()
+	let attempt = attempts.next()
+	let sessionId = try server.initializeOk() otherwise (e) 'uninitialized'
+		server.managed.abort()
+		panic("{e.message()}")
+	end 'uninitialized'
+	let launched = try httpDebugLaunch(server.address, sessionId: sessionId, argumentsJson: sleeperArgumentsJson(executable, meeting: meeting)) otherwise (e) 'unlaunched'
+		meeting.close()
+		let swept = idleRequestFailed(server, attempt: attempt, reason: e.message())
+		server.managed.abort()
+		_ = attempts.judges(swept)
+		return Option.none
+	end 'unlaunched'
+	let ends = try httpEndsAtStart(server, client: launched, cleanupDirs: dirs) otherwise panic("the debug_start that ends the case is not the refusal of the host: {toolCallText(launched.started)}")
+	if ends 'refused'
+		meeting.close()
+		return Option.some(IdleSweep.endedAtStart)
+	end 'refused'
+	let stopped = try httpStoppedSleeper(server.address, sessionId: launched.sessionId, meeting: meeting) otherwise (e) 'unstopped'
+		meeting.close()
+		let swept = idleRequestFailed(server, attempt: attempt, reason: e.message())
+		server.managed.abort()
+		_ = attempts.judges(swept)
+		return Option.none
+	end 'unstopped'
+	let seen = attempt.saw("{stopped}", step: "the program stopped at its sleep")
+	meeting.close()
+	if not attempts.judges(seen) 'late'
+		server.managed.abort()
+		if not treeEnded(stopped, withinMs: attempt.waitMs()) then panic("the program {stopped} of an attempt that is not judged outlived its server")
+		return Option.none
+	end 'late'
+	let gone = treeEnded(stopped, withinMs: attempt.waitMs(attempt.deadlineMs as DurationMs))
+	attempt.requireNotEarly(attempt.elapsedMs())
+	let deletable = harness.imageIsDeletable(executable)
+	let code = try stopHttpServer(server, cleanupDirs: dirs) otherwise panic("the HTTP server did not stop")
+	return Option.some(IdleSweep.swept(gone, deletable: deletable, code: code, program: stopped, seconds: wholeSeconds(attempt.deadlineMs)))
+end 'idleSweepAttempt'
+
+function expectSwept(gone bool, deletable bool, code ExitInt, program ProcessIdentity, seconds Count, executable FilePath) throws TestFailure
+	try Expect.equal(code, expected: 0)
+	try Expect.isTrue(gone, message: "no request arrived after the client went idle past `{McpIdleTimeoutOptionPrefix}{seconds}`, so only a sweep on time ends it; its debug session's program {program} is still alive")
+	try Expect.isTrue(deletable, message: "the swept session's program image {executable.path} is still held")
+end 'expectSwept'
 
 test 'an idle client is swept on time with no request arriving, and its open debug session ends with it'
 	let executable = harness.debuggeeIn(IdleDebugCaseDirName, source: sleeperSource())
 	let dirs = [harness.testScratchDir().join(IdleDebugCaseDirName)]
-	var server = try startHttpServer(["{McpIdleTimeoutOptionPrefix}{HttpIdleTimeoutSeconds}"])
-	match consumes try httpSleeperStart(server, executable: executable, cleanupDirs: dirs) 'start'
-		started(client, meeting) then try expectSweptWhileIdle(server, client: client, meeting: meeting, executable: executable, dirs: dirs)
+	let lentExecutable = executable.clone()
+	match IdleSweeps.until(FirstIdleDebugTimeoutMs, attempt: function(attempts) gives idleSweepAttempt(attempts, executable: lentExecutable, dirs: dirs)) 'found'
+		swept(gone, deletable, code, program, seconds) then try expectSwept(gone, deletable: deletable, code: code, program: program, seconds: seconds, executable: executable)
 		endedAtStart then return
-	end 'start'
+	end 'found'
 end 'an idle client is swept on time with no request arriving, and its open debug session ends with it'
-
-function expectSweptWhileIdle(mutates server HttpMcpServer, client HttpDebugClient, consumes meeting harness.Rendezvous, executable FilePath, dirs FilePaths) throws TestFailure
-	var met = meeting
-	let identity = try httpStoppedSleeper(server.address, sessionId: client.sessionId, meeting: met) otherwise (e) 'failed'
-		met.close()
-		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
-	end 'failed'
-	met.close()
-	let gone = treeEnded(identity)
-	let deletable = harness.imageIsDeletable(executable)
-	let code = try stopHttpServer(server, cleanupDirs: dirs)
-	try Expect.equal(code, expected: 0)
-	try Expect.isTrue(gone, message: "no request arrived after the client went idle past `{McpIdleTimeoutOptionPrefix}{HttpIdleTimeoutSeconds}`, so only a sweep on time ends it; its debug session's program {identity} is still alive")
-	try Expect.isTrue(deletable, message: "the swept session's program image {executable.path} is still held")
-end 'expectSweptWhileIdle'
 
 function runIdleStdinEof(mutates server HttpMcpServer) returns HttpWireAnswer throws McpClientError
 	let (initialized, _) = try server.initializeSession()

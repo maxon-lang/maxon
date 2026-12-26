@@ -1,11 +1,41 @@
-let HeldPipeDeadlineOption = "--timeout=2000"
+#if os(Linux)
+	typealias LingeringRun = (MxCollectedOutput, harness.Rendezvous)
+
+	typealias LingeringRuns = harness.Judged with LingeringRun
+
+	let FirstHeldPipeDeadlineMs = 2000
+
+	function lingeringProfile(consumes staged FilePath, options StringArray, programArguments StringArray) returns MxCollectedOutput
+		return runProfiler(staged, options: options, programArguments: programArguments)
+	end 'lingeringProfile'
+
+	// lingeringAttempt is one attempt: the run and the meeting that still holds the holder, where it can be judged. The holder is
+	// held by the test from before the deadline, so a run that answers has not waited for it to end.
+	function lingeringAttempt(mutates attempts harness.Attempts, staged FilePath) returns Option with LingeringRun
+		var meeting = harness.Rendezvous.open()
+		let attempt = attempts.next()
+		let running = async lingeringProfile(staged.clone(), options: ["{TimeoutFlagPrefix}{attempt.deadlineMs}"], programArguments: [HeldPipeLingerArgument, "{meeting.port()}"])
+		let (run, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: meeting, step: "the process the target started")
+		if not (run.status.exitCode().holds(RefusedExitCode) and reportHasLineStartingWith(harness.outputLines(run.stdout), prefix: PartialPrefix)) then panic("the run failed with no target at its deadline: {run.status.description()}; {run.stdout}{run.stderr}")
+		attempt.requireNotEarly(answeredMs)
+		if not attempts.judges(came) 'unjudged'
+			meeting.close()
+			return Option.none
+		end 'unjudged'
+		return Option.some((run, meeting))
+	end 'lingeringAttempt'
+#endif
 
 test 'a profile deadline ends the run promptly, and a process the target started in a session of its own ends with the target'
 	#if os(Linux)
 		let staged = harness.builtFixtureCalling(FixturesDirName, caseLabel: "profile-a-deadline-ends-the-run", fixture: HeldPipeFixtureName)
-		let run = runProfiler(staged, options: [HeldPipeDeadlineOption], programArguments: [HeldPipeLingerArgument])
-		try Expect.lessThan(run.durationMs, than: HeldPipePromptMs, message: "`{ProfileRunLabel}` took {run.durationMs} ms to end a run whose deadline was {HeldPipeDeadlineOption}: it waited for a process the target started in a session of its own, which the end of the target's tree reaches. It wrote to stderr: {run.stderr}")
-		try requireHeldPipeHolderEnded(run.stderr, run: run)
+		let lentStaged = staged.clone()
+		let (run, meeting) = LingeringRuns.until(FirstHeldPipeDeadlineMs, attempt: function(attempts) gives lingeringAttempt(attempts, staged: lentStaged))
+		try requireHeldPipeHolderEnded(run.stderr, run: run) otherwise (e) 'running'
+			meeting.close()
+			throw e
+		end 'running'
+		meeting.close()
 		harness.discardStagedDir(staged)
 	#endif
 end 'a profile deadline ends the run promptly, and a process the target started in a session of its own ends with the target'

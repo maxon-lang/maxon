@@ -218,6 +218,127 @@ public type McpSession
 	end 'close'
 end 'McpSession'
 
+// answeredSession sends the requests over session, each without waiting for an answer to the one before it, and is the
+// session, which a coroutine gives back, with as many answers.
+function answeredSession(consumes session McpSession, requests StringArray) returns (McpSession, McpResponses)
+	var asked = session
+	for request in requests 'send'
+		asked.send(request)
+	end 'send'
+	var answers = McpResponses.create(0)
+	while answers.count() < requests.count() 'read'
+		answers.push(asked.response())
+	end 'read'
+	return (asked, answers)
+end 'answeredSession'
+
+// calledAtDeadline makes the calls of an attempt over session while waiting for the program that step names to tell its identity
+// at meeting. The answer to the call deadlineId must be its deadline's. It is the session, its answers, what came, and whether the
+// tree of the program that told its identity was gone, asked while the meeting still held what it held. Where the attempt cannot
+// be judged, that tree must be gone all the same.
+public function calledAtDeadline(consumes session McpSession, requests StringArray, deadlineId RequestId, attempt harness.Attempt, consumes meeting harness.Rendezvous, step String) returns (McpSession, McpResponses, harness.Came, bool)
+	var met = meeting
+	let running = async answeredSession(session, requests: requests.clone())
+	let (answered, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: met, step: step)
+	let (served, answers) = answered
+	requireDeadlineAnswer(answerTo(answers, id: deadlineId), attempt: attempt, answeredMs: answeredMs)
+	let gone = match came.told() 'told'
+		some(said) gives treeEnded(identityCame(said), withinMs: attempt.waitMs())
+		none gives false
+	end 'told'
+	if not came.isInTime() and came.told().isSome() and not gone then panic("the program {came.told().unwrap()} of an attempt that is not judged is still alive after its deadline")
+	met.close()
+	return (served, answers, came, gone)
+end 'calledAtDeadline'
+
+// requireDeadlineAnswer holds the answer of an attempt's call to being its deadline's, and no earlier than that.
+public function requireDeadlineAnswer(answer JsonDoc, attempt harness.Attempt, answeredMs DurationMs)
+	if not (toolCallIsError(answer) and toolCallText(answer).contains(DeadlineMarker)) then panic("the call was not answered at its deadline of {attempt.deadlineMs} ms: {toolCallText(answer)}")
+	attempt.requireNotEarly(answeredMs)
+end 'requireDeadlineAnswer'
+
+// CallStage is what an attempt's one call is made of: the members of its arguments but the deadline, the server's environment,
+// the directory whose files are counted once the call is answered, and the directories the attempt discards.
+public type CallStage
+	export let members as StringArray
+	export let environment as Environment
+	export let counted as Option with FilePath
+	export let discards as FilePaths
+
+	public static function of(members StringArray, environment Environment = Environment.inherit, counted Option with FilePath = Option.none, discards FilePaths = FilePaths.create(0)) returns CallStage
+		return Self{members: members.clone(), environment: environment.clone(), counted: counted.clone(), discards: discards.clone()}
+	end 'of'
+end 'CallStage'
+
+// CallStaging makes the stage of one attempt's call from the port of its meeting.
+public typealias CallStaging = function(String) returns CallStage
+
+// EndedCall is what a judged attempt found of a call that its deadline ended.
+public type EndedCall
+	export let late as JsonDoc
+	export let next as JsonDoc
+	export let code as ExitInt
+	export let program as ProcessIdentity
+	export let gone as bool
+	export let filesLeft as Option with Count
+	export let deadlineMs as WaitDeadlineMs
+
+	static function of(late JsonDoc, next JsonDoc, code ExitInt, program ProcessIdentity, gone bool, filesLeft Option with Count, deadlineMs WaitDeadlineMs) returns EndedCall
+		return Self{late: late.clone(), next: next.clone(), code: code, program: program.clone(), gone: gone, filesLeft: filesLeft.clone(), deadlineMs: deadlineMs}
+	end 'of'
+end 'EndedCall'
+
+// endedCallAttempt is one attempt at a call of tool that its deadline is to end, staged anew by stage from the meeting's port.
+function endedCallAttempt(mutates attempts harness.Attempts, tool String, stage CallStaging, step String) returns Option with EndedCall
+	var meeting = harness.Rendezvous.open()
+	let staged = stage(portText(meeting))
+	var session = McpSession.start(environment: staged.environment)
+	session.handshake()
+	let attempt = attempts.next()
+	var members = staged.members.clone()
+	members.push(secondsMember(wholeSeconds(attempt.deadlineMs)))
+	let request = toolCallRequest(2, tool: tool, argumentsJson: argumentsOf(members))
+	let (served, answers, came, gone) = calledAtDeadline(session, requests: [request], deadlineId: 2, attempt: attempt, meeting: meeting, step: step)
+	var open = served
+	let filesLeft = match staged.counted 'counted'
+		some(dir) gives Option.some(harness.filesUnder(dir).count())
+		none gives Option.none
+	end 'counted'
+	if not attempts.judges(came.clone()) 'unjudged'
+		_ = open.close()
+		discardStagedDirs(staged.discards)
+		return Option.none
+	end 'unjudged'
+	let next = open.call(3, tool: VersionTool)
+	let code = open.close()
+	discardStagedDirs(staged.discards)
+	return Option.some(EndedCall.of(answerTo(answers, id: 2), next: next, code: code, program: identityCame(came.line()), gone: gone, filesLeft: filesLeft, deadlineMs: attempt.deadlineMs))
+end 'endedCallAttempt'
+
+// endedAtDeadline is the call of tool in the first attempt that can be judged.
+typealias EndedCalls = harness.Judged with EndedCall
+
+public function endedAtDeadline(tool String, stage CallStaging, step String, firstDeadlineMs WaitDeadlineMs) returns EndedCall
+	return EndedCalls.until(firstDeadlineMs, attempt: function(attempts) gives endedCallAttempt(attempts, tool: tool, stage: stage, step: step))
+end 'endedAtDeadline'
+
+// expectEndedAtDeadline holds a call that its deadline ended to what it leaves: no tree, a server that serves, and its exit.
+public function expectEndedAtDeadline(call EndedCall) throws TestFailure
+	try Expect.isTrue(call.gone, message: "the program {call.program} is still alive after its deadline ended the call's tree")
+	try Expect.isFalse(toolCallIsError(call.next), message: "the call after a call ended at its deadline was not answered as a success: {toolCallText(call.next)}")
+	try Expect.equal(call.code, expected: 0, message: EndOfInputExitMessage)
+end 'expectEndedAtDeadline'
+
+// wholeSeconds is the `timeoutSeconds` of an attempt's deadline.
+public function wholeSeconds(deadlineMs WaitDeadlineMs) returns Count
+	return (deadlineMs / 1000) as Count
+end 'wholeSeconds'
+
+// identityCame is the identity a program told at an attempt's meeting in the line said.
+public function identityCame(said String) returns ProcessIdentity
+	return try ProcessIdentity.fromString(said) otherwise panic("the program told no process identity, but: {said}")
+end 'identityCame'
+
 // answersOf runs one server over `requests`, the end of its input after the last, and is its answers in order: one for each
 // request that carries an id.
 public function answersOf(requests StringArray, answers Count) returns McpResponses

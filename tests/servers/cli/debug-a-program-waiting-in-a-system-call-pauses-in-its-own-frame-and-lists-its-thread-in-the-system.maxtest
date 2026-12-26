@@ -10,9 +10,16 @@ let WaitingLockerFunction = "export::waitOnLock"
 
 let WaitingMainFunction = "export::main"
 
-// WaitingRounds is how many times the session continues the program and pauses it again; a pause finds the program's thread in
-// the system call once it waits in it, which the first does.
+// WaitingRounds is how many times the session continues the program and pauses it again.
 let WaitingRounds = 3
+
+#if os(Linux)
+	let WaiterMark = "->"
+
+	let WaitingBoundMs = 30000
+
+	let WaitingPollMs = 10
+#endif
 
 // waitingSource prints ready and then waits in a system call that does not return while the session runs: it takes the exclusive
 // lock of a file that the case, another process, holds, which the system makes it wait for in the thread that asked, with the
@@ -21,16 +28,77 @@ function waitingSource() returns String
 	return ["function waitOnLock()", "\tlet path = try FilePath.from(\"{WaitingLockFileName}\") otherwise panic(\"the lock's path\")", "\tlet lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic(\"the lock\")", "\ttry lock.release() otherwise panic(\"the lock's release\")", "end 'waitOnLock'", "", "function main() returns ExitCode", "\tprint(\"ready\\n\")", "\twaitOnLock()", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
 end 'waitingSource'
 
-// waitingCommands run the program, which waits, then pause it, list its threads and walk it and let it go on, WaitingRounds times over, and
-// pause it a last time, so that the session ends with no motion pending.
-function waitingCommands() returns String
-	var commands = ["run"]
+// waitingCommands follow the `run` of the program, which waits: they pause it, list its threads and walk it and let it go on,
+// WaitingRounds times over, and pause it a last time, so that the session ends with no motion pending.
+function waitingCommands() returns StringArray
+	var commands = StringArray.create(0)
 	for round in 0 upto WaitingRounds 'rounds'
-		commands.push("pause;threads;backtrace;continue")
+		commands.append(["pause", "threads", "backtrace", "continue"])
 	end 'rounds'
 	commands.push("pause")
-	return "--commands={commands.joined(separator: ";")}"
+	return commands
 end 'waitingCommands'
+
+#if os(Linux)
+	// lockIsAwaited is whether the system lists a wait for a lock that this process holds: a holder's line, and under its number
+	// the line of each thread that the lock blocks in the kernel.
+	function lockIsAwaited() returns bool
+		let listing = try FilePath.from("/proc/locks") otherwise panic("the system's lock list has no path")
+		let lines = (try File.readText(listing) otherwise panic("the system's lock list cannot be read")).split("\n")
+		let holder = " {Process.id()} "
+		for line in lines 'holders'
+			if not line.contains(holder) or line.contains(WaiterMark) then continue 'holders'
+			let number = (try line.split(" ").first() otherwise panic("the lock list has an empty line")).clone()
+			for waiter in lines 'waiters'
+				if waiter.startsWith("{number} {WaiterMark}") then return true
+			end 'waiters'
+		end 'holders'
+		return false
+	end 'lockIsAwaited'
+#endif
+
+// inTheSystemCall returns once the program waits in the kernel for the lock that this process holds, where the system says so.
+function inTheSystemCall(what String)
+	#if os(Linux)
+		let started = Clock.nowMs()
+		while not lockIsAwaited() 'unblocked'
+			if Clock.elapsedMs(started) >= WaitingBoundMs then panic("{what}'s program did not come to wait for the lock within {WaitingBoundMs} ms")
+			sleep(WaitingPollMs)
+		end 'unblocked'
+	#endif
+end 'inTheSystemCall'
+
+type WaitingSession
+	export var status as TerminationStatus
+	export var stdout as String
+	export var stderr as String
+
+	static function ran(status TerminationStatus, consumes stdout String, consumes stderr String) returns Self
+		return Self{status: status.clone(), stdout: stdout, stderr: stderr}
+	end 'ran'
+end 'WaitingSession'
+
+// pausedInTheCall runs a session that runs the program and, once the program waits in its system call, pauses it.
+function pausedInTheCall(executable FilePath, caseDir FilePath) returns WaitingSession
+	let what = "the session over the waiting program"
+	let arguments = [harness.DebugCommandName, WaitingBatchFlag, "--commands=-", WaitingStopTimeoutFlag, "--cwd={caseDir.path}", "{executable.path}"]
+	var session = harness.spawnServer(harness.testedCompilerPath(), arguments: arguments, environment: Environment.inherit, what: what)
+	try session.writeStdinLine("run") otherwise panic("{what} did not take its `run`")
+	inTheSystemCall(what)
+	for command in waitingCommands() 'commands'
+		try session.writeStdinLine(command) otherwise panic("{what} did not take its `{command}`")
+	end 'commands'
+	session.closeStdin()
+	var reader = harness.serverOutput(session, what: what)
+	let stdout = try reader.readToEnd() otherwise panic("the output of {what} could not be read")
+	let status = try session.wait(WaitDeadline.within(harness.ChildRunDeadlineMs)) otherwise (e) 'unended'
+		session.release()
+		panic("{what} did not end: {e.displayReason()}")
+	end 'unended'
+	let stderr = harness.serverErrors(session)
+	session.release()
+	return WaitingSession.ran(status, stdout: String.from(stdout), stderr: stderr)
+end 'pausedInTheCall'
 
 // A thread that has called into the system stands, to the session, outside the image, where nothing of its registers says what
 // called: its place and its walk start at the program's frame that the call records. The thread the pause stops is main's, in the
@@ -43,10 +111,10 @@ test 'a program waiting in a system call pauses with a program frame, walks back
 	let lock = try FileLock.acquire(lockFile, kind: FileLockKind.exclusive) otherwise (e) 'untaken'
 		panic("the gate could not run: could not take the lock {lockFile.path}: {e.name}")
 	end 'untaken'
-	let ran = harness.spawnCompiler([harness.DebugCommandName, WaitingBatchFlag, waitingCommands(), WaitingStopTimeoutFlag, "--cwd={caseDir.path}", "{executable.path}"], staged: caseDir)
+	let ran = pausedInTheCall(executable, caseDir: caseDir)
 	try lock.release() otherwise panic("the gate could not run: could not give up the program's lock {lockFile.path}")
 	harness.discardStagedDir(caseDir)
-	try Expect.isTrue(ran.succeeded(), message: "the session {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(ran.status.exitCode().holds(0), message: "the session {ran.status.description()}: {ran.stdout}{ran.stderr}")
 	var settled = false
 	var stopLine = ""
 	var rowFound = false

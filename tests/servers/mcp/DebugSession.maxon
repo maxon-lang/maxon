@@ -221,20 +221,32 @@ public type HttpDebugClient
 	end 'make'
 end 'HttpDebugClient'
 
+// httpDebugLaunch initializes a client of the server at address and makes its debug_start with argumentsJson as request 2.
+public function httpDebugLaunch(address HttpMcpAddress, sessionId Option with String, argumentsJson String) returns HttpDebugClient throws McpClientError
+	let started = try httpToolCall(address, sessionId: sessionId, id: 2, tool: DebugStartTool, argumentsJson: argumentsJson)
+	return HttpDebugClient.make(sessionId.clone(), started: started)
+end 'httpDebugLaunch'
+
+// httpEndsAtStart is endsAtStart of a client's debug_start, with the server stopped and cleanupDirs discarded where the case ends.
+public function httpEndsAtStart(mutates server HttpMcpServer, client HttpDebugClient, cleanupDirs FilePaths) returns bool throws TestFailure
+	let runs = try harness.sessionsRun()
+	if runs and not toolCallIsError(client.started) then return false
+	let code = try stopHttpServer(server, cleanupDirs: cleanupDirs)
+	try expectHostStart(client.started, runs: runs, serverExit: code)
+	return true
+end 'httpEndsAtStart'
+
 // httpDebugStart initializes a client of server and makes its debug_start with argumentsJson as request 2. It is the client,
-// or none where the case ends at the start: as endsAtStart, with the server stopped and cleanupDirs discarded first.
+// or none where the case ends at the start (httpEndsAtStart).
 public function httpDebugStart(mutates server HttpMcpServer, argumentsJson String, cleanupDirs FilePaths) returns Option with HttpDebugClient throws TestFailure
 	let sessionId = try server.initializeOk() otherwise (e) 'uninitialized'
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: cleanupDirs)
 	end 'uninitialized'
-	let started = try httpToolCall(server.address, sessionId: sessionId, id: 2, tool: DebugStartTool, argumentsJson: argumentsJson) otherwise (e) 'unanswered'
+	let client = try httpDebugLaunch(server.address, sessionId: sessionId, argumentsJson: argumentsJson) otherwise (e) 'unanswered'
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: cleanupDirs)
 	end 'unanswered'
-	let runs = try harness.sessionsRun()
-	if runs and not toolCallIsError(started) then return Option.some(HttpDebugClient.make(sessionId, started: started))
-	let code = try stopHttpServer(server, cleanupDirs: cleanupDirs)
-	try expectHostStart(started, runs: runs, serverExit: code)
-	return Option.none
+	if (try httpEndsAtStart(server, client: client, cleanupDirs: cleanupDirs)) then return Option.none
+	return Option.some(client)
 end 'httpDebugStart'
 
 // sleeperArgumentsJson is debug_start's arguments for sleeperSource() built as executable, telling its id at meeting.

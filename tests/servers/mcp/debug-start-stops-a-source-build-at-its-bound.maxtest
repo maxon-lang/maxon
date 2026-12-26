@@ -1,8 +1,10 @@
+typealias SourceBuilds = harness.Judged with SourceBuild
+
 let SourceBuildBoundCaseDirName = "mcp-debug-source-build-bound"
 
 let StandInCaseDirName = "mcp-debug-source-build-bound-stand-in"
 
-let BuildBoundSeconds = 10
+let FirstBuildBoundMs = 2000
 
 let DuringBuildId = 5
 
@@ -16,36 +18,67 @@ function standInCompilerSource(meeting harness.Rendezvous) returns String
 	return "function main() returns ExitCode\n{harness.ownIdentityText()}\t{identityToldStatement(Json.quote(portText(meeting)))}\n{AwaitTheOrderStatements}\treturn {StandInOrderEndedExitCode}\nend 'main'\n\n{harness.cameToSource()}"
 end 'standInCompilerSource'
 
-test 'debug_start stops the build of a path at its bound, ends its tree, and answers instead of launching'
+// SourceBuild is what a judged attempt found of a debug_start whose build its deadline ended.
+type SourceBuild
+	export let duringBuild as JsonDoc
+	export let firstId as JsonInt
+	export let bounded as JsonDoc
+	export let unbounded as JsonDoc
+	export let ended as JsonDoc
+	export let code as ExitInt
+	export let program as ProcessIdentity
+	export let gone as bool
+	export let deadlineMs as WaitDeadlineMs
+
+	static function of(duringBuild JsonDoc, firstId JsonInt, bounded JsonDoc, unbounded JsonDoc, ended JsonDoc, code ExitInt, program ProcessIdentity, gone bool, deadlineMs WaitDeadlineMs) returns SourceBuild
+		return Self{duringBuild: duringBuild.clone(), firstId: firstId, bounded: bounded.clone(), unbounded: unbounded.clone(), ended: ended.clone(), code: code, program: program.clone(), gone: gone, deadlineMs: deadlineMs}
+	end 'of'
+end 'SourceBuild'
+
+function discardSourceBuild()
+	harness.discardStagedDir(harness.testScratchDir().join(SourceBuildBoundCaseDirName))
+	harness.discardStagedDir(harness.testScratchDir().join(StandInCaseDirName))
+end 'discardSourceBuild'
+
+// sourceBuildAttempt asks a checkout whose compiler never ends to build a path, and asks a debug command while it builds.
+function sourceBuildAttempt(mutates attempts harness.Attempts) returns Option with SourceBuild
 	let (checkout, slot) = stagedCheckout(SourceBuildBoundCaseDirName)
-	let meeting = harness.Rendezvous.open()
+	var meeting = harness.Rendezvous.open()
 	let standIn = harness.debuggeeIn(StandInCaseDirName, source: standInCompilerSource(meeting))
 	try File.writeBinary(slot, content: harness.fileBytes(standIn), mode: FilePermission.executable) otherwise panic("could not write the stand-in compiler into {slot.path}")
 	let program = checkout.join(harness.StagedProgramFileName)
 	harness.writeStagedFile(program, content: LoopProgramSource)
 	var session = McpSession.start()
 	session.handshake()
-	session.send(toolCallRequest(2, tool: DebugStartTool, argumentsJson: argumentsOf([pathMember(program), secondsMember(BuildBoundSeconds)])))
-	let duringBuild = session.call(DuringBuildId, tool: DebugLocalsTool)
-	let bounded = session.response()
-	let unbounded = session.call(3, tool: DebugStartTool, argumentsJson: sourceArgument(LoopProgramSource))
-	let ended = session.call(4, tool: DebugStopTool)
-	let code = session.close()
-	let identity = toldIdentity(meeting, launchedBy: bounded)
-	let gone = treeEnded(identity)
-	harness.discardStagedDir(harness.testScratchDir().join(SourceBuildBoundCaseDirName))
-	harness.discardStagedDir(harness.testScratchDir().join(StandInCaseDirName))
-	try Expect.equal(responseId(duringBuild), expected: DuringBuildId, message: "a debug command during the build is answered at once, ahead of the build")
-	expectDebugRefusal(duringBuild, state: EndedState, hasCompiler: true)
-	try Expect.isTrue(toolCallIsError(bounded), message: "a build that outlasts its {BuildBoundSeconds} s bound must be answered as a failure, not launched: {toolCallText(bounded)}")
-	try Expect.contains(toolCallText(bounded), needle: DeadlineMarker, message: "the failure must say the call ran past its deadline")
-	try Expect.equal(debugState(bounded), expected: EndedState, message: "no session is left after a build stopped at its bound")
-	try Expect.isTrue(gone, message: "the build {identity} is still alive after its bound ended its tree")
-	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	let attempt = attempts.next()
+	let start = toolCallRequest(2, tool: DebugStartTool, argumentsJson: argumentsOf([pathMember(program), secondsMember(wholeSeconds(attempt.deadlineMs))]))
+	let locals = toolCallRequest(DuringBuildId, tool: DebugLocalsTool, argumentsJson: NoArguments)
+	let (served, answers, came, gone) = calledAtDeadline(session, requests: [start, locals], deadlineId: 2, attempt: attempt, meeting: meeting, step: "the compiler that builds the path")
+	var open = served
+	if not attempts.judges(came.clone()) 'unjudged'
+		_ = open.close()
+		discardSourceBuild()
+		return Option.none
+	end 'unjudged'
+	let unbounded = open.call(3, tool: DebugStartTool, argumentsJson: sourceArgument(LoopProgramSource))
+	let ended = open.call(4, tool: DebugStopTool)
+	let code = open.close()
+	discardSourceBuild()
+	let first = try answers.first() otherwise panic("the debug_start and the command beside it were not answered")
+	return Option.some(SourceBuild.of(answerTo(answers, id: DuringBuildId), firstId: responseId(first), bounded: answerTo(answers, id: 2), unbounded: unbounded, ended: ended, code: code, program: identityCame(came.line()), gone: gone, deadlineMs: attempt.deadlineMs))
+end 'sourceBuildAttempt'
+
+test 'debug_start stops the build of a path at its bound, ends its tree, and answers instead of launching'
+	let build = SourceBuilds.until(FirstBuildBoundMs, attempt: function(attempts) gives sourceBuildAttempt(attempts))
+	try Expect.equal(build.firstId, expected: DuringBuildId, message: "a debug command during the build is answered at once, ahead of the build")
+	expectDebugRefusal(build.duringBuild, state: EndedState, hasCompiler: true)
+	try Expect.equal(debugState(build.bounded), expected: EndedState, message: "no session is left after a build stopped at its bound")
+	try Expect.isTrue(build.gone, message: "the build {build.program} is still alive after its bound ended its tree")
+	try Expect.equal(build.code, expected: 0, message: EndOfInputExitMessage)
 	if not (try harness.sessionsRun()) 'refused'
-		try expectHostRefusal(unbounded)
+		try expectHostRefusal(build.unbounded)
 		return
 	end 'refused'
-	try Expect.isFalse(toolCallIsError(unbounded), message: "the control: a source the server's own compiler builds launches: {toolCallText(unbounded)}")
-	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` refused to end the control's session: {toolCallText(ended)}")
+	try Expect.isFalse(toolCallIsError(build.unbounded), message: "the control: a source the server's own compiler builds launches: {toolCallText(build.unbounded)}")
+	try Expect.isFalse(toolCallIsError(build.ended), message: "`{DebugStopTool}` refused to end the control's session: {toolCallText(build.ended)}")
 end 'debug_start stops the build of a path at its bound, ends its tree, and answers instead of launching'
