@@ -144,10 +144,10 @@ is done.
 
 `waitExit` blocks no thread, so a program that waits only for a process meets no deadlock. A process whose exit is stuck, as on macOS one
 whose terminal holds output that nothing reads, has not ended, and the wait goes on; on macOS a wait looks at a process whose exit has
-begun again after pauses of at most 100 ms. On Linux the wait for a process that a tracer
-holds looks at it again after pauses of at most 100 ms, since the system tells of no end before the tracer has collected it; a tracer that
-attaches after the wait has begun, or one outside this process's pid namespace, is not seen, and such a wait answers at its deadline, or with
-none when the tracer collects the process. Any number of green threads may wait for one process,
+begun again after pauses of at most 100 ms. On Linux and macOS the wait for a process that a tracer
+holds looks at it again after pauses of at most 100 ms, since the system tells of no end before the tracer has collected it. On macOS a tracer
+that attaches after the wait has begun is seen within 10 seconds. On Linux such a tracer, or one outside this process's pid namespace, is not
+seen, and the wait answers at its deadline, or with none when the tracer collects the process. Any number of green threads may wait for one process,
 and each wait holds one entry of the host's event queue while it waits. A process that has ended answers `ended` at once, on a handle opened
 after its end too, while nothing has reaped it (on Linux and macOS while its parent has not waited for it, on Windows while a process
 still holds a handle of it): a reaped process is `notFound` at the open. The wait that takes the status of a child of this program

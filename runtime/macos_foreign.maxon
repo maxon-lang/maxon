@@ -223,7 +223,8 @@
 	// foreignPolled waits until the worker has woken the program by the socket, unless that is noFd, or has ended, or the deadline has
 	// passed, which it calls failed as it does a refused wait. What says that the worker has ended is its exit alone: a library may close the
 	// worker's end of the socket and go on, and a process that C forked may hold that end after the worker. The kqueue is asked before the
-	// socket, so that a byte that the worker sent before it ended is found.
+	// socket, so that a byte that the worker sent before it ended is found. An end that a tracer or launchd holds comes by no event
+	// (endHeldElsewhere), so a wait looks for one at its deadline, and every exitRecheckNanos.
 	function foreignPolled(worker Count, socket Count, deadline Count) returns ForeignWait
 		let events = __Raw.frameBuffer(foreignEventsBytes)
 		let time = __Raw.frameBuffer(timespecBytes)
@@ -231,13 +232,13 @@
 		var replies = socket
 		while true 'wait'
 			if wordAt(worker, offset: foreignQueue) != 0 'running'
-				let bounded = deadline != eventNoDeadline
-				if bounded then foreignTimeLeft(time, deadline: deadline)
+				foreignTimeLeft(time, deadline: slicedUntil(deadline, slice: exitRecheckNanos))
 				enterBlocking()
-				let got = keventTake(foreignQueueFd(worker), events: events, slots: foreignEventSlots, timeout: time if bounded else noTimeout)
+				let got = keventTake(foreignQueueFd(worker), events: events, slots: foreignEventSlots, timeout: time)
 				exitBlocking()
 				if failed(got) and not waitEndedEarly(got) then return ForeignWait.failed
-				if not failed(got) and foreignEndTold(events, count: got) then foreignQueueClosed(worker)
+				let told = not failed(got) and foreignEndTold(events, count: got)
+				if told or (got == 0 and endHeldElsewhere(wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitChildOffset), status: 0)) then foreignQueueClosed(worker)
 			end 'running'
 			if replies != noFd 'woken'
 				let taken = foreignWakesTaken(replies, waits: false)
@@ -303,18 +304,27 @@
 
 	// foreignEndCode is the wait status that a worker which has ended did so with. It leaves the worker for the close to reap, since the
 	// zombie holds the id of its group (foreignMade). The system tells of an exit a moment before a wait can take it, so the wait may last
-	// that moment.
+	// that moment. An end that a tracer holds is read from the kernel's record and not waited for, as a run's is (childWaited): the wait for a
+	// worker has no deadline of the program's, and a close has to end in its time.
 	function foreignEndCode(worker Count) returns Count
-		let wait = waitOf(wordAt(worker, offset: foreignRun))
+		let pid = wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitChildOffset)
 		let info = __Raw.frameBuffer(macosSiginfoBytes)
-		var told = 0 as Count
-		enterBlocking()
 		while true 'waitid'
-			told = checkedInt(__Raw.callImport4("waitid", arg1: macosIdPid, arg2: wordAt(wait, offset: waitChildOffset), arg3: info, arg4: macosWaitExited or macosWaitNoWait))
-			if not interrupted(told) then break 'waitid'
+			enterBlocking()
+			let told = checkedInt(__Raw.callImport4("waitid", arg1: macosIdPid, arg2: pid, arg3: info, arg4: macosWaitExited or macosWaitNoWait))
+			exitBlocking()
+			if not failed(told) then break 'waitid'
+			var kept = 0 as Count
+			let answer = childAnswer(pid, result: told, status: __Raw.addressOf(kept))
+			if answer == ChildAnswer.held and endHeldElsewhere(pid, status: __Raw.addressOf(kept)) then return kept
+			match answer 'answer'
+				ended then return kept
+				again then continue 'waitid'
+				held then descendantPause(greenWalk())
+				runs then panic("a refused wait for a foreign library's worker said that it runs")
+				gone then panic("the end of a foreign library's worker is asked for after the program has waited for it")
+			end 'answer'
 		end 'waitid'
-		exitBlocking()
-		if failed(told) then panic("cannot wait for a foreign library's worker that has not been waited for")
 		let status = __Raw.loadWord32(info, offset: macosSiginfoStatusOffset)
 		return (status and waitExitMask) shl waitExitShift if __Raw.loadWord32(info, offset: macosSiginfoCodeOffset) == macosChildExited else status and waitSignalMask
 	end 'foreignEndCode'

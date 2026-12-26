@@ -1461,9 +1461,9 @@
   process holds nothing any more. That order was measured on a Mac. The event and the refusal are a wake to look again: an entry
   whose filter is refused is given with its event kept, and a wait that has looked and found the exit begun and not done, whose one
   event may be used up, parks for a slice (`parkBound`), 1 ms doubling to 100 ms, as Go's `wait4` waits on after the kqueue has told
-  it of an exit. So an exit that is stuck, such as one whose terminal holds output that nothing reads, is waited for. On Linux a wait
-  for a process that a tracer holds parks for slices too, from 10 ms, since the pidfd tells of no end before the tracer has collected
-  it. A process has ended for these questions once every thread of it is a zombie or, where this program traces it, stands at its stop on
+  it of an exit. So an exit that is stuck, such as one whose terminal holds output that nothing reads, is waited for. A wait
+  for a process that a tracer holds parks for slices too, from 10 ms on Linux and 1 ms on macOS, since neither the pidfd nor the kqueue
+  tells of an end before the tracer has collected it. On Linux a process has ended for these questions once every thread of it is a zombie or, where this program traces it, stands at its stop on
   the way out that no trace has read, or whose reader has closed its trace since (`traceUnresumed`): a stop that an open trace has read is
   the tracer's to resume, and no end until it has. `Process.endDescendantsForExit` leaves no tracer behind to do so, so from its start on
   no such stop is an end, and it has the tracing thread let each go, read or not, before it answers. The first wait to see an end marks

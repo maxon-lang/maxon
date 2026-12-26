@@ -1,0 +1,44 @@
+// A worker of a foreign library that another process traces on macOS, as lldb does, ends with its end held by its tracer: no wait of the
+// program has it and no event tells of it. The wait for the worker's end finds it, and the status that it ended with, in the kernel's
+// record, so that the close waits for no tracer. The worker's zombie is reaped once the tracer has taken the end.
+// with: runtime/members
+// with: runtime/foreigners
+// with: foreigners
+// with: macos_tracer
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> the wait for the end of a worker whose tracer holds it: ended
+//> it exited with 0
+//> it is closed
+//> it is reaped once the tracer has taken the end: true
+
+let awaitedMs = 50 as Count
+
+let reapedNanos = 10000000000 as Count
+
+// reapedWithin is whether the zombie of a process leaves the system's table within a time: no event tells that a parent has reaped one.
+function reapedWithin(pid Count, nanos Count) returns bool
+	return lookedUntil(__Raw.codeAddress("goneLooked"), subject: pid, deadline: __Raw.wrappingAdd(monotonicNanos(), right: nanos), greenThread: true)
+end 'reapedWithin'
+
+function goneLooked(pid Count) returns Count
+	return unset if kinfoOf(pid, info: __Raw.frameBuffer(kinfoProcBytes)) else set
+end 'goneLooked'
+
+function main() returns ExitCode
+	var tracer = openedTracer()
+	let worker = foreignOpen()
+	done(worker, status: foreignBegin(worker, arguments: 0, places: 0), step: "the start")
+	let pid = try wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitChildOffset) as Pid otherwise panic("the worker has no id")
+	attached(tracer, pid: pid)
+	foreignPosted(worker, kind: foreignKindClose, index: 0)
+	endKept(tracer, pid: pid)
+	print("the wait for the end of a worker whose tracer holds it: {"ended" if foreignEndAwaited(worker, millis: awaitedMs) else "failed"}\n")
+	let ending = foreignEndCode(worker)
+	print("it {"crashed" if foreignEndingOf(ending) == foreignCrashed else "exited"} with {statusCodeOf(ending)}\n")
+	foreignClosePlain(worker)
+	print("it is closed\n")
+	taken(tracer, pid: pid)
+	print("it is reaped once the tracer has taken the end: {reapedWithin(pid as Count, nanos: reapedNanos)}\n")
+	tracer.close()
+	return 0
+end 'main'
