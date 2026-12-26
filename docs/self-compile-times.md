@@ -1813,6 +1813,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 17:59:56 | e5c1c212 | A test that holds something of its thread's stays on that thread, and the case of a profile's start and stop sends the signal that it needs | 493183 | 9067 | 8348 | 8485 | 24715812 | 1859.9 | 1956.2 | eric-pc x64-windows | Lint +105.7% since 2ae42ed1 | 4897 | 116680 | 3.4 | 2.8 | 1.2 | 43700 | — | 242224917254 (index 98.093818, 9eed7e95) |
 | 2026-12-26 18:06:14 | d22c0ea8 | A name that starts with __ is no part of the library's surface, and no editor offers it to a program | 493242 | 8960 | 8244 | 8174 | 24717860 | 1859.0 | 1954.8 | eric-pc x64-windows | Lint +105.2% since 2ae42ed1 | 5003 | 116680 | 5.4 | 2.6 | 0.2 | 43608 | — | 241761096700 (index 97.986130, e5c1c212) |
 | 2026-12-26 18:10:57 | 77997cb5 | New threads draw different random numbers, and an open on Linux is made again after EINTR | 493242 | 9341 | 8664 | 8276 | 24717988 | 1863.6 | 1956.4 | eric-pc x64-windows | Lint +104.4% since 2ae42ed1 | 4994 | 116689 | 4.5 | 0.9 | 1.2 | 43445 | — | 242000098907 (index 97.968988, d22c0ea8) |
+| 2026-12-26 18:17:35 | 1083ce76 | Run cheap file-reading gate steps first, add --only, and parameterize CacheKeeping | 493262 | 9160 | 8267 | 8652 | 24718884 | 1860.2 | 1953.1 | eric-pc x64-windows | Lint +108.7% since 2ae42ed1 | 4926 | 116689 | 2.6 | 0.7 | 0.6 | 44352 | — | 242166161472 (index 98.070975, 77997cb5) |
 
 ## Accepted rises
 
@@ -2785,6 +2786,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 17:59:56 | e5c1c212 | eric-pc x64-windows | 6 | 50666004 | 10951.5 | 14640 | 1131.3 | 1.998 | 2.06 | 1.80 | — | 33274989 | 2.000 |
 | 2026-12-26 18:06:14 | d22c0ea8 | eric-pc x64-windows | 6 | 50666004 | 10951.5 | 14656 | 1136.1 | 1.998 | 2.16 | 1.82 | — | 33274989 | 2.000 |
 | 2026-12-26 18:10:57 | 77997cb5 | eric-pc x64-windows | 6 | 50666297 | 10951.5 | 15093 | 1133.0 | 1.998 | 1.80 | 1.76 | — | 33274989 | 2.000 |
+| 2026-12-26 18:17:35 | 1083ce76 | eric-pc x64-windows | 6 | 50666297 | 10951.5 | 15328 | 1133.3 | 1.998 | 2.27 | 1.88 | — | 33274989 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
