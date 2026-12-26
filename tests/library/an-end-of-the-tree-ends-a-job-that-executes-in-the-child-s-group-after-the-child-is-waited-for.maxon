@@ -4,6 +4,7 @@
 // member, which is held. On macOS the tree is the group of the run's anchor, which the shell was started into and which the anchor
 // holds once the wait has reaped the shell: the member is of it as a member of that group. A deadline cannot be the end here: a
 // wait returns at the child's exit, and no stream a process holds keeps a run past it.
+// with: bounds
 // with: rendezvous
 // deadline-ms: 60000
 // native-only: streams
@@ -14,9 +15,6 @@
 //> the job has ended: true
 
 let identifyMode = "identify"
-
-// The wait that each step of the job is given.
-let stepWithinMs = 10000
 
 // The wait that a job left running is given once this program has killed it.
 let endsWithinMs = 5000 as WaitDeadlineMs
@@ -78,7 +76,7 @@ function main() returns ExitCode
 	if args.count() > 2 and args.get(1) == identifyMode then return identify(args.get(2))
 	let own = try Process.executablePath() otherwise return 1
 	let shell = try FilePath.from("/bin/sh") otherwise return 1
-	var rendezvous = Rendezvous.open(stepWithinMs)
+	var rendezvous = Rendezvous.open()
 	let arguments = ["-c".clone(), script(), own.path.clone(), rendezvous.port()]
 	var streaming = try StreamingSubprocess.spawn(Executable.path(shell), arguments: arguments) otherwise panic("the shell did not start")
 	let job = try jobSaid(streaming) otherwise (e) 'unsaid'
@@ -87,7 +85,7 @@ function main() returns ExitCode
 	print("the shell said the job: true\n")
 	let waiting = rendezvous.met("the job before it executes")
 	_ = try streaming.wait() otherwise panic("the shell was not waited for")
-	waiting.letEnd(stepWithinMs as WaitDeadlineMs)
+	waiting.letEnd()
 	let executed = rendezvous.met("the member that the job executes")
 	print("the job executed the member: {executed.pid == job.pid}\n")
 	print("the end of the tree: {treeText(streaming.endTree())}\n")

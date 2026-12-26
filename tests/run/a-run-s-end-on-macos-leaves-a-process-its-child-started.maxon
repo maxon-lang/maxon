@@ -8,10 +8,12 @@
 // pipes leaves the survivor holding the output, and the run's deadline, which the survivor outlives, answers outputHeld with the
 // child's exit and ends a tree the survivor is not in. The survivor ends only once this program lets it go, after the run has
 // returned. The child and the survivor are this program run again.
+// with: bounds
 // with: rendezvous
 // with: runs
 // with: holders
 // with: ends
+// with: attempts
 // native-only: streams on macos
 // deadline-ms: 60000
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
@@ -24,22 +26,8 @@ let WaitingChildRole = "waiting-child"
 
 let SurvivorRole = "survivor"
 
-// WaitingChildLifeMs is far past the end of every run.
+// WaitingChildLifeMs is past the deadline of the run that its RunEnd ends.
 let WaitingChildLifeMs = 30000
-
-// HeldDeadlineMs is the deadline of the run that its RunEnd ends far before it. It comes before StepMs, so that a run whose processes do
-// not all come says what they wrote.
-let HeldDeadlineMs = 7000
-
-// ExitedDeadlineMs is the deadline of a run whose child exits while the survivor holds its output: far past the child's exit, and far
-// short of the survivor's life, which lasts until it is released.
-let ExitedDeadlineMs = 3000
-
-// StepMs bounds the steps of the survivors and of the children of both runs together, short of the runner's deadline, so that the test
-// names the one that fails.
-let StepMs = 9000
-
-let GraceMs = 20000
 
 // child prints the anchor, reads the line that the run feeds and goes on once the survivor holds the pipes: it ends, or, where it waits,
 // does not end by itself.
@@ -59,25 +47,38 @@ function outcomeText(outcome FedChildOutcome) returns String
 	end 'outcome'
 end 'outcomeText'
 
-function held(me FilePath, childRole String, steps StepsBound) returns String
-	let places = HolderPlaces.open(steps)
-	let arguments = jobArguments(me, launcher: LeavesGroup, holderRole: SurvivorRole, redirects: "</dev/null", childRole: childRole, holderPort: places.holderPort(), childPort: places.childPort())
+function shellArguments(me FilePath, childRole String, places HolderPlaces) returns StringArray
+	return jobArguments(me, launcher: LeavesGroup, holderRole: SurvivorRole, redirects: "</dev/null", childRole: childRole, holderPort: places.holderPort(), childPort: places.childPort())
+end 'shellArguments'
+
+function endedByRunEnd(me FilePath) returns String
+	var places = HolderPlaces.open(false, childExits: false)
 	let runEnd = spawn RunEnd.create()
-	let endsRun = childRole == WaitingChildRole
-	let deadlineMs = HeldDeadlineMs if endsRun else ExitedDeadlineMs
-	let expected = FedEnd.byRunEnd if endsRun else FedEnd.heldAtDeadline
-	let running = async fedRun(Executable.path(pathOf("/bin/sh")), argv: arguments, deadlineMs: deadlineMs, expected: expected, runEnd: Option.some(runEnd.handle))
-	let survivor = holderSet(places, noisy: false)
-	if endsRun then _ = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	let running = async fedRun(Executable.path(pathOf("/bin/sh")), argv: shellArguments(me, childRole: WaitingChildRole, places: places), expected: FedEnd.byRunEnd, runEnd: Option.some(runEnd.handle))
+	let survivor = holderSet(places)
+	_ = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
 	let outcome = await running
-	let outcomeSaid = outcomeText(outcome)
-	let report = reportOf(outcome)
-	let outlived = survivor.runs()
-	let released = survivor.endsOnceLetGo(GraceMs)
 	runEnd.stop()
-	let ended = "at its end {report.elapsedMs < HeldDeadlineMs}" if endsRun else "at its deadline {report.elapsedMs >= ExitedDeadlineMs}"
-	return "{outcomeSaid}, the run ended {ended}, survivor outlived the run {outlived}, released {released}"
-end 'held'
+	places.close()
+	let outcomeSaid = outcomeText(outcome)
+	return "{outcomeSaid}, the run ended at its end {reportOf(outcome).elapsedMs < HangBoundMs}, {outlivedText(survivor)}"
+end 'endedByRunEnd'
+
+function heldRunBegun(me FilePath, deadlineMs WaitDeadlineMs) returns Begun with (FedChildOutcome, HolderPlaces)
+	let places = HolderPlaces.open(false, childExits: true)
+	return Begun.of(async fedDeadlineRun(Executable.path(pathOf("/bin/sh")), argv: shellArguments(me, childRole: ExitingChildRole, places: places), deadlineMs: deadlineMs, expected: FedDeadline.outputHeld), place: places)
+end 'heldRunBegun'
+
+function heldAtDeadline(me FilePath) returns String
+	let (outcome, survivor, deadlineMs) = HeldFedRuns.judged(function(deadlineMs) gives heldRunBegun(me, deadlineMs: deadlineMs))
+	let outcomeSaid = outcomeText(outcome)
+	return "{outcomeSaid}, the run ended at its deadline {reportOf(outcome).elapsedMs >= deadlineMs as DurationMs}, {outlivedText(survivor)}"
+end 'heldAtDeadline'
+
+function outlivedText(consumes survivor SetHolder) returns String
+	let outlived = survivor.runs()
+	return "survivor outlived the run {outlived}, released {survivor.endsOnceLetGo()}"
+end 'outlivedText'
 
 function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
@@ -89,8 +90,7 @@ function main() returns ExitCode
 	end 'survivor'
 	if mode == ExitingChildRole then return child(port, waits: false)
 	if mode == WaitingChildRole then return child(port, waits: true)
-	let steps = StepsBound.within(StepMs)
-	print("{held(me, childRole: WaitingChildRole, steps: steps)}\n")
-	print("{held(me, childRole: ExitingChildRole, steps: steps)}\n")
+	print("{endedByRunEnd(me)}\n")
+	print("{heldAtDeadline(me)}\n")
 	return 0
 end 'main'

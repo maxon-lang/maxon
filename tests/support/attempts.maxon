@@ -1,0 +1,158 @@
+// A run that its deadline is to end, while the processes that the test is about are at their places. No deadline is both short and sure to
+// come after them on a slow machine, so the test makes attempts, each with twice the deadline of the one before it, and the number decides
+// nothing: an attempt is judged only where the test itself has seen every process at its place before the deadline could come. A judged
+// attempt is final, right or wrong. One in which the run was too fast for the test to see that says nothing, and what it started is ended
+// before the next. What holds in every attempt fails the test at once: the run answers by its deadline, and no earlier than that.
+// with: bounds
+// with: rendezvous
+// with: runs
+
+// FirstDeadlineMs is the deadline of the first attempt.
+export let FirstDeadlineMs = 1000
+
+// Held is what the test has seen of a run's processes.
+export interface Held
+	// letGo ends what the test holds of them, once the run has answered, and waits for the end of what that end did not reach.
+	function letGo(destructs self)
+end 'Held'
+
+// Meeting is where the processes of one run come to the test.
+export interface Meeting uses Seen
+	// seen waits until all of the run's processes that the test is about are at their places, and where the child's exit is part of that,
+	// for its exit. It throws where one does not come, having let go what had.
+	function seen(mutates self) returns Seen throws NotCome
+	// ports are those of every rendezvous that seen waits at, at which the run's answer ends the wait.
+	function ports() returns StringArray
+	function close(destructs self)
+end 'Meeting'
+
+// Begun is an attempt's run, under way, and the meeting of its processes.
+export type Begun uses Wanted, Place
+	var running as Promise with (DeadlineAnswer with Wanted)
+	var place as Place
+
+	export static function of(consumes running Promise with (DeadlineAnswer with Wanted), consumes place Place) returns Self
+		return Self{running: running, place: place}
+	end 'of'
+end 'Begun'
+
+// Sight is what the test saw of an attempt's processes.
+union Sight uses Seen
+	// All were at their places before the deadline could come.
+	inTime(seen Seen)
+	late(seen Seen)
+	missing(reason String)
+end 'Sight'
+
+export type Attempts uses Wanted, Place, Seen where Wanted implements Droppable, Place implements Meeting with Seen, Seen implements Held
+	export typealias Begin = function(WaitDeadlineMs) returns Begun with (Wanted, Place)
+
+	// judged gives the answer that the test wants of the run, what the test saw and the deadline, of the first attempt that can be judged.
+	// begin starts the run with the deadline it is given, and all that belongs to the run anew.
+	export static function judged(begin Begin) returns (Wanted, Seen, WaitDeadlineMs)
+		let firstBegun = Clock.nowMs()
+		var deadlineMs = FirstDeadlineMs as WaitDeadlineMs
+		var said = "no attempt could be judged"
+		while true 'attempts'
+			said = "{said}; deadline {deadlineMs} ms: "
+			if Clock.remainingMs(firstBegun, deadlineMs: HangBoundMs) < deadlineMs as DurationMs then panic("{said}not begun, as it would end past the bound of {HangBoundMs} ms")
+			let guard = async endsAtTheBound(firstBegun, said: said.clone())
+			// The clock is read before the start, and the library's deadline counts from a point after it, so a right library answers no
+			// earlier than the deadline by this clock. What was seen before then was seen before the run answered, and before the run's end
+			// ended the processes, which looks to the test like an exit of their own.
+			let begun = Clock.nowMs()
+			let attempt = begin(deadlineMs)
+			var place = attempt.place
+			let answering = async answered(attempt.running, ports: place.ports(), begun: begun)
+			let sight = sightOf(place, begun: begun, deadlineMs: deadlineMs) as Sight with Seen
+			let (answer, answeredMs) = await answering
+			place.close()
+			guard.cancel()
+			requireDeadline(answer, answeredMs: answeredMs, deadlineMs: deadlineMs)
+			match consumes sight 'sight'
+				inTime(seen) then return (wantedOf(answer, deadlineMs: deadlineMs), seen, deadlineMs)
+				late(seen) then said = "{said}{lateText(seen)}"
+				missing(what) then said = "{said}{what}"
+			end 'sight'
+			deadlineMs = try deadlineMs * 2 otherwise panic("twice a deadline inside the bound is too long")
+		end 'attempts'
+	end 'judged'
+end 'Attempts'
+
+// answered is the answer of the run and when it came, at which the wait for the run's processes ends.
+function answered(consumes running Promise with (DeadlineAnswer with Wanted), consumes ports StringArray, begun InstantMs) uses Wanted returns (DeadlineAnswer with Wanted, DurationMs) where Wanted implements Droppable
+	let answer = await running
+	let answeredMs = Clock.elapsedMs(begun)
+	for port in ports 'ports'
+		endWait(port)
+	end 'ports'
+	return (answer, answeredMs)
+end 'answered'
+
+// endsAtTheBound ends the test where its attempts have not ended by the bound.
+function endsAtTheBound(firstBegun InstantMs, consumes said String)
+	sleep(Clock.remainingMs(firstBegun, deadlineMs: HangBoundMs) as Milliseconds)
+	if Clock.elapsedMs(firstBegun) >= HangBoundMs then panic("{said}neither its run nor its processes had ended at the bound of {HangBoundMs} ms")
+end 'endsAtTheBound'
+
+function sightOf(mutates place Place, begun InstantMs, deadlineMs WaitDeadlineMs) uses Place, Seen returns Sight with Seen where Place implements Meeting with Seen
+	let seen = try place.seen() otherwise (e) 'missed'
+		return Sight.missing(e.text())
+	end 'missed'
+	return Sight.inTime(seen) if Clock.elapsedMs(begun) < deadlineMs as DurationMs else Sight.late(seen)
+end 'sightOf'
+
+// lateText lets go what came too late, once the run has answered.
+function lateText(consumes seen Seen) uses Seen returns String where Seen implements Held
+	seen.letGo()
+	return "all had come, but only after it"
+end 'lateText'
+
+// requireDeadline fails the test where the run did not answer by its deadline, or answered before it.
+function requireDeadline(answer DeadlineAnswer with Wanted, answeredMs DurationMs, deadlineMs WaitDeadlineMs) uses Wanted
+	match answer 'answer'
+		noDeadline(reason) then panic("the run failed: {reason}")
+		wanted or
+		unwanted then break
+	end 'answer'
+	if answeredMs < deadlineMs as DurationMs then panic("the run answered by its deadline of {deadlineMs} ms after {answeredMs} ms")
+end 'requireDeadline'
+
+function wantedOf(consumes answer DeadlineAnswer with Wanted, deadlineMs WaitDeadlineMs) uses Wanted returns Wanted
+	match consumes answer 'answer'
+		wanted(kept) then return kept
+		noDeadline(reason) then panic("the run failed: {reason}")
+		unwanted(reason) then panic("the run failed, with all its processes at their places before its deadline of {deadlineMs} ms: {reason}")
+	end 'answer'
+end 'wantedOf'
+
+extension HeldMember implements Held
+end 'HeldMember'
+
+// MemberMeeting is the meeting of a run with one process that the test is about, a member of the run's tree, which is held until the test
+// lets it go.
+export type MemberMeeting implements Meeting with HeldMember
+	var members as Rendezvous
+	let step as String
+
+	// open waits for the process that step names.
+	export static function open(step String) returns Self
+		return Self{members: Rendezvous.open(), step: step.clone()}
+	end 'open'
+
+	export function port() returns String
+		return self.members.port()
+	end 'port'
+
+	export function ports() returns StringArray
+		return [self.port()]
+	end 'ports'
+
+	export function seen(mutates self) returns HeldMember throws NotCome
+		return try self.members.come(self.step)
+	end 'seen'
+
+	export function close(destructs self)
+		self.members.close()
+	end 'close'
+end 'MemberMeeting'

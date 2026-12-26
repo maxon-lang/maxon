@@ -5,6 +5,7 @@
 // what is read), discarded or, for the output, inherited, where it is this program's own; the end its caller asks for
 // (RunEnd), once the child says it has written, ends a child that goes on as a deadline would, and the error that says so
 // carries what it had written.
+// with: bounds
 // with: rendezvous
 // with: runs
 // native-only: crossProcessWait
@@ -21,14 +22,6 @@
 //> abnormal: true
 
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
-
-// The run of the held child ends once the child has said that it has written, and the child is held until the run has returned, so that
-// nothing but the end ends it; HeldDeadlineMs only bounds an end that ends nothing and a child that does not come, and comes before
-// StepMs, so that the run says what the child wrote.
-let HeldDeadlineMs = 7000
-
-// StepMs bounds the held child's start short of the runner's deadline, so that the test names a child that never writes.
-let StepMs = 8000
 
 // childArguments are the arguments that make this program a child of a mode.
 function childArguments(mode String) returns StringArray
@@ -141,17 +134,18 @@ function main() returns ExitCode
 	capped.standardOutput = OutputDestination.collect(10)
 	capped.standardError = OutputDestination.discard
 	describe("capped", configuration: capped, capped: true)
-	var rendezvous = Rendezvous.open(StepMs)
+	var rendezvous = Rendezvous.open()
 	var held = configurationOf(executable.clone(), mode: "held")
 	held.arguments.push(rendezvous.port())
-	held.deadline = HeldDeadlineMs
+	// The child is held until the run has returned, so that nothing but the end ends the run.
+	held.deadline = HangBoundMs
 	let runEnd = spawn RunEnd.create()
 	held.runEnd = Option.some(runEnd.handle)
 	let running = async endedRun(held)
 	let child = rendezvous.met("the held child after its output")
 	_ = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
 	let ended = await running
-	print("ended: timeout timedOut={ended.timedOut} fired={ended.deadlineFired} stdout=[{ended.stdout}] beforeDeadline={ended.elapsedMs < HeldDeadlineMs}\n")
+	print("ended: timeout timedOut={ended.timedOut} fired={ended.deadlineFired} stdout=[{ended.stdout}] beforeDeadline={ended.elapsedMs < HangBoundMs}\n")
 	child.letGo()
 	rendezvous.close()
 	runEnd.stop()

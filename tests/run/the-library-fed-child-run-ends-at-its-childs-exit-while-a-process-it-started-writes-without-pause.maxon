@@ -2,34 +2,25 @@
 // sees that exit while a process the child started goes on writing to the pipes it shares with the child, and ends that process, so
 // the output is not held. The child is the system's shell, which starts a survivor in the background, this program run again, and then
 // is this program run once more in the foreground (HolderShell), which prints its anchor and, once it is fed its line and the survivor
-// writes without pause, exits; the run reports the exit, has the survivor's noise in what it read, ends the survivor, and does so within
-// a bound that the survivor's own life, ninety seconds, is far above.
+// writes without pause, exits; the run reports the exit, has the survivor's noise in what it read, ends the survivor, and does so before
+// its deadline, which the survivor's own life is far above.
+// with: bounds
 // with: rendezvous
 // with: runs
 // with: holders
 // with: ends
+// with: attempts
 // native-only: streams on linux, macos
 // deadline-ms: 60000
 // native-only: foreignProgram on windows
-//> ending exited 0, tree ended at the exit, the survivor's noise in the run's output and error true, survivor gone true, prompt true
+//> ending exited 0, tree ended at the exit, the survivor's noise in the run's output and error true, survivor gone true, before its deadline true
 
 let ChildRole = "chatty-child"
 
 let SurvivorRole = "chatty-survivor"
 
+// SurvivorLifeMs is past the deadline that the runner gives this program.
 let SurvivorLifeMs = 90000
-
-// DeadlineMs is the deadline of the run, which ends far before it. It comes before StepMs, so that a run whose processes do not all come
-// says what they wrote.
-let DeadlineMs = 7000
-
-// StepMs bounds the steps of the survivor and of the child together, short of the runner's deadline, so that the test
-// names the one that fails.
-let StepMs = 8000
-
-let GraceMs = 20000
-
-let PromptBoundMs = 30000
 
 // runChild is the child: it prints its anchor, reads one line and ends once the survivor writes.
 function runChild(port String) returns ExitCode
@@ -56,15 +47,15 @@ function main() returns ExitCode
 		return 0
 	end 'survivor'
 	if mode == ChildRole then return runChild(port)
-	let places = HolderPlaces.open(StepsBound.within(StepMs))
+	var places = HolderPlaces.open(true, childExits: true)
 	let shell = HolderShell.of(me, holderRole: SurvivorRole, childRole: ChildRole, places: places)
-	let running = async fedRun(shell.executable, argv: shell.arguments, deadlineMs: DeadlineMs, expected: FedEnd.atExit, endsTreeAtExit: true)
-	let survivor = holderSet(places, noisy: true)
+	let running = async fedRun(shell.executable, argv: shell.arguments, expected: FedEnd.atExit, endsTreeAtExit: true)
+	let survivor = holderSet(places)
 	let report = reportOf(await running)
-	shell.unstage()
+	places.close()
 	let ended = "tree ended at the exit" if treeEndedAtExit(report.exitTreeEnd) else "tree not ended at the exit"
 	let noise = report.stdout.contains(NoiseLine) and report.stderr.contains(NoiseLine)
-	print("ending {endingText(report.ending)}, {ended}, the survivor's noise in the run's output and error {noise}, survivor gone {survivor.endedByRun(GraceMs)}, prompt {report.elapsedMs < PromptBoundMs}\n")
+	print("ending {endingText(report.ending)}, {ended}, the survivor's noise in the run's output and error {noise}, survivor gone {survivor.endedByRun()}, before its deadline {report.elapsedMs < HangBoundMs}\n")
 	return 0
 end 'main'
 

@@ -6,10 +6,12 @@
 // the run's input and none of its outputs, and then is this program as the child (starterExecutable); the holder and the child are
 // this program run again. The holder says that it runs and is held until the run has returned; it ends within a bound once it is let
 // go.
+// with: bounds
 // with: rendezvous
 // with: runs
 // with: holders
 // with: ends
+// with: attempts
 // native-only: foreignProgram on macos
 // deadline-ms: 60000
 // native-only: manages on linux, windows
@@ -25,14 +27,6 @@ let StarterRole = "starter"
 let ChildStdout = "out:one\n"
 
 let ChildExitCode = 0
-
-// RunDeadlineMs only bounds a run that never ends at the child's exit; a run that does ends far below it.
-let RunDeadlineMs = 5000
-
-// HolderStartMs bounds the starts of both holders together, short of the runner's deadline.
-let HolderStartMs = 8000
-
-let GraceMs = 20000
 
 // The input of the collected run is far larger than any pipe holds, so a write of it needs a reader the holder never is.
 let InputDoublings = 16
@@ -68,11 +62,11 @@ function starter(me FilePath, port String) returns ExitCode
 end 'starter'
 
 // released says whether the holder ends within a bound after it is let go.
-function released(mutates rendezvous Rendezvous, steps StepsBound) returns bool
-	let held = rendezvous.metBy("the holder of the run's input", bound: steps)
+function released(mutates rendezvous Rendezvous) returns bool
+	let held = rendezvous.met("the holder of the run's input")
 	let handle = held.process()
 	held.letGo()
-	let gone = endedOrKilled(handle, name: "the holder", withinMs: GraceMs)
+	let gone = endedOrKilled(handle, name: "the holder", withinMs: HangBoundMs)
 	handle.close()
 	return gone
 end 'released'
@@ -86,14 +80,14 @@ function largeInput() returns String
 end 'largeInput'
 
 // collectedText runs the child to its end, with an input larger than a pipe holds, and says how the run ended.
-function collectedText(me FilePath, steps StepsBound) returns String
-	var rendezvous = Rendezvous.open(HolderStartMs)
+function collectedText(me FilePath) returns String
+	var rendezvous = Rendezvous.open()
 	let port = rendezvous.port()
-	var configuration = Configuration.create(starterExecutable(me), deadline: RunDeadlineMs)
+	var configuration = Configuration.create(starterExecutable(me), deadline: HangBoundMs)
 	configuration.arguments = starterArguments(me, port: port)
 	configuration.standardInput = InputSource.bytes(largeInput())
 	let out = exitedRun(configuration, childCode: ChildExitCode)
-	let ended = released(rendezvous, steps: steps)
+	let ended = released(rendezvous)
 	rendezvous.close()
 	return "collected: ran {statusText(out.status)} stdout=[{shown(out.stdout)}] stderr=[{shown(out.stderr)}], holder released {ended}"
 end 'collectedText'
@@ -101,7 +95,7 @@ end 'collectedText'
 // laterWriteText waits for the exit of a streaming child that exits without reading its input, and says whether a write to its input
 // after that throws ioFailed (the wording of that error is the library's).
 function laterWriteText(mutates child StreamingSubprocess) returns String
-	let code = try child.wait(WaitDeadline.within(RunDeadlineMs)) otherwise (e) 'unwaited'
+	let code = try child.wait(WaitDeadline.within(HangBoundMs)) otherwise (e) 'unwaited'
 		panic("the child was not waited for: {e.displayReason()}")
 	end 'unwaited'
 	try child.writeStdin(LaterWrite) otherwise (e) 'refused'
@@ -111,15 +105,15 @@ function laterWriteText(mutates child StreamingSubprocess) returns String
 end 'laterWriteText'
 
 // streamingText starts the child with an input the caller writes, waits for its exit and writes to its input.
-function streamingText(me FilePath, steps StepsBound) returns String
-	var rendezvous = Rendezvous.open(HolderStartMs)
+function streamingText(me FilePath) returns String
+	var rendezvous = Rendezvous.open()
 	let port = rendezvous.port()
 	var child = try StreamingSubprocess.spawnTraceable(starterExecutable(me), arguments: starterArguments(me, port: port), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false) otherwise (e) 'unstarted'
 		panic("the child did not start: {e.displayReason()}")
 	end 'unstarted'
 	let outcome = laterWriteText(child)
 	child.release()
-	let ended = released(rendezvous, steps: steps)
+	let ended = released(rendezvous)
 	rendezvous.close()
 	return "streaming: {outcome}, holder released {ended}"
 end 'streamingText'
@@ -131,9 +125,8 @@ function main() returns ExitCode
 	if mode == ChildRole then return child()
 	if mode == StarterRole then return starter(me, port: port)
 	if mode == HolderRole then return holder(port)
-	let steps = StepsBound.within(HolderStartMs)
-	print("{collectedText(me, steps: steps)}\n")
-	print("{streamingText(me, steps: steps)}\n")
+	print("{collectedText(me)}\n")
+	print("{streamingText(me)}\n")
 	return 0
 end 'main'
 

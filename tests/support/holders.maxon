@@ -1,24 +1,26 @@
 // What the tests of a run share whose child leaves a process that holds the child's pipes, the holder. The holder and the child come to
 // the test (HolderPlaces), which says when each goes on (holderSet) while the run goes in a coroutine. Both are this program run again,
 // each in a role, with the port of its own place as the argument after the role.
+// with: bounds
 // with: rendezvous
 // with: runs
 // with: ends
-
-// A configuration names a deadline, which no detached process has.
-let UnusedDeadlineMs = 60000
+// with: attempts
 
 let HolderName = "the holder"
 
-// HolderPlaces is where the two processes of one run come, each to a place of its own, since they come in no order.
-export type HolderPlaces
+// HolderPlaces is where the two processes of one run come, each to a place of its own, since they come in no order. It is closed once the
+// run has returned.
+export type HolderPlaces implements Meeting with SetHolder
 	var holders as Rendezvous
 	var children as Rendezvous
-	let steps as StepsBound
+	let noisy as bool
+	let childExits as bool
+	var staged as FilePathArray
 
-	// open makes the places of one run, whose steps are to be done inside the bound.
-	export static function open(steps StepsBound) returns Self
-		return Self{holders: Rendezvous.open(steps.withinMs), children: Rendezvous.open(steps.withinMs), steps: steps.clone()}
+	// open makes the places of one run, whose holder is quiet or noisy, and whose child exits once it is let go or runs on.
+	export static function open(noisy bool, childExits bool) returns Self
+		return Self{holders: Rendezvous.open(), children: Rendezvous.open(), noisy: noisy, childExits: childExits, staged: FilePathArray.create(0)}
 	end 'open'
 
 	export function holderPort() returns String
@@ -29,16 +31,57 @@ export type HolderPlaces
 		return self.children.port()
 	end 'childPort'
 
-	function close(destructs self)
+	export function ports() returns StringArray
+		return [self.holderPort(), self.childPort()]
+	end 'ports'
+
+	// seen returns once the holder holds the pipes and the child, which has then written all it writes, has been let go and, where it
+	// exits, has; a noisy holder has begun to write by then.
+	// The child's last write comes before the noise: on Windows the two write through one inherited handle of the pipe, a synchronous file
+	// object, whose lock a write that waits for room in the pipe holds, so that a write of the child's would wait without bound once the
+	// run reads more slowly than the holder writes.
+	export function seen(mutates self) returns SetHolder throws NotCome
+		var member = try self.holders.come("the holder of the pipes")
+		let process = try openedMember(member) otherwise (e) 'gone'
+			member.letGo()
+			throw e
+		end 'gone'
+		let child = try self.children.come("the child after its last write") otherwise (e) 'noChild'
+			SetHolder.of(member, process: process).letGo()
+			throw e
+		end 'noChild'
+		if self.noisy 'noise'
+			member.letGo()
+			member = try self.holders.come("the holder after its first noise") otherwise (e) 'silent'
+				child.letGo()
+				requireEnded(process)
+				throw e
+			end 'silent'
+		end 'noise'
+		if self.childExits 'exits'
+			try letExit(child) otherwise (e) 'unseen'
+				SetHolder.of(member, process: process).letGo()
+				throw e
+			end 'unseen'
+		end 'exits' else 'runsOn'
+			child.letGo()
+		end 'runsOn'
+		return SetHolder.of(member, process: process)
+	end 'seen'
+
+	export function close(destructs self)
 		self.holders.close()
 		self.children.close()
+		for area in self.staged 'staged'
+			if Directory.removeTree(area, waitForBusy: Directory.afterRunWait).count() > 0 then panic("the script in {area.path} cannot be deleted")
+		end 'staged'
 	end 'close'
 end 'HolderPlaces'
 
 // SetHolder is a holder that holds the pipes. A quiet one is held until the test lets it go, and a noisy one writes for its life. The end
 // of the run's tree ends either one that is in the tree, and on Linux and macOS a noisy one outside it ends once the run has closed the
 // pipes, whose break ends it.
-export type SetHolder
+export type SetHolder implements Held
 	var member as HeldMember
 	let process as ProcessHandle
 	export let pid as Pid
@@ -53,56 +96,100 @@ export type SetHolder
 	end 'runs'
 
 	// endedByRun is whether the end of the run ended the holder: it is let go only after the look for its end.
-	export function endedByRun(destructs self, withinMs WaitDeadlineMs) returns bool
-		let gone = endedOrKilled(self.process, name: HolderName, withinMs: withinMs)
+	export function endedByRun(destructs self) returns bool
+		let gone = endedOrKilled(self.process, name: HolderName, withinMs: HangBoundMs)
 		self.member.letGo()
 		self.process.close()
 		return gone
 	end 'endedByRun'
 
 	// endsOnceLetGo is whether the holder, which no end of the run reached, ends once it is let go.
-	export function endsOnceLetGo(destructs self, withinMs WaitDeadlineMs) returns bool
+	export function endsOnceLetGo(destructs self) returns bool
 		self.member.letGo()
-		let gone = endedOrKilled(self.process, name: HolderName, withinMs: withinMs)
+		let gone = endedOrKilled(self.process, name: HolderName, withinMs: HangBoundMs)
 		self.process.close()
 		return gone
 	end 'endsOnceLetGo'
+
+	export function letGo(destructs self)
+		self.member.letGo()
+		requireEnded(self.process)
+	end 'letGo'
 end 'SetHolder'
 
-// holderSet returns once the holder holds the pipes and the child, which has then written all it writes, has been let go; a noisy
-// holder has begun to write by then.
-// The child's last write comes before the noise: on Windows the two write through one inherited handle of the pipe, a synchronous file
-// object, whose lock a write that waits for room in the pipe holds, so that a write of the child's would wait without bound once the
-// run reads more slowly than the holder writes.
-export function holderSet(consumes places HolderPlaces, noisy bool) returns SetHolder
-	var both = places
-	var member = both.holders.metBy("the holder of the pipes", bound: both.steps)
-	let process = openedHolder(member)
-	let child = both.children.metBy("the child after its last write", bound: both.steps)
-	if noisy 'noise'
-		member.letGo()
-		member = both.holders.metBy("the holder after its first noise", bound: both.steps)
-	end 'noise'
-	child.letGo()
-	both.close()
-	return SetHolder.of(member, process: process)
+function requireEnded(consumes process ProcessHandle)
+	if not endedOrKilled(process, name: HolderName, withinMs: HangBoundMs) then panic("the holder ran on once it was let go")
+	process.close()
+end 'requireEnded'
+
+// The attempts of the runs whose holder holds the output until the deadline (attempts).
+export typealias HeldRuns = Attempts with (HeldOutput, HolderPlaces, SetHolder)
+
+export typealias HeldFedRuns = Attempts with (FedChildOutcome, HolderPlaces, SetHolder)
+
+// holderSet is the places' seen for a run that its deadline is not to end: a process that does not come fails the test.
+export function holderSet(mutates places HolderPlaces) returns SetHolder
+	return try places.seen() otherwise (e) 'missed'
+		panic("{e.text()}")
+	end 'missed'
 end 'holderSet'
 
-// openedHolder opens a holder by the identity it said, since the run's deadline can end a holder that has come, after which its id may be
-// another process's.
-function openedHolder(member HeldMember) returns ProcessHandle
-	let identity = try ProcessIdentity.fromString(member.said) otherwise panic("the holder said no identity: {member.said}")
+// openedMember opens a member of a run by the identity it said, since the run's deadline can end one that has come, after which its id may
+// be another process's.
+function openedMember(member HeldMember) returns ProcessHandle throws NotCome
+	let identity = try ProcessIdentity.fromString(member.said) otherwise panic("a member of the run said no identity: {member.said}")
 	return try identity.open() otherwise (e) 'unopened'
-		panic("the holder {identity} did not open, or the run had ended it: {e}")
+		throw NotCome.notCome("the process {identity} came and ended before the test opened it: {e}")
 	end 'unopened'
-end 'openedHolder'
+end 'openedMember'
+
+// letExit lets the child go and returns once the process that the run started has ended.
+function letExit(consumes child HeldMember) throws NotCome
+	let process = try runsChild(child) otherwise (e) 'gone'
+		child.letGo()
+		throw e
+	end 'gone'
+	child.letGo()
+	let found = try process.waitExit(WaitDeadline.within(HangBoundMs)) otherwise (e) 'unwaited'
+		panic("the end of the run's child cannot be waited for: {e}")
+	end 'unwaited'
+	process.close()
+	match found 'found'
+		ended then return
+		stillRunning then throw NotCome.notCome("the exit of the child: it ran on for {HangBoundMs} ms")
+	end 'found'
+end 'letExit'
+
+// runsChild opens the process that the run started: the child itself or, on Windows, where the shell of a HolderShell waits for the child
+// and exits after it, the shell.
+function runsChild(child HeldMember) returns ProcessHandle throws NotCome
+	let own = try openedMember(child)
+	#if os(Windows)
+		let entry = try Process.entry(child.pid) otherwise (e) 'unlisted'
+			own.close()
+			throw NotCome.notCome("the child ended before the test asked for its parent: {e}")
+		end 'unlisted'
+		let parent = entry.parent.clone().unwrap()
+		if parent == Process.id() then return own
+		own.close()
+		return try Process.open(parent) otherwise (e) 'unopened'
+			throw NotCome.notCome("the shell of the run ended before the test opened it: {e}")
+		end 'unopened'
+	#else
+		return own
+	#endif
+end 'runsChild'
+
+function ownIdentity() returns String
+	let own = try Process.open(Process.id()) otherwise panic("this process cannot open itself")
+	let identity = own.identity()
+	own.close()
+	return "{identity}"
+end 'ownIdentity'
 
 // holdsPipes is a quiet holder: it holds the pipes it was given until the test lets it go, and says its identity.
 export function holdsPipes(port String)
-	let own = try Process.open(Process.id()) otherwise panic("the holder cannot open itself")
-	let identity = own.identity()
-	own.close()
-	heldByTest(port, line: "{identity}")
+	heldByTest(port, line: ownIdentity())
 end 'holdsPipes'
 
 // writesNoise is a noisy holder: once it is let go it writes to its output and its error without pause, for lifeMs.
@@ -121,9 +208,9 @@ function writeNoise()
 	printError(NoiseLine)
 end 'writeNoise'
 
-// hasWrittenAll is the step of a child after its last write: the child goes on once the holder is set.
+// hasWrittenAll is the step of a child after its last write, which says its identity: the child goes on once the holder is set.
 export function hasWrittenAll(port String)
-	heldByTest(port, line: "has written all it writes")
+	heldByTest(port, line: ownIdentity())
 end 'hasWrittenAll'
 
 // jobArguments are the arguments of the system's shell that start this program in holderRole as a job in the background, which has the
@@ -143,9 +230,8 @@ export let LeavesGroup = "/usr/bin/perl -e 'setpgrp(0, 0); exec @ARGV'"
 export type HolderShell
 	export let executable as Executable
 	export let arguments as StringArray
-	let staged as FilePathArray
 
-	export static function of(me FilePath, holderRole String, childRole String, places HolderPlaces) returns Self
+	export static function of(me FilePath, holderRole String, childRole String, mutates places HolderPlaces) returns Self
 		#if os(Windows)
 			// cmd takes the text of a command line as it stands and not as the library quotes a token, so it reads a script, which lies in
 			// a directory that no other shell has.
@@ -154,19 +240,13 @@ export type HolderShell
 			let background = "start \"\" /b \"{me.path}\" {holderRole} {places.holderPort()}"
 			let foreground = "\"{me.path}\" {childRole} {places.childPort()}"
 			try File.writeText(script.clone(), content: "@echo off\r\n{background}\r\n{foreground}\r\n") otherwise panic("the script {script.path} cannot be written")
-			return Self{executable: Executable.name("cmd.exe"), arguments: ["/d".clone(), "/c".clone(), script.path.clone()], staged: [area]}
+			places.staged.push(area)
+			return Self{executable: Executable.name("cmd.exe"), arguments: ["/d".clone(), "/c".clone(), script.path.clone()]}
 		#else
 			let arguments = jobArguments(me, launcher: "", holderRole: holderRole, redirects: "", childRole: childRole, holderPort: places.holderPort(), childPort: places.childPort())
-			return Self{executable: Executable.path(pathOf("/bin/sh")), arguments: arguments, staged: FilePathArray.create(0)}
+			return Self{executable: Executable.path(pathOf("/bin/sh")), arguments: arguments}
 		#endif
 	end 'of'
-
-	// unstage removes the script of the shell, on the system where it has one, once its run has returned.
-	export function unstage()
-		for area in self.staged 'staged'
-			if Directory.removeTree(area, waitForBusy: Directory.afterRunWait).count() > 0 then panic("the script in {area.path} cannot be deleted")
-		end 'staged'
-	end 'unstage'
 end 'HolderShell'
 
 // starterExecutable is the child of a run whose holder holds some of the run's streams, which starts the holder in the run's tree and
@@ -183,7 +263,8 @@ end 'starterExecutable'
 
 // startHolder starts this program in holderRole, detached, with the streams it is given, and lets go of it while it runs.
 export function startHolder(me FilePath, holderRole String, port String, consumes input InputSource, consumes output OutputDestination, consumes errors OutputDestination)
-	var configuration = Configuration.create(Executable.path(me.clone()), deadline: UnusedDeadlineMs)
+	// A detached process has no deadline, which a configuration names all the same.
+	var configuration = Configuration.create(Executable.path(me.clone()), deadline: HangBoundMs)
 	configuration.arguments = [holderRole.clone(), port.clone()]
 	configuration.standardInput = input
 	configuration.standardOutput = output

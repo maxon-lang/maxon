@@ -7,19 +7,21 @@
 // holder and the child are this program run again. The child of a held run exits once the holder is set (holderSet): the end of the run
 // ends its tree, the holder with it, which is let go only after the look for its end. A run whose child leaves no holder is no error,
 // and ends at the child's exit.
+// with: bounds
 // with: rendezvous
 // with: runs
 // with: holders
 // with: ends
+// with: attempts
 // native-only: foreignProgram on macos
 // native-only: manages on linux, windows
 // deadline-ms: 60000
 //> no holder: ran exited 7 stdout=[out:one|] stderr=[err:one|]
-//> stdout held: held stdout at the deadline true, exited 7, stdout=[out:one|] stderr=[err:one|], holder ended with the run true
-//> stderr held: held stderr at the deadline true, exited 7, stdout=[out:one|] stderr=[err:one|], holder ended with the run true
-//> both held: held stdout and stderr at the deadline true, exited 7, stdout=[out:one|] stderr=[err:one|], holder ended with the run true
-//> chatty stdout held: held stdout at the deadline true, exited 7, stdout begins with the child's bytes true, stderr=[err:one|], holder ended with the run true
-//> chatty both held: held stdout and stderr at the deadline true, exited 7, stdout begins with the child's bytes true, stderr begins with the child's bytes true, holder ended with the run true
+//> stdout held: held stdout, exited 7, stdout=[out:one|] stderr=[err:one|], holder ended with the run true
+//> stderr held: held stderr, exited 7, stdout=[out:one|] stderr=[err:one|], holder ended with the run true
+//> both held: held stdout and stderr, exited 7, stdout=[out:one|] stderr=[err:one|], holder ended with the run true
+//> chatty stdout held: held stdout, exited 7, stdout begins with the child's bytes true, stderr=[err:one|], holder ended with the run true
+//> chatty both held: held stdout and stderr, exited 7, stdout begins with the child's bytes true, stderr begins with the child's bytes true, holder ended with the run true
 
 let ChildRole = "child"
 
@@ -37,16 +39,8 @@ let ChildStderr = "err:one\n"
 
 let ChildExitCode = 7
 
-// RunDeadlineMs is the deadline at which a held run ends: far past the child's exit, and far short of the holder's life.
-let RunDeadlineMs = 3000
-
+// HolderLifeMs is past the deadline that the runner gives this program.
 let HolderLifeMs = 120000
-
-// StepMs bounds the steps of the holder and of the child of a run together, short of the runner's deadline, so that the test
-// names the one that fails.
-let StepMs = 8000
-
-let GraceMs = 20000
 
 enum Holding
 	stdoutOnly
@@ -121,26 +115,29 @@ function bytesText(stdout String, stderr String, chatty bool, noisyStderr bool) 
 	return "stdout begins with the child's bytes {stdout.startsWith(ChildStdout)}, {errors}"
 end 'bytesText'
 
-// heldLine runs the child that starts a holder, and says how the run ended and whether it ended the holder.
-function heldLine(me FilePath, label String, holding Holding, chatty bool) returns String
-	let places = HolderPlaces.open(StepsBound.within(StepMs))
-	var configuration = Configuration.create(starterExecutable(me), deadline: RunDeadlineMs)
+// heldRunBegun starts the child that starts a holder.
+function heldRunBegun(me FilePath, holding Holding, chatty bool, deadlineMs WaitDeadlineMs) returns Begun with (HeldOutput, HolderPlaces)
+	let places = HolderPlaces.open(chatty, childExits: true)
+	var configuration = Configuration.create(starterExecutable(me), deadline: deadlineMs)
 	configuration.arguments = starterArguments(me, holderRole: ChattyHolderRole if chatty else HolderRole, holding: holding, places: places)
+	return Begun.of(async heldRun(configuration, childCode: ChildExitCode), place: places)
+end 'heldRunBegun'
+
+// heldLine says how such a run ended, at its deadline, and whether it ended the holder.
+function heldLine(me FilePath, label String, holding Holding, chatty bool) returns String
 	let noisyStderr = match holding 'holding'
 		stdoutOnly gives false
 		stderrOnly or
 		both gives true
 	end 'holding'
-	let running = async heldRun(configuration, childCode: ChildExitCode)
-	let holder = holderSet(places, noisy: chatty)
-	let outcome = await running
+	let (outcome, holder, _) = HeldRuns.judged(function(deadlineMs) gives heldRunBegun(me, holding: holding, chatty: chatty, deadlineMs: deadlineMs))
 	let kept = bytesText(outcome.stdout, stderr: outcome.stderr, chatty: chatty, noisyStderr: noisyStderr)
-	return "{label}: held {outcome.streams} at the deadline {outcome.atDeadline}, {outcome.status}, {kept}, holder ended with the run {holder.endedByRun(GraceMs)}"
+	return "{label}: held {outcome.streams}, {outcome.status}, {kept}, holder ended with the run {holder.endedByRun()}"
 end 'heldLine'
 
 // noHolderLine runs the child alone, which leaves nothing to hold its output, and says how the run ended.
 function noHolderLine(me FilePath) returns String
-	var configuration = Configuration.create(Executable.path(me.clone()), deadline: RunDeadlineMs)
+	var configuration = Configuration.create(Executable.path(me.clone()), deadline: HangBoundMs)
 	configuration.arguments = [ChildRole.clone()]
 	let out = exitedRun(configuration, childCode: ChildExitCode)
 	return "no holder: ran {statusText(out.status)} {bytesText(out.stdout, stderr: out.stderr, chatty: false, noisyStderr: false)}"
@@ -162,7 +159,7 @@ function main() returns ExitCode
 		writesNoise(port, lifeMs: HolderLifeMs)
 		return 0
 	end 'chattyHolder'
-	// The runs go at once, each with places of its own, since five of them last until their deadline.
+	// The runs go at once, each with places of its own, since five of them last until a deadline.
 	let noHolderRun = async noHolderLine(me.clone())
 	let stdoutRun = async heldLine(me.clone(), label: "stdout held", holding: Holding.stdoutOnly, chatty: false)
 	let stderrRun = async heldLine(me.clone(), label: "stderr held", holding: Holding.stderrOnly, chatty: false)

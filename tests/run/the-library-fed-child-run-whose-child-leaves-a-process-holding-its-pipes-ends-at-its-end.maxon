@@ -5,19 +5,23 @@
 // for (RunEnd) comes is ended with its tree, and the run reports that end as it would a deadline (ChildEnd.deadline). The end is
 // asked for once the survivor holds the pipes and the child has been fed, so the run is held there. The child of the held runs is the
 // system's shell, which starts the survivor in the background and then is this program as the child in the foreground (HolderShell);
-// the child and the survivors are this program run again. The shell's background job is in the run's tree on every system, and the
+// the child and the survivors are this program run again. A run that waited for the survivor's own end, or for the waiting child's, would
+// not return before the deadline of this program or its own: a silent survivor is held until the run has returned, and the lives of the
+// others are longer. The shell's background job is in the run's tree on every system, and the
 // run's end ends it: the survivor is let go only after the look for its end.
+// with: bounds
 // with: rendezvous
 // with: runs
 // with: holders
 // with: ends
+// with: attempts
 // native-only: streams
 // deadline-ms: 60000
-//> clean: exited 0, stdout anchor|done|tail|, prompt true
-//> holder: held at the deadline stdout and stderr, at the deadline true, before the survivor's life ends true, survivor gone true
-//> chatty: held at the deadline stdout and stderr, at the deadline true, before the survivor's life ends true, survivor gone true
-//> ended holder: ended at the end true, before the survivor's life ends true, survivor gone where the tree holds it true
-//> ended chatty: ended at the end true, before the survivor's life ends true, survivor gone where the tree holds it true
+//> clean: exited 0, stdout anchor|done|tail|, before its deadline true
+//> holder: held at the deadline stdout and stderr, at the deadline true, survivor gone true
+//> chatty: held at the deadline stdout and stderr, at the deadline true, survivor gone true
+//> ended holder: ended at the end true, before its deadline true, survivor gone where the tree holds it true
+//> ended chatty: ended at the end true, before its deadline true, survivor gone where the tree holds it true
 
 let QuietChildRole = "quiet-child"
 
@@ -33,31 +37,11 @@ let SurvivorLine = "survivor "
 
 let UnterminatedLine = "tail"
 
+// SurvivorLifeMs is past the deadline that the runner gives this program.
 let SurvivorLifeMs = 90000
 
-// HeldRunEndsBeforeMs is how late a held run ends: far short of the survivor's life, which only the run's end cuts short.
-let HeldRunEndsBeforeMs = 10000
-
-// WaitingChildLifeMs is far past the end of every run.
+// WaitingChildLifeMs is past the deadline of a run that its RunEnd ends.
 let WaitingChildLifeMs = 30000
-
-// HeldDeadlineMs is the deadline of a run that its RunEnd ends far before it. It comes before StepMs, so that a run whose processes do
-// not all come says what they wrote.
-let HeldDeadlineMs = 7000
-
-// ExitedDeadlineMs is the deadline of a run whose child exits while its survivor holds the output: far past the child's exit, and far
-// short of the survivor's life.
-let ExitedDeadlineMs = 3000
-
-let CleanDeadlineMs = 60000
-
-// StepMs bounds the steps of the survivor and of the child of a run together, short of the runner's deadline, so that the test
-// names the one that fails.
-let StepMs = 8000
-
-let GraceMs = 20000
-
-let PromptBoundMs = 5000
 
 // survivor prints its id, which is in the pipe before the test hears of it, and then holds the pipes or writes without pause.
 function survivor(noisy bool, port String) returns ExitCode
@@ -113,45 +97,46 @@ function endedAsAtADeadline(ending ChildEnd) returns bool
 end 'endedAsAtADeadline'
 
 function clean(me FilePath) returns String
-	let report = reportOf(fedRun(Executable.path(me.clone()), argv: [QuietChildRole.clone()], deadlineMs: CleanDeadlineMs, expected: FedEnd.atExit))
-	return "{endingText(report.ending)}, stdout {shown(report.stdout)}, prompt {report.elapsedMs < PromptBoundMs}"
+	let report = reportOf(fedRun(Executable.path(me.clone()), argv: [QuietChildRole.clone()], expected: FedEnd.atExit))
+	return "{endingText(report.ending)}, stdout {shown(report.stdout)}, before its deadline {report.elapsedMs < HangBoundMs}"
 end 'clean'
 
 // goneWithItsLine is whether the run ended its survivor, whose line the run's output holds.
 function goneWithItsLine(consumes survivor SetHolder, report ChildRunReport) returns bool
 	let line = "{SurvivorLine}{survivor.pid}\n"
 	if not report.stdout.contains(line) then panic("the run lost the survivor's line {line}")
-	return survivor.endedByRun(GraceMs)
+	return survivor.endedByRun()
 end 'goneWithItsLine'
 
-// heldAtDeadline runs the shell that starts the survivor of its role and the child of the exiting role, which ends once the survivor
-// is set: at its deadline the run answers that the survivor holds the child's output, and ends it.
-function heldAtDeadline(me FilePath, survivorRole String) returns String
-	let places = HolderPlaces.open(StepsBound.within(StepMs))
+// heldRunBegun starts the shell that starts the survivor of its role and the child of the exiting role, which ends once the survivor is
+// set.
+function heldRunBegun(me FilePath, survivorRole String, deadlineMs WaitDeadlineMs) returns Begun with (FedChildOutcome, HolderPlaces)
+	var places = HolderPlaces.open(survivorRole == NoisySurvivorRole, childExits: true)
 	let shell = HolderShell.of(me, holderRole: survivorRole, childRole: ExitingChildRole, places: places)
-	let running = async fedRun(shell.executable, argv: shell.arguments, deadlineMs: ExitedDeadlineMs, expected: FedEnd.heldAtDeadline)
-	let survivor = holderSet(places, noisy: survivorRole == NoisySurvivorRole)
-	let outcome = await running
-	shell.unstage()
+	return Begun.of(async fedDeadlineRun(shell.executable.clone(), argv: shell.arguments.clone(), deadlineMs: deadlineMs, expected: FedDeadline.outputHeld), place: places)
+end 'heldRunBegun'
+
+// heldAtDeadline says how such a run ended: at its deadline the run answers that the survivor holds the child's output, and ends it.
+function heldAtDeadline(me FilePath, survivorRole String) returns String
+	let (outcome, survivor, deadlineMs) = HeldFedRuns.judged(function(deadlineMs) gives heldRunBegun(me, survivorRole: survivorRole, deadlineMs: deadlineMs))
 	let streams = heldStreamsText(outcome)
 	let report = reportOf(outcome)
-	return "held at the deadline {streams}, at the deadline {report.elapsedMs >= ExitedDeadlineMs}, before the survivor's life ends {report.elapsedMs < HeldRunEndsBeforeMs}, survivor gone {goneWithItsLine(survivor, report: report)}"
+	return "held at the deadline {streams}, at the deadline {report.elapsedMs >= deadlineMs as DurationMs}, survivor gone {goneWithItsLine(survivor, report: report)}"
 end 'heldAtDeadline'
 
 // endedByRunEnd runs the shell that starts the survivor of its role and the child of the waiting role, and ends the run once the
 // survivor is set.
 function endedByRunEnd(me FilePath, survivorRole String) returns String
-	let places = HolderPlaces.open(StepsBound.within(StepMs))
+	var places = HolderPlaces.open(survivorRole == NoisySurvivorRole, childExits: false)
 	let shell = HolderShell.of(me, holderRole: survivorRole, childRole: WaitingChildRole, places: places)
 	let runEnd = spawn RunEnd.create()
-	let running = async fedRun(shell.executable, argv: shell.arguments, deadlineMs: HeldDeadlineMs, expected: FedEnd.byRunEnd, runEnd: Option.some(runEnd.handle))
-	let survivor = holderSet(places, noisy: survivorRole == NoisySurvivorRole)
+	let running = async fedRun(shell.executable, argv: shell.arguments, expected: FedEnd.byRunEnd, runEnd: Option.some(runEnd.handle))
+	let survivor = holderSet(places)
 	_ = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
 	let report = reportOf(await running)
 	runEnd.stop()
-	shell.unstage()
-	let atTheEnd = endedAsAtADeadline(report.ending) and report.elapsedMs < HeldDeadlineMs
-	return "ended at the end {atTheEnd}, before the survivor's life ends {report.elapsedMs < PromptBoundMs}, survivor gone where the tree holds it {goneWithItsLine(survivor, report: report)}"
+	places.close()
+	return "ended at the end {endedAsAtADeadline(report.ending)}, before its deadline {report.elapsedMs < HangBoundMs}, survivor gone where the tree holds it {goneWithItsLine(survivor, report: report)}"
 end 'endedByRunEnd'
 
 function main() returns ExitCode
@@ -163,8 +148,8 @@ function main() returns ExitCode
 	if mode == QuietChildRole then return runChild()
 	if mode == ExitingChildRole then return exitingChild(port)
 	if mode == WaitingChildRole then return waitingChild(port)
-	// The runs go at once, each with places of its own, since two of them last until their deadline and every one waits for its
-	// processes to start: one after another, under load, they would outlast the deadline the runner gives this program.
+	// The runs go at once, each with places of its own, since every one waits for its processes to start: one after another, under load,
+	// they would outlast the deadline the runner gives this program.
 	let cleanRun = async clean(me.clone())
 	let holderRun = async heldAtDeadline(me.clone(), survivorRole: SilentSurvivorRole)
 	let chattyRun = async heldAtDeadline(me.clone(), survivorRole: NoisySurvivorRole)

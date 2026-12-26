@@ -1,0 +1,43 @@
+// The attempts that the tests of a run's deadline share (tests/support/attempts), over a run whose one process comes to the test later than
+// the first attempt's deadline: the run ends before the process comes, so that attempt says nothing and is no failure, and the next, whose
+// deadline comes after the process, is judged. The process is this program run again. It writes a line, comes to the test and is held until
+// the run has answered.
+// with: bounds
+// with: rendezvous
+// with: runs
+// with: attempts
+// native-only: crossProcessWait
+//> judged by an attempt after the first true, stdout=[came late|] stderr=[]
+
+let ChildRole = "late-child"
+
+// HeldBackMs is past the first attempt's deadline and far short of the second's.
+let HeldBackMs = FirstDeadlineMs + 100
+
+typealias TimedOutRuns = Attempts with (TimedOut, MemberMeeting, HeldMember)
+
+function lateChild(port String) returns ExitCode
+	sleep(HeldBackMs)
+	print("came late\n")
+	heldByTest(port, line: "late")
+	return 0
+end 'lateChild'
+
+function begun(me FilePath, deadlineMs WaitDeadlineMs) returns Begun with (TimedOut, MemberMeeting)
+	let meeting = MemberMeeting.open("the child that is held back")
+	var configuration = Configuration.create(Executable.path(me.clone()), deadline: deadlineMs)
+	configuration.arguments = [ChildRole.clone(), meeting.port()]
+	return Begun.of(async timedOutRun(configuration), place: meeting)
+end 'begun'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	let args = CommandLine.args()
+	if args.count() > 2 then return lateChild(args.get(2))
+	let (said, child, deadlineMs) = TimedOutRuns.judged(function(deadlineMs) gives begun(me, deadlineMs: deadlineMs))
+	child.letGo()
+	print("judged by an attempt after the first {deadlineMs > FirstDeadlineMs}, stdout=[{shown(said.stdout)}] stderr=[{shown(said.stderr)}]\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

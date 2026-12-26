@@ -11,6 +11,7 @@
 // where $0 is this program's path and $1 the port, and main begins with `if servedAsMember() then return 0`. The member of the first
 // form is a process of its own, the shell's child: letEnd ends it before the test goes on to what it is about. One that only says its
 // line may run a while after the test has heard it, so it is not for a test that counts or ends the processes of a tree.
+// with: bounds
 
 let SayVerb = "say"
 
@@ -21,44 +22,33 @@ let MemberArgumentCount = 4
 
 let LoopbackHost = "127.0.0.1"
 
-// A member that finds no test fails: the test listens before it starts the process, so nobody there means that the test has ended.
-let MemberConnectMs = 10000
-
 let LineMost = 4096
 
 let LineFeedByte = 10
 
-export typealias LeftMs = int(1 to 4294967295)
+// What a coroutine of the test says that ends the wait for a process (endWait). It begins with no id, as every process's line does.
+let EndedWait = "the run has answered"
 
-// StepsBound is one bound that several waits in a row share, each having what the waits before it have left, so that a test of many steps
-// still ends inside the deadline its runner gives it, and names the step that fails.
-export type StepsBound
-	let begun as InstantMs
-	export let withinMs as SocketDeadlineMs
+// NotCome is why a wait for a process ended without it, with the step that waited.
+export union NotCome implements Error
+	notCome(reason String)
 
-	export static function within(withinMs SocketDeadlineMs) returns Self
-		return Self{begun: Clock.nowMs(), withinMs: withinMs}
-	end 'within'
-
-	// leftMs is what is left, at least 1, since a socket takes 0 for no deadline.
-	export function leftMs() returns LeftMs
-		let left = Clock.remainingMs(self.begun, deadlineMs: self.withinMs as DurationMs)
-		if left == 0 then return 1
-		return try left as LeftMs otherwise panic("more is left than the bound")
-	end 'leftMs'
-end 'StepsBound'
+	export function text() returns String
+		return match self 'self'
+			notCome(reason) gives reason.clone()
+		end 'self'
+	end 'text'
+end 'NotCome'
 
 // Rendezvous is where the processes of one test come to.
 export type Rendezvous
 	var listener as TcpListener
-	let withinMs as SocketDeadlineMs
 
-	// open listens for processes that each come within withinMs of the wait for it, a bound inside the test's own deadline.
-	export static function open(withinMs SocketDeadlineMs) returns Rendezvous
+	export static function open() returns Rendezvous
 		let listener = try TcpListener.bind(LoopbackHost, port: 0) otherwise (e) 'unbound'
 			panic("the test cannot listen on the loopback: {e}")
 		end 'unbound'
-		return Self{listener: listener, withinMs: withinMs}
+		return Self{listener: listener}
 	end 'open'
 
 	// port is the argument that a process finds the test by.
@@ -68,20 +58,30 @@ export type Rendezvous
 
 	// met waits for the next process to come. The step names what the test waits for, in the panic of a wait that ends without it.
 	export function met(mutates self, step String) returns HeldMember
-		return self.metBy(step, bound: StepsBound.within(self.withinMs))
+		return try self.come(step) otherwise (e) 'missed'
+			panic("{e.text()}")
+		end 'missed'
 	end 'met'
 
-	// metBy is met inside a bound that the wait shares with others.
-	export function metBy(mutates self, step String, bound StepsBound) returns HeldMember
-		try self.listener.setAcceptDeadline(bound.leftMs() as SocketDeadlineMs) otherwise (e) 'unbounded'
+	// come is met for a test that goes on where the process does not come: another coroutine may end the wait (endWait), and what ends
+	// the process may end it before it has said its line.
+	export function come(mutates self, step String) returns HeldMember throws NotCome
+		try self.listener.setAcceptDeadline(HangBoundMs) otherwise (e) 'unbounded'
 			panic("{step}: the wait for it has no bound: {e}")
 		end 'unbounded'
 		var connection = try self.listener.accept() otherwise (e) 'nobody'
-			panic("{step}: no process came within {bound.withinMs} ms: {e}")
+			throw NotCome.notCome("{step}: no process came within {HangBoundMs} ms: {e}")
 		end 'nobody'
-		let line = lineOf(connection, bound: bound, step: step)
+		let line = try lineOf(connection, step: step) otherwise (e) 'unsaid'
+			try connection.close() otherwise ignore
+			throw e
+		end 'unsaid'
+		if line == EndedWait 'ended'
+			try connection.close() otherwise ignore
+			throw NotCome.notCome("{step} had not come")
+		end 'ended'
 		return HeldMember.of(connection, line: line)
-	end 'metBy'
+	end 'come'
 
 	// told waits for the next process to come and lets it go, and is what it said.
 	export function told(mutates self, step String) returns String
@@ -127,45 +127,46 @@ export type HeldMember
 	end 'letGo'
 
 	// letEnd lets go a member that waits for it and has nothing else to do, and returns once its process has ended.
-	export function letEnd(destructs self, withinMs WaitDeadlineMs)
+	export function letEnd(destructs self)
 		let process = self.process()
 		let name = "{self.pid} ({self.said})"
 		try self.connection.close() otherwise ignore
-		let found = try process.waitExit(WaitDeadline.within(withinMs)) otherwise (e) 'unwaited'
+		let found = try process.waitExit(WaitDeadline.within(HangBoundMs)) otherwise (e) 'unwaited'
 			panic("the end of the member {name} cannot be waited for: {e}")
 		end 'unwaited'
 		process.close()
 		match found 'found'
 			ended then return
-			stillRunning then panic("the member {name} ran on for {withinMs} ms after it was let go")
+			stillRunning then panic("the member {name} ran on for {HangBoundMs} ms after it was let go")
 		end 'found'
 	end 'letEnd'
 end 'HeldMember'
 
-// lineOf is the line that a process says, without its line feed. One that ends before it has said it fails the step.
-function lineOf(mutates connection TcpClient, bound StepsBound, step String) returns String
-	try connection.setReadDeadline(bound.leftMs() as SocketDeadlineMs) otherwise (e) 'unbounded'
+// lineOf is the line that a process says, without its line feed.
+function lineOf(mutates connection TcpClient, step String) returns String throws NotCome
+	try connection.setReadDeadline(HangBoundMs) otherwise (e) 'unbounded'
 		panic("{step}: the wait for its line has no bound: {e}")
 	end 'unbounded'
 	var said = ByteArray.create(0)
 	while said.isEmpty() or said.get(said.count() - 1) != LineFeedByte 'untilTheLine'
 		let more = try connection.readSome(LineMost) otherwise (e) 'unread'
-			panic("{step}: the process that came said no line: {e.displayReason()}")
+			throw NotCome.notCome("{step}: the process that came said no line: {e.displayReason()}")
 		end 'unread'
-		if more.isEmpty() then panic("{step}: the process that came ended before its line did: {String.from(said)}")
+		if more.isEmpty() then throw NotCome.notCome("{step}: the process that came ended before its line did: {String.from(said)}")
 		said.append(more)
 	end 'untilTheLine'
 	return String.from(said).trim().clone()
 end 'lineOf'
 
-// connected is a connection to the test that listens on port, over which this process has said its id and the line.
+// connected is a connection to the test that listens on port, over which the line has been said. A process that finds no test there fails:
+// the test listens before it starts the process, so it has ended.
 function connected(port String, line String) returns TcpClient
 	let number = try int.fromString(port) otherwise panic("the port of the rendezvous is no number: {port}")
 	let place = try number as NetworkPort otherwise panic("the port of the rendezvous is none: {port}")
-	var connection = try TcpClient.connect(LoopbackHost, port: place, deadlineMs: MemberConnectMs) otherwise (e) 'nobody'
+	var connection = try TcpClient.connect(LoopbackHost, port: place, deadlineMs: HangBoundMs) otherwise (e) 'nobody'
 		panic("no test is at the rendezvous to hear \"{line}\": {e}")
 	end 'nobody'
-	_ = try connection.send("{Process.id()} {line}\n") otherwise (e) 'unsaid'
+	_ = try connection.send("{line}\n") otherwise (e) 'unsaid'
 		panic("the test left the rendezvous before it heard \"{line}\": {e}")
 	end 'unsaid'
 	return connection
@@ -173,14 +174,24 @@ end 'connected'
 
 // tellTest says a line to the test that listens on port.
 export function tellTest(port String, line String)
-	let connection = connected(port, line: line)
+	let connection = connected(port, line: membersLine(line))
 	try connection.close() otherwise ignore
 end 'tellTest'
+
+function membersLine(line String) returns String
+	return "{Process.id()} {line}"
+end 'membersLine'
+
+// endWait ends a wait at the rendezvous on port for a process that has not come (come). A process that came before it is met before it.
+export function endWait(port String)
+	let connection = connected(port, line: EndedWait)
+	try connection.close() otherwise ignore
+end 'endWait'
 
 // heldByTest says a line to the test that listens on port and returns once the test has let this process go. The wait has no bound: a
 // test that ends in any way ends the connection.
 export function heldByTest(port String, line String)
-	var connection = connected(port, line: line)
+	var connection = connected(port, line: membersLine(line))
 	_ = try connection.readSome(1) otherwise ByteArray.create(0)
 	try connection.close() otherwise ignore
 end 'heldByTest'

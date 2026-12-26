@@ -10,14 +10,16 @@
 //
 // Linux and Windows have no such process to start: their tree holds every process the child starts, at any depth, whatever became of
 // its parent (the run's reaper, the run's job), and a detached one too, so no process that holds a pipe of the run is outside it.
+// with: bounds
 // with: rendezvous
 // with: runs
 // with: holders
 // with: ends
+// with: attempts
 // native-only: foreignProgram
 // deadline-ms: 60000
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
-//> held stdout at the deadline true, exited 7, stdout=[out:one|] stderr=[err:one|], holder outlived the run true, holder released true
+//> held stdout, exited 7, stdout=[out:one|] stderr=[err:one|], holder outlived the run true, holder released true
 
 let ChildRole = "child"
 
@@ -29,15 +31,6 @@ let ChildStderr = "err:one\n"
 
 let ChildExitCode = 7
 
-// RunDeadlineMs is the deadline at which the held run ends: far past the child's exit, and far short of the holder's life.
-let RunDeadlineMs = 3000
-
-// StepMs bounds the steps of the holder and of the child together, short of the runner's deadline, so that the test
-// names the one that fails.
-let StepMs = 8000
-
-let GraceMs = 20000
-
 // child writes both its streams and exits with its code once the holder is set, which has then left the group that the end of the tree
 // at the child's exit ends.
 function child(port String) returns ExitCode
@@ -47,16 +40,18 @@ function child(port String) returns ExitCode
 	return ChildExitCode
 end 'child'
 
-function heldLine(me FilePath) returns String
-	let places = HolderPlaces.open(StepsBound.within(StepMs))
-	var configuration = Configuration.create(Executable.path(pathOf("/bin/sh")), deadline: RunDeadlineMs)
+function heldRunBegun(me FilePath, deadlineMs WaitDeadlineMs) returns Begun with (HeldOutput, HolderPlaces)
+	let places = HolderPlaces.open(false, childExits: true)
+	var configuration = Configuration.create(Executable.path(pathOf("/bin/sh")), deadline: deadlineMs)
 	configuration.arguments = jobArguments(me, launcher: LeavesGroup, holderRole: HolderRole, redirects: "</dev/null 2>/dev/null", childRole: ChildRole, holderPort: places.holderPort(), childPort: places.childPort())
 	configuration.endsTreeAtExit = true
-	let running = async heldRun(configuration, childCode: ChildExitCode)
-	let holder = holderSet(places, noisy: false)
-	let outcome = await running
+	return Begun.of(async heldRun(configuration, childCode: ChildExitCode), place: places)
+end 'heldRunBegun'
+
+function heldLine(me FilePath) returns String
+	let (outcome, holder, _) = HeldRuns.judged(function(deadlineMs) gives heldRunBegun(me, deadlineMs: deadlineMs))
 	let outlived = holder.runs()
-	return "held {outcome.streams} at the deadline {outcome.atDeadline}, {outcome.status}, stdout=[{shown(outcome.stdout)}] stderr=[{shown(outcome.stderr)}], holder outlived the run {outlived}, holder released {holder.endsOnceLetGo(GraceMs)}"
+	return "held {outcome.streams}, {outcome.status}, stdout=[{shown(outcome.stdout)}] stderr=[{shown(outcome.stderr)}], holder outlived the run {outlived}, holder released {holder.endsOnceLetGo()}"
 end 'heldLine'
 
 function main() returns ExitCode

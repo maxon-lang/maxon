@@ -2,18 +2,12 @@
 // never waits on another party. main asks for the end once the child has said that it has written its output, and the run the
 // message made reports the end as its deadline would: a timeout that carries what the child had written. The child is held until the
 // run has returned, so nothing but the end ends it. The child is this program run again.
+// with: bounds
 // with: rendezvous
 // with: runs
 // native-only: crossProcessWait
 //> the message's run: timeout stdout=[written] beforeDeadline=true
 //> the end asked for: true
-
-// ChildDeadlineMs is the deadline of the run, which its RunEnd ends far before it. It comes before StepMs, so that a run whose child does
-// not come says what the child wrote.
-let ChildDeadlineMs = 7000 as WaitDeadlineMs
-
-// StepMs bounds the child's start short of the runner's deadline, so that the test names a child that never writes.
-let StepMs = 8000
 
 let ChildRole = "child"
 
@@ -24,12 +18,12 @@ service Runner has stopPolicy Drain
 
 	// run runs this program as a child that writes and is then held, in a run that runEnd ends.
 	export function run(own FilePath, port String, runEnd RunEnd.handle) returns String
-		var configuration = Configuration.create(Executable.path(own.clone()), deadline: ChildDeadlineMs)
+		var configuration = Configuration.create(Executable.path(own.clone()), deadline: HangBoundMs)
 		configuration.arguments.push(ChildRole)
 		configuration.arguments.push(port.clone())
 		configuration.runEnd = Option.some(runEnd.clone())
 		let ended = endedRun(configuration)
-		return "timeout stdout=[{ended.stdout}] beforeDeadline={ended.elapsedMs < ChildDeadlineMs as DurationMs}"
+		return "timeout stdout=[{ended.stdout}] beforeDeadline={ended.elapsedMs < HangBoundMs}"
 	end 'run'
 end 'Runner'
 
@@ -43,7 +37,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 2 then return child(args.get(2))
 	let own = try Process.executablePath() otherwise panic("this program names no executable")
-	var rendezvous = Rendezvous.open(StepMs)
+	var rendezvous = Rendezvous.open()
 	let runEnd = spawn RunEnd.create()
 	let runner = spawn Runner.create()
 	let ran = try runner.handle.run(own, port: rendezvous.port(), runEnd: runEnd.handle) otherwise panic("the runner stopped")

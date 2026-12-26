@@ -10,10 +10,12 @@
 //
 // The error a read of a held stream throws is told by what its text says (it names the stream, and says it is held), since the
 // reader's own error type is the library's to choose.
+// with: bounds
 // with: rendezvous
 // with: runs
 // with: holders
 // with: ends
+// with: attempts
 // native-only: streams
 // deadline-ms: 60000
 //> no holder: stdout out:one| then ended
@@ -32,12 +34,6 @@ let StarterRole = "starter"
 let ChildStdout = "out:one\n"
 
 let ChildStderr = "err:one\n"
-
-// StepMs bounds the steps of the holders and of the children of all the runs together, short of the runner's deadline, so that the test
-// names the one that fails.
-let StepMs = 8000
-
-let GraceMs = 20000
 
 // PauseMs is how long the caller waits after the child's exit before it looks at the held stream, which no wait makes end.
 let PauseMs = 200
@@ -139,8 +135,8 @@ end 'streamName'
 
 // endedAtDeadline waits for the child's exit, says whether the held stream had ended a pause after it, and then ends the run as its
 // deadline.
-function endedAtDeadline(mutates child StreamingSubprocess, held StdioStream, steps StepsBound) returns String
-	let code = try child.wait(WaitDeadline.within(steps.leftMs() as WaitDeadlineMs)) otherwise (e) 'unwaited'
+function endedAtDeadline(mutates child StreamingSubprocess, held StdioStream) returns String
+	let code = try child.wait(WaitDeadline.within(HangBoundMs)) otherwise (e) 'unwaited'
 		panic("the child was not waited for: {e.displayReason()}")
 	end 'unwaited'
 	sleep(PauseMs)
@@ -168,31 +164,33 @@ end 'takenStderr'
 
 // heldLine reads the streams of a child that a holder holds, each in a coroutine, ends the run as its deadline once the child has
 // exited, and says what each read gave.
-function heldLine(me FilePath, label String, holding Holding, steps StepsBound) returns String
-	let places = HolderPlaces.open(steps)
+function heldLine(me FilePath, label String, holding Holding) returns String
+	var places = HolderPlaces.open(false, childExits: false)
 	var child = startedWithHolder(me, places: places, holding: holding, onto: false)
 	let held = heldStream(holding)
 	let outputRead = async readAll(takenStdout(child), held: held == StdioStream.stdout)
 	let errorRead = async readAll(takenStderr(child), held: held == StdioStream.stderr)
-	let holder = holderSet(places, noisy: false)
-	let deadline = endedAtDeadline(child, held: held, steps: steps)
+	let holder = holderSet(places)
+	let deadline = endedAtDeadline(child, held: held)
 	let outputText = await outputRead
 	let errorText = await errorRead
 	child.release()
-	return "{label}: {deadline}; stdout {outputText}; stderr {errorText}; holder ended with the run {holder.endedByRun(GraceMs)}"
+	places.close()
+	return "{label}: {deadline}; stdout {outputText}; stderr {errorText}; holder ended with the run {holder.endedByRun()}"
 end 'heldLine'
 
 // mergedLine reads the output of a child whose error goes onto it, which a holder holds, in a coroutine, and ends the run as its
 // deadline once the child has exited.
-function mergedLine(me FilePath, steps StepsBound) returns String
-	let places = HolderPlaces.open(steps)
+function mergedLine(me FilePath) returns String
+	var places = HolderPlaces.open(false, childExits: false)
 	var child = startedWithHolder(me, places: places, holding: Holding.stdoutOnly, onto: true)
 	let outputRead = async readAll(takenStdout(child), held: true)
-	let holder = holderSet(places, noisy: false)
-	let deadline = endedAtDeadline(child, held: StdioStream.stdout, steps: steps)
+	let holder = holderSet(places)
+	let deadline = endedAtDeadline(child, held: StdioStream.stdout)
 	let outputText = await outputRead
 	child.release()
-	return "merged stderr held: {deadline}; stdout {outputText}; holder ended with the run {holder.endedByRun(GraceMs)}"
+	places.close()
+	return "merged stderr held: {deadline}; stdout {outputText}; holder ended with the run {holder.endedByRun()}"
 end 'mergedLine'
 
 // noHolderLine reads the output of a child that nothing holds, with no wait for the child and no end of its run.
@@ -219,10 +217,9 @@ function main() returns ExitCode
 	end 'holder'
 	if args.count() > 4 then return starter(me, childPort: port, holderPort: args.get(3), holding: holdingOf(args.get(4)))
 	print("{noHolderLine(me)}\n")
-	let steps = StepsBound.within(StepMs)
-	print("{heldLine(me, label: "stdout held", holding: Holding.stdoutOnly, steps: steps)}\n")
-	print("{heldLine(me, label: "stderr held", holding: Holding.stderrOnly, steps: steps)}\n")
-	print("{mergedLine(me, steps: steps)}\n")
+	print("{heldLine(me, label: "stdout held", holding: Holding.stdoutOnly)}\n")
+	print("{heldLine(me, label: "stderr held", holding: Holding.stderrOnly)}\n")
+	print("{mergedLine(me)}\n")
 	return 0
 end 'main'
 
