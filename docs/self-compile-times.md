@@ -1718,6 +1718,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 01:12:24 | 1ff6b357 | A corpus run on the machine model depends on the program, the seed and the plan alone | 461221 | 8578 | 8236 | 7462 | 21917220 | 1719.6 | 1812.4 | eric-pc x64-windows | Lint +61.6% since f6d02133 | 4539 | 106712 | 3.0 | 1.2 | 1.8 | 31987 | — | 218058923115 (index 94.035949, fbcfe3b5) |
 | 2026-12-26 01:20:22 | 01e9ca2f | The debugger and the profiler know a frame by its stack and its distance from the stack's high end | 461413 | 8704 | 7612 | 7407 | 21927332 | 1699.4 | 1792.3 | eric-pc x64-windows | Lint +61.6% since f6d02133 | 4506 | 106712 | 2.0 | 1.1 | 2.2 | 31997 | — | 217994463144 (index 94.006320, 1ff6b357) |
 | 2026-12-26 01:41:54 | f5000eda | The C header reader brings its standard headers, predefined macros and layout evidence | 461623 | 8615 | 7465 | 7339 | 21927332 | 1727.1 | 1818.6 | eric-pc x64-windows | Lint +61.5% since f6d02133 | 4534 | 106712 | 0.4 | 0.7 | 1.6 | 31975 | — | 218115474724 (index 93.916755, 01e9ca2f) |
+| 2026-12-26 01:43:48 | e4ba24a8 | A C header is read to its tokens as its target's compiler reads it | 465197 | 8823 | 8001 | 7467 | 21927332 | 1735.7 | 1825.2 | eric-pc x64-windows | Lint +61.3% since f6d02133 | 4558 | 106712 | 1.0 | 2.9 | 1.7 | 32151 | — | 219368871700 (index 93.948969, f5000eda) |
 
 ## Accepted rises
 
@@ -2595,6 +2596,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 01:12:24 | 1ff6b357 | eric-pc x64-windows | 6 | 49625416 | 10752.8 | 13953 | 1122.4 | 1.998 | 2.07 | 1.80 | — | 32905232 | 2.000 |
 | 2026-12-26 01:20:22 | 01e9ca2f | eric-pc x64-windows | 6 | 49625424 | 10752.8 | 14312 | 1122.0 | 1.998 | 1.95 | 1.77 | — | 32905232 | 2.000 |
 | 2026-12-26 01:41:54 | f5000eda | eric-pc x64-windows | 6 | 49625424 | 10752.8 | 14296 | 1122.1 | 1.998 | 2.19 | 1.86 | — | 32905232 | 2.000 |
+| 2026-12-26 01:43:48 | e4ba24a8 | eric-pc x64-windows | 6 | 49625424 | 10752.8 | 14109 | 1118.8 | 1.998 | 2.28 | 1.86 | — | 32905232 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
