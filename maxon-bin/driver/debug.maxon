@@ -840,6 +840,9 @@ function localPlace(reader mxdbg.MxdbgReader, k Count, arch ast.TargetArch) retu
 	if mxdbg.mxdbgHoldsConstantWords(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalLocKind), flags: reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalFlags)) then words = " {wordsText(reader, window: reader.constantWindow(k))}"
 	return match kind 'kind'
 		stackSlot or
+		areaSlot or
+		frameAddress or
+		areaAddress or
 		register or
 		optimizedOut gives placeText(kind, value: value, arch: arch)
 		constant gives "{name} {constantText(reader, k: k)}{words}"
@@ -847,16 +850,23 @@ function localPlace(reader mxdbg.MxdbgReader, k Count, arch ast.TargetArch) retu
 	end 'kind'
 end 'localPlace'
 
-// placeText is a slot by its displacement from the frame pointer, a register by its name, or the name of a kind with no place.
+// placeText is a slot by its displacement from the frame pointer or into the area, an address of the frame, a register by its name, or the name of a kind with no place.
 function placeText(kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, arch ast.TargetArch) returns String
 	return match kind 'kind'
-		stackSlot gives "[{backend.registerName(arch, number: target.framePointerNumber(arch))}{signedOffset(value)}]"
+		stackSlot gives "[{frameText(value, arch: arch)}]"
+		areaSlot gives "[area{signedOffset(value)}]"
+		frameAddress gives frameText(value, arch: arch)
+		areaAddress gives "area{signedOffset(value)}"
 		register gives backend.registerName(arch, number: try value as Count otherwise panic("debug: a register below 0"))
 		optimizedOut gives mxdbg.mxdbgLocKindName(kind)
 		constant or
 		constantAddress gives panic("debug: a constant has no place to name")
 	end 'kind'
 end 'placeText'
+
+function frameText(value mxdbg.MxdbgRecordFigure, arch ast.TargetArch) returns String
+	return "{backend.registerName(arch, number: target.framePointerNumber(arch))}{signedOffset(value)}"
+end 'frameText'
 
 function signedOffset(value mxdbg.MxdbgRecordFigure) returns String
 	if value >= 0 then return "+{hexOffset(value as Count)}"

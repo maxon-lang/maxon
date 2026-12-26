@@ -12,14 +12,20 @@ export enum StopReason
 	pause
 end 'StopReason'
 
-// TrapPurpose is what a motion holds a trap for: the return point a step runs to, a place `until` runs to, the program's
-// entry, which the launch runs to from the loader's stop, or the place a signal's handler resumes a step it diverted.
+// TrapPurpose is what a trap is held for: by a motion, the return point a step runs to, a place `until` runs to, the program's
+// entry, which the launch runs to from the loader's stop, or the place a signal's handler resumes a step it diverted; and by the
+// session, the stack overflow of a green thread (overflowFunctionName).
 enum TrapPurpose
 	returnPoint
 	runTarget
 	entry
 	stepResume
+	overflow
 end 'TrapPurpose'
+
+// overflowFunctionName is the function of the runtime's that ends a program whose green thread has filled its stack. The program meets no
+// fault there, which a full stack of a thread's own ends in, so the engine keeps a trap at its start and says that a stop there is one.
+let overflowFunctionName = "runtime::stackOverflowed"
 
 // Each DAP id owns a separate hold even where several targets and the console share one trap.
 export union BreakOwner
@@ -488,8 +494,17 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		self.lift(entry, purpose: TrapPurpose.entry)
 		thread = t
 		state = ProgramState.parked
+		self.watchOverflow()
 		return EntryPark.parked
 	end 'enteredAt'
+
+	// watchOverflow plants the trap of a green thread's stack overflow, where the program has the function.
+	function watchOverflow(mutates self)
+		for f in 0 upto reader.functionCount() 'functions'
+			if reader.nameOf(reader.funcs, i: f) != overflowFunctionName then continue 'functions'
+			_ = self.plant(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count, purpose: TrapPurpose.overflow)
+		end 'functions'
+	end 'watchOverflow'
 
 	function endedBeforeEntry(mutates self) returns EntryPark
 		state = ProgramState.ended
@@ -892,10 +907,17 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return Outcome.brokeIn
 	end 'brokenIn'
 
+	// isOverflowTrap is whether an offset is where the engine stops a green thread's stack overflow, which hands the program no fault to take.
+	function isOverflowTrap(offset Count) returns bool
+		let held = self.trapAt(offset)
+		return held.isSome() and self.trapServes(held.unwrap(), purpose: TrapPurpose.overflow)
+	end 'isOverflowTrap'
+
 	function trapStop(mutates self, t Count, address Count) returns Outcome
 		let offset = minus(address, by: frameWalk.textBase)
 		if self.trapAt(offset).isSome() 'ours'
 			_ = host.setProgramCounter(t, address: address)
+			if self.isOverflowTrap(offset) then return Outcome.stopped(t, reason: StopReason.fault, fault: Option.some(FaultClass.named(target.Fault.stackOverflow)), address: address)
 			return Outcome.stopped(t, reason: StopReason.breakpoint, fault: Option.none, address: address)
 		end 'ours'
 		if lifted.contains(offset) 'late'
@@ -1209,7 +1231,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		state = ProgramState.stopped
 		reason = Option.some(why)
 		faultClass = fault.clone()
-		passFault = why == StopReason.fault
+		passFault = why == StopReason.fault and not self.isOverflowTrap(minus(self.programCounter(st), by: frameWalk.textBase))
 		if why != StopReason.breakpoint then fired = FiredHolds.create(0)
 		view = StopView.hiding(0)
 		if why == StopReason.step then view = landed.clone()
@@ -1320,7 +1342,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			match consumes self.classify(self.ownEvent(sessionEventWaitMs if breakInPending else 0)) 'outcome'
 				exited(code) then return Option.some(code)
 				timedOut then return Option.none
-				stopped(st, why, fault, address) then passFault = why == StopReason.fault
+				stopped(st, why, fault, address) then passFault = why == StopReason.fault and not self.isOverflowTrap(minus(address, by: frameWalk.textBase))
 				brokeIn or
 				passed or
 				arrived then continue 'events'

@@ -1,0 +1,119 @@
+// The stack of a green thread shrinks as it parks, before it is off the stack. A ready that comes anywhere on that way, here some
+// steps of the processor further each time, is the permit of the park, which then returns at once on the small stack: the status says that the green
+// thread runs until its thread's scheduler has it, so no other thread runs it on a stack that is being copied.
+// with: runtime/signals
+// Only x64 has steps that a program can ask for itself.
+// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// model-gap: growth
+// deadline-ms: 60000
+//> the stack shrank at each park but those whose ready came before: yes
+//> the green thread ran by its status while its stack was copied: yes
+
+// Where a ucontext_t of x64 holds the flags, and the one that has the processor raise a trap after the next instruction.
+let testFlagsOffset = 176 as Count
+
+let testTrapFlag = 256 as Count
+
+// What the test shares with its handler: whether the steps are to end, how many there were, the step to ready the green thread at, whether it was
+// readied, at how many steps the stack was being copied, at how many of those the status said something else than that
+// it runs, and whether the ready came at the switch.
+let testDoneOffset = 0 as Count
+
+let testStepsOffset = 8 as Count
+
+let testReadyAtOffset = 16 as Count
+
+let testReadiedOffset = 24 as Count
+
+let testCopyingOffset = 32 as Count
+
+let testStrayOffset = 40 as Count
+
+let testLateOffset = 48 as Count
+
+let testRoomBytes = 56 as Count
+
+// testStride is how many steps lie between the readies of two rounds.
+let testStride = 7 as Count
+
+// testBefore is more rounds than have their ready on the way from the signal to the park's look at the permit.
+let testBefore = 40 as Count
+
+let testLeastRounds = 100 as Count
+
+let testDepth = 400 as Count
+
+function main() returns ExitCode
+	#if os(Linux)
+		sleepMs(0)
+		// The thread stays the green thread's, whose context the test changes.
+		_ = schedPin()
+		let context = __Raw.threadContext()
+		let room = keep(testRoomBytes)
+		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: room)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testStep"))
+		// No other signal comes in the handler of a trap, which would have the processor trap in it.
+		if not setAction(linuxSigtrap, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalSetBit(preemptionSignal)) then panic("the action was not taken")
+		var rounds = 1 as Count
+		var shrinks = 0 as Count
+		while testRound(room, readyAt: try rounds * testStride otherwise panic("more steps than a word counts"), shrinks: shrinks) 'rounds'
+			rounds = __Raw.wrappingAdd(rounds, right: 1)
+		end 'rounds'
+		schedUnpin()
+		let shrank = rounds > testLeastRounds and __Raw.wrappingAdd(shrinks, right: testBefore) > rounds
+		print("the stack shrank at each park but those whose ready came before: {"yes" if shrank else "no, {shrinks} times in {rounds} rounds"}\n")
+		print("the green thread ran by its status while its stack was copied: {"yes" if __Raw.loadWord(room, offset: testCopyingOffset) > 0 and __Raw.loadWord(room, offset: testStrayOffset) == 0 else "no"}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	// testRound goes deep and parks, with a ready at a step of the park, and says whether the ready still came while the green thread was on
+	// its way to the park. shrinks counts the rounds after which the stack is smaller.
+	function testRound(room Count, readyAt Count, mutates shrinks Count) returns bool
+		let g = greenCurrent()
+		if testDown(testDepth) != testDepth then panic("a level is lost")
+		let class = stackClass(switchedStackSpan(g))
+		__Raw.storeWord(g, offset: greenShrinkAtOffset, value: 0)
+		__Raw.storeWord(room, offset: testStepsOffset, value: 0)
+		__Raw.storeWord(room, offset: testReadyAtOffset, value: readyAt)
+		__Raw.storeWord(room, offset: testReadiedOffset, value: unset)
+		__Raw.storeWord(room, offset: testDoneOffset, value: unset)
+		signalOwnThread(preemptionSignal)
+		if __Raw.loadWord(room, offset: testReadiedOffset) == unset then greenPark(awaitsWaitReason, subject: noParkSubject)
+		__Raw.storeWord(room, offset: testDoneOffset, value: set)
+		if stackClass(switchedStackSpan(g)) < class then shrinks = __Raw.wrappingAdd(shrinks, right: 1)
+		return __Raw.loadWord(room, offset: testLateOffset) == unset
+	end 'testRound'
+
+	function testDown(n Count) returns Count
+		if n == 0 then return 0
+		return __Raw.wrappingAdd(testDown(__Raw.wrappingSub(n, right: 1)), right: 1)
+	end 'testDown'
+
+	// testStep is what the handler of the preemption signal calls, which takes the processor's traps too. The steps end once the green thread is
+	// off its thread.
+	function testStep(signalContext Count)
+		let context = __Raw.threadContext()
+		let room = __Raw.loadWord(context, offset: contextTestArgumentOffset)
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		let flags = __Raw.loadWord(signalContext, offset: testFlagsOffset)
+		let status = greenWaiting if g == noGreen else __Raw.loadAcquire(g, offset: greenStatusOffset)
+		if __Raw.loadWord(context, offset: contextMovingOffset) != stackStays 'copies'
+			_ = addWord(room, offset: testCopyingOffset, change: 1)
+			if status != greenRunning and status != greenNotified then _ = addWord(room, offset: testStrayOffset, change: 1)
+		end 'copies'
+		if __Raw.loadWord(room, offset: testDoneOffset) == set or g == noGreen or (status != greenRunning and status != greenNotified) 'done'
+			__Raw.storeWord(signalContext, offset: testFlagsOffset, value: __Raw.wrappingSub(flags, right: flags and testTrapFlag))
+			return
+		end 'done'
+		__Raw.storeWord(signalContext, offset: testFlagsOffset, value: flags or testTrapFlag)
+		// A round whose step is past the way to the switch is the last, and has its ready there: nobody else would end the park.
+		let late = inStub(stoppedRegister(signalContext, register: SignalRegister.pc), start: traceFactsSwitchStartOffset, past: traceFactsSwitchEndOffset)
+		if addWord(room, offset: testStepsOffset, change: 1) != __Raw.loadWord(room, offset: testReadyAtOffset) and not late then return
+		if __Raw.loadWord(room, offset: testReadiedOffset) == set then return
+		if late then __Raw.storeWord(room, offset: testLateOffset, value: set)
+		if markReady(g) then panic("a green thread that runs was made runnable")
+		__Raw.storeWord(room, offset: testReadiedOffset, value: set)
+	end 'testStep'
+#endif

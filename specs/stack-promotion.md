@@ -229,7 +229,7 @@ end 'main'
 ```
 
 <!-- test: a-cell-lent-to-a-coroutine-stays-in-the-callers-frame -->
-`async` hands the coroutine the caller's own cell for a `mutates` parameter. A green thread's stack never moves, so the cell stays in the caller's frame and allocates nothing: no allocation is live after the await, and the coroutine's write is the caller's `count`.
+`async` hands the coroutine the caller's own cell for a `mutates` parameter. The cell lies in the area of the caller's stack, which never moves though the stack may, and allocates nothing: no allocation is live after the await, and the coroutine's write is the caller's `count`.
 
 ```maxon
 typealias Count = int(0 to 1000)

@@ -859,11 +859,9 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-scheduler.await-loop-bounded -->
-A spawn/await loop stays bounded: each completed thread's record keeps its stack when it is still the
-current seed size, so the next spawn takes record and stack together from the free list, and a stack the
-relocating morestack resized is returned to the stack pool as its runner finishes with the thread. 5000 iterations
-hold at most one resident stack at a time and exit cleanly. (Without it, every spawn would leak its stack
-commit — invisible to the `__mm` leak gate — and exhaust commit on a bounded-pagefile machine.) This loop is also a LEAK GATE on the GT struct + its inline
+A spawn/await loop stays bounded: a thread that finishes gives its stack back to the free stacks of that size and
+its record to the free list, so the next spawn takes both from there. 5000 iterations hold few stacks at a time and
+exit cleanly. (Without it, every spawn would leak its stack, invisible to the `__mm` leak gate.) This loop is also a LEAK GATE on the GT struct + its inline
 arg buffer: each completed thread's struct is recycled onto the free-list and the completion-based
 The green-thread live count is balanced to zero, so a clean exit (0) proves nothing leaked. The struct and its arg
 buffer are slab allocations that are not boxes, so the heap leak gate's tracked live column never sees them.
@@ -1031,17 +1029,13 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-scheduler.a-float-argument-survives-a-stack-grow -->
-A recursive float-taking function runs on a green thread's 2 KB stack, so `__gt_morestack` fires
-part-way down the recursion and relocates the stack underneath it.
+A recursive float-taking function runs on a green thread's stack, which may be copied to a larger one at the entry
+of any call of the recursion.
 
-**The stack guard is emitted at offset 0 of the entry block — before `push rbp` and before the
-`param` captures — so an incoming FLOAT argument is still sitting in xmm0–5 when the guard `call`s
-`__gt_morestack`**, which calls `VirtualAlloc`/`VirtualFree`. Those are Win64-volatile in xmm0–5, so
-the grower must save and restore that half by hand exactly as it saves the thirteen GPRs
-(`X64GtRuntime.morestackSavedXmmOrder`). Without it `x` reads 0 from the level the guard fires at
-downwards, and since `0 * 2.0` is 0 for ever the sweep saturates: **20 / 60 / 60 / 60** instead of
-20 / 60 / 140 / 300. The same recursion run synchronously is correct, because nothing grows a
-non-GT stack — only a RUN through `await async` can see this.
+**The check of the stack's room stands before the prologue, so an incoming FLOAT argument is still in its register
+when the check calls `rt.moreStack`**, which has the stack copied. It keeps the argument registers, the vector ones
+among them, and gives them back to the body: one that was lost would read as 0 from the level that grew downwards.
+The same recursion run synchronously grows no stack — only a RUN through `await async` can see this.
 
 `scale(20.0, depth: n)` sums 20 + 40 + … + 20·2ⁿ, so the four depths are 20, 60, 140, 300; each
 mismatch returns its own exit code so a partial corruption names the level it started at.
@@ -1090,9 +1084,8 @@ typealias Real = float(f64.min to f64.max)
 
 <!-- test: async-scheduler.every-fp-argument-register-survives-a-stack-grow -->
 The sibling of the test above, widened from one FP argument register to **all six**: `six` spends
-every one of the parser's six parameter slots on a float, so xmm0–5 are ALL live at the stack guard
-when `__gt_morestack` fires. A save list that covered only some of them would still pass the
-one-argument test.
+every one of the parser's six parameter slots on a float, so xmm0–5 are ALL live at the check of the stack's room.
+A save list that covered only some of them would still pass the one-argument test.
 
 Each level contributes `trunc(1.5)+trunc(2.5)+trunc(3.5)+trunc(4.5)+trunc(5.5)` = 15, and the
 recursion runs while `a >= 1.0` from 6.0 down to 0.0 — seven levels, 105. A destroyed xmm0 ends the

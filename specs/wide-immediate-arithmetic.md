@@ -68,14 +68,14 @@ What makes that safe is not the reservation alone — it is that the `movz`/`mov
 register op that reads it are emitted ADJACENTLY, so x16 is live across exactly one
 instruction boundary and nothing can be scheduled into it. `under-register-pressure` is
 the case that puts that claim under load: it holds **thirty-four** values live, which is
-past the twenty-six GPRs the arm64 pool offers (x0..x15 ∪ x19..x28), so the allocator is
+past the twenty-four GPRs the arm64 pool offers (x0..x14 ∪ x19..x27), so the allocator is
 genuinely spilling and reloading around the materialisations rather than merely having
 room to spare. A spill store or reload placed BETWEEN the `movz`/`movk` and its consumer
 would destroy the constant and the sum would come out wrong rather than the program
 crashing — a value written into a register another value already holds, between a
 producer and its consumer.
 
-⚠ A case that merely holds a dozen values live pins nothing here: with a twenty-six
+⚠ A case that merely holds a dozen values live pins nothing here: with a twenty-four
 register pool the allocator never approaches exhaustion, so no spill code is emitted at
 all and the adjacency is never tested.
 

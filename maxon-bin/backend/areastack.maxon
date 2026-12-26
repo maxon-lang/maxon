@@ -1,0 +1,549 @@
+// The code that takes and gives back the area of a function (homes.maxon), and the slow path of both. The record of the stack in use
+// (stackrecord.maxon) says where the area's top is, where the block that it lies in ends, and which address is the first of that block.
+//
+// A take comes last in the prologue, before the body copies a parameter: the top goes up by the function's bytes, and its old value is the
+// address of the function's room, which the prologue keeps in a word of the frame. A give comes first in each epilogue: the top goes back
+// to that address. Each is one store, by the thread that runs on the stack, so a stop, a signal or a switch between any two of its
+// instructions finds an area that is as before it or as after it, and the green thread takes it along in its record. At the edge
+// of a block both leave for code after the function's last block, which calls rt.areaMore or rt.areaLess and comes back. Those two cross to
+// the block that the record keeps, which is always the one linked above the block that the top lies in, and back; every other crossing
+// is the runtime's. No green thread is stopped in one, and a signal's handlers have an area of their own.
+//
+// A function that asks for its whole depth, one that zeroes what its calls leave behind (__Raw.wipeStack) or says __Raw.askWholeStack,
+// asks for the most that they take of the area too, and takes its own room alone: no call under it links a block then, and all that
+// they leave lies right above its room when they have come back.
+
+// AreaEdge is a place in the code of a function that leaves for the slow path: the take of the function's room, or a give of it, the
+// label that it goes to and the one that it comes back to.
+type AreaEdge
+	var takes as bool
+	var away as LabelID
+	var back as LabelID
+
+	static function make(takes bool, away LabelID, back LabelID) returns AreaEdge
+		return AreaEdge{takes: takes, away: away, back: back}
+	end 'make'
+end 'AreaEdge'
+
+typealias AreaEdges = Array with AreaEdge
+
+// The registers of a take on x64, none of which passes an argument: the record of the stack in use, the address of the room, which
+// rt.areaMore gives in it and is given the bytes in, and the top after it. And those of a give, none of which holds a result: the address of the
+// room, which rt.areaLess is given, and the record.
+let takeRecord = target.X64Register.r11
+
+let takeRoom = target.X64Register.r10
+
+let takeTop = target.X64Register.r8
+
+let giveRoom = target.X64Register.r11
+
+let giveRecord = target.X64Register.rcx
+
+// The same on arm64, where the record is in x28.
+let arm64TakeRoom = target.Arm64Register.x9
+
+let arm64TakeTop = target.Arm64Register.x10
+
+let arm64TakeEnd = target.Arm64Register.x11
+
+let arm64GiveRoom = target.Arm64Register.x10
+
+let arm64GiveBlock = target.Arm64Register.x11
+
+// areaTakeWrites are the registers that a take of an area changes, and areaGiveWrites those that a give does, rt.areaMore and rt.areaLess
+// among their code.
+function areaTakeWrites(arch ast.TargetArch) returns RegMask
+	return match arch 'arch'
+		x64 gives maskOfMReg(x64PhysReg(takeRecord)) or maskOfMReg(x64PhysReg(takeRoom)) or maskOfMReg(x64PhysReg(takeTop))
+		arm64 gives maskOfMReg(arm64PhysReg(arm64TakeRoom)) or maskOfMReg(arm64PhysReg(arm64TakeTop)) or maskOfMReg(arm64PhysReg(arm64TakeEnd))
+		wasm32 gives panic("backend: wasm32 has no area")
+	end 'arch'
+end 'areaTakeWrites'
+
+function areaGiveWrites(arch ast.TargetArch) returns RegMask
+	return match arch 'arch'
+		x64 gives maskOfMReg(x64PhysReg(giveRoom)) or maskOfMReg(x64PhysReg(giveRecord)) or maskOfMReg(x64PhysReg(target.X64Register.rax))
+		arm64 gives maskOfMReg(arm64PhysReg(arm64GiveRoom)) or maskOfMReg(arm64PhysReg(arm64GiveBlock))
+		wasm32 gives panic("backend: wasm32 has no area")
+	end 'arch'
+end 'areaGiveWrites'
+
+// takesNoArea is whether a function may take no area: the part of the slow path that runs before it has any of the area to use.
+function takesNoArea(symbol String) returns bool
+	return symbol == ir.rtSymbol(ir.Rt.rtAreaGrown) or symbol == ir.rtSymbol(ir.Rt.rtAreaShrunk)
+end 'takesNoArea'
+
+// isAreaSlowPath is whether a symbol is that of the slow path of an area.
+export function isAreaSlowPath(symbol String) returns bool
+	return symbol == ir.rtSymbol(ir.Rt.rtAreaMoreSlow) or symbol == ir.rtSymbol(ir.Rt.rtAreaLessSlow)
+end 'isAreaSlowPath'
+
+// isAreaCrossing is whether a symbol is that of the way to the block that a record keeps, or back.
+export function isAreaCrossing(symbol String) returns bool
+	return symbol == ir.rtSymbol(ir.Rt.rtAreaMore) or symbol == ir.rtSymbol(ir.Rt.rtAreaLess)
+end 'isAreaCrossing'
+
+// newAreaEdge notes a place of the function being written that leaves for the slow path, and gives its two labels.
+function newAreaEdge(mutates u CodeUnit, mutates lay BlockLayout, takes bool) returns AreaEdge
+	let away = u.asm.newLabel()
+	let back = u.asm.newLabel()
+	let edge = AreaEdge.make(takes, away: away, back: back)
+	lay.areaEdges.push(edge.clone())
+	return edge
+end 'newAreaEdge'
+
+function areaImm(fn MirFunction) returns Imm32
+	return try fn.areaBytes as Imm32 otherwise panic("backend: an area past 2 GiB")
+end 'areaImm'
+
+// emitX64TakeArea writes the take of a function that has an area.
+function emitX64TakeArea(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
+	let edge = newAreaEdge(u, lay: lay, takes: true)
+	emitX64LoadStackWord(u, system: lay.system, dst: takeRecord)
+	u.asm.load(takeRoom, base: takeRecord, disp: imm32Of(stackRecordAreaTopOffset))
+	if fn.asksForCallees 'callees'
+		emitX64CalleesArea(u, fn: fn, dst: takeTop)
+		u.asm.add(takeTop, src: takeRoom)
+	end 'callees' else 'own'
+		u.asm.lea(takeTop, base: takeRoom, disp: areaImm(fn))
+	end 'own'
+	encodeCmpRegBaseDisp(u.asm.code, left: takeTop, base: takeRecord, disp: imm32Of(stackRecordAreaEndOffset))
+	u.asm.jcc(MCond.above, label: edge.away)
+	if fn.asksForCallees 'takes'
+		u.asm.bind(edge.back)
+		u.asm.lea(takeTop, base: takeRoom, disp: areaImm(fn))
+	end 'takes'
+	u.asm.store(takeRecord, disp: imm32Of(stackRecordAreaTopOffset), src: takeTop)
+	if not fn.asksForCallees then u.asm.bind(edge.back)
+	u.asm.store(rbp, disp: spillSlotOffset(areaBaseSlot(fn)), src: takeRoom)
+end 'emitX64TakeArea'
+
+// emitX64CalleesArea sets dst to the bytes that a function which asks for its callees' room needs above the area's top: its own, and the
+// high half of the word that the link fills in with their depths.
+function emitX64CalleesArea(mutates u CodeUnit, fn MirFunction, dst target.X64Register)
+	u.asm.leaData(dst, dataOffset: u.data.stackDepthOffset(fn.symbol))
+	u.asm.load(dst, base: dst, disp: 0)
+	u.asm.shrImm(dst, imm: stackDepthBits)
+	u.asm.addImm(dst, imm: areaImm(fn))
+end 'emitX64CalleesArea'
+
+// emitX64GiveArea writes a give of a function that has an area.
+function emitX64GiveArea(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
+	let edge = newAreaEdge(u, lay: lay, takes: false)
+	u.asm.load(giveRoom, base: rbp, disp: spillSlotOffset(areaBaseSlot(fn)))
+	emitX64LoadStackWord(u, system: lay.system, dst: giveRecord)
+	encodeCmpRegBaseDisp(u.asm.code, left: giveRoom, base: giveRecord, disp: imm32Of(stackRecordAreaBlockOffset))
+	u.asm.jcc(MCond.equal, label: edge.away)
+	u.asm.store(giveRecord, disp: imm32Of(stackRecordAreaTopOffset), src: giveRoom)
+	u.asm.bind(edge.back)
+end 'emitX64GiveArea'
+
+// arm64ConditionalReach is how many instructions a function may have for a conditional branch of its first to reach its last, with room for
+// those that are written as several.
+let arm64ConditionalReach = 32768 as Count
+
+// arm64LeaveIf goes to the label of an area's edge where cond holds.
+function arm64LeaveIf(mutates u CodeUnit, fn MirFunction, cond MCond, label LabelID)
+	if fn.instrs.count() < arm64ConditionalReach 'near'
+		u.asm.arm64BranchIf(cond, label: label)
+		return
+	end 'near'
+	let stays = u.asm.newLabel()
+	u.asm.arm64BranchIf(negated(cond), label: stays)
+	u.asm.arm64Jump(label)
+	u.asm.bind(stays)
+end 'arm64LeaveIf'
+
+function emitArm64TakeArea(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
+	let edge = newAreaEdge(u, lay: lay, takes: true)
+	// The end is the word after the top (abi.tsv), so one load gives both.
+	if stackRecordAreaEndOffset != addCounts(stackRecordAreaTopOffset, b: wordBytes) then panic("backend: the end of an area's block is not the word after its top")
+	encodeArm64Ldp64(u.asm.code, first: arm64TakeRoom, second: arm64TakeEnd, base: arm64StackWord, disp: imm32Of(stackRecordAreaTopOffset))
+	if fn.asksForCallees 'callees'
+		emitArm64CalleesArea(u, fn: fn, dst: arm64TakeTop)
+		u.asm.arm64Add(arm64TakeTop, left: arm64TakeTop, right: arm64TakeRoom)
+	end 'callees' else 'own'
+		u.asm.arm64AddImm(arm64TakeTop, src: arm64TakeRoom, value: areaImm(fn) as FullRangeInt)
+	end 'own'
+	u.asm.arm64Cmp(arm64TakeTop, right: arm64TakeEnd)
+	arm64LeaveIf(u, fn: fn, cond: MCond.above, label: edge.away)
+	if fn.asksForCallees 'takes'
+		u.asm.bind(edge.back)
+		u.asm.arm64AddImm(arm64TakeTop, src: arm64TakeRoom, value: areaImm(fn) as FullRangeInt)
+	end 'takes'
+	u.asm.arm64Store(arm64StackWord, disp: arm64Disp(stackRecordAreaTopOffset), src: arm64TakeTop)
+	if not fn.asksForCallees then u.asm.bind(edge.back)
+	arm64FrameAccess(u, load: false, r: arm64PhysReg(arm64TakeRoom), disp: arm64AreaBaseDisp(fn))
+end 'emitArm64TakeArea'
+
+function emitArm64CalleesArea(mutates u CodeUnit, fn MirFunction, dst target.Arm64Register)
+	u.asm.arm64AddressData(dst, dataOffset: u.data.stackDepthOffset(fn.symbol))
+	u.asm.arm64Load(dst, base: dst, disp: 0)
+	u.asm.arm64ShrImm(dst, src: dst, shift: stackDepthBits)
+	u.asm.arm64AddImm(dst, src: dst, value: areaImm(fn) as FullRangeInt)
+end 'emitArm64CalleesArea'
+
+function emitArm64GiveArea(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
+	let edge = newAreaEdge(u, lay: lay, takes: false)
+	arm64FrameAccess(u, load: true, r: arm64PhysReg(arm64GiveRoom), disp: arm64AreaBaseDisp(fn))
+	u.asm.arm64Load(arm64GiveBlock, base: arm64StackWord, disp: arm64Disp(stackRecordAreaBlockOffset))
+	u.asm.arm64Cmp(arm64GiveRoom, right: arm64GiveBlock)
+	arm64LeaveIf(u, fn: fn, cond: MCond.equal, label: edge.away)
+	u.asm.arm64Store(arm64StackWord, disp: arm64Disp(stackRecordAreaTopOffset), src: arm64GiveRoom)
+	u.asm.bind(edge.back)
+end 'emitArm64GiveArea'
+
+// arm64AreaBaseDisp is where from the frame pointer the word lies that keeps the area's address.
+function arm64AreaBaseDisp(fn MirFunction) returns FullRangeInt
+	return arm64WordDisp(areaBaseSlot(fn) as Count) as FullRangeInt
+end 'arm64AreaBaseDisp'
+
+// emitAreaEdges writes, after the last block of a function, what each of its takes and gives does at the edge of a block.
+function emitAreaEdges(mutates u CodeUnit, fn MirFunction, lay BlockLayout, arch ast.TargetArch)
+	for edge in lay.areaEdges 'edges'
+		u.asm.bind(edge.away)
+		match arch 'arch'
+			x64 then emitX64AreaEdge(u, fn: fn, lay: lay, edge: edge)
+			arm64 then emitArm64AreaEdge(u, fn: fn, edge: edge)
+			wasm32 then panic("backend: wasm32 has no area")
+		end 'arch'
+	end 'edges'
+end 'emitAreaEdges'
+
+function emitX64AreaEdge(mutates u CodeUnit, fn MirFunction, lay BlockLayout, edge AreaEdge)
+	if edge.takes and fn.asksForCallees 'callees'
+		emitX64CalleesArea(u, fn: fn, dst: takeRoom)
+	end 'callees' else if edge.takes 'own'
+		u.asm.movImm(takeRoom, imm: areaImm(fn) as FullRangeInt)
+	end 'own'
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtAreaMore if edge.takes else ir.Rt.rtAreaLess))
+	if edge.takes and fn.asksForCallees then emitX64LoadStackWord(u, system: lay.system, dst: takeRecord)
+	u.asm.jmp(edge.back)
+end 'emitX64AreaEdge'
+
+function emitArm64AreaEdge(mutates u CodeUnit, fn MirFunction, edge AreaEdge)
+	if edge.takes and fn.asksForCallees 'callees'
+		emitArm64CalleesArea(u, fn: fn, dst: arm64TakeRoom)
+	end 'callees' else if edge.takes 'own'
+		u.asm.arm64MovImm(arm64TakeRoom, value: areaImm(fn) as FullRangeInt)
+	end 'own'
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtAreaMore if edge.takes else ir.Rt.rtAreaLess))
+	u.asm.arm64Jump(edge.back)
+end 'emitArm64AreaEdge'
+
+// blockWord is where from a block's first object a word of its header lies.
+function blockWord(offset Count) returns FullRangeInt
+	return try (offset as FullRangeInt) - (areaHeaderBytes as FullRangeInt) otherwise panic("backend: a header past memory")
+end 'blockWord'
+
+function x64BlockWord(offset Count) returns Imm32
+	return try blockWord(offset) as Imm32 otherwise panic("backend: a header past 2 GiB")
+end 'x64BlockWord'
+
+// emitX64AreaCrossings writes rt.areaMore and rt.areaLess on x64. Each finds the record of the stack in the register that the code which
+// leaves for it has it in, and takes no other register but those of a take, or rax, which holds no result.
+function emitX64AreaCrossings(mutates u CodeUnit, system ast.TargetSystem)
+	let grows = beginAreaCrossing(u, entry: ir.Rt.rtAreaMore, arch: x64Arch)
+	let tooSmall = u.asm.newLabel()
+	let block = takeTop
+	u.asm.load(block, base: takeRecord, disp: imm32Of(stackRecordAreaSpareOffset))
+	u.asm.jumpIfZero(block, label: grows)
+	u.asm.add(takeRoom, src: block)
+	encodeCmpRegBaseDisp(u.asm.code, left: takeRoom, base: block, disp: x64BlockWord(areaReachOffset))
+	u.asm.jcc(MCond.above, label: tooSmall)
+	u.asm.load(takeRecord, base: takeRecord, disp: imm32Of(stackRecordAreaTopOffset))
+	u.asm.store(block, disp: x64BlockWord(areaBelowTopOffset), src: takeRecord)
+	emitX64LoadStackWord(u, system: system, dst: takeRecord)
+	u.asm.store(takeRecord, disp: imm32Of(stackRecordAreaTopOffset), src: takeRoom)
+	u.asm.load(takeRoom, base: block, disp: x64BlockWord(areaReachOffset))
+	u.asm.store(takeRecord, disp: imm32Of(stackRecordAreaEndOffset), src: takeRoom)
+	u.asm.store(takeRecord, disp: imm32Of(stackRecordAreaBlockOffset), src: block)
+	u.asm.bitXor(takeRoom, src: takeRoom)
+	u.asm.store(takeRecord, disp: imm32Of(stackRecordAreaSpareOffset), src: takeRoom)
+	u.asm.mov(takeRoom, src: block)
+	u.asm.ret()
+	u.asm.bind(tooSmall)
+	u.asm.sub(takeRoom, src: block)
+	u.asm.bind(grows)
+	u.asm.jmpSymbol(ir.rtSymbol(ir.Rt.rtAreaMoreSlow))
+	let shrinks = beginAreaCrossing(u, entry: ir.Rt.rtAreaLess, arch: x64Arch)
+	let word = target.X64Register.rax
+	u.asm.load(word, base: giveRecord, disp: imm32Of(stackRecordAreaSpareOffset))
+	u.asm.test(word, right: word)
+	u.asm.jcc(MCond.notEqual, label: shrinks)
+	u.asm.load(word, base: giveRoom, disp: x64BlockWord(areaReachOffset))
+	u.asm.jumpIfZero(word, label: shrinks)
+	x64Regive(u, held: areaBelowOffset, to: stackRecordAreaBlockOffset)
+	x64Regive(u, held: areaBelowEndOffset, to: stackRecordAreaEndOffset)
+	x64Regive(u, held: areaBelowTopOffset, to: stackRecordAreaTopOffset)
+	u.asm.store(giveRecord, disp: imm32Of(stackRecordAreaSpareOffset), src: giveRoom)
+	u.asm.ret()
+	u.asm.bind(shrinks)
+	u.asm.jmpSymbol(ir.rtSymbol(ir.Rt.rtAreaLessSlow))
+end 'emitX64AreaCrossings'
+
+// beginAreaCrossing begins one of the two, which keeps no frame and leaves the stack pointer alone, and gives the label of its way to the runtime.
+function beginAreaCrossing(mutates u CodeUnit, entry ir.Rt, arch ast.TargetArch) returns LabelID
+	u.beginSection(SectionKind.intrinsic)
+	u.setSectionFramed()
+	u.setSectionLeaf(0, prologue: 0)
+	u.setSectionStack(returnAddressBytes(arch))
+	u.defineCode(ir.rtSymbol(entry))
+	return u.asm.newLabel()
+end 'beginAreaCrossing'
+
+// x64Regive has the record of the stack hold a word of the block's header again.
+function x64Regive(mutates u CodeUnit, held Count, to Count)
+	u.asm.load(target.X64Register.rax, base: giveRoom, disp: x64BlockWord(held))
+	u.asm.store(giveRecord, disp: imm32Of(to), src: target.X64Register.rax)
+end 'x64Regive'
+
+function arm64Regive(mutates u CodeUnit, held Count, to Count)
+	u.asm.arm64Load(arm64GiveBlock, base: arm64GiveRoom, disp: blockWord(held))
+	u.asm.arm64Store(arm64StackWord, disp: arm64Disp(to), src: arm64GiveBlock)
+end 'arm64Regive'
+
+// emitArm64AreaCrossings is emitX64AreaCrossings on arm64.
+function emitArm64AreaCrossings(mutates u CodeUnit)
+	let grows = beginAreaCrossing(u, entry: ir.Rt.rtAreaMore, arch: arm64Arch)
+	let tooSmall = u.asm.newLabel()
+	let block = arm64TakeTop
+	let word = arm64TakeEnd
+	u.asm.arm64Load(block, base: arm64StackWord, disp: arm64Disp(stackRecordAreaSpareOffset))
+	u.asm.arm64BranchIfZero(block, label: grows)
+	u.asm.arm64Add(arm64TakeRoom, left: arm64TakeRoom, right: block)
+	u.asm.arm64Load(word, base: block, disp: blockWord(areaReachOffset))
+	u.asm.arm64Cmp(arm64TakeRoom, right: word)
+	u.asm.arm64BranchIf(MCond.above, label: tooSmall)
+	u.asm.arm64Store(arm64StackWord, disp: arm64Disp(stackRecordAreaEndOffset), src: word)
+	u.asm.arm64Load(word, base: arm64StackWord, disp: arm64Disp(stackRecordAreaTopOffset))
+	u.asm.arm64Store(block, disp: blockWord(areaBelowTopOffset), src: word)
+	u.asm.arm64Store(arm64StackWord, disp: arm64Disp(stackRecordAreaTopOffset), src: arm64TakeRoom)
+	u.asm.arm64Store(arm64StackWord, disp: arm64Disp(stackRecordAreaBlockOffset), src: block)
+	u.asm.arm64Store(arm64StackWord, disp: arm64Disp(stackRecordAreaSpareOffset), src: arm64ZeroRegister)
+	u.asm.arm64Mov(arm64TakeRoom, src: block)
+	u.asm.arm64Ret()
+	u.asm.bind(tooSmall)
+	u.asm.arm64Sub(arm64TakeRoom, left: arm64TakeRoom, right: block)
+	u.asm.bind(grows)
+	u.asm.arm64JumpSymbol(ir.rtSymbol(ir.Rt.rtAreaMoreSlow))
+	let shrinks = beginAreaCrossing(u, entry: ir.Rt.rtAreaLess, arch: arm64Arch)
+	let held = arm64GiveBlock
+	u.asm.arm64Load(held, base: arm64StackWord, disp: arm64Disp(stackRecordAreaSpareOffset))
+	u.asm.arm64BranchIfNotZero(held, label: shrinks)
+	u.asm.arm64Load(held, base: arm64GiveRoom, disp: blockWord(areaReachOffset))
+	u.asm.arm64BranchIfZero(held, label: shrinks)
+	arm64Regive(u, held: areaBelowOffset, to: stackRecordAreaBlockOffset)
+	arm64Regive(u, held: areaBelowEndOffset, to: stackRecordAreaEndOffset)
+	arm64Regive(u, held: areaBelowTopOffset, to: stackRecordAreaTopOffset)
+	u.asm.arm64Store(arm64StackWord, disp: arm64Disp(stackRecordAreaSpareOffset), src: arm64GiveRoom)
+	u.asm.arm64Ret()
+	u.asm.bind(shrinks)
+	u.asm.arm64JumpSymbol(ir.rtSymbol(ir.Rt.rtAreaLessSlow))
+end 'emitArm64AreaCrossings'
+
+// The slow path. rt.areaMoreSlow and rt.areaLessSlow keep, in one frame, every general register that a call may change but the one that the
+// first gives its answer in, and every vector register whole: at a take the arguments are in them, at a give the results. They go to the
+// thread's own stack by rt.onWorkerStack for the part of the slow path that is the runtime's (runtime/areas.maxon).
+
+// keptGenerals are the general registers that a slow path keeps for the function that calls it, by their numbers.
+function keptGenerals(arch ast.TargetArch) returns project.CountList
+	var kept = project.CountList.create(0)
+	for r in changedGenerals(arch) 'changed'
+		if not maskHas(reservedMask(arch), number: r) then kept.push(r as Count)
+	end 'changed'
+	return kept
+end 'keptGenerals'
+
+// keptVectorsBytes is what the vector registers that a slow path keeps take of its frame, under the general ones.
+function keptVectorsBytes(arch ast.TargetArch) returns Count
+	return target.product(changedVectors(arch).count(), b: vectorBytes)
+end 'keptVectorsBytes'
+
+// keptBytes is what those take with a number of general ones.
+function keptBytes(arch ast.TargetArch, generals Count) returns Count
+	return target.sum(keptVectorsBytes(arch), b: target.product(generals, b: wordBytes))
+end 'keptBytes'
+
+// areaFrameBelow is the frame of the slow path below its frame record.
+function areaFrameBelow(arch ast.TargetArch) returns Count
+	return target.alignUp(target.sum(areaCallBytes, b: keptBytes(arch, generals: keptGenerals(arch).count())), alignment: areaAlignment)
+end 'areaFrameBelow'
+
+// emitX64AreaSlowPaths writes both halves of the way over the edge of a block on x64.
+function emitX64AreaSlowPaths(mutates u CodeUnit, system ast.TargetSystem)
+	emitX64AreaCrossings(u, system: system)
+	emitX64AreaSlowPath(u, system: system, entry: ir.Rt.rtAreaMoreSlow, code: ir.Rt.rtAreaGrown, word: takeRoom, answers: true)
+	emitX64AreaSlowPath(u, system: system, entry: ir.Rt.rtAreaLessSlow, code: ir.Rt.rtAreaShrunk, word: giveRoom, answers: false)
+end 'emitX64AreaSlowPaths'
+
+// emitX64AreaSlowPath writes one of them: entry is given word and calls code with it, whose answer it gives in the same register where it
+// answers.
+function emitX64AreaSlowPath(mutates u CodeUnit, system ast.TargetSystem, entry ir.Rt, code ir.Rt, word target.X64Register, answers bool)
+	u.beginSection(SectionKind.intrinsic)
+	u.setSectionFramed()
+	u.defineCode(ir.rtSymbol(entry))
+	let below = areaFrameBelow(x64Arch)
+	x64EnterFrame(u, start: u.asm.pos(), below: below)
+	emitX64KeptRegisters(u, generals: keptGenerals(x64Arch), base: rsp, at: areaCallBytes, saves: true)
+	u.asm.store(rsp, disp: imm32Of(areaCallWordOffset), src: word)
+	emitX64LoadStackWord(u, system: system, dst: word)
+	u.asm.store(rsp, disp: imm32Of(areaCallRecordOffset), src: word)
+	u.asm.leaSymbol(argWord(), symbol: ir.rtSymbol(code))
+	u.asm.mov(x64InternalArg(1), src: rsp)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtOnWorkerStack))
+	if answers then u.asm.store(rsp, disp: imm32Of(areaCallWordOffset), src: resultWord())
+	emitX64KeptRegisters(u, generals: keptGenerals(x64Arch), base: rsp, at: areaCallBytes, saves: false)
+	if answers then u.asm.load(word, base: rsp, disp: imm32Of(areaCallWordOffset))
+	x64LeaveFrame(u)
+	u.asm.ret()
+	u.setSectionStack(target.sum(below, b: (x64FrameRecordPushes + 1) * wordBytes))
+end 'emitX64AreaSlowPath'
+
+// emitX64KeptRegisters stores the vector registers that a slow path keeps, and general ones by their numbers, from at above a base up, or
+// loads them.
+function emitX64KeptRegisters(mutates u CodeUnit, generals project.CountList, base target.X64Register, at Count, saves bool)
+	for (i, n) in changedVectors(x64Arch).enumerated() 'vectors'
+		let disp = imm32Of(target.sum(at, b: target.product(i as Count, b: vectorBytes)))
+		if saves 'save'
+			u.asm.storeVector(base, disp: disp, n: n as Count)
+		end 'save' else 'load'
+			u.asm.loadVector(n as Count, base: base, disp: disp)
+		end 'load'
+	end 'vectors'
+	for (i, n) in generals.enumerated() 'generals'
+		let disp = imm32Of(target.sum(target.sum(at, b: keptVectorsBytes(x64Arch)), b: target.product(i as Count, b: wordBytes)))
+		let r = target.x64RegisterOf(regNumOfCount(n))
+		if saves 'save'
+			u.asm.store(base, disp: disp, src: r)
+		end 'save' else 'load'
+			u.asm.load(r, base: base, disp: disp)
+		end 'load'
+	end 'generals'
+end 'emitX64KeptRegisters'
+
+// emitArm64AreaSlowPaths is emitX64AreaSlowPaths on arm64.
+function emitArm64AreaSlowPaths(mutates u CodeUnit)
+	emitArm64AreaCrossings(u)
+	emitArm64AreaSlowPath(u, entry: ir.Rt.rtAreaMoreSlow, code: ir.Rt.rtAreaGrown, word: arm64TakeRoom, answers: true)
+	emitArm64AreaSlowPath(u, entry: ir.Rt.rtAreaLessSlow, code: ir.Rt.rtAreaShrunk, word: arm64GiveRoom, answers: false)
+end 'emitArm64AreaSlowPaths'
+
+function emitArm64AreaSlowPath(mutates u CodeUnit, entry ir.Rt, code ir.Rt, word target.Arm64Register, answers bool)
+	let sp = target.Arm64Register.sp
+	u.beginSection(SectionKind.intrinsic)
+	u.setSectionFramed()
+	u.defineCode(ir.rtSymbol(entry))
+	let below = areaFrameBelow(arm64Arch)
+	arm64EnterFrame(u, below: below)
+	emitArm64KeptRegisters(u, generals: keptGenerals(arm64Arch), base: sp, at: areaCallBytes, saves: true)
+	u.asm.arm64Store(sp, disp: arm64Disp(areaCallWordOffset), src: word)
+	u.asm.arm64Store(sp, disp: arm64Disp(areaCallRecordOffset), src: arm64StackWord)
+	u.asm.arm64Address(arm64ArgWord(), symbol: ir.rtSymbol(code))
+	u.asm.arm64Mov(arm64InternalArg(1), src: sp)
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtOnWorkerStack))
+	if answers then u.asm.arm64Store(sp, disp: arm64Disp(areaCallWordOffset), src: arm64ResultWord())
+	emitArm64KeptRegisters(u, generals: keptGenerals(arm64Arch), base: sp, at: areaCallBytes, saves: false)
+	if answers then u.asm.arm64Load(word, base: sp, disp: arm64Disp(areaCallWordOffset))
+	arm64LeaveFrame(u)
+	u.asm.arm64Ret()
+	u.setSectionStack(target.sum(below, b: arm64FrameRecordBytes))
+end 'emitArm64AreaSlowPath'
+
+// emitArm64KeptRegisters is emitX64KeptRegisters on arm64.
+function emitArm64KeptRegisters(mutates u CodeUnit, generals project.CountList, base target.Arm64Register, at Count, saves bool)
+	for (i, n) in changedVectors(arm64Arch).enumerated() 'vectors'
+		let disp = arm64Disp(target.sum(at, b: target.product(i as Count, b: vectorBytes)))
+		if saves 'save'
+			u.asm.arm64StoreVectorWhole(base, disp: disp, n: n as Count)
+		end 'save' else 'load'
+			u.asm.arm64LoadVectorWhole(n as Count, base: base, disp: disp)
+		end 'load'
+	end 'vectors'
+	for (i, n) in generals.enumerated() 'generals'
+		let disp = arm64Disp(target.sum(target.sum(at, b: keptVectorsBytes(arm64Arch)), b: target.product(i as Count, b: wordBytes)))
+		let r = target.arm64RegisterOf(regNumOfCount(n))
+		if saves 'save'
+			u.asm.arm64Store(base, disp: disp, src: r)
+		end 'save' else 'load'
+			u.asm.arm64Load(r, base: base, disp: disp)
+		end 'load'
+	end 'generals'
+end 'emitArm64KeptRegisters'
+
+// The areas that a thread has from its start: the first block for the code on its own stack, and one for its handlers, both at the top of
+// that stack, which never moves. The code that starts the thread makes the room before any function runs, and keeps ownAreasGap below them
+// for what it stores at its stack pointer. A signal may find a thread of Linux at its first instruction, whose context it has from there on
+// and whose handler takes room in the second: so the thread that makes one gives it its areas, before the clone, and has it start below them.
+let ownAreasGap = 64 as Count
+
+function ownAreasBytes() returns Count
+	return target.sum(ownAreasGap, b: target.sum(systemAreaBytes, b: handlerAreaBytes))
+end 'ownAreasBytes'
+
+// emitX64OwnAreas gives the running thread its areas, whose context is in a register that it keeps, as it keeps every other but the
+// scratch register and, on Windows, xmm0. A stack of Linux is all there from its start, so the pages of the areas are left untouched
+// until they are used.
+function emitX64OwnAreas(mutates u CodeUnit, system ast.TargetSystem, context target.X64Register, scratch target.X64Register)
+	if system == ast.TargetSystem.windows 'empties'
+		emitWindowsEmptyAreas(u, scratch: scratch)
+	end 'empties' else 'takes'
+		u.asm.subImm(rsp, imm: imm32Of(ownAreasBytes()))
+	end 'takes'
+	emitX64OwnAreaBlocks(u, context: context, low: rsp, scratch: scratch)
+end 'emitX64OwnAreas'
+
+// emitX64OwnAreaBlocks has the records of a thread's context start their areas in the room that ends ownAreasBytes above low.
+function emitX64OwnAreaBlocks(mutates u CodeUnit, context target.X64Register, low target.X64Register, scratch target.X64Register)
+	emitX64AreaBlock(u, holder: context, record: contextSwitchOffset, low: low, from: ownAreasGap, reach: blockReach(systemAreaBytes), scratch: scratch)
+	emitX64AreaBlock(u, holder: context, record: contextHandlerRecordOffset, low: low, from: target.sum(ownAreasGap, b: systemAreaBytes), reach: blockReach(handlerAreaBytes), scratch: scratch)
+end 'emitX64OwnAreaBlocks'
+
+// emitWindowsEmptyAreas takes the stack of a thread's areas and zeroes it from the top down, so that each page is there before the one below
+// it. Where no handler takes an exception, the system looks for its frames up to the top of the stack, through the areas, and takes each word
+// there for a return address: the system's own code ran on this stack before the thread's start, and one of its return addresses would have
+// the system leave the stack, and end the process with no word of the exception.
+function emitWindowsEmptyAreas(mutates u CodeUnit, scratch target.X64Register)
+	// The encoders name a vector register by the general one of its number: this is xmm0.
+	let zero = target.X64Register.rax
+	let rest = u.asm.newLabel()
+	u.asm.mov(scratch, src: rsp)
+	u.asm.subImm(scratch, imm: imm32Of(ownAreasBytes()))
+	encodePxorRegReg(u.asm.code, dest: zero, src: zero)
+	u.asm.bind(rest)
+	u.asm.subImm(rsp, imm: imm32Of(wipeBlockBytes))
+	emitX64ZeroBlock(u, base: rsp, zeroed: zero)
+	u.asm.cmp(rsp, right: scratch)
+	u.asm.jcc(MCond.above, label: rest)
+end 'emitWindowsEmptyAreas'
+
+// emitX64AreaBlock has the stack record at record from holder start an area at from above low, whose code may go reach bytes far.
+function emitX64AreaBlock(mutates u CodeUnit, holder target.X64Register, record Count, low target.X64Register, from Count, reach Count, scratch target.X64Register)
+	u.asm.lea(scratch, base: low, disp: imm32Of(from))
+	u.asm.store(holder, disp: imm32Of(target.sum(record, b: stackRecordAreaTopOffset)), src: scratch)
+	u.asm.lea(scratch, base: scratch, disp: imm32Of(reach))
+	u.asm.store(holder, disp: imm32Of(target.sum(record, b: stackRecordAreaEndOffset)), src: scratch)
+end 'emitX64AreaBlock'
+
+// blockReach is how far into a block of a thread's own area its code may go.
+function blockReach(bytes Count) returns Count
+	return try bytes - areaReserveBytes otherwise panic("backend: a block of an area under its reserve")
+end 'blockReach'
+
+function emitArm64OwnAreas(mutates u CodeUnit, context target.Arm64Register, scratch target.Arm64Register)
+	u.asm.arm64ReserveStack(ownAreasBytes())
+	emitArm64OwnAreaBlocks(u, context: context, low: target.Arm64Register.sp, scratch: scratch)
+end 'emitArm64OwnAreas'
+
+function emitArm64OwnAreaBlocks(mutates u CodeUnit, context target.Arm64Register, low target.Arm64Register, scratch target.Arm64Register)
+	emitArm64AreaBlock(u, holder: context, record: contextSwitchOffset, low: low, from: ownAreasGap, reach: blockReach(systemAreaBytes), scratch: scratch)
+	emitArm64AreaBlock(u, holder: context, record: contextHandlerRecordOffset, low: low, from: target.sum(ownAreasGap, b: systemAreaBytes), reach: blockReach(handlerAreaBytes), scratch: scratch)
+end 'emitArm64OwnAreaBlocks'
+
+function emitArm64AreaBlock(mutates u CodeUnit, holder target.Arm64Register, record Count, low target.Arm64Register, from Count, reach Count, scratch target.Arm64Register)
+	u.asm.arm64AddImm(scratch, src: low, value: arm64Disp(from))
+	u.asm.arm64Store(holder, disp: arm64Disp(target.sum(record, b: stackRecordAreaTopOffset)), src: scratch)
+	u.asm.arm64AddImm(scratch, src: scratch, value: arm64Disp(reach))
+	u.asm.arm64Store(holder, disp: arm64Disp(target.sum(record, b: stackRecordAreaEndOffset)), src: scratch)
+end 'emitArm64AreaBlock'

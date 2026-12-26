@@ -1,0 +1,340 @@
+// The entry check of a function, which it runs before it takes any of its stack: it compares the stack pointer with the limit that the
+// record of the stack in use holds (stackrecord.maxon), and has the stack grown where the function does not fit above it. The limit of a
+// stack that does not grow is 0, which no stack pointer is at. The link leaves the checks out that it can do without (entrychecks.maxon),
+// so everything of one lies in the head of the function's section, ahead of the body, which knows nothing of it:
+//
+//     grow:  call rt.moreStack            the code that has the stack grown, over which the
+//            jmp body                     check goes on where there is room
+//     entry: cmp rsp, fs:[-8]             the function's symbol
+//            jbe grow
+//     body:
+//
+// The code that grows the stack comes first, so that its branch and the way back are both short. It goes on in the body and not at the
+// check, which a stack that is moved at every check would never pass.
+//
+// The limit lies uncheckedChainBytes above the lowest place that a function which passed its check may take its stack pointer to. So a
+// function that takes no more than that compares its stack pointer as it is. One that takes more compares the place that it will take it
+// to, plus uncheckedChainBytes, which it leaves in a register for rt.moreStackBig. A frame larger than a page could take that place past
+// 0, so it is asked for that first.
+//
+// A function that needs room for its whole depth from its entry (CodeSection.asksDepth: it has what its calls take of the stack wiped, or
+// says __Raw.askWholeStack) asks the stack for it, its own bytes and all that its calls take, which the link puts in the function's word of
+// it (StackDepthWord). It allows nothing under the limit, so that nothing that it calls has the stack grown, which would move it.
+
+// checkScratch and checkWanted are the registers that a check works in on x64, no arguments of a call: where Windows has the limit, and the
+// place that a big frame asks for.
+let checkScratch = target.X64Register.r11
+
+let checkWanted = target.X64Register.r10
+
+// The same on arm64: the limit, and the place. The call of rt.moreStack writes the link register, so arm64CheckReturn takes the return of
+// the function there, and rt.moreStack gives it back in the link register.
+let arm64CheckLimit = target.Arm64Register.x16
+
+let arm64CheckWanted = target.Arm64Register.x10
+
+let arm64CheckReturn = target.Arm64Register.x9
+
+// x64ShortJump is the jump of an offset of one byte, and x64ShortBranch the branch where the condition of code 0 holds.
+let x64ShortJump = 0xEB as Byte
+
+let x64ShortBranch = 0x70 as Byte
+
+// x64ShortJumpBytes is the length of either, and x64ShortReach the furthest either goes on.
+let x64ShortJumpBytes = 2 as Count
+
+let x64ShortReach = 127 as Count
+
+// needsEntryCheck is whether a function that takes bytes of the stack, not counting its return address, and does not ask for its whole depth
+// starts with a check: one that calls nothing and takes no more than a chain of functions without a check may would lose it in every link.
+function needsEntryCheck(fn MirFunction, framed bool, bytes Count) returns bool
+	if bytes > uncheckedChainBytes or fn.areaBytes > 0 then return true
+	if not framed then return false
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if fn.kindAt(k) == MKind.target and isCall(fn.formAt(k)) then return true
+	end 'instrs'
+	return false
+end 'needsEntryCheck'
+
+// emitFunctionCheck starts the compiled function whose symbol the unit has just defined with its check, where it needs one.
+function emitFunctionCheck(mutates u CodeUnit, fn MirFunction, lay BlockLayout)
+	let bytes = after(returnAddressBytes(fn.arch), at: stackTaken(fn, framed: lay.framed))
+	if fn.asksForCallees 'whole'
+		emitAskedCheck(u, a: fn.arch, system: lay.system, bytes: bytes, symbol: fn.symbol)
+	end 'whole' else if needsEntryCheck(fn, framed: lay.framed, bytes: bytes) 'own'
+		emitEntryCheck(u, a: fn.arch, system: lay.system, bytes: bytes)
+	end 'own'
+end 'emitFunctionCheck'
+
+// emitEntryCheck writes the check of the section begun last, whose symbol the unit has just defined, for a function that takes bytes of the
+// stack, not counting its return address.
+function emitEntryCheck(mutates u CodeUnit, a ast.TargetArch, system ast.TargetSystem, bytes Count)
+	emitCheck(u, a: a, system: system, bytes: bytes, asked: Option.none)
+end 'emitEntryCheck'
+
+// emitAskedCheck is emitEntryCheck for a function that needs room for its whole depth, whose symbol is symbol: what its calls take is read
+// from the function's word of it.
+function emitAskedCheck(mutates u CodeUnit, a ast.TargetArch, system ast.TargetSystem, bytes Count, symbol String)
+	emitCheck(u, a: a, system: system, bytes: bytes, asked: Option.some(symbol.clone()))
+	u.setSectionCheckAsks()
+end 'emitAskedCheck'
+
+// emitCheck writes a check, the one that asks for the whole depth of the function that asked names, where it names one.
+function emitCheck(mutates u CodeUnit, a ast.TargetArch, system ast.TargetSystem, bytes Count, consumes asked Option with String)
+	if u.asm.pos() != u.sectionStart() then panic("backend: an entry check that its section does not start with")
+	// What the section says that its check asks for (CodeSection.checkedBytes): a check that asks for a whole depth allows nothing under
+	// the limit, so it says the frame's own bytes, to which the depth is added.
+	let checked = bytes if asked.isSome() else maxOf(bytes, b: uncheckedChainBytes)
+	let grow = match a 'arch'
+		x64 gives emitX64EntryCheck(u, system: system, bytes: bytes, asked: asked)
+		arm64 gives emitArm64EntryCheck(u, bytes: bytes, asked: asked)
+		wasm32 gives panic("backend: wasm32 has no entry check")
+	end 'arch'
+	u.setSectionCheck(grow, bytes: checked)
+end 'emitCheck'
+
+// moreStackOf is what a check calls: rt.moreStackBig where it has a place in checkWanted to ask for, and rt.moreStack where it asks by the
+// stack pointer.
+function moreStackOf(placed bool) returns String
+	return ir.rtSymbol(ir.Rt.rtMoreStackBig if placed else ir.Rt.rtMoreStack)
+end 'moreStackOf'
+
+// emitX64EntryCheck writes the check on x64, and gives the length of what lies before it.
+function emitX64EntryCheck(mutates u CodeUnit, system ast.TargetSystem, bytes Count, consumes asked Option with String) returns Count
+	let placed = asked.isSome() or bytes > uncheckedChainBytes
+	let grow = u.asm.pos()
+	u.asm.callSymbol(moreStackOf(placed))
+	let toBody = u.asm.pos()
+	u.asm.code.push(x64ShortJump)
+	u.asm.code.push(0)
+	u.enterHere()
+	let entry = u.asm.pos()
+	match consumes asked 'wanted'
+		some(symbol) then emitX64WantedWhole(u, bytes: bytes, symbol: symbol, grow: grow)
+		none then emitX64Wanted(u, bytes: bytes, grow: grow)
+	end 'wanted'
+	var lowest = rsp
+	if placed then lowest = checkWanted
+	emitX64CompareLimit(u, system: system, left: lowest, scratch: checkScratch)
+	x64BranchBack(u, cond: MCond.belowEqual, to: grow)
+	let over = after(target.sum(toBody, b: x64ShortJumpBytes), at: u.asm.pos())
+	if over > x64ShortReach then panic("backend: an entry check of {over} bytes, which no short jump goes over")
+	try u.asm.code.set(table.successor(toBody), value: over as Byte) otherwise panic("backend: a jump past the code")
+	return after(grow, at: entry)
+end 'emitX64EntryCheck'
+
+// emitX64Wanted leaves in checkWanted the place that a frame of bytes, more than uncheckedChainBytes, asks for, and goes to grow where
+// the stack pointer has not so much below it. A smaller frame asks by the stack pointer itself.
+function emitX64Wanted(mutates u CodeUnit, bytes Count, grow Count)
+	if bytes <= uncheckedChainBytes then return
+	let under = after(uncheckedChainBytes, at: bytes)
+	if bytes > machinePageSize 'huge'
+		u.asm.mov(checkWanted, src: rsp)
+		u.asm.subImm(checkWanted, imm: imm32Of(under))
+		x64BranchBack(u, cond: MCond.below, to: grow)
+	end 'huge' else 'near'
+		u.asm.lea(checkWanted, base: rsp, disp: negatedImm32(under))
+	end 'near'
+end 'emitX64Wanted'
+
+// emitX64WantedWhole is emitX64Wanted for a function of bytes of its own that asks for its whole depth, whose symbol is symbol: the place
+// is bytes and all that its calls take below the stack pointer.
+function emitX64WantedWhole(mutates u CodeUnit, bytes Count, symbol String, grow Count)
+	u.asm.leaData(checkScratch, dataOffset: u.data.stackDepthOffset(symbol))
+	// The word's low half is what the calls take of the stack (stackDepthBits).
+	u.asm.loadWord32(checkScratch, base: checkScratch, disp: 0)
+	if bytes > 0 then u.asm.addImm(checkScratch, imm: imm32Of(bytes))
+	u.asm.mov(checkWanted, src: rsp)
+	u.asm.sub(checkWanted, src: checkScratch)
+	x64BranchBack(u, cond: MCond.below, to: grow)
+end 'emitX64WantedWhole'
+
+// x64BranchBack goes back to an offset of the code where cond holds.
+function x64BranchBack(mutates u CodeUnit, cond MCond, to Count)
+	let back = after(to, at: target.sum(u.asm.pos(), b: x64ShortJumpBytes))
+	if back > x64ShortReach then panic("backend: an entry check whose branch goes {back} bytes back")
+	u.asm.code.push(x64ShortBranch or (conditionBits(cond) as Byte))
+	u.asm.code.push(try (byteValues - back) as Byte otherwise panic("backend: a branch of no byte"))
+end 'x64BranchBack'
+
+// emitArm64EntryCheck is emitX64EntryCheck on arm64.
+function emitArm64EntryCheck(mutates u CodeUnit, bytes Count, consumes asked Option with String) returns Count
+	let sp = target.Arm64Register.sp
+	let placed = asked.isSome() or bytes > uncheckedChainBytes
+	let grow = u.asm.pos()
+	u.asm.arm64Mov(arm64CheckReturn, src: arm64LinkRegister)
+	u.asm.arm64CallSymbol(moreStackOf(placed))
+	let toBody = u.asm.pos()
+	encodeArm64B(u.asm.code, rel: 0)
+	u.enterHere()
+	let entry = u.asm.pos()
+	match consumes asked 'wanted'
+		some(symbol) then emitArm64WantedWhole(u, bytes: bytes, symbol: symbol, grow: grow)
+		none then emitArm64Wanted(u, bytes: bytes, grow: grow)
+	end 'wanted'
+	u.asm.arm64Load(arm64CheckLimit, base: arm64StackWord, disp: arm64Disp(stackRecordLimitOffset))
+	if placed 'place'
+		u.asm.arm64Cmp(arm64CheckWanted, right: arm64CheckLimit)
+	end 'place' else 'pointer'
+		encodeArm64CmpStackReg(u.asm.code, left: sp, right: arm64CheckLimit)
+	end 'pointer'
+	arm64BranchBack(u, cond: MCond.belowEqual, to: grow)
+	patchLabelField(u.asm.code, kind: FixupKind.branch26, at: toBody, target: u.asm.pos())
+	return after(grow, at: entry)
+end 'emitArm64EntryCheck'
+
+// emitArm64Wanted is emitX64Wanted on arm64.
+function emitArm64Wanted(mutates u CodeUnit, bytes Count, grow Count)
+	if bytes <= uncheckedChainBytes then return
+	let under = arm64Disp(after(uncheckedChainBytes, at: bytes))
+	if bytes > machinePageSize 'huge'
+		u.asm.arm64Mov(arm64CheckLimit, src: target.Arm64Register.sp)
+		u.asm.arm64MovImm(arm64CheckWanted, value: under)
+		emitArm64BelowPointer(u, grow: grow)
+	end 'huge' else 'near'
+		u.asm.arm64AddImm(arm64CheckWanted, src: target.Arm64Register.sp, value: arm64Negated(under))
+	end 'near'
+end 'emitArm64Wanted'
+
+// emitArm64WantedWhole is emitX64WantedWhole on arm64.
+function emitArm64WantedWhole(mutates u CodeUnit, bytes Count, symbol String, grow Count)
+	u.asm.arm64AddressData(arm64CheckLimit, dataOffset: u.data.stackDepthOffset(symbol))
+	u.asm.arm64LoadWord32(arm64CheckWanted, base: arm64CheckLimit, disp: 0)
+	if bytes > 0 then u.asm.arm64AddImm(arm64CheckWanted, src: arm64CheckWanted, value: arm64Disp(bytes))
+	u.asm.arm64Mov(arm64CheckLimit, src: target.Arm64Register.sp)
+	emitArm64BelowPointer(u, grow: grow)
+end 'emitArm64WantedWhole'
+
+// emitArm64BelowPointer puts in arm64CheckWanted the place that many bytes below the stack pointer, whose value arm64CheckLimit holds,
+// and goes to grow where there are not so many below it.
+function emitArm64BelowPointer(mutates u CodeUnit, grow Count)
+	u.asm.arm64Cmp(arm64CheckLimit, right: arm64CheckWanted)
+	arm64BranchBack(u, cond: MCond.below, to: grow)
+	u.asm.arm64Sub(arm64CheckWanted, left: arm64CheckLimit, right: arm64CheckWanted)
+end 'emitArm64BelowPointer'
+
+function arm64BranchBack(mutates u CodeUnit, cond MCond, to Count)
+	encodeArm64BCond(u.asm.code, cond: cond, rel: try distanceOf(u.asm.pos(), target: to) as Imm32 otherwise panic("backend: an entry check past 2 GiB"))
+end 'arm64BranchBack'
+
+// rt.moreStack is what a check calls that its stack has too little room for, and rt.moreStackBig one that asks for more than
+// uncheckedChainBytes, with the place that it asks for in checkWanted (arm64CheckWanted). They run on the stack that is too short, in the
+// room that every check leaves under its limit, and have it grown on the thread's own stack (rt.moveStack, runtime/stacks.maxon). Every
+// register may hold an argument of the function whose check called, so they keep all that a call may change, but for the registers that the
+// check works in. Their frame is copied with the rest of the stack, and they go on in the function's body there.
+//
+// A function in its check has made no frame record, so a walk of the callers would miss the one that called it. rt.moreStackBig makes
+// two records: its own, over the return into the check, and under the caller's frame pointer one with the return of the function. They are
+// all that it takes of the stack: the more it took, the less would functions without a check have (backend's CheckChoice.growth).
+//
+// The registers are kept in the thread's block (threadBlockArgumentsOffset), and one place for each thread is enough, since nothing between
+// the save and the way back can come to a save on the same thread. Only the check of a stack that has a limit comes here, a green thread's:
+// what grows the stack runs on the thread's own, and the handler of a signal, or on Windows of a fault, with the record of the thread's
+// handlers, neither of which has a limit. The green thread stays on the thread, since a stop that finds it here or on the thread's own stack
+// is refused or changes a return that it has yet to take. So the thread whose block is asked for on the way back is the same.
+
+// moreStackRecordBytes is a frame record, and moreStackFrameBytes the two.
+let moreStackRecordBytes = 16 as Count
+
+let moreStackFrameBytes = 32 as Count
+
+// moreStackGenerals are the general registers that it keeps, by their numbers.
+function moreStackGenerals(arch ast.TargetArch) returns project.CountList
+	var kept = project.CountList.create(0)
+	for n in keptGenerals(arch) 'generals'
+		let r = regNumOfCount(n)
+		let checks = [checkScratch, checkWanted].contains(target.x64RegisterOf(r)) if arch == x64Arch else [arm64CheckLimit, arm64CheckWanted, arm64CheckReturn].contains(target.arm64RegisterOf(r))
+		if not checks then kept.push(n)
+	end 'generals'
+	if keptBytes(arch, generals: kept.count()) > threadBlockArgumentsBytes then panic("backend: a thread's block has no room for the registers that rt.moreStack keeps")
+	return kept
+end 'moreStackGenerals'
+
+// moreStackKeptVectors is how many vector registers' room it uses of the block for all that it keeps, which rt.stackWipe zeroes.
+function moreStackKeptVectors(arch ast.TargetArch) returns Count
+	return target.alignUp(keptBytes(arch, generals: moreStackGenerals(arch).count()), alignment: vectorBytes) / vectorBytes
+end 'moreStackKeptVectors'
+
+// emitX64MoreStack writes both on x64.
+function emitX64MoreStack(mutates u CodeUnit, system ast.TargetSystem)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStack))
+	// The stack pointer that the function was entered with lies over the return into its check.
+	u.asm.lea(checkWanted, base: rsp, disp: imm32Of(wordBytes))
+	u.asm.jmpSymbol(ir.rtSymbol(ir.Rt.rtMoreStackBig))
+	u.setSectionStack(wordBytes)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStackBig))
+	let start = u.asm.pos()
+	let generals = moreStackGenerals(x64Arch)
+	u.asm.subImm(rsp, imm: imm32Of(moreStackFrameBytes))
+	u.asm.load(checkScratch, base: rsp, disp: imm32Of(moreStackFrameBytes))
+	u.asm.store(rsp, disp: imm32Of(wordBytes), src: checkScratch)
+	u.asm.load(checkScratch, base: rsp, disp: imm32Of(moreStackFrameBytes + wordBytes))
+	u.asm.store(rsp, disp: imm32Of(moreStackRecordBytes + wordBytes), src: checkScratch)
+	u.asm.store(rsp, disp: imm32Of(moreStackRecordBytes), src: rbp)
+	u.asm.lea(rbp, base: rsp, disp: imm32Of(moreStackRecordBytes))
+	u.asm.store(rsp, disp: 0, src: rbp)
+	u.asm.mov(rbp, src: rsp)
+	_ = describeWrittenFrame(u, start: start, size: moreStackFrameBytes)
+	emitX64LoadBlock(u, system: system, dst: checkScratch)
+	emitX64KeptRegisters(u, generals: generals, base: checkScratch, at: threadBlockArgumentsOffset, saves: true)
+	u.asm.leaSymbol(argWord(), symbol: ir.rtSymbol(ir.Rt.rtStackGrown))
+	u.asm.mov(x64InternalArg(1), src: checkWanted)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtMoveStack))
+	emitX64LoadBlock(u, system: system, dst: checkScratch)
+	emitX64KeptRegisters(u, generals: generals, base: checkScratch, at: threadBlockArgumentsOffset, saves: false)
+	u.asm.load(rbp, base: rsp, disp: imm32Of(moreStackRecordBytes))
+	u.asm.addImm(rsp, imm: imm32Of(moreStackFrameBytes))
+	u.asm.ret()
+	u.setSectionStack(target.sum(moreStackFrameBytes, b: wordBytes))
+end 'emitX64MoreStack'
+
+// emitX64LoadBlock sets dst to the address of the thread's block, and changes no other register.
+function emitX64LoadBlock(mutates u CodeUnit, system ast.TargetSystem, dst target.X64Register)
+	emitLoadContext(u, system: system, dst: dst)
+	u.asm.load(dst, base: dst, disp: imm32Of(contextBlockOffset))
+end 'emitX64LoadBlock'
+
+// emitArm64MoreStack writes both on arm64.
+function emitArm64MoreStack(mutates u CodeUnit, system ast.TargetSystem)
+	let sp = target.Arm64Register.sp
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStack))
+	u.asm.arm64Mov(arm64CheckWanted, src: sp)
+	u.asm.arm64JumpSymbol(ir.rtSymbol(ir.Rt.rtMoreStackBig))
+	u.setSectionStack(0)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStackBig))
+	let start = u.asm.pos()
+	let generals = moreStackGenerals(arm64Arch)
+	u.asm.arm64ReserveStack(moreStackFrameBytes)
+	u.asm.arm64Store(sp, disp: arm64Disp(moreStackRecordBytes), src: arm64FramePointer)
+	u.asm.arm64Store(sp, disp: arm64Disp(moreStackRecordBytes + wordBytes), src: arm64CheckReturn)
+	u.asm.arm64AddImm(arm64FramePointer, src: sp, value: arm64Disp(moreStackRecordBytes))
+	u.asm.arm64Store(sp, disp: 0, src: arm64FramePointer)
+	u.asm.arm64Store(sp, disp: arm64Disp(wordBytes), src: arm64LinkRegister)
+	u.asm.arm64Mov(arm64FramePointer, src: sp)
+	_ = describeWrittenFrame(u, start: start, size: moreStackFrameBytes)
+	// The return into the check is in the frame, so that its register is free for the block's address.
+	emitArm64LoadBlock(u, system: system, dst: arm64CheckReturn)
+	emitArm64KeptRegisters(u, generals: generals, base: arm64CheckReturn, at: threadBlockArgumentsOffset, saves: true)
+	u.asm.arm64Address(arm64ArgWord(), symbol: ir.rtSymbol(ir.Rt.rtStackGrown))
+	u.asm.arm64Mov(arm64InternalArg(1), src: arm64CheckWanted)
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtMoveStack))
+	emitArm64LoadBlock(u, system: system, dst: arm64CheckReturn)
+	emitArm64KeptRegisters(u, generals: generals, base: arm64CheckReturn, at: threadBlockArgumentsOffset, saves: false)
+	// The return of the function goes back into the link register, where its body expects it, and the one into the check into a scratch.
+	u.asm.arm64Load(arm64FramePointer, base: sp, disp: arm64Disp(moreStackRecordBytes))
+	u.asm.arm64Load(arm64LinkRegister, base: sp, disp: arm64Disp(moreStackRecordBytes + wordBytes))
+	u.asm.arm64Load(arm64CheckReturn, base: sp, disp: arm64Disp(wordBytes))
+	u.asm.arm64ReleaseStack(moreStackFrameBytes)
+	u.arm64JumpRegister(arm64CheckReturn)
+	u.setSectionStack(moreStackFrameBytes)
+end 'emitArm64MoreStack'
+
+// emitArm64LoadBlock is emitX64LoadBlock on arm64. It changes arm64Scratch too, which no argument is in.
+function emitArm64LoadBlock(mutates u CodeUnit, system ast.TargetSystem, dst target.Arm64Register)
+	emitArm64LoadContext(u, system: system, dst: dst)
+	u.asm.arm64Load(dst, base: dst, disp: arm64Disp(contextBlockOffset))
+end 'emitArm64LoadBlock'

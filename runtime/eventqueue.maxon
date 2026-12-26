@@ -927,7 +927,7 @@ function deliveryLeft(entry Count)
 	if (before and deliveringMask) != 1 then return
 	if __Raw.loadAcquire(entry, offset: entryGiveNoteOffset) == noThread then return
 	let giver = __Raw.atomicExchange(entry, offset: entryGiveNoteOffset, value: noThread)
-	if giver != noThread then semawakeup(threadBlockSwitch(giver))
+	if giver != noThread then semawakeup(threadBlock(giver))
 end 'deliveryLeft'
 
 // freeListOf is the offset in the scheduler's record of the free list that an entry of a kind is taken from and given back to: a
@@ -1020,6 +1020,7 @@ end 'entryGive'
 // old. The wait is Go's lock_sema.go notesleep on entryGiveNoteOffset, whose key is this thread's context, which the take that
 // leaves the count at 0 wakes (deliveryLeft); a wake that a later take makes is looked at again, so the note is set before each look.
 function deliveriesDrained(scheduler Count, entry Count)
+	__Raw.askWholeStack()
 	_ = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: sequenceStep)
 	let block = semaBlock(__Raw.threadContext())
 	while true 'delivering'
@@ -1060,7 +1061,7 @@ function eventWaitArgument(context Count, delay Count) returns Count
 	#endif
 	#if os(macOS)
 		if delay != takeEventsNoWait then return noTimeout
-		let timeout = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset)
+		let timeout = __Raw.wrappingAdd(threadBlock(context), right: threadBlockClockOffset)
 		__Raw.storeWord(timeout, offset: 0, value: 0)
 		__Raw.storeWord(timeout, offset: wordBytes, value: 0)
 		return timeout
@@ -1091,7 +1092,7 @@ let eventTimerKey = 3 as Count
 	// wait took nothing else, is that timeout: the take waits again for any time left (takeEvents), as from a system's timeout.
 	function eventsWaited(context Count, delay Count) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
+		let events = __Raw.wrappingAdd(threadBlock(context), right: threadBlockEventsOffset)
 		let timed = delay != takeEventsForever and delay != takeEventsNoWait
 		if timed then eventTimerArm(context, scheduler: scheduler, delay: delay)
 		let got = eventQueueWait(context, scheduler: scheduler, events: events, delay: delay)
@@ -1435,7 +1436,7 @@ end 'tookBreak'
 	// before.
 	function eventsWaited(context Count, delay Count) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		let entries = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
+		let entries = __Raw.wrappingAdd(threadBlock(context), right: threadBlockEventsOffset)
 		var got = 0 as Count
 		var wait = eventWaitArgument(context, delay: delay)
 		if delay != takeEventsForever and delay != takeEventsNoWait 'timed'
@@ -1458,7 +1459,7 @@ end 'tookBreak'
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		var list = noGreen
 		more = got == eventSlots
-		var entry = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
+		var entry = __Raw.wrappingAdd(threadBlock(context), right: threadBlockEventsOffset)
 		for i in 0 upto got 'entries'
 			let key = __Raw.loadWord(entry, offset: windowsEntryKeyOffset)
 			if key == eventBreakKey 'break'

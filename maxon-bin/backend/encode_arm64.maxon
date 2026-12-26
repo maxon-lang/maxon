@@ -27,6 +27,7 @@ function encodeArm64Function(mutates u CodeUnit, fn MirFunction, instance bool, 
 	u.beginSection(SectionKind.compiled)
 	u.alignSection(start)
 	u.defineFunction(fn.symbol, instance: instance)
+	emitFunctionCheck(u, fn: fn, lay: lay)
 	u.asm.relaxes = true
 	encodeLaidOut(u, fn: fn, lay: lay, arch: arm64Arch, measure: false)
 	while u.asm.farBranches.count() != 0 'relax'
@@ -35,6 +36,7 @@ function encodeArm64Function(mutates u CodeUnit, fn MirFunction, instance bool, 
 		end 'far'
 		u.asm.farBranches.clear()
 		u.rewindSection()
+		emitFunctionCheck(u, fn: fn, lay: lay)
 		encodeLaidOut(u, fn: fn, lay: lay, arch: arm64Arch, measure: false)
 	end 'relax'
 	u.asm.relaxes = false
@@ -295,9 +297,12 @@ function arm64EncodeInstr(mutates u CodeUnit, fn MirFunction, mutates lay BlockL
 		spill then arm64FrameAccess(u, load: false, r: x.a, disp: arm64WordDisp(spillSlotOf(x) as Count) as FullRangeInt)
 		reload or
 		restore then arm64FrameAccess(u, load: true, r: x.a, disp: arm64WordDisp(spillSlotOf(x) as Count) as FullRangeInt)
+		areaBase then arm64FrameAccess(u, load: true, r: x.a, disp: arm64WordDisp(areaBaseSlot(fn) as Count) as FullRangeInt)
 		parallelCopy then panic("backend: a parallel copy that allocation left")
-		frameSetup then arm64EncodeFrameSetup(u, fn: fn, framed: lay.framed)
-		frameTeardown then arm64EncodeFrameTeardown(u, fn: fn, framed: lay.framed)
+		frameSetup then arm64EncodePrologue(u, fn: fn, lay: lay)
+		frameTeardown then arm64EncodeEpilogue(u, fn: fn, lay: lay)
+		areaTake then emitArm64TakeArea(u, fn: fn, lay: lay)
+		areaGive then emitArm64GiveArea(u, fn: fn, lay: lay)
 		counter then u.asm.arm64Count(fn.symbolAt(refIndex(x)), addend: fn.symbolAddendAt(refIndex(x)))
 	end 'kind'
 end 'arm64EncodeInstr'
@@ -365,6 +370,7 @@ end 'arm64EncodeForm'
 function arm64EncodeTarget(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, x MInstr)
 	requireEncodable(x)
 	arm64EncodeForm(u, x: x)
+	if callsUnnamed(x) then u.asm.noteUnnamedCall()
 	match x.ref 'ref'
 		none then return
 		edge then u.asm.arm64UseLabel(lay.label(fn, edge: refIndex(x)), kind: arm64FixupKindOf(x.form))
@@ -407,10 +413,22 @@ function arm64FrameSize(fn MirFunction) returns Count
 	return target.alignUp(try fn.outgoingBytes + arm64FrameRecordBytes + fn.frameBytes() + saved otherwise panic("backend: a frame past memory"), alignment: arm64StackAlignment)
 end 'arm64FrameSize'
 
-// arm64EncodeFrameSetup is the prologue: the frame made room for below the stack pointer, touching each page of a frame
+// arm64EncodePrologue is the frame, then the take of the function's area, and for a function that takes arguments on the stack, their
+// address, its caller's stack pointer, in arm64IncomingBase. arm64EncodeEpilogue is the give of the area and then the end of the frame.
+function arm64EncodePrologue(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
+	arm64EncodeFrameSetup(u, fn: fn, framed: lay.framed)
+	if framesArea(fn) then emitArm64TakeArea(u, fn: fn, lay: lay)
+	if fn.incomingStack then u.asm.arm64AddImm(arm64IncomingBase, src: arm64FramePointer, value: arm64Disp(arm64IncomingDisp(fn)))
+end 'arm64EncodePrologue'
+
+function arm64EncodeEpilogue(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
+	if framesArea(fn) then emitArm64GiveArea(u, fn: fn, lay: lay)
+	arm64EncodeFrameTeardown(u, fn: fn, framed: lay.framed)
+end 'arm64EncodeEpilogue'
+
+// arm64EncodeFrameSetup makes the frame: the frame made room for below the stack pointer, touching each page of a frame
 // past one, the frame record stored above the outgoing arguments and the frame pointer pointed at it, the callee-saved
-// registers the function's values were given kept above the slots, and for a function that takes arguments on the stack,
-// their address, its caller's stack pointer, in arm64IncomingBase. A leaf with no frame has no prologue.
+// registers the function's values were given kept above the slots. A leaf with no frame has none.
 function arm64EncodeFrameSetup(mutates u CodeUnit, fn MirFunction, framed bool)
 	if not framed 'leaf'
 		u.setSectionLeaf(0, prologue: 0)
@@ -428,9 +446,6 @@ function arm64EncodeFrameSetup(mutates u CodeUnit, fn MirFunction, framed bool)
 		u.asm.arm64Mov(arm64FramePointer, src: arm64Scratch)
 	end 'room'
 	arm64SaveCallee(u, fn: fn, load: false)
-	if fn.incomingStack 'incoming'
-		u.asm.arm64AddImm(arm64IncomingBase, src: arm64FramePointer, value: arm64Disp(arm64IncomingDisp(fn)))
-	end 'incoming'
 end 'arm64EncodeFrameSetup'
 
 // arm64ReserveTouching moves the stack pointer down by bytes, and touches each page of a room of more than one, in order.

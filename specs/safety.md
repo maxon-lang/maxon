@@ -21,16 +21,15 @@ fault. The handler needs stack of its own once the thread's is spent: Windows re
 `SetThreadStackGuarantee`, and a POSIX lane runs the handler on the thread's alternate signal stack. A
 POSIX handler tells an overflow from a bad address by where the fault lands — within 64 KiB of the
 stack pointer is the stack's own guard. A green thread's stack does not overflow this way and has no guard
-page: its prologue guard grows it first, up to 1 GiB, and a recursion that needs more stops there with the
-same panic and exit code. A frame no prologue guard checks — a runtime body — runs inside the guard
-margin the prologue guards keep clear, and the build proves every chain of such frames fits that margin and
-refuses a recursion among them (E5004, `specs/stack-guard-pages.md`). The OS-backed stacks — the main
-thread's, every OS thread's, the signal stack and the per-M system stack — keep real guard regions, and a
-fault there reports the same panic.
+page: the check at a function's entry grows it first, up to 256 MiB, and a recursion that needs more stops there
+with the same exit code and `panic: stack overflow`, which no fault address follows. A function without a
+check, and the runtime's hand-written code, run in the room under the stack's limit, and the build proves that
+every chain of them fits it. The OS-backed stacks — the main thread's, every OS thread's and the signal
+stacks — keep real guard regions, and a fault there reports the panic.
 
 A fault on a green thread is covered the same way: every OS thread registers its own alternate signal
-stack on the POSIX lanes, and on Windows every green thread's stack keeps the OS's reservation clear below
-its guard word, where the kernel builds a faulting thread's exception record.
+stack on the POSIX lanes, and on Windows every green thread's stack keeps room below its limit where the
+kernel builds a faulting thread's exception record.
 
 The fault-handler infrastructure does not yet support `recover()` — once a fault
 fires, the process always exits.
@@ -993,7 +992,7 @@ panic: stack overflow
 <!-- test: unbounded-recursion-on-a-green-thread-panics-with-stack-overflow -->
 <!-- runs: alone -->
 The `sleep` runs the scheduler, which puts `main` on a green thread, whose stack grows on demand instead of
-faulting. Growth stops at 1 GiB, and the recursion that asks for more stops with the same line and
+faulting. Growth stops at 256 MiB, and the recursion that asks for more stops with the same line and
 exit code as one that runs an OS thread's stack out — reported from the frame whose entry asked. The case
 grows a stack to that limit and the last growth holds both copies, so it runs with no other case beside it.
 `wasm32-wasi` is excluded: its `sleep` is a blocking host wait with no scheduler behind it, so `main` stays

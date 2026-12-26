@@ -1,0 +1,334 @@
+// What of the runtime's stacks a program's run does not show. A green thread's stack is read by an address only where the reader
+// knows that it is the stack's now, so the functions of the runtime that take a stack pointer, a frame pointer or a bound out of a
+// record are those listed here and no other, and none takes the address of its own frame record to hand it on. And the walks that
+// take much stack run on the worker's, not on the green thread's that they list.
+
+// recordWords are the words of the runtime's records that hold a stack pointer, a frame pointer or a bound of a stack, and the
+// functions that give such a word to their callers.
+let recordWords = ["switchSpOffset", "switchRbpOffset", "switchStackBaseOffset", "switchStackLowOffset", "systemRecordSpOffset", "systemRecordFpOffset", "greenReturnSlotOffset", "contextStackRootOffset", "contextStackGuardOffset", "contextSignalStackOffset", "stackRecordLimitOffset", "stackRecordSpanOffset", "switchedStackSpan", "spanEnd", "spanLow", "stackLimit", "workerFrame", "threadStack", "greenStackHolds", "runningStack"]
+
+// The functions of the runtime that name one of recordWords, but for their own name. A stack that moves leaves an address read before the
+// move pointing at what it held, so a function joins a list only for the reason that the list gives.
+
+// boundReaders read a bound of a green thread's stack out of the one word that has both (switchedStackSpan), compare an address with it or
+// give one of the two on, and keep none: what they say holds for the stack that the word had. The callers that hold on to it are in the
+// other lists.
+let boundReaders = ["greenStackHolds", "limitStack", "movedLimit", "onStackOf", "spanLow", "stackLimit", "stopHasRoom", "switchedStackSpan"]
+
+// offStackReaders read of the running green thread's stack while its thread is off it: in a call on the thread's own stack or in a handler,
+// neither of which any function of the green thread runs in, so no check moves the stack before they are done.
+let offStackReaders = ["capturedStack", "dumpThreads", "failingStart", "leftGreenStack", "listFatally", "nextFrameRecord", "offGreenStack", "runningFrames", "runningStack", "stopAtReturn", "stopFinding", "switchedOnto", "underAsked"]
+
+// restingReaders read of the stack of a green thread that does not run: one that starts or has finished, or one that waits as the world is
+// frozen, where a thread that the freeze has missed gives no stack back that it moves (stacksStand).
+let restingReaders = ["closeStack", "dumpGreenStack", "finished", "giveStack", "hasRoom", "keepStack", "releaseStack", "shareStack"]
+
+// moveWriters are the move itself, which changes every word that names a place in the stack.
+let moveWriters = ["goneOver", "grownClass", "shrinkStack", "shrunkClass", "stackGrown", "stackIs", "stackMoved", "stackShrunk"]
+
+// fixedReaders read of a stack that never moves: a thread's own, or its signals'.
+let fixedReaders = ["listAlone", "startThread", "threadStack", "unmapSignalStack", "workerFrame"]
+
+// instantReaders compare an address of their own frame, or what they are given, with the bounds at once, and give the answer alone.
+let instantReaders = ["onGreenStack"]
+
+function recordReaders() returns StringArray
+	var readers = StringArray.create(0)
+	for list in [boundReaders, offStackReaders, restingReaders, moveWriters, fixedReaders, instantReaders] 'lists'
+		for name in list 'names'
+			if readers.contains(name) then panic("runtime stacks: {name} is in two lists")
+			readers.push(name.clone())
+		end 'names'
+	end 'lists'
+	return readers
+end 'recordReaders'
+
+// layoutFile is the runtime's generated file of the offsets, which names each and reads none.
+let layoutFile = "layout_gen"
+
+// hostSystems are the systems whose stacks grow, by the names that the runtime's source has for them.
+let hostSystems = ["Windows", "Linux", "macOS"]
+
+// RuntimeLine is a line of the runtime's source without its comment, the function it is in, "" outside one, and which of hostSystems it is
+// compiled for, on one architecture at least.
+type RuntimeLine
+	export var file as String
+	export var within as String
+	export var code as String
+	export var systems as StringArray
+
+	static function make(file String, within String, code String, systems StringArray) returns Self
+		return Self{file: file.clone(), within: within.clone(), code: code.clone(), systems: systems.clone()}
+	end 'make'
+end 'RuntimeLine'
+
+typealias RuntimeLines = Array with RuntimeLine
+
+// runtimeLines are the lines of every file of the runtime but layoutFile. fmt lays a function out from a line that starts with its
+// keyword to the line that ends its name's block.
+function runtimeLines() returns RuntimeLines
+	var lines = RuntimeLines.create(0)
+	let dir = match checkoutHome().runtime 'runtime'
+		some(path) gives path.clone()
+		none gives panic("the checkout has no runtime directory")
+	end 'runtime'
+	for entry in (try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("{dir} cannot be listed")) 'entries'
+		if not entry.path.endsWith(project.sourceExtension) or entry.path.contains(layoutFile) then continue 'entries'
+		var within = ""
+		var arms = Arms.create(0)
+		for line in (try File.readText(try FilePath.from(entry.path) otherwise panic("{entry.path} is not a path")) otherwise panic("{entry.path} cannot be read")).split("\n") 'lines'
+			let code = (try line.split("//").first() otherwise panic("a split has a part")).clone()
+			let text = code.trim()
+			let declared = text.replace("export ", with: "")
+			if declared.startsWith(functionKeyword) then within = (try declared.replace(functionKeyword, with: "").split("(").first() otherwise panic("a split has a part")).clone()
+			if text.startsWith("#if ") then arms.push(text.clone())
+			if text.startsWith("#else") 'otherwise'
+				let taken = try arms.pop() otherwise panic("an #else of no #if")
+				arms.push("{otherwiseWord}{taken}")
+			end 'otherwise'
+			if text.startsWith("#endif") then _ = try arms.pop() otherwise panic("an #endif of no #if")
+			lines.push(RuntimeLine.make(ast.lastComponent(entry.path), within: within, code: code, systems: systemsOf(arms)))
+			if text == "end '{within}'" then within = ""
+		end 'lines'
+	end 'entries'
+	return lines
+end 'runtimeLines'
+
+let functionKeyword = "function "
+
+// Arms are the conditions that a line is under, the outermost first, each with otherwiseWord before it in its other arm.
+typealias Arms = Array with String
+
+let otherwiseWord = "otherwise "
+
+// systemsOf are those of hostSystems that a line under conditions is compiled for. One that asks for the architecture holds for all of them.
+function systemsOf(arms Arms) returns StringArray
+	var systems = StringArray.create(0)
+	for system in hostSystems 'systems'
+		var compiled = true
+		for arm in arms 'arms'
+			if arm.contains("arch(") then continue 'arms'
+			let named = arm.contains("os({system})") != arm.contains("not os(")
+			compiled = compiled and named != arm.startsWith(otherwiseWord)
+		end 'arms'
+		if compiled then systems.push(system.clone())
+	end 'systems'
+	return systems
+end 'systemsOf'
+
+// namesWord is whether code holds name as a whole word.
+function namesWord(code String, name String) returns bool
+	let parts = code.split(name)
+	for at in 1 upto parts.count() 'occurrences'
+		if not endsInName(parts.get(at - 1)) and not startsInName(parts.get(at)) then return true
+	end 'occurrences'
+	return false
+end 'namesWord'
+
+function startsInName(text String) returns bool
+	return not text.isEmpty() and ast.isIdentByte(text.byteAt(0))
+end 'startsInName'
+
+function endsInName(text String) returns bool
+	if text.isEmpty() then return false
+	let last = try text.byteLength() - 1 otherwise panic("a text that is not empty has a last byte")
+	return ast.isIdentByte(text.byteAt(last))
+end 'endsInName'
+
+test 'no function of the runtime takes the address of its own frame record'
+	for line in runtimeLines() 'lines'
+		if line.code.contains("__Raw.framePointer") then panic("runtime stacks: {line.file}, {line.within}: a walk starts from the frame pointer that rt.onWorkerStack gives the function it runs, its caller's: {line.code.trim()}")
+	end 'lines'
+end 'no function of the runtime takes the address of its own frame record'
+
+test 'the words of a stack in the records are read by the functions listed and no other'
+	let readers = recordReaders()
+	var found = StringArray.create(0)
+	for line in runtimeLines() 'lines'
+		if line.within == "" then continue 'lines'
+		for word in recordWords 'words'
+			if word == line.within or not namesWord(line.code, name: word) then continue 'words'
+			if not readers.contains(line.within) then panic("runtime stacks: {line.file}, {line.within} names {word} and is in no list of recordReaders: a stack that moves leaves an address read before the move behind")
+			if not found.contains(line.within) then found.push(line.within.clone())
+		end 'words'
+	end 'lines'
+	for name in readers 'gone'
+		if not found.contains(name) then panic("runtime stacks: {name} is in recordReaders and names no word of a stack")
+	end 'gone'
+end 'the words of a stack in the records are read by the functions listed and no other'
+
+// sleepCalls sleep on the running thread's sema, which a wait for a lock sleeps on too. sleepersOffStack call one where no check has a stack
+// grow, on the thread's own stack: a function that calls callWithWords gives the address of each.
+let sleepCalls = ["semasleep", "semasleepFor"]
+
+let sleepersOffStack = ["noteSleptFor"]
+
+test 'a function that sleeps on its thread s sema asks for its whole depth at its entry'
+	// The words by which others know of a wait are written before the sleep. A stack that grew between would take a lock, and wait for it by the
+	// same words and the same sema.
+	let lines = runtimeLines()
+	var asks = StringArray.create(0)
+	for line in lines 'asks'
+		if namesWord(line.code, name: "askWholeStack") then asks.push(line.within.clone())
+	end 'asks'
+	var sleeps = 0 as Count
+	for line in lines 'sleepers'
+		for name in sleepCalls 'names'
+			if line.within == "" or sleepCalls.contains(line.within) or not namesWord(line.code, name: name) then continue 'names'
+			sleeps = sleeps + 1
+			if not asks.contains(line.within) and not sleepersOffStack.contains(line.within) then panic("runtime stacks: {line.file}, {line.within} calls {name} and does not say __Raw.askWholeStack")
+		end 'names'
+		for name in sleepersOffStack 'off'
+			if namesWord(line.code, name: name) and line.within != name and not line.code.contains("callWithWords(__Raw.codeAddress(\"{name}\")") then panic("runtime stacks: {line.file}, {line.within} calls {name} on the stack that it runs on")
+		end 'off'
+	end 'sleepers'
+	if sleeps < sleepCalls.count() then panic("runtime stacks: the runtime sleeps on a thread's sema at {sleeps} places")
+end 'a function that sleeps on its thread s sema asks for its whole depth at its entry'
+
+// growthLeavesOut are functions that the growth of a stack may not reach. The function whose stack grows may be one of them, half way
+// through what only its thread writes: the heap's lists, the timespec of the thread's block, a park. endingCalls are those that end the
+// program or stop the thread for good, so that nothing which they call matters.
+let growthLeavesOut = ["alloc", "allocUncounted", "free", "freeUncounted", "nanotime", "sleepMicros", "enterBlocking", "park", "greenPark"]
+
+let endingCalls = ["runtimeFatal", "stackOverflowed", "lockFatal", "freezeStop", "pagesOutOfMemory", "pagesRefused"]
+
+// Reached are the functions of the runtime that the code of some reaches by its calls, each with the way that led there.
+type Reached
+	export var names as StringArray
+	export var ways as StringArray
+
+	// from are those that roots reach on a system, the roots too, but what endingCalls call.
+	static function from(consumes roots StringArray, lines RuntimeLines, system String) returns Self
+		var declared = StringArray.create(0)
+		for line in lines 'names'
+			if line.within != "" and line.systems.contains(system) and not declared.contains(line.within) then declared.push(line.within.clone())
+		end 'names'
+		var ways = roots.clone()
+		var reached = roots
+		var next = 0 as Count
+		while next < reached.count() 'walk'
+			let within = reached.get(next).clone()
+			let way = (try ways.get(next) otherwise panic("runtime stacks: a function that is reached with no way")).clone()
+			next = next + 1
+			if endingCalls.contains(within) then continue 'walk'
+			for line in lines 'calls'
+				if line.within != within or not line.systems.contains(system) or line.code.trim().startsWith(functionKeyword) then continue 'calls'
+				for part in line.code.replace("__Raw.codeAddress(\"", with: "").replace("\")", with: "(").split("(") 'parts'
+					let name = lastWord(part)
+					if declared.contains(name) and not part.endsWith(".{name}") and not reached.contains(name) 'called'
+						ways.push("{way} {name}")
+						reached.push(name)
+					end 'called'
+				end 'parts'
+			end 'calls'
+		end 'walk'
+		return Self{names: reached, ways: ways}
+	end 'from'
+
+	// refuse ends the test where one of forbidden is reached.
+	function refuse(forbidden StringArray, system String, what String)
+		for (i, name) in names.enumerated() 'reached'
+			if not forbidden.contains(name) then continue 'reached'
+			let way = try ways.get(i as Count) otherwise panic("runtime stacks: a function that is reached with no way")
+			panic("runtime stacks: {system}: {name} is reached from {what}: {way}")
+		end 'reached'
+	end 'refuse'
+end 'Reached'
+
+test 'the growth of a stack reaches nothing that the function which grows may be in the middle of'
+	let lines = runtimeLines()
+	for system in hostSystems 'systems'
+		let growth = Reached.from(["stackGrown", "stackShrunk"] as StringArray, lines: lines, system: system)
+		growth.refuse(growthLeavesOut, system: system, what: "the growth of a stack")
+		for name in ["mappedStack", "releaseStack", "countedAlloc", "countedFree", "lock2"] 'must'
+			if not growth.names.contains(name) then panic("runtime stacks: {system}: the growth of a stack reaches only {growth.names.joined(separator: " ")}, not {name}")
+		end 'must'
+	end 'systems'
+end 'the growth of a stack reaches nothing that the function which grows may be in the middle of'
+
+test 'a function that asks for its whole depth never parks, which would give its room away'
+	let lines = runtimeLines()
+	var asks = StringArray.create(0)
+	for line in lines 'asks'
+		if (namesWord(line.code, name: "askWholeStack") or namesWord(line.code, name: "calleeStackDepth")) and not asks.contains(line.within) then asks.push(line.within.clone())
+	end 'asks'
+	for system in hostSystems 'systems'
+		Reached.from(asks.clone(), lines: lines, system: system).refuse(["shrinkStack"] as StringArray, system: system, what: "a function that asks for its whole depth")
+	end 'systems'
+	if Reached.from(["parkGreen"] as StringArray, lines: lines, system: "Linux").names.contains("shrinkStack") then return
+	panic("runtime stacks: a park does not reach shrinkStack")
+end 'a function that asks for its whole depth never parks, which would give its room away'
+
+// lastWord is the name that a text ends with, "" for none.
+function lastWord(text String) returns String
+	var start = text.byteLength()
+	while start > 0 and ast.isIdentByte(text.byteAt(start - 1)) 'back'
+		start = start - 1
+	end 'back'
+	var name = ByteArray.create(0)
+	for at in start upto text.byteLength() 'name'
+		name.push(text.byteAt(at))
+	end 'name'
+	return String.from(name)
+end 'lastWord'
+
+// filledBytes is how much of its stack below itself a probe of stackProbe fills, from fillStart below its frame record, and
+// doorReach how far below that record the code of a diagnostic may write on the green thread's stack: what the call to it, the
+// hooks and the door to the worker's stack take, on either architecture. doorCallers is the most frame records from the one the
+// door was called from up to main's: the sampler, the function that calls it and the alloc door.
+let fillStart = 256 as Count
+
+let filledBytes = 8192 as Count
+
+let doorReach = 640 as Count
+
+let doorCallers = 3 as Count
+
+let doorNotEntered = 4 as ExitCode
+
+// stackProbe is a test of the runtime in which main, on a green thread, has its stack grow until it holds what is filled, runs warm, fills its stack below it, clears the frame
+// pointer of its thread's system record, which a door writes and never clears, and runs measured. It ends with doorNotEntered
+// where the record then names no frame that a call of main's made, and else prints how far below main's frame record anything
+// was written.
+function stackProbe(warm String, measured String) returns String
+	return "let fillStart = {fillStart} as Count\n\nlet filledBytes = {filledBytes} as Count\n\nlet fillWord = 0x5A5A5A5A5A5A5A as Count\n\nfunction main() returns ExitCode\n\tsleepMs(0)\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)\n\t_ = deepened(filledBytes / wordBytes)\n{warm}\tlet own = callersFrame()\n\tlet record = __Raw.wrappingAdd(__Raw.threadContext(), right: contextSystemRecordOffset)\n\tlet start = __Raw.wrappingSub(own, right: fillStart)\n\tvar filled = 0 as Count\n\twhile filled < filledBytes 'fill'\n\t\tfilled = __Raw.wrappingAdd(filled, right: wordBytes)\n\t\t__Raw.storeWord(__Raw.wrappingSub(start, right: filled), offset: 0, value: fillWord)\n\tend 'fill'\n\t__Raw.storeWord(record, offset: systemRecordFpOffset, value: 0)\n{measured}\tvar frame = __Raw.loadWord(record, offset: systemRecordFpOffset)\n\tfor _ in 0 upto {doorCallers} 'callers'\n\t\tif frame != 0 and frame != own then frame = __Raw.loadWord(frame, offset: 0)\n\tend 'callers'\n\tif frame != own then exitProcess({doorNotEntered})\n\tvar deepest = filledBytes\n\twhile deepest > 0 and __Raw.loadWord(__Raw.wrappingSub(start, right: deepest), offset: 0) == fillWord 'look'\n\t\tdeepest = __Raw.wrappingSub(deepest, right: wordBytes)\n\tend 'look'\n\twriteNumber(__Raw.stdoutAddress(), n: __Raw.wrappingAdd(fillStart, right: deepest), unsigned: true)\n\texitProcess(0)\n\treturn 0\nend 'main'\n\nfunction deepened(n Count) returns Count\n\tif n == 0 then return 0\n\treturn __Raw.wrappingAdd(deepened(__Raw.wrappingSub(n, right: 1)), right: n)\nend 'deepened'\n\nfunction callersFrame() returns Count\n\treturn __Raw.onWorkerStack(__Raw.codeAddress(\"frameAbove\"), arg1: 0)\nend 'callersFrame'\n\nfunction frameAbove(word Count, frame Count) returns Count\n\treturn __Raw.loadWord(frame, offset: word)\nend 'frameAbove'\n"
+end 'stackProbe'
+
+// expectOffStack holds the run of a stackProbe to a call of the door below main and to writes no deeper than doorReach.
+function expectOffStack(out ProgramOutput, what String)
+	if target.shellExitCodeOf(out.status) == doorNotEntered then panic("runtime stacks: {what} runs on the green thread's stack: no call below main went to the worker's")
+	if target.shellExitCodeOf(out.status) != 0 then panic("runtime stacks: {what} ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	let reached = match consumes parseCount(out.stdout) 'depth'
+		some(bytes) gives bytes
+		none gives panic("runtime stacks: {what} prints no depth: {out.stdout}{out.stderr}")
+	end 'depth'
+	if reached > doorReach then panic("runtime stacks: {what} writes {reached} bytes below its caller's frame on the green thread's stack, past the {doorReach} of a call on the worker's")
+end 'expectOffStack'
+
+// warmBox takes a box once, so that the measured one comes from a filled free list.
+let warmBox = "\tfree(alloc(64))\n"
+
+let takenBox = "\tlet box = alloc(64)\n"
+
+// sampledBox is warmBox in a program that ends where the box joined no profile, since nothing is sampled then.
+let sampledBox = "\tfree(alloc(64))\n\tif __Raw.loadWord(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset), offset: heapProfileOffset) == noHeapProfile then exitProcess(3)\n"
+
+test 'a heap profile samples a box from the worker stack'
+	var made = TestDirectory.make("runtime-stacks", of: "heap-sample")
+	var switches = ast.RuntimeSwitches.none()
+	switches.profilesHeap = true
+	_ = switchedProbe(made, name: "heap-sample", source: stackProbe(sampledBox, measured: takenBox), switches: switches, what: "runtime stacks")
+	var environment = StringArray.create(0)
+	environment.push("{ir.heapProfileRateVariable}{assignedValueSeparator}{everyBoxRate}")
+	let out = ranProgram(stagedExecutable(made.path, name: "heap-sample", target: hostTarget()), environment: environment, arguments: StringArray.create(0), what: "runtime stacks: the heap's sample")
+	made.ended()
+	expectOffStack(out, what: "a sample of the heap profile")
+end 'a heap profile samples a box from the worker stack'
+
+test 'the sanitizer takes the stack of a box from the worker stack'
+	expectOffStack(probeRun("sanitized-stack", source: stackProbe(warmBox, measured: takenBox), sanitizes: true, options: ""), what: "the stack of a sanitized box")
+end 'the sanitizer takes the stack of a box from the worker stack'
+
+test 'the fatal trace is listed from the worker stack'
+	expectOffStack(probeRun("listed-stack", source: stackProbe("", measured: "\t_ = fatalTraceback(noRegisters)\n"), sanitizes: false, options: ""), what: "the listing of the calls")
+end 'the fatal trace is listed from the worker stack'

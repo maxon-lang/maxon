@@ -669,7 +669,7 @@
 				return
 			end 'monitor'
 		#endif
-		let block = threadBlockSwitch(context)
+		let block = threadBlock(context)
 		let framed = __Raw.frameBuffer(timespecBytes)
 		let time = framed if block == noThreadBlock else __Raw.wrappingAdd(block, right: threadBlockClockOffset)
 		__Raw.storeWord(time, offset: 0, value: micros / microsPerSecond)
@@ -677,26 +677,24 @@
 		_ = sysNanosleep(time, remaining: noRemaining)
 	end 'sleepMicros'
 
-	// newStack maps a stack whose pages the system commits as they are touched, its lowest page the guard, as a worker
-	// thread's (startThread).
-	function newStack() returns Count
-		let low = mapReserve(stackReserveBytes)
-		if failed(low) then runtimeFatal(outOfMemory)
-		if failed(guardPage(low, bytes: stackGuardBytes)) then panic("cannot guard a green thread's stack")
-		return stackRecord(low, high: __Raw.wrappingAdd(low, right: stackReserveBytes), limit: low)
-	end 'newStack'
+	// mappedStack is a stack of a number of bytes in a mapping of its own, right above a page that nobody may touch, and closeStack and
+	// releaseStack are for one of these. No other stack has such a page, so a write past the low end of one is found here alone.
+	function mappedStack(bytes Count) returns Count
+		let block = mapReserve(__Raw.wrappingAdd(stackGuardBytes, right: mappedBytes(bytes)))
+		if failed(block) then runtimeFatal(outOfMemory)
+		if failed(guardPage(block, bytes: stackGuardBytes)) then panic("cannot guard a green thread's stack")
+		return __Raw.wrappingAdd(block, right: stackGuardBytes)
+	end 'mappedStack'
 
-	// releaseStackPages gives back the system pages of a stack's reserve between its guard and the part a pooled stack keeps
-	// (stackKeptBytes, below the record), which read zero from then on and which the system commits again as they are touched.
-	// Both ends are whole system pages, as Go's sysUnusedOS requires, and the guard page stays as it is: macOS gives pages back
-	// by mapping over them. A refused give-back leaves the pages committed, which a stack's next owner does not notice, as Go's
-	// sysUnusedOS reports none.
-	function releaseStackPages(stack Count)
-		let system = physPageSize()
-		let first = alignedUp(pooledStackFloor(stack), unit: system)
-		let past = alignedDown(__Raw.wrappingSub(__Raw.loadWord(stack, offset: pooledStackHighOffset), right: stackKeptBytes), unit: system)
-		if first < past then _ = unusedPages(first, bytes: __Raw.wrappingSub(past, right: first))
-	end 'releaseStackPages'
+	// mappedBytes is what such a stack takes of its mapping, whole pages of the system.
+	function mappedBytes(bytes Count) returns Count
+		return alignedUp(bytes, unit: stackGuardBytes)
+	end 'mappedBytes'
+
+	// closeStack makes the memory of the stack of a span a guard, so that whoever uses an address of it faults.
+	function closeStack(span Count)
+		if failed(guardPage(spanLow(span), bytes: mappedBytes(spanBytes(span)))) then panic("a green thread's stack cannot be closed")
+	end 'closeStack'
 
 	// unmapSignalStack unmaps the signal stack of a thread that has ended, its guard page with it, as the thread's start mapped them.
 	function unmapSignalStack(context Count)
@@ -704,9 +702,9 @@
 		if failed(unmapBlock(low, bytes: faultStackGuarantee + stackGuardBytes)) then panic("a thread's signal stack cannot be given back to the system")
 	end 'unmapSignalStack'
 
-	// releaseStack unmaps a stack's reserve, its record with it.
-	function releaseStack(stack Count)
-		if failed(unmapBlock(__Raw.loadWord(stack, offset: pooledStackLowOffset), bytes: stackReserveBytes)) 'failed'
+	// releaseStack gives the mapping of the stack of a span back to the system.
+	function releaseStack(span Count)
+		if failed(unmapBlock(__Raw.wrappingSub(spanLow(span), right: stackGuardBytes), bytes: __Raw.wrappingAdd(stackGuardBytes, right: mappedBytes(spanBytes(span))))) 'failed'
 			panic("a green thread's stack cannot be given back to the system")
 		end 'failed'
 	end 'releaseStack'

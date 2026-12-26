@@ -1,0 +1,24 @@
+// The memory that the areas of a stack's functions take is bounded as the stack is: a recursion whose frames are small, and whose
+// objects of the frame lie in the area, ends as any without an end does, with no scheduler.
+// unsupported-targets: wasm32-wasi
+// expect-exit: 2
+// expect-stderr: panic: stack overflow
+
+// testObjectBytes is the most that an object of a frame may take.
+let testObjectBytes = 4096 as Count
+
+function main() returns ExitCode
+	print("{testDescend(1)}\n")
+	return 0
+end 'main'
+
+// testDescend calls itself for ever, with its frame's words read after each call, so no call is the last thing it does. Each object of its
+// frame holds the address of the other, which so lies in the area.
+function testDescend(n Count) returns Count
+	let first = __Raw.frameBuffer(testObjectBytes)
+	let second = __Raw.frameBuffer(testObjectBytes)
+	__Raw.storeWord(first, offset: 0, value: second)
+	__Raw.storeWord(second, offset: 0, value: first)
+	let below = testDescend(__Raw.wrappingAdd(n, right: 1))
+	return __Raw.wrappingAdd(below, right: __Raw.wrappingAdd(__Raw.loadWord(first, offset: 0), right: __Raw.loadWord(second, offset: 0)))
+end 'testDescend'

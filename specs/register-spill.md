@@ -1305,8 +1305,8 @@ after it has been placed.
 answer rather than cancelling: `sink4(1, 2, 3, 7) = 1237`, `s = sum(1..28) = 406`, `f(0) = 1643`.
 
 ⚠ THE WIDTH IS LOAD-BEARING, for the reason `two-pressure-humps-exhaust-a-positional-gap` gives:
-`a` must be evicted, so the straight-line peak has to exceed the pool of the WIDEST target — 26
-allocatable GPRs on arm64 against x64's 14 — and 28 is the first round number past it.
+`a` must be evicted, so the straight-line peak has to exceed the pool of the WIDEST target — 24
+allocatable GPRs on arm64 against x64's 14 — and 28 is well past it.
 ```maxon
 function sink4(a Integer, b Integer, c Integer, d Integer) returns Integer
 	return try a * 1000 + b * 100 + c * 10 + d otherwise panic("out of range")

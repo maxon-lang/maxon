@@ -1,14 +1,15 @@
-// A thread names the green thread that it has just parked until its word is emptied (leaveGreen), and another thread may run that one to
-// its end by then, and its record gets another stack (giveStack). A signal's handler on the first thread uses doors to the worker's stack all the
-// while. None may take the end of one of the two stacks with the low end of the other, between which the signal's stack may lie: it would go
-// to the worker's stack, over the frames that the thread has there. Here one thread stands off the green thread's stack and uses doors,
-// and another writes the bounds of two stacks in turn, one above the first thread's stack and one below it.
+// A thread names the green thread that it has just parked until its word is emptied (leaveGreen), and another thread may run that one by
+// then, and have it go over to another stack or finish and its record get one (stackIs). A signal's handler on the first thread uses doors to
+// the worker's stack all the while. None may take the end of one of the two stacks with the low end of the other, between which the signal's
+// stack may lie: it would go to the worker's stack, over the frames that the thread has there. Here one thread stands off the green
+// thread's stack and uses doors, and another has the record be of two stacks in turn, one above the first thread's stack and one below it.
+// with: runtime/frames
 // with: runtime/threads
 // unsupported-targets: wasm32-wasi
 //> doors that left the stack that they were called on: 0
 
-// The words that the two share: whether the thread that writes the bounds is to end and whether it runs, the record that it writes, and the ends
-// of the two stacks.
+// The words that the two share: whether the thread that changes the record is to end and whether it runs, the record that it changes, the
+// spans of the two stacks, and how often it has changed the record.
 let testStopOffset = 0 as Count
 
 let testRunsOffset = 8 as Count
@@ -19,12 +20,15 @@ let testAboveOffset = 24 as Count
 
 let testBelowOffset = 32 as Count
 
-let testSharedBytes = 40 as Count
+let testMovedOffset = 40 as Count
+
+let testSharedBytes = 48 as Count
 
 // testApart is far more than the two threads' frames take.
 let testApart = 1048576 as Count
 
-let testDoors = 100000 as Count
+// As many doors are used and as many times is the record changed at least, so that the two threads have run beside one another.
+let testTimes = 100000 as Count
 
 let testRoomBytes = 65536 as Count
 
@@ -43,52 +47,52 @@ end 'main'
 function testStands(shared Count) returns Count
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
-	let high = __Raw.loadWord(record, offset: switchStackBaseOffset)
-	let here = alignedDown(__Raw.framePointer(), unit: testApart)
-	__Raw.storeWord(shared, offset: testRecordOffset, value: record)
-	__Raw.storeWord(shared, offset: testAboveOffset, value: __Raw.wrappingAdd(here, right: stackReserveBytes + testApart + testApart))
-	__Raw.storeWord(shared, offset: testBelowOffset, value: __Raw.wrappingSub(here, right: testApart))
+	let span = switchedStackSpan(g)
+	let limit = __Raw.loadWord(greenArea(g), offset: stackRecordLimitOffset)
+	let own = callersFrame()
+	let here = alignedDown(own, unit: testApart)
+	__Raw.storeWord(shared, offset: testRecordOffset, value: greenArea(g))
+	__Raw.storeWord(shared, offset: testAboveOffset, value: stackSpan(__Raw.wrappingAdd(here, right: testApart + testApart), class: 0))
+	__Raw.storeWord(shared, offset: testBelowOffset, value: stackSpan(__Raw.wrappingSub(here, right: testApart), class: 0))
 	// A door that leaves goes to a room of the test's own and not over the frames of the thread's.
-	let worker = threadBlockSwitch(context)
+	let worker = threadSwitch(context)
 	let kept = __Raw.loadWord(worker, offset: switchSpOffset)
 	__Raw.storeWord(worker, offset: switchSpOffset, value: __Raw.wrappingAdd(keep(testRoomBytes), right: testRoomBytes / 2))
-	_ = startTestThread(schedulerOf(context), code: __Raw.codeAddress("testGives"), argument: shared)
+	_ = startTestThread(schedulerOf(context), code: __Raw.codeAddress("testMoves"), argument: shared)
 	while __Raw.loadAcquire(shared, offset: testRunsOffset) != set 'begins'
 		__Raw.spinPause()
 	end 'begins'
 	var left = 0 as Count
-	for _ in 0 upto testDoors 'doors'
-		if __Raw.onWorkerStack(__Raw.codeAddress("testLeft"), arg1: __Raw.framePointer()) == set then left = __Raw.wrappingAdd(left, right: 1)
+	var used = 0 as Count
+	while used < testTimes or __Raw.loadAcquire(shared, offset: testMovedOffset) < testTimes 'doors'
+		used = __Raw.wrappingAdd(used, right: 1)
+		if __Raw.onWorkerStack(__Raw.codeAddress("testLeft"), arg1: own) == set then left = __Raw.wrappingAdd(left, right: 1)
 	end 'doors'
 	__Raw.storeRelease(shared, offset: testStopOffset, value: set)
 	while __Raw.loadAcquire(shared, offset: testRunsOffset) == set 'ends'
 		__Raw.spinPause()
 	end 'ends'
 	__Raw.storeWord(worker, offset: switchSpOffset, value: kept)
-	testBounds(record, high: high)
+	stackIs(greenArea(g), span: span, limit: limit)
 	return left
 end 'testStands'
 
 // testLeft is whether its door left the stack that its caller has its frame on.
 function testLeft(caller Count) returns Count
-	return unset if __Raw.wrappingSub(caller, right: __Raw.framePointer()) < testApart else set
+	return unset if __Raw.wrappingSub(caller, right: callersFrame()) < testApart else set
 end 'testLeft'
 
-function testGives(context Count)
+function testMoves(context Count)
 	let shared = testThreadArgument(context)
 	let record = __Raw.loadWord(shared, offset: testRecordOffset)
 	__Raw.storeRelease(shared, offset: testRunsOffset, value: set)
-	while __Raw.loadAcquire(shared, offset: testStopOffset) != set 'gives'
-		testBounds(record, high: __Raw.loadWord(shared, offset: testAboveOffset))
-		testBounds(record, high: __Raw.loadWord(shared, offset: testBelowOffset))
-	end 'gives'
+	var moved = 0 as Count
+	while __Raw.loadAcquire(shared, offset: testStopOffset) != set 'moves'
+		stackIs(record, span: __Raw.loadWord(shared, offset: testAboveOffset), limit: 0)
+		stackIs(record, span: __Raw.loadWord(shared, offset: testBelowOffset), limit: 0)
+		moved = __Raw.wrappingAdd(moved, right: 2)
+		__Raw.storeRelease(shared, offset: testMovedOffset, value: moved)
+	end 'moves'
 	__Raw.storeRelease(shared, offset: testRunsOffset, value: unset)
 	endTestThread(context)
-end 'testGives'
-
-// testBounds writes the bounds of a stack that starts under high, as giveStack does.
-function testBounds(record Count, high Count)
-	__Raw.storeRelease(record, offset: switchStackBaseOffset, value: high)
-	__Raw.storeWord(record, offset: switchStackLowOffset, value: pooledStackLow(high))
-end 'testBounds'
+end 'testMoves'

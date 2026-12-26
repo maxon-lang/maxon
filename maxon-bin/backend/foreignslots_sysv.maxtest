@@ -7,6 +7,15 @@ function sysVSlotsUnit() returns CodeUnit
 	return u
 end 'sysVSlotsUnit'
 
+// enterFromCSysVGolden is the start of an entry from C on Linux, which keeps the thread's two words at the given bytes of a distance from rbp.
+function enterFromCSysVGolden(mutates golden ByteArray, limitAt String, wordAt String)
+	emitHex(golden, hex: "64 48 8b 04 25 f8 ff ff ff 48 89 45 {limitAt}") // mov rax, fs:[-8]; mov [rbp...], rax
+	emitHex(golden, hex: "64 48 8b 04 25 f0 ff ff ff 48 89 45 {wordAt}") // mov rax, fs:[-16]; mov [rbp...], rax
+	madeRecordGolden(golden, roomTaken: false)
+	emitHex(golden, hex: "64 4c 89 1c 25 f0 ff ff ff") // mov fs:[-16], r11
+	emitHex(golden, hex: "4d 8b 1b 64 4c 89 1c 25 f8 ff ff ff") // mov r11, [r11]; mov fs:[-8], r11
+end 'enterFromCSysVGolden'
+
 test 'the slots of System V have the stubs that Win64 has'
 	let u = sysVSlotsUnit()
 	let windows = slotsUnit()
@@ -18,9 +27,9 @@ end 'the slots of System V have the stubs that Win64 has'
 test 'the entry of the slots of System V gives the runtime the registers of the arguments and the slot, and C both registers of a result'
 	var golden = ByteArray.create(0)
 	emitHex(golden, hex: "55 48 89 e5 fc") // push rbp; mov rbp, rsp; cld
-	emitHex(golden, hex: "48 81 ec 08 01 00 00") // sub rsp, 264
-	emitHex(golden, hex: "48 89 5d e8 4c 89 65 e0 4c 89 6d d8") // mov [rbp-24], rbx; mov [rbp-32], r12; mov [rbp-40], r13
-	emitHex(golden, hex: "4c 89 75 d0 4c 89 7d c8") // mov [rbp-48], r14; mov [rbp-56], r15
+	emitHex(golden, hex: "48 81 ec 18 01 00 00") // sub rsp, 280
+	emitHex(golden, hex: "48 89 5d d8 4c 89 65 d0 4c 89 6d c8") // mov [rbp-40], rbx; mov [rbp-48], r12; mov [rbp-56], r13
+	emitHex(golden, hex: "4c 89 75 c0 4c 89 7d b8") // mov [rbp-64], r14; mov [rbp-72], r15
 	emitHex(golden, hex: "0f ae 5d fc d9 7d f8") // stmxcsr [rbp-4]; fnstcw [rbp-8]
 	emitHex(golden, hex: "48 89 3c 24 48 89 74 24 08") // mov [rsp], rdi; mov [rsp+8], rsi
 	emitHex(golden, hex: "48 89 54 24 10 48 89 4c 24 18") // mov [rsp+16], rdx; mov [rsp+24], rcx
@@ -35,12 +44,16 @@ test 'the entry of the slots of System V gives the runtime the registers of the 
 	emitHex(golden, hex: "66 48 0f 7e f8 48 89 44 24 78") // movq rax, xmm7; mov [rsp+120], rax
 	emitHex(golden, hex: "48 8d 45 18 48 89 84 24 80 00 00 00") // lea rax, [rbp+24]; mov [rsp+128], rax
 	emitHex(golden, hex: "48 8d 45 10 48 89 84 24 88 00 00 00") // lea rax, [rbp+16]; mov [rsp+136], rax
+	enterFromCSysVGolden(golden, limitAt: "e8", wordAt: "e0")
 	emitHex(golden, hex: "e8 00 00 00 00 4c 89 45 f0") // call rt.foreign.errorsHeld; mov [rbp-16], r8
 	emitHex(golden, hex: "48 8b 4d 08 48 8d 05 00 00 00 00") // mov rcx, [rbp+8]; lea rax, [rip + rt.foreign.slots]
-	emitHex(golden, hex: "48 29 c1 48 c1 e9 03 48 89 e2") // sub rcx, rax; shr rcx, 3; mov rdx, rsp
+	emitHex(golden, hex: "48 29 c1 48 c1 e9 03 48 8d 95 e8 fe ff ff") // sub rcx, rax; shr rcx, 3; lea rdx, [rbp-280]
 	emitHex(golden, hex: "e8 00 00 00 00") // call rt.foreign.entered
 	emitHex(golden, hex: "48 8b 4d f0 4c 89 45 f0") // mov rcx, [rbp-16]; mov [rbp-16], r8
-	emitHex(golden, hex: "e8 00 00 00 00 48 8b 45 f0") // call rt.foreign.errorsPutBack; mov rax, [rbp-16]
+	emitHex(golden, hex: "e8 00 00 00 00") // call rt.foreign.errorsPutBack
+	emitHex(golden, hex: "48 8b 45 e0 64 48 89 04 25 f0 ff ff ff") // mov rax, [rbp-32]; mov fs:[-16], rax
+	emitHex(golden, hex: "48 8b 45 e8 64 48 89 04 25 f8 ff ff ff") // mov rax, [rbp-24]; mov fs:[-8], rax
+	emitHex(golden, hex: "48 8b 45 f0 48 8d a5 e8 fe ff ff") // mov rax, [rbp-16]; lea rsp, [rbp-280]
 	emitHex(golden, hex: "48 8b 94 24 a0 00 00 00") // mov rdx, [rsp+160]
 	emitHex(golden, hex: "f2 0f 10 84 24 a8 00 00 00") // movsd xmm0, [rsp+168]
 	emitHex(golden, hex: "f2 0f 10 8c 24 b0 00 00 00") // movsd xmm1, [rsp+176]
@@ -51,7 +64,8 @@ end 'the entry of the slots of System V gives the runtime the registers of the a
 
 test 'the personality of the entry ends the worker'
 	var golden = ByteArray.create(0)
-	emitHex(golden, hex: "55 48 89 e5") // push rbp; mov rbp, rsp
+	emitHex(golden, hex: "55 48 89 e5 48 83 ec 10") // push rbp; mov rbp, rsp; sub rsp, 16
+	enterFromCSysVGolden(golden, limitAt: "f8", wordAt: "f0")
 	emitHex(golden, hex: "b9 00 00 00 00 e8 00 00 00 00 0f 0b") // mov ecx, 0; call rt.foreign.jumped; ud2
 	expectAt(sysVSlotsUnit(), offset: slotPersonalityOffset, golden: golden, label: "the personality")
 end 'the personality of the entry ends the worker'

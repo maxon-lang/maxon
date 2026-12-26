@@ -1,0 +1,296 @@
+// Where a function takes its area (homes.maxon). Many a function needs one on a rare way alone, as where it writes a message for an error,
+// and each call of it would pay for a take in the prologue. So the take goes to the last block that every read of the area's address
+// comes after, unless the block may run twice in one call or some return may be reached both past it and round it. The returns after the
+// take give the area back and the others have nothing to give; a way that ends in a failure gives nothing. An area is never given back
+// before a return, since what the function called may have kept or given back an address into it.
+//
+// A block that dominates every read runs at most as often as the prologue, so no estimate of how often a way is gone has a say. Where
+// every return comes after the block, the prologue takes the area.
+//
+// AreaWalk holds the allocated code to the same: whichever way control goes, each read of the area's address comes after a take, and each
+// return after a give or with none taken.
+
+// TakePlaces chooses where a function takes its area, and writes the take and the gives. Its lists are reused from one function to the
+// next.
+type TakePlaces implements InstrRewriter
+	// graph has the block that the function is entered by as its node 0, in the place of the block numbered 0, and entry is that block.
+	var graph as ir.Graph
+	var entry as Count
+	// returning is by node whether it ends the frame, and returnCount how many of those that the entry reaches do.
+	var returning as BoolList
+	var returnCount as Count
+	// seen is by node whether the walk from the take has come by it, and waiting the nodes that it has yet to go on from.
+	var seen as BoolList
+	var waiting as project.CountList
+	// readsFlags and passesFlags are by block what findFlagsLiveIn says of it.
+	var readsFlags as BoolList
+	var passesFlags as BoolList
+	// block is where the take goes, due whether it is to be written next, and giving by block whether its return gives.
+	var block as Count
+	var due as bool
+	var giving as BoolList
+	// givesHere is giving of the block being written.
+	var givesHere as bool
+
+	static function new() returns TakePlaces
+		return TakePlaces{graph: ir.Graph.new(), entry: 0, returning: BoolList.create(0), returnCount: 0, seen: BoolList.create(0), waiting: project.CountList.create(0), readsFlags: BoolList.create(0), passesFlags: BoolList.create(0), block: 0, due: false, giving: BoolList.create(0), givesHere: false}
+	end 'new'
+
+	// choose finds the block of fn that takes the area whose address the blocks of readers read, and gives whether that is another one than
+	// the prologue's.
+	function choose(mutates self, fn MirFunction, readers project.CountList) returns bool
+		entry = fn.orderAt(0) as Count
+		if readers.isEmpty() or readers.contains(entry) then return false
+		self.findGraph(fn)
+		var at = Option.none as Option with Count
+		for b in readers 'readers'
+			let n = self.nodeOf(b)
+			if not graph.reachedAt(n) then continue 'readers'
+			at = Option.some(graph.commonDominatorOf(at.unwrap(), other: n) if at.isSome() else n)
+		end 'readers'
+		if not at.isSome() then return false
+		return self.settle(fn, first: at.unwrap())
+	end 'choose'
+
+	// nodeOf is the node of block b, and the block of node b.
+	function nodeOf(b Count) returns Count
+		if b == entry then return 0
+		return entry if b == 0 else b
+	end 'nodeOf'
+
+	function findGraph(mutates self, fn MirFunction)
+		graph.clearEdges()
+		ir.resetFlags(returning, n: fn.blocks.count())
+		for b in 0 upto fn.blocks.count() 'blocks'
+			let n = self.nodeOf(b)
+			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+				if fn.refAt(k) == MRef.edge then graph.addEdge(n, dest: self.nodeOf(fn.edgeAt(fn.edgeOf(k)).target as Count))
+				if fn.kindAt(k) == MKind.frameTeardown then table.setItemAt(returning, at: n, value: true)
+			end 'instrs'
+		end 'blocks'
+		graph.build(fn.blocks.count())
+		returnCount = 0
+		for n in graph.order 'returns'
+			if table.itemAt(returning, at: n) then returnCount = table.successor(returnCount)
+		end 'returns'
+	end 'findGraph'
+
+	// settle goes up the dominators from the node first until control never comes back to the one it stands at, no return is reached both
+	// past it and round it, and nothing reads the flags that it is entered with, which a take writes. It gives false at the entry, and
+	// where each return would give.
+	function settle(mutates self, fn MirFunction, first Count) returns bool
+		ir.resetFlags(seen, n: graph.nodeCount())
+		var knowsFlags = false
+		var n = first
+		while n != 0 'up'
+			let past = self.walkFrom(n)
+			if past != n 'joins'
+				n = past
+				continue 'up'
+			end 'joins'
+			if not knowsFlags 'flags'
+				findFlagsLiveIn(fn, liveIn: readsFlags, passes: passesFlags)
+				knowsFlags = true
+			end 'flags'
+			if not table.itemAt(seen, at: n) and not table.itemAt(readsFlags, at: self.nodeOf(n)) then return self.place(fn, n: n)
+			n = graph.idomAt(n)
+		end 'up'
+		return false
+	end 'settle'
+
+	// walkFrom goes on over what the node n reaches, and gives the last node that dominates it and each return come by.
+	function walkFrom(mutates self, n Count) returns Count
+		var at = n
+		self.waitForNext(n)
+		while waiting.count() > 0 'ways'
+			let next = waiting.pop()
+			if table.itemAt(seen, at: next) then continue 'ways'
+			table.setItemAt(seen, at: next, value: true)
+			if table.itemAt(returning, at: next) then at = graph.commonDominatorOf(at, other: next)
+			self.waitForNext(next)
+		end 'ways'
+		return at
+	end 'walkFrom'
+
+	function waitForNext(mutates self, n Count)
+		for e in graph.succ.rowStart(n) upto graph.succ.rowEnd(n) 'next'
+			waiting.push(graph.succ.entryAt(e))
+		end 'next'
+	end 'waitForNext'
+
+	// place has the block of node n take the area, and its return and those after it give it back, unless these are all.
+	function place(mutates self, fn MirFunction, n Count) returns bool
+		table.setItemAt(seen, at: n, value: true)
+		ir.resetFlags(giving, n: fn.blocks.count())
+		var count = 0 as Count
+		for r in graph.order 'returns'
+			if not table.itemAt(returning, at: r) or not table.itemAt(seen, at: r) then continue 'returns'
+			table.setItemAt(giving, at: self.nodeOf(r), value: true)
+			count = table.successor(count)
+		end 'returns'
+		block = self.nodeOf(n)
+		return count < returnCount
+	end 'place'
+
+	function enter(mutates self, fn MirFunction, b Count)
+		due = b == block
+		givesHere = table.itemAt(giving, at: b)
+	end 'enter'
+
+	function keeps(mutates self, fn MirFunction, k Count, x MInstr) returns bool
+		return not due and not (givesHere and x.kind == MKind.frameTeardown)
+	end 'keeps'
+
+	function rewrite(mutates self, mutates fn MirFunction, k Count, consumes x MInstr)
+		if due then fn.emit(newAreaMove(MKind.areaTake))
+		due = false
+		if givesHere and x.kind == MKind.frameTeardown then fn.emit(newAreaMove(MKind.areaGive))
+		fn.emit(x)
+	end 'rewrite'
+end 'TakePlaces'
+
+// framesArea is whether the prologue of fn takes an area and each of its epilogues gives it.
+function framesArea(fn MirFunction) returns bool
+	return fn.areaBytes > 0 and not fn.takesInBody
+end 'framesArea'
+
+// AreaHeld is what a place in the code knows of the function's area: nothing yet, that it is not taken, that it is, or that it is on one
+// way there and not on another.
+enum AreaHeld
+	unreached
+	without
+	taken
+	either
+end 'AreaHeld'
+
+// AreaWalk is the check of the allocated code of a function that takes its area in its body, and what each block is entered with, which its
+// debug info reads.
+type AreaWalk
+	var entered as Array with AreaHeld
+	var grew as bool
+
+	static function new() returns AreaWalk
+		return AreaWalk{entered: Array.create(0), grew: false}
+	end 'new'
+
+	function enteredAt(b Count) returns AreaHeld
+		return try entered.get(b) otherwise panic("backend: a block past the function's")
+	end 'enteredAt'
+
+	// require ends the compile where a read of the area's address may come before the take, a take after another, or a return with the area
+	// taken. What a block is entered with only grows, so the rounds end.
+	function require(mutates self, fn MirFunction)
+		entered.clear()
+		entered.reserve(fn.blocks.count())
+		for _ in 0 upto fn.blocks.count() 'blocks'
+			entered.push(AreaHeld.unreached)
+		end 'blocks'
+		self.enterWith(fn.orderAt(0) as Count, held: AreaHeld.without)
+		while grew 'rounds'
+			grew = false
+			for o in 0 upto fn.order.count() 'blocks'
+				let b = fn.orderAt(o) as Count
+				if self.enteredAt(b) != AreaHeld.unreached then self.walk(fn, b: b)
+			end 'blocks'
+		end 'rounds'
+	end 'require'
+
+	function enterWith(mutates self, b Count, held AreaHeld)
+		let before = self.enteredAt(b)
+		if before == held or before == AreaHeld.either then return
+		try entered.set(b, value: held if before == AreaHeld.unreached else AreaHeld.either) otherwise panic("backend: a block past the function's")
+		grew = true
+	end 'enterWith'
+
+	function walk(mutates self, fn MirFunction, b Count)
+		var held = self.enteredAt(b)
+		for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+			if fn.refAt(k) == MRef.edge then self.enterWith(fn.edgeAt(fn.edgeOf(k)).target as Count, held: held)
+			held = areaAfter(fn, k: k, held: held)
+		end 'instrs'
+	end 'walk'
+end 'AreaWalk'
+
+// areaAfter is what the code knows of the area past instruction k of fn, before which it knows held, and ends the compile where the
+// instruction may not come there.
+function areaAfter(fn MirFunction, k Count, held AreaHeld) returns AreaHeld
+	return match fn.kindAt(k) 'kind'
+		areaTake gives areaMoved(fn, k: k, held: held, wanted: AreaHeld.without, after: AreaHeld.taken, what: "takes the area")
+		areaBase gives areaMoved(fn, k: k, held: held, wanted: AreaHeld.taken, after: AreaHeld.taken, what: "reads the area's address")
+		areaGive gives areaMoved(fn, k: k, held: held, wanted: AreaHeld.taken, after: AreaHeld.without, what: "gives the area back")
+		frameTeardown gives areaMoved(fn, k: k, held: held, wanted: AreaHeld.without, after: AreaHeld.without, what: "ends the frame")
+		target or
+		copy or
+		parallelCopy or
+		spill or
+		reload or
+		restore or
+		frameSetup or
+		counter gives held
+	end 'kind'
+end 'areaAfter'
+
+function areaMoved(fn MirFunction, k Count, held AreaHeld, wanted AreaHeld, after AreaHeld, what String) returns AreaHeld
+	if held != wanted then panic("backend: {fn.symbol}: instruction {k} {what}, which is {held.name} there and not {wanted.name}")
+	return after
+end 'areaMoved'
+
+// AreaStretches is the code of a function where its area is taken, as stretches from starts up to stops: only there does the frame's word of
+// the area's address hold it, so that the debugger may read a local there.
+type AreaStretches
+	// everywhere is whether it is so in all the code after the prologue.
+	var everywhere as bool
+	var starts as project.CountList
+	var stops as project.CountList
+	// open is whether the last stretch goes on to the end of the last block that find has looked at.
+	var open as bool
+
+	static function new() returns AreaStretches
+		return AreaStretches{everywhere: true, starts: project.CountList.create(0), stops: project.CountList.create(0), open: false}
+	end 'new'
+
+	// find finds the stretches of fn, which lay places, from what held says each block is entered with.
+	function find(mutates self, fn MirFunction, held AreaWalk, lay BlockLayout)
+		everywhere = not fn.takesInBody
+		starts.clear()
+		stops.clear()
+		open = false
+		if everywhere then return
+		for pos in 0 upto lay.order.count() 'blocks'
+			let b = lay.orderAt(pos) as Count
+			self.findIn(fn, lay: lay, b: b, taken: held.enteredAt(b) == AreaHeld.taken)
+		end 'blocks'
+	end 'find'
+
+	function findIn(mutates self, fn MirFunction, lay BlockLayout, b Count, taken bool)
+		var from = placedFrom(fn, lay: lay, b: b, k: fn.blockFirst(b)) if taken else notPlaced
+		// The padding before a block that goes on with the area is between two stretches that are one.
+		if taken and open 'joins'
+			_ = try stops.pop() otherwise panic("backend: no stretch of the area is open")
+			from = try starts.pop() otherwise panic("backend: no stretch of the area is open")
+		end 'joins'
+		open = false
+		for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+			if fn.kindAt(k) == MKind.areaTake then from = placedFrom(fn, lay: lay, b: b, k: table.successor(k))
+			if fn.kindAt(k) != MKind.areaGive then continue 'instrs'
+			self.add(from, stop: lay.codeAtAt(k))
+			from = notPlaced
+		end 'instrs'
+		if from == notPlaced then return
+		self.add(from, stop: lay.codeEndAt(b))
+		open = true
+	end 'findIn'
+
+	function add(mutates self, start Count, stop Count)
+		starts.push(start)
+		stops.push(stop)
+	end 'add'
+end 'AreaStretches'
+
+// placedFrom is where the code of block b goes on from its instruction k.
+function placedFrom(fn MirFunction, lay BlockLayout, b Count, k Count) returns Count
+	for at in k upto fn.blockEnd(b) 'instrs'
+		if lay.codeAtAt(at) != notPlaced then return lay.codeAtAt(at)
+	end 'instrs'
+	return lay.codeEndAt(b)
+end 'placedFrom'

@@ -5,7 +5,7 @@
 // up to a turn of them (runTurn), so an idle service holds no green thread and a busy one one. The gate counts the
 // messages a send has queued and the service has not started, as maxon's does, and holds the service's flags above them.
 // A mailbox has no capacity: a send fails once the service is shut down, and where backpressure would slow a cancelled task.
-// A reply is a cell shaped like a green thread that is awaited (greenAwaited), which never runs: the message's behaviour
+// A reply is a cell (newCell) that is awaited by the words that a coroutine's record has for it: the message's behaviour
 // gives it its value and error as a coroutine's finish would, so an await of it is an await of a coroutine.
 //
 // Backpressure is Pony's (ponyc's actor.c): the runtime slows the senders of a service that falls behind, so overload
@@ -1086,11 +1086,11 @@ end 'serviceSelfHandle'
 
 // Watching a stop (docs/SUBSET.md, "Stops"): `h.stopped()` is a promise of no value that the completion of the service gives: once
 // its mailbox is closed, its last message has ended and every service it ended as their owner has completed
-// (servicetable.maxon). Its cell is a reply's that names the service in its greenServiceOffset, which a reply's never does.
+// (servicetable.maxon). Its cell (cellOfWatch) names the service.
 // `h.notifyStopped` posts a message at that point instead.
 //
 // A watch (watchBytes) is on the list of the service it watches (serviceWatchesOffset) and names what it gives: a reply's cell, or
-// a posted record plus postedTag. Each names it back (greenWatchOffset, postedWatchOffset) while it is listed, and whoever takes
+// a posted record plus postedTag. Each names it back (cellHeldOffset, postedWatchOffset) while it is listed, and whoever takes
 // it off, under the watched service's watches' lock (serviceWatchLockOffset), clears that word and gives it or drops it. So the
 // completion of the watched service, the end of the one a posted watch tells and a cell's cancel take a watch once between
 // them, and none of them looks at a watch of another service, as Go's cancelCtx keeps its children under its own mutex
@@ -1103,9 +1103,7 @@ let noWatch = 0 as Count
 
 function serviceStopped(given Count) returns Count
 	let handle = serviceRecord(given)
-	let cell = newCell(__Raw.threadContext())
-	__Raw.storeWord(cell, offset: greenServiceOffset, value: handle)
-	__Raw.storeWord(cell, offset: greenWatchOffset, value: noWatch)
+	let cell = newCell(cellOfWatch, service: handle, held: noWatch)
 	if not serviceLive(handle, given: given) 'stale'
 		// The service has ended, and its record may be another's: the watch is given at once, as an end gives it.
 		replyGive(cell, value: 0, error: 0)
@@ -1113,7 +1111,7 @@ function serviceStopped(given Count) returns Count
 	end 'stale'
 	let watch = newWatch(cell)
 	lock(handle, offset: serviceWatchLockOffset)
-	let listed = listWatch(handle, watch: watch, given: given, holder: cell, word: greenWatchOffset)
+	let listed = listWatch(handle, watch: watch, given: given, holder: cell, word: cellHeldOffset)
 	unlock(handle, offset: serviceWatchLockOffset)
 	if not listed then giveWatch(watch)
 	return cell
@@ -1556,7 +1554,7 @@ function forgetWatch(watch Count)
 	if (cell and postedTag) != 0 'posted'
 		__Raw.storeWord(__Raw.wrappingSub(cell, right: postedTag), offset: postedWatchOffset(), value: noWatch)
 	end 'posted' else 'cell'
-		__Raw.storeWord(cell, offset: greenWatchOffset, value: noWatch)
+		__Raw.storeWord(cell, offset: cellHeldOffset, value: noWatch)
 	end 'cell'
 end 'forgetWatch'
 
@@ -1573,9 +1571,9 @@ end 'giveWatch'
 
 // unwatch is the cancel of a watch's promise: its watch, if nothing took it yet, is taken off and its cell given.
 function unwatch(cell Count)
-	let svc = __Raw.loadWord(cell, offset: greenServiceOffset)
+	let svc = __Raw.loadWord(cell, offset: cellServiceOffset)
 	lock(svc, offset: serviceWatchLockOffset)
-	let watch = unlistWatch(svc, holder: cell, word: greenWatchOffset)
+	let watch = unlistWatch(svc, holder: cell, word: cellHeldOffset)
 	unlock(svc, offset: serviceWatchLockOffset)
 	if watch == noWatch then return
 	countWatchSteps(1)
@@ -1584,7 +1582,7 @@ end 'unwatch'
 
 // isWatch is whether an awaited cell is a watch's.
 function isWatch(cell Count) returns bool
-	return isCell(cell) and __Raw.loadWord(cell, offset: greenServiceOffset) != noService
+	return __Raw.loadWord(cell, offset: greenKindOffset) == cellOfWatch
 end 'isWatch'
 
 // serviceStopStart is serviceStart of a message of a type whose stop policy is Discard, and says whether it runs or its
@@ -2510,16 +2508,13 @@ function clearGateFlag(svc Count, flag Count)
 	end 'clear'
 end 'clearGateFlag'
 
-// replyNew is the cell of a reply: a green thread's record that is awaited and never runs, so it holds no stack and does
-// not count among the live green threads; the behaviour of the message is the one that counts. It holds the record of the
+// replyNew is the cell of a reply, which does
+// not count among the live green threads: the behaviour of the message is the one that counts. It holds the record of the
 // service the message was sent to and the code address of its behaviour (the thunk the scheduler runs its record with),
 // from the moment it is made, which the report of a deadlock names the reply by ("a reply of T.get") and finds its holder
 // through.
 function replyNew(service Count, body Count) returns Count
-	let cell = newCell(__Raw.threadContext())
-	__Raw.storeWord(cell, offset: greenReplyServiceOffset, value: service)
-	__Raw.storeWord(cell, offset: greenReplyBodyOffset, value: body)
-	return cell
+	return newCell(cellOfReply, service: service, held: body)
 end 'replyNew'
 
 // replyGive finishes a reply as greenMain and finished finish a coroutine: the value and the error first, then the

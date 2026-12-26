@@ -1,0 +1,118 @@
+// C may call the program on a small stack, as that of a signal's handler is, with data of its own beside it. The entry of a callback takes no more of it
+// than the code under it uses: here C calls on 8 KiB, and nothing below or above them changes. What such an entry runs may hold more than the
+// entry has room for: a function that C calls in the callback, on the same stack, holds 4 KiB, which come from the system.
+// Windows alone has the entry of a callback.
+// with: runtime/foreigners
+// with: runtime/callbacks
+// with: runtime/sharedwriting
+// with: callbackcode
+// with: dlls
+// with: sharedobjects
+// with: recorded_c
+// with: library_code
+// with: runtime/members
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> on 8 KiB of stack: [7] within it: returned 1, 0 bytes changed beside it, returned 8
+//> and again: [7] within it: returned 1, 0 bytes changed beside it, returned 8
+//> left nothing behind
+
+#if os(Windows)
+	foreign type Calls has library "none.dll"
+		foreign function none()
+	end 'Calls'
+
+	typealias OfWord = function(mutates Calls, CInt64) returns CInt64
+
+	// The scene that is played within the function of the program, by its index.
+	let withinScene = 1 as Count
+
+	let besideBytes = 4096 as Count
+
+	let stackBytes = 8192 as Count
+
+	let heldBytes = 4096
+
+	let besideByte = 0x5A as Byte
+
+	// callsOnSmall is a scene: C calls a function on 8 KiB with a page of its own data below and another above.
+	function callsOnSmall(record Count) returns Count
+		let pages = servedPages(stackBytes + besideBytes * 2)
+		let low = fieldAt(pages, offset: besideBytes)
+		let high = fieldAt(low, offset: stackBytes)
+		fillBytes(pages, count: besideBytes, value: besideByte)
+		fillBytes(high, count: besideBytes, value: besideByte)
+		let own = __Raw.runningStackRecord()
+		let result = __Raw.callHost4(fieldAt(calledFunction(record), offset: onStackAt), arg1: sceneFunction(record, index: 0), arg2: 7, arg3: low, arg4: high)
+		let changed = __Raw.wrappingAdd(changedBytes(pages), right: changedBytes(high))
+		print("{changed} bytes changed beside it, ")
+		if __Raw.runningStackRecord() != own then print("another stack record in use, ")
+		return answered(record, result: result)
+	end 'callsOnSmall'
+
+	function changedBytes(page Count) returns Count
+		var changed = 0 as Count
+		for at in 0 upto besideBytes 'bytes'
+			if __Raw.loadByte(page, offset: at) != besideByte then changed = __Raw.wrappingAdd(changed, right: 1)
+		end 'bytes'
+		return changed
+	end 'changedBytes'
+
+	// holdsMuch is the scene that is played within: it holds an object that is larger than the area of the entry, keeps it over a call that does so
+	// too, and gives 1 where both stood as they were written.
+	function holdsMuch(record Count) returns Count
+		let held = __Raw.frameBuffer(heldBytes)
+		fillBytes(held, count: heldBytes, value: 0x31)
+		let deeper = holdsAsMuch()
+		return answered(record, result: deeper if isFilled(held, value: 0x31) else 0)
+	end 'holdsMuch'
+
+	function holdsAsMuch() returns Count
+		let held = __Raw.frameBuffer(heldBytes)
+		fillBytes(held, count: heldBytes, value: 0x32)
+		return 1 if isFilled(held, value: 0x32) else 0
+	end 'holdsAsMuch'
+
+	function isFilled(held Count, value Byte) returns bool
+		for at in 0 upto heldBytes 'bytes'
+			if __Raw.loadByte(held, offset: at as Count) != value then return false
+		end 'bytes'
+		return true
+	end 'isFilled'
+
+	function calledOnSmall(n CInt64, worker Count) returns CInt64
+		print("[{n}] within it: ")
+		let scene = sceneBegun(worker, functions: 0)
+		let status = scenePlayed(scene, index: withinScene)
+		print("{outcomeName(worker, status: status)}, ")
+		sceneLeft(scene)
+		return try n + 1 otherwise 0
+	end 'calledOnSmall'
+
+	function harness() returns ExitCode
+		let library = callersWritten()
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("callsOnSmall"))
+		sceneKnown(worker, index: withinScene, scene: __Raw.codeAddress("holdsMuch"))
+		let small = (function(mutates _ Calls, n CInt64) returns CInt64 gives calledOnSmall(n, worker: worker)) as OfWord
+		for time in ["on 8 KiB of stack", "and again"] 'times'
+			print("{time}: ")
+			let scene = sceneBegun(worker, functions: 1)
+			functionLent(scene, index: 0, value: __Raw.foreignCallbackType(small, record: typeOf(scene, index: 0)))
+			let status = scenePlayed(scene, index: 0)
+			print("{outcomeName(worker, status: status)}\n")
+			sceneLeft(scene)
+		end 'times'
+		foreignClose(worker)
+		print("{callersDeleted(library)}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

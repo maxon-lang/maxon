@@ -286,17 +286,18 @@ type Reading
 	function hold(host M, reader mxdbg.MxdbgReader, offset Count, mutates view HeldElements) uses M where M implements ProgramMemory
 		let found = reader.functionAt(offset)
 		if not found.isSome() then return
-		for i in reader.heldAt(found.unwrap(), offset: offset) 'records'
+		let func = found.unwrap()
+		for i in reader.heldAt(func, offset: offset) 'records'
 			let past = reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldOffset) as Count
-			let base = self.heldPlace(host, reader: reader, kind: reader.heldBaseKind(i), value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldBaseValue))
+			let base = self.heldPlace(host, reader: reader, func: func, kind: reader.heldBaseKind(i), value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldBaseValue))
 			match base 'base'
-				known(address) then view.add(plus(address, by: past), word: self.heldValue(host, reader: reader, i: i))
+				known(address) then view.add(plus(address, by: past), word: self.heldValue(host, reader: reader, func: func, i: i))
 				unread(_) then view.hide(past)
 			end 'base'
 		end 'records'
 	end 'hold'
 
-	function heldValue(host M, reader mxdbg.MxdbgReader, i Count) uses M returns ProgramWord where M implements ProgramMemory
+	function heldValue(host M, reader mxdbg.MxdbgReader, func Count, i Count) uses M returns ProgramWord where M implements ProgramMemory
 		let kind = reader.heldElementKind(i)
 		if kind == mxdbg.MxdbgLocKind.constant 'constant'
 			return match consumes reader.heldConstant(i) 'word'
@@ -304,14 +305,17 @@ type Reading
 				none gives ProgramWord.unread(readFailedReason.clone())
 			end 'word'
 		end 'constant'
-		return self.heldPlace(host, reader: reader, kind: kind, value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldElementValue))
+		return self.heldPlace(host, reader: reader, func: func, kind: kind, value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldElementValue))
 	end 'heldValue'
 
-	// heldPlace is the word a held element's record says a register or a slot holds, read from memory as it is there.
-	function heldPlace(host M, reader mxdbg.MxdbgReader, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure) uses M returns ProgramWord where M implements ProgramMemory
+	// heldPlace is the word a held element's record in func says a register or a slot holds, read from memory as it is there.
+	function heldPlace(host M, reader mxdbg.MxdbgReader, func Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure) uses M returns ProgramWord where M implements ProgramMemory
 		return match kind 'kind'
 			register gives registerWord(self, value: value)
 			stackSlot gives recordedWord(host, reader: reader, held: HeldElements.none(), address: plus(fp, by: displacementWord(value)))
+			areaSlot gives areaWord(host, reader: reader, held: HeldElements.none(), fp: fp, func: func, value: value)
+			frameAddress gives ProgramWord.known(plus(fp, by: displacementWord(value)))
+			areaAddress gives areaAddress(host, reader: reader, fp: fp, func: func, value: value)
 			optimizedOut gives ProgramWord.unread(optimizedOutReason.clone())
 			constant or
 			constantAddress gives panic("debugger: a held element's buffer is at a constant, which the sidecar's reader refuses")
@@ -520,11 +524,30 @@ function recordWord(host M, record Count, reader mxdbg.MxdbgReader, reading Read
 	return match reader.localKind(record) 'kind'
 		register gives registerWord(reading, value: value)
 		stackSlot gives recordedWord(host, reader: reader, held: reading.held, address: plus(reading.fp, by: displacementWord(value)))
+		areaSlot gives areaWord(host, reader: reader, held: reading.held, fp: reading.fp, func: reader.functionOfLocal(record), value: value)
+		frameAddress gives ProgramWord.known(plus(reading.fp, by: displacementWord(value)))
+		areaAddress gives areaAddress(host, reader: reader, fp: reading.fp, func: reader.functionOfLocal(record), value: value)
 		constant gives constantProgramWord(reader.constantValue(record))
 		constantAddress gives ProgramWord.known(reader.constantAddress(record))
 		optimizedOut gives panic("debugger: an optimized-out record has no word, and renderLocal reads none")
 	end 'kind'
 end 'recordWord'
+
+// areaWord is the word at a displacement into the area of the function func, whose address its frame at fp keeps.
+function areaWord(host M, reader mxdbg.MxdbgReader, held HeldElements, fp Count, func Count, value mxdbg.MxdbgRecordFigure) uses M returns ProgramWord where M implements ProgramMemory
+	return match consumes areaAddress(host, reader: reader, fp: fp, func: func, value: value) 'place'
+		known(address) gives recordedWord(host, reader: reader, held: held, address: address)
+		unread(reason) gives ProgramWord.unread(reason)
+	end 'place'
+end 'areaWord'
+
+function areaAddress(host M, reader mxdbg.MxdbgReader, fp Count, func Count, value mxdbg.MxdbgRecordFigure) uses M returns ProgramWord where M implements ProgramMemory
+	let kept = plus(fp, by: displacementWord(reader.figureAt(reader.funcs, i: func, field: mxdbg.MxdbgFuncAreaBase)))
+	return match consumes recordedWord(host, reader: reader, held: HeldElements.none(), address: kept) 'base'
+		known(base) gives ProgramWord.known(plus(base, by: displacementWord(value)))
+		unread(reason) gives ProgramWord.unread(reason)
+	end 'base'
+end 'areaAddress'
 
 function constantProgramWord(consumes read Option with Count) returns ProgramWord
 	return match consumes read 'read'

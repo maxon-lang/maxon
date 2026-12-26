@@ -281,13 +281,13 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 	let sectionCount = l.liveCode.count()
 	var used = Array.filled(u.siteCallees.count(), value: false)
 	var usedSites = project.CountList.create(0)
+	var section = SectionPlace.none()
+	var at as Count
 	for r in 0 upto u.lineOffsets.count() 'used'
-		let s = containing(l.sectionStarts, offset: u.lineOffsets.get(r))
-		if s < sectionCount and l.liveCode.get(s) then markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: u.lineSpanAt(r)))
+		if section.rowStanding(l, u: u, r: r, at: at) then markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: u.lineSpanAt(r)))
 	end 'used'
 	for place in u.debugPlaces 'places'
-		let s = containing(l.sectionStarts, offset: place.at)
-		if s < sectionCount and l.liveCode.get(s) then markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: place.span))
+		if section.standing(l, offset: place.at, at: at) then markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: place.span))
 	end 'places'
 	var siteAt = SiteIndexes.filled(u.siteCallees.count(), value: noSite)
 	// A site's call is in a site before it, so that site's place in the description is known when the call's origin is named.
@@ -304,11 +304,11 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 	for s in 0 upto sectionCount 'sections'
 		let begin = l.sectionAt(s).code
 		let finish = l.sectionAt(table.successor(s)).code
+		let kept = l.keptStart(s)
 		while symbol < u.codeSymbols.count() and u.codeSymbols.get(symbol).offset < begin 'before'
 			symbol = symbol + 1
 		end 'before'
 		let named = l.liveCode.get(s) and symbol < u.codeSymbols.count() and u.codeSymbols.get(symbol).offset < finish
-		let at = sectionAt(l, s: s)
 		let first = unit.lines.functions.count()
 		if named 'named'
 			var from = begin
@@ -317,13 +317,15 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 				while frame < u.debugFrames.count() and u.debugFrames.get(frame).start < from 'framesBefore'
 					frame = frame + 1
 				end 'framesBefore'
-				let start = placedIn(at, offset: from, begin: begin)
+				let start = l.placed(s, offset: from)
 				unit.lines.functions.push(u.codeSymbolAt(symbol).symbol.clone())
 				unit.lines.starts.push(start)
-				unit.lines.ends.push(placedIn(at, offset: ends, begin: begin))
+				unit.lines.ends.push(l.placed(s, offset: ends))
 				if frame < u.debugFrames.count() and u.debugFrames.get(frame).start < ends 'framed'
 					var described = u.debugFrames.get(frame).clone()
-					described.start = placedIn(at, offset: described.start, begin: begin)
+					// The prologue of a routine's frame starts past its entry check.
+					described.prologue = try l.placed(s, offset: addCounts(described.start, b: described.prologue)) - start otherwise panic("link: a prologue that ends before its function")
+					described.start = start
 					unit.lines.frames.push(described)
 				end 'framed' else 'unframed'
 					unit.lines.frames.push(DebugFrame.make(start, size: 0, params: 0, prologue: 0))
@@ -335,17 +337,17 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 		while local < records.count() and records.get(local).start < finish 'locals'
 			// A local of a site no live row names is in no frame a stop can be in, and is left out with its site.
 			let body = describedSite(siteAt, site: records.get(local).body)
-			if named and records.get(local).start >= begin and body.isSome() 'kept'
-				placeLocal(unit, record: records.get(local), u: u, at: at, begin: begin, body: body.unwrap(), typeNamed: typeNamed, first: first)
+			if named and records.get(local).start >= begin and body.isSome() and not cutWhole(kept, start: records.get(local).start, stop: records.get(local).stop) 'kept'
+				placeLocal(unit, record: records.get(local), l: l, s: s, u: u, body: body.unwrap(), typeNamed: typeNamed, first: first)
 				table.setItemAt(keptRecords, at: local, value: true)
 			end 'kept'
 			local = local + 1
 		end 'locals'
 		while held < u.debugHeld.count() and u.debugHeld.get(held).start < finish 'held'
-			if named and u.debugHeld.get(held).start >= begin 'kept'
+			if named and u.debugHeld.get(held).start >= begin and not cutWhole(kept, start: u.debugHeld.get(held).start, stop: u.debugHeld.get(held).stop) 'kept'
 				var placed = u.debugHeld.get(held).clone()
-				placed.start = placedIn(at, offset: placed.start, begin: begin)
-				placed.stop = placedIn(at, offset: placed.stop, begin: begin)
+				placed.start = l.placed(s, offset: placed.start)
+				placed.stop = l.placed(s, offset: placed.stop)
 				if placed.element.inData then placed.element.value = keptPiece(unit, u: u, value: placed.element.value)
 				unit.lines.held.push(placed)
 			end 'kept'
@@ -359,18 +361,16 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 		place = table.successor(place)
 	end 'move'
 	for r in 0 upto u.lineOffsets.count() 'rows'
-		let s = containing(l.sectionStarts, offset: u.lineOffsets.get(r))
-		if s < sectionCount and l.liveCode.get(s) 'live'
-			unit.lines.rowOffsets.push(try sectionAt(l, s: s) + (u.lineOffsets.get(r) - l.sectionAt(s).code) otherwise panic("link: a row before its section"))
+		if section.rowStanding(l, u: u, r: r, at: at) 'live'
+			unit.lines.rowOffsets.push(at)
 			let span = globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: u.lineSpanAt(r))
 			unit.lines.rowSpans.push(span)
 			unit.lines.rowContinues.push(u.lineContinuesAt(r))
 		end 'live'
 	end 'rows'
 	for place in u.debugPlaces 'placed'
-		let s = containing(l.sectionStarts, offset: place.at)
-		if s >= sectionCount or not l.liveCode.get(s) then continue 'placed'
-		var placed = DebugPlace.make(placedIn(sectionAt(l, s: s), offset: place.at, begin: l.sectionAt(s).code), span: globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: place.span), when: place.when)
+		if not section.standing(l, offset: place.at, at: at) then continue 'placed'
+		var placed = DebugPlace.make(at, span: globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: place.span), when: place.when)
 		placed.elements = place.elements
 		for i in 0 upto place.names.count() 'unsettled'
 			match consumes describedSite(siteAt, site: table.itemAt(place.bodies, at: i)) 'body'
@@ -382,11 +382,11 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 	end 'placed'
 end 'describeUnit'
 
-// placeLocal makes a record of u's one of the unit's lines, but for moving it there: its code where the section of it, which
-// begins at begin, is placed at at, its site body, and its owner among the functions, of which first is the section's first.
-function placeLocal(mutates unit UnitLines, mutates record DebugLocal, u CodeUnit, at Count, begin Count, body Count, mutates typeNamed Array with bool, first Count)
-	record.start = placedIn(at, offset: record.start, begin: begin)
-	record.stop = placedIn(at, offset: record.stop, begin: begin)
+// placeLocal makes a record of u's one of the unit's lines, but for moving it there: its code where the link l places the section s,
+// which holds it, its site body, and its owner among the functions, of which first is the section's first.
+function placeLocal(mutates unit UnitLines, mutates record DebugLocal, l LinkUnit, s Count, u CodeUnit, body Count, mutates typeNamed Array with bool, first Count)
+	record.start = l.placed(s, offset: record.start)
+	record.stop = l.placed(s, offset: record.stop)
 	if not table.itemAt(typeNamed, at: record.ty) 'named'
 		table.setItemAt(typeNamed, at: record.ty, value: true)
 		unit.typesNamed.push(record.ty)
@@ -470,13 +470,53 @@ function describedSite(siteAt SiteIndexes, site Count) returns Option with Count
 	return Option.some(table.successor(kept as Count))
 end 'describedSite'
 
-// placedIn is where an offset of a unit's code, in the section that starts at begin there, is in the code that places that
-// section at at.
-function placedIn(at Count, offset Count, begin Count) returns Count
-	return try at + (offset - begin) otherwise panic("link: code past memory")
-end 'placedIn'
+// SectionPlace is the section of a unit's code in which the last offset lies that was asked for, from begin up to finish, and what the image
+// holds of it: from kept on, which lies at start there, where the link keeps the section. The offsets that a unit records come in the order of its code
+// for the most part, so one look at the sections serves many.
+type SectionPlace
+	var begin as Count
+	var finish as Count
+	var kept as Count
+	var start as Count
+	var isLive as bool
 
-// sectionAt is where a live section of a unit starts in the code.
-function sectionAt(l LinkUnit, s Count) returns Count
-	return try l.codeBase + l.codeAtAt(s) otherwise panic("link: code past memory")
-end 'sectionAt'
+	static function none() returns SectionPlace
+		return SectionPlace{begin: 0, finish: 0, kept: 0, start: 0, isLive: false}
+	end 'none'
+
+	function enter(mutates self, l LinkUnit, offset Count)
+		if begin <= offset and offset < finish then return
+		let s = containing(l.sectionStarts, offset: offset)
+		isLive = s < l.liveCode.count() and l.liveCodeAt(s)
+		// Past the last section there is the end of the code alone.
+		begin = offset
+		finish = table.successor(offset)
+		if s >= l.liveCode.count() then return
+		begin = l.sectionAt(s).code
+		finish = l.sectionAt(table.successor(s)).code
+		kept = l.keptStart(s)
+		if isLive then start = l.placedStart(s)
+	end 'enter'
+
+	// standing is whether what a unit records of the instruction at an offset stands in the image, and at is where: nothing does in a section that
+	// the link drops. What a unit records of an entry check that the link cut is of the body, which the function then starts with.
+	function standing(mutates self, l LinkUnit, offset Count, sets at Count) returns bool
+		self.enter(l, offset: offset)
+		at = addCounts(start, b: offset - kept) if offset > kept else start
+		return isLive
+	end 'standing'
+
+	// rowStanding is standing of the row r of a unit. A row of a cut head that another follows before the body has run an instruction does not stand.
+	function rowStanding(mutates self, l LinkUnit, u CodeUnit, r Count, sets at Count) returns bool
+		let offset = table.itemAt(u.lineOffsets, at: r)
+		let stands = self.standing(l, offset: offset, at: at)
+		let next = table.successor(r)
+		return stands and not (offset < kept and next < u.lineOffsets.count() and table.itemAt(u.lineOffsets, at: next) <= kept)
+	end 'rowStanding'
+end 'SectionPlace'
+
+// cutWhole is whether the code from start up to stop, in the section whose code the image holds from kept on, is all in the entry check that
+// the link cut.
+function cutWhole(kept Count, start Count, stop Count) returns bool
+	return start < stop and stop <= kept
+end 'cutWhole'

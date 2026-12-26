@@ -142,6 +142,10 @@ case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `M
   and `operand` (its header describes each); an operand row gives its field's bit and width, its access and its attributes
   (`vector`, `stack`, `signed`, `invert`), so the Go's constructors of operands (`threeReg`, `load`, the widths' loops) are rows.
   The helpers every encoder is written with and the ladder stay code, text functions of `arm64/helpers.maxon`.
+- **The address cell** of a form row of both tables says what the form does with an address into the stack
+  (`maxon-bin/backend/addresscheck.maxon` reads it, through `machine_gen.maxon`). `insn.Address` reads it and refuses an empty
+  one, and `insn.Form.checkAddress` one that the operands and the effects of the row contradict, so a new form cannot be one the
+  check of the stack's addresses says nothing of.
 - **The golden test** of both encoders is `maxon-bin/backend/golden.maxtest`, which holds the shipped encoders to the bytes of
   real assemblers and manuals (docs/COMPILER.md, "The x64 encoder"); what it asks of a table is generated beside the encoder
   (`*_golden_gen.maxtest`), so the test itself knows no form.

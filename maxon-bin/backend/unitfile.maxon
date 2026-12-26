@@ -59,6 +59,16 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 		w.text(f.symbol)
 		w.count(f.addend)
 	end 'symbols'
+	w.count(u.asm.unnamedCalls.count())
+	for at in u.asm.unnamedCalls 'unnamed'
+		w.count(at)
+	end 'unnamed'
+	w.count(u.asm.callRuns.count())
+	for run in u.asm.callRuns 'runs'
+		w.count(run.first)
+		w.count(run.endAt)
+		w.count(run.chance.ordinal)
+	end 'runs'
 	writeData(w, data: u.data)
 	w.count(u.data.depths.count())
 	for i in 0 upto u.data.depths.count() 'depths'
@@ -90,9 +100,15 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 		w.count(u.sections.get(i).stackBytes)
 		w.flag(u.sections.get(i).stackKnown)
 		w.count(u.sections.get(i).pushedBytes)
+		w.count(u.sections.get(i).areaBytes)
 		w.flag(u.sections.get(i).neverReturns)
 		w.flag(u.sections.get(i).readsContext)
 		w.flag(u.sections.get(i).callsRegister)
+		w.count(u.sections.get(i).headBytes)
+		w.count(u.sections.get(i).growBytes)
+		w.count(u.sections.get(i).checkedBytes)
+		w.flag(u.sections.get(i).asksDepth)
+		w.flag(u.sections.get(i).checkAsks)
 	end 'sections'
 	w.count(u.steps.count())
 	for step in u.steps 'steps'
@@ -213,6 +229,7 @@ function writeLines(u CodeUnit, mutates w table.ByteWriter, modules UnitModules,
 		w.count(frame.size)
 		w.count(frame.params)
 		w.count(frame.prologue)
+		writeFigure(w, figure: frame.areaBase)
 	end 'frames'
 	w.count(u.debugLocals.count())
 	for local in u.debugLocals 'locals'
@@ -396,6 +413,14 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules, p ast.
 		let symbol = r.text()
 		u.asm.symbolFixups.push(SymbolFixup.make(kind, pos: pos, symbol: symbol, addend: r.count()))
 	end 'symbols'
+	for _ in 0 upto r.items() 'unnamed'
+		u.asm.unnamedCalls.push(r.count())
+	end 'unnamed'
+	for _ in 0 upto r.items() 'runs'
+		let first = r.count()
+		let endAt = r.count()
+		u.asm.callRuns.push(CallRun.make(first, endAt: endAt, chance: try CallChance.fromRawValue(r.count()) otherwise panic("backend: a kept unit holds a call of no chance")))
+	end 'runs'
 	readData(r, data: u.data)
 	for _ in 0 upto r.items() 'depths'
 		let pos = r.count()
@@ -423,9 +448,15 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules, p ast.
 		section.stackBytes = r.count()
 		section.stackKnown = r.flag()
 		section.pushedBytes = r.count()
+		section.areaBytes = r.count()
 		section.neverReturns = r.flag()
 		section.readsContext = r.flag()
 		section.callsRegister = r.flag()
+		section.headBytes = r.count()
+		section.growBytes = r.count()
+		section.checkedBytes = r.count()
+		section.asksDepth = r.flag()
+		section.checkAsks = r.flag()
 		u.sections.push(section)
 	end 'sections'
 	for _ in 0 upto r.items() 'steps'
@@ -458,7 +489,8 @@ function readLines(mutates u CodeUnit, mutates r table.ByteReader, modules UnitM
 		let start = r.count()
 		let size = r.count()
 		let params = r.count()
-		u.debugFrames.push(DebugFrame.make(start, size: size, params: params, prologue: r.count()))
+		let prologue = r.count()
+		u.debugFrames.push(DebugFrame.make(start, size: size, params: params, prologue: prologue, areaBase: readFigure(r)))
 	end 'frames'
 	for _ in 0 upto r.items() 'locals'
 		let name = r.text()
@@ -563,6 +595,7 @@ enum RoutineOpTag
 	loadPlace
 	resultFromFloat
 	loadByte
+	checkStack
 end 'RoutineOpTag'
 
 // KeptOp is a RoutineOp as a kept unit lays it out: its case and a field of each kind that a case holds, which the case it
@@ -637,6 +670,7 @@ function keptOpOf(op RoutineOp) returns KeptOp
 		loadPlace(place, float, base, disp) gives KeptOp.of(RoutineOpTag.loadPlace, second: base, count: place, signed: disp as FullRangeInt, float: float)
 		resultFromFloat gives KeptOp.of(RoutineOpTag.resultFromFloat)
 		loadByte(dst, base) gives KeptOp.of(RoutineOpTag.loadByte, first: dst, second: base)
+		checkStack(bytes) gives KeptOp.of(RoutineOpTag.checkStack, count: bytes)
 	end 'op'
 end 'keptOpOf'
 
@@ -683,6 +717,7 @@ function opOfKept(k KeptOp) returns RoutineOp
 		loadPlace gives RoutineOp.loadPlace(k.count, float: k.float, base: k.second, disp: k.disp())
 		resultFromFloat gives RoutineOp.resultFromFloat
 		loadByte gives RoutineOp.loadByte(k.first, base: k.second)
+		checkStack gives RoutineOp.checkStack(k.count)
 	end 'tag'
 end 'opOfKept'
 

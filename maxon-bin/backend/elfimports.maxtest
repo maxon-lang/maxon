@@ -100,7 +100,7 @@ end 'linkedAlone'
 // linkedFrom is the image of the units that starts at entry, which the link must not refuse.
 function linkedFrom(consumes units LinkUnits, entry String, platform ast.Target) returns Linked
 	var shares = table.Shares.make(Option.none)
-	let linked = link(units, entry: entry, choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
+	let linked = link(units, entry: entry, choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
 	if linked.refused.count() > 0 then panic("the link refuses: {linked.refused.get(0)}")
 	return linked
 end 'linkedFrom'
@@ -136,9 +136,10 @@ type ProgramHeader
 	var address as Count
 	var fileBytes as Count
 	var memoryBytes as Count
+	var alignment as Count
 
-	static function make(kind Count, flags Count, offset Count, address Count, fileBytes Count, memoryBytes Count) returns ProgramHeader
-		return ProgramHeader{kind: kind, flags: flags, offset: offset, address: address, fileBytes: fileBytes, memoryBytes: memoryBytes}
+	static function make(kind Count, flags Count, offset Count, address Count, fileBytes Count, memoryBytes Count, alignment Count) returns ProgramHeader
+		return ProgramHeader{kind: kind, flags: flags, offset: offset, address: address, fileBytes: fileBytes, memoryBytes: memoryBytes, alignment: alignment}
 	end 'make'
 end 'ProgramHeader'
 
@@ -160,7 +161,7 @@ function programHeadersOf(file ByteArray) returns ProgramHeaders
 	var at = try start.programHeaders - elfLoadAddress otherwise panic("the program headers are below the load address")
 	var headers = ProgramHeaders.create(0)
 	for _ in 0 upto start.headerCount 'headers'
-		headers.push(ProgramHeader.make(fileWord32(file, at: at), flags: fileWord32(file, at: target.sum(at, b: 4)), offset: fileWord64(file, at: target.sum(at, b: 8)), address: fileWord64(file, at: target.sum(at, b: 16)), fileBytes: fileWord64(file, at: target.sum(at, b: 32)), memoryBytes: fileWord64(file, at: target.sum(at, b: 40))))
+		headers.push(ProgramHeader.make(fileWord32(file, at: at), flags: fileWord32(file, at: target.sum(at, b: 4)), offset: fileWord64(file, at: target.sum(at, b: 8)), address: fileWord64(file, at: target.sum(at, b: 16)), fileBytes: fileWord64(file, at: target.sum(at, b: 32)), memoryBytes: fileWord64(file, at: target.sum(at, b: 40)), alignment: fileWord64(file, at: target.sum(at, b: 48))))
 		at = target.sum(at, b: start.headerBytes)
 	end 'headers'
 	return headers
@@ -263,6 +264,14 @@ test 'a Linux image whose code names the words of its imports holds what the loa
 	end 'platforms'
 end 'a Linux image whose code names the words of its imports holds what the loader reads to bind them'
 
+test 'a Linux image that imports nothing has its three segments and no other header'
+	for platform in linuxTargets 'platforms'
+		let linked = linkedAlone(countingUnit(platform.arch, marker: 1, named: true), platform: platform)
+		let headers = programHeadersOf(linked.image.file)
+		if headers.count() != 3 or headersOfKind(headers, kind: target.elfProgramLoad).count() != 3 then panic("the image for {platform.name()} has {headers.count()} program headers")
+	end 'platforms'
+end 'a Linux image that imports nothing has its three segments and no other header'
+
 // globalDataRelocation is the type of the relocation that writes a symbol's address into a word: R_X86_64_GLOB_DAT and
 // R_AARCH64_GLOB_DAT.
 function globalDataRelocation(arch ast.TargetArch) returns Count
@@ -277,7 +286,13 @@ function expectBoundImage(platform ast.Target)
 	let linked = linkedAlone(importingUnit(platform.arch), platform: platform)
 	let file = linked.image.file.clone()
 	let headers = programHeadersOf(file)
-	if headers.count() != 5 then panic("the image has {headers.count()} program headers")
+	let locals = headersOfKind(headers, kind: target.elfProgramTls)
+	if headers.count() != target.sum(5, b: locals.count()) then panic("the image has {headers.count()} program headers")
+	if locals.count() != (1 if platform.arch == ast.TargetArch.x64 else 0) then panic("the image for {platform.name()} has {locals.count()} PT_TLS")
+	for local in locals 'locals'
+		// Two words, 0 at first. Both loaders end the block at the thread pointer where its size and its address are multiples of its alignment.
+		if local.flags != target.elfSegmentRead or local.fileBytes != 0 or local.memoryBytes != 16 or local.alignment != 16 or local.address mod 16 != 0 then panic("PT_TLS has flags {local.flags}, {local.fileBytes} of {local.memoryBytes} bytes, at {local.address} on a boundary of {local.alignment}")
+	end 'locals'
 	if headersOfKind(headers, kind: target.elfProgramLoad).count() != 3 then panic("the image does not have three PT_LOAD")
 	// PT_INTERP, which would have the kernel start the loader.
 	if headersOfKind(headers, kind: 3).count() != 0 then panic("the image names an interpreter")

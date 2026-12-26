@@ -600,11 +600,11 @@ let changedContext = 0x1100 as Count
 
 let changedGreen = 0x1200 as Count
 
-let changedSp = 0x1600 as Count
+let changedSp = 0x1FE0 as Count
 
-let changedCallerSp = 0x1608 as Count
+let changedCallerSp = 0x1FE8 as Count
 
-let changedMemoryWords = 224 as Count
+let changedMemoryWords = 1024 as Count
 
 function changedSidecar() returns mxdbg.MxdbgReader
 	var w = mxdbg.MxdbgWriter.create()
@@ -631,11 +631,16 @@ function greenNamedWords() returns project.CountList
 	return words
 end 'greenNamedWords'
 
+// placedOfGreen puts a word in the green thread's record, where the contract's figure of a name says.
+function placedOfGreen(mutates words project.CountList, figure String, value Count)
+	placed(words, at: wordAt(plus(changedGreen, by: figureNamed(figure)), base: changedBase), value: value)
+end 'placedOfGreen'
+
 // changedEngine is the program stopped with thread 1 at pc with a stack pointer, work's return the stub, whose events are
 // those given.
 function changedEngine(pc Count, sp Count, consumes events ScriptedEvents) returns DebugEngine with CodeHost
 	var words = greenNamedWords()
-	placed(words, at: wordAt(plus(changedGreen, by: figureNamed(mxdbg.GreenReturnToOffsetFigureName)), base: changedBase), value: mainReturned)
+	placedOfGreen(words, figure: mxdbg.GreenReturnToOffsetFigureName, value: mainReturned)
 	placed(words, at: wordAt(changedSp, base: changedBase), value: changedStubStart)
 	return pausedOver(WordMemory.of(changedBase, words: words), pc: pc, sp: sp, events: events)
 end 'changedEngine'
@@ -775,33 +780,27 @@ test 'a stop in rt.returnPreempt stands in the caller at its call, and a next fr
 end 'a stop in rt.returnPreempt stands in the caller at its call, and a next from it runs to the caller and goes on to its next line'
 
 // The program of work's finish, its thread on green thread 3, whose stack the runtime moves while the program runs: from
-// firstStackLow..firstStackHigh to movedStackLow..movedStackHigh, what was on it at the same distance from the high end.
-let firstStackLow = 0x1580 as Count
+// under firstStackHigh to under movedStackHigh, what was on it at the same distance from the high end. Both are of the smallest size.
+let firstStackHigh = 0x2000 as Count
 
-let firstStackHigh = 0x1620 as Count
-
-let movedStackLow = 0x1640 as Count
-
-let movedStackHigh = 0x16E0 as Count
+let movedStackHigh = 0x2800 as Count
 
 // The stack pointer of work's frame once it has moved, and of the same function a recursion deeper.
-let movedWorkSp = 0x16C0 as Count
+let movedWorkSp = 0x27E0 as Count
 
-let movedDeeperSp = 0x16B0 as Count
+let movedDeeperSp = 0x27D0 as Count
 
 // work calls itself by the instruction before recursionReturned, and its next line starts at workNextLine.
 let recursionReturned = 0x29 as Count
 
 let workNextLine = 0x2C as Count
 
-// greenMemory is the program's memory while green thread 3's stack lies from low to high: the thread's context, the green
+// greenMemory is the program's memory while green thread 3's stack lies under high: the thread's context, the green
 // thread's record, work's return into main at returnAt, and the return of work's call of itself at pushedAt.
-function greenMemory(low Count, high Count, returnAt Count, pushedAt Count) returns WordMemory
+function greenMemory(high Count, returnAt Count, pushedAt Count) returns WordMemory
 	var words = greenNamedWords()
-	placed(words, at: wordAt(plus(changedGreen, by: figureNamed(mxdbg.GreenIdOffsetFigureName)), base: changedBase), value: 3)
-	let record = plus(changedGreen, by: figureNamed(mxdbg.GreenSwitchOffsetFigureName))
-	placed(words, at: wordAt(plus(record, by: figureNamed(mxdbg.SwitchStackLowOffsetFigureName)), base: changedBase), value: low)
-	placed(words, at: wordAt(plus(record, by: figureNamed(mxdbg.SwitchStackBaseOffsetFigureName)), base: changedBase), value: high)
+	placedOfGreen(words, figure: mxdbg.GreenIdOffsetFigureName, value: 3)
+	placedOfGreen(words, figure: mxdbg.GreenStackOffsetFigureName, value: high)
 	placed(words, at: wordAt(returnAt, base: changedBase), value: mainReturned)
 	placed(words, at: wordAt(pushedAt, base: changedBase), value: recursionReturned)
 	return WordMemory.of(changedBase, words: words)
@@ -809,7 +808,7 @@ end 'greenMemory'
 
 // onGreenStack is the program stopped in work past its first instruction, on green thread 3's stack.
 function onGreenStack(consumes events ScriptedEvents) returns DebugEngine with CodeHost
-	let memory = greenMemory(firstStackLow, high: firstStackHigh, returnAt: changedSp, pushedAt: minus(changedSp, by: wordBytes))
+	let memory = greenMemory(firstStackHigh, returnAt: changedSp, pushedAt: minus(changedSp, by: wordBytes))
 	return pausedOver(memory, pc: plus(changedWorkStart, by: 4), sp: changedSp, events: events)
 end 'onGreenStack'
 
@@ -821,7 +820,7 @@ end 'atStackPointer'
 // afterTheMove is an event before which the runtime has moved the green thread's stack.
 function afterTheMove(consumes event HostEvent, pc Count, sp Count) returns ScriptedEvent
 	var moved = atStackPointer(event, pc: pc, sp: sp)
-	moved.moves = Option.some(greenMemory(movedStackLow, high: movedStackHigh, returnAt: movedWorkSp, pushedAt: minus(movedWorkSp, by: wordBytes)))
+	moved.moves = Option.some(greenMemory(movedStackHigh, returnAt: movedWorkSp, pushedAt: minus(movedWorkSp, by: wordBytes)))
 	return moved
 end 'afterTheMove'
 
@@ -853,9 +852,9 @@ let ownStackLow = 0x1400 as Count
 
 let ownStackHigh = 0x1500 as Count
 
-// withOwnStack is greenMemory with the green thread's stack from low to high, and the thread's own stack in its context.
-function withOwnStack(low Count, high Count) returns WordMemory
-	var memory = greenMemory(low, high: high, returnAt: minus(high, by: wordBytes), pushedAt: minus(high, by: 2 * wordBytes))
+// withOwnStack is greenMemory with the green thread's stack under high, and the thread's own stack in its context.
+function withOwnStack(high Count) returns WordMemory
+	var memory = greenMemory(high, returnAt: minus(high, by: wordBytes), pushedAt: minus(high, by: 2 * wordBytes))
 	putBytes(memory.bytes, at: minus(plus(changedContext, by: figureNamed(mxdbg.ContextStackGuardOffsetFigureName)), by: changedBase), value: ownStackLow, width: wordBytes)
 	putBytes(memory.bytes, at: minus(plus(changedContext, by: figureNamed(mxdbg.ContextStackRootOffsetFigureName)), by: changedBase), value: ownStackHigh, width: wordBytes)
 	return memory
@@ -863,12 +862,12 @@ end 'withOwnStack'
 
 test 'a frame is told by the end of the stack it stands on, the green thread\'s or the thread\'s own'
 	var engine = onGreenStack(ScriptedEvents.create(0))
-	engine.host.stack = withOwnStack(firstStackLow, high: firstStackHigh)
+	engine.host.stack = withOwnStack(firstStackHigh)
 	let below = 0x18 as Count
 	let onGreen = engine.placeOn(stepper, sp: minus(firstStackHigh, by: below))
 	let onOwn = engine.placeOn(stepper, sp: minus(ownStackHigh, by: below))
 	if onGreen.same(onOwn) then panic("frames {below} bytes below the ends of two stacks are one: {onGreen.key()}")
-	engine.host.stack = withOwnStack(movedStackLow, high: movedStackHigh)
+	engine.host.stack = withOwnStack(movedStackHigh)
 	let moved = engine.placeOn(stepper, sp: minus(movedStackHigh, by: below))
 	if not moved.same(onGreen) then panic("the frame on the green stack is {moved.key()} once it moved, not {onGreen.key()}")
 	let stayed = engine.placeOn(stepper, sp: minus(ownStackHigh, by: below))

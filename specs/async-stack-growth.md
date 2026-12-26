@@ -9,9 +9,9 @@ category: concurrency
 
 ## Documentation
 
-A green thread runs on a stack of its own that is fixed and never moves, so deep recursion inside an `async` body
-just works: the awaited result is exact however deep the calls nest and however many times the coroutine yields
-on the way down.
+A green thread runs on a stack of its own that starts small and is copied to a larger one as its calls need, so deep
+recursion inside an `async` body just works: the awaited result is exact however deep the calls nest and however many
+times the coroutine yields on the way down.
 
 ```text
 function deepRecurse(n int) returns int
@@ -1233,8 +1233,8 @@ r=716508
 
 <!-- test: async-stack-growth.main-recurses-deeper-than-the-os-stack -->
 **`main` IS A GREEN THREAD, SO IT RECURSES AS DEEP AS EVERY OTHER ONE.** Two million nested calls need tens of
-megabytes on every native lane, far past the 1 MB a Windows main thread reserves and the 8 MB a Linux or macOS one
-gets. The `sleep` makes this a program that runs the scheduler, which is what puts `main` on a green thread at all.
+megabytes on every native lane, far past what a green thread's stack starts with. The `sleep` makes this a program that
+runs the scheduler, which is what puts `main` on a green thread at all.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
