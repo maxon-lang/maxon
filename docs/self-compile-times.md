@@ -1771,6 +1771,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 10:57:16 | b2aae5cc | The servers give back a request's id as written, and `:q` escapes every character no literal can hold | 483474 | 8941 | 8036 | 8158 | 23867108 | 1802.1 | 1900.1 | eric-pc x64-windows | Lint +69.0% since 2ae42ed1 | 4856 | 111060 | 3.3 | 2.1 | 1.6 | 35001 | — | 235386661797 (index 97.922481, 0312f884) |
 | 2026-12-26 11:05:03 | d613c051 | On macOS a sleeping thread of the runtime marks itself, and a receive of an exception ends at its deadline | 483475 | 8887 | 7960 | 8308 | 23867108 | 1806.1 | 1899.6 | eric-pc x64-windows | Lint +68.2% since 2ae42ed1 | 4870 | 111116 | 4.2 | 1.4 | 0.9 | 34838 | — | 235220570318 (index 98.004022, b2aae5cc) |
 | 2026-12-26 11:07:44 | ac623d7c | The runtime makes Linux's timers of a thread's processor time, and the machine model answers them | 483883 | 8924 | 8066 | 8176 | 23880420 | 1788.0 | 1877.2 | eric-pc x64-windows | Lint +67.2% since 2ae42ed1 | 4883 | 111227 | 3.6 | 2.5 | 0.2 | 34663 | — | 235625640730 (index 98.120585, d613c051) |
+| 2026-12-26 11:13:31 | 3e590bb4 | The compiler does its own work for growing stacks in fewer walks, and a branch that reads an address is a use of it | 484125 | 9083 | 8336 | 8216 | 23892516 | 1811.2 | 1901.9 | eric-pc x64-windows | Lint +68.9% since 2ae42ed1 | 4861 | 111227 | 2.9 | 2.2 | 0.2 | 35030 | — | 234595586156 (index 97.384982, ac623d7c) |
 
 ## Accepted rises
 
@@ -2701,6 +2702,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 10:57:16 | b2aae5cc | eric-pc x64-windows | 6 | 50345700 | 10978.4 | 14750 | 1133.7 | 1.998 | 2.13 | 1.83 | — | 33027655 | 2.000 |
 | 2026-12-26 11:05:03 | d613c051 | eric-pc x64-windows | 6 | 50346262 | 10978.5 | 14750 | 1138.8 | 1.998 | 2.31 | 1.81 | — | 33027655 | 2.000 |
 | 2026-12-26 11:07:44 | ac623d7c | eric-pc x64-windows | 6 | 50349319 | 10978.7 | 14828 | 1139.8 | 1.998 | 1.96 | 1.78 | — | 33027655 | 2.000 |
+| 2026-12-26 11:13:31 | 3e590bb4 | eric-pc x64-windows | 6 | 50276885 | 10911.2 | 15015 | 1133.4 | 1.998 | 2.19 | 1.84 | — | 33027655 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
