@@ -6,11 +6,12 @@
 // first, `checks` the compiler's own suites and the generated programs, `selftest` the tests of the compiler's modules, `fuzz`
 // the fuzz steps, `builds` what is compiled and not run here, `cross` the compiles for the targets whose executables the host
 // does not run, but for one that `builds` has (compileLane), `debug-info` the debug info, which runs the host's own program that
-// overflows its stack, `specs` the spec tests, and a lane for each other target whose executables the host runs. Within a lane
-// the order is the order here. The lanes are in two phases, the second beginning when the first has ended: the reruns of the
-// programs that schedule behaviours under one worker are the one thing here that a loaded machine fails (a timer that fires
-// late reorders what such a program prints), so they run when the other lanes are done. Every step runs in this process, lane
-// by lane, and the first that fails stops the run.
+// overflows its stack, `specs` the spec tests, and a lane for each other target whose executables the host runs. Every step runs
+// in this process, one at a time, in the order of the list here, and the first that fails stops the run.
+//
+// The lanes are grouped in two phases, for the table of the times, which says what a run of a phase's lanes at once would take.
+// The second holds the reruns of the programs that schedule behaviours, the one thing here that a loaded machine fails (a timer
+// that fires late reorders what such a program prints): no lane is to run beside them.
 
 // behaviourWorkers are the worker counts that the programs that schedule behaviours run under again after the corpus has
 // run with the machine's: a bug of the runtime's memory ordering showed only at four workers, so the counts reach past two.
@@ -377,6 +378,7 @@ union Work
 	interpRoots
 	cliLint
 	serverHarness
+	manualList
 	driverFiles
 	lintsDriverFiles
 	lintsSupportFiles
@@ -443,6 +445,7 @@ union Work
 			interpRoots or
 			cliLint or
 			serverHarness or
+			manualList or
 			driverTasks or
 			tmpdirUnset or
 			unwritableOutput or
@@ -503,6 +506,7 @@ export type Step implements Phased
 			lintsDriverFiles gives [Need.release]
 			driverTasks gives driverNeeds(host)
 			tmpdirUnset gives Needs.create(0) if host.windows() else [Need.env]
+			manualList or
 			samples or
 			duplicationLedger gives [Need.git]
 			workflowRules or
@@ -601,6 +605,8 @@ export type Suite
 		all.push(Step.make(interpRootsStep, lane: focusedLane, work: Work.interpRoots))
 		all.push(Step.make(cliLintStep, lane: focusedLane, work: Work.cliLint))
 		all.push(Step.make(serverHarnessStep, lane: focusedLane, work: Work.serverHarness))
+		// CI's run of the step of the tree tools/ci/ runs this file with the rest of its tests.
+		all.push(Step.make(manualListStep, lane: focusedLane, work: Work.manualList))
 		all.push(Step.make(driverFilesStep, lane: checksLane, work: Work.driverFiles))
 		all.push(Step.make(lintDriverFilesStep, lane: checksLane, work: Work.lintsDriverFiles))
 		all.push(Step.make(lintSupportFilesStep, lane: checksLane, work: Work.lintsSupportFiles))
@@ -670,7 +676,7 @@ export type Suite
 		return all
 	end 'steps'
 
-	// phases are the lanes of each phase that the run has, the second beginning when the first has ended.
+	// phases are the lanes of each phase that the run has: the second's are those that no other lane is to run beside.
 	export function phases() returns Phases
 		var first = StringArray.create(0)
 		first.append([checksLane, selftestLane, serversLane, fuzzLane, buildsLane, crossLane, libraryLane, debugInfoLane, specsLane, nativeLane, wasmLane])
@@ -708,6 +714,7 @@ export type Suite
 			interpRoots then try self.compile(words("test maxon-bin/interp --filter=roots.maxtest"))
 			cliLint then try self.compile(words("test tests/servers/cli --filter=lint-of-the-library-counts-a-staged-test-of-the-library-as-a-user-of-its-module-s-test-helpers.maxtest --filter=lint-reports-a-finding-in-a-branch-only-another-target-compiles.maxtest --filter=lint-an-error-of-one-target-silences-the-unused-declaration-audits-of-another.maxtest --filter=lint-fix-keeps-the-export-words-a-fixed-program-needs.maxtest"))
 			serverHarness then try self.compile(words("test {serverTestsSource} --filter={serverTestsSource}/harness/"))
+			manualList then try self.compile(words("test {programs.ciSource} --filter={programs.ciSource}/manuallist.maxtest"))
 			driverFiles then try judgeDriverFiles(self, release: try tools.release(root), verb: checkVerb, step: driverFilesStep)
 			lintsDriverFiles then try judgeDriverFiles(self, release: try tools.release(root), verb: lintVerb, step: lintDriverFilesStep)
 			lintsSupportFiles then try lintFiles(self, paths: try supportPaths(self))

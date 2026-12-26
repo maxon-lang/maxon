@@ -7,7 +7,8 @@
 # no range. A job of shards fails when one finds a failure; it names the lowest failing seed and the command that reproduces it in
 # its summary, and keeps the shards' logs and the failing programs as an artifact of its own. A job of one process fails with it,
 # and keeps its log. The modes are jobs of their own, so that each has a bound of its own. It writes nothing to the repository,
-# and opens an issue only for a job near its time limit.
+# and opens an issue only for a job near its time limit. The night also runs the files of tests that are run by hand (the job
+# `manual-tests`).
 name: nightly-fuzz
 
 on:
@@ -149,6 +150,32 @@ jobs:
         timeout-minutes: 75
         shell: bash
         run: '"$FUZZ_COMPILER" corpus tests/runtime tests/run --move-stacks=13 --no-model'
+
+  # The files of tests run by hand (`*.manual.maxtest`), each by itself, on x64 Linux alone (`bin/ci manual-tests`,
+  # docs/COMPILER.md, "Manual tests"). tools/ci/manualtests.tsv names those that the first job does not run, and why; the second
+  # runs those that it puts there for their time. The step's bound is under the job's, so that a night that runs long ends the
+  # step as a failure. The step's tests run code of the repository, so they are given no token.
+  manual-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [first, second]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: "false"
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/ci
+      - name: Run the manual tests
+        timeout-minutes: 36
+        env:
+          GH_TOKEN: ""
+        shell: bash
+        run: bin/ci manual-tests ${{ matrix.job }} "$FUZZ_COMPILER"
   fuzz:
     needs: [prepare, cross-built-compiler]
     strategy:
@@ -560,7 +587,7 @@ jobs:
 
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, move-stacks, fuzz, fuzz-services, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-splits, fuzz-brands, fuzz-mutants, fuzz-concurrent, fuzz-scheduler, fuzz-stacks, fuzz-joins, fuzz-foreign]
+    needs: [prepare, cross-built-compiler, move-stacks, manual-tests, fuzz, fuzz-services, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-splits, fuzz-brands, fuzz-mutants, fuzz-concurrent, fuzz-scheduler, fuzz-stacks, fuzz-joins, fuzz-foreign]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

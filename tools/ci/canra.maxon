@@ -115,13 +115,22 @@ union SpecReading
 	outage(fault String)
 end 'SpecReading'
 
-// What the child had written to standard error where its run gave no status.
-function stderrBeforeTheEnd(error MxSubprocessError) returns String
+// What a child had written to each stream where its run gave no status.
+type WrittenStreams
+	let stdout as String
+	let stderr as String
+
+	static function make(consumes stdout String, consumes stderr String) returns Self
+		return Self{stdout: stdout, stderr: stderr}
+	end 'make'
+end 'WrittenStreams'
+
+function writtenBeforeTheEnd(error MxSubprocessError) returns WrittenStreams
 	return match error 'error'
-		timeout(_, _, stderr) gives stderr.clone()
-		treeNotEnded(_, _, stderr, _) gives stderr.clone()
-		statusLost(_, stderr) gives stderr.clone()
-		outputHeld(_, _, _, stderr, _) gives stderr.clone()
+		timeout(_, stdout, stderr) gives WrittenStreams.make(stdout.clone(), stderr: stderr.clone())
+		treeNotEnded(_, stdout, stderr, _) gives WrittenStreams.make(stdout.clone(), stderr: stderr.clone())
+		statusLost(stdout, stderr) gives WrittenStreams.make(stdout.clone(), stderr: stderr.clone())
+		outputHeld(_, _, stdout, stderr, _) gives WrittenStreams.make(stdout.clone(), stderr: stderr.clone())
 		executableNotFound or
 		#if bootstrap(false)
 			foundRelativeToWorkingDirectory or
@@ -130,15 +139,15 @@ function stderrBeforeTheEnd(error MxSubprocessError) returns String
 		busy or
 		ioFailed or
 		detachRefused or
-		inputTooLarge gives ""
+		inputTooLarge gives WrittenStreams.make("", stderr: "")
 	end 'error'
-end 'stderrBeforeTheEnd'
+end 'writtenBeforeTheEnd'
 
 // Runs `<compiler> spec outdated --json` in the repository at `root`.
 function askSpecOutdated(compiler String, root String, mutates log L) uses L returns SpecAnswer throws CiFault where L implements Log
 	let directory = try FilePath.from(root) otherwise throw CiFault.failed("'{root}' is no directory to run the compiler in")
 	let ran = try MxSubprocess.run(Executable.name(compiler.clone()), arguments: ["spec", "outdated", "--json"], deadline: outdatedDeadlineMs, workingDirectory: WorkingDirectory.at(directory)) otherwise (error) 'unrun'
-		log.complain(stderrBeforeTheEnd(error))
+		log.complain(writtenBeforeTheEnd(error).stderr.clone())
 		throw CiFault.failed("`{compiler} spec outdated --json` gave no answer: {error.displayReason()}")
 	end 'unrun'
 	return SpecAnswer.make(ran.status.clone(), stdout: ran.stdout.clone(), stderr: ran.stderr.clone())
@@ -280,6 +289,8 @@ function oldVectorLines(root String, now EpochSeconds) returns StringArray throw
 	if shallow.trim() != "false" then throw CiFault.failed("the checkout is shallow, so the age of an awaiting vector is not known: check out the whole history (fetch-depth: 0)")
 	for name in names 'files'
 		let file = "{awaitingDirectory}/{name}"
+		let held = try repositoryText(root, name: file)
+		if not held.isEmpty() and not held.endsWith("\n") then throw CiFault.failed("{file} does not end in a newline, so `git blame` would date its last line by the commit of the line added after it: end the file with a newline")
 		let blamed = try gitWrites(root, arguments: ["blame", "--line-porcelain", "--", file.clone()])
 		var written = now
 		for line in blamed.lines() 'lines'
@@ -355,8 +366,8 @@ function lowestNumbered(issues BotIssues) returns BotIssue
 	return lowest
 end 'lowestNumbered'
 
-// Brings the one issue to `body`, open where `needed` and closed where not. Nothing is sent where it is so already, or where
-// there is no issue and nothing for one to say.
+// Brings the one issue to `body`, open where `needed` and closed where not, and closes every later one. The one issue is not
+// edited where it is so already, and none is opened where there is nothing for one to say.
 function keepCanraIssue(mutates github G, repository String, body String, needed bool, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
 	let marked = try markedIssues(github, repository: repository)
 	if marked.count() == 0 'none'
@@ -365,23 +376,26 @@ function keepCanraIssue(mutates github G, repository String, body String, needed
 			return
 		end 'quiet'
 		try sayOpened(github, path: "repos/{repository}/issues", body: jsonObjectOf([("title", canraTitle.clone()), ("body", body.clone())]), log: log)
-		try closeLaterTwins(github, repository: repository, log: log)
+		// Listed again: another run may have opened one of its own meanwhile.
+		let listed = try markedIssues(github, repository: repository)
+		try closeLaterTwins(github, repository: repository, marked: listed, log: log)
 		return
 	end 'none'
 	let issue = lowestNumbered(marked)
 	let state = canraStateOpen if needed else canraStateClosed
 	if issue.state == state and issue.title == canraTitle and issue.body == body 'right'
-		log.say("Issue #{issue.number} is {state} and says this already: nothing is sent.")
-		return
-	end 'right'
-	try github.patch("repos/{repository}/issues/{issue.number}", body: jsonObjectOf([("title", canraTitle.clone()), ("body", body.clone()), ("state", state.clone())]))
-	log.say("Issue #{issue.number} is now {state} and says this.")
+		log.say("Issue #{issue.number} is {state} and says this already: it is not edited.")
+	end 'right' else 'edited'
+		try github.patch("repos/{repository}/issues/{issue.number}", body: jsonObjectOf([("title", canraTitle.clone()), ("body", body.clone()), ("state", state.clone())]))
+		log.say("Issue #{issue.number} is now {state} and says this.")
+	end 'edited'
+	try closeLaterTwins(github, repository: repository, marked: marked, log: log)
 end 'keepCanraIssue'
 
-// Two runs that overlap may each open an issue: the one of the lowest number stays, and every later one is closed.
-function closeLaterTwins(mutates github G, repository String, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
-	let marked = try markedIssues(github, repository: repository)
-	// The listing may not show the new issue yet.
+// Two runs that overlap may each open an issue: of the marked ones that of the lowest number stays, and every later one that
+// is open is closed.
+function closeLaterTwins(mutates github G, repository String, marked BotIssues, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
+	// The listing may not show a new issue yet.
 	if marked.count() == 0 then return
 	let first = lowestNumbered(marked).number
 	for issue in marked 'issues'

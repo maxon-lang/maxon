@@ -75,6 +75,10 @@ function editedRequest(number Count, body String, state String) returns String
 	return "PATCH repos/o/r/issues/{number} \{\"title\":{quotedText(canraTitle)},\"body\":{quotedText(body)},\"state\":\"{state}\"\}"
 end 'editedRequest'
 
+function closedRequest(number Count) returns String
+	return "PATCH repos/o/r/issues/{number} \{\"state\":\"closed\"\}"
+end 'closedRequest'
+
 // What the command sends over the answer, the repository's marked issues being `issues`; a fault stands in its place.
 function sentOver(answer SpecAnswer, issues StringArray) returns String
 	var github = listingFixture(issues)
@@ -123,7 +127,7 @@ test 'two runs that both open leave one'
 	// This run listed the issues before the other run opened #5, and opened #6.
 	var log = RecordedLog.make()
 	let twins = [listedIssue(5, state: "open", body: tlsBody()), listedIssue(6, state: "open", body: tlsBody())]
-	try Expect.equal(sentOpening(twins, log: log), expected: "{openedRequest(tlsBody())}\nPATCH repos/o/r/issues/6 \{\"state\":\"closed\"\}")
+	try Expect.equal(sentOpening(twins, log: log), expected: "{openedRequest(tlsBody())}\n{closedRequest(6)}")
 end 'two runs that both open leave one'
 
 test 'only an app`s issue whose body begins with the marker is taken, the one of the lowest number'
@@ -131,8 +135,13 @@ test 'only an app`s issue whose body begins with the marker is taken, the one of
 	let pull = listedIssue(2, state: "open", body: tlsBody(), extra: ",\"pull_request\":\{\}")
 	let quoted = listedIssue(3, state: "open", body: "As the check said:\n{tlsBody()}")
 	try Expect.equal(sentOver(captured(), issues: [persons, pull, quoted]), expected: openedRequest(tlsBody()))
-	try Expect.equal(sentOver(allCurrent(), issues: [listedIssue(9, state: "open", body: tlsBody()), listedIssue(4, state: "open", body: tlsBody())]), expected: editedRequest(4, body: quietBody(), state: "closed"))
+	try Expect.equal(sentOver(allCurrent(), issues: [listedIssue(9, state: "open", body: tlsBody()), listedIssue(4, state: "open", body: tlsBody())]), expected: "{editedRequest(4, body: quietBody(), state: "closed")}\n{closedRequest(9)}")
 end 'only an app`s issue whose body begins with the marker is taken, the one of the lowest number'
+
+test 'a later open twin is closed also where the issue says this already'
+	try Expect.equal(sentOver(captured(), issues: [listedIssue(9, state: "open", body: tlsBody()), listedIssue(4, state: "open", body: tlsBody())]), expected: closedRequest(9))
+	try Expect.equal(sentOver(captured(), issues: [listedIssue(4, state: "open", body: tlsBody()), listedIssue(9, state: "closed", body: tlsBody())]), expected: "")
+end 'a later open twin is closed also where the issue says this already'
 
 // A run that no answer makes red: its fault begins as `naming` says, standard error is in the log, and GitHub is not asked.
 function expectRed(answer SpecAnswer, naming String) throws TestFailure
@@ -193,6 +202,38 @@ test 'each status is a line of its section, with its fix where it has one'
 	let lines = ["", "## Moved", "", "- `own/m`, saved `1`: it has moved to `new/m`. Fix: `maxon spec add new/m`", "", "## A hash that is not the registry's", "", "- `own/h`, saved `1`: the registry states the hash `aaaa`, and the saved copy has `bbbb`.", "", "## Other", "", "- `own/c`, saved `1`: saving it did not finish. Fix: `maxon spec add own/c`", "- `own/s`, saved `1`: the registry has no spec of this name.", "- `own/v`, saved `1`: the registry does not list the saved version, and its latest is `7`.", "- `own/w`, saved `1`: the registry does not list the saved version.", "- `own/e`, saved `1`: the saved file is not the one that was saved.", "- `own/f`: another tool saved its folder.", "- `own/r`, saved `1`: the saved copy cannot be read: `no metadata.json`."]
 	try Expect.equal(sentOver(answered(1, stdout: documentOf(rows)), issues: StringArray.create(0)), expected: openedRequest(bodyOf(lines)))
 end 'each status is a line of its section, with its fix where it has one'
+
+// The words that `spec update` alone gives a saved spec, which `spec outdated` gives none.
+let updateOnlyStatuses = "replaced unpublishable changedMeanwhile"
+
+// The words of the compiler's statuses, as the arms of its `SpecStatus.name` give them.
+function compilerStatusWords() returns StringArray
+	let source = textUnder(checkoutRoot, name: "maxon-bin/specregistry/reports.maxon")
+	let declared = pieceOf(source, separator: "export union SpecStatus\n", at: 1)
+	let naming = pieceOf(declared, separator: "function name() returns String\n", at: 1)
+	let arms = pieceOf(naming, separator: "end 'name'", at: 0)
+	var words = StringArray.create(0)
+	for arm in arms.lines() 'arms'
+		if not arm.contains(" gives \"") then continue 'arms'
+		words.push(pieceOf(arm, separator: "\"", at: 1))
+	end 'arms'
+	return words
+end 'compilerStatusWords'
+
+test 'every status that `spec outdated` can give is known here'
+	let updateOnly = updateOnlyStatuses.split(" ")
+	var given = StringArray.create(0)
+	for word in compilerStatusWords() 'words'
+		if not updateOnly.contains(word) then given.push(word.clone())
+	end 'words'
+	var known = StringArray.create(0)
+	for status in SpecStatus.allCases 'statuses'
+		known.push(status.rawValue.clone())
+	end 'statuses'
+	given.sort()
+	known.sort()
+	try Expect.equal(known.joined(separator: " "), expected: given.joined(separator: " "), message: "the statuses of canra.maxon are the compiler's but those of `spec update` alone")
+end 'every status that `spec outdated` can give is known here'
 
 test 'a text of the registry`s makes no mention, link, HTML or broken span'
 	let reason = "@everyone [x](https://e.example) <b>hi</b> `one` ``two`` #12\\r\\n\\nnext"
@@ -266,6 +307,17 @@ test 'an awaiting vector of 31 days is listed and one of 29 is not'
 	removeRoot(root)
 end 'an awaiting vector of 31 days is listed and one of 29 is not'
 
+test 'an awaiting file that does not end in a newline is red, before it can date its last line wrong'
+	let root = temporaryRoot()
+	git(root, arguments: ["init", "-q"])
+	writeUnder(root, name: "specs/awaiting/own-a.jsonl", text: "\{\"id\":\"old\"\}")
+	commitAt(root, days: 31)
+	try Expect.equal(oldIn(root), expected: "1: specs/awaiting/own-a.jsonl does not end in a newline, so `git blame` would date its last line by the commit of the line added after it: end the file with a newline")
+	writeUnder(root, name: "specs/awaiting/own-a.jsonl", text: "")
+	try Expect.equal(oldIn(root), expected: "")
+	removeRoot(root)
+end 'an awaiting file that does not end in a newline is red, before it can date its last line wrong'
+
 test 'a shallow checkout is red, never a wrong age'
 	let root = vectorRepository()
 	let holder = temporaryRoot()
@@ -304,12 +356,34 @@ test 'the compiler`s exit code and standard error are read from its run'
 end 'the compiler`s exit code and standard error are read from its run'
 
 #if not os(Windows)
-	test 'the command runs the compiler in the root and keeps the issue of its answer'
+	// A repository root of its own whose `bin/compiler` is the shell script, and whose `answer.json` holds the captured document.
+	function standInRoot(script String) returns FilePath throws TestFailure
 		let root = temporaryRoot()
 		writeUnder(root, name: "answer.json", text: "{capturedDocument}\n")
-		writeUnder(root, name: "bin/compiler", text: "#!/bin/sh\n[ \"$*\" = 'spec outdated --json' ] || exit 9\ncat answer.json\nexit 1\n")
+		writeUnder(root, name: "bin/compiler", text: "#!/bin/sh\n{script}")
 		let made = try Subprocess.runInDirectory(Executable.name("chmod"), arguments: ["+x", "bin/compiler"], directory: root, deadline: gitDeadlineMs) otherwise panic("chmod cannot be run")
 		try Expect.isTrue(made.succeeded(), message: made.stderr)
+		return root
+	end 'standInRoot'
+
+	test 'the programs that the command starts have no token'
+		let root = try standInRoot("if [ -n \"$\{GH_TOKEN+set\}\" ]; then echo has; else echo none; fi > token.txt\ncat answer.json\nexit 1\n")
+		try Process.setEnvironmentVariable("GH_TOKEN", value: "a-token") otherwise panic("the token is set")
+		// The command reads the token here, before it starts a program.
+		_ = liveGitHub()
+		var github = listingFixture(StringArray.create(0))
+		var log = RecordedLog.make()
+		try Expect.equal(commandOver("bin/compiler", root: root.path, github: github, log: log), expected: "")
+		let written = try File.readText(root.join("token.txt")) otherwise panic("the stand-in wrote nothing")
+		try Expect.equal(written, expected: "none\n")
+		// git, which the command starts too, inherits what this process has.
+		let inherited = try Process.environmentVariable("GH_TOKEN") otherwise "none"
+		try Expect.equal(inherited, expected: "none")
+		removeRoot(root)
+	end 'the programs that the command starts have no token'
+
+	test 'the command runs the compiler in the root and keeps the issue of its answer'
+		let root = try standInRoot("[ \"$*\" = 'spec outdated --json' ] || exit 9\ncat answer.json\nexit 1\n")
 		var github = listingFixture(StringArray.create(0))
 		var log = RecordedLog.make()
 		try Expect.equal(commandOver("bin/compiler", root: root.path, github: github, log: log), expected: "")

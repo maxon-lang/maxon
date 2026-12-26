@@ -32,7 +32,7 @@ let generatedSuffix = "; DO NOT EDIT."
 
 // generatorInputs are the files outside tools/gen/ that a generator reads (the generators name them by path).
 function generatorInputs() returns StringArray
-	return suites.words("maxon-bin/diag/codes.tsv maxon-bin/diag/messages.tsv maxon-bin/syntax/Maxon.g4 maxon-bin/syntax/keywords.tsv runtime/hashfold.maxon runtime/hashfinish.maxon runtime/growth.maxon runtime/textops.maxon runtime/floatdigits.maxon runtime/pathbytes.maxon stdlib/files.txt maxon-bin/backend/targets.tsv maxon-bin/backend/x64.tsv maxon-bin/backend/arm64.tsv maxon-bin/ir/ops.tsv maxon-bin/ir/commutative.tsv maxon-bin/driver/cache.tsv runtime/unicode.tsv runtime/ucd/GraphemeBreakProperty.txt runtime/ucd/emoji-data.txt runtime/ucd/DerivedGeneralCategory.txt maxon-bin/backend/abi.tsv maxon-bin/opt/generic.rules maxon-bin/opt/pressure.rules maxon-bin/backend/x64.rules maxon-bin/backend/arm64.rules maxon-bin/ast/builtins_types.tsv runtime/ucd.maxon maxon-bin/ir/runtime_entries.tsv maxon-bin/ast/builtins_functions.tsv maxon-bin/ast/builtins_library.tsv maxon-bin/ast/builtins_raw.tsv maxon-bin/replay/line.maxon tools/gate/selftime/size.maxon tools/probes/flags.maxon tools/probes/files.maxon docs/WRITING_MAXON_CODE.md RELEASE_NOTES.md tools/fuzzshards/lanes.tsv tools/fuzzshards/times.tsv tools/scripts/targets/targets.tsv maxon-bin/cheader/headers.tsv")
+	return suites.words("maxon-bin/diag/codes.tsv maxon-bin/diag/messages.tsv maxon-bin/syntax/Maxon.g4 maxon-bin/syntax/keywords.tsv runtime/hashfold.maxon runtime/hashfinish.maxon runtime/growth.maxon runtime/textops.maxon runtime/floatdigits.maxon runtime/pathbytes.maxon stdlib/files.txt maxon-bin/backend/targets.tsv maxon-bin/backend/x64.tsv maxon-bin/backend/arm64.tsv maxon-bin/ir/ops.tsv maxon-bin/ir/commutative.tsv maxon-bin/driver/cache.tsv runtime/unicode.tsv runtime/ucd/GraphemeBreakProperty.txt runtime/ucd/emoji-data.txt runtime/ucd/DerivedGeneralCategory.txt maxon-bin/backend/abi.tsv maxon-bin/opt/generic.rules maxon-bin/opt/pressure.rules maxon-bin/backend/x64.rules maxon-bin/backend/arm64.rules maxon-bin/ast/builtins_types.tsv runtime/ucd.maxon maxon-bin/ir/runtime_entries.tsv maxon-bin/ast/builtins_functions.tsv maxon-bin/ast/builtins_library.tsv maxon-bin/ast/builtins_raw.tsv maxon-bin/replay/line.maxon tools/gate/suites/testrule.maxon tools/gate/selftime/size.maxon tools/probes/flags.maxon tools/probes/files.maxon docs/WRITING_MAXON_CODE.md RELEASE_NOTES.md tools/fuzzshards/lanes.tsv tools/fuzzshards/times.tsv tools/scripts/targets/targets.tsv maxon-bin/cheader/headers.tsv")
 end 'generatorInputs'
 
 // generatorInputDirectories are the directories outside tools/gen/ every file of which a generator reads.
@@ -88,6 +88,8 @@ union Match
 	prefixed(prefixes StringArray)
 	// within are the paths that begin with one of the prefixes and end with one of the suffixes: files of a kind below directories.
 	within(prefixes StringArray, suffixes StringArray)
+	// suffixed are the paths that end with one of the suffixes: files of a kind wherever they are.
+	suffixed(suffixes StringArray)
 	// classedAs are the paths of the kind that the table of the change's cases gives them.
 	classedAs(kind PathKind)
 	// checkedDocument is a document whose samples the step `samples` checks (suites.isCheckedDocument).
@@ -106,6 +108,7 @@ union Match
 		return match self 'match'
 			prefixed(prefixes) gives startsWithOne(path, prefixes: prefixes)
 			within(prefixes, suffixes) gives startsWithOne(path, prefixes: prefixes) and endsWithOne(path, suffixes: suffixes)
+			suffixed(suffixes) gives endsWithOne(path, suffixes: suffixes)
 			classedAs(kind) gives classify(root, path: path) == kind
 			checkedDocument gives suites.isCheckedDocument(root, path: path)
 			generated gives isGeneratorInput(path) or sys.isGeneratedPath(path)
@@ -302,6 +305,13 @@ function waitsLedgerChange() returns Trigger
 	return tests.plus(specs).plus(filesOfTests).plus(specReader).plus(Trigger.under("tools/waits/ tools/gate/waits/ maxon-bin/waitscan/ maxon-bin/driver/waitscan.maxon maxon-bin/syntax/callables.maxon"))
 end 'waitsLedgerChange'
 
+// manualListChange is a change to what the test of the list of manual tests holds against each other: the files of tests run by
+// hand, which a change may add, remove or rename, the list, and the text of the gate's steps that the list's rows name.
+function manualListChange() returns Trigger
+	let files = Trigger.of("a {suites.manualTestFileSuffix} file", kind: Match.suffixed([suites.manualTestFileSuffix]))
+	return files.plus(Trigger.under("tools/gate/suites/suites.maxon tools/ci/manualtests.tsv"))
+end 'manualListChange'
+
 // workflowsChange is a change to what `ci workflows` reads, which are the workflows, the actions, the git mode of each script that
 // they run by its path and the table of targets, and to what builds it: its own source and the seed.
 function workflowsChange() returns Trigger
@@ -377,6 +387,7 @@ function ruleOf(c Candidate) returns Rule
 	end 'trees'
 	// The cases of the move mode meet what a change of a stack or of what holds an address into one breaks.
 	if name == suites.movedStacksStep then return Rule.when(Trigger.under("runtime/ maxon-bin/backend/"))
+	if name == suites.manualListStep then return Rule.when(manualListChange())
 	if name == suites.lintDriverFilesStep then return Rule.when(Trigger.of("a driver file the repository ships", kind: Match.driverFile))
 	if name == suites.lintSupportFilesStep then return Rule.when(Trigger.of("a support file of the corpus", kind: Match.supportFile))
 	if name == suites.workflowsStep then return Rule.when(workflowsChange())

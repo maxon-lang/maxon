@@ -1,0 +1,258 @@
+// `manual-tests`: which files a job runs by the list, what is refused of the list, and what the run of each file comes to, with
+// a stand-in for the process that runs the compiler; and the nightly's step that runs the command.
+
+let manualListHead = "file\twhere\treason"
+
+let standInCompiler = "maxon-bin/.maxon/maxon"
+
+// The files of the stand-in's repository that the first job runs, in git's order: two of one module and one of a project of tests
+// of its own.
+let oneFile = "a/one.manual.maxtest"
+
+let twoFile = "a/two.manual.maxtest"
+
+let projectFile = "tests/servers/cli/three.manual.maxtest"
+
+function manualList(rows StringArray) returns String
+	var lines = [manualListHead.clone()]
+	lines.append(rows.clone())
+	return "{lines.joined(separator: "\n")}\n"
+end 'manualList'
+
+function listedRows() returns StringArray
+	return ["a/slow.manual.maxtest\tsecond\tit takes long", "b/gated.manual.maxtest\tgate\ta step of the gate runs it", "b/timed.manual.maxtest\thand\tit measures time", "c/fixture.manual.maxtest\tfixture\ta fixture of a test"]
+end 'listedRows'
+
+function listedFilesAnd(others StringArray) returns StringArray
+	var tracked = ["a/slow.manual.maxtest", "b/gated.manual.maxtest", "b/timed.manual.maxtest", "c/fixture.manual.maxtest"]
+	tracked.append(others.clone())
+	return tracked
+end 'listedFilesAnd'
+
+// The files that the job runs over the list and the tracked files, apart by a blank, or the fault that refuses them.
+function filesOrFault(job ManualJob, list String, tracked StringArray) returns String
+	let rows = try manualRows(list) otherwise (fault) 'refused'
+		return "{fault.exit()}: {fault.message()}"
+	end 'refused'
+	let files = try manualJobFiles(job, rows: rows, tracked: tracked) otherwise (fault) 'none'
+		return "{fault.exit()}: {fault.message()}"
+	end 'none'
+	return files.joined(separator: " ")
+end 'filesOrFault'
+
+test 'a file with no row runs in the first job, and each other one where its row says'
+	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(listedRows()), tracked: listedFilesAnd([oneFile.clone(), twoFile.clone()])), expected: "{oneFile} {twoFile}")
+	try Expect.equal(filesOrFault(ManualJob.second, list: manualList(listedRows()), tracked: listedFilesAnd([oneFile.clone()])), expected: "a/slow.manual.maxtest")
+end 'a file with no row runs in the first job, and each other one where its row says'
+
+test 'a row for a file that is not tracked, a file listed twice, an unknown where and an empty reason are each refused'
+	let tracked = [oneFile.clone(), twoFile.clone()]
+	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["a/gone.manual.maxtest\thand\tit measures time"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv has a row for a/gone.manual.maxtest, which is no tracked file: remove the row, or name the file as git does")
+	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\thand\tit measures time", "{oneFile}\tsecond\tit takes long"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv lists {oneFile} twice: keep one row of it")
+	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\tnever\tit measures time"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv gives {oneFile} the where `never`, which is none of hand, gate, fixture, second")
+	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\thand\t "]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv gives no reason for {oneFile}: say why the first job does not run it")
+	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\thand\t-"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv gives no reason for {oneFile}: say why the first job does not run it")
+	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\thand"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv: row 2 has 2 fields but the header has 3: {oneFile}\thand")
+	try Expect.equal(filesOrFault(ManualJob.first, list: "file\treason\n", tracked: tracked), expected: "1: tools/ci/manualtests.tsv: the table has no `where` column")
+	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(StringArray.create(0)), tracked: ["a/one,two.manual.maxtest"]), expected: "1: a/one,two.manual.maxtest: `maxon test` splits a filter at commas, so a file of tests is named without one: rename it")
+end 'a row for a file that is not tracked, a file listed twice, an unknown where and an empty reason are each refused'
+
+test 'no file to run is red'
+	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(listedRows()), tracked: listedFilesAnd(StringArray.create(0))), expected: "1: the first job has no manual file to run")
+	try Expect.equal(filesOrFault(ManualJob.second, list: manualList(StringArray.create(0)), tracked: [oneFile.clone()]), expected: "1: the second job has no manual file to run")
+end 'no file to run is red'
+
+// The report of `maxon test` over a file whose test passed, as it writes it.
+function greenReport(file String) returns String
+	return "{file}:\n  ✓ it holds    1.00ms\n\n 1 pass\n 0 fail\n\n 1 test across 1 file.   compile 1ms, run 2ms\n"
+end 'greenReport'
+
+function redReport(file String) returns String
+	return "{file}:\n  ✗ it holds    CRASHED\n\nCRASHED  {file} > it holds\n  panic at one.manual.maxtest:3: broken\n\n 0 pass\n 1 fail\n\n 1 test across 1 file.   compile 1ms, run 2ms\n"
+end 'redReport'
+
+function exitedRun(code ExitInt, stdout String, stderr String = "") returns ManualRun
+	return ManualRun.make(ManualEnding.ended(TerminationStatus.exited(code)), stdout: stdout.clone(), stderr: stderr.clone(), milliseconds: 12345)
+end 'exitedRun'
+
+type StandInAnswer
+	let file as String
+	let run as ManualRun
+
+	static function make(consumes file String, consumes run ManualRun) returns Self
+		return Self{file: file, run: run}
+	end 'make'
+end 'StandInAnswer'
+
+typealias StandInAnswers = Array with StandInAnswer
+
+// Answers the run of a file, found by the run's filter, with the run held for it, and with a green one where none is.
+type StandInRunner implements ManualRunner
+	var answers as StandInAnswers
+	var runs as StringArray
+	// The deadline of each run, in the order of the runs.
+	var deadlines as StringArray
+	var seeds as Count
+
+	static function make() returns Self
+		return Self{answers: StandInAnswers.create(0), runs: StringArray.create(0), deadlines: StringArray.create(0), seeds: 0}
+	end 'make'
+
+	function hold(mutates self, file String, consumes run ManualRun)
+		self.answers.push(StandInAnswer.make(file.clone(), run: run))
+	end 'hold'
+
+	function seed(mutates self) returns String
+		self.seeds = try self.seeds + 1 otherwise panic("a seed past the most")
+		return "000000000000000{self.seeds}"
+	end 'seed'
+
+	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns ManualRun
+		self.runs.push("{compiler} {arguments.joined(separator: " ")}")
+		self.deadlines.push("{deadline}")
+		let filter = try arguments.last() otherwise panic("a run has arguments")
+		for answer in self.answers 'held'
+			if filter == "--filter={answer.file}" then return answer.run.clone()
+		end 'held'
+		let file = try filter.cutPrefix("--filter=") otherwise panic("a run's last argument is its filter")
+		return exitedRun(0, stdout: greenReport(file.clone()))
+	end 'ran'
+end 'StandInRunner'
+
+// A repository of its own that holds the three files of the first job, the project of tests that one of them is of, and a list
+// of the rows.
+function manualRepository(rows StringArray) returns FilePath
+	let root = temporaryRoot()
+	for file in [oneFile.clone(), twoFile.clone(), projectFile.clone(), "tests/servers/servers.maxproj"] 'files'
+		writeUnder(root, name: file, text: "")
+	end 'files'
+	writeUnder(root, name: manualListPath, text: manualList(rows))
+	git(root, arguments: ["init", "-q"])
+	git(root, arguments: ["add", "."])
+	return root
+end 'manualRepository'
+
+// The fault the command stops with over the stand-in's repository, empty where it does not stop.
+function manualTestsOver(mutates runner StandInRunner, mutates log RecordedLog, tier String = "", job String = "first", rows StringArray = StringArray.create(0)) returns String
+	let root = manualRepository(rows)
+	var said = ""
+	try runManualTests([job.clone(), standInCompiler.clone()], root: root.path, tier: tier, runner: runner, log: log) otherwise (fault) 'stopped'
+		said = "{fault.exit()}: {fault.message()}"
+	end 'stopped'
+	removeRoot(root)
+	return said
+end 'manualTestsOver'
+
+function commandOf(seed String, dir String, file String, timeout String = "600000") returns String
+	return "{standInCompiler} --hash-seed={seed} test {dir} --manual --timeout={timeout} --filter={file}"
+end 'commandOf'
+
+// What goes to the summary for a red file of the first job that exited 1.
+function redBlock(file String, command String) returns String
+	return "\n`{file}`: `maxon test` exited 1. Repeat it from the repository's root:\n\n```\n{command}\n```\n"
+end 'redBlock'
+
+test 'each job bounds a file`s processes and its whole run by its own times'
+	var first = StandInRunner.make()
+	var log = RecordedLog.make()
+	try Expect.equal(manualTestsOver(first, log: log), expected: "")
+	try Expect.contains(first.runs.joined(separator: "\n"), needle: commandOf("0000000000000001", dir: "a", file: oneFile))
+	try Expect.equal(first.deadlines.joined(separator: " "), expected: "700000 700000 700000")
+	var second = StandInRunner.make()
+	try Expect.equal(manualTestsOver(second, log: log, job: "second", rows: ["{oneFile}\tsecond\tit takes long"]), expected: "")
+	try Expect.equal(second.runs.joined(separator: "\n"), expected: commandOf("0000000000000001", dir: "a", file: oneFile, timeout: "1000000"))
+	try Expect.equal(second.deadlines.joined(separator: " "), expected: "1060000")
+end 'each job bounds a file`s processes and its whole run by its own times'
+
+test 'a file`s result is said as it ends, and a red one`s block is in the summary before the next file starts'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	runner.hold(oneFile, run: exitedRun(1, stdout: redReport(oneFile)))
+	try Expect.equal(manualTestsOver(runner, log: log), expected: "1: 1 of 3 manual files red: {oneFile}")
+	let written = log.written.joined(separator: "\n")
+	let command = commandOf("0000000000000001", dir: "a", file: oneFile)
+	let beforeSecond = pieceOf(written, separator: "== {twoFile}\n", at: 0)
+	try Expect.contains(beforeSecond, needle: "red    12.3s  {oneFile}")
+	try Expect.contains(beforeSecond, needle: "red: {oneFile}: `maxon test` exited 1\n  repeat it from the repository's root: {command}")
+	try Expect.contains(beforeSecond, needle: redBlock(oneFile, command: command))
+	let beforeThird = pieceOf(written, separator: "== {projectFile}\n", at: 0)
+	try Expect.contains(beforeThird, needle: "green  12.3s  {twoFile}")
+	try Expect.equal(log.summaries, expected: "## Manual tests, first job\n{redBlock(oneFile, command: command)}\n| File | Seconds | Result |\n| --- | --- | --- |\n| `{oneFile}` | 12.3 | red |\n| `{twoFile}` | 12.3 | green |\n| `{projectFile}` | 12.3 | green |\n")
+end 'a file`s result is said as it ends, and a red one`s block is in the summary before the next file starts'
+
+test 'the nightly`s step that runs the manual tests has the job`s time and gives them no token'
+	let workflow = textUnder(checkoutRoot, name: ".github/workflows/nightly-fuzz.yml")
+	try Expect.contains(workflow, needle: "      - name: Run the manual tests\n        timeout-minutes: 36\n        env:\n          GH_TOKEN: \"\"\n        shell: bash\n        run: bin/ci manual-tests $\{\{ matrix.job \}\} \"$FUZZ_COMPILER\"\n")
+end 'the nightly`s step that runs the manual tests has the job`s time and gives them no token'
+
+test 'each file is run alone, with the gate`s command and a longer timeout, and all green is green'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	try Expect.equal(manualTestsOver(runner, log: log), expected: "")
+	try Expect.equal(runner.runs.joined(separator: "\n"), expected: "{commandOf("0000000000000001", dir: "a", file: oneFile)}\n{commandOf("0000000000000002", dir: "a", file: twoFile)}\n{commandOf("0000000000000003", dir: "tests/servers", file: projectFile)}")
+	try Expect.contains(log.text(), needle: "== {oneFile}\n{commandOf("0000000000000001", dir: "a", file: oneFile)}\n{greenReport(oneFile).trimEnd()}")
+	try Expect.contains(log.summaries, needle: "| `{oneFile}` | 12.3 | green |")
+	try Expect.contains(log.summaries, needle: "| `{projectFile}` | 12.3 | green |")
+end 'each file is run alone, with the gate`s command and a longer timeout, and all green is green'
+
+test 'a red file does not stop the next, and is named with its command in the log and the summary'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	runner.hold(oneFile, run: exitedRun(1, stdout: redReport(oneFile), stderr: "said on standard error\n"))
+	try Expect.equal(manualTestsOver(runner, log: log), expected: "1: 1 of 3 manual files red: {oneFile}")
+	try Expect.equal(runner.runs.count(), expected: 3)
+	let command = commandOf("0000000000000001", dir: "a", file: oneFile)
+	try Expect.contains(log.text(), needle: "said on standard error")
+	try Expect.contains(log.text(), needle: "red: {oneFile}: `maxon test` exited 1\n  repeat it from the repository's root: {command}")
+	try Expect.contains(log.text(), needle: "red    12.3s  {oneFile}")
+	try Expect.contains(log.text(), needle: "green  12.3s  {twoFile}")
+	try Expect.contains(log.summaries, needle: "| `{oneFile}` | 12.3 | red |")
+	try Expect.contains(log.summaries, needle: redBlock(oneFile, command: command))
+end 'a red file does not stop the next, and is named with its command in the log and the summary'
+
+// Why the file that the run answers is red, as the log names it; empty where it is green.
+function redBecause(consumes run ManualRun) returns String
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	runner.hold(oneFile, run: run)
+	let stopped = manualTestsOver(runner, log: log)
+	if stopped.isEmpty() then return ""
+	for line in log.text().lines() 'lines'
+		let why = try line.cutPrefix("red: {oneFile}: ") otherwise continue 'lines'
+		return why.clone()
+	end 'lines'
+	return "not named: {stopped}"
+end 'redBecause'
+
+test 'a file that ran no test is red'
+	try Expect.equal(redBecause(exitedRun(0, stdout: "1 test matching '{oneFile}' is left out by #if on x64-linux\n")), expected: "it ran no test")
+	try Expect.equal(redBecause(exitedRun(0, stdout: "")), expected: "it ran no test")
+	try Expect.equal(redBecause(exitedRun(0, stdout: "\n 0 pass\n 0 fail\n\n 0 tests across 0 files.\n")), expected: "it ran no test")
+end 'a file that ran no test is red'
+
+test 'a run that selects a second file, ends by a signal or does not end is red'
+	try Expect.equal(redBecause(exitedRun(0, stdout: "\n 2 pass\n 0 fail\n\n 2 tests across 2 files.\n")), expected: "its filter selected tests of another file too")
+	try Expect.equal(redBecause(ManualRun.make(ManualEnding.ended(TerminationStatus.signalled(9)), stdout: greenReport(oneFile), stderr: "", milliseconds: 1)), expected: "`maxon test` was ended by signal 9")
+	try Expect.equal(redBecause(ManualRun.make(ManualEnding.unended("it was still running after 1060000 ms"), stdout: "as far as it got\n", stderr: "", milliseconds: 1)), expected: "it was still running after 1060000 ms")
+	try Expect.equal(redBecause(exitedRun(0, stdout: greenReport(oneFile))), expected: "")
+end 'a run that selects a second file, ends by a signal or does not end is red'
+
+test 'a tier that the environment names is given to the run and its command'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	try Expect.equal(manualTestsOver(runner, log: log, tier: "software"), expected: "")
+	try Expect.contains(runner.runs.joined(separator: "\n"), needle: "{standInCompiler} --hash-seed=0000000000000001 --hash-tier=software test a --manual")
+	try Expect.contains(log.text(), needle: "== {oneFile}\n{standInCompiler} --hash-seed=0000000000000001 --hash-tier=software test a --manual")
+end 'a tier that the environment names is given to the run and its command'
+
+test 'a word that is no job, and a command line of other than two words, are refused'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	try Expect.equal(manualTestsOver(runner, log: log, job: "third"), expected: "2: `third` is no job of manual-tests, which are first and second")
+	try Expect.equal(runner.runs.count(), expected: 0)
+	try runManualTests(["first"], root: ".", tier: "", runner: runner, log: log) otherwise (fault) 'stopped'
+		try Expect.equal(fault.message(), expected: "usage: ci manual-tests <first|second> <compiler>")
+		return
+	end 'stopped'
+	panic("one word was taken")
+end 'a word that is no job, and a command line of other than two words, are refused'

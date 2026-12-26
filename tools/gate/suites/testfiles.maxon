@@ -1,31 +1,12 @@
-// The runs of named files of tests. A file of tests may call the helpers of its module's other files of tests, which
-// `maxon test <file.maxtest>` does not compile: it compiles the file alone with the module's source. A named file is run as its
-// directory, which compiles every file of tests there, filtered to the file's own tests; a file of a project of tests of its own
-// below tests/ is run as that project, whose other modules it may name and a run of its directory alone does not compile.
+// The runs of named files of tests, each as testrule.maxon has it.
 
-export let manualTestFileSuffix = ".manual.maxtest"
-
-let manualFlag = "--manual"
-
-// manualTimeoutFlag is the hang backstop of a process of manual tests, which are too long for the gate by definition: the default of
+// manualTimeoutMs is the hang backstop of a process of manual tests, which are too long for the gate by definition: the default of
 // `maxon test` is sized for the short ones.
-let manualTimeoutFlag = "--timeout=600000"
-
-let filterFlag = "--filter="
-
-// filterSeparator is where `maxon test` splits the value of a filter into patterns.
-let filterSeparator = ","
-
-let pathSeparator = "/"
-
-let workingDirectory = "."
+let manualTimeoutMs = 600000 as Count
 
 export typealias TestRuns = Array with StringArray
 
-// TestRun is one `maxon test` of a directory, filtered to its named files. A filter is a file's path from the repository's root,
-// as the run, started there, shows the file; `maxon test` matches it by containment, case ignored, against each test's name and
-// its file's path, so a sibling whose name holds the file's name is not selected, and only a test whose name holds the path, or a
-// file whose path below the directory ends in the same path again, is selected besides the file's own.
+// TestRun is one `maxon test` of a directory, filtered to its named files.
 type TestRun
 	var dir as String
 	var files as StringArray
@@ -36,16 +17,7 @@ type TestRun
 	end 'of'
 
 	function args() returns StringArray
-		var out = words("test")
-		out.push(dir.clone())
-		if manual 'manual'
-			out.push(manualFlag)
-			out.push(manualTimeoutFlag)
-		end 'manual'
-		for file in files 'files'
-			out.push("{filterFlag}{file}")
-		end 'files'
-		return out
+		return testRunArguments(dir, files: files, manual: manual, manualTimeoutMs: manualTimeoutMs)
 	end 'args'
 end 'TestRun'
 
@@ -56,7 +28,10 @@ export function testFileRuns(root String, files StringArray, declaring StringArr
 	var dirs = StringArray.create(0)
 	var named = StringArray.create(0)
 	for file in files 'files'
-		if file.contains(filterSeparator) then throw sys.fail("{file}: `maxon test` splits a filter at commas, so a file of tests is named without one: rename it")
+		match filterFault(file) 'fault'
+			some(why) then throw sys.fail(why.clone())
+			none then break
+		end 'fault'
 		if not declaring.contains(file) then continue 'files'
 		named.push(file.clone())
 		let dir = runDirectoryOf(root, file: file)
@@ -74,22 +49,6 @@ export function testFileRuns(root String, files StringArray, declaring StringArr
 	end 'dirs'
 	return runs
 end 'testFileRuns'
-
-function runDirectoryOf(root String, file String) returns String
-	match testProjectOf(root, path: file) 'project'
-		some(root) then return root.clone()
-		none then break
-	end 'project'
-	return directoryOfFile(file)
-end 'runDirectoryOf'
-
-// directoryOfFile is the directory of the file, a path from the repository's root with slashes: workingDirectory for one of the root.
-export function directoryOfFile(file String) returns String
-	var parts = file.split(pathSeparator)
-	_ = try parts.pop() otherwise panic("gate: a split path has a part")
-	if parts.count() == 0 then return workingDirectory
-	return parts.joined(separator: pathSeparator)
-end 'directoryOfFile'
 
 // testFileNames are the names of the files of tests but the manual ones of the directory dir of the repository at root, in order: none
 // when the directory is not there.

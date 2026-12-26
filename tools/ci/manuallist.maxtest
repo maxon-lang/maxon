@@ -1,0 +1,52 @@
+// The list of the files of tests run by hand (tools/ci/manualtests.tsv), held against the repository's tree. The focused gate runs
+// this file alone for a change of what the list holds (the step `manual tests list`).
+
+// The text of the gate's `let <name> = "..."`.
+function gateText(source String, name String) returns String
+	for line in source.lines() 'lines'
+		let rest = try line.cutPrefix("let {name} = \"") otherwise continue 'lines'
+		return (try rest.cutSuffix("\"") otherwise panic("`let {name}` is no one string")).clone()
+	end 'lines'
+	panic("the gate's suites have no `let {name}`")
+end 'gateText'
+
+// Whether a step of the gate's suites runs the file of the row, and the row's reason names that step.
+function gateRuns(row ManualRow, suites String) returns bool
+	for (files, step) in [("realGitTests", "realGitStep"), ("wasmRunTests", "wasmRunsStep")] 'steps'
+		if not gateText(suites, name: files).split(" ").contains(row.file) then continue 'steps'
+		return row.reason.contains("`{gateText(suites, name: step)}`")
+	end 'steps'
+	return false
+end 'gateRuns'
+
+test 'the repository`s list holds against its tree: every row, each gate row, and a file for each job'
+	let suites = textUnder(checkoutRoot, name: "tools/gate/suites/suites.maxon")
+	let rows = try manualRows(textUnder(checkoutRoot, name: manualListPath)) otherwise (fault) 'refused'
+		panic("{fault.message()}")
+	end 'refused'
+	let tracked = try trackedManualFiles(checkoutRoot) otherwise (fault) 'unlisted'
+		panic("{fault.message()}")
+	end 'unlisted'
+	var listed = StringArray.create(0)
+	for row in rows 'rows'
+		listed.push(row.file.clone())
+		if row.place == ManualPlace.gate then try Expect.isTrue(gateRuns(row, suites: suites), message: "{row.file} is a gate row that no step of the gate's suites runs, or whose reason does not name the step")
+	end 'rows'
+	var sorted = listed.clone()
+	sorted.sort()
+	try Expect.equal(listed.joined(separator: "\n"), expected: sorted.joined(separator: "\n"), message: "the rows are sorted by file")
+	var run = StringArray.create(0)
+	for job in [ManualJob.first, ManualJob.second] 'jobs'
+		let files = try manualJobFiles(job, rows: rows, tracked: tracked) otherwise (fault) 'none'
+			panic("{fault.message()}")
+		end 'none'
+		run.append(files)
+	end 'jobs'
+	for file in tracked 'tracked'
+		var elsewhere = false
+		for row in rows 'rows'
+			if row.file == file and row.place != ManualPlace.second then elsewhere = true
+		end 'rows'
+		try Expect.equal(run.contains(file), expected: not elsewhere, message: "{file} runs in a job exactly where no row puts it elsewhere")
+	end 'tracked'
+end 'the repository`s list holds against its tree: every row, each gate row, and a file for each job'

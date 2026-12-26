@@ -62,6 +62,9 @@ type SystemTime implements Timekeeper
 	end 'pause'
 end 'SystemTime'
 
+// The environment's variable that holds the token GitHub is asked with.
+let tokenVariable = "GH_TOKEN"
+
 let apiRoot = "https://api.github.com"
 
 let apiUserAgent = "maxon-ci"
@@ -197,9 +200,12 @@ end 'RestGitHub'
 
 typealias LiveGitHub = RestGitHub with (LiveHttp, SystemTime)
 
-// GitHub as a command of CI asks it, with GH_TOKEN's token.
+// GitHub as a command of CI asks it, with GH_TOKEN's token. The variable is taken out of this process's environment, so that no
+// program the command starts after this has the token.
 function liveGitHub() returns LiveGitHub
-	return LiveGitHub.make(LiveHttp.make(), time: SystemTime.make(), token: environmentSetting("GH_TOKEN"))
+	let token = environmentSetting(tokenVariable)
+	try Process.removeEnvironmentVariable(tokenVariable) otherwise panic("the host refused to remove {tokenVariable} from the environment")
+	return LiveGitHub.make(LiveHttp.make(), time: SystemTime.make(), token: token)
 end 'liveGitHub'
 
 union ReadOnce
@@ -226,7 +232,7 @@ function apiRequest(method HttpMethod, url String, body String, token Option wit
 	try request.setHeader("Accept", value: apiAccept) otherwise panic("apiRequest: Accept is a field a head may carry")
 	try request.setHeader("X-GitHub-Api-Version", value: apiVersion) otherwise panic("apiRequest: the API's version is a field a head may carry")
 	match token 'token'
-		some(held) then try request.setHeader("Authorization", value: "Bearer {held}") otherwise throw CiFault.failed("GH_TOKEN holds a byte that no header may carry")
+		some(held) then try request.setHeader("Authorization", value: "Bearer {held}") otherwise throw CiFault.failed("{tokenVariable} holds a byte that no header may carry")
 		none then break
 	end 'token'
 	if not body.isEmpty() 'content'
@@ -240,7 +246,7 @@ end 'apiRequest'
 function successBody(response HttpResponse, what String, token Option with String) returns String throws CiFault
 	let status = response.statusCode().number()
 	if status >= successFirst and status <= successLast then return response.body()
-	let hint = "" if token.isSome() else " (GH_TOKEN is not set)"
+	let hint = "" if token.isSome() else " ({tokenVariable} is not set)"
 	throw CiFault.failed("GitHub answered {what} with HTTP {status}: {refusalText(response.body())}{hint}")
 end 'successBody'
 

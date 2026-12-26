@@ -204,12 +204,13 @@ branch a newer push replaces the older run.
 
 **What the workflows run is a program, `tools/ci`**, a command for each thing: `targets` (the matrices and lists of the table of
 targets), `verdict` (below), `green <sha> [owner/repo]` (wait for CI's verdict on a commit), `workflows [<dir>|--fresh-clone]` (the
-rule every workflow holds, below), and `canra-outdated <owner/repo> <compiler>` (the weekly check of the saved Canra specs, below). A job that runs one builds the program first with the pinned seed, by the composite action
+rule every workflow holds, below), `canra-outdated <owner/repo> <compiler>` (the weekly check of the saved Canra specs, below) and
+`manual-tests <first|second> <compiler>` (the manual files of tests that the nightly runs, "Manual tests" below). A job that runs one builds the program first with the pinned seed, by the composite action
 `.github/actions/seed-tool` (`source: tools/ci`, giving `bin/ci`), which fetches the seed (`tools/scripts/fetch-seed.sh --if-stale`) and
 builds with the flags of `tools/gate/seed-build-flags` and the cache off, so it needs no compiler of the commit it judges. Such a job's
 checkout holds `tools/ci/`, the action, `tools/scripts/fetch-seed.sh`, `tools/scripts/lib/`, `tools/scripts/seed-tag`,
 `tools/scripts/targets/targets.tsv` and `tools/gate/seed-build-flags`, and what its command reads. A command that asks GitHub reads the
-token from `GH_TOKEN`. The gate builds the program with the seed too, so a change the seed cannot build is refused before a job of CI
+token from `GH_TOKEN` and then removes the variable from its environment, so no program that it starts has the token. The gate builds the program with the seed too, so a change the seed cannot build is refused before a job of CI
 meets it.
 
 The jobs of a release are a second program, `tools/release`, a verb for each job (`docs/RELEASING.md`), which `release.yml` and the
@@ -253,7 +254,7 @@ A run on the model that fails replays on any host by its `rerun:` line. In CI, x
 
 The job `gate-main` runs `gate check --part=` with the lane's `gate-main` cell (`./tools/gate.sh`, or `.\tools\gate.ps1` on Windows): `main+selftest` on `x64-linux` and `arm64-macos`, and `main` on `x64-windows`, whose `selftest` has a job of its own so that neither passes the cap. The job `gate-parts` runs `gate check --part=<item>` for each item of each lane's `gate-parts` cell, one job each:
 `x64-linux` (`servers,fuzz,cross1,cross2,specs,run1,run2,wasm`) has eight, `servers`, `fuzz`, `cross1`, `cross2`, `specs`, `run1`, `run2` and `wasm`; `x64-windows` (`selftest,servers,fuzz,cross1,cross2,specs,run1,run2`) has eight, `selftest` and those of `x64-linux` but `wasm`; `arm64-macos` (`servers,fuzz,specs,cross1+cross2,run1+run2`) has five, `servers`, `fuzz`, `specs`, `cross1+cross2` and `run1+run2`, the whole corpus. A run without the part `main` leaves out the steps before the suites (the generators and the library's
-regeneration), names each step it leaves out, and builds the compiler through C1. In `servers` the behaviours begin when the other lanes of the job's parts have ended, as in the whole gate.
+regeneration), names each step it leaves out, and builds the compiler through C1. A run's steps run one at a time, in the order of the list of steps, so in `servers` the behaviours run after the server and coverage tests, which stand before them there.
 The `cross-built-compiler` row, `arm64-linux` (`gate-main` `main+fuzz`, `gate-parts` `selftest,servers,specs,cross1,run1+run2`), has no `cross2`, whose lane its host leaves out, and its jobs `cross-built-lanes` run `gate suites --part=<item>` and `--part=main+fuzz` on the compiler that another job cross-built, so these jobs start at the suites (below): its `main+fuzz` holds `checks`, `debug-info` and `fuzz`, its `selftest` `selftest`, its `servers` `servers` and `native-behaviours`, its `specs` `specs`, its `cross1` `library` alone, and its `run1+run2` `native`.
 
 **One cap for every gate job.** The job `lanes` writes the cap once (`cap=` in its step) into every matrix as `matrix.cap`; each gate job's `timeout-minutes` is `${{ fromJSON(matrix.cap) }}` and its `gate check` or `gate suites` gets `--cap-minutes=${{ matrix.cap }}`. The cap is 40 minutes.
@@ -412,6 +413,12 @@ of each of its shards that passed shows the lane's counts whole, that of a failu
 replays it, and the artifact holds the logs of the failed shards. The workflow writes nothing to the repository, and it runs the same locally, as in
 `maxon build tools/fuzzshards --output=bin/fuzzshards` and `FUZZ_SHARDS=2 bin/fuzzshards maxon-bin/.maxon/maxon 1 100 --native` (on Windows both executables end in `.exe`).
 
+The same night runs the files of tests that are run by hand, in the job `manual-tests` ("Manual tests" below): one job of the template
+with a matrix of two, `first` and `second`, on the services runner, x64 Linux, alone. Each takes its compiler through
+`nightly-fuzz-compiler`, builds `bin/ci` by `seed-tool` and runs `bin/ci manual-tests <first|second> "$FUZZ_COMPILER"`, the job under
+`timeout-minutes: 40` and that step under 36, with `GH_TOKEN` empty, so the tests are given no token. It takes no range of seeds and has no permission beyond the workflow's; a red file
+makes the job, and so the night's verdict, red.
+
 `.github/workflows/canra-outdated.yml` checks the saved Canra specs (`.canra/specs/`, "Saving and updating specs" in `CLI_REFERENCE.md`)
 every Monday at 05:41 UTC and on demand, and is no part of main's verdict. Its job `check` runs in `maxon-lang/maxon` alone, one run at
 a time, on the services runner: it checks out the whole history, builds the commit's compiler (`./tools/gate.sh build`) and runs
@@ -427,13 +434,15 @@ a time, on the services runner: it checks out the whole history, builds the comm
 The command's standard error is in the log whatever it answered. The issue is one, kept for good: its body begins with the comment
 `<!-- ci canra-outdated -->`, and the command takes, of the issues of any state that an app opened and whose body begins so, the one of
 the lowest number. It opens it when there is first something to say, edits it and reopens it as the findings change, closes it when
-nothing is left, and sends nothing where the title, the body and the state are as they should be; after opening one it looks again and
-closes any later twin. The body lists newer versions, quarantined specs, moved specs, hashes that are not the registry's and every
+nothing is left, and does not edit it where the title, the body and the state are as they should be. Every run that finds or opens the
+issue closes each later open twin of it, one that it has just opened among them. The body lists newer versions, quarantined specs, moved specs, hashes that are not the registry's and every
 other row that is not current, each with the `fix` command of its row where there is one, then each line of `specs/awaiting/*.jsonl`
 that `git blame` dates more than 30 days back, with its file, its `id` and that day. A shallow checkout is red where there is such a
-file. Every text of the registry's or of a file is a code span, so it makes no mention, link or HTML.
+file, and so is a file whose text does not end in a newline, whose last line `git blame` would date by the commit of the line added
+after it. Every text of the registry's or of a file is a code span, so it makes no mention, link or HTML.
 
-The job's token has `issues: write` and nothing else, and only the step that asks GitHub is given it.
+The job's token has `issues: write` and nothing else, and only the step that asks GitHub is given it; the compiler and git, which the
+command starts, do not have it.
 
 ### The spec tests
 
@@ -792,6 +801,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | a `.maxon` or `.maxtest` file below `tests/servers/`, a deleted one too | `server harness`: `test tests/servers --filter=tests/servers/harness/`, the harness's own tests, which read every source of the server tests and hold each to their rules (a few seconds) |
 | a `.maxon` file below `maxon-bin/interp/` or `maxon-bin/cells/` | `interp roots`: `test maxon-bin/interp --filter=roots.maxtest` |
 | a `.maxon` file below `stdlib/` | `cli lint`: the cases of `tests/servers/cli` that lint the library |
+| a `.manual.maxtest` file (added, removed or renamed too), `tools/gate/suites/suites.maxon` or `tools/ci/manualtests.tsv` | `manual tests list`: `test tools/ci --filter=tools/ci/manuallist.maxtest`, the test that holds the list of manual tests ("Manual tests") to the files git tracks and to the gate's steps |
 | a driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`) | `lint driver files` |
 | `tools/stress/`, `tools/probes/` | `stress programs` and `lint tools/stress`: every program of `tools/stress/` built, or linted, as `tools/probes/` stages it, and none run |
 | `stdlib/archive/`, `stdlib/compress/`, `tools/probes/` | `archive probe`: `tools/probes/`, built by the compiler of the run, tries the library's tar, tar.gz, zip, DEFLATE, gzip and extraction over a few hundred seeds (`probes archives`, `tools/probes/README.md`), a few seconds on 4 processors; CI's `fuzz archives` runs many more seeds from the same first one, and fails there where it cannot compare with Go's readers |
@@ -1483,6 +1493,37 @@ is always one that the output names. `test --compile-only` and `check maxon-bin 
 manual tests when a change touches what they test; the manual tests of the timers' latency (a ticker's ticks on their grid, a late handler's
 skipped ticks) are the ones to run on Windows, and on every target, whenever the event wait or the timed wait of the runtime is touched, since the
 tests that stay in the gate hold only what does not depend on how late a wake comes.
+
+**The nightly runs the manual files of tests.** The job `manual-tests` of `nightly-fuzz.yml` runs the tracked files `*.manual.maxtest` on
+x64 Linux, in two jobs, each by `bin/ci manual-tests <first|second> <compiler>`. `tools/ci/manualtests.tsv` names the files that the first
+job does not run: tab-separated, a header, then a row `file`, `where`, `reason` for each, sorted by file.
+
+| `where` | The file runs |
+|---|---|
+| `hand` | when a person runs it: it measures time, or what it judges depends on the machine's load |
+| `gate` | in CI by a step of the gate, which the reason names |
+| `fixture` | never by itself: it is the fixture of another test |
+| `second` | in the second job, for its time |
+
+**A new manual file of tests needs no row**: it runs in the first job, by itself. Give it one only where that job is not to run it. The
+command refuses a list with a row for a file that git does not track, a file listed twice, an unknown `where` or no reason, and a job
+with no file to run; a test of `tools/ci` holds the repository's list to the same, and each `gate` row to a step of the gate. It then runs
+each file of the job one after another, as `<compiler> --hash-seed=<seed> test <dir> --manual --timeout=<ms> --filter=<file>`, where
+`<dir>` is the file's directory or its project of tests (`tests/servers`), by the rule the gate runs a named file of tests by
+(`tools/gate/suites/testrule.maxon`, which `gate generate` copies into `tools/ci`); the seed is the one of `MAXON_HASH_SEED`, or one drawn
+for the file, and a tier that `MAXON_HASH_TIER` names is given with `--hash-tier=`. A file is red when `maxon test` exits with anything
+but 0, is ended, or does not end, when no test of it passed, and when its filter selected tests of a second file. A red file stops none
+of those after it. The result of each file and its seconds are in the log as its run ends, and a red file's reason and the command
+above, which repeats its run from the repository's root, are in the log and the job's summary at once, so that a step that its bound
+ends has named what was red until then. The table of every file's seconds comes at the end, and the command exits 1 where any file is
+red.
+
+Each job bounds a file by its own times, `--timeout=` being the bound of each process of the file's tests:
+
+| Job | Each process | The whole run of one file, its compile included |
+|---|---|---|
+| `first` | 600 s | 700 s |
+| `second` | 1000 s | 1060 s |
 
 **A death of the compiler** on a case of `corpus` or `spec-test` (a program of the corpus, a spec test) fails that case and no
 other. Neither command compiles or runs a case in its own process: a worker does, a child that is a copy of the same compiler in

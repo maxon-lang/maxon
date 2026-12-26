@@ -1,0 +1,331 @@
+// `manual-tests`: the files of tests that are run by hand (`*.manual.maxtest`), each by itself, in the two jobs that the nightly
+// runs (docs/COMPILER.md, "Manual tests"). The list (tools/ci/manualtests.tsv) names the files that the first job does not run,
+// and why, so that a file with no row runs.
+//
+//     ci manual-tests <first|second> <compiler>
+//
+// The program runs in the repository's root.
+
+let manualListPath = "tools/ci/manualtests.tsv"
+
+let manualFileColumn = "file"
+
+let manualWhereColumn = "where"
+
+let manualReasonColumn = "reason"
+
+// The bounds of one file of the first job, whose files are short: a hang of one leaves the files after it their time within
+// the step's bound.
+let firstJobProcessMs = 600000 as Count
+
+let firstJobRunMs = 700000 as WaitDeadlineMs
+
+// The bounds of one file of the second job: the longest takes about ten minutes on a runner with 4 processors, a slower one is
+// not to cut it, and a hang of either file leaves the other its time within the step's bound.
+let secondJobProcessMs = 1000000 as Count
+
+let secondJobRunMs = 1060000 as WaitDeadlineMs
+
+// The most that is kept of each stream of a run.
+let manualKeptBytes = 16 * 1024 * 1024 as ByteLimit
+
+enum ManualJob
+	first = "first"
+	second = "second"
+end 'ManualJob'
+
+// The time that one file of a job may take.
+type ManualBounds
+	// The bound of each process of the file's tests.
+	let processMs as Count
+	// The bound of the whole run of the file, its compile included: it names a `maxon test` that hangs itself.
+	let runMs as WaitDeadlineMs
+
+	static function make(processMs Count, runMs WaitDeadlineMs) returns Self
+		return Self{processMs: processMs, runMs: runMs}
+	end 'make'
+end 'ManualBounds'
+
+function boundsOf(job ManualJob) returns ManualBounds
+	return match job 'job'
+		first gives ManualBounds.make(firstJobProcessMs, runMs: firstJobRunMs)
+		second gives ManualBounds.make(secondJobProcessMs, runMs: secondJobRunMs)
+	end 'job'
+end 'boundsOf'
+
+// Where a row puts its file: run by a person, by a step of the gate, by a test whose fixture it is, or by the second job.
+enum ManualPlace
+	hand = "hand"
+	gate = "gate"
+	fixture = "fixture"
+	second = "second"
+end 'ManualPlace'
+
+type ManualRow
+	let file as String
+	let place as ManualPlace
+	let reason as String
+
+	static function make(consumes file String, place ManualPlace, consumes reason String) returns Self
+		return Self{file: file, place: place, reason: reason}
+	end 'make'
+end 'ManualRow'
+
+typealias ManualRows = Array with ManualRow
+
+function manualColumn(table TargetTable, name String) returns Count throws CiFault
+	return try table.columnAt(name) otherwise (error) 'absent'
+		throw CiFault.failed("{manualListPath}: {error.text()}")
+	end 'absent'
+end 'manualColumn'
+
+function manualPlaceNames() returns String
+	var names = StringArray.create(0)
+	for place in ManualPlace.allCases 'places'
+		names.push(place.rawValue.clone())
+	end 'places'
+	return names.joined(separator: ", ")
+end 'manualPlaceNames'
+
+// The rows of the list: each of a known place and with a reason, and no file in two.
+function manualRows(text String) returns ManualRows throws CiFault
+	let table = try TargetTable.parsed(text) otherwise (error) 'unread'
+		throw CiFault.failed("{manualListPath}: {error.text()}")
+	end 'unread'
+	let fileAt = try manualColumn(table, name: manualFileColumn)
+	let whereAt = try manualColumn(table, name: manualWhereColumn)
+	let reasonAt = try manualColumn(table, name: manualReasonColumn)
+	var rows = ManualRows.create(0)
+	var named = StringArray.create(0)
+	for cells in table.rows 'rows'
+		let file = cellOf(cells, column: fileAt)
+		let word = cellOf(cells, column: whereAt)
+		let place = try ManualPlace.fromRawValue(word) otherwise throw CiFault.failed("{manualListPath} gives {file} the where `{word}`, which is none of {manualPlaceNames()}")
+		let reason = cellOf(cells, column: reasonAt).trim().clone()
+		if reason.isEmpty() or reason == noValue then throw CiFault.failed("{manualListPath} gives no reason for {file}: say why the first job does not run it")
+		if named.contains(file) then throw CiFault.failed("{manualListPath} lists {file} twice: keep one row of it")
+		named.push(file.clone())
+		rows.push(ManualRow.make(file.clone(), place: place, reason: reason.clone()))
+	end 'rows'
+	return rows
+end 'manualRows'
+
+function jobRuns(job ManualJob, file String, rows ManualRows) returns bool
+	for row in rows 'rows'
+		if row.file == file then return job == ManualJob.second and row.place == ManualPlace.second
+	end 'rows'
+	return job == ManualJob.first
+end 'jobRuns'
+
+// The files that the job runs, of those that git tracks, in its order: at least one.
+function manualJobFiles(job ManualJob, rows ManualRows, tracked StringArray) returns StringArray throws CiFault
+	for row in rows 'rows'
+		if not tracked.contains(row.file) then throw CiFault.failed("{manualListPath} has a row for {row.file}, which is no tracked file: remove the row, or name the file as git does")
+	end 'rows'
+	var files = StringArray.create(0)
+	for file in tracked 'tracked'
+		match filterFault(file) 'named'
+			some(why) then throw CiFault.failed(why.clone())
+			none then break
+		end 'named'
+		if jobRuns(job, file: file, rows: rows) then files.push(file.clone())
+	end 'tracked'
+	if files.count() == 0 then throw CiFault.failed("the {job.rawValue} job has no manual file to run")
+	return files
+end 'manualJobFiles'
+
+// The files of tests run by hand that git tracks in the repository at `root`, in its order.
+function trackedManualFiles(root String) returns StringArray throws CiFault
+	let listed = try gitWrites(root, arguments: ["ls-files", "-z", "--", "*{manualTestFileSuffix}"])
+	var files = StringArray.create(0)
+	for file in listed.split("\0") 'listed'
+		if not file.isEmpty() then files.push(file.clone())
+	end 'listed'
+	return files
+end 'trackedManualFiles'
+
+union ManualEnding
+	ended(status TerminationStatus)
+	// unended says why the run gave no status.
+	unended(reason String)
+end 'ManualEnding'
+
+// How the run of one file ended, what it wrote and how long it took.
+type ManualRun
+	let ending as ManualEnding
+	let stdout as String
+	let stderr as String
+	let milliseconds as Count
+
+	static function make(consumes ending ManualEnding, consumes stdout String, consumes stderr String, milliseconds Count) returns Self
+		return Self{ending: ending, stdout: stdout, stderr: stderr, milliseconds: milliseconds}
+	end 'make'
+end 'ManualRun'
+
+// What runs the compiler over one file of tests.
+interface ManualRunner
+	// The hash seed of the next run.
+	function seed(mutates self) returns String
+	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns ManualRun
+end 'ManualRunner'
+
+type ProcessRunner implements ManualRunner
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function seed(mutates self) returns String
+		return replay.seedForRun()
+	end 'seed'
+
+	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns ManualRun
+		let directory = try FilePath.from(root) otherwise return ManualRun.make(ManualEnding.unended("'{root}' is no directory to run the compiler in"), stdout: "", stderr: "", milliseconds: 0)
+		var config = Configuration.create(Executable.name(compiler.clone()), deadline: deadline)
+		config.arguments = arguments.clone()
+		config.workingDirectory = WorkingDirectory.at(directory)
+		config.standardOutput = OutputDestination.collect(manualKeptBytes)
+		config.standardError = OutputDestination.collect(manualKeptBytes)
+		let started = Clock.nowMs()
+		let out = try config.run() otherwise (error) 'unended'
+			let written = writtenBeforeTheEnd(error)
+			return ManualRun.make(ManualEnding.unended("`maxon test` gave no status: {error.displayReason()}"), stdout: written.stdout.clone(), stderr: written.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
+		end 'unended'
+		return ManualRun.make(ManualEnding.ended(out.status.clone()), stdout: out.stdout.clone(), stderr: out.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
+	end 'ran'
+end 'ProcessRunner'
+
+// Whether the report of `maxon test` counts a test that passed.
+function ranATest(report String) returns bool
+	for line in report.lines() 'lines'
+		let counted = try line.cutPrefix(" ") otherwise continue 'lines'
+		let digits = try counted.cutSuffix(" pass") otherwise continue 'lines'
+		let passed = try Count.fromDigits(digits.clone()) otherwise continue 'lines'
+		if passed > 0 then return true
+	end 'lines'
+	return false
+end 'ranATest'
+
+// Whether the report's count of the tests is of one file: a filter selects by containment, so it may select of a second.
+function ranOneFile(report String) returns bool
+	return report.contains(" across 1 file.") or report.contains(" across 1 file,")
+end 'ranOneFile'
+
+// Why the run of a file is red; none where tests of that file alone ran and every one passed.
+function faultOfRun(run ManualRun) returns Option with String
+	return match run.ending 'ending'
+		unended(reason) gives Option.some(reason.clone())
+		ended(status) gives faultOfEnded(status, report: run.stdout)
+	end 'ending'
+end 'faultOfRun'
+
+function faultOfEnded(status TerminationStatus, report String) returns Option with String
+	let unclean = match status 'status'
+		signalled(signal) gives Option.some("`maxon test` was ended by signal {signal}")
+		exited(code) gives Option.none as Option with String if code == 0 else Option.some("`maxon test` exited {code}")
+	end 'status'
+	if unclean.isSome() then return unclean
+	if not ranATest(report) then return Option.some("it ran no test")
+	if not ranOneFile(report) then return Option.some("its filter selected tests of another file too")
+	return Option.none
+end 'faultOfEnded'
+
+// What the report of the whole job says of one file.
+type ManualResult
+	let file as String
+	// command repeats the run from the repository's root.
+	let command as String
+	let seconds as String
+	let fault as Option with String
+
+	static function make(consumes file String, consumes command String, consumes seconds String, consumes fault Option with String) returns Self
+		return Self{file: file, command: command, seconds: seconds, fault: fault}
+	end 'make'
+
+	function outcome() returns String
+		return "red" if fault.isSome() else "green"
+	end 'outcome'
+end 'ManualResult'
+
+typealias ManualResults = Array with ManualResult
+
+function sayWritten(text String, mutates log L) uses L where L implements Log
+	let written = text.trimEnd().clone()
+	if not written.isEmpty() then log.say(written)
+end 'sayWritten'
+
+// Runs one file with the hash seed of its own, and the tier where one is named, both of which its command carries.
+function runManualFile(file String, compiler String, root String, tier String, bounds ManualBounds, mutates runner R, mutates log L) uses R, L returns ManualResult where R implements ManualRunner, L implements Log
+	let seed = runner.seed()
+	let arguments = testRunArguments(runDirectoryOf(root, file: file), files: [file.clone()], manual: true, manualTimeoutMs: bounds.processMs)
+	let command = replay.line(compiler, seed: seed, tier: tier, arguments: arguments, root: root)
+	// Said before the run, so that a job that its bound ends shows which file it was running.
+	log.say("== {file}\n{command}")
+	var pinned = StringArray.create(0)
+	pinned.push("{replay.seedPrefix}{seed}")
+	if tier != "" then pinned.push("{replay.tierPrefix}{tier}")
+	pinned.append(arguments)
+	let run = runner.ran(compiler, arguments: pinned, root: root, deadline: bounds.runMs)
+	sayWritten(run.stdout, log: log)
+	sayWritten(run.stderr, log: log)
+	let seconds = "{run.milliseconds / 1000}.{run.milliseconds mod 1000 / 100}"
+	return ManualResult.make(file.clone(), command: command, seconds: seconds, fault: faultOfRun(run))
+end 'runManualFile'
+
+// The line of a file's result and its time.
+function resultLine(result ManualResult) returns String
+	let mark = "red  " if result.fault.isSome() else "green"
+	return "{mark}  {result.seconds}s  {result.file}"
+end 'resultLine'
+
+// Says how a file came out as its run ends, a red one with why and with its command, which go to the step's summary at once: a
+// step that its bound ends has then named every file that was red until then.
+function reportManualResult(result ManualResult, mutates log L) uses L throws CiFault where L implements Log
+	log.say(resultLine(result))
+	if not result.fault.isSome() then return
+	let why = result.fault.clone().unwrap()
+	log.say("red: {result.file}: {why}\n  repeat it from the repository's root: {result.command}")
+	try log.summary("\n`{result.file}`: {why}. Repeat it from the repository's root:\n\n```\n{result.command}\n```\n")
+end 'reportManualResult'
+
+// Says each file's seconds, in the log and in the step's summary.
+function reportManualTimes(results ManualResults, mutates log L) uses L throws CiFault where L implements Log
+	var lines = StringArray.create(0)
+	lines.push("\nEach file's time:")
+	var rows = "\n| File | Seconds | Result |\n| --- | --- | --- |\n"
+	for result in results 'results'
+		lines.push(resultLine(result))
+		rows = "{rows}| `{result.file}` | {result.seconds} | {result.outcome()} |\n"
+	end 'results'
+	log.say(lines.joined(separator: "\n"))
+	try log.summary(rows)
+end 'reportManualTimes'
+
+// `args` are the words after `manual-tests`, and `tier` is the hash tier that the environment names, empty where it names none.
+function runManualTests(arguments StringArray, root String, tier String, mutates runner R, mutates log L) uses R, L throws CiFault where R implements ManualRunner, L implements Log
+	try expectArguments(arguments, count: 2, form: "<first|second> <compiler>", command: "manual-tests")
+	let word = argumentAt(arguments, at: 0)
+	let job = try ManualJob.fromRawValue(word) otherwise throw CiFault.usage("`{word}` is no job of manual-tests, which are first and second")
+	let text = try repositoryText(root, name: manualListPath)
+	let files = try manualJobFiles(job, rows: try manualRows(text), tracked: try trackedManualFiles(root))
+	try log.summary("## Manual tests, {job.rawValue} job\n")
+	var results = ManualResults.create(0)
+	var red = StringArray.create(0)
+	for file in files 'files'
+		let result = runManualFile(file, compiler: argumentAt(arguments, at: 1), root: root, tier: tier, bounds: boundsOf(job), runner: runner, log: log)
+		try reportManualResult(result, log: log)
+		if result.fault.isSome() then red.push(file.clone())
+		results.push(result)
+	end 'files'
+	try reportManualTimes(results, log: log)
+	if red.count() > 0 then throw CiFault.failed("{red.count()} of {files.count()} manual files red: {red.joined(separator: " ")}")
+end 'runManualTests'
+
+function manualTestsCommand(args StringArray) returns ExitCode
+	var runner = ProcessRunner.make()
+	var log = ActionsLog.ofEnvironment()
+	let tier = try Process.environmentVariable(replay.tierVariable) otherwise ""
+	try runManualTests(args, root: runRoot, tier: tier, runner: runner, log: log) otherwise (fault) 'stopped'
+		return stoppedBy("manual-tests", fault: fault, log: log)
+	end 'stopped'
+	return exitOK
+end 'manualTestsCommand'
