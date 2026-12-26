@@ -991,9 +991,10 @@ release's version as its heading when the release is cut.
 
 ### Added
 
-- `File.createLink(path, target: text)` makes a symbolic link that holds `text` as written, on Linux and macOS. A name
-  that is taken is `alreadyExists` in its `FileCreateLinkError`, and a file system without links `unsupported`. On
-  `x64-windows` and `wasm32-wasi` a call of it is `E3104`.
+- `File.createLink(path, target: text)` makes a symbolic link that holds `text` as written. A name that is taken is
+  `alreadyExists` in its `FileCreateLinkError`, and a file system without links `unsupported`. On Windows each `/` of the
+  target is written `\`, the link is a directory link where the target names a directory as it is made, and making one
+  needs an elevated process or Developer Mode (`notPermitted`). On `wasm32-wasi` a call of it is `E3104`.
 - `SeededRandom` gives numbers that a seed decides, the same on every target and in every release, for simulations, tests
   and games, never for keys: `SeededRandom.create(seed)`, or `SeededRandom.fromState(high, low: low)`. Its `split()`
   gives a `RandomStreams` whose `at(i)` is the generator of index `i`, so a parallel loop gets the same results on any

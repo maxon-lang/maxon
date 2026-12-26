@@ -193,6 +193,35 @@ let linkNotALink = 2
 
 let linkFailed = 3
 
+// The cases of __HeldDirectoryError, by their position in the enum.
+let heldNotFound = 0
+
+let heldAccessDenied = 1
+
+let heldAlreadyExists = 2
+
+let heldNotEmpty = 3
+
+let heldBusy = 4
+
+let heldOtherKind = 5
+
+let heldUnsupported = 6
+
+let heldNotPermitted = 7
+
+let heldInvalidName = 8
+
+let heldFailed = 9
+
+// The units and bytes of a path that both Windows' rules and what a symbolic link holds there turn on.
+let dotByte = 0x2E
+
+let questionMarkByte = 0x3F
+
+// The colon after a drive's letter.
+let driveColonByte = 0x3A
+
 // The word osFileMode gives, which the library's File.mode reads (stdlib/system/file): the permission bits low, the kind
 // from modeKindShift on, and modeNoPermissionsFlag where the system has no permission bits.
 let modeKindShift = 12
@@ -320,14 +349,6 @@ let infoNotReportedFlag = 4
 
 	let consoleName = "con"
 
-	let asciiUpperA = 0x41
-
-	let asciiUpperZ = 0x5A
-
-	let asciiCaseOffset = 0x20
-
-	let dotByte = 0x2E
-
 	let listPatternSuffix = "\\*"
 
 	// WIN32_FIND_DATAW: the size of the structure, and where it holds the entry's name.
@@ -375,10 +396,9 @@ let infoNotReportedFlag = 4
 	// fileEndOfFileInfo is FileEndOfFileInfo, which SetFileInformationByHandle takes the new size of a file with, a signed word.
 	let fileEndOfFileInfo = 6
 
-	// The reparse tags that a file's kind turns on, as Go's os.Lstat reads them: a symbolic link, a Unix socket, a file that
-	// deduplication keeps (a regular file still), and a mount point, which with every other tag is irregular.
-	let ioReparseTagSymlink = 0xA000000C
-
+	// The reparse tags besides a symbolic link's (ioReparseTagSymlink) that a file's kind turns on, as Go's os.Lstat reads
+	// them: a Unix socket, a file that deduplication keeps (a regular file still), and a mount point, which with every other
+	// tag is irregular.
 	let ioReparseTagMountPoint = 0xA0000003
 
 	let ioReparseTagAfUnix = 0x80000023
@@ -391,26 +411,12 @@ let infoNotReportedFlag = 4
 	// fsctlGetReparsePoint is FSCTL_GET_REPARSE_POINT, which DeviceIoControl answers with the REPARSE_DATA_BUFFER of a link.
 	let fsctlGetReparsePoint = 0x000900A8
 
-	// maximumReparseDataBytes is MAXIMUM_REPARSE_DATA_BUFFER_SIZE, room for any reparse point's data.
-	let maximumReparseDataBytes = 16384
-
 	// win32NotAReparsePoint is ERROR_NOT_A_REPARSE_POINT: the path names something that is no link.
 	let win32NotAReparsePoint = 4390
 
-	// Where a REPARSE_DATA_BUFFER holds the substitute name's offset and length in bytes, a symbolic link's flags, and the
-	// names themselves: after the flags for a symbolic link, after the lengths for a mount point.
-	let reparseSubstituteOffsetOffset = 8
-
-	let reparseSubstituteLengthOffset = 10
-
-	let reparseSymlinkFlagsOffset = 16
-
-	let reparseSymlinkPathOffset = 20
-
+	// Where a REPARSE_DATA_BUFFER of a mount point holds its names, after their lengths, where a symbolic link's has its
+	// flags first (reparseSymlinkPathOffset).
 	let reparseMountPointPathOffset = 16
-
-	// symlinkFlagRelative is SYMLINK_FLAG_RELATIVE: the link's text is a relative path, which is given as it is.
-	let symlinkFlagRelative = 1
 
 	// GetFileType's answers for a handle whose type it does not know, for a character device, NUL among them, and for a named pipe.
 	let fileTypeUnknown = 0
@@ -453,9 +459,6 @@ let infoNotReportedFlag = 4
 
 	// A drive's root, `C:\`, is the one path whose separator at the end osTemporaryPath keeps: its units.
 	let driveRootUnits = 3 as Count
-
-	// The colon after a drive's letter.
-	let driveColonByte = 0x3A
 
 	// maxEnvironmentReads is how many times a variable's value is read again when it grows between the call that sizes it
 	// and the one that reads it.
@@ -711,6 +714,13 @@ function endWithCase(errorAddress Count, osError Count, errorCase Count)
 	end 'none'
 	failWith(errorAddress, errorCase: errorCase)
 end 'endWithCase'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// atClose closes a held directory (rt.at.close), in one bracketed call into the system.
+	function atClose(directory Count, errorAddress Count)
+		endWithCase(errorAddress, osError: closeFileHandle(directory, writes: false), errorCase: heldFailed)
+	end 'atClose'
+#endif
 
 // noString is what an entry that returns a string gives when it failed: a literal, which nothing frees.
 function noString() returns String
@@ -1179,8 +1189,6 @@ let nanosPerFileTimeStep = 100 as Count
 	// rootProbeUnits is how many units a drive's or a share's root is read from.
 	let rootProbeUnits = 3 as Count
 
-	let questionMarkByte = 0x3F
-
 	// maxPathReads is how many times a full path is read again when the working directory grows between the call that sizes it
 	// and the one that reads it.
 	let maxPathReads = 4 as Count
@@ -1199,18 +1207,6 @@ let nanosPerFileTimeStep = 100 as Count
 	function isPathSeparator(unit Count) returns bool
 		return unit == pathSeparator or unit == otherSeparator
 	end 'isPathSeparator'
-
-	// isLetterUnit is whether a unit is a letter of the alphabet, in either case.
-	function isLetterUnit(unit Count) returns bool
-		let folded = unit or asciiCaseOffset
-		return folded >= asciiUpperA + asciiCaseOffset and folded <= asciiUpperZ + asciiCaseOffset
-	end 'isLetterUnit'
-
-	// isDrivePrefix is whether two units, or two bytes, are a drive letter and its colon, as a drive's root and a
-	// drive-relative path begin.
-	function isDrivePrefix(letter Count, colon Count) returns bool
-		return isLetterUnit(letter) and colon == driveColonByte
-	end 'isDrivePrefix'
 
 	// hasDevicePrefix is whether a zero-terminated UTF-16 path of units units begins \\?\ or \\.\.
 	function hasDevicePrefix(text Count, units Count) returns bool
@@ -1272,10 +1268,15 @@ let nanosPerFileTimeStep = 100 as Count
 	end 'extendWidePath'
 
 	// widePathOfBytes is a new zero-terminated UTF-16 copy of the length bytes of a path at an address in the form that Win32
-	// takes (above), which the caller frees with freeUncounted: scratch of a system call. A path that holds a NUL is the empty path (`pathExtentOf`). A path that Windows
-	// cannot resolve goes as it is, for the call that uses it to report its own error.
+	// takes (above), which the caller frees with freeUncounted: scratch of a system call. A path that holds a NUL is the empty path (`pathExtentOf`).
 	function widePathOfBytes(source Count, length Count) returns Count
-		let wide = wideOfBytes(source, length: pathExtentOf(source, length: length))
+		return systemWidePath(wideOfBytes(source, length: pathExtentOf(source, length: length)))
+	end 'widePathOfBytes'
+
+	// systemWidePath is a zero-terminated UTF-16 path in the form that Win32 takes: the path itself, or a new one that it is
+	// freed for, which the caller frees with freeUncounted. A path that Windows cannot resolve goes as it is, for the call
+	// that uses it to report its own error.
+	function systemWidePath(wide Count) returns Count
 		let units = wideLength(wide)
 		let root = widePathRootOf(wide, units: units)
 		if root == widePathDevice or (units < extendedPathThresholdUnits and root != widePathRelative) then return wide
@@ -1289,7 +1290,7 @@ let nanosPerFileTimeStep = 100 as Count
 			extendWidePath(full, units: fullUnits, root: fullRoot)
 		end 'extend'
 		return full
-	end 'widePathOfBytes'
+	end 'systemWidePath'
 
 	// widePathOf is widePathOfBytes of a string.
 	function widePathOf(path String) returns Count
@@ -1932,11 +1933,10 @@ end 'osPathFrom'
 			return 0
 		end 'refused'
 		let buffer = allocUncounted(longPathUnits * wideUnitBytes)
-		enterBlocking()
-		let units = dword(__Raw.callImport4("GetFinalPathNameByHandleW", arg1: handle, arg2: buffer, arg3: longPathUnits, arg4: finalPathNormalized))
-		exitBlocking()
+		var units as Count
+		let named = handlePath(handle, buffer: buffer, units: units)
 		_ = closeFileHandle(handle, writes: false)
-		if units == 0 or units >= longPathUnits 'unnamed'
+		if not named 'unnamed'
 			freeUncounted(buffer)
 			failWith(errorAddress, errorCase: managedDirectoryResolveFailed)
 			return 0
@@ -1947,6 +1947,16 @@ end 'osPathFrom'
 		succeed(errorAddress)
 		return bytes
 	end 'directoryResolve'
+
+	// handlePath writes into a buffer of longPathUnits the path that the system names the file of an open handle by, after
+	// `\\?\`, and sets its units. It gives false where the system names none or the path does not fit.
+	function handlePath(handle Count, buffer Count, sets units Count) returns bool
+		enterBlocking()
+		let named = dword(__Raw.callImport4("GetFinalPathNameByHandleW", arg1: handle, arg2: buffer, arg3: longPathUnits, arg4: finalPathNormalized))
+		exitBlocking()
+		units = named
+		return named != 0 and named < longPathUnits
+	end 'handlePath'
 
 	// removeEntry deletes the file, or with directory the empty directory, that a wide path names, and gives the Win32 error or 0.
 	// DeleteFileW and RemoveDirectoryW refuse an entry with FILE_ATTRIBUTE_READONLY as ERROR_ACCESS_DENIED; Go's os.Remove
@@ -2229,8 +2239,13 @@ end 'osPathFrom'
 		let length = __Raw.stringLength(path)
 		let closed = length != 0 and isPathSeparator(__Raw.loadByte(__Raw.stringBytes(path), offset: __Raw.wrappingSub(length, right: 1)) as Count)
 		if not statRecord(path, followSurrogates: followLinks or closed, record: record, errorAddress: errorAddress) then return 0
-		return ((recordKind(record) as Count) shl modeKindShift) or modeNoPermissionsFlag
+		return recordModeWord(record)
 	end 'osFileMode'
+
+	// recordModeWord is osFileMode's word of a stat record, of no permission bits.
+	function recordModeWord(record Count) returns Count
+		return ((recordKind(record) as Count) shl modeKindShift) or modeNoPermissionsFlag
+	end 'recordModeWord'
 
 	// recordKind is the kind of a stat record, Go's fileStat.mode (os/types_windows.go) as the one kind that a FileMode has: a cloud
 	// file's directory, which Go says is a directory and irregular, is a directory, so that a walk goes into it.

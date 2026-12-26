@@ -1,0 +1,127 @@
+// What a symbolic link of Windows holds of a target (runtime/ntforms.maxon): its names by the form of the target, its
+// reparse data, and the path that the one look for its kind takes. None of it calls the system, so every target checks it.
+// unsupported-targets: wasm32-wasi
+//> a/b: relative, substitute a\b, print a\b
+//> ..\b: relative, substitute ..\b, print ..\b
+//> \a\b: rooted, substitute \a\b, print \a\b
+//> C:a: drive-relative
+//> C:\a: drive, substitute \??\C:\a, print C:\a
+//> \\s\sh\a: share, substitute \??\UNC\s\sh\a, print \\s\sh\a
+//> \\?\C:\a: device, substitute \??\C:\a, print C:\a
+//> \\?\UNC\s\sh: device, substitute \??\UNC\s\sh, print \\s\sh
+//> \\.\pipe\a: device, substitute \??\pipe\a, print pipe\a
+//> \??\C:\a: device, substitute \??\C:\a, print C:\a
+//> reparse of d\f relative: 32 bytes, tag 2684354572, data 24, substitute at 0 of 6, print at 6 of 6, flags 1, names d\fd\f
+//> reparse of \??\C:\f absolute: flags 0, print C:\f
+//> volume of C:\d: C:
+//> volume of \\s\sh\d\e: \\s\sh
+//> volume of \\s\sh: \\s\sh
+//> look of f from C:\d: C:\d\f
+//> look of \f from C:\d: C:\f
+//> look of \f from \\s\sh\d: \\s\sh\f
+//> look of C:\f from C:\d: C:\f
+//> look of \??\C:\f from C:\d: \\?\C:\f
+
+// The room past a target's units that any of its forms takes.
+let formSlackUnits = 16 as Count
+
+// wideBuffer is room for a form of units units.
+function wideBuffer(units Count) returns Count
+	return allocUncounted(unitOffset(__Raw.wrappingAdd(units, right: formSlackUnits)))
+end 'wideBuffer'
+
+// takenText is the text of units units at buffer, which it frees.
+function takenText(buffer Count, units Count) returns String
+	let text = stringOfUnits(buffer, units: units)
+	freeUncounted(buffer)
+	return text
+end 'takenText'
+
+function formName(form Count) returns String
+	if form == linkRelative then return "relative"
+	if form == linkRooted then return "rooted"
+	if form == linkDriveRelative then return "drive-relative"
+	if form == linkDrive then return "drive"
+	if form == linkShare then return "share"
+	if form == linkDevice then return "device"
+	panic("a form of a target that no case names")
+end 'formName'
+
+function says(target String)
+	let wide = wideOf(target)
+	let units = wideLength(wide)
+	backslashed(wide, units: units)
+	let form = linkFormOf(wide, units: units)
+	if form == linkDriveRelative 'converted'
+		freeUncounted(wide)
+		write(standardOutputStream, text: "{target}: {formName(form)}\n")
+		return
+	end 'converted'
+	let substitute = wideBuffer(units)
+	let substituteUnits = storeSubstituteName(wide, units: units, form: form, into: substitute)
+	let print = wideBuffer(units)
+	let printUnits = storePrintName(wide, units: units, form: form, into: print)
+	freeUncounted(wide)
+	let printed = takenText(print, units: printUnits)
+	let separated = "" if printed.isEmpty() else " "
+	write(standardOutputStream, text: "{target}: {formName(form)}, substitute {takenText(substitute, units: substituteUnits)}, print{separated}{printed}\n")
+end 'says'
+
+function reparsed(substitute String, print String, relative bool) returns Count
+	let substituteWide = wideOf(substitute)
+	let printWide = wideOf(print)
+	let substituteUnits = wideLength(substituteWide)
+	let printUnits = wideLength(printWide)
+	let data = allocUncounted(symlinkReparseBytes(substituteUnits, printUnits: printUnits))
+	storeSymlinkReparse(data, substitute: substituteWide, substituteUnits: substituteUnits, print: printWide, printUnits: printUnits, relative: relative)
+	freeUncounted(substituteWide)
+	freeUncounted(printWide)
+	return data
+end 'reparsed'
+
+function reparseData()
+	let relative = reparsed("d\\f", print: "d\\f", relative: true)
+	let names = stringOfUnits(__Raw.wrappingAdd(relative, right: 20), units: 6)
+	write(standardOutputStream, text: "reparse of d\\f relative: {symlinkReparseBytes(3, printUnits: 3)} bytes, tag {__Raw.loadWord32(relative, offset: 0)}, data {__Raw.loadWord16(relative, offset: 4)}, substitute at {__Raw.loadWord16(relative, offset: 8)} of {__Raw.loadWord16(relative, offset: 10)}, print at {__Raw.loadWord16(relative, offset: 12)} of {__Raw.loadWord16(relative, offset: 14)}, flags {__Raw.loadWord32(relative, offset: 16)}, names {names}\n")
+	freeUncounted(relative)
+	let absolute = reparsed("\\??\\C:\\f", print: "C:\\f", relative: false)
+	let printAt = __Raw.wrappingAdd(absolute, right: __Raw.wrappingAdd(20, right: __Raw.loadWord16(absolute, offset: 12) as Count))
+	let printUnits = (__Raw.loadWord16(absolute, offset: 14) as Count) / wideUnitBytes
+	write(standardOutputStream, text: "reparse of \\??\\C:\\f absolute: flags {__Raw.loadWord32(absolute, offset: 16)}, print {stringOfUnits(printAt, units: printUnits)}\n")
+	freeUncounted(absolute)
+end 'reparseData'
+
+function volumeOf(path String)
+	let wide = wideOf(path)
+	let volume = stringOfUnits(wide, units: volumeUnitsOf(wide, units: wideLength(wide)))
+	freeUncounted(wide)
+	write(standardOutputStream, text: "volume of {path}: {volume}\n")
+end 'volumeOf'
+
+function looked(target String, from String)
+	let targetWide = wideOf(target)
+	let baseWide = wideOf(from)
+	let units = wideLength(targetWide)
+	let baseUnits = wideLength(baseWide)
+	let into = wideBuffer(__Raw.wrappingAdd(units, right: baseUnits))
+	let found = storeLookPath(linkFormOf(targetWide, units: units), target: targetWide, units: units, base: baseWide, baseUnits: baseUnits, into: into)
+	freeUncounted(targetWide)
+	freeUncounted(baseWide)
+	write(standardOutputStream, text: "look of {target} from {from}: {takenText(into, units: found)}\n")
+end 'looked'
+
+function main() returns ExitCode
+	for target in ["a/b", "..\\b", "\\a\\b", "C:a", "C:\\a", "\\\\s\\sh\\a", "\\\\?\\C:\\a", "\\\\?\\UNC\\s\\sh", "\\\\.\\pipe\\a", "\\??\\C:\\a"] 'targets'
+		says(target)
+	end 'targets'
+	reparseData()
+	for path in ["C:\\d", "\\\\s\\sh\\d\\e", "\\\\s\\sh"] 'paths'
+		volumeOf(path)
+	end 'paths'
+	looked("f", from: "C:\\d")
+	looked("\\f", from: "C:\\d")
+	looked("\\f", from: "\\\\s\\sh\\d")
+	looked("C:\\f", from: "C:\\d")
+	looked("\\??\\C:\\f", from: "C:\\d")
+	return 0
+end 'main'

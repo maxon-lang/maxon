@@ -7,8 +7,8 @@
 // exactly the names it lists there (the program's directory) or lacks that name (the system's trust roots,
 // trust.maxon): a miss there is not found. A path is resolved by the host's FilePath rules, which are the target's only where
 // both systems are of one family (hostHoldsPathRules): a run of the other family halts at its first path row. A symbolic link is
-// a node that holds its text, which a walk follows as a POSIX kernel does, and the run of a Windows machine halts at one. No row
-// makes a FIFO or a device.
+// a node that holds its text, which a walk follows as a POSIX kernel does, and the run of a Windows machine halts at one. There
+// a link is a directory link or a file link, as it was made, which tells the deletes apart. No row makes a FIFO or a device.
 
 // The names of the image, as each family's machine spells them: its root, the temporary and the working directories in it, and
 // the closed directory that holds the program's executable.
@@ -143,7 +143,8 @@ type FileTime
 	end 'make'
 end 'FileTime'
 
-// A MachineNode is a file, a directory or a symbolic link: a file's bytes, a link's target, its permission bits, and a
+// A MachineNode is a file, a directory or a symbolic link: a file's bytes, a link's target and, on a Windows machine,
+// whether it is a directory link, its permission bits, and a
 // directory's names and the nodes they name, in the order they were made. parent is the directory that holds it, 0 for the root and for a node no name holds any longer, which an
 // open file may still write and a process may still work in; removedFrom is then the directory that held it, which `..` leads to.
 // A directory is open where the program may change it. A closed directory is exact where the machine holds the names it lists
@@ -152,6 +153,7 @@ type MachineNode
 	var kind as NodeKind
 	var bytes as ByteArray
 	var target as String
+	var toDirectory as bool
 	var permissions as Count
 	var open as bool
 	var exact as bool
@@ -165,7 +167,7 @@ type MachineNode
 	var created as FileTime
 
 	static function make(kind NodeKind, permissions Count, open bool, at FileTime) returns MachineNode
-		return MachineNode{kind: kind, bytes: ByteArray.create(0), target: "", permissions: permissions, open: open, exact: false, lacks: ast.StringList.create(0), parent: 0, removedFrom: 0, names: ast.StringList.create(0), entries: project.CountList.create(0), accessed: at.clone(), modified: at.clone(), created: at.clone()}
+		return MachineNode{kind: kind, bytes: ByteArray.create(0), target: "", toDirectory: false, permissions: permissions, open: open, exact: false, lacks: ast.StringList.create(0), parent: 0, removedFrom: 0, names: ast.StringList.create(0), entries: project.CountList.create(0), accessed: at.clone(), modified: at.clone(), created: at.clone()}
 	end 'make'
 end 'MachineNode'
 
@@ -364,13 +366,19 @@ type MachineFiles
 		return n
 	end 'make'
 
-	// madeLink makes a link to a target under a name of a directory that does not hold it, which the caller has judged, at a time.
-	function madeLink(mutates self, directory Count, name String, target String, at FileTime) returns Count
+	// madeLink makes a link to a target under a name of a directory that does not hold it, which the caller has judged, at a time,
+	// a directory link of a Windows machine where toDirectory.
+	function madeLink(mutates self, directory Count, name String, target String, toDirectory bool, at FileTime) returns Count
 		if target == "" then panic("interp: a link to no text, which symlinkat refuses")
 		let n = self.make(directory, name: name, kind: NodeKind.symbolicLink, executable: false, at: at)
 		self.nodeAt(n).target = target.clone()
+		self.nodeAt(n).toDirectory = toDirectory
 		return n
 	end 'madeLink'
+
+	function isDirectoryLink(n Count) returns bool
+		return self.nodeAt(n).toDirectory
+	end 'isDirectoryLink'
 
 	function isLink(n Count) returns bool
 		return self.nodeAt(n).kind == NodeKind.symbolicLink
@@ -935,17 +943,35 @@ function moved(mutates vm Vm, row String, source String, dest String, replace bo
 		node(at) then s = at
 		refused(refusal) then return Option.some(refusal)
 	end 'source'
-	let held = heldMove(vm.machine, n: s)
+	let held = heldMove(vm, n: s)
 	if held.isSome() then return held
 	return try movedFrom(vm, row: row, s: s, dest: dest, replace: replace)
 end 'moved'
 
-// heldMove is Windows' refusal to move a node that a process holds open as its working directory, or one above it.
-function heldMove(machine Machine, n Count) returns Option with Refusal
-	if machine.holdsDirectory(n) then return Option.some(Refusal.busy)
-	if machine.holdsBelow(n) then return Option.some(Refusal.denied)
+// heldMove is Windows' refusal to move a node that a process holds open as its working directory, or one above it, or a
+// directory that a handle of this process is open below.
+function heldMove(vm Vm, n Count) returns Option with Refusal
+	if vm.machine.holdsDirectory(n) then return Option.some(Refusal.busy)
+	if vm.machine.holdsBelow(n) or holdsOpenBelow(vm, directory: n) then return Option.some(Refusal.denied)
 	return Option.none
 end 'heldMove'
+
+// holdsOpenBelow is whether a Windows machine's process has a file or a held directory open below a directory.
+function holdsOpenBelow(vm Vm, directory Count) returns bool
+	if not vm.machine.files.windowsMachine() then return false
+	for descriptor in vm.descriptors.rows 'descriptors'
+		if not descriptor.held then continue 'descriptors'
+		var node = 0 as Count
+		match descriptor.kind 'kind'
+			file then node = vm.files.rowAt(descriptor.row).node
+			directory then node = descriptor.row
+			socket or
+			process then continue 'descriptors'
+		end 'kind'
+		if node != directory and vm.machine.files.within(node, directory: directory) then return true
+	end 'descriptors'
+	return false
+end 'holdsOpenBelow'
 
 // dotMoveRefusal is rename(2)'s refusal of a path whose last name is `.` or `..`, which it gives once the directories of both
 // last names are found: busy, and exists where only such a destination is one and nothing may be replaced. Windows folds those
@@ -1046,13 +1072,19 @@ function replacing(files MachineFiles, source Count, dest Count) returns Option 
 	return Option.none
 end 'replacing'
 
-// deletedFile deletes the file at a path, which a directory is not (unlinkat with no flags, DeleteFileW).
+// deletedFile deletes the file at a path, which a directory is not (unlinkat with no flags, DeleteFileW, which refuses a
+// directory link).
 function deletedFile(mutates vm Vm, row String, text String) returns Option with Refusal throws Halt
 	match consumes try changeableAt(vm, row: row, text: text, fileOnly: true, last: LastLink.entry) 'file'
-		node(n) then return deletedNode(vm, n: n)
+		node(n) then return deletedUnlessDirectoryLink(vm, n: n)
 		refused(refusal) then return Option.some(refusal)
 	end 'file'
 end 'deletedFile'
+
+function deletedUnlessDirectoryLink(mutates vm Vm, n Count) returns Option with Refusal
+	if vm.machine.files.isDirectoryLink(n) then return Option.some(Refusal.denied)
+	return deletedNode(vm, n: n)
+end 'deletedUnlessDirectoryLink'
 
 // deletedNode takes a node out of its directory, which is written as it is.
 function deletedNode(mutates vm Vm, n Count) returns Option with Refusal
@@ -1071,7 +1103,8 @@ function deletedDirectory(mutates vm Vm, row String, text String) returns Option
 		absent(directory, name, _) then return Option.some(try absentRefusal(vm, row: row, text: text, directory: directory, name: name, outside: HaltReason.outsideMachine))
 		refused(refusal) then return Option.some(refusal)
 	end 'place'
-	if not vm.machine.files.isDirectory(n) then return Option.some(try noDirectoryRefusal(vm, row: row, text: text))
+	// RemoveDirectoryW removes a directory link, and not what it names.
+	if not vm.machine.files.isDirectory(n) and not vm.machine.files.isDirectoryLink(n) then return Option.some(try noDirectoryRefusal(vm, row: row, text: text))
 	if not vm.machine.files.windowsMachine() 'posix'
 		let last = finalName(text)
 		if last == currentName then return Option.some(Refusal.wrongKind)

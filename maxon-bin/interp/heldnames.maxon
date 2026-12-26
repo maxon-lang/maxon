@@ -216,11 +216,66 @@ end 'entryAtCreateLink'
 function linkedAt(mutates vm Vm, f ir.IrFunction, x ir.Instr, directory Count, name String, target String) throws Halt
 	let refusal = Option.some(Refusal.noEntry) if target == "" or target.contains("\0") else makingRefusal(vm, directory: directory, name: name)
 	if not refusal.isSome() 'makes'
+		var stored = target.clone()
+		var toDirectory = false
+		if vm.machine.files.windowsMachine() 'windows'
+			match consumes windowsStoredTarget(target) 'stored'
+				some(text) then stored = text
+				none then throw unmodelled(vm, why: HaltReason.outsideMachine, row: "rt.at.createLink", reached: Option.some("a symbolic link of a Windows machine to {target}"))
+			end 'stored'
+			toDirectory = try windowsNamesDirectory(vm, from: directory, target: stored)
+		end 'windows'
 		let at = calendarReading(vm)
-		_ = vm.machine.files.madeLink(directory, name: name, target: target, at: at)
+		_ = vm.machine.files.madeLink(directory, name: name, target: stored, toDirectory: toDirectory, at: at)
 	end 'makes'
 	try endedHeld(vm, f: f, x: x, refused: refusal)
 end 'linkedAt'
+
+// windowsStoredTarget is the text that a Windows machine's link holds for a target, as the runtime writes it
+// (runtime/windows_held.maxon), or none for a form that the machine does not model: a drive-relative one, which the runtime
+// makes absolute, and one behind a prefix.
+function windowsStoredTarget(target String) returns Option with String
+	let stored = target.replace("/", with: "\\")
+	if stored.startsWith("\\\\?\\") or stored.startsWith("\\\\.\\") or stored.startsWith("\\??\\") then return Option.none
+	if startsWithDriveName(stored) and not stored.sliceBytes(drivePrefixBytes, endPos: stored.byteLength()).startsWith("\\") then return Option.none
+	return Option.some(stored)
+end 'windowsStoredTarget'
+
+function startsWithDriveName(path String) returns bool
+	return path.byteLength() >= drivePrefixBytes and isAsciiLetter(path.byteAtOrPanic(0)) and path.byteAtOrPanic(1) == driveColonByte
+end 'startsWithDriveName'
+
+// windowsNamesDirectory is whether the target of a link in the directory from names a directory, as the runtime's one look
+// finds it. A share names none, since the machine has none. The look follows links, which the machine does not on Windows,
+// so it halts at one.
+function windowsNamesDirectory(mutates vm Vm, from Count, target String) returns bool throws Halt
+	if target.startsWith("\\\\") then return false
+	var at = from
+	var walked = target.clone()
+	if startsWithDriveName(target) 'drive'
+		if not vm.machine.files.holdsRoot(target) then return false
+		at = vm.machine.files.root
+		walked = target.sliceBytes(drivePrefixBytes, endPos: target.byteLength()).clone()
+	end 'drive' else if target.startsWith("\\") 'rooted'
+		at = vm.machine.files.root
+	end 'rooted'
+	for name in namesOf(walked, from: 0, folded: false) 'names'
+		if name == "" or name == currentName then continue 'names'
+		if name == parentName 'parent'
+			if at != vm.machine.files.root then at = vm.machine.files.nodeAt(at).parent
+			continue 'names'
+		end 'parent'
+		if not vm.machine.files.isDirectory(at) then return false
+		let found = vm.machine.files.entryOf(at, name: name)
+		if not found.isSome() 'missing'
+			if not vm.machine.files.answersMiss(at, name: name) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: "rt.at.createLink", reached: Option.some(target.clone()))
+			return false
+		end 'missing'
+		at = found.unwrap()
+		if vm.machine.files.isLink(at) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: "rt.at.createLink", reached: Option.some("a symbolic link of a Windows machine at {vm.machine.files.physicalPath(at)}"))
+	end 'names'
+	return vm.machine.files.isDirectory(at)
+end 'windowsNamesDirectory'
 
 function entryAtMode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	match consumes try calledEntry(vm, f: f, x: x, row: "rt.at.mode") 'entry'
@@ -317,6 +372,12 @@ function movedNew(mutates vm Vm, move Move) returns MoveAnswer throws Halt
 	end 'source'
 	if vm.machine.files.removed(move.other) then return MoveAnswer.refused(Refusal.noEntry)
 	if vm.machine.files.entryOf(move.other, name: move.otherName).isSome() then return MoveAnswer.refused(Refusal.exists)
+	// The other directory is below the source where the source would move below itself, which Windows refuses as any open
+	// handle below.
+	if vm.machine.files.windowsMachine() 'windows'
+		let busy = heldMove(vm, n: source)
+		if busy.isSome() then return answerOf(busy)
+	end 'windows'
 	if vm.machine.files.isDirectory(source) and vm.machine.files.within(move.other, directory: source) then return MoveAnswer.unsupported
 	let held = try changeRefusal(vm, row: "rt.at.moveNew", n: source, fileOnly: false)
 	if held.isSome() then return answerOf(held)
@@ -330,8 +391,9 @@ function entryAtExchange(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 end 'entryAtExchange'
 
 // exchangedEntries is renameat2's RENAME_EXCHANGE: both names are held, neither directory lies within what the other side
-// gives it (EINVAL), and both may be changed.
+// gives it (EINVAL), and both may be changed. Windows has no such step.
 function exchangedEntries(mutates vm Vm, move Move) returns MoveAnswer throws Halt
+	if vm.machine.files.windowsMachine() then return MoveAnswer.unsupported
 	var sides = project.CountList.create(0)
 	for (directory, name) in [(move.directory, move.name.clone()), (move.other, move.otherName.clone())] 'names'
 		match consumes try namedEntry(vm, row: "rt.at.exchange", directory: directory, name: name) 'side'

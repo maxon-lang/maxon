@@ -1,0 +1,75 @@
+// What a held directory does on Linux and macOS and not on Windows: moveNew of a directory below itself is unsupported,
+// exchange has two entries change places in one step, and a directory that is made is its owner's alone where asked, under
+// the umask. Natively and under the interpreter.
+// tier: stdlib/system/directory
+// with: library/held_answers
+// unsupported-targets: x64-windows, wasm32-wasi
+//> moveNew below itself: unsupported
+//> exchange of f and g: done; file second, file file
+//> exchange of f and d: done; directory, file second
+//> exchange of lf and g: done; link f, file file
+//> exchange of dl and f/inner: done; file inner, link nowhere
+//> exchange with nothing: notFound notFound
+//> the private directory is its owner's alone: true, the other is createAll's: true, the program runs: true
+
+function belowItself()
+	let base = plant()
+	let held = hold(base.clone())
+	try Directory.createAll(base.join("d").join("below")) otherwise panic("cannot make d/below")
+	let below = hold(base.join("d").join("below"))
+	print("moveNew below itself: {moved(held, name: "d", to: below, other: "d")}\n")
+	release(below)
+	release(held)
+	_ = Directory.removeTree(base)
+end 'belowItself'
+
+function exchanges()
+	let base = plant()
+	writeText(base.join("g"), text: "second")
+	let held = hold(base.clone())
+	let inner = hold(base.join("d"))
+	let files = exchanged(held, name: "f", with: held, other: "g")
+	print("exchange of f and g: {files}; {described(base, name: "f")}, {described(base, name: "g")}\n")
+	let mixed = exchanged(held, name: "f", with: held, other: "d")
+	print("exchange of f and d: {mixed}; {described(base, name: "f")}, {described(base, name: "d")}\n")
+	let linked = exchanged(held, name: "lf", with: held, other: "g")
+	print("exchange of lf and g: {linked}; {described(base, name: "g")}, {described(base, name: "lf")}\n")
+	// The directory that `inner` holds is at f.
+	let across = exchanged(held, name: "dl", with: inner, other: "inner")
+	print("exchange of dl and f/inner: {across}; {described(base, name: "dl")}, {described(base, name: "f/inner")}\n")
+	print("exchange with nothing: {exchanged(held, name: "m", with: held, other: "lf")} {exchanged(held, name: "lf", with: held, other: "m")}\n")
+	release(inner)
+	release(held)
+	_ = Directory.removeTree(base)
+end 'exchanges'
+
+function permissionsOf(path FilePath) returns PermissionBits
+	let mode = try File.mode(path) otherwise panic("no mode of {path.path}")
+	return match mode.permissions 'kept'
+		bits(value) gives value
+		notReported gives panic("no permission bits")
+	end 'kept'
+end 'permissionsOf'
+
+function modes()
+	let base = plant()
+	let held = hold(base.clone())
+	try held.createDirectory("private", ownerOnly: true) otherwise panic("cannot make the private directory")
+	try held.createDirectory("shared", ownerOnly: false) otherwise panic("cannot make the shared directory")
+	try Directory.createAll(base.join("usual")) otherwise panic("cannot make the usual directory")
+	let program = try held.createFile("program", executable: true) otherwise panic("cannot make the program")
+	writeAndClose(program, text: "x")
+	let mode = try held.mode("program") otherwise panic("no mode of the program")
+	release(held)
+	let private = permissionsOf(base.join("private"))
+	let alone = (private and 0o077) == 0 and (private and 0o700) == 0o700
+	print("the private directory is its owner's alone: {alone}, the other is createAll's: {permissionsOf(base.join("shared")) == permissionsOf(base.join("usual"))}, the program runs: {mode.isExecutableByOwner()}\n")
+	_ = Directory.removeTree(base)
+end 'modes'
+
+function main() returns ExitCode
+	belowItself()
+	exchanges()
+	modes()
+	return 0
+end 'main'

@@ -1,0 +1,306 @@
+// What the Windows calls of a held directory and of a symbolic link are made of, apart from the calls themselves: an NTSTATUS
+// as a case of __HeldDirectoryError, and the names and the reparse data of a link. Nothing here calls the system, so every
+// target compiles it and a test of the runtime checks it.
+
+// NTSTATUS values, by their names in ntstatus.h.
+let ntStatusInvalidInfoClass = 0xC0000003 as Count
+
+let ntStatusInvalidParameter = 0xC000000D as Count
+
+let ntStatusNoSuchFile = 0xC000000F as Count
+
+let ntStatusInvalidDeviceRequest = 0xC0000010 as Count
+
+let ntStatusAccessDenied = 0xC0000022 as Count
+
+let ntStatusObjectNameInvalid = 0xC0000033 as Count
+
+let ntStatusObjectNameNotFound = 0xC0000034 as Count
+
+let ntStatusObjectNameCollision = 0xC0000035 as Count
+
+let ntStatusObjectPathNotFound = 0xC000003A as Count
+
+let ntStatusObjectPathSyntaxBad = 0xC000003B as Count
+
+let ntStatusSharingViolation = 0xC0000043 as Count
+
+let ntStatusDeletePending = 0xC0000056 as Count
+
+let ntStatusPrivilegeNotHeld = 0xC0000061 as Count
+
+let ntStatusFileIsADirectory = 0xC00000BA as Count
+
+let ntStatusNotSupported = 0xC00000BB as Count
+
+let ntStatusBadNetworkPath = 0xC00000BE as Count
+
+let ntStatusNotSameDevice = 0xC00000D4 as Count
+
+let ntStatusDirectoryNotEmpty = 0xC0000101 as Count
+
+let ntStatusNotADirectory = 0xC0000103 as Count
+
+let ntStatusNameTooLong = 0xC0000106 as Count
+
+let ntStatusCannotDelete = 0xC0000121 as Count
+
+let ntStatusFileDeleted = 0xC0000123 as Count
+
+// heldStatusFailureOf is the case of __HeldDirectoryError that an NTSTATUS of a call of a held directory is, where the call
+// gives it no meaning of its own. An entry that is being deleted, and a directory removed while it is held, are not there.
+function heldStatusFailureOf(status Count) returns Count
+	if status == ntStatusObjectNameNotFound or status == ntStatusObjectPathNotFound or status == ntStatusNoSuchFile or status == ntStatusBadNetworkPath then return heldNotFound
+	if status == ntStatusDeletePending or status == ntStatusFileDeleted then return heldNotFound
+	if status == ntStatusAccessDenied then return heldAccessDenied
+	if status == ntStatusPrivilegeNotHeld then return heldNotPermitted
+	if status == ntStatusObjectNameCollision then return heldAlreadyExists
+	if status == ntStatusDirectoryNotEmpty then return heldNotEmpty
+	// STATUS_CANNOT_DELETE is a running executable's answer to a delete that ignores the read-only attribute.
+	if status == ntStatusSharingViolation or status == ntStatusCannotDelete then return heldBusy
+	if status == ntStatusNotADirectory or status == ntStatusFileIsADirectory then return heldOtherKind
+	if status == ntStatusObjectNameInvalid or status == ntStatusObjectPathSyntaxBad or status == ntStatusNameTooLong then return heldInvalidName
+	return heldFailed
+end 'heldStatusFailureOf'
+
+// An entry of either kind holds the name that a create asks for.
+function createStatusFailureOf(status Count) returns Count
+	if status == ntStatusFileIsADirectory or status == ntStatusNotADirectory then return heldAlreadyExists
+	return heldStatusFailureOf(status)
+end 'createStatusFailureOf'
+
+// A file among the directories that a path of File.createLink passes through is a path that is not there, and a file system
+// without reparse points refuses the request itself.
+function createLinkStatusFailureOf(status Count) returns Count
+	if status == ntStatusNotADirectory then return heldNotFound
+	if status == ntStatusInvalidDeviceRequest or status == ntStatusNotSupported then return heldUnsupported
+	return createStatusFailureOf(status)
+end 'createLinkStatusFailureOf'
+
+// The refusals of a move that the system or the file system cannot make in one step, and nothing has moved.
+function renameStatusFailureOf(status Count) returns Count
+	if status == ntStatusNotSameDevice or status == ntStatusInvalidParameter or status == ntStatusNotSupported or status == ntStatusInvalidDeviceRequest then return heldUnsupported
+	return heldStatusFailureOf(status)
+end 'renameStatusFailureOf'
+
+// dispositionFallsBack is whether a refusal of FileDispositionInformationEx says that the system or the file system does not
+// know it, as Go's Deleteat (at_windows.go) reads it.
+function dispositionFallsBack(status Count) returns bool
+	return status == ntStatusInvalidInfoClass or status == ntStatusInvalidParameter or status == ntStatusNotSupported
+end 'dispositionFallsBack'
+
+// The UTF-16 units that the forms of a path turn on.
+let slashUnit = 0x2F as Count
+
+let asciiUpperA = 0x41
+
+let asciiUpperZ = 0x5A
+
+let asciiCaseOffset = 0x20
+
+// isLetterUnit is whether a unit is a letter of the alphabet, in either case.
+function isLetterUnit(unit Count) returns bool
+	let folded = unit or asciiCaseOffset
+	return folded >= asciiUpperA + asciiCaseOffset and folded <= asciiUpperZ + asciiCaseOffset
+end 'isLetterUnit'
+
+// isDrivePrefix is whether two units, or two bytes, are a drive letter and its colon, as a drive's root and a
+// drive-relative path begin.
+function isDrivePrefix(letter Count, colon Count) returns bool
+	return isLetterUnit(letter) and colon == driveColonByte
+end 'isDrivePrefix'
+
+// The forms of a path that a link holds, by how its names are written (linkFormOf): from the link's directory, from the root
+// of the link's drive or share, from a drive's working directory (`C:x`), a drive's absolute path, a share's, and one behind
+// a prefix that Windows takes as it is, `\\?\`, `\\.\` or the object manager's `\??\`.
+let linkRelative = 0 as Count
+
+let linkRooted = 1 as Count
+
+let linkDriveRelative = 2 as Count
+
+let linkDrive = 3 as Count
+
+let linkShare = 4 as Count
+
+let linkDevice = 5 as Count
+
+let devicePrefixUnits = 4 as Count
+
+let drivePrefixUnits = 2 as Count
+
+// backslashed writes each `/` of a path of units units as `\`: Windows reads either everywhere but in a link's target.
+function backslashed(path Count, units Count)
+	for at in 0 upto units 'units'
+		if unitAt(path, index: at) == slashUnit then storeUnit(path, index: at, value: backslashByte)
+	end 'units'
+end 'backslashed'
+
+// linkFormOf is the form of a path of units units whose separators are `\`.
+function linkFormOf(path Count, units Count) returns Count
+	if units == 0 then return linkRelative
+	let first = unitAt(path, index: 0)
+	if first != backslashByte 'unrooted'
+		if units < drivePrefixUnits or not isDrivePrefix(first, colon: unitAt(path, index: 1)) then return linkRelative
+		if units > drivePrefixUnits and unitAt(path, index: drivePrefixUnits) == backslashByte then return linkDrive
+		return linkDriveRelative
+	end 'unrooted'
+	if units >= devicePrefixUnits and unitAt(path, index: 3) == backslashByte 'prefixed'
+		let second = unitAt(path, index: 1)
+		let third = unitAt(path, index: 2)
+		if second == backslashByte and (third == questionMarkByte or third == dotByte) then return linkDevice
+		if second == questionMarkByte and third == questionMarkByte then return linkDevice
+	end 'prefixed'
+	if units >= 2 and unitAt(path, index: 1) == backslashByte then return linkShare
+	return linkRooted
+end 'linkFormOf'
+
+// storeAscii writes the units of an ASCII text at a unit of a buffer, and gives the unit past them.
+function storeAscii(into Count, at Count, text String) returns Count
+	for i in 0 upto __Raw.stringLength(text) 'each'
+		storeUnit(into, index: __Raw.wrappingAdd(at, right: i), value: stringByteAt(text, index: i) as Count)
+	end 'each'
+	return __Raw.wrappingAdd(at, right: __Raw.stringLength(text))
+end 'storeAscii'
+
+// storeUnitsFrom writes the units of a path from its unit from to its end at a unit of a buffer, and gives the unit past them.
+function storeUnitsFrom(into Count, at Count, path Count, from Count, units Count) returns Count
+	var out = at
+	for i in from upto units 'each'
+		storeUnit(into, index: out, value: unitAt(path, index: i))
+		out = __Raw.wrappingAdd(out, right: 1)
+	end 'each'
+	return out
+end 'storeUnitsFrom'
+
+// The `UNC\` by which a prefix spells a share, after the prefix's four units, and the units past both.
+let shareMarker = "unc\\"
+
+let sharePrefixedUnits = 8 as Count
+
+// The units of a share's `UNC` after a prefix that stand for the first backslash of the path it spells.
+let shareSkippedMarkerUnits = 7 as Count
+
+// namesShare is whether a prefixed path of units units spells a share by `UNC\`, in either case.
+function namesShare(path Count, units Count) returns bool
+	if units < sharePrefixedUnits then return false
+	for i in 0 upto __Raw.stringLength(shareMarker) 'each'
+		var unit = unitAt(path, index: __Raw.wrappingAdd(devicePrefixUnits, right: i))
+		if isLetterUnit(unit) then unit = unit or asciiCaseOffset
+		if unit != stringByteAt(shareMarker, index: i) as Count then return false
+	end 'each'
+	return true
+end 'namesShare'
+
+// The most units that a form adds to a path: the `\??\UNC\` of a share in the place of its two backslashes.
+let linkFormGrowthUnits = 6 as Count
+
+// storeSubstituteName writes the name that a link of a path holds for the system to follow, at a buffer with room for
+// linkFormGrowthUnits units past the path's, and gives its units: an absolute path as the object manager names it, after
+// `\??\`, which is the name of a whole NT path too, and any other as it is. A drive-relative path is made absolute first.
+function storeSubstituteName(path Count, units Count, form Count, into Count) returns Count
+	if form == linkDrive then return storeUnitsFrom(into, at: storeAscii(into, at: 0, text: "\\??\\"), path: path, from: 0, units: units)
+	if form == linkShare then return storeUnitsFrom(into, at: storeAscii(into, at: 0, text: "\\??\\UNC\\"), path: path, from: 2, units: units)
+	if form == linkDevice then return storeUnitsFrom(into, at: storeAscii(into, at: 0, text: "\\??\\"), path: path, from: devicePrefixUnits, units: units)
+	if form == linkDriveRelative then panic("a drive-relative path has no substitute name")
+	return storeUnitsFrom(into, at: 0, path: path, from: 0, units: units)
+end 'storeSubstituteName'
+
+// storePrintName writes a path as it is shown, without the prefix that a device form starts with, a share's `UNC\` as the
+// two backslashes, at a buffer with room for the path's units, and gives its units. A path of another form is written as it is.
+function storePrintName(path Count, units Count, form Count, into Count) returns Count
+	if form != linkDevice then return storeUnitsFrom(into, at: 0, path: path, from: 0, units: units)
+	if units < devicePrefixUnits then return 0
+	if not namesShare(path, units: units) then return storeUnitsFrom(into, at: 0, path: path, from: devicePrefixUnits, units: units)
+	// The backslash that ends `UNC\` is the second of the two, after the one written first.
+	storeUnit(into, index: 0, value: backslashByte)
+	return storeUnitsFrom(into, at: 1, path: path, from: shareSkippedMarkerUnits, units: units)
+end 'storePrintName'
+
+// REPARSE_DATA_BUFFER of a symbolic link ([MS-FSCC] 2.1.2.4, and Go's reparse_windows.go): the tag, the bytes that follow the
+// first eight, where each of its two names lies among the bytes after its flags and how long each is, the flags and the names.
+let reparseDataLengthOffset = 4
+
+let reparseSubstituteOffsetOffset = 8
+
+let reparseSubstituteLengthOffset = 10
+
+let reparsePrintOffsetOffset = 12
+
+let reparsePrintLengthOffset = 14
+
+let reparseSymlinkFlagsOffset = 16
+
+let reparseSymlinkPathOffset = 20
+
+// The bytes of a symbolic link's data before its names, which follow the first eight.
+let symlinkFieldBytes = 12
+
+// symlinkFlagRelative is SYMLINK_FLAG_RELATIVE: the link's text is a relative path, which is given as it is.
+let symlinkFlagRelative = 1
+
+// ioReparseTagSymlink is IO_REPARSE_TAG_SYMLINK.
+let ioReparseTagSymlink = 0xA000000C
+
+// maximumReparseDataBytes is MAXIMUM_REPARSE_DATA_BUFFER_SIZE, room for any reparse point's data.
+let maximumReparseDataBytes = 16384
+
+// symlinkReparseBytes is the bytes of the reparse data of a link whose names are of these units.
+function symlinkReparseBytes(substituteUnits Count, printUnits Count) returns Count
+	return __Raw.wrappingAdd(reparseSymlinkPathOffset, right: unitOffset(__Raw.wrappingAdd(substituteUnits, right: printUnits)))
+end 'symlinkReparseBytes'
+
+// storeSymlinkReparse writes the reparse data of a symbolic link at a buffer of symlinkReparseBytes: the substitute name, and
+// the print name after it.
+function storeSymlinkReparse(into Count, substitute Count, substituteUnits Count, print Count, printUnits Count, relative bool)
+	let substituteBytes = unitOffset(substituteUnits)
+	let printBytes = unitOffset(printUnits)
+	__Raw.storeWord32(into, offset: 0, value: ioReparseTagSymlink)
+	__Raw.storeWord16(into, offset: reparseDataLengthOffset, value: __Raw.wrappingAdd(symlinkFieldBytes, right: __Raw.wrappingAdd(substituteBytes, right: printBytes)))
+	__Raw.storeWord16(into, offset: reparseDataLengthOffset + 2, value: 0)
+	__Raw.storeWord16(into, offset: reparseSubstituteOffsetOffset, value: 0)
+	__Raw.storeWord16(into, offset: reparseSubstituteLengthOffset, value: substituteBytes)
+	__Raw.storeWord16(into, offset: reparsePrintOffsetOffset, value: substituteBytes)
+	__Raw.storeWord16(into, offset: reparsePrintLengthOffset, value: printBytes)
+	__Raw.storeWord32(into, offset: reparseSymlinkFlagsOffset, value: symlinkFlagRelative if relative else 0)
+	let names = __Raw.wrappingAdd(into, right: reparseSymlinkPathOffset)
+	_ = storeUnitsFrom(names, at: 0, path: substitute, from: 0, units: substituteUnits)
+	_ = storeUnitsFrom(names, at: substituteUnits, path: print, from: 0, units: printUnits)
+end 'storeSymlinkReparse'
+
+// volumeUnitsOf is the units of the drive (`C:`) or of the share (`\\server\share`) that a path of a drive or of a share
+// starts with, which a rooted target of a link in it is taken from.
+function volumeUnitsOf(path Count, units Count) returns Count
+	if units >= drivePrefixUnits and isDrivePrefix(unitAt(path, index: 0), colon: unitAt(path, index: 1)) then return drivePrefixUnits
+	var at = 2 as Count
+	var names = 0 as Count
+	while at < units 'share'
+		if unitAt(path, index: at) == backslashByte 'ends'
+			names = __Raw.wrappingAdd(names, right: 1)
+			if names == 2 then break 'share'
+		end 'ends'
+		at = __Raw.wrappingAdd(at, right: 1)
+	end 'share'
+	return at
+end 'volumeUnitsOf'
+
+// storeLookPath writes the path that Win32 takes for what a target of a form names, taken from the directory base of the
+// link's own, at a buffer with room for linkFormGrowthUnits units past the two, and gives its units.
+function storeLookPath(form Count, target Count, units Count, base Count, baseUnits Count, into Count) returns Count
+	if form == linkRelative 'fromDirectory'
+		var at = storeUnitsFrom(into, at: 0, path: base, from: 0, units: baseUnits)
+		storeUnit(into, index: at, value: backslashByte)
+		at = __Raw.wrappingAdd(at, right: 1)
+		return storeUnitsFrom(into, at: at, path: target, from: 0, units: units)
+	end 'fromDirectory'
+	if form == linkRooted 'fromVolume'
+		let at = storeUnitsFrom(into, at: 0, path: base, from: 0, units: volumeUnitsOf(base, units: baseUnits))
+		return storeUnitsFrom(into, at: at, path: target, from: 0, units: units)
+	end 'fromVolume'
+	if form == linkDevice 'prefixed'
+		// Win32 takes no `\??\`, and `\\?\` for the same name.
+		return storeUnitsFrom(into, at: storeAscii(into, at: 0, text: "\\\\?\\"), path: target, from: devicePrefixUnits, units: units)
+	end 'prefixed'
+	if form == linkDriveRelative then panic("a drive-relative target is made absolute before it is looked at")
+	return storeUnitsFrom(into, at: 0, path: target, from: 0, units: units)
+end 'storeLookPath'

@@ -1,5 +1,5 @@
-// A held directory has no body on Windows yet, and wasm32-wasi has no file system calls of the kind.
-#if os(Linux) or os(macOS)
+// wasm32-wasi has no file system calls of the kind.
+#if os(Windows) or os(Linux) or os(macOS)
 	let toolDeadlineMs = 30000 as WaitDeadlineMs
 
 	typealias ByteMemory = __ManagedMemory with Byte
@@ -19,19 +19,67 @@
 	// Every name that plant makes or that a call of these may make, each under the planted directory.
 	let plantedNames = ["f", "d", "d/inner", "lf", "ld", "dl", "e", "m", "nowhere", "p"]
 
+	// Where the systems answer differently: Windows refuses a move of a directory that a handle below it holds open, the one
+	// it would move to among them, and has no exchange.
+	#if os(Windows)
+		let belowItselfAnswer = "accessDenied"
+
+		let exchangeOfNothingAnswer = "unsupported"
+	#else
+		let belowItselfAnswer = "unsupported"
+
+		let exchangeOfNothingAnswer = "notFound"
+	#endif
+
+	// linksMade is whether this process may make a symbolic link, which Windows asks a privilege or Developer Mode for.
+	// Where it may not, both refusals are held to notPermitted and the lack is said on standard error.
+	function linksMade() returns bool
+		#if os(Windows)
+			let base = try Directory.createTemporary("held-privilege-*") otherwise panic("no temporary directory")
+			var made = true
+			try File.createLink(base.join("probe"), target: "nowhere") otherwise (e) 'refused'
+				if e != file.FileCreateLinkError.notPermitted then panic("File.createLink was refused as {e.name}")
+				made = false
+			end 'refused'
+			if not made 'unprivileged'
+				let held = hold(base.clone())
+				let answer = createdLink(held, name: "held-probe")
+				release(held)
+				if answer != "notPermitted" then panic("createLink answered {answer} where File.createLink answered notPermitted")
+				if File.exists(base.join("held-probe")) then panic("a refused link left an entry")
+				printError("no symbolic link was made: the process is neither elevated nor in Developer Mode\n")
+			end 'unprivileged'
+			_ = Directory.removeTree(base)
+			return made
+		#else
+			return true
+		#endif
+	end 'linksMade'
+
 	// plant makes a directory that holds a file f, a directory d with a file inner, links lf to f, ld to d and dl to nothing,
 	// and an empty directory e.
 	function plant() returns filepath.FilePath
-		let base = try Directory.createTemporary("held-directory-*") otherwise panic("no temporary directory")
-		writeText(base.join("f"), text: "file")
-		try Directory.createAll(base.join("d")) otherwise panic("cannot make d")
-		writeText(base.join("d").join("inner"), text: "inner")
-		try Directory.createAll(base.join("e")) otherwise panic("cannot make e")
+		let base = plantPlain()
 		link(base.join("lf"), target: "f")
 		link(base.join("ld"), target: "d")
 		link(base.join("dl"), target: "nowhere")
 		return base
 	end 'plant'
+
+	// plantWhereLinked is plant, without its links where the process may make none.
+	function plantWhereLinked() returns filepath.FilePath
+		return plant() if linksMade() else plantPlain()
+	end 'plantWhereLinked'
+
+	// plantPlain is plant without the links.
+	function plantPlain() returns filepath.FilePath
+		let base = try Directory.createTemporary("held-directory-*") otherwise panic("no temporary directory")
+		writeText(base.join("f"), text: "file")
+		try Directory.createAll(base.join("d")) otherwise panic("cannot make d")
+		writeText(base.join("d").join("inner"), text: "inner")
+		try Directory.createAll(base.join("e")) otherwise panic("cannot make e")
+		return base
+	end 'plantPlain'
 
 	function writeText(path filepath.FilePath, text String)
 		try File.writeText(path, content: text) otherwise panic("cannot write {path.path}")
@@ -41,10 +89,30 @@
 		try File.createLink(path, target: target) otherwise panic("cannot link {path.path}")
 	end 'link'
 
-	function fifo(path filepath.FilePath)
-		let made = try subprocess.MxSubprocess.run(subprocess.Executable.name("mkfifo"), arguments: [path.path.clone()], deadline: toolDeadlineMs) otherwise panic("cannot run mkfifo")
-		if not made.succeeded() then panic("mkfifo failed: {made.stderr}")
-	end 'fifo'
+	// removeLink removes a link to a directory, which Windows removes as a directory.
+	function removeLink(path filepath.FilePath)
+		#if os(Windows)
+			try Directory.delete(path) otherwise panic("cannot delete the link {path.path}")
+		#else
+			try File.delete(path) otherwise panic("cannot delete the link {path.path}")
+		#endif
+	end 'removeLink'
+
+	function tool(name String, arguments StringArray)
+		let made = try subprocess.MxSubprocess.run(subprocess.Executable.name(name.clone()), arguments: arguments, deadline: toolDeadlineMs) otherwise panic("cannot run {name}")
+		if not made.succeeded() then panic("{name} failed: {made.stdout}{made.stderr}")
+	end 'tool'
+
+	#if os(Windows)
+		// junction makes a mount point at path to the directory target, which needs no privilege.
+		function junction(path filepath.FilePath, target filepath.FilePath)
+			tool("cmd", arguments: ["/c", "mklink", "/J", path.path.clone(), target.path.clone()])
+		end 'junction'
+	#else
+		function fifo(path filepath.FilePath)
+			tool("mkfifo", arguments: [path.path.clone()])
+		end 'fifo'
+	#endif
 
 	// described is what is at name under base, the entry itself: a link's target and a file's text among it.
 	function described(base filepath.FilePath, name String) returns String
@@ -60,10 +128,16 @@
 			namedPipe gives "fifo"
 			socket or
 			device or
-			characterDevice or
-			irregular gives "other"
+			characterDevice gives "other"
+			irregular gives irregularAt(path)
 		end 'kind'
 	end 'described'
+
+	// irregularAt names a Windows junction, whose text is the path of its directory.
+	function irregularAt(path filepath.FilePath) returns String
+		_ = try File.readLink(path) otherwise return "other"
+		return "junction"
+	end 'irregularAt'
 
 	function textAt(path filepath.FilePath) returns String
 		return try File.readText(path) otherwise panic("cannot read {path.path}")
@@ -217,7 +291,14 @@
 	// what it was, but for the name of a call that was done.
 	function judge(call HeldCall, name String, expected String)
 		let base = plant()
-		if name == "p" then fifo(base.join(name))
+		#if not os(Windows)
+			if name == "p" then fifo(base.join(name))
+		#endif
+		judgeIn(base, call: call, name: name, expected: expected)
+	end 'judge'
+
+	// judgeIn is judge over a planted tree, which it removes.
+	function judgeIn(base filepath.FilePath, call HeldCall, name String, expected String)
 		let what = "{call.name} of {name}"
 		var wanted = everything(base)
 		let held = hold(base.clone())
@@ -227,7 +308,7 @@
 		if answer == "done" then expect(wanted, name: name, after: afterwards(call))
 		requireAll(everything(base), expected: wanted, what: what)
 		_ = Directory.removeTree(base)
-	end 'judge'
+	end 'judgeIn'
 
 	function judgeAll(call HeldCall, file String, directory String, linkToFile String, linkToDirectory String, dangling String, missing String)
 		judge(call, name: "f", expected: file)
@@ -239,6 +320,7 @@
 	end 'judgeAll'
 
 	test 'each call answers for the entry of the name itself, of every kind, and goes through no link'
+		if not linksMade() then return
 		judgeAll(HeldCall.openDirectory, file: "otherKind", directory: "done", linkToFile: "otherKind", linkToDirectory: "otherKind", dangling: "otherKind", missing: "notFound")
 		judgeAll(HeldCall.openFile, file: "done", directory: "otherKind", linkToFile: "otherKind", linkToDirectory: "otherKind", dangling: "otherKind", missing: "notFound")
 		judgeAll(HeldCall.createFile, file: "alreadyExists", directory: "alreadyExists", linkToFile: "alreadyExists", linkToDirectory: "alreadyExists", dangling: "alreadyExists", missing: "done")
@@ -247,18 +329,33 @@
 		judgeAll(HeldCall.mode, file: "regular", directory: "directory", linkToFile: "symbolicLink", linkToDirectory: "symbolicLink", dangling: "symbolicLink", missing: "notFound")
 		judgeAll(HeldCall.deleteFile, file: "done", directory: "otherKind", linkToFile: "done", linkToDirectory: "done", dangling: "done", missing: "notFound")
 		judgeAll(HeldCall.deleteDirectory, file: "otherKind", directory: "notEmpty", linkToFile: "otherKind", linkToDirectory: "otherKind", dangling: "otherKind", missing: "notFound")
-		judge(HeldCall.openFile, name: "p", expected: "otherKind")
-		judge(HeldCall.mode, name: "p", expected: "namedPipe")
+		#if not os(Windows)
+			judge(HeldCall.openFile, name: "p", expected: "otherKind")
+			judge(HeldCall.mode, name: "p", expected: "namedPipe")
+		#endif
 		judge(HeldCall.deleteFile, name: "e", expected: "otherKind")
 		judge(HeldCall.deleteDirectory, name: "e", expected: "done")
 	end 'each call answers for the entry of the name itself, of every kind, and goes through no link'
 
+	function entryCount(directory filepath.FilePath) returns Count
+		let entries = try Directory.list(directory) otherwise panic("cannot list {directory.path}")
+		return entries.count()
+	end 'entryCount'
+
 	test 'a text that is not the name of one entry is refused by every call before the system is asked'
-		let base = plant()
+		let base = plantWhereLinked()
 		let before = everything(base)
+		let planted = entryCount(base)
 		let held = hold(base.clone())
 		let calls = [HeldCall.openDirectory, HeldCall.openFile, HeldCall.createFile, HeldCall.createDirectory, HeldCall.createLink, HeldCall.mode, HeldCall.deleteFile, HeldCall.deleteDirectory]
-		for name in ["", ".", "..", "d/inner", "d/", "/", "f\0"] 'names'
+		var names = ["", ".", "..", "d/inner", "d/", "/", "f\0"]
+		#if os(Windows)
+			// The native calls would make each of these, and no other program could open some of them.
+			for name in ["d\\inner", "NUL", "a.", "a ", "x:y"] 'windowsNames'
+				names.push(name.clone())
+			end 'windowsNames'
+		#endif
+		for name in names 'names'
 			for call in calls 'calls'
 				let answer = answered(held, call: call, name: name)
 				if answer != "invalidName" then panic("{call.name} of '{name}' answered {answer}")
@@ -268,11 +365,12 @@
 		end 'names'
 		release(held)
 		requireAll(everything(base), expected: before, what: "a refused name")
+		if entryCount(base) != planted then panic("a refused name made an entry")
 		_ = Directory.removeTree(base)
 	end 'a text that is not the name of one entry is refused by every call before the system is asked'
 
 	test 'a link that would hold no text or a NUL is refused'
-		let base = plant()
+		let base = plantWhereLinked()
 		let held = hold(base.clone())
 		for target in ["", "f\0g"] 'targets'
 			var answer = "done"
@@ -308,14 +406,14 @@
 		if exchange != expected then panic("exchange of '{name}' and '{other}' answered {exchange}")
 	end 'requireMoves'
 
-	// Every system answers EINVAL for a directory moved below itself, which no look tells from a file system that lacks the
+	// Linux and macOS answer EINVAL for a directory moved below itself, which no look tells from a file system that lacks the
 	// step.
 	test 'a refused move or exchange changes neither side'
+		if not linksMade() then return
 		let base = plant()
 		try Directory.createAll(base.join("d").join("below")) otherwise panic("cannot make d/below")
 		let before = everything(base)
 		let held = hold(base.clone())
-		let below = hold(base.join("d").join("below"))
 		for source in ["f", "d", "dl"] 'sources'
 			for taken in ["f", "e", "lf", "ld", "dl"] 'taken'
 				if source == taken then continue 'taken'
@@ -325,19 +423,21 @@
 		end 'sources'
 		let missing = moved(held, name: "m", to: held, other: "nowhere")
 		if missing != "notFound" then panic("moveNew of nothing answered {missing}")
+		let below = hold(base.join("d").join("below"))
 		let under = moved(held, name: "d", to: below, other: "d")
-		if under != "unsupported" then panic("moveNew of d below itself answered {under}")
-		let first = exchanged(held, name: "m", with: held, other: "f")
-		if first != "notFound" then panic("exchange of nothing answered {first}")
-		let second = exchanged(held, name: "f", with: held, other: "m")
-		if second != "notFound" then panic("exchange with nothing answered {second}")
-		release(held)
+		if under != belowItselfAnswer then panic("moveNew of d below itself answered {under}")
 		release(below)
+		let first = exchanged(held, name: "m", with: held, other: "f")
+		if first != exchangeOfNothingAnswer then panic("exchange of nothing answered {first}")
+		let second = exchanged(held, name: "f", with: held, other: "m")
+		if second != exchangeOfNothingAnswer then panic("exchange with nothing answered {second}")
+		release(held)
 		requireAll(everything(base), expected: before, what: "a refused move or exchange")
 		_ = Directory.removeTree(base)
 	end 'a refused move or exchange changes neither side'
 
 	test 'moveNew moves a file, a directory and a link to a free name of another held directory'
+		if not linksMade() then return
 		let base = plant()
 		let from = hold(base.clone())
 		let to = hold(base.join("e"))
@@ -354,29 +454,32 @@
 		_ = Directory.removeTree(base)
 	end 'moveNew moves a file, a directory and a link to a free name of another held directory'
 
-	test 'exchange has two entries change places, of one held directory or of two'
-		let base = plant()
-		writeText(base.join("g"), text: "second")
-		let held = hold(base.clone())
-		let inner = hold(base.join("d"))
-		let files = exchanged(held, name: "f", with: held, other: "g")
-		if files != "done" or described(base, name: "f") != "file second" or described(base, name: "g") != "file file" then panic("file with file: {files}")
-		let mixed = exchanged(held, name: "f", with: held, other: "d")
-		if mixed != "done" or described(base, name: "f") != "directory" or described(base, name: "d") != "file second" then panic("file with directory: {mixed}")
-		let linked = exchanged(held, name: "lf", with: held, other: "g")
-		if linked != "done" or described(base, name: "g") != "link f" or described(base, name: "lf") != "file file" then panic("link with file: {linked}")
-		// `inner` is held, and is now at `f`.
-		let across = exchanged(held, name: "dl", with: inner, other: "inner")
-		if across != "done" or described(base, name: "dl") != "file inner" or described(base, name: "f/inner") != "link nowhere" then panic("across two directories: {across}")
-		release(held)
-		release(inner)
-		_ = Directory.removeTree(base)
-	end 'exchange has two entries change places, of one held directory or of two'
+	#if os(Linux) or os(macOS)
+		test 'exchange has two entries change places, of one held directory or of two'
+			let base = plant()
+			writeText(base.join("g"), text: "second")
+			let held = hold(base.clone())
+			let inner = hold(base.join("d"))
+			let files = exchanged(held, name: "f", with: held, other: "g")
+			if files != "done" or described(base, name: "f") != "file second" or described(base, name: "g") != "file file" then panic("file with file: {files}")
+			let mixed = exchanged(held, name: "f", with: held, other: "d")
+			if mixed != "done" or described(base, name: "f") != "directory" or described(base, name: "d") != "file second" then panic("file with directory: {mixed}")
+			let linked = exchanged(held, name: "lf", with: held, other: "g")
+			if linked != "done" or described(base, name: "g") != "link f" or described(base, name: "lf") != "file file" then panic("link with file: {linked}")
+			// `inner` is held, and is now at `f`.
+			let across = exchanged(held, name: "dl", with: inner, other: "inner")
+			if across != "done" or described(base, name: "dl") != "file inner" or described(base, name: "f/inner") != "link nowhere" then panic("across two directories: {across}")
+			release(held)
+			release(inner)
+			_ = Directory.removeTree(base)
+		end 'exchange has two entries change places, of one held directory or of two'
+	#endif
 
 	test 'a directory opened through a link is the directory the link names, held from then on'
+		if not linksMade() then return
 		let base = plant()
 		let held = hold(base.join("ld"))
-		try File.delete(base.join("ld")) otherwise panic("cannot delete the link")
+		removeLink(base.join("ld"))
 		link(base.join("ld"), target: "e")
 		if answered(held, call: HeldCall.mode, name: "inner") != "regular" then panic("the directory held is not d")
 		release(held)
@@ -392,37 +495,61 @@
 		return "done"
 	end 'opening'
 
+	function requireOpening(base filepath.FilePath, name String, expected String)
+		let answer = opening(base.join(name))
+		if answer != expected then panic("open of {name} answered {answer} where {expected} was expected")
+	end 'requireOpening'
+
 	test 'open holds a directory alone'
-		let base = plant()
-		for (name, expected) in [("f", "otherKind"), ("lf", "otherKind"), ("dl", "notFound"), ("m", "notFound"), ("f/below", "notFound")] 'paths'
-			let answer = opening(base.join(name))
-			if answer != expected then panic("open of {name} answered {answer} where {expected} was expected")
-		end 'paths'
+		let base = plantPlain()
+		requireOpening(base, name: "d", expected: "done")
+		requireOpening(base, name: "f", expected: "otherKind")
+		requireOpening(base, name: "m", expected: "notFound")
+		requireOpening(base, name: "f/below", expected: "notFound")
+		if linksMade() 'linked'
+			link(base.join("lf"), target: "f")
+			link(base.join("dl"), target: "nowhere")
+			requireOpening(base, name: "lf", expected: "otherKind")
+			requireOpening(base, name: "dl", expected: "notFound")
+		end 'linked'
 		_ = Directory.removeTree(base)
 	end 'open holds a directory alone'
 
-	test 'a held directory that another directory takes the place of is still the one that was held'
-		let base = plant()
+	// movedAway holds the directory sub of base through top, and moves it to another name, which leaves its old one free.
+	function movedAway(base filepath.FilePath, top __HeldDirectory) returns __HeldDirectory
 		try Directory.createAll(base.join("sub")) otherwise panic("cannot make sub")
 		try Directory.createAll(base.join("elsewhere")) otherwise panic("cannot make elsewhere")
-		let top = hold(base.clone())
 		let sub = try top.openDirectory("sub") otherwise panic("cannot open sub")
 		try File.rename(base.join("sub"), to: base.join("moved")) otherwise panic("cannot move sub away")
-		link(base.join("sub"), target: "elsewhere")
+		return sub
+	end 'movedAway'
+
+	// requireStillHeld creates through the held sub, after the name sub of base was given to what leads elsewhere, and
+	// releases both handles and removes base.
+	function requireStillHeld(base filepath.FilePath, consumes top __HeldDirectory, consumes sub __HeldDirectory)
 		let made = try sub.createFile("new", executable: false) otherwise panic("cannot create in the held directory")
 		writeAndClose(made, text: "kept")
 		release(sub)
 		if described(base, name: "moved/new") != "file kept" then panic("the file is not in the directory that was held")
 		let entries = try Directory.list(base.join("elsewhere")) otherwise panic("cannot list elsewhere")
-		if not entries.isEmpty() then panic("the file went where the link leads")
+		if not entries.isEmpty() then panic("the file went where the name leads now")
 		let again = answered(top, call: HeldCall.openDirectory, name: "sub")
-		if again != "otherKind" then panic("openDirectory of the link answered {again}")
+		if again != "otherKind" then panic("openDirectory of what took the name answered {again}")
 		release(top)
 		_ = Directory.removeTree(base)
+	end 'requireStillHeld'
+
+	test 'a held directory that another directory takes the place of is still the one that was held'
+		if not linksMade() then return
+		let base = plant()
+		let top = hold(base.clone())
+		let sub = movedAway(base, top: top)
+		link(base.join("sub"), target: "elsewhere")
+		requireStillHeld(base, top: top, sub: sub)
 	end 'a held directory that another directory takes the place of is still the one that was held'
 
 	test 'a file put at a free name before moveNew is kept'
-		let base = plant()
+		let base = plantWhereLinked()
 		let held = hold(base.clone())
 		if answered(held, call: HeldCall.mode, name: "m") != "notFound" then panic("m is not free")
 		writeText(base.join("m"), text: "another's")
@@ -433,30 +560,264 @@
 		_ = Directory.removeTree(base)
 	end 'a file put at a free name before moveNew is kept'
 
-	test 'createFile gives the executable mode and createDirectory the mode asked, under the umask'
-		let base = plant()
-		let held = hold(base.clone())
-		let program = try held.createFile("program", executable: true) otherwise panic("cannot make the program")
-		writeAndClose(program, text: "x")
-		let mode = try held.mode("program") otherwise panic("no mode of the program")
-		if not mode.isExecutableByOwner() then panic("the program is not executable")
-		try held.createDirectory("private", ownerOnly: true) otherwise panic("cannot make the private directory")
-		try held.createDirectory("shared", ownerOnly: false) otherwise panic("cannot make the shared directory")
-		try Directory.createAll(base.join("usual")) otherwise panic("cannot make the usual directory")
-		let private = permissionsOf(base.join("private"))
-		if (private and 0o077) != 0 or (private and 0o700) != 0o700 then panic("the private directory has {private}")
-		if permissionsOf(base.join("shared")) != permissionsOf(base.join("usual")) then panic("the shared directory's mode is not createAll's")
-		release(held)
-		_ = Directory.removeTree(base)
-	end 'createFile gives the executable mode and createDirectory the mode asked, under the umask'
+	#if os(Linux) or os(macOS)
+		test 'createFile gives the executable mode and createDirectory the mode asked, under the umask'
+			let base = plant()
+			let held = hold(base.clone())
+			let program = try held.createFile("program", executable: true) otherwise panic("cannot make the program")
+			writeAndClose(program, text: "x")
+			let mode = try held.mode("program") otherwise panic("no mode of the program")
+			if not mode.isExecutableByOwner() then panic("the program is not executable")
+			try held.createDirectory("private", ownerOnly: true) otherwise panic("cannot make the private directory")
+			try held.createDirectory("shared", ownerOnly: false) otherwise panic("cannot make the shared directory")
+			try Directory.createAll(base.join("usual")) otherwise panic("cannot make the usual directory")
+			let private = permissionsOf(base.join("private"))
+			if (private and 0o077) != 0 or (private and 0o700) != 0o700 then panic("the private directory has {private}")
+			if permissionsOf(base.join("shared")) != permissionsOf(base.join("usual")) then panic("the shared directory's mode is not createAll's")
+			release(held)
+			_ = Directory.removeTree(base)
+		end 'createFile gives the executable mode and createDirectory the mode asked, under the umask'
 
-	function permissionsOf(path filepath.FilePath) returns file.PermissionBits
-		let mode = try File.mode(path) otherwise panic("no mode of {path.path}")
-		return match mode.permissions 'kept'
-			bits(value) gives value
-			notReported gives panic("no permission bits")
-		end 'kept'
-	end 'permissionsOf'
+		function permissionsOf(path filepath.FilePath) returns file.PermissionBits
+			let mode = try File.mode(path) otherwise panic("no mode of {path.path}")
+			return match mode.permissions 'kept'
+				bits(value) gives value
+				notReported gives panic("no permission bits")
+			end 'kept'
+		end 'permissionsOf'
+	#endif
+
+	#if os(Windows)
+		test 'createFile and createDirectory make entries under the parent s access rules, whatever is asked'
+			let base = plantPlain()
+			let held = hold(base.clone())
+			let program = try held.createFile("program", executable: true) otherwise panic("cannot make the program")
+			writeAndClose(program, text: "x")
+			if textAt(base.join("program")) != "x" then panic("the program does not hold what was written")
+			try held.createDirectory("private", ownerOnly: true) otherwise panic("cannot make the private directory")
+			writeText(base.join("private").join("kept"), text: "kept")
+			if textAt(base.join("private").join("kept")) != "kept" then panic("the private directory takes no file")
+			let mode = try held.mode("private") otherwise panic("no mode of the private directory")
+			if mode.kind != file.FileKind.directory then panic("private is {mode.kind.name}")
+			match mode.permissions 'reported'
+				bits(_) then panic("Windows reported permission bits")
+				notReported then break
+			end 'reported'
+			release(held)
+			_ = Directory.removeTree(base)
+		end 'createFile and createDirectory make entries under the parent s access rules, whatever is asked'
+
+		// plantJunction makes a directory that holds a file f, a directory d with a file inner, a junction j to d and an empty
+		// directory e.
+		function plantJunction() returns filepath.FilePath
+			let base = plantPlain()
+			junction(base.join("j"), target: base.join("d"))
+			return base
+		end 'plantJunction'
+
+		// judgeJunction is judge of the junction j, which described reads as itself. Every call leaves d and its file.
+		function judgeJunction(call HeldCall, expected String)
+			let base = plantJunction()
+			if described(base, name: "j") != "junction" then panic("j is {described(base, name: "j")}")
+			let held = hold(base.clone())
+			let answer = answered(held, call: call, name: "j")
+			release(held)
+			if answer != expected then panic("{call.name} of a junction answered {answer} where {expected} was expected")
+			let left = "nothing" if call == HeldCall.deleteFile else "junction"
+			if described(base, name: "j") != left then panic("{call.name} left {described(base, name: "j")} at the junction")
+			if described(base, name: "d/inner") != "file inner" then panic("{call.name} of a junction reached through it")
+			_ = Directory.removeTree(base)
+		end 'judgeJunction'
+
+		test 'a junction is a link to every call'
+			judgeJunction(HeldCall.openDirectory, expected: "otherKind")
+			judgeJunction(HeldCall.openFile, expected: "otherKind")
+			judgeJunction(HeldCall.createFile, expected: "alreadyExists")
+			judgeJunction(HeldCall.createDirectory, expected: "alreadyExists")
+			judgeJunction(HeldCall.createLink, expected: "alreadyExists")
+			judgeJunction(HeldCall.mode, expected: "irregular")
+			judgeJunction(HeldCall.deleteDirectory, expected: "otherKind")
+			judgeJunction(HeldCall.deleteFile, expected: "done")
+			let base = plantJunction()
+			requireOpening(base, name: "j", expected: "done")
+			let held = hold(base.clone())
+			let onto = moved(held, name: "f", to: held, other: "j")
+			if onto != "alreadyExists" then panic("moveNew onto a junction answered {onto}")
+			let away = moved(held, name: "j", to: held, other: "moved")
+			if away != "done" or described(base, name: "moved") != "junction" or described(base, name: "j") != "nothing" then panic("moveNew of a junction: {away}")
+			release(held)
+			if described(base, name: "d/inner") != "file inner" then panic("a move of a junction changed what it names")
+			_ = Directory.removeTree(base)
+		end 'a junction is a link to every call'
+
+		test 'a held directory with a junction put at its old name is still the one that was held'
+			let base = plantPlain()
+			let top = hold(base.clone())
+			let sub = movedAway(base, top: top)
+			junction(base.join("sub"), target: base.join("elsewhere"))
+			requireStillHeld(base, top: top, sub: sub)
+		end 'a held directory with a junction put at its old name is still the one that was held'
+
+		test 'deleteFile removes a read-only file'
+			let base = plantPlain()
+			let kept = base.join("f")
+			tool("attrib", arguments: ["+R", kept.path.clone()])
+			let info = try File.info(kept) otherwise panic("no info of the file")
+			if not info.isReadOnly then panic("the file was not made read-only")
+			let held = hold(base.clone())
+			let answer = answered(held, call: HeldCall.deleteFile, name: "f")
+			release(held)
+			if answer != "done" or described(base, name: "f") != "nothing" then panic("deleteFile of a read-only file: {answer}")
+			_ = Directory.removeTree(base)
+		end 'deleteFile removes a read-only file'
+
+		test 'deleteFile of an executable that a process runs is busy'
+			let base = plantPlain()
+			let spelled = try Process.environmentVariable("ComSpec") otherwise panic("ComSpec is not set")
+			let shell = try filepath.FilePath.from(spelled) otherwise panic("ComSpec is no path")
+			let copy = base.join("running.exe")
+			let image = try File.readBinary(shell) otherwise panic("cannot read the shell")
+			try File.writeBinary(copy, content: image) otherwise panic("cannot copy the shell")
+			// The shell waits for a line of its input, which none writes.
+			var child = try subprocess.StreamingSubprocess.spawn(subprocess.Executable.path(copy.clone()), arguments: StringArray.create(0)) otherwise panic("the copy of the shell does not start")
+			let held = hold(base.clone())
+			let answer = answered(held, call: HeldCall.deleteFile, name: "running.exe")
+			release(held)
+			try child.kill() otherwise panic("the shell cannot be killed")
+			_ = try child.wait(WaitDeadline.within(toolDeadlineMs)) otherwise panic("the shell did not end")
+			child.release()
+			if answer != "busy" then panic("deleteFile of a running executable answered {answer}")
+			if not File.exists(copy) then panic("the running executable is gone")
+			_ = Directory.removeTree(base, waitForBusy: Directory.afterRunWait)
+		end 'deleteFile of an executable that a process runs is busy'
+
+		// createLinkIn makes a link of name under base, through a held directory of base.
+		function createLinkIn(base filepath.FilePath, name String, target String)
+			let held = hold(base.clone())
+			try held.createLink(name, target: target) otherwise (e) 'refused'
+				panic("createLink of {name} to {target}: {e.name}")
+			end 'refused'
+			release(held)
+		end 'createLinkIn'
+
+		// requireLink makes a link to target both by a held directory and by File.createLink, and holds what readLink gives
+		// back and what is read through each.
+		function requireLink(base filepath.FilePath, name String, target String, stored String, through String)
+			createLinkIn(base, name: "held-{name}", target: target)
+			link(base.join("path-{name}"), target: target)
+			for made in ["held-{name}", "path-{name}"] 'both'
+				let text = targetOf(base.join(made))
+				if text != stored then panic("{made} holds '{text}' where '{stored}' was expected")
+				let read = try File.readText(base.join(made)) otherwise "nothing"
+				if read != through then panic("{made} to {target} reads '{read}' where '{through}' was expected")
+			end 'both'
+		end 'requireLink'
+
+		test 'a link holds its target with a backslash for each slash, and readLink gives each form back'
+			if not linksMade() then return
+			let base = plantPlain()
+			let inner = base.join("d").join("inner").path.clone()
+			// Past `C:`, a path is rooted on the drive of the link.
+			let rooted = inner.sliceBytes(2, endPos: inner.byteLength()).clone()
+			let drive = inner.sliceBytes(0, endPos: 2).clone()
+			requireLink(base, name: "relative", target: "d\\inner", stored: "d\\inner", through: "inner")
+			requireLink(base, name: "slashed", target: "d/inner", stored: "d\\inner", through: "inner")
+			requireLink(base, name: "parent", target: "d/../f", stored: "d\\..\\f", through: "file")
+			requireLink(base, name: "absolute", target: inner, stored: inner, through: "inner")
+			requireLink(base, name: "absolute-slashed", target: inner.replace("\\", with: "/"), stored: inner, through: "inner")
+			requireLink(base, name: "verbatim", target: "\\\\?\\{inner}", stored: inner, through: "inner")
+			requireLink(base, name: "rooted", target: rooted, stored: rooted, through: "inner")
+			requireLink(base, name: "share", target: "\\\\localhost\\no-such-share\\x", stored: "\\\\localhost\\no-such-share\\x", through: "nothing")
+			let here = try Directory.currentPath() otherwise panic("no working directory")
+			if here.path.startsWith(drive) 'sameDrive'
+				// A drive-relative target is made absolute by the working directory of its drive as the link is made.
+				requireLink(base, name: "drive-relative", target: "{drive}no-such-entry", stored: here.join("no-such-entry").path.clone(), through: "nothing")
+			end 'sameDrive'
+			_ = Directory.removeTree(base)
+		end 'a link holds its target with a backslash for each slash, and readLink gives each form back'
+
+		// requireDirectoryLink holds what is at path to a link that the system follows as a directory, to the one with inner.
+		function requireDirectoryLink(path filepath.FilePath)
+			let entries = try Directory.list(path) otherwise panic("{path.path} is followed as no directory")
+			if entries.count() != 1 then panic("{path.path} lists {entries.count()} entries")
+			if textAt(path.join("inner")) != "inner" then panic("{path.path} does not lead to d")
+		end 'requireDirectoryLink'
+
+		test 'a link is a directory link where its target, taken from its own directory, is a directory'
+			if not linksMade() then return
+			let base = plantPlain()
+			let into = base.join("e")
+			let directory = base.join("d").path.clone()
+			let rooted = directory.sliceBytes(2, endPos: directory.byteLength()).clone()
+			createLinkIn(into, name: "held-relative", target: "../d")
+			createLinkIn(into, name: "held-rooted", target: rooted)
+			createLinkIn(into, name: "held-absolute", target: directory)
+			link(into.join("path-relative"), target: "../d")
+			link(into.join("path-rooted"), target: rooted)
+			link(into.join("path-absolute"), target: directory)
+			for name in ["held-relative", "held-rooted", "held-absolute", "path-relative", "path-rooted", "path-absolute"] 'links'
+				requireDirectoryLink(into.join(name))
+			end 'links'
+			_ = Directory.removeTree(base)
+			if File.exists(base) or Directory.exists(base) then panic("the links were not removed")
+		end 'a link is a directory link where its target, taken from its own directory, is a directory'
+
+		test 'moveNew of a directory with an open handle below it is accessDenied and moves once all below are closed'
+			let base = plantPlain()
+			try Directory.createAll(base.join("d").join("below")) otherwise panic("cannot make d/below")
+			let held = hold(base.clone())
+			let inner = try held.openDirectory("d") otherwise panic("cannot open d")
+			let below = try inner.openDirectory("below") otherwise panic("cannot open d/below")
+			let withDirectory = moved(held, name: "d", to: held, other: "moved")
+			release(below)
+			let opened = try inner.openFile("inner") otherwise panic("cannot open d/inner")
+			let withFile = moved(held, name: "d", to: held, other: "moved")
+			try opened.close() otherwise panic("cannot close d/inner")
+			if withDirectory != "accessDenied" or withFile != "accessDenied" then panic("moveNew answered {withDirectory} and {withFile}")
+			if described(base, name: "moved") != "nothing" or described(base, name: "d/inner") != "file inner" then panic("a refused move moved something")
+			// A handle of the directory itself does not hinder.
+			let after = moved(held, name: "d", to: held, other: "moved")
+			release(inner)
+			release(held)
+			if after != "done" or described(base, name: "moved/inner") != "file inner" then panic("moveNew after the closes answered {after}")
+			_ = Directory.removeTree(base)
+		end 'moveNew of a directory with an open handle below it is accessDenied and moves once all below are closed'
+
+		// requireMove holds moveNew of a name to a name of a held directory to an answer.
+		function requireMove(held __HeldDirectory, name String, to __HeldDirectory, other String, expected String)
+			let answer = moved(held, name: name, to: to, other: other)
+			if answer != expected then panic("moveNew of '{name}' to '{other}' answered {answer} where {expected} was expected")
+		end 'requireMove'
+
+		test 'moveNew of an entry to its own name is alreadyExists, through one handle of the directory or two'
+			let base = plantPlain()
+			let before = everything(base)
+			let held = hold(base.clone())
+			let again = hold(base.clone())
+			for name in ["f", "d"] 'names'
+				requireMove(held, name: name, to: held, other: name, expected: "alreadyExists")
+				requireMove(held, name: name, to: again, other: name, expected: "alreadyExists")
+			end 'names'
+			requireMove(held, name: "m", to: again, other: "m", expected: "notFound")
+			release(again)
+			release(held)
+			requireAll(everything(base), expected: before, what: "a move to its own name")
+			_ = Directory.removeTree(base)
+		end 'moveNew of an entry to its own name is alreadyExists, through one handle of the directory or two'
+
+		test 'exchange is unsupported and moves nothing'
+			let base = plantPlain()
+			let before = everything(base)
+			let held = hold(base.clone())
+			for (first, second) in [("f", "d"), ("f", "e"), ("d", "e"), ("m", "f")] 'pairs'
+				let answer = exchanged(held, name: first, with: held, other: second)
+				if answer != "unsupported" then panic("exchange of {first} and {second} answered {answer}")
+			end 'pairs'
+			release(held)
+			requireAll(everything(base), expected: before, what: "exchange")
+			_ = Directory.removeTree(base)
+		end 'exchange is unsupported and moves nothing'
+	#endif
 
 	function requireFailure(cause __HeldDirectoryError, why file.FileFailure)
 		if cause.failure() != why then panic("{cause.name} is {cause.failure().name}")
