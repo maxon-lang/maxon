@@ -1211,6 +1211,8 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- A shift by a count of 2^63 or more, which an unsigned type holds, was made by the count's low bits on x64 and arm64: `1 shl n`
+  gave a number where it should fail, and `x shr n` was not 0.
 - An `if` whose body only adds, subtracts, `or`s or `xor`s constants could lose a checked operation whose result went unused,
   so a program that should take its `otherwise` went on with a wrong value; two checks there could also fail in the wrong
   order.

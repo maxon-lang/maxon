@@ -7618,7 +7618,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   around it alone, and the other arm makes the same access with its handler, so a wrong proof is still caught there. About
   3% of programs end, after their checksums, in an unproven bare read outside its array (a panic that the executable must
   end with too), half of them at one far index in the inner of two loops. Each program also runs
-  a function whose condition holds a few updates by constants, whose checks fail each in its own way. Each program prints a checksum; an access the analysis proved that the interpreter finds outside its array
+  a function whose condition holds a few updates by constants, whose checks fail each in its own way, and shifts by counts on both
+  sides of a word's width, the largest with the top bit set. Each program prints a checksum; an access the analysis proved that the interpreter finds outside its array
   (`proven access out of range`), or an executable whose output is not the interpreter's, is a failure, which names the seed and
   keeps the program under `--keep=DIR` (the compiler's temporary directory, in `maxon-fuzz-proofs`, without it). The checker
   may refuse a program for what it knows of the code (a statically known index outside a `FixedArray`, a divisor that is 0), up to
