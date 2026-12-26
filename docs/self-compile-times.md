@@ -1708,6 +1708,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 22:47:15 | 2d8a7852 | A closure's capture of a value that cannot be dropped is refused once, and the refusal names what compiles | 459359 | 8639 | 7517 | 7327 | 21814180 | 1693.6 | 1779.8 | eric-pc x64-windows | Lint +60.5% since f6d02133 | 4482 | 106406 | 2.0 | 0.5 | 1.6 | 31633 | — | 217075076558 (index 93.747880, a0bfb39d) |
 | 2026-12-25 23:03:54 | ece80b11 | An end on macOS sends its kill again until the process's exit has begun | 459359 | 8770 | 7492 | 7315 | 21814180 | 1698.5 | 1782.0 | eric-pc x64-windows | Lint +64.1% since f6d02133 | 4471 | 106440 | 1.2 | 0.5 | 1.3 | 32350 | — | 216681084276 (index 93.643067, 2d8a7852) |
 | 2026-12-25 23:54:31 | 34e662c5 | The reference and the guide say what a closure owns of what it only reads | 459359 | 8768 | 7431 | 7357 | 21814180 | 1693.5 | 1781.1 | eric-pc x64-windows | Lint +60.4% since f6d02133 | 4443 | 106440 | 2.0 | 4.0 | 2.0 | 31624 | — | 216667886085 (index 93.656645, ece80b11) |
+| 2026-12-26 00:18:32 | 5a61cfe0 | A foreign type takes `uses`, and each instance of it is opened and ended by itself | 459451 | 8709 | 7460 | 7302 | 21817252 | 1718.8 | 1803.9 | eric-pc x64-windows | Lint +59.2% since f6d02133 | 4454 | 106440 | 0.5 | 1.4 | 1.3 | 31391 | — | 216773888566 (index 93.663229, 34e662c5) |
 
 ## Accepted rises
 
@@ -2575,6 +2576,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 22:47:15 | 2d8a7852 | eric-pc x64-windows | 6 | 49588254 | 10746.5 | 14171 | 1123.7 | 1.998 | 2.15 | 1.85 | — | 32888713 | 2.000 |
 | 2026-12-25 23:03:54 | ece80b11 | eric-pc x64-windows | 6 | 49588384 | 10746.6 | 14234 | 1123.4 | 1.998 | 2.19 | 1.86 | — | 32888713 | 2.000 |
 | 2026-12-25 23:54:31 | 34e662c5 | eric-pc x64-windows | 6 | 49588384 | 10746.6 | 14031 | 1118.0 | 1.998 | 2.21 | 1.86 | — | 32888713 | 2.000 |
+| 2026-12-26 00:18:32 | 5a61cfe0 | eric-pc x64-windows | 6 | 49588384 | 10746.8 | 14156 | 1119.0 | 1.998 | 2.18 | 1.85 | — | 32888713 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
