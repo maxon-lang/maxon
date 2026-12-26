@@ -1,0 +1,89 @@
+// Main holds the exclusive lock of a file, a first wait for it is queued, and a second comes as the lock is let go. A release is two steps, the
+// system's and then the table's, and the first has the lock first wherever the second comes among them:
+// - Between the two steps of an unlock, and between those of a close (testHoldFileLockFreed), where the system would give it the lock.
+// - Before both, with its try at the system due only once the system has let the lock go (testHoldFileLockTry). The first was queued as the
+//   second looked at the table, so it came before the second here too. The test takes the steps of the unlock itself, or the first would be held at
+//   the same point as the second.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> in an unlock: the first has the lock first
+//> in a close: the first has the lock first
+//> looked before the release: the first has the lock first
+
+let firstIsFirst = "the first has the lock first"
+
+let secondPasses = "the second passes the first"
+
+function main() returns ExitCode
+	print("in an unlock: {inRelease(false)}\n")
+	print("in a close: {inRelease(true)}\n")
+	print("looked before the release: {beforeRelease()}\n")
+	return 0
+end 'main'
+
+function inRelease(closing bool) returns String
+	let path = pathOfLocked("comes.lock")
+	let own = lockableFile(path)
+	let first = lockableFile(path)
+	let second = lockableFile(path)
+	asksFor(own, exclusive: true)
+	let waits = parksFor(first)
+	let code = __Raw.codeAddress("closesLocked") if closing else __Raw.codeAddress("releases")
+	let release = startHeld(code, argument: own, holds: testHoldFileLockFreed, step: "the release")
+	let comes = asksUntilSettled(second, exclusive: true)
+	let passes = hasLock(second)
+	if passes then requireTaken(comes)
+	letHeldGo()
+	requireTaken(release)
+	servesBoth(first, waits: waits, second: second, comes: comes, passes: passes)
+	if not closing then closes(own)
+	deletesLocked("comes.lock", path: path)
+	return secondPasses if passes else firstIsFirst
+end 'inRelease'
+
+function beforeRelease() returns String
+	let path = pathOfLocked("comes.lock")
+	let own = lockableFile(path)
+	let first = lockableFile(path)
+	let second = lockableFile(path)
+	asksFor(own, exclusive: true)
+	let waits = parksFor(first)
+	let comes = startToHold(__Raw.codeAddress("locks"), argument: second, holds: testHoldFileLockTry)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	watchUntil(__Raw.codeAddress("triesOrParks"), argument: comes)
+	let passes = testHeld(schedulerOfThread(), bits: testEndHeld)
+	otherGivesUp(own)
+	if passes 'tries'
+		letHeldGo()
+		requireTaken(comes)
+	end 'tries' else 'parked'
+		testHoldsChange(schedulerOfThread(), clear: testHoldFileLockTry, add: 0)
+	end 'parked'
+	fileLockGiven(__Raw.loadWord(own, offset: fileLockOffset))
+	servesBoth(first, waits: waits, second: second, comes: comes, passes: passes)
+	closes(own)
+	deletesLocked("comes.lock", path: path)
+	return secondPasses if passes else firstIsFirst
+end 'beforeRelease'
+
+function triesOrParks(g Count) returns Count
+	return set if testHeld(schedulerOfThread(), bits: testEndHeld) or waitsInPark(g) else unset
+end 'triesOrParks'
+
+// servesBoth lets both waits have the lock, one after the other, the second first where it has passed, its green thread awaited by then, and closes
+// their files.
+function servesBoth(first Count, waits Count, second Count, comes Count, passes bool)
+	if passes then givesUp(second)
+	requireTaken(waits)
+	givesUp(first)
+	if not passes 'inOrder'
+		requireTaken(comes)
+		givesUp(second)
+	end 'inOrder'
+	closes(first)
+	closes(second)
+end 'servesBoth'

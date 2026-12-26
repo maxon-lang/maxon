@@ -1,0 +1,95 @@
+// What a release of a file's lock leaves as it is, with a wait for the exclusive lock queued each time. The release is held between the system's
+// step and the table's (testHoldFileLockFreed) in the first two.
+// - A try with no wait asks the system, which has let the lock go, and has it: it never parks. The wait that the release picks is refused then,
+//   and has the lock after it.
+// - A shared lock is taken beside another that stays, while a second shared one is let go. Behind the exclusive wait it would wait for a lock that
+//   nothing is letting go.
+// - An unlock that the system refuses leaves the hold: one that comes waits behind the queued one, and the next unlock serves both in order.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> a try in the release has the lock: true
+//> a shared lock beside a shared one has the lock: true
+//> after an unlock that failed the second waits: true
+
+let lockPath = "leaves.lock"
+
+function main() returns ExitCode
+	let path = pathOfLocked(lockPath)
+	print("a try in the release has the lock: {triesInRelease(path)}\n")
+	print("a shared lock beside a shared one has the lock: {sharesInRelease(path)}\n")
+	print("after an unlock that failed the second waits: {waitsAfterFailure(path)}\n")
+	deletesLocked(lockPath, path: path)
+	return 0
+end 'main'
+
+function triesInRelease(path Count) returns bool
+	let own = lockableFile(path)
+	let first = lockableFile(path)
+	let trying = lockableFile(path)
+	asksFor(own, exclusive: true)
+	let waits = parksFor(first)
+	let release = startHeld(__Raw.codeAddress("releases"), argument: own, holds: testHoldFileLockFreed, step: "the release")
+	var error = 0 as Count
+	let taken = fileLock(trying, exclusive: set, wait: unset, errorAddress: __Raw.addressOf(error))
+	letHeldGo()
+	requireTaken(release)
+	if taken then givesUp(trying)
+	requireTaken(waits)
+	closes(own)
+	closes(first)
+	closes(trying)
+	return taken and error == 0
+end 'triesInRelease'
+
+function sharesInRelease(path Count) returns bool
+	let stays = lockableFile(path)
+	let goes = lockableFile(path)
+	let first = lockableFile(path)
+	let shares = lockableFile(path)
+	asksFor(stays, exclusive: false)
+	asksFor(goes, exclusive: false)
+	let waits = parksFor(first)
+	let release = startHeld(__Raw.codeAddress("releases"), argument: goes, holds: testHoldFileLockFreed, step: "the release")
+	let comes = asksUntilSettled(shares, exclusive: false)
+	let taken = hasLock(shares)
+	letHeldGo()
+	requireTaken(release)
+	givesUp(stays)
+	if taken then givesUp(shares)
+	requireTaken(waits)
+	givesUp(first)
+	requireTaken(comes)
+	closes(stays)
+	closes(goes)
+	closes(first)
+	closes(shares)
+	return taken
+end 'sharesInRelease'
+
+function waitsAfterFailure(path Count) returns bool
+	let own = lockableFile(path)
+	let first = lockableFile(path)
+	let second = lockableFile(path)
+	asksFor(own, exclusive: true)
+	let waits = parksFor(first)
+	let handle = __Raw.loadWord(own, offset: fileHandleOffset)
+	// No file has this handle, so the system refuses the unlock.
+	__Raw.storeWord(own, offset: fileHandleOffset, value: __Raw.wrappingSub(0, right: 1))
+	var error = 0 as Count
+	fileUnlock(own, errorAddress: __Raw.addressOf(error))
+	__Raw.storeWord(own, offset: fileHandleOffset, value: handle)
+	let comes = asksUntilSettled(second, exclusive: true)
+	let parked = not hasLock(second) and hasLock(own)
+	givesUp(own)
+	requireTaken(waits)
+	givesUp(first)
+	requireTaken(comes)
+	closes(own)
+	closes(first)
+	closes(second)
+	return parked and error != 0
+end 'waitsAfterFailure'

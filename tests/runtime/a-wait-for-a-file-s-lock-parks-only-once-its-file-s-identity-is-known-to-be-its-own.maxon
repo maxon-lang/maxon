@@ -1,0 +1,76 @@
+// A wait parks behind another of its file, by the file's identity, only where the file system is known to give no two files one. That is asked
+// before the first park, also of a wait that would park without a try, or it would wait for the lock of another file. The test gives the record of
+// a file the identity of a second, and a handle that names no file, of which no file system says that: the wait then asks the system, which refuses
+// the handle, and ends.
+// - One of the second file's waits is in the system, for a lock that another process holds. That lock is here one that the test takes past the table
+//   (lockFileHandle).
+// - This program holds the second file's lock, and a wait for it is queued.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> beside a wait in the system: ends
+//> beside a queued wait: ends
+
+let lockPath = "identity.lock"
+
+function main() returns ExitCode
+	let path = pathOfLocked(lockPath)
+	let one = lockableFile(path)
+	let holds = lockableFile(path)
+	otherLocks(holds)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	let inSystem = startParty(__Raw.codeAddress("locks"), argument: one)
+	awaitLockWaits(lockPath, inSystem: 1, queued: 0)
+	let beside = startsBeside(one)
+	print("beside a wait in the system: {fateOf(beside)}\n")
+	otherGivesUp(holds)
+	requireTaken(inSystem)
+	let queued = parksFor(holds)
+	let behind = startsBeside(one)
+	print("beside a queued wait: {fateOf(behind)}\n")
+	givesUp(one)
+	requireTaken(queued)
+	givesUp(holds)
+	requireRefused(beside)
+	requireRefused(behind)
+	closes(one)
+	closes(holds)
+	deletesLocked(lockPath, path: path)
+	return 0
+end 'main'
+
+// startsBeside starts a green thread that asks for the lock of a file of another's identity, and gives it once it has ended its asking or waits
+// in a park.
+function startsBeside(other Count) returns Count
+	let asks = startParty(__Raw.codeAddress("asksBeside"), argument: __Raw.loadWord(other, offset: fileLockOffset))
+	watchUntil(__Raw.codeAddress("endedOrParked"), argument: asks)
+	return asks
+end 'startsBeside'
+
+function asksBeside(g Count) returns Count
+	let path = pathOfLocked(lockPath)
+	let file = lockableFile(path)
+	let record = __Raw.loadWord(file, offset: fileLockOffset)
+	copyBytes(__Raw.wrappingAdd(greenArgument(g, index: 0), right: fileLockIdentityOffset), target: __Raw.wrappingAdd(record, right: fileLockIdentityOffset), count: fileIdentityBytes)
+	let osError = fileLockAcquire(record, handle: __Raw.wrappingSub(0, right: 1), exclusive: true, wait: true)
+	closes(file)
+	dropBytes(path)
+	greenSetArgument(g, index: 1, value: set)
+	testStateChanged(schedulerOfThread())
+	return osError
+end 'asksBeside'
+
+function endedOrParked(g Count) returns Count
+	return set if greenArgument(g, index: 1) == set or waitsInPark(g) else unset
+end 'endedOrParked'
+
+function fateOf(asks Count) returns String
+	return "ends" if greenArgument(asks, index: 1) == set else "parks"
+end 'fateOf'
+
+function requireRefused(asks Count)
+	if greenAwait(asks) == 0 then panic("a lock was taken of a handle that names no file")
+end 'requireRefused'

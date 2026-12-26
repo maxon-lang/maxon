@@ -9324,7 +9324,7 @@ files that something asks for or holds, and a file has the counts of its holds, 
 held over no system call, allocation, park or wake.
 
 `fileLockAcquire` puts its try in the table and asks the system without waiting. A lock granted makes the record a hold. A wait whose try
-fails asks the file system next (`fileIdentitiesUnique`): only where each file is known to have an identity of its own can the table say
+fails, or that is to park without one (below), asks the file system next (`fileIdentitiesUnique`): only where each file is known to have an identity of its own can the table say
 whose lock the wait is for. That is ext2, ext3, ext4, xfs, btrfs, tmpfs and f2fs on Linux (`fstatfs`), a local APFS or HFS+ volume
 on macOS (`fstatfs`) and a local NTFS volume on Windows (`NtQueryVolumeInformationFile`). On any other, and for a file whose identity cannot be
 read or whose inode or index is 0, the wait is a blocking call into the system, and no deadlock with it is reported. overlayfs is not of the list:
@@ -9339,7 +9339,9 @@ refusal ends no wait, which goes into the system and gives its answer; a `tryAcq
 Release and close let the lock go in the system first and then end the hold in the table. The end of a hold, of a try or of a wait in the
 system picks the first wait in the queue that nothing keeps out, and with a shared one every other shared one, and wakes only those. Until a picked wait has made its try it gates: a
 wait that comes and that it would keep out queues behind it without asking the system, so the holder that lets go cannot take the lock back
-first. A wait of a green thread that is on a strand can run only with the strand, so the pick takes a free strand for it (`strandTakenFor`), and it gates as
+first. A wait that comes while others are queued and that is kept out as they are, by a hold or by a try in hand, queues behind them without a try too
+(`fileLockComesLater`): the system lets a lock go before the table has it, and a try that the system gets between the two steps, or after a look made
+before them, would take the lock past the queue. A `tryAcquire` stands in no line: it asks the system at any time and gives its answer. A wait of a green thread that is on a strand can run only with the strand, so the pick takes a free strand for it (`strandTakenFor`), and it gates as
 any other. Where another member holds the strand, which it may for as long as it is in a call into the system or computes, the wait is woken but gates nobody: it is
 out, and the pick goes on past it to the next, up to one that gates. A wait that was picked and refused queues again by its ticket, its place among all
 the waits of the file, before those that came after it. Of the waits of one strand and kind one is out at a time: a later one that a pick meets meanwhile goes behind it, and

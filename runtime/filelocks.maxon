@@ -5,8 +5,12 @@
 // locks are the process's, which would let every open file of it in. Here the system keeps the open files apart (flock, LockFileEx) and
 // decides who has the lock: the table says only which wait is on this program. It differs from Go's so:
 //
-// - An open file asks the system first (its try), and parks behind a hold only once refused, where the identity of its file is one that no other file
-//   has (fileIdentitiesUnique). On any other file system the table would take two files for one, and a wait there is in the system.
+// - An open file asks the system first (its try) where no other waits before it, and parks behind a hold only once refused. It parks only where the
+//   identity of its file is one that no other file has (fileIdentitiesUnique), which is asked before its first park, whatever that is behind. On any
+//   other file system the table would take two files for one, and a wait there is in the system.
+// - A wait that comes, is kept out and finds others queued goes behind them without a try (fileLockComesLater), as Go's lock appends to the queue of an
+//   inode that another holds. A release is two steps, the system's and then the table's: a try that the system gets between the two, or that
+//   follows a look made before both, would take the lock past those that are queued.
 // - A lock that another process keeps out is waited for in the system, by at most one thread for a file and kind.
 // - A shared lock is shared within the program too, where Go's inode has one holder.
 // - The kernel's grant and the table's record of it are two steps, so a try is in the table before it is made: one that the system
@@ -20,6 +24,7 @@
 //
 // What keeps a wait out (fileLockKeptOut) is a hold of this program's that conflicts with its kind, a gating wait or a try in hand that
 // does, or a wait of its own kind in the system. The invariant: at each unlock of a root, each wait queued for a file there is kept out.
+// The hold of a release under way counts until the system has let the lock go, or stays where the system refuses, so it keeps out all that come meanwhile.
 // A wait queues in the same hold of the lock as the look that found it kept out, and whatever takes such a reason away, the end of a hold,
 // of a try or of a wait in the system, picks (fileLockPick) in the same hold: so no wake is lost, whatever order they come in. A wait that
 // stands behind one of its strand has that one's reasons, or could run only where that one can, until its asking has ended. No reason but
@@ -174,7 +179,13 @@ let fileLockTryError = 1 as Count
 		let file = fileLockEnters(root, record: record)
 		var picked = false
 		while true 'look'
-			while wait and (fileLockHeldBefore(file, record: record) if picked else fileLockPassed(file, kind: kind)) 'behind'
+			while wait and (fileLockHeldBefore(file, record: record) if picked else fileLockComesLater(file, record: record)) 'behind'
+				if __Raw.loadWord(record, offset: fileLockTrustOffset) == fileLockTrustUnasked 'unasked'
+					unlock(root, offset: fileRootLockOffset)
+					fileLockAskTrust(record, handle: handle)
+					lock(root, offset: fileRootLockOffset)
+					continue 'behind'
+				end 'unasked'
 				if picked then fileLockGoes(file, record: record, picked: false)
 				fileLockPark(root, file: file, record: record, again: picked)
 				picked = true
@@ -182,6 +193,7 @@ let fileLockTryError = 1 as Count
 			fileLockCount(file, counts: lockFileTriesOffset, kind: kind, change: 1)
 			let changes = __Raw.loadWord(file, offset: lockFileChangesOffset)
 			unlock(root, offset: fileRootLockOffset)
+			endHold(true, hold: testHoldFileLockTry)
 			let tried = fileLockTryError if holdTaken(testFailFileLockTry) else lockFileHandle(handle, exclusive: exclusive, wait: false)
 			endHold(true, hold: testHoldFileLockRefused if lockHeldByAnother(tried) else testHoldFileLockTaken)
 			if wait and tried != 0 then fileLockAskTrust(record, handle: handle)
@@ -249,6 +261,7 @@ let fileLockTryError = 1 as Count
 	// program that asks with no wait again and again would else keep every wait of its own queued.
 	function fileLockGiven(record Count)
 		if __Raw.loadWord(record, offset: fileLockHeldOffset) == unset then return
+		endHold(true, hold: testHoldFileLockFreed)
 		let root = fileLockRoot(record)
 		__Raw.storeWord(record, offset: fileLockHeldOffset, value: unset)
 		lock(root, offset: fileRootLockOffset)
@@ -347,16 +360,29 @@ let fileLockTryError = 1 as Count
 		return kind == set and __Raw.loadWord(file, offset: fileLockWord(counts, kind: unset)) != 0
 	end 'fileLockConflicts'
 
-	// fileLockPassed is whether a wait that comes asks nothing of the system, since its try could take the lock from one that is before it: a
-	// gating wait, or the one of its kind in the system, which would stay there behind that lock. Those that are only queued it passes,
-	// as flock has it: a shared lock that waited behind an exclusive wait would make a deadlock of a program that has none.
+	// fileLockComesLater is whether a wait that comes asks nothing of the system, since its try could take the lock from one that is before it: from one
+	// that fileLockPassed names, or from those queued where it is kept out as they are. Those that are only queued it passes where nothing keeps
+	// it out, as flock has it: a shared lock that waited behind an exclusive wait would make a deadlock of a program that has none.
+	function fileLockComesLater(file Count, record Count) returns bool
+		if __Raw.loadWord(record, offset: fileLockTrustOffset) == fileLockUntrusted then return false
+		let kind = __Raw.loadWord(record, offset: fileLockExclusiveOffset)
+		if fileLockPassed(file, kind: kind) then return true
+		return fileLockSomeQueued(file) and fileLockKeptOut(file, kind: kind, tries: true)
+	end 'fileLockComesLater'
+
+	function fileLockSomeQueued(file Count) returns bool
+		return __Raw.loadWord(file, offset: fileLockWord(lockFileQueuesOffset, kind: set)) != listEnd or __Raw.loadWord(file, offset: fileLockWord(lockFileQueuesOffset, kind: unset)) != listEnd
+	end 'fileLockSomeQueued'
+
+	// fileLockPassed is whether a try of the kind could take the lock from a gating wait, or from the one of its kind in the system, which would
+	// stay there behind that lock.
 	function fileLockPassed(file Count, kind Count) returns bool
 		return fileLockConflicts(file, counts: lockFileGatingOffset, kind: kind) or __Raw.loadWord(file, offset: fileLockWord(lockFileInSystemOffset, kind: kind)) != 0
 	end 'fileLockPassed'
 
-	// fileLockHeldBefore is whether a picked wait that was out finds that another has the lock by now, and so is spared a try that would be refused. Only the system's refusal lets the table say so (fileLockAskTrust).
+	// fileLockHeldBefore is whether a picked wait that was out finds that another has the lock by now, and so is spared a try that would be refused.
 	function fileLockHeldBefore(file Count, record Count) returns bool
-		if __Raw.loadWord(record, offset: fileLockGatesOffset) == set or __Raw.loadWord(record, offset: fileLockTrustOffset) != fileLockTrusted then return false
+		if __Raw.loadWord(record, offset: fileLockGatesOffset) == set then return false
 		return fileLockConflicts(file, counts: lockFileHoldsOffset, kind: __Raw.loadWord(record, offset: fileLockExclusiveOffset))
 	end 'fileLockHeldBefore'
 

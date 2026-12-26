@@ -72,6 +72,39 @@
 		return waiter
 	end 'parksFor'
 
+	// asksUntilSettled starts a green thread that waits for the lock of a file, and gives it once it has the lock (hasLock) or waits for it in a park.
+	export function asksUntilSettled(file Count, exclusive bool) returns Count
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		let asks = startParty(__Raw.codeAddress("locksTelling"), argument: file, second: set if exclusive else unset)
+		watchUntil(__Raw.codeAddress("lockSettled"), argument: asks)
+		return asks
+	end 'asksUntilSettled'
+
+	function locksTelling(g Count) returns Count
+		asksFor(greenArgument(g, index: 0), exclusive: greenArgument(g, index: 1) == set)
+		testStateChanged(schedulerOfThread())
+		return set
+	end 'locksTelling'
+
+	function lockSettled(g Count) returns Count
+		return set if waitsInPark(g) or hasLock(greenArgument(g, index: 0)) else unset
+	end 'lockSettled'
+
+	export function hasLock(file Count) returns bool
+		return __Raw.loadWord(__Raw.loadWord(file, offset: fileLockOffset), offset: fileLockHeldOffset) == set
+	end 'hasLock'
+
+	// releases and closesLocked are the codes of green threads that give up the lock of a file, by its unlock and by its close.
+	export function releases(g Count) returns Count
+		givesUp(greenArgument(g, index: 0))
+		return set
+	end 'releases'
+
+	export function closesLocked(g Count) returns Count
+		closes(greenArgument(g, index: 0))
+		return set
+	end 'closesLocked'
+
 	// The record of the waits that awaitLockWaits watches for, on the stack of the green thread that waits: the record of an open file, and how
 	// many waits for that file's lock are in the system and how many are queued.
 	let waitsRecordOffset = 0 as Count
