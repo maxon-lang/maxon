@@ -52,6 +52,17 @@ function planIn(consumes planned PlannedGeneration) returns GenerationPlan
 	end 'planned'
 end 'planIn'
 
+// engineRefusal is why the engine writes nothing for line.
+function engineRefusal(line GenerationLine) returns String
+	var errs = diag.ErrorList.create(0)
+	return match consumes plannedBy(line, writes: true, errs: errs) 'planned'
+		refused(said) gives said
+		planned(_) panic("a plan where the engine is to refuse")
+		unparsed(path, _) panic("unparsed: {path}")
+		refusedProgram(_) panic("the directory is refused")
+	end 'planned'
+end 'engineRefusal'
+
 test 'the engine gives what it added to declarations as data, and writes them'
 	let dir = declaredDirectory("added")
 	var errs = diag.ErrorList.create(0)
@@ -90,14 +101,199 @@ end 'a file that changes between the plan and the write stops the whole write'
 test 'the engine gives why it writes nothing as data'
 	let dir = engineDirectory("refused")
 	writeIn(dir, name: "decls.maxon", content: "let totalLibrary = \"total.dll\"\n")
-	var errs = diag.ErrorList.create(0)
 	let line = engineLine(dir, tests: false)
-	let why = match consumes plannedBy(line, writes: true, errs: errs) 'planned'
-		refused(said) gives said
-		planned(_) panic("a plan where the file has no foreign type")
-		unparsed(path, _) panic("unparsed: {path}")
-		refusedProgram(_) panic("the directory is refused")
-	end 'planned'
+	let why = engineRefusal(line)
 	if why != "{line.output} declares no foreign type 'Total'" then panic("the engine said: {why}")
 	_ = Directory.removeTree(dir)
 end 'the engine gives why it writes nothing as data'
+
+// The three functions of libtotal-elf-x64.so, declared for x64-linux.
+
+let linuxLibrary = "libtotal-elf-x64.so"
+
+let threeHeader = "int total(int a, int b);\nint total_of_every_row(int a);\nint total_weak(int a);\n"
+
+let totalOpened = "foreign type Total has library \"libtotal-elf-x64.so\"\n"
+
+let totalDeclared = "\tforeign function total(a CInt, b CInt) returns CInt\n"
+
+let totalClosed = "end 'Total'\n"
+
+let everyRowAdded = "\t// int total_of_every_row(int a);\n\tforeign function total_of_every_row(a CInt) returns CInt\n"
+
+let weakAdded = "\t// int total_weak(int a);\n\tforeign function total_weak(a CInt) returns CInt\n"
+
+// linuxDirectory is a directory of the temporary files, for the test called test, with header as total.h and, where it is not
+// empty, declarations.
+function linuxDirectory(test String, header String, declarations String) returns FilePath
+	let dir = newFilesDirectory("engine-{test}")
+	writeIn(dir, name: "total.h", content: header)
+	if not declarations.isEmpty() then writeIn(dir, name: "decls.maxon", content: declarations)
+	return dir
+end 'linuxDirectory'
+
+// linuxLine asks for the functions that only gives, with the header read with the macro that define names where it names one.
+function linuxLine(dir FilePath, only StringArray, define String) returns GenerationLine
+	var headers = HeaderRequest.new()
+	if not define.isEmpty() 'define'
+		match headers.take("{commandline.safeffiDefineFlag}{define}") 'taken'
+			taken then break
+			malformed(fix) then panic("a macro that is not taken: {fix}")
+			other then panic("a macro that is not one")
+		end 'taken'
+	end 'define'
+	return GenerationLine.make(dir.join("total.h").path.clone(), library: "{checkedLibraries}/{linuxLibrary}", typeName: "Total", output: dir.join("decls.maxon").path.clone(), only: only.clone(), headers: headers, cTarget: cheader.CTarget.x64Linux, tests: false)
+end 'linuxLine'
+
+// writtenPlan is the plan of line, which the engine writes with no file changed under it.
+function writtenPlan(line GenerationLine) returns GenerationPlan
+	var errs = diag.ErrorList.create(0)
+	let plan = planIn(plannedBy(line, writes: true, errs: errs))
+	if errs.count() > 0 then panic("the write named {errs.count()} files")
+	return plan
+end 'writtenPlan'
+
+function expectText(dir FilePath, expected String)
+	let held = textIn(dir, name: "decls.maxon")
+	if held != expected then panic("the declarations hold:\n{held}\nwhere they are to hold:\n{expected}")
+end 'expectText'
+
+function expectHolds(dir FilePath, part String)
+	let held = textIn(dir, name: "decls.maxon")
+	if not held.contains(part) then panic("the declarations lack {part}\n{held}")
+end 'expectHolds'
+
+// expectNothingAdded holds that a run over declarations adds no function, says that something is left, and changes nothing.
+function expectNothingAdded(dir FilePath, declarations String)
+	let plan = writtenPlan(linuxLine(dir, only: StringArray.create(0), define: ""))
+	if not plan.added.isEmpty() then panic("the run added {plan.added.joined(separator: ", ")}:\n{textIn(dir, name: "decls.maxon")}")
+	if plan.isSettled() then panic("the run says that nothing is left to do")
+	expectText(dir, expected: declarations)
+end 'expectNothingAdded'
+
+// expectBothAdded holds that a run over declarations, ahead and behind the place for them, adds there the two functions
+// that they lack, one tab deeper.
+function expectBothAdded(test String, ahead String, behind String)
+	let dir = linuxDirectory(test, header: threeHeader, declarations: "{ahead}{behind}")
+	if not writtenPlan(linuxLine(dir, only: StringArray.create(0), define: "")).isSettled() then panic("the plan is not settled")
+	let added = "{everyRowAdded}{weakAdded}".replace("\t", with: "\t\t")
+	expectText(dir, expected: "{ahead}{added}{behind}")
+	_ = Directory.removeTree(dir)
+end 'expectBothAdded'
+
+test 'functions are added inside the type that the target compiles, at its indentation'
+	let opened = "\t{totalOpened}"
+	let declared = "\t{totalDeclared}"
+	let other = "#if os(Windows)\n{opened}{declared}\t{totalClosed}#else\n{opened}{declared}"
+	expectBothAdded("branch-type", ahead: other, behind: "\t{totalClosed}#endif\n")
+end 'functions are added inside the type that the target compiles, at its indentation'
+
+test 'functions are added after the last one that the target compiles, in its branch'
+	let ahead = "{totalOpened}\t#if os(Linux)\n\t{totalDeclared}"
+	let behind = "\t#else\n\t{totalDeclared}\t#endif\n{totalClosed}"
+	expectBothAdded("branch-function", ahead: ahead, behind: behind)
+end 'functions are added after the last one that the target compiles, in its branch'
+
+test 'a declaration is named alike by a run for one function, a later run for all and the check'
+	let header = "struct limit;\nenum \{ limit = 5 \};\nint total(int a);\nint total_of_every_row(struct limit *a);\n"
+	let dir = linuxDirectory("names", header: header, declarations: "")
+	_ = writtenPlan(linuxLine(dir, only: ["total"], define: ""))
+	expectHolds(dir, part: "let limit_ = 5 as ")
+	let plan = writtenPlan(linuxLine(dir, only: StringArray.create(0), define: ""))
+	if not plan.isSettled() or plan.added != ["total_of_every_row"] then panic("the second run is not settled with one function added")
+	expectHolds(dir, part: "foreign pointer limit\n")
+	writeIn(dir, name: "total.h", content: header.replace("limit = 5", with: "limit = 6"))
+	if writtenPlan(linuxLine(dir, only: StringArray.create(0), define: "")).isSettled() then panic("a constant that changed in C is not said to differ")
+	_ = Directory.removeTree(dir)
+end 'a declaration is named alike by a run for one function, a later run for all and the check'
+
+test 'a later run types no function with the declaration that an earlier run made for another of C\'s'
+	let header = "struct node;\ntypedef int node;\nint total(node n);\nint total_of_every_row(struct node *n);\n"
+	let dir = linuxDirectory("node", header: header, declarations: "")
+	_ = writtenPlan(linuxLine(dir, only: ["total"], define: ""))
+	let plan = writtenPlan(linuxLine(dir, only: ["total_of_every_row"], define: ""))
+	if not plan.isSettled() or plan.added != ["total_of_every_row"] then panic("the second run is not settled with one function added:\n{textIn(dir, name: "decls.maxon")}")
+	expectHolds(dir, part: "foreign function total(n node_) returns CInt\n")
+	expectHolds(dir, part: "foreign function total_of_every_row(n node) returns CInt\n")
+	_ = Directory.removeTree(dir)
+end 'a later run types no function with the declaration that an earlier run made for another of C\'s'
+
+test 'no function is typed with a name that the declarations have for something else'
+	let header = "struct node \{ int x; \};\nint total(int a, int b);\nint total_of_every_row(const struct node *n);\n"
+	let declarations = "let node = 1 as CInt\n\n{totalOpened}{totalDeclared}{totalClosed}"
+	let dir = linuxDirectory("held-name", header: header, declarations: declarations)
+	expectNothingAdded(dir, declarations: declarations)
+	_ = Directory.removeTree(dir)
+end 'no function is typed with a name that the declarations have for something else'
+
+test 'no function is typed with a record that the declarations use for another of C\'s'
+	let header = "struct pair \{ int a; \};\nstruct other \{ int a; \};\nint total(struct other p);\nint total_of_every_row(struct pair q);\n"
+	let pair = "type pair\n\tvar a as CInt\n\n\tstatic function create() returns Self\n\t\treturn Self\{a: 0\}\n\tend 'create'\nend 'pair'\n\n"
+	let declarations = "{pair}{totalOpened}\tforeign function total(consumes p pair) returns CInt\n{totalClosed}"
+	let dir = linuxDirectory("held-record", header: header, declarations: declarations)
+	expectNothingAdded(dir, declarations: declarations)
+	_ = Directory.removeTree(dir)
+end 'no function is typed with a record that the declarations use for another of C\'s'
+
+test 'an added function says what it was read from where the note above it says another'
+	let dir = linuxDirectory("notes", header: threeHeader, declarations: "")
+	_ = writtenPlan(linuxLine(dir, only: ["total"], define: ""))
+	_ = writtenPlan(linuxLine(dir, only: ["total_of_every_row"], define: "B"))
+	_ = writtenPlan(linuxLine(dir, only: ["total_weak"], define: ""))
+	expectHolds(dir, part: "written by `maxon safeffi generate`.\n\t// Read with `--safeffi-define=B`.\n\t//\n")
+	expectHolds(dir, part: "written by `maxon safeffi generate`.\n\t//\n\t// int total_weak(int a);\n")
+	_ = Directory.removeTree(dir)
+end 'an added function says what it was read from where the note above it says another'
+
+test 'an addition ends its lines as the line before it does'
+	let first = "foreign type Total has library \"libtotal-elf-x64.so\"\r\n"
+	let dir = linuxDirectory("line-ends", header: threeHeader, declarations: "{first}{totalDeclared}{totalClosed}")
+	_ = writtenPlan(linuxLine(dir, only: StringArray.create(0), define: ""))
+	expectText(dir, expected: "{first}{totalDeclared}{everyRowAdded}{weakAdded}{totalClosed}")
+	_ = Directory.removeTree(dir)
+end 'an addition ends its lines as the line before it does'
+
+test 'what is declared for another target is not added again'
+	let header = "#define K 1\n{threeHeader}"
+	let constant = "#if os(Windows)\n\tlet K = 1 as CInt\n#endif\n\n"
+	let weak = "\t#if os(Windows)\n\t\tforeign function total_weak(a CInt) returns CInt\n\t#endif\n"
+	let dir = linuxDirectory("elsewhere", header: header, declarations: "{constant}{totalOpened}{totalDeclared}{weak}{totalClosed}")
+	let plan = writtenPlan(linuxLine(dir, only: StringArray.create(0), define: ""))
+	if plan.isSettled() or plan.added != ["total_of_every_row"] then panic("the run added {plan.added.joined(separator: ", ")}")
+	expectText(dir, expected: "{constant}{totalOpened}{totalDeclared}{everyRowAdded}{weak}{totalClosed}")
+	_ = Directory.removeTree(dir)
+end 'what is declared for another target is not added again'
+
+test 'a foreign type of another target alone is said to be one'
+	let declarations = "#if os(Windows)\n\t{totalOpened}\t{totalDeclared}\t{totalClosed}#endif\n"
+	let dir = linuxDirectory("elsewhere-type", header: threeHeader, declarations: declarations)
+	let line = linuxLine(dir, only: StringArray.create(0), define: "")
+	let why = engineRefusal(line)
+	if why != "{line.output} declares foreign type 'Total' only under a condition that does not hold for x64-linux" then panic("the engine said: {why}")
+	expectText(dir, expected: declarations)
+	_ = Directory.removeTree(dir)
+end 'a foreign type of another target alone is said to be one'
+
+test 'a write that fails after another was made names what was written'
+	let dir = newFilesDirectory("engine-in-turn")
+	writeIn(dir, name: "first.maxon", content: "let a = 1\n")
+	writeIn(dir, name: "there.maxon", content: "let b = 2\n")
+	let first = dir.join("first.maxon").path.clone()
+	var errs = diag.ErrorList.create(0)
+	var said = ""
+	try writeInTurn([SourceWrite.make(first.clone(), first: "let a = 1\n", written: "let a = 3\n", said: "")], newFiles: [NewFile.make(dir.join("there.maxon"), text: "let b = 4\n")], errs: errs) otherwise (refusal) 'refused'
+		said = refusal.message()
+	end 'refused'
+	if not said.endsWith("; {first} is written") then panic("the refusal said: {said}")
+	if textIn(dir, name: "first.maxon") != "let a = 3\n" or textIn(dir, name: "there.maxon") != "let b = 2\n" then panic("the files are not as the refusal says")
+	_ = Directory.removeTree(dir)
+end 'a write that fails after another was made names what was written'
+
+test 'a test of an added function leaves to you no name that the declarations have'
+	let declarations = "let decideResult = 1 as CInt\n\n{totalOpened}{totalDeclared}{totalClosed}"
+	let dir = linuxDirectory("decide-name", header: threeHeader, declarations: declarations)
+	_ = writtenPlan(GenerationLine.make(dir.join("total.h").path.clone(), library: "{checkedLibraries}/{linuxLibrary}", typeName: "Total", output: dir.join("decls.maxon").path.clone(), only: ["total_of_every_row"], headers: HeaderRequest.new(), cTarget: cheader.CTarget.x64Linux, tests: true))
+	let calls = textIn(dir, name: "decls_calls.maxtest")
+	if not calls.contains("if result != decideResult_ then") then panic("the test of the added function reads:\n{calls}")
+	_ = Directory.removeTree(dir)
+end 'a test of an added function leaves to you no name that the declarations have'

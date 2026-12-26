@@ -1053,10 +1053,21 @@ that the foreign type called `--type=` in that file does not declare. With them 
 header's constants, and any type that a file of the directory names, where no file of the directory declares it. A
 function is known by its C name and any other declaration by its name: what the directory declares stands as it is, in
 whichever of its files it is, and a function that you delete is added again by the next run that asks for it, a
-constant by the next run. The functions go at the end of the foreign type, each with its marks, and the other declarations at
-the end of the file. A comment explains the choices of the new marks where no comment there does, and another says what
-the additions were read from where the first comment of the file names another target, library or
-`--safeffi-define=`.
+constant by the next run.
+
+A declaration's name comes from the header alone, from all that the header declares, so every run, whatever `--only=`
+gives, and `safeffi check` give one declaration of C's one name. Where the directory holds that name for something else,
+as a constant where a record is wanted or a `type` that the foreign type's functions use for another record, nothing is
+written for it and no function that needs it is added: both are named, and the way out is to rename the declaration that
+is there. The declarations are of one target. What the directory declares only under a condition that does not hold for it
+(`#if os(Linux)`) is not added again: it and each function that needs it are named, as "declared under a condition that
+does not hold for x64-windows". A foreign type that is declared only so refuses the command.
+
+The functions go after the last function of the foreign type that the target compiles, in its branch and at its
+indentation, or before its `end` where it has none, each with its marks. The other declarations go at the end of the file.
+The lines that are added end as the line before them does. A comment explains the choices of the new marks where no comment
+there does, and another says what the additions were read from where the last comment above them that says so names another
+target, library or `--safeffi-define=`.
 
 The directory is compared with the header as `safeffi check` compares it, as it is and as it would be with the
 additions, and that report is printed. Where a line differs from what C says, or the program would not compile, nothing
@@ -1067,15 +1078,17 @@ A run that has nothing to add does not write the file. A function that no declar
 one, is named apart, under each reason.
 
 With `--tests`, the tests of the added functions that you finish go at the end of `total_calls.maxtest`, which is made
-where there is none, and `total.maxtest` is left as it is.
+where there is none, and `total.maxtest` is left as it is. A file that cannot be written is found before the first write,
+as far as the system says it. Where a write fails after another was made, the message names the files that were written.
 
 Exit 0 new files were written, whatever they leave to decide, or the declarations that were there now agree with the
-header and nothing in them is left to decide. Exit 1 something differs or is left to decide, as above, or the command
-wrote nothing: the header is not there or cannot be read to its end, the library is not read or is static, a pattern of
-`--only=` gives no function of the header, `--type=` is no name a type may have, `--output=` is a directory or the header
-itself, the file there does not parse, declares no foreign type `--type=` or changed while the command ran, a file of
-tests that `--tests` would write beside a new file is there, or a file cannot be written; or the command line lacks
-`--library=`, `--type=` or `--output=`, or gives an option that only `check` takes.
+header and nothing in them is left to decide. Exit 1 something differs or is left to decide, or a declaration of the
+directory keeps another from being added, as above; or the command wrote nothing: the header is not there or cannot be read
+to its end, the library is not read or is static, a pattern of `--only=` gives no function of the header, `--type=` is no
+name a type may have, `--output=` is a directory or the header itself, the file there does not parse, declares no foreign
+type `--type=` or changed while the command ran, a file of tests that `--tests` would write beside a new file is there, or
+the one that it would add to is the file of `--output=` or the header or cannot be read, or a file cannot be written; or
+the command line lacks `--library=`, `--type=` or `--output=`, or gives an option that only `check` takes.
 
 ## The language server
 

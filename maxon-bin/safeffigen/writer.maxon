@@ -17,8 +17,9 @@ type Writer
 	let found as FoundLibrary
 	var reach as Reach
 	var functionIds as FunctionIds
-	// leftMacros are the macros that could not be written.
+	// leftMacros are the macros that could not be written, and setAside the items that the declarations keep from being added.
 	var leftMacros as MacroIds
+	var setAside as ItemKeys
 	// order is the items in the order of the file.
 	var order as ItemOrder
 	var libraryName as String
@@ -33,17 +34,21 @@ type Writer
 		var read = listing
 		let macros = exchange(read.macros, value: cheader.COwnMacros.create(0))
 		let shapes = Shapes.of(read.declarations, macros: macros, request: request, present: present)
-		return Writer{shapes: shapes, request: request.clone(), found: found, reach: Reach.new(), functionIds: FunctionIds.create(0), leftMacros: MacroIds.create(0), order: ItemOrder.create(0), libraryName: "", file: ForeignFile.empty(), present: present, gained: Reach.new(), isAdding: isAdding}
+		return Writer{shapes: shapes, request: request.clone(), found: found, reach: Reach.new(), functionIds: FunctionIds.create(0), leftMacros: MacroIds.create(0), order: ItemOrder.create(0), setAside: ItemKeys.new(), libraryName: "", file: ForeignFile.empty(), present: present, gained: Reach.new(), isAdding: isAdding}
 	end 'of'
 
 	// find finds the functions, the constants and every declaration that they need, in turn. The functions that the
-	// declarations have already are found too: the names of what they use are the ones that the declarations hold.
+	// declarations have already are found too, and are told of as those of a new file are.
 	function find(mutates self)
 		for id in 0 upto shapes.d.functions.count() 'functions'
-			let f = table.itemAt(shapes.d.functions, at: id)
+			let f = table.itemAt(shapes.d.functions, at: id).clone()
 			if not shapes.d.isOwn(f.place) then continue 'functions'
 			let isDeclared = present.declaresFunction(f.symbol)
 			if not isDeclared and not request.wants(f.name) then continue 'functions'
+			if not isDeclared and present.declaresFunctionElsewhere(f.symbol) 'elsewhere'
+				self.keepApart(f.name, why: self.elsewhereText())
+				continue 'functions'
+			end 'elsewhere'
 			let isTaken = not isDeclared and present.hasMember(f.symbol)
 			if isTaken then self.leaveFunction(id, why: "`{request.typeName}` has a member of that name already")
 			if not isTaken then self.findFunction(id)
@@ -150,17 +155,23 @@ type Writer
 		return names.joined(separator: ", ")
 	end 'enumSubject'
 
-	// nameItems puts the items in the order of the file and gives each its name there. It is false where C has the name of the
-	// foreign type.
-	function nameItems(mutates self, bare ast.Project) returns bool
+	// nameItems gives the items the names that they have among all that naming found, in the order of the file there. It is
+	// false where C has the name of the foreign type.
+	function nameItems(mutates self, mutates naming Writer, bare ast.Project) returns bool
 		for item in reach.items 'own'
 			if item.name == request.typeName then return false
 		end 'own'
-		var scope = self.giveNames(bare, taken: [request.typeName.clone()])
-		let declared = present.clone()
-		let takes = function(place syntax.NamedPlace, name String) gives takesBeside(bare, present: declared, place: place, name: name)
+		var scope = naming.giveNames(bare, taken: [request.typeName.clone()])
+		for at in naming.order.clone() 'items'
+			let key = table.itemAt(naming.reach.items, at: at).key.clone()
+			if not reach.has(key) then continue 'items'
+			order.push(reach.placeOf(key))
+			shapes.name(key, written: naming.shapes.nameOf(key))
+		end 'items'
+		if order.count() != reach.items.count() then panic("safeffigen: the run asks for what the headers do not declare")
 		let first = request.typeName.sliceBytes(0, endPos: 1).clone().toLower()
 		let constant = "{first}{request.typeName.sliceBytes(1, endPos: request.typeName.byteLength())}Library"
+		let takes = function(place syntax.NamedPlace, name String) gives takesTopName(bare, place: place, name: name)
 		libraryName = table.itemAt(scope.give([WantedName.made(constant, place: syntax.NamedPlace.constant)], takes: takes), at: 0).clone()
 		return true
 	end 'nameItems'
@@ -182,8 +193,7 @@ type Writer
 		for name in taken 'taken'
 			scope.take(name)
 		end 'taken'
-		let declared = present.clone()
-		let takes = function(place syntax.NamedPlace, name String) gives takesBeside(bare, present: declared, place: place, name: name)
+		let takes = function(place syntax.NamedPlace, name String) gives takesTopName(bare, place: place, name: name)
 		var ofC = WantedNames.create(0)
 		var named = ItemOrder.create(0)
 		for at in order 'own'
@@ -214,20 +224,21 @@ type Writer
 		blocks.push(self.foreignTypeText())
 		self.assumeOfKinds()
 		let text = "{self.headText()}\n{blocks.joined(separator: "\n")}"
-		match syntax.formatSource("generated.maxon", text: text) 'formatted'
-			formatted(written) then file.text = written.clone()
-			refused(errors) then panic("safeffigen: the text does not format: {table.itemAt(errors, at: 0).message}\n{text}")
-		end 'formatted'
+		file.text = formattedSource(declarationsLabel, text: text)
 	end 'write'
 
 	// writeAdditions makes what the declarations lack of a new file, with every name given.
 	function writeAdditions(mutates self) returns ForeignAdditions
+		self.standApart()
 		self.findGained()
 		var blocks = StringArray.create(0)
 		var declarations = StringArray.create(0)
 		if present.writesLibrary(libraryName) and not present.declares(libraryName) 'library'
-			blocks.push(self.libraryBlock())
-			declarations.push(libraryName.clone())
+			if present.declaresElsewhere(libraryName) then self.keepApart(libraryName.clone(), why: self.elsewhereText())
+			if not present.declaresElsewhere(libraryName) 'here'
+				blocks.push(self.libraryBlock())
+				declarations.push(libraryName.clone())
+			end 'here'
 		end 'library'
 		for at in order 'items'
 			let key = table.itemAt(reach.items, at: at).key.clone()
@@ -252,28 +263,6 @@ type Writer
 		self.assumeOfKinds()
 		return ForeignAdditions.of(exchange(file, value: ForeignFile.empty()), added: added, members: members, blocks: blocks, declarationNames: declarations, head: self.originLines())
 	end 'writeAdditions'
-
-	// findGained finds the items that the declarations are to gain: those that an added function uses, the constants of the
-	// given headers, those that a declaration names by their name, and what each of these uses that is not declared.
-	function findGained(mutates self)
-		for id in functionIds.clone() 'functions'
-			if present.declaresFunction(table.itemAt(shapes.d.functions, at: id).symbol) then continue 'functions'
-			_ = try shapes.functionShape(id, reach: gained) otherwise panic("safeffigen: a function that was found is not")
-			gained.keep()
-		end 'functions'
-		for item in reach.items 'items'
-			let isConstant = item.key.kind.isConstant() and shapes.d.isByGiven(item.place)
-			if isConstant or present.writesType(shapes.nameOf(item.key)) then gained.add(item)
-		end 'items'
-		var values = EnumeratorValues.new()
-		_ = expandItems(shapes, reach: gained, first: 0, present: present, values: values)
-	end 'findGained'
-
-	// isWritten is whether the item of key is one that this run writes.
-	function isWritten(key ItemKey) returns bool
-		if not isAdding then return true
-		return gained.has(key) and not present.declares(shapes.nameOf(key))
-	end 'isWritten'
 
 	function libraryBlock(mutates self) returns String
 		if found.assumption.isSome() then file.assumptions.push(ForeignNote.of(libraryName, text: found.assumption.clone().unwrap()))
@@ -411,11 +400,6 @@ function expandItems(shapes Shapes, mutates reach Reach, first Count, present Pr
 	return next
 end 'expandItems'
 
-// takesBeside is takesTopName where the directory declares names of its own: one of another kind is not to be had.
-function takesBeside(bare ast.Project, present PresentDeclarations, place syntax.NamedPlace, name String) returns bool
-	return takesTopName(bare, place: place, name: name) and not present.clashes(place, name: name)
-end 'takesBeside'
-
 // markStepsText and copyText are the first lines of what a comment says of marks, by which it is known to be there.
 let markStepsText = "DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that its line in"
 
@@ -445,6 +429,21 @@ extension ItemKind
 			callbackOf gives false
 		end 'kind'
 	end 'isConstant'
+
+	// isValue is whether the item is a constant, which a use of its enum's type does not name.
+	function isValue() returns bool
+		return match self 'kind'
+			enumerator or
+			macro gives true
+			foreignPointer or
+			alias or
+			enumeration or
+			record or
+			arrayRecord or
+			callback or
+			callbackOf gives false
+		end 'kind'
+	end 'isValue'
 
 	// place is where the item's declaration takes its name.
 	function place() returns syntax.NamedPlace

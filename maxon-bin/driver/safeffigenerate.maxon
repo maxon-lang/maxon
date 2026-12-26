@@ -69,7 +69,6 @@ function generationAskedOf(paths StringArray, flags StringArray, output String, 
 	if not ast.lastComponent(output).endsWith(project.sourceExtension) then return refusedGenerationLine("{commandline.outputFlag}{output}: the declarations are written to a {project.sourceExtension} file")
 	let cTarget = try cheader.CTarget.fromRawValue(options.target.name()) otherwise return refusedGenerationLine("{commandline.targetFlag}{options.target.name()}: the target has no `foreign type`, so no header is read for it")
 	let header = paths.get(0).clone()
-	headers.headers.push(header.clone())
 	return GenerationAsked.asked(GenerationLine.make(header, library: library.unwrap(), typeName: typeName.unwrap(), output: output.clone(), only: only, headers: headers, cTarget: cTarget, tests: options.checksTests))
 end 'generationAskedOf'
 
@@ -205,13 +204,13 @@ function printCheckOf(directory CheckedDirectory, line GenerationLine, isUnwritt
 	if isUnwritten then print("that is of {line.output} as it would be with what is added\n")
 end 'printCheckOf'
 
-// additionsReport says what was added to declarations that are there, or would be, what cannot be declared and what is left to
-// decide.
+// additionsReport says what was added to declarations that are there, or would be, what cannot be declared, what they keep
+// from being added and what is left to decide.
 function additionsReport(plan GenerationPlan, line GenerationLine) returns String
 	var all = plan.added.clone()
 	all.append(plan.declared.clone())
 	if all.isEmpty() then return "{declaredLines(plan, line: line)}{markedLines(plan)}"
-	if not plan.writes() then return "nothing is written to {line.output}, which would gain:\n{memberLines(all)}"
+	if not plan.writes() then return "nothing is written to {line.output}, which would gain:\n{memberLines(all)}{apartLines(plan)}"
 	var report as String
 	if plan.added.isEmpty() 'declarations'
 		report = "added {counted(plan.declared.count(), one: "declaration", many: "declarations")} of {plan.header} to {line.output}, for {line.cTarget.rawValue}:\n{memberLines(plan.declared)}"
@@ -222,7 +221,7 @@ function additionsReport(plan GenerationPlan, line GenerationLine) returns Strin
 	report = "{report}{testLines(plan.tests, line: line)}{markedLines(plan)}{assumedLines(plan.generated)}"
 	let undeclarable = undeclarableLines(plan)
 	if not undeclarable.isEmpty() then report = "{report}left out:\n{undeclarable}"
-	return "{report}{closingLines(plan.generated)}"
+	return "{report}{apartLines(plan)}{closingLines(plan.generated)}"
 end 'additionsReport'
 
 // undeclarableLines are the functions asked for that no declaration can be written of and none is there of, by reason.
@@ -234,11 +233,26 @@ function undeclarableLines(plan GenerationPlan) returns String
 	return headedLines(undeclarable)
 end 'undeclarableLines'
 
-// declaredLines say that the foreign type declares each function asked for.
+// apartLines are what the declarations keep from being added, by reason.
+function apartLines(plan GenerationPlan) returns String
+	var apart = safeffigen.NoteGroups.new()
+	for note in plan.generated.apart 'apart'
+		apart.add(note.text, member: subjectOf(note))
+	end 'apart'
+	if apart.groups.isEmpty() then return ""
+	return "not added:\n{headedLines(apart)}"
+end 'apartLines'
+
+// declaredLines say that the foreign type declares each function asked for, or what keeps the rest from being added.
 function declaredLines(plan GenerationPlan, line GenerationLine) returns String
+	let apart = apartLines(plan)
+	let undeclarable = undeclarableLines(plan)
+	if not apart.isEmpty() 'kept'
+		let left = "" if undeclarable.isEmpty() else "left out:\n{undeclarable}"
+		return "nothing is added to {line.output}\n{left}{apart}"
+	end 'kept'
 	let chosen = "" if line.only.isEmpty() else " that {commandline.onlyFlag} gives"
 	let all = "`{line.typeName}` declares each function of {plan.header}{chosen}"
-	let undeclarable = undeclarableLines(plan)
 	if undeclarable.isEmpty() then return "{all}\n"
 	return "{all} but those that cannot be declared:\n{undeclarable}"
 end 'declaredLines'

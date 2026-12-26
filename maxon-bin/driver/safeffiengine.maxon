@@ -16,8 +16,11 @@ type GenerationLine
 	var cTarget as cheader.CTarget
 	var tests as bool
 
+	// make is a line whose header is one that the declarations are compared with, beside what headers asks for.
 	static function make(consumes header String, consumes library String, consumes typeName String, consumes output String, consumes only StringArray, consumes headers HeaderRequest, cTarget cheader.CTarget, tests bool) returns Self
-		return Self{header: header, library: library, typeName: typeName, output: output, only: only, headers: headers, cTarget: cTarget, tests: tests}
+		var compared = headers
+		compared.headers.push(header.clone())
+		return Self{header: header, library: library, typeName: typeName, output: output, only: only, headers: compared, cTarget: cTarget, tests: tests}
 	end 'make'
 end 'GenerationLine'
 
@@ -70,7 +73,7 @@ type GenerationPlan
 	function isSettled() returns bool
 		return match comparison 'comparison'
 			unchecked gives true
-			checked(directory, _) gives directory.isComplete()
+			checked(directory, _) gives directory.isComplete() and generated.apart.isEmpty()
 			marked(_) gives false
 		end 'comparison'
 	end 'isSettled'
@@ -102,9 +105,49 @@ function writeGeneration(plan GenerationPlan, mutates errs diag.ErrorList) throw
 	// Compared before any file is made, so that a change stops the whole write.
 	compareSources(plan.changes, errs: errs)
 	if errs.count() > 0 then return
-	try writeNewFiles(plan.newFiles)
-	try writeSources(plan.changes, errs: errs)
+	// What cannot be written is found before the first write, as far as the system says it.
+	for change in plan.changes 'changes'
+		try ast.appendOutputText(change.path, content: "")
+	end 'changes'
+	for file in plan.newFiles 'files'
+		if File.exists(file.path) or Directory.isDirectory(file.path) then throw ast.OutputRefusal.unwritable(file.path.path.clone(), reason: ast.writeRefusal(FileWriteError.alreadyExists))
+	end 'files'
+	try writeInTurn(plan.changes, newFiles: plan.newFiles, errs: errs)
 end 'writeGeneration'
+
+// writeInTurn writes each change in its order and then makes the new files. A write that fails after another was made names
+// what was written.
+function writeInTurn(changes SourceWrites, newFiles NewFiles, mutates errs diag.ErrorList) throws ast.OutputRefusal
+	var written = StringArray.create(0)
+	for change in changes 'changes'
+		let path = change.path.clone()
+		try writeSources([change.clone()], errs: errs) otherwise (refusal) 'refused'
+			throw afterWriting(refusal, written: written)
+		end 'refused'
+		if errs.count() > 0 'changed'
+			if not written.isEmpty() then errs.push(diag.CompileError.withoutCode(writtenText(written)))
+			return
+		end 'changed'
+		written.push(path)
+	end 'changes'
+	try writeNewFiles(newFiles) otherwise (refusal) 'unmade'
+		throw afterWriting(refusal, written: written)
+	end 'unmade'
+end 'writeInTurn'
+
+// afterWriting is the refusal of a write that follows those of the files written, which it names where there are any.
+function afterWriting(consumes refusal ast.OutputRefusal, written StringArray) returns ast.OutputRefusal
+	if written.isEmpty() then return refusal
+	return match consumes refusal 'refusal'
+		unwritable(path, reason) gives ast.OutputRefusal.unwritable(path, reason: "{reason}; {writtenText(written)}")
+		unusable(problem) gives ast.OutputRefusal.unusable("{problem}; {writtenText(written)}")
+		delivery(delivered) gives ast.OutputRefusal.delivery(delivered)
+	end 'refusal'
+end 'afterWriting'
+
+function writtenText(written StringArray) returns String
+	return "{written.joined(separator: " and ")} {"is" if written.count() == 1 else "are"} written"
+end 'writtenText'
 
 // plannedGeneration reads and compares what line asks for, and writes nothing.
 function plannedGeneration(line GenerationLine, options Options) returns PlannedGeneration throws ast.OutputRefusal
@@ -209,6 +252,7 @@ function plannedAdditions(line GenerationLine, consumes listing cheader.HeaderWi
 		read(read) then present = read
 		unparsed(path, errors) then return PlannedGeneration.unparsed(path, errors: errors)
 		noType then return PlannedGeneration.refused("{line.output} declares no foreign type '{line.typeName}'")
+		typeElsewhere then return PlannedGeneration.refused("{line.output} declares foreign type '{line.typeName}' only under a condition that does not hold for {line.cTarget.rawValue}")
 	end 'present'
 	var additions as safeffigen.ForeignAdditions
 	match consumes safeffigen.generateAdditions(listing, library: library, request: request, bare: bare, present: present.clone()) 'generated'
@@ -221,18 +265,28 @@ function plannedAdditions(line GenerationLine, consumes listing cheader.HeaderWi
 		refused(refusal) then return PlannedGeneration.refusedProgram(refusal)
 	end 'placed'
 	var written = text.clone()
-	if not additions.isEmpty() then written = additions.declarationsWith(text, present: present)
-	var comparison = comparisonOf(line, place: place, text: text, written: written, additions: additions, present: present, options: options)
+	var writtenMarks = safeffigen.OpenMarks.create(0)
+	if not additions.isEmpty() 'additions'
+		written = additions.declarationsWith(text, present: present)
+		match consumes safeffigen.marksOfDeclarations(safeffigen.DirectorySource.make(line.output, text: written.clone()), present: present, target: options.target) 'marks'
+			marked(found) then writtenMarks = found
+			unparsed(errors) then return PlannedGeneration.refused("{line.output} does not parse with what it lacks, so nothing is added: {table.itemAt(errors, at: 0).message}")
+		end 'marks'
+	end 'additions'
+	var comparison = comparisonOf(line, place: place, text: text, written: written, writtenMarks: writtenMarks, additions: additions, present: present, options: options)
 	let isWritten = not additions.isEmpty() and isWritable(comparison)
 	var tests = TestsWritten.none
 	var files = NewFiles.create(0)
 	var changes = SourceWrites.create(0)
 	if isWritten 'written'
+		changes.push(SourceWrite.make(line.output.clone(), first: text, written: written.clone(), said: ""))
 		if line.tests 'tests'
 			let calls = callsPathOf(line.output)
 			let addedTests = safeffigen.addedCallTests(additions, present: present, typeName: line.typeName, declarations: fileNameOf(line.output, system: hostTarget().system))
 			if addedTests.isSome() 'added'
 				let added = addedTests.unwrap()
+				let misplaced = callsMisplaced(calls, line: line)
+				if misplaced.isSome() then return PlannedGeneration.refused(misplaced.unwrap())
 				let first = project.readTextFile(calls)
 				if first.isSome() 'there'
 					let was = first.clone().unwrap()
@@ -242,7 +296,6 @@ function plannedAdditions(line GenerationLine, consumes listing cheader.HeaderWi
 				tests = TestsWritten.added(calls, count: added.count, isNew: not first.isSome())
 			end 'added'
 		end 'tests'
-		changes.push(SourceWrite.make(line.output.clone(), first: text, written: written, said: ""))
 	end 'written'
 	var names = StringArray.create(0)
 	for f in additions.added 'functions'
@@ -251,6 +304,17 @@ function plannedAdditions(line GenerationLine, consumes listing cheader.HeaderWi
 	let plan = GenerationPlan.make(header.clone(), isNew: false, generated: additions.asked.clone(), added: names, declared: additions.declarationNames.clone(), present: present, comparison: comparison, tests: tests, newFiles: files, changes: changes)
 	return PlannedGeneration.planned(plan)
 end 'plannedAdditions'
+
+// callsMisplaced is why the file of calls at path cannot take tests, or none: it is another file of the run, or one that is
+// there and cannot be read.
+function callsMisplaced(path String, line GenerationLine) returns Option with String
+	if project.samePlace(path, b: line.output) then return Option.some("{path} is the file of {commandline.outputFlag}, and the tests of added functions are written there")
+	if project.samePlace(path, b: line.header) then return Option.some("{path} is the header that is read, and the tests of added functions are written there")
+	if project.readTextFile(path).isSome() then return Option.none
+	let held = try FilePath.from(path) otherwise return Option.some("{path} cannot be read")
+	if File.exists(held) or Directory.isDirectory(held) then return Option.some("{path} cannot be read")
+	return Option.none
+end 'callsMisplaced'
 
 // isWritable is whether declarations that lack something are written: not where they do not compile with it, nor where a
 // line disagrees, which the author mends first.
@@ -264,7 +328,7 @@ end 'isWritable'
 
 // comparisonOf checks the directory as it is, text being the declarations, and then as it would be with written for them. A mark
 // fails every compile, so a directory that holds one is not compiled.
-function comparisonOf(line GenerationLine, place ProgramPlace, text String, written String, additions safeffigen.ForeignAdditions, present safeffigen.PresentDeclarations, options Options) returns Comparison
+function comparisonOf(line GenerationLine, place ProgramPlace, text String, written String, writtenMarks safeffigen.OpenMarks, additions safeffigen.ForeignAdditions, present safeffigen.PresentDeclarations, options Options) returns Comparison
 	let standing = present.openMarks()
 	if standing.isEmpty() 'comparable'
 		let asItIs = checkedDirectory(place, files: project.SourceFiles.disk(), named: [line.library.clone()], headers: line.headers, options: options)
@@ -272,11 +336,7 @@ function comparisonOf(line GenerationLine, place ProgramPlace, text String, writ
 		if additions.isEmpty() or asItIs.differs() then return Comparison.checked(asItIs, isAsAdded: false)
 	end 'comparable'
 	if additions.isEmpty() then return Comparison.marked(standing)
-	var marks as safeffigen.OpenMarks
-	match consumes safeffigen.marksOfDeclarations(safeffigen.DirectorySource.make(line.output, text: written.clone()), present: present, target: options.target) 'marks'
-		marked(found) then marks = found
-		unparsed(errors) then panic("driver: the declarations with their additions do not parse: {table.itemAt(errors, at: 0).message}")
-	end 'marks'
+	var marks = writtenMarks.clone()
 	marks.append(present.marksBeside())
 	if not marks.isEmpty() then return Comparison.marked(marks)
 	let path = FilePath.joinedSpelling(place.path, name: ast.lastComponent(line.output))

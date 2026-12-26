@@ -1,0 +1,176 @@
+// What a run adds to declarations that are there, and what they keep it from adding: a name that they hold for something else
+// than the header means by it, and whatever they declare only under a condition that does not hold for the target.
+
+// ItemKeys are items by the text of their keys.
+typealias ItemKeys = table.StringMap with bool
+
+extension Writer
+	function elsewhereText() returns String
+		return "declared under a condition that does not hold for {shapes.d.cTarget.rawValue}"
+	end 'elsewhereText'
+
+	function keepApart(mutates self, name String, consumes why String)
+		file.apart.push(ForeignNote.of(cheader.shownName(name), text: why))
+	end 'keepApart'
+
+	// standApart takes out of the run each function to be added that needs what cannot be added.
+	function standApart(mutates self)
+		var kept = FunctionIds.create(0)
+		for id in functionIds.clone() 'functions'
+			let f = table.itemAt(shapes.d.functions, at: id).clone()
+			if not present.declaresFunction(f.symbol) 'new'
+				var needs = Reach.new()
+				_ = try shapes.functionShape(id, reach: needs) otherwise panic("safeffigen: a function that was found is not")
+				needs.keep()
+				let why = self.inTheWay(needs, own: Option.none)
+				if why.isSome() 'apart'
+					self.keepApart(f.name, why: why.unwrap())
+					continue 'functions'
+				end 'apart'
+			end 'new'
+			kept.push(id)
+		end 'functions'
+		functionIds = kept
+	end 'standApart'
+
+	// findGained finds the items that the declarations are to gain: those that an added function uses, the constants of the
+	// given headers, those that a declaration names by their name, and what each of these uses that is not declared. It follows
+	// standApart, whose functions ask for nothing that is set aside.
+	function findGained(mutates self)
+		for id in functionIds.clone() 'functions'
+			if present.declaresFunction(table.itemAt(shapes.d.functions, at: id).symbol) then continue 'functions'
+			_ = try shapes.functionShape(id, reach: gained) otherwise panic("safeffigen: a function that was found is not")
+			gained.keep()
+		end 'functions'
+		for item in reach.items.clone() 'items'
+			let isConstant = item.key.kind.isConstant() and shapes.d.isByGiven(item.place)
+			if not isConstant and not present.writesType(shapes.nameOf(item.key)) then continue 'items'
+			if not self.setsAside(item) then gained.add(item)
+		end 'items'
+		var values = EnumeratorValues.new()
+		_ = expandItems(shapes, reach: gained, first: 0, present: present, values: values)
+		for item in gained.items.clone() 'gained'
+			if item.key.kind.isValue() then _ = self.setsAside(item)
+		end 'gained'
+	end 'findGained'
+
+	// isWritten is whether the item of key is one that this run writes.
+	function isWritten(key ItemKey) returns bool
+		if not isAdding then return true
+		return gained.has(key) and not setAside.has(key.text()) and not present.declares(shapes.nameOf(key))
+	end 'isWritten'
+
+	// setsAside is whether item cannot be added, which is then told once.
+	function setsAside(mutates self, item Item) returns bool
+		if setAside.has(item.key.text()) then return true
+		let name = shapes.nameOf(item.key)
+		let held = present.kindOf(name)
+		if held.isSome() and isHeldAs(item.key.kind, held: held.unwrap()) then return false
+		var needs = Reach.new()
+		needs.add(item)
+		let why = self.inTheWay(needs, own: Option.some(item.key.clone()))
+		if not why.isSome() then return false
+		setAside.insert(item.key.text(), value: true)
+		self.keepApart(name, why: why.unwrap())
+		return true
+	end 'setsAside'
+
+	// inTheWay is why what needs asks for cannot be added, or none, own being the item that is asked about where it is one. A
+	// constant that needs reaches only through the type of its enum is none of what is needed.
+	function inTheWay(mutates self, mutates needs Reach, own Option with ItemKey) returns Option with String
+		var values = EnumeratorValues.new()
+		_ = expandItems(shapes, reach: needs, first: 0, present: present, values: values)
+		for item in needs.items 'needs'
+			let isOwn = own.isSome() and item.key.text() == own.clone().unwrap().text()
+			if item.key.kind.isValue() and not isOwn then continue 'needs'
+			let why = self.whyApart(item)
+			if why.isSome() then return why
+		end 'needs'
+		return Option.none
+	end 'inTheWay'
+
+	function whyApart(item Item) returns Option with String
+		let name = shapes.nameOf(item.key)
+		let held = present.kindOf(name)
+		if not held.isSome() 'undeclared'
+			if present.declaresElsewhere(name) then return Option.some(self.elsewhereText())
+			return Option.none
+		end 'undeclared'
+		if isHeldAs(item.key.kind, held: held.unwrap()) and not self.isUsedForAnother(item.key, name: name) then return Option.none
+		return Option.some("the declarations have `{name}` for something else: rename that declaration")
+	end 'whyApart'
+
+	// isUsedForAnother is whether a function that is there is typed with name where the header has another record or enum than
+	// the one of key, and none is where it has that one.
+	function isUsedForAnother(key ItemKey, name String) returns bool
+		let kind = key.kind.tagged()
+		if not kind.isSome() then return false
+		var isOwn = false
+		var isOther = false
+		for f in shapes.d.functions 'functions'
+			let signature = present.signatureOf(f.symbol)
+			if not signature.isSome() then continue 'functions'
+			let there = shapes.d.types.signatureAt(f.signature)
+			for (i, used) in signature.unwrap().enumerated() 'parts'
+				if used != name then continue 'parts'
+				var typeThere = there.result
+				if i < there.parameters.count() then typeThere = table.itemAt(there.parameters, at: i as Count).typeId
+				let behind = namedBehind(shapes.d.types, id: typeThere)
+				if not behind.isSome() then continue 'parts'
+				let meant = behind.unwrap()
+				if meant.kind == kind.clone().unwrap() and meant.number == key.number then isOwn = true
+				if meant.kind != kind.clone().unwrap() or meant.number != key.number then isOther = true
+			end 'parts'
+		end 'functions'
+		return isOther and not isOwn
+	end 'isUsedForAnother'
+end 'Writer'
+
+// isHeldAs is whether a declaration that is held answers for an item of the kind.
+function isHeldAs(kind ItemKind, held Declared) returns bool
+	return match kind 'kind'
+		alias or
+		enumeration gives held == Declared.numberType or held == Declared.otherType
+		foreignPointer or
+		record or
+		arrayRecord gives held == Declared.record or held == Declared.foreignPointer
+		callback or
+		callbackOf gives held == Declared.functionType
+		enumerator or
+		macro gives held == Declared.constant
+	end 'kind'
+end 'isHeldAs'
+
+// namedBehind is the record or the enum that a value of the type is of or leads to, or none.
+function namedBehind(types cheader.CTypes, id cheader.CTypeId) returns Option with ItemKey
+	return match types.formOf(id).clone() 'form'
+		pointer(to) gives namedBehind(types, id: to)
+		array(element, _) gives namedBehind(types, id: element)
+		record(record) gives Option.some(ItemKey.of(ItemKind.record, number: record as Count))
+		enumeration(enumeration) gives Option.some(ItemKey.of(ItemKind.enumeration, number: enumeration as Count))
+		void or
+		integer or
+		float32 or
+		float64 or
+		function or
+		undecided gives Option.none
+		typedef(_) panic("safeffigen: a resolved type that is a typedef")
+	end 'form'
+end 'namedBehind'
+
+extension ItemKind
+	// tagged is the kind of what C gives a tag that an item of this kind declares, or none.
+	function tagged() returns Option with ItemKind
+		return match self 'kind'
+			foreignPointer or
+			record gives Option.some(ItemKind.record)
+			enumeration gives Option.some(ItemKind.enumeration)
+			alias or
+			enumerator or
+			macro or
+			arrayRecord or
+			callback or
+			callbackOf gives Option.none
+		end 'kind'
+	end 'tagged'
+end 'ItemKind'

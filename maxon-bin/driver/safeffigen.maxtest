@@ -322,6 +322,35 @@ function notesText(notes safeffigen.ForeignNotes) returns String
 	return lines.joined()
 end 'notesText'
 
+test 'the assumption of a count of bytes says bytes'
+	let header = "#define _In_reads_bytes_(n)\n#define _In_reads_(n)\n#define _Out_writes_bytes_(n)\n#define _Inout_updates_bytes_(n)\nvoid f(int n, _In_reads_bytes_(n) const short *q, _Out_writes_bytes_(n) short *w, _Inout_updates_bytes_(n) short *u, _In_reads_(n) const short *r);\n"
+	let said = notesText(generatedText("held.h", text: header, cTarget: cheader.CTarget.x64Windows).assumptions)
+	for line in ["f, q: C reads up to n bytes\n", "f, w: C may write up to n bytes: give an array that holds them\n", "f, u: C may write up to n bytes: give an array that holds them\n", "f, r: C reads up to n elements\n"] 'lines'
+		try Expect.contains(said, needle: line)
+	end 'lines'
+end 'the assumption of a count of bytes says bytes'
+
+test 'what C both reads and writes is changed, however the words of its direction stand together'
+	let header = "#define _In_\n#define _In_z_\n#define _Out_\n#define _Out_writes_(n)\n#define _In_reads_(n)\nvoid d(_In_ _Out_ int *s);\nvoid e(_Out_ int *t);\nvoid e(_In_ int *t);\nvoid g(_In_z_ _Out_writes_(n) char *s, int n);\nvoid h(_In_ _Out_ char *c);\nvoid i(_In_reads_(m) _Out_writes_(n) int *both, int m, int n);\n"
+	let file = generatedText("held.h", text: header, cTarget: cheader.CTarget.x64Windows)
+	for written in ["foreign function d(mutates s CInt)\n", "foreign function e(mutates t CInt)\n", "foreign function g(mutates s Array with CUint8, n CInt)\n", "foreign function h(mutates c CInt8)\n", "foreign function i(mutates both Array with CInt, m CInt, n CInt)\n"] 'written'
+		try Expect.contains(file.text, needle: written)
+	end 'written'
+	try Expect.contains(notesText(file.assumptions), needle: "i, both: C may write up to n elements and reads up to m elements: give an array that holds the more\n")
+end 'what C both reads and writes is changed, however the words of its direction stand together'
+
+test 'a wide character constant has the type that C gives it'
+	let header = "#define SEPARATOR L'a'\n#define GROUPED (L'b')\n#define SUMMED (L'a' + 0)\n#define UNIT u'a'\nint f(int a);\n"
+	let windows = generatedText("held.h", text: header, cTarget: cheader.CTarget.x64Windows).text.clone()
+	for constant in ["let SEPARATOR = 97 as CUint16\n", "let GROUPED = 98 as CUint16\n", "let SUMMED = 97 as CInt\n", "let UNIT = 97 as CUint16\n"] 'windows'
+		try Expect.contains(windows, needle: constant)
+	end 'windows'
+	let linux = generatedText("held.h", text: header, cTarget: cheader.CTarget.x64Linux).text.clone()
+	for constant in ["let SEPARATOR = 97 as CInt\n", "let UNIT = 97 as CUint16\n"] 'linux'
+		try Expect.contains(linux, needle: constant)
+	end 'linux'
+end 'a wide character constant has the type that C gives it'
+
 // Which header defines `va_list`, and as what, is the reading's: MSVC's is `char *`, which a text would be given for.
 test 'a function that takes a `va_list` is left out, whatever the header makes of it'
 	let file = generatedText("held.h", text: "typedef char *va_list;\ntypedef va_list arguments;\nvoid say(const char *format, va_list a);\nvoid tell(arguments a);\nvoid hear(void (*logger)(va_list a));\n", cTarget: cheader.CTarget.x64Windows)

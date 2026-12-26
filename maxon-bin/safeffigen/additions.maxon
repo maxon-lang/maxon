@@ -1,5 +1,5 @@
 // What a run over declarations that are there adds to them, and the texts that hold it. No line that is there changes: new
-// functions stand before the `end` of their foreign type, and everything else after the last line.
+// functions stand after the last one of their foreign type, and everything else after the last line.
 
 // ForeignAdditions is what the declarations lack of what a new file would hold.
 export type ForeignAdditions
@@ -25,44 +25,37 @@ export type ForeignAdditions
 
 	// declarationsWith is the text of the declarations, which present was read from, with what is added.
 	export function declarationsWith(declarations String, present PresentDeclarations) returns String
-		var preface = self.originLines(declarations)
-		preface.append(self.guideLines(present))
+		var guides = self.guideLines(present)
 		var held = declarations.clone()
 		if not members.isEmpty() 'members'
-			let inside = formattedMembers(preface, members: members)
-			preface = StringArray.create(0)
 			let ahead = held.sliceBytes(0, endPos: present.endsAt)
+			var preface = self.originLines(ahead)
+			preface.append(guides.clone())
+			guides = StringArray.create(0)
+			let inside = indented(formattedMembers(preface, members: members), indent: present.indent)
 			let after = held.sliceBytes(present.endsAt, endPos: held.byteLength())
-			let eol = lineEndOf(held)
+			let eol = lineEndBefore(held, at: present.endsAt)
 			let broken = eol.clone() if present.isInLine else ""
 			held = "{ahead}{broken}{inside.replace("\n", with: eol)}{after}"
 		end 'members'
 		if blocks.isEmpty() then return held
-		var written = preface.clone()
+		var written = self.originLines(held)
+		written.append(guides)
 		written.append(blocks.clone())
-		return appendedText(held, added: formattedDeclarations("{written.joined(separator: "\n")}\n"))
+		return appendedText(held, added: formattedSource(declarationsLabel, text: "{written.joined(separator: "\n")}\n"))
 	end 'declarationsWith'
 
-	// originLines say where the added declarations were read from, where the first comment of the file says another source.
-	function originLines(declarations String) returns StringArray
-		var said = StringArray.create(0)
-		var defines = StringArray.create(0)
-		var isGenerated = false
-		for (at, written) in declarations.split("\n").enumerated() 'lines'
-			let line = written.trim().clone()
-			if not line.startsWith("//") then break
-			if at == 0 then isGenerated = line.endsWith(writtenByText)
-			if at == 0 then said.push(line.clone())
-			if line.startsWith(commentLine(readWithText)) then defines.push(line.clone())
-		end 'lines'
-		if not isGenerated then return StringArray.create(0)
+	// originLines say where what is added after above was read from, where the last statement of a source there names another.
+	// A text with no statement gets none.
+	function originLines(above String) returns StringArray
+		let stated = statedSource(above)
+		if stated.isEmpty() then return StringArray.create(0)
 		var own = StringArray.create(0)
 		for line in head 'head'
 			own.push(commentLine(line))
 		end 'head'
-		said.append(defines)
-		if said.joined("\n") == own.joined("\n") then return StringArray.create(0)
-		var note = [commentLine("Added from {table.itemAt(head, at: 0)}")]
+		if stated.joined("\n") == own.joined("\n") then return StringArray.create(0)
+		var note = [commentLine("{addedFromText}{table.itemAt(head, at: 0)}")]
 		for line in own 'defines'
 			if line.startsWith(commentLine(readWithText)) then note.push(line.clone())
 		end 'defines'
@@ -93,13 +86,53 @@ export type ForeignAdditions
 	end 'guideLines'
 end 'ForeignAdditions'
 
-function lineEndOf(text String) returns String
-	return "\r\n" if text.contains("\r\n") else "\n"
-end 'lineEndOf'
+// addedFromText starts the statement of a source that stands before what a later run added.
+let addedFromText = "Added from "
 
-// appendedText is text with the lines of added after it, a blank line between, in the ends of lines that text has.
+// statedSource are the lines of the last statement in text of what declarations were read from, as the first comment of a new
+// file words them, or none.
+function statedSource(text String) returns StringArray
+	var stated = StringArray.create(0)
+	var isOpen = false
+	for written in text.split("\n") 'lines'
+		let line = written.trim().clone()
+		if line.startsWith("//") and line.endsWith(writtenByText) 'origin'
+			stated = [line.replace(commentLine(addedFromText), with: commentLine(""))]
+			isOpen = true
+			continue 'lines'
+		end 'origin'
+		if not isOpen or line == "//" then continue 'lines'
+		isOpen = line.startsWith(commentLine(readWithText))
+		if isOpen then stated.push(line.clone())
+	end 'lines'
+	return stated
+end 'statedSource'
+
+// lineEndBefore is what ends the line before the byte at at of text, and with no line before it what ends most lines of text, a
+// tie going to `\n`.
+function lineEndBefore(text String, at Count) returns String
+	var next = at
+	while next > 0 'before'
+		next = table.predecessor(next)
+		if text.byteAt(next) == '\n' then return "\r\n" if endsInReturn(text, newline: next) else "\n"
+	end 'before'
+	var returned = 0 as Count
+	var alone = 0 as Count
+	for i in 0 upto text.byteLength() 'bytes'
+		if text.byteAt(i) != '\n' then continue 'bytes'
+		if endsInReturn(text, newline: i) then returned = table.successor(returned)
+		if not endsInReturn(text, newline: i) then alone = table.successor(alone)
+	end 'bytes'
+	return "\r\n" if returned > alone else "\n"
+end 'lineEndBefore'
+
+function endsInReturn(text String, newline Count) returns bool
+	return newline > 0 and text.byteAt(table.predecessor(newline)) == '\r'
+end 'endsInReturn'
+
+// appendedText is text with the lines of added after it, a blank line between, in the ends of lines of its last line.
 export function appendedText(text String, added String) returns String
-	let eol = lineEndOf(text)
+	let eol = lineEndBefore(text, at: text.byteLength())
 	var gap = "{eol}{eol}"
 	if text.isEmpty() or text.endsWith("\n\n") or text.endsWith("\n\r\n") then gap = ""
 	if not gap.isEmpty() and text.endsWith("\n") then gap = eol.clone()
@@ -116,7 +149,7 @@ function formattedMembers(preface StringArray, members StringArray) returns Stri
 		lines.push("\t{line}\n")
 	end 'preface'
 	lines.append(members.clone())
-	let whole = formattedDeclarations("foreign type {wrapperName} has library \"{wrapperName}\"\n{lines.joined()}end '{wrapperName}'\n")
+	let whole = formattedSource(declarationsLabel, text: "foreign type {wrapperName} has library \"{wrapperName}\"\n{lines.joined()}end '{wrapperName}'\n")
 	let laid = whole.split("\n")
 	// The text ends with a newline, so the last part is empty and the one before it the `end`.
 	var inside = StringArray.create(0)
@@ -126,9 +159,12 @@ function formattedMembers(preface StringArray, members StringArray) returns Stri
 	return inside.joined()
 end 'formattedMembers'
 
-function formattedDeclarations(text String) returns String
-	return match syntax.formatSource("generated.maxon", text: text) 'formatted'
-		formatted(written) gives written.clone()
-		refused(errors) gives panic("safeffigen: the declarations do not format: {table.itemAt(errors, at: 0).message}\n{text}")
-	end 'formatted'
-end 'formattedDeclarations'
+// indented are the members that formattedMembers laid out, each line starting with indent for the one tab of its type.
+function indented(members String, indent String) returns String
+	var lines = StringArray.create(0)
+	for line in members.split("\n") 'lines'
+		if line.startsWith("\t") then lines.push("{indent}{line.sliceBytes(1, endPos: line.byteLength())}")
+		if not line.startsWith("\t") then lines.push(line.clone())
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'indented'

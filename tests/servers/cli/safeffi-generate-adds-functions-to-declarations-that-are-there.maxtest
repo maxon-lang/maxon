@@ -96,3 +96,42 @@ test 'safeffi generate over declarations whose marks are settled compares them a
 	generating.expectAged("decls_calls.maxtest")
 	generating.discard()
 end 'safeffi generate over declarations whose marks are settled compares them and writes nothing'
+
+// The declarations of one function of rows.h, settled, as a person has them before a run that adds another.
+let OneTotalDeclared = "foreign type Total has library \"libtotal-elf-x64.so\"\n\tforeign function total(sets sum CInt) returns CInt\nend 'Total'\n"
+
+let AddEveryRow = ["--library=../libtotal-elf-x64.so", "--type=Total", "--output=decls.maxon", "--tests", "--only=total_of_every_row"]
+
+// expectUnwritable runs `generate` for x64-linux where the file called name cannot be written, and holds that no file changed.
+function expectUnwritable(case String, name String)
+	let generating = rowsCase(case, files: [harness.TreeFile.make("decls.maxon", content: OneTotalDeclared), harness.TreeFile.make("decls_calls.maxtest", content: crlfLines(FinishedTest))])
+	let file = generating.treeCase.tree.join(name)
+	setReadOnly(file, readOnly: true)
+	var arguments = ["safeffi", "generate", "rows.h", LinuxFlag]
+	arguments.append(AddEveryRow.clone())
+	let ran = harness.spawnCompilerBoundByPermissions(arguments, staged: generating.treeCase.tree, what: "`maxon safeffi generate` where {name} is read-only", environment: Environment.inherit)
+	setReadOnly(file, readOnly: false)
+	let tree = rowsTree(OneTotalDeclared, calls: crlfLines(FinishedTest))
+	harness.expectRun(ran, staged: generating.treeCase.tree, exitCode: 1, stdout: "", stderr: "error: cannot write {name}: permission denied\n", tree: tree, what: "`maxon safeffi generate` where {name} is read-only")
+	generating.discard()
+end 'expectUnwritable'
+
+test 'safeffi generate with tests writes nothing where the declarations cannot be written'
+	expectUnwritable("read-only-declarations", name: "decls.maxon")
+end 'safeffi generate with tests writes nothing where the declarations cannot be written'
+
+test 'safeffi generate with tests writes nothing where the file of calls cannot be written'
+	expectUnwritable("read-only-calls", name: "decls_calls.maxtest")
+end 'safeffi generate with tests writes nothing where the file of calls cannot be written'
+
+test 'safeffi generate with tests refuses a file of calls that is the file of the declarations'
+	let generating = rowsCase("calls-link", files: [harness.TreeFile.make("decls.maxon", content: OneTotalDeclared)])
+	let link = generating.treeCase.tree.join("decls_calls.maxtest")
+	try Link.create(link, target: "decls.maxon") otherwise panic("the gate could not run — {link.path} cannot be made a link")
+	let ran = generating.generate("rows.h", flags: AddEveryRow, target: LinuxFlag)
+	try Expect.equal(harness.withoutCarriageReturns(ran.stderr), expected: "error: safeffi generate: decls_calls.maxtest is the file of --output=, and the tests of added functions are written there\n")
+	try Expect.isTrue(ran.status.exitCode().holds(1), message: "the run {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	try Expect.equal(harness.fileText(generating.treeCase.tree.join("decls.maxon")), expected: OneTotalDeclared)
+	harness.removeFile(link)
+	generating.discard()
+end 'safeffi generate with tests refuses a file of calls that is the file of the declarations'

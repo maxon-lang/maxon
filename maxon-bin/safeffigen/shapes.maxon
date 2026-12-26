@@ -99,6 +99,47 @@ function aliasOfCType(cType ast.CType) returns String
 	end 'type'
 end 'aliasOfCType'
 
+// CountUnit is what a word's count counts.
+enum CountUnit
+	elements = "elements"
+	bytes = "bytes"
+end 'CountUnit'
+
+// Counted is the count that a word gives, as the header writes it.
+type Counted
+	let count as String
+	let unit as CountUnit
+
+	static function make(consumes count String, unit CountUnit) returns Counted
+		return Counted{count: count, unit: unit}
+	end 'make'
+
+	function text() returns String
+		return "{count} {unit.rawValue}"
+	end 'text'
+end 'Counted'
+
+// The words that say that a null is allowed, by themselves or beside what else a macro says, and those that say so of a place
+// that C writes or of an array.
+let nullWords = [cheader.CAnnotationWord.salInOpt, cheader.CAnnotationWord.nullable, cheader.CAnnotationWord.salRetMaybeNull]
+
+let nullElsewhereWords = [cheader.CAnnotationWord.salOutOpt, cheader.CAnnotationWord.salInoutOpt, cheader.CAnnotationWord.salInReadsOpt, cheader.CAnnotationWord.salOutWritesOpt]
+
+let nonNullWords = [cheader.CAnnotationWord.salIn, cheader.CAnnotationWord.salInZ, cheader.CAnnotationWord.nonnullPointer, cheader.CAnnotationWord.nonnullAttribute, cheader.CAnnotationWord.returnsNonnull, cheader.CAnnotationWord.salRetNotNull]
+
+// The words that say that C reads what is pointed at, those of both directions apart.
+let inWords = [cheader.CAnnotationWord.salIn, cheader.CAnnotationWord.salInOpt, cheader.CAnnotationWord.salInZ, cheader.CAnnotationWord.salInReads, cheader.CAnnotationWord.salInReadsBytes, cheader.CAnnotationWord.salInReadsOpt]
+
+// The words that say that C writes it.
+let outWords = [cheader.CAnnotationWord.salOut, cheader.CAnnotationWord.salOutOpt, cheader.CAnnotationWord.salOutWrites, cheader.CAnnotationWord.salOutWritesBytes, cheader.CAnnotationWord.salOutWritesZ, cheader.CAnnotationWord.salOutWritesOpt, cheader.CAnnotationWord.salInout, cheader.CAnnotationWord.salInoutOpt, cheader.CAnnotationWord.salInoutUpdates, cheader.CAnnotationWord.salInoutUpdatesBytes]
+
+// The words whose count C reads, those whose count it writes, and those of either that count bytes.
+let readCountWords = [cheader.CAnnotationWord.salInReads, cheader.CAnnotationWord.salInReadsBytes]
+
+let writtenCountWords = [cheader.CAnnotationWord.salOutWrites, cheader.CAnnotationWord.salOutWritesBytes, cheader.CAnnotationWord.salOutWritesZ, cheader.CAnnotationWord.salInoutUpdates, cheader.CAnnotationWord.salInoutUpdatesBytes]
+
+let byteCountWords = [cheader.CAnnotationWord.salInReadsBytes, cheader.CAnnotationWord.salOutWritesBytes, cheader.CAnnotationWord.salInoutUpdatesBytes]
+
 // Said are the words that a declaration says of a parameter or a result.
 type Said
 	let words as cheader.CAnnotations
@@ -123,36 +164,50 @@ type Said
 		return Option.none
 	end 'find'
 
-	// saysNull is whether a null is said to be allowed, by itself or beside what else a macro says.
+	function hasAny(among AnnotationWords) returns bool
+		for word in among 'words'
+			if self.has(word) then return true
+		end 'words'
+		return false
+	end 'hasAny'
+
 	function saysNull() returns bool
-		return self.has(cheader.CAnnotationWord.salInOpt) or self.has(cheader.CAnnotationWord.nullable) or self.has(cheader.CAnnotationWord.salRetMaybeNull)
+		return self.hasAny(nullWords)
 	end 'saysNull'
 
 	// saysNullElsewhere is whether a null is allowed where a number, an array or a place that C writes is given.
 	function saysNullElsewhere() returns bool
-		return self.saysNull() or self.has(cheader.CAnnotationWord.salOutOpt) or self.has(cheader.CAnnotationWord.salInoutOpt) or self.has(cheader.CAnnotationWord.salInReadsOpt) or self.has(cheader.CAnnotationWord.salOutWritesOpt)
+		return self.saysNull() or self.hasAny(nullElsewhereWords)
 	end 'saysNullElsewhere'
 
 	function forbidsNull() returns bool
-		for word in [cheader.CAnnotationWord.salIn, cheader.CAnnotationWord.salInZ, cheader.CAnnotationWord.nonnullPointer, cheader.CAnnotationWord.nonnullAttribute, cheader.CAnnotationWord.returnsNonnull, cheader.CAnnotationWord.salRetNotNull] 'words'
-			if self.has(word) then return true
-		end 'words'
-		return false
+		return self.hasAny(nonNullWords)
 	end 'forbidsNull'
 
-	// readCount is the count of elements that C reads, by the text of the header, and writtenCount of those that it writes.
-	function readCount() returns Option with String
-		return self.countOf([cheader.CAnnotationWord.salInReads, cheader.CAnnotationWord.salInReadsBytes])
+	// reads is whether C is said to read what is pointed at before it writes there, if it writes, and writes whether it does.
+	function reads() returns bool
+		return self.hasAny(inWords)
+	end 'reads'
+
+	function writes() returns bool
+		return self.hasAny(outWords)
+	end 'writes'
+
+	// readCount is the count that C reads, and writtenCount the one that it writes.
+	function readCount() returns Option with Counted
+		return self.countOf(readCountWords)
 	end 'readCount'
 
-	function writtenCount() returns Option with String
-		return self.countOf([cheader.CAnnotationWord.salOutWrites, cheader.CAnnotationWord.salOutWritesBytes, cheader.CAnnotationWord.salOutWritesZ, cheader.CAnnotationWord.salInoutUpdates, cheader.CAnnotationWord.salInoutUpdatesBytes])
+	function writtenCount() returns Option with Counted
+		return self.countOf(writtenCountWords)
 	end 'writtenCount'
 
-	function countOf(counted AnnotationWords) returns Option with String
+	function countOf(counted AnnotationWords) returns Option with Counted
 		for word in counted 'counted'
 			let held = self.find(word)
-			if held.isSome() then return Option.some(textOr(held.unwrap().argument.clone(), fallback: ""))
+			if not held.isSome() then continue 'counted'
+			let unit = CountUnit.bytes if byteCountWords.contains(word) else CountUnit.elements
+			return Option.some(Counted.make(textOr(held.unwrap().argument.clone(), fallback: ""), unit: unit))
 		end 'counted'
 		return Option.none
 	end 'countOf'
@@ -817,7 +872,7 @@ extension Shapes
 	end 'wideUnitText'
 
 	function widePart(isConst bool, said Said) returns ForeignPart
-		if isConst or said.has(cheader.CAnnotationWord.salInZ) then return lentText(wideText, said: said, isConst: isConst)
+		if isConst or said.has(cheader.CAnnotationWord.salInZ) and not said.writes() then return lentText(wideText, said: said, isConst: isConst)
 		if said.writtenCount().isSome() then return writtenArray(self.wideUnitText(), said: said)
 		return markedPointer([ForeignChoice.of(ChoiceForm.wideText, typeText: wideText.clone()), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(self.wideUnitText()))], said: said)
 	end 'widePart'
@@ -825,10 +880,14 @@ extension Shapes
 	function charPart(to cheader.CTypeId, isConst bool, said Said) returns ForeignPart
 		let unit = self.integerText(self.integerOf(to).unwrap())
 		if said.readCount().isSome() and isConst then return readArray(unit, said: said)
-		if isConst or said.has(cheader.CAnnotationWord.salInZ) then return lentText(textText, said: said, isConst: isConst)
+		let isText = said.has(cheader.CAnnotationWord.salInZ)
+		if isConst or isText and not said.writes() then return lentText(textText, said: said, isConst: isConst)
 		if said.writtenCount().isSome() then return writtenArray(byteText, said: said)
-		if said.has(cheader.CAnnotationWord.salOut) then return ForeignPart.passed(ast.Convention.convSets, typeText: unit)
-		if said.has(cheader.CAnnotationWord.salInout) then return ForeignPart.passed(ast.Convention.convMutates, typeText: unit)
+		// A text that C writes over, with no count, has no one character to give.
+		if not isText 'character'
+			let settled = settledPlace(unit, said: said)
+			if settled.isSome() then return settled.unwrap()
+		end 'character'
 		return markedPointer([ForeignChoice.of(ChoiceForm.text, typeText: textText.clone()), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(unit)), ForeignChoice.of(ChoiceForm.changed, typeText: unit.clone())], said: said)
 	end 'charPart'
 
@@ -881,7 +940,7 @@ extension Shapes
 			choices.push(ForeignChoice.yours(ChoiceForm.one, typeText: "", own: OwnDeclaration.recordOf(pointerText.clone())))
 			return markedPointer(choices, said: said)
 		end 'read'
-		let isOutput = said.has(cheader.CAnnotationWord.salOutptr) or said.has(cheader.CAnnotationWord.salOutptrOpt) or said.has(cheader.CAnnotationWord.salOutptrResultMaybeNull)
+		let isOutput = (said.has(cheader.CAnnotationWord.salOutptr) or said.has(cheader.CAnnotationWord.salOutptrOpt) or said.has(cheader.CAnnotationWord.salOutptrResultMaybeNull)) and not said.reads()
 		let orNull = isOutput and not said.has(cheader.CAnnotationWord.salOutptr)
 		let isUntyped = d.types.isVoid(target)
 		if record.isSome() and self.isForeign(record.clone().unwrap()) 'foreign'
@@ -933,20 +992,34 @@ function arraysPart(unit String, isConst bool, said Said) returns ForeignPart
 	return markedPointer(choices, said: said)
 end 'arraysPart'
 
-// settledPlace is a place that C writes, where the header says how.
+// settledPlace is a place that C writes, where the header says how. One that C is said to read too is changed, whichever
+// words say the two, and is left to the user where the value that C reads may be null.
 function settledPlace(unit String, said Said) returns Option with ForeignPart
-	if said.has(cheader.CAnnotationWord.salOut) then return Option.some(ForeignPart.passed(ast.Convention.convSets, typeText: unit.clone()))
-	if said.has(cheader.CAnnotationWord.salInout) then return Option.some(ForeignPart.passed(ast.Convention.convMutates, typeText: unit.clone()))
+	let changed = Option.some(ForeignPart.passed(ast.Convention.convMutates, typeText: unit.clone()))
+	if said.has(cheader.CAnnotationWord.salInout) then return changed
+	if said.has(cheader.CAnnotationWord.salOut) 'out'
+		if not said.reads() then return Option.some(ForeignPart.passed(ast.Convention.convSets, typeText: unit.clone()))
+		return Option.none if said.saysNull() else changed
+	end 'out'
 	if said.writtenCount().isSome() then return Option.some(writtenArray(unit, said: said))
 	return Option.none
 end 'settledPlace'
 
 function writtenArray(unit String, said Said) returns ForeignPart
-	return ForeignPart.assumed(ast.Convention.convMutates, typeText: arrayText(unit), assumption: "C may write up to {said.writtenCount().unwrap()} elements: give an array of that size")
+	let written = said.writtenCount().unwrap()
+	let read = said.readCount()
+	var size = "give an array of that size"
+	if written.unit == CountUnit.bytes then size = "give an array that holds them"
+	var counts = "C may write up to {written.text()}"
+	if read.isSome() 'both'
+		counts = "{counts} and reads up to {read.unwrap().text()}"
+		size = "give an array that holds the more"
+	end 'both'
+	return ForeignPart.assumed(ast.Convention.convMutates, typeText: arrayText(unit), assumption: "{counts}: {size}")
 end 'writtenArray'
 
 function readArray(unit String, said Said) returns ForeignPart
-	return ForeignPart.assumed(ast.Convention.convLet, typeText: arrayText(unit), assumption: "C reads up to {said.readCount().unwrap()} elements")
+	return ForeignPart.assumed(ast.Convention.convLet, typeText: arrayText(unit), assumption: "C reads up to {said.readCount().unwrap().text()}")
 end 'readArray'
 
 function lentText(name String, said Said, isConst bool) returns ForeignPart
