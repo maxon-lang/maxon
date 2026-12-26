@@ -78,8 +78,9 @@ let networkPrefix = "// network:"
 let modelGapPrefix = "// model-gap:"
 
 // A program whose verdict the move mode (commandline.moveStacksFlag) cannot give says so: a kind of reason, one of
-// MoveGapKind, then what in the program meets the mode. A run of the mode runs it and leaves it out of its counts, and names it;
-// one where stacks move at every check fails it when it passes, since the reason no longer holds.
+// MoveGapKind, then what in the program meets the mode. A run of the mode runs it with a move at every check, whatever the
+// run's own n is, so that each run of the mode sees a mark whose reason no longer holds: the case passes, and fails the run.
+// Else the run leaves it out of its counts, and names it.
 let moveGapPrefix = "// move-gap:"
 
 // MoveGapKind is why the move mode cannot judge a program: it holds on to an address of its frame, it measures stacks, it
@@ -898,11 +899,14 @@ type CorpusOptions
 		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, skipsModel: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), stackMoves: 0, moveCountFile: "", pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, shard: SuiteShard.whole(), runCache: ""}
 	end 'new'
 
-	// programAssignments are the assignments (NAME=VALUE) that the run makes for each executable alone.
-	function programAssignments() returns StringArray
+	// programAssignments are the assignments (NAME=VALUE) that the run makes for each executable of one program alone. With
+	// everyCheck, a run that moves stacks moves them at every check of this program.
+	function programAssignments(everyCheck bool) returns StringArray
 		var assignments = StringArray.create(0)
 		if stackMoves > 0 'moves'
-			assignments.push("{ir.moveStacksVariable}={stackMoves}")
+			var every = stackMoves
+			if everyCheck then every = 1
+			assignments.push("{ir.moveStacksVariable}={every}")
 			if not moveCountFile.isEmpty() then assignments.push("{ir.moveCountFileVariable}={moveCountFile}")
 		end 'moves'
 		return assignments
@@ -2026,7 +2030,7 @@ end 'compiledSource'
 // runNative runs the executable and checks its output and exit code against what the program expects. The memory limit
 // of the directive is not enforced. The program runs in directory.
 function runNative(exe String, expect Expectation, options CorpusOptions, workers Count, serial Count, directory String) returns TestResult
-	var environment = options.programAssignments()
+	var environment = options.programAssignments(expect.moveGap.isSome())
 	if workers > 0 then environment.push("{ir.maxProcsVariable}={workers}")
 	match consumes runExecutable(exe, runner: options.runner, directory: directory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none) 'run'
 		ran(out) then return checkProgramRun(out, running: ast.StringList.create(0), exe: exe, expect: expect)
@@ -2164,7 +2168,7 @@ function sanitizedProgramRun(sanitized SharedRuntime, file String, exe String, e
 	var errs = diag.ErrorList.create(0)
 	_ = compileProjectWith(sanitized, path: file, output: exe, options: testOptions(sanitized.blankOptions()), errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
-	var environment = options.programAssignments()
+	var environment = options.programAssignments(expect.moveGap.isSome())
 	if expect.frees.count() > 0 then environment.push(freeLogAssignment())
 	let directory = RunDirectory.make(runScratch, name: "{serial}-sanitized")
 	let run = runExecutable(exe, runner: options.runner, directory: directory.path, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)
