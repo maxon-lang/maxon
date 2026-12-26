@@ -255,19 +255,17 @@ let volumeLinkPrefix = "\\\\?\\"
 // is, and an absolute one by the object manager's prefix as Go's normaliseLinkPath writes it, a drive without the prefix
 // (`C:\x`), a share by two backslashes (`\\server\share`) and a volume by GUID behind `\\?\`.
 function linkText(name Count, units Count, relative bool) returns String
-	var prefix = ""
-	var skipped = 0 as Count
-	if not relative and spells(name, units: units, at: 0, form: objectManagerPrefix) 'absolute'
-		if units >= devicePrefixUnits + drivePrefixUnits and isDrivePrefix(unitAt(name, index: devicePrefixUnits), colon: unitAt(name, index: devicePrefixUnits + 1)) 'drive'
-			skipped = devicePrefixUnits
-		end 'drive' else if spells(name, units: units, at: devicePrefixUnits, form: shareMarker) 'share'
-			prefix = shareLinkPrefix
-			skipped = sharePrefixedUnits
-		end 'share' else if spells(name, units: units, at: 0, form: volumePrefix) 'volume'
-			prefix = volumeLinkPrefix
-			skipped = devicePrefixUnits
-		end 'volume'
-	end 'absolute'
+	if relative or not spells(name, units: units, at: 0, form: objectManagerPrefix) then return linkTextBehind("", name: name, units: units, skipped: 0)
+	if units >= devicePrefixUnits + drivePrefixUnits and isDrivePrefix(unitAt(name, index: devicePrefixUnits), colon: unitAt(name, index: devicePrefixUnits + 1)) 'drive'
+		return linkTextBehind("", name: name, units: units, skipped: devicePrefixUnits)
+	end 'drive'
+	if spells(name, units: units, at: devicePrefixUnits, form: shareMarker) then return linkTextBehind(shareLinkPrefix, name: name, units: units, skipped: sharePrefixedUnits)
+	if spells(name, units: units, at: 0, form: volumePrefix) then return linkTextBehind(volumeLinkPrefix, name: name, units: units, skipped: devicePrefixUnits)
+	return linkTextBehind("", name: name, units: units, skipped: 0)
+end 'linkText'
+
+// linkTextBehind is a prefix and the UTF-8 of a name of units units past the first skipped.
+function linkTextBehind(prefix String, name Count, units Count, skipped Count) returns String
 	let kept = __Raw.wrappingSub(units, right: skipped)
 	if kept >= textUnitLimit then panic("link text too long to convert")
 	let prefixBytes = __Raw.stringLength(prefix)
@@ -275,7 +273,7 @@ function linkText(name Count, units Count, relative bool) returns String
 	copyBytes(__Raw.stringBytes(prefix), target: room, count: prefixBytes)
 	let written = utf8FromUtf16(__Raw.wrappingAdd(name, right: unitOffset(skipped)), units: kept, dst: __Raw.wrappingAdd(room, right: prefixBytes))
 	return stringOfRoom(room, length: __Raw.wrappingAdd(prefixBytes, right: written))
-end 'linkText'
+end 'linkTextBehind'
 
 // The most units that a form adds to a path: the `\??\UNC\` of a share in the place of its two backslashes.
 let linkFormGrowthUnits = 6 as Count
