@@ -282,14 +282,20 @@ function emitSlotHandler(mutates u CodeUnit)
 	u.asm.movImm(x64WindowsHostResult, imm: exceptionContinueSearch)
 	u.asm.ret()
 	u.asm.bind(leaves)
-	u.asm.push(rbp)
-	u.asm.mov(rbp, src: rsp)
-	u.asm.subImm(rsp, imm: imm32Of(fromCKeptBytes))
-	emitX64EnterFromC(u, system: ast.TargetSystem.windows, keeps: negatedImm32(fromCKeptBytes))
+	emitSlotLeftFrame(u, system: ast.TargetSystem.windows)
 	u.asm.loadWord32(argWord(), base: rcx, disp: 0)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
 	u.asm.ud2()
 end 'emitSlotHandler'
+
+// emitSlotLeftFrame begins the code that ends the worker as something leaves the frame of an entry: an entry from C with a frame of its own, which
+// keeps the registers of its arguments.
+function emitSlotLeftFrame(mutates u CodeUnit, system ast.TargetSystem)
+	u.asm.push(rbp)
+	u.asm.mov(rbp, src: rsp)
+	u.asm.subImm(rsp, imm: imm32Of(fromCKeptBytes))
+	emitX64EnterFromC(u, system: system, keeps: negatedImm32(fromCKeptBytes))
+end 'emitSlotLeftFrame'
 
 // The frame of System V's entry from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's stack arguments; below it C's two
 // words of float modes, the word of its errors, the words of the running stack that it left, the registers that System V has a callee keep, and the
@@ -388,10 +394,7 @@ end 'sysVSlotWord'
 // on in a frame above while the program still runs the function that C called, so it ends the worker and never answers. It is an entry from C itself, as
 // the handler of Windows's entry is.
 function emitSysVSlotPersonality(mutates u CodeUnit)
-	u.asm.push(rbp)
-	u.asm.mov(rbp, src: rsp)
-	u.asm.subImm(rsp, imm: imm32Of(fromCKeptBytes))
-	emitX64EnterFromC(u, system: ast.TargetSystem.linux, keeps: negatedImm32(fromCKeptBytes))
+	emitSlotLeftFrame(u, system: ast.TargetSystem.linux)
 	u.asm.movImm(argWord(), imm: jumpOfNoCode)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
 	u.asm.ud2()
