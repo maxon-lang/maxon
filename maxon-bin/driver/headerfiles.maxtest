@@ -1,0 +1,126 @@
+// What the disk answers the reader of headers, and where a header of the command line is found.
+
+function entrySaid(entry HeaderEntry) returns String
+	return match entry 'entry'
+		file(size) gives "a file of {size} bytes"
+		nothing gives "nothing"
+		other(why) gives why.clone()
+		unseen(why) gives "unseen: {why}"
+	end 'entry'
+end 'entrySaid'
+
+function answerSaid(answer cheader.FileAnswer) returns String
+	return match answer 'answer'
+		file(bytes, _) gives "a file: {String.from(bytes)}"
+		missing gives "missing"
+		tooLarge gives "too large"
+		unreadable(why) gives "unreadable: {why}"
+	end 'answer'
+end 'answerSaid'
+
+function identityAt(path String) returns String
+	return match DiskHeaders.make().read(path, most: 100) 'answer'
+		file(_, identity) gives identity.clone()
+		missing gives panic("no file at {path}")
+		tooLarge gives panic("too large: {path}")
+		unreadable(why) gives panic("unreadable: {path}: {why}")
+	end 'answer'
+end 'identityAt'
+
+function namedSaid(written String, directories ast.StringList) returns String
+	return match namedHeader(written, directories: directories) 'named'
+		found(path) gives "found {path}"
+		refused(why) gives "refused: {why}"
+	end 'named'
+end 'namedSaid'
+
+function headerWritten(directory String, name String, text String) returns String
+	let path = FilePath.joinedSpelling(directory, name: name)
+	writeTestFile(path, text: text)
+	return path
+end 'headerWritten'
+
+test 'a regular file is read, one of more bytes than asked for is too large, and no other entry is a file'
+	var made = TestDirectory.make("headers", of: "read")
+	let header = headerWritten(made.path, name: "a.h", text: "int a;\n")
+	let inner = made.madeBelow("inner")
+	mustRead(entrySaid(headerEntryAt(header)), wanted: "a file of 7 bytes")
+	mustRead(answerSaid(DiskHeaders.make().read(header, most: 7)), wanted: "a file: int a;\n")
+	mustRead(answerSaid(DiskHeaders.make().read(header, most: 6)), wanted: "too large")
+	mustRead(entrySaid(headerEntryAt(inner)), wanted: "it is a directory")
+	mustRead(answerSaid(DiskHeaders.make().read(inner, most: 100)), wanted: "missing")
+	for absent in [FilePath.joinedSpelling(made.path, name: "b.h"), FilePath.joinedSpelling(header, name: "b.h")] 'absent'
+		mustRead(entrySaid(headerEntryAt(absent)), wanted: "nothing")
+		mustRead(answerSaid(DiskHeaders.make().read(absent, most: 100)), wanted: "missing")
+	end 'absent'
+	made.ended()
+end
+
+test 'a header is one file however its path is spelled, and two hard links are two'
+	var made = TestDirectory.make("headers", of: "identity")
+	let header = headerWritten(made.path, name: "a.h", text: "int a;\n")
+	_ = made.madeBelow("inner")
+	let identity = identityAt(header)
+	mustRead(identityAt("{made.path}/./a.h"), wanted: identity)
+	mustRead(identityAt("{made.path}/inner/../a.h"), wanted: identity)
+	#if os(Windows) or os(macOS)
+		mustRead(identityAt("{made.path}/A.H"), wanted: identity)
+	#endif
+	let second = FilePath.joinedSpelling(made.path, name: "b.h")
+	#if os(Windows)
+		toolRan("fsutil", arguments: ["hardlink", "create", second.clone(), header.clone()])
+	#else
+		toolRan("ln", arguments: [header.clone(), second.clone()])
+	#endif
+	mustHold(identityAt(second) != identity, what: "a hard link has a name of its own, and {identity} was said of both")
+	made.ended()
+end
+
+test 'a header of the command line is taken as written, or else from the directories in their order'
+	var made = TestDirectory.make("headers", of: "named")
+	let first = made.madeBelow("first")
+	let second = made.madeBelow("second")
+	let inFirst = headerWritten(first, name: "a.h", text: "int a;\n")
+	_ = headerWritten(second, name: "a.h", text: "int a;\n")
+	let inSecond = headerWritten(second, name: "b.h", text: "int b;\n")
+	mustRead(namedSaid(inFirst, directories: [second.clone()]), wanted: "found {inFirst}")
+	mustRead(namedSaid("a.h", directories: [first.clone(), second.clone()]), wanted: "found {first}/a.h")
+	mustRead(namedSaid("b.h", directories: [first.clone(), second.clone()]), wanted: "found {second}/b.h")
+	mustRead(namedSaid("headers-nowhere.h", directories: [first.clone()]), wanted: "refused: there is no such file, here or in a directory that --include= gives")
+	mustRead(namedSaid("headers-nowhere.h", directories: ast.StringList.create(0)), wanted: "refused: there is no such file; --include=<dir> has it looked for in <dir> too")
+	mustRead(namedSaid("{inSecond}.none", directories: [first.clone()]), wanted: "refused: there is no such file")
+	mustRead(namedSaid(first, directories: ast.StringList.create(0)), wanted: "refused: it is a directory")
+	made.ended()
+end
+
+#if os(Windows)
+	test 'a device name of Windows is no header, whatever directory, extension or stream the path gives it'
+		for named in ["CON", "con.h", "nul.H", "inc/NUL.txt", "inc\\Aux", "C:COM1", "com9.h", "COM¹", "lpt0.h", "CONIN$", "conout$.h", "prn :x", "\\\\.\\pipe\\x", "//./COM5"] 'devices'
+			mustRead(entrySaid(headerEntryAt(named)), wanted: "it is a device name of Windows")
+			mustRead(answerSaid(DiskHeaders.make().read(named, most: 100)), wanted: "missing")
+		end 'devices'
+		for named in ["console.h", "config.h", "com10.h", "auxiliary/a.h", "nul/a.h", "lpt.h"] 'files'
+			mustHold(not namesWindowsDevice(named), what: "{named} is taken for a device")
+		end 'files'
+	end
+#else
+	test 'a FIFO or a device is no header, and is not opened'
+		var made = TestDirectory.make("headers", of: "special")
+		let fifo = FilePath.joinedSpelling(made.path, name: "fifo.h")
+		toolRan("mkfifo", arguments: [fifo.clone()])
+		mustRead(entrySaid(headerEntryAt(fifo)), wanted: "it is a named pipe, not a regular file")
+		mustRead(answerSaid(DiskHeaders.make().read(fifo, most: 100)), wanted: "missing")
+		mustRead(namedSaid(fifo, directories: ast.StringList.create(0)), wanted: "refused: it is a named pipe, not a regular file")
+		mustRead(entrySaid(headerEntryAt("/dev/null")), wanted: "it is a device, not a regular file")
+		made.ended()
+	end
+
+	test 'a header through a link is the file that the link names'
+		var made = TestDirectory.make("headers", of: "link")
+		let header = headerWritten(made.path, name: "a.h", text: "int a;\n")
+		let link = FilePath.joinedSpelling(made.path, name: "b.h")
+		toolRan("ln", arguments: ["-s", "a.h", link.clone()])
+		mustRead(identityAt(link), wanted: identityAt(header))
+		made.ended()
+	end
+#endif

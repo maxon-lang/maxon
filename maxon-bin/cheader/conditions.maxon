@@ -1,72 +1,76 @@
-// ConditionNames is what a name is in an #if, after its macros: 0, whatever it is, but nothing where the reader does not know.
-type ConditionNames implements ConstantNames
-	// unknown is why a token of the condition has no answer, by its number.
-	var unknown as table.IntMap with String
+// A Reader gives the names of a condition, after its macros: 0, whatever the name is, but nothing where the reader does not know.
+extension Reader implements ConstantNames
+	function tokenAt(at Count) returns CToken
+		return tokenOf(condition, at: at)
+	end 'tokenAt'
 
-	static function new() returns ConditionNames
-		return ConditionNames{unknown: table.IntMap.new()}
-	end 'new'
+	function texts() returns borrowed Spellings
+		return spellings
+	end 'texts'
 
-	function castAt(mutates self, tokens CTokens, at Count) returns Option with CastType throws Stop
+	function castAt(mutates self, at Count) returns Option with CastType throws Stop
 		return Option.none
 	end 'castAt'
 
-	function valueAt(mutates self, tokens CTokens, at Count, isAsked bool) returns Option with NamedValue throws Stop
-		if isAsked and unknown.has(at) then throw Stop.at(table.itemAt(tokens, at: at).place, why: (try unknown.get(at) otherwise panic("cheader: a reason that is not held")).clone())
+	function valueAt(mutates self, at Count, isAsked bool) returns Option with NamedValue throws Stop
+		if isAsked and unknowns.has(at) 'unknown'
+			unanswered = Option.some((try unknowns.get(at) otherwise panic("cheader: a reason that is not held")).clone())
+			throw Stop.at(self.tokenAt(at).place, why: unanswered.clone().unwrap().why.clone())
+		end 'unknown'
 		return Option.some(NamedValue.make(CNumber.of(0, integer: CInteger.signedLongLong), next: table.successor(at)))
 	end 'valueAt'
-end 'ConditionNames'
+end 'Reader'
 
 // readCondition reads the rest of an #if or #elif, and is its answer.
 function readCondition(mutates r Reader, place Place) returns bool throws Stop
 	try readConditionLine(r)
 	openLine(r, from: 0)
 	r.isInCondition = true
-	var tokens = CTokens.create(0)
-	var known = ConditionNames.new()
+	r.condition = CTokens.create(0)
+	r.unknowns = table.IntMap.new()
 	while true 'tokens'
 		let token = try nextToken(r)
 		if token.kind == CTokenKind.end then break 'tokens'
 		if token.kind == CTokenKind.name and token.text == KnownWord.defined.id() 'defined'
 			let operand = try readDefined(r, name: token)
 			match definedAnswer(r, name: operand.text) 'answer'
-				some(isDefined) then tokens.push(numberToken(r, value: isDefined, place: token.place))
-				none then pushUnknown(tokens, names: known, token: operand, why: libraryText(r, name: operand.text))
+				some(isDefined) then r.condition.push(numberToken(r, value: isDefined, place: token.place))
+				none then pushUnknown(r, token: operand, unanswered: unansweredOf(r, name: operand.text))
 			end 'answer'
 			continue 'tokens'
 		end 'defined'
 		let builtIn = r.macros.builtInOf(token.text) if token.kind == CTokenKind.name else BuiltIn.none
 		if builtIn == BuiltIn.hasInclude or builtIn == BuiltIn.hasIncludeNext 'include'
 			let isFound = try readHasInclude(r, name: token, isNext: builtIn == BuiltIn.hasIncludeNext)
-			tokens.push(numberToken(r, value: isFound, place: token.place))
+			r.condition.push(numberToken(r, value: isFound, place: token.place))
 			continue 'tokens'
 		end 'include'
 		if builtIn != BuiltIn.none 'question'
 			let asked = try readQuestion(r, name: token)
 			match questionAnswer(r, builtIn: builtIn, asked: asked) 'answer'
-				some(answer) then tokens.push(CToken.make(CTokenKind.number, spaceBefore: true, text: r.spellings.internText("{answer}"), place: token.place, use: 0))
-				none then pushUnknown(tokens, names: known, token: token, why: "'{r.spellings.textOf(token.text)}({shortened(asked)})', whose answer the reader does not know")
+				some(answer) then r.condition.push(CToken.make(CTokenKind.number, spaceBefore: true, text: r.spellings.internText("{answer}"), place: token.place, use: 0))
+				none then pushUnknown(r, token: token, unanswered: Unanswered.of("'{r.spellings.textOf(token.text)}({shortened(asked)})', whose answer the reader does not know"))
 			end 'answer'
 			continue 'tokens'
 		end 'question'
-		if token.kind == CTokenKind.name and r.macros.named(token.text) == 0 and not definedAnswer(r, name: token.text).holds(false) 'library'
-			pushUnknown(tokens, names: known, token: token, why: libraryText(r, name: token.text))
+		if token.kind == CTokenKind.name and r.macros.named(token.text) == 0 and (r.unsettled.has(token.text as Count) or not definedAnswer(r, name: token.text).holds(false)) 'library'
+			pushUnknown(r, token: token, unanswered: unansweredOf(r, name: token.text))
 			continue 'tokens'
 		end 'library'
-		tokens.push(token)
+		r.condition.push(token)
 	end 'tokens'
 	r.isInCondition = false
 	popContext(r)
-	if tokens.isEmpty() then throw Stop.at(place, why: "an #if with no condition")
-	var names = known as ConstantNames
-	let answer = try constantAt(r.spellings, tokens: tokens, at: 0, rules: ConstantRules.condition(r.cTarget), names: names)
-	if answer.next < tokens.count() then throw Stop.at(table.itemAt(tokens, at: answer.next).place, why: "a condition that does not end before '{shortened(r.spellings.textOf(table.itemAt(tokens, at: answer.next).text))}'")
+	if r.condition.isEmpty() then throw Stop.at(place, why: "an #if with no condition")
+	let answer = try r.constantAt(0, rules: ConstantRules.condition(r.cTarget))
+	let after = r.tokenAt(answer.next)
+	if after.kind != CTokenKind.end then throw Stop.at(after.place, why: "a condition that does not end before '{shortened(r.spellings.textOf(after.text))}'")
 	return not answer.number.isZero()
 end 'readCondition'
 
-function pushUnknown(mutates tokens CTokens, mutates names ConditionNames, token CToken, why String)
-	names.unknown.insert(tokens.count(), value: why.clone())
-	tokens.push(CToken.make(CTokenKind.name, spaceBefore: true, text: token.text, place: token.place, use: token.use))
+function pushUnknown(mutates r Reader, token CToken, consumes unanswered Unanswered)
+	r.unknowns.insert(r.condition.count(), value: unanswered)
+	r.condition.push(CToken.make(CTokenKind.name, spaceBefore: true, text: token.text, place: token.place, use: token.use))
 end 'pushUnknown'
 
 function numberToken(r Reader, value bool, place Place) returns CToken

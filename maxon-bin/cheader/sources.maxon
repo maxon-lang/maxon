@@ -1,8 +1,8 @@
 // HeaderPosition is where a place is: the line and the column, in bytes, of the file as it is on disk, whatever a `#line` says.
-type HeaderPosition
-	var file as String
-	var line as Count
-	var column as Count
+export type HeaderPosition
+	export var file as String
+	export var line as Count
+	export var column as Count
 
 	static function make(consumes file String, line Count, column Count) returns HeaderPosition
 		return HeaderPosition{file: file, line: line, column: column}
@@ -23,13 +23,14 @@ end 'Source'
 
 typealias SourceList = Array with Source
 
-// Entry is one time that a source is read: the place of its first byte.
+// Entry is one time that a source is read: the place of its first byte, and that of the #include that asks for it, or noPlace.
 type Entry implements table.Keyed
 	var base as Place
 	var source as Word32
+	var includer as Place
 
-	static function make(base Place, source Word32) returns Entry
-		return Entry{base: base, source: source}
+	static function make(base Place, source Word32, includer Place) returns Entry
+		return Entry{base: base, source: source, includer: includer}
 	end 'make'
 
 	function sortKey() returns Count
@@ -41,6 +42,12 @@ typealias Entries = Array with Entry
 
 typealias Tallies = Array with Count
 
+typealias SourceNumbers = table.IntMap with table.Places
+
+typealias SourceSet = Array with bool
+
+typealias ReachedFiles = Array with SourceSet
+
 // Sources are the files of a unit, each held once, and the order in which they are read.
 type Sources
 	var files as SourceList
@@ -49,9 +56,13 @@ type Sources
 	var entered as Tallies
 	// next is the place that the next entry starts at.
 	var next as Count
+	// given are the headers that the reading was asked for, and asked, for each file, those that its #includes ask for, one that a
+	// `#pragma once` closes too.
+	var given as Words32
+	var asked as SourceNumbers
 
 	static function new() returns Sources
-		return Sources{files: SourceList.create(0), entries: Entries.create(0), entered: Tallies.create(0), next: 1}
+		return Sources{files: SourceList.create(0), entries: Entries.create(0), entered: Tallies.create(0), next: 1, given: Words32.create(0), asked: SourceNumbers.new()}
 	end 'new'
 
 	function add(mutates self, consumes source Source) returns Count
@@ -60,9 +71,14 @@ type Sources
 		return table.predecessor(files.count())
 	end 'add'
 
-	function enter(mutates self, source Count) returns Place
+	function ask(mutates self, asker Count, source Count)
+		let known = try (asked.get(asker)).clone() otherwise table.Places.create(0)
+		if not known.contains(source) then table.pushPlace(asked, key: asker, place: source)
+	end 'ask'
+
+	function enter(mutates self, source Count, includer Place) returns Place
 		let base = try next as Place otherwise panic("cheader: a unit of more bytes than its bound")
-		entries.push(Entry.make(base, source: wordOf(source)))
+		entries.push(Entry.make(base, source: wordOf(source), includer: includer))
 		table.countUp(entered, at: source)
 		next = target.sum(target.sum(next, b: self.textOf(source).count()), b: 1)
 		return base
@@ -89,6 +105,55 @@ type Sources
 		let start = table.itemAt(source.clean.lineStarts, at: table.predecessor(line))
 		return HeaderPosition.make(source.path.clone(), line: line, column: try offset - start + 1 otherwise panic("cheader: a place before its line"))
 	end 'position'
+
+	function sourceOf(place Place) returns Count
+		return self.entryOf(place).source as Count
+	end 'sourceOf'
+
+	function filesOf(place Place) returns ast.StringList
+		var paths = ast.StringList.create(0)
+		var inner = place
+		while inner != noPlace 'files'
+			let entry = self.entryOf(inner)
+			paths.push(self.pathOf(entry.source as Count).clone())
+			inner = entry.includer
+		end 'files'
+		return paths
+	end 'filesOf'
+
+	// reachedFiles is, for each given header, whether each source is it or is asked for by one that it reaches. Two paths to one file
+	// are one source here.
+	function reachedFiles() returns ReachedFiles
+		var firsts = table.StringMap.new() as table.StringMap with Count
+		var one = Tallies.create(0)
+		for (at, file) in files.enumerated() 'files'
+			let first = try firsts.get(file.identity) otherwise at as Count
+			firsts.insert(file.identity.clone(), value: first)
+			one.push(first)
+		end 'files'
+		var all = ReachedFiles.create(0)
+		for header in given 'given'
+			var isReached = SourceSet.create(files.count())
+			var waiting = Tallies from [table.itemAt(one, at: header as Count)]
+			while not waiting.isEmpty() 'sources'
+				let source = waiting.pop()
+				if table.itemAt(isReached, at: source) then continue 'sources'
+				table.setItemAt(isReached, at: source, value: true)
+				for (at, first) in one.enumerated() 'files'
+					if first != source then continue 'files'
+					for other in try (asked.get(at as Count)).clone() otherwise table.Places.create(0) 'asked'
+						waiting.push(table.itemAt(one, at: other))
+					end 'asked'
+				end 'files'
+			end 'sources'
+			var ofEach = SourceSet.create(0)
+			for first in one 'files'
+				ofEach.push(table.itemAt(isReached, at: first))
+			end 'files'
+			all.push(ofEach)
+		end 'given'
+		return all
+	end 'reachedFiles'
 
 	function lineOf(place Place) returns Count
 		return self.position(place).line

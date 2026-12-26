@@ -21,3 +21,12 @@ typedef unsigned int socklen_t;
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
+
+#if defined(__APPLE__)
+#define _POSIX_THREADS 200112L
+#define _POSIX_THREAD_SAFE_FUNCTIONS 200112L
+#else
+#define _POSIX_THREADS 200809L
+#define _POSIX_THREAD_SAFE_FUNCTIONS 200809L
+#define _XOPEN_UNIX 1
+#endif

@@ -1,0 +1,85 @@
+// What an answer holds beside its lines, and which functions and headers a run is about.
+
+let linuxTarget = cheader.CTarget.x64Linux
+
+function firstAnswer(source String, header String) returns HeaderAnswer
+	let answers = comparedWith(source, files: [onlyHeader, header.clone()], headers: [onlyHeader], cTarget: linuxTarget)
+	return table.itemAt(table.itemAt(answers.types, at: 0).functions, at: 0).clone()
+end 'firstAnswer'
+
+// spelledFinding is what a finding says for a tool: its kind, its condition, its parameter, its field and its place.
+function spelledFinding(finding HeaderFinding) returns String
+	let condition = match finding.condition 'condition'
+		some(held) gives held.name.clone()
+		none gives "none"
+	end 'condition'
+	let place = match finding.place 'place'
+		some(held) gives headerPlaceText(held)
+		none gives "none"
+	end 'place'
+	let parameter = finding.parameter.clone().unwrap() if finding.parameter.isSome() else "none"
+	let field = finding.field.clone().unwrap() if finding.field.isSome() else "none"
+	return "{finding.kind.name} {condition} {parameter} {field} {place}"
+end 'spelledFinding'
+
+function spelledFindings(answer HeaderAnswer) returns String
+	var lines = StringArray.create(0)
+	for finding in answer.findings 'findings'
+		lines.push(spelledFinding(finding))
+	end 'findings'
+	return lines.joined(separator: "\n")
+end 'spelledFindings'
+
+test 'a finding names its condition, its parameter, its field and its place'
+	let record = "type Holding\n\tvar window as ForeignPointer\nend 'Holding'\n\n"
+	let library = "foreign type Lib has library \"libc.so.6\"\n\tforeign function f(p Holding, n CInt64)"
+	let struct = "struct holding \{\n\tlong window;\n\};\n"
+	table.assertEqStr(spelledFindings(firstAnswer("{record}{library}\nend 'Lib'\n", header: "{struct}void f(const struct holding *p, void *n);\n")), expected: "condition isAddress p window pairs.h:2\ncondition isNoAddress n none pairs.h:4", label: "two conditions")
+	table.assertEqStr(spelledFindings(firstAnswer("{record}{library} returns CInt\nend 'Lib'\n", header: "struct holding \{\n\tint window;\n\};\nvoid f(const struct holding *p, __int128 n);\n")), expected: "difference none p window pairs.h:2\ndifference none none none pairs.h:4\nundecided none n none pairs.h:4", label: "differences, and what is not decided after them")
+end 'a finding names its condition, its parameter, its field and its place'
+
+test 'an answer has the names of both declarations and where C has its own'
+	let library = "foreign type Lib has library \"libc.so.6\"\n\tforeign function f(first CInt, second CInt)\nend 'Lib'\n"
+	let answer = firstAnswer(library, header: "\nvoid f(int a, int);\n")
+	table.assertEqStr(answer.declared.name, expected: "f", label: "the name")
+	table.assertEqStr("{answer.declared.at.file}:{answer.declared.at.line}", expected: "foreign.maxon:2", label: "the declaration")
+	table.assertEqStr(headerPlaceText(answer.header.clone().unwrap()), expected: "pairs.h:2", label: "the prototype")
+	var names = StringArray.create(0)
+	for name in answer.names 'names'
+		names.push("{name.here}={name.there}")
+	end 'names'
+	table.assertEqStr(names.joined(separator: " "), expected: "first=a second=", label: "the names")
+	table.assertEqStr("{firstAnswer(library, header: "void f(int a);\n").names.count()}", expected: "0", label: "names of parameters that are not as many")
+end 'an answer has the names of both declarations and where C has its own'
+
+// tally is how many functions have each status, and what the run comes to.
+function tally(answers HeaderAnswers) returns String
+	var words = StringArray.create(0)
+	for status in HeaderStatus.allCases 'statuses'
+		words.push("{answers.count(status)} {status.name}")
+	end 'statuses'
+	return "{words.joined(separator: ", ")}, {answers.conditional()} on a condition, {"complete" if answers.complete() else "to put right"}"
+end 'tally'
+
+// threeTypes are foreign types of which the second has no function in the headers of the test.
+let threeTypes = "foreign pointer Node\n\nforeign type First has library \"one\"\n\tforeign function make() returns Node\n\tforeign function lost(n CInt)\n\tforeign function size(n CInt)\nend 'First'\n\nforeign type Second has library \"two\"\n\tforeign function other(n CInt)\nend 'Second'\n\nforeign type Third has library \"three\"\n\tforeign function take(n Node)\n\tforeign function store(n ForeignPointer)\nend 'Third'\n"
+
+test 'a run is about the types that the headers have a function of, and names a header that has none'
+	let files = ["first.h", "struct node *make(void);\n#define size(n) ((n) + 1)\n", "third.h", "#include \"inner.h\"\n", "inner.h", "#pragma once\nstruct point;\nvoid take(struct point *n);\nvoid store(void (*n)(void));\n", "other.h", "void unused(void);\n"]
+	let answers = comparedWith(threeTypes, files: files, headers: ["first.h", "third.h", "other.h", "inner.h"], cTarget: linuxTarget)
+	table.assertEqStr(answersText(answers), expected: "'make' agrees\n'lost' is in no given header\n'size' is in no given header, where it is a macro (first.h:2)\n'Second' is not compared\n'take' differs from inner.h:3: parameter 1 'n' is Node here and struct point * there: 'Node' is struct node * at 'make' (foreign.maxon:4)\n'store' agrees if the function given to parameter 1 'n' has the type void (*)(void) (inner.h:4)\nother.h declares nothing that is used", label: "the run")
+	table.assertEqStr(tally(answers), expected: "2 agrees, 1 differs, 0 notDecided, 2 inNoHeader, 1 on a condition, to put right", label: "the counts")
+end 'a run is about the types that the headers have a function of, and names a header that has none'
+
+test 'a run is complete where every function that is compared agrees and every header is used'
+	let source = "foreign type First has library \"one\"\n\tforeign function store(n ForeignPointer)\nend 'First'\n\nforeign type Second has library \"two\"\n\tforeign function other(n CInt)\nend 'Second'\n"
+	table.assertEqStr(tally(comparedWith(source, files: ["a.h", "void store(void (*n)(void));\n"], headers: ["a.h"], cTarget: linuxTarget)), expected: "1 agrees, 0 differs, 0 notDecided, 0 inNoHeader, 1 on a condition, complete", label: "a condition and a type that is not compared")
+	table.assertEqStr(tally(comparedWith(source, files: ["a.h", "void store(void *n);\n", "b.h", "int nothing;\n"], headers: ["a.h", "b.h"], cTarget: linuxTarget)), expected: "1 agrees, 0 differs, 0 notDecided, 0 inNoHeader, 0 on a condition, to put right", label: "a header that declares no function of the program's")
+	table.assertEqStr(tally(comparedWith(source, files: ["a.h", "void store(void *n, ...);\n"], headers: ["a.h"], cTarget: linuxTarget)), expected: "0 agrees, 0 differs, 1 notDecided, 0 inNoHeader, 0 on a condition, to put right", label: "a function that is not decided")
+end 'a run is complete where every function that is compared agrees and every header is used'
+
+test 'a function is found by the name that its library has it by'
+	let source = "foreign type Lib has library \"libc.so.6\"\n\tforeign function given(n CInt)\n\tforeign function kept(n CInt)\n\tforeign function plain(n CInt)\nend 'Lib'\n"
+	let header = "void given(int n) __asm__(\"kept\");\nvoid plain(long n);\n"
+	table.assertEqStr(comparedText(source, header: header, cTarget: linuxTarget), expected: "'given' is in no given header, where a program finds it as 'kept' (pairs.h:1)\n'kept' agrees\n'plain' differs from pairs.h:2: parameter 1 'n' is CInt here and long there", label: "a label")
+end 'a function is found by the name that its library has it by'

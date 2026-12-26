@@ -1032,25 +1032,31 @@
 		return set if childOver(wait) else unset
 	end 'exitLooked'
 
-	// childOver is whether the child of a wait has ended, its status to be had (endedNow) or, on Linux, held by its tracer
-	// (endedUncollected, tracedProcess). An untraced child that is a zombie is not over yet: its reaper is about to relay the STATUS,
-	// and whoever waited for the end reads it next. The tracer is looked for after the end, since one that collected the child between
-	// the two looks holds nothing. Go's Process.pidWait (os/exec_unix.go) likewise goes on from the exit it sees (blockUntilWaitable)
-	// to the wait4 that gives the status; it has no counterpart for a tracer's hold.
+	// childOver is whether the child of a wait has ended, its status to be had (endedNow) or held by its tracer (statusHeld). On Linux an
+	// untraced child that is a zombie is not over yet: its reaper is about to relay the STATUS, and whoever waited for the end reads it
+	// next. Go's Process.pidWait (os/exec_unix.go) likewise goes on from the exit it sees (blockUntilWaitable) to the wait4 that gives the
+	// status; it has no counterpart for a tracer's hold.
 	function childOver(wait Count) returns bool
-		if endedNow(wait) then return true
+		return endedNow(wait) or statusHeld(wait)
+	end 'childOver'
+
+	// statusHeld is whether the child of a wait that no wait has reaped has ended with its status held by its tracer. On Linux the tracer is
+	// looked for after the end, since one that collected the child between the two looks holds nothing.
+	function statusHeld(wait Count) returns bool
 		#if os(Linux)
 			let pid = wordAt(wait, offset: waitPidOffset)
 			return endedUncollected(pid) and tracedProcess(pid)
+		#elseif os(macOS)
+			return endHeldElsewhere(wordAt(wait, offset: waitPidOffset), status: 0)
 		#else
 			return false
 		#endif
-	end 'childOver'
+	end 'statusHeld'
 
 	// exitParked parks until the child of a wait has ended or the deadline has passed, on a watch of the child's exit of its own, since
 	// the run's entry may have a waiter; no cancel ends the park (a cancelled coroutine still gives a child its dump grace), and it
 	// parks not at all for a child whose status is taken, of which the host gives no watch (Linux's, a child that has no pidfd) or
-	// whose exit only a look brings about (exitOwedToLooks) or finds (tracerHolds). What woke it says nothing: the caller looks.
+	// whose exit only a look brings about (exitOwedToLooks) or finds (tracedProcess). What woke it says nothing: the caller looks.
 	// The watch is made under the look at the child, whose taking of the status takes what the watch is made by, the pid (macOS) or the handle (Windows). Go waits
 	// for its child in a blocking wait that takes no deadline and no context (os/pidfd_linux.go pidfdWait, os/exec_unix.go pidWait,
 	// os/exec_windows.go Process.wait), so a context's cancel does not end it either; its Cmd ends a child by a kill and waits on.
@@ -1067,7 +1073,7 @@
 			#endif
 			#if os(macOS)
 				let pid = wordAt(wait, offset: waitPidOffset)
-				watch = eventExitNew(pid, identity: uniqueNow(pid))
+				if not tracedProcess(pid) then watch = eventExitNew(pid, identity: uniqueNow(pid))
 			#endif
 		end 'running'
 		mutexUnlock(wait, offset: waitLookLockOffset)
@@ -1367,10 +1373,14 @@
 	end 'runAwaited'
 
 	// runParkBound is the deadline of one park of a wait for a run: the wait's own, or a slice from now where a thread that this one is to
-	// let go waits for others of the child, whose ends no event may tell (traceRunStalls).
+	// let go waits for others of the child, whose ends no event may tell (traceRunStalls). On macOS it is that of a park for the child's
+	// exit (exitParkBound).
 	function runParkBound(wait Count, deadline Count, slice Count) returns Count
 		#if os(Linux)
 			if traceRunStalls(wait) then return slicedUntil(deadline, slice: slice)
+		#endif
+		#if os(macOS)
+			if not isReaped(wait) then return exitParkBound(wordAt(wait, offset: waitPidOffset), deadline: deadline, slice: slice)
 		#endif
 		return deadline
 	end 'runParkBound'
@@ -1407,16 +1417,24 @@
 
 	// runLooked is the look of waitForRun, at the pair of the wait and what it waits for: that has come, the status of a child that has
 	// exited taken with it, or an end of the run did not finish (endOutlived). The end is asked for first: a child that ended before it
-	// was noted is then found by the look at the child, which childSettled makes once more for a run that is not settled yet.
+	// was noted is then found by the look at the child, which childSettled makes once more for a run that is not settled yet. An end that
+	// the run's caller asked for waits for no status that a tracer holds (runEndHeld), as a deadline's does not.
 	function runLooked(pair Count) returns Count
 		let wait = __Raw.loadWord(pair, offset: lookedFirstOffset)
 		let until = __Raw.loadWord(pair, offset: lookedSecondOffset)
 		let outlived = until != untilExitSeen and endOutlived(wait)
 		if runReached(wait, until: until) then return set
-		if not outlived then return unset
+		if not outlived and not ((until == untilExitWatched or until == untilSettled) and runEndHeld(wait)) then return unset
 		_ = childSettled(wait)
 		return set
 	end 'runLooked'
+
+	// runEndHeld is whether an end of the run that its caller asked for (waitRunEndedOffset) has ended the child, whose status a tracer
+	// holds. The wait for the run's exit is woken for it (endTreeOf), and gives the run's end. A wait for the output goes on: the end closes
+	// the streams once it has read what they hold (closeRunEnds).
+	function runEndHeld(wait Count) returns bool
+		return __Raw.loadAcquire(wait, offset: waitRunEndedOffset) != unset and statusHeld(wait)
+	end 'runEndHeld'
 
 	// endOutlived is whether an end of the run that came during the wait for it, its deadline's or the one its caller asked for, left
 	// part of the tree running. That may be the child, whose exit may then never come (on macOS one that is stuck on its terminal), and
@@ -3491,6 +3509,18 @@
 			return watchChild(run)
 		end 'startChild'
 
+		// ChildAnswer is what a wait for a child of this process says of it (waitChild): it has ended, and is waited for; it runs; a tracer
+		// holds it, so that no wait of this process has its end until the tracer has given it back, which macOS alone does, Linux saying
+		// that such a child runs; nothing, and the wait is made again; or this process has no such child, which one that has been waited
+		// for is not.
+		enum ChildAnswer
+			ended
+			runs
+			held
+			again
+			gone
+		end 'ChildAnswer'
+
 		// orphanEnded is whether a child that nothing waits for has ended, which it waits for if so: without waiting for one that has
 		// not, and a pid that is not a child of this process, one that something else waited for, is gone. On macOS one whose zombie holds
 		// its group's id is left to the reap timer (heldZombieDeferred), and has ended.
@@ -3498,9 +3528,13 @@
 			#if os(macOS)
 				if heldZombieDeferred(pid, ending: false) then return true
 			#endif
-			let result = waitChild(pid, status: 0, options: waitNoHang)
-			if failed(result) then return not interrupted(result)
-			return result == pid
+			return match waitChild(pid, status: 0, options: waitNoHang) 'answer'
+				ended or
+				gone gives true
+				runs or
+				held gives false
+				again gives panic("a wait for an orphan answered before it was made again")
+			end 'answer'
 		end 'orphanEnded'
 
 		// orphanReap waits for a child that nothing waits for, which the event queue says has ended (on macOS, has started to exit, which
@@ -3513,12 +3547,9 @@
 			orphanWaited(pid)
 		end 'orphanReap'
 
-		// orphanWaited is the wait of orphanReap, which no group's hold defers.
+		// orphanWaited is the wait of orphanReap, which no group's hold defers. One that a tracer holds is left to the passes (unwatchedKept).
 		function orphanWaited(pid Count)
-			while true 'wait'
-				let result = waitChild(pid, status: 0, options: noWaitOptions)
-				if not interrupted(result) then return
-			end 'wait'
+			if waitChild(pid, status: 0, options: noWaitOptions) == ChildAnswer.held then unwatchedKept(pid)
 		end 'orphanWaited'
 
 		// recordLook is the one place a look at the child (waitLookLockOffset) records what it took from the system, a word of the wait
@@ -3546,9 +3577,10 @@
 			end 'watched'
 		end 'noteDetached'
 
-		// The program's record of the children that nothing waits for and that the event queue refused to watch (schedUnwatchedOffset),
-		// kept for the life of the process (keptOnce): a lock, and the list of their ids, kept (keep), with its count and its room. Go has no
-		// counterpart: a child that its program does not wait for stays a zombie until the program ends.
+		// The program's record of the children that nothing waits for and that the event queue refused to watch, or that a tracer held when
+		// they were to be reaped (schedUnwatchedOffset), kept for the life of the process (keptOnce): a lock, and the list of their ids,
+		// kept (keep), with its count and its room. Go has no counterpart: a child that its program does not wait for stays a zombie until
+		// the program ends.
 		let unwatchedLockOffset = 0 as Count
 
 		let unwatchedListOffset = 8 as Count

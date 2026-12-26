@@ -1,0 +1,226 @@
+// macOS gives a process that another one traces with ptrace, as lldb does, to its tracer as its parent for as long as it is traced, so
+// that every wait of its own parent's fails as for a process that is no child of it. A run goes on over that: its child runs until it has
+// ended and its tracer has given it back, and then gives its status. The tracer is the worker of a foreign library, C's own, which
+// attaches, passes the child's signals on and leaves the child's end in the system until it is told to take it. The child is this
+// program, which writes its id to a FIFO, reads another and exits with 7.
+// with: foreigners
+// with: macos_tracer
+// with: looks
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: foreignLibrary
+// deadline-ms: 60000
+//> a streaming child that is traced: running
+//> it has ended and its tracer keeps its end: running
+//> it has ended for a look at the process: true
+//> a wait with a deadline: timeout
+//> a wait with none, once the tracer has taken the end: exited with 7
+//> a streaming child whose tracer ended with the child's end not taken: exited with 7
+//> a streaming child whose tracer let it go: exited with 7
+//> an attached run whose child was traced to its end: exited with 7
+//> an attached run that is ended as by its deadline, whose child's end the tracer keeps: timeout
+//> its child is reaped once the tracer has taken the end: true
+//> a child that was released while its tracer kept its end is reaped once that has taken it: true
+
+// The permissions of a FIFO: read and written by its owner.
+let ownerOnly = 0x180 as CUint32
+
+let childExitCode = 7 as ExitCode
+
+let shortMs = 100 as WaitDeadlineMs
+
+let unreachedMs = 600000 as WaitDeadlineMs
+
+let reapedWithinMs = 10000 as DurationMs
+
+// Fifos are the two of one child: it says its id in one, and ends once it has read the other.
+type Fifos
+	export let said as FilePath
+	export let go as FilePath
+
+	static function made(mutates tracer Tracer, directory FilePath, name String) returns Self
+		return Self{said: fifo(tracer, path: directory.join("{name}-said")), go: fifo(tracer, path: directory.join("{name}-go"))}
+	end 'made'
+
+	function arguments() returns StringArray
+		return [said.path.clone(), go.path.clone()]
+	end 'arguments'
+
+	function childId() returns Pid
+		let written = try File.readText(said) otherwise panic("the child's id cannot be read")
+		return try Pid.fromString(written) otherwise panic("the child wrote no id: {written}")
+	end 'childId'
+
+	function removed()
+		try File.delete(said) otherwise panic("a FIFO was not removed")
+		try File.delete(go) otherwise panic("a FIFO was not removed")
+	end 'removed'
+end 'Fifos'
+
+function fifo(mutates tracer Tracer, path FilePath) returns FilePath
+	if (try tracer.mkfifo(path.path, mode: ownerOnly) otherwise -1) != 0 then panic("a FIFO was not made")
+	return path.clone()
+end 'fifo'
+
+function childMain(said String, go String) returns ExitCode
+	let saidPath = try FilePath.from(said) otherwise panic("no path of a FIFO")
+	let goPath = try FilePath.from(go) otherwise panic("no path of a FIFO")
+	try File.writeText(saidPath, content: "{Process.id()}") otherwise panic("the child's id was not written")
+	_ = try File.readText(goPath) otherwise panic("the child was told nothing")
+	return childExitCode
+end 'childMain'
+
+// Beside does on a green thread of its own what goes on while main is in a call of the tracer.
+service Beside has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function told(go FilePath)
+		try File.writeText(go, content: "go") otherwise panic("the child was not told to end")
+	end 'told'
+
+	// ran is how a run of this program with some arguments, attached to its child, says that the child ended, or the error it throws.
+	export function ran(own FilePath, arguments StringArray, runEnd RunEnd.handle) returns String
+		var config = Configuration.create(Executable.path(own.clone()), deadline: unreachedMs)
+		config.runEnd = Option.some(runEnd.clone())
+		config.arguments = arguments.clone()
+		let result = try config.run() otherwise (e) 'thrown'
+			return e.name.clone()
+		end 'thrown'
+		return result.status.description()
+	end 'ran'
+end 'Beside'
+
+// endedKept has the child end under its tracer, which passes its signals on and leaves its end in the system.
+function endedKept(mutates tracer Tracer, pid Pid, go FilePath)
+	let beside = spawn Beside.create()
+	try beside.told(go.clone()) otherwise panic("the service stopped")
+	endKept(tracer, pid: pid)
+	beside.stop()
+end 'endedKept'
+
+function started(own FilePath, fifos Fifos) returns StreamingSubprocess
+	return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: fifos.arguments()) otherwise panic("the child did not start")
+end 'started'
+
+function polled(child StreamingSubprocess) returns String
+	return match child.pollExit() 'poll'
+		running gives "running"
+		reapedElsewhere gives "reaped elsewhere"
+		ended(status) gives status.description()
+	end 'poll'
+end 'polled'
+
+function waited(mutates child StreamingSubprocess, deadline WaitDeadline) returns String
+	let status = try child.wait(deadline) otherwise (e) 'thrown'
+		return e.name.clone()
+	end 'thrown'
+	return status.description()
+end 'waited'
+
+function reaped(pid Pid) returns bool
+	return lookUntil(UnsignalledState.reapedByAnother(pid), withinMs: reapedWithinMs)
+end 'reaped'
+
+function streamingKept(mutates tracer Tracer, own FilePath, directory FilePath)
+	let fifos = Fifos.made(tracer, directory: directory, name: "kept")
+	var child = started(own, fifos: fifos)
+	let pid = fifos.childId()
+	attached(tracer, pid: pid)
+	print("a streaming child that is traced: {polled(child)}\n")
+	endedKept(tracer, pid: pid, go: fifos.go)
+	print("it has ended and its tracer keeps its end: {polled(child)}\n")
+	print("it has ended for a look at the process: {try child.hasEnded() otherwise panic("the child cannot be asked")}\n")
+	print("a wait with a deadline: {waited(child, deadline: WaitDeadline.within(shortMs))}\n")
+	taken(tracer, pid: pid)
+	print("a wait with none, once the tracer has taken the end: {waited(child, deadline: WaitDeadline.none)}\n")
+	child.release()
+	fifos.removed()
+end 'streamingKept'
+
+function streamingTracerEnds(mutates tracer Tracer, own FilePath, directory FilePath)
+	let fifos = Fifos.made(tracer, directory: directory, name: "tracer-ends")
+	var other = openedTracer()
+	var child = started(own, fifos: fifos)
+	let pid = fifos.childId()
+	attached(other, pid: pid)
+	endedKept(other, pid: pid, go: fifos.go)
+	other.close()
+	print("a streaming child whose tracer ended with the child's end not taken: {waited(child, deadline: WaitDeadline.none)}\n")
+	child.release()
+	fifos.removed()
+end 'streamingTracerEnds'
+
+function streamingLetGo(mutates tracer Tracer, own FilePath, directory FilePath)
+	let fifos = Fifos.made(tracer, directory: directory, name: "let-go")
+	var child = started(own, fifos: fifos)
+	let pid = fifos.childId()
+	letGo(tracer, pid: pid)
+	let beside = spawn Beside.create()
+	try beside.told(fifos.go.clone()) otherwise panic("the service stopped")
+	beside.stop()
+	print("a streaming child whose tracer let it go: {waited(child, deadline: WaitDeadline.none)}\n")
+	child.release()
+	fifos.removed()
+end 'streamingLetGo'
+
+function attachedRun(mutates tracer Tracer, own FilePath, directory FilePath)
+	let fifos = Fifos.made(tracer, directory: directory, name: "attached")
+	let beside = spawn Beside.create()
+	let runEnd = spawn RunEnd.create()
+	let run = try beside.ran(own.clone(), arguments: fifos.arguments(), runEnd: runEnd.handle) otherwise panic("the service stopped")
+	let pid = fifos.childId()
+	attached(tracer, pid: pid)
+	endedKept(tracer, pid: pid, go: fifos.go)
+	taken(tracer, pid: pid)
+	print("an attached run whose child was traced to its end: {await run}\n")
+	beside.stop()
+	runEnd.stop()
+	fifos.removed()
+end 'attachedRun'
+
+function attachedDeadline(mutates tracer Tracer, own FilePath, directory FilePath)
+	let fifos = Fifos.made(tracer, directory: directory, name: "attached-deadline")
+	let beside = spawn Beside.create()
+	let runEnd = spawn RunEnd.create()
+	let run = try beside.ran(own.clone(), arguments: fifos.arguments(), runEnd: runEnd.handle) otherwise panic("the service stopped")
+	let pid = fifos.childId()
+	attached(tracer, pid: pid)
+	endedKept(tracer, pid: pid, go: fifos.go)
+	_ = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	print("an attached run that is ended as by its deadline, whose child's end the tracer keeps: {await run}\n")
+	beside.stop()
+	runEnd.stop()
+	taken(tracer, pid: pid)
+	print("its child is reaped once the tracer has taken the end: {reaped(pid)}\n")
+	fifos.removed()
+end 'attachedDeadline'
+
+function released(mutates tracer Tracer, own FilePath, directory FilePath)
+	let fifos = Fifos.made(tracer, directory: directory, name: "released")
+	var child = started(own, fifos: fifos)
+	let pid = fifos.childId()
+	attached(tracer, pid: pid)
+	endedKept(tracer, pid: pid, go: fifos.go)
+	child.release()
+	taken(tracer, pid: pid)
+	print("a child that was released while its tracer kept its end is reaped once that has taken it: {reaped(pid)}\n")
+	fifos.removed()
+end 'released'
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 2 then return childMain(arguments.get(1), go: arguments.get(2))
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let directory = try Directory.createTemporary("traced-*") otherwise panic("no temporary directory")
+	var tracer = openedTracer()
+	streamingKept(tracer, own: own, directory: directory)
+	streamingTracerEnds(tracer, own: own, directory: directory)
+	streamingLetGo(tracer, own: own, directory: directory)
+	attachedRun(tracer, own: own, directory: directory)
+	attachedDeadline(tracer, own: own, directory: directory)
+	released(tracer, own: own, directory: directory)
+	tracer.close()
+	try Directory.delete(directory) otherwise panic("the temporary directory was not removed")
+	return 0
+end 'main'

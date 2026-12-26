@@ -1,0 +1,143 @@
+// What the tests of the comparison with a header read by: a program and a header, each given as text, and the lines that are said.
+
+typealias HeldHeaders = table.StringMap with String
+
+// HeldFiles are the files of a test by name.
+type HeldFiles implements cheader.HeaderFiles
+	var held as HeldHeaders
+
+	// of are files given as a name and a text in turn.
+	static function of(files StringArray) returns HeldFiles
+		var held = HeldHeaders.new()
+		for at in 0 upto files.count() / 2 'files'
+			held.insert(table.itemAt(files, at: at * 2).clone(), value: table.itemAt(files, at: at * 2 + 1).clone())
+		end 'files'
+		return HeldFiles{held: held}
+	end 'of'
+
+	function read(path String, most Count) returns cheader.FileAnswer
+		let text = try (held.get(path)).clone() otherwise return cheader.FileAnswer.missing
+		if text.byteLength() > most then return cheader.FileAnswer.tooLarge
+		return cheader.FileAnswer.file(text.toByteArray(), identity: path.clone())
+	end 'read'
+end 'HeldFiles'
+
+let onlyHeader = "pairs.h"
+
+function cTargetNamed(name String) returns cheader.CTarget
+	return try cheader.CTarget.fromRawValue(name) otherwise panic("no target is called {name}")
+end 'cTargetNamed'
+
+// comparedWith is what the headers among the files, given as a name and a text in turn, say of the foreign types of a program.
+function comparedWith(source String, files StringArray, headers StringArray, cTarget cheader.CTarget) returns HeaderAnswers
+	var errs = diag.ErrorList.create(0)
+	let p = declaredForeign("{source}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n", target: foreignTargetOf(cTarget), errs: errs)
+	if errs.count() > 0 then panic("the program does not check: {joinErrors(errs)}")
+	var named = ast.StringList.create(0)
+	for header in headers 'headers'
+		named.push(header.clone())
+	end 'headers'
+	let declarations = cheader.readDeclarations(cheader.HeaderSettings.of(cTarget), headers: named, files: HeldFiles.of(files))
+	match declarations.refusal 'refusal'
+		some(refusal) then panic("the header is not read: {refusal.describe()}")
+		none then break
+	end 'refusal'
+	return headerAnswers(p, types: foreignTypesOf(p), declarations: declarations, headers: headers)
+end 'comparedWith'
+
+function foreignTargetOf(cTarget cheader.CTarget) returns ast.Target
+	for held in ast.foreignTargets() 'targets'
+		if cheader.cTargetOf(held) == cTarget then return held.clone()
+	end 'targets'
+	panic("no target reads its headers as {cTarget.rawValue}")
+end 'foreignTargetOf'
+
+// foreignTypesOf are the foreign types of the program that name a library, in the order of their declarations.
+function foreignTypesOf(p ast.Project) returns ast.TypeIDList
+	let ms = ast.ModuleState.ofProject()
+	var types = ast.TypeIDList.create(0)
+	for (i, declaration) in p.moduleAt(ast.modIndex(p.rootModule)).decls.enumerated() 'declarations'
+		let record = declaration.record()
+		if not record.isSome() or ast.declaredForeignKind(record.unwrap()) != ast.ForeignKind.library then continue 'declarations'
+		types.push(ast.declType(p, ms: ms, ref: ast.DeclRef.make(p.rootModule, ordinal: try i as ast.DeclOrdinal otherwise panic("a declaration past its range"))).unwrap())
+	end 'declarations'
+	return types
+end 'foreignTypesOf'
+
+// comparedText is what a header says of a program, a line for each finding, and one for a function that agrees with no condition.
+function comparedText(source String, header String, cTarget cheader.CTarget) returns String
+	return answersText(comparedWith(source, files: [onlyHeader, header.clone()], headers: [onlyHeader], cTarget: cTarget))
+end 'comparedText'
+
+function answersText(answers HeaderAnswers) returns String
+	var lines = StringArray.create(0)
+	for held in answers.types 'types'
+		if not held.isCompared then lines.push("'{held.declared.name}' is not compared")
+		for answer in held.functions 'functions'
+			if answer.status == HeaderStatus.agrees and not answer.isConditional() then lines.push("'{answer.declared.name}' agrees")
+			for finding in answer.findings 'findings'
+				lines.push(finding.sentence(answer.declared))
+			end 'findings'
+		end 'functions'
+	end 'types'
+	for header in answers.unusedHeaders 'headers'
+		lines.push("{header} declares nothing that is used")
+	end 'headers'
+	return lines.joined(separator: "\n")
+end 'answersText'
+
+// Pair is a foreign function, what the header has for it on one line, and what the comparison says: one answer for all of pairTargets, or
+// one for each with || between them. In an answer @ is the header and the line of the pair, `LINE<name>` those of another one, `HERE<name>` the file and the line of its
+// declaration, and a line that starts with NOTE is about a record.
+type Pair
+	var name as String
+	var here as String
+	var there as String
+	var answers as StringArray
+
+	static function make(consumes name String, consumes here String, consumes there String, answer String) returns Pair
+		return Pair{name: name, here: here, there: there, answers: answer.split(" || ")}
+	end 'make'
+
+	function answerOn(place Count) returns String
+		return table.itemAt(answers, at: 0 if answers.count() == 1 else place).clone()
+	end 'answerOn'
+end 'Pair'
+
+typealias Pairs = Array with Pair
+
+let pairTargets = ["x64-windows", "x64-linux", "arm64-linux", "arm64-macos"]
+
+// expectPairs holds the pairs, all in one program after types and one header after prelude, to their answers on the first targets.
+function expectPairs(pairs Pairs, types String, prelude String, targets Count)
+	var source = "{types}foreign type Lib has library \"ucrtbase.dll\"\n"
+	var header = prelude.clone()
+	for pair in pairs 'pairs'
+		source = "{source}\tforeign function {pair.name}{pair.here}\n"
+		header = "{header}{pair.there}\n"
+	end 'pairs'
+	source = "{source}end 'Lib'\n"
+	for place in 0 upto targets 'targets'
+		let name = table.itemAt(pairTargets, at: place)
+		var expected = StringArray.create(0)
+		for pair in pairs 'answers'
+			expected.push(pairAnswer(pair, pairs: pairs, types: types, prelude: prelude, place: place))
+		end 'answers'
+		table.assertEqStr(comparedText(source, header: header, cTarget: cTargetNamed(name)), expected: expected.joined(separator: "\n"), label: "the pairs on {name}")
+	end 'targets'
+end 'expectPairs'
+
+function pairAnswer(pair Pair, pairs Pairs, types String, prelude String, place Count) returns String
+	var text = pair.answerOn(place)
+	for (i, other) in pairs.enumerated() 'places'
+		let line = target.sum(prelude.split("\n").count(), b: i as Count)
+		if other.name == pair.name then text = text.replace("@", with: "pairs.h:{line}")
+		text = text.replace("LINE<{other.name}>", with: "pairs.h:{line}")
+		text = text.replace("HERE<{other.name}>", with: "foreign.maxon:{target.sum(types.split("\n").count(), b: table.successor(i as Count))}")
+	end 'places'
+	var lines = StringArray.create(0)
+	for line in text.split("\n") 'lines'
+		lines.push(line.replace("NOTE", with: "") if line.startsWith("NOTE") else "'{pair.name}' {line}")
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'pairAnswer'

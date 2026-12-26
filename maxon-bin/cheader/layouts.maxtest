@@ -1,0 +1,187 @@
+// The layouts of tests/support/cheader/records.c: each is the one that the compilers of the target give, or it is not decided.
+
+// RecordRow is a line of a layouts file: what a query of a type gives in each compiler of the target.
+type RecordRow
+	var name as String
+	var query as String
+	var answers as StringArray
+
+	static function of(line String) returns RecordRow
+		let words = line.split("\t")
+		var row = RecordRow{name: table.itemAt(words, at: 0).clone(), query: table.itemAt(words, at: 1).clone(), answers: StringArray.create(0)}
+		for at in 2 upto words.count() 'answers'
+			row.answers.push(table.itemAt(words, at: at).clone())
+		end 'answers'
+		return row
+	end 'of'
+
+	function isOne() returns bool
+		for answer in answers 'answers'
+			if answer != table.itemAt(answers, at: 0) then return false
+		end 'answers'
+		return true
+	end 'isOne'
+end 'RecordRow'
+
+typealias RecordRows = Array with RecordRow
+
+function recordRows(cTarget CTarget) returns RecordRows
+	var rows = RecordRows.create(0)
+	for line in String.from(table.supportFile("cheader/layouts.{cTarget.rawValue}.tsv")).split("\n") 'lines'
+		if line.isEmpty() or line.startsWith("#") then continue 'lines'
+		rows.push(RecordRow.of(line))
+	end 'lines'
+	return rows
+end 'recordRows'
+
+// RecordReading is a reading of records.c without the paragraphs that the reader refuses, and what it says of them.
+type RecordReading
+	var lines as StringArray
+	var refused as StringArray
+
+	static function of(text String) returns RecordReading
+		var lines = StringArray.create(0)
+		for line in text.split("\n") 'lines'
+			lines.push(line.clone())
+		end 'lines'
+		return RecordReading{lines: lines, refused: StringArray.create(0)}
+	end 'of'
+
+	function isBlank(at Count) returns bool
+		return table.itemAt(lines, at: at).isEmpty()
+	end 'isBlank'
+
+	// leaveOut empties the paragraph of a line, but for its conditionals.
+	function leaveOut(mutates self, line Count)
+		var at = table.predecessor(line)
+		while at > 0 and not self.isBlank(at) 'before'
+			at = table.predecessor(at)
+		end 'before'
+		at = table.successor(at)
+		while at < lines.count() and not self.isBlank(at) 'after'
+			let text = table.itemAt(lines, at: at)
+			if not text.startsWith("#if") and not text.startsWith("#endif") then table.setItemAt(lines, at: at, value: " ")
+			at = table.successor(at)
+		end 'after'
+	end 'leaveOut'
+
+	function read(mutates self, cTarget CTarget) returns HeaderDeclarations
+		while true 'paragraphs'
+			let declared = HeaderDeclarations.of(readText(cTarget, text: lines.joined(separator: "\n")))
+			if not declared.refusal.isSome() then return declared
+			match declared.refusal.clone().unwrap() 'where'
+				refused(_, line, _, message) then self.refuse(line, message: message)
+			end 'where'
+		end 'paragraphs'
+		panic("cheader: a reading that never ends")
+	end 'read'
+
+	function refuse(mutates self, line Count, message String)
+		let text = table.itemAt(lines, at: table.predecessor(line)).clone()
+		if text == " " then panic("records.c:{line}: {message}")
+		refused.push("{text.trim()} | {message}")
+		self.leaveOut(line)
+	end 'refuse'
+end 'RecordReading'
+
+// rowDeclarations are a typedef of each row's type, `row_3`, in a paragraph of its own.
+function rowDeclarations(rows RecordRows) returns String
+	var lines = StringArray.create(0)
+	for (at, row) in rows.enumerated() 'rows'
+		let words = row.name.split("[")
+		let suffix = "[{table.itemAt(words, at: 1)}" if words.count() > 1 else ""
+		lines.push("\ntypedef {table.itemAt(words, at: 0)} row_{at}{suffix};")
+	end 'rows'
+	return lines.joined(separator: "\n")
+end 'rowDeclarations'
+
+function offsetIn(types CTypes, id CTypeId, name String) returns Option with Count
+	return match types.formOf(id) 'form'
+		record(record) gives offsetInRecord(types, record: types.recordAt(record), name: name)
+		void or
+		integer or
+		float32 or
+		float64 or
+		pointer or
+		array or
+		function or
+		enumeration or
+		typedef or
+		undecided gives Option.none
+	end 'form'
+end 'offsetIn'
+
+function offsetInRecord(types CTypes, record CRecord, name String) returns Option with Count
+	if record.tail.isSome() and record.tail.clone().unwrap().name == name then return Option.some(record.tail.clone().unwrap().offset)
+	for field in record.fields 'fields'
+		if field.name == name then return Option.some(field.offset)
+		if not field.name.isEmpty() then continue 'fields'
+		let inner = offsetIn(types, id: field.typeId, name: name)
+		if inner.isSome() then return Option.some(target.sum(field.offset, b: inner.unwrap()))
+	end 'fields'
+	return Option.none
+end 'offsetInRecord'
+
+function rowAnswer(types CTypes, id CTypeId, query String) returns Option with Count
+	if query == "size" then return types.sizeOf(id)
+	if query == "align" then return types.alignmentOf(id)
+	return offsetIn(types, id: id, name: table.itemAt(query.split(" "), at: 1))
+end 'rowAnswer'
+
+typealias RowNotes = table.StringMap with StringArray
+
+// checkRows holds every row of a target to the table, and notes each type that is not decided with the reason.
+function checkRows(cTarget CTarget, mutates notes RowNotes, mutates order StringArray) returns StringArray
+	let rows = recordRows(cTarget)
+	var reading = RecordReading.of("{String.from(table.supportFile("cheader/records.c"))}\n{rowDeclarations(rows)}\n")
+	let d = reading.read(cTarget)
+	var wrong = StringArray.create(0)
+	for (at, row) in rows.enumerated() 'rows'
+		let named = d.typedefNamed("row_{at}")
+		var why = "it is not read"
+		if named.isSome() 'named'
+			let id = d.types.typedefAt(named.unwrap()).typeId
+			let undecided = d.types.undecidedOf(id)
+			let answer = rowAnswer(d.types, id: id, query: row.query)
+			if not undecided.isSome() and answer.isSome() 'decided'
+				let text = "{answer.unwrap()}"
+				if not row.isOne() or text != table.itemAt(row.answers, at: 0) then wrong.push("{cTarget.rawValue}: {row.name}, {row.query}: {text}, and the compilers give {row.answers.joined(separator: " and ")}")
+				continue 'rows'
+			end 'decided'
+			why = undecidedText(d.types.undecidedAt(undecided.unwrap())) if undecided.isSome() else "it is not defined"
+		end 'named'
+		note(notes, order: order, line: "{row.name}: {why}", cTarget: cTarget)
+	end 'rows'
+	for line in reading.refused 'refused'
+		if not line.startsWith("typedef ") then note(notes, order: order, line: "refused: {line}", cTarget: cTarget)
+	end 'refused'
+	return wrong
+end 'checkRows'
+
+function note(mutates notes RowNotes, mutates order StringArray, line String, cTarget CTarget)
+	var targets = try (notes.get(line)).clone() otherwise StringArray.create(0)
+	if targets.isEmpty() then order.push(line.clone())
+	if targets.isEmpty() or targets.last() != cTarget.rawValue then targets.push(cTarget.rawValue)
+	notes.insert(line.clone(), value: targets)
+end 'note'
+
+// undecidedRows are the types of records.c that are not decided, each with the targets and the reason, and the lines of it that are
+// refused.
+let undecidedRows = ["x64-windows | enum past_32_bits: enum past_32_bits has a value that does not fit an int, and cl cuts it off", "x64-windows | enum past_int: enum past_int has a value that does not fit an int, and cl cuts it off", "everywhere | struct bits_after_char: struct bits_after_char has a bit field, 'b'", "everywhere | struct bits_mixed: struct bits_mixed has a bit field, 'a'", "everywhere | struct bits_packed: struct bits_packed has a bit field, 'b'", "everywhere | struct bits_shorts: struct bits_shorts has a bit field, 'a'", "everywhere | struct bits_then_char: struct bits_then_char has a bit field, 'a'", "everywhere | struct bits_unnamed_zero: struct bits_unnamed_zero has a bit field", "everywhere | struct bits_unnamed: struct bits_unnamed has a bit field", "everywhere | struct bits_wide: struct bits_wide has a bit field, 'a'", "everywhere | struct bits_zero_width: struct bits_zero_width has a bit field, 'a'", "x64-windows | struct declspec_before_struct: struct declspec_before_struct has 'aligned' where the compilers pass over it", "everywhere | struct holds_bits: struct holds_bits has 'x', and struct bits_mixed has a bit field, 'a'", "everywhere | struct long_double: struct long_double has a long double, 'x'", "everywhere | struct options_packed: it is not defined", "everywhere | struct pack_inside_closes: struct pack_inside_closes has a #pragma pack between its braces, which each compiler reads in a way of its own", "everywhere | struct pack_inside_opens: struct pack_inside_opens has a #pragma pack between its braces, which each compiler reads in a way of its own", "everywhere | struct pack_thirty_two: it is not defined", "everywhere | struct pack_three: it is not defined", "everywhere | struct pack_zero: it is not defined", "everywhere | struct popped_empty: it is not defined", "everywhere | struct popped_to_value: it is not defined", "everywhere | struct popped_unknown: it is not defined", "everywhere | struct pragma_ms_bits: it is not defined", "x64-windows | struct short_pointer: struct short_pointer has a int *__ptr32, 'p'", "x64-windows | struct with_wide_enum: struct with_wide_enum has 'e', and enum past_32_bits has a value that does not fit an int, and cl cuts it off", "everywhere | refused: #pragma pack(pop, unknown_name) | a #pragma pack(pop) of 'unknown_name', which no push names: the compilers do not agree on what it does", "everywhere | refused: #pragma pack(pop) | a #pragma pack(pop) with no push before it", "everywhere | refused: #pragma pack(0) | a #pragma pack of a number other than 1, 2, 4, 8 and 16", "everywhere | refused: #pragma pack(3) | a #pragma pack of a number other than 1, 2, 4, 8 and 16", "everywhere | refused: #pragma pack(32) | a #pragma pack of a number other than 1, 2, 4, 8 and 16", "everywhere | refused: #pragma options align = packed | a pragma 'options', which the reader does not know", "everywhere | refused: #pragma ms_struct on | a pragma 'ms_struct', which the reader does not know", "x64-linux arm64-linux arm64-macos | packed_on_typedef: packed_on_typedef has 'packed' where the compilers pass over it", "x64-linux arm64-linux arm64-macos | struct aligned_before_struct: struct aligned_before_struct has 'aligned' where the compilers pass over it", "x64-linux arm64-linux arm64-macos | struct complex_members: struct complex_members has a _Complex, 'f'", "x64-linux arm64-linux arm64-macos | struct empty: struct empty has no member", "x64-linux arm64-linux arm64-macos | struct int_128: struct int_128 has a __int128, 'q'", "x64-linux arm64-linux arm64-macos | struct microsoft_bits: struct microsoft_bits has a bit field, 'a'", "x64-linux arm64-linux arm64-macos | struct packed_before_struct: struct packed_before_struct has 'packed' where the compilers pass over it", "x64-linux arm64-linux arm64-macos | struct tagged_member: struct tagged_member has struct tagged_inside with no name for it, which is no member for gcc and clang", "x64-linux arm64-linux arm64-macos | struct vector_member: struct vector_member has 'v', and four_ints has the attribute 'vector_size', which the reader does not follow", "x64-linux arm64-linux | refused: #pragma pack(pop, 2) | a #pragma pack that pops and sets a number, which gcc does not take"]
+
+test 'each layout is the one that the compilers of its target give or is not decided'
+	var notes = RowNotes.new()
+	var order = StringArray.create(0)
+	var wrong = StringArray.create(0)
+	for cTarget in CTarget.allCases 'targets'
+		wrong.append(checkRows(cTarget, notes: notes, order: order))
+	end 'targets'
+	if not wrong.isEmpty() then panic("other layouts than the compilers':\n{wrong.joined(separator: "\n")}")
+	var lines = StringArray.create(0)
+	for noted in order 'notes'
+		let targets = try (notes.get(noted)).clone() otherwise panic("no targets")
+		let places = "everywhere" if targets.count() == CTarget.allCases.count() else targets.joined(separator: " ")
+		lines.push("{places} | {noted}")
+	end 'notes'
+	if lines != undecidedRows then panic("other layouts are not decided than the listed ones, which are now:\n{lines.joined(separator: "\n")}")
+end 'each layout is the one that the compilers of its target give or is not decided'

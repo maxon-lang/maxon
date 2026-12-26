@@ -1,0 +1,177 @@
+extension CParser
+	// readEnum reads from `enum` to the end of its type.
+	function readEnum(mutates self, mutates read CSpecifiers, isMember bool) returns CTypeId throws Stop
+		let head = try self.readTagHead()
+		var effects = head.effects.clone()
+		let written = try self.readEnumType(isMember)
+		let isDefined = self.kind() == CTokenKind.leftBrace
+		if not head.tagAt.isSome() and not isDefined then try self.refuse("an enum has its tag or its values")
+		let number = try self.numberOf(head, isDefined: isDefined)
+		let id = try number as CEnumId otherwise panic("cheader: more enums than tokens")
+		if isDefined 'values'
+			if types.enumAt(id).enumerators.count() > 0 then throw Stop.at(head.place, why: "{types.enumText(id)} is defined twice")
+			read.madeEnum = Option.some(id)
+			let values = try self.readEnumerators(id)
+			effects.join(try self.readAttributes())
+			self.finishEnum(id, values: values, written: written, effects: effects, place: head.place)
+		end 'values' else 'named'
+			read.isNamedTag = true
+			if written.isSome() then self.writeEnum(id, integer: written.clone().unwrap())
+			let fault = effects.misplaced()
+			if fault.isSome() then self.blameEnum(id, fault: fault.clone().unwrap())
+		end 'named'
+		return try self.addType(CTypeForm.enumeration(id), qualifiers: CQualifiers.none(), depth: 0)
+	end 'readEnum'
+
+	// readEnumType reads the type that an enum is written with, `enum e : unsigned char`, which cl's C does not have.
+	function readEnumType(mutates self, isMember bool) returns Option with CInteger throws Stop
+		if self.kind() != CTokenKind.colon then return Option.none
+		if not self.startsType(table.successor(cursor)) 'width'
+			if isMember then return Option.none
+			try self.refuse("an enum has its values")
+		end 'width'
+		if unit.cTarget.isCl() then try self.refuse("cl has the values of an enum")
+		self.step()
+		let place = self.place()
+		let read = try self.readSpecifiers(false)
+		let integer = self.integerOf(read.typeId)
+		if not integer.isSome() then throw Stop.at(place, why: "an enum of {types.textOf(read.typeId)}, which is no integer")
+		return integer
+	end 'readEnumType'
+
+	function writeEnum(mutates self, id CEnumId, integer CInteger)
+		var held = types.enumAt(id).clone()
+		held.isDefined = true
+		held.integer = integer
+		table.setItemAt(types.enums, at: id as Count, value: held)
+	end 'writeEnum'
+
+	function blameEnum(mutates self, id CEnumId, fault CFault)
+		var held = types.enumAt(id).clone()
+		if held.undecided.isSome() then return
+		held.undecided = Option.some(self.note(CUndecidedKind.contents, subject: types.enumText(id), why: fault.why, place: fault.place))
+		table.setItemAt(types.enums, at: id as Count, value: held)
+	end 'blameEnum'
+
+	// readEnumerators reads the values between the braces. Each is an `int` for the next where it fits one.
+	function readEnumerators(mutates self, id CEnumId) returns CEnumValues throws Stop
+		var values = CEnumValues.none()
+		let opened = cursor
+		self.step()
+		var next = ast.I128.zero()
+		while self.kind() != CTokenKind.rightBrace 'values'
+			if self.kind() == CTokenKind.end then throw Stop.at(self.place(), why: "the end of the headers inside {types.enumText(id)}, whose '\{' is on line {self.lineOf(opened)}")
+			if self.kind() != CTokenKind.name or self.word() != CWord.other then try self.refuse("an enum has a value")
+			let at = cursor
+			let name = self.textAt(at)
+			let place = self.place()
+			if scope == 0 then try self.checkFree(at, meaning: self.meaningOf(at), isKept: false)
+			self.step()
+			values.fault = eitherOf(values.fault, other: (try self.readAttributes()).misplaced())
+			var unsure = Option.none as Option with CUndecidedId
+			if self.takes(CTokenKind.equal) 'written'
+				match try self.constant("'{name}'") 'value'
+					known(number) then next = number.value.clone()
+					unsure(why) then unsure = Option.some(why)
+				end 'value'
+			end 'written'
+			if values.fault.isSome() and not unsure.isSome() then unsure = Option.some(self.note(CUndecidedKind.constant, subject: "'{name}'", why: values.fault.clone().unwrap().why, place: place))
+			if unsure.isSome() 'unsure'
+				if not values.fault.isSome() then values.fault = faultAt("has a value, and {self.reasonText(unsure.clone().unwrap())}", place: place)
+				self.declareEnumerator(at, meaning: CMeaning.unsure(unsure.clone().unwrap()))
+			end 'unsure' else 'known'
+				self.declareEnumerator(at, meaning: CMeaning.enumerator(CNumber.exact(next.clone(), integer: self.enumeratorType(next))))
+				values.enumerators.push(CEnumerator.make(name, value: next.clone(), place: place))
+				values.names.push(at)
+			end 'known'
+			next = next.add(ast.I128.one())
+			if not self.takes(CTokenKind.comma) then break 'values'
+		end 'values'
+		if values.names.isEmpty() and not values.fault.isSome() then try self.refuse("an enum has a value")
+		try self.expect(CTokenKind.rightBrace, wanted: "the values of an enum end")
+		return values
+	end 'readEnumerators'
+
+	function declareEnumerator(mutates self, at Count, consumes meaning CMeaning)
+		self.declare(self.spellingAt(at), meaning: meaning)
+	end 'declareEnumerator'
+
+	// enumeratorType is the type of a value inside its enum: an int where it fits one.
+	function enumeratorType(value ast.I128) returns CInteger
+		if CInteger.signedInt.holds(value, cTarget: unit.cTarget) then return CInteger.signedInt
+		if CInteger.unsignedInt.holds(value, cTarget: unit.cTarget) then return CInteger.unsignedInt
+		return CInteger.signedLong if CInteger.signedLong.holds(value, cTarget: unit.cTarget) else CInteger.unsignedLongLong
+	end 'enumeratorType'
+
+	// finishEnum gives an enum the integer that the target's compiler makes it. Where a value fits no int, cl cuts it off, and to gcc
+	// and clang the names have the enum's own type from its end on, so no other constant is made of them.
+	function finishEnum(mutates self, id CEnumId, values CEnumValues, written Option with CInteger, effects CAttributes, place Place)
+		var held = types.enumAt(id).clone()
+		let isWritten = written.isSome() or held.isDefined
+		let before = written.clone().unwrap() if written.isSome() else held.integer
+		held.isDefined = true
+		held.place = place
+		held.enumerators = values.enumerators.clone()
+		table.setItemAt(types.enums, at: id as Count, value: held.clone())
+		var least = ast.I128.zero()
+		var most = ast.I128.zero()
+		for value in values.enumerators 'range'
+			if value.value.lt(least) then least = value.value.clone()
+			if value.value.gt(most) then most = value.value.clone()
+		end 'range'
+		let isPacked = effects.packed.isSome()
+		var alone = effects.clone()
+		alone.packed = Option.none
+		var fault = eitherOf(values.fault, other: alone.misplaced())
+		let fits = CInteger.signedInt.holds(least, cTarget: unit.cTarget) and CInteger.signedInt.holds(most, cTarget: unit.cTarget)
+		if not fits and unit.cTarget.isCl() then fault = eitherOf(fault, other: faultAt("has a value that does not fit an int, and cl cuts it off", place: place))
+		let integer = Option.some(before) if isWritten else self.integerFor(least, most: most, isPacked: isPacked)
+		let holds = integer.isSome() and integer.clone().unwrap().holds(least, cTarget: unit.cTarget) and integer.clone().unwrap().holds(most, cTarget: unit.cTarget)
+		if not holds then fault = eitherOf(fault, other: faultAt("has values that no type of C holds, or not the one that it is written with", place: place))
+		if fault.isSome() or not fits then self.unsureNames(values, text: types.enumText(id), place: place)
+		if fault.isSome() 'undecided'
+			self.blameEnum(id, fault: fault.clone().unwrap())
+			return
+		end 'undecided'
+		held.integer = integer.clone().unwrap()
+		held.fitsBothSigns = not isWritten and not least.isNeg() and self.fitsSigned(most, integer: integer.clone().unwrap())
+		table.setItemAt(types.enums, at: id as Count, value: held)
+	end 'finishEnum'
+
+	// unsureNames makes each name of an enum one that no constant is made of.
+	function unsureNames(mutates self, values CEnumValues, text String, place Place)
+		for at in values.names 'names'
+			let reason = self.note(CUndecidedKind.constant, subject: "'{self.textAt(at)}'", why: "is a value of {text}, which no int holds", place: place)
+			self.declareEnumerator(at, meaning: CMeaning.unsure(reason))
+		end 'names'
+	end 'unsureNames'
+
+	function fitsSigned(most ast.I128, integer CInteger) returns bool
+		let width = integer.bits(unit.cTarget)
+		return most.lt(powerOfTwo(table.predecessor(width)))
+	end 'fitsSigned'
+
+	// integerFor is the type of an enum by its least and its greatest value, or none where no type holds both.
+	function integerFor(least ast.I128, most ast.I128, isPacked bool) returns Option with CInteger
+		if unit.cTarget.isCl() then return Option.some(CInteger.signedInt)
+		let signed = least.isNeg()
+		var candidates = [CModeWidth.single, CModeWidth.double]
+		if isPacked then candidates = [CModeWidth.byte, CModeWidth.half, CModeWidth.single, CModeWidth.double]
+		for width in candidates 'widths'
+			let integer = ofWidth(width, isSigned: signed)
+			if integer.holds(least, cTarget: unit.cTarget) and integer.holds(most, cTarget: unit.cTarget) then return Option.some(integer)
+		end 'widths'
+		return Option.none
+	end 'integerFor'
+end 'CParser'
+
+// CEnumValues are the values of an enum with the tokens of their names, up to the first that is not known.
+type CEnumValues
+	var enumerators as CEnumerators
+	var names as PlaceList
+	var fault as MaybeFault
+
+	static function none() returns CEnumValues
+		return CEnumValues{enumerators: CEnumerators.create(0), names: PlaceList.create(0), fault: Option.none}
+	end 'none'
+end 'CEnumValues'

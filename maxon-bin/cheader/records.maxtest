@@ -1,0 +1,217 @@
+// The records, the enums and the typedefs of a header: what each is, or why it is not decided. The numbers are those of cl, gcc and
+// clang, which layouts.maxtest holds the reader to.
+
+function declaredTypes(cTarget CTarget, text String) returns HeaderDeclarations
+	return HeaderDeclarations.of(readText(cTarget, text: text))
+end 'declaredTypes'
+
+function shownReason(types CTypes, why Option with CUndecidedId) returns String
+	return " ! {undecidedText(types.undecidedAt(why.clone().unwrap()))}" if why.isSome() else ""
+end 'shownReason'
+
+// typesOf is each record with its size, its alignment and its members' offsets, each enum with its integer and its values, and each
+// typedef with its alignment, those of C's own words apart, and the refusal after them.
+function typesOf(d HeaderDeclarations) returns String
+	var lines = StringArray.create(0)
+	for record in d.types.records 'records'
+		var fields = StringArray.create(0)
+		for field in record.fields 'fields'
+			fields.push("{field.name}@{field.offset}")
+		end 'fields'
+		if record.tail.isSome() then fields.push("{record.tail.clone().unwrap().name}[]@{record.tail.clone().unwrap().offset}")
+		let keyword = "union" if record.isUnion else "struct"
+		var text = "{keyword} {record.tag}"
+		if not record.isDefined then text = "{text} is not defined"
+		if record.isDefined and not record.undecided.isSome() then text = "{text} {record.size}/{record.alignment}: {fields.joined(separator: " ")}"
+		lines.push("{text}{shownReason(d.types, why: record.undecided)}{shownReason(d.types, why: record.byValue)}")
+	end 'records'
+	for enumeration in d.types.enums 'enums'
+		var values = StringArray.create(0)
+		for value in enumeration.enumerators 'values'
+			values.push("{value.name}={value.value.toString()}")
+		end 'values'
+		let integer = " {enumeration.integer.name}" if enumeration.isDefined and not enumeration.undecided.isSome() else ""
+		lines.push("enum {enumeration.tag}{integer}: {values.joined(separator: " ")}{shownReason(d.types, why: enumeration.undecided)}")
+	end 'enums'
+	for typedef in d.types.typedefs 'typedefs'
+		if d.positionOf(typedef.place).line == 0 then continue 'typedefs'
+		let why = d.types.undecidedOf(typedef.typeId)
+		let alignment = typedef.alignment.clone() if typedef.alignment.isSome() else d.types.alignmentOf(typedef.typeId)
+		let shown = " /{alignment.clone().unwrap()}" if alignment.isSome() else ""
+		lines.push("{typedef.name} = {d.types.textOf(typedef.typeId)}{shown}{shownReason(d.types, why: why)}")
+	end 'typedefs'
+	match d.refusal 'refusal'
+		some(refusal) then lines.push("refused: {refusal.describe()}")
+		none then break 'refusal'
+	end 'refusal'
+	return lines.joined(separator: "\n")
+end 'typesOf'
+
+function expectTypesOn(cTarget CTarget, text String, gives String)
+	let got = typesOf(declaredTypes(cTarget, text: text))
+	if got != gives then panic("{cTarget.rawValue}: {started(text)}\nexpected: {gives}\ngot:      {got}")
+end 'expectTypesOn'
+
+function definesOnWindows(text String, gives String, elsewhere String)
+	for cTarget in CTarget.allCases 'targets'
+		expectTypesOn(cTarget, text: text, gives: gives.clone() if cTarget.isCl() else elsewhere.clone())
+	end 'targets'
+end 'definesOnWindows'
+
+function defines(text String, gives String)
+	definesOnWindows(text, gives: gives, elsewhere: gives)
+end 'defines'
+
+// definesByGcc is for what only gcc and clang take.
+function definesByGcc(text String, gives String)
+	for cTarget in CTarget.allCases 'targets'
+		if not cTarget.isCl() then expectTypesOn(cTarget, text: text, gives: gives)
+	end 'targets'
+end 'definesByGcc'
+
+// records is a chain of records, each with the one before in it.
+function records(count Count) returns String
+	var written = StringArray.create(0)
+	written.push("struct s0 \{ int a; \}; ")
+	for at in 0 upto count 'each'
+		written.push("struct s{table.successor(at)} \{ struct s{at} a; \}; ")
+	end 'each'
+	return written.joined(separator: "")
+end 'records'
+
+test 'the members of a record'
+	defines("struct s \{ char a; int b, *c, d[3]; double e; \};", gives: "struct s 40/8: a@0 b@4 c@8 d@16 e@32")
+	definesOnWindows("struct s \{ long a; char b; \};", gives: "struct s 8/4: a@0 b@4", elsewhere: "struct s 16/8: a@0 b@8")
+	defines("union u \{ char a[5]; short b; \};", gives: "union u 6/2: a@0 b@0")
+	defines("struct s \{ int a; union \{ int b; char c; \}; struct \{ char d; \}; int e; \};", gives: "struct s 16/4: a@0 @4 @8 e@12\nunion  4/4: b@0 c@0\nstruct  1/1: d@0")
+	defines("struct s \{ struct t \{ int a; \} b; struct t c[2]; \};", gives: "struct s 12/4: b@0 c@4\nstruct t 4/4: a@0")
+	defines("struct s \{ int (*f)(struct s *, int); struct s *next; struct u *other; \};", gives: "struct s 24/8: f@0 next@8 other@16\nstruct u is not defined")
+	definesOnWindows("struct s \{ enum e \{ A = 2 \} a; enum e b; \};", gives: "struct s 8/4: a@0 b@4\nenum e signedInt: A=2", elsewhere: "struct s 8/4: a@0 b@4\nenum e unsignedInt: A=2")
+	defines("struct s \{ int a;; _Static_assert(1, \"x\"); int b; \};", gives: "struct s 8/4: a@0 b@4")
+	defines("typedef const struct \{ int a; \} T; T *p;", gives: "struct  4/4: a@0\nT = const T /4")
+end 'the members of a record'
+
+test 'a record whose members are not known is not decided'
+	defines("struct s \{ int a : 3; \};", gives: "struct s ! struct s has a bit field, 'a'")
+	defines("struct s \{ int a; int : 0; \};", gives: "struct s ! struct s has a bit field")
+	defines("struct s \{ struct t a; \};", gives: "struct s ! struct s has 'a', of type struct t, which is not defined\nstruct t is not defined")
+	defines("struct s \{ long double a; \}; struct t \{ struct s a; \};", gives: "struct s ! struct s has a long double, 'a'\nstruct t ! struct t has 'a', and struct s has a long double, 'a'")
+	defines("struct s \{ long double a; \}; struct t \{ struct s *a; long double *b; \};", gives: "struct s ! struct s has a long double, 'a'\nstruct t 16/8: a@0 b@8")
+	defines("int n; struct s \{ int a[n]; \};", gives: "struct s ! struct s has 'a', and the length of 'a' is not known: 'n', which is no constant")
+	definesOnWindows("struct s \{ struct t \{ int a; \}; int b; \};", gives: "struct s 8/4: @0 b@4\nstruct t 4/4: a@0", elsewhere: "struct s ! struct s has struct t with no name for it, which is no member for gcc and clang\nstruct t 4/4: a@0")
+	defines("struct s \{ int a; enum \{ A = -1 \}; \};", gives: "struct s 4/4: a@0\nenum  signedInt: A=-1")
+	definesOnWindows("struct s \{ \};", gives: "struct s ! struct s has no member", elsewhere: "struct s ! struct s has no member")
+end 'a record whose members are not known is not decided'
+
+test 'a member that is none ends the reading'
+	defines("struct s \{ int; \};", gives: "struct s is not defined\nrefused: main.c:1:12: a declaration of int with no name")
+	defines("struct s \{ static int a; \};", gives: "struct s is not defined\nrefused: main.c:1:12: a storage class of a member")
+	defines("struct s \{ int a(void); \};", gives: "struct s is not defined\nrefused: main.c:1:16: a member of type int (void)")
+	defines("struct s \{ void a; \};", gives: "struct s is not defined\nrefused: main.c:1:17: a member of type void")
+	defines("struct s \{ BYTE a; \};", gives: "struct s is not defined\nrefused: main.c:1:12: 'BYTE' is declared nowhere before it")
+	defines("struct s \{ int a", gives: "struct s is not defined\nrefused: main.c:1:16: the end of the headers where a member ends")
+	defines("struct s \{\nint a;", gives: "struct s is not defined\nrefused: main.c:2:6: the end of the headers inside struct s, whose '\{' is on line 1")
+	defines("struct s \{ int a; \}; struct s \{ int a; \};", gives: "struct s 4/4: a@0\nrefused: main.c:1:29: struct s is defined twice")
+	defines("struct;", gives: "refused: main.c:1:7: ';' where a struct has its tag or its members")
+	defines("struct s; union s *p;", gives: "struct s is not defined\nrefused: main.c:1:17: 's' is no union before it")
+	defines("struct s; enum s a;", gives: "struct s is not defined\nrefused: main.c:1:16: 's' is no enum before it")
+end 'a member that is none ends the reading'
+
+test 'an array of no elements'
+	let byValue = "struct s has an array of no elements, 'b'"
+	defines("struct s \{ int a; char b[]; \};", gives: "struct s 4/4: a@0 b[]@4 ! {byValue}")
+	defines("struct s \{ int a; char b[0]; \};", gives: "struct s 4/4: a@0 b[]@4 ! {byValue}")
+	definesOnWindows("struct s \{ int a; int b[0]; int c; \};", gives: "struct s ! struct s has 'b', an array of no elements where C has none", elsewhere: "struct s 8/4: a@0 b@4 c@4 ! {byValue}")
+	defines("struct s \{ int b[]; \};", gives: "struct s ! struct s has 'b', an array of no elements where C has none")
+	defines("struct s \{ int a; int b[]; int c; \};", gives: "struct s ! struct s has 'b', an array of no elements where C has none")
+	defines("union s \{ int a; int b[]; \};", gives: "union s ! union s has 'b', an array of no elements where C has none")
+	defines("struct s \{ int a; int b[]; \}; struct t \{ struct s c; \};", gives: "struct s 4/4: a@0 b[]@4 ! {byValue}\nstruct t ! struct t has 'c', a record that ends in an array of no written length")
+end 'an array of no elements'
+
+test 'the packing in force where a record begins'
+	defines("#pragma pack(1)\nstruct s \{ char a; int b; \};\n#pragma pack()\nstruct t \{ char a; int b; \};", gives: "struct s 5/1: a@0 b@1\nstruct t 8/4: a@0 b@4")
+	defines("#pragma pack(push, 2)\nstruct s \{ char a; int b; \};\n#pragma pack(pop)\nstruct t \{ char a; int b; \};", gives: "struct s 6/2: a@0 b@2\nstruct t 8/4: a@0 b@4")
+	defines("#pragma pack(push)\n#pragma pack(4)\nstruct s \{ char a; double b; \};\n#pragma pack(pop)\n", gives: "struct s 12/4: a@0 b@4")
+	defines("#pragma pack(16)\nstruct s \{ char a; double b; \};\n#pragma pack()\n", gives: "struct s 16/8: a@0 b@8")
+	defines("struct s \{\n#pragma pack(1)\nchar a; int b; \};\n#pragma pack()\n", gives: "struct s ! struct s has a #pragma pack between its braces, which each compiler reads in a way of its own")
+	definesOnWindows("#pragma pack(1)\nstruct s \{ char a; __declspec(align(8)) int b; \};\n#pragma pack()\n", gives: "struct s 16/8: a@0 b@8", elsewhere: "struct s is not defined\nrefused: main.c:2:20: '__declspec' is declared nowhere before it")
+end 'the packing in force where a record begins'
+
+test 'the attributes of a record and of a member'
+	let nowhere = "'__attribute__' is declared nowhere before it"
+	definesOnWindows("struct __attribute__((packed)) s \{ char a; int b; \};", gives: "struct __attribute__ is not defined\nrefused: main.c:1:32: 's' where a declaration ends", elsewhere: "struct s 5/1: a@0 b@1")
+	definesByGcc("struct s \{ char a; int b; \} __attribute__((__packed__, __aligned__(4)));", gives: "struct s 8/4: a@0 b@1")
+	definesByGcc("struct s \{ char a; int b __attribute__((packed)); int c; \};", gives: "struct s 12/4: a@0 b@1 c@8")
+	definesByGcc("struct s \{ char a; _Alignas(8) char b; char c __attribute__((aligned(4))); \};", gives: "struct s 16/8: a@0 b@8 c@12")
+	definesByGcc("struct s \{ char a; int b __attribute__((mode(DI))); unsigned c __attribute__((mode(byte))); \};", gives: "struct s 24/8: a@0 b@8 c@16")
+	definesByGcc("typedef struct \{ int a; \} T __attribute__((__aligned__(32)));", gives: "struct  4/4: a@0\nT = T /32")
+	definesByGcc("typedef struct \{ int a; \} T __attribute__((aligned(32))); struct s \{ char a; T b; T *c; \};", gives: "struct  4/4: a@0\nstruct s 64/32: a@0 b@32 c@40\nT = T /32")
+	definesByGcc("__attribute__((packed)) struct s \{ char a; int b; \};", gives: "struct s ! struct s has 'packed' where the compilers pass over it")
+	definesByGcc("struct s \{ char a; int b; \}; struct s __attribute__((aligned(16))) *p;", gives: "struct s 8/4: a@0 b@4")
+	definesByGcc("typedef struct s T __attribute__((packed));", gives: "struct s is not defined\nT = T ! T has 'packed' where the compilers pass over it")
+	definesByGcc("struct s \{ int a; \} __attribute__((novelty));", gives: "struct s ! struct s has the attribute 'novelty', which the reader does not know")
+	definesByGcc("typedef int T __attribute__((vector_size(16)));", gives: "T = T ! T has the attribute 'vector_size', which the reader does not follow")
+	definesByGcc("union u \{ int a; float *b; \} __attribute__((transparent_union));", gives: "union u ! union u is a transparent union, which a call passes as its first member")
+	definesByGcc("struct s \{ double a __attribute__((mode(SI))); \};", gives: "struct s ! struct s has 'a', and a has a mode of what is no integer")
+	definesByGcc("struct s \{ int a __attribute__((mode(TI))); \};", gives: "struct s ! struct s has a member 'a' that has the mode 'TI', which Maxon has no integer for")
+	definesByGcc("struct s \{ char a; int b __attribute__((aligned(3))); \};", gives: "struct s ! struct s has a member 'b' that has the alignment 3, which is no power of two up to 8192")
+	expectTypesOn(CTarget.x64Windows, text: "struct s \{ __attribute__((packed)) int a; \};", gives: "struct s is not defined\nrefused: main.c:1:12: {nowhere}")
+	expectTypesOn(CTarget.x64Windows, text: "__declspec(align(16)) struct s \{ int a; \};", gives: "struct s ! struct s has 'aligned' where the compilers pass over it")
+	expectTypesOn(CTarget.x64Windows, text: "struct __declspec(align(16)) s \{ int a; \}; struct t \{ char a; struct s b; \};", gives: "struct s 16/16: a@0\nstruct t 32/16: a@0 b@16")
+	expectTypesOn(CTarget.x64Windows, text: "typedef __declspec(align(16)) int T; struct s \{ char a; T b; \};", gives: "struct s 32/16: a@0 b@16\nT = int /16")
+	expectTypesOn(CTarget.x64Windows, text: "typedef __declspec(align(2)) int T; struct s \{ T *a; \};", gives: "struct s 8/8: a@0\nT = T ! T has the alignment 2, which is less than the 4 of its type")
+	expectTypesOn(CTarget.x64Windows, text: "struct __declspec(align(4)) s \{ double a; \};", gives: "struct s ! struct s has the alignment 4, which is less than the 8 of its members")
+	expectTypesOn(CTarget.x64Windows, text: "struct s \{ char a; __declspec(align(2)) int b; \};", gives: "struct s 8/4: a@0 b@4")
+	expectTypesOn(CTarget.x64Windows, text: "enum e \{ A \}; struct s \{ char a; __declspec(align(8)) enum e b[2]; \};", gives: "struct s ! struct s has a member 'b' that has an alignment that cl passes over, as enum e is an enum\nenum e signedInt: A=0")
+	expectTypesOn(CTarget.x64Windows, text: "enum e \{ A \}; typedef __declspec(align(8)) enum e T;", gives: "enum e signedInt: A=0\nT = T ! T has an alignment that cl passes over, as enum e is an enum")
+	expectTypesOn(CTarget.x64Windows, text: "#pragma pack(2)\nstruct s \{ char a; int b[]; \};\n#pragma pack()\n", gives: "struct s ! struct s has an array of no elements, 'b', under a #pragma pack")
+	expectTypesOn(CTarget.x64Windows, text: "struct s \{ __declspec(property(get = f)) int a; int b; \};", gives: "struct s ! struct s has a member 'a' that has the attribute 'property', which the reader does not follow")
+	expectTypesOn(CTarget.x64Windows, text: "struct __declspec(align(3)) s \{ int a; \};", gives: "struct s ! struct s has the alignment 3, which is no power of two up to 8192")
+end 'the attributes of a record and of a member'
+
+test 'an enum and its values'
+	definesOnWindows("enum e \{ A, B = 5, C, D = C * 2 \};", gives: "enum e signedInt: A=0 B=5 C=6 D=12", elsewhere: "enum e unsignedInt: A=0 B=5 C=6 D=12")
+	defines("enum e \{ A = -1, B \};", gives: "enum e signedInt: A=-1 B=0")
+	definesOnWindows("enum e \{ A = 4294967295 \};", gives: "enum e: A=4294967295 ! enum e has a value that does not fit an int, and cl cuts it off", elsewhere: "enum e unsignedInt: A=4294967295")
+	definesOnWindows("enum e \{ A = 4294967296 \};", gives: "enum e: A=4294967296 ! enum e has a value that does not fit an int, and cl cuts it off", elsewhere: "enum e unsignedLong: A=4294967296")
+	definesOnWindows("enum e \{ A = -1, B = 4294967295 \};", gives: "enum e: A=-1 B=4294967295 ! enum e has a value that does not fit an int, and cl cuts it off", elsewhere: "enum e signedLong: A=-1 B=4294967295")
+	defines("int x; enum e \{ A = 1, B = x, C \};", gives: "enum e: A=1 ! enum e has a value, and 'B' is not known: 'x', which is no constant")
+	definesOnWindows("enum e \{ A = 1 \} __attribute__((packed)); struct s \{ enum e a; \};", gives: "enum e signedInt: A=1\nrefused: main.c:1:32: '(' where a declaration has its type", elsewhere: "struct s 1/1: a@0\nenum e unsignedChar: A=1")
+	definesOnWindows("enum e : short \{ A = 1 \}; struct s \{ enum e a; \};", gives: "refused: main.c:1:8: ':' where cl has the values of an enum", elsewhere: "struct s 2/2: a@0\nenum e signedShort: A=1")
+	definesOnWindows("enum e : unsigned char \{ A = 256 \};", gives: "refused: main.c:1:8: ':' where cl has the values of an enum", elsewhere: "enum e: A=256 ! enum e has values that no type of C holds, or not the one that it is written with")
+	defines("enum e \{ \};", gives: "enum e: \nrefused: main.c:1:10: '\}' where an enum has a value")
+	defines("enum e \{ A B \};", gives: "enum e: \nrefused: main.c:1:12: 'B' where the values of an enum end")
+	defines("enum e \{ A = -1, \};", gives: "enum e signedInt: A=-1")
+	defines("enum e \{ A = -1 \}; enum e \{ B \};", gives: "enum e signedInt: A=-1\nrefused: main.c:1:25: enum e is defined twice")
+	defines("enum e \{ A = -1 \}; enum \{ A \};", gives: "enum e signedInt: A=-1\nenum : \nrefused: main.c:1:27: 'A' is declared before as something else")
+	defines("enum e;", gives: "enum e: ")
+end 'an enum and its values'
+
+test 'the scopes of tags and names'
+	definesOnWindows("struct s \{ int a; \}; void f(struct s \{ char b; \} *p);", gives: "struct s 4/4: a@0\nrefused: main.c:1:36: struct s is defined twice", elsewhere: "struct s 4/4: a@0\nstruct s 1/1: b@0")
+	defines("struct s; struct t \{ struct s *a; \}; struct s \{ int b; \};", gives: "struct s 4/4: b@0\nstruct t 8/8: a@0")
+	defines("int f(void) \{ struct s \{ int a; \}; \} struct s \{ char b; \};", gives: "struct s 1/1: b@0")
+end 'the scopes of tags and names'
+
+test 'the typedefs of a header'
+	defines("typedef int A, *B, C[3], D(int);", gives: "A = int /4\nB = int * /8\nC = int [3] /4\nD = int (int)")
+	defines("typedef struct s S; struct s \{ int a; \}; typedef S T;", gives: "struct s 4/4: a@0\nS = struct s /4\nT = S /4")
+	defines("typedef int T; typedef int T;", gives: "T = int /4")
+	defines("typedef int T;\ntypedef char T;", gives: "T = T ! T is another type at main.c:1")
+	defines("typedef int T = 1;", gives: "T = int /4\nrefused: main.c:1:15: '=' where a declaration ends")
+	defines("int T; typedef int T;", gives: "refused: main.c:1:20: 'T' is declared before as something else")
+end 'the typedefs of a header'
+
+test 'the size of what is large'
+	defines("struct s \{ char a[2305843009213693952]; \};", gives: "struct s 2305843009213693952/1: a@0")
+	defines("struct s \{ char a[2305843009213693952]; char b; \};", gives: "struct s ! struct s is larger than any that the reader measures")
+	defines("struct s \{ char a[2305843009213693951]; int *b; \};", gives: "struct s ! struct s is larger than any that the reader measures")
+	defines("typedef int T[2305843009213693952];", gives: "T = an array of 2305843009213693952 int ! an array of 2305843009213693952 int is larger than any that the reader measures")
+	defines("typedef char A[1000000000]; typedef A B[1000000000]; typedef B C[1000000000];", gives: "A = char [1000000000] /1\nB = A [1000000000] /1\nC = an array of 1000000000 B ! an array of 1000000000 B is larger than any that the reader measures")
+end 'the size of what is large'
+
+test 'a chain of records by value is bounded'
+	if declaredTypes(CTarget.x64Linux, text: records(255)).refusal.isSome() then panic("256 records are refused")
+	let refused = declaredTypes(CTarget.x64Linux, text: records(256)).refusal.clone()
+	if not refused.isSome() or refused.clone().unwrap().describe() != "main.c:1:7972: a record more than 256 types deep" then panic("{refused.clone().unwrap().describe()}")
+end 'a chain of records by value is bounded'

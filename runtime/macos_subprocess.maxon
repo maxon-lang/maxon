@@ -34,22 +34,65 @@
 
 	// waitMeasured is wait4 for a child of a run with the options, which keeps the child's wait status in the run's wait and, where
 	// it took the child, what the system measured of the child in the wait's usage: the one way a child that has a wait is waited
-	// for, so that every reap of it measures it. It gives the pid, 0 for a child that has not ended, or -errno. The child's reap
-	// releases no group's id: the group is its anchor's, which holds it. The wait4 is in the blocking bracket whatever the options, a
-	// poll's or a wait's, so no caller brackets it again.
-	function waitMeasured(pid Count, wait Count, options Count) returns Count
+	// for, so that every reap of it measures it. The child's reap releases no group's id: the group is its anchor's, which holds it. The
+	// wait4 is in the blocking bracket whatever the options, a poll's or a wait's, so no caller brackets it again. An end that launchd
+	// keeps (endLeftWithLaunchd) has a status and no usage.
+	function waitMeasured(pid Count, wait Count, options Count) returns ChildAnswer
 		let rusage = allocUncounted(macosRusageBytes)
-		var result as Count
-		enterBlocking()
-		while true 'wait4'
-			result = checkedInt(__Raw.callImport4("wait4", arg1: pid, arg2: fieldAt(wait, offset: waitStatusOffset), arg3: options, arg4: rusage))
-			if not interrupted(result) then break 'wait4'
+		let status = fieldAt(wait, offset: waitStatusOffset)
+		var result = 0 as Count
+		var answer = ChildAnswer.again
+		while answer == ChildAnswer.again 'wait4'
+			enterBlocking()
+			result = checkedInt(__Raw.callImport4("wait4", arg1: pid, arg2: status, arg3: options, arg4: rusage))
+			exitBlocking()
+			answer = childAnswer(pid, result: result, status: status)
 		end 'wait4'
-		exitBlocking()
 		if result == pid then noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: rusage)
 		freeUncounted(rusage)
-		return result
+		return answer
 	end 'waitMeasured'
+
+	// childAnswer is what the result of a wait for a child, a pid, 0 or -errno, says of it: the one place that reads a refused wait. macOS
+	// gives a process that another one traces with ptrace (lldb does) to its tracer as its parent for as long as it is traced, so that its
+	// own parent's waits fail with ECHILD, a blocking one that began before included, though nobody has reaped it. The kernel's record of
+	// the process keeps the parent that it goes back to, by which such a child is told from one that this process has already reaped. It
+	// goes back once its tracer has let it go, has waited for its end or has ended. The status goes to an address where launchd keeps the
+	// end. It neither allocates nor blocks, so a caller may be in the blocking bracket. Go's wait (os/exec_unix.go pidWait) gives such an
+	// ECHILD to its caller as an error, and the child's status is lost to the program.
+	function childAnswer(pid Count, result Count, status Count) returns ChildAnswer
+		if result == pid then return ChildAnswer.ended
+		if result == 0 then return ChildAnswer.runs
+		if interrupted(result) then return ChildAnswer.again
+		if errnoOf(result) != macosEchild then panic("the system refused a wait for a child for another reason than whose child it is")
+		let info = __Raw.frameBuffer(kinfoProcBytes)
+		if not kinfoOf(pid, info: info) then return ChildAnswer.gone
+		let own = osProcessId()
+		// It came back between the wait and this look.
+		if kinfoParent(info) == own then return ChildAnswer.again
+		if kinfoTracedFrom(info) != own then return ChildAnswer.gone
+		return ChildAnswer.ended if endLeftWithLaunchd(pid, status: status) else ChildAnswer.held
+	end 'childAnswer'
+
+	// endLeftWithLaunchd is whether a child of this process has ended with its end left to launchd, and stores its wait status at an address
+	// (0 for none). Where a tracer ends while the process that it traces is exiting, the kernel makes that launchd's child and not its own
+	// parent's. launchd does not wait for it, so it stays a zombie, no wait of this process ever has it and no kqueue tells of its end.
+	function endLeftWithLaunchd(pid Count, status Count) returns bool
+		let info = __Raw.frameBuffer(kinfoProcBytes)
+		return kinfoOf(pid, info: info) and kinfoParent(info) == launchdPid and endHeldElsewhere(pid, status: status)
+	end 'endLeftWithLaunchd'
+
+	// endHeldElsewhere is whether a child of this process has ended with its end held by its tracer or by launchd, where no wait of this
+	// process has it, and stores its wait status, which the kernel's record has, at an address (0 for none). Its id is no other process's
+	// while the end is held.
+	function endHeldElsewhere(pid Count, status Count) returns bool
+		let info = __Raw.frameBuffer(kinfoProcBytes)
+		if not kinfoOf(pid, info: info) or kinfoTracedFrom(info) != osProcessId() or kinfoState(info) != stateZombie then return false
+		if status != 0 then __Raw.storeWord32(status, offset: 0, value: kinfoWaitStatus(info))
+		return true
+	end 'endHeldElsewhere'
+
+	let launchdPid = 1 as Count
 
 	// orphanArmed is whether the kqueue watches the process of an orphan's entry, and not that it has started to exit.
 	function orphanArmed(entry Count) returns bool
@@ -64,31 +107,36 @@
 	// childExited is whether the child has exited, which it waits for if so, its wait status kept in the wait. A wake of the
 	// exit's entry proves nothing either way: the kqueue reports NOTE_EXIT as the child starts to exit, before waitpid can take it. So a child that waitpid does not yet find ended is watched again
 	// (processArm): one still running is reported when it exits, and one that the kqueue refuses has started to exit and is
-	// waited for, which returns as soon as it has ended. The terminal is back before the answer (terminalReturned).
+	// waited for, which returns as soon as it has ended, or at once for one that a tracer holds, which the wait for the run looks at again
+	// (exitParkBound). The terminal is back before the answer (terminalReturned).
 	function childExited(wait Count, child Count) returns bool
 		if not childWaited(wait, child: child, options: waitNoHang) 'unwaited'
 			if processArm(entryOfWord(wait, offset: waitProcessKeyOffset)) then return false
-			_ = childWaited(wait, child: child, options: noWaitOptions)
+			if not childWaited(wait, child: child, options: noWaitOptions) then return false
 		end 'unwaited'
 		terminalReturned(wait)
 		return true
 	end 'childExited'
 
 	// childExitSeen is childExited that leaves the child unreaped: the event queue watches a child that runs (processArm), and refuses
-	// to watch one that has exited, a zombie until it is reaped. A streaming child's exit watcher settles its run here, and the child
-	// stays a zombie, its pid its own, until a wait for it (childExited) or its release reaps it. The terminal is back before the answer.
+	// to watch one that has exited, a zombie until it is reaped, but not one whose end is left with launchd, of which it would tell
+	// nothing. A streaming child's exit watcher settles its run here, and the child stays a zombie, its pid its own, until a wait for it
+	// (childExited) or its release reaps it. The terminal is back before the answer.
 	function childExitSeen(wait Count, child Count) returns bool
-		if not isReaped(wait) and processArm(entryOfWord(wait, offset: waitProcessKeyOffset)) then return false
+		if not isReaped(wait) and processArm(entryOfWord(wait, offset: waitProcessKeyOffset)) and not endLeftWithLaunchd(child, status: 0) then return false
 		terminalReturned(wait)
 		return true
 	end 'childExitSeen'
 
-	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address, and gives its pid,
-	// 0 for a child that has not, or -errno. A child that it waited for leaves the program's record of its anchors (anchorReaped).
-	function waitChild(pid Count, status Count, options Count) returns Count
-		let result = checkedInt(__Raw.callImport3("waitpid", arg1: pid, arg2: status, arg3: options))
-		if result == pid then anchorReaped(pid)
-		return result
+	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address (0 for none). A child that
+	// has ended leaves the program's record of its anchors (anchorReaped).
+	function waitChild(pid Count, status Count, options Count) returns ChildAnswer
+		var answer = ChildAnswer.again
+		while answer == ChildAnswer.again 'wait'
+			answer = childAnswer(pid, result: checkedInt(__Raw.callImport3("waitpid", arg1: pid, arg2: status, arg3: options)), status: status)
+		end 'wait'
+		if answer == ChildAnswer.ended then anchorReaped(pid)
+		return answer
 	end 'waitChild'
 
 	// launchChild spawns the child of a run that startChild filled, of the program's path, the vector of the arguments, the
@@ -301,7 +349,7 @@
 	end 'finishRun'
 
 	// childWaited waits for the child with the options of wait4, its wait status kept in the wait, and gives whether it had ended
-	// (and it is waited for then): a child that has not been waited for may always be.
+	// (and it is waited for then). A child that a tracer holds has not, whatever the options: no wait of this process blocks for it.
 	function childWaited(wait Count, child Count, options Count) returns bool
 		mutexLock(wait, offset: waitLookLockOffset)
 		let waited = isReaped(wait) or reapedWith(wait, child: child, options: options)
@@ -311,10 +359,15 @@
 
 	// reapedWith is childWaited under the look at the child (waitLookLockOffset), where no other green thread has waited for it.
 	function reapedWith(wait Count, child Count, options Count) returns bool
-		let result = waitMeasured(child, wait: wait, options: options)
-		if failed(result) then panic("cannot wait for a child that has not been waited for")
-		if result == child then recordLook(wait, fact: waitReapedOffset, value: set)
-		return result == child
+		let ended = match waitMeasured(child, wait: wait, options: options) 'answer'
+			ended gives true
+			runs or
+			held gives false
+			again gives panic("a wait for a child answered before it was made again")
+			gone gives panic("a run waits for a child that this process has already waited for")
+		end 'answer'
+		if ended then recordLook(wait, fact: waitReapedOffset, value: set)
+		return ended
 	end 'reapedWith'
 
 	// runTreeEnded ends the tree of a run's child, the group of the run's anchor, which is the list's root and the group's holder. The
@@ -415,11 +468,12 @@
 	end 'exitedNow'
 
 	// endAndReap ends the tree of a child that no wait has taken, where the caller may block, by the one end of a run's tree
-	// (runTreeEnded), waits for the child, and says whether the end was complete.
+	// (runTreeEnded), waits for the child, and says whether the end was complete. A child that the end left running, or that a tracer
+	// holds, is waited for by the passes instead (unwatchedKept).
 	function endAndReap(run Count, pid Count) returns bool
 		let wait = waitOf(run)
 		let ended = runTreeEnded(wait, names: false)
-		if not isReaped(wait) then _ = childWaited(wait, child: pid, options: noWaitOptions)
+		if not childWaited(wait, child: pid, options: noWaitOptions if ended else waitNoHang) then unwatchedKept(pid)
 		remainedLetGo(wait)
 		return ended
 	end 'endAndReap'

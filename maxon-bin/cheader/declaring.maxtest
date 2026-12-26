@@ -1,0 +1,236 @@
+// What a header declares: its functions with their types, or why one is not decided, and the refusals of what C does not have.
+
+function declaredBy(cTarget CTarget, text String) returns HeaderDeclarations
+	return HeaderDeclarations.of(readText(cTarget, text: text))
+end 'declaredBy'
+
+function reasonFor(d HeaderDeclarations, why Option with CUndecidedId) returns String
+	if not why.isSome() then return ""
+	let held = d.types.undecidedAt(why.clone().unwrap())
+	return " ! {held.why} ({d.positionOf(held.place).line})"
+end 'reasonFor'
+
+// functionsOf is each function on a line of its own, with `= symbol` where that is not its name and `! why (line)` where it is not
+// decided, and the refusal after them.
+function functionsOf(d HeaderDeclarations) returns String
+	var lines = StringArray.create(0)
+	for f in d.functions 'functions'
+		let symbol = "" if f.symbol == f.name else " = {f.symbol}"
+		lines.push("{d.types.declaredText(f.typeId, inner: f.name)}{symbol}{reasonFor(d, why: f.undecided.clone())}")
+	end 'functions'
+	match d.refusal 'refusal'
+		some(refusal) then lines.push("refused: {refusal.describe()}")
+		none then break 'refusal'
+	end 'refusal'
+	return lines.joined(separator: "\n")
+end 'functionsOf'
+
+function expectToldOn(cTarget CTarget, text String, got String, gives String)
+	if got != gives then panic("{cTarget.rawValue}: {started(text)}\nexpected: {gives}\ngot:      {got}")
+end 'expectToldOn'
+
+// declares expects the functions of a header on x64-windows and on the other targets.
+function declaresOnWindows(text String, gives String, elsewhere String)
+	for cTarget in CTarget.allCases 'targets'
+		expectToldOn(cTarget, text: text, got: functionsOf(declaredBy(cTarget, text: text)), gives: gives.clone() if cTarget.isCl() else elsewhere.clone())
+	end 'targets'
+end 'declaresOnWindows'
+
+function declares(text String, gives String)
+	declaresOnWindows(text, gives: gives, elsewhere: gives)
+end 'declares'
+
+// typedefs is a chain of typedefs, each of the one before.
+function typedefs(count Count) returns String
+	var written = StringArray.create(0)
+	for at in 0 upto count 'each'
+		written.push("typedef T{at} T{table.successor(at)}; ")
+	end 'each'
+	return written.joined(separator: "")
+end 'typedefs'
+
+test 'the declarators of C'
+	declares("int f(void);", gives: "int f(void)")
+	declares("int *f(int a, char *b, double *const c);", gives: "int *f(int, char *, double *const)")
+	declares("int (*f(int))(char);", gives: "int (*f(int))(char)")
+	declares("int (*(*f(void))[3])(void);", gives: "int (*(*f(void))[3])(void)")
+	declares("void f(int a[4], int b[], int c[2][3], int d(int), int (*e)(int));", gives: "void f(int [4], int [], int [2][3], int (int), int (*)(int))")
+	declares("typedef int T; T f(T), *g(T T), h(T (T));", gives: "T f(T)\nT *g(T)\nT h(T (T))")
+	declares("int (f)(int), (*g)(int), ((h))(void);", gives: "int f(int)\nint h(void)")
+	declares("typedef int F(int); F f; F *g; extern F h;", gives: "F f\nF h")
+	declares("void (*signal(int s, void (*f)(int)))(int);", gives: "void (*signal(int, void (*)(int)))(int)")
+	declares("void f(int (*)(void), int (*)[2], int *[2], int (), char **);", gives: "void f(int (*)(void), int (*)[2], int *[2], int (), char **)")
+	declares("typedef void V; int f(V); int g(V*);", gives: "int f(void)\nint g(V *)")
+	declares("int a, b[3] = \{1, 2\}, c = sizeof(int) ? 1 : 2; struct s \{ int x; \} d = \{ .x = 1 \}; int f(void);", gives: "int f(void)")
+	declares("int f(register int a, const int b, volatile char *restrict c);", gives: "int f(int, const int, volatile char *restrict)")
+	declares("int f(static int a);", gives: "refused: main.c:1:7: a storage class of a parameter")
+	declares(";;int f(void);;", gives: "int f(void)")
+end 'the declarators of C'
+
+test 'the words of a type stand in any order'
+	declares("long unsigned int long f(void);", gives: "unsigned long long f(void)")
+	declares("int short unsigned f(signed, unsigned, char signed, long, int long, short);", gives: "unsigned short f(int, unsigned int, signed char, long, long, short)")
+	declares("const char extern *f(char const *, const char *const);", gives: "const char *f(const char *, const char *const)")
+	declares("_Bool f(_Bool, float, double);", gives: "_Bool f(_Bool, float, double)")
+	declares("long char f(void);", gives: "refused: main.c:1:1: words that make no type of C together")
+	declares("long long long f(void);", gives: "refused: main.c:1:1: words that make no type of C together")
+	declares("unsigned double f(void);", gives: "refused: main.c:1:1: words that make no type of C together")
+	declares("signed unsigned f(void);", gives: "refused: main.c:1:1: words that make no type of C together")
+	declares("struct s int f(void);", gives: "refused: main.c:1:10: 'int' where a type is complete")
+	declares("int struct s f(void);", gives: "refused: main.c:1:5: 'struct' where a type is complete")
+	declares("int extern static f(void);", gives: "refused: main.c:1:12: 'static' where a declaration has one storage class")
+	declaresOnWindows("__int64 f(__int8, unsigned __int16, __int32);", gives: "long long f(char, unsigned short, int)", elsewhere: "refused: main.c:1:1: '__int64' is declared nowhere before it")
+end 'the words of a type stand in any order'
+
+test 'a declaration that the reader does not know ends the reading at its place'
+	declares("int a(void);\nBOOL f(int);", gives: "int a(void)\nrefused: main.c:2:1: 'BOOL' is declared nowhere before it")
+	declares("int a(void);\nWINAPI int f(int);", gives: "int a(void)\nrefused: main.c:2:1: 'WINAPI' is declared nowhere before it")
+	declares("int WINAPI f(int);", gives: "refused: main.c:1:5: 'WINAPI' is declared nowhere before it")
+	declares("int * WINAPI f(int);", gives: "refused: main.c:1:7: 'WINAPI' is declared nowhere before it")
+	declares("f(int);", gives: "refused: main.c:1:1: 'f' is declared nowhere before it")
+	declares("int f(HWND w);", gives: "refused: main.c:1:7: 'HWND' is declared nowhere before it")
+	declares("int f(HWND);", gives: "refused: main.c:1:7: 'HWND' is declared nowhere before it")
+	declares("int f(a, b);", gives: "refused: main.c:1:7: 'a' is declared nowhere before it")
+	declares("int f(void)\nint g(void);", gives: "int f(void)\nrefused: main.c:2:1: 'int' where a declaration ends")
+	declares("int f(int", gives: "refused: main.c:1:7: the end of the headers where a list of parameters ends")
+	declares("int f(int a,);", gives: "refused: main.c:1:13: ')' where a declaration has its type")
+	declares("int f(int, void);", gives: "refused: main.c:1:12: a parameter of type void")
+	declares("int (*)(void);", gives: "refused: main.c:1:7: ')' where a declaration has its name")
+	declares("int;", gives: "refused: main.c:1:1: a declaration of int with no name")
+	declares("int f(void)[3];", gives: "refused: main.c:1:5: a function that gives back int [3]")
+	declares("int f[3](void);", gives: "refused: main.c:1:5: an array of int (void)")
+	declares("typedef int A[3]; A f(void);", gives: "refused: main.c:1:21: a function that gives back A")
+	declares("\{ int f(void); \}", gives: "refused: main.c:1:1: '\{' where a declaration has its type")
+	declares("int f(int a = 1);", gives: "refused: main.c:1:13: '=' where a list of parameters ends")
+	declares("extern \"C\" int f(void);", gives: "refused: main.c:1:8: '\"C\"' where a declaration has its type")
+	declares("int f(void) = 0;", gives: "int f(void)\nrefused: main.c:1:13: '=' where a declaration ends")
+	declares("typedef int T; int g(void); int T(void);", gives: "int g(void)\nrefused: main.c:1:33: 'T' is declared before as something else")
+	declares("int f; int f(void);", gives: "refused: main.c:1:12: 'f' is declared before as something else")
+	declares("void (^f)(void);", gives: "refused: main.c:1:7: a block, which is no pointer to a function")
+	declaresOnWindows("asm(\"nop\");", gives: "refused: main.c:1:1: 'asm' is declared nowhere before it", elsewhere: "refused: main.c:1:1: an 'asm' outside a function, which may give a symbol another name")
+	declaresOnWindows("int __based(p) *f(void);", gives: "refused: main.c:1:5: a '__based' pointer, which the reader does not follow", elsewhere: "refused: main.c:1:13: 'p' is declared nowhere before it")
+	declaresOnWindows("void f(int a[static 4]);", gives: "refused: main.c:1:14: 'static' where cl has the length of an array", elsewhere: "void f(int [4])")
+end 'a declaration that the reader does not know ends the reading at its place'
+
+test 'a body is passed over by its braces'
+	declares("static int f(int a) \{ if (a) \{ return x; \} return ')'; \} int g(void);", gives: "int f(int) ! is an inline function, which the library may not have (1)\nint g(void)")
+	declares("inline int f(void) \{ return 1; \}\nextern int f(void);", gives: "int f(void) ! is an inline function, which the library may not have (1)")
+	declares("int f(void) \{ return 1; \} int g(void);", gives: "int f(void)\nint g(void)")
+	declares("int f(a, b) int a; char *b; \{ return 1; \} int g(void);", gives: "int f() ! does not say what parameters it takes (1)\nint g(void)")
+	declares("int f(a) int a; \{ return 1; \}", gives: "int f() ! does not say what parameters it takes (1)")
+	declares("int f(void) \{ ( \}", gives: "int f(void)\nrefused: main.c:1:17: the end of the headers inside the '\{' of line 1")
+	declares("int f(void) \{\n#pragma pack(1)\n\}\n#pragma pack()\nint g(void);", gives: "int f(void)\nint g(void)")
+end 'a body is passed over by its braces'
+
+test 'a function whose call the header does not tell is not decided'
+	declares("int f();", gives: "int f() ! does not say what parameters it takes (1)")
+	declares("int f(const char *, ...);", gives: "int f(const char *, ...) ! takes a variable number of arguments, which no declaration can (1)")
+	declares("int f(...);", gives: "refused: main.c:1:6: a function of '...' alone, which only gcc has")
+	declares("struct s; int f(struct s *a, enum e \{ A \} b);", gives: "int f(struct s *, enum e) ! defines enum e among its parameters (1)")
+	declares("int f(int a[g]); ", gives: "refused: main.c:1:13: 'g' is declared nowhere before it")
+	declares("int g; int f(int a[g]);", gives: "int f(int [?]) ! takes an array, and the length of 'a' is not known: 'g', which is no constant (1)")
+	declares("int f(int n, int a[n]);", gives: "int f(int, int [?]) ! takes an array, and the length of 'a' is not known: 'n', which is no constant (1)")
+	declaresOnWindows("int f(int n, int a[*]);", gives: "int f(int, int []) ! has an array of a length that is not a constant (1)", elsewhere: "int f(int, int []) ! has an array of a length that is not a constant (1)")
+end 'a function whose call the header does not tell is not decided'
+
+test 'a tag that a list of parameters names first is another type to gcc and clang'
+	declaresOnWindows("int f(struct s *a); int g(struct s);", gives: "int f(struct s *)\nint g(struct s)", elsewhere: "int f(struct s *) ! names struct s first among its parameters, which makes it another type than one of that name outside (1)\nint g(struct s) ! names struct s first among its parameters, which makes it another type than one of that name outside (1)")
+	declares("struct s; int f(struct s *a);", gives: "int f(struct s *)")
+	declares("struct s *p; int f(struct s *a);", gives: "int f(struct s *)")
+end 'a tag that a list of parameters names first is another type to gcc and clang'
+
+test 'a name inside a list of parameters is one there alone'
+	declares("typedef int T; int f(int T, int *b); T g(T);", gives: "int f(int, int *)\nT g(T)")
+	declares("typedef int T; int f(int T, T b);", gives: "refused: main.c:1:29: 'T' where a declaration has its type")
+	declares("enum \{ N = 3 \}; int f(int N, int); int g(int a[N]);", gives: "int f(int, int)\nint g(int [3])")
+end 'a name inside a list of parameters is one there alone'
+
+test 'a second declaration says the same or the function is not decided'
+	declares("int f(int); int f(int a); extern int f(int);", gives: "int f(int)")
+	declares("int f(int);\nint f(char);", gives: "int f(int) ! is declared another way at main.c:1: 'int f(int)' (2)")
+	declares("int f(int);\nint f(int, int);", gives: "int f(int) ! is declared another way at main.c:1: 'int f(int)' (2)")
+	declares("int f(char *);\nint f(const char *);", gives: "int f(char *) ! is declared another way at main.c:1: 'int f(char *)' (2)")
+	declares("int f(const int); int f(int);", gives: "int f(const int)")
+	declares("typedef int T; int f(T); T f(int);", gives: "int f(T)")
+	declaresOnWindows("int f(int);\nint f(long);", gives: "int f(int)", elsewhere: "int f(int) ! is declared another way at main.c:1: 'int f(int)' (2)")
+	declares("int f();\nint f(int);", gives: "int f(int)")
+	declares("int f(int);\nint f();", gives: "int f(int)")
+	declares("int f();\nint f(char);", gives: "int f(char) ! is declared another way at main.c:1: 'int f()' (2)")
+	declares("int f();\nint f(float);", gives: "int f(float) ! is declared another way at main.c:1: 'int f()' (2)")
+	declares("int f(char); int f(signed char);", gives: "int f(char) ! is declared another way at main.c:1: 'int f(char)' (1)")
+	declares("typedef int T;\ntypedef unsigned T; int f(T); int g(T *);", gives: "int f(T)\nint g(T *)")
+end 'a second declaration says the same or the function is not decided'
+
+test 'the symbol of an asm label'
+	let labelled = "int f(void) __asm__(\"_\" \"g\");"
+	expectToldOn(CTarget.arm64Macos, text: labelled, got: functionsOf(declaredBy(CTarget.arm64Macos, text: labelled)), gives: "int f(void) = g")
+	expectToldOn(CTarget.x64Linux, text: labelled, got: functionsOf(declaredBy(CTarget.x64Linux, text: labelled)), gives: "int f(void) = _g")
+	let bare = "int f(void) __asm(\"g\"); int f(void);"
+	expectToldOn(CTarget.arm64Macos, text: bare, got: functionsOf(declaredBy(CTarget.arm64Macos, text: bare)), gives: "int f(void) = g ! has the symbol 'g', which has no leading '_' and which no lookup by name finds (1)")
+	expectToldOn(CTarget.arm64Linux, text: bare, got: functionsOf(declaredBy(CTarget.arm64Linux, text: bare)), gives: "int f(void) = g")
+	let twice = "int f(void) asm(\"_a\");\nint f(void) asm(\"_b\");"
+	expectToldOn(CTarget.x64Linux, text: twice, got: functionsOf(declaredBy(CTarget.x64Linux, text: twice)), gives: "int f(void) = _b ! is declared another way at main.c:1: 'the symbol '_a'' (2)")
+	let escaped = "int f(void) asm(\"a\\n\");"
+	expectToldOn(CTarget.x64Linux, text: escaped, got: functionsOf(declaredBy(CTarget.x64Linux, text: escaped)), gives: "refused: main.c:1:17: '\"a\\n\"' where an 'asm' label is plain text")
+end 'the symbol of an asm label'
+
+test 'the words and attributes of a function'
+	declaresOnWindows("int __stdcall f(int); __declspec(dllimport) int __cdecl g(void);", gives: "int f(int)\nint g(void)", elsewhere: "refused: main.c:1:5: '__stdcall' is declared nowhere before it")
+	declaresOnWindows("int __vectorcall f(int);", gives: "int f(int) ! has the calling convention '__vectorcall', which is not the one of the target (1)", elsewhere: "refused: main.c:1:5: '__vectorcall' is declared nowhere before it")
+	declaresOnWindows("typedef int (__vectorcall *P)(int); int f(P);", gives: "int f(P)", elsewhere: "refused: main.c:1:27: '*' where a declarator ends")
+	declaresOnWindows("__declspec(novelty) int f(int);", gives: "int f(int) ! has the attribute 'novelty', which the reader does not know (1)", elsewhere: "refused: main.c:1:1: '__declspec' is declared nowhere before it")
+	declaresOnWindows("__declspec(align(16)) int f(int);", gives: "int f(int)", elsewhere: "refused: main.c:1:1: '__declspec' is declared nowhere before it")
+	declaresOnWindows("int f(char *__attribute__((noescape))) __attribute__((nonnull(1), cold));", gives: "refused: main.c:1:27: '(' where a declaration has its type", elsewhere: "int f(char *)")
+	declaresOnWindows("int f(char) __attribute__((__novelty__(1, (2))));", gives: "int f(char)\nrefused: main.c:1:13: '__attribute__' where a declaration ends", elsewhere: "int f(char) ! has the attribute 'novelty', which the reader does not know (1)")
+	declaresOnWindows("[[nodiscard]] int f [[deprecated(\"x\")]] (int);", gives: "refused: main.c:1:1: '[' where a declaration has its type", elsewhere: "int f(int)")
+	declaresOnWindows("int f(int) __attribute__((gnu_inline));", gives: "int f(int)\nrefused: main.c:1:12: '__attribute__' where a declaration ends", elsewhere: "int f(int) ! is an inline function, which the library may not have (1)")
+	declaresOnWindows("int f(int) __attribute__((target_clones(\"x\")));", gives: "int f(int)\nrefused: main.c:1:12: '__attribute__' where a declaration ends", elsewhere: "int f(int) ! has the attribute 'target_clones', which the reader does not follow (1)")
+	declaresOnWindows("int f(int a __attribute__((vector_size(8))));", gives: "refused: main.c:1:11: 'a' is declared nowhere before it", elsewhere: "int f(int) ! has the attribute 'vector_size', which the reader does not follow (1)")
+	declaresOnWindows("int f(int) __attribute__((packed));", gives: "int f(int)\nrefused: main.c:1:12: '__attribute__' where a declaration ends", elsewhere: "int f(int) ! has 'packed' where the compilers pass over it (1)")
+	declaresOnWindows("int __extension__ f(int);", gives: "refused: main.c:1:5: '__extension__' is declared nowhere before it", elsewhere: "int f(int)")
+end 'the words and attributes of a function'
+
+test 'a constant among declarations'
+	declares("_Static_assert(sizeof(long long) == 8, \"x\"); int f(void);", gives: "int f(void)")
+	declares("_Static_assert(sizeof(int) == 5, \"no\" \"pe\"); int f(void);", gives: "refused: main.c:1:1: a _Static_assert that does not hold: \"no\"")
+	declares("struct s \{ char c; int i; int a[3]; struct \{ short x, y; \} in[2]; \}; int f(int a[__builtin_offsetof(struct s, in[1].y)]);", gives: "int f(int [26])")
+	declares("struct s \{ char c; int i; \}; int f(int a[sizeof(struct s)], int b[_Alignof(struct s)], int c[(char)300], int d[sizeof(1) + sizeof 'a']);", gives: "int f(int [8], int [4], int [44], int [8])")
+	declares("enum \{ A, B = 5, C, D = -1, E \}; int f(int a[C + E]);", gives: "int f(int [6])")
+	declares("int f(int a[-1]);", gives: "int f(int [?]) ! takes an array, and the length of 'a' -1 is no length of an array (1)")
+	declares("int f(int a[1/0]);", gives: "int f(int [?]) ! takes an array, and the length of 'a' is not known: a division by zero (1)")
+	declares("int f(int a[sizeof(void)]);", gives: "int f(int [?]) ! takes an array, and the length of 'a' is not known: 'sizeof' of void, which has no size here (1)")
+	declares("int f(int a[sizeof(struct s)]); ", gives: "int f(int [?]) ! takes an array, and the length of 'a' is not known: 'sizeof' of struct s, which has no size here (1)")
+	declares("int f(int a[M_E]);", gives: "refused: main.c:1:13: 'M_E' is declared nowhere before it")
+end 'a constant among declarations'
+
+test 'the bounds of declarations'
+	let deep = "*".repeated(255)
+	declares("int {deep}f(void);", gives: "int {deep}f(void)")
+	declares("int {deep}*f(void);", gives: "refused: main.c:1:268: a type more than 256 types deep")
+	declares("typedef int T0; {typedefs(254)}T254 f(void);", gives: "T254 f(void)")
+	declares("typedef int T0; {typedefs(255)}T255 f(void);", gives: "refused: main.c:1:4656: a type more than 256 types deep")
+	declares("int {"(".repeated(255)}f{")".repeated(255)}(void);", gives: "int f(void)")
+	declares("int {"(".repeated(256)}f{")".repeated(256)}(void);", gives: "refused: main.c:1:261: declarations more than 256 deep")
+	let many = "int,".repeated(1023)
+	if declaredBy(CTarget.x64Linux, text: "int f({many}int);").refusal.isSome() then panic("1024 parameters are refused")
+	declares("int f({many}int,int);", gives: "refused: main.c:1:4103: a function of more than 1024 parameters")
+	declares("typedef int A[2305843009213693951]; int f(A *);", gives: "int f(A *)")
+	declares("typedef char A[2305843009213693952]; int f(A *, char (*)[sizeof(A)]);", gives: "int f(A *, char (*)[2305843009213693952])")
+	declares("int f(char a[2305843009213693953]);", gives: "int f(char [?]) ! takes an array, and the length of 'a' 2305843009213693953 is no length of an array (1)")
+end 'the bounds of declarations'
+
+test 'a pragma that the headers leave in force is refused'
+	declares("#pragma pack(push, 1)\nint f(void);", gives: "int f(void)\nrefused: main.c:1:9: a #pragma pack(push) with no pop")
+	declares("#pragma pack(2)\nint f(void);", gives: "int f(void)\nrefused: main.c:1:9: a #pragma pack that is in force at the end of the headers")
+	declares("#pragma pack(pop)\n", gives: "refused: main.c:1:9: a #pragma pack(pop) with no push before it")
+	declares("#pragma pack(push, a, 1)\n#pragma pack(push)\n#pragma pack(pop, a)\nint f(void);", gives: "int f(void)")
+	declares("#pragma pack(push, 1)\n#pragma pack(pop, a)\n", gives: "refused: main.c:2:9: a #pragma pack(pop) of 'a', which no push names: the compilers do not agree on what it does")
+	declares("int f(\n#pragma pack(1)\nint a);\n", gives: "refused: main.c:2:9: a #pragma pack where a declaration has its type")
+end 'a pragma that the headers leave in force is refused'
+
+test 'the text of a declaration has its name, and what a body or a refusal of the tokens cuts short is not what is said'
+	let d = declaredBy(CTarget.x64Linux, text: "int f(int a, char *);\n#error no\n")
+	if functionsOf(d) != "int f(int, char *)\nrefused: main.c:2:2: #error no" then panic("{functionsOf(d)}")
+	let cut = declaredBy(CTarget.x64Linux, text: "int f(int a,\n#error no\n")
+	if functionsOf(cut) != "refused: main.c:2:2: #error no" then panic("{functionsOf(cut)}")
+end 'the text of a declaration has its name, and what a body or a refusal of the tokens cuts short is not what is said'

@@ -1,0 +1,145 @@
+// The sizes and the alignments of types. A scalar's are those of ast.CType, the one source for C and for Maxon.
+
+function exactLength(length CArrayLength) returns Count
+	return match length 'length'
+		exactly(count) gives count
+		unwritten gives panic("cheader: an array of no written length has no size")
+		undecided gives panic("cheader: an array of an undecided length has no size")
+	end 'length'
+end 'exactLength'
+
+extension CTypes
+	// elementOf is the type of an array's elements, and lengthOf how many it has. Both are none for a type that is no array, and
+	// lengthOf for one whose length is not known.
+	function elementOf(id CTypeId) returns Option with CTypeId
+		return match self.formOf(id) 'form'
+			array(element, _) gives Option.some(element)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			function or
+			record or
+			enumeration or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'elementOf'
+
+	function lengthOf(id CTypeId) returns Option with Count
+		return match self.formOf(id) 'form'
+			array(_, length) gives writtenLength(length)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			function or
+			record or
+			enumeration or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'lengthOf'
+
+	// pointedAt is the type that a pointer points at, or none for a type that is no pointer.
+	export function pointedAt(id CTypeId) returns Option with CTypeId
+		return match self.formOf(id) 'form'
+			pointer(to) gives Option.some(to)
+			void or
+			integer or
+			float32 or
+			float64 or
+			array or
+			function or
+			record or
+			enumeration or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'pointedAt'
+
+	// sizeOf is how many bytes a value of the type has, or none where the type has no size or the reader does not know it.
+	export function sizeOf(id CTypeId) returns Option with Count
+		return match self.formOf(id) 'form'
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			enumeration gives self.scalarSize(id)
+			array(element, length) gives self.arraySize(element, length: length)
+			record(record) gives self.recordSize(record)
+			void or
+			function or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'sizeOf'
+
+	function scalarSize(id CTypeId) returns Option with Count
+		return match self.scalarOf(id) 'scalar'
+			some(cType) gives Option.some(cType.size() as Count)
+			none gives Option.none
+		end 'scalar'
+	end 'scalarSize'
+
+	function recordSize(id CRecordId) returns Option with Count
+		let held = self.recordAt(id)
+		if not held.isDefined or held.undecided.isSome() then return Option.none
+		return Option.some(held.size)
+	end 'recordSize'
+
+	function arraySize(element CTypeId, length CArrayLength) returns Option with Count
+		return productIn(self.sizeOf(element), b: writtenLength(length))
+	end 'arraySize'
+
+	// alignmentOf is the alignment of a value of the type, or none where the reader does not know it or the type has none.
+	export function alignmentOf(id CTypeId) returns Option with Count
+		var next = id
+		while true 'typedefs'
+			let typedef = self.typedefOf(next)
+			if not typedef.isSome() then break 'typedefs'
+			let held = self.typedefAt(typedef.clone().unwrap())
+			if held.alignment.isSome() then return held.alignment.clone()
+			next = held.typeId
+		end 'typedefs'
+		return match self.node(next).form 'form'
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			enumeration gives self.scalarSize(next)
+			array(element, _) gives self.alignmentOf(element)
+			record(record) gives self.recordAlignment(record)
+			void or
+			function or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'alignmentOf'
+
+	function recordAlignment(id CRecordId) returns Option with Count
+		let held = self.recordAt(id)
+		if not held.isDefined or held.undecided.isSome() then return Option.none
+		return Option.some(held.alignment)
+	end 'recordAlignment'
+end 'CTypes'
+
+// mostSize is the greatest size and the greatest length that the reader gives, far below 2^63, so that a sum of two is in range.
+let mostSize = 2305843009213693952 as Count
+
+// productIn is a size times a count, or none where one is not known or the product is past the greatest size.
+function productIn(size Option with Count, b Option with Count) returns Option with Count
+	if not size.isSome() or not b.isSome() then return Option.none
+	let product = try size.clone().unwrap() * b.clone().unwrap() otherwise return Option.none
+	return Option.some(product) if product <= mostSize else Option.none
+end 'productIn'
+
+function writtenLength(length CArrayLength) returns Option with Count
+	return match length 'length'
+		exactly(count) gives Option.some(count)
+		unwritten or
+		undecided gives Option.none
+	end 'length'
+end 'writtenLength'

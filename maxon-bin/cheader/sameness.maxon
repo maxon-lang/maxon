@@ -1,0 +1,141 @@
+// Whether two declarations of one name say the same: each number by its width and its sign, as a call passes it, so that `int` and
+// `long` are one on Windows. A type is compared as C reads it, without its typedefs, and `const` counts behind a pointer alone.
+
+extension CTypes
+	function isSameType(a CTypeId, b CTypeId) returns bool
+		if a == b then return true
+		if self.isWideCharacter(a) != self.isWideCharacter(b) then return false
+		let other = self.formOf(b)
+		return match self.formOf(a) 'form'
+			void gives other.name == "void"
+			integer(integer) gives self.isInteger(b, integer: integer)
+			float32 gives other.name == "float32"
+			float64 gives other.name == "float64"
+			pointer(to) gives self.isSamePointer(to, other: self.pointedAt(b))
+			array(element, length) gives self.isSameArray(element, length: length, other: b)
+			function(signature) gives self.isSameFunction(signature, other: b)
+			record(record) gives self.isRecord(b, record: record)
+			enumeration(enumeration) gives self.isEnum(b, enumeration: enumeration)
+			undecided(why) gives self.isUndecided(b, subject: self.undecidedAt(why).subject)
+			typedef gives panic("cheader: a typedef behind the typedefs of a type")
+		end 'form'
+	end 'isSameType'
+
+	// isInteger is whether a type is an integer of the same width and sign. `char` is another than `signed char`.
+	function isInteger(id CTypeId, integer CInteger) returns bool
+		return match self.formOf(id) 'form'
+			integer(other) gives other.cType(cTarget) == integer.cType(cTarget) and (other == CInteger.plainChar) == (integer == CInteger.plainChar)
+			void or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			enumeration or
+			typedef or
+			undecided gives false
+		end 'form'
+	end 'isInteger'
+
+	function isSamePointer(to CTypeId, other Option with CTypeId) returns bool
+		return match other 'other'
+			some(there) gives self.isConst(to) == self.isConst(there) and self.isSameType(to, b: there)
+			none gives false
+		end 'other'
+	end 'isSamePointer'
+
+	// isSameArray takes an array of no written length as the same as one of any.
+	function isSameArray(element CTypeId, length CArrayLength, other CTypeId) returns bool
+		let there = self.elementOf(other)
+		if not there.isSome() or not self.isSameType(element, b: there.clone().unwrap()) then return false
+		let count = writtenLength(length)
+		let otherCount = self.lengthOf(other)
+		return not count.isSome() or not otherCount.isSome() or count.clone().unwrap() == otherCount.clone().unwrap()
+	end 'isSameArray'
+
+	function isSameFunction(signature CSignatureId, other CTypeId) returns bool
+		return match self.formOf(other) 'form'
+			function(there) gives self.isSameSignature(self.signatureAt(signature), other: self.signatureAt(there))
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			record or
+			enumeration or
+			typedef or
+			undecided gives false
+		end 'form'
+	end 'isSameFunction'
+
+	function isSameSignature(one CSignature, other CSignature) returns bool
+		if one.convention != other.convention or not self.isSameType(one.result, b: other.result) then return false
+		if not one.hasPrototype or not other.hasPrototype then return self.agreesWithNone(one) and self.agreesWithNone(other)
+		if one.isVariadic != other.isVariadic or one.parameters.count() != other.parameters.count() then return false
+		for (at, parameter) in one.parameters.enumerated() 'parameters'
+			if not self.isSameType(parameter.typeId, b: table.itemAt(other.parameters, at: at as Count).typeId) then return false
+		end 'parameters'
+		return true
+	end 'isSameSignature'
+
+	// agreesWithNone is whether C takes the signature as the same as one that says nothing of its parameters: none of them is a type
+	// that a call without a prototype widens.
+	function agreesWithNone(signature CSignature) returns bool
+		if signature.isVariadic then return false
+		for parameter in signature.parameters 'parameters'
+			let scalar = self.scalarOf(parameter.typeId)
+			if scalar.isSome() and (scalar.clone().unwrap().size() < 4 or scalar.clone().unwrap() == ast.CType.float32) then return false
+		end 'parameters'
+		return true
+	end 'agreesWithNone'
+
+	function isRecord(id CTypeId, record CRecordId) returns bool
+		return match self.formOf(id) 'form'
+			record(other) gives other == record
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			enumeration or
+			typedef or
+			undecided gives false
+		end 'form'
+	end 'isRecord'
+
+	function isEnum(id CTypeId, enumeration CEnumId) returns bool
+		return match self.formOf(id) 'form'
+			enumeration(other) gives other == enumeration
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			typedef or
+			undecided gives false
+		end 'form'
+	end 'isEnum'
+
+	function isUndecided(id CTypeId, subject String) returns bool
+		return match self.formOf(id) 'form'
+			undecided(why) gives self.undecidedAt(why).subject == subject
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			enumeration or
+			typedef gives false
+		end 'form'
+	end 'isUndecided'
+end 'CTypes'

@@ -1,0 +1,524 @@
+// CMeaning is what an ordinary name stands for where it is read.
+union CMeaning
+	typedefName(typedef CTypedefId)
+	enumerator(number CNumber)
+	// unsure is an enumerator whose value is not the same in each compiler, or that has none.
+	unsure(why CUndecidedId)
+	functionName(function CFunctionId)
+	object
+end 'CMeaning'
+
+typealias MaybeMeaning = Option with CMeaning
+
+// CTag is what a tag stands for, and the scope that it was first named in: 0 outside all lists of parameters.
+type CTag
+	var kind as CWord
+	// number is the CRecordId or the CEnumId.
+	var number as Count
+	var scope as Count
+
+	static function make(kind CWord, number Count, scope Count) returns CTag
+		return CTag{kind: kind, number: number, scope: scope}
+	end 'make'
+end 'CTag'
+
+typealias MaybeTag = Option with CTag
+
+// HiddenName is a name that a list of parameters declares, and what it stood for before.
+type HiddenName
+	var name as Count
+	var meaning as MaybeMeaning
+
+	static function make(name Count, consumes meaning MaybeMeaning) returns HiddenName
+		return HiddenName{name: name, meaning: meaning}
+	end 'make'
+end 'HiddenName'
+
+typealias HiddenNames = Array with HiddenName
+
+type HiddenTag
+	var name as Count
+	var tag as MaybeTag
+
+	static function make(name Count, consumes tag MaybeTag) returns HiddenTag
+		return HiddenTag{name: name, tag: tag}
+	end 'make'
+end 'HiddenTag'
+
+typealias HiddenTags = Array with HiddenTag
+
+// CPacking is the value of `#pragma pack`, none for the target's own.
+typealias CPacking = Option with PackAlignment
+
+// PushedPack is a `pack(push)`: where it stands, its name, and what the packing was before it.
+type PushedPack
+	var place as Place
+	var name as Option with String
+	var packing as CPacking
+
+	static function make(place Place, consumes name Option with String, consumes packing CPacking) returns PushedPack
+		return PushedPack{place: place, name: name, packing: packing}
+	end 'make'
+end 'PushedPack'
+
+typealias PushedPacks = Array with PushedPack
+
+// CParser reads the declarations of a unit's tokens. What C does not have, and a word that it does not know, is a Stop: a
+// declaration that is passed over could be the one that a program is compared with. What the reader understands and does not follow,
+// or what two compilers of the target read in two ways, is undecided and the reading goes on.
+type CParser
+	var unit as HeaderUnit
+	var types as CTypes
+	// words is the CWord of each spelling, by its number.
+	var words as Words32
+	// cursor is the token that is read next.
+	var cursor as Count
+	var nesting as Count
+	// scope is how many lists of parameters are open.
+	var scope as Count
+	var meanings as table.IntMap with CMeaning
+	var tags as table.IntMap with CTag
+	var hiddenNames as HiddenNames
+	var hiddenTags as HiddenTags
+	var packing as CPacking
+	var packStack as PushedPacks
+	// packPlace is where the packing was last set.
+	var packPlace as Place
+	// typeDepths is how deep each type is, by its number, and recordDepths how deep the records of a record lie in it.
+	var typeDepths as Words32
+	var recordDepths as Words32
+	// required is the alignment that each record has by an attribute, its own or a member's, which cl keeps under a `#pragma pack`.
+	var required as Words32
+	var functions as CFunctions
+	var functionIds as CNameIds
+	var typedefIds as CNameIds
+	// isUnknown is whether the last Stop of a constant is a name that nothing declares.
+	var isUnknown as bool
+
+	static function make(consumes unit HeaderUnit) returns CParser
+		let cTarget = unit.cTarget
+		return CParser{types: CTypes.new(cTarget), words: wordsOf(unit.spellings, cTarget: cTarget), unit: unit, cursor: 0, nesting: 0, scope: 0, meanings: table.IntMap.new(), tags: table.IntMap.new(), hiddenNames: HiddenNames.create(0), hiddenTags: HiddenTags.create(0), packing: Option.none, packStack: PushedPacks.create(0), packPlace: noPlace, typeDepths: Words32.create(0), recordDepths: Words32.create(0), required: Words32.create(0), functions: CFunctions.create(0), functionIds: CNameIds.new(), typedefIds: CNameIds.new(), isUnknown: false}
+	end 'make'
+
+	function kindAt(at Count) returns CTokenKind
+		return (try unit.tokens.get(at) otherwise return CTokenKind.end).kind
+	end 'kindAt'
+
+	function kind() returns CTokenKind
+		return self.kindAt(cursor)
+	end 'kind'
+
+	// after is the kind of the token after the next one.
+	function after() returns CTokenKind
+		return self.kindAt(table.successor(cursor))
+	end 'after'
+
+	function wordAt(at Count) returns CWord
+		let token = try unit.tokens.get(at) otherwise return CWord.other
+		if token.kind != CTokenKind.name then return CWord.other
+		let ordinal = table.itemAt(words, at: token.text as Count) as Count
+		return try CWord.allCases.get(ordinal) otherwise panic("cheader: a word past the words")
+	end 'wordAt'
+
+	function word() returns CWord
+		return self.wordAt(cursor)
+	end 'word'
+
+	function step(mutates self)
+		cursor = table.successor(cursor)
+	end 'step'
+
+	function placeAt(at Count) returns Place
+		return unit.placeInFile(tokenOf(unit.tokens, at: at))
+	end 'placeAt'
+
+	function place() returns Place
+		return self.placeAt(cursor)
+	end 'place'
+
+	function textAt(at Count) returns String
+		return unit.textOf(tokenOf(unit.tokens, at: at))
+	end 'textAt'
+
+	// spellingAt is the number of the spelling of the name at a token.
+	function spellingAt(at Count) returns Count
+		return tokenOf(unit.tokens, at: at).text as Count
+	end 'spellingAt'
+
+	// shownAt is the token as a message names it.
+	function shownAt(at Count) returns String
+		let kind = self.kindAt(at)
+		if kind == CTokenKind.end then return "the end of the headers"
+		if kind == CTokenKind.pack then return "a #pragma pack"
+		return "'{shortened(self.textAt(at))}'"
+	end 'shownAt'
+
+	// refuse ends the reading at the next token.
+	function refuse(wanted String) throws Stop
+		throw Stop.at(self.place(), why: "{self.shownAt(cursor)} where {wanted}")
+	end 'refuse'
+
+	function expect(mutates self, kind CTokenKind, wanted String) throws Stop
+		if self.kind() != kind then try self.refuse(wanted)
+		self.step()
+	end 'expect'
+
+	// takes steps over the next token where it is of a kind.
+	function takes(mutates self, kind CTokenKind) returns bool
+		if self.kind() != kind then return false
+		self.step()
+		return true
+	end 'takes'
+
+	function deepen(mutates self) throws Stop
+		if nesting == mostNesting then throw Stop.at(self.place(), why: "declarations more than {mostNesting} deep")
+		nesting = table.successor(nesting)
+	end 'deepen'
+
+	function rise(mutates self)
+		nesting = table.predecessor(nesting)
+	end 'rise'
+
+	// skipGroup steps over the tokens from an opening bracket to the one that closes it.
+	function skipGroup(mutates self) throws Stop
+		var depth = 0 as Count
+		let opened = cursor
+		while true 'tokens'
+			let kind = self.kind()
+			if kind == CTokenKind.end then throw Stop.at(self.place(), why: "the end of the headers inside the {self.shownAt(opened)} of line {self.lineOf(opened)}")
+			if kind == CTokenKind.pack then try self.readPack()
+			if kind == CTokenKind.leftParen or kind == CTokenKind.leftBracket or kind == CTokenKind.leftBrace then depth = table.successor(depth)
+			if kind == CTokenKind.rightParen or kind == CTokenKind.rightBracket or kind == CTokenKind.rightBrace then depth = table.predecessor(depth)
+			if kind != CTokenKind.pack then self.step()
+			if depth == 0 then return
+		end 'tokens'
+	end 'skipGroup'
+
+	function lineOf(at Count) returns Count
+		return unit.sources.lineOf(self.placeAt(at))
+	end 'lineOf'
+
+	// skipConstant steps over the rest of a constant that has no value here: up to the `,`, `;`, `:` or closing bracket after it.
+	function skipConstant(mutates self) throws Stop
+		var questions = 0 as Count
+		while true 'tokens'
+			let kind = self.kind()
+			if kind == CTokenKind.leftParen or kind == CTokenKind.leftBracket or kind == CTokenKind.leftBrace 'group'
+				try self.skipGroup()
+				continue 'tokens'
+			end 'group'
+			if kind == CTokenKind.question then questions = table.successor(questions)
+			if kind == CTokenKind.colon and questions > 0 'choice'
+				questions = table.predecessor(questions)
+				self.step()
+				continue 'tokens'
+			end 'choice'
+			if kind == CTokenKind.comma or kind == CTokenKind.semicolon or kind == CTokenKind.colon or kind == CTokenKind.end or kind == CTokenKind.pack then return
+			if kind == CTokenKind.rightParen or kind == CTokenKind.rightBracket or kind == CTokenKind.rightBrace then return
+			self.step()
+		end 'tokens'
+	end 'skipConstant'
+
+	// note keeps why something is not decided.
+	function note(mutates self, kind CUndecidedKind, subject String, why String, place Place) returns CUndecidedId
+		types.undecideds.push(CUndecided.make(kind, subject: subject.clone(), why: why.clone(), place: place))
+		return try table.predecessor(types.undecideds.count()) as CUndecidedId otherwise panic("cheader: more reasons than tokens")
+	end 'note'
+
+	// constant reads a constant. It is the reason where the constant has no value, or not the same one in each compiler; a name that
+	// nothing declares ends the reading.
+	function constant(mutates self, subject String) returns CConstant throws Stop
+		isUnknown = false
+		let start = cursor
+		try 'reading'
+			let read = self.constantAt(start, rules: ConstantRules.constant(unit.cTarget))
+			cursor = read.next
+			return CConstant.known(read.number.clone())
+		end 'reading' otherwise (stop) 'stopped'
+			if isUnknown then throw stop
+			cursor = start
+			try self.skipConstant()
+			return match stop 'stop'
+				at(_, why) gives CConstant.unsure(self.note(CUndecidedKind.constant, subject: subject, why: "is not known: {why}", place: self.placeAt(start)))
+			end 'stop'
+		end 'stopped'
+	end 'constant'
+
+	// readPack does a `#pragma pack`.
+	function readPack(mutates self) throws Stop
+		let action = table.itemAt(unit.packs, at: self.spellingAt(cursor)).clone()
+		let at = self.place()
+		self.step()
+		packPlace = at
+		match action.kind 'kind'
+			set then packing = action.alignment.clone()
+			push then packStack.push(PushedPack.make(at, name: action.name.clone(), packing: packing.clone()))
+			pop then try self.popPack(action.name, place: at)
+		end 'kind'
+		if action.alignment.isSome() then packing = action.alignment.clone()
+	end 'readPack'
+
+	function popPack(mutates self, name Option with String, place Place) throws Stop
+		if packStack.isEmpty() then throw Stop.at(place, why: "a #pragma pack(pop) with no push before it")
+		let wanted = match name 'name'
+			some(text) gives text.clone()
+			none gives ""
+		end 'name'
+		while true 'pushes'
+			let last = try packStack.pop() otherwise throw Stop.at(place, why: "a #pragma pack(pop) of '{wanted}', which no push names: the compilers do not agree on what it does")
+			packing = last.packing.clone()
+			let isNamed = match last.name 'name'
+				some(text) gives text == wanted
+				none gives false
+			end 'name'
+			if wanted.isEmpty() or isNamed then return
+		end 'pushes'
+	end 'popPack'
+
+	// checkPacks refuses headers that end with another packing than the target's: a header that is read after them, in the program or
+	// in the library, has other layouts than it says.
+	function checkPacks() throws Stop
+		if not packStack.isEmpty() then throw Stop.at(packStack.last().place, why: "a #pragma pack(push) with no pop")
+		if packing.isSome() then throw Stop.at(packPlace, why: "a #pragma pack that is in force at the end of the headers")
+	end 'checkPacks'
+end 'CParser'
+
+// CConstant is what reading a constant gives.
+union CConstant
+	known(number CNumber)
+	unsure(why CUndecidedId)
+end 'CConstant'
+
+// A CParser reads constants among its declarations.
+extension CParser implements ConstantNames
+	function tokenAt(at Count) returns CToken
+		return tokenOf(unit.tokens, at: at)
+	end 'tokenAt'
+
+	function texts() returns borrowed Spellings
+		return unit.spellings
+	end 'texts'
+
+	// typeInside reads a type name at a token, and leaves the cursor where it was.
+	function typeInside(mutates self, at Count) returns CReadType throws Stop
+		let before = exchange(cursor, value: at)
+		let read = try self.readTypeName()
+		let next = exchange(cursor, value: before)
+		return CReadType.make(read, next: next)
+	end 'typeInside'
+
+	function castAt(mutates self, at Count) returns Option with CastType throws Stop
+		if not self.startsType(at) then return Option.none
+		let read = try self.typeInside(at)
+		if self.kindAt(read.next) != CTokenKind.rightParen then throw Stop.at(self.placeAt(read.next), why: "{self.shownAt(read.next)} where the type of a cast ends")
+		return match self.integerOf(read.typeId) 'integer'
+			some(integer) gives Option.some(CastType.make(integer, next: table.successor(read.next)))
+			none throws Stop.at(self.placeAt(at), why: "a cast to {types.textOf(read.typeId)}, which is no integer")
+		end 'integer'
+	end 'castAt'
+
+	// integerOf is the integer type that a value of the type is, an enum that of its values, or none for any other type.
+	function integerOf(id CTypeId) returns Option with CInteger
+		return match types.formOf(id) 'form'
+			integer(integer) gives Option.some(integer)
+			enumeration(enumeration) gives self.enumInteger(enumeration)
+			void or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'integerOf'
+
+	function enumInteger(id CEnumId) returns Option with CInteger
+		let held = types.enumAt(id)
+		return Option.some(held.integer) if held.isDefined and not held.undecided.isSome() else Option.none
+	end 'enumInteger'
+
+	function valueAt(mutates self, at Count, isAsked bool) returns Option with NamedValue throws Stop
+		let word = self.wordAt(at)
+		if word == CWord.sizeofWord or word == CWord.alignofWord then return Option.some(try self.measureAt(at, isSize: word == CWord.sizeofWord))
+		if word == CWord.offsetofWord then return Option.some(try self.offsetAt(at))
+		if word != CWord.other then throw Stop.at(self.placeAt(at), why: "{self.shownAt(at)}, which the reader has no value for")
+		let place = self.placeAt(at)
+		let text = self.textAt(at)
+		let meaning = try meanings.get(self.spellingAt(at)) otherwise 'unknown'
+			if text.startsWith("__builtin_") then throw Stop.at(place, why: "'{shortened(text)}', which the reader has no value for")
+			isUnknown = true
+			throw Stop.at(place, why: self.unknownText(at))
+		end 'unknown'
+		return match meaning 'meaning'
+			enumerator(number) gives Option.some(NamedValue.make(number.clone(), next: table.successor(at)))
+			unsure(why) throws Stop.at(place, why: self.reasonText(why))
+			typedefName or
+			functionName or
+			object throws Stop.at(place, why: "'{shortened(text)}', which is no constant")
+		end 'meaning'
+	end 'valueAt'
+
+	// unknownText is why a name that nothing declares ends the reading.
+	function unknownText(at Count) returns String
+		let text = self.textAt(at)
+		if libraryName(text, target: unit.cTarget) then return "'{text}' belongs to a C library that the reader does not have"
+		return "'{shortened(text)}' is declared nowhere before it"
+	end 'unknownText'
+
+	function sizeType() returns CInteger
+		return CInteger.unsignedLongLong if unit.cTarget.isCl() else CInteger.unsignedLong
+	end 'sizeType'
+
+	// measureAt is the value of `sizeof` or `_Alignof` at a token.
+	function measureAt(mutates self, at Count, isSize bool) returns NamedValue throws Stop
+		let place = self.placeAt(at)
+		let operand = table.successor(at)
+		if self.kindAt(operand) == CTokenKind.leftParen and self.startsType(table.successor(operand)) 'type'
+			let read = try self.typeInside(table.successor(operand))
+			if self.kindAt(read.next) != CTokenKind.rightParen then throw Stop.at(self.placeAt(read.next), why: "{self.shownAt(read.next)} where a type ends")
+			let next = table.successor(read.next)
+			if isSize and self.kindAt(next) == CTokenKind.leftBrace then throw Stop.at(place, why: "the size of a value that is written out")
+			let measured = types.sizeOf(read.typeId) if isSize else types.alignmentOf(read.typeId)
+			return match measured 'measured'
+				some(n) gives NamedValue.make(CNumber.of(n, integer: self.sizeType()), next: next)
+				none throws Stop.at(place, why: "{self.shownAt(at)} of {types.textOf(read.typeId)}{self.whyUnmeasured(read.typeId)}")
+			end 'measured'
+		end 'type'
+		if not isSize then throw Stop.at(place, why: "{self.shownAt(at)} of what is no type")
+		return try self.sizeOfLiteral(operand, place: place)
+	end 'measureAt'
+
+	function whyUnmeasured(id CTypeId) returns String
+		return match types.undecidedOf(id) 'undecided'
+			some(why) gives ": {self.reasonText(why)}"
+			none gives ", which has no size here"
+		end 'undecided'
+	end 'whyUnmeasured'
+
+	// sizeOfLiteral is `sizeof` of a number or a character, in parentheses or not. The size of another expression is not read.
+	function sizeOfLiteral(mutates self, operand Count, place Place) returns NamedValue throws Stop
+		var at = operand
+		var open = 0 as Count
+		while self.kindAt(at) == CTokenKind.leftParen 'open'
+			at = table.successor(at)
+			open = table.successor(open)
+		end 'open'
+		let token = self.tokenAt(at)
+		var next = table.successor(at)
+		while open > 0 and self.kindAt(next) == CTokenKind.rightParen 'close'
+			next = table.successor(next)
+			open = table.predecessor(open)
+		end 'close'
+		let rules = ConstantRules.constant(unit.cTarget)
+		if open > 0 or (token.kind != CTokenKind.number and token.kind != CTokenKind.character) then throw Stop.at(place, why: "the size of an expression")
+		if token.kind == CTokenKind.number 'number'
+			let number = try numberAt(unit.spellings, token: token, rules: rules)
+			return NamedValue.make(CNumber.of(number.integer.bits(unit.cTarget) / 8, integer: self.sizeType()), next: next)
+		end 'number'
+		let text = self.textAt(at)
+		if text.startsWith("u8") then throw Stop.at(place, why: "the size of a character of UTF-8")
+		let bytes = match text.byteAt(0) 'prefix'
+			'L' gives unit.cTarget.wideCharBits() / 8
+			'u' gives 2
+			'\'' or
+			'U' gives 4
+			default panic("cheader: a character with no prefix that C has")
+		end 'prefix'
+		return NamedValue.make(CNumber.of(bytes, integer: self.sizeType()), next: next)
+	end 'sizeOfLiteral'
+
+	// offsetAt is the value of `__builtin_offsetof(type, member)` at a token, whose member may be a path: `a.b[2].c`.
+	function offsetAt(mutates self, at Count) returns NamedValue throws Stop
+		let place = self.placeAt(at)
+		let open = table.successor(at)
+		if self.kindAt(open) != CTokenKind.leftParen or not self.startsType(table.successor(open)) then throw Stop.at(place, why: "an offset in what is no type")
+		let read = try self.typeInside(table.successor(open))
+		if self.kindAt(read.next) != CTokenKind.comma then throw Stop.at(self.placeAt(read.next), why: "{self.shownAt(read.next)} where an offset has a ','")
+		var next = read.next
+		var inner = read.typeId
+		var offset = 0 as Count
+		while true 'path'
+			let isElement = self.kindAt(next) == CTokenKind.leftBracket
+			next = table.successor(next)
+			if isElement 'element'
+				let index = try self.constantAt(next, rules: ConstantRules.constant(unit.cTarget))
+				if index.number.value.isNeg() or self.kindAt(index.next) != CTokenKind.rightBracket then throw Stop.at(place, why: "an offset with an index that is no number of an element")
+				let element = types.elementOf(inner)
+				let size = types.sizeOf(element.clone().unwrap()) if element.isSome() else Option.none as MaybeCount
+				let distance = productIn(size, b: Option.some(index.number.value.lo))
+				if not distance.isSome() then throw Stop.at(place, why: "an offset in an array of no known size")
+				offset = target.sum(offset, b: distance.clone().unwrap())
+				inner = element.clone().unwrap()
+				next = table.successor(index.next)
+			end 'element' else 'member'
+				let found = try self.memberNamed(inner, name: self.textAt(next), place: place)
+				offset = target.sum(offset, b: found.offset)
+				inner = found.typeId
+				next = table.successor(next)
+			end 'member'
+			if offset > mostSize then throw Stop.at(place, why: "an offset past the greatest size")
+			let kind = self.kindAt(next)
+			if kind == CTokenKind.rightParen then break 'path'
+			if kind != CTokenKind.dot and kind != CTokenKind.leftBracket then throw Stop.at(self.placeAt(next), why: "{self.shownAt(next)} where an offset ends")
+		end 'path'
+		return NamedValue.make(CNumber.of(offset, integer: self.sizeType()), next: table.successor(next))
+	end 'offsetAt'
+
+	// memberNamed is the member of a record, with its offset, looked for in the records with no name of their own too.
+	function memberNamed(id CTypeId, name String, place Place) returns CField throws Stop
+		let record = match types.formOf(id) 'form'
+			record(record) gives record
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			enumeration or
+			typedef or
+			undecided throws Stop.at(place, why: "an offset in {types.textOf(id)}{self.whyUnmeasured(id)}")
+		end 'form'
+		let held = types.recordAt(record)
+		if not held.isDefined or held.undecided.isSome() then throw Stop.at(place, why: "an offset in {types.textOf(id)}{self.whyUnmeasured(id)}")
+		for field in held.fields 'fields'
+			if field.name == name then return field.clone()
+			if not field.name.isEmpty() then continue 'fields'
+			let inner = try self.memberNamed(field.typeId, name: name, place: place) otherwise continue 'fields'
+			return CField.make(name.clone(), typeId: inner.typeId, offset: target.sum(field.offset, b: inner.offset), place: inner.place)
+		end 'fields'
+		if held.tail.isSome() and held.tail.clone().unwrap().name == name then return held.tail.clone().unwrap().clone()
+		throw Stop.at(place, why: "an offset of '{shortened(name)}', which {types.textOf(id)} does not have")
+	end 'memberNamed'
+
+	// reasonText is a reason after the name of what it is said of.
+	function reasonText(id CUndecidedId) returns String
+		return undecidedText(types.undecidedAt(id))
+	end 'reasonText'
+end 'CParser'
+
+// CReadType is a type name, and the token after it.
+type CReadType
+	var typeId as CTypeId
+	var next as Count
+
+	static function make(typeId CTypeId, next Count) returns CReadType
+		return CReadType{typeId: typeId, next: next}
+	end 'make'
+end 'CReadType'
+
+// mostReasonBytes bounds a reason that is made of reasons, as that of a record in a record in a record.
+let mostReasonBytes = 300 as Count
+
+// undecidedText is a reason with its subject, as a part of another one.
+export function undecidedText(held CUndecided) returns String
+	if held.subject.byteLength() + held.why.byteLength() > mostReasonBytes then return "{held.subject} is not decided"
+	return match held.kind 'kind'
+		noMaxonType gives "Maxon has no type for {held.subject}"
+		contents or
+		declaration or
+		constant gives "{held.subject} {held.why}"
+	end 'kind'
+end 'undecidedText'

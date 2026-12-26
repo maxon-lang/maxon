@@ -1,4 +1,5 @@
 #pragma once
+#include <__maxon/vcruntime.h>
 #include <__maxon/null.h>
 
 struct lconv;

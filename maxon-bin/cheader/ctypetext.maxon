@@ -1,0 +1,106 @@
+// The text of a type, as C writes it with no name declared: `const struct point *`, `int [4]`, `int (*)(const void *, size_t)`.
+
+extension CTypes
+	// textOf writes the type as the header does, with its typedefs.
+	export function textOf(id CTypeId) returns String
+		return self.declaredText(id, inner: "")
+	end 'textOf'
+
+	// resolvedText writes the type behind the typedefs of id, but not of what it is made of: `long` for `z_off_t`.
+	export function resolvedText(id CTypeId) returns String
+		let behind = self.resolved(id)
+		let text = self.textOf(behind.typeId)
+		return "const {text}" if behind.isConst and not self.node(behind.typeId).qualifiers.isConst else text
+	end 'resolvedText'
+
+	// recordText is `struct point`, or the typedef that names a record with no tag.
+	export function recordText(id CRecordId) returns String
+		let held = self.recordAt(id)
+		return taggedText("union" if held.isUnion else "struct", tag: held.tag, alias: held.alias)
+	end 'recordText'
+
+	export function enumText(id CEnumId) returns String
+		let held = self.enumAt(id)
+		return taggedText("enum", tag: held.tag, alias: held.alias)
+	end 'enumText'
+
+	// declaredText writes a declaration of inner, a name or what stands around it so far: `int f(void)` for a function's type and `f`.
+	export function declaredText(id CTypeId, inner String) returns String
+		let held = self.node(id)
+		return match held.form 'form'
+			void gives specifiedText("void", node: held, inner: inner)
+			integer(integer) gives specifiedText(integer.text(), node: held, inner: inner)
+			float32 gives specifiedText("float", node: held, inner: inner)
+			float64 gives specifiedText("double", node: held, inner: inner)
+			record(record) gives specifiedText(self.recordText(record), node: held, inner: inner)
+			enumeration(enumeration) gives specifiedText(self.enumText(enumeration), node: held, inner: inner)
+			typedef(typedef) gives specifiedText(self.typedefAt(typedef).name, node: held, inner: inner)
+			undecided(why) gives specifiedText(self.undecidedAt(why).subject, node: held, inner: inner)
+			pointer(to) gives self.declaredText(to, inner: self.pointerText(to, node: held, inner: inner))
+			array(element, length) gives self.declaredText(element, inner: "{inner}[{lengthText(length)}]")
+			function(signature) gives self.functionText(signature, inner: inner)
+		end 'form'
+	end 'declaredText'
+
+	function pointerText(to CTypeId, node CTypeNode, inner String) returns String
+		let words = qualifierWords(node.qualifiers)
+		let isApart = not words.isEmpty() and not inner.isEmpty() and not inner.startsWith("[") and not inner.startsWith("(")
+		let text = "*{words} {inner}" if isApart else "*{words}{inner}"
+		return match self.node(to).form 'form'
+			array gives "({text})"
+			function(signature) gives "({conventionText(self.signatureAt(signature))}{text})"
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			record or
+			enumeration or
+			typedef or
+			undecided gives text
+		end 'form'
+	end 'pointerText'
+
+	function functionText(id CSignatureId, inner String) returns String
+		let signature = self.signatureAt(id)
+		var parameters = StringArray.create(0)
+		for parameter in signature.parameters 'parameters'
+			parameters.push(self.textOf(parameter.written))
+		end 'parameters'
+		if signature.isVariadic then parameters.push("...")
+		if parameters.isEmpty() and signature.hasPrototype then parameters.push("void")
+		let list = parameters.joined(separator: ", ")
+		return self.declaredText(signature.result, inner: "{inner}({list})")
+	end 'functionText'
+end 'CTypes'
+
+function conventionText(signature CSignature) returns String
+	return "" if signature.convention.isEmpty() else "{signature.convention} "
+end 'conventionText'
+
+function lengthText(length CArrayLength) returns String
+	return match length 'length'
+		exactly(count) gives "{count}"
+		unwritten gives ""
+		undecided gives "?"
+	end 'length'
+end 'lengthText'
+
+function taggedText(word String, tag String, alias String) returns String
+	if not tag.isEmpty() then return "{word} {tag}"
+	return "{word} with no name" if alias.isEmpty() else alias.clone()
+end 'taggedText'
+
+function specifiedText(word String, node CTypeNode, inner String) returns String
+	let words = qualifierWords(node.qualifiers)
+	let text = word.clone() if words.isEmpty() else "{words} {word}"
+	return text if inner.isEmpty() else "{text} {inner}"
+end 'specifiedText'
+
+function qualifierWords(qualifiers CQualifiers) returns String
+	var words = StringArray.create(0)
+	if qualifiers.isConst then words.push("const")
+	if qualifiers.isVolatile then words.push("volatile")
+	if qualifiers.isRestrict then words.push("restrict")
+	return words.joined(separator: " ")
+end 'qualifierWords'

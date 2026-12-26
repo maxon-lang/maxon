@@ -221,7 +221,7 @@ end 'endHold'
 
 	// endSliceNanos is how long a wait for the end of a process that no event may tell of (parkBound) parks before it looks again, and
 	// endSliceMostNanos what a wait that goes on doubles it up to. An exit that is under way on macOS is mostly done within
-	// milliseconds, where a tracer on Linux holds its process for as long as it likes.
+	// milliseconds, where a tracer holds its process for as long as it likes.
 	#if os(macOS)
 		let endSliceNanos = 1000000 as Count
 	#else
@@ -229,6 +229,18 @@ end 'endHold'
 	#endif
 
 	let endSliceMostNanos = 100000000 as Count
+
+	#if os(macOS)
+		// exitRecheckNanos is the most that a wait for an exit parks before it looks again where nothing traces the process: a tracer that
+		// attaches meanwhile and ends as the process does leaves an end that no event tells of (endLeftWithLaunchd).
+		let exitRecheckNanos = 10 * nanosPerSecond
+
+		// exitParkBound is the deadline of one park for the exit of the process of an id: the wait's own, or the time of the next look. The
+		// kqueue tells of the end of a traced process only once its tracer has given it back.
+		function exitParkBound(pid Count, deadline Count, slice Count) returns Count
+			return slicedUntil(deadline, slice: slice if tracedProcess(pid) else exitRecheckNanos)
+		end 'exitParkBound'
+	#endif
 
 	// The report of an end: a line of each descendant, its id, a space and its name, each byte of the name outside printable ASCII
 	// written as nameReplacement, so that a name is one line.
@@ -999,17 +1011,19 @@ end 'endHold'
 	// parkBound is the deadline of one park of a wait for an end: the wait's own, or a slice from now where no event may be left to end
 	// the park. On Linux that is where a tracer holds the process, whose event then waits for the tracer while the process may have ended
 	// (processOver). On macOS it is where the exit has begun: the event comes before the process is a zombie, and the kqueue refuses to
-	// watch for one from the start of the exit on. The unique id is read after the look, so that a look at another process that has taken
-	// the id is not taken for this one's: where both hold, the process ran at the look, and its event is still to come or is kept in
-	// the entry.
+	// watch for one from the start of the exit on; and a park for one that has not begun is bounded too (exitParkBound). The unique id is
+	// read after the look, so that a look at another process that has taken the id is not taken for this one's: where both hold, the
+	// process ran at the look, and its event is still to come or is kept in the entry.
 	function parkBound(record Count, deadline Count, slice Count) returns Count
 		#if os(Linux)
 			if tracedProcess(wordAt(record, offset: openPidOffset)) then return slicedUntil(deadline, slice: slice)
 		#endif
 		#if os(macOS)
 			if not runsYet(record) then return slicedUntil(deadline, slice: slice)
+			return exitParkBound(wordAt(record, offset: openPidOffset), deadline: deadline, slice: slice)
+		#else
+			return deadline
 		#endif
-		return deadline
 	end 'parkBound'
 
 	// recordEnded is whether the process of a record has ended: its mark, then the host, asked through what it opened while that is kept.
@@ -2455,15 +2469,10 @@ end 'endHold'
 			return set if processOver(record) else unset
 		end 'memberLooked'
 
-		// tracerHolds is whether a tracer that /proc names holds a thread of the process of a record, on Linux. The event of such a
-		// process's end waits for its tracer to collect its threads (endedUncollected), so only looks end the wait for it. macOS's
-		// debugger traces with no ptrace.
+		// tracerHolds is whether a tracer holds the process of a record (tracedProcess). The event of such a process's end waits for its
+		// tracer to collect it, so only looks end the wait for it.
 		function tracerHolds(record Count) returns bool
-			#if os(Linux)
-				return tracedProcess(wordAt(record, offset: openPidOffset))
-			#else
-				return false
-			#endif
+			return tracedProcess(wordAt(record, offset: openPidOffset))
 		end 'tracerHolds'
 
 		// foundAwaited waits until each process of the list from an index on has ended, at most until the deadline (the event queue's
@@ -4745,6 +4754,11 @@ end 'endHold'
 
 		let kinfoParentOffset = 560 as Count
 
+		// p_oppid, 32 bits, and p_xstat, 16 bits, of struct extern_proc.
+		let kinfoTracedFromOffset = 44 as Count
+
+		let kinfoWaitStatusOffset = 280 as Count
+
 		// The room for a few more processes than the size kern.proc.all answered, for those started between the two reads.
 		let processSlack = 64 as Count
 
@@ -4839,9 +4853,30 @@ end 'endHold'
 			return __Raw.loadWord32(info, offset: kinfoPidOffset)
 		end 'kinfoPid'
 
+		function kinfoState(info Count) returns Byte
+			return __Raw.loadByte(info, offset: kinfoStateOffset)
+		end 'kinfoState'
+
 		function kinfoParent(info Count) returns Count
 			return __Raw.loadWord32(info, offset: kinfoParentOffset)
 		end 'kinfoParent'
+
+		// kinfoTracedFrom is the parent that a process goes back to from the tracer that holds it as its child, or 0 for one that no process
+		// traces with ptrace. The compiler's debugger traces with none.
+		function kinfoTracedFrom(info Count) returns Count
+			return __Raw.loadWord32(info, offset: kinfoTracedFromOffset)
+		end 'kinfoTracedFrom'
+
+		// kinfoWaitStatus is the wait status of a zombie.
+		function kinfoWaitStatus(info Count) returns Count
+			return __Raw.loadWord16(info, offset: kinfoWaitStatusOffset)
+		end 'kinfoWaitStatus'
+
+		// tracedProcess is whether another process holds the process of an id as its tracer, one that has ended included.
+		function tracedProcess(pid Count) returns bool
+			let info = __Raw.frameBuffer(kinfoProcBytes)
+			return kinfoOf(pid, info: info) and kinfoTracedFrom(info) != 0
+		end 'tracedProcess'
 
 		function kinfoGroup(info Count) returns Count
 			return __Raw.loadWord32(info, offset: kinfoGroupOffset)
@@ -5136,18 +5171,18 @@ end 'endHold'
 
 		let procPidMibWords = 4 as Count
 
+		let procPidMibBytes = (procPidMibWords * 4) as Count
+
 		// kinfoOf reads the struct kinfo_proc of the process of an id, as kern.proc.pid gives it, into a buffer of kinfoProcBytes, and says
-		// whether it could: the record must be the one process's, of that id.
+		// whether it could: the record must be the one process's, of that id. It does not allocate (childAnswer).
 		function kinfoOf(pid Count, info Count) returns bool
-			let mib = allocUncounted(procPidMibWords * 4)
+			let mib = __Raw.frameBuffer(procPidMibBytes)
 			__Raw.storeWord32(mib, offset: 0, value: ctlKern)
 			__Raw.storeWord32(mib, offset: 4, value: kernProc)
 			__Raw.storeWord32(mib, offset: 8, value: kernProcPid)
 			__Raw.storeWord32(mib, offset: 12, value: pid)
 			var size = kinfoProcBytes
-			let read = intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: procPidMibWords, arg3: info, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) == 0 and size == kinfoProcBytes and kinfoPid(info) == pid
-			freeUncounted(mib)
-			return read
+			return intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: procPidMibWords, arg3: info, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) == 0 and size == kinfoProcBytes and kinfoPid(info) == pid
 		end 'kinfoOf'
 
 		// hostLeadsGroup is whether the process of an id leads a process group, as its own record says: its group is its id.
@@ -5269,7 +5304,8 @@ end 'endHold'
 		end 'killLooked'
 
 		// childKilled kills a child of this process that no wait has reaped, whose id is its own until one does, and waits until the kill has
-		// taken, as killConfirmed does, for a caller that then waits for the child with no bound.
+		// taken, as killConfirmed does, for a caller that then waits for the child with no bound. The kill of a child that a tracer holds
+		// takes when the tracer lets it, and no wait of this process blocks for one (childAnswer).
 		function childKilled(pid Count)
 			if not holdStands(testLoseKills) then _ = signalProcess(pid, signal: killSignal)
 			_ = lookedUntil(__Raw.codeAddress("childKillLooked"), subject: pid, deadline: eventNoDeadline, greenThread: greenWalk())
@@ -5277,7 +5313,7 @@ end 'endHold'
 
 		// childKillLooked is killLooked of a child by its id.
 		function childKillLooked(pid Count) returns Count
-			if not lookLive(pidLook(pid, look: __Raw.frameBuffer(stopLookBytes))) then return set
+			if tracedProcess(pid) or not lookLive(pidLook(pid, look: __Raw.frameBuffer(stopLookBytes))) then return set
 			return set if failed(signalProcess(pid, signal: killSignal)) else unset
 		end 'childKillLooked'
 
@@ -5627,9 +5663,7 @@ end 'endHold'
 			for i in 0 upto count 'processes'
 				let info = kinfoAt(block, index: i)
 				let pid = kinfoPid(info)
-				if pid == 0 or __Raw.loadByte(info, offset: kinfoStateOffset) == stateZombie or foundHas(list, pid: pid) 'notOne'
-					continue 'processes'
-				end 'notOne'
+				if pid == 0 or kinfoState(info) == stateZombie or foundHas(list, pid: pid) then continue 'processes'
 				let name = __Raw.wrappingAdd(info, right: kinfoCommOffset)
 				let nameLength = cLengthWithin(name, most: kinfoCommBytes)
 				let group = kinfoGroup(info)

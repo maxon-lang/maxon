@@ -1,0 +1,442 @@
+// CMember is a member of a record that is read and not yet laid out.
+type CMember
+	// name is empty for a struct or a union with no name of its own.
+	var name as String
+	var typeId as CTypeId
+	var place as Place
+	var isPacked as bool
+	var alignment as MaybeCount
+
+	static function make(consumes name String, typeId CTypeId, place Place) returns CMember
+		return CMember{name: name, typeId: typeId, place: place, isPacked: false, alignment: Option.none}
+	end 'make'
+end 'CMember'
+
+typealias CMembers = Array with CMember
+
+// CTagHead is what stands before the braces of a record or an enum. place is its tag's, or its word's where it has none.
+type CTagHead
+	var kind as CWord
+	var keyword as String
+	var effects as CAttributes
+	var tagAt as MaybeCount
+	var place as Place
+
+	static function start(kind CWord, consumes keyword String, place Place) returns CTagHead
+		return CTagHead{kind: kind, keyword: keyword, effects: CAttributes.none(), tagAt: Option.none, place: place}
+	end 'start'
+end 'CTagHead'
+
+// CBody is what stands between the braces of a record: its members, and why it is not decided where something says so.
+type CBody
+	var members as CMembers
+	var fault as MaybeFault
+	var packing as CPacking
+
+	static function start(consumes packing CPacking) returns CBody
+		return CBody{members: CMembers.create(0), fault: Option.none, packing: packing}
+	end 'start'
+end 'CBody'
+
+extension CParser
+	// tagScope is the scope that a tag is declared in: cl keeps those of a list of parameters for the whole file.
+	function tagScope() returns Count
+		return 0 if unit.cTarget.isCl() else scope
+	end 'tagScope'
+
+	// readTag is the record or the enum that a tag names. isMade is whether braces follow or the tag stands alone, which make a new
+	// one in the scope that is open.
+	function readTag(mutates self, at Count, kind CWord, keyword String, isMade bool) returns CTag throws Stop
+		let name = self.spellingAt(at)
+		if tags.has(name) 'known'
+			let held = (try tags.get(name) otherwise panic("cheader: a tag that is held is not found")).clone()
+			if not isMade or held.scope == self.tagScope() 'same'
+				if held.kind != kind then throw Stop.at(self.placeAt(at), why: "{self.shownAt(at)} is no {keyword} before it")
+				return held
+			end 'same'
+		end 'known'
+		let number = self.newTagged(kind, tag: self.textAt(at), place: self.placeAt(at))
+		let made = CTag.make(kind, number: number, scope: self.tagScope())
+		if unit.cTarget.isCl() 'file'
+			tags.insert(name, value: made.clone())
+		end 'file' else 'scope'
+			self.declareTag(name, tag: made.clone())
+		end 'scope'
+		return made
+	end 'readTag'
+
+	// readTagHead reads the word `struct`, `union` or `enum`, its attributes and its tag.
+	function readTagHead(mutates self) returns CTagHead throws Stop
+		var head = CTagHead.start(self.word(), keyword: self.textAt(cursor), place: self.place())
+		self.step()
+		head.effects = try self.readAttributes()
+		if self.kind() == CTokenKind.name and self.word() == CWord.other 'tag'
+			head.tagAt = Option.some(cursor)
+			head.place = self.place()
+			self.step()
+		end 'tag'
+		return head
+	end 'readTagHead'
+
+	// numberOf is the record or the enum that a head names, or a new one for a head with no tag.
+	function numberOf(mutates self, head CTagHead, isDefined bool) returns Count throws Stop
+		let isMade = isDefined or self.kind() == CTokenKind.semicolon
+		return match head.tagAt 'tag'
+			some(at) gives (try self.readTag(at, kind: head.kind, keyword: head.keyword, isMade: isMade)).number
+			none gives self.newTagged(head.kind, tag: "", place: head.place)
+		end 'tag'
+	end 'numberOf'
+
+	// newTagged is the number of a record or an enum that nothing defines yet.
+	function newTagged(mutates self, kind CWord, tag String, place Place) returns Count
+		if kind == CWord.enumWord 'enumeration'
+			types.enums.push(CEnum.named(tag.clone(), place: place))
+			return table.predecessor(types.enums.count())
+		end 'enumeration'
+		types.records.push(CRecord.named(tag.clone(), isUnion: kind == CWord.unionWord, place: place))
+		recordDepths.push(0)
+		required.push(1)
+		return table.predecessor(types.records.count())
+	end 'newTagged'
+
+	// readRecord reads from `struct` or `union` to the end of its type.
+	function readRecord(mutates self, mutates read CSpecifiers) returns CTypeId throws Stop
+		let head = try self.readTagHead()
+		var effects = head.effects.clone()
+		let isDefined = self.kind() == CTokenKind.leftBrace
+		if not head.tagAt.isSome() and not isDefined then try self.refuse("a {head.keyword} has its tag or its members")
+		let number = try self.numberOf(head, isDefined: isDefined)
+		let id = try number as CRecordId otherwise panic("cheader: more records than tokens")
+		if isDefined 'members'
+			if types.recordAt(id).isDefined then throw Stop.at(head.place, why: "{types.recordText(id)} is defined twice")
+			read.madeRecord = Option.some(id)
+			let body = try self.readMembers(id)
+			effects.join(try self.readAttributes())
+			try self.layOut(id, body: body, effects: effects, place: head.place)
+		end 'members' else 'named'
+			read.isNamedTag = true
+			let fault = effects.misplaced()
+			if fault.isSome() then self.blameRecord(id, fault: fault.clone().unwrap())
+		end 'named'
+		return try self.addType(CTypeForm.record(id), qualifiers: CQualifiers.none(), depth: 0)
+	end 'readRecord'
+
+	// blameRecord makes a record undecided, unless it is.
+	function blameRecord(mutates self, id CRecordId, fault CFault)
+		var held = types.recordAt(id).clone()
+		if held.undecided.isSome() then return
+		held.undecided = Option.some(self.note(CUndecidedKind.contents, subject: types.recordText(id), why: fault.why, place: fault.place))
+		table.setItemAt(types.records, at: id as Count, value: held)
+	end 'blameRecord'
+
+	function readMembers(mutates self, id CRecordId) returns CBody throws Stop
+		var body = CBody.start(packing.clone())
+		let opened = cursor
+		self.step()
+		try self.deepen()
+		while self.kind() != CTokenKind.rightBrace 'members'
+			if self.kind() == CTokenKind.end then throw Stop.at(self.place(), why: "the end of the headers inside {types.recordText(id)}, whose '\{' is on line {self.lineOf(opened)}")
+			if self.kind() == CTokenKind.pack 'pack'
+				blame(body.fault, why: "has a #pragma pack between its braces, which each compiler reads in a way of its own", place: self.place())
+				try self.readPack()
+				continue 'members'
+			end 'pack'
+			if self.takes(CTokenKind.semicolon) then continue 'members'
+			if self.word() == CWord.staticAssertWord 'assert'
+				try self.readAssertion()
+				continue 'members'
+			end 'assert'
+			try self.readMember(body)
+		end 'members'
+		self.rise()
+		self.step()
+		return body
+	end 'readMembers'
+
+	// readMember reads a declaration of members.
+	function readMember(mutates self, mutates body CBody) throws Stop
+		let read = try self.readSpecifiers(true)
+		if read.storage != CStorage.none then throw Stop.at(read.place, why: "a storage class of a member")
+		if self.kind() == CTokenKind.semicolon 'bare'
+			try self.readBareMember(body, read: read)
+			self.step()
+			return
+		end 'bare'
+		while true 'declarators'
+			if self.kind() == CTokenKind.colon 'unnamed'
+				blame(body.fault, why: "has a bit field", place: self.place())
+				try self.skipWidth()
+			end 'unnamed' else 'named'
+				try self.readNamedMember(body, read: read)
+			end 'named'
+			if not self.takes(CTokenKind.comma) then break 'declarators'
+		end 'declarators'
+		try self.expect(CTokenKind.semicolon, wanted: "a member ends")
+	end 'readMember'
+
+	function skipWidth(mutates self) throws Stop
+		self.step()
+		_ = try self.constant("the width of a bit field")
+		_ = try self.readAttributes()
+	end 'skipWidth'
+
+	function readNamedMember(mutates self, mutates body CBody, read CSpecifiers) throws Stop
+		var declarator = try self.readDeclarator(CNaming.named)
+		var effects = read.effects.clone()
+		effects.join(declarator.effects)
+		let name = self.textAt(declarator.nameAt.clone().unwrap())
+		if self.kind() == CTokenKind.colon 'bits'
+			blame(body.fault, why: "has a bit field, '{name}'", place: declarator.place)
+			try self.skipWidth()
+			return
+		end 'bits'
+		effects.join(try self.readAttributes())
+		let typeId = try self.moded(try self.applied(declarator, base: read.typeId, effects: effects), effects: effects, name: name, place: declarator.place)
+		if self.isFunction(typeId) or self.isVoid(typeId) then throw Stop.at(declarator.place, why: "a member of type {types.textOf(typeId)}")
+		var member = CMember.make(name.clone(), typeId: typeId, place: declarator.place)
+		member.isPacked = effects.packed.isSome()
+		member.alignment = effects.alignment.clone()
+		var fault = self.faultOf(effects, declarator: declarator)
+		fault = eitherOf(fault, other: ignoredFault("transparent_union", at: effects.transparent))
+		fault = eitherOf(fault, other: self.clAlignmentFault(typeId, asked: effects.alignment, place: declarator.place))
+		if fault.isSome() then blame(body.fault, why: "has a member '{name}' that {fault.clone().unwrap().why}", place: fault.clone().unwrap().place)
+		body.members.push(member)
+	end 'readNamedMember'
+
+	// clAlignmentFault is why what has an alignment by an attribute is not decided in cl: it passes over one on an enum, but not in
+	// each place that it may stand in.
+	function clAlignmentFault(id CTypeId, asked MaybeCount, place Place) returns MaybeFault
+		if not unit.cTarget.isCl() or not asked.isSome() then return Option.none
+		let inner = self.innermost(id)
+		return match types.formOf(inner) 'form'
+			enumeration gives faultAt("has an alignment that cl passes over, as {types.textOf(inner)} is an enum", place: place)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'clAlignmentFault'
+
+	// faultOf is what the attributes of a declaration say that the reader does not follow: a convention on what is no function too.
+	function faultOf(effects CAttributes, declarator CDeclarator) returns MaybeFault
+		for modifier in declarator.modifiers 'modifiers'
+			let isFunction = match modifier 'modifier'
+				function gives true
+				pointer or
+				array gives false
+			end 'modifier'
+			if isFunction then return effects.fault.clone()
+		end 'modifiers'
+		return eitherOf(effects.fault, other: effects.otherCall)
+	end 'faultOf'
+
+	// moded is the type that a `mode` makes of an integer's.
+	function moded(mutates self, id CTypeId, effects CAttributes, name String, place Place) returns CTypeId throws Stop
+		if not effects.mode.isSome() or not effects.width.isSome() then return id
+		return match types.formOf(id) 'form'
+			integer(integer) gives try self.addType(CTypeForm.integer(ofWidth(effects.width.clone().unwrap(), isSigned: integer.isSigned(unit.cTarget))), qualifiers: CQualifiers.none(), depth: 0)
+			void or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			enumeration or
+			typedef or
+			undecided gives try self.undecidedType(CUndecidedKind.contents, subject: name, why: "has a mode of what is no integer", place: place)
+		end 'form'
+	end 'moded'
+
+	// readBareMember reads a declaration of a member with no declarator: `struct { ... };`, whose members are the outer record's.
+	function readBareMember(mutates self, mutates body CBody, read CSpecifiers) throws Stop
+		let isRecord = match types.formOf(read.typeId) 'form'
+			record gives true
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			enumeration or
+			typedef or
+			undecided gives false
+		end 'form'
+		if not isRecord 'other'
+			if read.madeEnum.isSome() or read.isNamedTag then return
+			throw Stop.at(read.place, why: "a declaration of {types.textOf(read.typeId)} with no name")
+		end 'other'
+		let isTagged = not (read.madeRecord.isSome() and types.recordAt(read.madeRecord.clone().unwrap()).tag.isEmpty())
+		if isTagged and not unit.cTarget.isCl() 'tagged'
+			blame(body.fault, why: "has {types.textOf(read.typeId)} with no name for it, which is no member for gcc and clang", place: read.place)
+			return
+		end 'tagged'
+		var member = CMember.make("", typeId: read.typeId, place: read.place)
+		member.isPacked = read.effects.packed.isSome()
+		member.alignment = read.effects.alignment.clone()
+		body.fault = eitherOf(body.fault, other: read.effects.fault)
+		body.members.push(member)
+	end 'readBareMember'
+
+	// layOut gives a record its members, its size and its alignment, or the reason why they are not known.
+	function layOut(mutates self, id CRecordId, body CBody, effects CAttributes, place Place) throws Stop
+		var held = types.recordAt(id).clone()
+		held.isDefined = true
+		held.place = place
+		var depth = 0 as Count
+		for member in body.members 'depths'
+			depth = max(depth, self.depthOf(member.typeId))
+		end 'depths'
+		if depth >= mostNesting then throw Stop.at(place, why: "a record more than {mostNesting} types deep")
+		table.setItemAt(recordDepths, at: id as Count, value: wordOf(table.successor(depth)))
+		var fault = body.fault.clone()
+		fault = eitherOf(fault, other: effects.fault)
+		fault = eitherOf(fault, other: effects.otherCall)
+		fault = eitherOf(fault, other: ignoredFault("mode", at: effects.mode))
+		fault = eitherOf(fault, other: effects.transparentFault())
+		if body.members.isEmpty() then fault = eitherOf(fault, other: faultAt("has no member", place: place))
+		var layout = CLayout.start(held.isUnion, cTarget: unit.cTarget, packing: body.packing, isPacked: effects.packed.isSome())
+		for (at, member) in body.members.enumerated() 'members'
+			if fault.isSome() then break 'members'
+			let isLast = target.sum(at as Count, b: 1) == body.members.count()
+			fault = self.addMember(layout, member: member, isLast: isLast, isFirst: at == 0)
+		end 'members'
+		table.setItemAt(types.records, at: id as Count, value: held.clone())
+		if not fault.isSome() then fault = layout.finish(effects.alignment, place: place)
+		if fault.isSome() 'undecided'
+			self.blameRecord(id, fault: fault.clone().unwrap())
+			return
+		end 'undecided'
+		held.size = layout.size
+		held.alignment = layout.alignment
+		held.fields = layout.fields.clone()
+		held.tail = layout.tail.clone()
+		if layout.byValue.isSome() 'byValue'
+			let why = layout.byValue.clone().unwrap()
+			held.byValue = Option.some(self.note(CUndecidedKind.contents, subject: types.recordText(id), why: why.why, place: why.place))
+		end 'byValue'
+		table.setItemAt(required, at: id as Count, value: wordOf(layout.required))
+		table.setItemAt(types.records, at: id as Count, value: held)
+	end 'layOut'
+
+	// requiredOf is the alignment that a type has by an attribute, which cl keeps under a `#pragma pack`: 1 where it has none.
+	function requiredOf(id CTypeId) returns Count
+		var most = 1 as Count
+		var inner = id
+		while true 'types'
+			let typedef = types.typedefOf(inner)
+			if typedef.isSome() 'typedef'
+				let held = types.typedefAt(typedef.clone().unwrap())
+				if held.alignment.isSome() then most = max(most, held.alignment.clone().unwrap())
+				inner = held.typeId
+				continue 'types'
+			end 'typedef'
+			let element = types.elementOf(inner)
+			if not element.isSome() then break 'types'
+			inner = element.clone().unwrap()
+		end 'types'
+		return match types.node(inner).form 'form'
+			record(record) gives max(most, table.itemAt(required, at: record as Count) as Count)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			enumeration or
+			typedef or
+			undecided gives most
+		end 'form'
+	end 'requiredOf'
+
+	// addMember gives a member its place in the record, or is why the reader does not know it.
+	function addMember(mutates self, mutates layout CLayout, member CMember, isLast bool, isFirst bool) returns MaybeFault
+		let shown = "'{member.name}'" if not member.name.isEmpty() else "a member with no name"
+		let undecided = types.undecidedOf(member.typeId)
+		if undecided.isSome() then return Option.some(self.spread(types.undecidedAt(undecided.clone().unwrap()), shown: shown, place: member.place))
+		let alignment = types.alignmentOf(member.typeId)
+		if not alignment.isSome() then return faultAt("has {shown}, of type {types.textOf(member.typeId)}, which is not defined", place: member.place)
+		let isOpen = types.elementOf(member.typeId).isSome() and not types.lengthOf(member.typeId).isSome()
+		let size = 0 as Count if isOpen else types.sizeOf(member.typeId).unwrap()
+		let isTail = isOpen or types.lengthOf(member.typeId).holds(0)
+		if isTail and (layout.isUnion or isFirst or (isOpen and not isLast) or (not isLast and unit.cTarget.isCl())) then return faultAt("has {shown}, an array of no elements where C has none", place: member.place)
+		let inner = self.recordOf(member.typeId)
+		if inner.isSome() and types.recordAt(inner.clone().unwrap()).tail.isSome() then return faultAt("has {shown}, a record that ends in an array of no written length", place: member.place)
+		let innerByValue = types.undecidedByValue(member.typeId)
+		if innerByValue.isSome() then blame(layout.byValue, why: "has {shown}, and {self.reasonText(innerByValue.clone().unwrap())}", place: member.place)
+		if isTail then blame(layout.byValue, why: "has an array of no elements, {shown}", place: member.place)
+		let kept = self.requiredOf(member.typeId)
+		if (layout.isPacked or member.isPacked) and kept > 1 then return faultAt("is packed and has {shown}, whose type has an alignment of its own", place: member.place)
+		// cl and clang for its target do not lay out one place for such a tail.
+		if isTail and unit.cTarget.isCl() and layout.packing.isSome() then return faultAt("has an array of no elements, {shown}, under a #pragma pack", place: member.place)
+		return layout.add(member, bytes: size, natural: alignment.clone().unwrap(), kept: kept, isTail: isTail and isLast)
+	end 'addMember'
+
+	// innermost is what the elements of an array of arrays are, or the type itself where it is none.
+	function innermost(id CTypeId) returns CTypeId
+		var inner = id
+		while types.elementOf(inner).isSome() 'arrays'
+			inner = types.elementOf(inner).unwrap()
+		end 'arrays'
+		return inner
+	end 'innermost'
+
+	// recordOf is the record that a type is, or that the elements of an array are.
+	function recordOf(id CTypeId) returns MaybeRecord
+		return match types.formOf(self.innermost(id)) 'form'
+			record(record) gives Option.some(record)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			enumeration or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'recordOf'
+
+	// spread is why a record is not decided that has something undecided in it.
+	function spread(why CUndecided, shown String, place Place) returns CFault
+		return match why.kind 'kind'
+			noMaxonType gives CFault.make("has a {why.subject}, {shown}", place: place)
+			contents or
+			declaration or
+			constant gives CFault.make("has {shown}, and {undecidedText(why)}", place: place)
+		end 'kind'
+	end 'spread'
+
+	// readAssertion reads a `_Static_assert`. One that does not hold ends the reading, as it ends every compiler's: the headers are
+	// not for this target, or are not read as they are meant.
+	function readAssertion(mutates self) throws Stop
+		let place = self.place()
+		self.step()
+		try self.expect(CTokenKind.leftParen, wanted: "a _Static_assert has its condition")
+		let read = try self.constant("a _Static_assert")
+		var said = ""
+		if self.takes(CTokenKind.comma) 'message'
+			if self.kind() != CTokenKind.string then try self.refuse("a _Static_assert has its message")
+			said = ": {shortened(self.textAt(cursor))}"
+			while self.kind() == CTokenKind.string 'strings'
+				self.step()
+			end 'strings'
+		end 'message'
+		try self.expect(CTokenKind.rightParen, wanted: "a _Static_assert ends")
+		if self.kind() == CTokenKind.semicolon then self.step()
+		let isFalse = match read 'condition'
+			known(number) gives number.isZero()
+			unsure gives false
+		end 'condition'
+		if isFalse then throw Stop.at(place, why: "a _Static_assert that does not hold{said}")
+	end 'readAssertion'
+end 'CParser'

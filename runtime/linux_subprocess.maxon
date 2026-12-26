@@ -637,12 +637,17 @@
 		noteUsageTimevals(usage, userSeconds: __Raw.loadWord(user, offset: 0), userMicros: __Raw.loadWord(user, offset: linuxTimevalMicrosOffset), systemSeconds: __Raw.loadWord(system, offset: 0), systemMicros: __Raw.loadWord(system, offset: linuxTimevalMicrosOffset))
 	end 'noteRusage'
 
-	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address, and gives its pid,
-	// 0 for a child that has not, or -errno. A child that it waited for leaves the tracking's list of started ones (descendantReaped).
-	function waitChild(pid Count, status Count, options Count) returns Count
-		let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: status, arg3: options, arg4: noUsage)
-		if result == pid then descendantReaped(pid)
-		return result
+	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address (0 for none). A child that
+	// it waited for leaves the tracking's list of started ones (descendantReaped).
+	function waitChild(pid Count, status Count, options Count) returns ChildAnswer
+		var result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: status, arg3: options, arg4: noUsage)
+		while interrupted(result) 'interrupted'
+			result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: status, arg3: options, arg4: noUsage)
+		end 'interrupted'
+		if result == 0 then return ChildAnswer.runs
+		if result != pid then return ChildAnswer.gone
+		descendantReaped(pid)
+		return ChildAnswer.ended
 	end 'waitChild'
 
 	// orphanArmed is whether the event queue watches the process of an orphan's entry, which a pidfd always does.

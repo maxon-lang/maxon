@@ -1402,6 +1402,15 @@ type that is not a number is the value itself, moved or borrowed as the operand 
 
 ## Other Features
 
+### C libraries
+
+A `foreign type Name has library "<name>"` declares the functions of a C library
+([Foreign Libraries](/docs/language/foreign-libraries/)). The compiler cannot check a declaration against the C code,
+so after writing or changing one, run `maxon safeffi check <path> --header=<header.h> --include=<dir>` with the library's
+header, once for each `--target=` that the program is built for. It finds a name that the library does not have, and each
+parameter, result, field and function type that differs from the header. Change the declarations until nothing differs, and
+read each `agrees if` line against the library's documentation.
+
 ### Closures
 
 Closure literals start with the `function` keyword:

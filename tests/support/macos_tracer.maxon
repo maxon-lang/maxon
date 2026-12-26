@@ -1,0 +1,119 @@
+// What a test on macOS traces a process of its own with, by ptrace as lldb does: the worker of a foreign library, C's own. A test names the file below too.
+// with: foreigners
+
+#if os(macOS)
+	// siginfo_t, whose code is CLD_EXITED for a process that has exited, and whose status is the signal of one that has stopped.
+	export type ChildInfo
+		export let signal as CInt
+		export let error as CInt
+		export let code as CInt
+		export let process as CInt
+		export let user as CUint32
+		export let status as CInt
+		export let address as CUint64
+		export let value as CUint64
+		export let band as CInt64
+		export let unused0 as CUint64
+		export let unused1 as CUint64
+		export let unused2 as CUint64
+		export let unused3 as CUint64
+		export let unused4 as CUint64
+		export let unused5 as CUint64
+		export let unused6 as CUint64
+	end 'ChildInfo'
+
+	let codeExited = 1 as CInt
+
+	let tracerLibrary = "/usr/lib/libSystem.B.dylib"
+
+	export foreign type Tracer has library tracerLibrary
+		foreign function ptrace(request CInt, process CInt, address CSize, data CInt) returns CInt
+		foreign function waitpid(process CInt, sets status CInt, options CInt) returns CInt
+		foreign function waitid(kind CInt, id CUint32, sets info ChildInfo, options CInt) returns CInt
+		foreign function kill(process CInt, signal CInt) returns CInt
+		foreign function mkfifo(path String, mode CUint32) returns CInt
+	end 'Tracer'
+
+	// PT_CONTINUE, PT_ATTACH and PT_DETACH, and the address that has a process go on from where it stopped.
+	let continueRequest = 7 as CInt
+
+	let attachRequest = 10 as CInt
+
+	let detachRequest = 11 as CInt
+
+	let whereItStopped = 1 as CSize
+
+	// SIGCONT, which has a process go on that a detach leaves at the stop of its attach.
+	let goOn = 19 as CInt
+
+	// P_PID, and WEXITED, WSTOPPED and WNOWAIT, which leaves what it tells of in the system.
+	let onePid = 1 as CInt
+
+	let endsAndStopsLeft = 0x2C as CInt
+
+	// openedTracer is a tracer, whose process is a child of this program too.
+	export function openedTracer() returns Tracer
+		return try Tracer.open() otherwise (e) 'unopened'
+			panic("the tracer did not start: {openText(e)}")
+		end 'unopened'
+	end 'openedTracer'
+
+	function numberOf(pid Pid) returns CInt
+		return try pid as CInt otherwise panic("the id is no number of C's")
+	end 'numberOf'
+
+	function asked(mutates tracer Tracer, request CInt, pid Pid, signal CInt)
+		let answer = try tracer.ptrace(request, process: numberOf(pid), address: whereItStopped, data: signal) otherwise (e) 'failed'
+			panic("the tracer's call failed: {callText(e)}")
+		end 'failed'
+		if answer != 0 then panic("ptrace refused the request {request}")
+	end 'asked'
+
+	// taken is the wait of the tracer's own for a stop or the end of the child, which it takes from the system.
+	export function taken(mutates tracer Tracer, pid Pid)
+		var status as CInt
+		let got = try tracer.waitpid(numberOf(pid), status: status, options: 0) otherwise -1
+		if got != numberOf(pid) then panic("the tracer has no such child")
+	end 'taken'
+
+	// stoppedByAttach has the tracer attach to a process, which then stands at the stop of that.
+	function stoppedByAttach(mutates tracer Tracer, pid Pid)
+		let answer = try tracer.ptrace(attachRequest, process: numberOf(pid), address: 0, data: 0) otherwise -1
+		if answer != 0 then panic("ptrace refused the attach")
+		taken(tracer, pid: pid)
+	end 'stoppedByAttach'
+
+	// attached has the tracer attach to a process, which goes on.
+	export function attached(mutates tracer Tracer, pid Pid)
+		stoppedByAttach(tracer, pid: pid)
+		asked(tracer, request: continueRequest, pid: pid, signal: 0)
+	end 'attached'
+
+	// endKept has a process end under its tracer, which passes its signals on until it has and leaves its end in the system.
+	export function endKept(mutates tracer Tracer, pid Pid)
+		while true 'signals'
+			let signal = stoppedBy(tracer, pid: pid)
+			if not signal.isSome() then return
+			taken(tracer, pid: pid)
+			asked(tracer, request: continueRequest, pid: pid, signal: signal.unwrap())
+		end 'signals'
+	end 'endKept'
+
+	// letGo has the tracer attach to a process and let it go at once.
+	export function letGo(mutates tracer Tracer, pid Pid)
+		stoppedByAttach(tracer, pid: pid)
+		asked(tracer, request: detachRequest, pid: pid, signal: 0)
+		if (try tracer.kill(numberOf(pid), signal: goOn) otherwise -1) != 0 then panic("the process was not told to go on")
+	end 'letGo'
+
+	// stoppedBy is the signal at whose stop the child stands, or none once it has ended, which stays in the system.
+	function stoppedBy(mutates tracer Tracer, pid Pid) returns Option with CInt
+		var info as ChildInfo
+		let answer = try tracer.waitid(onePid, id: pid as CUint32, info: info, options: endsAndStopsLeft) otherwise (e) 'failed'
+			panic("the tracer's wait for the child failed: {callText(e)}")
+		end 'failed'
+		if answer != 0 then panic("the tracer's wait for the child failed")
+		if info.code == codeExited then return Option.none
+		return Option.some(info.status)
+	end 'stoppedBy'
+#endif

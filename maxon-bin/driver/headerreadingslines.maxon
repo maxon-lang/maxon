@@ -1,0 +1,361 @@
+// The lines that a comparison of a foreign function with C's says, and what the functions of one run tell each other.
+
+// ReadingLine is a finding, and whether it is about a record rather than about the function: such a condition or note is said once.
+type ReadingLine
+	var finding as HeaderFinding
+	var isOfRecord as bool
+
+	static function make(consumes finding HeaderFinding, isOfRecord bool) returns ReadingLine
+		return ReadingLine{finding: finding, isOfRecord: isOfRecord}
+	end 'make'
+
+	// toldAs is what tells the line from every other of the run.
+	function toldAs() returns String
+		return match finding.subject 'subject'
+			some(subject) gives "{subject.name} {finding.text}"
+			none gives finding.text.clone()
+		end 'subject'
+	end 'toldAs'
+end 'ReadingLine'
+
+typealias ReadingLines = Array with ReadingLine
+
+// ReadingPlace is what is compared, as the lines name it.
+type ReadingPlace
+	// around is the line about the function type that the place is in, or empty.
+	var around as String
+	// words are `parameter 2 'n'`, `the result`, or `its parameter 2` in a function type, and asked those of a condition, which
+	// names the function type.
+	var words as String
+	var asked as String
+	var parameter as Option with String
+	var here as String
+	// there is C's type as a difference says it, with what stands behind a typedef, and written as the header writes it.
+	var there as String
+	var written as String
+	var isResult as bool
+	// isGivenByC is whether the value comes from C: a foreign function's result, and what C gives a function of the program.
+	var isGivenByC as bool
+
+	// ofParameter is the parameter of a foreign function at a position, from 1.
+	static function ofParameter(position Count, crossing Crossing) returns ReadingPlace
+		let named = "parameter {position} '{crossing.name}'"
+		return ReadingPlace{around: "", words: named.clone(), asked: named, parameter: Option.some(crossing.name.clone()), here: crossing.text.clone(), there: "", written: "", isResult: false, isGivenByC: false}
+	end 'ofParameter'
+
+	static function ofResult(result Option with Crossing) returns ReadingPlace
+		return ReadingPlace{around: "", words: "the result", asked: "the result", parameter: Option.none, here: resultText(result), there: "", written: "", isResult: true, isGivenByC: true}
+	end 'ofResult'
+
+	// within is the parameter at a position, from 1, of the function type called, which stands at this place.
+	function within(position Count, crossing Crossing, called CrossingFunction) returns ReadingPlace
+		return ReadingPlace{around: "{self.line()}: ", words: "its parameter {position}", asked: "parameter {position} of '{called.name}'", parameter: parameter.clone(), here: crossing.text.clone(), there: "", written: "", isResult: false, isGivenByC: true}
+	end 'within'
+
+	function resultWithin(result Option with Crossing, called CrossingFunction) returns ReadingPlace
+		return ReadingPlace{around: "{self.line()}: ", words: "its result", asked: "the result of '{called.name}'", parameter: parameter.clone(), here: resultText(result), there: "", written: "", isResult: true, isGivenByC: false}
+	end 'resultWithin'
+
+	// against is the place with C's type, as the header writes it.
+	function against(types cheader.CTypes, id cheader.CTypeId) returns ReadingPlace
+		var held = self.clone()
+		held.there = cTypeText(types, id: id)
+		held.written = types.textOf(id)
+		return held
+	end 'against'
+
+	// line is what a difference starts with.
+	function line() returns String
+		return "{around}{words} is {here} here and {there} there"
+	end 'line'
+
+	// onlyHere is what the reason of an undecided type starts with.
+	function onlyHere() returns String
+		return "{around}{words} is {here} here"
+	end 'onlyHere'
+
+	// isArgumentOfC is whether the value is one that C gives a function of the program.
+	function isArgumentOfC() returns bool
+		return isGivenByC and not isResult
+	end 'isArgumentOfC'
+
+	function isForeignResult() returns bool
+		return isGivenByC and isResult
+	end 'isForeignResult'
+
+	// pointerAdvice is what to write for a result that is an address.
+	function pointerAdvice() returns String
+		return "C {"gives" if isGivenByC else "takes"} an address; write a ForeignPointer or a foreign pointer"
+	end 'pointerAdvice'
+
+	// giver is what the function that a ForeignPointer stands for is to the place that the words of a condition name after it.
+	function giver() returns String
+		if isGivenByC then return "that C gives as"
+		return "given as" if isResult else "given to"
+	end 'giver'
+
+	function sides() returns String
+		return "{here} here, {written} there"
+	end 'sides'
+end 'ReadingPlace'
+
+function resultText(result Option with Crossing) returns String
+	return match result 'result'
+		some(crossing) gives crossing.text.clone()
+		none gives "none"
+	end 'result'
+end 'resultText'
+
+// numberTypedefs are the typedefs of C that the language reference names beside Maxon's, so that a line needs no more than the name.
+let numberTypedefs = ["int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t", "int64_t", "uint64_t", "size_t"]
+
+// cTypeText is a type as the header writes it, a typedef with the type behind it: `z_off_t (long)`, and so for a number that
+// an address leads to: `uLongf * (unsigned long *)`.
+function cTypeText(types cheader.CTypes, id cheader.CTypeId) returns String
+	let text = types.textOf(id)
+	let typedef = types.typedefOf(id)
+	if not typedef.isSome() then return withNumberBehind(types, id: id, text: text)
+	if numberTypedefs.contains(types.typedefAt(typedef.unwrap()).name) then return text
+	let behind = types.resolvedText(id)
+	return text if behind == text else "{text} ({behind})"
+end 'cTypeText'
+
+// withNumberBehind is text, that of the type id which no typedef names, with the type behind a typedef of the number that its
+// pointers and arrays lead to.
+function withNumberBehind(types cheader.CTypes, id cheader.CTypeId, text String) returns String
+	var led = id
+	while true 'levels'
+		match types.node(led).form 'form'
+			pointer(to) then led = to
+			array(element, _) then led = element
+			void or
+			integer or
+			float32 or
+			float64 or
+			function or
+			typedef or
+			record or
+			enumeration or
+			undecided then break 'levels'
+		end 'form'
+	end 'levels'
+	let typedef = types.typedefOf(led)
+	if led == id or not typedef.isSome() or numberTypedefs.contains(types.typedefAt(typedef.unwrap()).name) or not isNumberType(types, id: led) then return text.clone()
+	return "{text} ({text.replace(types.textOf(led), with: types.resolvedText(led))})"
+end 'withNumberBehind'
+
+function isNumberType(types cheader.CTypes, id cheader.CTypeId) returns bool
+	return match types.formOf(id) 'form'
+		integer or
+		float32 or
+		float64 gives true
+		void or
+		pointer or
+		array or
+		function or
+		typedef or
+		record or
+		enumeration or
+		undecided gives false
+	end 'form'
+end 'isNumberType'
+
+// cValueName names the type of a value with no qualifier: the typedef that the header writes it by, or the type.
+function cValueName(types cheader.CTypes, id cheader.CTypeId) returns String
+	let typedef = types.typedefOf(id)
+	if typedef.isSome() then return types.typedefAt(typedef.unwrap()).name.clone()
+	return match types.node(id).form 'form'
+		record(record) gives types.recordText(record)
+		enumeration(enumeration) gives types.enumText(enumeration)
+		void or
+		integer or
+		float32 or
+		float64 or
+		pointer or
+		array or
+		function or
+		typedef or
+		undecided gives types.textOf(id)
+	end 'form'
+end 'cValueName'
+
+function headerPlaceText(position cheader.HeaderPosition) returns String
+	return "{position.file}:{position.line}"
+end 'headerPlaceText'
+
+// PointerUse is that a foreign pointer of the program stands for a pointer of C to pointee, which the header writes as text, at a use
+// in a function.
+type PointerUse
+	var ty as ast.TypeID
+	var pointee as cheader.CTypeId
+	var text as String
+	var user as PlacedName
+
+	static function make(ty ast.TypeID, pointee cheader.CTypeId, consumes text String, user PlacedName) returns PointerUse
+		return PointerUse{ty: ty, pointee: pointee, text: text, user: user.clone()}
+	end 'make'
+end 'PointerUse'
+
+typealias PointerUses = Array with PointerUse
+
+// RecordDifference is that a record of the program is not C's, by value or by its bytes, as told at the function named user.
+type RecordDifference
+	var ty as ast.TypeID
+	var record as cheader.CRecordId
+	var byValue as bool
+	var user as String
+
+	static function make(ty ast.TypeID, record cheader.CRecordId, byValue bool, consumes user String) returns RecordDifference
+		return RecordDifference{ty: ty, record: record, byValue: byValue, user: user}
+	end 'make'
+end 'RecordDifference'
+
+typealias RecordDifferences = Array with RecordDifference
+
+typealias ToldLines = table.StringMap with bool
+
+// HeaderRun is what the functions of a run tell each other, in the order of their declarations.
+type HeaderRun
+	// wideUnit is the alias of the module 'foreign' for a wchar_t's width, and wideBytes that width.
+	var wideUnit as String
+	var wideBytes as Count
+	var pointers as PointerUses
+	var differences as RecordDifferences
+	// told are the conditions and the notes about records that a line has said.
+	var told as ToldLines
+
+	static function of(from ast.ForeignScope) returns HeaderRun
+		return HeaderRun{wideUnit: from.wideUnit(), wideBytes: from.textUnitBytes(true), pointers: PointerUses.create(0), differences: RecordDifferences.create(0), told: ToldLines.new()}
+	end 'of'
+
+	// differenceAt names the function where the difference of a record was told, or is none.
+	function differenceAt(ty ast.TypeID, record cheader.CRecordId, byValue bool) returns Option with String
+		for difference in differences 'differences'
+			if difference.ty == ty and difference.record == record and difference.byValue == byValue then return Option.some(difference.user.clone())
+		end 'differences'
+		return Option.none
+	end 'differenceAt'
+
+	// learn takes what a reading found that later functions refer to.
+	function learn(mutates self, reading FunctionReading)
+		for use in reading.pointers 'pointers'
+			if not firstUse(pointers, ty: use.ty).isSome() then pointers.push(use.clone())
+		end 'pointers'
+		differences.append(reading.differences.clone())
+	end 'learn'
+
+	// isNew is whether no line has said the text yet, which one now does.
+	function isNew(mutates self, text String) returns bool
+		if told.has(text) then return false
+		told.insert(text.clone(), value: true)
+		return true
+	end 'isNew'
+end 'HeaderRun'
+
+function firstUse(pointers PointerUses, ty ast.TypeID) returns Option with PointerUse
+	for use in pointers 'pointers'
+		if use.ty == ty then return Option.some(use.clone())
+	end 'pointers'
+	return Option.none
+end 'firstUse'
+
+// FunctionReading gathers what the comparison of one function finds.
+type FunctionReading
+	var declared as PlacedName
+	// position is where C declares the function.
+	var position as cheader.HeaderPosition
+	var lines as ReadingLines
+	var pointers as PointerUses
+	var differences as RecordDifferences
+
+	static function of(declared PlacedName, position cheader.HeaderPosition) returns FunctionReading
+		return FunctionReading{declared: declared.clone(), position: position.clone(), lines: ReadingLines.create(0), pointers: PointerUses.create(0), differences: RecordDifferences.create(0)}
+	end 'of'
+
+	// again is a reading of the same function that has found nothing yet but the uses of its foreign pointers.
+	function again() returns FunctionReading
+		var empty = FunctionReading.of(declared, position: position)
+		empty.pointers = pointers.clone()
+		return empty
+	end 'again'
+
+	function has(kind HeaderFindingKind) returns bool
+		for line in lines 'lines'
+			if line.finding.kind == kind then return true
+		end 'lines'
+		return false
+	end 'has'
+
+	function status() returns HeaderStatus
+		if self.has(HeaderFindingKind.difference) then return HeaderStatus.differs
+		return HeaderStatus.notDecided if self.has(HeaderFindingKind.undecided) else HeaderStatus.agrees
+	end 'status'
+
+	// add adds a line. A place of the header that a line names is where the function is declared, or a field of a record.
+	function add(mutates self, kind HeaderFindingKind, text String, parameter Option with String, at cheader.HeaderPosition)
+		var finding = HeaderFinding.make(kind, text: text.clone(), place: Option.some(at.clone()))
+		finding.parameter = parameter.clone()
+		lines.push(ReadingLine.make(finding, isOfRecord: false))
+	end 'add'
+
+	// say adds a difference in its own words.
+	function say(mutates self, text String, parameter Option with String)
+		let own = position.clone()
+		self.add(HeaderFindingKind.difference, text: "differs from {headerPlaceText(own)}: {text}", parameter: parameter, at: own)
+	end 'say'
+
+	// differ adds that the types at a place differ, and why where the types do not say it.
+	function differ(mutates self, place ReadingPlace, reason String)
+		self.say(place.line() if reason.isEmpty() else "{place.line()}: {reason}", parameter: place.parameter)
+	end 'differ'
+
+	// undecide adds why the function is not decided, and where in the header stands what is not known.
+	function undecide(mutates self, why String, parameter Option with String, at cheader.HeaderPosition)
+		self.add(HeaderFindingKind.undecided, text: "is not decided: {why} ({headerPlaceText(at)})", parameter: parameter, at: at)
+	end 'undecide'
+
+	// undecideHere is undecide where what is not known stands in the function's own declaration.
+	function undecideHere(mutates self, why String, parameter Option with String)
+		let own = position.clone()
+		self.undecide(why, parameter: parameter, at: own)
+	end 'undecideHere'
+
+	// depend adds a condition on which the function agrees, and where in the header stands what it is about.
+	function depend(mutates self, condition HeaderCondition, asks String, place ReadingPlace, at cheader.HeaderPosition)
+		self.add(HeaderFindingKind.condition, text: "agrees if {asks} ({headerPlaceText(at)})", parameter: place.parameter, at: at)
+		var line = try lines.pop() otherwise panic("driver: a condition that was just added is gone")
+		line.finding.condition = Option.some(condition)
+		lines.push(line)
+	end 'depend'
+
+	// ofField makes the line that was added last one about a field of a record, which stands in the header there.
+	function ofField(mutates self, name String, at cheader.HeaderPosition)
+		var line = try lines.pop() otherwise panic("driver: a line about a field that no line is added for")
+		if not name.isEmpty() then line.finding.field = Option.some(name.clone())
+		line.finding.place = Option.some(at.clone())
+		line.isOfRecord = line.finding.kind == HeaderFindingKind.condition
+		lines.push(line)
+	end 'ofField'
+
+	// note adds a line about the record subject, which changes no answer.
+	function note(mutates self, subject PlacedName, text String, at cheader.HeaderPosition)
+		var finding = HeaderFinding.make(HeaderFindingKind.note, text: text.clone(), place: Option.some(at.clone()))
+		finding.subject = Option.some(subject.clone())
+		lines.push(ReadingLine.make(finding, isOfRecord: true))
+	end 'note'
+
+	// printed are the lines that the function gets, in their order: the differences, what is not decided, the conditions where it
+	// agrees, and the notes.
+	function printed(mutates run HeaderRun) returns HeaderFindings
+		var findings = HeaderFindings.create(0)
+		for kind in HeaderFindingKind.allCases 'kinds'
+			if kind == HeaderFindingKind.condition and self.status() != HeaderStatus.agrees then continue 'kinds'
+			for line in lines 'lines'
+				if line.finding.kind != kind then continue 'lines'
+				if line.isOfRecord and not run.isNew(line.toldAs()) then continue 'lines'
+				findings.push(line.finding.clone())
+			end 'lines'
+		end 'kinds'
+		return findings
+	end 'printed'
+end 'FunctionReading'

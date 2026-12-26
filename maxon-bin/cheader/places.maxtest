@@ -1,0 +1,39 @@
+// Which files a place is in, and which of the headers that were given come to it.
+
+// placesText is, for each name of the headers, the files that it is in from the inside out and the numbers of the given headers that
+// declare it.
+function placesText(headers ast.StringList, files StringArray) returns String
+	let unit = readHeaders(HeaderSettings.of(CTarget.x64Linux), headers: headers, files: MemoryFiles.of(files))
+	if unit.refusal.isSome() then return outcome(unit)
+	let declared = HeaderDeclarations.of(unit.clone())
+	var lines = StringArray.create(0)
+	for token in unit.tokens 'tokens'
+		if token.kind != CTokenKind.name then continue 'tokens'
+		var given = StringArray.create(0)
+		for at in 0 upto headers.count() 'headers'
+			if declared.isIn(token.place, given: at) then given.push("{at}")
+		end 'headers'
+		lines.push("{unit.textOf(token)}: {declared.filesOf(token.place).joined(separator: " < ")}; {given.joined(separator: " ")}")
+	end 'tokens'
+	return lines.joined(separator: "\n")
+end 'placesText'
+
+function expectPlaces(headers ast.StringList, files StringArray, gives String)
+	let got = placesText(headers, files: files)
+	if got != gives then panic("expected:\n{gives}\ngot:\n{got}")
+end 'expectPlaces'
+
+test 'a header that another given one includes declares what it holds'
+	expectPlaces(["a.h", "b.h"], files: ["a.h", "#include \"b.h\"\na;\n", "b.h", "#pragma once\nb;\n"], gives: "b: b.h < a.h; 0 1\na: a.h; 0")
+	expectPlaces(["a.h", "b.h"], files: ["a.h", "#include \"b.h\"\na;\n", "b.h", "#ifndef B\n#define B\nb;\n#endif\n"], gives: "b: b.h < a.h; 0 1\na: a.h; 0")
+	expectPlaces(["b.h", "a.h"], files: ["a.h", "#include \"b.h\"\na;\n", "b.h", "#pragma once\nb;\n"], gives: "b: b.h; 0 1\na: a.h; 1")
+end 'a header that another given one includes declares what it holds'
+
+test 'a header that a guard empties for the second that includes it is in both'
+	let files = ["a.h", "#include \"sub/c.h\"\na;\n", "b.h", "#include \"sub/../sub/c.h\"\nb;\n", "sub/c.h", "#include \"d.h\"\n", "sub/d.h", "#pragma once\nd;\n"]
+	expectPlaces(["a.h", "b.h"], files: files, gives: "d: sub/d.h < sub/c.h < a.h; 0 1\na: a.h; 0\nb: b.h; 1")
+end 'a header that a guard empties for the second that includes it is in both'
+
+test 'a header whose name a macro makes is in the file that includes it'
+	expectPlaces(["a.h"], files: ["a.h", "#include \"m.h\"\n#include NAME\n", "m.h", "#define NAME \"c.h\"\n", "c.h", "c;\n"], gives: "c: c.h < a.h; 0")
+end 'a header whose name a macro makes is in the file that includes it'
