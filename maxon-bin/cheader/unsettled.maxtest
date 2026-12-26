@@ -1,0 +1,60 @@
+// A condition that asks for a name of the C library: what the reader reads on past, and where it stops.
+
+let asked = "belongs to a C library that the reader does not have: give it with --define=__GLIBC__="
+
+// onLinux expects what gcc's and clang's target of Linux gives.
+function onLinux(text String, gives String)
+	expectFiles(CTarget.x64Linux, files: ["main.c", text.clone()], gives: gives)
+	expectFiles(CTarget.arm64Linux, files: ["main.c", text.clone()], gives: gives)
+end 'onLinux'
+
+test 'a conditional that only defines macros is read past, and leaves them in doubt'
+	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\nx", gives: "x")
+	onLinux("#ifdef __GLIBC__\n#endif\nx", gives: "x")
+	onLinux("#if __GLIBC__ - 0 > 1\n/* a comment */\n#\n#define A 1\n#define B\n#undef C\n#else\n#undef A\n#endif\nx", gives: "x")
+	onLinux("#if defined __GLIBC__\n#ifdef A\n#define B\n#elif B\n#else\n#define C\n#endif\n#elif defined(D)\n#define E\n#endif x\nx", gives: "x")
+	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\nA", gives: "refused: main.c:4:1: the header asks for 'A', which the conditional at main.c:1 may define: the header asks for '__GLIBC__', which {asked}")
+	onLinux("#define A 2\n#ifdef __GLIBC__\n#undef A\n#endif\n#define F(x) x\nF(A)", gives: "refused: main.c:6:3: the header asks for 'A', which the conditional at main.c:2 may define: the header asks for '__GLIBC__', which {asked}")
+	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\n#ifdef A\nx\n#endif", gives: "refused: main.c:4:8: the header asks for 'A', which the conditional at main.c:1 may define: the header asks for '__GLIBC__', which {asked}")
+	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\n#if A\nx\n#endif", gives: "refused: main.c:4:5: the header asks for 'A', which the conditional at main.c:1 may define: the header asks for '__GLIBC__', which {asked}")
+	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\n#if 0 && A || defined(A) && 0\nx\n#endif\ny", gives: "refused: main.c:4:23: the header asks for 'A', which the conditional at main.c:1 may define: the header asks for '__GLIBC__', which {asked}")
+	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\n#if 0 && A\nx\n#endif\ny", gives: "y")
+end 'a conditional that only defines macros is read past, and leaves them in doubt'
+
+test 'a name in doubt puts those in doubt that hang on it, and the message names the first'
+	onLinux("#ifdef __GLIBC__\n#define A\n#endif\n#ifdef A\n#define B\n#endif\n#ifdef B\nx\n#endif", gives: "refused: main.c:7:8: the header asks for 'B', which the conditional at main.c:4 may define: the header asks for '__GLIBC__', which {asked}")
+end 'a name in doubt puts those in doubt that hang on it, and the message names the first'
+
+test 'a definition settles a name in doubt'
+	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\n#undef A\n#ifdef A\ny\n#endif\n#define A 3\nA", gives: "3")
+	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\n#define A 3\n#if A == 3\nA\n#endif", gives: "3")
+end 'a definition settles a name in doubt'
+
+test 'a name that is defined where it is not is a macro whose body is in doubt'
+	for ask in ["#ifndef __GLIBC__", "#if !defined(__GLIBC__)", "#if !defined __GLIBC__"] 'forms'
+		onLinux("{ask}\n#define __GLIBC__ 2\n#endif\n#ifdef __GLIBC__\nx\n#endif\n#ifndef __GLIBC__\ny\n#endif", gives: "x")
+		onLinux("{ask}\n#define __GLIBC__ 2\n#endif\n#if __GLIBC__\nx\n#endif", gives: "refused: main.c:4:5: the header asks for '__GLIBC__', which the conditional at main.c:1 may define: the header asks for '__GLIBC__', which {asked}")
+	end 'forms'
+	onLinux("#ifndef __GLIBC__\n#define __GLIBC__ 2\n#undef __GLIBC__\n#endif\n#ifdef __GLIBC__\nx\n#endif", gives: "refused: main.c:5:8: the header asks for '__GLIBC__', which the conditional at main.c:1 may define: the header asks for '__GLIBC__', which {asked}")
+	onLinux("#ifndef __GLIBC__\n#else\n#define __GLIBC__ 2\n#endif\n#ifdef __GLIBC__\nx\n#endif", gives: "refused: main.c:5:8: the header asks for '__GLIBC__', which the conditional at main.c:1 may define: the header asks for '__GLIBC__', which {asked}")
+end 'a name that is defined where it is not is a macro whose body is in doubt'
+
+test 'a part of a conditional whose parts before it are not read'
+	onLinux("#if 0\nx\n#elif defined(__GLIBC__)\n#define A\n#else\n#define B\n#endif\ny", gives: "y")
+	onLinux("#if 1\nx\n#elif defined(__GLIBC__)\n#define A\n#endif\n#ifdef A\nz\n#endif\ny", gives: "x y")
+	onLinux("#if 1\n#if 0\n#elif __GLIBC__\n#endif\nx\n#else\nz\n#endif\ny", gives: "x y")
+end 'a part of a conditional whose parts before it are not read'
+
+test 'a conditional that holds more ends the reading at its condition'
+	let refused = "refused: main.c:1:8: the header asks for '__GLIBC__', which {asked}"
+	for held in ["x", "#define A\nx", "#include \"a.h\"", "#pragma pack(1)", "#error no", "#warning no", "#line 3", "#define", "#define 1", "#define __FILE__ 1", "#undef defined", "#novelty", "#ifdef A\nx\n#endif", "# 3"] 'held'
+		onLinux("#ifdef __GLIBC__\n{held}\n#endif\ny", gives: refused)
+	end 'held'
+	onLinux("#ifdef __GLIBC__\n#else\nx\n#endif\ny", gives: refused)
+	onLinux("#ifdef __GLIBC__\n#define A", gives: refused)
+end 'a conditional that holds more ends the reading at its condition'
+
+test 'a pragma that asks for a name in doubt is refused'
+	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\n#pragma push_macro(\"A\")\n", gives: "refused: main.c:4:20: the header asks for 'A', which the conditional at main.c:1 may define: the header asks for '__GLIBC__', which {asked}")
+	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\n#pragma pack(A)\n", gives: "refused: main.c:4:14: the header asks for 'A', which the conditional at main.c:1 may define: the header asks for '__GLIBC__', which {asked}")
+end 'a pragma that asks for a name in doubt is refused'

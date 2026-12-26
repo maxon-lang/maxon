@@ -1,0 +1,119 @@
+// CPartForm is what lies in a part of a value.
+export union CPartForm
+	// scalar is a number, a bool or a pointer, or count of them with nothing between.
+	scalar(cType ast.CType, typeId CTypeId, count Count)
+	// overlap is a union, of which no header says what member is in use.
+	overlap(record CRecordId, size Count)
+end 'CPartForm'
+
+// CPart is a part of a value: its nested records and its arrays are opened, except that numbers in a row are one part.
+export type CPart
+	export let form as CPartForm
+	export let offset as Count
+	// name is the field's own, and path the way to it from the value: `x` and `at.x`, or `at[1].x` in an array of records. Both are
+	// empty for a value that is no record.
+	export let name as String
+	export let path as String
+	// field is the field's place, or none for a value that is no record.
+	export let field as Option with Place
+	// isArray is whether the numbers of the part are the elements of an array: true of `char c[1]` and false of `char c`.
+	export let isArray as bool
+
+	static function make(consumes form CPartForm, offset Count, at PartPath, isArray bool) returns CPart
+		return CPart{form: form, offset: offset, name: at.name.clone(), path: at.path.clone(), field: at.place.clone(), isArray: isArray}
+	end 'make'
+
+	// size is how many bytes the part has.
+	export function size() returns Count
+		return match form 'form'
+			scalar(cType, _, count) gives target.product(cType.size() as Count, b: count)
+			overlap(_, size) gives size
+		end 'form'
+	end 'size'
+end 'CPart'
+
+export typealias CParts = Array with CPart
+
+type PartPath
+	var name as String
+	var path as String
+	var place as Option with Place
+
+	static function none() returns PartPath
+		return PartPath{name: "", path: "", place: Option.none}
+	end 'none'
+
+	function to(field CField) returns PartPath
+		if field.name.isEmpty() then return self.clone()
+		return PartPath{name: field.name.clone(), path: field.name.clone() if path.isEmpty() else "{path}.{field.name}", place: Option.some(field.place)}
+	end 'to'
+
+	function element(at Count) returns PartPath
+		return PartPath{name: name.clone(), path: "{path}[{at}]", place: place.clone()}
+	end 'element'
+end 'PartPath'
+
+// mostParts is how many parts of one value are told apart.
+let mostParts = 65536 as Count
+
+extension CTypes
+	// partsOf are the parts of a value of the type in the order of their offsets, without a flexible tail. It is none where the type
+	// has no size, as one that is undecided or never defined, and where it has more parts than the reader tells apart.
+	export function partsOf(id CTypeId) returns Option with CParts
+		if not self.sizeOf(id).isSome() then return Option.none
+		var parts = CParts.create(0)
+		self.addParts(parts, id: id, offset: 0, at: PartPath.none())
+		if parts.count() > mostParts then return Option.none
+		return Option.some(parts)
+	end 'partsOf'
+
+	function addParts(mutates parts CParts, id CTypeId, offset Count, at PartPath)
+		if parts.count() > mostParts then return
+		match self.formOf(id) 'form'
+			record(record) then self.addRecord(parts, record: record, offset: offset, at: at)
+			array(element, length) then self.addElements(parts, element: element, count: exactLength(length), offset: offset, at: at)
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			enumeration then parts.push(CPart.make(CPartForm.scalar(self.scalarOf(id).unwrap(), typeId: id, count: 1), offset: offset, at: at, isArray: false))
+			void or
+			function or
+			typedef or
+			undecided then panic("cheader: a type with no size has no parts")
+		end 'form'
+	end 'addParts'
+
+	function addRecord(mutates parts CParts, record CRecordId, offset Count, at PartPath)
+		let held = self.recordAt(record)
+		if held.isUnion 'overlap'
+			parts.push(CPart.make(CPartForm.overlap(record, size: held.size), offset: offset, at: at, isArray: false))
+			return
+		end 'overlap'
+		for field in held.fields 'fields'
+			self.addParts(parts, id: field.typeId, offset: target.sum(offset, b: field.offset), at: at.to(field))
+		end 'fields'
+	end 'addRecord'
+
+	function addElements(mutates parts CParts, element CTypeId, count Count, offset Count, at PartPath)
+		var inner = element
+		var inARow = count
+		while true 'arrays'
+			let length = self.lengthOf(inner)
+			if not length.isSome() then break 'arrays'
+			inARow = target.product(inARow, b: length.unwrap())
+			inner = self.elementOf(inner).unwrap()
+		end 'arrays'
+		if inARow == 0 then return
+		let scalar = self.scalarOf(inner)
+		if scalar.isSome() 'numbers'
+			parts.push(CPart.make(CPartForm.scalar(scalar.unwrap(), typeId: inner, count: inARow), offset: offset, at: at, isArray: true))
+			return
+		end 'numbers'
+		let size = self.sizeOf(inner).unwrap()
+		for i in 0 upto inARow 'elements'
+			if parts.count() > mostParts then return
+			self.addParts(parts, id: inner, offset: target.sum(offset, b: target.product(i, b: size)), at: at.element(i))
+		end 'elements'
+	end 'addElements'
+end 'CTypes'

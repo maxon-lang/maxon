@@ -134,6 +134,7 @@ function readUndefine(mutates r Reader, place Place) throws Stop
 	let name = try soleName(r, directive: "undef", place: place)
 	try checkNameIsFree(r, name: name)
 	let handle = r.macros.named(name.text)
+	_ = r.unsettled.remove(name.text as Count)
 	setWord(r.undefined, at: name.text as Count, value: 1)
 	if handle == 0 then return
 	if r.cTarget.isCl() and r.macros.at(handle).predefined then throw Stop.at(name.place, why: "an #undef of '{r.spellings.textOf(name.text)}', which cl defines itself")
@@ -207,7 +208,9 @@ end 'lineNumberOf'
 
 // openGroup reads an #if, #ifdef or #ifndef in text that is read.
 function openGroup(mutates r Reader, directive DirectiveName, place Place) throws Stop
-	let isLive = try answerOf(r, directive: directive, place: place)
+	let answer = try liveOf(r, directive: directive, place: place)
+	if not answer.isSome() then return
+	let isLive = answer.unwrap()
 	try pushGroup(r, place: place, outerIsLive: true, isLive: isLive)
 	if not isLive then try skipGroup(r)
 end 'openGroup'
@@ -226,11 +229,12 @@ function answerOf(mutates r Reader, directive DirectiveName, place Place) return
 	return isDefined if directive == DirectiveName.ifDefined or directive == DirectiveName.elseIfDefined else not isDefined
 end 'answerOf'
 
-function isDefinedName(r Reader, name CToken) returns bool throws Stop
-	return match definedAnswer(r, name: name.text) 'answer'
-		some(isDefined) gives isDefined
-		none throws Stop.at(name.place, why: libraryText(r, name: name.text))
-	end 'answer'
+function isDefinedName(mutates r Reader, name CToken) returns bool throws Stop
+	let answer = definedAnswer(r, name: name.text)
+	if answer.isSome() then return answer.unwrap()
+	let unanswered = unansweredOf(r, name: name.text)
+	r.unanswered = Option.some(unanswered.clone())
+	throw Stop.at(name.place, why: unanswered.why.clone())
 end 'isDefinedName'
 
 // definedAnswer is whether name is a macro here, or none for one of the target's C library, which the reader does not have.
@@ -240,16 +244,12 @@ function definedAnswer(r Reader, name SpellingId) returns Option with bool
 		let macro = r.macros.at(handle)
 		return Option.some(macro.form != MacroForm.builtIn or macro.builtIn.isDefinedIn(r.cTarget))
 	end 'held'
+	if r.unsettled.has(name as Count) then return Option.some(true) if (try r.unsettled.get(name as Count) otherwise panic("cheader: a name that is held is not found")).isDefined else Option.none
 	let text = r.spellings.textOf(name)
 	if builtinName(text, target: r.cTarget) then return Option.some(true)
 	if r.settings.bringsStandard and libraryName(text, target: r.cTarget) and not r.isUndefined(name) then return Option.none
 	return Option.some(false)
 end 'definedAnswer'
-
-function libraryText(r Reader, name SpellingId) returns String
-	let text = r.spellings.textOf(name)
-	return "the header asks for '{text}', which belongs to a C library that the reader does not have: give it with --define={text}="
-end 'libraryText'
 
 // endPart reads the directive that ends a part of a conditional that was read.
 function endPart(mutates r Reader, directive DirectiveName, place Place) throws Stop
@@ -272,7 +272,10 @@ function readPart(mutates r Reader, directive DirectiveName, place Place) return
 		group.isLive = group.outerIsLive and not group.isTaken
 		try readRest(r)
 	end 'else' else if group.outerIsLive and not group.isTaken 'asked'
-		group.isLive = try answerOf(r, directive: directive, place: place)
+		let answer = try liveOf(r, directive: directive, place: place)
+		// Such a conditional has been read to its end.
+		if not answer.isSome() then return true
+		group.isLive = answer.unwrap()
 	end 'asked' else 'unasked'
 		group.isLive = false
 		try readRest(r)

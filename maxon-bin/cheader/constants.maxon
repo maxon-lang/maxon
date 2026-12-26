@@ -18,14 +18,17 @@ type NamedValue
 	end 'make'
 end 'NamedValue'
 
-// ConstantNames is what a constant needs to know of the declarations around it.
+// ConstantNames is a constant's tokens, and what it needs to know of the declarations around it.
 interface ConstantNames
+	// tokenAt is token at, or one of kind end past the last.
+	function tokenAt(at Count) returns CToken
+	function texts() returns borrowed Spellings
 	// castAt is the integer type whose name starts at token at, after a `(`, or none where no type does. A type that is no integer
 	// is a Stop.
-	function castAt(mutates self, tokens CTokens, at Count) returns Option with CastType throws Stop
+	function castAt(mutates self, at Count) returns Option with CastType throws Stop
 	// valueAt is the value of the name at token at: an enumerator, `sizeof` or `_Alignof` with its operand, or none. isAsked is
 	// false where the value cannot matter, being that of an operand that an `&&` or `||` leaves out.
-	function valueAt(mutates self, tokens CTokens, at Count, isAsked bool) returns Option with NamedValue throws Stop
+	function valueAt(mutates self, at Count, isAsked bool) returns Option with NamedValue throws Stop
 end 'ConstantNames'
 
 // Constant is a constant expression's value, and the token after it.
@@ -38,59 +41,32 @@ type Constant
 	end 'make'
 end 'Constant'
 
-// constantAt reads the constant expression that starts at token at, up to the token that is no part of it: a conditional expression,
-// in which no comma and no assignment stands. What has no value, or not the same one in each compiler, is a Stop at its place.
-function constantAt(spellings Spellings, tokens CTokens, at Count, rules ConstantRules, mutates names ConstantNames) returns Constant throws Stop
-	var reading = ConstantReading.start(rules.clone(), at: at)
-	let number = try readChoice(reading, spellings: spellings, tokens: tokens, names: names)
-	return Constant.make(number, next: reading.next)
-end 'constantAt'
+// ConstantLevel is where in a constant an operand stands.
+type ConstantLevel implements Cloneable
+	let rules as ConstantRules
+	let nesting as Count
+	// isUnevaluated is whether an operator leaves the operand out, in which nothing is refused for its value.
+	let isUnevaluated as bool
+	// isSkipped is whether that is an `&&` or an `||`, whose own value does not depend on the operand's type.
+	let isSkipped as bool
 
-type ConstantReading
-	var rules as ConstantRules
-	var next as Count
-	var nesting as Count
-	// unevaluated is how many operators are open that leave out the operand that is read, in which nothing is refused for its value.
-	var unevaluated as Count
-	// skipped is how many of them are an `&&` or an `||`, whose own value does not depend on the operand's type.
-	var skipped as Count
-
-	static function start(consumes rules ConstantRules, at Count) returns ConstantReading
-		return ConstantReading{rules: rules, next: at, nesting: 0, unevaluated: 0, skipped: 0}
+	static function start(consumes rules ConstantRules) returns ConstantLevel
+		return ConstantLevel{rules: rules, nesting: 0, isUnevaluated: false, isSkipped: false}
 	end 'start'
 
-	// token is the token that is read next, or one of kind end past the last.
-	function token(tokens CTokens) returns CToken
-		if next < tokens.count() then return tokens.get(next).clone()
-		return CToken.ending(noPlace if tokens.isEmpty() else table.itemAt(tokens, at: table.predecessor(tokens.count())).place)
-	end 'token'
-
-	function pass(mutates self)
-		next = table.successor(next)
-	end 'pass'
-
-	// passOne passes a token of kind, or refuses the constant at place where another stands.
-	function passOne(mutates self, tokens CTokens, kind CTokenKind, place Place, why String) throws Stop
-		if self.token(tokens).kind != kind then throw Stop.at(place, why: why.clone())
-		self.pass()
-	end 'passOne'
-
-	function deepen(mutates self, place Place) throws Stop
+	function deeper(place Place) returns ConstantLevel throws Stop
 		if nesting == mostNesting then throw Stop.at(place, why: "a constant more than {mostNesting} operators and parentheses deep")
-		nesting = table.successor(nesting)
-	end 'deepen'
+		return ConstantLevel{rules: rules.clone(), nesting: table.successor(nesting), isUnevaluated: isUnevaluated, isSkipped: isSkipped}
+	end 'deeper'
 
-	function rise(mutates self)
-		nesting = table.predecessor(nesting)
-	end 'rise'
+	// leavingOut is the level of an operand that is left out where isLeftOut holds.
+	function leavingOut(isLeftOut bool) returns ConstantLevel
+		return ConstantLevel{rules: rules.clone(), nesting: nesting, isUnevaluated: isUnevaluated or isLeftOut, isSkipped: isSkipped}
+	end 'leavingOut'
 
-	function leaveOut(mutates self, isLeftOut bool)
-		if isLeftOut then unevaluated = table.successor(unevaluated)
-	end 'leaveOut'
-
-	function takeUp(mutates self, isLeftOut bool)
-		if isLeftOut then unevaluated = table.predecessor(unevaluated)
-	end 'takeUp'
+	function skipping(isLeftOut bool) returns ConstantLevel
+		return ConstantLevel{rules: rules.clone(), nesting: nesting, isUnevaluated: isUnevaluated or isLeftOut, isSkipped: isSkipped or isLeftOut}
+	end 'skipping'
 
 	// valued is exact as a value of type: an unsigned one wraps, and a signed one that does not hold it is no constant.
 	function valued(exact ast.I128, integer CInteger, place Place) returns CNumber throws Stop
@@ -101,50 +77,113 @@ type ConstantReading
 
 	// refuse refuses a value that is computed, but not one of an operand that is left out.
 	function refuse(place Place, why String) throws Stop
-		if unevaluated == 0 then throw Stop.at(place, why: why.clone())
+		if not isUnevaluated then throw Stop.at(place, why: why.clone())
 	end 'refuse'
 
 	// truth is the value of a comparison.
 	function truth(isTrue bool) returns CNumber
 		return CNumber.of(1 if isTrue else 0, integer: CInteger.signedLongLong if rules.isCondition else CInteger.signedInt)
 	end 'truth'
-end 'ConstantReading'
+end 'ConstantLevel'
 
-function readChoice(mutates c ConstantReading, spellings Spellings, tokens CTokens, mutates names ConstantNames) returns CNumber throws Stop
-	let condition = try readBinary(c, above: 0, spellings: spellings, tokens: tokens, names: names)
-	let question = c.token(tokens)
-	if question.kind != CTokenKind.question then return condition
-	try c.deepen(question.place)
-	c.pass()
-	let takesSecond = not condition.isZero()
-	c.leaveOut(not takesSecond)
-	let secondAt = c.next
-	let second = try readChoice(c, spellings: spellings, tokens: tokens, names: names)
-	c.takeUp(not takesSecond)
-	try c.passOne(tokens, kind: CTokenKind.colon, place: c.token(tokens).place, why: "a '?' with no ':'")
-	c.leaveOut(takesSecond)
-	let third = try readChoice(c, spellings: spellings, tokens: tokens, names: names)
-	c.takeUp(takesSecond)
-	c.rise()
-	let integer = second.integer.joined(third.integer, cTarget: c.rules.cTarget)
-	if c.rules.isClCondition() 'cl'
-		if holdsQuestion(tokens, from: secondAt, until: c.next) then throw Stop.at(question.place, why: "a '?' inside another with no parentheses, which cl reads otherwise")
-		if second.integer != third.integer then throw Stop.at(question.place, why: "a '?' of a signed and an unsigned number, which cl does not convert")
-	end 'cl'
-	return CNumber.converted((second if takesSecond else third).value, integer: integer, cTarget: c.rules.cTarget)
-end 'readChoice'
+extension ConstantNames
+	// constantAt reads the constant expression that starts at token at, up to the token that is no part of it: a conditional
+	// expression, in which no comma and no assignment stands. What has no value, or not the same one in each compiler, is a Stop at
+	// its place.
+	function constantAt(mutates self, at Count, consumes rules ConstantRules) returns Constant throws Stop
+		return try self.choiceAt(at, level: ConstantLevel.start(rules))
+	end 'constantAt'
 
-// holdsQuestion is whether a `?` stands in the tokens outside parentheses.
-function holdsQuestion(tokens CTokens, from Count, until Count) returns bool
-	var depth = 0 as Count
-	for at in from upto until 'tokens'
-		let kind = table.itemAt(tokens, at: at).kind
-		if kind == CTokenKind.leftParen then depth = table.successor(depth)
-		if kind == CTokenKind.rightParen then depth = table.predecessor(depth)
-		if kind == CTokenKind.question and depth == 0 then return true
-	end 'tokens'
-	return false
-end 'holdsQuestion'
+	function choiceAt(mutates self, at Count, consumes level ConstantLevel) returns Constant throws Stop
+		let condition = try self.binaryAt(at, above: 0, level: level.clone())
+		let question = self.tokenAt(condition.next)
+		if question.kind != CTokenKind.question then return condition
+		let deeper = try level.deeper(question.place)
+		let takesSecond = not condition.number.isZero()
+		let secondAt = table.successor(condition.next)
+		let second = try self.choiceAt(secondAt, level: deeper.leavingOut(not takesSecond))
+		let colon = self.tokenAt(second.next)
+		if colon.kind != CTokenKind.colon then throw Stop.at(colon.place, why: "a '?' with no ':'")
+		let third = try self.choiceAt(table.successor(second.next), level: deeper.leavingOut(takesSecond))
+		let integer = second.number.integer.joined(third.number.integer, cTarget: level.rules.cTarget)
+		if level.rules.isClCondition() 'cl'
+			if self.holdsQuestion(secondAt, until: third.next) then throw Stop.at(question.place, why: "a '?' inside another with no parentheses, which cl reads otherwise")
+			if second.number.integer != third.number.integer then throw Stop.at(question.place, why: "a '?' of a signed and an unsigned number, which cl does not convert")
+		end 'cl'
+		return Constant.make(CNumber.converted(second.number.value if takesSecond else third.number.value, integer: integer, cTarget: level.rules.cTarget), next: third.next)
+	end 'choiceAt'
+
+	// holdsQuestion is whether a `?` stands in the tokens outside parentheses.
+	function holdsQuestion(from Count, until Count) returns bool
+		var depth = 0 as Count
+		for at in from upto until 'tokens'
+			let kind = self.tokenAt(at).kind
+			if kind == CTokenKind.leftParen then depth = table.successor(depth)
+			if kind == CTokenKind.rightParen then depth = table.predecessor(depth)
+			if kind == CTokenKind.question and depth == 0 then return true
+		end 'tokens'
+		return false
+	end 'holdsQuestion'
+
+	// binaryAt reads operands and the binary operators between them that bind closer than above.
+	function binaryAt(mutates self, at Count, above Count, consumes level ConstantLevel) returns Constant throws Stop
+		var left = try self.unaryAt(at, level: level.clone())
+		var lastLevel = 0 as Count
+		while true 'operators'
+			let operation = self.tokenAt(left.next)
+			let binding = levelOf(operation.kind)
+			if binding <= above then return left
+			if level.rules.isClCondition() and binding == lastLevel and (binding == equalityLevel or binding == relationLevel) then throw Stop.at(operation.place, why: "a comparison of a comparison with no parentheses, which cl reads otherwise")
+			lastLevel = binding
+			let rightAt = table.successor(left.next)
+			if binding == orLevel or binding == andLevel 'logic'
+				let isDecided = left.number.isZero() == (binding == andLevel)
+				let right = try self.binaryAt(rightAt, above: binding, level: level.skipping(isDecided))
+				left = Constant.make(level.truth(not right.number.isZero() if not isDecided else binding == orLevel), next: right.next)
+				continue 'operators'
+			end 'logic'
+			let right = try self.binaryAt(rightAt, above: binding, level: level.clone())
+			left = Constant.make(try calculated(level, kind: operation.kind, left: left.number, right: right.number, place: operation.place), next: right.next)
+		end 'operators'
+		panic("cheader: an operator with no end")
+	end 'binaryAt'
+
+	function unaryAt(mutates self, at Count, consumes level ConstantLevel) returns Constant throws Stop
+		let token = self.tokenAt(at)
+		let kind = token.kind
+		let next = table.successor(at)
+		if kind == CTokenKind.number then return Constant.make(try numberAt(self.texts(), token: token, rules: level.rules), next: next)
+		if kind == CTokenKind.character then return Constant.make(try characterAt(self.texts(), token: token, rules: level.rules), next: next)
+		if kind == CTokenKind.name 'name'
+			let found = try self.valueAt(at, isAsked: not level.isSkipped)
+			return match found 'found'
+				some(value) gives Constant.make(value.number.clone(), next: value.next)
+				none throws Stop.at(token.place, why: "'{shortened(self.texts().textOf(token.text))}', which has no value here")
+			end 'found'
+		end 'name'
+		let isOperator = kind == CTokenKind.plus or kind == CTokenKind.minus or kind == CTokenKind.tilde or kind == CTokenKind.bang
+		if kind != CTokenKind.leftParen and not isOperator 'other'
+			let shown = "the end of the constant" if kind == CTokenKind.end else "'{shortened(self.texts().textOf(token.text))}'"
+			throw Stop.at(token.place, why: "{shown} where a constant has an operand")
+		end 'other'
+		let deeper = try level.deeper(token.place)
+		if isOperator 'operator'
+			let operand = try self.unaryAt(next, level: deeper)
+			return Constant.make(try negated(level, kind: kind, operand: operand.number, place: token.place), next: operand.next)
+		end 'operator'
+		if not level.rules.isCondition 'constant'
+			let found = try self.castAt(next)
+			if found.isSome() 'cast'
+				let cast = found.unwrap()
+				let operand = try self.unaryAt(cast.next, level: deeper)
+				return Constant.make(CNumber.converted(operand.number.value, integer: cast.integer, cTarget: level.rules.cTarget), next: operand.next)
+			end 'cast'
+		end 'constant'
+		let inner = try self.choiceAt(next, level: deeper)
+		if self.tokenAt(inner.next).kind != CTokenKind.rightParen then throw Stop.at(token.place, why: "a '(' in a constant with no ')' where its value ends")
+		return Constant.make(inner.number.clone(), next: table.successor(inner.next))
+	end 'unaryAt'
+end 'ConstantNames'
 
 // The levels of C's binary operators, the loosest first. 0 is none.
 let orLevel = 1 as Count
@@ -169,35 +208,8 @@ function levelOf(kind CTokenKind) returns Count
 	return 0
 end 'levelOf'
 
-// readBinary reads operands and the binary operators between them that bind closer than above.
-function readBinary(mutates c ConstantReading, above Count, spellings Spellings, tokens CTokens, mutates names ConstantNames) returns CNumber throws Stop
-	var left = try readUnary(c, spellings: spellings, tokens: tokens, names: names)
-	var lastLevel = 0 as Count
-	while true 'operators'
-		let operation = c.token(tokens)
-		let level = levelOf(operation.kind)
-		if level <= above then return left
-		if c.rules.isClCondition() and level == lastLevel and (level == equalityLevel or level == relationLevel) then throw Stop.at(operation.place, why: "a comparison of a comparison with no parentheses, which cl reads otherwise")
-		lastLevel = level
-		c.pass()
-		if level == orLevel or level == andLevel 'logic'
-			let isDecided = left.isZero() == (level == andLevel)
-			c.leaveOut(isDecided)
-			if isDecided then c.skipped = table.successor(c.skipped)
-			let right = try readBinary(c, above: level, spellings: spellings, tokens: tokens, names: names)
-			c.takeUp(isDecided)
-			if isDecided then c.skipped = table.predecessor(c.skipped)
-			left = c.truth(not right.isZero() if not isDecided else level == orLevel)
-			continue 'operators'
-		end 'logic'
-		let right = try readBinary(c, above: level, spellings: spellings, tokens: tokens, names: names)
-		left = try calculated(c, kind: operation.kind, left: left, right: right, place: operation.place)
-	end 'operators'
-	panic("cheader: an operator with no end")
-end 'readBinary'
-
 // calculated is the value of an operator that evaluates both its operands.
-function calculated(c ConstantReading, kind CTokenKind, left CNumber, right CNumber, place Place) returns CNumber throws Stop
+function calculated(c ConstantLevel, kind CTokenKind, left CNumber, right CNumber, place Place) returns CNumber throws Stop
 	if kind == CTokenKind.shiftLeft or kind == CTokenKind.shiftRight then return try shifted(c, isLeft: kind == CTokenKind.shiftLeft, left: left, right: right, place: place)
 	let cTarget = c.rules.cTarget
 	let integer = left.integer.joined(right.integer, cTarget: cTarget)
@@ -228,13 +240,13 @@ function calculated(c ConstantReading, kind CTokenKind, left CNumber, right CNum
 end 'calculated'
 
 // remainder is a % b, which has no value where a / b has none.
-function remainder(c ConstantReading, a ast.I128, b ast.I128, integer CInteger, place Place) returns CNumber throws Stop
+function remainder(c ConstantLevel, a ast.I128, b ast.I128, integer CInteger, place Place) returns CNumber throws Stop
 	let quotient = try c.valued(ast.quoTrunc(a, b: b), integer: integer, place: place)
 	return try c.valued(a.sub(ast.mulWide(quotient.value, b: b)), integer: integer, place: place)
 end 'remainder'
 
 // shifted is a shift, whose type is that of its left operand alone.
-function shifted(c ConstantReading, isLeft bool, left CNumber, right CNumber, place Place) returns CNumber throws Stop
+function shifted(c ConstantLevel, isLeft bool, left CNumber, right CNumber, place Place) returns CNumber throws Stop
 	let width = left.integer.bits(c.rules.cTarget)
 	if right.value.isNeg() or right.value.ge(ast.I128.fromCount(width)) 'wide'
 		try c.refuse(place, why: "a shift by no number from 0 to {table.predecessor(width)}")
@@ -247,58 +259,9 @@ function shifted(c ConstantReading, isLeft bool, left CNumber, right CNumber, pl
 	return CNumber.converted(quotient if isExact or not left.value.isNeg() else quotient.sub(ast.I128.one()), integer: left.integer, cTarget: c.rules.cTarget)
 end 'shifted'
 
-function readUnary(mutates c ConstantReading, spellings Spellings, tokens CTokens, mutates names ConstantNames) returns CNumber throws Stop
-	let token = c.token(tokens)
-	let kind = token.kind
-	if kind == CTokenKind.number 'number'
-		c.pass()
-		return try numberAt(spellings, token: token, rules: c.rules)
-	end 'number'
-	if kind == CTokenKind.character 'character'
-		c.pass()
-		return try characterAt(spellings, token: token, rules: c.rules)
-	end 'character'
-	if kind == CTokenKind.name 'name'
-		let found = try names.valueAt(tokens, at: c.next, isAsked: c.skipped == 0)
-		let named = match found 'found'
-			some(value) gives value.clone()
-			none throws Stop.at(token.place, why: "'{shortened(spellings.textOf(token.text))}', which has no value here")
-		end 'found'
-		c.next = named.next
-		return named.number.clone()
-	end 'name'
-	let isOperator = kind == CTokenKind.plus or kind == CTokenKind.minus or kind == CTokenKind.tilde or kind == CTokenKind.bang
-	if kind != CTokenKind.leftParen and not isOperator 'other'
-		let shown = "the end of the constant" if kind == CTokenKind.end else "'{shortened(spellings.textOf(token.text))}'"
-		throw Stop.at(token.place, why: "{shown} where a constant has an operand")
-	end 'other'
-	try c.deepen(token.place)
-	c.pass()
-	if isOperator 'operator'
-		let operand = try readUnary(c, spellings: spellings, tokens: tokens, names: names)
-		c.rise()
-		return try negated(c, kind: kind, operand: operand, place: token.place)
-	end 'operator'
-	if not c.rules.isCondition 'constant'
-		let found = try names.castAt(tokens, at: c.next)
-		if found.isSome() then return try castOperand(c, cast: found.unwrap(), spellings: spellings, tokens: tokens, names: names)
-	end 'constant'
-	let inner = try readChoice(c, spellings: spellings, tokens: tokens, names: names)
-	try c.passOne(tokens, kind: CTokenKind.rightParen, place: token.place, why: "a '(' in a constant with no ')' where its value ends")
-	c.rise()
-	return inner
-end 'readUnary'
-
-function negated(c ConstantReading, kind CTokenKind, operand CNumber, place Place) returns CNumber throws Stop
+function negated(c ConstantLevel, kind CTokenKind, operand CNumber, place Place) returns CNumber throws Stop
 	if kind == CTokenKind.bang then return c.truth(operand.isZero())
 	if kind == CTokenKind.minus then return try c.valued(operand.value.neg(), integer: operand.integer, place: place)
 	if kind == CTokenKind.tilde then return CNumber.converted(operand.value.neg().sub(ast.I128.one()), integer: operand.integer, cTarget: c.rules.cTarget)
 	return operand.clone()
 end 'negated'
-
-function castOperand(mutates c ConstantReading, cast CastType, spellings Spellings, tokens CTokens, mutates names ConstantNames) returns CNumber throws Stop
-	c.next = cast.next
-	let operand = try readUnary(c, spellings: spellings, tokens: tokens, names: names)
-	c.rise()
-	return CNumber.converted(operand.value, integer: cast.integer, cTarget: c.rules.cTarget)
-end 'castOperand'

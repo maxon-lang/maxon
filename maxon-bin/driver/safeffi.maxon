@@ -1,13 +1,20 @@
 // `maxon safeffi check`: each `foreign function` of the program's foreign types is looked up in the files of the libraries that
-// its type names, and of those that they re-export or need. A library is read, never loaded or run.
+// its type names, and of those that they re-export or need. A library is read, never loaded or run. With `--header=` each is
+// compared with its declaration in C headers too.
 
-// safeffiCommand is `safeffi check [<file|directory|target>] [--library=<file>]... [--json]`: the program compiled as `check`
-// compiles it, then each of its C functions looked up. rest holds the command's name, then its words.
+// safeffiCommand is `safeffi check [<file|directory|target>]` with its flags: the program compiled as `check` compiles it, then
+// each of its C functions looked up. rest holds the command's name, then its words.
 function safeffiCommand(rest StringArray, options Options) returns ExitCode
 	var named = StringArray.create(0)
 	var words = StringArray.create(0)
+	var headers = HeaderRequest.new()
 	var json = false
 	for word in wordsFrom(rest, first: 1) 'words'
+		match headers.take(word) 'header'
+			taken then continue 'words'
+			malformed(fix) then return refusedOptionValue(MalformedValue.make(word.clone(), fix: fix.clone()), command: commandline.safeffiCommandName)
+			other then break
+		end 'header'
 		if word.startsWith(commandline.libraryFlag) 'library'
 			named.push(afterPrefix(word, prefix: commandline.libraryFlag).clone())
 		end 'library' else if word == commandline.jsonFlag 'json'
@@ -16,20 +23,24 @@ function safeffiCommand(rest StringArray, options Options) returns ExitCode
 			words.push(word.clone())
 		end 'word'
 	end 'words'
+	match headers.stray() 'stray'
+		some(option) then return printedRefusal("{commandline.safeffiCommandName} check: {option}: {commandline.includeFlag} and {commandline.defineFlag} are for the headers of {commandline.headerFlag}, and none is given", code: commandline.refusedExitCodeOf(commandline.safeffiCommandName))
+		none then break
+	end 'stray'
 	// The first word is the verb.
 	var paths = StringArray.create(0)
 	for (i, word) in words.enumerated() 'paths'
 		if i > 0 then paths.push(word.clone())
 	end 'paths'
 	return match consumes namedProgramOf(paths, options: options) 'program'
-		placed(place, subject) gives checkedForeignFunctions(place, subject: subject, named: named, json: json, options: options)
+		placed(place, subject) gives checkedForeignFunctions(place, subject: subject, named: named, headers: headers, json: json, options: options)
 		refused(code) gives code
 	end 'program'
 end 'safeffiCommand'
 
 // checkedForeignFunctions compiles the program at place and looks its C functions up, reading no library where the program has
 // an error.
-function checkedForeignFunctions(place ProgramPlace, subject String, named StringArray, json bool, options Options) returns ExitCode
+function checkedForeignFunctions(place ProgramPlace, subject String, named StringArray, headers HeaderRequest, json bool, options Options) returns ExitCode
 	let checked = checkedOptionsOf(place, options: options)
 	var p = projectFor(checked)
 	var errs = diag.ErrorList.create(0)
@@ -44,13 +55,27 @@ function checkedForeignFunctions(place ProgramPlace, subject String, named Strin
 	if types.isEmpty() then return printedRefusal("{commandline.safeffiCommandName} check: '{subject}' declares no foreign type", code: diagnosticsExitCode)
 	let host = hostTarget()
 	let findings = checkDeclarations(types, named: named, target: checked.target, host: host, places: hostPlaces(host), overrides: hostOverrides(host), moving: hostMovingVariables(host), cache: hostLoaderCache(host))
-	print(findings.json() if json else findings.text())
-	for refusal in findings.optionErrors 'refusals'
-		_ = printedRefusal(refusal, code: diagnosticsExitCode)
-	end 'refusals'
-	if findings.complete() then return 0
+	var declared = ast.TypeIDList.create(0)
+	for declaredType in types 'declared'
+		declared.push(declaredType.declared)
+	end 'declared'
+	let headersReport = headerReport(p, types: declared, request: headers, target: checked.target)
+	if json 'json'
+		print(findings.json(headersReport))
+	end 'json' else 'text'
+		print("{findings.text()}{headersReport.text()}")
+	end 'text'
+	printRefusals(findings.optionErrors)
+	printRefusals(headersReport.errors())
+	if findings.complete() and headersReport.complete() then return 0
 	return diagnosticsExitCode
 end 'checkedForeignFunctions'
+
+function printRefusals(refusals StringArray)
+	for refusal in refusals 'refusals'
+		_ = printedRefusal(refusal, code: diagnosticsExitCode)
+	end 'refusals'
+end 'printRefusals'
 
 // DeclaredFunction is a `foreign function` of the program and where it stands.
 type DeclaredFunction
@@ -64,16 +89,17 @@ end 'DeclaredFunction'
 
 typealias DeclaredFunctions = Array with DeclaredFunction
 
-// DeclaredLibraryType is a foreign type of the program that names libraries: its name and place, the libraries that its clause
-// names, in order, and its functions.
+// DeclaredLibraryType is a foreign type of the program that names libraries: its declared type, its name and place, the
+// libraries that its clause names, in order, and its functions.
 type DeclaredLibraryType
+	var declared as ast.TypeID
 	var name as String
 	var at as ast.ErrorLocation
 	var libraries as StringArray
 	var functions as DeclaredFunctions
 
-	static function make(consumes name String, consumes at ast.ErrorLocation, consumes libraries StringArray, consumes functions DeclaredFunctions) returns Self
-		return Self{name: name, at: at, libraries: libraries, functions: functions}
+	static function make(declared ast.TypeID, consumes name String, consumes at ast.ErrorLocation, consumes libraries StringArray, consumes functions DeclaredFunctions) returns Self
+		return Self{declared: declared, name: name, at: at, libraries: libraries, functions: functions}
 	end 'make'
 end 'DeclaredLibraryType'
 
@@ -85,9 +111,9 @@ function declaredLibraryTypes(p ast.Project) returns DeclaredLibraryTypes
 	var types = DeclaredLibraryTypes.create(0)
 	for m in 0 upto p.moduleCount() 'modules'
 		if not holdsTheProgram(p.moduleAt(m).tier) then continue 'modules'
-		for d in p.moduleAt(m).decls 'decls'
+		for (ordinal, d) in p.moduleAt(m).decls.enumerated() 'decls'
 			match consumes d.record() 'record'
-				some(td) then addLibraryType(types, p: p, m: m, td: td)
+				some(td) then addLibraryType(types, p: p, m: m, ordinal: try ordinal as ast.DeclOrdinal otherwise panic("driver: a declaration past the ordinals"), td: td)
 				none then break
 			end 'record'
 		end 'decls'
@@ -101,7 +127,7 @@ function holdsTheProgram(tier ast.ModuleTier) returns bool
 end 'holdsTheProgram'
 
 // addLibraryType adds the declaration td of the module at m to types where it is a foreign type that names libraries.
-function addLibraryType(mutates types DeclaredLibraryTypes, p ast.Project, m Count, td ast.TypeDecl)
+function addLibraryType(mutates types DeclaredLibraryTypes, p ast.Project, m Count, ordinal ast.DeclOrdinal, td ast.TypeDecl)
 	if ast.declaredForeignKind(td) != ast.ForeignKind.library then return
 	let ms = ast.ModuleState.idle(p.moduleAt(m).id)
 	var libraries = StringArray.create(0)
@@ -118,7 +144,9 @@ function addLibraryType(mutates types DeclaredLibraryTypes, p ast.Project, m Cou
 			written(_) then break
 		end 'body'
 	end 'methods'
-	types.push(DeclaredLibraryType.make(td.name.clone(), at: declaredAt(p, m: m, node: td.id), libraries: libraries, functions: functions))
+	let declared = ast.declType(p, ms: ast.ModuleState.ofProject(), ref: ast.DeclRef.make(p.moduleAt(m).id, ordinal: ordinal))
+	if not declared.isSome() then panic("driver: a foreign type of a program with no error has no type")
+	types.push(DeclaredLibraryType.make(declared.unwrap(), name: td.name.clone(), at: declaredAt(p, m: m, node: td.id), libraries: libraries, functions: functions))
 end 'addLibraryType'
 
 function declaredAt(p ast.Project, m Count, node ast.NodeID) returns ast.ErrorLocation
@@ -1568,7 +1596,7 @@ type LibraryFindings
 		for declaredType in types 'types'
 			for finding in declaredType.functions 'functions'
 				let at = finding.declared.at.clone()
-				let place = "{at.file}:{at.line}:{at.col}: "
+				let place = placePrefix(at)
 				match finding.verdict 'verdict'
 					found then continue 'functions'
 					foundNeeded(library, file) then lines.push("{place}'{finding.declared.name}' is found in {file}, a needed library of {library}\n")
@@ -1596,13 +1624,13 @@ type LibraryFindings
 		return names
 	end 'declaredNamesAt'
 
-	// json is the findings as one document.
-	function json() returns String
+	// json is the findings as one document, with what is said of the headers.
+	function json(headers HeaderReport) returns String
 		var doc = JsonDoc.create()
 		var fields = JsonFields.new()
 		fields.text(doc, key: "target", value: target.name())
 		var items = JsonNodeIdArray.create(0)
-		for declaredType in types 'types'
+		for (t, declaredType) in types.enumerated() 'types'
 			var entry = JsonFields.new()
 			entry.text(doc, key: "name", value: declaredType.name)
 			addPlace(entry, doc: doc, at: declaredType.at)
@@ -1612,10 +1640,13 @@ type LibraryFindings
 			end 'libraries'
 			entry.array(doc, key: "libraries", items: libraries)
 			var functions = JsonNodeIdArray.create(0)
-			for finding in declaredType.functions 'functions'
-				functions.push(functionJson(finding, doc: doc))
+			for (f, finding) in declaredType.functions.enumerated() 'functions'
+				var member = functionFields(finding, doc: doc)
+				headers.addFunction(member, doc: doc, typeAt: t as Count, functionAt: f as Count)
+				functions.push(member.object(doc))
 			end 'functions'
 			entry.array(doc, key: "functions", items: functions)
+			headers.addType(entry, doc: doc, typeAt: t as Count)
 			items.push(entry.object(doc))
 		end 'types'
 		fields.array(doc, key: "types", items: items)
@@ -1623,6 +1654,7 @@ type LibraryFindings
 			some(summary) then fields.text(doc, key: "summary", value: summary)
 			none then break
 		end 'summary'
+		headers.addReading(fields, doc: doc)
 		return "{fields.root(doc)}\n"
 	end 'json'
 end 'LibraryFindings'
@@ -1700,6 +1732,11 @@ function unreadReportText(declared String, file Option with String, reason Strin
 	return "{declared} ({file.clone().unwrap()}): not checked: {reason}\n"
 end 'unreadReportText'
 
+// placePrefix is what a line of the report about a place of the program starts with.
+function placePrefix(at ast.ErrorLocation) returns String
+	return "{at.file}:{at.line}:{at.col}: "
+end 'placePrefix'
+
 function addPlace(mutates fields JsonFields, mutates doc JsonDoc, at ast.ErrorLocation)
 	fields.text(doc, key: "file", value: at.file)
 	fields.number(doc, key: "line", value: at.line)
@@ -1756,7 +1793,7 @@ function namedJson(name String, key String, value String, mutates doc JsonDoc) r
 	return fields.object(doc)
 end 'namedJson'
 
-function functionJson(finding FunctionFinding, mutates doc JsonDoc) returns JsonNodeId
+function functionFields(finding FunctionFinding, mutates doc JsonDoc) returns JsonFields
 	var fields = JsonFields.new()
 	fields.text(doc, key: "name", value: finding.declared.name)
 	addPlace(fields, doc: doc, at: finding.declared.at)
@@ -1767,8 +1804,8 @@ function functionJson(finding FunctionFinding, mutates doc JsonDoc) returns Json
 		notFound(nearest, mayComeFrom, _) then addNotFound(fields, doc: doc, nearest: nearest, mayComeFrom: mayComeFrom)
 		notChecked(library, _) then addStatus(fields, doc: doc, status: "notChecked", library: library)
 	end 'verdict'
-	return fields.object(doc)
-end 'functionJson'
+	return fields
+end 'functionFields'
 
 function addStatus(mutates fields JsonFields, mutates doc JsonDoc, status String, library String)
 	fields.text(doc, key: "status", value: status)

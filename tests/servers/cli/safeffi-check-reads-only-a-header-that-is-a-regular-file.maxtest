@@ -1,0 +1,65 @@
+let RegularHeadersCaseDirName = "cli-safeffi-check-reads-only-a-header-that-is-a-regular-file"
+
+let RegularFound = "total.dll (../total.dll): 2 of 2 functions found\n"
+
+function regularCase(name String, headers harness.TreeFileArray) returns SafeffiCase
+	let program = safeffiProgram(foreignTypeLines("Totals", libraries: "\"total.dll\"", functions: ["total", "total_of_every_row"]))
+	return SafeffiCase.staged("{RegularHeadersCaseDirName}-{name}", program: program, libraries: ["total.dll"], headers: headers)
+end 'regularCase'
+
+function headerRefused(named String, why String) returns String
+	return "error: safeffi check: --header={named}: {why}\n"
+end 'headerRefused'
+
+test 'safeffi check of a header that is a directory says so'
+	let checking = regularCase("directory", headers: [harness.TreeFile.make("total.h/inner.h", content: "int total(void);\n")])
+	checking.expect(checking.run(["--library=../total.dll", "--header=total.h"]), exitCode: 1, stdout: RegularFound, stderr: headerRefused("total.h", why: "it is a directory"), what: "`maxon safeffi check` of a directory for a header")
+	checking.discard()
+end 'safeffi check of a header that is a directory says so'
+
+#if os(Windows)
+	test 'safeffi check of a header that is a device name of Windows opens nothing'
+		let checking = regularCase("device", headers: harness.TreeFileArray.create(0))
+		for named in ["CON", "nul.h", "COM1"] 'devices'
+			checking.expect(checking.run(["--library=../total.dll", "--header={named}"]), exitCode: 1, stdout: RegularFound, stderr: headerRefused(named, why: "it is a device name of Windows"), what: "`maxon safeffi check --header={named}`")
+		end 'devices'
+		checking.discard()
+	end 'safeffi check of a header that is a device name of Windows opens nothing'
+#else
+	test 'safeffi check of a header that is a FIFO or a device opens neither'
+		let checking = regularCase("special", headers: harness.TreeFileArray.create(0))
+		let fifo = checking.treeCase.tree.join("fifo.h")
+		_ = harness.runSystemTool("mkfifo", arguments: ["{fifo.path}"], what: "making the FIFO {fifo.path}")
+		let ran = checking.run(["--library=../total.dll", "--header=fifo.h"])
+		harness.removeFile(fifo)
+		checking.expect(ran, exitCode: 1, stdout: RegularFound, stderr: headerRefused("fifo.h", why: "it is a named pipe, not a regular file"), what: "`maxon safeffi check` of a FIFO for a header")
+		checking.expect(checking.run(["--library=../total.dll", "--header=/dev/null"]), exitCode: 1, stdout: RegularFound, stderr: headerRefused("/dev/null", why: "it is a device, not a regular file"), what: "`maxon safeffi check --header=/dev/null`")
+		checking.discard()
+	end 'safeffi check of a header that is a FIFO or a device opens neither'
+#endif
+
+test 'safeffi check of a header that the user may not read says so'
+	let checking = regularCase("denied", headers: [harness.TreeFile.make("total.h", content: "int total(void);\n")])
+	let hold = harness.ReadHold.placedOn(checking.treeCase.tree.join("total.h"))
+	let ran = harness.spawnCompilerBoundByPermissions([SafeffiCommandWord, SafeffiVerb, SafeffiProgramName, X64WindowsFlag, "--library=../total.dll", "--header=total.h"], staged: checking.treeCase.tree, what: "safeffi check of a header that may not be read", environment: Environment.inherit)
+	hold.release()
+	checking.expect(ran, exitCode: 1, stdout: RegularFound, stderr: headerRefused("total.h", why: "no permission to read it"), what: "`maxon safeffi check` of a header that may not be read")
+	checking.discard()
+end 'safeffi check of a header that the user may not read says so'
+
+// Two hard links are two files to `#pragma once`, so the header is read twice, and what it defends against that is met.
+test 'safeffi check does not pass over a header with #pragma once that two hard links name'
+	let twice = "#pragma once\n#ifdef TOTAL_READ\n#error read twice\n#endif\n#define TOTAL_READ\n"
+	let checking = regularCase("linked", headers: [harness.TreeFile.make("first.h", content: twice), harness.TreeFile.make("both.h", content: "#include \"first.h\"\n#include \"second.h\"\n")])
+	let first = checking.treeCase.tree.join("first.h")
+	let second = checking.treeCase.tree.join("second.h")
+	#if os(Windows)
+		_ = harness.runSystemTool("fsutil", arguments: ["hardlink", "create", "{second.path}", "{first.path}"], what: "linking {second.path} to {first.path}")
+	#else
+		_ = harness.runSystemTool("ln", arguments: ["{first.path}", "{second.path}"], what: "linking {second.path} to {first.path}")
+	#endif
+	let ran = checking.run(["--library=../total.dll", "--header=both.h"])
+	harness.removeFile(second)
+	checking.expect(ran, exitCode: 1, stdout: "{RegularFound}headers read as cl 19.52.37032 for x64-windows with no defines\nsecond.h:3:2: #error read twice\nnothing is compared with the headers\n", stderr: "", what: "`maxon safeffi check` of one header by two hard links")
+	checking.discard()
+end 'safeffi check does not pass over a header with #pragma once that two hard links name'

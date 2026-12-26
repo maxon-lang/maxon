@@ -1,0 +1,405 @@
+// The types of C as a header writes them. A type is a node of a unit's CTypes, named by its number there, so that each keeps the
+// typedef it was written through; resolved gives what stands behind the typedefs.
+
+export typealias CTypeId = int(0 to u32.max)
+
+export typealias CTypedefId = int(0 to u32.max)
+
+export typealias CRecordId = int(0 to u32.max)
+
+export typealias CEnumId = int(0 to u32.max)
+
+export typealias CSignatureId = int(0 to u32.max)
+
+export typealias CUndecidedId = int(0 to u32.max)
+
+export union CTypeForm
+	void
+	integer(integer CInteger)
+	float32
+	float64
+	pointer(to CTypeId)
+	array(element CTypeId, length CArrayLength)
+	function(signature CSignatureId)
+	record(record CRecordId)
+	enumeration(enumeration CEnumId)
+	typedef(typedef CTypedefId)
+	// undecided is a type whose size or meaning the reader does not say: Maxon has none for it, or its contents belong to a library.
+	undecided(why CUndecidedId)
+end 'CTypeForm'
+
+export union CArrayLength
+	exactly(count Count)
+	// unwritten is `[]`.
+	unwritten
+	undecided(why CUndecidedId)
+end 'CArrayLength'
+
+// CTypeNode is a type with its own qualifiers. `const` on what a pointer points at is on the node that the pointer names.
+export type CTypeNode
+	export let form as CTypeForm
+	export let qualifiers as CQualifiers
+
+	static function make(consumes form CTypeForm, qualifiers CQualifiers) returns CTypeNode
+		return CTypeNode{form: form, qualifiers: qualifiers.clone()}
+	end 'make'
+end 'CTypeNode'
+
+// CQualifiers are those of one level. Volatile and restrict are kept for the text alone.
+export type CQualifiers
+	export var isConst as bool
+	export var isVolatile as bool
+	export var isRestrict as bool
+
+	static function none() returns CQualifiers
+		return CQualifiers{isConst: false, isVolatile: false, isRestrict: false}
+	end 'none'
+
+	function joined(more CQualifiers) returns CQualifiers
+		return CQualifiers{isConst: isConst or more.isConst, isVolatile: isVolatile or more.isVolatile, isRestrict: isRestrict or more.isRestrict}
+	end 'joined'
+end 'CQualifiers'
+
+// CResolved is a type with its typedefs removed. It is const where the type or a typedef on the way is.
+export type CResolved
+	export let typeId as CTypeId
+	export let isConst as bool
+
+	static function make(typeId CTypeId, isConst bool) returns CResolved
+		return CResolved{typeId: typeId, isConst: isConst}
+	end 'make'
+end 'CResolved'
+
+export type CTypedef
+	export let name as String
+	export let typeId as CTypeId
+	export let place as Place
+	// alignment is the one that an attribute gives values of the typedef, or none where they have that of its type.
+	export let alignment as Option with Count
+
+	static function make(consumes name String, typeId CTypeId, place Place, consumes alignment Option with Count) returns CTypedef
+		return CTypedef{name: name, typeId: typeId, place: place, alignment: alignment}
+	end 'make'
+end 'CTypedef'
+
+// CField is a member of a record. An anonymous struct or union is a field with no name, whose own fields are named as if they
+// were the outer's.
+export type CField
+	export let name as String
+	export let typeId as CTypeId
+	export let offset as Count
+	export let place as Place
+
+	static function make(consumes name String, typeId CTypeId, offset Count, place Place) returns CField
+		return CField{name: name, typeId: typeId, offset: offset, place: place}
+	end 'make'
+end 'CField'
+
+export typealias CFieldList = Array with CField
+
+// CRecord is a struct or a union, one for each definition: two types are the same record exactly where they name the same one.
+export type CRecord
+	export let isUnion as bool
+	// tag is empty where the record has none, and alias is then the first typedef that names it, or empty.
+	export let tag as String
+	export var alias as String
+	// place is where the record is defined, or where it is first named.
+	export var place as Place
+	export var isDefined as bool
+	// The size, the alignment and the fields are those of a record that is defined and decided.
+	export var size as Count
+	export var alignment as Count
+	export var fields as CFieldList
+	// tail is the last member where it is `T x[]` or `T x[0]`, which is not among the fields. Its type is the array.
+	export var tail as Option with CField
+	// undecided is why the record's layout is not known.
+	export var undecided as Option with CUndecidedId
+	// byValue is why it is not known how a call passes the record, whose layout is known: it holds an array of no elements, for which
+	// the compilers do not choose the same registers.
+	export var byValue as Option with CUndecidedId
+
+	static function named(consumes tag String, isUnion bool, place Place) returns CRecord
+		return CRecord{isUnion: isUnion, tag: tag, alias: "", place: place, isDefined: false, size: 0, alignment: 1, fields: CFieldList.create(0), tail: Option.none, undecided: Option.none, byValue: Option.none}
+	end 'named'
+end 'CRecord'
+
+export type CEnumerator
+	export let name as String
+	export let value as ast.I128
+	export let place as Place
+
+	static function make(consumes name String, consumes value ast.I128, place Place) returns CEnumerator
+		return CEnumerator{name: name, value: value, place: place}
+	end 'make'
+end 'CEnumerator'
+
+export typealias CEnumerators = Array with CEnumerator
+
+export type CEnum
+	export let tag as String
+	export var alias as String
+	export var place as Place
+	export var isDefined as bool
+	// integer is the type that the target's compiler gives the enum's values.
+	export var integer as CInteger
+	// fitsBothSigns is whether the header leaves the sign open: it writes no type, `enum e : unsigned char`, and each value is one
+	// of the signed and of the unsigned type of the enum's width.
+	export var fitsBothSigns as bool
+	export var enumerators as CEnumerators
+	export var undecided as Option with CUndecidedId
+
+	static function named(consumes tag String, place Place) returns CEnum
+		return CEnum{tag: tag, alias: "", place: place, isDefined: false, integer: CInteger.signedInt, fitsBothSigns: false, enumerators: CEnumerators.create(0), undecided: Option.none}
+	end 'named'
+end 'CEnum'
+
+export type CParameter
+	// name is empty where the header writes none.
+	export let name as String
+	// typeId is what the function takes, and written what the header writes: another one for an array or a function, which a pointer
+	// stands for.
+	export let typeId as CTypeId
+	export let written as CTypeId
+	// writtenCount is the N of `T x[N]` and of `T x[static N]`.
+	export let writtenCount as Option with Count
+	export let place as Place
+
+	static function make(consumes name String, typeId CTypeId, written CTypeId, consumes writtenCount Option with Count, place Place) returns CParameter
+		return CParameter{name: name, typeId: typeId, written: written, writtenCount: writtenCount, place: place}
+	end 'make'
+end 'CParameter'
+
+export typealias CParameters = Array with CParameter
+
+// CSignature is a function type.
+export type CSignature
+	export let result as CTypeId
+	export let parameters as CParameters
+	export let isVariadic as bool
+	// hasPrototype is false for `()` and for a list of names, which say nothing of the parameters.
+	export let hasPrototype as bool
+	// convention is the word that names another calling convention than the target's one, or empty. A word that changes nothing on
+	// the target is none.
+	export var convention as String
+	// undecided is why a call through the type is not known, whatever its result and parameters are: a list that is variadic or has
+	// no prototype, another convention, or an attribute that the reader does not know.
+	export var undecided as Option with CUndecidedId
+
+	static function make(result CTypeId, consumes parameters CParameters, isVariadic bool, hasPrototype bool) returns CSignature
+		return CSignature{result: result, parameters: parameters, isVariadic: isVariadic, hasPrototype: hasPrototype, convention: "", undecided: Option.none}
+	end 'make'
+end 'CSignature'
+
+export enum CUndecidedKind
+	// noMaxonType is a type that Maxon has none for: subject is the type, `long double`.
+	noMaxonType
+	// contents is a record, an enum or a name of a library's of which something is not known: subject is its name, `struct header`,
+	// and why goes on after it, `has a bit field, 'flags'`.
+	contents
+	// declaration is a function or a function type: subject is its name or its text, and why goes on after "it", `takes a variable
+	// number of arguments, which no declaration can`.
+	declaration
+	// constant is a number that has no value, or not the same one in each compiler: subject is what it is of, `the length of 'x'`, and
+	// why goes on after it.
+	constant
+end 'CUndecidedKind'
+
+// CUndecided is why the reader does not decide something, and what stands in the header there.
+export type CUndecided
+	export let kind as CUndecidedKind
+	export let subject as String
+	export let why as String
+	export let place as Place
+
+	static function make(kind CUndecidedKind, consumes subject String, consumes why String, place Place) returns CUndecided
+		return CUndecided{kind: kind, subject: subject, why: why, place: place}
+	end 'make'
+end 'CUndecided'
+
+typealias CTypeNodes = Array with CTypeNode
+
+typealias CTypedefList = Array with CTypedef
+
+typealias CRecordList = Array with CRecord
+
+typealias CEnumList = Array with CEnum
+
+typealias CSignatureList = Array with CSignature
+
+typealias CUndecidedList = Array with CUndecided
+
+// CTypes are the types of a unit.
+export type CTypes
+	export let cTarget as CTarget
+	var nodes as CTypeNodes
+	var typedefs as CTypedefList
+	var records as CRecordList
+	var enums as CEnumList
+	var signatures as CSignatureList
+	var undecideds as CUndecidedList
+
+	static function new(cTarget CTarget) returns CTypes
+		return CTypes{cTarget: cTarget, nodes: CTypeNodes.create(0), typedefs: CTypedefList.create(0), records: CRecordList.create(0), enums: CEnumList.create(0), signatures: CSignatureList.create(0), undecideds: CUndecidedList.create(0)}
+	end 'new'
+
+	export function node(id CTypeId) returns borrowed CTypeNode
+		return table.itemAt(nodes, at: id as Count)
+	end 'node'
+
+	export function typedefAt(id CTypedefId) returns borrowed CTypedef
+		return table.itemAt(typedefs, at: id as Count)
+	end 'typedefAt'
+
+	export function recordAt(id CRecordId) returns borrowed CRecord
+		return table.itemAt(records, at: id as Count)
+	end 'recordAt'
+
+	export function enumAt(id CEnumId) returns borrowed CEnum
+		return table.itemAt(enums, at: id as Count)
+	end 'enumAt'
+
+	export function signatureAt(id CSignatureId) returns borrowed CSignature
+		return table.itemAt(signatures, at: id as Count)
+	end 'signatureAt'
+
+	export function undecidedAt(id CUndecidedId) returns borrowed CUndecided
+		return table.itemAt(undecideds, at: id as Count)
+	end 'undecidedAt'
+
+	// typedefOf is the typedef that the header writes the type by, or none.
+	export function typedefOf(id CTypeId) returns Option with CTypedefId
+		return match self.node(id).form 'form'
+			typedef(typedef) gives Option.some(typedef)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			enumeration or
+			undecided gives Option.none
+		end 'form'
+	end 'typedefOf'
+
+	// resolved is the type behind the typedefs of id, which is no typedef.
+	export function resolved(id CTypeId) returns CResolved
+		var next = id
+		var isConst = self.node(id).qualifiers.isConst
+		while true 'typedefs'
+			let typedef = self.typedefOf(next)
+			if not typedef.isSome() then return CResolved.make(next, isConst: isConst)
+			next = self.typedefAt(typedef.unwrap()).typeId
+			isConst = isConst or self.node(next).qualifiers.isConst
+		end 'typedefs'
+		panic("cheader: a typedef with no type")
+	end 'resolved'
+
+	// formOf is the form of the type behind the typedefs of id.
+	export function formOf(id CTypeId) returns borrowed CTypeForm
+		return self.node(self.resolved(id).typeId).form
+	end 'formOf'
+
+	// isConst is whether a value of the type is only read. An array is where its elements are.
+	export function isConst(id CTypeId) returns bool
+		let behind = self.resolved(id)
+		if behind.isConst then return true
+		return match self.node(behind.typeId).form 'form'
+			array(element, _) gives self.isConst(element)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			function or
+			record or
+			enumeration or
+			typedef or
+			undecided gives false
+		end 'form'
+	end 'isConst'
+
+	// isWideCharacter is whether the header writes the type as `wchar_t` or `char32_t`, itself or through typedefs of its own.
+	export function isWideCharacter(id CTypeId) returns bool
+		var next = id
+		while true 'typedefs'
+			let typedef = self.typedefOf(next)
+			if not typedef.isSome() then return false
+			let held = self.typedefAt(typedef.unwrap())
+			if held.name == "wchar_t" or held.name == "char32_t" then return true
+			next = held.typeId
+		end 'typedefs'
+		panic("cheader: a typedef with no type")
+	end 'isWideCharacter'
+
+	// scalarOf is the number, bool or pointer that a value of the type is, or none for any other type and for one that is not
+	// decided. An enum is the type that the target's compiler gives it.
+	export function scalarOf(id CTypeId) returns Option with ast.CType
+		return match self.formOf(id) 'form'
+			integer(integer) gives Option.some(integer.cType(cTarget))
+			float32 gives Option.some(ast.CType.float32)
+			float64 gives Option.some(ast.CType.float64)
+			pointer gives Option.some(ast.CType.pointer)
+			enumeration(enumeration) gives self.enumScalar(enumeration)
+			void or
+			array or
+			function or
+			record or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'scalarOf'
+
+	function enumScalar(id CEnumId) returns Option with ast.CType
+		let held = self.enumAt(id)
+		if not held.isDefined or held.undecided.isSome() then return Option.none
+		return Option.some(held.integer.cType(cTarget))
+	end 'enumScalar'
+
+	// undecidedOf is why a value of the type is not known, whatever it is part of: a pointer to such a type is known. A record or an
+	// enum that is never defined is none of these.
+	export function undecidedOf(id CTypeId) returns Option with CUndecidedId
+		return match self.formOf(id) 'form'
+			undecided(why) gives Option.some(why)
+			array(element, length) gives self.undecidedArray(element, length: length)
+			record(record) gives self.recordAt(record).undecided.clone()
+			enumeration(enumeration) gives self.enumAt(enumeration).undecided.clone()
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			function or
+			typedef gives Option.none
+		end 'form'
+	end 'undecidedOf'
+
+	// undecidedByValue is why it is not known how a call passes a value of the type or gives it back: undecidedOf, or a reason of
+	// its own that does not hold behind a pointer.
+	export function undecidedByValue(id CTypeId) returns Option with CUndecidedId
+		let whole = self.undecidedOf(id)
+		if whole.isSome() then return whole
+		return match self.formOf(id) 'form'
+			record(record) gives self.recordAt(record).byValue.clone()
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			enumeration or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'undecidedByValue'
+
+	function undecidedArray(element CTypeId, length CArrayLength) returns Option with CUndecidedId
+		return match length 'length'
+			undecided(why) gives Option.some(why)
+			exactly or
+			unwritten gives self.undecidedOf(element)
+		end 'length'
+	end 'undecidedArray'
+end 'CTypes'

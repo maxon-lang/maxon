@@ -1,0 +1,414 @@
+// The header side of `safeffi check`: what `--header=`, `--include=` and `--define=` ask, the reading of the headers, and what is
+// said of the answers after the report of the libraries.
+
+// HeaderOption is what a word of the command line is to the headers.
+union HeaderOption
+	taken
+	malformed(fix String)
+	other
+end 'HeaderOption'
+
+// HeaderRequest is what a command line asks of the headers, each option in its order.
+type HeaderRequest
+	var headers as StringArray
+	var directories as ast.StringList
+	// defines are the macros as `--define=` writes them, and defineLines those as lines of C.
+	var defines as StringArray
+	var defineLines as String
+	// besides is the first of the words of `--include=` and `--define=`, which only the headers of `--header=` take.
+	var besides as Option with String
+
+	static function new() returns HeaderRequest
+		return HeaderRequest{headers: StringArray.create(0), directories: ast.StringList.create(0), defines: StringArray.create(0), defineLines: "", besides: Option.none}
+	end 'new'
+
+	function take(mutates self, word String) returns HeaderOption
+		if word.startsWith(commandline.headerFlag) 'header'
+			headers.push(afterPrefix(word, prefix: commandline.headerFlag).clone())
+			return HeaderOption.taken
+		end 'header'
+		if word.startsWith(commandline.includeFlag) 'include'
+			directories.push(headerDirectory(afterPrefix(word, prefix: commandline.includeFlag)))
+			self.keepBesides(word)
+			return HeaderOption.taken
+		end 'include'
+		if not word.startsWith(commandline.defineFlag) then return HeaderOption.other
+		let written = afterPrefix(word, prefix: commandline.defineFlag)
+		self.keepBesides(word)
+		return match cDefineOf(written) 'define'
+			line(text) gives self.define(written, line: text)
+			noName gives HeaderOption.malformed("{commandline.defineFlag} takes <name>[=<value>], the name one of C")
+			runsOn gives HeaderOption.malformed("the value of {commandline.defineFlag} ends on its line, with no comment left open")
+		end 'define'
+	end 'take'
+
+	function define(mutates self, written String, line String) returns HeaderOption
+		defines.push(written.clone())
+		defineLines = "{defineLines}{line}"
+		return HeaderOption.taken
+	end 'define'
+
+	function keepBesides(mutates self, word String)
+		if not besides.isSome() then besides = Option.some(word.clone())
+	end 'keepBesides'
+
+	// stray is the first option of the headers where no header is given.
+	function stray() returns Option with String
+		if headers.isEmpty() then return besides.clone()
+		return Option.none
+	end 'stray'
+end 'HeaderRequest'
+
+// headerDirectory is a directory of `--include=` without the separators at its end, which the reader adds its own after.
+function headerDirectory(written String) returns String
+	var directory = written.clone()
+	while directory.byteLength() > 1 and (directory.endsWith("/") or directory.endsWith("\\")) 'separators'
+		let shorter = directory.sliceBytes(0, endPos: table.predecessor(directory.byteLength())).clone()
+		// `C:/` is a drive's root, where `C:` is its current directory.
+		if shorter.endsWith(":") then return directory
+		directory = shorter
+	end 'separators'
+	return directory
+end 'headerDirectory'
+
+// CDefine is what `<name>[=<value>]` of `--define=` defines.
+union CDefine
+	line(text String)
+	noName
+	// runsOn is a value that would reach into the definitions after it.
+	runsOn
+end 'CDefine'
+
+// cDefineOf is the line of C for what `--define=` writes: 1 where it gives no value, as a C compiler's `-D` defines it.
+function cDefineOf(written String) returns CDefine
+	let pair = written.split("=")
+	let name = (try pair.get(0) otherwise panic("driver: a text with no part")).clone()
+	if not isCName(name) then return CDefine.noName
+	if pair.count() == 1 then return CDefine.line("#define {name} 1\n")
+	let value = written.sliceBytes(table.successor(name.byteLength()), endPos: written.byteLength()).clone()
+	if not endsOnItsLine(value) then return CDefine.runsOn
+	return CDefine.line("#define {name} {value}\n")
+end 'cDefineOf'
+
+function isCName(name String) returns bool
+	if name.isEmpty() then return false
+	for at in 0 upto name.byteLength() 'bytes'
+		let b = name.byteAt(at)
+		let letter = (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or b == '_'
+		if not letter and (at == 0 or b < '0' or b > '9') then return false
+	end 'bytes'
+	return true
+end 'isCName'
+
+// endsOnItsLine is whether a value is read by itself as the end of a `#define` line: it has no line end, no backslash that
+// joins the next line, and no `/*` that nothing closes, a literal's bytes aside.
+function endsOnItsLine(value String) returns bool
+	for at in 0 upto value.byteLength() 'controls'
+		let b = value.byteAt(at)
+		if b < ' ' and b != '\t' then return false
+	end 'controls'
+	if value.trim().endsWith("\\") then return false
+	var quote = 0 as Byte
+	var at = 0 as Count
+	while at < value.byteLength() 'bytes'
+		let b = value.byteAt(at)
+		let next = value.byteAt(table.successor(at)) if table.successor(at) < value.byteLength() else 0 as Byte
+		at = table.successor(at)
+		if quote != 0 'literal'
+			if b == '\\' then at = table.successor(at)
+			if b == quote then quote = 0
+			continue 'bytes'
+		end 'literal'
+		if b == '"' or b == '\'' then quote = b
+		if b == '/' and next == '/' then return true
+		if b == '/' and next == '*' 'comment'
+			let rest = value.sliceBytes(table.successor(at), endPos: value.byteLength()).clone()
+			let closed = rest.split("*/")
+			if closed.count() == 1 then return false
+			let commented = (try closed.get(0) otherwise panic("driver: a text with no part")).byteLength()
+			at = try table.successor(at) + commented + 2 otherwise panic("driver: a comment past the end of its value")
+		end 'comment'
+	end 'bytes'
+	return true
+end 'endsOnItsLine'
+
+// HeaderReading is what became of the reading of the headers.
+union HeaderReading
+	// notAsked is a command line with no `--header=`.
+	notAsked
+	compared(answers HeaderAnswers)
+	// unread is a header that the reader could not read to its end, so that nothing is compared.
+	unread(refusal cheader.HeaderRefusal)
+	// unfound are the headers of the command line that are not there to read, each said as an error.
+	unfound(errors StringArray)
+end 'HeaderReading'
+
+// HeaderReport is a reading of the headers that a command line gives, and what the output says of it.
+type HeaderReport
+	var target as ast.Target
+	var defines as StringArray
+	// files are the headers as the reader was given them: as written, or as found in a directory of `--include=`.
+	var files as StringArray
+	var reading as HeaderReading
+
+	static function make(consumes target ast.Target, consumes defines StringArray, consumes files StringArray, consumes reading HeaderReading) returns HeaderReport
+		return HeaderReport{target: target, defines: defines, files: files, reading: reading}
+	end 'make'
+
+	// notAsked is that of a command line with no `--header=`, which adds nothing to the report.
+	static function notAsked(consumes target ast.Target) returns HeaderReport
+		return HeaderReport.make(target, defines: StringArray.create(0), files: StringArray.create(0), reading: HeaderReading.notAsked)
+	end 'notAsked'
+
+	function compiler() returns String
+		return cheader.readAsCompiler(cheader.cTargetOf(target))
+	end 'compiler'
+
+	// complete is whether the headers were read and leave nothing to put right.
+	function complete() returns bool
+		return match self.reading 'reading'
+			notAsked gives true
+			compared(answers) gives answers.complete()
+			unread or
+			unfound gives false
+		end 'reading'
+	end 'complete'
+
+	function errors() returns StringArray
+		return match self.reading 'reading'
+			unfound(errors) gives errors.clone()
+			notAsked or
+			compared or
+			unread gives StringArray.create(0)
+		end 'reading'
+	end 'errors'
+
+	// text is what the report adds for the headers, nothing where none was asked for or one was not there to read.
+	function text() returns String
+		return match self.reading 'reading'
+			notAsked gives ""
+			compared(answers) gives "{self.readAsLine()}{answerLines(answers)}{headerSummary(answers)}\n"
+			unread(refusal) gives "{self.readAsLine()}{refusal.describe()}\nnothing is compared with the headers\n"
+			unfound gives ""
+		end 'reading'
+	end 'text'
+
+	// addFunction adds to the object of a function what the headers say of it, the function by its type's place among the
+	// program's foreign types and its own among the type's.
+	function addFunction(mutates fields JsonFields, mutates doc JsonDoc, typeAt Count, functionAt Count)
+		match self.reading 'reading'
+			compared(answers) then addComparedFunction(fields, doc: doc, answers: answers, typeAt: typeAt, functionAt: functionAt)
+			notAsked or
+			unread or
+			unfound then break
+		end 'reading'
+	end 'addFunction'
+
+	function addType(mutates fields JsonFields, mutates doc JsonDoc, typeAt Count)
+		match self.reading 'reading'
+			compared(answers) then fields.flag(doc, key: "compared", value: (try answers.types.get(typeAt) otherwise panic("driver: a foreign type with no answer of the headers")).isCompared)
+			notAsked or
+			unread or
+			unfound then break
+		end 'reading'
+	end 'addType'
+
+	function addReading(mutates fields JsonFields, mutates doc JsonDoc)
+		match self.reading 'reading'
+			notAsked then break
+			compared or
+			unread or
+			unfound then fields.node("headers", value: headersJson(self, doc: doc))
+		end 'reading'
+	end 'addReading'
+
+	// readAsLine names what the answers rest on: the compiler that the headers are read as, the target and the defines.
+	function readAsLine() returns String
+		let defined = "no defines" if defines.isEmpty() else "defines {defines.joined(separator: ", ")}"
+		return "headers read as {self.compiler()} for {target.name()} with {defined}\n"
+	end 'readAsLine'
+end 'HeaderReport'
+
+// headerReport reads the headers of request for target and compares the foreign functions of types, which p declares, with them.
+function headerReport(p ast.Project, types ast.TypeIDList, request HeaderRequest, target ast.Target) returns HeaderReport
+	if request.headers.isEmpty() then return HeaderReport.notAsked(target.clone())
+	var files = StringArray.create(0)
+	var headers = ast.StringList.create(0)
+	var errors = StringArray.create(0)
+	for written in request.headers 'headers'
+		match namedHeader(written, directories: request.directories) 'named'
+			found(path) then pushHeader(headers, files: files, path: path)
+			refused(why) then errors.push("{commandline.safeffiCommandName} check: {commandline.headerFlag}{written}: {why}")
+		end 'named'
+	end 'headers'
+	if not errors.isEmpty() then return HeaderReport.make(target.clone(), defines: request.defines.clone(), files: files, reading: HeaderReading.unfound(errors))
+	var settings = cheader.HeaderSettings.of(cheader.cTargetOf(target))
+	settings.defines = request.defineLines.clone()
+	settings.directories = request.directories.clone()
+	let declarations = cheader.readDeclarations(settings, headers: headers, files: DiskHeaders.make())
+	var reading as HeaderReading
+	match declarations.refusal 'refusal'
+		some(refusal) then reading = HeaderReading.unread(refusal.clone())
+		none then reading = HeaderReading.compared(headerAnswers(p, types: types, declarations: declarations, headers: files))
+	end 'refusal'
+	return HeaderReport.make(target.clone(), defines: request.defines.clone(), files: files, reading: reading)
+end 'headerReport'
+
+function addComparedFunction(mutates fields JsonFields, mutates doc JsonDoc, answers HeaderAnswers, typeAt Count, functionAt Count)
+	let held = try answers.types.get(typeAt) otherwise panic("driver: a foreign type with no answer of the headers")
+	if not held.isCompared then return
+	addHeaderAnswer(fields, doc: doc, answer: try held.functions.get(functionAt) otherwise panic("driver: a foreign function with no answer of the headers"))
+end 'addComparedFunction'
+
+// pushHeader adds path to the headers that are read, in the list that the reader takes and in the report's own.
+function pushHeader(mutates headers ast.StringList, mutates files StringArray, path String)
+	headers.push(path.clone())
+	files.push(path.clone())
+end 'pushHeader'
+
+// answerLines are a line for each finding, for each type that is not compared and for each header that declares nothing the
+// program uses.
+function answerLines(answers HeaderAnswers) returns String
+	var lines = StringArray.create(0)
+	for held in answers.types 'types'
+		if not held.isCompared then lines.push("{placePrefix(held.declared.at)}not compared: no given header declares any function of {held.declared.name}\n")
+		for answer in held.functions 'functions'
+			for finding in answer.findings 'findings'
+				lines.push(findingLine(finding, function_: answer.declared))
+			end 'findings'
+		end 'functions'
+	end 'types'
+	for header in answers.unusedHeaders 'headers'
+		lines.push("{header} declares nothing that the program uses\n")
+	end 'headers'
+	return lines.joined(separator: "")
+end 'answerLines'
+
+function findingLine(finding HeaderFinding, function_ PlacedName) returns String
+	return "{placePrefix(finding.subjectOr(function_).at)}{finding.sentence(function_)}\n"
+end 'findingLine'
+
+// headerSummary counts the compared functions by their answer.
+function headerSummary(answers HeaderAnswers) returns String
+	var counts = StringArray.create(0)
+	let agreeing = answers.count(HeaderStatus.agrees)
+	if agreeing > 0 'agreeing'
+		var agreed = "{agreeing} {"agrees" if agreeing == 1 else "agree"}"
+		let conditional = answers.conditional()
+		if conditional > 0 then agreed = "{agreed}, {conditional} of them on a condition"
+		counts.push(agreed)
+	end 'agreeing'
+	let differing = answers.count(HeaderStatus.differs)
+	if differing > 0 then counts.push("{differing} {"differs" if differing == 1 else "differ"}")
+	let undecided = answers.count(HeaderStatus.notDecided)
+	if undecided > 0 then counts.push("{undecided} not decided")
+	let absent = answers.count(HeaderStatus.inNoHeader)
+	if absent > 0 then counts.push("{absent} in no given header")
+	if counts.isEmpty() then return "no function is compared with the headers"
+	return counts.joined(separator: "; ")
+end 'headerSummary'
+
+// addHeaderAnswer adds what the headers say of one function to its object.
+function addHeaderAnswer(mutates fields JsonFields, mutates doc JsonDoc, answer HeaderAnswer)
+	fields.text(doc, key: "headerStatus", value: answer.status.name)
+	match answer.header 'header'
+		some(at) then addHeaderPlace(fields, doc: doc, at: at, lineKey: "headerLine")
+		none then break
+	end 'header'
+	for (kind, key) in [(HeaderFindingKind.difference, "differences"), (HeaderFindingKind.undecided, "undecided"), (HeaderFindingKind.condition, "conditions"), (HeaderFindingKind.note, "notes"), (HeaderFindingKind.absent, "absent")] 'kinds'
+		var items = JsonNodeIdArray.create(0)
+		for finding in answer.findings 'findings'
+			if finding.kind == kind then items.push(findingJson(finding, doc: doc))
+		end 'findings'
+		if not items.isEmpty() then fields.array(doc, key: key, items: items)
+	end 'kinds'
+	var parameters = JsonNodeIdArray.create(0)
+	for names in answer.names 'names'
+		var parameter = JsonFields.new()
+		parameter.text(doc, key: "name", value: names.here)
+		parameter.text(doc, key: "cName", value: names.there)
+		parameters.push(parameter.object(doc))
+	end 'names'
+	if not parameters.isEmpty() then fields.array(doc, key: "parameters", items: parameters)
+end 'addHeaderAnswer'
+
+function addHeaderPlace(mutates fields JsonFields, mutates doc JsonDoc, at cheader.HeaderPosition, lineKey String)
+	fields.text(doc, key: "header", value: at.file)
+	fields.number(doc, key: lineKey, value: at.line)
+end 'addHeaderPlace'
+
+function findingJson(finding HeaderFinding, mutates doc JsonDoc) returns JsonNodeId
+	var fields = JsonFields.new()
+	match finding.condition 'condition'
+		some(condition) then fields.text(doc, key: "kind", value: condition.name)
+		none then break
+	end 'condition'
+	match finding.subject 'subject'
+		some(subject) then fields.node("subject", value: placedNameJson(subject, doc: doc))
+		none then break
+	end 'subject'
+	match finding.parameter 'parameter'
+		some(parameter) then fields.text(doc, key: "parameter", value: parameter)
+		none then break
+	end 'parameter'
+	match finding.field 'field'
+		some(field) then fields.text(doc, key: "field", value: field)
+		none then break
+	end 'field'
+	fields.text(doc, key: "text", value: finding.text)
+	match finding.place 'place'
+		some(at) then addHeaderPlace(fields, doc: doc, at: at, lineKey: "line")
+		none then break
+	end 'place'
+	return fields.object(doc)
+end 'findingJson'
+
+function placedNameJson(declared PlacedName, mutates doc JsonDoc) returns JsonNodeId
+	var fields = JsonFields.new()
+	fields.text(doc, key: "name", value: declared.name)
+	addPlace(fields, doc: doc, at: declared.at)
+	return fields.object(doc)
+end 'placedNameJson'
+
+// headersJson is the object of the reading itself: what it rests on, what ended it or what it leaves unused, and its summary.
+function headersJson(report HeaderReport, mutates doc JsonDoc) returns JsonNodeId
+	var fields = JsonFields.new()
+	fields.text(doc, key: "compiler", value: report.compiler())
+	addTexts(fields, doc: doc, key: "defines", texts: report.defines)
+	addTexts(fields, doc: doc, key: "files", texts: report.files)
+	match report.reading 'reading'
+		notAsked or
+		unfound then break
+		compared(answers) then addComparedReading(fields, doc: doc, answers: answers)
+		unread(refusal) then fields.node("refusal", value: refusalJson(refusal, doc: doc))
+	end 'reading'
+	return fields.object(doc)
+end 'headersJson'
+
+function addTexts(mutates fields JsonFields, mutates doc JsonDoc, key String, texts StringArray)
+	var items = JsonNodeIdArray.create(0)
+	for text in texts 'texts'
+		items.push(doc.add(JsonNode.stringNode(text.clone())))
+	end 'texts'
+	fields.array(doc, key: key, items: items)
+end 'addTexts'
+
+function addComparedReading(mutates fields JsonFields, mutates doc JsonDoc, answers HeaderAnswers)
+	addTexts(fields, doc: doc, key: "unused", texts: answers.unusedHeaders)
+	fields.text(doc, key: "summary", value: headerSummary(answers))
+end 'addComparedReading'
+
+function refusalJson(refusal cheader.HeaderRefusal, mutates doc JsonDoc) returns JsonNodeId
+	return match refusal 'refusal'
+		refused(file, line, column, message) gives refusedJson(file, line: line, column: column, message: message, doc: doc)
+	end 'refusal'
+end 'refusalJson'
+
+function refusedJson(file String, line Count, column Count, message String, mutates doc JsonDoc) returns JsonNodeId
+	var fields = JsonFields.new()
+	fields.text(doc, key: "file", value: file)
+	fields.number(doc, key: "line", value: line)
+	fields.number(doc, key: "col", value: column)
+	fields.text(doc, key: "message", value: message)
+	return fields.object(doc)
+end 'refusedJson'

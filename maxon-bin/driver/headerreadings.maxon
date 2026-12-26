@@ -1,0 +1,325 @@
+// What `maxon safeffi check --header=` says of the program's C functions: whether what crosses for each is what C's headers declare.
+
+enum HeaderStatus
+	agrees
+	differs
+	notDecided
+	inNoHeader
+end 'HeaderStatus'
+
+enum HeaderFindingKind
+	difference
+	undecided
+	condition
+	note
+	// absent is the one finding of a function that no header declares.
+	absent
+end 'HeaderFindingKind'
+
+// HeaderCondition is what a function that agrees may still depend on, which no header says and no declaration can make right.
+enum HeaderCondition
+	// writesNothing is a lent record whose address C may write to, where the declaration can have no `mutates`.
+	writesNothing
+	// isAddress is a ForeignPointer that C keeps in a number.
+	isAddress
+	// isNoAddress is a number that C takes as an address.
+	isNoAddress
+	// functionType is a ForeignPointer that C takes as a function.
+	functionType
+	// flexibleTail is a record without the elements that C may have past its end.
+	flexibleTail
+end 'HeaderCondition'
+
+// PlacedName is a declaration of the program and where it stands.
+type PlacedName
+	var name as String
+	var at as ast.ErrorLocation
+
+	static function make(consumes name String, consumes at ast.ErrorLocation) returns PlacedName
+		return PlacedName{name: name, at: at}
+	end 'make'
+end 'PlacedName'
+
+// HeaderFinding is one line that is said of a function. What follows the name of its subject, in quotation marks and with a space
+// between, is text.
+type HeaderFinding
+	var kind as HeaderFindingKind
+	// condition is which one a finding of the kind condition is, and none for any other.
+	var condition as Option with HeaderCondition
+	// subject is the record that a note is about, or none where the finding is about the function.
+	var subject as Option with PlacedName
+	// parameter is the name of the parameter that the finding is about, and none for the result and for the function itself.
+	var parameter as Option with String
+	// field is the name of the field of the parameter's or the result's record.
+	var field as Option with String
+	var text as String
+	// place is what stands in the header there, as text names it.
+	var place as Option with cheader.HeaderPosition
+
+	static function make(kind HeaderFindingKind, consumes text String, consumes place Option with cheader.HeaderPosition) returns HeaderFinding
+		return HeaderFinding{kind: kind, condition: Option.none, subject: Option.none, parameter: Option.none, field: Option.none, text: text, place: place}
+	end 'make'
+
+	// subjectOr is what the finding is said of: its own subject, or the function.
+	function subjectOr(function_ PlacedName) returns PlacedName
+		return match subject 'subject'
+			some(own) gives own.clone()
+			none gives function_.clone()
+		end 'subject'
+	end 'subjectOr'
+
+	function sentence(function_ PlacedName) returns String
+		return "'{subjectOr(function_).name}' {text}"
+	end 'sentence'
+end 'HeaderFinding'
+
+typealias HeaderFindings = Array with HeaderFinding
+
+// ParameterNames are the names of one parameter: the program's, and C's, which is empty where the header writes none.
+type ParameterNames
+	var here as String
+	var there as String
+
+	static function make(consumes here String, consumes there String) returns ParameterNames
+		return ParameterNames{here: here, there: there}
+	end 'make'
+end 'ParameterNames'
+
+typealias ParameterNameList = Array with ParameterNames
+
+// HeaderAnswer is what the headers say of one foreign function.
+type HeaderAnswer
+	var declared as PlacedName
+	var status as HeaderStatus
+	// header is where C's declaration stands, and none for inNoHeader.
+	var header as Option with cheader.HeaderPosition
+	// findings are in the order of printing.
+	var findings as HeaderFindings
+	// names are those of the parameters, where both declarations have as many.
+	var names as ParameterNameList
+
+	static function make(consumes declared PlacedName, status HeaderStatus, consumes header Option with cheader.HeaderPosition) returns HeaderAnswer
+		return HeaderAnswer{declared: declared, status: status, header: header, findings: HeaderFindings.create(0), names: ParameterNameList.create(0)}
+	end 'make'
+
+	function isConditional() returns bool
+		for finding in findings 'findings'
+			if finding.kind == HeaderFindingKind.condition then return true
+		end 'findings'
+		return false
+	end 'isConditional'
+end 'HeaderAnswer'
+
+typealias HeaderAnswerList = Array with HeaderAnswer
+
+// HeaderTypeAnswer is what the headers say of a foreign type: an answer for each of its functions, in the order of the declaration.
+// Where none of them is in the headers the type is not compared, which is no failure, and it has no answers.
+type HeaderTypeAnswer
+	var declared as PlacedName
+	var isCompared as bool
+	var functions as HeaderAnswerList
+
+	static function make(consumes declared PlacedName) returns HeaderTypeAnswer
+		return HeaderTypeAnswer{declared: declared, isCompared: false, functions: HeaderAnswerList.create(0)}
+	end 'make'
+end 'HeaderTypeAnswer'
+
+typealias HeaderTypeAnswers = Array with HeaderTypeAnswer
+
+// HeaderAnswers is what the headers of one run say of the program.
+type HeaderAnswers
+	// types are the answers for the foreign types that were asked for, one for each, in their order.
+	var types as HeaderTypeAnswers
+	// unusedHeaders are the given headers that declare no function of the program's, as they were given.
+	var unusedHeaders as StringArray
+
+	static function new() returns HeaderAnswers
+		return HeaderAnswers{types: HeaderTypeAnswers.create(0), unusedHeaders: StringArray.create(0)}
+	end 'new'
+
+	// count is how many functions have the status.
+	function count(status HeaderStatus) returns Count
+		var total = 0 as Count
+		for held in types 'types'
+			for answer in held.functions 'functions'
+				if answer.status == status then total = table.successor(total)
+			end 'functions'
+		end 'types'
+		return total
+	end 'count'
+
+	// conditional is how many functions agree on a condition.
+	function conditional() returns Count
+		var total = 0 as Count
+		for held in types 'types'
+			for answer in held.functions 'functions'
+				if answer.isConditional() then total = table.successor(total)
+			end 'functions'
+		end 'types'
+		return total
+	end 'conditional'
+
+	// complete is whether the headers were compared with nothing left to put right: every compared function agrees, and every header
+	// declares one of the program's.
+	function complete() returns bool
+		return unusedHeaders.isEmpty() and self.count(HeaderStatus.differs) == 0 and self.count(HeaderStatus.notDecided) == 0 and self.count(HeaderStatus.inNoHeader) == 0
+	end 'complete'
+end 'HeaderAnswers'
+
+// HeaderLookup is what the headers have by the name of a foreign function.
+union HeaderLookup
+	found(id cheader.CFunctionId)
+	// renamed is a function that the headers name so and the library by another name.
+	renamed(id cheader.CFunctionId)
+	macro(place cheader.HeaderPosition)
+	nowhere
+
+	// function is C's function that the lookup met, or none.
+	function met() returns Option with cheader.CFunctionId
+		return match self 'lookup'
+			found(id) gives Option.some(id)
+			renamed(id) gives Option.some(id)
+			macro(_) gives Option.none
+			nowhere gives Option.none
+		end 'lookup'
+	end 'met'
+end 'HeaderLookup'
+
+typealias FunctionBySymbol = table.StringMap with cheader.CFunctionId
+
+function functionsBySymbol(d cheader.HeaderDeclarations) returns FunctionBySymbol
+	var functions = FunctionBySymbol.new()
+	for (i, declared) in d.functions.enumerated() 'functions'
+		let id = try i as cheader.CFunctionId otherwise panic("driver: a function of C past its range")
+		// A function that is renamed to the name of another does not hide that one.
+		if declared.name == declared.symbol or not functions.has(declared.symbol) then functions.insert(declared.symbol.clone(), value: id)
+	end 'functions'
+	return functions
+end 'functionsBySymbol'
+
+function headerLookup(name String, d cheader.HeaderDeclarations, functions FunctionBySymbol) returns HeaderLookup
+	let bySymbol = functions.copied(name)
+	if bySymbol.isSome() then return HeaderLookup.found(bySymbol.unwrap())
+	let byName = d.functionNamed(name)
+	if byName.isSome() then return HeaderLookup.renamed(byName.unwrap())
+	return match d.macroNamed(name) 'macro'
+		some(place) gives HeaderLookup.macro(place.clone())
+		none gives HeaderLookup.nowhere
+	end 'macro'
+end 'headerLookup'
+
+// absentText is why the headers do not have a foreign function.
+function absentText(lookup HeaderLookup, d cheader.HeaderDeclarations) returns String
+	let absent = "is in no given header"
+	return match lookup 'lookup'
+		renamed(id) gives "{absent}, where a program finds it as '{d.functionAt(id).symbol}' ({headerPlaceText(d.positionOf(d.functionAt(id).place))})"
+		macro(place) gives "{absent}, where it is a macro ({headerPlaceText(place)})"
+		nowhere gives absent
+		found gives panic("driver: a function that a header has is told as absent")
+	end 'lookup'
+end 'absentText'
+
+// ForeignFunction is a `foreign function` of the program and what the headers have by its name.
+type ForeignFunction
+	var func as ast.FuncID
+	var declared as PlacedName
+	var lookup as HeaderLookup
+
+	static function make(func ast.FuncID, consumes declared PlacedName, consumes lookup HeaderLookup) returns ForeignFunction
+		return ForeignFunction{func: func, declared: declared, lookup: lookup}
+	end 'make'
+end 'ForeignFunction'
+
+typealias ForeignFunctions = Array with ForeignFunction
+
+// foreignFunctionsOf are the `foreign function`s of the foreign type t, in the order of its declaration.
+function foreignFunctionsOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, d cheader.HeaderDeclarations, functions FunctionBySymbol) returns ForeignFunctions
+	let ref = ast.originDecl(p, ms: ms, t: t).unwrap()
+	let declaration = ast.moduleDecl(p, ref: ref).record().unwrap()
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t))
+	var list = ForeignFunctions.create(0)
+	for method in declaration.methods 'methods'
+		match ast.bodyOf(method) 'body'
+			foreign(_) then list.push(ForeignFunction.make(entry.findMethod(method.name).unwrap(), declared: PlacedName.make(method.name.clone(), at: declaredAt(p, m: ast.modIndex(ref.module), node: method.id)), lookup: headerLookup(method.name, d: d, functions: functions)))
+			written(_) then break
+		end 'body'
+	end 'methods'
+	return list
+end 'foreignFunctionsOf'
+
+// headerAnswers compares each `foreign function` of the foreign types, in their order, which is that of their declarations, with
+// what the headers declare. p compiled with no error, for the target of the declarations, and headers are the ones that were read, as
+// they were given.
+function headerAnswers(p ast.Project, types ast.TypeIDList, declarations cheader.HeaderDeclarations, headers StringArray) returns HeaderAnswers
+	let ms = ast.ModuleState.ofProject()
+	let functions = functionsBySymbol(declarations)
+	var reads = ast.TargetReads.none()
+	if declarations.cTarget != cheader.cTargetOf(p.targetReadBy(reads)) then panic("driver: headers of another target than the program's")
+	var run = HeaderRun.of(ast.ForeignScope.of(p, module: p.rootModule, reads: reads))
+	var answers = HeaderAnswers.new()
+	var met = CFunctionIds.create(0)
+	for t in types 'types'
+		let asked = foreignFunctionsOf(p, ms: ms, t: t, d: declarations, functions: functions)
+		var answer = HeaderTypeAnswer.make(placedType(p, ms: ms, t: t).unwrap())
+		for held in asked 'met'
+			let id = held.lookup.met()
+			if not id.isSome() then continue 'met'
+			met.push(id.unwrap())
+			answer.isCompared = true
+		end 'met'
+		if answer.isCompared then answer.functions = functionAnswers(asked, p: p, ms: ms, library: t, run: run, d: declarations)
+		answers.types.push(answer)
+	end 'types'
+	for (i, header) in headers.enumerated() 'headers'
+		if not declaresOne(declarations, functions: met, given: i as Count) then answers.unusedHeaders.push(header.clone())
+	end 'headers'
+	return answers
+end 'headerAnswers'
+
+typealias CFunctionIds = Array with cheader.CFunctionId
+
+function functionAnswers(asked ForeignFunctions, p ast.Project, ms ast.ModuleState, library ast.TypeID, mutates run HeaderRun, d cheader.HeaderDeclarations) returns HeaderAnswerList
+	var source = CrossingSource.of(p, ms: ms, library: library)
+	var answers = HeaderAnswerList.create(0)
+	for held in asked 'functions'
+		match held.lookup 'lookup'
+			found(id) then answers.push(comparedAnswer(held, there: d.functionAt(id), parameters: source.parameters(p, ms: ms, f: held.func), result: source.result(p, ms: ms, f: held.func), run: run, d: d))
+			renamed(id) then answers.push(absentAnswer(held, d: d, place: Option.some(d.positionOf(d.functionAt(id).place))))
+			macro(place) then answers.push(absentAnswer(held, d: d, place: Option.some(place.clone())))
+			nowhere then answers.push(absentAnswer(held, d: d, place: Option.none))
+		end 'lookup'
+	end 'functions'
+	return answers
+end 'functionAnswers'
+
+function comparedAnswer(asked ForeignFunction, there cheader.CFunction, parameters Crossings, result Option with Crossing, mutates run HeaderRun, d cheader.HeaderDeclarations) returns HeaderAnswer
+	let reading = compareFunction(asked.declared, parameters: parameters, result: result, run: run, d: d, there: there)
+	var answer = HeaderAnswer.make(asked.declared.clone(), status: reading.status(), header: Option.some(reading.position.clone()))
+	answer.findings = reading.printed(run)
+	run.learn(reading)
+	answer.names = namesOfBoth(parameters, there: d.types.signatureAt(there.signature).parameters)
+	return answer
+end 'comparedAnswer'
+
+function namesOfBoth(here Crossings, there cheader.CParameters) returns ParameterNameList
+	var names = ParameterNameList.create(0)
+	if here.count() != there.count() then return names
+	for (i, parameter) in here.enumerated() 'names'
+		names.push(ParameterNames.make(parameter.name.clone(), there: table.itemAt(there, at: i as Count).name.clone()))
+	end 'names'
+	return names
+end 'namesOfBoth'
+
+function absentAnswer(asked ForeignFunction, d cheader.HeaderDeclarations, consumes place Option with cheader.HeaderPosition) returns HeaderAnswer
+	var answer = HeaderAnswer.make(asked.declared.clone(), status: HeaderStatus.inNoHeader, header: Option.none)
+	answer.findings.push(HeaderFinding.make(HeaderFindingKind.absent, text: absentText(asked.lookup, d: d), place: place))
+	return answer
+end 'absentAnswer'
+
+// declaresOne is whether the given header of a number, the first being 0, declares one of the functions.
+function declaresOne(d cheader.HeaderDeclarations, functions CFunctionIds, given Count) returns bool
+	for id in functions 'functions'
+		if d.isIn(d.functionAt(id).place, given: given) then return true
+	end 'functions'
+	return false
+end 'declaresOne'

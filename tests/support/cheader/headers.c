@@ -768,3 +768,17 @@ SCAN(SCNxPTR, uintptr_t, "x");
 
 EQUAL(__alignas_is_defined, 1);
 EQUAL(__alignof_is_defined, 1);
+
+/* names that headers of others ask for */
+#if defined(_WIN32)
+#if !defined(_UCRT) || !defined(_FILE_DEFINED) || !defined(_INC_STDLIB) || !defined(stdin)
+#error a name of the C library is not defined
+#endif
+#else
+VALUE(_POSIX_THREADS, APPLE(200112L) LINUX(200809L));
+VALUE(_POSIX_THREAD_SAFE_FUNCTIONS, APPLE(200112L) LINUX(200809L));
+LINUX(VALUE(_XOPEN_UNIX, 1);)
+#endif
+#if defined(__APPLE__) && (!defined(_STDIO_H_) || !defined(_STDLIB_H_) || !defined(stdin))
+#error a name of the C library is not defined
+#endif

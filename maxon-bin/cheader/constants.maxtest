@@ -5,12 +5,21 @@
 type TestNames implements ConstantNames
 	var cTarget as CTarget
 	var spellings as Spellings
+	var tokens as CTokens
 
-	static function make(cTarget CTarget, consumes spellings Spellings) returns TestNames
-		return TestNames{cTarget: cTarget, spellings: spellings}
+	static function make(cTarget CTarget, unit HeaderUnit) returns TestNames
+		return TestNames{cTarget: cTarget, spellings: unit.spellings.clone(), tokens: unit.tokens.clone()}
 	end 'make'
 
-	function castAt(mutates self, tokens CTokens, at Count) returns Option with CastType throws Stop
+	function tokenAt(at Count) returns CToken
+		return tokenOf(tokens, at: at)
+	end 'tokenAt'
+
+	function texts() returns borrowed Spellings
+		return spellings
+	end 'texts'
+
+	function castAt(mutates self, at Count) returns Option with CastType throws Stop
 		var words = StringArray.create(0)
 		var next = at
 		while next < tokens.count() and table.itemAt(tokens, at: next).kind == CTokenKind.name 'words'
@@ -23,11 +32,11 @@ type TestNames implements ConstantNames
 		end 'type'
 	end 'castAt'
 
-	function valueAt(mutates self, tokens CTokens, at Count, isAsked bool) returns Option with NamedValue throws Stop
+	function valueAt(mutates self, at Count, isAsked bool) returns Option with NamedValue throws Stop
 		let text = spellings.textOf(table.itemAt(tokens, at: at).text)
 		if text == "CONST" and isAsked then return Option.some(NamedValue.make(CNumber.of(1, integer: CInteger.signedInt), next: table.successor(at)))
 		if text != "sizeof" then return Option.none
-		return match try self.castAt(tokens, at: target.sum(at, b: 2)) 'type'
+		return match try self.castAt(target.sum(at, b: 2)) 'type'
 			some(cast) gives Option.some(NamedValue.make(CNumber.of(cast.integer.bits(cTarget) / 8, integer: CInteger.unsignedLongLong if cTarget.isCl() else CInteger.unsignedLong), next: cast.next))
 			none gives Option.none
 		end 'type'
@@ -68,8 +77,8 @@ end 'typeWord'
 function constantText(text String, cTarget CTarget) returns String
 	let unit = readText(cTarget, text: text)
 	if unit.refusal.isSome() then return outcome(unit)
-	var names = TestNames.make(cTarget, spellings: unit.spellings.clone()) as ConstantNames
-	let answer = try constantAt(unit.spellings, tokens: unit.tokens, at: 0, rules: ConstantRules.constant(cTarget), names: names) otherwise (stop) 'stopped'
+	var names = TestNames.make(cTarget, unit: unit)
+	let answer = try names.constantAt(0, rules: ConstantRules.constant(cTarget)) otherwise (stop) 'stopped'
 		return match stop 'stop'
 			at(place, why) gives "refused: {unit.refusalAt(place, why: why).describe()}"
 		end 'stop'

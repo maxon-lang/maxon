@@ -1,0 +1,74 @@
+// CLayout lays out the members of a record one after the other, as the target's compilers do.
+type CLayout
+	var isUnion as bool
+	var cTarget as CTarget
+	var packing as CPacking
+	// isPacked is whether the record has the attribute `packed`.
+	var isPacked as bool
+	var size as Count
+	var alignment as Count
+	// required is the alignment that cl keeps under a `#pragma pack` around the record.
+	var required as Count
+	var fields as CFieldList
+	var tail as Option with CField
+	var byValue as MaybeFault
+
+	static function start(isUnion bool, cTarget CTarget, packing CPacking, isPacked bool) returns CLayout
+		return CLayout{isUnion: isUnion, cTarget: cTarget, packing: packing.clone(), isPacked: isPacked, size: 0, alignment: 1, required: 1, fields: CFieldList.create(0), tail: Option.none, byValue: Option.none}
+	end 'start'
+
+	// under is an alignment under the packing in force.
+	function under(n Count) returns Count
+		return match packing 'packing'
+			some(most) gives min(n, most as Count)
+			none gives n
+		end 'packing'
+	end 'under'
+
+	// alignmentIn is a member's alignment. In cl an alignment by an attribute holds under a `#pragma pack`, and to gcc and clang the
+	// packing is the greatest there is.
+	function alignmentIn(member CMember, natural Count, kept Count) returns Count
+		let asked = match member.alignment 'alignment'
+			some(n) gives n
+			none gives 1
+		end 'alignment'
+		if cTarget.isCl() then return max(self.under(natural), max(asked, kept))
+		let own = 1 as Count if isPacked or member.isPacked else natural
+		return self.under(max(own, asked))
+	end 'alignmentIn'
+
+	// add gives the member the next place, or is why the record is larger than any that the reader measures.
+	function add(mutates self, member CMember, bytes Count, natural Count, kept Count, isTail bool) returns MaybeFault
+		let own = self.alignmentIn(member, natural: natural, kept: kept)
+		alignment = max(alignment, own)
+		let asked = match member.alignment 'alignment'
+			some(n) gives max(n, kept)
+			none gives kept
+		end 'alignment'
+		required = max(required, asked)
+		let offset = 0 as Count if isUnion else target.alignUp(size, alignment: own)
+		let field = CField.make(member.name.clone(), typeId: member.typeId, offset: offset, place: member.place)
+		if isTail 'tail'
+			tail = Option.some(field)
+		end 'tail' else 'field'
+			fields.push(field)
+		end 'field'
+		let past = target.sum(offset, b: bytes)
+		if past > mostSize then return faultAt("is larger than any that the reader measures", place: member.place)
+		size = max(size, past)
+		return Option.none
+	end 'add'
+
+	// finish rounds the size up to the alignment, which asked, the record's own attribute, raises.
+	function finish(mutates self, asked MaybeCount, place Place) returns MaybeFault
+		if asked.isSome() 'asked'
+			// Inside a record under a #pragma pack, cl holds to the attribute and clang for its target to the members.
+			if cTarget.isCl() and asked.clone().unwrap() < alignment then return faultAt(lowerText(asked.clone().unwrap(), own: alignment, whose: "members"), place: place)
+			alignment = max(alignment, asked.clone().unwrap())
+			required = max(required, asked.clone().unwrap())
+		end 'asked'
+		size = target.alignUp(size, alignment: alignment)
+		if size > mostSize then return faultAt("is larger than any that the reader measures", place: place)
+		return Option.none
+	end 'finish'
+end 'CLayout'

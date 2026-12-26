@@ -5,9 +5,11 @@
 #if defined(_WIN32)
 #include <limits.h>
 #include <stddef.h>
+#define _INC_STDLIB
 #elif defined(__APPLE__)
 #include <signal.h>
 #include <stdint.h>
+#define _STDLIB_H_
 #endif
 
 #define EXIT_SUCCESS 0

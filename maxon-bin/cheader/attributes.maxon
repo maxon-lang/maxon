@@ -1,0 +1,210 @@
+// CAttributeEffect is what an attribute does to what it stands on.
+enum CAttributeEffect
+	// nothing changes no type, no layout, no symbol and no call.
+	nothing
+	packed
+	aligned
+	mode
+	// inlined is that a library may lack the function.
+	inlined
+	// otherCall is another calling convention than the target's.
+	otherCall
+	// otherType is a type, a layout, a parameter or a symbol that the reader does not follow.
+	otherType
+	transparent
+	unknown
+end 'CAttributeEffect'
+
+// harmlessAttributes are those of gcc and clang that change nothing that a declaration says. The list is closed, as each below is:
+// an attribute that is on none leaves its declaration undecided, since a compiler that ignores it may be older than the header.
+let harmlessAttributes = "abi_tag access acquire_capability acquire_shared_capability alias alloc_align alloc_size always_inline analyzer_noreturn annotate argument_with_type_tag artificial assert_capability assume_aligned availability capability cf_audited_transfer cf_consumed cf_returns_not_retained cf_returns_retained cf_unknown_transfer cold const constructor convergent counted_by counted_by_or_null deprecated designated_init destructor diagnose_as_builtin diagnose_if disable_tail_calls enum_extensibility error externally_visible fd_arg fd_arg_read fd_arg_write flag_enum flatten format format_arg guarded_by hot ifunc leaf lifetimebound lockable malloc may_alias maybe_unused no_builtin no_icf no_instrument_function no_profile_instrument_function no_reorder no_sanitize no_sanitize_address no_sanitize_memory no_sanitize_thread no_sanitize_undefined no_split_stack no_stack_protector no_thread_safety_analysis noclone nodebug nodiscard noescape noinline noipa nonnull nonstring noplt noreturn nothrow not_tail_called ns_consumed ns_returns_not_retained ns_returns_retained nullable null_terminated_string_arg objc_bridge objc_bridge_mutable objc_bridge_related optimize optnone ownership_holds ownership_returns ownership_takes pure release_capability requires_capability returns_nonnull returns_twice section selectany sentinel simd sized_by sized_by_or_null stack_protect swift_async swift_async_error swift_attr swift_bridge swift_bridged_typedef swift_error swift_name swift_newtype swift_private swift_wrapper symver target tls_model try_acquire_capability type_tag_for_datatype type_visibility unavailable unsafe_buffer_usage unused used visibility warn_if_not_aligned warn_unused warn_unused_result warning weak weak_import zero_call_used_regs"
+
+// The conventions of i386, which are the target's one here: gcc and clang say so and pass over them.
+let sameCallAttributes = "cdecl fastcall force_align_arg_pointer stdcall thiscall"
+
+let otherCallAttributes = "aarch64_sve_pcs aarch64_vector_pcs interrupt no_callee_saved_registers no_caller_saved_registers pcs preserve_access_index preserve_all preserve_most preserve_none regcall regparm sseregparm swiftasynccall swiftcall vectorcall"
+
+let otherTypeAttributes = "address_space aarch64_sve_vector_bits bidi_indexable enable_if ext_vector_type gcc_struct indexable matrix_type ms_struct neon_polyvector_type neon_vector_type overloadable pass_dynamic_object_size pass_object_size ptrauth randomize_layout scalar_storage_order single target_clones target_version unsafe_indexable vector_size weakref"
+
+// The names that __declspec takes in cl. An __declspec that is on no list is an error there.
+let harmlessDeclspecs = "allocate allocator appdomain code_seg deprecated dllexport dllimport empty_bases guard hybrid_patchable jitintrinsic naked no_init_all no_refcount no_sanitize_address noalias nodiscard noinline noreturn nothrow novtable process restrict safebuffers selectany spectre strict_gs_check thread uuid xfg_virtual"
+
+// intrin_type is on the vectors of cl, which a call passes in a register of their own, and property makes a member that is none.
+let otherTypeDeclspecs = "intrin_type layout_version property"
+
+function isOn(list String, name String) returns bool
+	for word in list.split(" ") 'words'
+		if word == name then return true
+	end 'words'
+	return false
+end 'isOn'
+
+// attributeEffect is what the attribute of a plain name does on a target of gcc or clang.
+function attributeEffect(name String, cTarget CTarget) returns CAttributeEffect
+	return match name 'name'
+		"packed" gives CAttributeEffect.packed
+		"aligned" gives CAttributeEffect.aligned
+		"mode" gives CAttributeEffect.mode
+		"gnu_inline" gives CAttributeEffect.inlined
+		"transparent_union" gives CAttributeEffect.transparent
+		"ms_abi" gives CAttributeEffect.otherCall
+		"sysv_abi" gives CAttributeEffect.nothing if not cTarget.isCl() else CAttributeEffect.otherCall
+		default gives listedEffect(name)
+	end 'name'
+end 'attributeEffect'
+
+function listedEffect(name String) returns CAttributeEffect
+	if isOn(harmlessAttributes, name: name) or isOn(sameCallAttributes, name: name) then return CAttributeEffect.nothing
+	if isOn(otherCallAttributes, name: name) then return CAttributeEffect.otherCall
+	if isOn(otherTypeAttributes, name: name) then return CAttributeEffect.otherType
+	return CAttributeEffect.unknown
+end 'listedEffect'
+
+function declspecEffect(name String) returns CAttributeEffect
+	if name == "align" then return CAttributeEffect.aligned
+	if isOn(harmlessDeclspecs, name: name) then return CAttributeEffect.nothing
+	if isOn(otherTypeDeclspecs, name: name) then return CAttributeEffect.otherType
+	return CAttributeEffect.unknown
+end 'declspecEffect'
+
+// CFault is why something is not decided, before it is known what it is said of.
+type CFault implements Cloneable
+	var why as String
+	var place as Place
+
+	static function make(consumes why String, place Place) returns CFault
+		return CFault{why: why, place: place}
+	end 'make'
+end 'CFault'
+
+typealias MaybeFault = Option with CFault
+
+typealias MaybeCount = Option with Count
+
+typealias MaybeWord = Option with CModeWidth
+
+// CModeWidth is the integer width of a `mode`.
+enum CModeWidth
+	byte
+	half
+	single
+	double
+end 'CModeWidth'
+
+// CAttributes are what the attributes and the conventions at one place of a declaration say together.
+type CAttributes implements Cloneable
+	// packed and aligned hold their own place, for a place where the compilers pass over them.
+	var packed as MaybeFault
+	var aligned as MaybeFault
+	var alignment as MaybeCount
+	// isByWord is whether the alignment comes from `_Alignas`, which no typedef and no function takes.
+	var isByWord as bool
+	var mode as MaybeFault
+	var width as MaybeWord
+	var transparent as MaybeFault
+	var otherCall as MaybeFault
+	// convention is the word that otherCall names.
+	var convention as String
+	var isInline as bool
+	var fault as MaybeFault
+
+	static function none() returns CAttributes
+		return CAttributes{packed: Option.none, aligned: Option.none, alignment: Option.none, isByWord: false, mode: Option.none, width: Option.none, transparent: Option.none, otherCall: Option.none, convention: "", isInline: false, fault: Option.none}
+	end 'none'
+
+	// join takes up what another place says.
+	function join(mutates self, other CAttributes)
+		packed = eitherOf(packed, other: other.packed)
+		aligned = eitherOf(aligned, other: other.aligned)
+		if other.alignment.isSome() then self.raise(other.alignment.clone().unwrap())
+		isByWord = isByWord or other.isByWord
+		if other.width.isSome() then width = other.width.clone()
+		mode = eitherOf(mode, other: other.mode)
+		transparent = eitherOf(transparent, other: other.transparent)
+		if not otherCall.isSome() then convention = other.convention.clone()
+		otherCall = eitherOf(otherCall, other: other.otherCall)
+		isInline = isInline or other.isInline
+		fault = eitherOf(fault, other: other.fault)
+	end 'join'
+
+	function raise(mutates self, n Count)
+		let held = match alignment 'alignment'
+			some(before) gives before
+			none gives 0
+		end 'alignment'
+		alignment = Option.some(max(held, n))
+	end 'raise'
+
+	function call(mutates self, word String, place Place)
+		if otherCall.isSome() then return
+		otherCall = faultAt("has the calling convention '{word}', which is not the one of the target", place: place)
+		convention = word.clone()
+	end 'call'
+
+	// misplaced is why a declaration is not decided whose attributes stand where the compilers pass over what they say of a type, or
+	// none where they say nothing of one.
+	function misplaced() returns MaybeFault
+		var found = eitherOf(fault, other: otherCall)
+		found = eitherOf(found, other: ignoredFault("packed", at: packed))
+		found = eitherOf(found, other: ignoredFault("aligned", at: aligned))
+		found = eitherOf(found, other: ignoredFault("mode", at: mode))
+		return eitherOf(found, other: ignoredFault("transparent_union", at: transparent))
+	end 'misplaced'
+
+	// transparentFault is why a union is not decided that the attribute is on.
+	function transparentFault() returns MaybeFault
+		return match transparent 'transparent'
+			some(held) gives faultAt("is a transparent union, which a call passes as its first member", place: held.place)
+			none gives Option.none
+		end 'transparent'
+	end 'transparentFault'
+end 'CAttributes'
+
+function faultAt(consumes why String, place Place) returns MaybeFault
+	return Option.some(CFault.make(why, place: place))
+end 'faultAt'
+
+// blame says why something is not decided, where nothing did before.
+function blame(mutates held MaybeFault, consumes why String, place Place)
+	if not held.isSome() then held = faultAt(why, place: place)
+end 'blame'
+
+function lowerText(asked Count, own Count, whose String) returns String
+	return "has the alignment {asked}, which is less than the {own} of its {whose}"
+end 'lowerText'
+
+function eitherOf(first MaybeFault, other MaybeFault) returns MaybeFault
+	return first.clone() if first.isSome() else other.clone()
+end 'eitherOf'
+
+function ignoredFault(name String, at MaybeFault) returns MaybeFault
+	return match at 'attribute'
+		some(held) gives faultAt("has '{name}' where the compilers pass over it", place: held.place)
+		none gives Option.none
+	end 'attribute'
+end 'ignoredFault'
+
+// modeWidth is the width that `mode(name)` gives an integer, or none for a mode that is no integer's or that Maxon has no type for.
+function modeWidth(name String) returns MaybeWord
+	return match name 'mode'
+		"QI" or
+		"byte" gives Option.some(CModeWidth.byte)
+		"HI" gives Option.some(CModeWidth.half)
+		"SI" gives Option.some(CModeWidth.single)
+		"DI" or
+		"word" or
+		"pointer" gives Option.some(CModeWidth.double)
+		default gives Option.none
+	end 'mode'
+end 'modeWidth'
+
+// ofWidth is the integer of a width with the sign of another. The four targets of a mode have a `long` of 8 bytes but for Windows,
+// which has no modes.
+function ofWidth(width CModeWidth, isSigned bool) returns CInteger
+	return match width 'width'
+		byte gives CInteger.signedChar if isSigned else CInteger.unsignedChar
+		half gives CInteger.signedShort if isSigned else CInteger.unsignedShort
+		single gives CInteger.signedInt if isSigned else CInteger.unsignedInt
+		double gives CInteger.signedLong if isSigned else CInteger.unsignedLong
+	end 'width'
+end 'ofWidth'

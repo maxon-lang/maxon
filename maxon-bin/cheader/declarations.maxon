@@ -1,0 +1,101 @@
+export typealias CFunctionId = int(0 to u32.max)
+
+// CFunction is a function that the headers declare.
+export type CFunction
+	export let name as String
+	// symbol is the name that a program finds the function by in its library: its own, or that of its `asm` label. On macOS it is the
+	// label without the `_` that starts each symbol of C there, and undecided says so where a label has none.
+	export let symbol as String
+	export let typeId as CTypeId
+	export let signature as CSignatureId
+	export let place as Place
+	// isInline is whether a library may lack the function, being `inline` or `static`.
+	export let isInline as bool
+	// undecided is why the function is not to be compared, whatever its result and its parameters are: it is inline, it is declared
+	// twice in two ways, an attribute of it is not known, or its signature has a reason of its own.
+	export var undecided as Option with CUndecidedId
+
+	static function make(consumes name String, consumes symbol String, typeId CTypeId, signature CSignatureId, place Place, isInline bool, consumes undecided Option with CUndecidedId) returns CFunction
+		return CFunction{name: name, symbol: symbol, typeId: typeId, signature: signature, place: place, isInline: isInline, undecided: undecided}
+	end 'make'
+end 'CFunction'
+
+export typealias CFunctions = Array with CFunction
+
+typealias CNameIds = table.StringMap with Count
+
+// HeaderDeclarations is what the headers of one reading declare.
+export type HeaderDeclarations
+	export let cTarget as CTarget
+	export var types as CTypes
+	// functions are in the order in which the headers first declare them.
+	export var functions as CFunctions
+	var functionIds as CNameIds
+	var typedefIds as CNameIds
+	// refusal is what ended the reading before the end of the headers. What stands before it is told.
+	export var refusal as Option with HeaderRefusal
+	var unit as HeaderUnit
+	// reached is, for each header that was given, whether its reading comes to each file.
+	var reached as ReachedFiles
+
+	static function of(consumes unit HeaderUnit) returns HeaderDeclarations
+		let last = tokenOf(unit.tokens, at: unit.tokens.count()).place
+		var refusal = unit.refusal.clone()
+		var parser = CParser.make(unit)
+		try 'reading'
+			parser.readUnit()
+			if not refusal.isSome() then parser.checkPacks()
+		end 'reading' otherwise (stop) 'stopped'
+			// Tokens that end at a refusal may end inside a declaration, which is then not what is wrong.
+			let refused = match stop 'stop'
+				at(place, why) gives CFault.make(why.clone(), place: place)
+			end 'stop'
+			if refused.place != last or not refusal.isSome() then refusal = Option.some(parser.unit.refusalAt(refused.place, why: refused.why))
+		end 'stopped'
+		return HeaderDeclarations{reached: parser.unit.sources.reachedFiles(), cTarget: parser.unit.cTarget, types: parser.types, functions: parser.functions, functionIds: parser.functionIds, typedefIds: parser.typedefIds, refusal: refusal, unit: parser.unit}
+	end 'of'
+
+	export function functionNamed(name String) returns Option with CFunctionId
+		let id = try functionIds.get(name) otherwise return Option.none
+		return Option.some(try id as CFunctionId otherwise panic("cheader: a function past its range"))
+	end 'functionNamed'
+
+	export function functionAt(id CFunctionId) returns borrowed CFunction
+		return table.itemAt(functions, at: id as Count)
+	end 'functionAt'
+
+	// typedefNamed is the typedef of a name outside all functions.
+	export function typedefNamed(name String) returns Option with CTypedefId
+		let id = try typedefIds.get(name) otherwise return Option.none
+		return Option.some(try id as CTypedefId otherwise panic("cheader: a typedef past its range"))
+	end 'typedefNamed'
+
+	// macroNamed is where the macro is defined that name stands for at the end of the headers, or none. A name may be that of a
+	// function too, which the header hides behind the macro.
+	export function macroNamed(name String) returns Option with HeaderPosition
+		return unit.macroNamed(name)
+	end 'macroNamed'
+
+	// positionOf is the file, the line and the column of a place of the headers.
+	export function positionOf(place Place) returns HeaderPosition
+		return unit.sources.position(place)
+	end 'positionOf'
+
+	// filesOf are the files that a place is in: its own, the one that includes it there, and so on to the header that was given.
+	export function filesOf(place Place) returns ast.StringList
+		return unit.sources.filesOf(place)
+	end 'filesOf'
+
+	// isIn is whether the given header number at, the first being 0, declares what stands at place: whether its reading comes to
+	// place's file, itself or by an #include. An #include counts whether or not a `#pragma once` or a guard leaves it empty, so a
+	// header that is read empty the second time declares what it did the first.
+	export function isIn(place Place, given Count) returns bool
+		return try reached.get(given).get(unit.sources.sourceOf(place)) otherwise false
+	end 'isIn'
+end 'HeaderDeclarations'
+
+// readDeclarations reads what the headers declare, in order as one file of C that includes each would. A header that no file is at,
+// or that holds what C does not have, ends the reading with a refusal.
+export function readDeclarations(consumes settings HeaderSettings, headers ast.StringList, consumes files HeaderFiles) returns HeaderDeclarations
+	return HeaderDeclarations.of(readHeaders(settings, headers: headers, files: files))
+end 'readDeclarations'

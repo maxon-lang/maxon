@@ -1,0 +1,361 @@
+// What crosses to C for a foreign function as the comparison with a header reads it: the decisions of ast.foreignParameter and its
+// sisters, with the names that a line about them gives.
+
+// CrossingPartForm is what lies in a part of a value that the program lays out.
+union CrossingPartForm
+	number(cType ast.CType)
+	// address is a ForeignPointer.
+	address
+	text(wide bool)
+end 'CrossingPartForm'
+
+// CrossingPart is a part of a value: its records and its arrays are opened, but that numbers of an array in a row are one part.
+type CrossingPart
+	var form as CrossingPartForm
+	var offset as Count
+	var count as Count
+	// isArray is whether the part is the elements of a fixed array.
+	var isArray as bool
+	// name is the field's own, and path the way to it from the value, as those of cheader.CPart: both are empty for a scalar.
+	var name as String
+	var path as String
+	var text as String
+
+	// whole is a value of the type that text names, before it is opened.
+	static function whole(consumes text String) returns CrossingPart
+		return CrossingPart{form: CrossingPartForm.address, offset: 0, count: 1, isArray: false, name: "", path: "", text: text}
+	end 'whole'
+
+	// holding is the part with what lies in it.
+	function holding(consumes held CrossingPartForm) returns CrossingPart
+		var part = self.clone()
+		part.form = held
+		return part
+	end 'holding'
+
+	// unit is how many bytes one of the part's numbers has.
+	function unit() returns Count
+		return match form 'form'
+			number(cType) gives cType.size() as Count
+			address or
+			text gives ast.CType.pointer.size() as Count
+		end 'form'
+	end 'unit'
+
+	function end() returns Count
+		return target.sum(offset, b: target.product(self.unit(), b: count))
+	end 'end'
+
+	// isBytes is whether the part is a fixed array of 8-bit numbers, which alone may stand where C has no field that Maxon can name.
+	function isBytes() returns bool
+		return match form 'form'
+			number(cType) gives isArray and isByteType(cType)
+			address or
+			text gives false
+		end 'form'
+	end 'isBytes'
+end 'CrossingPart'
+
+typealias CrossingParts = Array with CrossingPart
+
+function isByteType(cType ast.CType) returns bool
+	return cType == ast.CType.int8 or cType == ast.CType.uint8
+end 'isByteType'
+
+// CrossingValue is a value of the program as C has it, by value or behind an address.
+type CrossingValue
+	var ty as ast.TypeID
+	var name as String
+	// declared is a record's declaration, and none for a value that is no record of the program's.
+	var declared as Option with PlacedName
+	var isRecord as bool
+	var size as Count
+	var alignment as Count
+	var parts as CrossingParts
+
+	static function make(ty ast.TypeID, consumes name String, consumes declared Option with PlacedName, value ast.CValue, consumes parts CrossingParts) returns CrossingValue
+		return CrossingValue{ty: ty, name: name, declared: declared, isRecord: value.isRecord, size: value.size, alignment: value.alignment, parts: parts}
+	end 'make'
+
+	// isAddress is whether the value is a ForeignPointer.
+	function isAddress() returns bool
+		if isRecord then return false
+		return match self.scalar() 'form'
+			address gives true
+			number or
+			text gives false
+		end 'form'
+	end 'isAddress'
+
+	// isScalarOf is whether the value, which is no record, is C's type id by value.
+	function isScalarOf(types cheader.CTypes, id cheader.CTypeId) returns bool
+		return match self.scalar() 'form'
+			number(cType) gives numberFits(types, id: id, cType: cType, signIsOpen: false)
+			address or
+			text gives false
+		end 'form'
+	end 'isScalarOf'
+
+	function scalar() returns CrossingPartForm
+		return (try parts.get(0) otherwise panic("driver: a scalar with no part")).form.clone()
+	end 'scalar'
+end 'CrossingValue'
+
+// CrossingPointer is a type that the program declares with `foreign pointer`.
+type CrossingPointer
+	var ty as ast.TypeID
+	var name as String
+
+	static function make(ty ast.TypeID, consumes name String) returns CrossingPointer
+		return CrossingPointer{ty: ty, name: name}
+	end 'make'
+end 'CrossingPointer'
+
+// CrossingDirection is what an address is given to C for.
+enum CrossingDirection
+	lent
+	changed
+	given
+end 'CrossingDirection'
+
+// CrossingForm is what C gets, or gives.
+union CrossingForm
+	number(cType ast.CType)
+	address
+	record(value CrossingValue)
+	// behind is the address of one value.
+	behind(value CrossingValue, direction CrossingDirection)
+	elements(element CrossingValue, direction CrossingDirection)
+	text(wide bool)
+	// pointer is a foreign pointer, and pointerSet the address of one that C sets.
+	pointer(pointer CrossingPointer)
+	pointerSet(pointer CrossingPointer)
+	callback(called CrossingFunction)
+end 'CrossingForm'
+
+// Crossing is one parameter or a result.
+type Crossing
+	// name is a parameter's, and empty for a result and for a parameter of a function type.
+	var name as String
+	// text is the type with its convention, as a line says it.
+	var text as String
+	var form as CrossingForm
+	// mayChange is whether a lent record could be declared `mutates`.
+	var mayChange as bool
+
+	static function make(consumes name String, consumes text String, consumes form CrossingForm) returns Crossing
+		return Crossing{name: name, text: text, form: form, mayChange: false}
+	end 'make'
+end 'Crossing'
+
+typealias Crossings = Array with Crossing
+
+// CrossingFunction is a function that C calls, without its first parameter, which C has not.
+type CrossingFunction
+	var name as String
+	// library is the type of that parameter.
+	var library as String
+	var parameters as Crossings
+	var result as Option with Crossing
+
+	static function make(consumes name String, consumes library String, consumes parameters Crossings, consumes result Option with Crossing) returns CrossingFunction
+		return CrossingFunction{name: name, library: library, parameters: parameters, result: result}
+	end 'make'
+end 'CrossingFunction'
+
+// CrossingSource is where the types of one foreign type's functions are read.
+type CrossingSource
+	var library as ast.TypeID
+	var from as ast.ForeignScope
+	var reads as ast.TargetReads
+
+	static function of(p ast.Project, ms ast.ModuleState, library ast.TypeID) returns CrossingSource
+		var reads = ast.TargetReads.none()
+		let from = ast.scopeOf(p, ms: ms, library: library, reads: reads)
+		return CrossingSource{library: library, from: from, reads: reads}
+	end 'of'
+
+	// parameters are those of the foreign function f, in order.
+	function parameters(mutates self, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns Crossings
+		var crossings = Crossings.create(0)
+		for param in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params 'params'
+			crossings.push(self.parameter(p, ms: ms, param: param))
+		end 'params'
+		return crossings
+	end 'parameters'
+
+	function parameter(mutates self, p ast.Project, ms ast.ModuleState, param ast.ParamSpec) returns Crossing
+		let crossing = ast.foreignParameter(p, ms: ms, from: from, library: library, param: param)
+		var made = Crossing.make(param.name.clone(), text: conventionText(param.conv, text: crossingTypeText(p, ms: ms, t: param.ty, brand: param.brand)), form: self.form(p, ms: ms, crossing: crossing, t: param.ty, conv: param.conv))
+		var changed = param.clone()
+		changed.conv = ast.Convention.convMutates
+		made.mayChange = isAccepted(ast.foreignParameter(p, ms: ms, from: from, library: library, param: changed))
+		return made
+	end 'parameter'
+
+	// result is what the foreign function f gives, or none.
+	function result(mutates self, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns Option with Crossing
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+		let ty = entry.retTy
+		let brand = entry.retBrand
+		return match ast.foreignResult(p, ms: ms, from: from, name: entry.name, t: ty) 'crossing'
+			some(crossing) gives Option.some(Crossing.make("", text: crossingTypeText(p, ms: ms, t: ty, brand: brand), form: self.form(p, ms: ms, crossing: crossing, t: ty, conv: ast.Convention.convConsumes)))
+			none gives Option.none
+		end 'crossing'
+	end 'result'
+
+	// form is the crossing of a value of the type t under the convention conv, which for a result is consumes.
+	function form(mutates self, p ast.Project, ms ast.ModuleState, crossing ast.ForeignCrossing, t ast.TypeID, conv ast.Convention) returns CrossingForm
+		return match crossing 'crossing'
+			byValue(value) gives self.whole(p, ms: ms, value: value, t: t)
+			address(_, _) gives CrossingForm.behind(crossingValue(p, ms: ms, from: from, t: ast.heldCrossing(p, ms: ms, t: t)), direction: directionOf(conv))
+			elements(_) gives CrossingForm.elements(crossingValue(p, ms: ms, from: from, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: 0)), direction: directionOf(conv))
+			text(wide, _) gives CrossingForm.text(wide)
+			pointer(_) gives self.pointer(p, ms: ms, t: t, conv: conv)
+			callback gives CrossingForm.callback(self.callback(p, ms: ms, t: t))
+			refused(fault) gives panic("driver: {fault.place} of a program with no error does not cross to C")
+		end 'crossing'
+	end 'form'
+
+	function whole(p ast.Project, ms ast.ModuleState, value ast.CValue, t ast.TypeID) returns CrossingForm
+		if value.isRecord then return CrossingForm.record(crossingValue(p, ms: ms, from: from, t: t))
+		return CrossingForm.address if value.scalarType() == ast.CType.pointer else CrossingForm.number(value.scalarType())
+	end 'whole'
+
+	function pointer(p ast.Project, ms ast.ModuleState, t ast.TypeID, conv ast.Convention) returns CrossingForm
+		let held = ast.heldCrossing(p, ms: ms, t: t)
+		let pointer = CrossingPointer.make(held, name: ast.typeName(ms.types, reads: p.types, t: held))
+		return CrossingForm.pointerSet(pointer) if conv == ast.Convention.convSets else CrossingForm.pointer(pointer)
+	end 'pointer'
+
+	function callback(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns CrossingFunction
+		let layout = ast.CallbackLayout.of(p, ms: ms, t: t, reads: reads)
+		var parameters = Crossings.create(0)
+		for argument in layout.arguments 'arguments'
+			parameters.push(Crossing.make("", text: crossingTypeText(p, ms: ms, t: argument.ty, brand: ast.noBrand), form: self.form(p, ms: ms, crossing: argument.crossing, t: argument.ty, conv: argument.conv)))
+		end 'arguments'
+		let resultText = crossingTypeText(p, ms: ms, t: layout.resultTy, brand: ast.noBrand)
+		var result as Option with Crossing
+		result = match layout.result 'result'
+			some(crossing) gives Option.some(Crossing.make("", text: resultText, form: self.form(p, ms: ms, crossing: crossing, t: layout.resultTy, conv: ast.Convention.convConsumes)))
+			none gives Option.none
+		end 'result'
+		return CrossingFunction.make(ast.typeName(ms.types, reads: p.types, t: t), library: ast.typeName(ms.types, reads: p.types, t: library), parameters: parameters, result: result)
+	end 'callback'
+end 'CrossingSource'
+
+function isAccepted(crossing ast.ForeignCrossing) returns bool
+	return match crossing 'crossing'
+		refused gives false
+		byValue or
+		address or
+		elements or
+		text or
+		pointer or
+		callback gives true
+	end 'crossing'
+end 'isAccepted'
+
+function directionOf(conv ast.Convention) returns CrossingDirection
+	return match conv 'convention'
+		convLet gives CrossingDirection.lent
+		convMutates gives CrossingDirection.changed
+		convSets gives CrossingDirection.given
+		convConsumes or
+		convDestructs gives panic("driver: a value that moves crosses by no address")
+	end 'convention'
+end 'directionOf'
+
+function conventionText(conv ast.Convention, text String) returns String
+	return match conv 'convention'
+		convLet gives text.clone()
+		convMutates or
+		convSets or
+		convConsumes or
+		convDestructs gives "{conv.keyword()} {text}"
+	end 'convention'
+end 'conventionText'
+
+// crossingTypeText is the type t as the source writes it, a typealias of the program's with what it stands for after it: `Volume
+// (CInt)`, `Ints (Array with CInt)`.
+function crossingTypeText(p ast.Project, ms ast.ModuleState, t ast.TypeID, brand ast.Brand) returns String
+	let name = ast.typeName(ms.types, reads: p.types, t: t)
+	let scalar = ast.foreignScalarName(p, ms: ms, t: t)
+	if scalar.isSome() 'number'
+		let cName = scalar.unwrap()
+		return name if name == cName else "{name} ({cName})"
+	end 'number'
+	if brand == ast.noBrand or ast.isPartsBrand(brand) or ast.isOwnerBrand(brand) or ast.isMemberBrand(brand) then return name
+	let alias = ast.declName(p, ref: ast.brandDecl(brand))
+	return name if alias == name else "{alias} ({name})"
+end 'crossingTypeText'
+
+// crossingValue is a value of the type t, a number, a bool, a ForeignPointer or a record, as C lays it out.
+function crossingValue(p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID) returns CrossingValue
+	let value = ast.valueInC(p, ms: ms, from: from, t: t)
+	var parts = CrossingParts.create(0)
+	addCrossingParts(parts, p: p, ms: ms, from: from, t: t, at: CrossingPart.whole(crossingTypeText(p, ms: ms, t: t, brand: ast.noBrand)))
+	return CrossingValue.make(t, name: ast.typeName(ms.types, reads: p.types, t: t), declared: placedType(p, ms: ms, t: t), value: value, parts: parts)
+end 'crossingValue'
+
+// placedType is the type t and where it is declared, or none where no source declares it.
+function placedType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with PlacedName
+	let decl = ast.originDecl(p, ms: ms, t: t)
+	if not decl.isSome() then return Option.none
+	let ref = decl.unwrap()
+	if ref.module == diag.stdlibID then return Option.none
+	let record = ast.moduleDecl(p, ref: ref).record()
+	if not record.isSome() then return Option.none
+	let held = record.unwrap()
+	return Option.some(PlacedName.make(held.name.clone(), at: declaredAt(p, m: ast.modIndex(ref.module), node: held.id)))
+end 'placedType'
+
+// addCrossingParts adds the parts of a value of the type t, whose place, names and text at has.
+function addCrossingParts(mutates parts CrossingParts, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID, at CrossingPart)
+	match ast.foreignShape(p, ms: ms, from: from, t: t) 'shape'
+		scalar(cType) then parts.push(at.holding(CrossingPartForm.number(cType)))
+		address then parts.push(at.holding(CrossingPartForm.address))
+		text(wide, _) then parts.push(at.holding(CrossingPartForm.text(wide)))
+		record(offsets) then addCrossingFields(parts, p: p, ms: ms, from: from, t: t, offsets: offsets, at: at)
+		repeated(element, count, step) then addCrossingElements(parts, p: p, ms: ms, from: from, element: element, count: count, step: step, at: at)
+	end 'shape'
+end 'addCrossingParts'
+
+function addCrossingFields(mutates parts CrossingParts, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID, offsets ast.COffsets, at CrossingPart)
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t))
+	for (i, offset) in offsets.enumerated() 'fields'
+		let field = entry.fieldAt(i as Count)
+		var inner = at.clone()
+		inner.offset = target.sum(at.offset, b: offset)
+		inner.name = field.name.clone()
+		inner.path = field.name.clone() if at.path.isEmpty() else "{at.path}.{field.name}"
+		inner.text = crossingTypeText(p, ms: ms, t: field.ty, brand: field.brand)
+		addCrossingParts(parts, p: p, ms: ms, from: from, t: field.ty, at: inner)
+	end 'fields'
+end 'addCrossingFields'
+
+function addCrossingElements(mutates parts CrossingParts, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, element ast.TypeID, count Count, step Count, at CrossingPart)
+	if count == 0 then return
+	var row = at.clone()
+	row.count = target.product(at.count, b: count)
+	row.isArray = true
+	match ast.foreignShape(p, ms: ms, from: from, t: element) 'shape'
+		scalar(cType) then parts.push(row.holding(CrossingPartForm.number(cType)))
+		address then parts.push(row.holding(CrossingPartForm.address))
+		repeated(inner, innerCount, innerStep) then addCrossingElements(parts, p: p, ms: ms, from: from, element: inner, count: innerCount, step: innerStep, at: row)
+		record(offsets) then addCrossingRows(parts, p: p, ms: ms, from: from, element: element, offsets: offsets, step: step, at: row)
+		text then panic("driver: an array of texts crosses to C")
+	end 'shape'
+end 'addCrossingElements'
+
+// addCrossingRows adds the parts of the records of an array, as many as at counts.
+function addCrossingRows(mutates parts CrossingParts, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, element ast.TypeID, offsets ast.COffsets, step Count, at CrossingPart)
+	for i in 0 upto at.count 'records'
+		var inner = at.clone()
+		inner.count = 1
+		inner.isArray = false
+		inner.offset = target.sum(at.offset, b: target.product(i, b: step))
+		inner.path = "{at.path}[{i}]"
+		addCrossingFields(parts, p: p, ms: ms, from: from, t: element, offsets: offsets, at: inner)
+	end 'records'
+end 'addCrossingRows'

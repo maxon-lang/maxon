@@ -9528,7 +9528,14 @@ The compiler cannot check a declaration against the C code. A `foreign function`
 names gives wrong values or crashes the worker.
 
 [`maxon safeffi check`](CLI_REFERENCE.md#checking-foreign-declarations) finds a name that its library does not have before
-the program runs, by reading the library's file. It checks the names alone, not the parameters or the result.
+the program runs, by reading the library's file. With
+`--header=<file.h>` it compares each declaration with what a C header says:
+[Comparing with C Headers](CLI_REFERENCE.md#comparing-with-c-headers). **agrees** means: as the named compiler reads this
+header for this target with these defines, C takes and gives each parameter, result, field and function type of the
+declaration in the width, with the sign, at the place and in the direction that the declaration says. It says nothing of what
+no header shows: how many elements lie behind a pointer and which parameter counts them, what a `void *` points at, whether a
+text ends in a zero, whether a pointer may be null, who frees it or how long C keeps it, and whether the library was built from
+this header. A line that says "agrees if" is a question for the library's documentation.
 
 ### Generic Foreign Types
 
@@ -10173,7 +10180,6 @@ Both can fail with `ForeignError`, so they take `try`, and neither waits for C. 
 		export let time as CUint32
 		export let x as CInt32
 		export let y as CInt32
-		export let private as CUint32
 	end 'Message'
 
 	foreign type Win32 uses App has library "user32.dll"

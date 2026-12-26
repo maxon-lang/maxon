@@ -1,0 +1,59 @@
+// What `--include=` and `--define=` of `safeffi check` make of a command line's words.
+
+function defineSaid(written String) returns String
+	return match cDefineOf(written) 'define'
+		line(text) gives text.clone()
+		noName gives "no name"
+		runsOn gives "runs on"
+	end 'define'
+end 'defineSaid'
+
+test 'a define with no value is 1, and one with a value is the text after the first equals sign'
+	mustRead(defineSaid("A"), wanted: "#define A 1\n")
+	mustRead(defineSaid("_a9="), wanted: "#define _a9 \n")
+	mustRead(defineSaid("A=(1 << 2)"), wanted: "#define A (1 << 2)\n")
+	mustRead(defineSaid("A=b=c"), wanted: "#define A b=c\n")
+	for named in ["", "1A", "A B", "A(x)=x", "-DA", "é"] 'names'
+		mustRead(defineSaid(named), wanted: "no name")
+	end 'names'
+end
+
+test 'a value that would reach into the next definition is refused'
+	for written in ["A=1\n#define B 2", "A=1\r", "A=x\\", "A=x\\ \t", "A=/*", "A=1 /* */ /*", "A=\"a\" /*"] 'reaching'
+		mustRead(defineSaid(written), wanted: "runs on")
+	end 'reaching'
+	for written in ["A=\"/*\"", "A='\\'' /* */", "A=1 /* one */", "A=1 // a /* is nothing here", "A=\"\\\"/*\"", "A=\t1"] 'ending'
+		mustHold(defineSaid(written).startsWith("#define A "), what: "{written}: {defineSaid(written)}")
+	end 'ending'
+end
+
+test 'a directory of --include= loses the separators at its end, but a root keeps its own'
+	mustRead(headerDirectory("inc"), wanted: "inc")
+	mustRead(headerDirectory("inc//"), wanted: "inc")
+	mustRead(headerDirectory("a/inc\\"), wanted: "a/inc")
+	mustRead(headerDirectory("/"), wanted: "/")
+	mustRead(headerDirectory("C:/"), wanted: "C:/")
+	mustRead(headerDirectory("C:\\"), wanted: "C:\\")
+end
+
+function taken(mutates request HeaderRequest, word String) returns bool
+	return match request.take(word) 'option'
+		taken gives true
+		malformed gives false
+		other gives false
+	end 'option'
+end 'taken'
+
+test 'the options of the headers keep their order, and --include= or --define= alone is a stray'
+	var request = HeaderRequest.new()
+	mustHold(not taken(request, word: "--library=a.dll"), what: "--library= is no option of the headers")
+	mustHold(not taken(request, word: "window.maxon"), what: "a word is no option of the headers")
+	mustHold(taken(request, word: "--define=B=2"), what: "--define=")
+	mustHold(taken(request, word: "--include=inc"), what: "--include=")
+	mustHold(request.stray().holds("--define=B=2"), what: "the first option that needs a header is said")
+	mustHold(taken(request, word: "--header=b.h") and taken(request, word: "--header=a.h") and taken(request, word: "--define=A"), what: "--header=")
+	mustHold(not request.stray().isSome(), what: "with a header nothing is stray")
+	mustRead(request.headers.joined(separator: " "), wanted: "b.h a.h")
+	mustRead(request.defines.joined(separator: " "), wanted: "B=2 A")
+	mustRead(request.defineLines, wanted: "#define B 2\n#define A 1\n")
+end

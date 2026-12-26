@@ -1,0 +1,347 @@
+extension CParser
+	// readUnit reads every declaration of the unit's tokens.
+	function readUnit(mutates self) throws Stop
+		while self.kind() != CTokenKind.end 'declarations'
+			if self.kind() == CTokenKind.pack 'pack'
+				try self.readPack()
+				continue 'declarations'
+			end 'pack'
+			if self.takes(CTokenKind.semicolon) then continue 'declarations'
+			if self.word() == CWord.staticAssertWord 'assert'
+				try self.readAssertion()
+				continue 'declarations'
+			end 'assert'
+			try self.readDeclaration()
+		end 'declarations'
+	end 'readUnit'
+
+	function readDeclaration(mutates self) throws Stop
+		if self.word() == CWord.asmWord then throw Stop.at(self.place(), why: "an 'asm' outside a function, which may give a symbol another name")
+		let read = try self.readSpecifiers(false)
+		if self.kind() == CTokenKind.semicolon 'bare'
+			try self.readBare(read)
+			self.step()
+			return
+		end 'bare'
+		var isFirst = true
+		while true 'declarators'
+			let hasBody = try self.readDeclared(read, isFirst: isFirst)
+			if hasBody then return
+			isFirst = false
+			if not self.takes(CTokenKind.comma) then break 'declarators'
+		end 'declarators'
+		try self.expect(CTokenKind.semicolon, wanted: "a declaration ends")
+	end 'readDeclaration'
+
+	// readBare reads a declaration with no declarator: `struct s { ... };`. An attribute before the `struct` is one that the compilers
+	// pass over there.
+	function readBare(mutates self, read CSpecifiers) throws Stop
+		if not read.madeRecord.isSome() and not read.madeEnum.isSome() and not read.isNamedTag then throw Stop.at(read.place, why: "a declaration of {types.textOf(read.typeId)} with no name")
+		let fault = read.effects.misplaced()
+		if not fault.isSome() then return
+		match types.formOf(read.typeId) 'form'
+			record(record) then self.blameRecord(record, fault: fault.clone().unwrap())
+			enumeration(enumeration) then self.blameEnum(enumeration, fault: fault.clone().unwrap())
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			typedef or
+			undecided then return
+		end 'form'
+	end 'readBare'
+
+	// readDeclared reads one declarator of a declaration with what follows it, and is whether that is the body of a function.
+	function readDeclared(mutates self, read CSpecifiers, isFirst bool) returns bool throws Stop
+		var declarator = try self.readDeclarator(CNaming.named)
+		var effects = read.effects.clone()
+		effects.join(declarator.effects)
+		effects.join(try self.readAttributes())
+		let label = try self.readLabel()
+		effects.join(try self.readAttributes())
+		let at = declarator.nameAt.clone().unwrap()
+		let typeId = try self.applied(declarator, base: read.typeId, effects: effects)
+		if read.storage == CStorage.typedefName 'typedef'
+			if label.isSome() then throw Stop.at(declarator.place, why: "a typedef with an 'asm' label")
+			try self.declareTypedef(at, read: read, declarator: declarator, typeId: typeId, effects: effects)
+			return false
+		end 'typedef'
+		let signature = self.signatureOf(typeId)
+		if not signature.isSome() 'object'
+			try self.declareObject(at)
+			if self.takes(CTokenKind.equal) then try self.skipInitializer()
+			return false
+		end 'object'
+		try self.declareFunction(at, read: read, declarator: declarator, typeId: typeId, effects: effects, label: label)
+		if not isFirst then return false
+		return try self.skipBody(types.signatureAt(signature.clone().unwrap()).hasPrototype)
+	end 'readDeclared'
+
+	// skipBody steps over the body of a function, with the types of its parameters before it where they are in the old style.
+	function skipBody(mutates self, hasPrototype bool) returns bool throws Stop
+		if self.kind() == CTokenKind.leftBrace 'body'
+			try self.skipGroup()
+			return true
+		end 'body'
+		if hasPrototype or self.kind() == CTokenKind.semicolon or self.kind() == CTokenKind.comma then return false
+		while self.kind() != CTokenKind.leftBrace 'types'
+			if self.kind() == CTokenKind.end or self.kind() == CTokenKind.pack then try self.refuse("a function has its body")
+			self.step()
+		end 'types'
+		try self.skipGroup()
+		return true
+	end 'skipBody'
+
+	// skipInitializer steps over the value of an object, up to the `,` or `;` after it.
+	function skipInitializer(mutates self) throws Stop
+		while true 'tokens'
+			try self.skipConstant()
+			if self.kind() == CTokenKind.comma or self.kind() == CTokenKind.semicolon then return
+			if self.kind() != CTokenKind.colon then try self.refuse("the value of an object ends")
+			self.step()
+		end 'tokens'
+	end 'skipInitializer'
+
+	// readLabel reads `asm("name")` after a declarator, which is the symbol of what is declared.
+	function readLabel(mutates self) returns Option with String throws Stop
+		if self.word() != CWord.asmWord then return Option.none
+		self.step()
+		try self.expect(CTokenKind.leftParen, wanted: "an 'asm' label has its name")
+		var label = ByteArray.create(0)
+		if self.kind() != CTokenKind.string then try self.refuse("an 'asm' label has its name")
+		while self.kind() == CTokenKind.string 'strings'
+			let text = self.textAt(cursor)
+			if not text.startsWith("\"") or text.contains("\\") then try self.refuse("an 'asm' label is plain text")
+			label.append(text.sliceBytes(1, endPos: table.predecessor(text.byteLength())).toByteArray())
+			self.step()
+		end 'strings'
+		try self.expect(CTokenKind.rightParen, wanted: "an 'asm' label ends")
+		return Option.some(String.from(label))
+	end 'readLabel'
+
+	function positionText(place Place) returns String
+		let position = unit.sources.position(place)
+		return "{position.file}:{position.line}"
+	end 'positionText'
+
+	// checkFree refuses a name of the file that stands for something of another kind.
+	function checkFree(at Count, meaning Option with CMeaning, isKept bool) throws Stop
+		if meaning.isSome() and not isKept then throw Stop.at(self.placeAt(at), why: "'{self.textAt(at)}' is declared before as something else")
+	end 'checkFree'
+
+	function declareObject(mutates self, at Count) throws Stop
+		let before = self.meaningOf(at)
+		let isObject = match before 'before'
+			some(meaning) gives self.isObject(meaning)
+			none gives true
+		end 'before'
+		try self.checkFree(at, meaning: before, isKept: isObject)
+		if not before.isSome() then self.declare(self.spellingAt(at), meaning: CMeaning.object)
+	end 'declareObject'
+
+	function isObject(meaning CMeaning) returns bool
+		return match meaning 'meaning'
+			object gives true
+			typedefName or
+			enumerator or
+			unsure or
+			functionName gives false
+		end 'meaning'
+	end 'isObject'
+
+	function meaningOf(at Count) returns Option with CMeaning
+		return Option.some((try meanings.get(self.spellingAt(at)) otherwise return Option.none).clone())
+	end 'meaningOf'
+
+	// declareTypedef gives a name its type. A second declaration of the name says the same, or no use of the name is decided.
+	function declareTypedef(mutates self, at Count, read CSpecifiers, declarator CDeclarator, typeId CTypeId, effects CAttributes) throws Stop
+		let name = self.textAt(at)
+		let before = self.meaningOf(at)
+		let known = match before 'before'
+			some(meaning) gives self.typedefIn(meaning)
+			none gives Option.none as Option with CTypedefId
+		end 'before'
+		try self.checkFree(at, meaning: before, isKept: known.isSome())
+		var whole = try self.moded(typeId, effects: effects, name: name, place: declarator.place)
+		if read.isUnknown then whole = try self.undecidedType(CUndecidedKind.contents, subject: name, why: libraryContents, place: declarator.place)
+		var fault = eitherOf(self.typedefFault(effects, declarator: declarator), other: self.clAlignmentFault(whole, asked: effects.alignment, place: declarator.place))
+		fault = eitherOf(fault, other: self.loweredFault(whole, asked: effects.alignment, place: declarator.place))
+		if fault.isSome() 'fault'
+			// A record whose typedef has the attribute is meant to have it too, and has not.
+			if read.madeRecord.isSome() then self.blameRecord(read.madeRecord.clone().unwrap(), fault: fault.clone().unwrap())
+			whole = try self.undecidedType(CUndecidedKind.contents, subject: name, why: fault.clone().unwrap().why, place: fault.clone().unwrap().place)
+		end 'fault'
+		self.nameTagless(read, declarator: declarator, name: name)
+		let made = CTypedef.make(name.clone(), typeId: whole, place: declarator.place, alignment: self.typedefAlignment(whole, asked: effects.alignment))
+		if known.isSome() 'again'
+			let first = types.typedefAt(known.clone().unwrap()).clone()
+			if types.isSameType(first.typeId, b: whole) and types.isConst(first.typeId) == types.isConst(whole) and sameCount(first.alignment, b: made.alignment) then return
+			let unsure = try self.undecidedType(CUndecidedKind.contents, subject: name, why: "is another type at {self.positionText(first.place)}", place: declarator.place)
+			table.setItemAt(types.typedefs, at: known.clone().unwrap() as Count, value: CTypedef.make(name, typeId: unsure, place: first.place, alignment: Option.none))
+			return
+		end 'again'
+		types.typedefs.push(made)
+		let id = try table.predecessor(types.typedefs.count()) as CTypedefId otherwise panic("cheader: more typedefs than tokens")
+		self.declare(self.spellingAt(at), meaning: CMeaning.typedefName(id))
+		typedefIds.insert(name, value: id as Count)
+	end 'declareTypedef'
+
+	function typedefIn(meaning CMeaning) returns Option with CTypedefId
+		return match meaning 'meaning'
+			typedefName(id) gives Option.some(id)
+			enumerator or
+			unsure or
+			functionName or
+			object gives Option.none
+		end 'meaning'
+	end 'typedefIn'
+
+	// loweredFault is why a typedef of cl is not decided whose attribute asks for less than its type has: a member of it is laid out by
+	// the type's alignment, and an array of it by the attribute's.
+	function loweredFault(id CTypeId, asked MaybeCount, place Place) returns MaybeFault
+		let own = types.alignmentOf(id)
+		if not unit.cTarget.isCl() or not asked.isSome() or not own.isSome() or asked.clone().unwrap() >= own.clone().unwrap() then return Option.none
+		return faultAt(lowerText(asked.clone().unwrap(), own: own.clone().unwrap(), whose: "type"), place: place)
+	end 'loweredFault'
+
+	function typedefAlignment(id CTypeId, asked MaybeCount) returns MaybeCount
+		return asked.clone() if types.alignmentOf(id).isSome() else Option.none
+	end 'typedefAlignment'
+
+	// typedefFault is why a typedef is not decided whose attributes the compilers pass over there, or do not all.
+	function typedefFault(effects CAttributes, declarator CDeclarator) returns MaybeFault
+		var fault = self.faultOf(effects, declarator: declarator)
+		fault = eitherOf(fault, other: ignoredFault("packed", at: effects.packed))
+		if effects.isByWord then fault = eitherOf(fault, other: ignoredFault("_Alignas", at: effects.aligned))
+		return eitherOf(fault, other: effects.transparentFault())
+	end 'typedefFault'
+
+	// nameTagless gives a record or an enum with no tag the name of the first typedef of it.
+	function nameTagless(mutates self, read CSpecifiers, declarator CDeclarator, name String)
+		if not declarator.modifiers.isEmpty() then return
+		if read.madeRecord.isSome() 'record'
+			let id = read.madeRecord.clone().unwrap()
+			var held = types.recordAt(id).clone()
+			if not held.tag.isEmpty() or not held.alias.isEmpty() then return
+			held.alias = name.clone()
+			self.renameReason(held.undecided, subject: name)
+			self.renameReason(held.byValue, subject: name)
+			table.setItemAt(types.records, at: id as Count, value: held)
+		end 'record'
+		if read.madeEnum.isSome() 'enumeration'
+			let id = read.madeEnum.clone().unwrap()
+			var held = types.enumAt(id).clone()
+			if not held.tag.isEmpty() or not held.alias.isEmpty() then return
+			held.alias = name.clone()
+			self.renameReason(held.undecided, subject: name)
+			table.setItemAt(types.enums, at: id as Count, value: held)
+		end 'enumeration'
+	end 'nameTagless'
+
+	// renameReason names what a reason is said of, which had no name when the reason was found.
+	function renameReason(mutates self, reason Option with CUndecidedId, subject String)
+		if not reason.isSome() then return
+		let held = types.undecidedAt(reason.clone().unwrap()).clone()
+		table.setItemAt(types.undecideds, at: reason.clone().unwrap() as Count, value: CUndecided.make(held.kind, subject: subject.clone(), why: held.why.clone(), place: held.place))
+	end 'renameReason'
+
+	// functionFault is why a function is not decided whatever its type says.
+	function functionFault(effects CAttributes, declarator CDeclarator, isInline bool, typeId CTypeId) returns MaybeFault
+		var fault = eitherOf(effects.fault, other: ignoredFault("packed", at: effects.packed))
+		if declarator.modifiers.isEmpty() then fault = eitherOf(fault, other: effects.otherCall)
+		fault = eitherOf(fault, other: ignoredFault("mode", at: effects.mode))
+		fault = eitherOf(fault, other: ignoredFault("transparent_union", at: effects.transparent))
+		if isInline then fault = eitherOf(fault, other: faultAt("is an inline function, which the library may not have", place: declarator.place))
+		return fault
+	end 'functionFault'
+
+	function declareFunction(mutates self, at Count, read CSpecifiers, declarator CDeclarator, typeId CTypeId, effects CAttributes, label Option with String) throws Stop
+		let name = self.textAt(at)
+		let before = self.meaningOf(at)
+		let known = match before 'before'
+			some(meaning) gives self.functionIn(meaning)
+			none gives Option.none as Option with CFunctionId
+		end 'before'
+		try self.checkFree(at, meaning: before, isKept: known.isSome())
+		let isInline = read.isInline or effects.isInline or read.storage == CStorage.internal
+		let symbol = self.symbolFrom(label, name: name)
+		var fault = self.functionFault(effects, declarator: declarator, isInline: isInline, typeId: typeId)
+		if label.isSome() and not symbol.isSome() then fault = eitherOf(faultAt("has the symbol '{label.clone().unwrap()}', which has no leading '_' and which no lookup by name finds", place: declarator.place), other: fault)
+		let signature = self.signatureOf(typeId).unwrap()
+		var reason = types.signatureAt(signature).undecided.clone()
+		if fault.isSome() then reason = Option.some(self.note(CUndecidedKind.declaration, subject: name, why: fault.clone().unwrap().why, place: fault.clone().unwrap().place))
+		let written = symbol.clone().unwrap() if symbol.isSome() else label.clone().unwrap() if label.isSome() else name.clone()
+		let made = CFunction.make(name.clone(), symbol: written, typeId: typeId, signature: signature, place: declarator.place, isInline: isInline, undecided: reason)
+		if known.isSome() 'again'
+			self.declareAgain(known.clone().unwrap(), made: made, hasLabel: label.isSome())
+			return
+		end 'again'
+		functions.push(made)
+		let id = try table.predecessor(functions.count()) as CFunctionId otherwise panic("cheader: more functions than tokens")
+		self.declare(self.spellingAt(at), meaning: CMeaning.functionName(id))
+		functionIds.insert(name, value: id as Count)
+	end 'declareFunction'
+
+	function functionIn(meaning CMeaning) returns Option with CFunctionId
+		return match meaning 'meaning'
+			functionName(id) gives Option.some(id)
+			enumerator or
+			unsure or
+			typedefName or
+			object gives Option.none
+		end 'meaning'
+	end 'functionIn'
+
+	// symbolFrom is the name that a program finds the symbol of a label by, or none where it finds it by none.
+	function symbolFrom(label Option with String, name String) returns Option with String
+		return match label 'label'
+			none gives Option.some(name.clone())
+			some(text) gives plainSymbol(text, cTarget: unit.cTarget)
+		end 'label'
+	end 'symbolFrom'
+
+	// declareAgain joins a second declaration of a function with the first: what either says counts, and where they do not say the
+	// same the function is not decided. One that says what the parameters are stands for one that does not.
+	function declareAgain(mutates self, id CFunctionId, made CFunction, hasLabel bool)
+		let first = table.itemAt(functions, at: id as Count).clone()
+		let isSame = types.isSameType(first.typeId, b: made.typeId)
+		let isFirstLabelled = first.symbol != first.name
+		let isOneSymbol = not hasLabel or not isFirstLabelled or first.symbol == made.symbol
+		let hadPrototype = types.signatureAt(first.signature).hasPrototype
+		let better = made.clone() if not hadPrototype and types.signatureAt(made.signature).hasPrototype else first.clone()
+		let symbol = made.symbol.clone() if hasLabel else first.symbol.clone()
+		var undecided = self.joinedReason(first, made: made, better: better)
+		if not isSame or not isOneSymbol 'other'
+			let what = types.declaredText(first.typeId, inner: first.name) if not isSame else "the symbol '{first.symbol}'"
+			undecided = Option.some(self.note(CUndecidedKind.declaration, subject: first.name, why: "is declared another way at {self.positionText(first.place)}: '{what}'", place: made.place))
+		end 'other'
+		table.setItemAt(functions, at: id as Count, value: CFunction.make(first.name.clone(), symbol: symbol, typeId: better.typeId, signature: better.signature, place: better.place, isInline: first.isInline or made.isInline, undecided: undecided))
+	end 'declareAgain'
+
+	// joinedReason is why a function of two declarations is not decided: a reason of its own of either, or that of the type which stands.
+	function joinedReason(first CFunction, made CFunction, better CFunction) returns Option with CUndecidedId
+		for each in [first.clone(), made.clone()] 'both'
+			let own = types.signatureAt(each.signature).undecided.clone()
+			if each.undecided.isSome() and not (own.isSome() and own.clone().unwrap() == each.undecided.clone().unwrap()) then return each.undecided.clone()
+		end 'both'
+		for each in [first.clone(), made.clone()] 'types'
+			if types.signatureAt(each.signature).hasPrototype and each.undecided.isSome() then return each.undecided.clone()
+		end 'types'
+		return better.undecided.clone()
+	end 'joinedReason'
+end 'CParser'
+
+function sameCount(a MaybeCount, b MaybeCount) returns bool
+	if not a.isSome() or not b.isSome() then return a.isSome() == b.isSome()
+	return a.clone().unwrap() == b.clone().unwrap()
+end 'sameCount'
+
+// plainSymbol is a label without the `_` that starts each symbol of C on macOS, or none for a label that has none there.
+function plainSymbol(label String, cTarget CTarget) returns Option with String
+	if cTarget != CTarget.arm64Macos then return Option.some(label.clone())
+	if not label.startsWith("_") then return Option.none
+	return Option.some(label.sliceBytes(1, endPos: label.byteLength()).clone())
+end 'plainSymbol'

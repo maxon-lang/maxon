@@ -1,0 +1,533 @@
+// CModifier is one step of a declarator from its name outward: `*f[2]` is an array of pointers.
+union CModifier
+	pointer(qualifiers CQualifiers, isShort bool)
+	array(length CArrayLength, qualifiers CQualifiers)
+	function(list CParameterList)
+end 'CModifier'
+
+typealias CModifiers = Array with CModifier
+
+// CParameterList is what stands in the parentheses of a function's declarator.
+type CParameterList
+	var parameters as CParameters
+	var isVariadic as bool
+	var hasPrototype as bool
+	var fault as MaybeFault
+	var place as Place
+
+	static function start(place Place) returns CParameterList
+		return CParameterList{parameters: CParameters.create(0), isVariadic: false, hasPrototype: true, fault: Option.none, place: place}
+	end 'start'
+end 'CParameterList'
+
+// CDeclarator is a name with what makes its type of the specifiers'.
+type CDeclarator
+	// nameAt is the token of the name, or none for an abstract declarator.
+	var nameAt as MaybeCount
+	var modifiers as CModifiers
+	var effects as CAttributes
+	var place as Place
+
+	static function start(place Place) returns CDeclarator
+		return CDeclarator{nameAt: Option.none, modifiers: CModifiers.create(0), effects: CAttributes.none(), place: place}
+	end 'start'
+end 'CDeclarator'
+
+// CNaming is whether a declarator has a name.
+enum CNaming
+	named
+	unnamed
+	either
+end 'CNaming'
+
+// mostParameters is what a list of parameters may hold.
+let mostParameters = 1024 as Count
+
+// CSole is a declaration of one thing with no name of the file's: a parameter, or the name of a type.
+type CSole
+	var read as CSpecifiers
+	var declarator as CDeclarator
+	// effects are the attributes of both.
+	var effects as CAttributes
+
+	static function make(consumes read CSpecifiers, consumes declarator CDeclarator) returns CSole
+		var effects = read.effects.clone()
+		effects.join(declarator.effects)
+		return CSole{read: read, declarator: declarator, effects: effects}
+	end 'make'
+end 'CSole'
+
+extension CParser
+	// readSole reads specifiers and a declarator, where a storage class is refused.
+	function readSole(mutates self, naming CNaming, storage String) returns CSole throws Stop
+		let read = try self.readSpecifiers(false)
+		if read.storage != CStorage.none then throw Stop.at(read.place, why: storage.clone())
+		return CSole.make(read, declarator: try self.readDeclarator(naming))
+	end 'readSole'
+
+	// readTypeName reads a type with no name: `const char *`, `int (*)(void)`.
+	function readTypeName(mutates self) returns CTypeId throws Stop
+		let whole = try self.readSole(CNaming.unnamed, storage: "a storage class in the name of a type")
+		let typeId = try self.applied(whole.declarator, base: whole.read.typeId, effects: whole.effects)
+		return match self.passedFault(whole.effects, declarator: whole.declarator) 'fault'
+			some(fault) gives try self.undecidedType(CUndecidedKind.contents, subject: types.textOf(typeId), why: fault.why, place: fault.place)
+			none gives typeId
+		end 'fault'
+	end 'readTypeName'
+
+	// readDeclarator reads pointers, a name and what follows it.
+	function readDeclarator(mutates self, naming CNaming) returns CDeclarator throws Stop
+		var read = CDeclarator.start(self.place())
+		var pointers = CModifiers.create(0)
+		try self.deepen()
+		while true 'pointers'
+			if self.takesAttribute() 'attribute'
+				read.effects.join(try self.readAttribute())
+				continue 'pointers'
+			end 'attribute'
+			let word = self.word()
+			if word == CWord.otherConventionWord then read.effects.call(self.textAt(cursor), place: self.place())
+			if word == CWord.basedWord then try self.refuse("the reader follows a pointer")
+			if word == CWord.otherConventionWord or word == CWord.defaultConventionWord or word == CWord.ignoredWord or word == CWord.inlineWord 'word'
+				self.step()
+				continue 'pointers'
+			end 'word'
+			if self.kind() == CTokenKind.caret then throw Stop.at(self.place(), why: "a block, which is no pointer to a function")
+			if self.kind() != CTokenKind.star then break 'pointers'
+			self.step()
+			pointers.push(try self.readPointer(read))
+		end 'pointers'
+		try self.readDirect(read, naming: naming)
+		while not pointers.isEmpty() 'reversed'
+			read.modifiers.push(pointers.pop())
+		end 'reversed'
+		self.rise()
+		return read
+	end 'readDeclarator'
+
+	// readPointer reads the qualifiers after a `*`.
+	function readPointer(mutates self, mutates read CDeclarator) returns CModifier throws Stop
+		var qualifiers = CQualifiers.none()
+		var isShort = false
+		while true 'words'
+			let word = self.word()
+			if self.takeQualifier(word, qualifiers: qualifiers) then continue 'words'
+			if word == CWord.attributeWord 'attribute'
+				read.effects.join(try self.readAttribute())
+				continue 'words'
+			end 'attribute'
+			if word == CWord.atomicWord then blame(read.effects.fault, why: "has an _Atomic pointer", place: self.place())
+			if word == CWord.shortPointerWord then isShort = true
+			if word != CWord.atomicWord and word != CWord.shortPointerWord and word != CWord.ignoredWord then break 'words'
+			self.step()
+		end 'words'
+		return CModifier.pointer(qualifiers, isShort: isShort)
+	end 'readPointer'
+
+	// readDirect reads a name or a declarator in parentheses, and the arrays and lists of parameters after it.
+	function readDirect(mutates self, mutates read CDeclarator, naming CNaming) throws Stop
+		if self.kind() == CTokenKind.name and self.word() == CWord.other and naming != CNaming.unnamed 'name'
+			read.nameAt = Option.some(cursor)
+			read.place = self.place()
+			self.step()
+			if self.kind() == CTokenKind.name and self.word() == CWord.other and not self.hasMeaning(table.predecessor(cursor)) then throw Stop.at(read.place, why: self.unknownText(table.predecessor(cursor)))
+			read.effects.join(try self.readBracketAttributes())
+		end 'name' else if self.kind() == CTokenKind.leftParen and not self.opensParameters(naming) 'group'
+			self.step()
+			let inner = try self.readDeclarator(naming)
+			try self.expect(CTokenKind.rightParen, wanted: "a declarator ends")
+			read.nameAt = inner.nameAt.clone()
+			read.place = inner.place
+			read.effects.join(inner.effects)
+			for modifier in inner.modifiers 'modifiers'
+				read.modifiers.push(modifier.clone())
+			end 'modifiers'
+		end 'group' else if naming == CNaming.named 'none'
+			try self.refuse("a declaration has its name")
+		end 'none'
+		while true 'suffixes'
+			if self.kind() == CTokenKind.leftBracket and not self.takesAttribute() 'array'
+				let modifier = try self.readArray(read)
+				read.modifiers.push(modifier)
+			end 'array' else if self.kind() == CTokenKind.leftParen 'function'
+				read.modifiers.push(CModifier.function(try self.readParameters()))
+			end 'function' else 'end'
+				return
+			end 'end'
+			read.effects.join(try self.readBracketAttributes())
+		end 'suffixes'
+	end 'readDirect'
+
+	// readBracketAttributes reads the `[[...]]` after a name or a suffix, which belongs to what is declared.
+	function readBracketAttributes(mutates self) returns CAttributes throws Stop
+		if self.kind() != CTokenKind.leftBracket then return CAttributes.none()
+		return try self.readAttributes()
+	end 'readBracketAttributes'
+
+	// opensParameters is whether a `(` with no name before it starts the parameters of a function with no name: `int (void)`, but not
+	// `int (*)(void)`.
+	function opensParameters(naming CNaming) returns bool
+		if naming == CNaming.named then return false
+		let next = table.successor(cursor)
+		let kind = self.kindAt(next)
+		if kind == CTokenKind.rightParen or kind == CTokenKind.ellipsis then return true
+		let word = self.wordAt(next)
+		if word == CWord.attributeWord or word == CWord.ignoredWord then return false
+		return self.startsType(next) or word == CWord.storageWord
+	end 'opensParameters'
+
+	function readArray(mutates self, mutates read CDeclarator) returns CModifier throws Stop
+		let opened = self.place()
+		self.step()
+		var qualifiers = CQualifiers.none()
+		while true 'words'
+			let word = self.word()
+			if self.takeQualifier(word, qualifiers: qualifiers) then continue 'words'
+			if word != CWord.staticWord then break 'words'
+			if unit.cTarget.isCl() then try self.refuse("cl has the length of an array")
+			self.step()
+		end 'words'
+		if self.takes(CTokenKind.rightBracket) then return CModifier.array(CArrayLength.unwritten, qualifiers: qualifiers)
+		if self.kind() == CTokenKind.star and self.after() == CTokenKind.rightBracket 'star'
+			self.step()
+			self.step()
+			blame(read.effects.fault, why: "has an array of a length that is not a constant", place: opened)
+			return CModifier.array(CArrayLength.unwritten, qualifiers: qualifiers)
+		end 'star'
+		let subject = "the length of '{self.textAt(read.nameAt.clone().unwrap())}'" if read.nameAt.isSome() else "the length of an array"
+		let length = try self.constant(subject)
+		try self.expect(CTokenKind.rightBracket, wanted: "the length of an array ends")
+		return CModifier.array(self.lengthFrom(length, subject: subject, place: opened), qualifiers: qualifiers)
+	end 'readArray'
+
+	function lengthFrom(mutates self, length CConstant, subject String, place Place) returns CArrayLength
+		return match length 'length'
+			known(number) gives self.countFrom(number.value, subject: subject, place: place)
+			unsure(why) gives CArrayLength.undecided(why)
+		end 'length'
+	end 'lengthFrom'
+
+	function countFrom(mutates self, n ast.I128, subject String, place Place) returns CArrayLength
+		if n.hi == 0 and n.lo <= mostSize then return CArrayLength.exactly(n.lo)
+		return CArrayLength.undecided(self.note(CUndecidedKind.constant, subject: subject, why: "{n.toString()} is no length of an array", place: place))
+	end 'countFrom'
+
+	// readParameters reads a list of parameters in a scope of its own.
+	function readParameters(mutates self) returns CParameterList throws Stop
+		var list = CParameterList.start(self.place())
+		self.step()
+		try self.deepen()
+		let firstName = hiddenNames.count()
+		let firstTag = hiddenTags.count()
+		scope = table.successor(scope)
+		if self.kind() == CTokenKind.rightParen 'empty'
+			list.hasPrototype = false
+		end 'empty' else if self.kind() == CTokenKind.name and self.word() == CWord.other and not self.startsType(cursor) and self.isNameList() 'names'
+			list.hasPrototype = false
+			while self.kind() == CTokenKind.name or self.kind() == CTokenKind.comma 'each'
+				self.step()
+			end 'each'
+		end 'names' else 'types'
+			try self.readParameterTypes(list)
+		end 'types'
+		scope = table.predecessor(scope)
+		self.unhide(firstName, firstTag: firstTag)
+		self.rise()
+		try self.expect(CTokenKind.rightParen, wanted: "a list of parameters ends")
+		return list
+	end 'readParameters'
+
+	// isNameList is whether what stands next is `a, b)`, the names of a function in the old style. Of one name alone, `(a)`, it is not
+	// known whether it is a type that nothing declares, unless the body or the types of the names follow.
+	function isNameList() returns bool
+		var at = cursor
+		while self.kindAt(at) == CTokenKind.name and self.wordAt(at) == CWord.other 'names'
+			at = table.successor(at)
+			if self.kindAt(at) == CTokenKind.rightParen 'end'
+				let next = table.successor(at)
+				return self.kindAt(next) == CTokenKind.leftBrace or self.startsType(next)
+			end 'end'
+			if self.kindAt(at) != CTokenKind.comma then return false
+			at = table.successor(at)
+		end 'names'
+		return false
+	end 'isNameList'
+
+	function readParameterTypes(mutates self, mutates list CParameterList) throws Stop
+		while true 'parameters'
+			if self.takes(CTokenKind.ellipsis) 'variadic'
+				if list.parameters.isEmpty() then throw Stop.at(list.place, why: "a function of '...' alone, which only gcc has")
+				list.isVariadic = true
+				return
+			end 'variadic'
+			if list.parameters.count() == mostParameters then throw Stop.at(self.place(), why: "a function of more than {mostParameters} parameters")
+			try self.readParameter(list)
+			if not self.takes(CTokenKind.comma) then return
+		end 'parameters'
+	end 'readParameterTypes'
+
+	function readParameter(mutates self, mutates list CParameterList) throws Stop
+		let whole = try self.readSole(CNaming.either, storage: "a storage class of a parameter")
+		let read = whole.read.clone()
+		let declarator = whole.declarator.clone()
+		var effects = whole.effects.clone()
+		effects.join(try self.readAttributes())
+		let written = try self.applied(declarator, base: read.typeId, effects: effects)
+		let isNamed = declarator.nameAt.isSome()
+		if self.isVoid(written) 'void'
+			let isAlone = list.parameters.isEmpty() and self.kind() == CTokenKind.rightParen and not isNamed
+			if not isAlone then throw Stop.at(read.place, why: "a parameter of type void")
+			return
+		end 'void'
+		let passed = try self.passedAs(written)
+		let name = self.textAt(declarator.nameAt.clone().unwrap()) if isNamed else ""
+		if isNamed then self.declare(self.spellingAt(declarator.nameAt.clone().unwrap()), meaning: CMeaning.object)
+		list.fault = eitherOf(list.fault, other: self.passedFault(effects, declarator: declarator))
+		if read.madeRecord.isSome() or read.madeEnum.isSome() then list.fault = eitherOf(list.fault, other: faultAt("defines {types.textOf(read.typeId)} among its parameters", place: read.place))
+		if scope > 0 and not unit.cTarget.isCl() then list.fault = eitherOf(list.fault, other: self.scopeFault(read.typeId, place: read.place))
+		list.fault = eitherOf(list.fault, other: self.lengthFault(written, place: declarator.place))
+		list.fault = eitherOf(list.fault, other: self.alignmentFault(passed, place: read.place))
+		list.parameters.push(CParameter.make(name, typeId: passed, written: written, writtenCount: types.lengthOf(written), place: declarator.place))
+	end 'readParameter'
+
+	// passedFault is why a parameter or a type with no name is not decided for its attributes.
+	function passedFault(effects CAttributes, declarator CDeclarator) returns MaybeFault
+		var others = effects.clone()
+		others.otherCall = Option.none
+		return eitherOf(self.faultOf(effects, declarator: declarator), other: others.misplaced())
+	end 'passedFault'
+
+	// scopeFault is why a parameter is not decided whose tag is first named in the list: to gcc and clang it is another type than one
+	// of its name outside.
+	function scopeFault(id CTypeId, place Place) returns MaybeFault
+		return match types.node(id).form 'form'
+			record(record) gives self.scopedFault(types.recordAt(record).tag, text: types.textOf(id), place: place)
+			enumeration(enumeration) gives self.scopedFault(types.enumAt(enumeration).tag, text: types.textOf(id), place: place)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'scopeFault'
+
+	function scopedFault(tag String, text String, place Place) returns MaybeFault
+		let id = unit.spellings.find(tag)
+		if not id.isSome() then return Option.none
+		let held = try tags.get(id.clone().unwrap() as Count) otherwise return Option.none
+		if held.scope == 0 then return Option.none
+		return faultAt("names {text} first among its parameters, which makes it another type than one of that name outside", place: place)
+	end 'scopedFault'
+
+	// lengthFault is why a parameter is not decided that is an array of a length that is not known.
+	function lengthFault(written CTypeId, place Place) returns MaybeFault
+		return match types.formOf(written) 'form'
+			array(_, length) gives self.unknownLength(length, place: place)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			function or
+			record or
+			enumeration or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'lengthFault'
+
+	function unknownLength(length CArrayLength, place Place) returns MaybeFault
+		return match length 'length'
+			undecided(why) gives faultAt("takes an array, and {self.reasonText(why)}", place: place)
+			exactly or
+			unwritten gives Option.none
+		end 'length'
+	end 'unknownLength'
+
+	// alignmentFault is why a number is not decided that is passed or given back by a typedef of another alignment: on arm64 gcc and
+	// clang do not place it alike.
+	function alignmentFault(id CTypeId, place Place) returns MaybeFault
+		let scalar = types.scalarOf(id)
+		let alignment = types.alignmentOf(id)
+		if not scalar.isSome() or not alignment.isSome() or alignment.clone().unwrap() == scalar.clone().unwrap().size() as Count then return Option.none
+		return faultAt("has {types.textOf(id)} by value, whose alignment is {alignment.clone().unwrap()}", place: place)
+	end 'alignmentFault'
+
+	function isVoid(id CTypeId) returns bool
+		return match types.formOf(id) 'form'
+			void gives true
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			enumeration or
+			typedef or
+			undecided gives false
+		end 'form'
+	end 'isVoid'
+
+	// passedAs is the type of a parameter that is written as an array or a function: a pointer to an element, or to the function. A
+	// `const` of the array is one of its elements.
+	function passedAs(mutates self, written CTypeId) returns CTypeId throws Stop
+		let behind = types.resolved(written)
+		let form = types.node(behind.typeId).form.clone()
+		let depth = table.successor(self.depthOf(written))
+		match form 'form'
+			array(element, _) then return try self.pointerToElement(element, isConst: behind.isConst, depth: depth)
+			function then return try self.addType(CTypeForm.pointer(written), qualifiers: CQualifiers.none(), depth: depth)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			record or
+			enumeration or
+			typedef or
+			undecided then return written
+		end 'form'
+	end 'passedAs'
+
+	function pointerToElement(mutates self, element CTypeId, isConst bool, depth Count) returns CTypeId throws Stop
+		var more = CQualifiers.none()
+		more.isConst = isConst
+		return try self.addType(CTypeForm.pointer(try self.qualified(element, more: more)), qualifiers: CQualifiers.none(), depth: depth)
+	end 'pointerToElement'
+
+	// applied is the type that a declarator makes of base. A convention in the declaration is one of each function in it: which of them
+	// it stands on differs by the compiler.
+	function applied(mutates self, declarator CDeclarator, base CTypeId, effects CAttributes) returns CTypeId throws Stop
+		var typeId = base
+		var at = declarator.modifiers.count()
+		while at > 0 'modifiers'
+			at = table.predecessor(at)
+			let modifier = table.itemAt(declarator.modifiers, at: at).clone()
+			match consumes modifier 'modifier'
+				pointer(qualifiers, isShort) then typeId = try self.pointerTo(typeId, qualifiers: qualifiers, isShort: isShort, place: declarator.place)
+				array(length, _) then typeId = try self.arrayOf(typeId, length: length, place: declarator.place)
+				function(list) then typeId = try self.functionOf(typeId, list: list, effects: effects, place: declarator.place)
+			end 'modifier'
+		end 'modifiers'
+		return typeId
+	end 'applied'
+
+	function pointerTo(mutates self, to CTypeId, qualifiers CQualifiers, isShort bool, place Place) returns CTypeId throws Stop
+		if isShort then return try self.noMaxonType("{types.textOf(to)} *__ptr32", place: place)
+		return try self.addType(CTypeForm.pointer(to), qualifiers: qualifiers, depth: self.depthBehind(to))
+	end 'pointerTo'
+
+	// depthBehind is the depth of a pointer to a type. A record starts again at 0, since what looks into a type stops at one.
+	function depthBehind(to CTypeId) returns Count
+		return match types.formOf(to) 'form'
+			record gives 1
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			enumeration or
+			typedef or
+			undecided gives table.successor(self.depthOf(to))
+		end 'form'
+	end 'depthBehind'
+
+	function arrayOf(mutates self, element CTypeId, consumes length CArrayLength, place Place) returns CTypeId throws Stop
+		if self.isFunction(element) or self.isVoid(element) then throw Stop.at(place, why: "an array of {types.textOf(element)}")
+		let depth = table.successor(self.depthOf(element))
+		let size = types.sizeOf(element)
+		let alignment = types.alignmentOf(element)
+		if size.isSome() and alignment.isSome() and not isDivided(size.clone().unwrap(), by: alignment.clone().unwrap()) then return try self.undecidedType(CUndecidedKind.contents, subject: "an array of {types.textOf(element)}", why: "has elements whose alignment does not divide their size", place: place)
+		let count = writtenLength(length)
+		if size.isSome() and count.isSome() and not productIn(size, b: count).isSome() then return try self.undecidedType(CUndecidedKind.contents, subject: "an array of {count.clone().unwrap()} {types.textOf(element)}", why: "is larger than any that the reader measures", place: place)
+		return try self.addType(CTypeForm.array(element, length: length), qualifiers: CQualifiers.none(), depth: depth)
+	end 'arrayOf'
+
+	function isFunction(id CTypeId) returns bool
+		return self.signatureOf(id).isSome()
+	end 'isFunction'
+
+	function signatureOf(id CTypeId) returns Option with CSignatureId
+		return match types.formOf(id) 'form'
+			function(signature) gives Option.some(signature)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			record or
+			enumeration or
+			typedef or
+			undecided gives Option.none
+		end 'form'
+	end 'signatureOf'
+
+	function functionOf(mutates self, result CTypeId, list CParameterList, effects CAttributes, place Place) returns CTypeId throws Stop
+		if self.isFunction(result) or types.elementOf(result).isSome() then throw Stop.at(place, why: "a function that gives back {types.textOf(result)}")
+		var depth = self.depthOf(result)
+		for parameter in list.parameters 'parameters'
+			depth = max(depth, self.depthOf(parameter.typeId))
+		end 'parameters'
+		var signature = CSignature.make(result, parameters: list.parameters.clone(), isVariadic: list.isVariadic, hasPrototype: list.hasPrototype)
+		signature.convention = effects.convention.clone()
+		types.signatures.push(signature)
+		let id = try table.predecessor(types.signatures.count()) as CSignatureId otherwise panic("cheader: more functions than tokens")
+		let typeId = try self.addType(CTypeForm.function(id), qualifiers: CQualifiers.none(), depth: table.successor(depth))
+		var fault = eitherOf(effects.otherCall, other: list.fault)
+		if not list.hasPrototype then fault = eitherOf(fault, other: faultAt("does not say what parameters it takes", place: list.place))
+		if list.isVariadic then fault = eitherOf(fault, other: faultAt("takes a variable number of arguments, which no declaration can", place: list.place))
+		fault = eitherOf(fault, other: self.alignmentFault(result, place: place))
+		if not fault.isSome() then return typeId
+		let reason = self.note(CUndecidedKind.declaration, subject: types.textOf(typeId), why: fault.clone().unwrap().why, place: fault.clone().unwrap().place)
+		var said = types.signatureAt(id).clone()
+		said.undecided = Option.some(reason)
+		table.setItemAt(types.signatures, at: id as Count, value: said)
+		return typeId
+	end 'functionOf'
+
+	// declare gives an ordinary name its meaning in the scope that is open, until the scope ends.
+	function declare(mutates self, name Count, consumes meaning CMeaning)
+		let before = meanings.remove(name)
+		if scope > 0 then hiddenNames.push(HiddenName.make(name, meaning: before))
+		meanings.insert(name, value: meaning)
+	end 'declare'
+
+	function declareTag(mutates self, name Count, consumes tag CTag)
+		let before = tags.remove(name)
+		if scope > 0 then hiddenTags.push(HiddenTag.make(name, tag: before))
+		tags.insert(name, value: tag)
+	end 'declareTag'
+
+	// unhide ends a scope: each name stands again for what it did before.
+	function unhide(mutates self, firstName Count, firstTag Count)
+		while hiddenNames.count() > firstName 'names'
+			let last = hiddenNames.pop()
+			_ = meanings.remove(last.name)
+			match last.meaning 'meaning'
+				some(meaning) then meanings.insert(last.name, value: meaning.clone())
+				none then continue 'names'
+			end 'meaning'
+		end 'names'
+		while hiddenTags.count() > firstTag 'tags'
+			let last = hiddenTags.pop()
+			_ = tags.remove(last.name)
+			match last.tag 'tag'
+				some(tag) then tags.insert(last.name, value: tag.clone())
+				none then continue 'tags'
+			end 'tag'
+		end 'tags'
+	end 'unhide'
+end 'CParser'
+
+function isDivided(size Count, by Count) returns bool
+	let rest = try size mod by otherwise return true
+	return rest == 0
+end 'isDivided'

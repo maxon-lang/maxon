@@ -1,0 +1,145 @@
+// The files that `safeffi check --header=` reads, from this host's disk: a regular file alone is opened, and one is known by the
+// name that the filesystem gives it, so that `#pragma once` closes a file however a path spells it.
+
+// HeaderEntry is what stands at a path that a header is read from.
+union HeaderEntry
+	file(size FileSize)
+	nothing
+	// other is what is there and is no regular file, as a message says it.
+	other(why String)
+	unseen(why String)
+end 'HeaderEntry'
+
+let noHeaderReason = "there is no such file"
+
+// headerEntryAt asks what the path names, a link followed, and opens nothing: the open of a FIFO can wait without end, and so
+// can a read of a device.
+function headerEntryAt(path String) returns HeaderEntry
+	#if os(Windows)
+		if namesWindowsDevice(path) then return HeaderEntry.other("it is a device name of Windows")
+	#endif
+	let named = try FilePath.from(path) otherwise return HeaderEntry.unseen("it is no path of this system")
+	let mode = try File.mode(named) otherwise (e) 'unseen'
+		return unseenHeader(e)
+	end 'unseen'
+	return match mode.kind 'kind'
+		regular gives regularHeader(named)
+		directory gives HeaderEntry.other("it is a directory")
+		namedPipe gives HeaderEntry.other("it is a named pipe, not a regular file")
+		socket gives HeaderEntry.other("it is a socket, not a regular file")
+		device or
+		characterDevice gives HeaderEntry.other("it is a device, not a regular file")
+		// `File.mode` follows a link, so the first is a link that leads to no file of a kind named here.
+		symbolicLink or
+		irregular gives HeaderEntry.other("it is not a regular file")
+	end 'kind'
+end 'headerEntryAt'
+
+function regularHeader(named FilePath) returns HeaderEntry
+	let info = try File.info(named) otherwise (e) 'unseen'
+		return unseenHeader(e)
+	end 'unseen'
+	return HeaderEntry.file(info.size)
+end 'regularHeader'
+
+function unseenHeader(failure FileAccessError) returns HeaderEntry
+	if failure == FileAccessError.notFound then return HeaderEntry.nothing
+	return HeaderEntry.unseen(headerFailureText(failure))
+end 'unseenHeader'
+
+function headerFailureText(failure FileAccessError) returns String
+	return match failure 'failure'
+		notFound gives noHeaderReason
+		accessDenied gives "no permission to read it"
+		busy gives "another process holds it"
+		failed gives "the system could not read it"
+	end 'failure'
+end 'headerFailureText'
+
+#if os(Windows)
+	// windowsDeviceNames are the last parts of a path that Windows takes for a device, whatever stands after a '.' or ':'.
+	let windowsDeviceNames = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³"]
+
+	// The prefix of a path into the namespace of devices, its separators written as `/`.
+	let windowsDeviceNamespace = "//./"
+
+	function namesWindowsDevice(path String) returns bool
+		var spelled = path.replace("\\", with: "/")
+		if spelled.startsWith(windowsDeviceNamespace) then return true
+		let parts = spelled.split("/")
+		var last = (try parts.get(parts.count() - 1) otherwise panic("driver: a path with no part")).clone()
+		if last.byteLength() > 1 and last.byteAt(1) == ':' then last = last.sliceBytes(2, endPos: last.byteLength()).clone()
+		for mark in [".", ":"] 'marks'
+			last = (try last.split(mark).get(0) otherwise panic("driver: a name with no part")).clone()
+		end 'marks'
+		return windowsDeviceNames.contains(last.trim().toUpper())
+	end 'namesWindowsDevice'
+#endif
+
+// DiskHeaders is the disk as the reader of headers asks it.
+type DiskHeaders implements cheader.HeaderFiles
+	static function make() returns DiskHeaders
+		return DiskHeaders{}
+	end 'make'
+
+	function read(path String, most Count) returns cheader.FileAnswer
+		return match headerEntryAt(path) 'entry'
+			file(size) gives headerContent(path, size: size, most: most)
+			nothing or
+			other gives cheader.FileAnswer.missing
+			unseen(why) gives cheader.FileAnswer.unreadable(why.clone())
+		end 'entry'
+	end 'read'
+end 'DiskHeaders'
+
+function headerContent(path String, size FileSize, most Count) returns cheader.FileAnswer
+	if size > most as FileSize then return cheader.FileAnswer.tooLarge
+	let named = try FilePath.from(path) otherwise panic("driver: a header that is there is at no path")
+	let bytes = try File.readRange(named, offset: 0, length: size as Count) otherwise (e) 'unread'
+		if e == FileAccessError.notFound then return cheader.FileAnswer.missing
+		return cheader.FileAnswer.unreadable(headerFailureText(e))
+	end 'unread'
+	let physical = try named.resolvedPhysically() otherwise (e) 'unnamed'
+		return cheader.FileAnswer.unreadable("the system does not say which file it is ({e.name})")
+	end 'unnamed'
+	return cheader.FileAnswer.file(bytes, identity: physical.path.clone())
+end 'headerContent'
+
+// NamedHeader is where a header of the command line is, or why it is not read.
+union NamedHeader
+	found(path String)
+	refused(why String)
+end 'NamedHeader'
+
+// namedHeader finds a header of the command line as gcc's `-include` and cl's `/FI` do: as it is written, from the working
+// directory, and where nothing is there and the name is relative, in the directories of `--include=` in order.
+function namedHeader(written String, directories ast.StringList) returns NamedHeader
+	match headerEntryAt(written) 'written'
+		file then return readableHeader(written)
+		other(why) then return NamedHeader.refused(why.clone())
+		unseen(why) then return NamedHeader.refused(why.clone())
+		nothing then break
+	end 'written'
+	let asWritten = try FilePath.from(written) otherwise panic("driver: a path with nothing at it is no path")
+	if asWritten.isAbsolute() then return NamedHeader.refused(noHeaderReason)
+	for directory in directories 'directories'
+		let path = "{directory}/{written}"
+		match headerEntryAt(path) 'there'
+			file then return readableHeader(path)
+			unseen(why) then return NamedHeader.refused("'{path}': {why}")
+			other or
+			nothing then continue 'directories'
+		end 'there'
+	end 'directories'
+	if directories.isEmpty() then return NamedHeader.refused("{noHeaderReason}; {commandline.includeFlag}<dir> has it looked for in <dir> too")
+	return NamedHeader.refused("{noHeaderReason}, here or in a directory that {commandline.includeFlag} gives")
+end 'namedHeader'
+
+// readableHeader is the header at path once a byte of it has been read, which a file that this user may not read refuses.
+function readableHeader(path String) returns NamedHeader
+	let named = try FilePath.from(path) otherwise panic("driver: a header that is there is at no path")
+	_ = try File.readRange(named, offset: 0, length: 1) otherwise (e) 'unread'
+		return NamedHeader.refused(headerFailureText(e))
+	end 'unread'
+	return NamedHeader.found(path.clone())
+end 'readableHeader'

@@ -208,6 +208,9 @@ export enum ForeignFaultKind
 	callbackReplaced
 end 'ForeignFaultKind'
 
+// argumentAlignment is what the address that a call gives C for an argument is a multiple of.
+export let argumentAlignment = foreignBlockAlignment
+
 // maxBytesByValue is the largest record that C takes or gives by value: the stub of the call copies it into its own frame in the
 // worker, whose stack and offsets are bounded.
 export let maxBytesByValue = 65536 as Count
@@ -302,12 +305,27 @@ end 'FieldTexts'
 function scalarCType(p Project, ms ModuleState, from ForeignScope, t TypeID) returns Option with CType
 	if t == p.builtins.boolTy then return Option.some(CType.byteBool)
 	if isForeignPointerAddress(p, ms: ms, t: t) then return Option.some(CType.pointer)
+	return match foreignScalarOf(p, ms: ms, t: t) 'scalar'
+		some(scalar) gives Option.some(scalar.cType(from))
+		none gives Option.none
+	end 'scalar'
+end 'scalarCType'
+
+function foreignScalarOf(p Project, ms ModuleState, t TypeID) returns Option with ForeignScalar
 	for scalar in ForeignScalar.allCases 'scalars'
 		let alias = foreignScalarType(p, ms: ms, scalar: scalar)
-		if alias != noType and (t == alias or isSubtypeOf(ms.types, reads: p.types, sub: t, sup: alias)) then return Option.some(scalar.cType(from))
+		if alias != noType and (t == alias or isSubtypeOf(ms.types, reads: p.types, sub: t, sup: alias)) then return Option.some(scalar)
 	end 'scalars'
 	return Option.none
-end 'scalarCType'
+end 'foreignScalarOf'
+
+// foreignScalarName is the alias of 'foreign' that the number type t is, or is a subtype of, or none.
+export function foreignScalarName(p Project, ms ModuleState, t TypeID) returns Option with String
+	return match foreignScalarOf(p, ms: ms, t: t) 'scalar'
+		some(scalar) gives Option.some(scalar.name.clone())
+		none gives Option.none
+	end 'scalar'
+end 'foreignScalarName'
 
 function foreignScalarType(p Project, ms ModuleState, scalar ForeignScalar) returns TypeID
 	return libraryTypeNamed(p, ms: ms, module: libraryForeignModule, name: scalar.name)
