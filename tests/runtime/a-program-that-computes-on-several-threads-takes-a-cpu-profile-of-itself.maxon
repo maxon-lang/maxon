@@ -1,0 +1,93 @@
+// A program that profiles itself computes on several green threads beside main, and has a method of the library call a function of its own
+// that sends a SIGPROF to main's thread. The profile holds samples of all of them. tests/servers/cli debugs it, and breaks in
+// BusyWait.paused and steps over its call of testSends.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> the computing green threads are sampled: yes
+//> the send of main's thread is sampled: yes
+//> the method of the library says that there was time for its pause: yes
+
+let testPath = "debugged.mxcpu"
+
+let testWorkers = 3 as Count
+
+// Main computes this long on each side of its send, at 100 samples a second of each thread 30 samples.
+let testComputeNanos = 300000000 as Count
+
+// How often a computing thread sends itself a SIGPROF on macOS, where no source sends one.
+let testSendNanos = 10000000 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		let stop = keep(wordBytes)
+		__Raw.storeWord(stop, offset: 0, value: unset)
+		sourcedCpuProfileBegun(testPath)
+		let workers = lotStarted(__Raw.codeAddress("testWorks"), argument: stop, count: testWorkers)
+		testComputes(testComputeNanos)
+		// The thread that sends is the thread that is sent to, as long as main stays on it.
+		_ = schedPin()
+		var wait = BusyWait.momentary()
+		let paused = wait.paused(testSends)
+		_ = schedUnpin()
+		testComputes(testComputeNanos)
+		__Raw.storeRelease(stop, offset: 0, value: set)
+		if lotAwaited(workers, count: testWorkers) != testWorkers then panic("a computing green thread did not end")
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		fileRemoved(testPath)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		reportIs("the computing green threads are sampled", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testWorks")) != 0)
+		reportIs("the send of main's thread is sampled", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testSends")) != 0)
+		reportIs("the method of the library says that there was time for its pause", ok: paused)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	// testSends stands in for the pause of a wait.
+	function testSends(pauseMs DurationMs)
+		if pauseMs == 0 then panic("a pause of no time")
+		signalOwnThread(profileSignal)
+	end 'testSends'
+
+	// testComputes keeps its thread computing for a span.
+	function testComputes(nanos Count)
+		let start = monotonicNanos()
+		var now = start
+		#if os(macOS)
+			var sentAt = start
+		#endif
+		while __Raw.wrappingSub(now, right: start) < nanos 'computes'
+			__Raw.spinPause()
+			now = monotonicNanos()
+			#if os(macOS)
+				if __Raw.wrappingSub(now, right: sentAt) >= testSendNanos 'send'
+					signalOwnThread(profileSignal)
+					sentAt = now
+				end 'send'
+			#endif
+		end 'computes'
+	end 'testComputes'
+
+	function testWorks(g Count) returns Count
+		let stop = greenArgument(g, index: 0)
+		// Each on a thread of its own.
+		_ = schedPin()
+		while __Raw.loadAcquire(stop, offset: 0) == unset 'works'
+			testComputes(testSendNanos)
+		end 'works'
+		_ = schedUnpin()
+		return 0
+	end 'testWorks'
+#endif

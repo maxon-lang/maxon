@@ -1,0 +1,50 @@
+// Which SIGPROF is a sample on Linux follows Go's validSIGPROF: that of a timer of processor time (SI_TIMER) on a thread that has one,
+// that of ITIMER_PROF (SI_KERNEL) on a thread that has none, and that of any other sender on either. So a thread with a timer is not
+// counted a second time by ITIMER_PROF, and the signal of a timer that the thread has deleted, which Linux before 6.13 still delivers, is no
+// sample. The thread's word says whether it has a timer.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> with no timer: a timer's signal 0, the itimer's 1, a process's 1
+//> with a timer: a timer's signal 1, the itimer's 0, a process's 1
+
+#if os(Linux)
+	// testSamplesBy is how many samples a signal of a sender of the si_code is.
+	function testSamplesBy(profile Count, registers Count, code Count) returns Count
+		stoppedBy(registers, code: code)
+		let before = samplesTaken(profile)
+		_ = profileSignalled(registers)
+		return __Raw.wrappingSub(samplesTaken(profile), right: before)
+	end 'testSamplesBy'
+
+	function testSay(profile Count, registers Count, name String)
+		let timer = testSamplesBy(profile, registers: registers, code: linuxSiTimer)
+		let itimer = testSamplesBy(profile, registers: registers, code: linuxSiKernel)
+		let process = testSamplesBy(profile, registers: registers, code: 0)
+		print("{name}: a timer's signal {timer}, the itimer's {itimer}, a process's {process}\n")
+	end 'testSay'
+
+	function testStopped()
+		osyield()
+	end 'testStopped'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		let profile = ringProfileBegun()
+		let context = __Raw.threadContext()
+		let registers = stoppedWith(__Raw.codeAddress("testStopped"), stackPointer: 0, framePointer: 0, link: 0)
+		testSay(profile, registers: registers, name: "with no timer")
+		// The word of a thread that has a timer, its id plus 1: no timer is made, so none signals the thread.
+		__Raw.storeWord(context, offset: contextCpuTimerOffset, value: 1)
+		testSay(profile, registers: registers, name: "with a timer")
+		__Raw.storeWord(context, offset: contextCpuTimerOffset, value: 0)
+		ringProfileEnded(profile)
+	#endif
+	return 0
+end 'main'

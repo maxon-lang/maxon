@@ -1,5 +1,6 @@
 // A thread has one timer of its processor time at most: a second arm deletes the first, whose signals then stop, and after a delete
-// the thread gets no more, however long it computes. A delete of a thread with no timer does nothing.
+// the thread gets no more, however long it computes. A delete of a thread with no timer does nothing. A count is of periods, several of
+// which one signal may stand for, and is held to the processor time that the thread used.
 // with: runtime/cputimers
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> a second timer is made: yes
@@ -11,6 +12,15 @@
 	let testRate = 100 as Count
 
 	let testComputeNanos = 100000000 as Count
+
+	let testPeriodNanos = 10000000 as Count
+
+	// The periods that are to reach the thread, the turns it computes on by for them, and the processor time it gives up at.
+	let testLeast = 5 as Count
+
+	let testTurnNanos = 1000000 as Count
+
+	let testMostNanos = 2000000000 as Count
 
 	function testArm() returns Count
 		if not armThreadCpuTimer(testRate) then panic("the thread was refused a timer")
@@ -28,12 +38,17 @@ function main() returns ExitCode
 		countProfSignals(record)
 		deleteThreadCpuTimer()
 		let first = testArm()
+		let start = clockNanosOf(linuxClockThreadCpu)
 		let second = testArm()
 		print("a second timer is made: {"yes" if second != 0 and first != 0 else "no"}\n")
 		let before = profSignals(record, offset: profOwnTimerOffset)
 		computeFor(testComputeNanos)
+		while __Raw.wrappingSub(profSignals(record, offset: profOwnTimerOffset), right: before) < testLeast and __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start) < testMostNanos 'due'
+			computeFor(testTurnNanos)
+		end 'due'
 		let own = __Raw.wrappingSub(profSignals(record, offset: profOwnTimerOffset), right: before)
-		print("signals of the second timer: {"about its rate" if own >= 5 and own <= 11 else "{own}"}\n")
+		let most = __Raw.wrappingAdd(__Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start) / testPeriodNanos, right: 1)
+		print("signals of the second timer: {"about its rate" if own >= testLeast and own <= most else "{own} periods, from {testLeast} to {most} due"}\n")
 		let other = profSignals(record, offset: profOtherTimerOffset)
 		print("signals of another timer: {"none" if other == 0 else "{other}"}\n")
 		deleteThreadCpuTimer()

@@ -1,0 +1,77 @@
+// A CPU profile started and stopped a hundred times while green threads compute on other threads leaves no timer behind. A computing
+// thread has a timer while the profile runs and gives it up once it runs a green thread after the stop, ITIMER_PROF is off, and the
+// process has no timer of its own that no thread names, which a start that made a second one for a thread would leave.
+// with: runtime/cpuprofiles
+// with: runtime/cputimers
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> a computing thread has a timer while it runs: yes
+//> the computing threads gave their timers up after the last stop: yes
+//> main has no timer: yes
+//> the itimer is off: yes
+//> no timer is left: yes
+
+#if os(Linux)
+	let testRounds = 100
+
+	let testWorkers = 4 as Count
+
+	let testTurnNanos = 1000000 as Count
+
+	// testWaitNanos bounds main's wait and testWorkNanos a computing thread's work, within the runner's deadline.
+	let testWaitNanos = 20000000000 as Count
+
+	let testWorkNanos = 40000000000 as Count
+
+	// The words that all share: whether the last stop has come, and whether a computing thread saw a timer of its own.
+	let testStoppedOffset = 0 as Count
+
+	let testTimedOffset = 8 as Count
+
+	let testWordsBytes = 16 as Count
+
+	// testWorks computes until it runs, after the last stop, on a thread with no timer.
+	function testWorks(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testWorkNanos)
+		while true 'turns'
+			computeFor(testTurnNanos)
+			let timed = __Raw.loadWord(__Raw.threadContext(), offset: contextCpuTimerOffset) != 0
+			if timed then __Raw.storeRelease(words, offset: testTimedOffset, value: set)
+			if not timed and __Raw.loadAcquire(words, offset: testStoppedOffset) != unset then return 0
+			if monotonicNanos() > deadline then panic("a computing thread kept its timer past the last stop")
+		end 'turns'
+		return 0
+	end 'testWorks'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testWatch)
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		let profile = sourcedRingProfileBegun()
+		let workers = lotStarted(__Raw.codeAddress("testWorks"), argument: words, count: testWorkers)
+		reportIs("a computing thread has a timer while it runs", ok: lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testTimedOffset), was: unset), withinNanos: testWaitNanos))
+		for _ in 0 upto testRounds 'rounds'
+			setProfileRate(scheduler, profile: profile, rate: noProfileRate)
+			setProfileRate(scheduler, profile: profile, rate: profileRate)
+			computeFor(testTurnNanos)
+		end 'rounds'
+		ringProfileEnded(profile)
+		__Raw.storeRelease(words, offset: testStoppedOffset, value: set)
+		reportIs("the computing threads gave their timers up after the last stop", ok: lotAwaited(workers, count: testWorkers) == testWorkers)
+		reportIs("main has no timer", ok: __Raw.loadWord(__Raw.threadContext(), offset: contextCpuTimerOffset) == 0)
+		reportIs("the itimer is off", ok: processTimerMicros() == 0)
+		reportIs("no timer is left", ok: timersLeft() == 0)
+	#endif
+	return 0
+end 'main'

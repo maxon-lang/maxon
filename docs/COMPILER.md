@@ -10345,6 +10345,13 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   runs a green thread (`threadProfileMet`) and gives it up before it ends. The handler returns at once on a thread with no mark, and
   adds its sample only where the thread's mark is the profile's, which it asks under the profile's spin word. So a signal that comes late,
   after a stop or in the next profile, is no sample.
+- **What sends SIGPROF on Linux** (`linux_cputimer.maxon`). As Go: each thread that takes the profile's mark makes a timer of its own
+  processor time (`timer_create`), at the profile's rate, whose signal goes to it alone, and deletes it as it gives the mark up, so one
+  born while the profile runs has one and one that ends leaves none. A thread idle at the stop deletes its own as it next runs a green
+  thread. `ITIMER_PROF` of the process runs beside them from start to stop for a thread that the system refused a timer, which Linux
+  does at the user's limit of queued signals. A signal counts by its sender (`profileSignalCounts`, Go's `validSIGPROF`): a timer's on a
+  thread that has one, `ITIMER_PROF`'s on a thread that has none, any other on either. Linux counts `ITIMER_PROF`'s time by its ticks,
+  so a thread on it is sampled less often on a machine that is shared.
 - **The walk** (`sampleStack`). The place, then the stopped function's own return where no frame record holds it (`ownReturn`), then
   the return of each frame record, 64 addresses at most. Returns are written as they lie on the stack, a changed one as the one it had. A thread
   in the system's code or on its own stack for a green thread is sampled by its system record, at the call. A stop in `rt.asyncPreempt` or

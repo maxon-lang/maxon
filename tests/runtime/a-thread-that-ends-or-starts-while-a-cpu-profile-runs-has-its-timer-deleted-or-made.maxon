@@ -1,0 +1,88 @@
+// A thread that starts while a CPU profile runs has a timer of its processor time from its first green thread on and is sampled, and one
+// that ends deletes its timer as it goes. Each green thread here is pinned to its thread, which so ends as the green thread returns, so
+// that once the threads that stood idle at the start are used up, each runs on a thread made after it.
+// with: runtime/cpuprofiles
+// with: runtime/cputimers
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 30000
+//> threads started while the profile ran: yes
+//> each had a timer: yes
+//> each timer is deleted with its thread: yes
+//> the threads are sampled: yes
+
+#if os(Linux)
+	// Rounds go on until this many ran on threads made after the start, and no more than testMostRounds.
+	let testBornRounds = 3 as Count
+
+	let testMostRounds = 16 as Count
+
+	// 100 ms at profileRate, which is 100 a second, are 10 samples a round.
+	let testComputeNanos = 100000000 as Count
+
+	let testLeast = 15 as Count
+
+	// What a round's green thread leaves of its thread: the context, the number and the timer's word.
+	let testContextOffset = 0 as Count
+
+	let testNumberOffset = 8 as Count
+
+	let testTimerOffset = 16 as Count
+
+	let testWordsBytes = 24 as Count
+
+	// testLeavesNanos bounds the wait for the end of a thread, within the runner's deadline.
+	let testLeavesNanos = 8000000000 as Count
+
+	function testEndsComputing(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		_ = schedPin()
+		computeFor(testComputeNanos)
+		let context = __Raw.threadContext()
+		__Raw.storeWord(words, offset: testContextOffset, value: context)
+		__Raw.storeWord(words, offset: testNumberOffset, value: threadNumber(context))
+		__Raw.storeWord(words, offset: testTimerOffset, value: __Raw.loadWord(context, offset: contextCpuTimerOffset))
+		return 0
+	end 'testEndsComputing'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testWatch)
+		let profile = sourcedRingProfileBegun()
+		// Threads are numbered as they are made.
+		let lastBefore = __Raw.loadAcquire(scheduler, offset: schedMachinesOffset)
+		// Main holds its own thread, so that the green threads that end run on others.
+		_ = schedPin()
+		let words = keep(testWordsBytes)
+		var born = 0 as Count
+		var rounds = 0 as Count
+		var timed = true
+		var deleted = true
+		while born < testBornRounds and rounds < testMostRounds 'rounds'
+			rounds = __Raw.wrappingAdd(rounds, right: 1)
+			fillWords(words, bytes: testWordsBytes, word: 0)
+			_ = lotAwaited(lotStarted(__Raw.codeAddress("testEndsComputing"), argument: words, count: 1), count: 1)
+			let number = __Raw.loadWord(words, offset: testNumberOffset)
+			let timer = __Raw.loadWord(words, offset: testTimerOffset)
+			if number > lastBefore then born = __Raw.wrappingAdd(born, right: 1)
+			timed = timed and timer != 0
+			if not lookUntil(UnsignalledState.goneFromContext(__Raw.loadWord(words, offset: testContextOffset), number: number), withinNanos: testLeavesNanos) then panic("the thread never ended")
+			if timer != 0 then deleted = deleted and failed(__Raw.syscall1(linuxSysTimerDelete, arg1: __Raw.wrappingSub(timer, right: 1)))
+		end 'rounds'
+		_ = schedUnpin()
+		reportIs("threads started while the profile ran", ok: born == testBornRounds)
+		reportIs("each had a timer", ok: timed)
+		reportIs("each timer is deleted with its thread", ok: timed and deleted)
+		reportIs("the threads are sampled", ok: samplesThrough(ringRecords(profile), past: ringPast(profile), code: __Raw.codeAddress("testEndsComputing")) >= testLeast)
+		ringProfileEnded(profile)
+	#endif
+	return 0
+end 'main'

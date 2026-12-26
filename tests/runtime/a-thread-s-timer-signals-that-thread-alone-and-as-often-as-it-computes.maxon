@@ -1,7 +1,9 @@
 // A thread's timer of its processor time sends SIGPROF to that thread alone, about as often as the thread computes at the timer's
 // rate, and a thread that sleeps gets next to none: one signal at most, where the random first expiry falls before it sleeps. Each of
 // two threads that compute counts the signals of its own timer and no others, and neither a thread that computes with no timer nor
-// main gets any.
+// main gets any. A count is of periods, several of which one signal may stand for, and is held to the processor time that the thread
+// used, which on a virtual machine grows by what its host takes away too. The kernel looks at a timer at its tick, so a thread goes on
+// computing until its periods have reached it.
 // with: runtime/threads
 // with: runtime/cputimers
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
@@ -15,8 +17,15 @@
 	// A hundred signals a second, one for each 10 ms that a thread computes.
 	let testRate = 100 as Count
 
-	// A thread's words, after its record of signals: how long it computes and how long it sleeps, whether it has a timer, and the word
-	// that it wakes main by.
+	let testPeriodNanos = 10000000 as Count
+
+	// The turn that a thread computes on by for the periods that are to reach it, and the processor time it gives up at.
+	let testTurnNanos = 1000000 as Count
+
+	let testMostNanos = 2000000000 as Count
+
+	// A thread's words, after its record of signals: how long it computes and how long it sleeps, whether it has a timer, the word
+	// that it wakes main by, and the processor time it used with its timer.
 	let testComputeOffset = 32 as Count
 
 	let testSleepOffset = 40 as Count
@@ -25,12 +34,16 @@
 
 	let testDoneOffset = 56 as Count
 
-	let testWordsBytes = 64 as Count
+	let testUsedOffset = 64 as Count
+
+	let testWordsBytes = 72 as Count
 
 	function testThread(context Count)
 		let words = testThreadArgument(context)
 		countProfSignals(words)
-		if __Raw.loadWord(words, offset: testTimedOffset) != unset 'timed'
+		let start = clockNanosOf(linuxClockThreadCpu)
+		let timed = __Raw.loadWord(words, offset: testTimedOffset) != unset
+		if timed 'timed'
 			if not armThreadCpuTimer(testRate) then panic("the thread was refused a timer")
 		end 'timed'
 		let time = __Raw.frameBuffer(linuxTimespecBytes)
@@ -38,8 +51,13 @@
 		while failed(sysNanosleep(time, remaining: time)) 'interrupted'
 			__Raw.spinPause()
 		end 'interrupted'
-		computeFor(__Raw.loadWord(words, offset: testComputeOffset))
+		let compute = __Raw.loadWord(words, offset: testComputeOffset)
+		computeFor(compute)
+		while timed and __Raw.wrappingAdd(profSignals(words, offset: profOwnTimerOffset), right: 2) < compute / testPeriodNanos and __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start) < testMostNanos 'due'
+			computeFor(testTurnNanos)
+		end 'due'
 		deleteThreadCpuTimer()
+		__Raw.storeWord(words, offset: testUsedOffset, value: __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start))
 		__Raw.storeRelease(words, offset: testDoneOffset, value: set)
 		futexWake(__Raw.wrappingAdd(words, right: testDoneOffset), sleepers: 1)
 		endTestThread(context)
@@ -61,14 +79,25 @@
 		end 'runs'
 	end 'testEnded'
 
-	// testVerdict is what a thread's record says of the signals of its own timer, from least to most of them, and of no other signal.
-	function testVerdict(words Count, least Count, most Count) returns String
+	// testVerdict is what a thread's record says of the periods of its own timer, at least least and no more than its processor time
+	// holds, and of no other signal.
+	function testVerdict(words Count, least Count) returns String
+		let periods = __Raw.loadWord(words, offset: testUsedOffset) / testPeriodNanos
 		let own = profSignals(words, offset: profOwnTimerOffset)
 		let others = __Raw.wrappingAdd(profSignals(words, offset: profOtherTimerOffset), right: __Raw.wrappingAdd(profSignals(words, offset: profItimerOffset), right: profSignals(words, offset: profOtherSenderOffset)))
 		if others != 0 then return "{others} signals that its timer did not send, and {own} of its own"
-		if own < least or own > most then return "{own} signals of its own timer"
+		if own < least or own > __Raw.wrappingAdd(periods, right: 1) then return "{own} periods of its own timer, from {least} to {__Raw.wrappingAdd(periods, right: 1)} due"
 		return ""
 	end 'testVerdict'
+
+	// testSilent is what a record that should hold no signal holds.
+	function testSilent(record Count) returns String
+		var signals = 0 as Count
+		for offset in [profOwnTimerOffset, profOtherTimerOffset, profItimerOffset, profOtherSenderOffset] 'kinds'
+			signals = __Raw.wrappingAdd(signals, right: profSignals(record, offset: offset))
+		end 'kinds'
+		return "" if signals == 0 else "{signals} signals"
+	end 'testSilent'
 
 	function testSaid(who String, verdict String, met String)
 		if streq(verdict, right: "") 'met'
@@ -96,11 +125,11 @@ function main() returns ExitCode
 		testEnded(shorter)
 		testEnded(asleep)
 		testEnded(untimed)
-		testSaid("longer", verdict: testVerdict(longer, least: 10, most: 21), met: "about its rate, of its own timer")
-		testSaid("shorter", verdict: testVerdict(shorter, least: 3, most: 7), met: "about its rate, of its own timer")
-		testSaid("asleep", verdict: testVerdict(asleep, least: 0, most: 1), met: "next to none")
-		testSaid("with no timer", verdict: testVerdict(untimed, least: 0, most: 0), met: "none")
-		testSaid("main", verdict: testVerdict(main, least: 0, most: 0), met: "none")
+		testSaid("longer", verdict: testVerdict(longer, least: 10), met: "about its rate, of its own timer")
+		testSaid("shorter", verdict: testVerdict(shorter, least: 3), met: "about its rate, of its own timer")
+		testSaid("asleep", verdict: testVerdict(asleep, least: 0), met: "next to none")
+		testSaid("with no timer", verdict: testSilent(untimed), met: "none")
+		testSaid("main", verdict: testSilent(main), met: "none")
 	#endif
 	return 0
 end 'main'

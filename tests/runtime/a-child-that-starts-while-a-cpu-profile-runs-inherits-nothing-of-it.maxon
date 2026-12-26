@@ -1,9 +1,11 @@
-// A process that a program starts while a CPU profile runs is no part of it: SIGPROF is not blocked in it, has its default action there and
-// not the program's handler, and no thread of it is sampled. That holds for every way that the runtime starts one: a run whose
-// output is collected or discarded, one that ends its tree, one that leads a group, one whose streams are read on demand, a traced one, a detached one, and the worker
-// of a foreign library. Meanwhile the thread that starts them gets SIGPROF as fast as two threads send it, and its own handler takes each
-// one, so a start that let one through at a wrong moment would run that handler in the child, on the program's memory.
+// A process that a program starts while a CPU profile runs is no part of it: SIGPROF is not blocked in it, has its default action
+// there and not the program's handler, no thread of it is sampled, and it has no timer of processor time and no ITIMER_PROF of the
+// program's. That holds for every way that the runtime starts one: a run whose output is collected or discarded, one that ends its
+// tree, one that leads a group, one whose streams are read on demand, a traced one, a detached one, and the worker of a foreign
+// library. Meanwhile the thread that starts them gets SIGPROF as fast as two threads send it, and its own handler takes each one, so
+// a start that let one through at a wrong moment would run that handler in the child, on the program's memory.
 // with: runtime/cpuprofiles
+// with: runtime/cputimers
 // with: runtime/foreigners
 // with: runtime/handcallbacks
 // with: runtime/looks
@@ -15,14 +17,15 @@
 // unsupported-targets: x64-windows, wasm32-wasi
 // model-gap: files
 // deadline-ms: 60000
-//> a run whose output is collected: SIGPROF let through, by default, no mark
-//> a run whose output is discarded: SIGPROF let through, by default, no mark
-//> a run that ends its tree: SIGPROF let through, by default, no mark
-//> a run that leads a group: SIGPROF let through, by default, no mark
-//> a run whose streams are read on demand: SIGPROF let through, by default, no mark
-//> a traced run: SIGPROF let through, by default, no mark
-//> a detached child: SIGPROF let through, by default, no mark
-//> a foreign library's worker: SIGPROF let through, by default
+//> the program has its timers: yes
+//> a run whose output is collected: SIGPROF let through, by default, no timer, no mark
+//> a run whose output is discarded: SIGPROF let through, by default, no timer, no mark
+//> a run that ends its tree: SIGPROF let through, by default, no timer, no mark
+//> a run that leads a group: SIGPROF let through, by default, no timer, no mark
+//> a run whose streams are read on demand: SIGPROF let through, by default, no timer, no mark
+//> a traced run: SIGPROF let through, by default, no timer, no mark
+//> a detached child: SIGPROF let through, by default, no timer, no mark
+//> a foreign library's worker: SIGPROF let through, by default, no timer
 //> the profile of the program: yes
 
 let testPath = "parent.mxcpu"
@@ -35,6 +38,9 @@ let testTokens = 3 as Count
 
 let testStateIndex = 0 as Count
 
+// Ids below this one cover those of the program's timers, one for each thread that runs green threads.
+let testTimerIds = 64 as Count
+
 function main() returns ExitCode
 	#if os(Linux) or os(macOS)
 		// A program that waits has the scheduler, so main runs on a green thread.
@@ -44,7 +50,8 @@ function main() returns ExitCode
 			return 0
 		end 'child'
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
-		cpuProfileBegun(testPath)
+		sourcedCpuProfileBegun(testPath)
+		reportIs("the program has its timers", ok: testHasTimers())
 		let senders = sendersStarted(testSenders)
 		let rendezvous = rendezvousOpen()
 		testRuns(rendezvous)
@@ -63,19 +70,44 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Linux) or os(macOS)
-	// testState is what this process does with SIGPROF: 1 for one that its thread blocks, and 2 for one that has another action than the default.
+	// testState is what this process does with SIGPROF: 1 for one that its thread blocks, 2 for one that has another action than the default,
+	// and 4 for a timer of processor time or an ITIMER_PROF of its own.
 	function testState() returns Count
 		var state = 0 as Count
 		if (signalsBlocked() and signalSetBit(profileSignal)) != 0 then state = 1
 		let found = __Raw.frameBuffer(sigactionBytes)
 		if failed(signalActionReadResult(profileSignal, found: found)) then panic("the action of SIGPROF was not read")
 		if __Raw.loadWord(found, offset: 0) != 0 then state = state or 2
+		if testTimerFound() then state = state or 4
 		return state
 	end 'testState'
 
 	function testStateName(state Count) returns String
-		return "SIGPROF {"let through" if (state and 1) == 0 else "blocked"}, {"by default" if (state and 2) == 0 else "handled"}"
+		return "SIGPROF {"let through" if (state and 1) == 0 else "blocked"}, {"by default" if (state and 2) == 0 else "handled"}, {"no timer" if (state and 4) == 0 else "a timer"}"
 	end 'testStateName'
+
+	// testHasTimers is whether the program has the sources of SIGPROF that Linux gives a CPU profile, the thread's timer and the
+	// process's; macOS has none of them.
+	function testHasTimers() returns bool
+		#if os(Linux)
+			return __Raw.loadWord(__Raw.threadContext(), offset: contextCpuTimerOffset) != 0 and processTimerMicros() != 0
+		#else
+			return true
+		#endif
+	end 'testHasTimers'
+
+	// testTimerFound is whether this process has a timer: an ITIMER_PROF, or a timer of timer_create among the first ids.
+	function testTimerFound() returns bool
+		#if os(Linux)
+			var found = processTimerMicros() != 0
+			for id in 0 upto testTimerIds 'ids'
+				if not failed(__Raw.syscall1(linuxSysTimerDelete, arg1: id)) then found = true
+			end 'ids'
+			return found
+		#else
+			return false
+		#endif
+	end 'testTimerFound'
 
 	function testMark() returns Count
 		return __Raw.loadWord(__Raw.threadContext(), offset: contextProfileMarkOffset) or __Raw.loadWord(schedulerOfThread(), offset: schedProfileMarkOffset)

@@ -6,9 +6,14 @@
 	let stopRegistersBytes = 4096 as Count
 
 	// stoppedWith is a room of the registers of code stopped at an instruction with a stack pointer, a frame pointer and, on arm64, a link
-	// register, which the process keeps.
+	// register, which the process keeps. On Linux the room has a siginfo where a signal's frame has it (signalInfoAddress), whose zeroes
+	// say that a process sent the signal.
 	export function stoppedWith(instruction Count, stackPointer Count, framePointer Count, link Count) returns Count
-		let registers = keep(stopRegistersBytes)
+		#if os(Linux)
+			let registers = __Raw.wrappingAdd(keep(linuxSiginfoBytes + stopRegistersBytes), right: linuxSiginfoBytes)
+		#else
+			let registers = keep(stopRegistersBytes)
+		#endif
 		#if os(Windows)
 			__Raw.storeWord(registers, offset: windowsContextRipOffset, value: instruction)
 			__Raw.storeWord(registers, offset: windowsContextRspOffset, value: stackPointer)
@@ -26,6 +31,13 @@
 		#endif
 		return registers
 	end 'stoppedWith'
+
+	#if os(Linux)
+		// stoppedBy says of the registers of stoppedWith which sender their signal had, by its si_code.
+		export function stoppedBy(registers Count, code Count)
+			__Raw.storeWord32(signalInfoAddress(registers), offset: linuxSiginfoCodeOffset, value: code)
+		end 'stoppedBy'
+	#endif
 
 	// systemRecordIs writes the thread's system record of a call, or clears it for a pc of noReturn.
 	export function systemRecordIs(sp Count, fp Count, pc Count)

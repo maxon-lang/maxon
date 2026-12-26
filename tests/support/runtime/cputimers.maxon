@@ -3,8 +3,9 @@
 // Linux alone has the timers that send it.
 
 #if os(Linux)
-	// A record counts the signals of the timer that the thread's context names, those of any other timer of timer_create, those of
-	// ITIMER_PROF and those of anything else, a word each.
+	// A record counts the periods of the timer that the thread's context names, those of any other timer of timer_create, and the signals of
+	// ITIMER_PROF and of anything else, a word each. A kernel that finds several periods of a timer past sends one signal, which says how
+	// many more it stands for (si_overrun), as it does on a machine with more threads to run than processors.
 	export let profOwnTimerOffset = 0 as Count
 
 	export let profOtherTimerOffset = 8 as Count
@@ -40,11 +41,7 @@
 
 	// A preemption's signal calls the same code, and goes on to the runtime's.
 	function profSignal(signalContext Count)
-		#if arch(arm64)
-			let info = __Raw.wrappingSub(signalContext, right: linuxArm64SigframeUcontextOffset)
-		#else
-			let info = __Raw.wrappingAdd(signalContext, right: linuxX64UcontextBytes)
-		#endif
+		let info = signalInfoAddress(signalContext)
 		if __Raw.loadWord32(info, offset: linuxSiginfoSignoOffset) != linuxSigprof 'preemption'
 			preemptSignal(signalContext)
 			return
@@ -52,14 +49,71 @@
 		let context = __Raw.threadContext()
 		let code = __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset)
 		var offset = profOtherSenderOffset
+		var periods = 1 as Count
 		if code == linuxSiKernel then offset = profItimerOffset
 		if code == linuxSiTimer 'timer'
 			let timer = __Raw.wrappingAdd(__Raw.loadWord32(info, offset: linuxSiginfoTimerIdOffset), right: 1)
 			offset = profOwnTimerOffset if timer == __Raw.loadWord(context, offset: contextCpuTimerOffset) else profOtherTimerOffset
+			periods = __Raw.wrappingAdd(periods, right: __Raw.loadWord32(info, offset: linuxSiginfoOverrunOffset))
 		end 'timer'
 		let record = __Raw.loadWord(context, offset: contextTestArgumentOffset)
-		__Raw.storeRelease(record, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: 1))
+		__Raw.storeRelease(record, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: periods))
 	end 'profSignal'
+
+	// A struct rlimit is the soft limit and the hard one, 64 bits each.
+	let testRlimitBytes = 16 as Count
+
+	// refuseTimers takes the user's room for queued signals away, which timer_create takes one of.
+	export function refuseTimers()
+		let limit = __Raw.frameBuffer(testRlimitBytes)
+		fillWords(limit, bytes: testRlimitBytes, word: 0)
+		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitSigpending, arg3: limit, arg4: 0)) then panic("the limit of queued signals was not lowered")
+	end 'refuseTimers'
+
+	// No test sets a period above this.
+	let testSecondsMost = 1000 as Count
+
+	// processTimerMicros is the period of ITIMER_PROF in microseconds, or 0 where it is not set, which the look leaves as it was: setitimer
+	// alone gives what it was, so it stops the timer and sets it again.
+	export function processTimerMicros() returns Count
+		let none = __Raw.frameBuffer(linuxItimervalBytes)
+		fillWords(none, bytes: linuxItimervalBytes, word: 0)
+		let found = __Raw.frameBuffer(linuxItimervalBytes)
+		if failed(__Raw.syscall3(linuxSysSetitimer, arg1: linuxItimerProf, arg2: none, arg3: found)) then panic("the itimer was not read")
+		if timevalMicros(__Raw.wrappingAdd(found, right: linuxItimervalValueOffset)) == 0 then return 0
+		if failed(__Raw.syscall3(linuxSysSetitimer, arg1: linuxItimerProf, arg2: found, arg3: noOldTimerValue)) then panic("the itimer was not set again")
+		return timevalMicros(__Raw.wrappingAdd(found, right: linuxItimervalIntervalOffset))
+	end 'processTimerMicros'
+
+	function timevalMicros(time Count) returns Count
+		let seconds = __Raw.loadWord(time, offset: 0)
+		let micros = __Raw.loadWord(time, offset: linuxTimevalMicrosOffset)
+		if seconds > testSecondsMost or micros >= microsPerSecond then panic("the itimer has a period of {seconds} s and {micros} us")
+		return seconds * microsPerSecond + micros
+	end 'timevalMicros'
+
+	// timersLeft is how many timers of timer_create the process has that no thread's context names: each of the ids below a new timer's,
+	// since Linux gives none again. It takes the running thread's timer away, and nothing may arm or delete one meanwhile.
+	export function timersLeft() returns Count
+		if not armThreadCpuTimer(1) then panic("the thread was refused a timer")
+		let probe = __Raw.wrappingSub(__Raw.loadWord(__Raw.threadContext(), offset: contextCpuTimerOffset), right: 1)
+		deleteThreadCpuTimer()
+		var left = 0 as Count
+		for id in 0 upto probe 'ids'
+			if not timerHeld(id) and not failed(__Raw.syscall1(linuxSysTimerDelete, arg1: id)) then left = __Raw.wrappingAdd(left, right: 1)
+		end 'ids'
+		return left
+	end 'timersLeft'
+
+	// timerHeld is whether a thread on the scheduler's list names the timer of an id.
+	function timerHeld(id Count) returns bool
+		var thread = __Raw.loadAcquire(schedulerOfThread(), offset: schedAllThreadsOffset)
+		while thread != noThread 'threads'
+			if __Raw.loadWord(thread, offset: contextCpuTimerOffset) == __Raw.wrappingAdd(id, right: 1) then return true
+			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+		end 'threads'
+		return false
+	end 'timerHeld'
 
 	// computeFor has the running thread compute until it has used a number of nanoseconds more of processor time.
 	export function computeFor(nanos Count)

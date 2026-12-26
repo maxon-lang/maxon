@@ -1,0 +1,83 @@
+// A CPU profile's samples of the code that runs in a green thread, in a behaviour of a service and in the iterations of a parallel loop
+// have the functions that ran it among their frames, down to the bottom of the green thread's stack, which names it.
+// with: runtime/cpuprofiles
+// with: runtime/cputimers
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 30000
+//> a green thread is in its samples: yes
+//> a service is in its samples: yes
+//> a parallel loop is in its samples: yes
+
+#if os(Linux)
+	// 200 ms at profileRate, which is 100 a second, are 20 samples; a loop's iterations share theirs.
+	let testComputeNanos = 200000000 as Count
+
+	let testIterationNanos = 50000000 as Count
+
+	let testIterations = 4
+
+	let testLeast = 5 as Count
+
+	// testInGreen, testInService and testInLoop compute, each in its own place. The call past computeFor keeps its frame record.
+	function testInGreen() returns bool
+		computeFor(testComputeNanos)
+		_ = monotonicNanos()
+		return true
+	end 'testInGreen'
+
+	function testInService() returns bool
+		computeFor(testComputeNanos)
+		_ = monotonicNanos()
+		return true
+	end 'testInService'
+
+	function testInLoop()
+		computeFor(testIterationNanos)
+		_ = monotonicNanos()
+	end 'testInLoop'
+
+	service Computes has stopPolicy Drain
+		static function create() returns Self
+			return Self{}
+		end 'create'
+
+		export function computes() returns bool
+			return testInService()
+		end 'computes'
+	end 'Computes'
+
+	function testAsService()
+		let computes = spawn Computes.create()
+		_ = await try computes.computes() otherwise panic("the mailbox has room")
+		computes.stop()
+	end 'testAsService'
+
+	function testAsLoop()
+		parallel _ in 0 upto testIterations 'iterations'
+			testInLoop()
+		end 'iterations'
+	end 'testAsLoop'
+
+	function testNamed(profile Count, code Count, name String)
+		reportIs("{name} is in its samples", ok: samplesThrough(ringRecords(profile), past: ringPast(profile), code: code) >= testLeast)
+	end 'testNamed'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+		let profile = sourcedRingProfileBegun()
+		_ = await async testInGreen()
+		testAsService()
+		testAsLoop()
+		testNamed(profile, code: __Raw.codeAddress("testInGreen"), name: "a green thread")
+		testNamed(profile, code: __Raw.codeAddress("testInService"), name: "a service")
+		testNamed(profile, code: __Raw.codeAddress("testInLoop"), name: "a parallel loop")
+		ringProfileEnded(profile)
+	#endif
+	return 0
+end 'main'

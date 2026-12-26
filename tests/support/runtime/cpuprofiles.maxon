@@ -1,13 +1,14 @@
 // The CPU profiles that a test of the runtime takes: one into a file, which the test reads back, and one into a ring that no writer
-// empties, which the test reads in place, on the machine model too, whose runs have no files. No timer sends SIGPROF here: a thread of the
-// test's sends each one, to a thread that the test holds where it wants the sample.
+// empties, which the test reads in place, on the machine model too, whose runs have no files. A profile takes its samples from the signals
+// that the test sends alone (testHoldNoProfileSource), a thread of the test's sending each one to a thread that the test holds where it
+// wants the sample. The "sourced" ones are profiles as a program takes them, with the system's sources of SIGPROF.
 // with: runtime/looks
 // with: runtime/signals
 // with: runtime/threads
 // with: runtime/watches
 
 #if os(Linux) or os(macOS)
-	// profileRate is a rate for a profile whose signals are the test's.
+	// profileRate is the rate of the profiles of the tests.
 	export let profileRate = 100 as Count
 
 	// functionBytes is more than the code of a function of a test's takes from its address to where a test holds it.
@@ -38,13 +39,23 @@
 
 	// ringProfileBegun starts a profile that has no file and no writer.
 	export function ringProfileBegun() returns Count
+		profileSourcesHeld()
+		return sourcedRingProfileBegun()
+	end 'ringProfileBegun'
+
+	// sourcedRingProfileBegun is ringProfileBegun with the system's sources.
+	export function sourcedRingProfileBegun() returns Count
 		let scheduler = schedulerOfThread()
 		let profile = cpuProfileMade(scheduler)
 		handleProfileSignal(profile)
 		emptyRing(profile, rate: profileRate)
 		setProfileRate(scheduler, profile: profile, rate: profileRate)
 		return profile
-	end 'ringProfileBegun'
+	end 'sourcedRingProfileBegun'
+
+	function profileSourcesHeld()
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoProfileSource)
+	end 'profileSourcesHeld'
 
 	// ringProfileEnded ends it, once the test has read the ring.
 	export function ringProfileEnded(profile Count)
@@ -63,10 +74,16 @@
 
 	// cpuProfileBegun starts a profile into a new file.
 	export function cpuProfileBegun(path String)
+		profileSourcesHeld()
+		sourcedCpuProfileBegun(path)
+	end 'cpuProfileBegun'
+
+	// sourcedCpuProfileBegun is cpuProfileBegun with the system's sources.
+	export function sourcedCpuProfileBegun(path String)
 		var osError as Count
 		let started = startCpuProfile(path, rate: profileRate, osError: osError)
 		if started != CpuProfileStart.started then panic("no profile started: {started.name}, errno {osError}")
-	end 'cpuProfileBegun'
+	end 'sourcedCpuProfileBegun'
 
 	// cpuProfileEnded ends it, and gives the file's bytes and, at length, how many there are.
 	export function cpuProfileEnded(path String, sets length Count) returns Count
@@ -133,6 +150,34 @@
 		if at != past then panic("the last record of a profile is cut")
 		return found
 	end 'recordsOf'
+
+	// samplesTaken is how many samples a ring that has not come round holds.
+	export function samplesTaken(profile Count) returns Count
+		return recordsOf(ringRecords(profile), past: ringPast(profile), tag: mxcpuRecSample)
+	end 'samplesTaken'
+
+	// samplesThrough is how many of the samples among the records from one up to past have the function of the test's at code among
+	// their frames.
+	export function samplesThrough(first Count, past Count, code Count) returns Count
+		var found = 0 as Count
+		var at = first
+		while at < past 'records'
+			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecSample and sampleThrough(at, code: code) then found = __Raw.wrappingAdd(found, right: 1)
+			at = recordAfter(at)
+		end 'records'
+		return found
+	end 'samplesThrough'
+
+	function sampleThrough(sample Count, code Count) returns bool
+		for i in 0 upto sampleFrames(sample) 'frames'
+			if inFunction(sampleFrame(sample, index: i), code: code) then return true
+		end 'frames'
+		return false
+	end 'sampleThrough'
+
+	export function reportIs(name String, ok bool)
+		print("{name}: {"yes" if ok else "no"}\n")
+	end 'reportIs'
 
 	// lastSample is the last sample of a ring that has not come round.
 	export function lastSample(profile Count) returns Count

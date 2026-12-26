@@ -1,0 +1,45 @@
+let ProfiledCaseDirName = "cli-debug-a-program-that-profiles-itself"
+
+// The program profiles itself, and BusyWait.paused of it calls a function that sends a SIGPROF to the thread it runs on.
+let ProfiledProgram = "tests/runtime/a-program-that-computes-on-several-threads-takes-a-cpu-profile-of-itself.maxon"
+
+let ProfiledBuildCommand = "build"
+
+let ProfiledBatchFlag = "--batch"
+
+let ProfiledCommands = "--commands=break BusyWait.paused;run;next;next;next;next;next;next;next;continue"
+
+let ProfiledStop = "\{\"event\":\"stop\""
+
+// The stops of the session: the breakpoint and one for each `next`.
+let ProfiledStops = 8
+
+let ProfiledBreakpoint = "\"reason\":\"breakpoint\""
+
+let ProfiledStep = "\"reason\":\"step\""
+
+// The line of BusyWait.paused that the second to last stop stands on, whose call the last `next` runs over.
+let ProfiledSendingLine = "pausing(pauseMs)\",\"current\":true"
+
+let ProfiledEnd = "\{\"event\":\"output\",\"text\":\"the computing green threads are sampled: yes\"\}\n\{\"event\":\"output\",\"text\":\"the send of main's thread is sampled: yes\"\}\n\{\"event\":\"output\",\"text\":\"the method of the library says that there was time for its pause: yes\"\}\n\{\"event\":\"exit\",\"code\":0\}\n\{\"event\":\"ready\",\"state\":\"ended\"\}\n"
+
+// A profiled program takes a SIGPROF 100 times a second on each thread that computes, from the system's timers on Linux and, where no
+// source sends one, from the program itself on macOS. The signal is the runtime's own: the debugger passes it on, and the program stops
+// for its breakpoint and its steps alone.
+test 'a program that profiles itself stops for no SIGPROF under the debugger and is sampled'
+	if not (try harness.sessionsRun()) or not harness.hostProfilesItself() then return
+	let caseDir = harness.freshCaseDir(ProfiledCaseDirName)
+	let executable = harness.stagedOutput(caseDir, stem: harness.ProgramOutputStem)
+	let built = harness.spawnCompiler([ProfiledBuildCommand, "{harness.checkoutFile(ProfiledProgram).path}", "--output={executable.path}"], staged: caseDir)
+	try Expect.isTrue(built.succeeded(), message: "the build of the profiled program {built.status.description()}: {built.stdout}{built.stderr}")
+	let ran = harness.spawnCompiler([harness.DebugCommandName, ProfiledBatchFlag, ProfiledCommands, "{executable.path}"], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	try Expect.isTrue(ran.succeeded(), message: "the session {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	let stops = ran.stdout.split(ProfiledStop)
+	try Expect.equal(stops.count(), expected: ProfiledStops + 1, message: "the program stopped for its breakpoint and its steps alone: {ran.stdout}")
+	try Expect.equal(ran.stdout.split(ProfiledBreakpoint).count(), expected: 2, message: "one stop at the breakpoint: {ran.stdout}")
+	try Expect.equal(ran.stdout.split(ProfiledStep).count(), expected: ProfiledStops, message: "one stop for each step: {ran.stdout}")
+	let sending = try stops.get(ProfiledStops - 1) otherwise panic("the stops were counted")
+	try Expect.isTrue(sending.contains(ProfiledSendingLine), message: "a step ran over the call that sends the signal: {ran.stdout}")
+	try Expect.isTrue(ran.stdout.endsWith(ProfiledEnd), message: "the program's samples and its end: {ran.stdout}")
+end 'a program that profiles itself stops for no SIGPROF under the debugger and is sampled'

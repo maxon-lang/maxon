@@ -60,4 +60,25 @@
 		__Raw.storeWord(time, offset: 0, value: micros / microsPerSecond)
 		__Raw.storeWord(time, offset: linuxTimevalMicrosOffset, value: micros mod microsPerSecond)
 	end 'storeTimeval'
+
+	// profileSignalCounts is Go's validSIGPROF (runtime/os_linux.go): whether a SIGPROF is a sample of the thread that takes it, whose word
+	// says whether it has a timer. A thread with one takes no signal of ITIMER_PROF (SI_KERNEL), which would count it twice, and a thread
+	// without one takes no timer's (SI_TIMER): Linux before 6.13 still delivers that of a timer that the thread has deleted. Any other
+	// sender's counts.
+	function profileSignalCounts(context Count, signalContext Count) returns bool
+		let code = __Raw.loadWord32(signalInfoAddress(signalContext), offset: linuxSiginfoCodeOffset)
+		let timed = __Raw.loadWord(context, offset: contextCpuTimerOffset) != 0
+		if code == linuxSiTimer then return timed
+		return code != linuxSiKernel or not timed
+	end 'profileSignalCounts'
+
+	// signalInfoAddress is where the frame of a signal whose action has SA_SIGINFO holds its siginfo, from the ucontext that its handler is
+	// given.
+	function signalInfoAddress(signalContext Count) returns Count
+		#if arch(arm64)
+			return __Raw.wrappingSub(signalContext, right: linuxArm64SigframeUcontextOffset)
+		#else
+			return __Raw.wrappingAdd(signalContext, right: linuxX64UcontextBytes)
+		#endif
+	end 'signalInfoAddress'
 #endif

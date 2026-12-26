@@ -1,0 +1,68 @@
+// A CPU profile of a thread that computes on Linux takes its samples from the thread's timer of its processor time, about as many as the
+// rate and the time it computes say. ITIMER_PROF runs beside it for a thread that has no timer, and its signals are no samples of a thread
+// that has one, which would be counted twice. The stop takes both away. A kernel that finds several periods past sends one signal, which is
+// one sample, as in Go, so the thread computes until it has its samples, which are never more than the periods.
+// with: runtime/cpuprofiles
+// with: runtime/cputimers
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> the thread has a timer while the profile runs: yes
+//> the process has its itimer while the profile runs: yes
+//> about as many samples as the rate and the time say: yes
+//> nearly all of them of the computing function: yes
+//> the thread has no timer after the stop: yes
+//> the process has no itimer after the stop: yes
+
+#if os(Linux)
+	// The samples that the thread computes for, which at profileRate, 100 a second, take 350 ms where each period is seen alone.
+	let testLeast = 35 as Count
+
+	// The processor time that the thread gives up at.
+	let testMostNanos = 5000000000 as Count
+
+	let testTurnNanos = 10000000 as Count
+
+	let testPeriodNanos = 10000000 as Count
+
+	// Samples past the periods of the computing: the first is due at a random part of one, and other threads of the runtime have their own.
+	let testSlack = 3 as Count
+
+	// testComputes is the function that the samples are to be of, and gives the processor time it took. The call past computeFor keeps
+	// its frame record.
+	function testComputes(profile Count) returns Count
+		let start = clockNanosOf(linuxClockThreadCpu)
+		var used = 0 as Count
+		while samplesTaken(profile) < testLeast and used < testMostNanos 'computes'
+			computeFor(testTurnNanos)
+			used = __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start)
+		end 'computes'
+		return used
+	end 'testComputes'
+
+	function testHasTimer() returns bool
+		return __Raw.loadWord(__Raw.threadContext(), offset: contextCpuTimerOffset) != 0
+	end 'testHasTimer'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		let profile = sourcedRingProfileBegun()
+		reportIs("the thread has a timer while the profile runs", ok: testHasTimer())
+		reportIs("the process has its itimer while the profile runs", ok: processTimerMicros() != 0)
+		let used = testComputes(profile)
+		let taken = samplesTaken(profile)
+		let through = samplesThrough(ringRecords(profile), past: ringPast(profile), code: __Raw.codeAddress("testComputes"))
+		reportIs("about as many samples as the rate and the time say", ok: taken >= testLeast and taken <= __Raw.wrappingAdd(used / testPeriodNanos, right: testSlack))
+		reportIs("nearly all of them of the computing function", ok: through >= testLeast and __Raw.wrappingSub(taken, right: through) <= taken / 10)
+		ringProfileEnded(profile)
+		reportIs("the thread has no timer after the stop", ok: not testHasTimer())
+		reportIs("the process has no itimer after the stop", ok: processTimerMicros() == 0)
+	#endif
+	return 0
+end 'main'

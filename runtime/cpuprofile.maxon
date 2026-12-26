@@ -10,6 +10,8 @@
 // - A thread is sampled for the profile whose mark its own word holds (contextProfileMarkOffset). It goes over to the profile that runs as
 //   it runs a green thread (execute, threadProfileMet), and is out of it before it ends (endThread). A signal counts where the mark is the
 //   running profile's: one that comes late, past a stop or in a later profile, finds another there or none, and is no sample.
+// - On Linux each such thread has a timer of its processor time, which sends it SIGPROF, and ITIMER_PROF samples a thread that the system
+//   refused one (linux_cputimer.maxon).
 //
 // Nothing but startCpuProfile and stopCpuProfile names the rest, so a program that calls neither keeps the look of execute alone.
 
@@ -252,16 +254,30 @@
 	// closed comes as the call that closes it returns, at the latest, and finds no mark. Linux delivers one even then before 6.13.
 	function armThread(context Count, mark Count)
 		__Raw.storeRelease(context, offset: contextProfileMarkOffset, value: mark)
+		#if os(Linux)
+			if not testHeld(schedulerOf(context), bits: testHoldNoProfileSource) 'source'
+				// A thread that is refused a timer is sampled by the process's source (setProcessSource).
+				_ = armThreadCpuTimer(mark and profileMarkRateMask)
+			end 'source'
+		#endif
 	end 'armThread'
 
 	function disarmThread(context Count)
 		__Raw.storeRelease(context, offset: contextProfileMarkOffset, value: noProfileMark)
+		#if os(Linux)
+			deleteThreadCpuTimer()
+		#endif
 	end 'disarmThread'
 
 	// setProcessSource is the door of a source of SIGPROF that is the process's (Go's setProcessCPUProfiler): it starts at a rate, and stops
 	// for noProfileRate. It runs under the spin word with every signal blocked, so it waits for nothing. A failed write leaves the source
 	// as it is until the stop (endFailed).
 	function setProcessSource(rate Count)
+		#if os(Linux)
+			if rate != noProfileRate and testHeld(schedulerOfThread(), bits: testHoldNoProfileSource) then return
+			// The result is not looked at, as Go does not: the call takes the period of every rate, and none could be reported from here.
+			_ = setProcessCpuTimer(rate)
+		#endif
 	end 'setProcessSource'
 
 	// lockSamples takes the profile's spin word, whose holder is never stopped (setProfileRate, rt.profileHandler's mask) and does some
@@ -277,11 +293,15 @@
 	end 'unlockSamples'
 
 	// profileSignalled is Go's sigprof, which rt.profileHandler calls on the thread's signal stack with the signal's context. The thread takes
-	// no sample while its word has no mark, whoever sent the signal. The error of the stopped code's last call is kept over the calls made
-	// here, the first of which comes before the walk: a call into the system writes the thread's record of one where it finds none.
+	// no sample while its word has no mark, whoever sent the signal, and on Linux none of a source that is not the thread's
+	// (profileSignalCounts). The error of the stopped code's last call is kept over the calls made here, the first of which comes before the
+	// walk: a call into the system writes the thread's record of one where it finds none.
 	function profileSignalled(signalContext Count) returns Count
 		let context = __Raw.threadContext()
 		if __Raw.loadAcquire(context, offset: contextProfileMarkOffset) == noProfileMark then return 0
+		#if os(Linux)
+			if not profileSignalCounts(context, signalContext: signalContext) and not testHeld(schedulerOf(context), bits: testHoldAnyProfileSource) then return 0
+		#endif
 		let error = systemError()
 		takeSample(context, registers: signalContext)
 		if testHeld(schedulerOf(context), bits: testFailSampleCall) then _ = sysClose(noFd)
