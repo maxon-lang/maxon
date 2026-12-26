@@ -4564,8 +4564,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     stack. What a motion keeps (the return point of a step, `finish` and `until`, a walk's frame return and where its thread
     stood before the instruction it steps, a step owed to a signal's handler) is a `StackPlace`: the stack by name and the
     distance of the stack pointer from that stack's high end. The stack is the one of the thread's records that holds the
-    stack pointer at that stop, its ends read again each time: a green thread's, by its id, from its switch record
-    (`switchStackLowOffset`, `switchStackBaseOffset`); a thread's signal stack on Linux and macOS
+    stack pointer at that stop, its ends read again each time: a green thread's, by its id, from the one word that has both
+    (`greenStackOffset`, `stackClassUnit`), since the profiler holds one thread alone while others may move a stack; a thread's signal stack on Linux and macOS
     (`contextSignalStackOffset`, `faultStackGuarantee` bytes); or the thread's own, a worker's among them
     (`contextStackGuardOffset`, `contextStackRootOffset`). A frame on a worker's stack and one on the green stack it came
     from are so told each by its own end. A stack of no record never moves and is measured from the end of memory. The CPU
