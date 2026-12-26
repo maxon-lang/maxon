@@ -1,4 +1,5 @@
-// The entries that `archives` draws, their writing by `TarWriter`, and what a reading of them has to be.
+// The entries that `archives` draws, their writing by a writer of the library, and what a reading of a tar of them has to
+// be.
 
 typealias PlainTarWriter = TarWriter with BytesSink
 
@@ -7,6 +8,12 @@ typealias GzipBytes = GzipWriter with BytesSink
 typealias GzipTarWriter = TarWriter with GzipBytes
 
 typealias FailingTarWriter = TarWriter with FailingSink
+
+typealias PlainWriter = ProbedWriter with BytesSink
+
+typealias GzipTarProbedWriter = ProbedWriter with GzipBytes
+
+typealias FailingWriter = ProbedWriter with FailingSink
 
 // An entry to be written and, for a file, its content.
 type MadeEntry
@@ -131,15 +138,19 @@ function drawnEntry(mutates random SeededRandom, earlier MadeEntries) returns Ma
 	var name = drawnName(random)
 	var content = ByteArray.create(0)
 	var kind = ArchiveEntryKind.directory
+	var isFile = false
 	match drawn(random, bound: 20) 'kind'
 		0 to 3 then break
 		4 to 5 then kind = ArchiveEntryKind.symbolicLink(drawnTarget(random))
 		6 to 7 then kind = ArchiveEntryKind.hardLink(drawnLinked(random, earlier: earlier))
 		8 then kind = ArchiveEntryKind.special
 		9 then kind = ArchiveEntryKind.symbolicLink("" if chance(random, percent: 50) else "a\0b")
-		default then content = drawnFile(random, large: largeContentPercent)
+		default then isFile = true
 	end 'kind'
-	if not content.isEmpty() then kind = ArchiveEntryKind.file(content.count() as FileSize)
+	if isFile 'filled'
+		content = drawnFile(random, large: largeContentPercent)
+		kind = ArchiveEntryKind.file(content.count() as FileSize)
+	end 'filled'
 	let permissions = drawnPermissions(random)
 	let modified = Timestamp.create(drawnSeconds(random), nanos: drawnNanos(random))
 	return MadeEntry.make(ArchiveEntry.create(archivePathOf(name), kind: kind, permissions: permissions, modifiedTime: modified), content: content)
@@ -172,7 +183,7 @@ function isLinkTarget(target String) returns bool
 	return not target.isEmpty() and not target.contains("\0")
 end 'isLinkTarget'
 
-function refusalOf(entry ArchiveEntry) returns Refusal
+function tarRefusal(entry ArchiveEntry) returns Refusal
 	var refusal = Refusal.written
 	match entry.kind 'kind'
 		special then refusal = Refusal.unsupported
@@ -182,7 +193,7 @@ function refusalOf(entry ArchiveEntry) returns Refusal
 		hardLink then break
 	end 'kind'
 	return refusal
-end 'refusalOf'
+end 'tarRefusal'
 
 function refusedAs(fault ArchiveError) returns Refusal
 	return match fault 'fault'
@@ -199,11 +210,53 @@ function refusedAs(fault ArchiveError) returns Refusal
 	end 'fault'
 end 'refusedAs'
 
+// A writer of an archive under the probe.
+union ProbedWriter uses Sink where Sink implements ByteSink
+	tar(writer TarWriter with Sink)
+	zip(writer ZipWriter with Sink)
+
+	function begin(mutates self, entry ArchiveEntry) throws ArchiveError
+		match self 'format'
+			tar(mutates writer) then try writer.begin(entry)
+			zip(mutates writer) then try writer.begin(entry)
+		end 'format'
+	end 'begin'
+
+	function writeContent(mutates self, content ArrayView with Byte) throws ArchiveError
+		match self 'format'
+			tar(mutates writer) then try writer.writeContent(content)
+			zip(mutates writer) then try writer.writeContent(content)
+		end 'format'
+	end 'writeContent'
+
+	function finish(destructs self) returns Sink throws ArchiveError
+		match consumes self 'format'
+			tar(writer) then return try writer.finish()
+			zip(writer) then return try writer.finish()
+		end 'format'
+	end 'finish'
+
+	function abandon(destructs self)
+		match consumes self 'format'
+			tar(writer) then writer.abandon()
+			zip(writer) then writer.abandon()
+		end 'format'
+	end 'abandon'
+
+	// What the writer is to make of an entry.
+	function refusalOf(entry ArchiveEntry) returns Refusal
+		return match self 'format'
+			tar gives tarRefusal(entry)
+			zip gives zipRefusalOf(entry)
+		end 'format'
+	end 'refusalOf'
+end 'ProbedWriter'
+
 // The longest piece of a content given to one `writeContent`.
 let writtenPieceMost = 3000 as Count
 
 // writeContentOf gives the writer the content in pieces of random sizes, empty ones among them.
-function writeContentOf(mutates writer TarWriter with Sink, content ByteArray, mutates random SeededRandom) uses Sink throws ArchiveError where Sink implements ByteSink
+function writeContentOf(mutates writer ProbedWriter with Sink, content ByteArray, mutates random SeededRandom) uses Sink throws ArchiveError where Sink implements ByteSink
 	var at = 0 as Count
 	while at < content.count() 'pieces'
 		let past = min(sum(at, other: drawn(random, bound: writtenPieceMost)), content.count())
@@ -213,7 +266,7 @@ function writeContentOf(mutates writer TarWriter with Sink, content ByteArray, m
 end 'writeContentOf'
 
 // Content that follows a refused entry belongs to none, and is to be refused without harm to the writer.
-function requireContentRefused(mutates writer TarWriter with Sink, content ByteArray, mutates faults StringArray) uses Sink where Sink implements ByteSink
+function requireContentRefused(mutates writer ProbedWriter with Sink, content ByteArray, mutates faults StringArray) uses Sink where Sink implements ByteSink
 	try writer.writeContent(content) otherwise (e) 'refused'
 		if refusedAs(e) != Refusal.unsupported then faults.push("the writer refused the content of a refused entry with \"{e.displayReason()}\"")
 		return
@@ -223,9 +276,9 @@ end 'requireContentRefused'
 
 // writeEntries writes the entries. Those the writer is to refuse are offered where `offerRefused`, and each must be
 // refused for its reason; the content of a file goes in one piece, or in pieces where `split`.
-function writeEntries(mutates writer TarWriter with Sink, entries MadeEntries, mutates random SeededRandom, split bool, offerRefused bool, mutates faults StringArray) uses Sink throws ArchiveError where Sink implements ByteSink
+function writeEntries(mutates writer ProbedWriter with Sink, entries MadeEntries, mutates random SeededRandom, split bool, offerRefused bool, mutates faults StringArray) uses Sink throws ArchiveError where Sink implements ByteSink
 	for made in entries 'entries'
-		let refusal = refusalOf(made.entry)
+		let refusal = writer.refusalOf(made.entry)
 		if refusal != Refusal.written 'refused'
 			if not offerRefused then continue 'entries'
 			try writer.begin(made.entry) otherwise (e) 'offered'
@@ -245,19 +298,20 @@ function writeEntries(mutates writer TarWriter with Sink, entries MadeEntries, m
 	end 'entries'
 end 'writeEntries'
 
-// plainTarOf is the tar archive of the entries, written as `writeEntries` says.
-function plainTarOf(entries MadeEntries, mutates random SeededRandom, split bool, mutates faults StringArray) returns ByteArray throws ArchiveError
-	var writer = PlainTarWriter.over(BytesSink.create())
-	try writeEntries(writer, entries: entries, random: random, split: split, offerRefused: split, faults: faults) otherwise (e) 'unwritten'
-		writer.abandon()
+// writtenArchive is the archive that `writer` makes of the entries, written as `writeEntries` says, those it is to refuse
+// offered where `split`.
+function writtenArchive(consumes writer PlainWriter, entries MadeEntries, mutates random SeededRandom, split bool, mutates faults StringArray) returns ByteArray throws ArchiveError
+	var held = writer
+	try writeEntries(held, entries: entries, random: random, split: split, offerRefused: split, faults: faults) otherwise (e) 'unwritten'
+		held.abandon()
 		throw e
 	end 'unwritten'
-	let sink = try writer.finish()
+	let sink = try held.finish()
 	return sink.finish()
-end 'plainTarOf'
+end 'writtenArchive'
 
 function gzipTarOf(entries MadeEntries, effort DeflateEffort, mutates random SeededRandom, mutates faults StringArray) returns ByteArray throws ArchiveError
-	var writer = GzipTarWriter.over(GzipBytes.over(BytesSink.create(), effort: effort))
+	var writer = GzipTarProbedWriter.tar(GzipTarWriter.over(GzipBytes.over(BytesSink.create(), effort: effort)))
 	try writeEntries(writer, entries: entries, random: random, split: true, offerRefused: false, faults: faults) otherwise (e) 'unwritten'
 		writer.abandon()
 		throw e
@@ -291,32 +345,29 @@ end 'writtenBitsOf'
 function expectedReading(entries MadeEntries) returns ArchiveReading
 	var reading = ArchiveReading.empty()
 	for made in entries 'entries'
-		if refusalOf(made.entry) != Refusal.written then continue 'entries'
+		if tarRefusal(made.entry) != Refusal.written then continue 'entries'
 		reading.add(lineOfEntry(made.entry, mode: writtenBitsOf(made.entry)), content: contentText(made.content))
 	end 'entries'
 	return reading
 end 'expectedReading'
 
-let failingWritesMost = 8 as Count
-
 // writerStaysFailed writes the entries to a sink that refuses one of its first writes: the writer throws that failure by
 // every later call, and writes no more.
-function writerStaysFailed(entries MadeEntries, mutates random SeededRandom, mutates faults StringArray)
-	let failAt = drawnSinkWrite(random, most: failingWritesMost)
-	var writer = FailingTarWriter.over(FailingSink.failingAt(failAt))
+function writerStaysFailed(consumes writer FailingWriter, entries MadeEntries, mutates faults StringArray)
+	var held = writer
 	var first = ""
 	for made in entries 'entries'
-		if refusalOf(made.entry) != Refusal.written then continue 'entries'
-		try writer.begin(made.entry) otherwise (e) 'unbegun'
+		if held.refusalOf(made.entry) != Refusal.written then continue 'entries'
+		try held.begin(made.entry) otherwise (e) 'unbegun'
 			holdSameFailure(first, reason: e.displayReason(), faults: faults)
 			first = e.displayReason()
 		end 'unbegun'
-		try writer.writeContent(made.content) otherwise (e) 'unwritten'
+		try held.writeContent(made.content) otherwise (e) 'unwritten'
 			holdSameFailure(first, reason: e.displayReason(), faults: faults)
 			first = e.displayReason()
 		end 'unwritten'
 	end 'entries'
-	let sink = try writer.finish() otherwise (e) 'unended'
+	let sink = try held.finish() otherwise (e) 'unended'
 		holdSameFailure(first, reason: e.displayReason(), faults: faults)
 		return
 	end 'unended'
@@ -331,27 +382,27 @@ end 'holdSameFailure'
 let mismatchedSize = 1000 as Count
 
 // wrongSizeStays gives a writer more content than an entry's size, or less: `sizeDiffers`, by every later call too.
-function wrongSizeStays(mutates random SeededRandom, mutates faults StringArray)
+function wrongSizeStays(consumes writer PlainWriter, mutates random SeededRandom, mutates faults StringArray)
+	var held = writer
 	let size = sum(1, other: drawn(random, bound: mismatchedSize))
 	let entry = ArchiveEntry.create(archivePathOf("sized"), kind: ArchiveEntryKind.file(size as FileSize))
-	var writer = PlainTarWriter.over(BytesSink.create())
-	try writer.begin(entry) otherwise panic("wrongSizeStays: a file of {size} bytes was refused")
+	try held.begin(entry) otherwise panic("wrongSizeStays: a file of {size} bytes was refused")
 	let over = chance(random, percent: 50)
 	var reason = ""
 	if over 'more'
-		try writer.writeContent(ByteArray.create(sum(size, other: 1))) otherwise (e) 'long'
+		try held.writeContent(ByteArray.create(sum(size, other: 1))) otherwise (e) 'long'
 			reason = e.displayReason()
 		end 'long'
 	end 'more' else 'less'
-		try writer.writeContent(ByteArray.create(difference(size, part: 1))) otherwise (e) 'short'
+		try held.writeContent(ByteArray.create(difference(size, part: 1))) otherwise (e) 'short'
 			faults.push("less content than the size was refused: {e.displayReason()}")
 		end 'short'
-		try writer.begin(entry) otherwise (e) 'next'
+		try held.begin(entry) otherwise (e) 'next'
 			reason = e.displayReason()
 		end 'next'
 	end 'less'
 	if reason.isEmpty() then faults.push("content {"over" if over else "short of"} the size {size} was taken")
-	let sink = try writer.finish() otherwise (e) 'unended'
+	let sink = try held.finish() otherwise (e) 'unended'
 		holdSameFailure(reason, reason: e.displayReason(), faults: faults)
 		return
 	end 'unended'

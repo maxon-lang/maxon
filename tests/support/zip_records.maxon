@@ -169,38 +169,34 @@ export type ZipAssembly
 	export var disk as ZipNumber
 	/// Whether ZIP64 end records, of true values, stand before the end record.
 	export var zip64 as bool
+	/// Whether the directory lists the entries in the opposite order to their local headers.
+	export var backwards as bool
 
 	export static function of(consumes entries ZipRecordList) returns Self
-		return Self{entries: entries, prefix: ByteArray.create(0), comment: ByteArray.create(0), trailing: ByteArray.create(0), diskCount: ZipStated.none, count: ZipStated.none, directorySize: ZipStated.none, directoryOffset: ZipStated.none, disk: 0, zip64: false}
+		return Self{entries: entries, prefix: ByteArray.create(0), comment: ByteArray.create(0), trailing: ByteArray.create(0), diskCount: ZipStated.none, count: ZipStated.none, directorySize: ZipStated.none, directoryOffset: ZipStated.none, disk: 0, zip64: false, backwards: false}
 	end 'of'
 
 	export function bytes() returns ByteArray
-		var out = ByteArray.create(0)
-		var directory = ByteArray.create(0)
+		var body = ZipBody.empty()
+		var listed = ByteArrays.create(0)
 		for records in self.entries 'entries'
-			let offset = out.count() as ZipNumber
-			out.appendWord32(0x04034B50)
-			records.local.appendTo(out)
-			out.append(records.local.name.clone())
-			out.append(records.local.extra.clone())
-			out.append(records.data.clone())
-			out.append(records.descriptor.clone())
-			directory.appendWord32(0x02014B50)
-			directory.appendWord16(narrow16(records.madeBy))
-			records.listed.appendTo(directory)
-			directory.appendWord16(narrow16(records.comment.count() as ZipNumber))
-			directory.appendWord16(narrow16(records.disk))
-			directory.appendWord16(0)
-			directory.appendWord32(narrow32(records.externalAttributes))
-			directory.appendWord32(narrow32(stated(records.headerOffset, own: offset)))
-			directory.append(records.listed.name.clone())
-			directory.append(records.listed.extra.clone())
-			directory.append(records.comment.clone())
+			listed.push(body.add(records))
 		end 'entries'
+		for number in 0 upto listed.count() 'directory'
+			var at = number as Count
+			if self.backwards then at = try listed.count() - 1 - number otherwise panic("ZipAssembly.bytes: a record for each entry")
+			body.directory.append((try listed.get(at as ElementIndex) otherwise panic("ZipAssembly.bytes: a record for each entry")).clone())
+		end 'directory'
+		return self.ended(body)
+	end 'bytes'
+
+	// The archive of the entries in `body`, with the end records that this assembly states.
+	function ended(body ZipBody) returns ByteArray
+		var out = body.out.clone()
 		let at = out.count() as ZipNumber
-		let length = directory.count() as ZipNumber
-		let held = self.entries.count() as ZipNumber
-		out.append(directory)
+		let length = body.directory.count() as ZipNumber
+		let held = body.held
+		out.append(body.directory.clone())
 		if self.zip64 then appendZip64End(out, held: held, length: length, at: at)
 		out.appendWord32(0x06054B50)
 		out.appendWord16(narrow16(self.disk))
@@ -215,8 +211,64 @@ export type ZipAssembly
 		var whole = self.prefix.clone()
 		whole.append(out)
 		return whole
-	end 'bytes'
+	end 'ended'
 end 'ZipAssembly'
+
+// The entries of an archive as they are written, and the directory of them.
+type ZipBody
+	var out as ByteArray
+	var directory as ByteArray
+	var held as ZipNumber
+
+	static function empty() returns Self
+		return Self{out: ByteArray.create(0), directory: ByteArray.create(0), held: 0}
+	end 'empty'
+
+	// Add the local header and data of an entry, and give its directory entry, which the caller puts into the directory.
+	function add(mutates self, records ZipRecords) returns ByteArray
+		let offset = self.out.count() as ZipNumber
+		self.out.appendWord32(0x04034B50)
+		records.local.appendTo(self.out)
+		self.out.append(records.local.name.clone())
+		self.out.append(records.local.extra.clone())
+		self.out.append(records.data.clone())
+		self.out.append(records.descriptor.clone())
+		var listed = ByteArray.create(0)
+		listed.appendWord32(0x02014B50)
+		listed.appendWord16(narrow16(records.madeBy))
+		records.listed.appendTo(listed)
+		listed.appendWord16(narrow16(records.comment.count() as ZipNumber))
+		listed.appendWord16(narrow16(records.disk))
+		listed.appendWord16(0)
+		listed.appendWord32(narrow32(records.externalAttributes))
+		listed.appendWord32(narrow32(stated(records.headerOffset, own: offset)))
+		listed.append(records.listed.name.clone())
+		listed.append(records.listed.extra.clone())
+		listed.append(records.comment.clone())
+		self.held = try self.held + 1 otherwise panic("ZipBody.add: more entries than a count holds")
+		return listed
+	end 'add'
+end 'ZipBody'
+
+/// The sound archive of `count` empty files, named by their numbers below `d/`, without the ZipRecords of each.
+export function zipOfEmptyFiles(count ZipNumber) returns ByteArray
+	var records = zipStored(ByteArray.create(0), content: ByteArray.create(0))
+	var body = ZipBody.empty()
+	for number in 0 upto count 'files'
+		records.local.name = "d/{number}".toByteArray()
+		records.listed.name = records.local.name.clone()
+		let listed = body.add(records)
+		body.directory.append(listed)
+	end 'files'
+	var assembly = ZipAssembly.of(ZipRecordList.create(0))
+	// The end record holds no more than 16 bits of a count.
+	if count >= 65535 'wide'
+		assembly.zip64 = true
+		assembly.count = ZipStated.some(65535)
+		assembly.diskCount = ZipStated.some(65535)
+	end 'wide'
+	return assembly.ended(body)
+end 'zipOfEmptyFiles'
 
 /// The sound archive of these entries.
 export function zipOf(consumes entries ZipRecordList) returns ByteArray

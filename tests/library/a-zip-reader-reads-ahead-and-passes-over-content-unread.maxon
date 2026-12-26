@@ -1,12 +1,13 @@
-// A ZipReader reads its store ahead, so that many small entries cost few reads, and next does not read the content of a
-// file, however large: the reads of a listing are counted.
+// A ZipReader reads its store ahead, little after a jump and more while it reads on in order, so that many small entries
+// cost few reads and entries that lie apart, or whose directory goes backwards, few bytes; and next does not read the
+// content of a file, however large: the reads of a listing and their bytes are counted.
 // with: dribble
 // with: tar_listing
 // with: zip_records
 
 typealias ZipReaderOfDribble = ZipReader with Dribble
 
-function readsOfListing(consumes archive ByteArray) returns Count
+function readsOfListing(consumes archive ByteArray) returns String
 	let whole = archive.count()
 	var reader = ZipReaderOfDribble.over(Dribble.over(archive, piece: whole))
 	var entries = 0 as Count
@@ -17,16 +18,22 @@ function readsOfListing(consumes archive ByteArray) returns Count
 		if not given.isSome() then break
 		entries = try entries + 1 otherwise panic("fewer entries than a Count holds")
 	end 'entries'
-	print("{entries} entries, ")
-	return reader.store.asks
+	return "{entries} entries, {reader.store.asks} reads, {reader.store.delivered} bytes"
 end 'readsOfListing'
 
-function small() returns ByteArray
+/// The archive of `entries`, its directory in their order or, `backwards`, in the opposite one.
+function archiveOf(consumes entries ZipRecordList, backwards bool) returns ByteArray
+	var assembly = ZipAssembly.of(entries)
+	assembly.backwards = backwards
+	return assembly.bytes()
+end 'archiveOf'
+
+function small(backwards bool) returns ByteArray
 	var entries = ZipRecordList.create(0)
 	for _ in 0 upto 1000 'entries'
 		entries.push(zipStored(b"empty", content: ByteArray.create(0)))
 	end 'entries'
-	return zipOf(entries)
+	return archiveOf(entries, backwards: backwards)
 end 'small'
 
 function large() returns ByteArray
@@ -36,10 +43,12 @@ function large() returns ByteArray
 end 'large'
 
 function main() returns ExitCode
-	print("{readsOfListing(small())} reads\n")
-	print("{readsOfListing(large())} reads\n")
+	print("{readsOfListing(small(false))}\n")
+	print("{readsOfListing(large())}\n")
+	print("{readsOfListing(small(true))}\n")
 	return 0
 end 'main'
 
-//> 1000 entries, 3 reads
-//> 3 entries, 5 reads
+//> 1000 entries, 6 reads, 131128 bytes
+//> 3 entries, 5 reads, 81983 bytes
+//> 1000 entries, 586 reads, 2461759 bytes

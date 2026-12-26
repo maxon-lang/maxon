@@ -1,0 +1,123 @@
+// A sound zip archive broken in one way that the format refuses, which `ZipReader` then does not read to its end.
+
+// One rule of the format, and the change that breaks it.
+enum ZipBreach
+	localName
+	localMethod
+	localFlags
+	localCrc
+	localCompressedSize
+	localSize
+	directoryCrc
+	sharedHeader
+	entryCount
+	trailingBytes
+end 'ZipBreach'
+
+// Where the fields of a local header and of a directory record lie from their start, and the two counts of an end record.
+let localFlagsAt = 6 as Count
+
+let localMethodAt = 8 as Count
+
+let localCrcAt = 14 as Count
+
+let localCompressedAt = 18 as Count
+
+let localSizeAt = 22 as Count
+
+let localNameAt = 30 as Count
+
+let recordCrcAt = 16 as Count
+
+let endCountAt = 10 as Count
+
+let endDiskCountAt = 8 as Count
+
+// The flags that both headers of an entry must agree on.
+let comparedFlagBits = [0x1 as Count, 0x8, 0x20, 0x40, 0x800]
+
+function littleAt(bytes ByteArray, at Count, width Count) returns Count
+	return numberAt(bytes, place: ZipPlace.make(at, width: width))
+end 'littleAt'
+
+function putLittleAt(mutates bytes ByteArray, at Count, width Count, value Count)
+	var left = value as ZipBits
+	for i in 0 upto width 'bytes'
+		setItem(bytes, at: sum(at, other: i), value: (left and 0xFF) as Byte)
+		left = left shr 8
+	end 'bytes'
+end 'putLittleAt'
+
+function flipBits(mutates bytes ByteArray, at Count, width Count, bitsFlipped Count)
+	putLittleAt(bytes, at: at, width: width, value: (littleAt(bytes, at: at, width: width) as ZipBits xor bitsFlipped as ZipBits) as Count)
+end 'flipBits'
+
+// Another value for a field of four bytes of a local header, neither zero, which may say nothing, nor all ones, which says
+// that the ZIP64 item holds it.
+function misstate(mutates bytes ByteArray, at Count, mutates random SeededRandom)
+	let said = littleAt(bytes, at: at, width: 4)
+	var value = said
+	while value == said or value == 0 or value >= wordAllOnes 'drawn'
+		value = sum(1, other: drawn(random, bound: wordAllOnes))
+	end 'drawn'
+	putLittleAt(bytes, at: at, width: 4, value: value)
+end 'misstate'
+
+// Both counts of the end record say one entry more than the directory holds.
+function miscount(mutates bytes ByteArray, built BuiltZip)
+	for field in [endDiskCountAt, endCountAt] 'counts'
+		putLittleAt(bytes, at: sum(built.endAt, other: field), width: 2, value: sum(built.records.count(), other: 1))
+	end 'counts'
+end 'miscount'
+
+// Whether a breach is one of an entry's records, which an archive of no entry has none of.
+function needsEntry(breach ZipBreach) returns bool
+	return match breach 'rule'
+		localName or
+		localMethod or
+		localFlags or
+		localCrc or
+		localCompressedSize or
+		localSize or
+		directoryCrc or
+		sharedHeader gives true
+		entryCount or
+		trailingBytes gives false
+	end 'rule'
+end 'needsEntry'
+
+// breakZip breaks the rule of `breach` in one entry's records or in the end record of a sound archive, and gives it. A
+// shared header is in the archive as it is built.
+function breakZip(built BuiltZip, breach ZipBreach, mutates random SeededRandom) returns ByteArray
+	var out = built.bytes.clone()
+	var header = 0 as Count
+	var record = 0 as Count
+	if needsEntry(breach) 'entry'
+		let chosen = drawn(random, bound: built.headers.count())
+		header = itemAt(built.headers, at: chosen)
+		record = itemAt(built.records, at: chosen)
+	end 'entry'
+	match breach 'rule'
+		localName then flipBits(out, at: sum(header, other: localNameAt), width: 1, bitsFlipped: 1)
+		localMethod then flipBits(out, at: sum(header, other: localMethodAt), width: 2, bitsFlipped: 8)
+		localFlags then flipBits(out, at: sum(header, other: localFlagsAt), width: 2, bitsFlipped: picked(random, items: comparedFlagBits))
+		localCrc then misstate(out, at: sum(header, other: localCrcAt), random: random)
+		localCompressedSize then misstate(out, at: sum(header, other: localCompressedAt), random: random)
+		localSize then misstate(out, at: sum(header, other: localSizeAt), random: random)
+		directoryCrc then flipBits(out, at: sum(record, other: recordCrcAt), width: 4, bitsFlipped: 1)
+		sharedHeader then break
+		entryCount then miscount(out, built: built)
+		trailingBytes then out.append(noise(random, least: 1, spread: 9))
+	end 'rule'
+	return out
+end 'breakZip'
+
+// checkBrokenZip breaks an archive of `specs` in one way and requires that it is not read to its end.
+function checkBrokenZip(specs ZipSpecs, mutates random SeededRandom, mutates run SeedRun)
+	var breach = picked(random, items: ZipBreach.allCases)
+	if specs.isEmpty() and needsEntry(breach) then breach = ZipBreach.trailingBytes
+	let built = buildZip(specs, varied: true, random: random, shares: breach == ZipBreach.sharedHeader)
+	let reading = zipReadingInPieces(breakZip(built, breach: breach, random: random), random: random, skips: true, faults: run.faults)
+	if reading.ending == EndOfReading.whole then run.faults.push("a zip with a breach of {breach.name} is read to its end: {reading.summary()}")
+	run.tally.count("zips with one rule broken")
+end 'checkBrokenZip'

@@ -129,6 +129,9 @@ function mismatched()
 	var method = alpha()
 	method.local.method = 8
 	show("another method", archive: one(method))
+	var control = zipStored(ByteArray from [0x61, 0x1B, 0x5B, 0x0A, 0x62], content: b"x")
+	control.local.method = 8
+	show("a name that holds control bytes", archive: one(control))
 	var flags = alpha()
 	flags.local.flags = zipUtf8Bit
 	show("another flag", archive: one(flags))
@@ -292,7 +295,28 @@ function directoryEntries()
 	wrong.local.crc = 1
 	wrong.listed.crc = 1
 	showKept("a directory with a wrong CRC-32", archive: one(wrong))
+	itselfFaults()
 end 'directoryEntries'
+
+/// The directory `./` is passed over once its content has been checked.
+function itselfFaults()
+	var wrong = zipDirectoryOf(b"./")
+	wrong.local.crc = 5
+	wrong.listed.crc = 5
+	showKept("the directory itself with a wrong CRC-32", archive: one(wrong))
+	var method = zipDirectoryOf(b"./")
+	method.local.method = 99
+	method.listed.method = 99
+	show("the directory itself of another method", archive: one(method))
+	var sealed = zipDirectoryOf(b"./")
+	sealed.withFlags(0x0001)
+	show("the directory itself encrypted", archive: one(sealed))
+	var full = zipDirectoryOf(b"./")
+	full.data = b"garbage"
+	full.local.compressedSize = 7
+	full.listed.compressedSize = 7
+	show("the directory itself with data and no size", archive: one(full))
+end 'itselfFaults'
 
 function main() returns ExitCode
 	endRecords()
@@ -357,21 +381,23 @@ end 'main'
 //> the archive is malformed: the directory begins before the offset it states, at byte 83
 //> -- another name in the local header
 //> file[1] first 644 315532800.000000000: "1"
-//> the archive is malformed: the name of the local header at byte 36 differs from the directory (entry 'a')
-//> the archive is malformed: the name of the local header at byte 36 differs from the directory (entry 'a')
-//> readContent: the archive is malformed: the name of the local header at byte 36 differs from the directory (entry 'a')
+//> the archive is malformed: the name of the local header at byte 36 differs from the directory (entry "a")
+//> the archive is malformed: the name of the local header at byte 36 differs from the directory (entry "a")
+//> readContent: the archive is malformed: the name of the local header at byte 36 differs from the directory (entry "a")
 //> -- another method
-//> the archive is malformed: the method of the local header at byte 0 differs from the directory (entry 'a')
+//> the archive is malformed: the method of the local header at byte 0 differs from the directory (entry "a")
+//> -- a name that holds control bytes
+//> the archive is malformed: the method of the local header at byte 0 differs from the directory (entry "a\u001B[\nb")
 //> -- another flag
-//> the archive is malformed: a flag of the local header at byte 0 differs from the directory (entry 'a')
+//> the archive is malformed: a flag of the local header at byte 0 differs from the directory (entry "a")
 //> -- another CRC-32
-//> the archive is malformed: the CRC-32 or a size of the local header at byte 0 differs from the directory (entry 'a')
+//> the archive is malformed: the CRC-32 or a size of the local header at byte 0 differs from the directory (entry "a")
 //> -- another size
-//> the archive is malformed: the CRC-32 or a size of the local header at byte 0 differs from the directory (entry 'a')
+//> the archive is malformed: the CRC-32 or a size of the local header at byte 0 differs from the directory (entry "a")
 //> -- another compressed size
-//> the archive is malformed: the CRC-32 or a size of the local header at byte 0 differs from the directory (entry 'a')
+//> the archive is malformed: the CRC-32 or a size of the local header at byte 0 differs from the directory (entry "a")
 //> -- another Unicode Path
-//> the archive is malformed: the Unicode Path of the local header at byte 0 differs from the directory (entry 'a')
+//> the archive is malformed: the Unicode Path of the local header at byte 0 differs from the directory (entry "a")
 //> -- no local header where the directory says
 //> the archive is malformed: no local header is where the directory says, at byte 1
 //> -- a data descriptor
@@ -381,15 +407,15 @@ end 'main'
 //> file[5] a 644 315532800.000000000: "alpha"
 //> end
 //> -- another data descriptor
-//> the archive is malformed: the data descriptor of the entry at byte 0 differs from the directory (entry 'a')
+//> the archive is malformed: the data descriptor of the entry at byte 0 differs from the directory (entry "a")
 //> -- no data descriptor
-//> the archive is malformed: the data descriptor of the entry at byte 0 differs from the directory (entry 'a')
+//> the archive is malformed: the data descriptor of the entry at byte 0 differs from the directory (entry "a")
 //> -- two entries of one local header
-//> the archive is malformed: the entry at byte 0 shares bytes with another or with the directory (entry 'a')
+//> the archive is malformed: the entry at byte 0 shares bytes with another or with the directory (entry "a")
 //> -- an entry that reaches into the next
-//> the archive is malformed: the entry at byte 0 shares bytes with another or with the directory (entry 'a')
+//> the archive is malformed: the entry at byte 0 shares bytes with another or with the directory (entry "a")
 //> -- an entry that reaches into the directory
-//> the archive is malformed: the entry at byte 0 shares bytes with another or with the directory (entry 'a')
+//> the archive is malformed: the entry at byte 0 shares bytes with another or with the directory (entry "a")
 //> -- data past the end of the file
 //> the archive is cut off
 //> -- a local header past the end of the file
@@ -398,11 +424,11 @@ end 'main'
 //> file[5] a 644 315532800.000000000: "alpha"
 //> end
 //> -- a byte behind the last block
-//> file[5] a 644 315532800.000000000: the archive is malformed: bytes are left over after the DEFLATE stream (entry 'a')
+//> file[5] a 644 315532800.000000000: the archive is malformed: bytes are left over after the DEFLATE stream (entry "a")
 //> -- a stream that the data ends inside
-//> file[5] a 644 315532800.000000000: the archive is malformed: the data ends before its DEFLATE stream does (entry 'a')
+//> file[5] a 644 315532800.000000000: the archive is malformed: the data ends before its DEFLATE stream does (entry "a")
 //> -- data that is no stream
-//> file[5] a 644 315532800.000000000: the archive is malformed: the compressed data is malformed: a block has the reserved type (entry 'a')
+//> file[5] a 644 315532800.000000000: the archive is malformed: the compressed data is malformed: a block has the reserved type (entry "a")
 //> -- a content longer than its size
 //> file[4] a 644 315532800.000000000: the content of "a" is not of the size of its entry
 //> the content of "a" is not of the size of its entry
@@ -418,15 +444,15 @@ end 'main'
 //> -- an empty file with a CRC-32 that is not 0
 //> file[0] e 644 315532800.000000000: the checksum of "e" does not match
 //> -- an encrypted entry
-//> file[5] a 644 315532800.000000000: not supported: an encrypted entry is not read (entry 'a')
-//> not supported: an encrypted entry is not read (entry 'a')
-//> readContent: not supported: an encrypted entry is not read (entry 'a')
+//> file[5] a 644 315532800.000000000: not supported: an encrypted entry is not read (entry "a")
+//> not supported: an encrypted entry is not read (entry "a")
+//> readContent: not supported: an encrypted entry is not read (entry "a")
 //> -- a strongly encrypted entry
-//> file[5] a 644 315532800.000000000: not supported: an encrypted entry is not read (entry 'a')
+//> file[5] a 644 315532800.000000000: not supported: an encrypted entry is not read (entry "a")
 //> -- a patch
-//> file[5] a 644 315532800.000000000: not supported: a patch of a file is not read (entry 'a')
+//> file[5] a 644 315532800.000000000: not supported: a patch of a file is not read (entry "a")
 //> -- another method
-//> file[5] a 644 315532800.000000000: not supported: compression method 12 is not read (entry 'a')
+//> file[5] a 644 315532800.000000000: not supported: compression method 12 is not read (entry "a")
 //> -- a part of a split archive
 //> not supported: the zip archive is a part of a split archive, at byte 83, which is not read
 //> -- an entry of another disk
@@ -467,7 +493,7 @@ end 'main'
 //> the checksum of "l" does not match
 //> readContent: the checksum of "l" does not match
 //> -- an encrypted link
-//> not supported: an encrypted entry is not read (entry 'l')
+//> not supported: an encrypted entry is not read (entry "l")
 //> -- a directory with the DEFLATE stream of nothing
 //> directory d 755 315532800.000000000
 //> end
@@ -477,3 +503,13 @@ end 'main'
 //> the checksum of "d/" does not match
 //> the checksum of "d/" does not match
 //> readContent: the checksum of "d/" does not match
+//> -- the directory itself with a wrong CRC-32
+//> the checksum of "./" does not match
+//> the checksum of "./" does not match
+//> readContent: the checksum of "./" does not match
+//> -- the directory itself of another method
+//> not supported: compression method 99 is not read (entry "./")
+//> -- the directory itself encrypted
+//> not supported: an encrypted entry is not read (entry "./")
+//> -- the directory itself with data and no size
+//> the archive is malformed: the content is not of the 0 bytes it states (entry "./")

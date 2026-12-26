@@ -1,0 +1,135 @@
+// Archive.open, list and extract over zip files that Info-ZIP and 7-Zip made: the entries and their contents, and in the
+// directory extracted into the files, the executable bit where the host has one, and the symbolic link. A zip file of no
+// entries is one; a zip file with bytes in front of its first entry does not begin as one, and is taken for tar.
+// with: deflate_streams
+// with: tar_listing
+// with: zip_fixtures
+// with: library/extractions
+
+#if os(Windows)
+	let HostHasExecutableBit = false
+#else
+	let HostHasExecutableBit = true
+#endif
+
+let RepeatedBytes = 4000
+
+function listed(path FilePath) throws ArchiveError
+	let entries = try Archive.list(path)
+	for entry in entries 'entries'
+		print("{describedEntry(entry)}\n")
+	end 'entries'
+	print("{entries.count()} entries\n")
+end 'listed'
+
+function read(path FilePath) throws ArchiveError
+	var archive = try Archive.open(path)
+	printEntries(archive)
+	archive.close()
+end 'read'
+
+// The tree of `into` on one line, the long content named rather than shown.
+function shown(into FilePath) returns String
+	var repeated = ByteArray.create(0)
+	repeated.growFilled(RepeatedBytes, value: 0x61)
+	return pictureOf(into).replace(String.from(repeated), with: "({RepeatedBytes} times a)").replace("\n", with: "|")
+end 'shown'
+
+function isExecutable(path FilePath) returns bool
+	let mode = try File.mode(path) otherwise panic("no mode of {path.path}")
+	return mode.isExecutableByOwner()
+end 'isExecutable'
+
+function extracted(path FilePath, into FilePath)
+	try Archive.extract(path, into: into, limits: ArchiveLimits.create(100_000)) otherwise (e) 'refused'
+		panic("{e.displayReason()}")
+	end 'refused'
+	print("{shown(into)}\n")
+end 'extracted'
+
+function written(root FilePath, name String, content ByteArray) returns FilePath throws FileWriteError
+	let path = root.join(name)
+	try File.writeBinary(path, content: content)
+	return path
+end 'written'
+
+function run(root FilePath) returns ExitCode throws FileWriteError
+	print("-- Info-ZIP\n")
+	let infoZip = try written(root, name: "info.zip", content: fromHex(infoZipZip))
+	try listed(infoZip) otherwise return 2
+	try read(infoZip) otherwise return 3
+	let info = root.join("info")
+	extracted(infoZip, into: info)
+	print("run.sh is executable where the host can be: {isExecutable(info.join("tree/run.sh")) == HostHasExecutableBit}\n")
+	print("hello.txt is not executable: {not isExecutable(info.join("tree/hello.txt"))}\n")
+	print("through the link: {textOf(info.join("tree/link")):q}\n")
+	print("-- 7-Zip\n")
+	let sevenZip = try written(root, name: "seven.zip", content: fromHex(sevenZipZip))
+	try listed(sevenZip) otherwise return 2
+	try read(sevenZip) otherwise return 3
+	extracted(sevenZip, into: root.join("seven"))
+	print("-- no entries\n")
+	let empty = try written(root, name: "empty.zip", content: b"PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+	try listed(empty) otherwise return 2
+	print("-- bytes in front\n")
+	var behind = b"#!/bin/sh\n"
+	behind.append(fromHex(sevenZipZip))
+	let inFront = try written(root, name: "behind.zip", content: behind)
+	try listed(inFront) otherwise (e) 'refused'
+		print("{e.displayReason()}\n")
+	end 'refused'
+	return 0
+end 'run'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("maxon-zip-file-*") otherwise return 9
+	let code = try run(root) otherwise return 1
+	if not Directory.removeTree(root).isEmpty() then return 10
+	return code
+end 'main'
+
+//> -- Info-ZIP
+//> directory tree 755 1000000000.000000000
+//> file[19] tree/run.sh 755 1000000001.000000000
+//> directory tree/dir 755 1000000000.000000000
+//> file[4000] tree/dir/repeat.txt 644 1000000000.000000000
+//> file[7] tree/dir/é.txt 644 1000000000.000000000
+//> file[0] tree/empty.txt 644 1000000000.000000000
+//> symlink tree/link -> hello.txt 777 1000000000.000000000
+//> file[6] tree/hello.txt 644 1000000000.000000000
+//> 8 entries
+//> directory tree 755 1000000000.000000000
+//> file[19] tree/run.sh 755 1000000001.000000000: "#!/bin/sh\necho run\n"
+//> directory tree/dir 755 1000000000.000000000
+//> file[4000] tree/dir/repeat.txt 644 1000000000.000000000: 4000 bytes, CRC-32 2022031083
+//> file[7] tree/dir/é.txt 644 1000000000.000000000: "accent\n"
+//> file[0] tree/empty.txt 644 1000000000.000000000
+//> symlink tree/link -> hello.txt 777 1000000000.000000000
+//> file[6] tree/hello.txt 644 1000000000.000000000: "hello\n"
+//> end
+//> tree/ tree/dir/ tree/dir/repeat.txt=(4000 times a) tree/dir/é.txt=accent| tree/empty.txt= tree/hello.txt=hello| tree/link->hello.txt tree/run.sh=#!/bin/sh|echo run|
+//> run.sh is executable where the host can be: true
+//> hello.txt is not executable: true
+//> through the link: "hello\n"
+//> -- 7-Zip
+//> directory tree 755 1798274418.000000000
+//> directory tree/dir 755 1798274418.000000000
+//> file[4000] tree/dir/repeat.txt 644 1798274418.000000000
+//> file[7] tree/dir/é.txt 644 1798274418.000000000
+//> file[0] tree/empty.txt 644 1798274418.000000000
+//> file[6] tree/hello.txt 644 1798274418.000000000
+//> 6 entries
+//> directory tree 755 1798274418.000000000
+//> directory tree/dir 755 1798274418.000000000
+//> file[4000] tree/dir/repeat.txt 644 1798274418.000000000: 4000 bytes, CRC-32 2022031083
+//> file[7] tree/dir/é.txt 644 1798274418.000000000: "accent\n"
+//> file[0] tree/empty.txt 644 1798274418.000000000
+//> file[6] tree/hello.txt 644 1798274418.000000000: "hello\n"
+//> end
+//> tree/ tree/dir/ tree/dir/repeat.txt=(4000 times a) tree/dir/é.txt=accent| tree/empty.txt= tree/hello.txt=hello|
+//> -- no entries
+//> 0 entries
+//> -- bytes in front
+//> the archive is malformed: the tar header at byte 0 does not have the checksum it states
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,60 @@
+// The zip part of `archives`: drawn entries are written by `ZipWriter` and read back, as are archives of the forms it does
+// not write and those that Go writes, one is read with a rule of the format broken, all are read damaged, and a drawn
+// archive is extracted as the extraction part does a tar one.
+
+let damagedZips = 5 as Count
+
+let damagedBuiltPercent = 75 as Percent
+
+let skippedDamagedPercent = 30 as Percent
+
+// Of the seeds, one in this many makes an archive of more entries than the end record counts, which costs as much as many
+// seeds.
+let manyEntriesRarity = 1000 as Count
+
+// An extraction is made and judged on the disk, so only some seeds extract a zip.
+let extractedZipPercent = 30 as Percent
+
+// A damaged zip reads the same in one piece as in pieces, but where content is passed over, whose checks then are not made.
+function checkDamagedZip(consumes bytes ByteArray, mutates random SeededRandom, mutates run SeedRun)
+	var whole = ContentStyle.whole()
+	let first = zipReading(bytes.clone(), chunking: Chunking.whole(), seed: 0, style: whole, faults: run.faults)
+	let skips = chance(random, percent: skippedDamagedPercent)
+	let second = zipReadingInPieces(bytes.clone(), random: random, skips: skips, faults: run.faults)
+	if not skips then requireSameReading(first, second: second, what: "a damaged zip", faults: run.faults)
+	run.tally.count("zips damaged: {first.ending.rawValue}")
+	run.batch.add(DataFormat.zip, bytes: bytes, mine: first.asGoReads(), sound: false, what: "{run.label}: a damaged zip")
+end 'checkDamagedZip'
+
+function checkManyEntries(mutates random SeededRandom, mutates run SeedRun)
+	let many = sum(manyLeast, other: drawn(random, bound: manySpread))
+	if chance(random, percent: 50) 'ours'
+		checkSoundZip(manyEntriesZip(many, faults: run.faults), expected: manyEntriesReading(many), goReads: true, what: "a written zip of {many} entries", random: random, skips: false, run: run)
+		run.tally.count("zips of more entries than 65,535 that ZipWriter wrote")
+		return
+	end 'ours'
+	run.batch.order(drawnOrder(random, many: many, what: "{run.label}: a zip of {many} entries that Go wrote"))
+end 'checkManyEntries'
+
+// fuzzZip is the zip part of one seed.
+function fuzzZip(mutates random SeededRandom, mutates run SeedRun)
+	let written = try writtenZip(random, run: run) otherwise (e) 'unwritten'
+		run.faults.push("the zip writer threw \"{e.displayReason()}\"")
+		return
+	end 'unwritten'
+	let built = buildZip(drawnSpecs(random), varied: true, random: random)
+	checkSoundZip(built.bytes, expected: built.expected, goReads: built.goReads, what: "a zip of the probe's forms", random: random, skips: true, run: run)
+	if not built.goReads then run.tally.count("zips of the probe's forms that Go reads otherwise")
+	run.batch.order(drawnOrder(random, many: 0, what: "{run.label}: a zip that Go wrote"))
+	if drawn(random, bound: manyEntriesRarity) == 0 then checkManyEntries(random, run: run)
+	checkBrokenZip(drawnSpecs(random), random: random, run: run)
+	for _ in 0 upto damagedZips 'damaged'
+		if chance(random, percent: damagedBuiltPercent) 'builtOne'
+			checkDamagedZip(damagedZip(built, random: random), random: random, run: run)
+		end 'builtOne' else 'writtenOne'
+			var at = 0 as Count
+			checkDamagedZip(damagedBytes(written, random: random, at: at), random: random, run: run)
+		end 'writtenOne'
+	end 'damaged'
+	if chance(random, percent: extractedZipPercent) then fuzzZipExtraction(random, run: run)
+end 'fuzzZip'

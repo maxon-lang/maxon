@@ -1,21 +1,17 @@
 // The place that the tests of hostile archives extract into, and the holding of each extraction to what it may change: a
-// refused one nothing, and one that is done nothing outside the directory it was made into.
-// with: tar_blocks
+// refused one nothing, and one that is done nothing outside the directory it was made into. `library/hostile_tars` and
+// `library/hostile_zips` give the archives of each format.
 // with: library/extractions
 
 export let usualLimits = ArchiveLimits.create(100_000, entries: 200)
 
-export function tarFile(name String) returns ByteArray
-	return tarBlocks(name, flag: "0", content: b"hostile", link: "")
-end 'tarFile'
+/// The names that Windows alone reads as something else, none of which holds a `\`: no zip entry may, on any host.
+export let windowsAlteredNames = ["C:x", "NUL", "a.", "a ", "d/com1.txt"]
 
-export function tarLink(name String, target String) returns ByteArray
-	return tarBlocks(name, flag: "2", content: ByteArray.create(0), link: target)
-end 'tarLink'
-
-export function tarDirectory(name String) returns ByteArray
-	return tarBlocks(name, flag: "5", content: ByteArray.create(0), link: "")
-end 'tarDirectory'
+/// An archive that the tests extract, each extraction with a reader of its own.
+export interface HostileArchive
+	function extracted(mutates trial HostileTrial, name String, into String, existing ExistingFiles) returns String
+end 'HostileArchive'
 
 // The place with a link in the directory that leads outside.
 function hostilePlace() returns FilePath
@@ -37,8 +33,8 @@ export type HostileTrial
 
 	/// Extract what `reader` gives into `into` of the place, and give the answer. `name` is for the panic of a place that
 	/// holds what it may not.
-	export function extraction(mutates self, mutates reader R, name String, into String, existing ExistingFiles) uses R returns String where R implements ArchiveReader
-		let answer = extractionOf(reader, into: self.place.join(into), limits: usualLimits, existing: existing)
+	export function extraction(mutates self, mutates reader R, name String, into String, existing ExistingFiles, limits ArchiveLimits = usualLimits) uses R returns String where R implements ArchiveReader
+		let answer = extractionOf(reader, into: self.place.join(into), limits: limits, existing: existing)
 		if answer != "done" 'refused'
 			if pictureOf(self.place) != self.picture then panic("{name}: {answer}, and something changed: {pictureOf(self.place)}")
 			return answer
@@ -55,14 +51,13 @@ export type HostileTrial
 	end 'end'
 end 'HostileTrial'
 
-/// Extract the archive of `parts` into a directory that is there and one that is missing, with each answer of
-/// ExistingFiles, and give the one answer that all have, `done` where it was not refused.
-export function answerOf(mutates trial HostileTrial, name String, parts ByteArrays) returns String
+/// Extract `archive` into a directory that is there and one that is missing, with each answer of ExistingFiles, and give
+/// the one answer that all have, `done` where it was not refused.
+export function answerOf(mutates trial HostileTrial, name String, archive A) uses A returns String where A implements HostileArchive
 	var only = ""
 	for into in ["into", "missing/deeper"] 'places'
 		for existing in everyAnswer 'answers'
-			var reader = TarOfBytes.over(BytesSource.over(tarArchive(parts)))
-			let answer = trial.extraction(reader, name: name, into: into, existing: existing)
+			let answer = archive.extracted(trial, name: name, into: into, existing: existing)
 			if only.isEmpty() then only = answer.clone()
 			if answer != only then panic("{name}: {answer} and {only}")
 		end 'answers'
@@ -71,6 +66,29 @@ export function answerOf(mutates trial HostileTrial, name String, parts ByteArra
 end 'answerOf'
 
 /// Print the one answer of `answerOf` behind the name of the case.
-export function refused(mutates trial HostileTrial, name String, parts ByteArrays)
-	print("{name}: {answerOf(trial, name: name, parts: parts)}\n")
+export function refused(mutates trial HostileTrial, name String, archive A) uses A where A implements HostileArchive
+	print("{name}: {answerOf(trial, name: name, archive: archive)}\n")
 end 'refused'
+
+/// Hold `archive`, which has an entry of the name `name` that Windows reads as something else, to being refused there and
+/// extracted elsewhere.
+export function refusedByWindows(mutates trial HostileTrial, name String, archive A) uses A where A implements HostileArchive
+	let expected = "nameRefused {name}" if FilePath.separator() == "\\" else "done"
+	let answer = answerOf(trial, name: name, archive: archive)
+	// An answer spells every `\` as `/`.
+	if answer != expected.replace("\\", with: "/") then panic("{name}: {answer} where {expected} was expected")
+end 'refusedByWindows'
+
+/// Hold `archive`, of the files `A` and `a`, to being refused exactly where the file system folds their case.
+export function twoCasesAreOneWhereFolded(mutates trial HostileTrial, archive A) uses A where A implements HostileArchive
+	let answer = answerOf(trial, name: "two cases", archive: archive)
+	if answer != ("duplicate a" if foldsCase() else "done") then panic("two cases: {answer}")
+end 'twoCasesAreOneWhereFolded'
+
+function foldsCase() returns bool
+	let place = newPlace()
+	newFile(place.join("Probe"), text: "x")
+	let folds = textOf(place.join("probe")) == "x"
+	_ = Directory.removeTree(place)
+	return folds
+end 'foldsCase'

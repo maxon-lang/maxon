@@ -1,0 +1,124 @@
+// Damage aimed at the records of a zip archive: a number of any field made to lie, the bytes of a name or an extra field
+// made hostile, and a second end record. Aimed damage keeps the archive's length, so that the places of its fields hold.
+
+enum ZipDamage
+	number
+	text
+	secondEnd
+end 'ZipDamage'
+
+let liesMost = 3 as Count
+
+let onlyBytesPercent = 25 as Percent
+
+let bytesAlsoPercent = 15 as Percent
+
+let signatures = [0x04034B50 as Count, 0x02014B50, 0x06054B50, 0x06064B50, 0x07064B50, 0x08074B50]
+
+let hostileBytes = [b"..", b"/", b"\\", b"\x00", b"\xff", b"\xc0\xaf", b"../../", b"c:", b"./", b"//"]
+
+// A number from about another, within its field: an edge of its width, a neighbour of what it says, the length of the
+// archive, another field's number or a signature.
+function drawnLie(said Count, width Count, built BuiltZip, mutates random SeededRandom) returns Count
+	let length = built.bytes.count() as Count
+	let ones = allOnesOf(width)
+	let lie = match drawn(random, bound: 11) 'lie'
+		0 gives 0
+		1 gives ones
+		2 gives neighbour(said, more: 1)
+		3 gives lessened(said, less: 1, ones: ones)
+		4 gives neighbour(said, more: drawn(random, bound: 100))
+		5 gives lessened(length, less: drawn(random, bound: 100), ones: ones)
+		6 gives neighbour(length, more: drawn(random, bound: 3))
+		7 gives otherNumber(width, built: built, random: random)
+		8 gives picked(random, items: signatures) as Count
+		9 gives lessened(ones, less: drawn(random, bound: 3), ones: ones)
+		default gives noiseNumber(random)
+	end 'lie'
+	return lie
+end 'drawnLie'
+
+function neighbour(value Count, more Count) returns Count
+	return try value + more as Count otherwise 0
+end 'neighbour'
+
+function lessened(value Count, less Count, ones Count) returns Count
+	return try value - less as Count otherwise ones
+end 'lessened'
+
+function allOnesOf(width Count) returns Count
+	var ones = 0 as ZipBits
+	for _ in 0 upto width 'bytes'
+		ones = (ones shl 8) or 0xFF
+	end 'bytes'
+	return ones as Count
+end 'allOnesOf'
+
+function noiseNumber(mutates random SeededRandom) returns Count
+	var value = 0 as ZipBits
+	for byte in random.bytes(8) 'bytes'
+		value = (value shl 8) or byte as ZipBits
+	end 'bytes'
+	return value as Count
+end 'noiseNumber'
+
+// The number at another field of the same width, such as another entry's offset.
+function otherNumber(width Count, built BuiltZip, mutates random SeededRandom) returns Count
+	var alike = ZipPlaces.create(0)
+	for place in built.numbers 'numbers'
+		if place.width == width then alike.push(place.clone())
+	end 'numbers'
+	let other = picked(random, items: alike)
+	return numberAt(built.bytes, place: other)
+end 'otherNumber'
+
+function numberAt(bytes ByteArray, place ZipPlace) returns Count
+	var value = 0 as ZipBits
+	var at = sum(place.at, other: place.width)
+	while at > place.at 'bytes'
+		at = difference(at, part: 1)
+		value = (value shl 8) or itemAt(bytes, at: at) as ZipBits
+	end 'bytes'
+	return value as Count
+end 'numberAt'
+
+function lieAboutNumber(mutates bytes ByteArray, built BuiltZip, mutates random SeededRandom)
+	let place = picked(random, items: built.numbers)
+	let lie = drawnLie(numberAt(bytes, place: place), width: place.width, built: built, random: random)
+	var value = lie as ZipBits
+	for i in 0 upto place.width 'bytes'
+		setItem(bytes, at: sum(place.at, other: i), value: (value and 0xFF) as Byte)
+		value = value shr 8
+	end 'bytes'
+end 'lieAboutNumber'
+
+// Puts hostile bytes over part of a name or an extra field.
+function lieAboutText(mutates bytes ByteArray, built BuiltZip, mutates random SeededRandom)
+	if built.texts.isEmpty() then return
+	let place = picked(random, items: built.texts)
+	let chosen = picked(random, items: hostileBytes)
+	let from = sum(place.at, other: drawn(random, bound: place.width))
+	let past = sum(place.at, other: place.width)
+	for (i, byte) in chosen.enumerated() 'bytes'
+		let at = sum(from, other: i as Count)
+		if at >= past then break 'bytes'
+		setItem(bytes, at: at, value: byte)
+	end 'bytes'
+end 'lieAboutText'
+
+// damagedZip is an archive damaged: its fields or names made to lie, or a second end record behind it, or its bytes
+// changed or cut.
+function damagedZip(built BuiltZip, mutates random SeededRandom) returns ByteArray
+	var out = built.bytes.clone()
+	var at = 0 as Count
+	if chance(random, percent: onlyBytesPercent) then return damagedBytes(out, random: random, at: at)
+	for _ in 0 upto sum(1, other: sum(1, other: drawn(random, bound: liesMost))) 'lies'
+		match picked(random, items: ZipDamage.allCases) 'kind'
+			number then lieAboutNumber(out, built: built, random: random)
+			text then lieAboutText(out, built: built, random: random)
+			secondEnd then out.append(piece(built.bytes, start: built.endAt, past: built.bytes.count()))
+		end 'kind'
+	end 'lies'
+	if chance(random, percent: bytesAlsoPercent) then out = damagedBytes(out, random: random, at: at)
+	return out
+end 'damagedZip'

@@ -1,8 +1,11 @@
 // The extraction part of `archives`: a drawn tree, and a drawn archive whose names meet each other's and the tree's,
 // sometimes cut or changed, extracted with each rule of `ExistingFiles` under limits about what is needed. A refusal has
-// to leave the tree as it was, and an extraction has to give the tree that the model of `extractmodel` gives.
+// to leave the tree as it was, and an extraction has to give the tree that the model of `extractmodel` gives. The zip part
+// extracts such an archive too, as a zip.
 
 typealias PackedTar = TarReader with PackedSource
+
+typealias MemoryZipReader = ZipReader with BytesSource
 
 // The bytes of an archive as a reader of an extraction takes them.
 union PackedBytes
@@ -408,10 +411,22 @@ function listingOfDrawn(entries DrawnEntries) returns Listing
 	return listing
 end 'listingOfDrawn'
 
+// probedReaderOf is a reader of the archive, as a tar, a tar.gz or a zip is read.
+function probedReaderOf(consumes bytes ByteArray, format DataFormat) returns ProbedReader
+	let chunking = Chunking.whole()
+	return match format 'format'
+		tar gives ProbedReader.tar(PlainTarReader.over(CountedChunks.over(ChunkedSource.over(bytes, chunking: chunking, seed: 0))))
+		tarGzip gives ProbedReader.tarGzip(GzipTarReader.over(CountedGzip.over(GzipOfChunks.over(ChunkedSource.over(bytes, chunking: chunking, seed: 0)))))
+		zip gives ProbedReader.zip(PlainZipReader.over(ChunkedStore.over(bytes, chunking: chunking, seed: 0)))
+		deflate or
+		gzip panic("probedReaderOf: {format.name} is no archive")
+	end 'format'
+end 'probedReaderOf'
+
 // listingRead is what the reader gives of an archive that was cut or changed, up to its first fault. A file whose content
 // is cut short is among the entries, as far as it came.
-function listingRead(consumes bytes ByteArray, isZipped bool) returns Listing
-	var reader = PackedTar.over(PackedSource.over(bytes, isZipped: isZipped))
+function listingRead(consumes bytes ByteArray, format DataFormat) returns Listing
+	var reader = probedReaderOf(bytes, format: format)
 	var listing = Listing.empty()
 	while listing.isWhole 'entries'
 		let next = try reader.next() otherwise 'faulted'
@@ -426,7 +441,7 @@ function listingRead(consumes bytes ByteArray, isZipped bool) returns Listing
 	return listing
 end 'listingRead'
 
-function listEntry(mutates reader PackedTar, entry ArchiveEntry, mutates listing Listing)
+function listEntry(mutates reader ProbedReader, entry ArchiveEntry, mutates listing Listing)
 	var content = ByteArray.create(0)
 	while true 'content'
 		let bytes = try reader.readContent(wholeContentMost as ReadCapacity) otherwise 'cut'
@@ -478,12 +493,12 @@ type ExtractionCase
 	var shape as IntoShape
 	var items as TreeItems
 	var bytes as ByteArray
-	var isZipped as bool
+	var format as DataFormat
 	var listing as Listing
 	var limits as ArchiveLimits
 
-	static function make(shape IntoShape, consumes items TreeItems, consumes bytes ByteArray, isZipped bool, consumes listing Listing, consumes limits ArchiveLimits) returns Self
-		return Self{shape: shape, items: items, bytes: bytes, isZipped: isZipped, listing: listing, limits: limits}
+	static function make(shape IntoShape, consumes items TreeItems, consumes bytes ByteArray, format DataFormat, consumes listing Listing, consumes limits ArchiveLimits) returns Self
+		return Self{shape: shape, items: items, bytes: bytes, format: format, listing: listing, limits: limits}
 	end 'make'
 end 'ExtractionCase'
 
@@ -496,9 +511,22 @@ function drawnShape(mutates random SeededRandom) returns IntoShape
 	return IntoShape.file
 end 'drawnShape'
 
+function drawnShapeOn(mutates random SeededRandom, host HostFiles) returns IntoShape
+	let shape = drawnShape(random)
+	if shape == IntoShape.linked and not host.makesLinks then return IntoShape.present
+	return shape
+end 'drawnShapeOn'
+
+// The limits of a case, about what the archive of `listing` needs. They are the last of the draws: what is needed depends
+// on the system, and nothing is to depend on them.
+function drawnLimits(mutates random SeededRandom, listing Listing, host HostFiles) returns ArchiveLimits
+	let needed = namedBy(listing, host: host, limits: limitsOf(ampleLimit, entries: ampleLimit))
+	let mostBytes = drawnLimit(random, needed: needed.bytes)
+	return limitsOf(mostBytes, entries: drawnLimit(random, needed: needed.entries))
+end 'drawnLimits'
+
 function drawnCase(mutates random SeededRandom, host HostFiles) returns ExtractionCase
-	var shape = drawnShape(random)
-	if shape == IntoShape.linked and not host.makesLinks then shape = IntoShape.present
+	let shape = drawnShapeOn(random, host: host)
 	let items = drawnTree(random)
 	let entries = drawnArchive(random)
 	let made = archiveOf(entries)
@@ -511,22 +539,83 @@ function drawnCase(mutates random SeededRandom, host HostFiles) returns Extracti
 		var at = 0 as Count
 		if isDamaged and chance(random, percent: damagedZipPercent) then bytes = damagedBytes(bytes, random: random, at: at)
 	end 'zipped'
-	let listing = listingRead(bytes.clone(), isZipped: isZipped) if isDamaged else listingOfDrawn(entries)
-	// The limits come last of the draws: what is needed depends on the system, and nothing is to depend on them.
-	let needed = namedBy(listing, host: host, limits: limitsOf(ampleLimit, entries: ampleLimit))
-	let mostBytes = drawnLimit(random, needed: needed.bytes)
-	let limits = limitsOf(mostBytes, entries: drawnLimit(random, needed: needed.entries))
-	return ExtractionCase.make(shape, items: items, bytes: bytes, isZipped: isZipped, listing: listing, limits: limits)
+	let format = DataFormat.tarGzip if isZipped else DataFormat.tar
+	return extractionCase(shape, items: items, entries: entries, bytes: bytes, format: format, isDamaged: isDamaged, random: random, host: host)
 end 'drawnCase'
 
+// The case of an archive of `entries` as `bytes`, which a damaged one's reader says the entries of.
+function extractionCase(shape IntoShape, consumes items TreeItems, entries DrawnEntries, consumes bytes ByteArray, format DataFormat, isDamaged bool, mutates random SeededRandom, host HostFiles) returns ExtractionCase
+	let listing = listingRead(bytes.clone(), format: format) if isDamaged else listingOfDrawn(entries)
+	let limits = drawnLimits(random, listing: listing, host: host)
+	return ExtractionCase.make(shape, items: items, bytes: bytes, format: format, listing: listing, limits: limits)
+end 'extractionCase'
+
+// The entries of `entries` that a zip holds: a zip has no hard link and no special file.
+function zippable(entries DrawnEntries) returns DrawnEntries
+	var held = DrawnEntries.create(0)
+	for entry in entries 'entries'
+		match entry.held.kind 'kind'
+			directory or
+			file or
+			symbolicLink then held.push(entry.clone())
+			hardLink or
+			special then continue 'entries'
+		end 'kind'
+	end 'entries'
+	return held
+end 'zippable'
+
+// The entry of a zip that stands for a drawn one.
+function zipSpecOf(entry DrawnEntry, mutates random SeededRandom) returns ZipSpec
+	var name = entry.held.name.toByteArray()
+	var spec = ZipSpec.make(ByteArray.create(0), word: EntryWord.file, content: entry.content.clone())
+	match entry.held.kind 'kind'
+		directory then spec.word = EntryWord.directory
+		symbolicLink(target) then spec.linkTo(target)
+		file then break
+		hardLink or
+		special panic("zipSpecOf: a zip has no such entry")
+	end 'kind'
+	if spec.word == EntryWord.directory then name.push(slashByte)
+	spec.name = name
+	spec.mode = entry.mode
+	if chance(random, percent: 70) then spec.stamp = MaybeZipSeconds.some(drawnStamp(random))
+	drawnDos(spec, random: random)
+	return spec
+end 'zipSpecOf'
+
+function drawnZipCase(mutates random SeededRandom, host HostFiles) returns ExtractionCase
+	let shape = drawnShapeOn(random, host: host)
+	let items = drawnTree(random)
+	let entries = zippable(drawnArchive(random))
+	var specs = ZipSpecs.create(0)
+	for entry in entries 'entries'
+		specs.push(zipSpecOf(entry, random: random))
+	end 'entries'
+	let built = buildZip(specs, varied: false, random: random)
+	let isDamaged = chance(random, percent: damagedExtractionPercent)
+	let bytes = damagedZip(built, random: random) if isDamaged else built.bytes.clone()
+	return extractionCase(shape, items: items, entries: entries, bytes: bytes, format: DataFormat.zip, isDamaged: isDamaged, random: random, host: host)
+end 'drawnZipCase'
+
 // extractionOf extracts an archive, and gives the error where the library refuses it.
-function extractionOf(consumes bytes ByteArray, isZipped bool, into FilePath, limits ArchiveLimits, existing ExistingFiles) returns Option with ExtractError
-	var reader = PackedTar.over(PackedSource.over(bytes, isZipped: isZipped))
-	try Archive.extractFrom(reader, into: into, limits: limits, existing: existing) otherwise (e) 'refused'
+function extractionOf(consumes bytes ByteArray, format DataFormat, into FilePath, limits ArchiveLimits, existing ExistingFiles) returns Option with ExtractError
+	return match format 'format'
+		tar gives extractedBy(PackedTar.over(PackedSource.over(bytes, isZipped: false)), into: into, limits: limits, existing: existing)
+		tarGzip gives extractedBy(PackedTar.over(PackedSource.over(bytes, isZipped: true)), into: into, limits: limits, existing: existing)
+		zip gives extractedBy(MemoryZipReader.over(BytesSource.over(bytes)), into: into, limits: limits, existing: existing)
+		deflate or
+		gzip panic("extractionOf: {format.name} is no archive")
+	end 'format'
+end 'extractionOf'
+
+function extractedBy(consumes reader R, into FilePath, limits ArchiveLimits, existing ExistingFiles) uses R returns Option with ExtractError where R implements ArchiveReader, R implements Droppable
+	var held = reader
+	try Archive.extractFrom(held, into: into, limits: limits, existing: existing) otherwise (e) 'refused'
 		return Option.some(e)
 	end 'refused'
 	return Option.none
-end 'extractionOf'
+end 'extractedBy'
 
 // The model's word for why the library refused, or none for an error that no extraction here comes to: a tree is on the file
 // system of temporary files, which moves a file without replacing another, and no other program puts anything in it or in the
@@ -704,17 +793,22 @@ function shownListing(listing Listing) returns String
 	return lines.joined(separator: ", ")
 end 'shownListing'
 
-function countAnswer(answer Option with ExtractError, mutates tally Tally)
+// The extractions of a zip are counted apart.
+function countedWords(format DataFormat) returns String
+	return "zip extractions" if format == DataFormat.zip else "extractions"
+end 'countedWords'
+
+function countAnswer(answer Option with ExtractError, words String, mutates tally Tally)
 	match answer 'answer'
-		some(error) then countRefused(error, tally: tally)
-		none then tally.count("extractions done")
+		some(error) then countRefused(error, words: words, tally: tally)
+		none then tally.count("{words} done")
 	end 'answer'
 end 'countAnswer'
 
-function countRefused(error ExtractError, mutates tally Tally)
+function countRefused(error ExtractError, words String, mutates tally Tally)
 	match givenRefusal(error) 'refusal'
-		some(refusal) then tally.count("extractions refused: {refusal.name}")
-		none then tally.count("extractions that came to no end")
+		some(refusal) then tally.count("{words} refused: {refusal.name}")
+		none then tally.count("{words} that came to no end")
 	end 'refusal'
 end 'countRefused'
 
@@ -725,20 +819,20 @@ function checkExtraction(one ExtractionCase, existing ExistingFiles, host HostFi
 	try makeStart(top, shape: one.shape, items: one.items, host: host)
 	let into = top.join(one.shape.given())
 	let holding = one.shape.holding()
-	let what = "extraction with {existing.name} into a {one.shape.name} directory"
+	let what = "extraction of a {one.format.name} with {existing.name} into a {one.shape.name} directory"
 	let before = try pictureOf(top, foldsCase: host.foldsCase)
 	let verdict = verdictOf(one.listing, tree: before, into: holding, host: host, limits: one.limits, existing: existing)
 	let judged = isModelled(one.listing)
 	let found = run.faults.count()
-	let answer = extractionOf(one.bytes.clone(), isZipped: one.isZipped, into: into, limits: one.limits, existing: existing)
+	let answer = extractionOf(one.bytes.clone(), format: one.format, into: into, limits: one.limits, existing: existing)
 	let after = try pictureOf(top, foldsCase: host.foldsCase)
 	if judged 'first'
 		holdExtraction(answer, verdict: verdict, before: before, after: after, into: holding, what: what, faults: run.faults)
 	end 'first' else 'other'
 		holdUnjudged(answer, before: before, after: after, into: holding, what: what, faults: run.faults)
-		run.tally.count("extractions that the model does not judge")
+		run.tally.count("{countedWords(one.format)} that the model does not judge")
 	end 'other'
-	countAnswer(answer, tally: run.tally)
+	countAnswer(answer, words: countedWords(one.format), tally: run.tally)
 	if not answer.isSome() 'done'
 		// The model's tree knows which links the archive made.
 		var first = after.clone()
@@ -756,8 +850,8 @@ end 'checkExtraction'
 // `replace` then takes the place of.
 function checkSecond(one ExtractionCase, top FilePath, first FileTree, firstPicture FileTree, existing ExistingFiles, host HostFiles, mutates faults StringArray) throws Failure
 	let holding = one.shape.holding()
-	let what = "a second extraction with replace after one with {existing.name} into a {one.shape.name} directory"
-	let answer = extractionOf(one.bytes.clone(), isZipped: one.isZipped, into: top.join(one.shape.given()), limits: one.limits, existing: ExistingFiles.replace)
+	let what = "a second extraction of a {one.format.name} with replace after one with {existing.name} into a {one.shape.name} directory"
+	let answer = extractionOf(one.bytes.clone(), format: one.format, into: top.join(one.shape.given()), limits: one.limits, existing: ExistingFiles.replace)
 	let after = try pictureOf(top, foldsCase: host.foldsCase)
 	if isModelled(one.listing) 'judged'
 		let verdict = verdictOf(one.listing, tree: first, into: holding, host: host, limits: one.limits, existing: ExistingFiles.replace)
@@ -784,3 +878,13 @@ function fuzzExtraction(mutates random SeededRandom, mutates run SeedRun)
 		run.faults.push(e.text())
 	end 'stopped'
 end 'fuzzExtraction'
+
+// fuzzZipExtraction is the extraction of one seed's zip, with one drawn rule.
+function fuzzZipExtraction(mutates random SeededRandom, mutates run SeedRun)
+	let one = drawnZipCase(random, host: run.host)
+	let host = run.host.clone()
+	let existing = picked(random, items: ExistingFiles.allCases)
+	try checkExtraction(one, existing: existing, host: host, run: run) otherwise (e) 'stopped'
+		run.faults.push(e.text())
+	end 'stopped'
+end 'fuzzZipExtraction'

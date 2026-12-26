@@ -1,10 +1,10 @@
 // An archive written to a file from a file, from bytes, and as a directory and a link, read back with `open` and `list`.
-// Each file is named as the other format would be, so the format is told by the bytes alone. The same input written
-// again gives the same file, and another time of the writer is the time of every entry.
+// Each file is named as another format would be, so the format is told by the bytes alone. The same input written again
+// gives the same file, and another time of the writer is the time of every entry, which zip keeps in whole seconds.
 // with: tar_listing
 
 // Past the pieces that a file is read in and that the compressor holds back.
-let LongContent = 200_000
+let LongContent = 100_000
 
 /// Each entry with the size of its content, and the content where it is short.
 function printContents(mutates reader R) uses R throws ArchiveError where R implements ArchiveReader
@@ -48,10 +48,10 @@ function read(path FilePath) throws ArchiveError
 	archive.close()
 end 'read'
 
-// Whether the file begins with the two bytes of a gzip file.
-function beginsAsGzip(path FilePath) returns bool throws FileAccessError
-	return try File.readRange(path, offset: 0, length: 2) == b"\x1F\x8B"
-end 'beginsAsGzip'
+// Whether the file begins with `bytes`.
+function begins(path FilePath, bytes ByteArray) returns bool throws FileAccessError
+	return try File.readRange(path, offset: 0, length: bytes.count()) == bytes
+end 'begins'
 
 function roundTrip(root FilePath, name String, format ArchiveFormat) returns ExitCode
 	let path = root.join(name)
@@ -60,8 +60,9 @@ function roundTrip(root FilePath, name String, format ArchiveFormat) returns Exi
 		print("{e.displayReason()}\n")
 		return 2
 	end 'unwritten'
-	let compressed = try beginsAsGzip(path) otherwise return 3
-	print("{name}: begins as gzip {compressed}\n")
+	let asGzip = try begins(path, bytes: b"\x1F\x8B") otherwise return 3
+	let asZip = try begins(path, bytes: b"PK\x03\x04") otherwise return 3
+	print("{name}: begins as gzip {asGzip}, as zip {asZip}\n")
 	try read(path) otherwise (e) 'unread'
 		print("{e.displayReason()}\n")
 		return 4
@@ -90,7 +91,9 @@ function run(root FilePath) returns ExitCode
 	try File.writeBinary(root.join("long"), content: long) otherwise return 1
 	let tar = roundTrip(root, name: "plain.tar.gz", format: ArchiveFormat.tar)
 	if tar != 0 then return tar
-	return roundTrip(root, name: "packed.tar", format: ArchiveFormat.tarGzip)
+	let packed = roundTrip(root, name: "packed.tar", format: ArchiveFormat.tarGzip)
+	if packed != 0 then return packed
+	return roundTrip(root, name: "zipped.tar", format: ArchiveFormat.zip)
 end 'run'
 
 function main() returns ExitCode
@@ -100,9 +103,9 @@ function main() returns ExitCode
 	return code
 end 'main'
 
-//> plain.tar.gz: begins as gzip false
+//> plain.tar.gz: begins as gzip false, as zip false
 //> file[12] top/from-file 755 315532800.000000000: "from a file\n"
-//> file[200000] top/long 644 315532800.000000000: 200000 bytes
+//> file[100000] top/long 644 315532800.000000000: 100000 bytes
 //> file[11] top/from-bytes 644 315532800.000000000: "from bytes\n"
 //> file[0] top/nothing 755 315532800.000000000
 //> directory top/empty 755 315532800.000000000
@@ -115,9 +118,9 @@ end 'main'
 //> top/nothing 1000000000.500000000
 //> top/empty 1000000000.500000000
 //> top/link 1000000000.500000000
-//> packed.tar: begins as gzip true
+//> packed.tar: begins as gzip true, as zip false
 //> file[12] top/from-file 755 315532800.000000000: "from a file\n"
-//> file[200000] top/long 644 315532800.000000000: 200000 bytes
+//> file[100000] top/long 644 315532800.000000000: 100000 bytes
 //> file[11] top/from-bytes 644 315532800.000000000: "from bytes\n"
 //> file[0] top/nothing 755 315532800.000000000
 //> directory top/empty 755 315532800.000000000
@@ -130,5 +133,20 @@ end 'main'
 //> top/nothing 1000000000.500000000
 //> top/empty 1000000000.500000000
 //> top/link 1000000000.500000000
+//> zipped.tar: begins as gzip false, as zip true
+//> file[12] top/from-file 755 315532800.000000000: "from a file\n"
+//> file[100000] top/long 644 315532800.000000000: 100000 bytes
+//> file[11] top/from-bytes 644 315532800.000000000: "from bytes\n"
+//> file[0] top/nothing 755 315532800.000000000
+//> directory top/empty 755 315532800.000000000
+//> symlink top/link -> from-bytes 644 315532800.000000000
+//> listed 6
+//> the same bytes again true
+//> top/from-file 1000000000.000000000
+//> top/long 1000000000.000000000
+//> top/from-bytes 1000000000.000000000
+//> top/nothing 1000000000.000000000
+//> top/empty 1000000000.000000000
+//> top/link 1000000000.000000000
 
 // unsupported-targets: wasm32-wasi

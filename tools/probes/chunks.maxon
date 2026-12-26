@@ -1,4 +1,4 @@
-// The sources and the sink that `archives` gives the readers and writers of the library.
+// The sources, the store and the sink that `archives` gives the readers and writers of the library.
 
 let timeoutPercent = 20 as Percent
 
@@ -24,35 +24,79 @@ type Chunking
 	end 'drawnOf'
 end 'Chunking'
 
-// ChunkedSource gives `content` in pieces of random sizes. A read after one that timed out does not time out.
-type ChunkedSource implements ByteSource
-	var content as ByteArray
-	var position as Count
+// The pieces in which a source or a store gives its bytes, of random sizes. A read after one that timed out does not
+// time out.
+type Pieces
 	var random as SeededRandom
 	var chunking as Chunking
 	var timedOut as bool
 
-	static function over(consumes content ByteArray, chunking Chunking, seed RandomDraw) returns Self
-		return Self{content: content, position: 0, random: SeededRandom.create(seed), chunking: chunking.clone(), timedOut: false}
-	end 'over'
+	static function of(chunking Chunking, seed RandomDraw) returns Self
+		return Self{random: SeededRandom.create(seed), chunking: chunking.clone(), timedOut: false}
+	end 'of'
 
-	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+	// The length of the next piece, of `left` bytes that remain and `most` that are asked for.
+	function next(mutates self, left Count, most ReadCapacity) returns Count throws StreamError
 		if self.chunking.timesOut and not self.timedOut and chance(self.random, percent: timeoutPercent) 'fail'
 			self.timedOut = true
 			throw StreamError.timedOut
 		end 'fail'
 		self.timedOut = false
-		let left = difference(self.content.count(), part: self.position)
-		if left == 0 then return ByteArray.create(0)
+		if left == 0 then return 0
 		var length = left
 		if self.chunking.most < u64.max as Count then length = min(sum(1, other: drawn(self.random, bound: self.chunking.most)), left)
 		if not self.chunking.greedy then length = min(length, most as Count)
+		return length
+	end 'next'
+end 'Pieces'
+
+// ChunkedSource gives `content` in pieces.
+type ChunkedSource implements ByteSource
+	var content as ByteArray
+	var position as Count
+	var pieces as Pieces
+
+	static function over(consumes content ByteArray, chunking Chunking, seed RandomDraw) returns Self
+		return Self{content: content, position: 0, pieces: Pieces.of(chunking, seed: seed)}
+	end 'over'
+
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		let length = try self.pieces.next(difference(self.content.count(), part: self.position), most: most)
+		if length == 0 then return ByteArray.create(0)
 		let past = sum(self.position, other: length)
 		let given = piece(self.content, start: self.position, past: past)
 		self.position = past
 		return given
 	end 'readSome'
 end 'ChunkedSource'
+
+// ChunkedStore gives the bytes of `content` at any offset, in pieces, and says how many it has given.
+type ChunkedStore implements ByteStore, Counting
+	var content as ByteArray
+	var pieces as Pieces
+	var passed as Count
+
+	static function over(consumes content ByteArray, chunking Chunking, seed RandomDraw) returns Self
+		return Self{content: content, pieces: Pieces.of(chunking, seed: seed), passed: 0}
+	end 'over'
+
+	function size() returns FileSize throws StreamError
+		return self.content.count() as FileSize
+	end 'size'
+
+	function readAt(mutates self, offset Count, most ReadCapacity) returns ByteArray throws StreamError
+		var left = 0 as Count
+		if offset < self.content.count() then left = difference(self.content.count(), part: offset)
+		let length = try self.pieces.next(left, most: most)
+		if length == 0 then return ByteArray.create(0)
+		self.passed = sum(self.passed, other: length)
+		return piece(self.content, start: offset, past: sum(offset, other: length))
+	end 'readAt'
+
+	function given() returns Count
+		return self.passed
+	end 'given'
+end 'ChunkedStore'
 
 // A source that says how many bytes it has given, which bounds what a reader of it may allocate and give back.
 interface Counting

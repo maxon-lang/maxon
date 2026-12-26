@@ -1,7 +1,8 @@
 // `Archive.create` makes a file that is not there, and leaves alone what is: a file, a directory, a link that names
 // nothing. A writer keeps its first failure and `finish` throws it, the file deleted, whatever was added before or after;
 // `abandon` deletes the file too. A file that cannot be made or read is `ArchiveError.file` with its path, not the
-// archive's.
+// archive's. Each format does all of it alike, and zip alone refuses a name that holds a `\` or begins as a drive of
+// Windows does.
 
 // The case of `fault`, and of `file` the failure and the path, with `.` for `root`.
 function faultOf(fault ArchiveError, root FilePath) returns String
@@ -19,8 +20,8 @@ function faultOf(fault ArchiveError, root FilePath) returns String
 	end 'fault'
 end 'faultOf'
 
-function createOver(path FilePath, root FilePath, what String)
-	var writer = try Archive.create(path, format: ArchiveFormat.tar) otherwise (e) 'refused'
+function createOver(path FilePath, format ArchiveFormat, root FilePath, what String)
+	var writer = try Archive.create(path, format: format) otherwise (e) 'refused'
 		print("{what}: {faultOf(e, root: root)}\n")
 		return
 	end 'refused'
@@ -28,69 +29,82 @@ function createOver(path FilePath, root FilePath, what String)
 	print("{what}: made\n")
 end 'createOver'
 
-// What `finish` says of a writer of `out` in `root`, and whether that file is still there.
+// What `finish` says of a writer of `out` in `root`, and whether that file is still there. A finished one is deleted.
 function finished(consumes writer ArchiveFileWriter, root FilePath, what String)
 	try writer.finish() otherwise (e) 'refused'
 		print("{what}: {faultOf(e, root: root)}, a file is left {File.exists(root.join("out"))}\n")
 		return
 	end 'refused'
 	print("{what}: finished\n")
+	try File.delete(root.join("out")) otherwise panic("cannot delete the archive")
 end 'finished'
 
 // A writer at `path` with one entry in it.
-function started(path FilePath) returns ArchiveFileWriter throws ArchiveError
-	var writer = try Archive.create(path, format: ArchiveFormat.tarGzip)
+function started(path FilePath, format ArchiveFormat) returns ArchiveFileWriter throws ArchiveError
+	var writer = try Archive.create(path, format: format)
 	writer.addBytes(b"first\n", at: ArchivePath from "first")
 	return writer
 end 'started'
 
-function failures(root FilePath) returns ExitCode throws ArchiveError
+function failures(root FilePath, format ArchiveFormat) returns ExitCode throws ArchiveError
 	let out = root.join("out")
 	let missing = root.join("missing")
-	var unread = try started(out)
+	var unread = try started(out, format: format)
 	unread.addFile(missing, at: ArchivePath from "missing")
 	unread.addBytes(b"after\n", at: ArchivePath from "after")
 	unread.addLink(ArchivePath from "empty", target: "")
 	finished(unread, root: root, what: "a file that is not there, then more")
-	var ofDirectory = try started(out)
+	var ofDirectory = try started(out, format: format)
 	ofDirectory.addFile(root, at: ArchivePath from "directory")
 	finished(ofDirectory, root: root, what: "a directory added as a file")
-	var noTree = try started(out)
+	var noTree = try started(out, format: format)
 	noTree.addTree(missing, at: ArchivePath from "tree")
 	finished(noTree, root: root, what: "a tree that is not there")
-	var fileTree = try started(out)
+	var fileTree = try started(out, format: format)
 	fileTree.addTree(root.join("kept"), at: ArchivePath from "tree")
 	finished(fileTree, root: root, what: "a tree that is a file")
-	var emptyTarget = try started(out)
+	var emptyTarget = try started(out, format: format)
 	emptyTarget.addLink(ArchivePath from "empty", target: "")
 	finished(emptyTarget, root: root, what: "a link with no text")
-	let abandoned = try started(out)
+	var backslash = try started(out, format: format)
+	backslash.addBytes(b"x", at: ArchivePath from "a\\b")
+	finished(backslash, root: root, what: "a name that holds a backslash")
+	var drive = try started(out, format: format)
+	drive.addDirectory(ArchivePath from "x:")
+	finished(drive, root: root, what: "a name that begins as a drive")
+	let abandoned = try started(out, format: format)
 	let madeBefore = File.exists(out)
 	abandoned.abandon()
 	print("abandoned: a file was there {madeBefore}, a file is left {File.exists(out)}\n")
-	finished(try started(out), root: root, what: "sound")
+	finished(try started(out, format: format), root: root, what: "sound")
 	return 0
 end 'failures'
 
-function takenNames(root FilePath) returns ExitCode
+function takenNames(root FilePath, format ArchiveFormat) returns ExitCode
 	let kept = root.join("kept")
-	createOver(kept, root: root, what: "over a file")
+	createOver(kept, format: format, root: root, what: "over a file")
 	let text = try File.readText(kept) otherwise return 3
 	print("the file holds {text:q}\n")
-	createOver(root, root: root, what: "over a directory")
+	createOver(root, format: format, root: root, what: "over a directory")
 	let dangling = root.join("dangling")
 	try Link.create(dangling, target: "nowhere") otherwise return 4
-	createOver(dangling, root: root, what: "over a link that names nothing")
+	createOver(dangling, format: format, root: root, what: "over a link that names nothing")
 	print("the link's target is made {File.exists(root.join("nowhere"))}\n")
-	createOver(root.join("absent").join("out"), root: root, what: "in a directory that is not there")
+	createOver(root.join("absent").join("out"), format: format, root: root, what: "in a directory that is not there")
 	return 0
 end 'takenNames'
 
 function run(root FilePath) returns ExitCode
 	try File.writeText(root.join("kept"), content: "kept\n") otherwise return 1
-	let taken = takenNames(root)
-	if taken != 0 then return taken
-	return try failures(root) otherwise 2
+	for format in [ArchiveFormat.tar, ArchiveFormat.tarGzip, ArchiveFormat.zip] 'formats'
+		print("-- {format.name}\n")
+		let taken = takenNames(root, format: format)
+		if taken != 0 then return taken
+		let failed = try failures(root, format: format) otherwise 2
+		if failed != 0 then return failed
+		try Link.delete(root.join("dangling")) otherwise return 5
+	end 'formats'
+	return 0
 end 'run'
 
 function main() returns ExitCode
@@ -100,6 +114,7 @@ function main() returns ExitCode
 	return code
 end 'main'
 
+//> -- tar
 //> over a file: file alreadyExists ./kept
 //> the file holds "kept\n"
 //> over a directory: file alreadyExists .
@@ -111,6 +126,40 @@ end 'main'
 //> a tree that is not there: file notFound ./missing, a file is left false
 //> a tree that is a file: file failed ./kept, a file is left false
 //> a link with no text: unsafePath, a file is left false
+//> a name that holds a backslash: finished
+//> a name that begins as a drive: finished
+//> abandoned: a file was there true, a file is left false
+//> sound: finished
+//> -- tarGzip
+//> over a file: file alreadyExists ./kept
+//> the file holds "kept\n"
+//> over a directory: file alreadyExists .
+//> over a link that names nothing: file alreadyExists ./dangling
+//> the link's target is made false
+//> in a directory that is not there: file notFound ./absent/out
+//> a file that is not there, then more: file notFound ./missing, a file is left false
+//> a directory added as a file: unsupported, a file is left false
+//> a tree that is not there: file notFound ./missing, a file is left false
+//> a tree that is a file: file failed ./kept, a file is left false
+//> a link with no text: unsafePath, a file is left false
+//> a name that holds a backslash: finished
+//> a name that begins as a drive: finished
+//> abandoned: a file was there true, a file is left false
+//> sound: finished
+//> -- zip
+//> over a file: file alreadyExists ./kept
+//> the file holds "kept\n"
+//> over a directory: file alreadyExists .
+//> over a link that names nothing: file alreadyExists ./dangling
+//> the link's target is made false
+//> in a directory that is not there: file notFound ./absent/out
+//> a file that is not there, then more: file notFound ./missing, a file is left false
+//> a directory added as a file: unsupported, a file is left false
+//> a tree that is not there: file notFound ./missing, a file is left false
+//> a tree that is a file: file failed ./kept, a file is left false
+//> a link with no text: unsafePath, a file is left false
+//> a name that holds a backslash: unsafePath, a file is left false
+//> a name that begins as a drive: unsafePath, a file is left false
 //> abandoned: a file was there true, a file is left false
 //> sound: finished
 

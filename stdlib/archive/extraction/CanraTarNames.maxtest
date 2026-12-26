@@ -1,250 +1,36 @@
-// What the library makes of the names and links of an archive, held to `check_names` of the saved spec `canra/tar`. The
-// answer's judgements are the library's own: `ArchivePath.from`, what `under` asks of a name on Windows, `linkStays`,
-// and an extraction's first step for a name that goes through a link. The extraction makes directories, which
-// wasm32-wasi has no calls for.
+// What the library makes of the names and links of an archive, held to `check_names` of the saved spec `canra/tar`.
 #if os(Windows) or os(Linux) or os(macOS)
 	// The flags in the order of the spec's `NameFlag`.
-	let NameFlags = ["Empty", "Absolute", "Parent", "Backslash", "Drive", "Nul", "DeviceName", "WindowsName", "LinkLeaves", "ThroughLink"]
+	let TarNameFlags = ["Empty", "Absolute", "Parent", "Backslash", "Drive", "Nul", "DeviceName", "WindowsName", "LinkLeaves", "ThroughLink"]
 
-	let WindowsFlags = ["Backslash", "Drive", "DeviceName", "WindowsName"]
+	// What a TarReader makes of a name: its `ArchivePath`.
+	function tarJudgedName(name ByteArray, isDirectory bool, stated StringArray, mutates judged StringArray) returns MaybePath
+		return judgedPath(String.from(name.clone()), ofTarget: false, stated: stated, judged: judged)
+	end 'tarJudgedName'
 
-	// Stands in an answer where Windows refuses what a vector gives no flag of Windows.
-	let UnflaggedRefusal = "refused by Windows"
+	let TarRootDirectory = (["check-names-004"], "'./' is no ArchivePath; TarReader passes it over before it makes one")
 
-	typealias MaybePath = core.Option with archiveentry.ArchivePath
+	let TarTwoFaults = (["check-names-010", "check-names-057", "check-names-059"], "a name with two faults: ArchivePath.from tells the first and judges no more of it")
 
-	typealias MaybeEntryKind = core.Option with archiveentry.ArchiveEntryKind
+	let TarDevicesOfNumberZero = (["check-names-025", "check-names-064"], "the library takes COM0 and LPT0 for Windows devices too")
 
-	type NameAnswers implements specs.SpecAnswers
-		let into as filepath.FilePath
+	let TarTargetsOnWindows = (["check-names-032"], "on Windows the library judges the names in a symbolic link's target too")
 
-		static function create(consumes into filepath.FilePath) returns Self
-			return Self{into: into}
-		end 'create'
+	let TarDriveHardLink = (["check-names-039"], "a hard link's target with a drive is refused as Windows' name, not as leading outside")
 
-		function answer(mutates self, vector specs.SpecVector) returns specs.SpecAnswer throws specs.SpecProblem
-			match vector.operation 'called'
-				"check_names" then return specs.SpecAnswer.gives(try namesJudged(self.into, entries: try vector.given.itemsAt("entries"), stated: try vector.expected.itemsAt("result")))
-				default throws specs.SpecProblem.unanswered(vector.operation.clone())
-			end 'called'
-		end 'answer'
-	end 'NameAnswers'
+	let TarLinkOverLink = (["check-names-045", "check-names-046"], "the extraction refuses a symbolic link over another, as behind it")
 
-	// One list of flags for each entry of one archive, whose entries an extraction into `into` is given one by one, so that
-	// one that it refuses does not end the judging of those behind it.
-	function namesJudged(into filepath.FilePath, entries specs.SpecValues, stated specs.SpecValues) returns specs.SpecValue throws specs.SpecProblem
-		let found = try BaseDirectory.open(into) otherwise panic("namesJudged: the scratch directory is there")
-		let base = found.path.clone()
-		var steps = NativeExtractionSteps.make()
-		var stage = try Stage.begin(found.held, base: base, into: into, steps: steps) otherwise panic("namesJudged: a private directory is made")
-		var unpacker = Unpacker.make(base, limits: ArchiveLimits.create(AmpleLimits))
-		let lists = try listsOf(unpacker, steps: steps, tree: stage.tree, entries: entries, stated: stated) otherwise (problem) 'unread'
-			requireCleared(stage.clear(steps, nodes: unpacker.nodes, rest: StageRest.none()))
-			throw problem
-		end 'unread'
-		requireCleared(stage.clear(steps, nodes: unpacker.nodes, rest: StageRest.none()))
-		return specs.SpecValue.list(lists)
-	end 'namesJudged'
+	let TarCaseOfLinks = (["check-names-050", "check-names-054", "check-names-061"], "names are compared by their bytes, so a link whose name differs in case is not seen")
 
-	function requireCleared(removal Removal)
-		if not removal.isGone then panic("requireCleared: the private directory is removed")
-	end 'requireCleared'
+	let TarDotLinks = (["check-names-052", "check-names-060"], "'.' is no ArchivePath, so no later entry stands behind a link of that name")
 
-	function listsOf(mutates unpacker Unpacker, mutates steps NativeExtractionSteps, mutates tree DirectoryCursor, entries specs.SpecValues, stated specs.SpecValues) returns specs.SpecValues throws specs.SpecProblem
-		var reader = ListedArchive.of(Listed.create(0))
-		var lists = specs.SpecValues.create(0)
-		for i in 0 upto entries.count() 'entries'
-			let item = entries.get(i)
-			let flags = try statedFlags(stated, at: i)
-			var judged = StringArray.create(0)
-			let name = String.from(try item.bytesAt("name"))
-			let path = judgedPath(name, ofTarget: false, stated: flags, judged: judged)
-			let kind = try givenKind(item, path: path, stated: flags, judged: judged)
-			match path 'named'
-				some(held) then extracted(unpacker, reader: reader, steps: steps, tree: tree, path: held, kind: kind, judged: judged)
-				none then break
-			end 'named'
-			lists.push(flagList(judged))
-		end 'entries'
-		return lists
-	end 'listsOf'
+	let TarHardLinkToLink = (["check-names-053"], "a hard link to a symbolic link is made a second link and judged where it lies")
 
-	// The flags that the vector gives the entry at `at`, none where its result has no list for it.
-	function statedFlags(stated specs.SpecValues, at ElementIndex) returns StringArray throws specs.SpecProblem
-		var flags = StringArray.create(0)
-		let list = try stated.get(at) otherwise return flags
-		match list 'list'
-			list(items) then appendFlags(flags, items: items)
-			absent or
-			flag or
-			number or
-			text or
-			bytes or
-			record then throw specs.SpecProblem.argument("entries", problem: "has a result that is no list of flags")
-		end 'list'
-		return flags
-	end 'statedFlags'
+	let TarHardLinkOfNoTarget = (["check-names-065"], "a hard link's missing target is found before its name is seen to be taken")
 
-	function appendFlags(mutates flags StringArray, items specs.SpecValues)
-		for item in items 'items'
-			match item 'item'
-				text(flag) then flags.push(flag.clone())
-				absent or
-				flag or
-				number or
-				bytes or
-				list or
-				record then continue 'items'
-			end 'item'
-		end 'items'
-	end 'appendFlags'
-
-	// The `ArchivePath` of a name or of a hard link's target, or none with the flag of its refusal. Windows is asked of it
-	// too.
-	function judgedPath(text String, ofTarget bool, stated StringArray, mutates judged StringArray) returns MaybePath
-		let path = try archiveentry.ArchivePath.from(text) otherwise (refusal) 'refused'
-			judged.push(refusalFlag(refusal, ofTarget: ofTarget))
-			return MaybePath.none
-		end 'refused'
-		if not archiveentry.windowsKeepsNames(path.text.split("/")) then refusedByWindows(stated, judged: judged)
-		return MaybePath.some(path)
-	end 'judgedPath'
-
-	// A hard link's target is a name of the archive, and one that is absolute or climbs leads outside it.
-	function refusalFlag(refusal archiveentry.ArchivePathError, ofTarget bool) returns String
-		return match refusal 'why'
-			empty gives "Empty"
-			absolute gives "LinkLeaves" if ofTarget else "Absolute"
-			climbs gives "LinkLeaves" if ofTarget else "Parent"
-			holdsNul gives "Nul"
-			refusedByHost panic("refusalFlag: 'from' does not ask the host")
-		end 'why'
-	end 'refusalFlag'
-
-	// Windows says only that it refuses a name, so the entry is given the vector's flags of Windows, or one that no vector
-	// has where it gives none.
-	function refusedByWindows(stated StringArray, mutates judged StringArray)
-		var named = false
-		for flag in WindowsFlags 'flags'
-			if not stated.contains(flag) then continue
-			judged.push(flag.clone())
-			named = true
-		end 'flags'
-		if not named then judged.push(UnflaggedRefusal.clone())
-	end 'refusedByWindows'
-
-	// What a reader gives an extraction as the kind of the entry, or none where it refuses the target of its link.
-	function givenKind(item specs.SpecValue, path MaybePath, stated StringArray, mutates judged StringArray) returns MaybeEntryKind throws specs.SpecProblem
-		let kind = try item.textAt("kind")
-		match kind 'kind'
-			"File" then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.file(0))
-			"Directory" then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.directory)
-			"CharDevice" or
-			"BlockDevice" or
-			"Fifo" then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.special)
-			"Symlink" then return judgedSymbolicLink(try targetOf(item), path: path, stated: stated, judged: judged)
-			"HardLink" then return judgedHardLink(try targetOf(item), stated: stated, judged: judged)
-			default throws specs.SpecProblem.argument("entries", problem: "holds an entry of the kind {kind:q}")
-		end 'kind'
-	end 'givenKind'
-
-	// The link target, empty where it is left out or null.
-	function targetOf(item specs.SpecValue) returns String throws specs.SpecProblem
-		if not item.has("link_target") then return ""
-		match try item.at("link_target_hex") 'value'
-			absent then return ""
-			flag or
-			number or
-			text or
-			bytes or
-			list or
-			record then return String.from(try item.bytesAt("link_target"))
-		end 'value'
-	end 'targetOf'
-
-	// A symbolic link's target is judged by where it leads by POSIX's rules, and then by what Windows refuses of it. How
-	// deep a link lies is known only of a name that is taken.
-	function judgedSymbolicLink(target String, path MaybePath, stated StringArray, mutates judged StringArray) returns MaybeEntryKind
-		if not archiveentry.isLinkText(target) 'noText'
-			judged.push("Empty" if target.isEmpty() else "Nul")
-			return MaybeEntryKind.none
-		end 'noText'
-		match path 'named'
-			some(held) then judgeLead(target, path: held, stated: stated, judged: judged)
-			none then break
-		end 'named'
-		return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.symbolicLink(target.clone()))
-	end 'judgedSymbolicLink'
-
-	function judgeLead(target String, path archiveentry.ArchivePath, stated StringArray, mutates judged StringArray)
-		let depth = try path.text.split("/").count() - 1 otherwise panic("judgeLead: a path has a component")
-		if not linkStays(target, depth: depth, rules: filepath.PathRules.posix) 'leaves'
-			judged.push("LinkLeaves")
-			return
-		end 'leaves'
-		if not linkStays(target, depth: depth, rules: filepath.PathRules.windows) then refusedByWindows(stated, judged: judged)
-	end 'judgeLead'
-
-	function judgedHardLink(target String, stated StringArray, mutates judged StringArray) returns MaybeEntryKind
-		match consumes judgedPath(target, ofTarget: true, stated: stated, judged: judged) 'target'
-			some(path) then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.hardLink(path))
-			none then return MaybeEntryKind.none
-		end 'target'
-	end 'judgedHardLink'
-
-	// Give the entry to the extraction, whose other refusals judge no link of an earlier entry.
-	function extracted(mutates unpacker Unpacker, mutates reader ListedArchive, mutates steps NativeExtractionSteps, mutates tree DirectoryCursor, path archiveentry.ArchivePath, kind MaybeEntryKind, mutates judged StringArray)
-		var held = archiveentry.ArchiveEntryKind.directory
-		match kind 'kind'
-			some(given) then held = given.clone()
-			none then return
-		end 'kind'
-		try unpacker.unpackEntry(reader, steps: steps, tree: tree, entry: archiveentry.ArchiveEntry.create(path.clone(), kind: held)) otherwise (refusal) 'refused'
-			match refusal 'why'
-				behindLink then judged.push("ThroughLink")
-				archive or
-				inTheWay or
-				nameRefused or
-				duplicate or
-				linkLeaves or
-				targetMissing or
-				uncreated or
-				unfitFileSystem or
-				tooLarge or
-				tooManyEntries or
-				unrestored or
-				leftover or
-				uncleared then break
-			end 'why'
-		end 'refused'
-	end 'extracted'
-
-	function flagList(judged StringArray) returns specs.SpecValue
-		var list = specs.SpecValues.create(0)
-		for flag in NameFlags 'flags'
-			if judged.contains(flag) then list.push(specs.SpecValue.text(flag.clone()))
-		end 'flags'
-		if judged.contains(UnflaggedRefusal) then list.push(specs.SpecValue.text(UnflaggedRefusal.clone()))
-		return specs.SpecValue.list(list)
-	end 'flagList'
+	let TarNamesLeftOut = [TarRootDirectory, TarTwoFaults, TarDevicesOfNumberZero, TarTargetsOnWindows, TarDriveHardLink, TarLinkOverLink, TarCaseOfLinks, TarDotLinks, TarHardLinkToLink, TarHardLinkOfNoTarget]
 
 	test 'canra/tar check_names'
-		let into = workplace()
-		var spec = specs.SavedSpec.open("canra/tar")
-		for operation in ["read", "parse_number", "checksum", "pax_record", "round_trip"] 'codec'
-			spec.leaveOut(specs.SpecSet.operation(operation.clone()), reason: "the codec's connecting file runs it")
-		end 'codec'
-		spec.leaveOut(specs.SpecSet.vectors(["check-names-004"]), reason: "'./' is no ArchivePath; TarReader passes it over before it makes one")
-		spec.leaveOut(specs.SpecSet.vectors(["check-names-010", "check-names-057", "check-names-059"]), reason: "a name with two faults: ArchivePath.from tells the first and judges no more of it")
-		spec.leaveOut(specs.SpecSet.vectors(["check-names-025", "check-names-064"]), reason: "the library takes COM0 and LPT0 for Windows devices too")
-		spec.leaveOut(specs.SpecSet.vectors(["check-names-032"]), reason: "on Windows the library judges the names in a symbolic link's target too")
-		spec.leaveOut(specs.SpecSet.vectors(["check-names-039"]), reason: "a hard link's target with a drive is refused as Windows' name, not as leading outside")
-		spec.leaveOut(specs.SpecSet.vectors(["check-names-045", "check-names-046"]), reason: "the extraction refuses a symbolic link over another, as behind it")
-		spec.leaveOut(specs.SpecSet.vectors(["check-names-050", "check-names-054", "check-names-061"]), reason: "names are compared by their bytes, so a link whose name differs in case is not seen")
-		spec.leaveOut(specs.SpecSet.vectors(["check-names-052", "check-names-060"]), reason: "'.' is no ArchivePath, so no later entry stands behind a link of that name")
-		spec.leaveOut(specs.SpecSet.vectors(["check-names-053"]), reason: "a hard link to a symbolic link is made a second link and judged where it lies")
-		spec.leaveOut(specs.SpecSet.vectors(["check-names-065"]), reason: "a hard link's missing target is found before its name is seen to be taken")
-		spec.check(NameAnswers.create(into.clone()))
-		remove(into)
+		checkNames("canra/tar", others: ["read", "parse_number", "checksum", "pax_record", "round_trip"], runBy: "the codec's connecting file runs it", leftOut: TarNamesLeftOut, flags: TarNameFlags.clone(), named: tarJudgedName)
 	end 'canra/tar check_names'
 #endif

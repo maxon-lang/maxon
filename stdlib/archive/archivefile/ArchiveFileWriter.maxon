@@ -1,15 +1,13 @@
 /// A writer of a new archive file.
 /// @category Archive
 
-typealias TarToFile = tar.TarWriter with ArchiveFileSink
-
 // What one read of a file that is added to an archive asks for.
 let AddedChunkBytes = 65536 as stream.ReadCapacity
 
-/// Writes a new archive file, a tar archive or a `.tar.gz` file, entry by entry from files, from bytes and from a tree of a
-/// directory. `Archive.create` makes one. The same entries with the same content give the same bytes on every host: every
-/// entry has the writer's time, the owner is 0 with no names, and the permission bits are 0755 for a directory and for
-/// what may be executed and 0644 for every other entry.
+/// Writes a new archive file, a tar archive, a `.tar.gz` file or a zip archive, entry by entry from files, from bytes and
+/// from a tree of a directory. `Archive.create` makes one. The same entries with the same content give the same bytes on
+/// every host: every entry has the writer's time, a tar archive states the owner 0 with no names and a zip archive states
+/// none, and the permission bits are 0755 for a directory and for what may be executed and 0644 for every other entry.
 ///
 /// The writer takes two entries of one name, and `Archive.extract` takes no archive that has them, only a directory being
 /// named again: give each file and link a name of its own, across `addTree`, `addContents` and the other calls. It takes no
@@ -17,9 +15,12 @@ let AddedChunkBytes = 65536 as stream.ReadCapacity
 ///
 /// The writer keeps its first failure, which `finish` throws. No entry is added after it, so the calls that add entries
 /// throw nothing. A name or a link's text that is not UTF-8 or has more than 65,535 bytes, a directory's name counted with
-/// the `/` that the archive states, is `unsupported`. The writer is linear: `finish` ends the archive, and `abandon` deletes the file.
+/// the `/` that the archive states, is `unsupported`. A zip archive holds more rules: a name that holds a `\` or begins
+/// with a letter and `:`, which a file system may take, is `unsafePath`, and a time of the writer before December 1901 or
+/// after 2107 is `unsupported` at the first entry. The writer is linear: `finish` ends the archive, and `abandon` deletes
+/// the file.
 public type ArchiveFileWriter
-	var writer as TarToFile
+	var writer as FormatWriter
 	// Of the file that is written, by which it is known under any name.
 	let ownFile as file.__FileIdentity
 	// The time of every entry.
@@ -28,11 +29,12 @@ public type ArchiveFileWriter
 
 	/// A writer of the file that it makes at `path`, where nothing may be: a file, a directory or a link there stays as it
 	/// is, and is `ArchiveError.file` with `alreadyExists`. A file that cannot be made is `file` too, as is, on Windows, a
-	/// last name that `ArchivePath.under` would refuse. `effort` is what gzip spends, and nothing for a tar archive.
+	/// last name that `ArchivePath.under` would refuse. `effort` is what compressing a `tarGzip` or a `zip` file spends, and
+	/// nothing for `tar`.
 	export static function create(path filepath.FilePath, format archiveentry.ArchiveFormat, effort deflate.DeflateEffort, consumes modifiedTime Timestamp) returns ArchiveFileWriter throws archiveentry.ArchiveError
 		var sink = try ArchiveFileSink.create(path, format: format, effort: effort)
 		let ownFile = sink.identity()
-		return ArchiveFileWriter{writer: TarToFile.over(sink), ownFile: ownFile, modifiedTime: modifiedTime, failure: archiveentry.KeptFailure.none()}
+		return ArchiveFileWriter{writer: FormatWriter.over(sink, format: format, effort: effort), ownFile: ownFile, modifiedTime: modifiedTime, failure: archiveentry.KeptFailure.none()}
 	end 'create'
 
 	/// Add the file at `source`, or the one that a link there names, as the entry `at`. Its size is taken first, and a

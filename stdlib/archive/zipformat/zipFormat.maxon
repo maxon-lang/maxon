@@ -55,6 +55,9 @@ let zipLocatorSignature = 0x07064b50 as Word32
 
 let zipEndSignature = 0x06054b50 as Word32
 
+/// How many bytes of a file tell whether it begins as a zip archive does.
+export let zipBeginningBytes = 4 as Count
+
 /// Whether a file whose first bytes are `leading`, at most four of them, begins as a zip archive does, with a local header or
 /// the end record of no entries. A file that is shorter, a cut one, does where the bytes it has do.
 export function zipMayBegin(leading ByteArray) returns bool
@@ -165,6 +168,19 @@ let zipEndCommentLengthAt = 20
 // The longest name, comment or extra field.
 let zipLongestText = 65535
 
+// The longest directory entry, and the longest digital signature after the last one.
+let zipLongestEntryBytes = zipEntryBytes + 3 * zipLongestText
+
+let zipLongestSignatureBytes = zipSignatureHeadBytes + zipLongestText
+
+// Whether a directory of `size` bytes is more than `count` entries and a digital signature can fill. Exact for any two
+// numbers.
+function zipOverfills(size ZipSize, count ZipSize) returns bool
+	if size <= zipLongestSignatureBytes then return false
+	let past = (size - zipLongestSignatureBytes - 1) as ZipSize
+	return past / zipLongestEntryBytes >= count
+end 'zipOverfills'
+
 // How far before the last byte that is not zero an end record may begin: its fixed bytes and the longest comment.
 let zipEndReach = zipEndRecordBytes + zipLongestText
 
@@ -210,11 +226,18 @@ let zipUnicodePathVersion = 1 as Byte
 
 let zipSlashByte = 0x2F as Byte
 
+/// The separator of Windows, which the name of no entry holds.
 let zipBackslashByte = 0x5C as Byte
 
 let zipColonByte = 0x3A as Byte
 
 let zipZeroByte = 0 as Byte
+
+/// Whether `name` holds a `\`, which no name of a zip archive may: the format forbids it, and one host reads it as a
+/// separator.
+export function zipHoldsBackslash(name ByteArray) returns bool
+	return name.contains(zipBackslashByte)
+end 'zipHoldsBackslash'
 
 // The place `count` bytes past `place`, which the caller knows to be inside the file.
 function zipPlaceAfter(place ZipOffset, count ZipSize) returns ZipOffset
@@ -357,6 +380,14 @@ type ZipExtraLayout
 		end 'items'
 		return layout
 	end 'of'
+
+	// The data of the ZIP64 item of `extra`, the list that this is the layout of. One that is judged holds one at most.
+	function zip64Item(extra ByteArray) returns core.Option with ByteArray
+		for span in self.spans 'items'
+			if span.id == zipZip64ExtraId then return core.Option.some(span.data(extra))
+		end 'items'
+		return core.Option.none
+	end 'zip64Item'
 
 	function countOf(id ZipShort) returns Count
 		var count = 0 as Count

@@ -1,0 +1,54 @@
+// A zip file of ten files, extracted with `replace` over ten files that are there: the sound one replaces them all. With a
+// wrong CRC-32 at its last entry, which is met when all but that one have been unpacked, all ten are the old ones.
+// with: zip_records
+// with: library/extractions
+// unsupported-targets: wasm32-wasi
+
+let FileCount = 10
+
+function release(wrongAtTheEnd bool) returns ByteArray
+	var entries = ZipRecordList.create(0)
+	for number in 1 to FileCount 'files'
+		var records = zipDeflated("v/{number}".toByteArray(), content: "new {number}".toByteArray())
+		if wrongAtTheEnd and number == FileCount 'wrong'
+			records.local.crc = records.listed.crc xor 1
+			records.listed.crc = records.local.crc
+		end 'wrong'
+		entries.push(records)
+	end 'files'
+	return zipOf(entries)
+end 'release'
+
+function extracted(path FilePath, into FilePath) returns String
+	try Archive.extract(path, into: into, limits: ArchiveLimits.create(100_000), existing: ExistingFiles.replace) otherwise (e) 'refused'
+		return e.displayReason()
+	end 'refused'
+	return "extracted"
+end 'extracted'
+
+function main() returns ExitCode
+	for wrongAtTheEnd in [true, false] 'archives'
+		let place = newPlace()
+		let into = place.join("into")
+		newDirectory(into.join("v"))
+		for number in 1 to FileCount 'files'
+			newFile(into.join("v/{number}"), text: "old {number}")
+		end 'files'
+		let before = pictureOf(place)
+		let path = place.join("release.zip")
+		try File.writeBinary(path, content: release(wrongAtTheEnd)) otherwise return 1
+		print("{extracted(path, into: into)}\n")
+		try File.delete(path) otherwise return 2
+		print("every file is the old one: {pictureOf(place) == before}\n")
+		print("{pictureOf(into.join("v"))}\n")
+		_ = Directory.removeTree(place)
+	end 'archives'
+	return 0
+end 'main'
+
+//> the checksum of "v/10" does not match
+//> every file is the old one: true
+//> 10=old 10 1=old 1 2=old 2 3=old 3 4=old 4 5=old 5 6=old 6 7=old 7 8=old 8 9=old 9
+//> extracted
+//> every file is the old one: false
+//> 10=new 10 1=new 1 2=new 2 3=new 3 4=new 4 5=new 5 6=new 6 7=new 7 8=new 8 9=new 9

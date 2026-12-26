@@ -1,38 +1,41 @@
 /// Archives in files on the disk.
 /// @category Archive
 
-/// The archives in files on the disk: tar and `.tar.gz`.
+/// The archives in files on the disk: tar, `.tar.gz` and zip.
 public type Archive
 	/// The archive in the file at `path`, whose format is told by its first bytes: a file that begins as a gzip file does
-	/// is read as `.tar.gz`, and any other as tar, so a file that is neither fails at its first `next`. A file that cannot
-	/// be opened or read is `ArchiveError.file`. The result is linear: end it with `close`.
+	/// is read as `.tar.gz`, one that begins with `PK\3\4` or `PK\5\6` as zip, and any other as tar, so a file that is
+	/// none of these fails at its first `next`. A zip file with bytes in front of its first entry is therefore taken for
+	/// tar, and is read with a `ZipReader`. A file that cannot be opened or read is `ArchiveError.file`. The result is
+	/// linear: end it with `close`.
 	public static function open(path filepath.FilePath) returns archivefile.ArchiveFile throws archiveentry.ArchiveError
 		return try archivefile.ArchiveFile.open(path)
 	end 'open'
 
-	/// Every entry of the archive in the file at `path`, without the content of its files. The whole archive is read, and
-	/// the first fault of it is thrown, an unsafe name (`unsafePath`) and a missing end mark (`endMissing`) among them.
-	/// The entries are held at once, however many: read an archive from a stranger with `open`, to stop where you choose.
+	/// Every entry of the archive in the file at `path`, without the content of its files. The archive is read to its end,
+	/// and the first fault met is thrown, an unsafe name (`unsafePath`) and a tar archive's missing end mark (`endMissing`)
+	/// among them. Of a zip file the contents of the files are not read, so their CRC-32 is not checked. The entries are
+	/// held at once, however many: read an archive from a stranger with `open`, to stop where you choose.
 	public static function list(path filepath.FilePath) returns archivefile.ArchiveEntries throws archiveentry.ArchiveError
 		return try archivefile.ArchiveFile.list(path)
 	end 'list'
 
 	/// A writer of a new archive file at `path`, where nothing may be: what is there stays, and the call throws
 	/// `ArchiveError.file` with `alreadyExists`. It throws `file` too where the file cannot be made, as on Windows for a
-	/// last name that `ArchivePath.under` would refuse. `effort` is what gzip spends on a `tarGzip` file, and nothing for
-	/// `tar`. `modifiedTime` is the time of every entry, and left out it is 1980-01-01T00:00:00Z, whenever the program
-	/// runs, so that the same input gives the same bytes. The writer is linear: end it with `finish` or `abandon`.
+	/// last name that `ArchivePath.under` would refuse. `effort` is what compressing a `tarGzip` or a `zip` file spends, and
+	/// nothing for `tar`. `modifiedTime` is the time of every entry, and left out it is 1980-01-01T00:00:00Z, whenever the
+	/// program runs, so that the same input gives the same bytes. The writer is linear: end it with `finish` or `abandon`.
 	public static function create(path filepath.FilePath, format archiveentry.ArchiveFormat, effort deflate.DeflateEffort = deflate.DeflateEffort.normal, modifiedTime Timestamp = Timestamp.fromUnixSeconds(archiveentry.DefaultModifiedSecond)) returns archivefile.ArchiveFileWriter throws archiveentry.ArchiveError
 		return try archivefile.ArchiveFileWriter.create(path, format: format, effort: effort, modifiedTime: modifiedTime.clone())
 	end 'create'
 
-	/// Extract every entry of the archive in the file at `path` into the directory `into`, which is made with its parents
-	/// where it is not there. No directory of the archive's own name is made. The whole archive is read and judged before
-	/// anything in `into` changes, and no name or link of it reaches outside. `limits` bounds what it may unpack to, and
-	/// `existing` says what becomes of a file that is already there. Every entry has the mode, the owner, the group and the
-	/// access list that a new one directly in `into` gets, and not those that a directory below it would give. On Windows a
-	/// link whose target is a directory only in `into`, and not in the archive, is made a file link, which does not lead
-	/// into it.
+	/// Extract every entry of the archive in the file at `path`, in any format that `open` reads, into the directory `into`,
+	/// which is made with its parents where it is not there. No directory of the archive's own name is made. The whole
+	/// archive is read and judged before anything in `into` changes, and no name or link of it reaches outside. `limits`
+	/// bounds what it may unpack to, and `existing` says what becomes of a file that is already there. Every entry has the
+	/// mode, the owner, the group and the access list that a new one directly in `into` gets, and not those that a
+	/// directory below it would give. On Windows a link whose target is a directory only in `into`, and not in the
+	/// archive, is made a file link, which does not lead into it.
 	public static function extract(path filepath.FilePath, into filepath.FilePath, limits extraction.ArchiveLimits, existing extraction.ExistingFiles = extraction.ExistingFiles.refuse) throws extraction.ExtractError
 		var opened = try archivefile.ArchiveFile.open(path) otherwise (e) 'unopened'
 			throw extraction.ExtractError.archive(e)

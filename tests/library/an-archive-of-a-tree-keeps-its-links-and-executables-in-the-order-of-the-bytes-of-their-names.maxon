@@ -2,7 +2,8 @@
 // their names, so `B` is before `a` and `d-e` between `d` and what `d` holds. A link is a link, to a directory too, and
 // has `/` between the names of its text on every host. The archive's own file, spelled through a link to the tree, is left
 // out. The same tree gives the same bytes again. `addContents` of it gives what is below the directory at the top of the
-// archive, with no entry for the directory, and leaves its own file out too.
+// archive, with no entry for the directory, and leaves its own file out too. A zip archive of the tree, and one of its
+// contents, hold the same entries as the tar ones, and are the same bytes again.
 // with: tar_listing
 
 // Windows has no executable bit, so what is executable elsewhere is a plain file there.
@@ -29,49 +30,87 @@ function link(tree FilePath) throws LinkCreateError
 	try Link.create(tree.join("outward"), target: "../nothing/there")
 end 'link'
 
-function pack(path FilePath, tree FilePath) throws ArchiveError
-	var writer = try Archive.create(path, format: ArchiveFormat.tarGzip)
-	writer.addTree(tree, at: ArchivePath from "top/tree")
+// What of `tree` an archive is given.
+enum Packed
+	wholeTree
+	contents
+end 'Packed'
+
+function pack(path FilePath, format ArchiveFormat, tree FilePath, packed Packed) throws ArchiveError
+	var writer = try Archive.create(path, format: format)
+	match packed 'packed'
+		wholeTree then writer.addTree(tree, at: ArchivePath from "top/tree")
+		contents then writer.addContents(tree)
+	end 'packed'
 	try writer.finish()
 end 'pack'
 
-function packContents(path FilePath, tree FilePath) throws ArchiveError
-	var writer = try Archive.create(path, format: ArchiveFormat.tar)
-	writer.addContents(tree)
-	try writer.finish()
-end 'packContents'
-
-function showEntries(mutates archive ArchiveFile) throws ArchiveError
+function collectLines(mutates archive ArchiveFile, mutates lines StringArray) throws ArchiveError
 	while true 'entries'
 		let given = try archive.next()
 		match consumes given 'given'
-			some(entry) then try showEntry(archive, entry: entry)
+			some(entry) then lines.push(try shownEntry(archive, entry: entry))
 			none then break 'entries'
 		end 'given'
 	end 'entries'
-end 'showEntries'
+end 'collectLines'
 
-function show(path FilePath) throws ArchiveError
+// A line for each entry of the archive at `path`.
+function linesOf(path FilePath) returns StringArray throws ArchiveError
+	var lines = StringArray.create(0)
 	var archive = try Archive.open(path)
-	try showEntries(archive) otherwise (e) 'faulted'
+	try collectLines(archive, lines: lines) otherwise (e) 'faulted'
 		archive.close()
 		throw e
 	end 'faulted'
 	archive.close()
-end 'show'
+	return lines
+end 'linesOf'
 
-function showEntry(mutates archive ArchiveFile, entry ArchiveEntry) throws ArchiveError
+function shownEntry(mutates archive ArchiveFile, entry ArchiveEntry) returns String throws ArchiveError
 	let content = String.from(try entryContent(archive))
 	var line = describedEntry(entry)
 	if entry.path.text == "top/tree/run" or entry.path.text == "run" 'run'
 		line = line.replace(" {RunMode} ", with: " as-the-host-says ")
 	end 'run'
-	if content.isEmpty() 'none'
+	if content.isEmpty() then return line
+	return "{line}: {content:q}"
+end 'shownEntry'
+
+// Print that the zip archive holds the entries of `lines`, or what it holds where it does not.
+function compareZip(lines StringArray, zipped StringArray)
+	if zipped.joined("\n") == lines.joined("\n") 'same'
+		print("zip holds the same entries\n")
+		return
+	end 'same'
+	for line in zipped 'lines'
+		print("in zip: {line}\n")
+	end 'lines'
+end 'compareZip'
+
+// Pack `tree` to `path` and give what the archive holds, then pack `again`, the same tree, and say whether the file is the
+// same bytes. No file is left.
+function packedTwice(path FilePath, format ArchiveFormat, tree FilePath, again FilePath, packed Packed) returns StringArray throws ArchiveError
+	try pack(path, format: format, tree: tree, packed: packed)
+	let lines = try linesOf(path)
+	let first = try File.readBinary(path) otherwise panic("cannot read {path.path}")
+	try File.delete(path) otherwise panic("cannot delete {path.path}")
+	try pack(path, format: format, tree: again, packed: packed)
+	let second = try File.readBinary(path) otherwise panic("cannot read {path.path}")
+	try File.delete(path) otherwise panic("cannot delete {path.path}")
+	print("{format.name}: the same bytes again {first == second}\n")
+	return lines
+end 'packedTwice'
+
+// Pack as tar in `tarFormat` and as zip, print the entries of the first and compare those of the second.
+function packAndShow(path FilePath, tarFormat ArchiveFormat, tree FilePath, again FilePath, packed Packed) throws ArchiveError
+	let lines = try packedTwice(path, format: tarFormat, tree: tree, again: again, packed: packed)
+	for line in lines 'lines'
 		print("{line}\n")
-	end 'none' else 'some'
-		print("{line}: {content:q}\n")
-	end 'some'
-end 'showEntry'
+	end 'lines'
+	let zipped = try packedTwice(path, format: ArchiveFormat.zip, tree: tree, again: again, packed: packed)
+	compareZip(lines, zipped: zipped)
+end 'packAndShow'
 
 function run(root FilePath) returns ExitCode
 	let tree = root.join("tree")
@@ -82,30 +121,16 @@ function run(root FilePath) returns ExitCode
 	end 'unlinked'
 	// A way into the tree through a link beside it, under which the archive's own file is spelled.
 	try Link.create(root.join("way"), target: "tree") otherwise return 2
-	let own = root.join("way").join("out.tar.gz")
-	try pack(own, tree: root.join("way")) otherwise (e) 'unpacked'
+	let own = root.join("way").join("out")
+	try packAndShow(own, tarFormat: ArchiveFormat.tarGzip, tree: root.join("way"), again: tree, packed: Packed.wholeTree) otherwise (e) 'unpacked'
 		print("{e.displayReason()}\n")
 		return 3
 	end 'unpacked'
-	try show(own) otherwise (e) 'unread'
+	print("the contents:\n")
+	try packAndShow(own, tarFormat: ArchiveFormat.tar, tree: tree, again: tree, packed: Packed.contents) otherwise (e) 'unpacked'
 		print("{e.displayReason()}\n")
 		return 4
-	end 'unread'
-	let first = try File.readBinary(own) otherwise return 5
-	try File.delete(own) otherwise return 6
-	try pack(own, tree: tree) otherwise return 3
-	let second = try File.readBinary(own) otherwise return 5
-	print("the same bytes again {first == second}\n")
-	try File.delete(own) otherwise return 6
-	print("the contents:\n")
-	try packContents(own, tree: tree) otherwise (e) 'unpacked'
-		print("{e.displayReason()}\n")
-		return 7
 	end 'unpacked'
-	try show(own) otherwise (e) 'unread'
-		print("{e.displayReason()}\n")
-		return 8
-	end 'unread'
 	return 0
 end 'run'
 
@@ -116,6 +141,7 @@ function main() returns ExitCode
 	return code
 end 'main'
 
+//> tarGzip: the same bytes again true
 //> directory top/tree 755 315532800.000000000
 //> file[2] top/tree/B 644 315532800.000000000: "B\n"
 //> file[2] top/tree/a 644 315532800.000000000: "a\n"
@@ -128,8 +154,10 @@ end 'main'
 //> file[3] top/tree/run as-the-host-says 315532800.000000000: "go\n"
 //> symlink top/tree/to-directory -> d 644 315532800.000000000
 //> symlink top/tree/to-file -> d/inner 644 315532800.000000000
-//> the same bytes again true
+//> zip: the same bytes again true
+//> zip holds the same entries
 //> the contents:
+//> tar: the same bytes again true
 //> file[2] B 644 315532800.000000000: "B\n"
 //> file[2] a 644 315532800.000000000: "a\n"
 //> directory d 755 315532800.000000000
@@ -141,6 +169,8 @@ end 'main'
 //> file[3] run as-the-host-says 315532800.000000000: "go\n"
 //> symlink to-directory -> d 644 315532800.000000000
 //> symlink to-file -> d/inner 644 315532800.000000000
+//> zip: the same bytes again true
+//> zip holds the same entries
 
 // unsupported-targets: wasm32-wasi
 // native-only: outsideMachine on windows

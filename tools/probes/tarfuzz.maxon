@@ -11,6 +11,8 @@ let damagedGzipPercent = 50 as Percent
 
 let writerCheckPercent = 20 as Percent
 
+let failingWritesMost = 8 as Count
+
 function drawnEffort(mutates random SeededRandom) returns DeflateEffort
 	return picked(random, items: DeflateEffort.allCases)
 end 'drawnEffort'
@@ -35,7 +37,8 @@ function tarReadingOf(kind DataFormat, consumes archive ByteArray, chunking Chun
 		tar gives plainReading(archive, chunking: chunking, seed: seed, style: style, faults: faults)
 		tarGzip gives gzipReading(archive, chunking: chunking, seed: seed, style: style, faults: faults)
 		deflate or
-		gzip panic("tarReadingOf: {kind.name} is no tar")
+		gzip or
+		zip panic("tarReadingOf: {kind.name} is no tar")
 	end 'kind'
 end 'tarReadingOf'
 
@@ -61,8 +64,8 @@ end 'checkDamagedTar'
 // writtenTar writes drawn entries in every way the writer has, checks the archives and gives the plain one.
 function writtenTar(mutates random SeededRandom, mutates run SeedRun) returns ByteArray throws ArchiveError
 	let entries = drawnEntries(random)
-	let plain = try plainTarOf(entries, random: random, split: false, faults: run.faults)
-	let split = try plainTarOf(entries, random: random, split: true, faults: run.faults)
+	let plain = try writtenArchive(PlainWriter.tar(PlainTarWriter.over(BytesSink.create())), entries: entries, random: random, split: false, faults: run.faults)
+	let split = try writtenArchive(PlainWriter.tar(PlainTarWriter.over(BytesSink.create())), entries: entries, random: random, split: true, faults: run.faults)
 	if split != plain then run.faults.push("the same entries with their content in pieces give another archive")
 	let effort = drawnEffort(random)
 	let zipped = try gzipTarOf(entries, effort: effort, random: random, faults: run.faults)
@@ -71,8 +74,9 @@ function writtenTar(mutates random SeededRandom, mutates run SeedRun) returns By
 	checkSoundTar(DataFormat.tar, archive: plain, expected: expected, what: "a written tar", random: random, run: run)
 	checkSoundTar(DataFormat.tarGzip, archive: zipped, expected: expected, what: "a written tar.gz", random: random, run: run)
 	if chance(random, percent: writerCheckPercent) 'writers'
-		writerStaysFailed(entries, random: random, faults: run.faults)
-		wrongSizeStays(random, faults: run.faults)
+		let failAt = drawnSinkWrite(random, most: failingWritesMost)
+		writerStaysFailed(FailingWriter.tar(FailingTarWriter.over(FailingSink.failingAt(failAt))), entries: entries, faults: run.faults)
+		wrongSizeStays(PlainWriter.tar(PlainTarWriter.over(BytesSink.create())), random: random, faults: run.faults)
 	end 'writers'
 	return plain
 end 'writtenTar'

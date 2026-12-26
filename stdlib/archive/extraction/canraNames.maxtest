@@ -1,0 +1,256 @@
+// What the library makes of the names and links of an archive, for the answers of `check_names` of the saved specs
+// `canra/tar` and `canra/zip`. The judgements are the library's own: what a reader of the format makes of a name,
+// `ArchivePath.from`, what `under` asks of a name on Windows, `linkStays`, and an extraction's first step for a name that
+// goes through a link or is taken. The extraction makes directories, which wasm32-wasi has no calls for.
+#if os(Windows) or os(Linux) or os(macOS)
+	let WindowsFlags = ["Backslash", "Drive", "DeviceName", "WindowsName"]
+
+	// Stands in an answer where the library refuses what a vector gives no flag for.
+	let UnflaggedRefusal = "refused for a reason that has no flag"
+
+	typealias MaybePath = core.Option with archiveentry.ArchivePath
+
+	typealias MaybeEntryKind = core.Option with archiveentry.ArchiveEntryKind
+
+	// What a reader of one format makes of the bytes of an entry's name: its path, or none with the flags of its refusal.
+	// None with no flag is the directory that is extracted into, which the reader passes over.
+	typealias NameJudge = function(ByteArray, bool, StringArray, mutates StringArray) returns MaybePath
+
+	type NameAnswers implements specs.SpecAnswers
+		let into as filepath.FilePath
+		// The flags of the spec, in the order of its `NameFlag`.
+		let flags as StringArray
+		let named as NameJudge
+
+		static function create(consumes into filepath.FilePath, consumes flags StringArray, consumes named NameJudge) returns Self
+			return Self{into: into, flags: flags, named: named}
+		end 'create'
+
+		function answer(mutates self, vector specs.SpecVector) returns specs.SpecAnswer throws specs.SpecProblem
+			match vector.operation 'called'
+				"check_names" then return specs.SpecAnswer.gives(try self.namesJudged(try vector.given.itemsAt("entries"), stated: try vector.expected.itemsAt("result")))
+				default throws specs.SpecProblem.unanswered(vector.operation.clone())
+			end 'called'
+		end 'answer'
+
+		// One list of flags for each entry of one archive, whose entries an extraction into `into` is given one by one, so that
+		// one that it refuses does not end the judging of those behind it.
+		function namesJudged(entries specs.SpecValues, stated specs.SpecValues) returns specs.SpecValue throws specs.SpecProblem
+			let found = try BaseDirectory.open(self.into) otherwise panic("namesJudged: the scratch directory is there")
+			let base = found.path.clone()
+			var steps = NativeExtractionSteps.make()
+			var stage = try Stage.begin(found.held, base: base, into: self.into, steps: steps) otherwise panic("namesJudged: a private directory is made")
+			var unpacker = Unpacker.make(base, limits: ArchiveLimits.create(AmpleLimits))
+			let lists = try self.listsOf(unpacker, steps: steps, tree: stage.tree, entries: entries, stated: stated) otherwise (problem) 'unread'
+				requireCleared(stage.clear(steps, nodes: unpacker.nodes, rest: StageRest.none()))
+				throw problem
+			end 'unread'
+			requireCleared(stage.clear(steps, nodes: unpacker.nodes, rest: StageRest.none()))
+			return specs.SpecValue.list(lists)
+		end 'namesJudged'
+
+		function listsOf(mutates unpacker Unpacker, mutates steps NativeExtractionSteps, mutates tree DirectoryCursor, entries specs.SpecValues, stated specs.SpecValues) returns specs.SpecValues throws specs.SpecProblem
+			var reader = ListedArchive.of(Listed.create(0))
+			var lists = specs.SpecValues.create(0)
+			for i in 0 upto entries.count() 'entries'
+				let item = entries.get(i)
+				let ofVector = try statedFlags(stated, at: i)
+				var judged = StringArray.create(0)
+				let judge = self.named
+				let path = judge(try item.bytesAt("name"), try item.textAt("kind") == "Directory", ofVector, judged)
+				let kind = try givenKind(item, path: path, stated: ofVector, judged: judged)
+				match path 'named'
+					some(held) then extracted(unpacker, reader: reader, steps: steps, tree: tree, path: held, kind: kind, judged: judged)
+					none then break
+				end 'named'
+				lists.push(self.flagList(judged))
+			end 'entries'
+			return lists
+		end 'listsOf'
+
+		function flagList(judged StringArray) returns specs.SpecValue
+			var list = specs.SpecValues.create(0)
+			for flag in self.flags 'flags'
+				if judged.contains(flag) then list.push(specs.SpecValue.text(flag.clone()))
+			end 'flags'
+			if judged.contains(UnflaggedRefusal) then list.push(specs.SpecValue.text(UnflaggedRefusal.clone()))
+			return specs.SpecValue.list(list)
+		end 'flagList'
+	end 'NameAnswers'
+
+	// Vectors of `check_names` that are not asked, with the reason that the library answers them otherwise.
+	typealias LeftOutVectors = (StringArray, String)
+
+	typealias NamesLeftOut = Array with LeftOutVectors
+
+	// Run the `check_names` vectors of the saved spec `name` but those of `leftOut`. Its other functions, `others`, are
+	// run by the files that `runBy` names.
+	function checkNames(name String, others StringArray, runBy String, leftOut NamesLeftOut, consumes flags StringArray, consumes named NameJudge) throws testing.TestFailure
+		var spec = try specs.SavedSpec.open(name)
+		for operation in others 'others'
+			spec.leaveOut(specs.SpecSet.operation(operation.clone()), reason: runBy.clone())
+		end 'others'
+		for (vectors, reason) in leftOut 'vectors'
+			spec.leaveOut(specs.SpecSet.vectors(vectors.clone()), reason: reason.clone())
+		end 'vectors'
+		let into = workplace()
+		try spec.check(NameAnswers.create(into.clone(), flags: flags, named: named))
+		remove(into)
+	end 'checkNames'
+
+	function requireCleared(removal Removal)
+		if not removal.isGone then panic("requireCleared: the private directory is removed")
+	end 'requireCleared'
+
+	// The flags that the vector gives the entry at `at`, none where its result has no list for it.
+	function statedFlags(stated specs.SpecValues, at ElementIndex) returns StringArray throws specs.SpecProblem
+		var flags = StringArray.create(0)
+		let list = try stated.get(at) otherwise return flags
+		match list 'list'
+			list(items) then appendFlags(flags, items: items)
+			absent or
+			flag or
+			number or
+			text or
+			bytes or
+			record then throw specs.SpecProblem.argument("entries", problem: "has a result that is no list of flags")
+		end 'list'
+		return flags
+	end 'statedFlags'
+
+	function appendFlags(mutates flags StringArray, items specs.SpecValues)
+		for item in items 'items'
+			match item 'item'
+				text(flag) then flags.push(flag.clone())
+				absent or
+				flag or
+				number or
+				bytes or
+				list or
+				record then continue 'items'
+			end 'item'
+		end 'items'
+	end 'appendFlags'
+
+	// The `ArchivePath` of a name or of a hard link's target, or none with the flag of its refusal. Windows is asked of it
+	// too.
+	function judgedPath(text String, ofTarget bool, stated StringArray, mutates judged StringArray) returns MaybePath
+		let path = try archiveentry.ArchivePath.from(text) otherwise (refusal) 'refused'
+			judged.push(refusalFlag(refusal, ofTarget: ofTarget))
+			return MaybePath.none
+		end 'refused'
+		if not archiveentry.windowsKeepsNames(path.text.split("/")) then refusedByWindows(stated, judged: judged)
+		return MaybePath.some(path)
+	end 'judgedPath'
+
+	// A hard link's target is a name of the archive, and one that is absolute or climbs leads outside it.
+	function refusalFlag(refusal archiveentry.ArchivePathError, ofTarget bool) returns String
+		return match refusal 'why'
+			empty gives "Empty"
+			absolute gives "LinkLeaves" if ofTarget else "Absolute"
+			climbs gives "LinkLeaves" if ofTarget else "Parent"
+			holdsNul gives "Nul"
+			refusedByHost panic("refusalFlag: 'from' does not ask the host")
+		end 'why'
+	end 'refusalFlag'
+
+	// Windows says only that it refuses a name, so the entry is given the vector's flags of Windows, or one that no vector
+	// has where it gives none.
+	function refusedByWindows(stated StringArray, mutates judged StringArray)
+		var named = false
+		for flag in WindowsFlags 'flags'
+			if not stated.contains(flag) then continue
+			judged.push(flag.clone())
+			named = true
+		end 'flags'
+		if not named then judged.push(UnflaggedRefusal.clone())
+	end 'refusedByWindows'
+
+	// What a reader gives an extraction as the kind of the entry, or none where it refuses the target of its link.
+	function givenKind(item specs.SpecValue, path MaybePath, stated StringArray, mutates judged StringArray) returns MaybeEntryKind throws specs.SpecProblem
+		let kind = try item.textAt("kind")
+		match kind 'kind'
+			"File" then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.file(0))
+			"Directory" then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.directory)
+			"CharDevice" or
+			"BlockDevice" or
+			"Fifo" then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.special)
+			"Symlink" then return judgedSymbolicLink(try targetOf(item), path: path, stated: stated, judged: judged)
+			"HardLink" then return judgedHardLink(try targetOf(item), stated: stated, judged: judged)
+			default throws specs.SpecProblem.argument("entries", problem: "holds an entry of the kind {kind:q}")
+		end 'kind'
+	end 'givenKind'
+
+	// The link target, empty where it is left out or null.
+	function targetOf(item specs.SpecValue) returns String throws specs.SpecProblem
+		if not item.has("link_target") then return ""
+		match try item.at("link_target_hex") 'value'
+			absent then return ""
+			flag or
+			number or
+			text or
+			bytes or
+			list or
+			record then return String.from(try item.bytesAt("link_target"))
+		end 'value'
+	end 'targetOf'
+
+	// A symbolic link's target is judged by where it leads by POSIX's rules, and then by what Windows refuses of it. How
+	// deep a link lies is known only of a name that is taken.
+	function judgedSymbolicLink(target String, path MaybePath, stated StringArray, mutates judged StringArray) returns MaybeEntryKind
+		if not archiveentry.isLinkText(target) 'noText'
+			judged.push("Empty" if target.isEmpty() else "Nul")
+			return MaybeEntryKind.none
+		end 'noText'
+		match path 'named'
+			some(held) then judgeLead(target, path: held, stated: stated, judged: judged)
+			none then break
+		end 'named'
+		return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.symbolicLink(target.clone()))
+	end 'judgedSymbolicLink'
+
+	function judgeLead(target String, path archiveentry.ArchivePath, stated StringArray, mutates judged StringArray)
+		let depth = try path.text.split("/").count() - 1 otherwise panic("judgeLead: a path has a component")
+		if not linkStays(target, depth: depth, rules: filepath.PathRules.posix) 'leaves'
+			judged.push("LinkLeaves")
+			return
+		end 'leaves'
+		if not linkStays(target, depth: depth, rules: filepath.PathRules.windows) then refusedByWindows(stated, judged: judged)
+	end 'judgeLead'
+
+	function judgedHardLink(target String, stated StringArray, mutates judged StringArray) returns MaybeEntryKind
+		match consumes judgedPath(target, ofTarget: true, stated: stated, judged: judged) 'target'
+			some(path) then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.hardLink(path))
+			none then return MaybeEntryKind.none
+		end 'target'
+	end 'judgedHardLink'
+
+	// Give the entry to the extraction, of whose refusals those for a link of an earlier entry and for a taken name are
+	// flags.
+	function extracted(mutates unpacker Unpacker, mutates reader ListedArchive, mutates steps NativeExtractionSteps, mutates tree DirectoryCursor, path archiveentry.ArchivePath, kind MaybeEntryKind, mutates judged StringArray)
+		var held = archiveentry.ArchiveEntryKind.directory
+		match kind 'kind'
+			some(given) then held = given.clone()
+			none then return
+		end 'kind'
+		try unpacker.unpackEntry(reader, steps: steps, tree: tree, entry: archiveentry.ArchiveEntry.create(path.clone(), kind: held)) otherwise (refusal) 'refused'
+			match refusal 'why'
+				behindLink then judged.push("ThroughLink")
+				// A spec that has no such flag drops it from its answers.
+				duplicate then judged.push("Duplicate")
+				archive or
+				inTheWay or
+				nameRefused or
+				linkLeaves or
+				targetMissing or
+				uncreated or
+				unfitFileSystem or
+				tooLarge or
+				tooManyEntries or
+				unrestored or
+				leftover or
+				uncleared then break
+			end 'why'
+		end 'refused'
+	end 'extracted'
+#endif

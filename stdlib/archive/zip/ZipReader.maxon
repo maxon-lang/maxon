@@ -7,8 +7,7 @@ union ZipReaderStage
 	unopened
 	// The end records are being looked for in a store that begins, or does not begin, as a zip archive does.
 	searching(search zipformat.ZipEndSearch, beginsAsZip bool)
-	// The directory is being read from where the end records place it.
-	listing(placement zipformat.ZipPlacement)
+	// The end records have placed the directory.
 	listed(entries ZipReaderEntries)
 end 'ZipReaderStage'
 
@@ -19,7 +18,7 @@ end 'ZipReaderStage'
 /// The first call of `next` reads the end records and the whole directory, and checks what the directory alone says of
 /// every entry. Each call reads the local header and data descriptor of its entry and holds them against the directory
 /// before it gives the entry. A content is read by `readContent` alone, which checks its size and CRC-32 at its end, so a
-/// program that only lists an archive checks the content of no file, and lists an encrypted one or one of another method.
+/// program that only lists an archive checks the content of no file, and lists an encrypted file or one of another method.
 /// `next` reads and checks a symbolic link's target, which is its content, and the content of a directory, which is
 /// empty.
 ///
@@ -78,7 +77,6 @@ public type ZipReader uses Store implements archiveentry.ArchiveReader where Sto
 			match self.stage 'stage'
 				unopened then reached = try zipOpened(self.window, store: self.store)
 				searching(mutates search, beginsAsZip) then reached = try zipSearched(search, beginsAsZip: beginsAsZip, window: self.window, store: self.store)
-				listing(placement) then reached = try zipListed(placement, window: self.window, store: self.store)
 				listed(mutates entries) then return try entries.next(self.window, store: self.store)
 			end 'stage'
 			self.stage = reached
@@ -90,8 +88,7 @@ public type ZipReader uses Store implements archiveentry.ArchiveReader where Sto
 		match self.stage 'stage'
 			listed(mutates entries) then return try entries.readContent(most, window: self.window, store: self.store)
 			unopened or
-			searching or
-			listing then return ByteArray.create(0)
+			searching then return ByteArray.create(0)
 		end 'stage'
 	end 'nextContent'
 end 'ZipReader'
@@ -117,26 +114,14 @@ function zipOpened(mutates window ZipReadWindow, mutates store Store) uses Store
 	let size = try store.size() otherwise (e) 'unread'
 		throw archiveentry.ArchiveError.unread(e)
 	end 'unread'
-	let leading = try window.exactly(store, offset: 0, count: 4)
+	let leading = try window.exactly(store, offset: 0, count: zipformat.zipBeginningBytes)
 	return ZipReaderStage.searching(zipformat.ZipEndSearch.create(size as zipformat.ZipOffset), beginsAsZip: zipformat.zipMayBegin(leading))
 end 'zipOpened'
 
 function zipSearched(mutates search zipformat.ZipEndSearch, beginsAsZip bool, mutates window ZipReadWindow, mutates store Store) uses Store returns ZipReaderStage throws archiveentry.ArchiveError where Store implements stream.ByteStore
 	try zipGive(search, beginsAsZip: beginsAsZip, window: window, store: store)
-	return ZipReaderStage.listing(search.placement().clone())
+	return ZipReaderStage.listed(ZipReaderEntries.of(zipformat.ZipDirectory.begin(search.placement().clone())))
 end 'zipSearched'
-
-// The entries of the directory at `placement`, which is read whole and judged.
-function zipListed(placement zipformat.ZipPlacement, mutates window ZipReadWindow, mutates store Store) uses Store returns ZipReaderStage throws archiveentry.ArchiveError where Store implements stream.ByteStore
-	let bytes = try window.exactly(store, offset: placement.directory.offset, count: placement.directory.count)
-	var directory = try zipformat.ZipDirectory.open(bytes, placement: placement.clone()) otherwise (e) 'refused'
-		throw zipArchiveFault(e, entry: ZipMaybeNamed.none)
-	end 'refused'
-	try directory.requireApart() otherwise (e) 'overlapping'
-		throw zipArchiveFault(e, entry: ZipMaybeNamed.none)
-	end 'overlapping'
-	return ZipReaderStage.listed(ZipReaderEntries.of(directory))
-end 'zipListed'
 
 // Give `taker` the bytes that it asks for until it is done.
 function zipGive(mutates taker T, beginsAsZip bool, mutates window ZipReadWindow, mutates store Store) uses T, Store throws archiveentry.ArchiveError where T implements zipformat.ZipRangeTaker, Store implements stream.ByteStore

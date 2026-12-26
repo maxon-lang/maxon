@@ -1,6 +1,7 @@
-// Go's archive/tar, compress/flate and compress/gzip as a second reader of what `archives` reads, where Go is installed. A
-// batch of cases goes to the program of tools/probes/goreference/, whose verdicts are compared with the library's: sound
-// data must read the same, and a difference on damaged data is counted by its kind.
+// Go's archive/tar, archive/zip, compress/flate and compress/gzip as a second reader of what `archives` reads, and Go's
+// zip writer as a second writer, where Go is installed. A batch of cases goes to the program of tools/probes/goreference/,
+// whose verdicts are compared with the library's: sound data must read the same, and a difference on damaged data is
+// counted by its kind.
 
 // referenceSource is the Go program, below the checkout.
 let referenceSource = "tools/probes/goreference"
@@ -53,47 +54,102 @@ end 'ReferenceCase'
 
 typealias ReferenceCases = Array with ReferenceCase
 
-// The cases that wait for the Go program. Without one, none are kept.
+// The flag of the Go program that has it write zip archives from orders.
+let writeOrdersFlag = "--write"
+
+// The cases that wait for the Go program, and the archives that it is to write. Without one, none are kept.
 type ReferenceBatch
 	var program as Option with FilePath
 	var cases as ReferenceCases
+	var orders as ZipOrders
 
 	static function create(consumes program Option with FilePath) returns Self
-		return Self{program: program, cases: ReferenceCases.create(0)}
+		return Self{program: program, cases: ReferenceCases.create(0), orders: ZipOrders.create(0)}
 	end 'create'
+
+	function order(mutates self, consumes order ZipOrder)
+		if not self.program.isSome() then return
+		self.orders.push(order)
+	end 'order'
 
 	function add(mutates self, kind DataFormat, consumes bytes ByteArray, mine ArchiveReading, sound bool, what String)
 		if not self.program.isSome() then return
 		self.cases.push(ReferenceCase.make(kind, bytes: bytes, mine: mine, sound: sound, what: what))
 	end 'add'
 
-	// compare has Go read the waiting cases, through files of `name` in the working directory, and holds them to what the
-	// library read.
-	function compare(mutates self, name String, mutates faults StringArray, mutates tally Tally) throws Failure
-		if self.cases.isEmpty() then return
+	// run has the Go program take `given` and make `made`, both files of the working directory.
+	function run(flags StringArray, given FilePath, made FilePath) throws Failure
 		let built = match self.program 'program'
 			some(path) gives path.clone()
-			none panic("ReferenceBatch.compare: cases were kept for no program")
+			none panic("ReferenceBatch.run: cases were kept for no program")
 		end 'program'
-		let given = try absolute("{name}.in")
-		let verdicts = try absolute("{name}.out")
-		try writeBatch(given, cases: self.cases)
-		let launch = Launch.make(Executable.path(built), arguments: [given.path.clone(), verdicts.path.clone()], deadline: referenceDeadlineMs)
+		var arguments = flags.clone()
+		arguments.append([given.path.clone(), made.path.clone()])
+		let launch = Launch.make(Executable.path(built), arguments: arguments, deadline: referenceDeadlineMs)
 		match try launch.run() 'ended'
 			finished(output) then try requireSuccess(output, command: launch.commandText())
 			unfinished(reason, _, _) throws fail("{launch.commandText()}: {reason}")
 		end 'ended'
+	end 'run'
+
+	// write has Go write the archives that were ordered, and keeps each as a case once the library has read it.
+	function write(mutates self, name String, mutates faults StringArray, mutates tally Tally) throws Failure
+		if self.orders.isEmpty() then return
+		let given = try absolute("{name}.orders")
+		let made = try absolute("{name}.written")
+		try writeOrders(given, orders: self.orders)
+		try self.run([writeOrdersFlag], given: given, made: made)
+		let archives = try File.readBinary(made) otherwise throw fail("cannot read {made.path}")
+		var at = 0 as Count
+		var waiting = exchange(self.orders, value: ZipOrders.create(0))
+		for order in waiting 'orders'
+			let length = little32At(archives, at: at)
+			let start = sum(at, other: 4)
+			at = sum(start, other: length)
+			checkOrdered(order, archive: piece(archives, start: start, past: at), cases: self.cases, faults: faults, tally: tally)
+		end 'orders'
+		try removeFile(given)
+		try removeFile(made)
+	end 'write'
+
+	// compare has Go read the waiting cases, through files of `name` in the working directory, and holds them to what the
+	// library read.
+	function compare(mutates self, name String, mutates faults StringArray, mutates tally Tally) throws Failure
+		try self.write(name, faults: faults, tally: tally)
+		if self.cases.isEmpty() then return
+		let given = try absolute("{name}.in")
+		let verdicts = try absolute("{name}.out")
+		try writeBatch(given, cases: self.cases)
+		try self.run(StringArray.create(0), given: given, made: verdicts)
 		let lines = (try readText(verdicts)).lines()
 		var at = 0 as Count
 		for one in self.cases 'cases'
 			let theirs = referenceReading(lines, at: at)
 			holdToReference(one, theirs: theirs, faults: faults, tally: tally)
 		end 'cases'
-		_ = try File.delete(given) otherwise throw fail("cannot delete {given.path}")
-		_ = try File.delete(verdicts) otherwise throw fail("cannot delete {verdicts.path}")
+		try removeFile(given)
+		try removeFile(verdicts)
 		self.cases.clear()
 	end 'compare'
 end 'ReferenceBatch'
+
+function removeFile(path FilePath) throws Failure
+	_ = try File.delete(path) otherwise throw fail("cannot delete {path.path}")
+end 'removeFile'
+
+function writeOrders(path FilePath, orders ZipOrders) throws Failure
+	var out = ByteArray.create(0)
+	for order in orders 'orders'
+		let text = order.lines().toByteArray()
+		appendLittle32(out, value: text.count())
+		out.append(text)
+	end 'orders'
+	try File.writeBinary(path, content: out) otherwise throw fail("cannot write {path.path}")
+end 'writeOrders'
+
+function little32At(bytes ByteArray, at Count) returns Count
+	return (try bytes.readWord32(at) otherwise panic("little32At: the Go program's file ends inside a length")) as Count
+end 'little32At'
 
 function requireSuccess(output MxCollectedOutput, command String) throws Failure
 	if exitStatusOf(output.status) != 0 then throw fail("{command}: {endingOf(output.status)}\n{output.stderr}")
@@ -133,7 +189,9 @@ function referenceReading(lines StringArray, mutates at Count) returns TheirRead
 		if first == "end" then return TheirReading.make(reading, ending: (try words.get(1) otherwise panic("referenceReading: an end with no word")).clone())
 		if first == "c" 'content'
 			reading.add("stream", content: crcText(countWord(words, at: 1), sum: crcWord(words, at: 2)))
-		end 'content' else 'entry'
+		end 'content' else if first == "z" 'zip'
+			addTheirZipEntry(reading, words: words)
+		end 'zip' else 'entry'
 			addTheirEntry(reading, words: words)
 		end 'entry'
 	end 'lines'
@@ -224,3 +282,47 @@ function holdToReference(one ReferenceCase, theirs TheirReading, mutates faults 
 	let entries = "the same content" if same else "other content"
 	tally.count("Go differs on damaged {one.kind.name}: {one.mine.ending.rawValue}, Go {theirs.ending}, {entries}")
 end 'holdToReference'
+
+// The upper byte of "version made by" for a Unix writer, whose mode the external attributes hold.
+let unixSystem = 3 as Count
+
+// Go reads the 32 bits of an extended timestamp as unsigned, so these are a time before 1970.
+let unsignedFromNegative = 2147483648 as SignedNumber
+
+// addTheirZipEntry adds Go's entry of a zip as `comparedZipLine` says the library's: the name's bytes judged by the rules
+// of `ZipReader`, the kind by the name's `/` and the Unix mode, the mode of a Unix writer and else the usual one.
+function addTheirZipEntry(mutates reading ArchiveReading, words StringArray)
+	let name = bytesWord(words, at: 1)
+	let madeBy = countWord(words, at: 2)
+	let isDirectory = not name.isEmpty() and itemAt(name, at: difference(name.count(), part: 1)) == slashByte
+	var word = EntryWord.file
+	if isDirectory then word = EntryWord.directory
+	if not isDirectory and textWord(words, at: 4) == "l" then word = EntryWord.symbolicLink
+	var isRefused = false
+	match zipNameVerdict(name, isDirectory: isDirectory) 'name'
+		entry then break
+		passed then return
+		refused then isRefused = true
+	end 'name'
+	if isRefused 'refused'
+		reading.add(comparedRefusal(name), content: passedOver.clone())
+		return
+	end 'refused'
+	var link = ByteArray.create(0)
+	if word == EntryWord.symbolicLink 'linked'
+		link = bytesWord(words, at: 11)
+		if link.isEmpty() or link.contains(0 as Byte) 'unlinkable'
+			reading.add(comparedRefusal(link), content: passedOver.clone())
+			return
+		end 'unlinkable'
+	end 'linked'
+	var mode = (writtenRunnableBits if isDirectory else writtenPlainBits) as PermissionBits
+	if madeBy / 256 == unixSystem then mode = keptBits(countWord(words, at: 3))
+	var seconds = signedWord(words, at: 5)
+	// The stamp is what makes a time past 1970's 31 bits one before 1970.
+	if countWord(words, at: 7) == 1 and seconds >= unsignedFromNegative then seconds = -1
+	let isFile = word == EntryWord.file
+	let size = countWord(words, at: 8) if isFile else 0 as Count
+	let content = crcText(countWord(words, at: 9), sum: crcWord(words, at: 10)) if isFile else contentText(ByteArray.create(0))
+	reading.add(comparedZipLine(word, name: name, mode: mode, seconds: seconds as UnixSeconds, size: size, link: link), content: content)
+end 'addTheirZipEntry'

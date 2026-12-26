@@ -40,9 +40,9 @@ compare with; it finds `runtime/` and `stdlib/` above its own path. `archives` t
   give them, are those of the table of the target beside it. It asks `cl` for Windows, gcc (a program or a container image) and
   clang for Linux on x64, and clang for the two arm64 targets; no program of a target is run. `--write` writes the tables, and
   `--target=` asks one. Where two compilers answer a query differently, both answers stand in the table.
-- **`archives`**: `TarReader`, `TarWriter`, `GzipReader`, `GzipWriter`, `DeflateReader` and `DeflateWriter` give back what was
-  written, and take damaged data for no more than it is; `Archive.extractFrom` does with a directory what a model of it
-  says, and a refusal leaves the directory as it was. "Archives and compressed streams" below.
+- **`archives`**: `TarReader`, `TarWriter`, `ZipReader`, `ZipWriter`, `GzipReader`, `GzipWriter`, `DeflateReader` and
+  `DeflateWriter` give back what was written, and take damaged data for no more than it is; `Archive.extractFrom` does with a
+  directory what a model of it says, and a refusal leaves the directory as it was. "Archives and compressed streams" below.
 
 ## Archives and compressed streams
 
@@ -57,11 +57,18 @@ Each seed makes, from `SeededRandom`, and so the same on every host:
   stays failed, and content that is not of its entry's size is `sizeDiffers`;
 - an archive of the forms that `TarWriter` does not write, put together block by block: GNU tar's long names, the old format,
   base-256 numbers, signed checksums, pax records, global records and volume labels;
+- zip: drawn entries written by `ZipWriter` at a drawn effort, whole and in pieces, and read back through a store of short
+  reads and time-outs; an archive of the forms that `ZipWriter` does not write, put together record by record (the four data
+  descriptors, ZIP64 items and end records, Unicode Path fields, bytes in front, gaps, zeros behind, entries out of the order
+  of their data); where Go is, an archive that Go's writer makes of drawn entries, with and without descriptors, and in one
+  seed of a thousand one of more than 65,535 entries, by Go's writer or `ZipWriter`;
 - DEFLATE streams and gzip files of the library's writers, at every effort for a short content, written whole and in pieces,
   and into a sink that fails; DEFLATE streams of an encoder of the probe's own (random codes of up to 15 bits, empty and
   longest stored blocks) and gzip files of one to a few members with every optional part of a header;
-- damage: cuts, changed, added and removed bytes, and for tar damage aimed at sizes, type flags, numbers, extended headers and
-  the order of blocks, most changed headers with their checksum put right;
+- damage: cuts, changed, added and removed bytes; for tar damage aimed at sizes, type flags, numbers, extended headers and
+  the order of blocks, most changed headers with their checksum put right; for zip damage aimed at the number of any field,
+  at the bytes of names and extra fields, and a second end record; and a zip with one rule of the format broken, which has
+  to be refused;
 - extraction: a tree in a new temporary directory, with files, directories, links that lead inside and outside, on Linux and
   macOS now and then a named pipe, a marker
   beside the directory that is extracted into and one behind a link in it, and a tar or `.tar.gz` archive of up to a dozen
@@ -69,7 +76,9 @@ Each seed makes, from `SeededRandom`, and so the same on every host:
   sometimes cut or changed. `Archive.extractFrom` extracts it with each rule of `ExistingFiles`, under limits about what is
   needed. A refusal is a typed error that leaves the whole tree as it was. An extraction gives the tree that a model of the
   probe's own gives (a map of paths, `extractmodel.maxon`), with no link of the archive leading out, and extracted again
-  with `replace` the same tree. Where the system makes no link, the trees hold none, and those seeds are counted.
+  with `replace` the same tree. Where the system makes no link, the trees hold none, and those seeds are counted. Some
+  seeds extract such an archive as a zip too, without the hard links and special files that a zip has none of, with one
+  rule.
 
 A stream of `DeflateWriter` is no longer than its content and 5 bytes for each 16 KB of it, and one more, and
 `Gzip.decompress` ends a damaged gzip file as a `GzipReader` does.
@@ -77,8 +86,15 @@ A stream of `DeflateWriter` is no longer than its content and 5 bytes for each 1
 Every reading ends with entries or content, or with a typed error that stays; the same bytes read the same however the source
 gives them, in pieces or with timeouts; no call of a reader allocates past 256 KiB and 64 bytes for each byte it has been given;
 no process of the run holds more than 256 MiB, and none hangs past its deadline. Where `go` is on the `PATH`, the verb builds
-`tools/probes/goreference/` and Go's `archive/tar`, `compress/flate` and `compress/gzip` read the same data: sound data must
-read the same, and on damaged data a difference is no fault, but counted and printed by its kind.
+`tools/probes/goreference/` and Go's `archive/tar`, `archive/zip`, `compress/flate` and `compress/gzip` read the same data:
+sound data must read the same, and on damaged data a difference is no fault, but counted and printed by its kind.
+
+Go reads zip by other rules in places, and the comparison of sound zips leaves those out. Go takes the 32 bits of the
+extended timestamp as unsigned where the field is signed, so a time before 1970 is compared only as being one. Go knows no
+Unicode Path field, so it is compared by the stored name. An archive of the probe's forms that Go reads otherwise
+altogether is not compared, and is counted: a DOS date that names no date and no timestamp, which Go carries over into another
+date; an entry of method 8 with no data; ZIP64 records behind bytes that the offsets do not count, or a locator of 0 disks;
+an end record in the comment; and more zeros behind the archive than Go searches.
 
 The verb prints whether it compares with Go. Where `go` is not on the `PATH` it says so and goes on, unless it is given
 `--require-go`, which fails it: the gate's `fuzz archives` gives it in CI, whose jobs of the part `fuzz` set up the Go that

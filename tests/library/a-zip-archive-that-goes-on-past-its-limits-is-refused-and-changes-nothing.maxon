@@ -1,0 +1,72 @@
+// Zip archives that unpack to far more than their limits allow or than they state, in bytes and in entries, or whose
+// entries share one content: each extraction stops at the limit, at the stated size or before it begins, into a directory
+// that is there and one that is missing, and changes nothing.
+// with: deflate_streams
+// with: zip_records
+// with: library/extractions
+// with: library/hostile_archives
+// with: library/hostile_zips
+// unsupported-targets: wasm32-wasi
+// native-only: steps
+//> into: zeros tooLarge, shared content archive (the archive is malformed: the entry at byte 0 shares bytes with another or with the directory (entry "one"))
+//> into: 10 GB stated as 10 MB tooLarge, with room for 10 MB archive (the content of "bomb" is not of the size of its entry)
+//> missing: zeros tooLarge, shared content archive (the archive is malformed: the entry at byte 0 shares bytes with another or with the directory (entry "one"))
+//> missing: 10 GB stated as 10 MB tooLarge, with room for 10 MB archive (the content of "bomb" is not of the size of its entry)
+//> into: empty files tooManyEntries
+//> missing: empty files tooManyEntries
+
+// The bytes of a DEFLATE stream of `zeroBomb` whose content is 10 GB and a little more.
+let TenGigabyteStream = 9_689_923
+
+let StatedBytes = 10_000_000
+
+let roomyLimits = ArchiveLimits.create(2 * StatedBytes, entries: 200)
+
+let EmptyFileCount = 1_000_000
+
+// Three times as many zero bytes as the limit allows.
+function zeros() returns ByteArray
+	var content = ByteArray.create(0)
+	content.growFilled(300_000, value: 0 as Byte)
+	return zipOf([zipFile("before"), zipDeflated(b"zeros", content: content)])
+end 'zeros'
+
+// An entry that states 10 MB, whose data unpacks to 10 GB.
+function bomb() returns ByteArray
+	var records = ZipRecords.of(b"bomb", content: ByteArray.create(0), method: 8, data: zeroBomb(TenGigabyteStream))
+	records.local.size = StatedBytes
+	records.listed.size = StatedBytes
+	return zipOf([records])
+end 'bomb'
+
+// Two entries of the directory, under two Unicode Paths, at one local header.
+function sharing() returns ByteArray
+	var first = zipDeflated(b"one", content: b"the same data")
+	var second = first.clone()
+	second.listed.extra = zipUnicodeExtra(b"one", path: b"two")
+	second.headerOffset = ZipStated.some(0)
+	return zipOf([first, second])
+end 'sharing'
+
+function extracted(mutates trial HostileTrial, archive ByteArray, into String, limits ArchiveLimits) returns String
+	var reader = ZipOfBytes.over(BytesSource.over(archive.clone()))
+	return trial.extraction(reader, name: "limits", into: into, existing: ExistingFiles.replace, limits: limits)
+end 'extracted'
+
+function main() returns ExitCode
+	let small = zeros()
+	let large = bomb()
+	let shared = sharing()
+	var trial = HostileTrial.create()
+	for into in ["into", "missing"] 'places'
+		print("{into}: zeros {extracted(trial, archive: small, into: into, limits: usualLimits)}, shared content {extracted(trial, archive: shared, into: into, limits: usualLimits)}\n")
+		print("{into}: 10 GB stated as 10 MB {extracted(trial, archive: large, into: into, limits: usualLimits)}, with room for 10 MB {extracted(trial, archive: large, into: into, limits: roomyLimits)}\n")
+	end 'places'
+	// Last, so that the interpreter, which the cases before take past its step limit, never makes them.
+	let many = zipOfEmptyFiles(EmptyFileCount)
+	for into in ["into", "missing"] 'emptied'
+		print("{into}: empty files {extracted(trial, archive: many, into: into, limits: usualLimits)}\n")
+	end 'emptied'
+	trial.end()
+	return 0
+end 'main'

@@ -1,0 +1,55 @@
+// The writer of the entries of an archive file, one for the format of the file.
+
+typealias TarToFile = tar.TarWriter with ArchiveFileSink
+
+typealias ZipToFile = zip.ZipWriter with ArchiveFileSink
+
+union FormatWriter
+	tar(writer TarToFile)
+	zip(writer ZipToFile)
+
+	// A writer of `format` to `sink`. `effort` is what a zip archive is deflated with, and nothing for tar, whose sink
+	// compresses.
+	static function over(consumes sink ArchiveFileSink, format archiveentry.ArchiveFormat, effort deflate.DeflateEffort) returns Self
+		return match format 'format'
+			tar or
+			tarGzip gives FormatWriter.tar(TarToFile.over(sink))
+			zip gives FormatWriter.zip(ZipToFile.over(sink, effort: effort))
+		end 'format'
+	end 'over'
+
+	function begin(mutates self, entry archiveentry.ArchiveEntry) throws archiveentry.ArchiveError
+		match self 'format'
+			tar(mutates writer) then try writer.begin(entry)
+			zip(mutates writer) then try writer.begin(entry)
+		end 'format'
+	end 'begin'
+
+	function writeContent(mutates self, content ArrayView with Byte) throws archiveentry.ArchiveError
+		match self 'format'
+			tar(mutates writer) then try writer.writeContent(content)
+			zip(mutates writer) then try writer.writeContent(content)
+		end 'format'
+	end 'writeContent'
+
+	function requireContent(mutates self) throws archiveentry.ArchiveError
+		match self 'format'
+			tar(mutates writer) then try writer.requireContent()
+			zip(mutates writer) then try writer.requireContent()
+		end 'format'
+	end 'requireContent'
+
+	function finish(destructs self) returns ArchiveFileSink throws archiveentry.ArchiveError
+		return match consumes self 'format'
+			tar(writer) gives try writer.finish()
+			zip(writer) gives try writer.finish()
+		end 'format'
+	end 'finish'
+
+	function abandon(destructs self)
+		match consumes self 'format'
+			tar(writer) then writer.abandon()
+			zip(writer) then writer.abandon()
+		end 'format'
+	end 'abandon'
+end 'FormatWriter'

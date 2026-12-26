@@ -48,14 +48,21 @@ type SparseFile
 	end 'bytes'
 end 'SparseFile'
 
-function placedDirectory(file SparseFile) returns ZipDirectory throws ZipFault
+function placementOf(file SparseFile) returns ZipPlacement throws ZipFault
 	var search = ZipEndSearch.create(file.size)
 	var placed = false
 	while not placed 'searching'
 		placed = try search.take(file.bytes(search.wanted()))
 	end 'searching'
-	let placement = search.placement().clone()
-	var directory = try ZipDirectory.open(file.bytes(placement.directory), placement: placement.clone())
+	return search.placement().clone()
+end 'placementOf'
+
+function placedDirectory(file SparseFile) returns ZipDirectory throws ZipFault
+	var directory = ZipDirectory.begin(try placementOf(file))
+	var taken = false
+	while not taken 'taking'
+		taken = try directory.take(file.bytes(directory.wanted()))
+	end 'taking'
 	try directory.requireApart()
 	return directory
 end 'placedDirectory'
@@ -119,9 +126,10 @@ test 'the count of 65535 entries is written in ZIP64 records, and 65534 are not'
 		try testing.Expect.equal(holdsLocator(archive), expected: count == 65535)
 		var file = SparseFile.create()
 		file.add(archive)
+		let placement = try placementOf(file)
 		var directory = try placedDirectory(file)
-		try testing.Expect.equal(directory.placement().entryCount, expected: count)
-		try testing.Expect.equal(lastEntryEnd(file, directory: directory), expected: directory.placement().directory.offset)
+		try testing.Expect.equal(placement.entryCount, expected: count)
+		try testing.Expect.equal(lastEntryEnd(file, directory: directory), expected: placement.directory.offset)
 	end 'counts'
 end 'the count of 65535 entries is written in ZIP64 records, and 65534 are not'
 

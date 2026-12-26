@@ -1090,12 +1090,12 @@ release's version as its heading when the release is cut.
 - `ZipReader with Store` reads a zip archive from any `ByteStore`, an open file or bytes in memory, and `ZipWriter with Sink`
   writes one to any `ByteSink`, with the same entries and faults. An archive that two readers could take for two different
   ones is refused: a local header that differs from the directory, entries that share bytes, a second end record.
-- `Archive` handles the tar and tar.gz files on the disk: `Archive.open(path)` reads one, its format told by its first
-  bytes, `Archive.list(path)` gives its entries, and `Archive.create(path, format: ArchiveFormat.tarGzip)` writes a new
-  one from files, bytes and the tree of a directory, under a name (`addTree`) or at the top of the archive
-  (`addContents`), the same input giving the same bytes on every host. A file on the disk that cannot be opened, made,
-  listed or read is `ArchiveError.file(path, failure)`: `create` over a file that is there fails with
-  `FileFailure.alreadyExists`.
+- `Archive` handles the tar, tar.gz and zip files on the disk: `Archive.open(path)` reads one, its format told by its
+  first bytes, `Archive.list(path)` gives its entries, and `Archive.create(path, format: ArchiveFormat.zip)` writes a new
+  one (`ArchiveFormat.tar`, `tarGzip` or `zip`) from files, bytes and the tree of a directory, under a name (`addTree`)
+  or at the top of the archive (`addContents`), the same input giving the same bytes on every host. A file on the disk
+  that cannot be opened, made, listed or read is `ArchiveError.file(path, failure)`: `create` over a file that is there
+  fails with `FileFailure.alreadyExists`.
 - `Archive.extract(path, into: directory, limits: ArchiveLimits.create(bytes))` unpacks an archive file, and
   `Archive.extractFrom(reader, ...)` any `ArchiveReader`. The whole archive is read and judged before the directory
   changes, nothing is written through a link or outside the directory, and `existing:` says what becomes of a file that

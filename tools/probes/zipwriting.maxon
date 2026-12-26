@@ -1,0 +1,125 @@
+// The zip round trips of `archives`: drawn entries are written by `ZipWriter` and read back, and the reading has to be
+// what was drawn, with what zip does not keep left out.
+
+typealias PlainZipWriter = ZipWriter with BytesSink
+
+typealias FailingZipWriter = ZipWriter with FailingSink
+
+// The seconds that an extended timestamp field holds, and those that the DOS date and time do.
+let stampFirstSecond = -2147483648
+
+let stampLastSecond = 2147483647
+
+let dosFirstSecond = 315532800
+
+let dosLastSecond = 4354819199
+
+let zipTimeEdges = [stampFirstSecond - 1, stampFirstSecond, -1, 0, stampLastSecond, stampLastSecond + 1, dosLastSecond, dosLastSecond + 1]
+
+function drawnZipSeconds(mutates random SeededRandom) returns UnixSeconds
+	let seconds = match drawn(random, bound: 12) 'time'
+		0 gives random.between(stampFirstSecond, high: -1)
+		1 gives random.between(stampLastSecond + 1, high: dosLastSecond)
+		2 gives picked(random, items: zipTimeEdges) as RandomInteger
+		3 gives random.between(i64.min, high: i64.max)
+		default gives random.between(0, high: stampLastSecond)
+	end 'time'
+	return seconds as UnixSeconds
+end 'drawnZipSeconds'
+
+let emptiedPercent = 10 as Percent
+
+// The entries of the tar part, their times about what zip holds, and now and then a file with no content.
+function drawnZipEntries(mutates random SeededRandom) returns MadeEntries
+	var entries = MadeEntries.create(0)
+	for _ in 0 upto drawn(random, bound: entriesMost + 1) 'entries'
+		let made = drawnEntry(random, earlier: entries)
+		var kind = made.entry.kind.clone()
+		var content = made.content.clone()
+		var isFile = false
+		match made.entry.kind 'kind'
+			file then isFile = true
+			directory or
+			symbolicLink or
+			hardLink or
+			special then break
+		end 'kind'
+		if isFile and chance(random, percent: emptiedPercent) 'emptied'
+			content = ByteArray.create(0)
+			kind = ArchiveEntryKind.file(0)
+		end 'emptied'
+		let modified = Timestamp.create(drawnZipSeconds(random), nanos: drawnNanos(random))
+		entries.push(MadeEntry.make(ArchiveEntry.create(made.entry.path.clone(), kind: kind, permissions: made.entry.permissions, modifiedTime: modified), content: content))
+	end 'entries'
+	return entries
+end 'drawnZipEntries'
+
+// What `ZipWriter` is to make of an entry, in the order it judges: the kind, the time, the link's target and the name.
+function zipRefusalOf(entry ArchiveEntry) returns Refusal
+	match entry.kind 'kind'
+		hardLink or
+		special then return Refusal.unsupported
+		file or
+		directory or
+		symbolicLink then break
+	end 'kind'
+	let seconds = entry.modifiedTime.seconds
+	if seconds < stampFirstSecond or seconds > dosLastSecond then return Refusal.unsupported
+	var linkable = true
+	match entry.kind 'target'
+		symbolicLink(target) then linkable = isLinkTarget(target)
+		file or
+		directory or
+		hardLink or
+		special then break
+	end 'target'
+	if not linkable or entry.path.text.contains("\\") then return Refusal.unsafePath
+	return Refusal.written
+end 'zipRefusalOf'
+
+// Past the stamp's seconds a time is that of the DOS fields, which count pairs of seconds.
+function zipReadSeconds(written UnixSeconds) returns UnixSeconds
+	if written <= stampLastSecond then return written
+	return (written - written mod 2) as UnixSeconds
+end 'zipReadSeconds'
+
+function expectedZip(entries MadeEntries) returns ArchiveReading
+	var reading = ArchiveReading.empty()
+	for made in entries 'entries'
+		if zipRefusalOf(made.entry) != Refusal.written then continue 'entries'
+		var link = ""
+		match made.entry.kind 'kind'
+			symbolicLink(target) then link = target.clone()
+			file or
+			directory or
+			hardLink or
+			special then break
+		end 'kind'
+		let word = wordOf(made.entry)
+		let mode = writtenBitsOf(made.entry)
+		let seconds = zipReadSeconds(made.entry.modifiedTime.seconds)
+		let size = sizeOf(made.entry)
+		let line = entryLine(word, path: made.entry.path.text, mode: mode, seconds: seconds, nanos: 0, size: size, link: link)
+		reading.addCompared(line, asGo: comparedZipLine(word, name: made.entry.path.text.toByteArray(), mode: mode, seconds: seconds, size: size, link: link.toByteArray()), content: contentText(made.content))
+	end 'entries'
+	return reading
+end 'expectedZip'
+
+// A writer whose sink fails is seen at few writes: what waits is written by the chunk, and at the end.
+let zipFailingWritesMost = 3 as Count
+
+// writtenZip writes drawn entries at a drawn effort, whole and in pieces, checks the archive and gives it.
+function writtenZip(mutates random SeededRandom, mutates run SeedRun) returns ByteArray throws ArchiveError
+	let entries = drawnZipEntries(random)
+	let effort = drawnEffort(random)
+	let plain = try writtenArchive(PlainWriter.zip(PlainZipWriter.over(BytesSink.create(), effort: effort)), entries: entries, random: random, split: false, faults: run.faults)
+	let split = try writtenArchive(PlainWriter.zip(PlainZipWriter.over(BytesSink.create(), effort: effort)), entries: entries, random: random, split: true, faults: run.faults)
+	if split != plain then run.faults.push("the same entries with their content in pieces give another zip archive")
+	checkSoundZip(plain, expected: expectedZip(entries), goReads: true, what: "a written zip at {effort.name}", random: random, skips: true, run: run)
+	if chance(random, percent: writerCheckPercent) 'writers'
+		let failAt = drawnSinkWrite(random, most: zipFailingWritesMost)
+		writerStaysFailed(FailingWriter.zip(FailingZipWriter.over(FailingSink.failingAt(failAt))), entries: entries, faults: run.faults)
+		wrongSizeStays(PlainWriter.zip(PlainZipWriter.over(BytesSink.create())), random: random, faults: run.faults)
+	end 'writers'
+	return plain
+end 'writtenZip'

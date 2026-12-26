@@ -1,5 +1,5 @@
 // A source and a store for tests of a reader over another: it gives its content in pieces of a size, can fail before each
-// of them, and counts what it is asked. Its size is told without fail, since asking it changes nothing.
+// of them, and counts what it is asked and the bytes it gives. Its size is told without fail, since asking it changes nothing.
 
 export type Dribble implements ByteSource, ByteStore
 	var content as BytesSource
@@ -10,11 +10,12 @@ export type Dribble implements ByteSource, ByteStore
 	var failsBefore as bool
 	var owesFailure as bool
 	export var asks as Count
+	export var delivered as Count
 	export var failures as Count
 
 	export static function over(consumes content ByteArray, piece Count) returns Self
 		let length = content.count()
-		return Self{content: BytesSource.over(content), length: length, position: 0, piece: piece, failure: StreamError.timedOut, failsBefore: false, owesFailure: false, asks: 0, failures: 0}
+		return Self{content: BytesSource.over(content), length: length, position: 0, piece: piece, failure: StreamError.timedOut, failsBefore: false, owesFailure: false, asks: 0, delivered: 0, failures: 0}
 	end 'over'
 
 	/// Throw `thrown` before each piece.
@@ -42,6 +43,8 @@ export type Dribble implements ByteSource, ByteStore
 			throw self.failure.clone()
 		end 'fails'
 		self.owesFailure = self.failsBefore
-		return try self.content.readAt(offset, most: try min(most as Count, self.piece) as ReadCapacity otherwise panic("a piece of a byte at least"))
+		let bytes = try self.content.readAt(offset, most: try min(most as Count, self.piece) as ReadCapacity otherwise panic("a piece of a byte at least"))
+		self.delivered = try self.delivered + bytes.count() otherwise panic("fewer bytes than a Count holds")
+		return bytes
 	end 'readAt'
 end 'Dribble'

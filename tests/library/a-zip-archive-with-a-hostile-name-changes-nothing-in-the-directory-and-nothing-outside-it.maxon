@@ -1,0 +1,50 @@
+// Zip archives whose names would write outside the directory they are extracted into, or twice to one file, or that state
+// two names for one entry: each is refused with an error of its own, over a directory that is missing and over one that
+// holds files and a link outside, for each answer of ExistingFiles, and changes neither the directory, nor the marker
+// beside it, nor the one behind the link. A `\` is refused on every host, and the name of a Unicode Path field is judged as
+// the stored one is.
+// with: zip_records
+// with: library/extractions
+// with: library/hostile_archives
+// with: library/hostile_zips
+// unsupported-targets: wasm32-wasi
+//> above: archive ("../x" is not a safe name)
+//> above, further on: archive ("a/../../x" is not a safe name)
+//> absolute: archive ("/x" is not a safe name)
+//> empty: archive ("" is not a safe name)
+//> a backslash: archive ("d//x" is not a safe name)
+//> above, by the Unicode Path alone: archive ("../x" is not a safe name)
+//> above, by the local header alone: archive (the archive is malformed: the name of the local header at byte 0 differs from the directory (entry "x"))
+//> twice: duplicate x
+//> a file and below it: duplicate x
+//> a directory and a file: duplicate x
+
+// An entry stored as `stored`, which its Unicode Path field names `path`.
+function renamed(stored String, path String) returns ZipRecords
+	var records = zipFile(stored)
+	records.withExtra(zipUnicodeExtra(stored.toByteArray(), path: path.toByteArray()))
+	return records
+end 'renamed'
+
+// An entry that the directory names `x` and its local header `local`.
+function namedTwoWays(local String) returns ZipRecords
+	var records = zipFile("x")
+	records.local.name = local.toByteArray()
+	return records
+end 'namedTwoWays'
+
+function main() returns ExitCode
+	var trial = HostileTrial.create()
+	refused(trial, name: "above", archive: HostileZip.of([zipFile("before"), zipFile("../x")]))
+	refused(trial, name: "above, further on", archive: HostileZip.of([zipFile("a/../../x")]))
+	refused(trial, name: "absolute", archive: HostileZip.of([zipFile("/x")]))
+	refused(trial, name: "empty", archive: HostileZip.of([zipFile("")]))
+	refused(trial, name: "a backslash", archive: HostileZip.of([zipFile("before"), zipFile("d\\x")]))
+	refused(trial, name: "above, by the Unicode Path alone", archive: HostileZip.of([renamed("x", path: "../x")]))
+	refused(trial, name: "above, by the local header alone", archive: HostileZip.of([namedTwoWays("../x")]))
+	refused(trial, name: "twice", archive: HostileZip.of([zipFile("x"), zipFile("./x")]))
+	refused(trial, name: "a file and below it", archive: HostileZip.of([zipFile("x"), zipFile("x/y")]))
+	refused(trial, name: "a directory and a file", archive: HostileZip.of([zipFolder("x/"), zipFile("x")]))
+	trial.end()
+	return 0
+end 'main'

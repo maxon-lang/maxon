@@ -1,0 +1,107 @@
+// What a reading of a zip says for the comparison with Go's, and the judgement of a name by its bytes, which the probe
+// holds `ZipReader` to apart from the library.
+
+let slashByte = 0x2F as Byte
+
+let backslashByte = 0x5C as Byte
+
+let dotByte = 0x2E as Byte
+
+// A time before 1970: Go reads the signed seconds of the extended timestamp as unsigned, so it is not compared.
+let earlyTime = "early"
+
+// What a name's bytes are to a reader of zip.
+union ZipNameVerdict
+	// The components joined by `/`, those that are empty or `.` passed over.
+	entry(path ByteArray)
+	// The directory that is extracted into, which a reading passes over.
+	passed
+	refused
+end 'ZipNameVerdict'
+
+typealias ByteNames = Array with ByteArray
+
+function nameComponentsOf(name ByteArray) returns ByteNames
+	var components = ByteNames.create(0)
+	var at = 0 as Count
+	for i in 0 upto name.count() + 1 'bytes'
+		if i < name.count() and itemAt(name, at: i) != slashByte then continue
+		let part = piece(name, start: at, past: i)
+		at = sum(i, other: 1)
+		if part.isEmpty() or (part.count() == 1 and itemAt(part, at: 0) == dotByte) then continue
+		components.push(part)
+	end 'bytes'
+	return components
+end 'nameComponentsOf'
+
+function joinedComponents(components ByteNames) returns ByteArray
+	var joinedBytes = ByteArray.create(0)
+	for i in 0 upto components.count() 'components'
+		if i > 0 then joinedBytes.push(slashByte)
+		joinedBytes.append(itemAt(components, at: i).clone())
+	end 'components'
+	return joinedBytes
+end 'joinedComponents'
+
+function zipNameVerdict(name ByteArray, isDirectory bool) returns ZipNameVerdict
+	if name.contains(backslashByte) or name.contains(0 as Byte) then return ZipNameVerdict.refused
+	if not name.isEmpty() and itemAt(name, at: 0) == slashByte then return ZipNameVerdict.refused
+	let components = nameComponentsOf(name)
+	for component in components 'climbs'
+		if component == b".." then return ZipNameVerdict.refused
+	end 'climbs'
+	if not components.isEmpty() then return ZipNameVerdict.entry(joinedComponents(components))
+	if isDirectory and not name.isEmpty() then return ZipNameVerdict.passed
+	return ZipNameVerdict.refused
+end 'zipNameVerdict'
+
+// The line of an entry as Go's reading is held to it: the bytes of the name and of the target, the mode, the time where it
+// is not before 1970 and the size.
+function comparedZipLine(word EntryWord, name ByteArray, mode PermissionBits, seconds UnixSeconds, size Count, link ByteArray) returns String
+	let time = earlyTime if seconds < 0 else "{seconds}"
+	return "{word.rawValue} {Hex.encode(joinedComponents(nameComponentsOf(name)))} {mode:o} {time} {size} {Hex.encode(link)}"
+end 'comparedZipLine'
+
+function comparedEntry(entry ArchiveEntry) returns String
+	var link = ""
+	match entry.kind 'kind'
+		symbolicLink(target) then link = target.clone()
+		file or
+		directory or
+		hardLink or
+		special then break
+	end 'kind'
+	return comparedZipLine(wordOf(entry), name: entry.path.text.toByteArray(), mode: permissionsOf(entry), seconds: entry.modifiedTime.seconds, size: sizeOf(entry), link: link.toByteArray())
+end 'comparedEntry'
+
+function comparedRefusal(name ByteArray) returns String
+	return "{refusedWord} {Hex.encode(name)}"
+end 'comparedRefusal'
+
+// The fewest bytes of a piece for an archive that pieces of a few would take too long over.
+let largeZipLeast = 100000 as Count
+
+let largeZipPieces = 4096 as Count
+
+// zipReadingInPieces reads a zip through a store whose pieces are drawn, taking the content in pieces too, and where
+// `skips` passing over some of it.
+function zipReadingInPieces(consumes archive ByteArray, mutates random SeededRandom, skips bool, mutates faults StringArray) returns ArchiveReading
+	var style = ContentStyle.inPieces(random.draw(), skips: skips)
+	var chunking = Chunking.drawnOf(random, greedy: false)
+	if archive.count() > largeZipLeast and chunking.most < largeZipPieces then chunking.most = largeZipPieces
+	return zipReading(archive, chunking: chunking, seed: random.draw(), style: style, faults: faults)
+end 'zipReadingInPieces'
+
+// requireZipReads reads a sound zip in pieces and holds the reading to what was drawn.
+function requireZipReads(archive ByteArray, expected ArchiveReading, what String, mutates random SeededRandom, skips bool, mutates faults StringArray)
+	let reading = zipReadingInPieces(archive.clone(), random: random, skips: skips, faults: faults)
+	if reading.ending != EndOfReading.whole or not reading.sameContent(expected) then faults.push("{what} does not read as drawn: {reading.against(expected)}")
+end 'requireZipReads'
+
+// checkSoundZip holds the reading of a sound zip to what was drawn, which Go then has to give too where `goReads`, being
+// an archive that Go reads by the same rules.
+function checkSoundZip(archive ByteArray, expected ArchiveReading, goReads bool, what String, mutates random SeededRandom, skips bool, mutates run SeedRun)
+	requireZipReads(archive, expected: expected, what: what, random: random, skips: skips, faults: run.faults)
+	run.tally.count("zips sound")
+	if goReads then run.batch.add(DataFormat.zip, bytes: archive.clone(), mine: expected.asGoReads(), sound: true, what: "{run.label}: {what}")
+end 'checkSoundZip'

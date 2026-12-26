@@ -1,8 +1,10 @@
-// `archives`: tar, tar.gz, DEFLATE and gzip data made from seeds, written and read back by the library, then read cut and
-// changed, and archives extracted into drawn trees. The seeds are shared among processes of this tool, one for each
+// `archives`: tar, tar.gz, zip, DEFLATE and gzip data made from seeds, written and read back by the library, then read cut
+// and changed, and archives extracted into drawn trees. The seeds are shared among processes of this tool, one for each
 // processor, so that a panic, a hang or memory past the bound ends a process and not the run, and names its seed.
 
 let seedFlag = "seed"
+
+let colonByte = 58 as Byte
 
 let countFlag = "count"
 
@@ -42,7 +44,7 @@ let tallyWord = "tally"
 let doneWord = "done"
 
 function archivesUsage() returns StringArray
-	return ["  probes archives [--{seedFlag}={defaultSeed}] [--{countFlag}={defaultSeedCount}] [--{inProcessSwitch}] [--{requireGoSwitch}]", "      Make tar, tar.gz, DEFLATE and gzip data from each of --{countFlag} seeds, write it and read it back, then read it cut", "      and changed, and extract an archive into a drawn tree, holding the tree to a model of the extraction. A reading ends with entries or a typed error: no panic and no hang, no call of a reader allocates past", "      {callAllowance / 1024} KiB and {allocatedPerByte} bytes for each byte it has been given, and no process holds more than {childPeakMost / bytesPerMebibyte} MiB. Where", "      `go` is on the PATH, Go's readers read the same data: sound data must read the same, and a difference on damaged", "      data is counted by its kind, and where `go` is not there --{requireGoSwitch} fails the run. The seeds run in a process for", "      each processor, or with --{inProcessSwitch} in this one."]
+	return ["  probes archives [--{seedFlag}={defaultSeed}] [--{countFlag}={defaultSeedCount}] [--{inProcessSwitch}] [--{requireGoSwitch}]", "      Make tar, tar.gz, zip, DEFLATE and gzip data from each of --{countFlag} seeds, write it and read it back, then read it", "      cut and changed, and extract an archive into a drawn tree, holding the tree to a model of the extraction. A reading ends with entries or a typed error: no panic and no hang, no call of a reader allocates past", "      {callAllowance / 1024} KiB and {allocatedPerByte} bytes for each byte it has been given, and no process holds more than {childPeakMost / bytesPerMebibyte} MiB. Where", "      `go` is on the PATH, Go's readers read the same data and Go writes zip archives that the library reads: sound data must read the same, and a difference on damaged", "      data is counted by its kind, and where `go` is not there --{requireGoSwitch} fails the run. The seeds run in a process for", "      each processor, or with --{inProcessSwitch} in this one."]
 end 'archivesUsage'
 
 // What one seed is run with: its name in a fault, what it found, the counts and the cases for Go of all the seeds, and
@@ -65,6 +67,7 @@ enum ArchiveSubject
 	tar
 	streams
 	extraction
+	zip
 end 'ArchiveSubject'
 
 function fuzzSeed(seed RandomDraw, mutates run SeedRun)
@@ -76,6 +79,7 @@ function fuzzSeed(seed RandomDraw, mutates run SeedRun)
 			tar then fuzzTar(own, run: run)
 			streams then fuzzStreams(own, run: run)
 			extraction then fuzzExtraction(own, run: run)
+			zip then fuzzZip(own, run: run)
 		end 'subject'
 	end 'subjects'
 end 'fuzzSeed'
@@ -228,8 +232,10 @@ function takeChild(consumes ending ChildEnd, launch Launch, number Count, mutate
 			seed = Option.some(line.sliceBytes(seedWord.byteLength() + 1, endPos: line.byteLength()).clone())
 		end 'at' else if line.startsWith("{faultWord} ") 'fault'
 			faults = sum(faults, other: 1)
-			work.report.fail(line.sliceBytes(faultWord.byteLength() + 1, endPos: line.byteLength()).clone())
-			printRepeat(seed)
+			let fault = line.sliceBytes(faultWord.byteLength() + 1, endPos: line.byteLength()).clone()
+			let named = seedNamedBy(fault)
+			work.report.fail(fault)
+			printRepeat(named)
 		end 'fault' else if line.startsWith("{tallyWord} ") 'tally'
 			tally.merge(line.sliceBytes(tallyWord.byteLength() + 1, endPos: line.byteLength()).clone())
 		end 'tally' else if line == doneWord 'done'
@@ -243,6 +249,15 @@ function takeChild(consumes ending ChildEnd, launch Launch, number Count, mutate
 	let kept = try work.keepStreams("{Verb.archives.rawValue}-{number}", command: launch.commandText(), stdout: read.stdout, stderr: read.stderr)
 	reportStopped(work, seed: seed, why: "the process did not go on: {read.how}\n{kept}")
 end 'takeChild'
+
+// The seed that a fault begins with. A comparison with Go's comes with its batch, after later seeds have begun.
+function seedNamedBy(fault String) returns Option with String
+	let words = fault.split(" ")
+	let first = try words.get(0) otherwise return Option.none
+	let number = try words.get(1) otherwise return Option.none
+	if first != seedWord or not number.endsWith(":") then return Option.none
+	return Option.some(number.sliceBytes(0, endPos: indexOfByte(number, byte: colonByte)).clone())
+end 'seedNamedBy'
 
 // reportStopped reports a process that did not end as it should, at the seed it got to.
 function reportStopped(mutates work Work, seed Option with String, why String)

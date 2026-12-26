@@ -8066,10 +8066,10 @@ written in two pieces
 
 ## Archives
 
-Archives in the tar format, and tar.gz: [`Archive`](#archive) for the files of them on the disk, the names and
-entries of an archive, why reading or writing one fails, the interface that a reader of an archive
-implements, and the reader and writer of tar, over any [`ByteSource`](#bytesource) or
-[`ByteSink`](#bytesink).
+Archives in the tar and zip formats, and tar.gz: [`Archive`](#archive) for the files of them on the disk, the
+names and entries of an archive, why reading or writing one fails, the interface that a reader of an archive
+implements, the reader and writer of tar, over any [`ByteSource`](#bytesource) or [`ByteSink`](#bytesink), and
+those of zip, over any [`ByteStore`](#bytestore) and [`ByteSink`](#bytesink).
 
 On `wasm32-wasi` the streaming types work on memory, and a call of `Archive`, or of what it gives, is `E3104`,
 as every file call is.
@@ -8080,8 +8080,8 @@ as every file call is.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Archive.open(path FilePath)` | `ArchiveFile` | `ArchiveError` | The archive in the file, whose format is told by its first bytes: a file that begins as a gzip file does is read as `.tar.gz`, and any other as tar, so a file that is neither fails at its first `next`. A file that cannot be opened or read is `ArchiveError.file`. |
-| `Archive.list(path FilePath)` | `ArchiveEntries` | `ArchiveError` | Every entry of the archive, without the content of its files. The whole archive is read and the file closed, and the first fault of it is thrown, `unsafePath` and `endMissing` among them. |
+| `Archive.open(path FilePath)` | `ArchiveFile` | `ArchiveError` | The archive in the file, whose format is told by its first bytes: a file that begins as a gzip file does is read as `.tar.gz`, one that begins with `PK\3\4` or `PK\5\6` as zip, and any other as tar, so a file that is none of these fails at its first `next`. A file that cannot be opened or read is `ArchiveError.file`. |
+| `Archive.list(path FilePath)` | `ArchiveEntries` | `ArchiveError` | Every entry of the archive, without the content of its files. The archive is read to its end and the file closed, and the first fault met is thrown, `unsafePath` and `endMissing` among them. |
 | `Archive.create(path FilePath, format ArchiveFormat, effort DeflateEffort, modifiedTime Timestamp)` | `ArchiveFileWriter` | `ArchiveError` | A writer of a new archive file. `effort` and `modifiedTime` may be left out. |
 | `Archive.extract(path FilePath, into FilePath, limits ArchiveLimits, existing ExistingFiles)` | — | `ExtractError` | Extract the archive in a file into the directory `into`, made where it is not there. `existing` may be left out, and is `refuse`. |
 | `Archive.extractFrom(mutates reader R, into FilePath, limits ArchiveLimits, existing ExistingFiles) uses R where R implements ArchiveReader` | — | `ExtractError` | `extract` from any reader that stands before its first entry. The caller ends the reader. |
@@ -8089,12 +8089,17 @@ as every file call is.
 `create` makes a file that is not there yet and never writes over one: where a file, a directory or a link is
 at `path`, it throws `ArchiveError.file` with `FileFailure.alreadyExists` and leaves it as it was. It throws
 `file` too where the file cannot be made, as on Windows for a last name that `ArchivePath.under` would refuse.
-`effort`, left out `DeflateEffort.normal`, is what gzip spends on a
-`tarGzip` file, and nothing for `tar`. `modifiedTime` is the time of every entry. Left out it is
+`effort`, left out `DeflateEffort.normal`, is what compressing a
+`tarGzip` or a `zip` file spends, and nothing for `tar`. `modifiedTime` is the time of every entry. Left out it is
 1980-01-01T00:00:00Z, whenever the program runs, so that the same input gives the same bytes.
+
+A zip file with bytes in front of its first entry does not begin as one, so `open` takes it for tar: read it
+with a [`ZipReader`](#zipreader).
 
 `list` holds every entry at once, and a small compressed file can name very many. Read an archive from a
 stranger with `open`, to stop where you choose.
+
+`list` does not check the CRC-32 of the contents of a zip file: it reads the content of none of its files.
 
 `extract` and `extractFrom` read and judge the whole archive before anything in `into` changes. Of an entry's
 permissions a file gets the owner's execute bit alone, and times are not set. Every entry has the mode, the
@@ -8149,9 +8154,10 @@ release/version
 
 ### ArchiveFile
 
-An `ArchiveFile` is a tar archive or a `.tar.gz` file, open: an [`ArchiveReader`](#archivereader) that
-`Archive.open` gives. What an entry holds and what fails are as for a [`TarReader`](#tarreader). It is linear:
-it ends with `close`.
+An `ArchiveFile` is a tar archive, a `.tar.gz` file or a zip file, open: an
+[`ArchiveReader`](#archivereader) that `Archive.open` gives. What an entry holds and what fails are as for a
+[`TarReader`](#tarreader), and of a zip file as for a [`ZipReader`](#zipreader). It is linear: it ends with
+`close`.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -8165,8 +8171,9 @@ it ends with `close`.
 
 ### ArchiveFileWriter
 
-An `ArchiveFileWriter` writes a new archive file, a tar archive or a `.tar.gz` file, as `Archive.create`
-makes it. It is linear: it ends with `finish` or `abandon`.
+An `ArchiveFileWriter` writes a new archive file, a tar archive, a `.tar.gz` file or a zip archive, as
+`Archive.create` makes it. It is linear: it ends with `finish` or `abandon`. What it writes of a tar archive is as
+a [`TarWriter`](#tarwriter) writes it, and of a zip archive as a [`ZipWriter`](#zipwriter) does.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -8187,9 +8194,11 @@ entries throw nothing:
 - `sizeDiffers`: a file added grew or shrank while it was read, or its content is not of the size that the
   system states for it, as under `/proc` and `/sys`. Its size is taken first, and the content is read in pieces.
 - `unsupported`: a device, a FIFO, a socket or another special file in a tree or given to `addFile`, which takes a
-  regular file alone; a junction of Windows in a tree; and a name or a link's text that is not UTF-8 or has more
-  than 65,535 bytes, a directory's name counted with the `/` that the archive states.
-- `unsafePath`: a link's text that is empty or holds a zero byte.
+  regular file alone; a junction of Windows in a tree; a name or a link's text that is not UTF-8 or has more
+  than 65,535 bytes, a directory's name counted with the `/` that the archive states; and, of a zip archive, the
+  first entry where the writer's time is before December 1901 or after 2107.
+- `unsafePath`: a link's text that is empty or holds a zero byte; and, of a zip archive, a name that holds a `\`
+  or begins with a letter and `:`, as a file of a tree may on Linux and macOS.
 - `unwritten`: a write of the archive's file, or its close, failed.
 
 The writer deletes a file only where its name, in the directory that held it as it was made, still is that file:
@@ -8199,8 +8208,8 @@ given. Where the system refuses to delete an unfinished file, it stays.
 `addFile` follows the links of its path, which the program chose, and never waits for a FIFO.
 
 The same entries with the same content give the same bytes on every host and at every run: every entry has the
-writer's time, the owner is 0 with no names, and the permission bits are 0755 for a directory and for what may
-be executed and 0644 for every other entry.
+writer's time, a tar archive states the owner 0 with no names and a zip archive states none, and the permission
+bits are 0755 for a directory and for what may be executed and 0644 for every other entry.
 
 The writer takes two entries of one name, as `addTree` and `addFile` to one name make them, and
 [`Archive.extract`](#archive) takes no archive that has them, only a directory being named again: it is
@@ -8386,7 +8395,7 @@ end 'ArchiveError'
 | `endMissing` | The tar archive stops after an entry with no end mark, and `next` has given every entry that it holds. A zip archive that has lost its end is `cutOff` | A program that takes such an archive matches this case and keeps them. Any other refuses it, since entries may be missing |
 | `checksum(path)` | What the archive holds of the entry `path` does not have the checksum that the archive states for it: of a zip archive, the CRC-32 of its content. `path` is the name as the archive holds it, not as an `ArchivePath` spells it. No reading of tar throws it: a wrong checksum of a tar header is `malformed`, and one of gzip data `unread` | Fetch the archive again |
 | `unsupported(feature)` | The archive, or what was to be written to it, needs `feature`, which is not provided | Make the archive without it |
-| `unsafePath(name)` | An entry's name, or a hard link's target, is no `ArchivePath`, a zip entry's name holds a `\`, or a symbolic link's target is empty or holds a zero byte. `name` is what the archive holds, or what was to be written to it | Refuse the archive: a reader goes on past the entry only so that a program can tell what else it holds. `name` is for a message alone: never join it to a path |
+| `unsafePath(name)` | An entry's name, or a hard link's target, is no `ArchivePath`, a zip entry's name holds a `\`, a name to be written to a zip archive begins with a letter and `:`, or a symbolic link's target is empty or holds a zero byte. `name` is what the archive holds, or what was to be written to it | Refuse an archive that is read: a reader goes on past the entry only so that a program can tell what else it holds. `name` is for a message alone: never join it to a path |
 | `sizeDiffers(path)` | The content of the entry `path` is not of the size that the entry states, as written for it or as a zip archive that is read holds it | A writer's archive is unusable: abandon it, and give each entry the size of its content. Fetch an archive that is read again |
 
 | Member | Returns | Description |
@@ -8489,6 +8498,7 @@ end 'ExtractError'
 enum ArchiveFormat
 	tar
 	tarGzip
+	zip
 end 'ArchiveFormat'
 ```
 
@@ -8496,6 +8506,7 @@ end 'ArchiveFormat'
 |----------------------|--------|
 | `tar` | A tar archive, not compressed |
 | `tarGzip` | A tar archive compressed with gzip, a `.tar.gz` file |
+| `zip` | A zip archive, whose files are each compressed with DEFLATE. Zip has no hard link and no special file: a writer refuses an entry of either |
 
 ### TarReader
 
@@ -8698,7 +8709,7 @@ What is read when:
   every entry.
 - Each `next` reads the local header and data descriptor of its entry and holds them against the directory.
 - A content is read by `readContent` alone, which checks its size and CRC-32 at its end. A program that only
-  lists an archive checks the content of no file, and lists an encrypted one or one of another method.
+  lists an archive checks the content of no file, and lists an encrypted file or one of another method.
   `next` reads and checks a symbolic link's target, which is its content, and the content of a directory, which
   is empty.
 

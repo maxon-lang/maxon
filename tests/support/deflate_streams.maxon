@@ -40,6 +40,33 @@ export function contentOf(stream ByteArray, most ReadCapacity) returns ByteArray
 	return content
 end 'contentOf'
 
+// The symbols of the literal code of `zeroBomb`: the zero byte, the end of the block and the longest match.
+let ZeroLiteral = 0
+
+let EndOfBlock = 256
+
+let LongestMatch = 285
+
+/// A DEFLATE stream whose content is about 1032 times as long as it, the most that the format gives: a zero byte, then for
+/// each of `count` bytes of the stream four matches of 258 more zero bytes.
+export function zeroBomb(count Count) returns ByteArray
+	var literals = DeflateSymbolLengths.create(0)
+	for symbol in ZeroLiteral to LongestMatch 'symbols'
+		var length = 0 as DeflateWidth
+		if symbol == LongestMatch then length = 1
+		if symbol == ZeroLiteral or symbol == EndOfBlock then length = 2
+		literals.push(length)
+	end 'symbols'
+	var bits = DeflateBits.create()
+	bits.block(true, kind: 2)
+	bits.dynamicHeader(literals, distances: [1])
+	// The codes are `0` for the longest match, `10` for the zero byte and `11` for the end, and `0` for the distance 1.
+	bits.code(2, width: 2)
+	bits.zeros(count)
+	bits.code(3, width: 2)
+	return bits.written()
+end 'zeroBomb'
+
 /// The content that a reader gives of a stream, or why it gives no more.
 export function outcomeOf(stream ByteArray) returns String
 	let content = try contentOf(stream, most: 65536) otherwise (e) 'faulted'
@@ -79,6 +106,19 @@ export type DeflateBits
 			self.write(((value shr left) and 1) as DeflateValue, width: 1)
 		end 'bits'
 	end 'code'
+
+	/// Write eight zero bits for each of `length`, at a byte's boundary or not.
+	export function zeros(mutates self, length Count)
+		if length == 0 then return
+		let begun = self.count
+		var whole = length
+		if begun > 0 'partial'
+			self.align()
+			whole = length - 1
+		end 'partial'
+		self.bytes.growFilled(try self.bytes.count() + whole otherwise panic("DeflateBits.zeros: more than an array holds"), value: 0 as Byte)
+		self.count = begun
+	end 'zeros'
 
 	/// Fill the byte begun with zeros.
 	export function align(mutates self)

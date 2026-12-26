@@ -1,0 +1,97 @@
+// What every writer of an archive holds: its sink, the entry it has begun and the failure that leaves the archive
+// unusable.
+
+// What the content that a writer is given belongs to.
+union BegunEntry
+	// No entry has been begun.
+	nothing
+	// The entry that was last to be begun is refused.
+	refused
+	entry(path ArchivePath)
+
+	// Refuse content that belongs to no entry.
+	function requireEntry() throws ArchiveError
+		match self 'begun'
+			nothing then throw ArchiveError.unsupported("content before the first entry")
+			refused then throw ArchiveError.unsupported("content of an entry that was refused")
+			entry then return
+		end 'begun'
+	end 'requireEntry'
+
+	// What is thrown of content that is not of the size of the entry begun last. A writer that has no entry, or has refused
+	// one, expects no content.
+	function wrongSize() returns ArchiveError
+		match self 'begun'
+			entry(path) then return ArchiveError.sizeDiffers(path.clone())
+			nothing or
+			refused then panic("BegunEntry.wrongSize: there is no content to be of another size")
+		end 'begun'
+	end 'wrongSize'
+end 'BegunEntry'
+
+/// The writing of an archive to `sink`. A writer says `lacking` where content of the entry begun last is yet to be given,
+/// which its encoder knows. After a failure that is kept, the sink is written to no more and every step throws it.
+export type EntryWriting uses Sink where Sink implements stream.ByteSink
+	var sink as Sink
+	var begun as BegunEntry
+	var failure as KeptFailure
+
+	/// A writing to `sink`, of no entry yet.
+	export static function over(consumes sink Sink) returns Self
+		return Self{sink: sink, begun: BegunEntry.nothing, failure: KeptFailure.none()}
+	end 'over'
+
+	/// Before another entry: the one before has all its content. What is then begun is refused unless `began` follows.
+	export function beginNext(mutates self, lacking bool) throws ArchiveError
+		try self.requireContent(lacking)
+		self.begun = BegunEntry.refused
+	end 'beginNext'
+
+	/// The entry `path` has begun, so what content follows is its.
+	export function began(mutates self, consumes path ArchivePath)
+		self.begun = BegunEntry.entry(path)
+	end 'began'
+
+	/// Refuse to go past an entry that lacks content.
+	export function requireContent(mutates self, lacking bool) throws ArchiveError
+		try self.failure.requireSound()
+		if lacking then throw self.wrongSize()
+	end 'requireContent'
+
+	/// Before content is taken: it belongs to an entry.
+	export function requireEntry() throws ArchiveError
+		try self.failure.requireSound()
+		try self.begun.requireEntry()
+	end 'requireEntry'
+
+	/// Keep that content is not of the size of the entry begun last, and give that, to be thrown.
+	export function wrongSize(mutates self) returns ArchiveError
+		return self.failure.keep(self.begun.wrongSize())
+	end 'wrongSize'
+
+	/// Keep `cause`, which leaves the archive unusable. Only where no failure is kept.
+	export function fail(mutates self, consumes cause ArchiveError)
+		_ = self.failure.keep(cause)
+	end 'fail'
+
+	/// Write `bytes` to the sink. A refusal of the write is kept, and thrown as `unwritten`.
+	export function send(mutates self, bytes ArrayView with Byte) throws ArchiveError
+		try self.sink.writeBytes(bytes) otherwise (e) 'unwritten'
+			throw self.failure.keep(ArchiveError.unwritten(e))
+		end 'unwritten'
+	end 'send'
+
+	/// Give the sink back, the archive being whole. Where a failure is kept, the sink is abandoned and the failure thrown.
+	export function finish(destructs self) returns Sink throws ArchiveError
+		try self.failure.requireSound() otherwise (first) 'failed'
+			self.sink.abandon()
+			throw first
+		end 'failed'
+		return self.sink
+	end 'finish'
+
+	/// Abandon the sink, leaving the archive without its end.
+	export function abandon(destructs self)
+		self.sink.abandon()
+	end 'abandon'
+end 'EntryWriting'

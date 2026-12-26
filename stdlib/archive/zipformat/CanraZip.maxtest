@@ -4,6 +4,8 @@
 #if not os(Wasi)
 	typealias ZipHeaderChecks = Array with ZipHeaderCheck
 
+	typealias ZipListedEntries = Array with ZipEntry
+
 	typealias VectorDeflate = deflate.DeflateWriter with stream.BytesSink
 
 	type CodecAnswers implements specs.SpecAnswers
@@ -57,6 +59,15 @@
 		return view.toArray()
 	end 'bytesOf'
 
+	function takenDirectory(archive ByteArray, placement ZipPlacement) returns ZipDirectory throws ZipFault
+		var directory = ZipDirectory.begin(placement.clone())
+		var taken = false
+		while not taken 'taking'
+			taken = try directory.take(bytesOf(archive, range: directory.wanted()))
+		end 'taking'
+		return directory
+	end 'takenDirectory'
+
 	// The spec's order: the end records, the whole directory, every local header, the overlaps, and then the contents.
 	function archiveValue(archive ByteArray) returns specs.SpecValue throws ZipFault
 		var search = ZipEndSearch.create(archive.count() as ZipOffset)
@@ -65,9 +76,10 @@
 			placed = try search.take(bytesOf(archive, range: search.wanted()))
 		end 'searching'
 		let placement = search.placement().clone()
-		var directory = try ZipDirectory.open(bytesOf(archive, range: placement.directory), placement: placement.clone())
+		var directory = try takenDirectory(archive, placement: placement)
 		try directory.requireApart()
 		var checks = ZipHeaderChecks.create(0)
+		var listed = ZipListedEntries.create(0)
 		while directory.next() 'headers'
 			var check = try directory.headerCheck()
 			var checked = false
@@ -75,19 +87,19 @@
 				checked = try check.take(bytesOf(archive, range: check.wanted()))
 			end 'reading'
 			checks.push(check)
+			listed.push(directory.entry().clone())
 		end 'headers'
 		for check in checks 'overlaps'
 			try directory.requireWithinLimit(check)
 		end 'overlaps'
-		directory.rewind()
 		var content = ZipContent.create()
 		var entries = specs.SpecValues.create(0)
 		var place = 0 as ElementIndex
-		while directory.next() 'contents'
+		for entry in listed 'contents'
 			let check = try checks.get(place) otherwise panic("archiveValue: a check for each entry")
 			let data = bytesOf(archive, range: check.data())
-			let bytes = try contentOf(content, entry: directory.entry(), data: data)
-			entries.push(entryValue(directory.entry(), content: bytes))
+			let bytes = try contentOf(content, entry: entry, data: data)
+			entries.push(entryValue(entry, content: bytes))
 			place = try place + 1 otherwise panic("archiveValue: fewer entries than a count holds")
 		end 'contents'
 		return specs.SpecValue.record([specs.SpecField.create("entries", value: specs.SpecValue.list(entries)), specs.SpecField.create("comment", value: specs.SpecValue.bytes(placement.comment.clone()))])
@@ -152,8 +164,8 @@
 			none then break
 		end 'time'
 		var extra = specs.SpecValues.create(0)
-		for field in entry.extraFields() 'fields'
-			extra.push(specs.SpecValue.record([specs.SpecField.create("id", value: numberValue(field.id as ZipSize)), specs.SpecField.create("data", value: specs.SpecValue.bytes(field.data.clone()))]))
+		for span in ZipExtraLayout.of(entry.extra).spans 'fields'
+			extra.push(specs.SpecValue.record([specs.SpecField.create("id", value: numberValue(span.id as ZipSize)), specs.SpecField.create("data", value: specs.SpecValue.bytes(span.data(entry.extra)))]))
 		end 'fields'
 		return specs.SpecValue.record([specs.SpecField.create("name", value: specs.SpecValue.bytes(entry.name.clone())), specs.SpecField.create("utf8", value: specs.SpecValue.flag(entry.isUtf8())), specs.SpecField.create("unicode_path", value: unicodePath), specs.SpecField.create("kind", value: specs.SpecValue.text(kindName(entry.kind))), specs.SpecField.create("method", value: numberValue(entry.method as ZipSize)), specs.SpecField.create("crc32", value: numberValue(entry.crc32 as ZipSize)), specs.SpecField.create("dos_date", value: numberValue(entry.dosDate as ZipSize)), specs.SpecField.create("dos_time", value: numberValue(entry.dosTime as ZipSize)), specs.SpecField.create("unix_mtime", value: modified), specs.SpecField.create("made_by", value: numberValue(entry.madeBy as ZipSize)), specs.SpecField.create("external_attributes", value: numberValue(entry.externalAttributes as ZipSize)), specs.SpecField.create("extra", value: specs.SpecValue.list(extra)), specs.SpecField.create("comment", value: specs.SpecValue.bytes(entry.comment.clone())), specs.SpecField.create("content", value: specs.SpecValue.bytes(content.clone()))])
 	end 'entryValue'

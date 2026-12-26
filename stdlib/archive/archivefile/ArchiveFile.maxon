@@ -5,6 +5,8 @@ typealias GzipOfFile = gzip.GzipReader with file.FileSource
 
 typealias TarOfFile = tar.TarReader with ArchiveFileSource
 
+typealias ZipOfFile = zip.ZipReader with file.FileSource
+
 /// The entries of an archive, in the order in which the archive holds them.
 public typealias ArchiveEntries = Array with archiveentry.ArchiveEntry
 
@@ -39,14 +41,21 @@ type ArchiveFileSource implements stream.ByteSource
 	end 'close'
 end 'ArchiveFileSource'
 
-/// An archive in a file, a tar archive or a `.tar.gz` file, read as any `ArchiveReader` is: `next` gives each entry, and
-/// `readContent` the content of the entry it last gave. What an entry holds and what fails are as for a `TarReader`.
-/// `Archive.open` makes one. It is linear: end it with `close`.
+// The reader of the format that an open file is in.
+union ArchiveFileFormat
+	tar(reader TarOfFile)
+	zip(reader ZipOfFile)
+end 'ArchiveFileFormat'
+
+/// An archive in a file, a tar archive, a `.tar.gz` file or a zip file, read as any `ArchiveReader` is: `next` gives each
+/// entry, and `readContent` the content of the entry it last gave. What an entry holds and what fails are as for a
+/// `TarReader`, and of a zip file as for a `ZipReader`. `Archive.open` makes one. It is linear: end it with `close`.
 public type ArchiveFile implements archiveentry.ArchiveReader
-	var reader as TarOfFile
+	var format as ArchiveFileFormat
 
 	/// The archive in the file at `path`, whose format is told by its first bytes: a file that begins as a gzip file does
-	/// is read as `.tar.gz`, and any other as tar.
+	/// is read as `.tar.gz`, one that begins with `PK\3\4` or `PK\5\6` as zip, and any other as tar. A zip file with bytes
+	/// in front of its first entry is therefore taken for tar, and is read with a `ZipReader`.
 	export static function open(path filepath.FilePath) returns ArchiveFile throws archiveentry.ArchiveError
 		var source = try file.FileSource.open(path.path) otherwise (e) 'unopened'
 			throw archiveentry.ArchiveError.file(path.clone(), failure: e.failure())
@@ -56,8 +65,10 @@ public type ArchiveFile implements archiveentry.ArchiveReader
 			try source.close() otherwise ignore
 			throw archiveentry.ArchiveError.file(path.clone(), failure: file.FileFailure.failed)
 		end 'unread'
+		// `zipMayBegin` takes a file that is too short to tell for one that may be a zip file.
+		if leading.count() == zipformat.zipBeginningBytes and zipformat.zipMayBegin(leading) then return ArchiveFile{format: ArchiveFileFormat.zip(ZipOfFile.over(source))}
 		let content = ArchiveFileContent.compressed(GzipOfFile.over(source)) if gzip.beginsAsGzip(leading) else ArchiveFileContent.plain(source)
-		return ArchiveFile{reader: TarOfFile.over(ArchiveFileSource.over(content))}
+		return ArchiveFile{format: ArchiveFileFormat.tar(TarOfFile.over(ArchiveFileSource.over(content)))}
 	end 'open'
 
 	/// Every entry of the archive in the file at `path`, read to its end, the file closed again. Throws the first fault of
@@ -75,18 +86,28 @@ public type ArchiveFile implements archiveentry.ArchiveReader
 	/// The next entry, or `none` after the last. Content of the entry before that `readContent` has not given is passed
 	/// over.
 	public function next(mutates self) returns archiveentry.MaybeArchiveEntry throws archiveentry.ArchiveError
-		return try self.reader.next()
+		match self.format 'format'
+			tar(mutates reader) then return try reader.next()
+			zip(mutates reader) then return try reader.next()
+		end 'format'
 	end 'next'
 
 	/// The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array once
 	/// all of it has been given.
 	public function readContent(mutates self, most stream.ReadCapacity) returns ByteArray throws archiveentry.ArchiveError
-		return try self.reader.readContent(most)
+		match self.format 'format'
+			tar(mutates reader) then return try reader.readContent(most)
+			zip(mutates reader) then return try reader.readContent(most)
+		end 'format'
 	end 'readContent'
 
 	/// Close the file.
 	public function close(destructs self)
-		self.reader.source.close()
+		var held = self.format
+		match consumes held 'format'
+			tar(reader) then reader.source.close()
+			zip(reader) then try reader.store.close() otherwise ignore
+		end 'format'
 	end 'close'
 
 	function remainingEntries(mutates self) returns ArchiveEntries throws archiveentry.ArchiveError
@@ -102,11 +123,12 @@ public type ArchiveFile implements archiveentry.ArchiveReader
 	end 'remainingEntries'
 end 'ArchiveFile'
 
-// The first bytes of the file, as many as tell its format, or all of a shorter one. The file's position stays.
+// The first bytes of the file, as many as tell its format, or all of a shorter one. The file's position stays. A zip
+// file takes more of them to tell than a gzip file does.
 function leadingBytes(mutates source file.FileSource) returns ByteArray throws stream.StreamError
 	var leading = ByteArray.create(0)
-	while leading.count() < gzip.gzipMagicBytes as Count 'reading'
-		let wanted = try (gzip.gzipMagicBytes as Count - leading.count()) as stream.ReadCapacity otherwise panic("leadingBytes: bytes are still wanted")
+	while leading.count() < zipformat.zipBeginningBytes 'reading'
+		let wanted = (zipformat.zipBeginningBytes - leading.count()) as stream.ReadCapacity
 		let chunk = try source.readAt(leading.count(), most: wanted)
 		if chunk.isEmpty() then break
 		leading.append(chunk)

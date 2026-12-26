@@ -8,8 +8,8 @@
 		return try Directory.createTemporary("archive-writer-*") otherwise panic("no temporary directory")
 	end 'temporary'
 
-	function written(path filepath.FilePath) returns ArchiveFileWriter
-		return try ArchiveFileWriter.create(path, format: archiveentry.ArchiveFormat.tar, effort: deflate.DeflateEffort.normal, modifiedTime: Timestamp.fromUnixSeconds(0)) otherwise panic("cannot make {path.path}")
+	function written(path filepath.FilePath, format archiveentry.ArchiveFormat = archiveentry.ArchiveFormat.tar) returns ArchiveFileWriter
+		return try ArchiveFileWriter.create(path, format: format, effort: deflate.DeflateEffort.normal, modifiedTime: Timestamp.fromUnixSeconds(0)) otherwise panic("cannot make {path.path}")
 	end 'written'
 
 	// What `finish` throws, and whether the archive's file is left.
@@ -177,10 +177,10 @@
 	end 'planted'
 
 	// What a writer says of the tree of `planted` where `change` is made before the step `step` of `name`.
-	function changedTree(root filepath.FilePath, step ReadingStep, name String, consumes change Change) returns String
-		let out = root.join("out.tar")
+	function changedTree(root filepath.FilePath, step ReadingStep, name String, consumes change Change, format archiveentry.ArchiveFormat = archiveentry.ArchiveFormat.tar) returns String
+		let out = root.join("out")
 		var steps = ChangingSteps.making(step, name: name, change: change)
-		var writer = written(out)
+		var writer = written(out, format: format)
 		writer.addTreeWith(steps, directory: root.join("tree"), at: archiveentry.ArchivePath from "t")
 		steps.requireMade()
 		return faultOf(writer, path: out)
@@ -251,9 +251,11 @@
 	#endif
 
 	test 'a file that grows while it is read is sizeDiffers'
-		let root = planted()
-		try testing.Expect.equal(changedTree(root, step: ReadingStep.readContent, name: "t/z", change: Change.grown(root.join("tree/z"))), expected: "sizeDiffers, left false")
-		removePlace(root)
+		for format in [archiveentry.ArchiveFormat.tar, archiveentry.ArchiveFormat.zip] 'formats'
+			let root = planted()
+			try testing.Expect.equal(changedTree(root, step: ReadingStep.readContent, name: "t/z", change: Change.grown(root.join("tree/z")), format: format), expected: "sizeDiffers, left false")
+			removePlace(root)
+		end 'formats'
 	end 'a file that grows while it is read is sizeDiffers'
 
 	// A writer at `out` whose file another program has moved to `moved`, with a file of its own at `out` since.
@@ -335,6 +337,29 @@
 		end 'the archive s own file is left out of its tree under any name'
 	#endif
 
+	// Windows has no file of such a name.
+	#if not os(Windows)
+		test 'a name of a tree that zip forbids is unsafePath in a zip archive and none in a tar archive'
+			// A drive is refused only where the entry's name begins with it, so that tree is added at the top.
+			for (name, asContents, refused) in [("a\\b", false, "\"t/a\\\\b\" is not a safe name, left false"), ("x:", true, "\"x:\" is not a safe name, left false")] 'names'
+				let root = temporary()
+				makeAll(root.join("tree"))
+				try File.writeText(filepath.FilePath.init("{root.path}/tree/{name}"), content: "") otherwise panic("cannot write {name}")
+				for (format, expected) in [(archiveentry.ArchiveFormat.tar, "finished"), (archiveentry.ArchiveFormat.zip, refused.clone())] 'formats'
+					let out = root.join("out.{format.name}")
+					var writer = written(out, format: format)
+					if asContents 'atTheTop'
+						writer.addContents(root.join("tree"))
+					end 'atTheTop' else 'below'
+						writer.addTree(root.join("tree"), at: archiveentry.ArchivePath from "t")
+					end 'below'
+					try testing.Expect.equal(outcomeOf(writer, path: out), expected: expected)
+				end 'formats'
+				removePlace(root)
+			end 'names'
+		end 'a name of a tree that zip forbids is unsafePath in a zip archive and none in a tar archive'
+	#endif
+
 	// What a writer says of what `source` holds, and the names of the entries it wrote.
 	function contentsOf(root filepath.FilePath, source filepath.FilePath) returns String
 		let out = root.join("contents.tar")
@@ -393,13 +418,14 @@
 		return hex.Hex.encode(sha2.sha256(content))
 	end 'digestOf'
 
-	test 'fixed entries give the same bytes on every host, as tar and as tar.gz'
+	test 'fixed entries give the same bytes on every host, in every format'
 		let root = temporary()
 		try File.writeText(root.join("source"), content: "from a file\n") otherwise panic("cannot write the source")
 		try testing.Expect.equal(digestOf(root, format: archiveentry.ArchiveFormat.tar), expected: "a4d956102a4c5201bf617023882fc0fd20be428b77078479359e4c89e440c6d4")
 		try testing.Expect.equal(digestOf(root, format: archiveentry.ArchiveFormat.tarGzip), expected: "1f3bb953ea8c88444c71c678fbb2aca671458c1fb808e5cb6c2194463b968b18")
+		try testing.Expect.equal(digestOf(root, format: archiveentry.ArchiveFormat.zip), expected: "7c558e0475d928ab3e9cd13b63115413f6a7744e99f88181f37bd4a4bb463d78")
 		removePlace(root)
-	end 'fixed entries give the same bytes on every host, as tar and as tar.gz'
+	end 'fixed entries give the same bytes on every host, in every format'
 
 	test 'a source that is not there is a fault of it'
 		let root = temporary()
@@ -500,14 +526,15 @@
 	// Linux states 0 for a file that it makes up as it is read, and a page for one of /sys, whatever each holds.
 	test 'a file that holds more or less than its size says is sizeDiffers'
 		let root = temporary()
-		let out = root.join("out.tar")
-		for source in ["/proc/version", "/sys/devices/system/cpu/online"] 'sources'
-			var writer = written(out)
+		let out = root.join("out")
+		let cases = [(archiveentry.ArchiveFormat.tar, "/proc/version"), (archiveentry.ArchiveFormat.tar, "/sys/devices/system/cpu/online"), (archiveentry.ArchiveFormat.zip, "/proc/version"), (archiveentry.ArchiveFormat.zip, "/sys/devices/system/cpu/online")]
+		for (format, source) in cases 'sources'
+			var writer = written(out, format: format)
 			writer.addFile(filepath.FilePath.init(source.clone()), at: archiveentry.ArchivePath from "file")
 			writer.addBytes(b"after", at: archiveentry.ArchivePath from "after")
 			try testing.Expect.equal(outcomeOf(writer, path: out), expected: "the content of \"file\" is not of the size of its entry, left false")
 			// It is the first failure, before that of a source that is not there.
-			var followed = written(out)
+			var followed = written(out, format: format)
 			followed.addFile(filepath.FilePath.init(source.clone()), at: archiveentry.ArchivePath from "file")
 			followed.addFile(root.join("missing"), at: archiveentry.ArchivePath from "missing")
 			try testing.Expect.equal(outcomeOf(followed, path: out), expected: "the content of \"file\" is not of the size of its entry, left false")

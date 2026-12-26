@@ -6,6 +6,7 @@ enum DataFormat
 	tarGzip = 1
 	deflate = 2
 	gzip = 3
+	zip = 4
 end 'DataFormat'
 
 // How a reading ended: with the whole content, or with the class of its fault.
@@ -16,6 +17,8 @@ enum EndOfReading
 	malformed = "malformed"
 	unsupported = "unsupported"
 	compressed = "bad compressed data"
+	checksum = "wrong checksum"
+	sizeDiffers = "wrong size"
 end 'EndOfReading'
 
 // The content of an entry that a reading passed over.
@@ -26,17 +29,30 @@ type ArchiveReading
 	var entries as StringArray
 	// contents have the length and the CRC-32 of each entry's content, and `-` for content passed over.
 	var contents as StringArray
+	// compared say of each entry what Go's reading of it is held to, where that is less than `entries` says.
+	var compared as StringArray
 	var ending as EndOfReading
 	var reason as String
 
 	static function empty() returns Self
-		return Self{entries: StringArray.create(0), contents: StringArray.create(0), ending: EndOfReading.whole, reason: ""}
+		return Self{entries: StringArray.create(0), contents: StringArray.create(0), compared: StringArray.create(0), ending: EndOfReading.whole, reason: ""}
 	end 'empty'
 
 	function add(mutates self, consumes entry String, consumes content String)
-		self.entries.push(entry)
-		self.contents.push(content)
+		let same = entry.clone()
+		self.addCompared(entry, asGo: same, content: content)
 	end 'add'
+
+	function addCompared(mutates self, consumes entry String, consumes asGo String, consumes content String)
+		self.entries.push(entry)
+		self.compared.push(asGo)
+		self.contents.push(content)
+	end 'addCompared'
+
+	// asGoReads is this reading with the lines that Go's reading of the same data is held to.
+	function asGoReads() returns Self
+		return Self{entries: self.compared.clone(), contents: self.contents.clone(), compared: self.compared.clone(), ending: self.ending, reason: self.reason.clone()}
+	end 'asGoReads'
 
 	function stop(mutates self, how EndOfReading, consumes why String)
 		self.ending = how

@@ -14,15 +14,12 @@
 /// the archive is unusable: the sink is written to no more, and every later call throws that first failure. An entry that
 /// `begin` refuses, `unsupported` or `unsafePath`, writes nothing and leaves the writer as it was.
 public type TarWriter uses Sink where Sink implements stream.ByteSink
-	var sink as Sink
+	var writing as archiveentry.EntryWriting with Sink
 	var encoder as tarformat.TarEncoder
-	// The encoder counts the content of the entry here.
-	var begun as archiveentry.BegunEntry
-	var failure as archiveentry.KeptFailure
 
 	/// A writer to `sink`.
 	public static function over(consumes sink Sink) returns Self
-		return Self{sink: sink, encoder: tarformat.TarEncoder.create(), begun: archiveentry.BegunEntry.nothing, failure: archiveentry.KeptFailure.none()}
+		return Self{writing: archiveentry.EntryWriting.over(sink), encoder: tarformat.TarEncoder.create()}
 	end 'over'
 
 	/// Write what stands before the content of `entry`. Throws `sizeDiffers` where the entry before has less content than
@@ -30,9 +27,7 @@ public type TarWriter uses Sink where Sink implements stream.ByteSink
 	/// or has more than 65,535 bytes, a directory's name counted with the `/` that the archive states; and `unsafePath` for
 	/// a symbolic link's target that is empty or holds a zero byte.
 	public function begin(mutates self, entry archiveentry.ArchiveEntry) throws archiveentry.ArchiveError
-		try self.failure.requireSound()
-		try self.requireContent()
-		self.begun = archiveentry.BegunEntry.refused
+		try self.writing.beginNext(self.encoder.lacksContent())
 		let written = try tarEntryOf(entry)
 		let headers = try self.encoder.begin(written) otherwise (e) 'refused'
 			match e 'refusal'
@@ -40,45 +35,41 @@ public type TarWriter uses Sink where Sink implements stream.ByteSink
 				sizeDiffers panic("TarWriter.begin: the content before has been required")
 			end 'refusal'
 		end 'refused'
-		self.begun = archiveentry.BegunEntry.entry(entry.path.clone())
-		try self.failure.send(headers, sink: self.sink)
+		self.writing.began(entry.path.clone())
+		try self.writing.send(headers)
 	end 'begin'
 
 	/// Write `content`, the next bytes of the content of the entry that `begin` was last given. Where it would pass the
 	/// entry's size, none of it is written and `sizeDiffers` thrown. Content before the first entry, or of an entry that
 	/// `begin` refused, is `unsupported`, even none: nothing of it is written, and the writer stays as it was.
 	public function writeContent(mutates self, content ArrayView with Byte) throws archiveentry.ArchiveError
-		try self.failure.requireSound()
-		try self.begun.requireEntry()
-		try self.encoder.countContent(content.count()) otherwise throw self.failure.keep(self.begun.wrongSize())
-		try self.failure.send(content, sink: self.sink)
+		try self.writing.requireEntry()
+		try self.encoder.countContent(content.count()) otherwise throw self.writing.wrongSize()
+		try self.writing.send(content)
 	end 'writeContent'
 
 	/// End the archive with its end mark and give the sink back. Where the last entry has less content than its size, where
 	/// this write fails, or where the archive is unusable already, the sink is abandoned and the failure thrown.
 	public function finish(destructs self) returns Sink throws archiveentry.ArchiveError
-		try self.writeEnd() otherwise (e) 'failed'
-			self.sink.abandon()
-			throw e
-		end 'failed'
-		return self.sink
+		self.writeEnd()
+		return try self.writing.finish()
 	end 'finish'
 
 	/// Abandon the sink, leaving the archive without its end.
 	public function abandon(destructs self)
-		self.sink.abandon()
+		self.writing.abandon()
 	end 'abandon'
 
-	function writeEnd(mutates self) throws archiveentry.ArchiveError
-		try self.failure.requireSound()
-		try self.requireContent()
+	// Write the end of the archive. What stops it is kept in `writing`, for `finish` to throw.
+	function writeEnd(mutates self)
+		try self.requireContent() otherwise return
 		let tail = try self.encoder.finish() otherwise panic("TarWriter.writeEnd: the content has been required")
-		try self.failure.send(tail, sink: self.sink)
+		try self.writing.send(tail) otherwise return
 	end 'writeEnd'
 
 	// Refuse to go past an entry that lacks content.
 	export function requireContent(mutates self) throws archiveentry.ArchiveError
-		try self.encoder.requireComplete() otherwise throw self.failure.keep(self.begun.wrongSize())
+		try self.writing.requireContent(self.encoder.lacksContent())
 	end 'requireContent'
 end 'TarWriter'
 

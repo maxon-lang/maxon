@@ -1,19 +1,22 @@
 // The bytes of a store, read ahead through one buffer, so that records which follow one another cost one read of the
 // store. What has come of a range stays when the store refuses a read, so that asking again goes on from there.
+//
+// A read goes little ahead after a jump, where the next may be a jump too, and further at each read that goes on from it,
+// so that a store pays little for bytes that are never asked for.
+
+let ZipFirstReadBytes = 4096 as Count
 
 let ZipReadAheadBytes = 65536 as Count
-
-// A range of this many bytes is handed over rather than copied, so that a large directory is held once. It is more than
-// the step of the search for the end records, whose bytes the window keeps for a small directory.
-let ZipHandOverBytes = 1048576 as Count
 
 type ZipReadWindow
 	var held as ByteArray
 	// Where `held` begins in the store.
 	var start as Count
+	// How far the next read goes.
+	var ahead as Count
 
 	static function empty() returns Self
-		return Self{held: ByteArray.create(0), start: 0}
+		return Self{held: ByteArray.create(0), start: 0, ahead: ZipFirstReadBytes}
 	end 'empty'
 
 	// The `count` bytes of `store` from `offset`, fewer only where the store ends.
@@ -24,9 +27,7 @@ type ZipReadWindow
 				if not try self.readMore(store, least: count - self.held.count()) then break
 			end 'reading'
 		end 'more'
-		let from = self.placeOf(offset)
-		if from == 0 and count >= ZipHandOverBytes and self.held.count() == count then return exchange(self.held, value: ByteArray.create(0))
-		return self.copyFrom(from, most: count)
+		return self.copyFrom(self.placeOf(offset), most: count)
 	end 'exactly'
 
 	// Bytes of `store` from `offset`, at least one unless the store ends there, and at most `most`.
@@ -51,9 +52,17 @@ type ZipReadWindow
 		return try (offset - self.start) as ElementIndex otherwise panic("ZipReadWindow.placeOf: the window begins at or before the offset")
 	end 'placeOf'
 
+	// Whether `offset` is before the window, or as far past it as a read goes. A short way past it, reading goes on.
+	function jumpsTo(offset Count) returns bool
+		if offset < self.start then return true
+		if offset <= self.past() then return false
+		return (try (offset - self.past()) as Count otherwise panic("ZipReadWindow.jumpsTo: past what is held")) >= self.ahead
+	end 'jumpsTo'
+
 	// Begin the window at `offset`, keeping what it holds from there on.
 	function moveTo(mutates self, offset Count)
 		if offset < self.start or offset > self.past() 'elsewhere'
+			if self.jumpsTo(offset) then self.ahead = ZipFirstReadBytes
 			self.held = ByteArray.create(0)
 		end 'elsewhere' else if offset > self.start 'on'
 			self.held = self.copyFrom(self.placeOf(offset), most: self.held.count())
@@ -69,11 +78,12 @@ type ZipReadWindow
 		return view.toArray()
 	end 'copyFrom'
 
-	// One read of `store`, of `least` bytes or as many as fill the window. False where the store has no more.
+	// One read of `store`, of `least` bytes or as many as fill the window as far as it goes ahead. False where the store
+	// has no more.
 	function readMore(mutates self, mutates store Store, least Count) uses Store returns bool throws archiveentry.ArchiveError where Store implements stream.ByteStore
 		var most = least
-		if self.held.count() < ZipReadAheadBytes 'ahead'
-			let room = ZipReadAheadBytes - self.held.count()
+		if self.held.count() < self.ahead 'ahead'
+			let room = (self.ahead - self.held.count()) as Count
 			if room > most then most = room
 		end 'ahead'
 		// A store that claims more than a read can ask for is read in pieces of the window's size.
@@ -83,6 +93,8 @@ type ZipReadWindow
 		end 'unread'
 		if chunk.isEmpty() then return false
 		self.held.append(chunk)
+		let twice = try self.ahead * 2 otherwise panic("ZipReadWindow.readMore: twice a read is few bytes")
+		self.ahead = twice if twice < ZipReadAheadBytes else ZipReadAheadBytes
 		return true
 	end 'readMore'
 end 'ZipReadWindow'

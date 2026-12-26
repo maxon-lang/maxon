@@ -1,0 +1,156 @@
+// Zip archives that Go's writer makes from drawn orders: data descriptors, entries given raw with none, stored and
+// deflated, comments, bytes in front, and seldom more entries than the 16 bits of a count hold. The orders go to the Go
+// program with the cases of a batch; what it writes is read here, held to the order, and read by Go as every case is.
+
+// An entry that Go is to write.
+type ZipOrderEntry
+	var spec as ZipSpec
+	var method as Count
+	// Written with its sizes in the local header and no descriptor, its time the DOS one.
+	var isRaw as bool
+	var comment as String
+
+	static function make(consumes spec ZipSpec, method Count, isRaw bool, consumes comment String) returns Self
+		return Self{spec: spec, method: method, isRaw: isRaw, comment: comment}
+	end 'make'
+end 'ZipOrderEntry'
+
+typealias ZipOrderEntries = Array with ZipOrderEntry
+
+// One archive that Go is to write, with what its reading in pieces is to draw from.
+type ZipOrder
+	var entries as ZipOrderEntries
+	var prefix as ByteArray
+	var prefixIsCounted as bool
+	var comment as String
+	// Empty files besides the entries, behind them.
+	var many as Count
+	var readingSeed as RandomDraw
+	var what as String
+
+	static function empty() returns Self
+		return Self{entries: ZipOrderEntries.create(0), prefix: ByteArray.create(0), prefixIsCounted: false, comment: "", many: 0, readingSeed: 0, what: ""}
+	end 'empty'
+
+	// What a reading of the archive has to be.
+	function expected() returns ArchiveReading
+		var reading = ArchiveReading.empty()
+		for entry in self.entries 'entries'
+			addSpecLines(reading, spec: entry.spec, stored: entry.spec.name)
+		end 'entries'
+		// Go gives them no mode.
+		addManyLines(reading, many: self.many, isUnix: false)
+		return reading
+	end 'expected'
+
+	// The order as the Go program reads it: a line for the bytes in front, one for the comment, one for each entry and one
+	// for the empty files besides, texts in hex.
+	function lines() returns String
+		var out = "p {Hex.encode(self.prefix)} {flagWord(self.prefixIsCounted)}\n"
+		out = "{out}m {Hex.encode(self.comment.toByteArray())}\n"
+		for entry in self.entries 'entries'
+			var seconds = 0 as UnixSeconds
+			let stamped = entry.spec.stamp.isSome()
+			match entry.spec.stamp 'stamp'
+				some(stamp) then seconds = stamp as UnixSeconds
+				none then break
+			end 'stamp'
+			let perm = "{entry.spec.mode mod accessValues}" if entry.spec.isUnix else "-1"
+			out = "{out}e {Hex.encode(entry.spec.name)} {entry.spec.word.rawValue} {entry.method} {flagWord(entry.isRaw)} {perm} {flagWord(stamped)} {seconds} {entry.spec.dosDate} {entry.spec.dosTime} {Hex.encode(entry.comment.toByteArray())} {Hex.encode(entry.spec.content)}\n"
+		end 'entries'
+		return "{out}n {self.many}\n"
+	end 'lines'
+end 'ZipOrder'
+
+typealias ZipOrders = Array with ZipOrder
+
+function flagWord(isSet bool) returns String
+	return "1" if isSet else "0"
+end 'flagWord'
+
+// The name of the empty file numbered `i`, which the Go program gives it too.
+function manyName(i Count) returns ByteArray
+	return "e/{i}".toByteArray()
+end 'manyName'
+
+let rawPercent = 30 as Percent
+
+let goPrefixPercent = 30 as Percent
+
+// More entries than the end record counts.
+let manyLeast = 65536 as Count
+
+let manySpread = 100 as Count
+
+function drawnOrderEntry(mutates random SeededRandom) returns ZipOrderEntry
+	var spec = drawnSpec(random)
+	let isRaw = spec.word != EntryWord.directory and chance(random, percent: rawPercent)
+	// A raw entry is given its DOS date and time and no other, and every one of a date of the calendar.
+	if isRaw then spec.stamp = MaybeZipSeconds.none
+	while not spec.dosSeconds.isSome() 'date'
+		drawnDos(spec, random: random)
+	end 'date'
+	let method = 8 as Count if chance(random, percent: 50) else 0 as Count
+	let comment = drawnName(random) if chance(random, percent: 10) else ""
+	return ZipOrderEntry.make(spec, method: method, isRaw: isRaw, comment: comment)
+end 'drawnOrderEntry'
+
+// drawnOrder is an order, of `many` empty files besides its entries.
+function drawnOrder(mutates random SeededRandom, many Count, consumes what String) returns ZipOrder
+	var order = ZipOrder.empty()
+	order.what = what
+	for _ in 0 upto drawn(random, bound: entriesMost + 1) 'entries'
+		order.entries.push(drawnOrderEntry(random))
+	end 'entries'
+	if chance(random, percent: goPrefixPercent) 'prefix'
+		order.prefix = noise(random, least: 1, spread: prefixMost)
+		// Go reads ZIP64 records only behind bytes that its offsets count.
+		order.prefixIsCounted = many > 0 or chance(random, percent: 50)
+	end 'prefix'
+	if chance(random, percent: commentPercent) then order.comment = drawnName(random)
+	order.many = many
+	order.readingSeed = random.draw()
+	return order
+end 'drawnOrder'
+
+// checkOrdered reads the archive that Go wrote for an order, holds it to the order, and keeps it for Go to read.
+function checkOrdered(order ZipOrder, consumes archive ByteArray, mutates cases ReferenceCases, mutates faults StringArray, mutates tally Tally)
+	let expected = order.expected()
+	var random = SeededRandom.create(order.readingSeed)
+	requireZipReads(archive, expected: expected, what: order.what, random: random, skips: order.many == 0, faults: faults)
+	tally.count("zips that Go wrote")
+	if order.many > 0 then tally.count("zips of more entries than 65,535 that Go wrote")
+	cases.push(ReferenceCase.make(DataFormat.zip, bytes: archive, mine: expected.asGoReads(), sound: true, what: order.what.clone()))
+end 'checkOrdered'
+
+// manyEntriesZip is what `ZipWriter` makes of more empty files than the end record counts.
+function manyEntriesZip(many Count, mutates faults StringArray) returns ByteArray
+	var writer = PlainZipWriter.over(BytesSink.create())
+	for i in 0 upto many 'many'
+		let entry = ArchiveEntry.create(archivePathOf(String.from(manyName(i))), kind: ArchiveEntryKind.file(0))
+		try writer.begin(entry) otherwise (e) 'refused'
+			faults.push("the writer refused entry {i} of {many}: {e.displayReason()}")
+			break 'many'
+		end 'refused'
+	end 'many'
+	let sink = try writer.finish() otherwise (e) 'unended'
+		faults.push("the writer did not end an archive of {many} entries: {e.displayReason()}")
+		return ByteArray.create(0)
+	end 'unended'
+	return sink.finish()
+end 'manyEntriesZip'
+
+function manyEntriesReading(many Count) returns ArchiveReading
+	var reading = ArchiveReading.empty()
+	addManyLines(reading, many: many, isUnix: true)
+	return reading
+end 'manyEntriesReading'
+
+// The lines of `many` empty files of the mode 0644 and the earliest DOS date.
+function addManyLines(mutates reading ArchiveReading, many Count, isUnix bool)
+	for i in 0 upto many 'many'
+		var spec = ZipSpec.make(manyName(i), word: EntryWord.file, content: ByteArray.create(0))
+		spec.isUnix = isUnix
+		addSpecLines(reading, spec: spec, stored: spec.name)
+	end 'many'
+end 'addManyLines'

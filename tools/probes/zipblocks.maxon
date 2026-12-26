@@ -1,0 +1,744 @@
+// Zip archives of the forms that `ZipWriter` does not write, put together record by record: the four data descriptors,
+// ZIP64 items and end records, Unicode Path fields, bytes in front, gaps, zeros behind, and entries in another order than
+// their data. Each comes with what a reading of it has to be and with where each of its fields lies.
+
+typealias ZipBits = bits(64)
+
+typealias ZipWidth = int(1 to 8)
+
+// One part of a record: a number, the bytes of a name or an extra field, or the data of an entry.
+union ZipPart
+	number(value Count, width ZipWidth)
+	text(bytes ByteArray)
+	data(bytes ByteArray)
+
+	function length() returns Count
+		return match self 'part'
+			number(_, width) gives width as Count
+			text(bytes) gives bytes.count()
+			data(bytes) gives bytes.count()
+		end 'part'
+	end 'length'
+end 'ZipPart'
+
+typealias ZipParts = Array with ZipPart
+
+function short(value Count) returns ZipPart
+	return ZipPart.number(value, width: 2)
+end 'short'
+
+function word(value Count) returns ZipPart
+	return ZipPart.number(value, width: 4)
+end 'word'
+
+function long(value Count) returns ZipPart
+	return ZipPart.number(value, width: 8)
+end 'long'
+
+function lengthOf(parts ZipParts) returns Count
+	var length = 0 as Count
+	for part in parts 'parts'
+		length = sum(length, other: part.length())
+	end 'parts'
+	return length
+end 'lengthOf'
+
+// Where a number or the bytes of a text lie in an archive.
+type ZipPlace
+	var at as Count
+	var width as Count
+
+	static function make(at Count, width Count) returns Self
+		return Self{at: at, width: width}
+	end 'make'
+end 'ZipPlace'
+
+typealias ZipPlaces = Array with ZipPlace
+
+type BuiltZip
+	var bytes as ByteArray
+	var numbers as ZipPlaces
+	var texts as ZipPlaces
+	// Where the local header of each entry begins, and its directory record.
+	var headers as Offsets
+	var records as Offsets
+	// Where the end record begins.
+	var endAt as Count
+	var expected as ArchiveReading
+	// Whether Go reads the archive by the same rules as the library.
+	var goReads as bool
+
+	static function empty() returns Self
+		return Self{bytes: ByteArray.create(0), numbers: ZipPlaces.create(0), texts: ZipPlaces.create(0), headers: Offsets.create(0), records: Offsets.create(0), endAt: 0, expected: ArchiveReading.empty(), goReads: true}
+	end 'empty'
+
+	function append(mutates self, parts ZipParts)
+		for part in parts 'parts'
+			match part 'part'
+				number(value, width) then self.appendNumber(value, width: width)
+				text(content) then self.appendText(content)
+				data(content) then self.bytes.append(content.clone())
+			end 'part'
+		end 'parts'
+	end 'append'
+
+	function appendNumber(mutates self, value Count, width ZipWidth)
+		self.numbers.push(ZipPlace.make(self.bytes.count(), width: width as Count))
+		putLittle(self.bytes, value: value, width: width)
+	end 'appendNumber'
+
+	function appendText(mutates self, text ByteArray)
+		if not text.isEmpty() then self.texts.push(ZipPlace.make(self.bytes.count(), width: text.count()))
+		self.bytes.append(text.clone())
+	end 'appendText'
+end 'BuiltZip'
+
+function putLittle(mutates out ByteArray, value Count, width ZipWidth)
+	var left = value as ZipBits
+	for _ in 0 upto width as Count 'bytes'
+		out.push((left and 0xFF) as Byte)
+		left = left shr 8
+	end 'bytes'
+end 'putLittle'
+
+typealias ZipSeconds = int(-2147483648 to 2147483647)
+
+typealias MaybeZipSeconds = Option with ZipSeconds
+
+typealias MaybeDosSeconds = Option with UnixSeconds
+
+// An entry as it is drawn, whatever the records that hold it.
+type ZipSpec
+	// The name that the entry stands for; a directory's ends in `/`.
+	var name as ByteArray
+	var word as EntryWord
+	// The content of a file, or the target of a link.
+	var content as ByteArray
+	// Whether a Unix writer made it, and then its mode.
+	var isUnix as bool
+	var mode as Count
+	var stamp as MaybeZipSeconds
+	var dosDate as Count
+	var dosTime as Count
+	// What the DOS date and time stand for, none where they are no date.
+	var dosSeconds as MaybeDosSeconds
+
+	static function make(consumes name ByteArray, word EntryWord, consumes content ByteArray) returns Self
+		return Self{name: name, word: word, content: content, isUnix: true, mode: writtenPlainBits, stamp: MaybeZipSeconds.none, dosDate: 0x21, dosTime: 0, dosSeconds: MaybeDosSeconds.some(dosFirstSecond as UnixSeconds)}
+	end 'make'
+
+	function seconds() returns UnixSeconds
+		match self.stamp 'stamp'
+			some(stamped) then return stamped as UnixSeconds
+			none then return dosSecondsOrFirst(self.dosSeconds)
+		end 'stamp'
+	end 'seconds'
+
+	function linkTo(mutates self, target String)
+		self.word = EntryWord.symbolicLink
+		self.content = target.toByteArray()
+	end 'linkTo'
+
+	// The permission bits that a reader gives the entry.
+	function permissions() returns PermissionBits
+		if self.isUnix then return permissionBitsValue(self.mode mod accessValues)
+		return writtenRunnableBits if self.word == EntryWord.directory else writtenPlainBits
+	end 'permissions'
+end 'ZipSpec'
+
+typealias ZipSpecs = Array with ZipSpec
+
+// The time of a DOS date and time, or 1980's first where they are no date.
+function dosSecondsOrFirst(dated MaybeDosSeconds) returns UnixSeconds
+	match dated 'date'
+		some(seconds) then return seconds
+		none then return dosFirstSecond as UnixSeconds
+	end 'date'
+end 'dosSecondsOrFirst'
+
+// The values of the nine bits of read, write and execute.
+let accessValues = 512 as Count
+
+let zipHostileNames = [b"../escape", b"/absolute", b"a/../b", b"..", b".", b"a\\b", b"x\x00y", b"c:x", b"./a//b"]
+
+let hostileNamePercent = 4 as Percent
+
+let builtDirectoryPercent = 20 as Percent
+
+let builtLinkPercent = 15 as Percent
+
+let builtEmptyTargetPercent = 5 as Percent
+
+let builtLargePercent = 2 as Percent
+
+let dosFirstYear = 1980
+
+let dosYears = 128 as Count
+
+let daysDrawn = 28 as Count
+
+let secondsPerDay = 86400
+
+// drawnDos puts a DOS date and time into the spec, mostly one of the calendar.
+function drawnDos(mutates spec ZipSpec, mutates random SeededRandom)
+	if chance(random, percent: 4) 'impossible'
+		// A month of 0, a day of 0, an hour of 31 or two seconds past 59.
+		spec.dosDate = picked(random, items: [0 as Count, 0x20, 0x01, 0x01A1, 0xFF9F])
+		spec.dosTime = picked(random, items: [0 as Count, 0xF800, 0x001E])
+		let isDate = spec.dosDate == 0xFF9F and spec.dosTime == 0
+		spec.dosSeconds = MaybeDosSeconds.some(dosSecondsOf(2107, month: 12, day: 31, seconds: 0)) if isDate else MaybeDosSeconds.none
+		return
+	end 'impossible'
+	let year = sum(dosFirstYear, other: drawn(random, bound: dosYears))
+	let month = sum(1, other: drawn(random, bound: 12))
+	let day = sum(1, other: drawn(random, bound: daysDrawn))
+	let hour = drawn(random, bound: 24)
+	let minute = drawn(random, bound: 60)
+	let pairs = drawn(random, bound: 30)
+	spec.dosDate = try (year - dosFirstYear) * 512 + month * 32 + day as Count otherwise panic("drawnDos: a date of 16 bits")
+	spec.dosTime = try hour * 2048 + minute * 32 + pairs as Count otherwise panic("drawnDos: a time of 16 bits")
+	let inDay = try (hour * 3600 + minute * 60 + pairs * 2) as Count otherwise panic("drawnDos: a time of a day")
+	spec.dosSeconds = MaybeDosSeconds.some(dosSecondsOf(year, month: month, day: day, seconds: inDay))
+end 'drawnDos'
+
+function dosSecondsOf(year Count, month Count, day Count, seconds Count) returns UnixSeconds
+	let date = try CivilDate.create(try year as CivilYear otherwise panic("dosSecondsOf: a year of DOS"), month: try month as CivilMonth otherwise panic("dosSecondsOf: a month"), day: try day as CivilDay otherwise panic("dosSecondsOf: a day")) otherwise panic("dosSecondsOf: a date of the calendar")
+	return try (date.days() * secondsPerDay + seconds as UnixSeconds) as UnixSeconds otherwise panic("dosSecondsOf: inside the years")
+end 'dosSecondsOf'
+
+function drawnStamp(mutates random SeededRandom) returns ZipSeconds
+	let seconds = random.between(stampFirstSecond, high: -1) if chance(random, percent: 20) else random.between(0, high: stampLastSecond)
+	return try seconds as ZipSeconds otherwise panic("drawnStamp: 32 bits")
+end 'drawnStamp'
+
+function drawnZipName(mutates random SeededRandom) returns ByteArray
+	if chance(random, percent: hostileNamePercent) 'hostile'
+		let chosen = picked(random, items: zipHostileNames)
+		return chosen.clone()
+	end 'hostile'
+	return drawnName(random).toByteArray()
+end 'drawnZipName'
+
+function drawnSpec(mutates random SeededRandom) returns ZipSpec
+	var name = drawnZipName(random)
+	var spec = ZipSpec.make(ByteArray.create(0), word: EntryWord.file, content: ByteArray.create(0))
+	let roll = drawn(random, bound: percentWhole)
+	if roll < builtDirectoryPercent as Count 'directory'
+		spec.word = EntryWord.directory
+		name.push(slashByte)
+	end 'directory' else if roll < sum(builtDirectoryPercent as Count, other: builtLinkPercent as Count) 'link'
+		spec.word = EntryWord.symbolicLink
+		if not chance(random, percent: builtEmptyTargetPercent) then spec.content = drawnTarget(random).toByteArray()
+	end 'link' else 'file'
+		spec.content = drawnFile(random, large: builtLargePercent)
+	end 'file'
+	spec.name = name
+	spec.isUnix = spec.word == EntryWord.symbolicLink or chance(random, percent: 80)
+	spec.mode = drawn(random, bound: permissionValues)
+	if chance(random, percent: 70) then spec.stamp = MaybeZipSeconds.some(drawnStamp(random))
+	drawnDos(spec, random: random)
+	return spec
+end 'drawnSpec'
+
+function drawnSpecs(mutates random SeededRandom) returns ZipSpecs
+	var specs = ZipSpecs.create(0)
+	for _ in 0 upto drawn(random, bound: entriesMost + 1) 'entries'
+		specs.push(drawnSpec(random))
+	end 'entries'
+	return specs
+end 'drawnSpecs'
+
+// addSpecLines adds what a reading gives of an entry whose directory record stands for `spec` and whose name, as Go takes
+// it, is `stored`.
+function addSpecLines(mutates reading ArchiveReading, spec ZipSpec, stored ByteArray)
+	let isDirectory = spec.word == EntryWord.directory
+	var path = ByteArray.create(0)
+	var isRefused = false
+	match zipNameVerdict(spec.name, isDirectory: isDirectory) 'name'
+		entry(joinedName) then path = joinedName.clone()
+		passed then return
+		refused then isRefused = true
+	end 'name'
+	if isRefused 'refused'
+		addRefusedLines(reading, name: spec.name, stored: stored)
+		return
+	end 'refused'
+	var link = ByteArray.create(0)
+	if spec.word == EntryWord.symbolicLink 'target'
+		link = spec.content.clone()
+		if link.isEmpty() or link.contains(0 as Byte) 'unlinkable'
+			addRefusedLines(reading, name: link, stored: link)
+			return
+		end 'unlinkable'
+	end 'target'
+	let isFile = spec.word == EntryWord.file
+	let size = spec.content.count() if isFile else 0 as Count
+	let line = entryLine(spec.word, path: String.from(path), mode: spec.permissions(), seconds: spec.seconds(), nanos: 0, size: size, link: String.from(link.clone()))
+	let content = contentText(spec.content) if isFile else contentText(ByteArray.create(0))
+	reading.addCompared(line, asGo: comparedZipLine(spec.word, name: stored, mode: spec.permissions(), seconds: spec.seconds(), size: size, link: link), content: content)
+end 'addSpecLines'
+
+function addRefusedLines(mutates reading ArchiveReading, name ByteArray, stored ByteArray)
+	reading.addCompared("{refusedWord} {String.from(name.clone()):q}", asGo: comparedRefusal(stored), content: passedOver.clone())
+end 'addRefusedLines'
+
+// The ZIP64 item of a directory record: which fields are all ones, whose values it then holds, and what it holds behind
+// them.
+type Zip64Listed
+	var needsSize as bool
+	var needsCompressed as bool
+	var needsOffset as bool
+	var needsDisk as bool
+	var isThere as bool
+	var behind as ByteArray
+
+	static function none() returns Self
+		return Self{needsSize: false, needsCompressed: false, needsOffset: false, needsDisk: false, isThere: false, behind: ByteArray.create(0)}
+	end 'none'
+end 'Zip64Listed'
+
+// The records of one entry but for the offset that its directory record states.
+type EntryRecords
+	var local as ZipParts
+	// The directory record up to the length of the name, and what of it stands behind the comment's length.
+	var head as ZipParts
+	var disk as Count
+	var external as Count
+	// The items of the extra field before the ZIP64 one, and after it.
+	var before as ZipParts
+	var after as ZipParts
+	var zip64 as Zip64Listed
+	var size as Count
+	var compressed as Count
+	// The name as the archive stores it, where a Unicode Path names the entry.
+	var stored as ByteArray
+	var comment as ByteArray
+	var goReads as bool
+
+	// The records of an entry of no form yet, whose content and name are those of `spec`.
+	static function of(spec ZipSpec) returns Self
+		return Self{local: ZipParts.create(0), head: ZipParts.create(0), disk: 0, external: 0, before: ZipParts.create(0), after: ZipParts.create(0), zip64: Zip64Listed.none(), size: spec.content.count(), compressed: 0, stored: spec.name.clone(), comment: ByteArray.create(0), goReads: true}
+	end 'of'
+
+	// The directory record of an entry whose local header is stated at `offset`.
+	function listed(offset Count) returns ZipParts
+		var values = ZipParts.create(0)
+		if self.zip64.needsSize then values.push(long(self.size))
+		if self.zip64.needsCompressed then values.push(long(self.compressed))
+		if self.zip64.needsOffset then values.push(long(offset))
+		if self.zip64.needsDisk then values.push(word(0))
+		if not self.zip64.behind.isEmpty() then values.push(ZipPart.text(self.zip64.behind.clone()))
+		var extra = self.before.clone()
+		if self.zip64.isThere then extra.append(extraItem(zip64ExtraId, body: values))
+		extra.append(self.after.clone())
+		var record = self.head.clone()
+		record.append([short(lengthOf(extra)), short(self.comment.count()), short(self.disk), short(0), word(self.external)])
+		record.push(word(wordAllOnes if self.zip64.needsOffset else offset))
+		record.push(ZipPart.text(self.stored.clone()))
+		record.append(extra)
+		record.push(ZipPart.text(self.comment.clone()))
+		return record
+	end 'listed'
+end 'EntryRecords'
+
+typealias ZipRecordList = Array with EntryRecords
+
+let wordAllOnes = 4294967295
+
+let shortAllOnes = 65535
+
+let zip64ExtraId = 0x0001 as Count
+
+let timeExtraId = 0x5455 as Count
+
+let unicodeExtraId = 0x7075 as Count
+
+// Flags that change nothing about how an entry is read, so that its two headers may differ in them.
+let hintFlags = [0 as Count, 0x2, 0x4, 0x6, 0x10, 0x100, 0x4000]
+
+let utf8Flag = 0x800 as Count
+
+let descriptorFlag = 0x8 as Count
+
+let otherSystems = [0 as Count, 10, 11, 14]
+
+let unknownExtraIds = [0x7875 as Count, 0x000a, 0xCAFE, 0x9999]
+
+let descriptorSignature = 0x08074B50 as Count
+
+// How many in a hundred draws take a form, where forms are varied.
+let unicodePercent = 12 as Percent
+
+let descriptorPercent = 40 as Percent
+
+let zip64EntryPercent = 15 as Percent
+
+let localZip64Percent = 10 as Percent
+
+let brokenListPercent = 3 as Percent
+
+// One item of an extra field.
+function extraItem(id Count, consumes body ZipParts) returns ZipParts
+	var item = [short(id), short(lengthOf(body))]
+	item.append(body)
+	return item
+end 'extraItem'
+
+function textExtra(id Count, consumes data ByteArray) returns ZipParts
+	return extraItem(id, body: [ZipPart.text(data)])
+end 'textExtra'
+
+function unicodeExtra(stored ByteArray, path ByteArray, version Count, crc Count) returns ZipParts
+	let body = [ZipPart.number(version, width: 1), word(crc), ZipPart.text(path.clone())]
+	return extraItem(unicodeExtraId, body: body)
+end 'unicodeExtra'
+
+function zipCrc(bytes ByteArray) returns Count
+	var sum = Crc32.create()
+	sum.update(bytes)
+	return sum.value() as Count
+end 'zipCrc'
+
+function drawnTimeExtra(stamp ZipSeconds, mutates random SeededRandom) returns ZipParts
+	// Seconds below zero in the 32 bits that hold them.
+	let raw = stamp as SignedNumber
+	let held = (raw + 4294967296 if raw < 0 else raw) as Count
+	let flags = picked(random, items: [1 as Count, 3, 7])
+	var body = [ZipPart.number(flags, width: 1), word(held)]
+	if flags != 1 then body.push(word(drawn(random, bound: wordAllOnes)))
+	return extraItem(timeExtraId, body: body)
+end 'drawnTimeExtra'
+
+// Items that no reader of the library judges, and now and then bytes too few for an item behind the last.
+function drawnUnknownExtras(mutates items Array with ZipParts, mutates random SeededRandom)
+	for _ in 0 upto drawn(random, bound: 3) 'items'
+		if not chance(random, percent: 25) then continue
+		let id = picked(random, items: unknownExtraIds)
+		items.push(textExtra(id, data: noise(random, least: 0, spread: 12)))
+	end 'items'
+end 'drawnUnknownExtras'
+
+typealias ZipItems = Array with ZipParts
+
+// The items in a drawn order, each part of the list, and behind them at times `tail`.
+function joinedExtra(consumes items ZipItems, consumes tail ZipParts, mutates random SeededRandom) returns ZipParts
+	var order = items
+	random.shuffle(order)
+	var parts = ZipParts.create(0)
+	for item in order 'items'
+		parts.append(item.clone())
+	end 'items'
+	parts.append(tail)
+	return parts
+end 'joinedExtra'
+
+function drawnPadding(mutates random SeededRandom) returns ZipParts
+	if not chance(random, percent: 10) then return ZipParts.create(0)
+	return [ZipPart.text(noise(random, least: 1, spread: 3))]
+end 'drawnPadding'
+
+// The stored name of an entry whose Unicode Path names it: bytes of another code page, or another name.
+function drawnStoredName(spec ZipSpec, mutates random SeededRandom) returns ByteArray
+	var stored = ByteArray.create(0)
+	if chance(random, percent: 60) 'codePage'
+		for _ in 0 upto sum(1, other: drawn(random, bound: 8)) 'bytes'
+			stored.push(byteValue(sum(128, other: drawn(random, bound: 128))))
+		end 'bytes'
+	end 'codePage' else 'other'
+		stored = "other{drawn(random, bound: 100)}".toByteArray()
+	end 'other'
+	if spec.word == EntryWord.directory then stored.push(slashByte)
+	return stored
+end 'drawnStoredName'
+
+// Whether a Unicode Path may name the entry: a name that a reader takes, stored or not.
+function isPlainSpecName(spec ZipSpec) returns bool
+	return match zipNameVerdict(spec.name, isDirectory: spec.word == EntryWord.directory) 'name'
+		entry gives true
+		passed or
+		refused gives false
+	end 'name'
+end 'isPlainSpecName'
+
+function drawnData(spec ZipSpec, mutates records EntryRecords, method Count, mutates random SeededRandom) returns ByteArray
+	if method == 0 then return spec.content.clone()
+	if spec.content.isEmpty() and chance(random, percent: 5) 'noStream'
+		records.goReads = false
+		return ByteArray.create(0)
+	end 'noStream'
+	let effort = drawnEffort(random)
+	return try deflated(spec.content, effort: effort, random: random, split: false) otherwise panic("drawnData: a BytesSink refuses no write")
+end 'drawnData'
+
+// Which of a directory record's sizes, offset and disk its ZIP64 item holds, and what the item holds behind them.
+function drawnZip64(mutates records EntryRecords, mutates random SeededRandom)
+	var zip64 = Zip64Listed.none()
+	zip64.needsSize = chance(random, percent: 50)
+	zip64.needsCompressed = chance(random, percent: 50)
+	zip64.needsOffset = chance(random, percent: 50)
+	zip64.needsDisk = chance(random, percent: 20)
+	let anyNeeded = zip64.needsSize or zip64.needsCompressed or zip64.needsOffset or zip64.needsDisk
+	zip64.isThere = anyNeeded or chance(random, percent: 30)
+	// Values behind the needed ones are ignored where no field that needs none stands before one that does, and whatever
+	// the item holds where none is needed.
+	let isAmbiguous = (not zip64.needsSize and (zip64.needsCompressed or zip64.needsOffset or zip64.needsDisk)) or (not zip64.needsCompressed and (zip64.needsOffset or zip64.needsDisk)) or (not zip64.needsOffset and zip64.needsDisk)
+	if not isAmbiguous and chance(random, percent: 30) then zip64.behind = noise(random, least: 1, spread: 16)
+	if zip64.needsDisk then records.disk = shortAllOnes
+	records.zip64 = zip64
+end 'drawnZip64'
+
+// The extended timestamp fields of an entry's headers.
+function drawnTimeItems(spec ZipSpec, varied bool, mutates listed ZipItems, mutates local ZipItems, mutates random SeededRandom)
+	match spec.stamp 'stamp'
+		some(stamped) then listed.push(drawnTimeExtra(stamped, random: random))
+		none then break
+	end 'stamp'
+	if not varied then return
+	// The local header's time is not looked at, and flags of another field may name no modification time.
+	if spec.stamp.isSome() and chance(random, percent: 50) then local.push(drawnTimeExtra(drawnStamp(random), random: random))
+	if not spec.stamp.isSome() and chance(random, percent: 10) then listed.push(textExtra(timeExtraId, data: ByteArray from [0, 1, 2, 3, 4]))
+end 'drawnTimeItems'
+
+// drawnEntryRecords are the records of `spec`: in one form where not `varied` but for the method and the descriptor, and else in
+// any form that a reader takes.
+function drawnEntryRecords(spec ZipSpec, varied bool, mutates random SeededRandom) returns EntryRecords
+	var records = EntryRecords.of(spec)
+	if not spec.stamp.isSome() and not spec.dosSeconds.isSome() then records.goReads = false
+	var stored = spec.name.clone()
+	var listedItems = ZipItems.create(0)
+	var localItems = ZipItems.create(0)
+	if varied and isPlainSpecName(spec) and chance(random, percent: unicodePercent) 'unicode'
+		stored = drawnStoredName(spec, random: random)
+		listedItems.push(unicodeExtra(stored, path: spec.name, version: 1, crc: zipCrc(stored)))
+		if chance(random, percent: 50) then localItems.push(unicodeExtra(stored, path: spec.name, version: 1, crc: zipCrc(stored)))
+	end 'unicode' else if varied and chance(random, percent: 4) 'stale'
+		// Of another name, or of another version: ignored.
+		let version = sum(1, other: drawn(random, bound: 2))
+		let crc = zipCrc(b"stale")
+		listedItems.push(unicodeExtra(stored, path: b"stale", version: version, crc: crc))
+		localItems.push(unicodeExtra(stored, path: b"stale", version: version, crc: crc))
+	end 'stale'
+	records.stored = stored.clone()
+	let method = 8 as Count if chance(random, percent: 50) else 0 as Count
+	let data = drawnData(spec, records: records, method: method, random: random)
+	let crc = zipCrc(spec.content)
+	let size = spec.content.count()
+	let compressed = data.count()
+	records.compressed = compressed
+	var flags = 0 as Count
+	if varied and chance(random, percent: 10) then records.comment = drawnName(random).toByteArray()
+	// A name of another code page is no text.
+	if stored == spec.name and chance(random, percent: 30) then flags = utf8Flag
+	let described = chance(random, percent: descriptorPercent)
+	if described then flags = flags or descriptorFlag
+	let localHints = picked(random, items: hintFlags) if varied else 0 as Count
+	let listedHints = picked(random, items: hintFlags) if varied else 0 as Count
+	var dosDate = spec.dosDate
+	var dosTime = spec.dosTime
+	if spec.stamp.isSome() and varied and chance(random, percent: 30) 'overruled'
+		dosDate = drawn(random, bound: shortAllOnes)
+		dosTime = drawn(random, bound: shortAllOnes)
+	end 'overruled'
+	// The sizes of a local header with a descriptor are zeros, or the right ones.
+	let zeros = described and chance(random, percent: 80)
+	let localCrc = 0 as Count if zeros else crc
+	var localCompressed = 0 as Count if zeros else compressed
+	var localSize = 0 as Count if zeros else size
+	if varied and chance(random, percent: localZip64Percent) 'localZip64'
+		localItems.push(extraItem(zip64ExtraId, body: [long(localSize), long(localCompressed)]))
+		let both = chance(random, percent: 60)
+		let ofSize = both or chance(random, percent: 50)
+		if ofSize then localSize = wordAllOnes
+		if both or not ofSize then localCompressed = wordAllOnes
+	end 'localZip64' else if varied and chance(random, percent: 5) 'unneeded'
+		localItems.push(textExtra(zip64ExtraId, data: noise(random, least: 0, spread: 24)))
+	end 'unneeded'
+	drawnTimeItems(spec, varied: varied, listed: listedItems, local: localItems, random: random)
+	if varied 'forms'
+		if chance(random, percent: zip64EntryPercent) then drawnZip64(records, random: random)
+		drawnUnknownExtras(listedItems, random: random)
+		drawnUnknownExtras(localItems, random: random)
+	end 'forms'
+	random.shuffle(listedItems)
+	let split = drawn(random, bound: sum(listedItems.count(), other: 1))
+	for (i, item) in listedItems.enumerated() 'items'
+		if (i as Count) < split 'before'
+			records.before.append(item.clone())
+		end 'before' else 'after'
+			records.after.append(item.clone())
+		end 'after'
+	end 'items'
+	if varied then records.after.append(drawnPadding(random))
+	var localTail = drawnPadding(random) if varied else ZipParts.create(0)
+	if varied and chance(random, percent: brokenListPercent) and localSize != wordAllOnes and localCompressed != wordAllOnes 'broken'
+		localTail = [short(picked(random, items: unknownExtraIds)), short(sum(100, other: drawn(random, bound: 100)))]
+	end 'broken'
+	let localExtra = joinedExtra(localItems, tail: localTail, random: random)
+	let version = drawn(random, bound: 70) if varied else 20 as Count
+	let listedSize = wordAllOnes as Count if records.zip64.needsSize else size
+	let listedCompressed = wordAllOnes as Count if records.zip64.needsCompressed else compressed
+	var local = [word(0x04034B50), short(version), short(flags or localHints), short(method), short(dosTime), short(dosDate), word(localCrc), word(localCompressed), word(localSize), short(stored.count()), short(lengthOf(localExtra)), ZipPart.text(stored.clone())]
+	local.append(localExtra)
+	local.push(ZipPart.data(data))
+	if described 'descriptor'
+		if chance(random, percent: 50) then local.push(word(descriptorSignature))
+		local.push(word(crc))
+		let wide = chance(random, percent: 35)
+		local.push(long(compressed) if wide else word(compressed))
+		local.push(long(size) if wide else word(size))
+	end 'descriptor'
+	records.local = local
+	var system = 3 as Count
+	var external = 0 as Count
+	if spec.isUnix 'unix'
+		var typeBits = 0x8000 as Count
+		if spec.word == EntryWord.directory then typeBits = 0x4000
+		if spec.word == EntryWord.symbolicLink then typeBits = 0xA000
+		if spec.word == EntryWord.file and chance(random, percent: 10) then typeBits = 0
+		let dos = 0x10 as Count if spec.word == EntryWord.directory else 0 as Count
+		external = try (typeBits + spec.mode) * 65536 + dos as Count otherwise panic("drawnEntryRecords: attributes of 32 bits")
+	end 'unix' else 'other'
+		system = picked(random, items: otherSystems)
+		external = drawn(random, bound: 64)
+		if chance(random, percent: 30) then external = try external + 65536 * drawn(random, bound: 65536) as Count otherwise panic("drawnEntryRecords: attributes of 32 bits")
+	end 'other'
+	records.external = external
+	let madeBy = try system * 256 + drawn(random, bound: 64) as Count otherwise panic("drawnEntryRecords: a system and a version")
+	records.head = [word(0x02014B50), short(madeBy), short(version), short(flags or listedHints), short(method), short(dosTime), short(dosDate), word(crc), word(listedCompressed), word(listedSize), short(stored.count())]
+	return records
+end 'drawnEntryRecords'
+
+// The bytes that may stand in front of an archive, and between its entries and before its directory.
+let prefixMost = 3000 as Count
+
+let gapMost = 40 as Count
+
+let gapPercent = 15 as Percent
+
+let prefixPercent = 30 as Percent
+
+let shuffledPercent = 30 as Percent
+
+let endZip64Percent = 15 as Percent
+
+let commentPercent = 30 as Percent
+
+let paddingPercent = 15 as Percent
+
+let farPaddingPercent = 4 as Percent
+
+// Go looks for the end record in the last 64 KiB and 1 KiB of a file.
+let goEndReach = 65536 as Count
+
+let farPaddingLeast = 70000 as Count
+
+let farPaddingSpread = 70000 as Count
+
+// The end records and what follows them, for a directory of `count` entries and `directorySize` bytes that is stated to
+// begin at `offset`.
+function appendEnd(mutates built BuiltZip, count Count, directorySize Count, offset Count, prefixIsCounted bool, prefix Count, varied bool, mutates random SeededRandom)
+	var endDisk = 0 as Count
+	var endDirectoryDisk = 0 as Count
+	var countHere = count
+	var countAll = count
+	var size = directorySize as Count
+	var stated = offset as Count
+	if varied and chance(random, percent: endZip64Percent) 'zip64'
+		let extensible = noise(random, least: 0, spread: 20) if (prefixIsCounted or prefix == 0) and chance(random, percent: 30) else ByteArray.create(0)
+		let record = built.bytes.count()
+		built.append([word(0x06064B50), long(sum(44, other: extensible.count())), short(45), short(45), word(0), word(0), long(count), long(count), long(directorySize), long(offset), ZipPart.text(extensible)])
+		let disks = 0 as Count if chance(random, percent: 10) else 1 as Count
+		let recordOffset = record if prefixIsCounted else difference(record, part: prefix)
+		built.append([word(0x07064B50), word(0), long(recordOffset), word(disks)])
+		var sentinels = false
+		if chance(random, percent: 40) then countHere = shortAllOnes
+		if chance(random, percent: 40) 'all'
+			countAll = shortAllOnes
+			sentinels = true
+		end 'all'
+		if chance(random, percent: 40) 'size'
+			size = wordAllOnes
+			sentinels = true
+		end 'size'
+		if chance(random, percent: 40) 'offset'
+			stated = wordAllOnes
+			sentinels = true
+		end 'offset'
+		if chance(random, percent: 20) then endDisk = shortAllOnes
+		if chance(random, percent: 20) then endDirectoryDisk = shortAllOnes
+		// Go reads the ZIP64 records only where a field is all ones, and takes their offsets to count the bytes in front.
+		if not prefixIsCounted and prefix > 0 then built.goReads = false
+		if sentinels and disks != 1 then built.goReads = false
+	end 'zip64'
+	var comment = ByteArray.create(0)
+	if varied and chance(random, percent: commentPercent) 'comment'
+		comment = drawnName(random).toByteArray()
+		if chance(random, percent: 15) 'echo'
+			// An end record in the comment that does not end the file.
+			comment.append(b"PK\x05\x06")
+			comment.append(ByteArray.create(18))
+			comment.append(b"after")
+			built.goReads = false
+		end 'echo'
+	end 'comment'
+	built.endAt = built.bytes.count()
+	built.append([word(0x06054B50), short(endDisk), short(endDirectoryDisk), short(countHere), short(countAll), word(size), word(stated), short(comment.count()), ZipPart.text(comment.clone())])
+	if not varied or not chance(random, percent: paddingPercent) then return
+	var padding = sum(1, other: drawn(random, bound: 100))
+	if chance(random, percent: farPaddingPercent) then padding = sum(farPaddingLeast, other: drawn(random, bound: farPaddingSpread))
+	built.bytes.resize(sum(built.bytes.count(), other: padding) as ElementIndex)
+	if sum(padding, other: sum(comment.count(), other: 22)) > goEndReach then built.goReads = false
+end 'appendEnd'
+
+// buildZip is the archive of `specs`: the records of each in one form or, where `varied`, in any that a reader takes. Where
+// `shares`, the first entry has a second directory record, which states the same local header.
+function buildZip(specs ZipSpecs, varied bool, mutates random SeededRandom, shares bool = false) returns BuiltZip
+	var records = ZipRecordList.create(0)
+	var built = BuiltZip.empty()
+	for spec in specs 'specs'
+		let one = drawnEntryRecords(spec, varied: varied, random: random)
+		if not one.goReads then built.goReads = false
+		addSpecLines(built.expected, spec: spec, stored: one.stored)
+		records.push(one)
+	end 'specs'
+	var order = Offsets.create(0)
+	for i in 0 upto records.count() 'numbers'
+		order.push(i as Count)
+	end 'numbers'
+	if varied and chance(random, percent: shuffledPercent) then random.shuffle(order)
+	var prefix = 0 as Count
+	var prefixIsCounted = false
+	if varied and chance(random, percent: prefixPercent) 'prefix'
+		built.bytes = noise(random, least: 1, spread: prefixMost)
+		prefix = built.bytes.count()
+		prefixIsCounted = chance(random, percent: 50)
+	end 'prefix'
+	let base = 0 as Count if prefixIsCounted else prefix
+	var offsets = Offsets.create(0)
+	offsets.resize(records.count() as ElementIndex)
+	built.headers.resize(records.count() as ElementIndex)
+	for at in order 'entries'
+		if varied and chance(random, percent: gapPercent) then built.bytes.append(noise(random, least: 1, spread: gapMost))
+		setItem(offsets, at: at, value: difference(built.bytes.count(), part: base))
+		setItem(built.headers, at: at, value: built.bytes.count())
+		built.append(itemAt(records, at: at).local)
+	end 'entries'
+	if varied and chance(random, percent: gapPercent) then built.bytes.append(noise(random, least: 1, spread: gapMost))
+	let directoryAt = built.bytes.count()
+	var listed = records.count()
+	for (i, one) in records.enumerated() 'listed'
+		built.records.push(built.bytes.count())
+		built.append(one.listed(itemAt(offsets, at: i as Count)))
+	end 'listed'
+	if shares 'shared'
+		built.append(itemAt(records, at: 0).listed(itemAt(offsets, at: 0)))
+		listed = sum(listed, other: 1)
+	end 'shared'
+	if varied and chance(random, percent: 5) 'signature'
+		let signature = noise(random, least: 0, spread: 20)
+		built.append([word(0x05054B50), short(signature.count()), ZipPart.text(signature)])
+	end 'signature'
+	let directorySize = difference(built.bytes.count(), part: directoryAt)
+	appendEnd(built, count: listed, directorySize: directorySize, offset: difference(directoryAt, part: base), prefixIsCounted: prefixIsCounted, prefix: prefix, varied: varied, random: random)
+	return built
+end 'buildZip'

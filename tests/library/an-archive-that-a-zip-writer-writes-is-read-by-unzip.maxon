@@ -1,10 +1,13 @@
 // Info-ZIP's `unzip` reads what a ZipWriter writes to a file: a directory, files with and without content, an executable,
 // a link and a name that is not ASCII. It tests every content against its CRC-32, lists the mode and the name of every
-// entry, and gives each content, the link's being its target. A host without `unzip` asks nothing of the archive. Whether
-// the program was found is said on standard error, since it differs between hosts.
+// entry, and gives each content, the link's being its target. It extracts what `Archive.create` makes of a tree: a file
+// of a name that is not ASCII, an executable and a link. A host without `unzip` asks nothing of the archives, and Windows,
+// which keeps no mode and no link that `unzip` makes, asks nothing of the tree. Whether the program was found is said on
+// standard error, since it differs between hosts.
 // unsupported-targets: wasm32-wasi
 // native-only: foreignProgram
 //> unzip: read as written
+//> unzip: the tree extracted
 
 typealias ZipToFile = ZipWriter with FileSink
 
@@ -115,6 +118,52 @@ function readByUnzip(entries WrittenEntries, place FilePath) returns bool
 	return true
 end 'readByUnzip'
 
+#if os(Windows)
+	function requireTreeExtracted(_ FilePath)
+	end 'requireTreeExtracted'
+#else
+	function plant(tree FilePath) throws FileWriteError
+		try Directory.createAll(tree.join("d")) otherwise panic("cannot make d")
+		try File.writeText(tree.join("d").join("é.txt"), content: "accent\n")
+		try File.writeText(tree.join("run"), content: "go\n", mode: FilePermission.executable)
+	end 'plant'
+
+	function pack(path FilePath, tree FilePath) throws ArchiveError
+		var writer = try Archive.create(path, format: ArchiveFormat.zip)
+		writer.addContents(tree)
+		try writer.finish()
+	end 'pack'
+
+	function requireText(path FilePath, content String)
+		let text = try File.readText(path) otherwise panic("unzip made no file {path.path}")
+		if text != content then panic("unzip made {path.path} of {text:q}")
+	end 'requireText'
+
+	function requireExtracted(out FilePath)
+		requireText(out.join("d").join("é.txt"), content: "accent\n")
+		requireText(out.join("run"), content: "go\n")
+		let mode = try File.mode(out.join("run")) otherwise panic("unzip made no file run")
+		let bits = match mode.permissions 'permissions'
+			bits(value) gives value
+			notReported panic("the host states no mode of run")
+		end 'permissions'
+		if (bits and 0o100) == 0 then panic("unzip made run of the mode {bits:o}")
+		let target = try Link.target(out.join("to-file")) otherwise panic("unzip made no link to-file")
+		if target != "d/é.txt" then panic("unzip made to-file a link to {target:q}")
+	end 'requireExtracted'
+
+	// Where the host has `unzip`, it extracts the zip archive that `Archive.create` makes of a tree in `place`.
+	function requireTreeExtracted(place FilePath)
+		let tree = place.join("tree")
+		try plant(tree) otherwise panic("cannot plant the tree")
+		try Link.create(tree.join("to-file"), target: "d/é.txt") otherwise panic("cannot link to-file")
+		try pack(place.join("tree.zip"), tree: tree) otherwise (e) 'unpacked'
+			panic("{e.displayReason()}")
+		end 'unpacked'
+		if unzip(["-q", "tree.zip", "-d", "out"], place: place).isSome() then requireExtracted(place.join("out"))
+	end 'requireTreeExtracted'
+#endif
+
 function main() returns ExitCode
 	let place = try Directory.createTemporary("maxon-zipped-*") otherwise return 1
 	let entries = written()
@@ -125,6 +174,8 @@ function main() returns ExitCode
 		printError("no unzip\n")
 	end 'absent'
 	print("unzip: read as written\n")
+	requireTreeExtracted(place)
+	print("unzip: the tree extracted\n")
 	_ = Directory.removeTree(place)
 	return 0
 end 'main'

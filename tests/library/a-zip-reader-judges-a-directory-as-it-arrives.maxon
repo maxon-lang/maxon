@@ -1,0 +1,94 @@
+// A ZipReader judges the directory of an archive as it arrives from its store: a size that the stated count of entries
+// cannot fill is refused before any of it is read, and a first entry that is none ends the reading, whatever size the end
+// records state.
+// with: zip_records
+
+// A reader that asks its store for more than this has not judged what it was given.
+let MostAsked = 1048576 as Count
+
+let LargestPiece = 65536 as Count
+
+/// A store of the size of `head`, `zeros` zero bytes and `tail`, which holds the zeros nowhere. It refuses to read once it
+/// has given `MostAsked` bytes.
+type HugeStore implements ByteStore
+	var head as ByteArray
+	var zeros as Count
+	var tail as ByteArray
+	export var given as Count
+
+	static function of(consumes head ByteArray, zeros Count, consumes tail ByteArray) returns Self
+		return Self{head: head, zeros: zeros, tail: tail, given: 0}
+	end 'of'
+
+	function size() returns FileSize throws StreamError
+		return self.length() as FileSize
+	end 'size'
+
+	function length() returns Count
+		return try self.head.count() + self.zeros + self.tail.count() otherwise panic("HugeStore: a size that a Count holds")
+	end 'length'
+
+	function readAt(mutates self, offset Count, most ReadCapacity) returns ByteArray throws StreamError
+		if self.given > MostAsked then throw StreamError.timedOut
+		var out = ByteArray.create(0)
+		var at = offset
+		while at < self.length() and out.count() < most as Count and out.count() < LargestPiece 'bytes'
+			out.push(self.byteAt(at))
+			at = at + 1
+		end 'bytes'
+		self.given = self.given + out.count()
+		return out
+	end 'readAt'
+
+	function byteAt(at Count) returns Byte
+		if at < self.head.count() then return try self.head.get(at as ElementIndex) otherwise panic("HugeStore: inside the head")
+		let past = try self.head.count() + self.zeros otherwise panic("HugeStore: inside the store")
+		if at < past then return 0
+		return try self.tail.get((at - past) as ElementIndex) otherwise panic("HugeStore: inside the tail")
+	end 'byteAt'
+end 'HugeStore'
+
+typealias ZipReaderOfHuge = ZipReader with HugeStore
+
+/// An end record that states `count` entries and a directory of `size` bytes from the start of the file.
+function endRecord(count ZipNumber, size ZipNumber) returns ByteArray
+	var assembly = ZipAssembly.of(ZipRecordList.create(0))
+	assembly.count = ZipStated.some(count)
+	assembly.diskCount = ZipStated.some(count)
+	assembly.directorySize = ZipStated.some(size)
+	assembly.directoryOffset = ZipStated.some(0)
+	return assembly.bytes()
+end 'endRecord'
+
+/// The directory entry of the sound archive of one empty file `a`, 47 bytes.
+function oneEntry() returns ByteArray
+	let archive = zipOf([zipStored(b"a", content: ByteArray.create(0))])
+	return (try archive.slice(31, endIndex: 78) otherwise panic("oneEntry: the directory entry follows the local header")).toArray()
+end 'oneEntry'
+
+function faultOfNext(mutates reader ZipReaderOfHuge) returns String
+	_ = try reader.next() otherwise (e) 'faulted'
+		return e.displayReason()
+	end 'faulted'
+	return "no fault"
+end 'faultOfNext'
+
+/// Read an archive whose directory begins with `head`, is stated to be `size` bytes long and to hold `count` entries.
+function show(title String, consumes head ByteArray, count ZipNumber, size Count)
+	let zeros = try (size - head.count()) as Count otherwise panic("show: the head is inside the directory")
+	let store = HugeStore.of(head, zeros: zeros, tail: endRecord(count, size: size as ZipNumber))
+	var reader = ZipReaderOfHuge.over(store)
+	let said = faultOfNext(reader)
+	print("{title}: {said}; {reader.store.given} bytes read\n")
+end 'show'
+
+function main() returns ExitCode
+	show("one entry and 4 GiB", head: b"PK\x03\x04", count: 1, size: 4294967000)
+	show("65534 entries and 4 GiB", head: b"PK\x03\x04", count: 65534, size: 4294967000)
+	show("one sound entry and 200000 bytes", head: oneEntry(), count: 1, size: 200000)
+	return 0
+end 'main'
+
+//> one entry and 4 GiB: the archive is malformed: the directory is longer than its count of entries can fill, at byte 4294967000; 69695 bytes read
+//> 65534 entries and 4 GiB: the archive is malformed: a directory entry does not begin with its signature, at byte 0; 135231 bytes read
+//> one sound entry and 200000 bytes: the archive is malformed: the directory is longer than its entries, at byte 47; 135231 bytes read
