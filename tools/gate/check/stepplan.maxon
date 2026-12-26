@@ -1,0 +1,142 @@
+// Phase ordering and execution of a focused gate's step plan.
+
+export type PlanStep implements suites.Phased
+	export var name as String
+	var stepPhase as suites.StepPhase
+
+	static function make(name String, phase suites.StepPhase) returns PlanStep
+		return PlanStep{name: name.clone(), stepPhase: phase}
+	end 'make'
+
+	export function phase() returns suites.StepPhase
+		return stepPhase
+	end 'phase'
+end 'PlanStep'
+
+typealias PlanSteps = Array with PlanStep
+
+typealias StepPhases = Array with suites.StepPhase
+
+typealias StepIndices = Array with Count
+
+function phaseOrder(phases StepPhases) returns StepIndices
+	var order = StepIndices.create(0)
+	let phaseCount = suites.StepPhase.allCases.count()
+	for rank in 0 upto phaseCount 'ranks'
+		for (i, phase) in phases.enumerated() 'phases'
+			if phase.rank() == rank then order.push(i as Count)
+		end 'phases'
+	end 'ranks'
+	return order
+end 'phaseOrder'
+
+function orderedByPhase(steps Array with T) uses T returns Array with T where T implements suites.Phased, T implements Copyable
+	var phases = StepPhases.create(0)
+	for step in steps 'steps'
+		phases.push(step.phase())
+	end 'steps'
+	var ordered = steps.clone()
+	ordered.clear()
+	for i in phaseOrder(phases) 'order'
+		ordered.push((try steps.get(i) otherwise panic("check: phase index out of range")).clone())
+	end 'order'
+	return ordered
+end 'orderedByPhase'
+
+function planSteps(steps Candidates) returns PlanSteps
+	var out = PlanSteps.create(0)
+	for c in steps 'steps'
+		out.push(PlanStep.make(c.name, phase: c.phase()))
+	end 'steps'
+	return out
+end 'planSteps'
+
+export interface StepRunner
+	function runStep(mutates self, step PlanStep, index Count, candidates Candidates, mutates times suites.Times) returns sys.StepVerdict
+end 'StepRunner'
+
+export interface StepGuard
+	function beforeStep(mutates self) returns sys.StepVerdict
+end 'StepGuard'
+
+type NoGuard implements StepGuard
+	static function make() returns NoGuard
+		return NoGuard{}
+	end 'make'
+
+	function beforeStep(mutates self) returns sys.StepVerdict
+		return sys.StepVerdict.passed
+	end 'beforeStep'
+end 'NoGuard'
+
+function onlyStepCommand(name String) returns String
+	return onlyStepCommandFor(name, windows: hosts.target().endsWith("-windows"))
+end 'onlyStepCommand'
+
+function onlyStepCommandFor(name String, windows bool) returns String
+	let launcher = ".\\tools\\gate.ps1" if windows else "./tools/gate.sh"
+	let arg = "{onlyFlag}\"{name}\"" if name.contains(" ") else "{onlyFlag}{name}"
+	return "{launcher} check {focusedFlag} {arg}"
+end 'onlyStepCommandFor'
+
+type FailedStep
+	var name as String
+	var command as String
+	var why as String
+
+	static function forStep(name String, why String) returns FailedStep
+		return FailedStep{name: name.clone(), command: onlyStepCommand(name), why: why.clone()}
+	end 'forStep'
+
+	static function forGuard(stepName String, why String) returns FailedStep
+		return FailedStep{name: "stopped before {stepName}", command: "", why: why.clone()}
+	end 'forGuard'
+end 'FailedStep'
+
+typealias FailedSteps = Array with FailedStep
+
+function combinedFailure(failures FailedSteps) returns sys.StepVerdict
+	var outputs = StringArray.create(0)
+	var summary = StringArray.create(0)
+	summary.push("failed steps:")
+	for f in failures 'failures'
+		if f.why != "" then outputs.push(f.why.clone())
+		if f.command != "" 'withCommand'
+			summary.push("  {f.name} — {f.command}")
+		end 'withCommand' else 'noCommand'
+			summary.push("  {f.name}")
+		end 'noCommand'
+	end 'failures'
+	if outputs.count() == 0 then return sys.StepVerdict.failed(summary.joined(separator: "\n"))
+	return sys.StepVerdict.failed("{outputs.joined(separator: "\n\n")}\n\n{summary.joined(separator: "\n")}")
+end 'combinedFailure'
+
+function runStepPlan(steps PlanSteps, candidates Candidates, mutates runner R, mutates times suites.Times, mutates guard G) uses R, G returns sys.StepVerdict where R implements StepRunner, G implements StepGuard
+	var failures = FailedSteps.create(0)
+	var currentPhase = Option.none as Option with suites.StepPhase
+	for (i, step) in steps.enumerated() 'steps'
+		let phaseChanged = match currentPhase 'phase'
+			some(prev) gives prev != step.phase()
+			none gives false
+		end 'phase'
+		if phaseChanged and failures.count() > 0 then return combinedFailure(failures)
+		currentPhase = Option.some(step.phase())
+		let guardVerdict = guard.beforeStep()
+		if not guardVerdict.isPassed() 'stopped'
+			if failures.count() == 0 then return guardVerdict
+			let why = match guardVerdict 'verdict'
+				passed gives ""
+				failed(reason) gives reason.clone()
+			end 'verdict'
+			failures.push(FailedStep.forGuard(step.name, why: why))
+			return combinedFailure(failures)
+		end 'stopped'
+		match runner.runStep(step, index: i as Count, candidates: candidates, times: times) 'verdict'
+			passed then continue 'steps'
+			failed(why) then failures.push(FailedStep.forStep(step.name, why: why))
+		end 'verdict'
+		if not step.phase().collectsAll() then return combinedFailure(failures)
+	end 'steps'
+	if failures.count() > 0 then return combinedFailure(failures)
+	return sys.StepVerdict.passed
+end 'runStepPlan'

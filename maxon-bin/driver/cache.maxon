@@ -294,8 +294,8 @@ type CacheSetup
 		return CacheSetup{dir: "", base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: Option.none, keeping: CacheKeeping.all(), index: StoreIndex.none(), store: Option.none}
 	end 'off'
 
-	static function make(consumes dir String, consumes base table.Digest, consumes modules backend.UnitModules, verifies bool, speculates bool, consumes now Option with Count, consumes store Option with SegmentStore.handle) returns CacheSetup
-		let keeping = CacheKeeping.of(dir)
+	static function make(consumes dir String, consumes base table.Digest, consumes modules backend.UnitModules, verifies bool, speculates bool, consumes now Option with Count, consumes store Option with SegmentStore.handle, temporary Option with String = Option.none) returns CacheSetup
+		let keeping = CacheKeeping.of(dir, temporary: temporaryDirectory(temporary))
 		let index = StoreIndex.load(dir)
 		return CacheSetup{dir: dir, base: base, modules: modules, verifies: verifies, speculates: speculates, now: now, keeping: keeping, index: index, store: store}
 	end 'make'
@@ -408,7 +408,7 @@ function cacheSetupOf(p ast.Project, compiled ast.CompiledSet, options Options) 
 	h.addText(entryMagic)
 	h.addCount(entryFormat)
 	digestCompileKeyInputs(h, v: CompileKeyInputs.of(p, compiled: compiled, options: options))
-	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), modules: backend.UnitModules.of(p), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: fileSystemNow(options.cacheDir), store: options.store.clone())
+	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), modules: backend.UnitModules.of(p), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: fileSystemNow(options.cacheDir), store: options.store.clone(), temporary: options.cacheTemporary)
 end 'cacheSetupOf'
 
 // ModuleDigests are what a module's key and summary are made from: its source and the place of its directory, which its parse
@@ -460,9 +460,23 @@ union CachePlace
 	end 'isKept'
 end 'CachePlace'
 
+// systemTemporary is the system's directory of temporary files, or none where the system names none.
+function systemTemporary() returns Option with String
+	let area = try Directory.temporary() otherwise return Option.none
+	return Option.some(area.path.clone())
+end 'systemTemporary'
+
+// temporaryDirectory is temporary where given, or the system's directory of temporary files (systemTemporary).
+function temporaryDirectory(temporary Option with String) returns Option with String
+	return match temporary 'temporary'
+		some(dir) gives Option.some(dir.clone())
+		none gives systemTemporary()
+	end 'temporary'
+end 'temporaryDirectory'
+
 // CacheKeeping is what the places of one compile are kept by, which the root of its cache decides: everything, where the root
-// lies in the system's directory of temporary files, as a test's does, whose cache goes with it; and otherwise all but what lies
-// in that directory, which it names by its physical path where the system names one, or in a build directory of `maxon test`.
+// lies in the directory of temporary files, as a test's does, whose cache goes with it; and otherwise all but what lies
+// in that directory, which it names by its physical path where one is named, or in a build directory of `maxon test`.
 type CacheKeeping
 	var keepsAll as bool
 	var temporary as Option with String
@@ -471,14 +485,19 @@ type CacheKeeping
 		return CacheKeeping{keepsAll: true, temporary: Option.none}
 	end 'all'
 
-	// of is the keeping of a compile whose cache is the directory cacheDir, or none.
-	static function of(cacheDir String) returns CacheKeeping
+	// of is the keeping of a compile whose cache is the directory cacheDir, or none, with temporary as the directory of temporary
+	// files, or none where none is named.
+	static function of(cacheDir String, temporary Option with String) returns CacheKeeping
 		if cacheDir == "" then return CacheKeeping.all()
-		let area = try Directory.temporary() otherwise return CacheKeeping{keepsAll: false, temporary: Option.none}
+		var area as String
+		match temporary 'temporary'
+			some(dir) then area = dir.clone()
+			none then return CacheKeeping{keepsAll: false, temporary: Option.none}
+		end 'temporary'
 		var places = project.Places.new()
-		let temporary = places.identityOf(project.absolutePath(area.path))
-		if project.pathBelow(places.identityOf(project.absolutePath(cacheDir)), dir: temporary).isSome() then return CacheKeeping.all()
-		return CacheKeeping{keepsAll: false, temporary: Option.some(temporary)}
+		let resolved = places.identityOf(project.absolutePath(area))
+		if project.pathBelow(places.identityOf(project.absolutePath(cacheDir)), dir: resolved).isSome() then return CacheKeeping.all()
+		return CacheKeeping{keepsAll: false, temporary: Option.some(resolved)}
 	end 'of'
 
 	// keeps is whether a place whose physical path is path is kept.

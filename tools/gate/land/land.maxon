@@ -80,7 +80,9 @@ type Options
 				try o.takePart(check.Part.last(try completedCommits(a)))
 			end 'completes' else if a.startsWith(check.skipFlag) 'skip'
 				throw sys.fail("land: {a}: a landing takes no {check.skipFlag}<step>: the step it left out would be proved nowhere before the push; run the focused gate whole on a host that runs every step and land from there")
-			end 'skip' else 'unknown'
+			end 'skip' else if a.startsWith(check.onlyFlag) 'only'
+				throw sys.fail("land: {a}: a landing takes no {check.onlyFlag}<step>: the steps it left out would be proved nowhere before the push; run the focused gate whole and land from there")
+			end 'only' else 'unknown'
 				throw sys.fail("land: no argument \"{a}\": it takes {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag} {selfcompile.acceptRiseFlag}<reason> {earlierFlag} {completesFlag}<commit>,...")
 			end 'unknown'
 		end 'args'
@@ -910,17 +912,12 @@ type Landing
 	function ranSteps(mutates self, mutates run check.Focused, steps check.Candidates) returns sys.StepVerdict
 		let started = sys.now()
 		var own = suites.Times.create()
-		for c in steps 'steps'
-			var verdict = watch.between(repo)
-			if verdict.isPassed() then verdict = run.ranOne(c, times: own)
-			if not verdict.isPassed() 'failed'
-				times.addAll(own)
-				return verdict
-			end 'failed'
-		end 'steps'
-		own.printSummary(sys.since(started))
+		var guard = LandingStepGuard.make(watch.clone(), repo: repo.clone())
+		let verdict = check.ranWith(run, steps: steps, times: own, guard: guard)
+		watch = guard.watch
+		if verdict.isPassed() then own.printSummary(sys.since(started))
 		times.addAll(own)
-		return sys.StepVerdict.passed
+		return verdict
 	end 'ranSteps'
 
 	// regenerate writes the generated files again, as a rebase that calls for it does before its recheck (regenerates): the generators
@@ -984,6 +981,19 @@ type Landing
 		if what == failing then throw sys.fail("{what} failed, as the script says")
 	end 'scripted'
 end 'Landing'
+
+type LandingStepGuard implements check.StepGuard
+	var watch as MainWatch
+	var repo as Repo
+
+	static function make(consumes watch MainWatch, consumes repo Repo) returns LandingStepGuard
+		return LandingStepGuard{watch: watch, repo: repo}
+	end 'make'
+
+	function beforeStep(mutates self) returns sys.StepVerdict
+		return watch.between(repo)
+	end 'beforeStep'
+end 'LandingStepGuard'
 
 // GateOver is what a landing's focused gate runs over: the paths that the branch changed since its merge base with origin/main,
 // the same under a gate built from the rebased tree, with what that rebase calls for too, in a round that rebased the paths

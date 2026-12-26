@@ -679,7 +679,7 @@ each kind of party first and the row second: a loop that polls for a state with 
 first when it is stale): the check an author of a test runs before the focused gate. It refuses what the step refuses, with the
 same text, since both are one function of `tools/gate/waits/`.
 
-`--focused` (`.\tools\gate.ps1 check --focused [--since=<rev>] [--skip=<step>]`, or `tools/gate.ps1 check --focused`,
+`--focused` (`.\tools\gate.ps1 check --focused [--since=<rev>] [--skip=<step>] [--only=<step>]`, or `tools/gate.ps1 check --focused`,
 `tools/gate.sh check --focused`) is the gate of a landing, the one every machine and script calls: CI runs the full gate on main and
 its red is fixed forward. **A landing runs the files of tests, the cases and the spec files that the diff itself changes, and nothing
 because it lies beside a changed file, names it or reads it.** It is no list of steps of
@@ -818,7 +818,8 @@ it has, so a typo never skips nothing. It names one step; a second `--skip=` is 
 plan prints `skipped by --skip: <name>` in the step's place, and a run that passes says `focused gate passed, but skipped by --skip: <name>`
 and that it is no full pass: it records nothing and takes away the record of its tree and revision, as a failed run does, so no later
 `land --gated` stands on it. `gate land` refuses `--skip=` (the step it left out would be proved nowhere before the push), so a skipped run is
-only for a worker that hands its branch to a host that runs every step to land.
+only for a worker that hands its branch to a host that runs every step to land. **`--only=<step>`** (`.\tools\gate.ps1 check --focused --only="<step>"`)
+runs that single step as the same change plans it (including `compiler through C1` before it when the step's phase needs the compiler, and skipping the compiler build for file-reading steps such as `canra specs` or `site pages`). An unknown step name is refused naming the valid steps, a second `--only=` or combining `--only=` with `--skip=` is refused, and full `gate check` and `gate land` refuse `--only=`. Like `--skip=`, a `--only=` run records no pass for `gate land --gated`. When a focused gate fails, its summary prints the `--only=` command to rerun each failed step alone.
 
 
 `land` (`.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>] [--accept-rise=<reason>] [--earlier | --completes=<commit>,...]`)
