@@ -1,7 +1,8 @@
 // A thread that a signal stopped in a function of the program's without a frame record is listed with that function's caller, which the map of
 // the code tells for certain, so no mark of a guess stands after it. The map says nothing of the entry stub's routines: a caller that is found
 // for one of them is marked as only likely, and the list says that one more may be missing. Code of the system's keeps the guess alone, since
-// the list says by itself that it goes on outside. A return that lies outside of the stack is not read.
+// the list says by itself that it goes on outside. A return that lies outside of the stack is not read, as x64's does with the stack pointer
+// at the stack's end. arm64's is in the link register, which lies on no stack, and names the caller even then.
 //
 // The registers are made by the test over a real chain of frame records: a stop at one instruction is no signal's to time.
 // with: runtime/frames
@@ -11,7 +12,7 @@
 //> in a leaf of the program's: yes
 //> in the entry stub's code: yes
 //> in the system's code: yes
-//> in a leaf whose return would lie past the stack: yes
+//> in a leaf with the stack pointer at the end of the stack: yes
 
 // testInCode is how far into a function or a routine an address in it lies.
 let testInCode = 4 as Count
@@ -35,14 +36,14 @@ function main() returns ExitCode
 	stackStands()
 	let leaf = __Raw.codeAddress("testLeaf")
 	report("in a leaf of the program's", ok: codeKindAt(leaf) == codeProgramLeaf and testLists(leaf, above: false, named: Named.certain, missing: false))
-	report("in the entry stub's code", ok: testLists(__Raw.wrappingAdd(__Raw.stackSwitchAddress(), right: testInCode), above: false, named: Named.likely, missing: true))
+	report("in the entry stub's code", ok: testLists(__Raw.wrappingAdd(__Raw.greenStartAddress(), right: testInCode), above: false, named: Named.likely, missing: true))
 	report("in the system's code", ok: testLists(testNowhere, above: false, named: Named.likely, missing: false))
 	#if arch(arm64)
-		// The return is in the link register, which lies on no stack.
-		report("in a leaf whose return would lie past the stack", ok: true)
+		let ended = testLists(leaf, above: true, named: Named.certain, missing: false)
 	#else
-		report("in a leaf whose return would lie past the stack", ok: testLists(leaf, above: true, named: Named.none, missing: true))
+		let ended = testLists(leaf, above: true, named: Named.none, missing: true)
 	#endif
+	report("in a leaf with the stack pointer at the end of the stack", ok: ended)
 	return 0
 end 'main'
 
@@ -89,7 +90,7 @@ function testLists(place Count, above bool, named Named, missing bool) returns b
 	if missing then past = dumpText(wanted, at: past, text: " ...a caller may be missing...")
 	var held = 0 as Count
 	while nextFrameRecord(g, frame: fp, low: low, high: high, slot: held) 'records'
-		past = traceCall(wanted, at: past, place: placeOfCall(returnHeld(g, slot: held), callee: noCallee))
+		past = traceCall(wanted, at: past, place: placeOfCall(returnHeld(g, slot: held)))
 	end 'records'
 	__Raw.storeByte(wanted, offset: past, value: dumpLineEnd)
 	return bytesEqual(line, other: wanted, count: __Raw.wrappingAdd(past, right: 1))

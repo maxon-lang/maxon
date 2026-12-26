@@ -391,14 +391,13 @@ test 'a fault with its stack pointer in neither stack lists the pc alone'
 	requireInOrder(run.named, parts: ["faulting)\n"], what: "stray-fault")
 end 'a fault with its stack pointer in neither stack lists the pc alone'
 
-// placedProbe exits 0 where a return is the call before it, except into rt.asyncPreempt, which callee names by its first byte and
-// its last.
-let placedProbe = "function main() returns ExitCode\n\tsleepMs(0)\n\tlet facts = __Raw.traceFactsAddress()\n\tlet first = __Raw.wrappingSub(facts, right: __Raw.loadWord(facts, offset: traceFactsPreemptStartOffset))\n\tlet past = __Raw.wrappingSub(facts, right: __Raw.loadWord(facts, offset: traceFactsPreemptEndOffset))\n\tif first >= past then return 2\n\tif placeOfCall(100, callee: first) != 100 or placeOfCall(100, callee: __Raw.wrappingSub(past, right: 1)) != 100 then return 3\n\tif placeOfCall(100, callee: __Raw.wrappingSub(first, right: 1)) != 99 or placeOfCall(100, callee: past) != 99 then return 4\n\treturn 0\nend 'main'\n"
+// placedProbe exits 0 where a return is the call before it, but for the one that a stack starts with.
+let placedProbe = "function main() returns ExitCode\n\tsleepMs(0)\n\tlet start = __Raw.greenStartAddress()\n\tif placeOfCall(100) != 99 then return 2\n\tif placeOfCall(start) != start then return 3\n\tif placeOfCall(__Raw.wrappingAdd(start, right: 1)) != start then return 4\n\treturn 0\nend 'main'\n"
 
-test 'only a return into a stop of the monitor names the stopped instruction itself'
+test 'only the return that a stack starts with names the instruction itself'
 	let out = probeRun("placed", source: placedProbe, sanitizes: false, options: "")
 	if target.shellExitCodeOf(out.status) != 0 then panic("panic trace: a call is placed wrong, exit {target.shellExitCodeOf(out.status)}: {out.stderr}")
-end 'only a return into a stop of the monitor names the stopped instruction itself'
+end 'only the return that a stack starts with names the instruction itself'
 
 // changedReturn is a test of the runtime that panics under a function whose return the runtime has changed (stopAtReturn), as an ask
 // of the monitor's does that lands in a call it makes.

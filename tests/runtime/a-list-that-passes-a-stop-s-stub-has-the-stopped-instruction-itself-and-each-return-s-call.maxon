@@ -1,0 +1,148 @@
+// An address in a list of calls is that of a call, the byte before its return, but where the monitor stopped a green thread: there it is the
+// stopped instruction itself. A thread that a signal finds in the stop of its green thread is listed from that instruction, as the green
+// thread is once it is off: in rt.asyncPreempt, which has the record that holds the instruction, and in the rt.stackSwitch that it called, or
+// that goes back there. A leaf that was stopped has no record, and its caller is found by the registers that the stub keeps. A thread in
+// rt.returnPreempt goes on at a return that was changed, which is the call's.
+//
+// The registers are made by the test, and so is the top of the stub's frame, over a real chain of frame records: a stop at one instruction of
+// the switch is no signal's to time. Each state is of a stop in a function that has its record and in a leaf.
+// with: runtime/frames
+// with: runtime/returns
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> in rt.asyncPreempt, with its frame record: yes
+//> in the switch out of a stop: yes
+//> in the switch back to a stopped green thread, the stack pointer loaded: yes
+//> in the switch back to a stopped green thread, the frame pointer loaded: yes
+//> in rt.returnPreempt: yes
+// expect-stderr: green thread 0x
+
+// testInCode is how far into a function or a routine an address in it lies.
+let testInCode = 4 as Count
+
+// testPastPrologue is how far into rt.asyncPreempt an instruction is that runs with its record made.
+let testPastPrologue = 256 as Count
+
+// testRoomBelow is how far below a frame record the top of a stub's frame lies that the test makes: within the room of stackStands, and past
+// what the calls of the test take of the stack.
+let testRoomBelow = 12288 as Count
+
+// testStubBelow is how far below that top the return of the switch lies, past the registers that the stub keeps.
+let testStubBelow = 1024 as Count
+
+// Reached is where the thread stands: in the stub, or in the switch with the stack pointer of the stack that it leaves, or of the one that it
+// goes on, whose frame pointer it then loads too.
+enum Reached
+	stub
+	before
+	stackPointer
+	framePointer
+end 'Reached'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	enterBlocking()
+	holdMonitor(scheduler)
+	exitBlocking()
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	stackStands()
+	report("in rt.asyncPreempt, with its frame record", ok: testStopping(Reached.stub))
+	report("in the switch out of a stop", ok: testStopping(Reached.before))
+	report("in the switch back to a stopped green thread, the stack pointer loaded", ok: testStopping(Reached.stackPointer))
+	report("in the switch back to a stopped green thread, the frame pointer loaded", ok: testStopping(Reached.framePointer))
+	report("in rt.returnPreempt", ok: testReturning() == set)
+	releaseMonitor(scheduler)
+	return 0
+end 'main'
+
+function report(name String, ok bool)
+	print("{name}: {"yes" if ok else "no"}\n")
+end 'report'
+
+// testStopping has the running thread stand in the stop of testFramed, whose record is testStopping's, and then of testLeaf, which was called
+// from testFramed.
+function testStopping(reached Reached) returns bool
+	let own = callersFrame()
+	let record = __Raw.wrappingSub(own, right: testRoomBelow)
+	let leaf = __Raw.codeAddress("testLeaf")
+	if codeKindAt(leaf) != codeProgramLeaf then return false
+	return testStopped(reached, own: own, record: record, place: bodyPlace(__Raw.codeAddress("testFramed")), leaf: false) and testStopped(reached, own: own, record: record, place: leaf, leaf: true)
+end 'testStopping'
+
+function testStopped(reached Reached, own Count, record Count, place Count, leaf bool) returns bool
+	let returned = __Raw.wrappingAdd(__Raw.codeAddress("testFramed"), right: testInCode)
+	__Raw.storeWord(record, offset: 0, value: own)
+	__Raw.storeWord(record, offset: frameReturnOffset, value: place)
+	#if arch(arm64)
+		__Raw.storeWord(__Raw.wrappingSub(record, right: asyncPreemptArm64LinkBelowRecordBytes), offset: 0, value: returned)
+	#else
+		__Raw.storeWord(record, offset: frameRecordBytes, value: returned)
+	#endif
+	let stub = __Raw.wrappingAdd(__Raw.asyncPreemptAddress(), right: testPastPrologue)
+	let stack = __Raw.wrappingSub(record, right: testStubBelow)
+	__Raw.storeWord(stack, offset: 0, value: stub)
+	let context = __Raw.threadContext()
+	let resumed = __Raw.wrappingAdd(greenCurrent(), right: greenSwitchOffset)
+	let left = threadSwitch(context)
+	let back = reached == Reached.stackPointer or reached == Reached.framePointer
+	if back 'back'
+		__Raw.storeWord(resumed, offset: switchSpOffset, value: stack)
+		__Raw.storeWord(resumed, offset: switchRbpOffset, value: record)
+	end 'back'
+	__Raw.storeWord(context, offset: contextSwitchToOffset, value: resumed if back else left)
+	let frame = __Raw.loadWord(left, offset: switchRbpOffset) if reached == Reached.stackPointer else record
+	let instruction = stub if reached == Reached.stub else __Raw.wrappingAdd(__Raw.stackSwitchAddress(), right: testInCode)
+	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
+	var past = traceCall(wanted, at: testHead(wanted), place: place)
+	if leaf then past = traceCall(wanted, at: past, place: __Raw.wrappingSub(returned, right: 1))
+	return testLists(stoppedWith(instruction, stackPointer: stack, framePointer: frame, link: returned if back else stub), wanted: wanted, at: past, records: own)
+end 'testStopped'
+
+// testHead begins a line with the running green thread's head.
+function testHead(line Count) returns Count
+	return dumpGreenHead(line, g: greenCurrent(), now: 0)
+end 'testHead'
+
+// testReturning has the running thread stand in rt.returnPreempt as testReturning itself will after its return, which it has changed.
+function testReturning() returns Count
+	let own = callersFrame()
+	let returned = __Raw.loadWord(own, offset: frameReturnOffset)
+	stopAsReturned(own)
+	if __Raw.loadWord(own, offset: frameReturnOffset) != __Raw.returnPreemptAddress() then panic("the return is not changed")
+	let caller = __Raw.loadWord(own, offset: 0)
+	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
+	let calling = traceCall(wanted, at: testHead(wanted), place: __Raw.wrappingSub(returned, right: 1))
+	let registers = stoppedWith(__Raw.returnPreemptAddress(), stackPointer: __Raw.wrappingAdd(own, right: frameRecordBytes), framePointer: caller, link: 0)
+	return set if testLists(registers, wanted: wanted, at: calling, records: caller) else unset
+end 'testReturning'
+
+// testLists is whether the list of the running thread as registers say it was stopped begins as wanted does, up to at, and goes on with the
+// calls of the chain of frame records at records, none of which a stop made. The program has no other green thread, so the line is left with
+// that list.
+function testLists(registers Count, wanted Count, at Count, records Count) returns bool
+	let g = greenCurrent()
+	let line = traceLine(__Raw.frameBuffer(traceListBytes))
+	dumpThreads(line, scheduler: schedulerOfThread(), registers: registers, own: records, now: 0)
+	var past = at
+	var frame = records
+	var low = records
+	var high = spanEnd(switchedStackSpan(g))
+	var slot = 0 as Count
+	while nextFrameRecord(g, frame: frame, low: low, high: high, slot: slot) 'records'
+		past = traceCall(wanted, at: past, place: __Raw.wrappingSub(returnHeld(g, slot: slot), right: 1))
+	end 'records'
+	__Raw.storeByte(wanted, offset: past, value: dumpLineEnd)
+	return bytesEqual(line, other: wanted, count: __Raw.wrappingAdd(past, right: 1))
+end 'testLists'
+
+// testFramed has a frame record. Nothing runs it.
+function testFramed(n Count) returns Count
+	return __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress("testFramed"), arg1: n), right: n)
+end 'testFramed'
+
+// testLeaf calls nothing, so it has no frame record.
+function testLeaf(n Count) returns Count
+	return __Raw.wrappingAdd(n, right: 1)
+end 'testLeaf'

@@ -1897,7 +1897,7 @@ hold:
   frames. A program with the scheduler (see "Threads" below) holds a map of its code, which says where such a function returns to: its
   caller is listed as any other, for a fault, for the green thread that SIGQUIT stopped and for each green thread that the scheduler
   stopped in the middle of its code. In a program without the scheduler, and where the code that was stopped is a routine of the runtime's
-  own that the map says nothing of, the program writes the caller that it finds in a register or at the top of the stack. It can be wrong.
+  own whose caller nothing tells for certain, the program writes the caller that it finds in a register or at the top of the stack. It can be wrong.
 - `...a caller may be missing...`: the function before it may have been called by another than the next number, and nothing tells which:
   the code stopped in such a routine of the runtime's, or the word that would hold its return is not to be read. A likely caller
   may stand before it.

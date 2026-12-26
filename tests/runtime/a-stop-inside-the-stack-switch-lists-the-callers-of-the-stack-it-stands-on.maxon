@@ -61,7 +61,7 @@ function main() returns ExitCode
 	report("before the stack pointer is loaded", ok: testUnswitched(testSwitchCode(), onto: threadSwitch(__Raw.threadContext())))
 	report("past the pop of the return", ok: testPopped())
 	report("onto a stack that has not run", ok: testOntoUnrun())
-	report("outside the switch", ok: testUnswitched(testCallee(), onto: testOwnRecord()))
+	report("outside the switch", ok: testUnswitched(testOutside(), onto: testOwnRecord()))
 	report("with no record to go on", ok: testUnswitched(testSwitchCode(), onto: 0))
 	report("the green thread that the thread is off", ok: testOff(testResumed(), place: __Raw.wrappingSub(testResumed(), right: 1)))
 	report("the green thread that has not run", ok: testOff(__Raw.greenStartAddress(), place: __Raw.greenStartAddress()))
@@ -84,9 +84,15 @@ function testSwitchCode() returns Count
 	return __Raw.wrappingAdd(__Raw.stackSwitchAddress(), right: testInAFrame)
 end 'testSwitchCode'
 
-function testCallee() returns Count
-	return __Raw.wrappingAdd(__Raw.codeAddress("testListed"), right: testInAFrame)
-end 'testCallee'
+// testOutside is in a function without a frame record, whose return lies where the switch's does.
+function testOutside() returns Count
+	return __Raw.codeAddress("testLeaf")
+end 'testOutside'
+
+// testLeaf calls nothing. Nothing runs it.
+function testLeaf(n Count) returns Count
+	return __Raw.wrappingAdd(n, right: 1)
+end 'testLeaf'
 
 // testResumed and testLeft are the returns of the stack gone on and of the one gone off.
 function testResumed() returns Count
@@ -175,7 +181,7 @@ function testOntoUnrun() returns bool
 end 'testOntoUnrun'
 
 // testListed is whether the trace of stopped code starts at its instruction, goes on by the chain of fp, which holds a record but where
-// fp is 0, and has the call at place as its likely caller.
+// fp is 0, and has the call at place as its caller, for certain.
 function testListed(registers Count, fp Count, place Count) returns bool
 	var first as Count
 	var walked as Count
@@ -186,11 +192,9 @@ function testListed(registers Count, fp Count, place Count) returns bool
 	if first != stoppedRegister(registers, register: SignalRegister.pc) or walked != fp then return false
 	if (testRecords(walked, low: low, high: high) == 0) != (fp == 0) then return false
 	let line = traceLine(__Raw.frameBuffer(traceListBytes))
-	let past = traceLikely(line, at: 0, g: greenCurrent(), first: first, registers: registers, fp: walked, low: low, high: high)
+	let past = traceCaller(line, at: 0, g: greenCurrent(), first: first, registers: registers, fp: walked, low: low, high: high)
 	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
-	let marked = traceCall(wanted, at: 0, place: place)
-	__Raw.storeByte(wanted, offset: marked, value: likelyMark)
-	return past == __Raw.wrappingAdd(marked, right: 1) and testSame(line, wanted: wanted, count: past)
+	return past == traceCall(wanted, at: 0, place: place) and testSame(line, wanted: wanted, count: past)
 end 'testListed'
 
 function testRecords(fp Count, low Count, high Count) returns Count

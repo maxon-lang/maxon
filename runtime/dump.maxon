@@ -391,6 +391,7 @@ end 'dumpTraces'
 // another thread names it too, which then runs it (dumpGreenStack). A thread
 // on neither stack is in the handler of a signal, which may have stopped the green thread on its stack: the record is then an old one.
 // One that came as the records of a stack that moves were changed (stackMoved) finds none that leads to it, and lists no failing stack.
+// One that stands in the stop of its green thread is listed as dumpGreenStack lists it once it is off, from the code that was stopped.
 function dumpThreads(line Count, scheduler Count, registers Count, own Count, now Count)
 	var here = noGreen
 	var switched = noGreen
@@ -399,24 +400,34 @@ function dumpThreads(line Count, scheduler Count, registers Count, own Count, no
 		var fp as Count
 		var low as Count
 		var high as Count
+		var stopped = registers
 		let live = failingStart(registers, own: own, first: first, fp: fp)
 		let context = __Raw.threadContext()
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
 		let stands = runningStack(live, low: low, high: high)
 		if stands == RunningStack.green then here = g
 		if stands == RunningStack.thread then switched = g
+		if registers != noRegisters and inStop(g, registers: registers, place: first, low: low, high: high) and stopPassed(first, frame: fp, low: low, high: high) then stopped = savedRegisters
 		if here != noGreen or not writesDump(scheduler, context: context) 'listed'
 			let at = dumpText(line, at: 0, text: runtimeStackLabel) if here == noGreen else dumpGreenHead(line, g: here, now: now)
-			traceFrames(line, at: at, g: here, first: first, registers: registers, fp: fp, low: low, high: high)
+			traceFrames(line, at: at, g: here, first: first, registers: stopped, fp: fp, low: low, high: high)
 		end 'listed'
 	end 'failing'
 	var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
 	while g != noGreen 'greens'
 		let status = greenStatus(g)
-		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, scheduler: scheduler, g: g, switched: g == switched, now: now)
+		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, scheduler: scheduler, g: g, status: heldForList(g), switched: g == switched, now: now)
 		g = __Raw.loadWord(g, offset: greenAllNextOffset)
 	end 'greens'
 end 'dumpThreads'
+
+// inStop is whether a thread that registers say was stopped at a place stands in rt.asyncPreempt, which has its frame record there
+// (stoppedPlace), or in the rt.stackSwitch that it called, with a stack between low and high.
+function inStop(g Count, registers Count, place Count, low Count, high Count) returns bool
+	if not inSwitch(place) then return inPreemptStub(place)
+	let slot = switchReturn(registers, stackPointer: low)
+	return returnReadable(slot, link: stoppedLink(registers, stackPointer: low), low: low, high: high) and inPreemptStub(returnHeld(g, slot: slot))
+end 'inStop'
 
 // heldForList is the status of a green thread, whose stack nothing changes from then on where it waits, on a queue or for a ready: Go's
 // castogscanstatus. The compare-exchange fails where another thread takes the green thread on, or readies it, first, and each thread that
@@ -481,19 +492,15 @@ end 'threadRunning'
 // green thread, the stack stays as it left it, since the status is read after the freeze is claimed, and it was no finished one's
 // (dumpThreads, putFreeStack).
 //
+// status is what heldForList gave, before anything else is looked at: a green thread whose status says that it left its thread has the stack
+// that it left on, whatever it went over to before, and is held on it. One that is notified may run even so: its thread then says so, or is
+// no longer to be found while the hold is gone, since a run's start and its end write the status before the thread's word is emptied (execute,
+// leaveGreen).
+//
 // A green thread that an ask stopped is listed from the code that it stopped, whose registers the frame of rt.asyncPreempt holds, on every
 // system the same (resumeAt).
-function dumpGreenStack(line Count, scheduler Count, g Count, switched bool, now Count)
-	// The status first: a green thread whose status says that it left its thread has the stack that it left on, whatever it went over to before,
-	// and is held on it. One that is notified may run even so: its thread then says so, or is no longer to be found while the hold is gone,
-	// since a run's start and a park's end write the status before the thread's word is emptied (execute, leaveGreen).
-	let status = heldForList(g)
+function dumpGreenStack(line Count, scheduler Count, g Count, status Count, switched bool, now Count)
 	let at = dumpGreenHead(line, g: g, now: now)
-	let span = __Raw.loadAcquire(g, offset: greenStackOffset)
-	if span == noStack 'unstarted'
-		dumpUnlisted(line, length: dumpText(line, at: at, text: " not started"))
-		return
-	end 'unstarted'
 	let thread = threadRunning(scheduler, g: g) if status == greenRunning or status == greenNotified else noThread
 	let left = switched and thread == __Raw.threadContext()
 	if not left and (thread != noThread or __Raw.loadAcquire(g, offset: greenStatusOffset) < greenListed) 'running'
@@ -510,6 +517,12 @@ function dumpGreenStack(line Count, scheduler Count, g Count, switched bool, now
 		dumpUnlisted(line, length: dumpText(line, at: said, text: ", its stack unavailable"))
 		return
 	end 'running'
+	// Behind the refusal: one that has finished has no stack either (finished).
+	let span = __Raw.loadAcquire(g, offset: greenStackOffset)
+	if span == noStack 'unstarted'
+		dumpUnlisted(line, length: dumpText(line, at: at, text: " not started"))
+		return
+	end 'unstarted'
 	let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
 	let sp = __Raw.loadWord(record, offset: switchSpOffset)
 	if sp < spanLow(span) or sp >= spanEnd(span) 'lost'
@@ -517,20 +530,15 @@ function dumpGreenStack(line Count, scheduler Count, g Count, switched bool, now
 		return
 	end 'lost'
 	let returned = returnHeld(g, slot: sp)
-	var first = placeOfCall(returned, callee: noCallee)
+	var first = placeOfCall(returned)
 	var fp = __Raw.loadWord(record, offset: switchRbpOffset)
 	var low = sp
 	let high = spanEnd(span)
 	var registers = noRegisters
 	if inPreemptStub(returned) 'asked'
 		registers = savedRegisters
-		// The stub's record says where the code was that it stopped (emitAsyncPreempt), and lies right below the stack pointer that the code
-		// had. Without it the list starts in the stub, and says that a caller may be missing (traceCaller).
-		if isRecord(fp, low: low, high: high) 'stopped'
-			first = __Raw.loadWord(fp, offset: frameReturnOffset)
-			low = __Raw.wrappingAdd(fp, right: frameRecordBytes)
-			fp = __Raw.loadWord(fp, offset: 0)
-		end 'stopped'
+		// Without the stub's record the list starts in the stub, and says that a caller may be missing (traceCaller).
+		_ = stopPassed(first, frame: fp, low: low, high: high)
 	end 'asked'
 	traceFrames(line, at: at, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
 end 'dumpGreenStack'

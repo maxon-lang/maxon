@@ -10388,19 +10388,23 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   the record may be an old one and the line says `in a signal's handler, its stack unavailable`. A thread names a green thread for as long as its
   status says that it runs (`execute`, `leaveGreen`), but the listing reads the status before it looks for the thread, so one whose run
   ends between the two has no list either: `changing threads, its stack unavailable`.
-- **What is written.** A return address less one (`placeOfCall`), but for two that no call made, which are written as they are:
-  where a return address lies inside `rt.asyncPreempt`, the next one is where the monitor stopped the thread, and the first
-  instruction of `rt.greenStart` is where a stack that has not run returns to. A return address that the runtime changed ("A stop at a return")
+- **What is written.** A return address less one (`placeOfCall`), but for the one that no call made, which is written as it is: the first
+  instruction of `rt.greenStart`, where a stack that has not run returns to. An instruction that code was stopped at is no return, and is
+  written as it is: the program counter of a signal (`stoppedPlace`) and what the frame record of `rt.asyncPreempt` holds, where the monitor
+  stopped a green thread (`stopPassed`). That routine calls `rt.stackSwitch` alone, which keeps no record, so it is only ever passed as a list
+  starts: a thread that stands in either is listed from the code that was stopped, as the green thread is once it is off (`inStop`,
+  `dumpGreenStack`). A return address that the runtime changed ("A stop at a return")
   is written as the one it had: every read of one off a stack goes through `returnHeld`. A thread that a signal stops in
-  `rt.returnPreempt`, or SIGQUIT in `rt.asyncPreempt` before it has made its frame record or after it has given it up, is listed at the address it goes on at
-  (`stoppedPlace`). More than 100 calls are written as the innermost 50,
+  `rt.returnPreempt` is listed at the call that it returns from, and one that SIGQUIT finds in `rt.asyncPreempt` before it has made its frame
+  record or after it has given it up at the address it goes on at (`stoppedPlace`). More than 100 calls are written as the innermost 50,
   `...N left out...` and the outermost 50. An address outside the code is `outside`.
 - **The caller of a function with no frame record** is not in the chain. Where there are registers (a fault, the green thread a SIGQUIT
   stopped, and a green thread that the monitor stopped, whose registers the frame of `rt.asyncPreempt` holds), a program with the
   scheduler asks the map of the code (`traceCaller`, `ownReturn`; "Green threads", "Where a stopped function's return lies"). Its answer
   is as certain as a frame record's, so the caller has no mark. A word that it answers is read only where it lies in the stack
   (`returnReadable`). A program without the scheduler has no map (`traceLikely`, which the link puts in the place of `traceCaller`), and in one
-  that has it the map says nothing of the entry stub's routines and of the system's code: there the likely caller is written with `?`, on x64 the
+  that has it the map says nothing of the entry stub's routines and of the system's code. `rt.stackSwitch` has its return at the stack pointer
+  or, on arm64, in the link register (`switchReturn`), as certain as the map's. For the others the likely caller is written with `?`, on x64 the
   first code address in the few words at the stack pointer and on arm64 the link register.
   By name it is left out where the stopped function has its frame record, which `nameFramed` reads from the sidecar and the
   code at the place. A routine that gives its frame back before it jumps to another counts as having it until the jump.
@@ -10409,7 +10413,9 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
 - **A stack that holds still.** A thread that the freeze missed may take a green thread off its queue while its stack is read. The list first
   sets a bit in the status of each green thread that runs on no thread (`greenListed`, `heldForList`, Go's `_Gscan`). A thread that comes to run
   one stops for good where it finds the bit (`execute`, `leaveListed`), before it is on the stack, and a ready changes nothing. A green thread
-  whose status has no bit has no list: it runs on another thread, or is `changing threads`.
+  whose status has no bit has no list: it runs on another thread, or is `changing threads`. One that had its ready already (`greenNotified`) may
+  run with the bit, until a park or its end takes it away. `greenStatus` reads the status without the bit, and so does the debugger
+  (`GreenRecord.at`), which may stop a program inside such a list.
 - **One end.** `endFatally` (`runtime/output.maxon`), which a panic, a fatal error, an abort, a fault and the sanitizer all
   pass, sets `g.fatalBegun`. A failure that finds it set writes its line and exits, with no second trace and no exit hook run
   again. The scheduler's word of the dump (`schedDumpOffset`) names what froze the world: the fatal door's context, or the
@@ -10498,7 +10504,7 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
 - **The walk** (`sampleStack`). The place, then the stopped function's own return where no frame record holds it (`stoppedReturn`, as a stack trace asks), then
   the return of each frame record, 64 addresses at most. Returns are written as they lie on the stack, a changed one as the one it had. A thread
   in the system's code or on its own stack for a green thread is sampled by its system record, at the call. A stop in `rt.asyncPreempt` or
-  `rt.returnPreempt` is of the code that they stopped. Where the thread's words do not say which stack the code stands on, in `rt.stackSwitch`,
+  `rt.returnPreempt` is of the code that they stopped, in the second at the call that it returns from. Where the thread's words do not say which stack the code stands on, in `rt.stackSwitch`,
   beside it in `execute` and `leaveGreen`, and while a move changes them, the address stands alone, flagged as the runtime's, and an address
   outside the image with no record is flagged as external.
 - **What the handler may do.** Every handler of the runtime has SIGPROF wait for its end, and SIGPROF's own runs with every signal blocked. It reads

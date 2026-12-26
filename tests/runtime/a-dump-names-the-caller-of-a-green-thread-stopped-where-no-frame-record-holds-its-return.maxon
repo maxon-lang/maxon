@@ -3,7 +3,7 @@
 // a real one, in a function of the program's that calls nothing, which the map of the code has as a program leaf. The others are made from it: the
 // test writes another instruction, and the words that its function would have on the stack, into the frame that the stop left.
 //
-// Where the word that would hold the return lies outside of the stack, or the stopped instruction is of no code that the map knows, or the
+// Where the word that would hold the return lies outside of the stack, as x64's does with the stack pointer at the stack's end, or the stopped instruction is of no code that the map knows, or the
 // stop's frame is not to be found, the list says that a caller may be missing, and names none. A return that is no address of the
 // code is written as outside, and nothing is read by it.
 // with: runtime/frames
@@ -20,7 +20,7 @@
 //> in a function that has its frame: yes
 //> after a function has given its frame back: yes
 //> at each push and pop of a leaf that saves registers: yes
-//> where the word of the return would be past the stack: yes
+//> with the stack pointer at the end of the stack: yes
 //> where the return is no address of the code: yes
 //> where the stopped instruction is no address of the code: yes
 //> where the frame of the stop is lost: yes
@@ -89,7 +89,7 @@ end 'testReturned'
 // testListed is the line that the dump lists the green thread in.
 function testListed(g Count) returns Count
 	let line = traceLine(__Raw.frameBuffer(traceListBytes))
-	dumpGreenStack(line, scheduler: schedulerOfThread(), g: g, switched: false, now: monotonicNanos())
+	dumpGreenStack(line, scheduler: schedulerOfThread(), g: g, status: heldForList(g), switched: false, now: monotonicNanos())
 	let kept = alloc(dumpLineBytes)
 	copyBytes(line, target: kept, count: dumpLineBytes)
 	return kept
@@ -113,7 +113,7 @@ function testSays(stop Stop, wanted Count, at Count) returns bool
 	var high = spanEnd(switchedStackSpan(stop.g))
 	var slot = 0 as Count
 	while nextFrameRecord(stop.g, frame: frame, low: low, high: high, slot: slot) 'records'
-		past = traceCall(wanted, at: past, place: placeOfCall(returnHeld(stop.g, slot: slot), callee: noCallee))
+		past = traceCall(wanted, at: past, place: placeOfCall(returnHeld(stop.g, slot: slot)))
 	end 'records'
 	__Raw.storeByte(wanted, offset: past, value: dumpLineEnd)
 	return bytesEqual(testListed(stop.g), other: wanted, count: __Raw.wrappingAdd(past, right: 1))
@@ -219,14 +219,19 @@ end 'testPushes'
 function testBroken(stop Stop)
 	let leaf = __Raw.codeAddress("leafTurns")
 	let high = spanEnd(switchedStackSpan(stop.g))
+	let last = __Raw.wrappingSub(high, right: frameRecordBytes)
+	testRecordAt(stop, record: last, place: leaf, frame: stop.frame)
+	let ended = traceLine(__Raw.frameBuffer(traceListBytes))
+	var past = traceCall(ended, at: dumpGreenHead(ended, g: stop.g, now: 0), place: leaf)
 	#if arch(arm64)
-		report("where the word of the return would be past the stack", ok: true)
+		// The return is in the link register, which the stub keeps below its record.
+		__Raw.storeWord(__Raw.wrappingSub(last, right: asyncPreemptArm64LinkBelowRecordBytes), offset: 0, value: stop.returned)
+		past = traceCall(ended, at: past, place: __Raw.wrappingSub(stop.returned, right: 1))
 	#else
-		testRecordAt(stop, record: __Raw.wrappingSub(high, right: frameRecordBytes), place: leaf, frame: stop.frame)
-		let past = traceLine(__Raw.frameBuffer(traceListBytes))
-		let at = testMissing(past, at: traceCall(past, at: dumpGreenHead(past, g: stop.g, now: 0), place: leaf))
-		report("where the word of the return would be past the stack", ok: bytesEqual(testListed(stop.g), other: past, count: at))
+		past = testMissing(ended, at: past)
 	#endif
+	__Raw.storeByte(ended, offset: past, value: dumpLineEnd)
+	report("with the stack pointer at the end of the stack", ok: bytesEqual(testListed(stop.g), other: ended, count: __Raw.wrappingAdd(past, right: 1)))
 	let garbled = Stop.make(stop.g, record: stop.record, frame: stop.frame, returned: testNowhere)
 	#if not arch(arm64)
 		__Raw.storeWord(stop.record, offset: frameRecordBytes, value: testNowhere)
@@ -240,9 +245,9 @@ function testBroken(stop Stop)
 	__Raw.storeWord(record, offset: switchRbpOffset, value: testNowhere)
 	let lost = traceLine(__Raw.frameBuffer(traceListBytes))
 	let stub = __Raw.loadWord(__Raw.loadWord(record, offset: switchSpOffset), offset: 0)
-	let last = testMissing(lost, at: traceCall(lost, at: dumpGreenHead(lost, g: stop.g, now: 0), place: __Raw.wrappingSub(stub, right: 1)))
-	__Raw.storeByte(lost, offset: last, value: dumpLineEnd)
-	report("where the frame of the stop is lost", ok: bytesEqual(testListed(stop.g), other: lost, count: __Raw.wrappingAdd(last, right: 1)))
+	past = testMissing(lost, at: traceCall(lost, at: dumpGreenHead(lost, g: stop.g, now: 0), place: __Raw.wrappingSub(stub, right: 1)))
+	__Raw.storeByte(lost, offset: past, value: dumpLineEnd)
+	report("where the frame of the stop is lost", ok: bytesEqual(testListed(stop.g), other: lost, count: __Raw.wrappingAdd(past, right: 1)))
 end 'testBroken'
 
 function testMissing(line Count, at Count) returns Count
