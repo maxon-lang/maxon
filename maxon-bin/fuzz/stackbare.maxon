@@ -1,0 +1,58 @@
+// A bare program has no scheduler and no heap, so its areas lie in blocks that no other program uses in that way: a recursion
+// through an interface's parameter makes an interface's value of an enum at every level and lends a variable for a callee to
+// set, so that the areas of the levels take far more than a first block, on the stack of main's own thread.
+
+// bareProgramPercent is how often a program that exits clean and uses no `async` is bare.
+let bareProgramPercent = 40
+
+// The levels of a bare program's recursion, at each of which it takes an area of an interface's value and a variable: past
+// 64 KiB of areas at the fewest.
+let bareLeastDepth = 4000 as Count
+
+let bareExtraDepth = 16000 as Count
+
+let bareMaxMark = 1000 as Count
+
+let bareMaxWeight = 1000 as Count
+
+// bareSum is what a recursion of that depth gives: at each level d its mark, which is d + mark, and the weight of the value
+// that runs it, forth at the first two levels and from then on back at the even levels and forth at the odd ones.
+function bareSum(depth Count, mark Count, forth Count, back Count) returns Count
+	let marks = try depth * (depth - 1) / 2 + depth * mark otherwise panic("fuzz: a sum past memory")
+	// The even levels from 2 to the last.
+	let evens = try (depth - 1) / 2 otherwise panic("fuzz: a depth below a level")
+	return try marks + (depth - evens) * forth + evens * back otherwise panic("fuzz: a sum past memory")
+end 'bareSum'
+
+function bareSection(mutates w StacksWriter, number Count)
+	let depth = w.rand.atLeast(bareLeastDepth, extra: bareExtraDepth)
+	let mark = w.rand.atLeast(1, extra: bareMaxMark)
+	let forth = w.rand.atLeast(1, extra: bareMaxWeight)
+	let back = try forth + w.rand.atLeast(1, extra: bareMaxWeight) otherwise panic("fuzz: a weight past memory")
+	let stepper = "Stepper{number}"
+	let walk = "Walk{number}"
+	let marked = "mark{number}"
+	let overflow = orOutOfRange()
+	w.declareLevel()
+	let step = "{kwFunction} step(walker {stepper}, depth Level) {kwReturns} Level"
+	var body = StringList.create(0)
+	body.push("{kwIf} depth >= {depth} {kwThen} {kwReturn} 0")
+	body.push("{kwVar} set {kwAs} Level")
+	body.push("{marked}(set, depth: depth)")
+	body.push("{kwVar} below = 0 {kwAs} Level")
+	body.push("{kwIf} depth mod 2 == 0 'even'")
+	body.push("\tbelow = walker.step({walk}.back, depth: depth + 1)")
+	body.push("{kwEnd} 'even' {kwElse} 'odd'")
+	body.push("\tbelow = walker.step({walk}.forth, depth: depth + 1)")
+	body.push("{kwEnd} 'odd'")
+	body.append(block("{kwLet} weight = {kwMatch} self 'walk'", label: "walk", body: ["forth {kwGives} {forth}", "back {kwGives} {back}"]))
+	body.push("{kwReturn} {kwTry} below + set + weight {overflow}")
+	declareImplemented(w, face: stepper, method: step, label: "step", header: "{kwEnum} {walk} {kwImplements} {stepper}", name: walk, members: ["forth", "back"] as StringList, body: body)
+	w.declare(block("{kwFunction} {marked}({kwSets} out Level, depth Level)", label: marked, body: ["out = {kwTry} depth + {mark} {overflow}"]))
+	var section = StringList.create(0)
+	section.push("{kwLet} first = {walk}.forth")
+	section.push("{kwLet} walked = first.step({walk}.forth, depth: 0)")
+	section.push("{kwIf} walked != {bareSum(depth, mark: mark, forth: forth, back: back)} {kwThen} {printedText("wrong bare {number}")}")
+	sectionLine(w, body: section, line: "bare {number} ok")
+	declareSection(w, number: number, names: StringList.create(0), arguments: StacksArguments.create(0), body: section)
+end 'bareSection'

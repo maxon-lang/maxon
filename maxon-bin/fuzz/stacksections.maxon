@@ -592,9 +592,13 @@ function waitlessDoors() returns StacksDoors
 	return doors
 end 'waitlessDoors'
 
-// writeSections writes the sections of a program, in the order main runs them.
-function writeSections(mutates w StacksWriter)
+// writeSections writes the sections of a program, in the order main runs them. clean is whether the program exits clean.
+function writeSections(mutates w StacksWriter, clean bool)
 	let waiting = w.rand.chance(waitingSectionsPercent)
+	if clean and not waiting and w.rand.chance(bareProgramPercent) 'bare'
+		bareSection(w, number: 1)
+		return
+	end 'bare'
 	var doors = waitlessDoors()
 	if waiting then doors.push(StacksDoor.asyncAwait)
 	var number = 0 as Count
@@ -609,7 +613,11 @@ function writeSections(mutates w StacksWriter)
 	if not waiting then return
 	number = table.successor(number)
 	waitSection(w, number: number)
-	if w.rand.chance(loopSectionsPercent) then loopSection(w, number: table.successor(number))
+	if w.rand.chance(loopSectionsPercent) 'loops'
+		number = table.successor(number)
+		loopSection(w, number: number)
+	end 'loops'
+	if w.rand.chance(lendSectionsPercent) then lendSection(w, number: table.successor(number))
 end 'writeSections'
 
 // A climb keeps its locals live across its own call, a word each. Every native target (x64-windows, x64-linux, arm64-linux,
@@ -645,6 +653,35 @@ function climbSum(depth Count, locals Count) returns Count
 	return try levels + depth * (locals * (locals + 1) / 2) otherwise panic("fuzz: a sum past memory")
 end 'climbSum'
 
+// sinkDeclaration is the function whose result a recursion begins its locals from, which hides what they hold from it.
+function sinkDeclaration() returns StringList
+	return block("{kwFunction} sink(x Level) {kwReturns} Level", label: "sink", body: ["{kwReturn} {kwTry} x + 1 {orOutOfRange()}"])
+end 'sinkDeclaration'
+
+// levelLocals begins the body of a level of a recursion that goes to depth: its end, and locals begun from what sink hides,
+// each live across the level's call. It gives the terms of their sum, first first.
+function levelLocals(mutates body StringList, depth Count, locals Count, consumes first String) returns StringList
+	body.push("{kwIf} depth >= {depth} {kwThen} {kwReturn} 0")
+	body.push("{kwLet} n = sink(depth)")
+	var summed = StringList.create(0)
+	summed.push(first)
+	for local in 0 upto locals 'locals'
+		body.push("{kwLet} v{local} = {kwTry} n + {local + 1} {orOutOfRange()}")
+		summed.push("v{local}")
+	end 'locals'
+	return summed
+end 'levelLocals'
+
+// declareImplemented declares the interface face of one method and, under header, what implements it, whose members are
+// those given and then the method, named label, with body.
+function declareImplemented(mutates w StacksWriter, face String, method String, label String, header String, name String, consumes members StringList, body StringList)
+	w.declare(block("{kwInterface} {face}", label: face, body: [method.clone()]))
+	var held = members
+	held.push("")
+	held.append(block(method, label: label, body: body.clone()))
+	w.declare(block(header, label: name, body: held))
+end 'declareImplemented'
+
 // climbSection writes a recursion, which calls itself through a door, and a section that runs it from main and, in a program
 // that waits, from a coroutine as well.
 function climbSection(mutates w StacksWriter, number Count, waiting bool)
@@ -660,17 +697,10 @@ function climbSection(mutates w StacksWriter, number Count, waiting bool)
 	let depth = w.rand.atLeast(shallowest, extra: try deepest - shallowest otherwise panic("fuzz: a depth below 0"))
 	let overflow = orOutOfRange()
 	w.declareLevel()
-	w.declareOnce("sink", declaration: block("{kwFunction} sink(x Level) {kwReturns} Level", label: "sink", body: ["{kwReturn} {kwTry} x + 1 {overflow}"]))
+	w.declareOnce("sink", declaration: sinkDeclaration())
 	let callee = StacksCallee.make("climb", prefix: "Climb", number: number, names: ["depth"], types: ["Level"], result: "Level")
 	var body = StringList.create(0)
-	body.push("{kwIf} depth >= {depth} {kwThen} {kwReturn} 0")
-	body.push("{kwLet} n = sink(depth)")
-	var summed = StringList.create(0)
-	summed.push("below")
-	for local in 0 upto locals 'locals'
-		body.push("{kwLet} v{local} = {kwTry} n + {local + 1} {overflow}")
-		summed.push("v{local}")
-	end 'locals'
+	var summed = levelLocals(body, depth: depth, locals: locals, first: "below")
 	body.append(callLines(door, callee: callee, arguments: ["depth + 1"], into: "below"))
 	body.push("{kwReturn} {kwTry} {summed.joined(separator: " + ")} {overflow}")
 	w.calleeBehind(door, callee: callee, body: body)

@@ -1,0 +1,33 @@
+// Two buffers of a function, of which one is passed on, keep their distance over a call that has the green thread's stack grow:
+// the distance of two objects of a frame is a number, and what it reaches from the buffer that was passed on is the other one.
+// unsupported-targets: wasm32-wasi
+//> 2
+
+let testBufferBytes = 64 as Count
+
+// testDepth is how deep the callee goes, far past a first stack.
+let testDepth = 2000 as Count
+
+function main() returns ExitCode
+	let run = async testKept()
+	print("{await run}\n")
+	return 0
+end 'main'
+
+function testKept() returns Count
+	sleep(1)
+	let passed = __Raw.frameBuffer(testBufferBytes)
+	let held = __Raw.frameBuffer(testBufferBytes)
+	__Raw.storeWord(held, offset: 0, value: 1)
+	let apart = __Raw.wrappingSub(held, right: passed)
+	_ = testGrown(passed, depth: 0)
+	__Raw.storeWord(held, offset: 0, value: 2)
+	return __Raw.loadWord(__Raw.wrappingAdd(passed, right: apart), offset: 0)
+end 'testKept'
+
+function testGrown(buffer Count, depth Count) returns Count
+	__Raw.storeWord(buffer, offset: 0, value: depth)
+	if depth >= testDepth then return 0
+	let below = testGrown(buffer, depth: __Raw.wrappingAdd(depth, right: 1))
+	return __Raw.wrappingAdd(below, right: __Raw.loadWord(buffer, offset: 0))
+end 'testGrown'
