@@ -1847,6 +1847,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 21:49:07 | ef2b0d1f | Update three spec cases after exact shr range tracking (a7f06cb6) | 496533 | 9064 | 8526 | 8372 | 24911844 | 1867.7 | 1965.0 | eric-pc x64-windows | Lint +16.3% since 96e129da | 5018 | 117158 | 2.2 | 3.1 | 0.5 | 24874 | — | 243960084661 (index 96.993797, bbc799f0) |
 | 2026-12-26 22:00:14 | 05050373 | Json.stringify and Json.quote refuse what JSON cannot hold | 496574 | 9039 | 8505 | 8213 | 24885668 | 1877.0 | 1968.7 | eric-pc x64-windows | Lint +18.0% since 96e129da | 4958 | 117204 | 1.3 | 1.6 | 0.7 | 25233 | — | 243121951104 (index 96.819462, ef2b0d1f) |
 | 2026-12-26 22:07:08 | 990da622 | A dump lists a thread that stands in the stop of its green thread from the instruction that was stopped, and names that function's caller | 496580 | 9064 | 8502 | 8184 | 24886308 | 1878.3 | 1969.6 | eric-pc x64-windows | Lint +16.1% since 96e129da | 4945 | 117233 | 1.3 | 2.5 | 0.7 | 24821 | — | 243172655146 (index 96.816266, 05050373) |
+| 2026-12-26 22:17:21 | 5501db50 | The header comparison tests check a program once for each target, on one parse of the library | 496580 | 8994 | 8246 | 8221 | 24886308 | 1880.8 | 1974.2 | eric-pc x64-windows | Lint +15.9% since 96e129da | 4966 | 117233 | 3.8 | 2.8 | 0.9 | 24794 | — | 243017316431 (index 96.836982, 990da622) |
 
 ## Accepted rises
 
@@ -2853,6 +2854,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 21:49:07 | ef2b0d1f | eric-pc x64-windows | 6 | 50687017 | 10954.3 | 14953 | 1131.4 | 1.998 | 2.21 | 1.85 | — | 33276671 | 2.000 |
 | 2026-12-26 22:00:14 | 05050373 | eric-pc x64-windows | 6 | 50687581 | 10954.3 | 15203 | 1132.8 | 1.998 | 2.37 | 1.89 | — | 33277235 | 2.000 |
 | 2026-12-26 22:07:08 | 990da622 | eric-pc x64-windows | 6 | 50691244 | 10954.5 | 15031 | 1121.5 | 1.998 | 2.06 | 1.73 | — | 33277235 | 2.000 |
+| 2026-12-26 22:17:21 | 5501db50 | eric-pc x64-windows | 6 | 50691244 | 10954.5 | 14828 | 1132.0 | 1.998 | 2.17 | 1.84 | — | 33277235 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
