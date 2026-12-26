@@ -1760,6 +1760,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 09:14:54 | dc68208f | A thread that was made and never started does not keep a stopped process from rest | 483176 | 8931 | 8321 | 8067 | 23846884 | 1802.9 | 1897.1 | eric-pc x64-windows | Lint +233.5% since ad119e4c | 4910 | 109986 | 3.9 | 1.8 | 1.0 | 68926 | — | 234992975941 (index 97.118640, ad119e4c) |
 | 2026-12-26 09:37:32 | 74cba0d9 | Join folded request header lines in HttpServer as Go and HttpClient do | 483176 | 8936 | 7988 | 8244 | 23849700 | 1800.7 | 1897.2 | eric-pc x64-windows | Lint +233.5% since ad119e4c | 4873 | 110081 | 2.6 | 2.0 | 1.2 | 68930 | — | 235078801507 (index 97.046639, dc68208f) |
 | 2026-12-26 09:45:45 | 5c0db832 | The walk for a frame's homes runs until an address stops changing, and reads no parameter too early | 483243 | 8837 | 8138 | 8190 | 23853220 | 1805.3 | 1896.7 | eric-pc x64-windows | Lint +233.9% since ad119e4c | 4905 | 110081 | 3.1 | 1.8 | 0.2 | 69018 | — | 235052557562 (index 97.205161, 74cba0d9) |
+| 2026-12-26 09:53:08 | 3792a1aa | Json reads whole numbers exactly and refuses nesting past 512 | 483249 | 8809 | 8486 | 8054 | 23857764 | 1806.8 | 1896.8 | eric-pc x64-windows | Lint +234.6% since ad119e4c | 4902 | 110195 | 3.8 | 0.4 | 1.4 | 69176 | — | 235145804410 (index 97.260559, 5c0db832) |
 
 ## Accepted rises
 
@@ -2679,6 +2680,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 09:14:54 | dc68208f | eric-pc x64-windows | 6 | 50144154 | 10959.8 | 15437 | 1130.9 | 1.998 | 2.01 | 1.84 | — | 32994144 | 2.000 |
 | 2026-12-26 09:37:32 | 74cba0d9 | eric-pc x64-windows | 6 | 50144215 | 10959.8 | 15125 | 1123.8 | 1.998 | 2.14 | 1.83 | — | 32994205 | 2.000 |
 | 2026-12-26 09:45:45 | 5c0db832 | eric-pc x64-windows | 6 | 50173847 | 10962.5 | 14593 | 1123.5 | 1.998 | 2.16 | 1.83 | — | 32994205 | 2.000 |
+| 2026-12-26 09:53:08 | 3792a1aa | eric-pc x64-windows | 6 | 50173972 | 10962.5 | 14671 | 1126.0 | 1.998 | 2.13 | 1.83 | — | 32994330 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
