@@ -71,6 +71,9 @@ Each seed makes, from `SeededRandom`, and so the same on every host:
   probe's own gives (a map of paths, `extractmodel.maxon`), with no link of the archive leading out, and extracted again
   with `replace` the same tree. Where the system makes no link, the trees hold none, and those seeds are counted.
 
+A stream of `DeflateWriter` is no longer than its content and 5 bytes for each 16 KB of it, and one more, and
+`Gzip.decompress` ends a damaged gzip file as a `GzipReader` does.
+
 Every reading ends with entries or content, or with a typed error that stays; the same bytes read the same however the source
 gives them, in pieces or with timeouts; no call of a reader allocates past 256 KiB and 64 bytes for each byte it has been given;
 no process of the run holds more than 256 MiB, and none hangs past its deadline. Where `go` is on the `PATH`, the verb builds

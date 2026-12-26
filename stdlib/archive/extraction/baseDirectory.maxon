@@ -1,8 +1,5 @@
 // The directory that an extraction holds from its beginning to its end, found by the one path that is ever opened.
 
-// The working directory, which a path of one name that is not there lies in.
-let WorkingDirectory = "."
-
 // The deepest directory of a path that is there.
 type BaseDirectory
 	let held as directory.__HeldDirectory
@@ -17,7 +14,7 @@ type BaseDirectory
 		var path = into.clone()
 		var upward = StringArray.create(0)
 		while true 'upward'
-			let spelled = filepath.FilePath.spelledAs(WorkingDirectory) if path.isEmpty() and not upward.isEmpty() else path.clone()
+			let spelled = path.orWorkingDirectory() if not upward.isEmpty() else path.clone()
 			let held = try directory.__HeldDirectory.open(spelled) otherwise (e) 'unopened'
 				if e != __HeldDirectoryError.notFound then throw unopenedBase(path, cause: e)
 				path = try parentOfMissing(path, upward: upward)
@@ -32,10 +29,8 @@ end 'BaseDirectory'
 // The path that the last name of `path` is in, the name added to `upward`. A path that is only a root has none, and a `..`
 // behind a directory that is not there leads nowhere.
 function parentOfMissing(path filepath.FilePath, mutates upward StringArray) returns filepath.FilePath throws ExtractError
-	let rootLength = filepath.FilePath.rootLengthOf(path.path) as Count
-	if path.path.byteLength() == rootLength then throw ExtractError.uncreated(path.clone(), failure: file.FileFailure.notFound)
-	let parent = try path.parent() otherwise filepath.FilePath.spelledAs(path.path.sliceBytes(0, endPos: rootLength).clone())
-	let name = path.path.sliceBytes(rootLength, endPos: path.path.byteLength()).clone() if parent.path.byteLength() == rootLength else path.filename()
+	if path.path.byteLength() == filepath.FilePath.rootLengthOf(path.path) as Count then throw ExtractError.uncreated(path.clone(), failure: file.FileFailure.notFound)
+	let (parent, name) = path.holderAndName()
 	if name.isEmpty() or name == CurrentName then return parent
 	if not directory.isEntryName(name, rules: filepath.hostPathRules()) then throw ExtractError.uncreated(path.clone(), failure: file.FileFailure.failed)
 	upward.push(name)
@@ -45,6 +40,8 @@ end 'parentOfMissing'
 function unopenedBase(path filepath.FilePath, cause __HeldDirectoryError) returns ExtractError
 	if cause != __HeldDirectoryError.otherKind then return ExtractError.uncreated(path.clone(), failure: cause.failure())
 	let mode = try File.mode(path) otherwise return ExtractError.uncreated(path.clone(), failure: cause.failure())
+	// A directory that is there again was none as it was opened.
+	if mode.kind == file.FileKind.directory then return ExtractError.uncreated(path.clone(), failure: cause.failure())
 	return ExtractError.inTheWay(path.clone(), kind: mode.kind)
 end 'unopenedBase'
 

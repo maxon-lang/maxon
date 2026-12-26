@@ -11,6 +11,10 @@ let AddedChunkBytes = 65536 as stream.ReadCapacity
 /// entry has the writer's time, the owner is 0 with no names, and the permission bits are 0755 for a directory and for
 /// what may be executed and 0644 for every other entry.
 ///
+/// The writer takes two entries of one name, and `Archive.extract` takes no archive that has them, only a directory being
+/// named again: give each file and link a name of its own, across `addTree`, `addContents` and the other calls. It takes no
+/// entry at or below the name of a link of the archive either.
+///
 /// The writer keeps its first failure, which `finish` throws. No entry is added after it, so the calls that add entries
 /// throw nothing. A name or a link's text that is not UTF-8 or has more than 65,535 bytes, a directory's name counted with
 /// the `/` that the archive states, is `unsupported`. The writer is linear: `finish` ends the archive, and `abandon` deletes the file.
@@ -32,7 +36,8 @@ public type ArchiveFileWriter
 	end 'create'
 
 	/// Add the file at `source`, or the one that a link there names, as the entry `at`. Its size is taken first, and a
-	/// file that grows or shrinks while it is read is `sizeDiffers`. The content is read in pieces. What is no regular
+	/// file that grows or shrinks while it is read is `sizeDiffers`, as is one whose content is not of the size that the
+	/// system states for it, as under `/proc` and `/sys`. The content is read in pieces. What is no regular
 	/// file is `unsupported`, and a file that cannot be read is `ArchiveError.file`, as is one that another program makes
 	/// something else of while it is added. A FIFO is never waited for.
 	public function addFile(mutates self, source filepath.FilePath, at archiveentry.ArchivePath, permission FilePermission = FilePermission.normal)
@@ -168,17 +173,15 @@ public type ArchiveFileWriter
 		end 'unsized'
 		try self.writeEntry(at, kind: archiveentry.ArchiveEntryKind.file(size), permissions: permissions)
 		steps.before(ReadingStep.readContent, name: at.text)
-		var copied = 0 as FileSize
 		while true 'copying'
 			let chunk = try content.readSome(AddedChunkBytes) otherwise 'unread'
 				throw archiveentry.ArchiveError.file(source.clone(), failure: file.FileFailure.failed)
 			end 'unread'
 			if chunk.isEmpty() then break
-			// Content past the size is refused here, so `copied` never passes it.
 			try self.writer.writeContent(chunk)
-			copied = try copied + chunk.count() as FileSize otherwise panic("ArchiveFileWriter.writeContentOf: no more than the size is written")
 		end 'copying'
-		if copied != size then throw archiveentry.ArchiveError.sizeDiffers(at.clone())
+		// A file that held less than its size is met here, before a later entry can fail and be taken for the first failure.
+		try self.writer.requireContent()
 	end 'writeContentOf'
 
 	function writeTree(mutates self, mutates steps S, directory filepath.FilePath, at archiveentry.ArchivePath) uses S throws archiveentry.ArchiveError where S implements ReadingSteps

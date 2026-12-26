@@ -1,0 +1,163 @@
+// A process that is killed while it extracts loses no file: this program starts itself as a child that extracts two archives
+// of the same ten names into a directory in turn, with `replace`, over and over, and kills it at twelve different moments.
+// After each kill every name holds the whole content of one archive or of the other. A name may be empty only while the
+// private directory holds both, the old file and the new one, as between the two moves of a host without an exchange.
+// Where the kills fell is said on standard error.
+// unsupported-targets: wasm32-wasi
+// native-only: streams
+//> the child extracted, was killed 12 times, and no kill lost a file
+
+let fileCount = 10
+
+// As many as end within a few seconds where each call on a file takes a millisecond.
+let killCount = 12
+
+let PrivatePrefix = ".maxon-extract-"
+
+typealias Versions = Array with ByteArray
+
+typealias FromBytes = TarReader with BytesSource
+
+typealias ToBytes = TarWriter with BytesSink
+
+// The content of the file `number` in the archive `version`: short, so that much of an extraction is its moves into place.
+function content(version String, number Count) returns String
+	return "{version} {number}\n"
+end 'content'
+
+function archiveOf(version String) returns ByteArray
+	var writer = ToBytes.over(BytesSink.create())
+	for number in 1 to fileCount 'files'
+		let text = content(version, number: number)
+		try writer.begin(ArchiveEntry.create(try ArchivePath.from("{number}") otherwise panic("a sound name"), kind: ArchiveEntryKind.file(text.byteLength() as FileSize))) otherwise panic("cannot begin")
+		try writer.writeContent(text.toByteArray()) otherwise panic("cannot write")
+	end 'files'
+	let sink = try writer.finish() otherwise panic("cannot end")
+	return sink.finish()
+end 'archiveOf'
+
+// Whether `archive` was extracted into `into`. A refusal is said on standard output, which the program reads.
+function extracted(archive ByteArray, into FilePath) returns bool
+	var reader = FromBytes.over(BytesSource.over(archive.clone()))
+	try Archive.extractFrom(reader, into: into, limits: ArchiveLimits.create(1_000_000), existing: ExistingFiles.replace) otherwise (e) 'refused'
+		print("{e.displayReason()}\n")
+		return false
+	end 'refused'
+	return true
+end 'extracted'
+
+// The child: one extraction, then the line that says so, then both archives in turn until it is killed.
+function child(into FilePath) returns ExitCode
+	let one = archiveOf("one")
+	let two = archiveOf("two")
+	if not extracted(two, into: into) then return 1
+	print("extracting\n")
+	while true 'turns'
+		if not extracted(one, into: into) then return 1
+		if not extracted(two, into: into) then return 1
+	end 'turns'
+	return 0
+end 'child'
+
+// The contents of every file below `directory`.
+function addContentsBelow(directory FilePath, mutates found StringArray)
+	for entry in try Directory.list(directory) otherwise panic("cannot list {directory.path}") 'entries'
+		if Directory.isDirectory(entry) 'below'
+			addContentsBelow(entry, found: found)
+		end 'below' else 'file'
+			found.push(try File.readText(entry) otherwise panic("cannot read {entry.path}"))
+		end 'file'
+	end 'entries'
+end 'addContentsBelow'
+
+// Whether the private directories of `into` hold both contents of the file `number`.
+function keepsBoth(into FilePath, number Count) returns bool
+	var kept = StringArray.create(0)
+	for entry in try Directory.list(into) otherwise panic("cannot list {into.path}") 'entries'
+		if entry.filename().startsWith(PrivatePrefix) then addContentsBelow(entry, found: kept)
+	end 'entries'
+	return kept.contains(content("one", number: number)) and kept.contains(content("two", number: number))
+end 'keepsBoth'
+
+// How many names of `into` hold the content of the archive `one`, those that the archives do not name checked to be private
+// directories alone.
+function requireNothingLost(into FilePath, kill Count) returns Count
+	var named = 0 as Count
+	for entry in try Directory.list(into) otherwise panic("cannot list {into.path}") 'entries'
+		if not entry.filename().startsWith(PrivatePrefix) then named = try named + 1 otherwise panic("few names")
+	end 'entries'
+	var ofOne = 0 as Count
+	var there = 0 as Count
+	for number in 1 to fileCount 'files'
+		let one = content("one", number: number)
+		let two = content("two", number: number)
+		let path = into.join("{number}")
+		if not File.exists(path) 'empty'
+			if not keepsBoth(into, number: number) then panic("kill {kill}: '{number}' is empty, and a file of it is not kept")
+			continue 'files'
+		end 'empty'
+		there = try there + 1 otherwise panic("few files")
+		let text = try File.readText(path) otherwise panic("cannot read {path.path}")
+		if text == one 'first'
+			ofOne = try ofOne + 1 otherwise panic("few files")
+		end 'first' else if text != two 'neither'
+			panic("kill {kill}: '{number}' holds neither content, {text.byteLength()} bytes")
+		end 'neither'
+	end 'files'
+	if named != there then panic("kill {kill}: a name that the archives do not have")
+	return ofOne
+end 'requireNothingLost'
+
+// Start a child that extracts into `into`, kill it `pauseMs` after its first extraction, and wait for its end.
+function killed(into FilePath, pauseMs Milliseconds) throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	var started = try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: ["child", into.path.clone()])
+	var out = try started.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
+	match said 'said'
+		line(text) then requireExtracting(text)
+		ended then panic("the child ended before it had extracted")
+	end 'said'
+	sleep(pauseMs)
+	var isKilled = true
+	try started.kill() otherwise 'gone'
+		isKilled = false
+	end 'gone'
+	_ = try started.wait()
+	// A child that ended by itself has said why.
+	let after = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
+	match after 'after'
+		line(text) then panic("the child said: {text}")
+		ended then requireKill(isKilled)
+	end 'after'
+	started.release()
+end 'killed'
+
+function requireKill(isKilled bool)
+	if not isKilled then panic("the child refused its kill")
+end 'requireKill'
+
+function requireExtracting(said String)
+	if said != "extracting" then panic("the child said: {said}")
+end 'requireExtracting'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(FilePath.init(args.get(2)))
+	let place = try Directory.createTemporary("maxon-killed-*") otherwise return 1
+	var mixed = 0 as Count
+	for kill in 0 upto killCount 'kills'
+		let into = place.join("into-{kill}")
+		// The pauses grow with the square of the kill's number, up to under 100 ms, so that the kills fall early and late in an
+		// extraction whether it takes one millisecond or many.
+		try killed(into, pauseMs: (kill * kill * 3 / 4) as Milliseconds) otherwise (e) 'unrun'
+			panic("kill {kill}: {e.displayReason()}")
+		end 'unrun'
+		let ofOne = requireNothingLost(into, kill: kill)
+		if ofOne != 0 and ofOne != fileCount then mixed = try mixed + 1 otherwise panic("few kills")
+	end 'kills'
+	printError("kills that fell among the moves into place: {mixed} of {killCount}\n")
+	print("the child extracted, was killed {killCount} times, and no kill lost a file\n")
+	_ = Directory.removeTree(place)
+	return 0
+end 'main'

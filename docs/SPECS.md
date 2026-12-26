@@ -591,7 +591,7 @@ What a case must pin:
 
 ## Saved Canra specs
 
-Exact copies of published [Canra](https://canra.dev) specifications for standard-library primitives are saved under
+Exact copies of published [Canra](https://canra.dev) specifications for the standard library are saved under
 `.canra/specs/<owner>/<name>/`, with `<name>.spec.md` and `metadata.json` (`owner`, `name`, `version`,
 `content_hash`). `.canra/.gitattributes` sets `* -text` so checkouts on Windows keep the exact bytes. The gate
 verifies the layout, ASCII-only bytes (no carriage returns), and SHA-256 hashes offline whenever `.canra/` changes.
@@ -680,4 +680,5 @@ a replayed pass prints them too.
 | `rsa` | `stdlib/crypto/rsa/Rsa.maxon` | `specs/rsa.md` |
 | `x509` | `stdlib/crypto/x509/X509.maxon` | `specs/x509.md` |
 | `tls` | `stdlib/net/tls/Tls13KeySchedule.maxon`, `stdlib/net/tls/Tls12Prf.maxon`, `stdlib/net/tls/TlsRecordProtection.maxon`, `stdlib/net/tls/TlsHandshakeMessage.maxon`, `stdlib/net/tls/TlsClientHandshake.maxon`, `stdlib/net/tls/TlsServerHandshake.maxon`, `stdlib/net/tls/Tls12ClientFlow.maxon`, `stdlib/net/tls/Tls12ServerFlow.maxon` | `specs/tls13-key-schedule.md`, `specs/tls12-prf.md`, `specs/tls-record.md`, `specs/tls-handshake-codec.md`, `specs/tls-handshake.md`, `specs/tls-handshake-negotiation.md`, `specs/tls-handshake-server.md`, `specs/tls12-handshake.md`, `specs/tls12-handshake-server.md` |
+| `tar` | `stdlib/archive/tarformat/`, `stdlib/archive/archiveentry/ArchivePath.maxon`, `stdlib/archive/extraction/` | `stdlib/archive/tarformat/CanraTar.maxtest`, `stdlib/archive/extraction/CanraTarNames.maxtest` |
 

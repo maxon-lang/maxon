@@ -1,7 +1,14 @@
 /// A writer of a tar archive.
 /// @category Archive
 
-typealias WrittenPath = core.Option with archiveentry.ArchivePath
+// What the content that is written belongs to.
+union Begun
+	// No entry has been begun.
+	nothing
+	// The entry that `begin` was last given is refused.
+	refused
+	entry(path archiveentry.ArchivePath)
+end 'Begun'
 
 /// Writes entries as a tar archive to its sink: a ustar header for each, and before it a pax extended header where the
 /// ustar header cannot hold a value. A `GzipWriter` as the sink makes a `.tar.gz` file. The same entries with the same
@@ -18,13 +25,13 @@ typealias WrittenPath = core.Option with archiveentry.ArchivePath
 public type TarWriter uses Sink where Sink implements stream.ByteSink
 	var sink as Sink
 	var encoder as tarformat.TarEncoder
-	// The entry last begun, whose content the encoder counts.
-	var path as WrittenPath
+	// The encoder counts the content of the entry here.
+	var begun as Begun
 	var failure as archiveentry.KeptFailure
 
 	/// A writer to `sink`.
 	public static function over(consumes sink Sink) returns Self
-		return Self{sink: sink, encoder: tarformat.TarEncoder.create(), path: WrittenPath.none, failure: archiveentry.KeptFailure.none()}
+		return Self{sink: sink, encoder: tarformat.TarEncoder.create(), begun: Begun.nothing, failure: archiveentry.KeptFailure.none()}
 	end 'over'
 
 	/// Write what stands before the content of `entry`. Throws `sizeDiffers` where the entry before has less content than
@@ -34,6 +41,7 @@ public type TarWriter uses Sink where Sink implements stream.ByteSink
 	public function begin(mutates self, entry archiveentry.ArchiveEntry) throws archiveentry.ArchiveError
 		try self.failure.requireSound()
 		try self.requireContent()
+		self.begun = Begun.refused
 		let written = try tarEntryOf(entry)
 		let headers = try self.encoder.begin(written) otherwise (e) 'refused'
 			match e 'refusal'
@@ -41,15 +49,20 @@ public type TarWriter uses Sink where Sink implements stream.ByteSink
 				sizeDiffers panic("TarWriter.begin: the content before has been required")
 			end 'refusal'
 		end 'refused'
-		self.path = WrittenPath.some(entry.path.clone())
+		self.begun = Begun.entry(entry.path.clone())
 		try self.send(headers)
 	end 'begin'
 
 	/// Write `content`, the next bytes of the content of the entry that `begin` was last given. Where it would pass the
-	/// entry's size, none of it is written and `sizeDiffers` thrown. Content before the first entry is `unsupported`.
+	/// entry's size, none of it is written and `sizeDiffers` thrown. Content before the first entry, or of an entry that
+	/// `begin` refused, is `unsupported`, even none: nothing of it is written, and the writer stays as it was.
 	public function writeContent(mutates self, content ArrayView with Byte) throws archiveentry.ArchiveError
 		try self.failure.requireSound()
-		try self.encoder.countContent(content.count()) otherwise throw self.wrongSize()
+		match self.begun 'begun'
+			nothing then throw archiveentry.ArchiveError.unsupported("content before the first entry")
+			refused then throw archiveentry.ArchiveError.unsupported("content of an entry that was refused")
+			entry then try self.encoder.countContent(content.count()) otherwise throw self.wrongSize()
+		end 'begun'
 		try self.send(content)
 	end 'writeContent'
 
@@ -76,17 +89,18 @@ public type TarWriter uses Sink where Sink implements stream.ByteSink
 	end 'writeEnd'
 
 	// Refuse to go past an entry that lacks content.
-	function requireContent(mutates self) throws archiveentry.ArchiveError
+	export function requireContent(mutates self) throws archiveentry.ArchiveError
 		try self.encoder.requireComplete() otherwise throw self.wrongSize()
 	end 'requireContent'
 
-	// What is thrown of content that is not of the size of the entry begun last, which stays. Before the first entry there
-	// is no size, and the content alone is refused.
+	// What is thrown, and kept, of content that is not of the size of the entry begun last. An encoder that has no entry,
+	// or has refused one, expects no content.
 	function wrongSize(mutates self) returns archiveentry.ArchiveError
-		match self.path.clone() 'entry'
-			some(begun) then return self.failure.keep(archiveentry.ArchiveError.sizeDiffers(begun.clone()))
-			none then return archiveentry.ArchiveError.unsupported("content before the first entry")
-		end 'entry'
+		match self.begun.clone() 'begun'
+			entry(path) then return self.failure.keep(archiveentry.ArchiveError.sizeDiffers(path.clone()))
+			nothing or
+			refused then panic("TarWriter.wrongSize: there is no content to be of another size")
+		end 'begun'
 	end 'wrongSize'
 
 	function send(mutates self, bytes ArrayView with Byte) throws archiveentry.ArchiveError

@@ -80,6 +80,7 @@ function refusals()
 	print("-- refused entries\n")
 	var writer = TarOfCounted.over(FailingSink.failingAt(neverFails))
 	content(writer, bytes: b"early")
+	content(writer, bytes: ByteArray.create(0))
 	begin(writer, entry: ArchiveEntry.create(ArchivePath from "device", kind: ArchiveEntryKind.special))
 	begin(writer, entry: symlinkTo(""))
 	var holdsNul = b"a"
@@ -93,6 +94,20 @@ function refusals()
 	begin(writer, entry: symlinkTo("t"))
 	ended(writer)
 end 'refusals'
+
+// What is written after a `begin` that was refused is no content of the entry before it, and the writer stays sound.
+function contentOfARefusedEntry()
+	print("-- content of a refused entry\n")
+	var writer = TarOfCounted.over(FailingSink.failingAt(neverFails))
+	begin(writer, entry: fileOf(ArchivePath from "good", size: 2))
+	content(writer, bytes: b"ok")
+	begin(writer, entry: ArchiveEntry.create(ArchivePath from "device", kind: ArchiveEntryKind.special))
+	content(writer, bytes: b"x")
+	content(writer, bytes: ByteArray.create(0))
+	begin(writer, entry: fileOf(ArchivePath from "next", size: 1))
+	content(writer, bytes: b"y")
+	ended(writer)
+end 'contentOfARefusedEntry'
 
 function textOf(length Count) returns String
 	var bytes = ByteArray.create(0)
@@ -123,6 +138,7 @@ function main() returns ExitCode
 	long()
 	contentOfADirectory()
 	refusals()
+	contentOfARefusedEntry()
 	longest()
 	return 0
 end 'main'
@@ -151,6 +167,7 @@ end 'main'
 //> finish: the content of "d" is not of the size of its entry
 //> -- refused entries
 //> content: not supported: content before the first entry
+//> content: not supported: content before the first entry
 //> begin: not supported: writing a device or a FIFO
 //> begin: "" is not a safe name
 //> begin: "a\u0000" is not a safe name
@@ -161,6 +178,16 @@ end 'main'
 //> begin: 1 bytes of name
 //> finished after 2 writes
 //> abandoned after 2 writes
+//> -- content of a refused entry
+//> begin: 4 bytes of name
+//> content: 2 bytes
+//> begin: not supported: writing a device or a FIFO
+//> content: not supported: content of an entry that was refused
+//> content: not supported: content of an entry that was refused
+//> begin: 4 bytes of name
+//> content: 1 bytes
+//> finished after 5 writes
+//> abandoned after 5 writes
 //> -- the longest names and targets
 //> begin: 65535 bytes of name
 //> begin: 65534 bytes of name

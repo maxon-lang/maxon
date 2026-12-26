@@ -1669,3 +1669,22 @@ end 'main'
 ```maxoncstderr
 error E3104: <fragment>:3:11: 'File.createLink' lowers to the runtime entry 'rt.at.createLink', which has no wasm32-wasi implementation
 ```
+
+<!-- test: an-archive-file-is-refused-where-there-are-no-file-calls -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The archives in files reach the file calls, so wasm32-wasi refuses each call of `Archive` that a program makes.
+```maxon
+function main() returns ExitCode
+	_ = try Archive.list(FilePath from "a.tar") otherwise return 1
+	var writer = try Archive.create(FilePath from "b.tar", format: ArchiveFormat.tar) otherwise return 2
+	writer.abandon()
+	try Archive.extract(FilePath from "a.tar", into: FilePath from "out", limits: ArchiveLimits.create(1)) otherwise return 3
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: <fragment>:3:18: 'Archive.list' lowers to the runtime entry 'rt.file.open', which has no wasm32-wasi implementation
+error E3104: <fragment>:4:27: 'Archive.create' lowers to the runtime entry 'rt.at.open', which has no wasm32-wasi implementation
+error E3104: <fragment>:5:9: 'writer.abandon' lowers to the runtime entry 'rt.file.close', which has no wasm32-wasi implementation
+error E3104: <fragment>:6:14: 'Archive.extract' lowers to the runtime entry 'rt.file.open', which has no wasm32-wasi implementation
+```

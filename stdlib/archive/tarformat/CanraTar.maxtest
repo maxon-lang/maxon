@@ -1,0 +1,251 @@
+// The codec held to the saved spec `canra/tar`. Its `check_names` judges what a program makes of an entry, which the
+// extraction's connecting file holds. A WebAssembly program opens no file, so it reads no saved spec.
+
+#if not os(Wasi)
+	type CodecAnswers implements specs.SpecAnswers
+		static function create() returns Self
+			return Self{}
+		end 'create'
+
+		function answer(mutates self, vector specs.SpecVector) returns specs.SpecAnswer throws specs.SpecProblem
+			match vector.operation 'called'
+				"read" then return archiveAnswer(try vector.given.bytesAt("archive"))
+				"parse_number" then return numberAnswer(try vector.given.bytesAt("field"))
+				"checksum" then return checksumAnswer(try vector.given.bytesAt("header"))
+				"pax_record" then return recordAnswer(try vector.given.bytesAt("key"), value: try vector.given.bytesAt("value"))
+				"round_trip" then return try roundTripAnswer(try vector.given.itemsAt("entries"))
+				default throws specs.SpecProblem.unanswered(vector.operation.clone())
+			end 'called'
+		end 'answer'
+	end 'CodecAnswers'
+
+	// The archive fed whole, where it reads the same a byte at a time.
+	function archiveAnswer(archive ByteArray) returns specs.SpecAnswer
+		var bytewise = Feeding.over(bytesOneByOne(archive))
+		if bytewise.trace() != traceOf(archive) then return specs.SpecAnswer.refuses("splitReadingDiffers")
+		return readingOf(archive)
+	end 'archiveAnswer'
+
+	function readingOf(archive ByteArray) returns specs.SpecAnswer
+		var feeding = Feeding.over(ByteArrays from [archive.clone()])
+		var entries = specs.SpecValues.create(0)
+		while true 'entries'
+			let step = try feeding.next() otherwise (fault) 'faulted'
+				return specs.SpecAnswer.refuses(fault.name)
+			end 'faulted'
+			match step 'step'
+				needsInput panic("readingOf: input has been fed")
+				ended(how) then return specs.SpecAnswer.gives(specs.SpecValue.record([specs.SpecField.create("entries", value: specs.SpecValue.list(entries)), specs.SpecField.create("end", value: specs.SpecValue.text(endName(how)))]))
+				entry then break
+			end 'step'
+			let content = try feeding.wholeBytes() otherwise (fault) 'cut'
+				return specs.SpecAnswer.refuses(fault.name)
+			end 'cut'
+			entries.push(entryValue(feeding.decoder.entry(), content: content))
+		end 'entries'
+		panic("readingOf: the loop returns")
+	end 'readingOf'
+
+	function endName(how TarEnd) returns String
+		return match how 'how'
+			twoZeroBlocks gives "TwoZeroBlocks"
+			oneZeroBlock gives "OneZeroBlock"
+			noZeroBlock gives "None"
+		end 'how'
+	end 'endName'
+
+	// What the kind of an entry holds beside its name, as the spec's fields: null where the case has none.
+	type KindValues
+		var name as String
+		var target = specs.SpecValue.absent
+		var major = specs.SpecValue.absent
+		var minor = specs.SpecValue.absent
+
+		static function create(consumes name String) returns Self
+			return Self{name: name}
+		end 'create'
+
+		static function linked(consumes name String, to ByteArray) returns Self
+			var values = Self.create(name)
+			values.target = specs.SpecValue.bytes(to.clone())
+			return values
+		end 'linked'
+
+		static function device(consumes name String, numbers TarDevice) returns Self
+			var values = Self.create(name)
+			values.major = numberValue(numbers.major)
+			values.minor = numberValue(numbers.minor)
+			return values
+		end 'device'
+	end 'KindValues'
+
+	function kindValues(kind TarKind) returns KindValues
+		return match kind 'kind'
+			file gives KindValues.create("File")
+			hardLink(to) gives KindValues.linked("HardLink", to: to)
+			symlink(to) gives KindValues.linked("Symlink", to: to)
+			charDevice(numbers) gives KindValues.device("CharDevice", numbers: numbers)
+			blockDevice(numbers) gives KindValues.device("BlockDevice", numbers: numbers)
+			directory gives KindValues.create("Directory")
+			fifo gives KindValues.create("Fifo")
+		end 'kind'
+	end 'kindValues'
+
+	function entryValue(entry TarEntry, content ByteArray) returns specs.SpecValue
+		let kind = kindValues(entry.kind)
+		var held = specs.SpecValue.absent
+		if kind.name == "File" then held = specs.SpecValue.bytes(content.clone())
+		return specs.SpecValue.record([specs.SpecField.create("name", value: specs.SpecValue.bytes(entry.name.clone())), specs.SpecField.create("kind", value: specs.SpecValue.text(kind.name.clone())), specs.SpecField.create("link_target", value: kind.target.clone()), specs.SpecField.create("size", value: numberValue(entry.size() as TarNumber)), specs.SpecField.create("mode", value: numberValue(entry.mode as TarNumber)), specs.SpecField.create("uid", value: numberValue(entry.userId)), specs.SpecField.create("gid", value: numberValue(entry.groupId)), specs.SpecField.create("uname", value: specs.SpecValue.bytes(entry.userName.clone())), specs.SpecField.create("gname", value: specs.SpecValue.bytes(entry.groupName.clone())), specs.SpecField.create("mtime", value: specs.SpecValue.text(String.from(entry.modified.text()))), specs.SpecField.create("dev_major", value: kind.major.clone()), specs.SpecField.create("dev_minor", value: kind.minor.clone()), specs.SpecField.create("content", value: held)])
+	end 'entryValue'
+
+	function numberValue(value TarNumber) returns specs.SpecValue
+		return specs.SpecValue.number("{value}")
+	end 'numberValue'
+
+	function numberAnswer(field ByteArray) returns specs.SpecAnswer
+		let value = try parseNumber(field) otherwise return specs.SpecAnswer.refuses("BadNumber")
+		return specs.SpecAnswer.gives(numberValue(value))
+	end 'numberAnswer'
+
+	function checksumAnswer(header ByteArray) returns specs.SpecAnswer
+		let sums = checksums(header)
+		return specs.SpecAnswer.gives(specs.SpecValue.record([specs.SpecField.create("unsigned", value: numberValue(sums.unsigned as TarNumber)), specs.SpecField.create("signed", value: numberValue(sums.signed as TarNumber))]))
+	end 'checksumAnswer'
+
+	function recordAnswer(key ByteArray, value ByteArray) returns specs.SpecAnswer
+		let record = try paxRecord(key, value: value) otherwise return specs.SpecAnswer.refuses("InvalidRecord")
+		return specs.SpecAnswer.gives(specs.SpecValue.bytes(record))
+	end 'recordAnswer'
+
+	// The entries written by one encoder and read back, or the refusal of the first that no archive holds.
+	function roundTripAnswer(entries specs.SpecValues) returns specs.SpecAnswer throws specs.SpecProblem
+		var encoder = TarEncoder.create()
+		var archive = ByteArray.create(0)
+		for stated in entries 'entries'
+			var written = false
+			match consumes try statedEntry(stated) 'stated'
+				some(made) then written = writeStated(encoder, made: made, archive: archive)
+				none then break
+			end 'stated'
+			if not written then return specs.SpecAnswer.refuses("InvalidEntry")
+		end 'entries'
+		let tail = try encoder.finish() otherwise panic("roundTripAnswer: every content is complete")
+		archive.append(tail)
+		return readingOf(archive)
+	end 'roundTripAnswer'
+
+	// Whether the encoder took the entry, whose header and content it then adds to the archive.
+	function writeStated(mutates encoder TarEncoder, made StatedEntry, mutates archive ByteArray) returns bool
+		let header = try encoder.begin(made.entry) otherwise return false
+		archive.append(header)
+		try encoder.countContent(made.content.count()) otherwise panic("writeStated: the size is the content's")
+		archive.append(made.content.clone())
+		return true
+	end 'writeStated'
+
+	// An entry to write and the content that follows its header.
+	type StatedEntry
+		let entry as TarEntry
+		let content as ByteArray
+
+		static function make(consumes entry TarEntry, consumes content ByteArray) returns Self
+			return Self{entry: entry, content: content}
+		end 'make'
+	end 'StatedEntry'
+
+	typealias MaybeStated = core.Option with StatedEntry
+
+	typealias StatedBytes = core.Option with ByteArray
+
+	// The `TarEntry` that a vector states, or none where the type holds no such value.
+	function statedEntry(stated specs.SpecValue) returns MaybeStated throws specs.SpecProblem
+		let kindName = try stated.textAt("kind")
+		let target = try optionalBytes(stated, name: "link_target")
+		let content = try optionalBytes(stated, name: "content")
+		let major = try optionalNumber(stated, name: "dev_major")
+		let minor = try optionalNumber(stated, name: "dev_minor")
+		let holdsTarget = kindName == "HardLink" or kindName == "Symlink"
+		let holdsDevice = kindName == "CharDevice" or kindName == "BlockDevice"
+		// A case of `TarKind` holds a target or device numbers, or neither, and only a file's header is followed by content.
+		if target.isSome() != holdsTarget or content.isSome() != (kindName == "File") then return MaybeStated.none
+		if major.isSome() != holdsDevice or minor.isSome() != holdsDevice then return MaybeStated.none
+		let held = bytesOrNone(content)
+		var device = TarDevice.create(0, minor: 0)
+		if holdsDevice 'numbers'
+			let majorNumber = try parseDecimal(bytesOrNone(major)) otherwise return MaybeStated.none
+			let minorNumber = try parseDecimal(bytesOrNone(minor)) otherwise return MaybeStated.none
+			device = TarDevice.create(majorNumber, minor: minorNumber)
+		end 'numbers'
+		var kind = TarKind.directory
+		match kindName 'kind'
+			"File" then kind = TarKind.file(held.count() as TarSize)
+			"HardLink" then kind = TarKind.hardLink(bytesOrNone(target))
+			"Symlink" then kind = TarKind.symlink(bytesOrNone(target))
+			"CharDevice" then kind = TarKind.charDevice(device)
+			"BlockDevice" then kind = TarKind.blockDevice(device)
+			"Directory" then kind = TarKind.directory
+			"Fifo" then kind = TarKind.fifo
+			default throws specs.SpecProblem.argument("entries", problem: "holds an entry of the kind {kindName:q}")
+		end 'kind'
+		let modeNumber = try stated.integerAt("mode")
+		let mode = try modeNumber as TarMode otherwise return MaybeStated.none
+		let time = try stated.textAt("mtime")
+		let modified = try TarTime.fromDecimal(time.toByteArray()) otherwise return MaybeStated.none
+		var entry = TarEntry.create(try stated.bytesAt("name"), kind: kind, mode: mode, modified: modified)
+		// An owner's number may lie past what the type holds, so it is read from its text.
+		let userText = try numberText(stated, name: "uid")
+		let groupText = try numberText(stated, name: "gid")
+		entry.userId = try parseDecimal(userText) otherwise return MaybeStated.none
+		entry.groupId = try parseDecimal(groupText) otherwise return MaybeStated.none
+		entry.userName = try stated.bytesAt("uname")
+		entry.groupName = try stated.bytesAt("gname")
+		return MaybeStated.some(StatedEntry.make(entry, content: held))
+	end 'statedEntry'
+
+	// The bytes of the field `<name>_hex`, none where it is null.
+	function optionalBytes(stated specs.SpecValue, name String) returns StatedBytes throws specs.SpecProblem
+		match try stated.at("{name}_hex") 'value'
+			absent then return StatedBytes.none
+			flag or
+			number or
+			text or
+			bytes or
+			list or
+			record then return StatedBytes.some(try stated.bytesAt(name))
+		end 'value'
+	end 'optionalBytes'
+
+	// The text of the number that the field holds, none where it is null.
+	function optionalNumber(stated specs.SpecValue, name String) returns StatedBytes throws specs.SpecProblem
+		match try stated.at(name) 'value'
+			absent then return StatedBytes.none
+			number(text) then return StatedBytes.some(text.toByteArray())
+			flag or
+			text or
+			bytes or
+			list or
+			record then throw specs.SpecProblem.argument(name.clone(), problem: "is neither a number nor null")
+		end 'value'
+	end 'optionalNumber'
+
+	// The bytes that `value` holds, empty where it holds none.
+	function bytesOrNone(value StatedBytes) returns ByteArray
+		match value 'value'
+			some(bytes) then return bytes.clone()
+			none then return ByteArray.create(0)
+		end 'value'
+	end 'bytesOrNone'
+
+	// The text of a field that holds a number.
+	function numberText(stated specs.SpecValue, name String) returns ByteArray throws specs.SpecProblem
+		let text = try optionalNumber(stated, name: name)
+		if not text.isSome() then throw specs.SpecProblem.argument(name.clone(), problem: "is null")
+		return bytesOrNone(text)
+	end 'numberText'
+
+	test 'canra/tar'
+		var spec = specs.SavedSpec.open("canra/tar")
+		spec.leaveOut(specs.SpecSet.operation("check_names"), reason: "the extraction's connecting file runs check_names")
+		spec.check(CodecAnswers.create())
+	end 'canra/tar'
+#endif

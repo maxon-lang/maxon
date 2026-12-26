@@ -130,6 +130,17 @@ end 'checkSound'
 
 let piecesMost = [3 as Count, 300, 70000]
 
+// What the writer promises of content that does not compress: so many bytes more in every so many of its own, at the most.
+let growthMost = 5 as Count
+
+let growthStretch = 16384 as Count
+
+function holdGrowth(stream ByteArray, content ByteArray, effort DeflateEffort, mutates faults StringArray)
+	let stretches = sum(content.count() / growthStretch, other: 1)
+	let most = sum(content.count(), other: try growthMost * stretches otherwise panic("holdGrowth: a bound past a Count"))
+	if stream.count() > most then faults.push("{effort.name}: {content.count()} bytes of content make a stream of {stream.count()}, past the bound of {most}")
+end 'holdGrowth'
+
 // The stream that a `DeflateWriter` makes of `content`, given in one piece, or in pieces where `split`.
 function deflated(content ByteArray, effort DeflateEffort, mutates random SeededRandom, split bool) returns ByteArray throws StreamError
 	var writer = DeflateBytes.over(BytesSink.create(), effort: effort)
@@ -173,6 +184,7 @@ function writtenStreams(mutates random SeededRandom, mutates run SeedRun) return
 		let raw = try deflated(content, effort: effort, random: random, split: false) otherwise panic("writtenStreams: a BytesSink refuses no write")
 		let split = try deflated(content, effort: effort, random: random, split: true) otherwise panic("writtenStreams: a BytesSink refuses no write")
 		if split != raw then run.faults.push("{effort.name}: {content.count()} bytes written in pieces give another stream")
+		holdGrowth(raw, content: content, effort: effort, faults: run.faults)
 		let zipped = Gzip.compress(content, effort: effort)
 		checkDecompressed(zipped, content: content, faults: run.faults)
 		let streams = [MadeStream.make(DataFormat.deflate, bytes: raw, content: content.clone()), MadeStream.make(DataFormat.gzip, bytes: zipped, content: content.clone())]
@@ -280,7 +292,16 @@ let damagedStreams = 8 as Count
 
 let twiceDamagedPercent = 30 as Percent
 
-// A damaged stream reads the same in one piece as in pieces.
+// `Gzip.decompress`, which drives the decoder itself, ends a damaged file as a reader of it does.
+function holdDecompressedAsRead(damaged ByteArray, read ArchiveReading, mutates faults StringArray)
+	let content = try Gzip.decompress(damaged, most: i64.max) otherwise (e) 'refused'
+		if endOfCompressed(e) != read.ending then faults.push("Gzip.decompress of a damaged file threw \"{e.displayReason()}\", against {read.summary()}")
+		return
+	end 'refused'
+	if read.ending != EndOfReading.whole or contentText(content) != itemAt(read.contents, at: 0) then faults.push("Gzip.decompress of a damaged file gave {content.count()} bytes, against {read.summary()}")
+end 'holdDecompressedAsRead'
+
+// A damaged stream reads the same in one piece as in pieces, and as `Gzip.decompress` takes it.
 function checkDamaged(made MadeStream, mutates random SeededRandom, mutates run SeedRun)
 	var at = 0 as Count
 	var bytes = damagedBytes(made.bytes, random: random, at: at)
@@ -289,6 +310,7 @@ function checkDamaged(made MadeStream, mutates random SeededRandom, mutates run 
 	let first = streamReading(made.format, stream: bytes.clone(), chunking: Chunking.whole(), seed: 0, style: whole, faults: run.faults)
 	let second = readingInPieces(made.format, stream: bytes.clone(), random: random, faults: run.faults)
 	requireSameReading(first, second: second, what: "a damaged {made.format.name} stream", faults: run.faults)
+	if made.format == DataFormat.gzip then holdDecompressedAsRead(bytes, read: first, faults: run.faults)
 	run.tally.count("streams damaged: {first.ending.rawValue}")
 	run.batch.add(made.format, bytes: bytes, mine: first, sound: false, what: "{run.label}: a damaged {made.format.name} stream")
 end 'checkDamaged'

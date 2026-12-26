@@ -1,0 +1,61 @@
+// A write of an archive's file that the system refuses, as on a full disk: `finish` throws `unwritten` and deletes the
+// file, as tar and as tar.gz. This program runs itself through `sh` under a limit of a file's size that the content passes,
+// with the signal of that limit ignored, so that the write fails in place of the program. Windows has no such limit that a
+// program without privilege can set.
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignProgram
+//> tar: unwritten, left false
+//> tar.gz: unwritten, left false
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+// The shell counts the limit in blocks of 512 or 1024 bytes; the content is far past it either way.
+let limitedScript = "trap '' XFSZ && ulimit -f 8 && exec \"$0\" child \"$1\""
+
+let contentBytes = 1_000_000
+
+// Bytes that gzip cannot make small.
+function noise() returns ByteArray
+	var random = SeededRandom.create(1)
+	var content = ByteArray.create(0)
+	for _ in 0 upto contentBytes 'bytes'
+		content.push(try random.below(256) as Byte otherwise panic("below the byte values"))
+	end 'bytes'
+	return content
+end 'noise'
+
+function refused(path FilePath, format ArchiveFormat) returns String
+	var writer = try Archive.create(path, format: format) otherwise return "not made"
+	writer.addBytes(noise(), at: ArchivePath from "noise")
+	try writer.finish() otherwise (e) 'unfinished'
+		return "{caseOf(e)}, left {File.exists(path)}"
+	end 'unfinished'
+	return "finished"
+end 'refused'
+
+function caseOf(e ArchiveError) returns String
+	match e 'why'
+		unwritten then return "unwritten"
+		default panic("{e.displayReason()}")
+	end 'why'
+end 'caseOf'
+
+function child(place FilePath) returns ExitCode
+	print("tar: {refused(place.join("a.tar"), format: ArchiveFormat.tar)}\n")
+	print("tar.gz: {refused(place.join("a.tar.gz"), format: ArchiveFormat.tarGzip)}\n")
+	return 0
+end 'child'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(FilePath.init(args.get(2)))
+	let place = try Directory.createTemporary("maxon-refused-write-*") otherwise return 1
+	let own = try Process.executablePath() otherwise return 2
+	let run = try MxSubprocess.run(Executable.name("sh"), arguments: ["-c", limitedScript.clone(), own.path.clone(), place.path.clone()], deadline: childRunDeadlineMs) otherwise (e) 'unrun'
+		panic("sh: {e.displayReason()}")
+	end 'unrun'
+	if not run.succeeded() then panic("the child failed: {run.stdout}{run.stderr}")
+	print(run.stdout)
+	_ = Directory.removeTree(place)
+	return 0
+end 'main'

@@ -6,13 +6,13 @@
 export union TarWriteError implements Error
 	/// The entry has a value that tar cannot hold or that would not be read back; `problem` says which.
 	invalidEntry(problem String)
-	/// The content of the entry `name` is not as long as its size says.
-	sizeDiffers(name ByteArray)
+	/// The content of the current entry is not as long as its size says.
+	sizeDiffers
 
 	public function displayReason() returns String
 		return match self 'error'
 			invalidEntry(problem) gives "the entry cannot be written to a tar archive: {problem}"
-			sizeDiffers(name) gives "the content of '{String.from(name.clone())}' is not as long as its size says"
+			sizeDiffers gives "the content of the entry is not as long as its size says"
 		end 'error'
 	end 'displayReason'
 end 'TarWriteError'
@@ -31,11 +31,10 @@ export type TarEncoder
 	// The bytes of the current entry's content yet to be counted, and the padding that follows them.
 	var remaining as TarSize
 	var padding as Count
-	var name as ByteArray
 
 	/// An encoder before its first entry.
 	export static function create() returns Self
-		return Self{remaining: 0, padding: 0, name: ByteArray.create(0)}
+		return Self{remaining: 0, padding: 0}
 	end 'create'
 
 	/// What stands before the content of `entry`: the padding of the entry before, and the headers of this one. A file's
@@ -55,14 +54,13 @@ export type TarEncoder
 		appendHeader(out, header: TarHeader.of(entry))
 		self.remaining = entry.size()
 		self.padding = tarPadding(self.remaining)
-		self.name = entry.name.clone()
 		return out
 	end 'begin'
 
 	/// Count `count` bytes of the current entry's content, which the caller writes after what it has been given. More
 	/// than the entry's size is refused.
 	export function countContent(mutates self, count Count) throws TarWriteError
-		if count > self.remaining then throw TarWriteError.sizeDiffers(self.name.clone())
+		if count > self.remaining then throw TarWriteError.sizeDiffers
 		self.remaining = (self.remaining - count) as TarSize
 	end 'countContent'
 
@@ -76,7 +74,7 @@ export type TarEncoder
 
 	/// Throw `sizeDiffers` where content of the current entry is yet to be counted.
 	export function requireComplete() throws TarWriteError
-		if self.remaining > 0 then throw TarWriteError.sizeDiffers(self.name.clone())
+		if self.remaining > 0 then throw TarWriteError.sizeDiffers
 	end 'requireComplete'
 
 	function takePadding(mutates self) returns ByteArray

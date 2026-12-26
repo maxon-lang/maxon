@@ -8031,6 +8031,10 @@ permissions a file gets the owner's execute bit alone, and times are not set. Ev
 owner, the group and the access list that a new one directly in `into` gets, and not those that a directory
 below it would give, by its set-group-ID bit or its default access list, nor those of a file it replaces.
 
+On Windows a symbolic link is a directory link or a file link by what its target names as the link is made
+([`File.createLink`](#file)), and an extraction makes its links before anything is in `into`. So a link whose
+target is a directory only in `into`, and not in the archive, is a file link, which does not lead into it.
+
 ```maxon
 function pack(path FilePath, notes FilePath) throws ArchiveError
 	var writer = try Archive.create(path, format: ArchiveFormat.tarGzip, effort: DeflateEffort.smallest)
@@ -8110,8 +8114,8 @@ entries throw nothing:
 
 - `file(path, failure)`: a file, a directory or a link that was to be added could not be opened, listed or read,
   or another program removed it or made something else of it while it was added. `path` is the one that failed.
-- `sizeDiffers`: a file added grew or shrank while it was read. Its size is taken first, and the content is
-  read in pieces.
+- `sizeDiffers`: a file added grew or shrank while it was read, or its content is not of the size that the
+  system states for it, as under `/proc` and `/sys`. Its size is taken first, and the content is read in pieces.
 - `unsupported`: a device, a FIFO, a socket or another special file, a junction on Windows among them, in a
   tree or given to `addFile`, which takes a regular file alone; and a name or a link's text that is not UTF-8
   or has more than 65,535 bytes, a directory's name counted with the `/` that the archive states.
@@ -8127,6 +8131,11 @@ given. Where the system refuses to delete an unfinished file, it stays.
 The same entries with the same content give the same bytes on every host and at every run: every entry has the
 writer's time, the owner is 0 with no names, and the permission bits are 0755 for a directory and for what may
 be executed and 0644 for every other entry.
+
+The writer takes two entries of one name, as `addTree` and `addFile` to one name make them, and
+[`Archive.extract`](#archive) takes no archive that has them, only a directory being named again: it is
+`ExtractError.duplicate`. Nor does it take an entry at or below the name of a link of the archive, which is
+`behindLink`. Give each file and link a name of its own.
 
 What `addTree` adds:
 
@@ -8305,7 +8314,7 @@ end 'ArchiveError'
 | `malformed(reason)` | The archive breaks the rules of its format; `reason` says which | Refuse it, and fetch it again where it came over a connection |
 | `cutOff` | The archive ends inside a header or a content | Fetch it whole: the entries read so far are not all of it |
 | `endMissing` | The archive stops after an entry with no end mark, and `next` has given every entry that it holds | A program that takes such an archive matches this case and keeps them. Any other refuses it, since entries may be missing |
-| `checksum(path)` | What the archive holds of the entry `path`, its header among it, does not have the checksum that the archive states. `path` is the name as the archive holds it, unjudged | Fetch the archive again |
+| `checksum(path)` | What the archive holds of the entry `path` does not have the checksum that the archive states for it. `path` is the name as the archive holds it, unjudged. No reading of tar throws it: a wrong checksum of a tar header is `malformed`, and one of gzip data `unread` | Fetch the archive again |
 | `unsupported(feature)` | The archive, or what was to be written to it, needs `feature`, which is not provided | Make the archive without it |
 | `unsafePath(name)` | An entry's name, or a hard link's target, is no `ArchivePath`, or a symbolic link's target is empty or holds a zero byte. `name` is what the archive holds, or what was to be written to it | Refuse the archive: a reader goes on past the entry only so that a program can tell what else it holds. `name` is for a message alone: never join it to a path |
 | `sizeDiffers(path)` | The content written for the entry `path` is not of the size that the entry states | Abandon the archive, which is unusable, and give each entry the size of its content |
@@ -8352,11 +8361,17 @@ limit is written.
 | `bytes` | field, `FileSize` | The most bytes: the contents of the files, the copy that is made for a hard link, and of each entry the whole name, as its `ArchivePath` spells it, and the target of its link, as often as entries repeat them. |
 | `entries` | field, `Count` | The most entries, one that only names a directory again among them. A directory that is made for an entry below it, and that no entry before it named, counts as one. |
 
+Whatever the limits, an extraction takes no entry whose name, or whose hard link's target, has more than 255
+components: it is `ExtractError.archive` with `ArchiveError.unsupported`, which names the entry. Each directory
+of a name is opened from the one above it, so this and `entries` bound the directories that one archive has
+opened.
+
 ### ExtractError
 
-Why an archive could not be extracted. The directory is as it was, but for `unrestored` and `leftover`, and for
-what other programs put in it meanwhile, which stays, a file of the archive that one wrote in among it. A
-`FilePath` here is a place on the disk, and an `ArchivePath` a name of the archive.
+Why an archive could not be extracted. The directory is as it was, but for `unrestored` and `leftover`, for the
+private directory `.maxon-extract-...` that `uncleared` leaves in it, as does `uncreated` with `accessDenied` of
+that directory, and for what other programs put in it meanwhile, which stays, a file of the archive that one
+wrote in among it. A `FilePath` here is a place on the disk, and an `ArchivePath` a name of the archive.
 
 ```maxon
 union ExtractError implements Error
@@ -8379,7 +8394,7 @@ end 'ExtractError'
 
 | `ExtractError` case | When | What a program does |
 |---------------------|------|---------------------|
-| `archive(error)` | The archive could not be opened or read, or has a fault, or holds a device or a FIFO, which is `ArchiveError.unsupported` | As [`ArchiveError`](#archiveerror) says |
+| `archive(error)` | The archive could not be opened or read, or has a fault, or holds a device or a FIFO, or a name or a hard link's target of more than 255 components, each of which is `ArchiveError.unsupported` | As [`ArchiveError`](#archiveerror) says |
 | `inTheWay(path, kind)` | Something of the kind `kind` is at `path`, where the archive has a directory, or a file that does not replace it | Move it away, or extract somewhere else. At the name of a file, [`ExistingFiles.replace`](#existingfiles) takes the place of a file or a link, and `keep` leaves all but a directory |
 | `nameRefused(path)` | The host has no file of the name `path`: Windows would read it as something else, or it is too long | Extract on another host, or rename the entry in the archive |
 | `duplicate(path)` | The archive has more than one entry for the name `path`, or for names that the file system takes for one, as `A` and `a` on Windows and macOS, and in a directory of Linux that folds the case of its names. Only a directory may be named more than once, by the same name | Make the archive with one entry for each name |
@@ -8526,7 +8541,7 @@ into a file.
 |--------|---------|--------|-------------|
 | `TarWriter.over(consumes sink)` | `TarWriter` | — | A writer to `sink`. |
 | `begin(entry ArchiveEntry)` | — | `ArchiveError` | Write what stands before the content of `entry`. |
-| `writeContent(content ArrayView with Byte)` | — | `ArchiveError` | Write the next bytes of the content of the entry that `begin` was last given. |
+| `writeContent(content ArrayView with Byte)` | — | `ArchiveError` | Write the next bytes of the content of the entry that `begin` was last given, and did not refuse. |
 | `finish()` | `Sink` | `ArchiveError` | End the archive with its end mark and give the sink back. Where this fails, or the archive is unusable already, the sink is abandoned and the failure thrown. |
 | `abandon()` | — | — | Abandon the sink, leaving the archive without its end. |
 
@@ -8541,7 +8556,9 @@ into a file.
 - `begin` refuses, writing nothing and leaving the writer as it was: a `special` entry, a file too large for
   the format, and a name or link target that is not UTF-8 or has more than 65,535 bytes, a directory's `/` at
   its end included (`unsupported`); and a symbolic link's target that is empty or holds a zero byte
-  (`unsafePath`). Content before the first entry is `unsupported`.
+  (`unsafePath`).
+- `writeContent` before the first entry, or after a `begin` that refused its entry, is `unsupported`, even with no
+  bytes: nothing is written, the entry before is as it was, and the writer stays as it was.
 
 ```maxon
 typealias Compressor = GzipWriter with BytesSink

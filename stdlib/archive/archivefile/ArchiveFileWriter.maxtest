@@ -333,6 +333,48 @@
 		removePlace(root)
 	end 'the contents of a directory are its entries at the top, without one for itself'
 
+	function requireHeld(path String, holder String, name String)
+		let (found, last) = filepath.FilePath.spelledAs(path.clone()).holderAndName()
+		if found.path != holder or last != name then panic("{path:q}: {found.path:q} holds {last:q}, not {holder:q} {name:q}")
+	end 'requireHeld'
+
+	// Where `parent` and `filename` give neither: the file that a writer makes is found by these.
+	test 'a path of one name is held by the working directory, and a root by itself'
+		requireHeld("a", holder: "", name: "a")
+		requireHeld("a/b", holder: "a", name: "b")
+		try testing.Expect.equal(filepath.FilePath.empty().orWorkingDirectory().path, expected: ".")
+		#if os(Windows)
+			requireHeld("C:x", holder: "C:", name: "x")
+			requireHeld("C:\\x", holder: "C:\\", name: "x")
+		#else
+			requireHeld("/a", holder: "/", name: "a")
+			requireHeld("/", holder: "/", name: "")
+		#endif
+	end 'a path of one name is held by the working directory, and a root by itself'
+
+	// The SHA-256 of the file that one set of entries makes, in `format`.
+	function digestOf(root filepath.FilePath, format archiveentry.ArchiveFormat) returns String
+		let out = root.join("fixed.{format.name}")
+		var writer = try ArchiveFileWriter.create(out, format: format, effort: deflate.DeflateEffort.normal, modifiedTime: Timestamp.fromUnixSeconds(315_532_800)) otherwise panic("cannot make {out.path}")
+		writer.addDirectory(archiveentry.ArchivePath from "d")
+		writer.addBytes(b"content\n", at: archiveentry.ArchivePath from "d/plain")
+		writer.addBytes(b"run\n", at: archiveentry.ArchivePath from "d/program", permission: FilePermission.executable)
+		writer.addFile(root.join("source"), at: archiveentry.ArchivePath from "d/from-file", permission: FilePermission.executable)
+		writer.addLink(archiveentry.ArchivePath from "d/link", target: "plain")
+		writer.addBytes(b"", at: try archiveentry.ArchivePath.from("d/{"n".repeated(300)}") otherwise panic("a sound name"))
+		try writer.finish() otherwise panic("cannot write {out.path}")
+		let content = try File.readBinary(out) otherwise panic("cannot read {out.path}")
+		return hex.Hex.encode(sha2.sha256(content))
+	end 'digestOf'
+
+	test 'fixed entries give the same bytes on every host, as tar and as tar.gz'
+		let root = temporary()
+		try File.writeText(root.join("source"), content: "from a file\n") otherwise panic("cannot write the source")
+		try testing.Expect.equal(digestOf(root, format: archiveentry.ArchiveFormat.tar), expected: "a4d956102a4c5201bf617023882fc0fd20be428b77078479359e4c89e440c6d4")
+		try testing.Expect.equal(digestOf(root, format: archiveentry.ArchiveFormat.tarGzip), expected: "1f3bb953ea8c88444c71c678fbb2aca671458c1fb808e5cb6c2194463b968b18")
+		removePlace(root)
+	end 'fixed entries give the same bytes on every host, as tar and as tar.gz'
+
 	test 'a source that is not there is a fault of it'
 		let root = temporary()
 		let out = root.join("out.tar")
@@ -438,7 +480,15 @@
 			writer.addFile(filepath.FilePath.init(source.clone()), at: archiveentry.ArchivePath from "file")
 			writer.addBytes(b"after", at: archiveentry.ArchivePath from "after")
 			try testing.Expect.equal(outcomeOf(writer, path: out), expected: "the content of \"file\" is not of the size of its entry, left false")
+			// It is the first failure, before that of a source that is not there.
+			var followed = written(out)
+			followed.addFile(filepath.FilePath.init(source.clone()), at: archiveentry.ArchivePath from "file")
+			followed.addFile(root.join("missing"), at: archiveentry.ArchivePath from "missing")
+			try testing.Expect.equal(outcomeOf(followed, path: out), expected: "the content of \"file\" is not of the size of its entry, left false")
 		end 'sources'
 		_ = Directory.removeTree(root)
 	end 'a file that holds more or less than its size says is sizeDiffers'
 #endif
+
+function stringInArchiveFileWriterAnchor(anchored string.GraphemeIndex)
+end 'stringInArchiveFileWriterAnchor'

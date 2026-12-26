@@ -114,14 +114,18 @@ type Feeding
 		panic("Feeding.content: the loop returns")
 	end 'content'
 
-	function wholeContent(mutates self) returns String throws TarFault
+	function wholeBytes(mutates self) returns ByteArray throws TarFault
 		var out = ByteArray.create(0)
 		while true 'reading'
 			let piece = try self.content(100)
 			if piece.isEmpty() then break
 			out.append(piece)
 		end 'reading'
-		return String.from(out)
+		return out
+	end 'wholeBytes'
+
+	function wholeContent(mutates self) returns String throws TarFault
+		return String.from(try self.wholeBytes())
 	end 'wholeContent'
 
 	// The next entry as one line with its content, or how the archive ends.
@@ -168,6 +172,14 @@ function piece(archive ByteArray, from Count, past Count) returns ByteArray
 	return (try archive.slice(from, endIndex: past) otherwise panic("piece: inside the archive")).toArray()
 end 'piece'
 
+function bytesOneByOne(archive ByteArray) returns ByteArrays
+	var chunks = ByteArrays.create(0)
+	for at in 0 upto archive.count() 'bytes'
+		chunks.push(piece(archive, from: at, past: at + 1))
+	end 'bytes'
+	return chunks
+end 'bytesOneByOne'
+
 // An archive with every kind of header that is read in pieces: an entry, a global record, an extended header, GNU's long
 // names and an end.
 function mixedArchive() returns ByteArray
@@ -187,11 +199,7 @@ end 'an archive that is split in two at any byte gives the same steps'
 
 test 'an archive fed a byte at a time gives the same steps'
 	let archive = mixedArchive()
-	var chunks = ByteArrays.create(0)
-	for at in 0 upto archive.count() 'bytes'
-		chunks.push(piece(archive, from: at, past: at + 1))
-	end 'bytes'
-	var feeding = Feeding.over(chunks)
+	var feeding = Feeding.over(bytesOneByOne(archive))
 	let trace = feeding.trace()
 	if trace != mixedTrace then panic("{trace}")
 end 'an archive fed a byte at a time gives the same steps'

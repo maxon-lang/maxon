@@ -212,6 +212,15 @@ function writeContentOf(mutates writer TarWriter with Sink, content ByteArray, m
 	end 'pieces'
 end 'writeContentOf'
 
+// Content that follows a refused entry belongs to none, and is to be refused without harm to the writer.
+function requireContentRefused(mutates writer TarWriter with Sink, content ByteArray, mutates faults StringArray) uses Sink where Sink implements ByteSink
+	try writer.writeContent(content) otherwise (e) 'refused'
+		if refusedAs(e) != Refusal.unsupported then faults.push("the writer refused the content of a refused entry with \"{e.displayReason()}\"")
+		return
+	end 'refused'
+	faults.push("the writer took the content of a refused entry")
+end 'requireContentRefused'
+
 // writeEntries writes the entries. Those the writer is to refuse are offered where `offerRefused`, and each must be
 // refused for its reason; the content of a file goes in one piece, or in pieces where `split`.
 function writeEntries(mutates writer TarWriter with Sink, entries MadeEntries, mutates random SeededRandom, split bool, offerRefused bool, mutates faults StringArray) uses Sink throws ArchiveError where Sink implements ByteSink
@@ -221,6 +230,7 @@ function writeEntries(mutates writer TarWriter with Sink, entries MadeEntries, m
 			if not offerRefused then continue 'entries'
 			try writer.begin(made.entry) otherwise (e) 'offered'
 				if refusedAs(e) != refusal then faults.push("the writer refused {made.entry.path.text:q} with \"{e.displayReason()}\"")
+				requireContentRefused(writer, content: made.content, faults: faults)
 				continue 'entries'
 			end 'offered'
 			faults.push("the writer took {made.entry.path.text:q}, which it cannot write")

@@ -1,0 +1,121 @@
+// The tar programs that others wrote read what `Archive.create` writes: a directory, a file, an executable, two links, one of
+// them to a target too long for the header, and a name too long for it, as tar and as tar.gz. Every host has a `tar` (GNU's
+// on Linux, bsdtar on macOS and Windows), and the test fails without it; `bsdtar`, GNU's `gtar` and BusyBox's are asked where
+// the host has them. Each lists the mode, the name and the link's target of every entry, and nothing more. Which programs
+// were found is said on standard error, since it differs between hosts.
+// unsupported-targets: wasm32-wasi
+// native-only: foreignProgram
+//> tar: listed as written
+//> tar.gz: listed as written
+
+typealias Lines = Array with String
+
+let toolDeadlineMs = 60000 as WaitDeadlineMs
+
+// An entry as a long listing shows it: its mode at the start of the line, and its name, with a link's target, at the end.
+type Listed
+	let mode as String
+	let shown as String
+
+	static function of(mode String, shown String) returns Listed
+		return Listed{mode: mode.clone(), shown: shown.clone()}
+	end 'of'
+
+	function isOn(line String) returns bool
+		return line.startsWith("{self.mode} ") and line.endsWith(" {self.shown}")
+	end 'isOn'
+end 'Listed'
+
+typealias ListedEntries = Array with Listed
+
+// A program that lists an archive, by the words that stand before the file's name.
+type Lister
+	let program as String
+	let words as StringArray
+	let isOnEveryHost as bool
+
+	static function of(program String, words StringArray, isOnEveryHost bool) returns Lister
+		return Lister{program: program.clone(), words: words.clone(), isOnEveryHost: isOnEveryHost}
+	end 'of'
+end 'Lister'
+
+function listers() returns Array with Lister
+	let none = StringArray.create(0)
+	return [Lister.of("tar", words: none, isOnEveryHost: true), Lister.of("bsdtar", words: none, isOnEveryHost: false), Lister.of("gtar", words: none, isOnEveryHost: false), Lister.of("busybox", words: ["tar"], isOnEveryHost: false)]
+end 'listers'
+
+// The lines that `lister` gives for the archive `file` of the directory `place`, or none where the host has no such program.
+// The file is named from there: GNU's tar takes a name with a `:`, as `C:\a.tar` has one, for a file of another machine.
+function listed(lister Lister, flags String, place FilePath, file String) returns Option with Lines
+	var arguments = lister.words.clone()
+	arguments.push(flags.clone())
+	arguments.push(file.clone())
+	let result = try MxSubprocess.run(Executable.name(lister.program.clone()), arguments: arguments, deadline: toolDeadlineMs, workingDirectory: WorkingDirectory.at(place.clone())) otherwise (e) 'unrun'
+		match e 'why'
+			executableNotFound then return Option.none
+			foundRelativeToWorkingDirectory or
+			spawnFailed or
+			busy or
+			ioFailed or
+			timeout or
+			treeNotEnded or
+			detachRefused or
+			inputTooLarge or
+			statusLost or
+			outputHeld then panic("{lister.program}: {e.displayReason()}")
+		end 'why'
+	end 'unrun'
+	if not result.succeeded() then panic("{lister.program} {flags} {file}: {result.stderr}")
+	return Option.some(result.stdout.lines())
+end 'listed'
+
+function requireMayLack(lister Lister)
+	if lister.isOnEveryHost then panic("{lister.program}, which every host has, was not found")
+end 'requireMayLack'
+
+function requireListed(lines Lines, expected ListedEntries, who String)
+	if lines.count() != expected.count() then panic("{who}: {lines.count()} lines:\n{lines.joined("\n")}")
+	for (at, entry) in expected.enumerated() 'entries'
+		let line = try lines.get(at) otherwise panic("{who}: a line for each entry")
+		if not entry.isOn(line) then panic("{who}: '{line}' is not {entry.mode} {entry.shown}")
+	end 'entries'
+	printError("listed by {who}\n")
+end 'requireListed'
+
+// A directory's name and a file's name below it, together longer than the header of tar holds.
+function longName() returns String
+	return "{"d".repeated(120)}/{"f".repeated(120)}.txt"
+end 'longName'
+
+// Longer than the header of tar holds of a link's target.
+function longTarget() returns String
+	return "t".repeated(150)
+end 'longTarget'
+
+function written(path FilePath, format ArchiveFormat)
+	var writer = try Archive.create(path, format: format) otherwise panic("cannot make {path.path}")
+	writer.addDirectory(ArchivePath from "top")
+	writer.addBytes(b"plain\n", at: ArchivePath from "top/plain.txt")
+	writer.addBytes(b"run\n", at: ArchivePath from "top/run.sh", permission: FilePermission.executable)
+	writer.addLink(ArchivePath from "top/link", target: "plain.txt")
+	writer.addLink(ArchivePath from "top/far", target: longTarget())
+	writer.addBytes(b"long\n", at: try ArchivePath.from(longName()) otherwise panic("a sound name"))
+	try writer.finish() otherwise panic("cannot write {path.path}")
+end 'written'
+
+function main() returns ExitCode
+	let place = try Directory.createTemporary("maxon-listed-*") otherwise return 1
+	let expected = [Listed.of("drwxr-xr-x", shown: "top/"), Listed.of("-rw-r--r--", shown: "top/plain.txt"), Listed.of("-rwxr-xr-x", shown: "top/run.sh"), Listed.of("lrw-r--r--", shown: "top/link -> plain.txt"), Listed.of("lrw-r--r--", shown: "top/far -> {longTarget()}"), Listed.of("-rw-r--r--", shown: longName())]
+	for (format, file, flags, shown) in [(ArchiveFormat.tar, "a.tar", "-tvf", "tar"), (ArchiveFormat.tarGzip, "a.tar.gz", "-tzvf", "tar.gz")] 'formats'
+		written(place.join(file), format: format)
+		for lister in listers() 'listers'
+			match consumes listed(lister, flags: flags, place: place, file: file) 'found'
+				some(lines) then requireListed(lines, expected: expected, who: "{lister.program} on {file}")
+				none then requireMayLack(lister)
+			end 'found'
+		end 'listers'
+		print("{shown}: listed as written\n")
+	end 'formats'
+	_ = Directory.removeTree(place)
+	return 0
+end 'main'

@@ -621,30 +621,38 @@
 	// An archive that never ends.
 	type EndlessArchive implements archiveentry.ArchiveReader
 		let isOneFile as bool
+		// The size that its file states, and the bytes that each call of `readContent` makes.
+		let stated as FileSize
+		let piece as Count
 		var given as Count
 
 		static function of(isOneFile bool) returns EndlessArchive
-			return EndlessArchive{isOneFile: isOneFile, given: 0}
+			return EndlessArchive{isOneFile: isOneFile, stated: 1, piece: 1000, given: 0}
 		end 'of'
+
+		// One file of `stated` bytes, made as it is read.
+		static function ofOneFile(stated FileSize, piece Count) returns EndlessArchive
+			return EndlessArchive{isOneFile: true, stated: stated, piece: piece, given: 0}
+		end 'ofOneFile'
 
 		function next(mutates self) returns archiveentry.MaybeArchiveEntry throws archiveentry.ArchiveError
 			self.given = try self.given + 1 otherwise panic("a test ends before")
-			let kind = archiveentry.ArchiveEntryKind.file(1) if self.isOneFile else archiveentry.ArchiveEntryKind.directory
+			let kind = archiveentry.ArchiveEntryKind.file(self.stated) if self.isOneFile else archiveentry.ArchiveEntryKind.directory
 			return archiveentry.MaybeArchiveEntry.some(named("d", kind: kind))
 		end 'next'
 
 		function readContent(mutates self, most stream.ReadCapacity) returns ByteArray throws archiveentry.ArchiveError
 			self.given = try self.given + 1 otherwise panic("a test ends before")
 			var chunk = ByteArray.create(0)
-			chunk.growFilled(1000, value: 0 as Byte)
+			chunk.growFilled(self.piece, value: 0 as Byte)
 			return chunk
 		end 'readContent'
 	end 'EndlessArchive'
 
 	// Extract an archive that goes on without an end into the filled place `base`, hold the answer, how often the reader was
 	// called and that the place is as it was, and remove the place.
-	function requireEndlessRefused(base filepath.FilePath, isOneFile bool, consumes steps ScriptedSteps, limits ArchiveLimits, existing ExistingFiles, expected String, calls Count)
-		var reader = EndlessArchive.of(isOneFile)
+	function requireEndlessRefused(base filepath.FilePath, consumes archive EndlessArchive, consumes steps ScriptedSteps, limits ArchiveLimits, existing ExistingFiles, expected String, calls Count)
+		var reader = archive
 		var scripts = steps
 		let answer = answered(reader, steps: scripts, into: base.join("into"), limits: limits, existing: existing)
 		requireText(answer, expected: expected, what: "the answer")
@@ -656,9 +664,15 @@
 	test 'an archive that goes on without an end stops at the first byte or entry past the limit'
 		for isOneFile in [true, false] 'kinds'
 			// The entry, and chunks of 1000 bytes: the name takes one byte of the limit, so the hundredth is past it.
-			requireEndlessRefused(filled(), isOneFile: isOneFile, steps: ScriptedSteps.plain(), limits: ArchiveLimits.create(100_000), existing: ExistingFiles.replace, expected: "tooLarge" if isOneFile else "tooManyEntries", calls: 1 + 100 if isOneFile else 100_001)
+			requireEndlessRefused(filled(), archive: EndlessArchive.of(isOneFile), steps: ScriptedSteps.plain(), limits: ArchiveLimits.create(100_000), existing: ExistingFiles.replace, expected: "tooLarge" if isOneFile else "tooManyEntries", calls: 1 + 100 if isOneFile else 100_001)
 		end 'kinds'
 	end 'an archive that goes on without an end stops at the first byte or entry past the limit'
+
+	test 'a content of 10 GB stops at a limit of 50 MB, with no more of it asked for, and leaves nothing'
+		// The name takes one byte of the limit, so the piece that passes it is the 763rd of 64 KiB.
+		let archive = EndlessArchive.ofOneFile(10_000_000_000, piece: 65536)
+		requireEndlessRefused(filled(), archive: archive, steps: ScriptedSteps.plain(), limits: ArchiveLimits.create(50_000_000), existing: ExistingFiles.replace, expected: "tooLarge", calls: 1 + 763)
+	end 'a content of 10 GB stops at a limit of 50 MB, with no more of it asked for, and leaves nothing'
 
 	// A place where an extraction does everything that one can: `into` has a file and a link to be replaced, a directory to go
 	// into, and what stays.
@@ -861,7 +875,7 @@
 		let base = filled()
 		let unfit = "unfitFileSystem {base.join("into").path.replace("\\", with: "/")}"
 		let steps = ScriptedSteps.refusing([Refusal.make(ExtractionStep.tryMove, nth: 1, cause: __HeldDirectoryError.unsupported)])
-		requireEndlessRefused(base, isOneFile: false, steps: steps, limits: ArchiveLimits.create(AmpleLimits), existing: ExistingFiles.refuse, expected: unfit, calls: 0)
+		requireEndlessRefused(base, archive: EndlessArchive.of(false), steps: steps, limits: ArchiveLimits.create(AmpleLimits), existing: ExistingFiles.refuse, expected: unfit, calls: 0)
 	end 'a file system that has no move to a free name alone is refused before the archive is read'
 
 	// Extract `listed` into `into` of a place that has `into/sub/g` too, while another program does `deed` before the `nth` call of a
@@ -1375,6 +1389,40 @@
 		#endif
 	end 'a name that the host has no file for is refused'
 
+	test 'a name and a hard link target of 255 components are extracted, and one more is refused'
+		let deepest = "{deepPath(254)}f"
+		requireFits([fileOf(deepest, content: "1"), hardLinkOf("h", target: deepest)], limits: ArchiveLimits.create(AmpleLimits))
+		let deeper = "{deepPath(255)}f"
+		let refused = "archive: not supported: a name of more than 255 components, at {deeper:q}"
+		requireHostile([fileOf(deeper, content: "1")], expected: refused)
+		requireHostile([directoryOf(deeper)], expected: refused)
+		requireHostile([linkOf(deeper, target: "x")], expected: refused)
+		requireHostile([fileOf("f", content: "1"), hardLinkOf("h", target: deeper)], expected: "archive: not supported: a hard link target of more than 255 components, at \"h\"")
+	end 'a name and a hard link target of 255 components are extracted, and one more is refused'
+
+	test 'a name that is a directory again when its kind is read is refused, and not said to be in the way'
+		let base = filled()
+		let held = try directory.__HeldDirectory.open(base) otherwise panic("cannot hold {base.path}")
+		let below = unopenedThere(held, name: "into", cause: __HeldDirectoryError.otherKind)
+		match below 'refusal'
+			refused(cause) then requireText(cause.failure().name, expected: __HeldDirectoryError.otherKind.failure().name, what: "below into")
+			inTheWay(kind) then panic("a {kind.name} is in the way where a directory is wanted")
+			duplicate then panic("a duplicate")
+		end 'refusal'
+		let above = unopenedBase(base.join("into"), cause: __HeldDirectoryError.otherKind)
+		requireText(spelled(above, into: base), expected: "uncreated into {__HeldDirectoryError.otherKind.failure().name}", what: "into")
+		try held.close() otherwise ignore
+		remove(base)
+	end 'a name that is a directory again when its kind is read is refused, and not said to be in the way'
+
+	test 'the reason of a refusal says what was asked of the system, and where the link stands'
+		let failed = ExtractError.uncreated(filepath.FilePath.spelledAs("p"), failure: file.FileFailure.notFound)
+		requireText(failed.displayReason(), expected: "\"p\" could not be made, read or moved (notFound)", what: "uncreated")
+		let name = archiveentry.ArchivePath from "a"
+		let behind = ExtractError.behindLink(name.clone(), link: name.clone())
+		requireText(behind.displayReason(), expected: "the archive's entry \"a\" is at or below its symbolic link \"a\"", what: "behindLink")
+	end 'the reason of a refusal says what was asked of the system, and where the link stands'
+
 	test 'links are made after those that their targets lead through'
 		var nodes = EntryNodes.make()
 		let d = nodes.add(RootNode, name: "d", kind: EntryNodeKind.directory)
@@ -1425,7 +1473,4 @@
 			remove(base)
 		end 'a junction is in the way of a directory, and is replaced as a link by a file, with what it leads to left alone'
 	#endif
-
-	function stringInExtractionAnchor(anchored string.GraphemeIndex)
-	end 'stringInExtractionAnchor'
 #endif

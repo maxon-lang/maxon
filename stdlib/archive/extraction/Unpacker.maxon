@@ -6,6 +6,10 @@ let ContentChunkBytes = 65536 as stream.ReadCapacity
 // The execute bit of a file's owner, the one bit of an entry's permissions that a file gets.
 let OwnerExecuteBit = 0o100
 
+// The most components of a name that is unpacked. Each directory of a name is opened from the one above it, and a hard link
+// opens those of its target again, so that with the limit on entries this bounds the directories that an archive has opened.
+let MostNameComponents = 255 as Count
+
 type Unpacker
 	// Where the root of the nodes lies on the disk, for the errors.
 	let base as filepath.FilePath
@@ -50,6 +54,7 @@ type Unpacker
 		// The whole path of each entry, new or not: finding its place costs as much, and an archive can give many entries one
 		// long name for the price of a header each.
 		try self.countBytes(entry.path.text.byteLength())
+		try requireShallow(entry.path, what: "a name", path: entry.path)
 		var names = PathNames.over(entry.path.text)
 		var parent = self.nodes.top
 		var name = try names.take() otherwise panic("Unpacker: an ArchivePath has a name")
@@ -189,6 +194,7 @@ type Unpacker
 	// directory that is extracted into is not looked at.
 	function unpackHardLink(mutates self, mutates steps S, mutates tree DirectoryCursor, parent NodeIndex, name String, path archiveentry.ArchivePath, target archiveentry.ArchivePath) uses S throws ExtractError where S implements ExtractionSteps
 		try self.countBytes(target.text.byteLength())
+		try requireShallow(target, what: "a hard link target", path: path)
 		var names = PathNames.over(target.text)
 		var source = self.nodes.top
 		while true 'names'
@@ -285,6 +291,13 @@ type Unpacker
 	end 'makeLink'
 end 'Unpacker'
 
+// Refuse `name`, `what` of the entry `path`, where it goes deeper than is unpacked. It is asked before a directory of the name
+// is made.
+function requireShallow(name archiveentry.ArchivePath, what String, path archiveentry.ArchivePath) throws ExtractError
+	if name.text.countOccurrences(NameSeparator) < MostNameComponents then return
+	throw ExtractError.archive(archiveentry.ArchiveError.unsupported("{what} of more than {MostNameComponents} components, at {path.text:q}"))
+end 'requireShallow'
+
 // Whether the system has no entry of the name `name` in `held`, which it says of a name that nothing has too.
 function isNameRefused(held directory.__HeldDirectory, name String) returns bool
 	_ = try held.mode(name) otherwise (e) 'unread'
@@ -292,3 +305,6 @@ function isNameRefused(held directory.__HeldDirectory, name String) returns bool
 	end 'unread'
 	return false
 end 'isNameRefused'
+
+function stringAnchor(anchored string.GraphemeIndex)
+end 'stringAnchor'
