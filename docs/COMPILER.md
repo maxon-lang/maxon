@@ -765,6 +765,9 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of tests | `stdlib's tests compile` (`test stdlib --compile-only`): every module's tests built as one program and none run, so a cycle that the entry, which calls them all, makes among the modules (`E2012`) is met, where no program of one module's tests shows it (CI's `stdlib's tests` builds that program to run it) |
 | a tree of the table of trees (`tools/gate/suites/trees.maxon`: `runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/wsllauncher/`, `tools/benchrun/`, `tools/scripts/instructions/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/`, `tools/release/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/probes/`, `tools/stress/`) | that tree's `lint <tree>` (`maxon lint`, with `--tests` for a tree that holds files of tests, which no check, build or test runs) |
 | `tests/library/`, `tests/support/` | `lint stdlib`, since its lint judges the library whole against its uses, the tests of the library staged in its modules, with the support files they name, among them (about ten seconds; `maxon lint` in CLI_REFERENCE.md) |
+| a `.maxon` or `.maxtest` file below `tests/servers/`, a deleted one too | `server harness`: `test tests/servers --filter=tests/servers/harness/`, the harness's own tests, which read every source of the server tests and hold each to their rules (a few seconds) |
+| a `.maxon` file below `maxon-bin/interp/` or `maxon-bin/cells/` | `interp roots`: `test maxon-bin/interp --filter=roots.maxtest` |
+| a `.maxon` file below `stdlib/` | `cli lint`: the cases of `tests/servers/cli` that lint the library |
 | a driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`) | `lint driver files` |
 | `tools/stress/`, `tools/probes/` | `stress programs` and `lint tools/stress`: every program of `tools/stress/` built, or linted, as `tools/probes/` stages it, and none run |
 | `stdlib/archive/`, `stdlib/compress/`, `tools/probes/` | `archive probe`: `tools/probes/`, built by the compiler of the run, tries the library's tar, tar.gz, zip, DEFLATE, gzip and extraction over a few hundred seeds (`probes archives`, `tools/probes/README.md`), a few seconds on 4 processors; CI's `fuzz archives` runs many more seeds from the same first one, and fails there where it cannot compare with Go's readers |
@@ -843,8 +846,8 @@ in. The machine's lock of the heavy commands (`tools/gate/sys/machinelock.maxon`
 **A task that lands more than once** says which landing this is (`check.Part`, `tools/gate/check/part.maxon`), and only the last one
 is gated in full. `--earlier` is a landing of a task that lands again: its focused gate, and the recheck of its rounds, run the
 compiler through C1, which builds the compiler from its own sources, what runs the cases that the branch changes (the case steps,
-`stdlib's tests` for a changed file of tests of the library and `debug info` for a changed program of that step), and `lint support
-files` over the support files that the branch changes. It runs neither `layout`
+`stdlib's tests` for a changed file of tests of the library and `debug info` for a changed program of that step), `lint support
+files` over the support files that the branch changes, and `server harness` for a change of the server tests' sources. It runs neither `layout`
 nor `single-line ifs`, and the plan names every other step that a rule covers as left to the task's last landing. It compares no self compile time
 (so it refuses `--accept-rise=`), its pass is recorded as none that `--gated` may stand on, and its line reads
 `Landed: <subject> at <sha> (an earlier landing of its task; gate <total>, ...)`. `--completes=<commit>,...` is the last landing, with

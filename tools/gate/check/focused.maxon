@@ -365,6 +365,8 @@ function ruleOf(c Candidate) returns Rule
 	if name == suites.libraryTestsCompileStep then return Rule.when(Trigger.under("stdlib/ maxon-bin/driver/testrun.maxon"))
 	if name == suites.interpRootsStep then return Rule.when(Trigger.within("a source below maxon-bin/interp/ or maxon-bin/cells/", prefixes: "maxon-bin/interp/ maxon-bin/cells/", suffixes: programExtension))
 	if name == suites.cliLintStep then return Rule.when(Trigger.within("a source below stdlib/", prefixes: "stdlib/", suffixes: programExtension))
+	// The harness's tests read every source of the server tests, so one can fail on a case that the change edits and does not run.
+	if name == suites.serverHarnessStep then return Rule.when(Trigger.within("a source below tests/servers/", prefixes: "tests/servers/", suffixes: ".maxon .maxtest"))
 	// The build, the chain and the library's tests compile the library for the host alone, and only what they reach of it: a branch
 	// that only another target compiles meets a change of the library here.
 	if name.startsWith(suites.stdlibCompilesStep) then return Rule.when(Trigger.under("stdlib/"))
@@ -544,11 +546,12 @@ export type Focused implements StepRunner
 	end 'plan'
 
 	// leavesToLast is whether the run leaves the step to the task's last landing: an earlier one has the compiler built from its own
-	// sources, the change's own cases run and the support files it changes linted, and no other step that has a rule. The tests of the
-	// library and the programs of the debug info step are cases that no case step runs whole. A support file is no case, and only its
-	// own lint holds it on every target.
+	// sources, the change's own cases run, the support files it changes linted and the server tests' harness run, and no other step
+	// that has a rule. The tests of the library and the programs of the debug info step are cases that no case step runs whole. A
+	// support file is no case, and only its own lint holds it on every target; a server test is held to the harness's rules by the
+	// harness alone.
 	function leavesToLast(c Candidate) returns bool
-		if not earlier or [compilerThroughC1Step, suites.libraryTestsStep, suites.lintSupportFilesStep, debugInfoStep].contains(c.name) then return false
+		if not earlier or [compilerThroughC1Step, suites.libraryTestsStep, suites.lintSupportFilesStep, suites.serverHarnessStep, debugInfoStep].contains(c.name) then return false
 		return match c.doing 'doing'
 			cases(_) gives false
 			gate or

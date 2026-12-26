@@ -5,6 +5,11 @@ let SignalCaseDirName = "cli-execute-ends-as-its-program"
 
 let WatchedExitCode = 7 as ExitCode
 
+// The ends of the names of a build description and of a run's mark (maxon-bin/projectfile).
+let BuildDescriptionSuffix = ".build.json"
+
+let RunMarkSuffix = ".run"
+
 // taskOf is a file of tasks whose one task, `waits`, is the program.
 function taskOf(program String) returns String
 	return program.replace("function main()", with: "export function waits()").replace("end 'main'", with: "end 'waits'")
@@ -82,16 +87,50 @@ end 'expectNothingLeft'
 		try endsBy(Signal.terminate, label: "run", tasks: true, words: [harness.RunCommandName, "waits"])
 	end 'run passes SIGTERM on to its task, ends by it as the task does and leaves nothing'
 
+	// describingTask is a task `waits` that describes a build and then sleeps.
+	function describingTask(port NetworkPort) returns String
+		return taskOf(harness.sleepingProgram(port)).replace("function waits() returns ExitCode\n", with: "function waits() returns ExitCode\n\tBuild.build(\".\")\n")
+	end 'describingTask'
+
+	// expectDescribingRunHeld holds files to those of a run of describingTask: its program, and one file of each other kind.
+	function expectDescribingRunHeld(files FilePathArray, what String) throws TestFailure
+		let said = "{what}: its program, the sidecar, the description and the run's mark"
+		try Expect.equal(files.count(), expected: 4, message: said)
+		for suffix in [harness.DebugInfoSuffix, BuildDescriptionSuffix, RunMarkSuffix] 'suffixes'
+			var named = StringArray.create(0)
+			for file in files 'files'
+				if file.filename().endsWith(suffix) then named.push(file.filename())
+			end 'files'
+			try Expect.equal(named.count(), expected: 1, message: "{said}, one of them ending in {suffix}")
+		end 'suffixes'
+	end 'expectDescribingRunHeld'
+
 	test 'run ended by SIGTERM leaves no description of the build that its task had described'
 		let what = "`maxon run waits`, whose task described a build,"
 		let meeting = harness.Rendezvous.open()
-		let source = taskOf(harness.sleepingProgram(meeting.port())).replace("function waits() returns ExitCode\n", with: "function waits() returns ExitCode\n\tBuild.build(\".\")\n")
-		let staged = harness.stagedTasks("{SignalCaseDirName}-run-described", source: source)
+		let staged = harness.stagedTasks("{SignalCaseDirName}-run-described", source: describingTask(meeting.port()))
 		let ended = harness.endedWhileItsProgramSleeps(staged, arguments: [harness.RunCommandName, "waits"], ending: harness.CompilerEnding.signalled(Signal.terminate), meeting: meeting, what: what)
 		try harness.expectEndedBySignal(ended.status, signal: Signal.terminate, errors: ended.errors, what: what)
-		try Expect.equal(ended.heldWhileRunning.count(), expected: 3, message: "{what} held its program, the sidecar and the description while the program ran")
+		try expectDescribingRunHeld(ended.heldWhileRunning, what: "{what} held while the program ran")
 		try expectNothingLeft(staged, ended: ended, what: what)
 	end 'run ended by SIGTERM leaves no description of the build that its task had described'
+
+	test 'a run removes what a run that was killed left, its mark among it'
+		let what = "the killed `maxon run waits`"
+		let meeting = harness.Rendezvous.open()
+		let source = "{describingTask(meeting.port())}\nexport function ends() returns ExitCode\n\treturn 0\nend 'ends'\n"
+		let staged = harness.stagedTasks("{SignalCaseDirName}-run-killed", source: source)
+		let ended = harness.endedWhileItsProgramSleeps(staged, arguments: [harness.RunCommandName, "waits"], ending: harness.CompilerEnding.signalled(Signal.kill), meeting: meeting, what: what)
+		var left = FilePathArray.create(0)
+		for file in ended.heldWhileRunning 'held'
+			if File.exists(file) then left.push(file.clone())
+		end 'held'
+		try expectDescribingRunHeld(left, what: "{what} left to a later run")
+		let ran = staged.run([harness.RunCommandName, "ends"])
+		try Expect.isTrue(ran.succeeded(), message: "the later `maxon run ends` did not succeed. It wrote to stderr: {ran.stderr}")
+		try staged.expectTemporaryAreaEmpty("a later `maxon run`")
+		staged.discard()
+	end 'a run removes what a run that was killed left, its mark among it'
 
 	test 'run waits for a task that takes SIGTERM and exits with its code'
 		try endsAfter(Signal.terminate, label: "run-watched", tasks: true, words: [harness.RunCommandName, "waits"])
