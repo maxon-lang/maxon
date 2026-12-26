@@ -2,7 +2,8 @@
 // that every wait of its own parent's fails as for a process that is no child of it. A run goes on over that: its child runs until it has
 // ended and its tracer has given it back, and then gives its status. The tracer is the worker of a foreign library, C's own, which
 // attaches, passes the child's signals on and leaves the child's end in the system until it is told to take it. The child is this
-// program, which writes its id to a FIFO, reads another and exits with 7.
+// program, which writes its id to a FIFO, reads its word from another and exits with 7. An open of a FIFO that an attach breaks off
+// can wait for ever on macOS, so both ends of the word's are open before the child says its id, and none is opened after that.
 // with: foreigners
 // with: macos_tracer
 // with: looks
@@ -32,7 +33,9 @@ let unreachedMs = 600000 as WaitDeadlineMs
 
 let reapedWithinMs = 10000 as DurationMs
 
-// Fifos are the two of one child: it says its id in one, and ends once it has read the other.
+let stoppedWithinMs = 10000 as DurationMs
+
+// Fifos are the two of one child: it says its id in one, and ends once it has read its word from the other.
 type Fifos
 	export let said as FilePath
 	export let go as FilePath
@@ -44,6 +47,11 @@ type Fifos
 	function arguments() returns StringArray
 		return [said.path.clone(), go.path.clone()]
 	end 'arguments'
+
+	// word is the end that the child's word is written to, which is open once the child has opened the other.
+	function word() returns FileWriter
+		return try FileWriter.open(go) otherwise panic("the child's word cannot be written")
+	end 'word'
 
 	function childId() returns Pid
 		let written = try File.readText(said) otherwise panic("the child's id cannot be read")
@@ -64,20 +72,18 @@ end 'fifo'
 function childMain(said String, go String) returns ExitCode
 	let saidPath = try FilePath.from(said) otherwise panic("no path of a FIFO")
 	let goPath = try FilePath.from(go) otherwise panic("no path of a FIFO")
+	var word = try File.openRead(goPath) otherwise panic("the child has no word to read")
 	try File.writeText(saidPath, content: "{Process.id()}") otherwise panic("the child's id was not written")
-	_ = try File.readText(goPath) otherwise panic("the child was told nothing")
+	_ = try word.readToEnd() otherwise panic("the child was told nothing")
+	try word.source.close() otherwise panic("the child's word was not closed")
 	return childExitCode
 end 'childMain'
 
-// Beside does on a green thread of its own what goes on while main is in a call of the tracer.
+// Beside does on a green thread of its own what goes on while main is in another call.
 service Beside has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
-
-	export function told(go FilePath)
-		try File.writeText(go, content: "go") otherwise panic("the child was not told to end")
-	end 'told'
 
 	// ran is how a run of this program with some arguments, attached to its child, says that the child ended, or the error it throws.
 	export function ran(own FilePath, arguments StringArray, runEnd RunEnd.handle) returns String
@@ -91,13 +97,22 @@ service Beside has stopPolicy Drain
 	end 'ran'
 end 'Beside'
 
+function told(consumes word FileWriter)
+	try word.writeAllText("go") otherwise panic("the child was not told to end")
+end 'told'
+
 // endedKept has the child end under its tracer, which passes its signals on and leaves its end in the system.
-function endedKept(mutates tracer Tracer, pid Pid, go FilePath)
-	let beside = spawn Beside.create()
-	try beside.told(go.clone()) otherwise panic("the service stopped")
+function endedKept(mutates tracer Tracer, pid Pid, consumes word FileWriter)
+	told(word)
 	endKept(tracer, pid: pid)
-	beside.stop()
 end 'endedKept'
+
+// letGo has the tracer attach to the child and let it go, and tells it to go on once it stands stopped.
+function letGo(mutates tracer Tracer, pid Pid)
+	detachedToAStop(tracer, pid: pid)
+	if not lookUntil(UnsignalledState.stoppedOrEnded(pid), withinMs: stoppedWithinMs) then panic("the process that was let go has neither stopped nor ended: ps says `{stateOf(pid)}`")
+	if lookUntil(UnsignalledState.stoppedNotOurs(pid), withinMs: 0) then goOn(tracer, pid: pid)
+end 'letGo'
 
 function started(own FilePath, fifos Fifos) returns StreamingSubprocess
 	return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: fifos.arguments()) otherwise panic("the child did not start")
@@ -125,10 +140,11 @@ end 'reaped'
 function streamingKept(mutates tracer Tracer, own FilePath, directory FilePath)
 	let fifos = Fifos.made(tracer, directory: directory, name: "kept")
 	var child = started(own, fifos: fifos)
+	let word = fifos.word()
 	let pid = fifos.childId()
 	attached(tracer, pid: pid)
 	print("a streaming child that is traced: {polled(child)}\n")
-	endedKept(tracer, pid: pid, go: fifos.go)
+	endedKept(tracer, pid: pid, word: word)
 	print("it has ended and its tracer keeps its end: {polled(child)}\n")
 	print("it has ended for a look at the process: {try child.hasEnded() otherwise panic("the child cannot be asked")}\n")
 	print("a wait with a deadline: {waited(child, deadline: WaitDeadline.within(shortMs))}\n")
@@ -142,9 +158,10 @@ function streamingTracerEnds(mutates tracer Tracer, own FilePath, directory File
 	let fifos = Fifos.made(tracer, directory: directory, name: "tracer-ends")
 	var other = openedTracer()
 	var child = started(own, fifos: fifos)
+	let word = fifos.word()
 	let pid = fifos.childId()
 	attached(other, pid: pid)
-	endedKept(other, pid: pid, go: fifos.go)
+	endedKept(other, pid: pid, word: word)
 	other.close()
 	print("a streaming child whose tracer ended with the child's end not taken: {waited(child, deadline: WaitDeadline.none)}\n")
 	child.release()
@@ -154,11 +171,10 @@ end 'streamingTracerEnds'
 function streamingLetGo(mutates tracer Tracer, own FilePath, directory FilePath)
 	let fifos = Fifos.made(tracer, directory: directory, name: "let-go")
 	var child = started(own, fifos: fifos)
+	let word = fifos.word()
 	let pid = fifos.childId()
 	letGo(tracer, pid: pid)
-	let beside = spawn Beside.create()
-	try beside.told(fifos.go.clone()) otherwise panic("the service stopped")
-	beside.stop()
+	told(word)
 	print("a streaming child whose tracer let it go: {waited(child, deadline: WaitDeadline.none)}\n")
 	child.release()
 	fifos.removed()
@@ -169,9 +185,10 @@ function attachedRun(mutates tracer Tracer, own FilePath, directory FilePath)
 	let beside = spawn Beside.create()
 	let runEnd = spawn RunEnd.create()
 	let run = try beside.ran(own.clone(), arguments: fifos.arguments(), runEnd: runEnd.handle) otherwise panic("the service stopped")
+	let word = fifos.word()
 	let pid = fifos.childId()
 	attached(tracer, pid: pid)
-	endedKept(tracer, pid: pid, go: fifos.go)
+	endedKept(tracer, pid: pid, word: word)
 	taken(tracer, pid: pid)
 	print("an attached run whose child was traced to its end: {await run}\n")
 	beside.stop()
@@ -184,9 +201,10 @@ function attachedDeadline(mutates tracer Tracer, own FilePath, directory FilePat
 	let beside = spawn Beside.create()
 	let runEnd = spawn RunEnd.create()
 	let run = try beside.ran(own.clone(), arguments: fifos.arguments(), runEnd: runEnd.handle) otherwise panic("the service stopped")
+	let word = fifos.word()
 	let pid = fifos.childId()
 	attached(tracer, pid: pid)
-	endedKept(tracer, pid: pid, go: fifos.go)
+	endedKept(tracer, pid: pid, word: word)
 	_ = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
 	print("an attached run that is ended as by its deadline, whose child's end the tracer keeps: {await run}\n")
 	beside.stop()
@@ -199,9 +217,10 @@ end 'attachedDeadline'
 function released(mutates tracer Tracer, own FilePath, directory FilePath)
 	let fifos = Fifos.made(tracer, directory: directory, name: "released")
 	var child = started(own, fifos: fifos)
+	let word = fifos.word()
 	let pid = fifos.childId()
 	attached(tracer, pid: pid)
-	endedKept(tracer, pid: pid, go: fifos.go)
+	endedKept(tracer, pid: pid, word: word)
 	child.release()
 	taken(tracer, pid: pid)
 	print("a child that was released while its tracer kept its end is reaped once that has taken it: {reaped(pid)}\n")

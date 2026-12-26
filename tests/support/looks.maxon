@@ -10,6 +10,8 @@ let StoppedLetter = "T"
 
 let UninterruptibleLetter = "D"
 
+let EndedLetter = "Z"
+
 let TracedStopLetter = "t"
 
 export typealias LookedThread = int(1 to u32.max)
@@ -17,6 +19,8 @@ export typealias LookedThread = int(1 to u32.max)
 export union UnsignalledState
 	// A process is stopped: a stop is told to the process's parent alone, and the library has no wait for it.
 	stoppedNotOurs(pid Pid)
+	// The same, of a process that may end instead.
+	stoppedOrEnded(pid Pid)
 	// An ended process is waited for by its parent or by the runtime: an id that leaves the table of processes is told to nobody.
 	reapedByAnother(pid Pid)
 	// A thread of a process has come into an uninterruptible wait, where no stop reaches it.
@@ -48,6 +52,7 @@ end 'lookUntil'
 function hasCome(state UnsignalledState) returns bool
 	return match state 'state'
 		stoppedNotOurs(pid) gives stateOf(pid).startsWith(StoppedLetter)
+		stoppedOrEnded(pid) gives isStoppedOrEnded(stateOf(pid))
 		reapedByAnother(pid) gives stateOf(pid).isEmpty()
 		threadUnreachable(pid, thread) gives stateOfThread(pid, thread: thread).startsWith(UninterruptibleLetter)
 		heldByTrace(pid) gives aThreadIsHeld(pid)
@@ -55,6 +60,10 @@ function hasCome(state UnsignalledState) returns bool
 		traceesAwaited gives waitsForTracees() == 1
 	end 'state'
 end 'hasCome'
+
+function isStoppedOrEnded(state String) returns bool
+	return state.isEmpty() or state.startsWith(StoppedLetter) or state.startsWith(EndedLetter)
+end 'isStoppedOrEnded'
 
 typealias WaitingThreads = int(0 to u32.max)
 
@@ -107,7 +116,7 @@ end 'aThreadIsHeld'
 		return (try text.split(")").last() otherwise panic("{path} closes no name")).trim().clone()
 	end 'stateIn'
 
-	function stateOf(pid Pid) returns String
+	export function stateOf(pid Pid) returns String
 		return stateIn("/proc/{pid}/stat")
 	end 'stateOf'
 
@@ -120,7 +129,7 @@ end 'aThreadIsHeld'
 	let PsDeadlineMs = 60000
 
 	// stateOf is what ps says of a process's state, empty where there is no such process.
-	function stateOf(pid Pid) returns String
+	export function stateOf(pid Pid) returns String
 		let ps = try FilePath.from("/bin/ps") otherwise panic("/bin/ps is no path")
 		let said = try Subprocess.run(Executable.path(ps), arguments: ["-o", "stat=", "-p", "{pid}"], deadline: PsDeadlineMs) otherwise (e) 'unrun'
 			panic("ps did not run: {e}")
@@ -134,7 +143,7 @@ end 'aThreadIsHeld'
 #endif
 
 #if os(Windows)
-	function stateOf(pid Pid) returns String
+	export function stateOf(pid Pid) returns String
 		panic("process {pid} has no state on Windows, where none is stopped or reaped")
 	end 'stateOf'
 
@@ -144,7 +153,7 @@ end 'aThreadIsHeld'
 #endif
 
 #if os(Wasi)
-	function stateOf(pid Pid) returns String
+	export function stateOf(pid Pid) returns String
 		panic("process {pid} has no state on Wasi, which has no process")
 	end 'stateOf'
 

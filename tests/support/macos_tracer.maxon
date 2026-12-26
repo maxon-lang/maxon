@@ -43,8 +43,10 @@
 
 	let whereItStopped = 1 as CSize
 
-	// SIGCONT, which has a process go on that a detach leaves at the stop of its attach.
-	let goOn = 19 as CInt
+	// SIGSTOP, which stops a process, and SIGCONT, which has a stopped one go on.
+	let stopSignal = 17 as CInt
+
+	let goOnSignal = 19 as CInt
 
 	// P_PID, and WEXITED, WSTOPPED and WNOWAIT, which leaves what it tells of in the system.
 	let onePid = 1 as CInt
@@ -99,12 +101,22 @@
 		end 'signals'
 	end 'endKept'
 
-	// letGo has the tracer attach to a process and let it go at once.
-	export function letGo(mutates tracer Tracer, pid Pid)
+	// detachedToAStop has the tracer attach to a process and let it go, after which the process stops, to stand until goOn. A detach
+	// alone nearly always leaves it to stop again and now and then has it run on, so it is sent a stop while the tracer holds it.
+	export function detachedToAStop(mutates tracer Tracer, pid Pid)
 		stoppedByAttach(tracer, pid: pid)
+		sent(tracer, pid: pid, signal: stopSignal)
 		asked(tracer, request: detachRequest, pid: pid, signal: 0)
-		if (try tracer.kill(numberOf(pid), signal: goOn) otherwise -1) != 0 then panic("the process was not told to go on")
-	end 'letGo'
+	end 'detachedToAStop'
+
+	// goOn has a stopped process go on. One sent before the process stands stopped is lost, and the process stays stopped.
+	export function goOn(mutates tracer Tracer, pid Pid)
+		sent(tracer, pid: pid, signal: goOnSignal)
+	end 'goOn'
+
+	function sent(mutates tracer Tracer, pid Pid, signal CInt)
+		if (try tracer.kill(numberOf(pid), signal: signal) otherwise -1) != 0 then panic("the process was not sent the signal {signal}")
+	end 'sent'
 
 	// stoppedBy is the signal at whose stop the child stands, or none once it has ended, which stays in the system.
 	function stoppedBy(mutates tracer Tracer, pid Pid) returns Option with CInt
