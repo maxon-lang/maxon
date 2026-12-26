@@ -1,0 +1,190 @@
+// The documents that an archive carries: the agent rules and every document they link, one after another.
+
+let docsDirectory = "docs"
+
+let docsSeed = "WRITING_MAXON_CODE.md"
+
+let markdownSuffix = ".md"
+
+let parentPart = ".."
+
+let hereParts = ["", "."]
+
+let linkOpening = "]("
+
+// What ends a link's target: the end of the link, its anchor, or a space before its title.
+let linkStops = ")# \t\r\n\u000B\u000C"
+
+let schemeBytes = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+.-"
+
+let letterBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+// A link that leads out of the documents' directory, where no archive carries it.
+type OutsideLink
+	var from as String
+	var link as String
+
+	static function make(from String, link String) returns Self
+		return Self{from: from.clone(), link: link.clone()}
+	end 'make'
+end 'OutsideLink'
+
+typealias OutsideLinks = Array with OutsideLink
+
+type DocsClosure
+	// The documents to ship, by their paths from the documents' directory, in the order of their names.
+	var shipped as StringArray
+	var outside as OutsideLinks
+
+	static function make(shipped StringArray, outside OutsideLinks) returns Self
+		return Self{shipped: shipped.clone(), outside: outside.clone()}
+	end 'make'
+end 'DocsClosure'
+
+// The path with `.`, `..` and empty parts folded away, none where `..` leads out of what it starts from.
+function normalizedDocPath(path String) returns Option with String
+	var kept = StringArray.create(0)
+	for part in path.split("/") 'parts'
+		if hereParts.contains(part) then continue 'parts'
+		if part != parentPart 'name'
+			kept.push(part.clone())
+			continue 'parts'
+		end 'name'
+		_ = try kept.pop() otherwise return Option.none
+	end 'parts'
+	return Option.some(kept.joined(separator: "/"))
+end 'normalizedDocPath'
+
+// The targets of the text's markdown links, but those that name another place by a scheme, each once, in order.
+function docLinks(text String) returns StringArray
+	var links = StringArray.create(0)
+	for line in text.split("\n") 'lines'
+		collectLinks(line, into: links)
+	end 'lines'
+	links.sort()
+	var once = StringArray.create(0)
+	for link in links 'links'
+		if not once.contains(link) then once.push(link.clone())
+	end 'links'
+	return once
+end 'docLinks'
+
+function collectLinks(line String, mutates into StringArray)
+	var rest = line.clone()
+	while true 'openings'
+		let found = try rest.findFirst(linkOpening) otherwise return
+		let start = try found.bytePos() + linkOpening.byteLength() otherwise panic("collectLinks: a match lies inside the line")
+		let after = rest.sliceBytes(start, endPos: rest.byteLength())
+		let length = linkLength(after)
+		if length == 0 'empty'
+			// The next `](` may start inside this one.
+			rest = rest.sliceBytes(try found.bytePos() + 1 otherwise panic("collectLinks: a match lies inside the line"), endPos: rest.byteLength()).clone()
+			continue 'openings'
+		end 'empty'
+		let link = after.sliceBytes(0, endPos: length)
+		if not hasScheme(link) then into.push(link.clone())
+		rest = after.sliceBytes(length, endPos: after.byteLength()).clone()
+	end 'openings'
+end 'collectLinks'
+
+function linkLength(text String) returns Count
+	let stops = linkStops.toByteArray()
+	var length = 0 as Count
+	while length < text.byteLength() 'bytes'
+		if stops.contains(text.byteAtOrPanic(length)) then break 'bytes'
+		length = length + 1
+	end 'bytes'
+	return length
+end 'linkLength'
+
+function hasScheme(link String) returns bool
+	let colon = try link.findFirst(":") otherwise return false
+	let scheme = link.sliceBytes(0, endPos: colon.bytePos())
+	if scheme.isEmpty() then return false
+	if not isMadeOf(scheme.sliceBytes(0, endPos: 1), bytes: letterBytes) then return false
+	return isMadeOf(scheme, bytes: schemeBytes)
+end 'hasScheme'
+
+// docsClosure follows the links of the seed and of every document that they reach, within the documents' directory `docs` of
+// the repository at root. A link to no file is refused.
+function docsClosure(root String, seed String) returns DocsClosure throws Refusal
+	let docs = try atRoot(root, name: docsDirectory)
+	if not isRegularFile(docs.join(seed.clone())) then throw Refusal.because("release: {docsDirectory}/{seed} does not exist, so the documents it links cannot be gathered")
+	var queue = [seed.clone()]
+	var outside = OutsideLinks.create(0)
+	var at = 0 as Count
+	while at < queue.count() 'queue'
+		let current = queue.get(at).clone()
+		at = at + 1
+		if not current.endsWith(markdownSuffix) then continue 'queue'
+		var directory = ""
+		match consumes parentOf(current) 'parent'
+			some(parent) then directory = "{parent}/"
+			none then break
+		end 'parent'
+		for link in docLinks(try readFile(docs.join(current.clone()))) 'links'
+			if link.startsWith("/") 'rooted'
+				outside.push(OutsideLink.make(current, link: link))
+				continue 'links'
+			end 'rooted'
+			match consumes normalizedDocPath("{directory}{link}") 'target'
+				some(target) then try reach(target, link: link, from: current, docs: docs, queue: queue)
+				none then outside.push(OutsideLink.make(current, link: link))
+			end 'target'
+		end 'links'
+	end 'queue'
+	queue.sort()
+	sortOutside(outside)
+	return DocsClosure.make(queue, outside: outside)
+end 'docsClosure'
+
+function reach(target String, link String, from String, docs FilePath, mutates queue StringArray) throws Refusal
+	if not isRegularFile(docs.join(target.clone())) then throw Refusal.because("release: {docsDirectory}/{from} links to {link}, which is not a file ({docsDirectory}/{target})")
+	if not queue.contains(target) then queue.push(target.clone())
+end 'reach'
+
+function parentOf(path String) returns Option with String
+	let last = try path.findLast("/") otherwise return Option.none
+	return Option.some(path.sliceBytes(0, endPos: last.bytePos()).clone())
+end 'parentOf'
+
+// By the document that holds them, and then by the link.
+function sortOutside(mutates outside OutsideLinks)
+	var keys = StringArray.create(0)
+	for entry in outside 'entries'
+		keys.push("{entry.from}\t{entry.link}")
+	end 'entries'
+	keys.sort()
+	outside = OutsideLinks.create(0)
+	for key in keys 'keys'
+		let parts = key.split("\t")
+		let from = try parts.get(0) otherwise panic("sortOutside: a key names its document")
+		let link = try parts.get(1) otherwise panic("sortOutside: a key names its link")
+		outside.push(OutsideLink.make(from, link: link))
+	end 'keys'
+end 'sortOutside'
+
+// stageDocs copies the closure of the agent rules into the directory `into` and says which links lead out of it.
+function stageDocs(root String, into FilePath, mutates terminal T) uses T throws Refusal where T implements Terminal
+	let closure = try docsClosure(root, seed: docsSeed)
+	let docs = try atRoot(root, name: docsDirectory)
+	for name in closure.shipped 'shipped'
+		let target = into.join(name.clone())
+		try copyDocument(docs.join(name.clone()), to: target) otherwise throw Refusal.because("release: {docsDirectory}/{name} is reachable from {docsDirectory}/{docsSeed} and cannot be copied into the archive")
+	end 'shipped'
+	for entry in closure.outside 'outside'
+		terminal.complain("release: {docsDirectory}/{entry.from} links outside {docsDirectory}/, which the archive does not carry: {entry.link}")
+	end 'outside'
+end 'stageDocs'
+
+function copyDocument(from FilePath, to FilePath) throws Refusal
+	match consumes parentPathOf(to) 'parent'
+		some(parent) then try makeDirectory(parent)
+		none then break
+	end 'parent'
+	try copyFile(from, to: to, mode: FilePermission.normal)
+end 'copyDocument'
+
+function parentPathOf(path FilePath) returns Option with FilePath
+	return Option.some(try path.parent() otherwise return Option.none)
+end 'parentPathOf'

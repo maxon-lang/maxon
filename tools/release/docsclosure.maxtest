@@ -1,0 +1,62 @@
+// The documents that an archive carries.
+
+// A root whose docs/ holds each name with its text.
+function docsRoot(names StringArray, texts StringArray) returns FilePath
+	let root = try Directory.createTemporary("maxon-release-docs-*") otherwise panic("no temporary directory")
+	try Directory.createAll(root.join("docs")) otherwise panic("cannot make docs")
+	for (i, name) in names.enumerated() 'names'
+		let path = root.join("docs").join(name.clone())
+		let parent = try path.parent() otherwise panic("no parent")
+		try Directory.createAll(parent) otherwise panic("cannot make {parent.path}")
+		try File.writeText(path, content: (try texts.get(i) otherwise panic("a text for each name")).clone()) otherwise panic("cannot write {path.path}")
+	end 'names'
+	return root
+end 'docsRoot'
+
+// What staging the closure into out/ says, the refusal last.
+function docsStaged(root FilePath) returns String
+	let out = root.join("out")
+	try Directory.createAll(out) otherwise panic("cannot make out")
+	var terminal = RecordedTerminal.make()
+	try stageDocs(root.path, into: out, terminal: terminal) otherwise (refusal) 'refused'
+		return "{terminal.errors}{refusal.message()}"
+	end 'refused'
+	return terminal.errors.clone()
+end 'docsStaged'
+
+test 'the documents are the seed and every file that they link, one after another, within docs/'
+	let root = docsRoot(["WRITING_MAXON_CODE.md", "Guide.md", "deep/a.md", "deep/b.md", "picture.png", "unlinked.md"], texts: ["[g](Guide.md) [a](deep/a.md#part \"title\") [web](https://maxon.dev) [mail](mailto:x@y) [here](#part) ![p](picture.png)\n", "[back](WRITING_MAXON_CODE.md) [a](./deep//a.md)\n", "[b](b.md) [up](../Guide.md)\n", "no links\n", "[not followed](unlinked.md)\n", "text\n"])
+	Expect.equal(docsStaged(root), expected: "")
+	Expect.equal(standInTree(root.join("out")).joined(separator: " "), expected: "Guide.md WRITING_MAXON_CODE.md deep/a.md deep/b.md picture.png")
+	let closure = try docsClosure(root.path, seed: docsSeed) otherwise panic("no closure")
+	Expect.equal(closure.shipped.joined(separator: " "), expected: "Guide.md WRITING_MAXON_CODE.md deep/a.md deep/b.md picture.png")
+	_ = Directory.removeTree(root)
+end 'the documents are the seed and every file that they link, one after another, within docs/'
+
+test 'documents that have no seed are refused'
+	let root = docsRoot(["other.md"], texts: ["text\n"])
+	Expect.equal(docsStaged(root), expected: "release: docs/WRITING_MAXON_CODE.md does not exist, so the documents it links cannot be gathered")
+	_ = Directory.removeTree(root)
+end 'documents that have no seed are refused'
+
+test 'a link to what is not a file is refused'
+	let root = docsRoot(["WRITING_MAXON_CODE.md", "sub/a.md"], texts: ["[a](sub/a.md)\n", "[gone](../sub)\n"])
+	Expect.equal(docsStaged(root), expected: "release: docs/sub/a.md links to ../sub, which is not a file (docs/sub)")
+	_ = Directory.removeTree(root)
+end 'a link to what is not a file is refused'
+
+test 'a link out of docs/ is warned about and the rest is staged'
+	let root = docsRoot(["WRITING_MAXON_CODE.md", "a.md"], texts: ["[z](../z.md) [a](a.md) [r](/abs.md) [z](../z.md)\n", "[y](../../y.md)\n"])
+	Expect.equal(docsStaged(root), expected: "release: docs/WRITING_MAXON_CODE.md links outside docs/, which the archive does not carry: ../z.md\nrelease: docs/WRITING_MAXON_CODE.md links outside docs/, which the archive does not carry: /abs.md\nrelease: docs/a.md links outside docs/, which the archive does not carry: ../../y.md\n")
+	Expect.equal(standInTree(root.join("out")).joined(separator: " "), expected: "WRITING_MAXON_CODE.md a.md")
+	_ = Directory.removeTree(root)
+end 'a link out of docs/ is warned about and the rest is staged'
+
+test 'a document that cannot be copied stops the staging'
+	let root = docsRoot(["WRITING_MAXON_CODE.md", "sub/a.md"], texts: ["[a](sub/a.md)\n", "text\n"])
+	// A file where the copy needs a directory.
+	try Directory.createAll(root.join("out")) otherwise panic("cannot make out")
+	try File.writeText(root.join("out/sub"), content: "") otherwise panic("cannot write")
+	Expect.equal(docsStaged(root), expected: "release: docs/sub/a.md is reachable from docs/WRITING_MAXON_CODE.md and cannot be copied into the archive")
+	_ = Directory.removeTree(root)
+end 'a document that cannot be copied stops the staging'

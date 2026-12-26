@@ -1,0 +1,309 @@
+// `release package`: one target's archive in dist/. The host's own target is packaged from the built compiler, after its
+// suites have run; another is cross-built, and marked as never tested on its own platform.
+
+let distDirectory = "dist"
+
+// Beside a cross-built archive: its suite was not run on its own platform.
+let untestedSuffix = ".untested"
+
+let packageTargetFlag = "--target="
+
+let packageSkipTestsFlag = "--skip-tests"
+
+// The define that a build of the compiler is told its version by, and what a compiler told none reports.
+let versionDefine = "--define=commandline.compilerVersion="
+
+let versionWithoutDefine = "dev"
+
+let versionWordPlace = 1 as Count
+
+// The word that the arguments of a build start with.
+let buildCommand = "build"
+
+// What an archive carries beside the compiler, as HEAD holds it: a build cache or any other file that git ignores is no
+// part of what was built.
+let archivedDirectories = ["runtime", "stdlib", "examples"]
+
+// The files at the repository's root that an archive carries.
+let archivedFiles = ["LICENSE-MIT", "LICENSE-APACHE", "README.md"]
+
+let headArchiveName = ".head.tar"
+
+let installGuideName = "INSTALL.md"
+
+let suiteDeadlineMs = 21600000 as WaitDeadlineMs
+
+let buildDeadlineMs = 1800000 as WaitDeadlineMs
+
+union PackageRequest
+	help
+	refused(message String)
+	package(target Option with String, skipTests bool)
+end 'PackageRequest'
+
+function packageUsage() returns StringArray
+	return ["release package [{packageTargetFlag}<arch>-<os>] [{packageSkipTestsFlag}]", "    package this host's target into {distDirectory}/ after its suites pass, or cross-build and package another, untested"]
+end 'packageUsage'
+
+function packageRequest(args StringArray) returns PackageRequest
+	var target = Option.none as Option with String
+	var skipTests = false
+	for arg in args 'arguments'
+		if arg.startsWith(packageTargetFlag) 'target'
+			let named = try arg.cutPrefix(packageTargetFlag) otherwise panic("packageRequest: the flag starts it")
+			target = Option.none
+			if not named.isEmpty() then target = Option.some(named.clone())
+		end 'target' else if arg == packageSkipTestsFlag 'skip'
+			skipTests = true
+		end 'skip' else if isHelpFlag(arg) 'help'
+			return PackageRequest.help
+		end 'help' else 'unknown'
+			return PackageRequest.refused("release: unknown argument: {arg}")
+		end 'unknown'
+	end 'arguments'
+	return PackageRequest.package(target, skipTests: skipTests)
+end 'packageRequest'
+
+function runPackage(args StringArray, root String, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	match packageRequest(args) 'request'
+		help then return saidUsage(packageUsage(), terminal: terminal)
+		refused(message) then return refusedArguments(message, terminal: terminal)
+		package(target, skipTests) then return packaged(root, asked: target, skipTests: skipTests, host: host, processes: processes, terminal: terminal)
+	end 'request'
+end 'runPackage'
+
+function packaged(root String, asked Option with String, skipTests bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	try packageAsked(root, asked: asked, skipTests: skipTests, host: host, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		terminal.complain(refusal.message())
+		return exitFailed
+	end 'refused'
+	return exitOK
+end 'packaged'
+
+function packageAsked(root String, asked Option with String, skipTests bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	try requireBuiltCompiler(root, host: host)
+	let targets = try releaseTargetsOrRefuse(root)
+	// The host is asked for first: one that is no target packages nothing, whatever target is asked for.
+	var target = try hostReleaseTarget(targets, host: host)
+	match asked 'asked'
+		some(name) then target = try namedReleaseTarget(targets, name: name, asked: name)
+		none then break
+	end 'asked'
+	if target.name == host.target 'native'
+		try packageNative(root, target: target, skipTests: skipTests, host: host, processes: processes, terminal: terminal)
+		return
+	end 'native'
+	try packageCross(root, target: target, host: host, processes: processes, terminal: terminal)
+end 'packageAsked'
+
+// The compiler that the gate's builds leave; on Windows a file carries no mode, so one that is there runs.
+function requireBuiltCompiler(root String, host ReleaseHost) throws Refusal
+	let spelled = host.compilerProgram()
+	let path = try atRoot(root, name: spelled)
+	var runs = isRegularFile(path)
+	if runs and not host.isWindows() then runs = (try permissionOf(path)) == FilePermission.executable
+	if not runs then throw Refusal.because("release: no compiler at {spelled} — build one first (see CONTRIBUTING.md)")
+end 'requireBuiltCompiler'
+
+function targetNames(targets ReleaseTargets) returns String
+	var names = StringArray.create(0)
+	for target in targets 'targets'
+		names.push(target.name.clone())
+	end 'targets'
+	return names.joined(separator: " ")
+end 'targetNames'
+
+// The release target of the name, `asked` saying what gave it.
+function namedReleaseTarget(targets ReleaseTargets, name String, asked String) returns ReleaseTarget throws Refusal
+	for target in targets 'targets'
+		if target.name == name then return target.clone()
+	end 'targets'
+	throw Refusal.because("release: {asked} is not a Maxon target (one of: {targetNames(targets)})")
+end 'namedReleaseTarget'
+
+function hostReleaseTarget(targets ReleaseTargets, host ReleaseHost) returns ReleaseTarget throws Refusal
+	return try namedReleaseTarget(targets, name: host.target, asked: "unsupported host: {host.target}")
+end 'hostReleaseTarget'
+
+// The version that a compiler reports, `maxon <version> (...)`.
+function reportedVersion(program String, root String, mutates processes P, mutates terminal T) uses P, T returns String throws Refusal where P implements ProcessDoor, T implements Terminal
+	let answer = try requiredRun(ProcessRequest.of(program, arguments: ["version"], directory: root), processes: processes, terminal: terminal)
+	let words = answer.stdout.splitOn()
+	let version = try words.get(versionWordPlace) otherwise throw Refusal.because("release: {program} version answered no version")
+	return version.clone()
+end 'reportedVersion'
+
+function packageNative(root String, target ReleaseTarget, skipTests bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	let compiler = host.compilerProgram()
+	let version = try reportedVersion(compiler, root: root, processes: processes, terminal: terminal)
+	try makeDirectory(try atRoot(root, name: distDirectory))
+	if not skipTests then try runSuites(root, target: target, host: host, processes: processes, terminal: terminal)
+	terminal.say("release: packaging {target.name} (version {version})")
+	try stageArchive(root, target: target, version: version, compiler: compiler, host: host, processes: processes, terminal: terminal)
+	try removeFile(try atRoot(root, name: "{archivePath(target, version: version)}{untestedSuffix}"))
+end 'packageNative'
+
+// The suites run before the archive exists, on the architecture that the archive is for: the gate's lanes of the host's own
+// target alone, since each other target is proved on a host of its own.
+function runSuites(root String, target ReleaseTarget, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	terminal.say("release: running the suite on {target.name} before packaging")
+	let log = "{distDirectory}/spec-test-{target.name}.log"
+	let logPath = try atRoot(root, name: log)
+	try removeFile(logPath)
+	var request = host.gateRequest(["suites", host.compilerProgram(), "--host-only"], root: root)
+	request.deadline = suiteDeadlineMs
+	var passed = false
+	if host.isWindows() 'windows'
+		request.outputFile = Option.some(logPath.path.clone())
+		passed = try suitesKeptApart(request, log: logPath, processes: processes)
+	end 'windows' else 'posix'
+		passed = try ranToSuccess(processes.run(underShell(request, log: log)), command: request.commandText())
+	end 'posix'
+	if not passed then throw Refusal.because("release: the suites FAILED on {target.name} — see {log}; nothing packaged")
+	let lines = (try readFile(logPath)).lines()
+	let last = try lines.last() otherwise return
+	terminal.say(last.clone())
+end 'runSuites'
+
+// The same command under a shell, which writes both of its streams to the log as they come.
+function underShell(request ProcessRequest, log String) returns ProcessRequest
+	var words = ["-c", "log=$1; shift; exec \"$@\" > \"$log\" 2>&1", "sh", log.clone(), request.program.clone()]
+	words.append(request.arguments.clone())
+	var wrapped = ProcessRequest.of("sh", arguments: words, directory: request.directory)
+	wrapped.deadline = request.deadline
+	return wrapped
+end 'underShell'
+
+// A PowerShell launcher's streams cannot share a file through the process door: standard output takes the log, and standard
+// error follows it.
+function suitesKeptApart(request ProcessRequest, log FilePath, mutates processes P) uses P returns bool throws Refusal where P implements ProcessDoor
+	match processes.run(request) 'ran'
+		ran(result) then return try keptErrors(result, log: log)
+		notFound(program) then throw Refusal.because("release: {program} is not on PATH")
+		failed(reason) then throw Refusal.because("release: {request.commandText()} failed: {reason}")
+	end 'ran'
+end 'suitesKeptApart'
+
+function keptErrors(result ProcessResult, log FilePath) returns bool throws Refusal
+	if not result.stderr.isEmpty() then try writeFile(log, text: "{try readFile(log)}{result.stderr}")
+	return result.succeeded()
+end 'keptErrors'
+
+function ranToSuccess(outcome ProcessOutcome, command String) returns bool throws Refusal
+	match outcome 'ran'
+		ran(result) then return result.succeeded()
+		notFound(program) then throw Refusal.because("release: {program} is not on PATH")
+		failed(reason) then throw Refusal.because("release: {command} failed: {reason}")
+	end 'ran'
+end 'ranToSuccess'
+
+// A cross-built compiler cannot be asked its version on this host, so the archive is named by what the gate's arguments tell
+// the build. It is built beside the staging directory, so that only the compiler, and no sidecar, is staged.
+function packageCross(root String, target ReleaseTarget, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	try makeDirectory(try atRoot(root, name: distDirectory))
+	let buildDirectory = "{distDirectory}/{target.name}.build"
+	try removeDirectory(try atRoot(root, name: buildDirectory))
+	// A compiler writes into no directory that is not there.
+	try makeDirectory(try atRoot(root, name: buildDirectory))
+	let output = "{buildDirectory}/{compilerName}{target.executableSuffix}"
+	let arguments = try selfArguments(root, output: output, target: target, host: host, processes: processes, terminal: terminal)
+	let version = definedVersion(arguments)
+	terminal.say("release: packaging {target.name} (version {version})")
+	try crossBuild(root, arguments: arguments, output: output, target: target, host: host, processes: processes, terminal: terminal)
+	try stageArchive(root, target: target, version: version, compiler: output, host: host, processes: processes, terminal: terminal)
+	try removeDirectory(try atRoot(root, name: buildDirectory))
+	try writeFile(try atRoot(root, name: "{archivePath(target, version: version)}{untestedSuffix}"), text: "")
+	terminal.complain("release: ⚠ {target.name} was CROSS-BUILT and its suite was not run here")
+end 'packageCross'
+
+// The arguments of a build of the compiler itself, as `gate selfargs` prints them, one to a line. A launcher that fetches the
+// seed or builds the gate first says so on the same stream, ahead of them.
+function selfArguments(root String, output String, target ReleaseTarget, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns StringArray throws Refusal where P implements ProcessDoor, T implements Terminal
+	let request = host.gateRequest(["selfargs", host.compilerProgram(), output.clone(), "{packageTargetFlag}{target.name}"], root: root)
+	let printed = try requiredRun(request, processes: processes, terminal: terminal)
+	var arguments = StringArray.create(0)
+	for line in printed.stdout.split("\n") 'lines'
+		let word = try line.cutSuffix("\r") otherwise line
+		if word == buildCommand then arguments = sayAhead(arguments, terminal: terminal)
+		if not word.isEmpty() then arguments.push(word.clone())
+	end 'lines'
+	let first = try arguments.get(0) otherwise ""
+	if first != buildCommand then throw Refusal.because("release: {request.commandText()} gave no arguments")
+	return arguments
+end 'selfArguments'
+
+// Says the lines that turned out to come ahead of the arguments, and gives the list that the arguments start in.
+function sayAhead(ahead StringArray, mutates terminal T) uses T returns StringArray where T implements Terminal
+	for line in ahead 'lines'
+		terminal.complain(line.clone())
+	end 'lines'
+	return StringArray.create(0)
+end 'sayAhead'
+
+// The last define of a name is the one that a build takes.
+function definedVersion(arguments StringArray) returns String
+	var version = versionWithoutDefine.clone()
+	for argument in arguments 'arguments'
+		let value = try argument.cutPrefix(versionDefine) otherwise continue 'arguments'
+		version = value.clone()
+	end 'arguments'
+	return version
+end 'definedVersion'
+
+function crossBuild(root String, arguments StringArray, output String, target ReleaseTarget, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	var request = ProcessRequest.of(host.compilerProgram(), arguments: arguments, directory: root)
+	request.deadline = buildDeadlineMs
+	var built = false
+	match processes.run(request) 'ran'
+		ran(result) then built = saidOfBuild(result, terminal: terminal)
+		notFound or
+		failed then break
+	end 'ran'
+	if built then built = File.exists(try atRoot(root, name: output))
+	if not built then throw Refusal.because("release: cross-build failed for {target.name}")
+end 'crossBuild'
+
+function saidOfBuild(result ProcessResult, mutates terminal T) uses T returns bool where T implements Terminal
+	sayErrors(result, terminal: terminal)
+	return result.succeeded()
+end 'saidOfBuild'
+
+function archivePath(target ReleaseTarget, version String) returns String
+	return "{distDirectory}/{target.archiveName(version)}"
+end 'archivePath'
+
+// stageArchive lays out what the archive holds under dist/, packs it and removes the layout.
+function stageArchive(root String, target ReleaseTarget, version String, compiler String, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	let stem = target.archiveStem(version)
+	let stageName = "{distDirectory}/{stem}"
+	let stage = try atRoot(root, name: stageName)
+	try removeDirectory(stage)
+	try makeDirectory(stage)
+	// A compiler keeps the name it was built under: a Mach-O signature names its file.
+	try copyFile(try atRoot(root, name: compiler), to: stage.join("{compilerName}{target.executableSuffix}"), mode: FilePermission.executable)
+	try stageSources(root, stageName: stageName, processes: processes, terminal: terminal)
+	let docs = stage.join(docsDirectory)
+	try makeDirectory(docs)
+	try stageDocs(root, into: docs, terminal: terminal)
+	for name in archivedFiles 'files'
+		try copyFile(try atRoot(root, name: name.clone()), to: stage.join(name.clone()), mode: FilePermission.normal)
+	end 'files'
+	try writeFile(stage.join(installGuideName), text: installGuide(version, target: target))
+	try makeArchive(distDirectory, stem: stem, suffix: target.archiveSuffix, host: host, root: root, processes: processes, terminal: terminal)
+	try removeDirectory(stage)
+	terminal.say("release: wrote {archivePath(target, version: version)}")
+end 'stageArchive'
+
+// The compiler finds runtime/ and stdlib/ by walking up from its executable, so they are laid beside it.
+function stageSources(root String, stageName String, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	var words = ["archive", "--format=tar", "--output={stageName}/{headArchiveName}", "HEAD", "--"]
+	words.append(archivedDirectories.clone())
+	_ = try requiredRun(ProcessRequest.of("git", arguments: words, directory: root), processes: processes, terminal: terminal)
+	let stage = try atRoot(root, name: stageName)
+	_ = try requiredRun(ProcessRequest.of("tar", arguments: ["-xf", headArchiveName.clone()], directory: stage.path), processes: processes, terminal: terminal)
+	try removeFile(stage.join(headArchiveName))
+end 'stageSources'
+
+function packageVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runPackage(args, root: runRoot, host: liveHost(), processes: doors.processes, terminal: doors.terminal)
+end 'packageVerb'

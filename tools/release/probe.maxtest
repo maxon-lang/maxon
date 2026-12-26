@@ -1,0 +1,80 @@
+// `release probe-upgrade`: the install it lays out, and what the compiler's dry run must say.
+
+let probeSaid = "install root: \{root\}\ncommand: curl -fsSL https://maxon.dev/install.sh | sh -s -- --no-modify-path\n"
+
+function probeRepository() returns TestRepository
+	let repository = TestRepository.make()
+	let built = "maxon-bin/.maxon"
+	for name in ["maxon", "maxon.exe", "maxon.pdb", "maxon.mxdbg", "maxon.exe.previous-1", "other"] 'built'
+		standInWrite(repository.path(), path: "{built}/{name}", text: name)
+	end 'built'
+	standInWrite(repository.path(), path: "stdlib/core/core.maxon", text: "library")
+	standInWrite(repository.path(), path: "runtime/runtime.maxon", text: "runtime")
+	return repository
+end 'probeRepository'
+
+function probeRan(repository TestRepository, args StringArray, mutates processes StandInProcesses) returns StandInRun
+	var terminal = RecordedTerminal.make()
+	let status = runProbe(args, root: repository.path(), host: liveHost(), processes: processes, terminal: terminal)
+	return StandInRun.make(status, terminal: terminal)
+end 'probeRan'
+
+// Looks at the install that the dry run runs from, while it is there.
+type ProbeLooking implements ProcessDoor
+	var inner as StandInProcesses
+	var held as String
+	var root as String
+
+	static function make() returns Self
+		return Self{inner: StandInProcesses.make(), held: "", root: ""}
+	end 'make'
+
+	function run(mutates self, request ProcessRequest) returns ProcessOutcome
+		self.root = standInRootAbove(request.program)
+		self.held = standInTree(standInPath(".", name: self.root)).joined(separator: " ")
+		return self.inner.run(request)
+	end 'run'
+end 'ProbeLooking'
+
+test 'the dry run runs from the compiler and its files in bin/, beside stdlib/ and runtime/'
+	let repository = probeRepository()
+	var processes = ProbeLooking.make()
+	processes.inner.upgradeSaid = probeSaid.clone()
+	var terminal = RecordedTerminal.make()
+	Expect.equal(runProbe(StringArray.create(0), root: repository.path(), host: liveHost(), processes: processes, terminal: terminal), expected: 0, message: terminal.errors)
+	Expect.equal(processes.held, expected: "bin/maxon bin/maxon.exe bin/maxon.pdb runtime/runtime.maxon stdlib/core/core.maxon")
+	Expect.contains(processes.inner.commands(), needle: "bin/maxon{liveHost().executableSuffix()} upgrade --dry-run")
+	Expect.contains(processes.root, needle: "upgrade-probe")
+	Expect.equal(terminal.output, expected: "{probeSaid.replace("\{root\}", with: processes.root).trimEnd()}\n")
+	Expect.isFalse(Directory.exists(standInPath(".", name: processes.root)), message: "the probe's install is removed")
+	repository.remove()
+end 'the dry run runs from the compiler and its files in bin/, beside stdlib/ and runtime/'
+
+test 'a dry run that names another root, or no install script, fails'
+	let repository = probeRepository()
+	var processes = StandInProcesses.make()
+	let said = ["install root: /opt/maxon\ncommand: curl https://maxon.dev/install.sh\n", "install root: \{root\}\ncommand: brew upgrade maxon\n"]
+	let unnamed = ["the probe's root", "the install script"]
+	for (i, dryRun) in said.enumerated() 'runs'
+		processes.upgradeSaid = dryRun.clone()
+		let ran = probeRan(repository, args: StringArray.create(0), processes: processes)
+		let part = try unnamed.get(i) otherwise panic("a part for each run")
+		Expect.equal(ran.status, expected: 1)
+		Expect.contains(ran.output, needle: "::error::the dry run did not name {part}\n")
+	end 'runs'
+	repository.remove()
+end 'a dry run that names another root, or no install script, fails'
+
+test 'a dry run that fails, a missing compiler and an argument are refused'
+	let repository = probeRepository()
+	var processes = StandInProcesses.make()
+	processes.upgradeStatus = 1
+	let failed = probeRan(repository, args: StringArray.create(0), processes: processes)
+	Expect.contains(failed.refusal(), needle: "upgrade --dry-run failed\n")
+	try File.delete(standInPath(repository.path(), name: "maxon-bin/.maxon/maxon{liveHost().executableSuffix()}")) otherwise panic("cannot delete")
+	let missing = probeRan(repository, args: StringArray.create(0), processes: processes)
+	Expect.startsWith(missing.refusal(), needle: "1 release: no compiler at ")
+	let argument = probeRan(repository, args: ["--dry-run"], processes: processes)
+	Expect.equal(argument.refusal(), expected: "2 release: unknown argument: --dry-run\n")
+	repository.remove()
+end 'a dry run that fails, a missing compiler and an argument are refused'

@@ -1,0 +1,85 @@
+// `release probe-upgrade`: whether `maxon upgrade` recognises an install laid out as the install script lays one out. The
+// packaged compiler is the only one that reports a release's version, so this is where that path runs before a release. A dry
+// run downloads nothing.
+
+let probePattern = "maxon-release-upgrade-probe-*"
+
+let probeBinDirectory = "bin"
+
+let probeLibraries = ["stdlib", "runtime"]
+
+let debugInfoSuffix = ".mxdbg"
+
+let replacedCompilerMark = ".previous"
+
+let probeRootLine = "install root: "
+
+let probeScriptMention = "maxon.dev/install"
+
+function probeUsage() returns StringArray
+	return ["release probe-upgrade [--help]", "    have the built compiler, laid out as the install script lays it out, say how it would upgrade itself"]
+end 'probeUsage'
+
+function runProbe(args StringArray, root String, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	for arg in args 'arguments'
+		if isHelpFlag(arg) then return saidUsage(probeUsage(), terminal: terminal)
+		return refusedArguments("release: unknown argument: {arg}", terminal: terminal)
+	end 'arguments'
+	let found = try probeUpgrade(root, host: host, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		terminal.complain(refusal.message())
+		return exitFailed
+	end 'refused'
+	return found
+end 'runProbe'
+
+function probeUpgrade(root String, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns ExitCode throws Refusal where P implements ProcessDoor, T implements Terminal
+	try requireBuiltCompiler(root, host: host)
+	let probe = try temporaryDirectory(probePattern)
+	let found = try probeIn(probe, root: root, host: host, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		try removeDirectory(probe)
+		throw refusal
+	end 'refused'
+	try removeDirectory(probe)
+	return found
+end 'probeUpgrade'
+
+function probeIn(probe FilePath, root String, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns ExitCode throws Refusal where P implements ProcessDoor, T implements Terminal
+	let bin = probe.join(probeBinDirectory)
+	try copyCompilerFiles(try atRoot(root, name: builtCompilerDirectory), into: bin)
+	for library in probeLibraries 'libraries'
+		try copyTree(try atRoot(root, name: library.clone()), to: probe.join(library.clone()))
+	end 'libraries'
+	let compiler = bin.join("{compilerName}{host.executableSuffix()}")
+	let dryRun = try requiredRun(ProcessRequest.of(compiler.path, arguments: ["upgrade", "--dry-run"], directory: root), processes: processes, terminal: terminal)
+	let said = dryRun.stdout.trimEnd()
+	terminal.say(said.clone())
+	if not namesRoot(said, name: probe.filename()) 'root'
+		terminal.say("::error::the dry run did not name the probe's root")
+		return exitFailed
+	end 'root'
+	if not said.contains(probeScriptMention) 'script'
+		terminal.say("::error::the dry run did not name the install script")
+		return exitFailed
+	end 'script'
+	return exitOK
+end 'probeIn'
+
+// The built compiler and what lies beside it under its name, but its debug information and a compiler that it replaced.
+function copyCompilerFiles(from FilePath, into FilePath) throws Refusal
+	try makeDirectory(into)
+	for entry in try entriesOf(from) 'entries'
+		let name = entry.filename()
+		if not name.startsWith(compilerName) or not isRegularFile(entry) then continue 'entries'
+		if name.endsWith(debugInfoSuffix) or name.contains(replacedCompilerMark) then continue 'entries'
+		try copyFile(entry, to: into.join(name), mode: try permissionOf(entry))
+	end 'entries'
+end 'copyCompilerFiles'
+
+function namesRoot(said String, name String) returns bool
+	let found = try said.findFirst(probeRootLine) otherwise return false
+	return said.sliceBytes(found.bytePos(), endPos: said.byteLength()).contains(name)
+end 'namesRoot'
+
+function probeUpgradeVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runProbe(args, root: runRoot, host: liveHost(), processes: doors.processes, terminal: doors.terminal)
+end 'probeUpgradeVerb'

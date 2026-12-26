@@ -1,0 +1,39 @@
+// `release collect`: the lanes' archives and marks, gathered into dist/.
+
+function collectRoot() returns String
+	let root = try Directory.createTemporary("maxon-release-collect-*") otherwise panic("no temporary directory")
+	standInWrite(root.path, path: stagingTable, text: standInRead(repositoryRoot, name: stagingTable))
+	return root.path.clone()
+end 'collectRoot'
+
+test 'every archive of every lane and every untested mark is copied into dist/, which is listed'
+	let root = collectRoot()
+	standInWrite(root, path: "staged/maxon-x64-linux/maxon-1.0.0-x64-linux.tar.gz", text: "linux")
+	standInWrite(root, path: "staged/maxon-x64-linux/spec-test-x64-linux.log", text: "log")
+	standInWrite(root, path: "staged/maxon-x64-windows/maxon-1.0.0-x64-windows.zip", text: "windows!")
+	standInWrite(root, path: "staged/maxon-x64-windows/maxon-1.0.0-x64-windows.zip.untested", text: "")
+	standInWrite(root, path: "staged/maxon-x64-windows/deep/maxon-1.0.0-arm64-linux.tar.gz.untested", text: "")
+	// Only what lies in a lane itself is an archive of it.
+	standInWrite(root, path: "staged/maxon-x64-windows/deep/other.zip", text: "not collected")
+	standInWrite(root, path: "staged/stray.zip", text: "in no lane")
+	var terminal = RecordedTerminal.make()
+	Expect.equal(runCollect(["staged"], root: root, terminal: terminal), expected: 0, message: terminal.errors)
+	Expect.equal(standInTree(standInPath(root, name: "dist")).joined(separator: " "), expected: "maxon-1.0.0-arm64-linux.tar.gz.untested maxon-1.0.0-x64-linux.tar.gz maxon-1.0.0-x64-windows.zip maxon-1.0.0-x64-windows.zip.untested")
+	Expect.equal(standInRead(root, name: "dist/maxon-1.0.0-x64-windows.zip"), expected: "windows!")
+	Expect.equal(terminal.output, expected: "release: dist/ holds\n  0 maxon-1.0.0-arm64-linux.tar.gz.untested\n  5 maxon-1.0.0-x64-linux.tar.gz\n  8 maxon-1.0.0-x64-windows.zip\n  0 maxon-1.0.0-x64-windows.zip.untested\n")
+	_ = Directory.removeTree(standInPath(root, name: "."))
+end 'every archive of every lane and every untested mark is copied into dist/, which is listed'
+
+test 'a directory with no lane is refused, as are other arguments'
+	let root = collectRoot()
+	var terminal = RecordedTerminal.make()
+	Expect.equal(runCollect(["staged"], root: root, terminal: terminal), expected: 1)
+	standInWrite(root, path: "staged/stray.zip", text: "in no lane")
+	Expect.equal(runCollect(["staged"], root: root, terminal: terminal), expected: 1)
+	Expect.equal(runCollect(StringArray.create(0), root: root, terminal: terminal), expected: 2)
+	Expect.equal(runCollect(["staged", "other"], root: root, terminal: terminal), expected: 2)
+	Expect.equal(runCollect(["--all"], root: root, terminal: terminal), expected: 2)
+	Expect.equal(terminal.errors, expected: "release: staged holds no lane to collect from\nrelease: staged holds no lane to collect from\nrelease: collect needs the directory that the lanes were downloaded into\nrelease: unknown argument: other\nrelease: unknown argument: --all\n")
+	Expect.isFalse(standInExists(root, name: "dist"))
+	_ = Directory.removeTree(standInPath(root, name: "."))
+end 'a directory with no lane is refused, as are other arguments'

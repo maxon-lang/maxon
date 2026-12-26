@@ -1,0 +1,189 @@
+// `release publish`: what it refuses, what it writes and what it asks of gh, which every test stands in.
+
+let publishNotesEntry = "# Release notes\n\n## 0.7.0 — 2026-01-01\n\n- a change\n"
+
+let publishCreateStart = "gh release create v0.7.0 --verify-tag --title Maxon 0.7.0 --notes-file "
+
+let publishAssets = "dist/maxon-0.7.0-arm64-linux.tar.gz dist/maxon-0.7.0-arm64-macos.tar.gz dist/maxon-0.7.0-x64-linux.tar.gz dist/maxon-0.7.0-x64-windows.zip dist/SHA256SUMS"
+
+function publishArchive(version String, target String) returns String
+	return packageArchiveName(version, target: target)
+end 'publishArchive'
+
+// Packs for real the archive of this host's target, which holds a file under the compiler's name.
+function publishPackHost(root String, version String, compiler bool)
+	let host = liveHost()
+	let stem = "maxon-{version}-{host.target}"
+	let name = "maxon{host.executableSuffix()}" if compiler else "other"
+	standInWrite(root, path: "dist/{stem}/{name}", text: "a compiler")
+	var processes = StandInProcesses.make()
+	var terminal = RecordedTerminal.make()
+	let suffix = "zip" if host.isWindows() else "tar.gz"
+	// A tarball without a compiler is refused as it is packed.
+	if compiler 'packed'
+		try makeArchive("dist", stem: stem, suffix: suffix, host: host, root: root, processes: processes, terminal: terminal) otherwise panic("cannot pack: {terminal.errors}")
+	end 'packed' else 'other'
+		let tool = "zip" if host.isWindows() else "tar"
+		let words = ["-qr", "{stem}.{suffix}", stem.clone()] if host.isWindows() else ["-czf", "{stem}.{suffix}", stem.clone()]
+		_ = try requiredRun(ProcessRequest.of(tool, arguments: words, directory: standInPath(root, name: "dist").path), processes: processes, terminal: terminal) otherwise panic("cannot pack: {terminal.errors}")
+	end 'other'
+	_ = Directory.removeTree(standInPath(root, name: "dist/{stem}"))
+end 'publishPackHost'
+
+// A root whose dist/ holds every release target's archive of the version, this host's a real one.
+function publishRoot(version String) returns String
+	let root = try Directory.createTemporary("maxon-release-publishing-*") otherwise panic("no temporary directory")
+	standInWrite(root.path, path: stagingTable, text: standInRead(repositoryRoot, name: stagingTable))
+	standInWrite(root.path, path: "RELEASE_NOTES.md", text: publishNotesEntry)
+	for target in ["x64-windows", "x64-linux", "arm64-macos", "arm64-linux"] 'targets'
+		if target == liveHost().target then continue 'targets'
+		standInWrite(root.path, path: "dist/{publishArchive(version, target: target)}", text: "the archive of {target}")
+	end 'targets'
+	publishPackHost(root.path, version: version, compiler: true)
+	return root.path.clone()
+end 'publishRoot'
+
+function publishRemove(root String)
+	_ = Directory.removeTree(standInPath(root, name: "."))
+end 'publishRemove'
+
+function publishProcesses(version String) returns StandInProcesses
+	var processes = StandInProcesses.make()
+	processes.versionSaid = "maxon {version} (abc1234 2026-01-01) (any-host)\n"
+	return processes
+end 'publishProcesses'
+
+function publishRan(root String, args StringArray, mutates processes StandInProcesses) returns StandInRun
+	var terminal = RecordedTerminal.make()
+	let status = runPublish(args, root: root, host: liveHost(), processes: processes, terminal: terminal)
+	return StandInRun.make(status, terminal: terminal)
+end 'publishRan'
+
+// The refusal of a publication of v0.7.0 whose compiler reports the version.
+function publishRefused(root String, version String) returns String
+	var processes = publishProcesses(version)
+	return publishRan(root, args: ["v0.7.0"], processes: processes).refusal()
+end 'publishRefused'
+
+test 'publish takes a tag and --dry-run, and nothing else'
+	var processes = publishProcesses("0.7.0")
+	Expect.equal(publishRan(".", args: StringArray.create(0), processes: processes).refusal(), expected: "2 release: publish needs a version, e.g. v0.1.0\n")
+	Expect.equal(publishRan(".", args: ["v0.7.0", "--skip-tests"], processes: processes).refusal(), expected: "2 release: unknown argument: --skip-tests\n")
+	Expect.equal(publishRan(".", args: ["0.7.0"], processes: processes).refusal(), expected: "2 release: unknown argument: 0.7.0\n")
+	let help = publishRan(".", args: ["-h"], processes: processes)
+	Expect.equal(help.status, expected: 0)
+	Expect.contains(help.output, needle: "release publish <vX.Y.Z> [--dry-run]")
+	Expect.equal(processes.commands(), expected: "")
+end 'publish takes a tag and --dry-run, and nothing else'
+
+test 'a dist with no archive is refused'
+	let root = try Directory.createTemporary("maxon-release-publishing-*") otherwise panic("no temporary directory")
+	standInWrite(root.path, path: stagingTable, text: standInRead(repositoryRoot, name: stagingTable))
+	for extra in ["", "dist/NOTES.md"] 'dists'
+		if not extra.isEmpty() then standInWrite(root.path, path: extra, text: "notes")
+		Expect.equal(publishRefused(root.path, version: "0.7.0"), expected: "1 release: no archives in dist — run release package first\n")
+	end 'dists'
+	_ = Directory.removeTree(root)
+end 'a dist with no archive is refused'
+
+test 'a dist with no archive of this host, or no compiler inside it, is refused'
+	let root = publishRoot("0.7.0")
+	let host = liveHost().target.clone()
+	let archive = publishArchive("0.7.0", target: host)
+	try File.delete(standInPath(root, name: "dist/{archive}")) otherwise panic("cannot delete the host's archive")
+	Expect.equal(publishRefused(root, version: "0.7.0"), expected: "1 release: no {host} archive in dist/ to read the version from\n")
+	publishPackHost(root, version: "0.7.0", compiler: false)
+	Expect.equal(publishRefused(root, version: "0.7.0"), expected: "1 release: no maxon binary inside dist/{archive}\n")
+	publishRemove(root)
+end 'a dist with no archive of this host, or no compiler inside it, is refused'
+
+test 'the version is the one that the compiler inside this host\'s archive reports, and the tag must agree'
+	let root = publishRoot("0.7.0")
+	var processes = publishProcesses("0.6.9")
+	let ran = publishRan(root, args: ["v0.7.0"], processes: processes)
+	Expect.equal(ran.refusal(), expected: "1 release: the tag says v0.7.0 and the compiler says 0.6.9.\n  Build from a release/X.Y.Z branch or a vX.Y.Z tag and rebuild, or tag the version that was built.\n")
+	Expect.isFalse(standInExists(root, name: "dist/SHA256SUMS"))
+	var asked = ""
+	for request in processes.requests 'requests'
+		if request.commandText().endsWith(" version") then asked = request.program.clone()
+	end 'requests'
+	Expect.contains(asked, needle: "maxon-release-publish-")
+	Expect.contains(asked, needle: "maxon-0.7.0-{liveHost().target}")
+	Expect.isFalse(File.exists(standInPath(".", name: asked)), message: "the unpacked archive is removed")
+	publishRemove(root)
+end 'the version is the one that the compiler inside this host\'s archive reports, and the tag must agree'
+
+test 'an archive of another version and a release target with no archive are refused by name'
+	let root = publishRoot("0.7.0")
+	let gone = "arm64-macos" if liveHost().target != "arm64-macos" else "arm64-linux"
+	let missing = publishArchive("0.7.0", target: gone)
+	try File.delete(standInPath(root, name: "dist/{missing}")) otherwise panic("cannot delete")
+	standInWrite(root, path: "dist/maxon-0.6.0-x64-linux.tar.gz", text: "an earlier release")
+	let other = "release: dist/maxon-0.6.0-x64-linux.tar.gz is not an archive of 0.7.0 — remove it before publishing v0.7.0"
+	let absent = "release: dist/ has no archive for {gone}: {missing} is missing — package {gone} and collect it first"
+	Expect.equal(publishRefused(root, version: "0.7.0"), expected: "1 {other}\n{absent}\n")
+	Expect.isFalse(standInExists(root, name: "dist/SHA256SUMS"))
+	publishRemove(root)
+end 'an archive of another version and a release target with no archive are refused by name'
+
+test 'a version with no release notes entry does not ship'
+	let root = publishRoot("0.7.0")
+	standInWrite(root, path: "RELEASE_NOTES.md", text: "# Release notes\n\n## 0.6.0 — 2025-01-01\n\n- old\n")
+	Expect.startsWith(publishRefused(root, version: "0.7.0"), needle: "1 release: RELEASE_NOTES.md has no entry for 0.7.0 — write one before releasing\n")
+	Expect.isFalse(standInExists(root, name: "dist/NOTES.md"))
+	publishRemove(root)
+end 'a version with no release notes entry does not ship'
+
+test 'a dry run writes the checksums and notes anew, and asks nothing of gh'
+	let root = publishRoot("0.7.0")
+	let marked = publishArchive("0.7.0", target: "arm64-linux")
+	standInWrite(root, path: "dist/{marked}.untested", text: "")
+	// The notes of an earlier release.
+	standInWrite(root, path: "dist/NOTES.md", text: "- [What's new in Maxon 0.6.0](https://maxon.dev/blog/maxon-0-6-0/)\n")
+	var processes = publishProcesses("0.7.0")
+	let ran = publishRan(root, args: ["v0.7.0", "--dry-run"], processes: processes)
+	Expect.equal(ran.refusal(), expected: "0 ")
+	let sums = standInRead(root, name: "dist/SHA256SUMS")
+	var listed = "release: checksums\n"
+	for line in sums.lines() 'sums'
+		listed = "{listed}  {line}\n"
+	end 'sums'
+	Expect.equal(ran.output, expected: "{listed}release: writing default notes to dist/NOTES.md\nrelease: --dry-run; would create v0.7.0 with the assets above\n")
+	Expect.equal(standInRead(root, name: "dist/NOTES.md"), expected: "- [What's new in Maxon 0.7.0](https://maxon.dev/blog/maxon-0-7-0/)\n- [Release notes](https://maxon.dev/docs/release-notes/), every release\n- [Installation](https://maxon.dev/docs/getting-started/installation/)\n\n## Assets\n\n- `maxon-0.7.0-arm64-linux.tar.gz` ⚠ cross-built: the test suite was not run on its platform\n- `maxon-0.7.0-arm64-macos.tar.gz`\n- `maxon-0.7.0-x64-linux.tar.gz`\n- `maxon-0.7.0-x64-windows.zip`\n\n`SHA256SUMS` is published beside the archives. The archives are not signed, so the checksum is what\ntells you a file is the one that was built.\n")
+	Expect.equal(sums.lines().count(), expected: 4)
+	for request in processes.requests 'requests'
+		Expect.notEqual(request.program, expected: "gh")
+	end 'requests'
+	publishRemove(root)
+end 'a dry run writes the checksums and notes anew, and asks nothing of gh'
+
+test 'a release is created with the tag verified, its assets and the notes of its version'
+	let root = publishRoot("0.7.0")
+	var processes = publishProcesses("0.7.0")
+	processes.scripted.on("{publishCreateStart}dist/NOTES.md {publishAssets}", stdout: "https://github.com/maxon-lang/maxon/releases/tag/v0.7.0\n")
+	processes.scripted.on("{publishCreateStart}dist/NOTES-0.7.0.md {publishAssets}")
+	let first = publishRan(root, args: ["v0.7.0"], processes: processes)
+	Expect.contains(first.output, needle: "https://github.com/maxon-lang/maxon/releases/tag/v0.7.0\nrelease: published v0.7.0\n")
+	// Notes that a person wrote for this version replace the default ones; those of another version are not this one's.
+	for version in ["0.7.0", "0.6.0"] 'written'
+		standInWrite(root, path: "dist/NOTES-{version}.md", text: "by hand\n")
+	end 'written'
+	let second = publishRan(root, args: ["v0.7.0"], processes: processes)
+	Expect.contains(second.output, needle: "release: using the notes in dist/NOTES-0.7.0.md\n")
+	try processes.scripted.script.expectAllGiven()
+	publishRemove(root)
+end 'a release is created with the tag verified, its assets and the notes of its version'
+
+test 'publishing needs gh, and a release that gh refuses is not published'
+	let root = publishRoot("0.7.0")
+	let command = "{publishCreateStart}dist/NOTES.md {publishAssets}"
+	var processes = publishProcesses("0.7.0")
+	processes.scripted.onMissing(command)
+	processes.scripted.on(command, stderr: "tag v0.7.0 doesn't exist in the repo\n", status: 1)
+	for said in ["release: publishing needs the GitHub CLI (gh)", "tag v0.7.0 doesn't exist in the repo\nrelease: {command} failed"] 'answers'
+		let ran = publishRan(root, args: ["v0.7.0"], processes: processes)
+		Expect.equal(ran.refusal(), expected: "1 {said}\n")
+		Expect.isFalse(ran.output.contains("release: published"))
+	end 'answers'
+	publishRemove(root)
+end 'publishing needs gh, and a release that gh refuses is not published'

@@ -1,0 +1,238 @@
+// `release package`: each refusal, and archives packed for real by the host's own tools, the gate and the compiler stood in.
+
+function packageRan(repository TestRepository, args StringArray, host ReleaseHost, mutates processes StandInProcesses) returns StandInRun
+	var terminal = RecordedTerminal.make()
+	let status = runPackage(args, root: repository.path(), host: host, processes: processes, terminal: terminal)
+	return StandInRun.make(status, terminal: terminal)
+end 'packageRan'
+
+// The refusal of a run on a Linux host that asks no program of the test's.
+function packageRefused(repository TestRepository, args StringArray) returns String
+	var processes = StandInProcesses.make()
+	return packageRan(repository, args: args, host: packageLinuxHost(), processes: processes).refusal()
+end 'packageRefused'
+
+function packageLinuxHost() returns ReleaseHost
+	let none = Option.none as Option with String
+	return ReleaseHost.make("x64-linux", systemRoot: none, searchPath: StringArray.create(0))
+end 'packageLinuxHost'
+
+function packageHostNamed(target String) returns ReleaseHost
+	let none = Option.none as Option with String
+	return ReleaseHost.make(target, systemRoot: none, searchPath: StringArray.create(0))
+end 'packageHostNamed'
+
+function packageArchiveName(version String, target String) returns String
+	return "maxon-{version}-{target}.{"zip" if target.endsWith("-windows") else "tar.gz"}"
+end 'packageArchiveName'
+
+// The files that an archive of the target holds, under its directory.
+function packageEntries(stem String, executable String) returns String
+	var files = ["INSTALL.md", "LICENSE-APACHE", "LICENSE-MIT", "README.md", "docs/GUIDE.md", "docs/WRITING_MAXON_CODE.md", "docs/more/notes.md", "examples/basic.maxon", "examples/multifile/math/vector.maxon", executable.clone(), "runtime/runtime.maxon", "stdlib/core/core.maxon"]
+	var names = StringArray.create(0)
+	for file in files 'files'
+		names.push("{stem}/{file}")
+	end 'files'
+	names.sort()
+	return names.joined(separator: "\n")
+end 'packageEntries'
+
+// The archive of the version and target holds each file that an archive holds, its compiler the given text.
+function packageHolds(repository TestRepository, version String, target String, executable String, compiler String) throws TestFailure
+	let archive = packageArchiveName(version, target: target)
+	let stem = "maxon-{version}-{target}"
+	let unpacked = standInUnpacked(repository.path(), archive: archive)
+	try Expect.equal(standInTree(unpacked).joined(separator: "\n"), expected: packageEntries(stem, executable: executable))
+	try Expect.equal(standInRead(unpacked.path, name: "{stem}/{executable}"), expected: compiler)
+	try Expect.equal(standInRead(unpacked.path, name: "{stem}/examples/multifile/math/vector.maxon").trim(), expected: "nested example")
+	// A Windows target's archive is a zip, which carries no mode that runs it.
+	if not target.endsWith("-windows") then try Expect.isTrue(standInExecutableInTar(repository.path(), archive: archive, member: "{stem}/{executable}"))
+	_ = Directory.removeTree(unpacked)
+end 'packageHolds'
+
+// A door whose gate gives the arguments of a cross build to the target, of version 7.7.7.
+function packageCrossProcesses(target String) returns StandInProcesses
+	var processes = StandInProcesses.make()
+	processes.scripted.on(standInSelfArgumentsCommand(target), stdout: standInSelfArguments(target, version: Option.some("7.7.7")))
+	return processes
+end 'packageCrossProcesses'
+
+test 'an argument that package does not take is refused'
+	let repository = stagingRepository()
+	Expect.equal(packageRefused(repository, args: ["--publish"]), expected: "2 release: unknown argument: --publish\n")
+	var processes = StandInProcesses.make()
+	let help = packageRan(repository, args: ["--help"], host: packageLinuxHost(), processes: processes)
+	Expect.equal(help.status, expected: 0)
+	Expect.contains(help.output, needle: "release package [--target=<arch>-<os>] [--skip-tests]")
+	Expect.equal(processes.commands(), expected: "")
+	repository.remove()
+end 'an argument that package does not take is refused'
+
+test 'package needs a built compiler that can be run'
+	let repository = stagingRepository()
+	try File.delete(standInPath(repository.path(), name: "maxon-bin/.maxon/maxon")) otherwise panic("cannot delete the compiler")
+	Expect.equal(packageRefused(repository, args: ["--skip-tests"]), expected: "1 release: no compiler at ./maxon-bin/.maxon/maxon — build one first (see CONTRIBUTING.md)\n")
+	// A file system that keeps modes: a compiler there that cannot be run is no compiler.
+	#if not os(Windows)
+		try File.writeText(standInPath(repository.path(), name: "maxon-bin/.maxon/maxon"), content: "no program") otherwise panic("cannot write")
+		Expect.contains(packageRefused(repository, args: ["--skip-tests"]), needle: "release: no compiler at ./maxon-bin/.maxon/maxon")
+	#endif
+	repository.remove()
+end 'package needs a built compiler that can be run'
+
+test 'a compiler that cannot say its version packages nothing'
+	let repository = stagingRepository()
+	var processes = StandInProcesses.make()
+	processes.versionSaid = "maxon\n"
+	let ran = packageRan(repository, args: ["--skip-tests"], host: packageLinuxHost(), processes: processes)
+	Expect.equal(ran.refusal(), expected: "1 release: ./maxon-bin/.maxon/maxon version answered no version\n")
+	Expect.isFalse(standInExists(repository.path(), name: "dist"))
+	repository.remove()
+end 'a compiler that cannot say its version packages nothing'
+
+test 'a host or a target that the table does not list is refused'
+	let repository = stagingRepository()
+	var processes = StandInProcesses.make()
+	let host = packageRan(repository, args: ["--skip-tests"], host: packageHostNamed("x64-macos"), processes: processes)
+	Expect.equal(host.refusal(), expected: "1 release: unsupported host: x64-macos is not a Maxon target (one of: x64-windows x64-linux arm64-macos arm64-linux)\n")
+	Expect.equal(packageRefused(repository, args: ["--skip-tests", "--target=wasm32-wasi"]), expected: "1 release: wasm32-wasi is not a Maxon target (one of: x64-windows x64-linux arm64-macos arm64-linux)\n")
+	Expect.isFalse(standInExists(repository.path(), name: "dist"))
+	repository.remove()
+end 'a host or a target that the table does not list is refused'
+
+test 'suites that fail leave a log of both streams and package nothing'
+	let repository = stagingRepository()
+	let command = "sh -c log=$1; shift; exec \"$@\" > \"$log\" 2>&1 sh dist/spec-test-x64-linux.log ./tools/gate.sh suites ./maxon-bin/.maxon/maxon --host-only"
+	var processes = StandInProcesses.make()
+	processes.scripted.on(command, status: 1)
+	let ran = packageRan(repository, args: StringArray.create(0), host: packageLinuxHost(), processes: processes)
+	Expect.equal(ran.refusal(), expected: "1 release: the suites FAILED on x64-linux — see dist/spec-test-x64-linux.log; nothing packaged\n")
+	Expect.equal(ran.output, expected: "release: running the suite on x64-linux before packaging\n")
+	Expect.equal(standInTree(standInPath(repository.path(), name: "dist")).count(), expected: 0)
+	repository.remove()
+end 'suites that fail leave a log of both streams and package nothing'
+
+test 'a Windows host starts the gate by PowerShell and keeps both of its streams in the log'
+	let repository = stagingRepository()
+	let command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/gate.ps1 suites ./maxon-bin/.maxon/maxon.exe --host-only"
+	var processes = StandInProcesses.make()
+	processes.writes(command, path: "dist/spec-test-x64-windows.log", text: "a lane passed\n")
+	processes.scripted.on(command, stderr: "a lane failed\n", status: 1)
+	let ran = packageRan(repository, args: StringArray.create(0), host: packageHostNamed("x64-windows"), processes: processes)
+	Expect.equal(standInRead(repository.path(), name: "dist/spec-test-x64-windows.log"), expected: "a lane passed\na lane failed\n")
+	let request = try processes.requests.get(1) otherwise panic("no suite run")
+	Expect.isTrue(request.outputFile.isSome())
+	Expect.contains(ran.refusal(), needle: "release: the suites FAILED on x64-windows")
+	repository.remove()
+end 'a Windows host starts the gate by PowerShell and keeps both of its streams in the log'
+
+test 'a native target is packaged from the built compiler after its suites, with HEAD\'s sources and examples'
+	let repository = stagingRepository()
+	let host = liveHost()
+	let target = host.target.clone()
+	let archive = packageArchiveName("9.9.9", target: target)
+	let executable = "maxon{host.executableSuffix()}"
+	// Nothing that git does not hold is part of an archive's sources or examples.
+	repository.write("examples/built.ignored", text: "ignored\n")
+	repository.write("examples/scratch.maxon", text: "uncommitted\n")
+	repository.write("stdlib/core/uncommitted.maxon", text: "uncommitted\n")
+	repository.write("dist/{archive}.untested", text: "")
+	let log = "dist/spec-test-{target}.log"
+	var request = host.gateRequest(["suites", host.compilerProgram(), "--host-only"], root: ".")
+	var command = request.commandText()
+	if not host.isWindows() then command = "sh -c log=$1; shift; exec \"$@\" > \"$log\" 2>&1 sh {log} {command}"
+	var processes = StandInProcesses.make()
+	processes.writes(command, path: log, text: "a lane\n42 passed\n")
+	processes.scripted.on(command)
+	let ran = packageRan(repository, args: StringArray.create(0), host: host, processes: processes)
+	Expect.equal(ran.refusal(), expected: "0 ")
+	Expect.equal(ran.output, expected: "release: running the suite on {target} before packaging\n42 passed\nrelease: packaging {target} (version 9.9.9)\nrelease: wrote dist/{archive}\n")
+	Expect.isFalse(standInExists(repository.path(), name: "dist/{archive}.untested"), message: "a native archive carries no mark")
+	Expect.isFalse(standInExists(repository.path(), name: "dist/maxon-9.9.9-{target}"), message: "the staging directory is removed")
+	try packageHolds(repository, version: "9.9.9", target: target, executable: executable, compiler: "the built compiler")
+	repository.remove()
+end 'a native target is packaged from the built compiler after its suites, with HEAD\'s sources and examples'
+
+test 'a cross-built archive is named by the version that the build is told, marked untested and holds no sidecar'
+	let repository = stagingRepository()
+	let target = standInCrossTarball()
+	let archive = packageArchiveName("7.7.7", target: target)
+	var processes = packageCrossProcesses(target)
+	// The host's compiler is of another version than the one that it is told to build.
+	processes.versionSaid = "maxon 1.0.0 (abc1234 2026-01-01) (any-host)\n"
+	processes.buildWrites = ["dist/{target}.build/maxon", "dist/{target}.build/maxon.mxdbg"]
+	let ran = packageRan(repository, args: ["--target={target}"], host: liveHost(), processes: processes)
+	Expect.equal(ran.refusal(), expected: "0 fetch-seed.sh: the seed was fetched\nrelease: ⚠ {target} was CROSS-BUILT and its suite was not run here\n")
+	Expect.equal(ran.output, expected: "release: packaging {target} (version 7.7.7)\nrelease: wrote dist/{archive}\n")
+	Expect.isTrue(standInExists(repository.path(), name: "dist/{archive}.untested"))
+	Expect.isFalse(standInExists(repository.path(), name: "dist/{target}.build"))
+	Expect.contains(processes.commands(), needle: "{liveHost().compilerProgram()} build --hash-env maxon-bin --define=commandline.compilerVersion=7.7.7 --target={target} --output=dist/{target}.build/maxon")
+	try packageHolds(repository, version: "7.7.7", target: target, executable: "maxon", compiler: "built compiler")
+	repository.remove()
+end 'a cross-built archive is named by the version that the build is told, marked untested and holds no sidecar'
+
+test 'a build that is told no version reports the source\'s own, as the compiler\'s source and the gate spell it'
+	Expect.equal(definedVersion(["build", "maxon-bin"]), expected: "dev")
+	Expect.equal(definedVersion(["build", "--define=commandline.compilerVersion=1.2.3", "--define=commandline.compilerCommit=abc"]), expected: "1.2.3")
+	Expect.contains(standInRead(repositoryRoot, name: "maxon-bin/commandline/reference.maxon"), needle: "export let compilerVersion = \"{versionWithoutDefine}\"")
+	Expect.contains(standInRead(repositoryRoot, name: "tools/gate/compilers/compilers.maxon"), needle: "let versionDefineName = \"commandline.compilerVersion\"")
+end 'a build that is told no version reports the source\'s own, as the compiler\'s source and the gate spell it'
+
+test 'a gate that gives no arguments of a build, or fails, packages nothing'
+	let repository = stagingRepository()
+	let target = standInCrossTarball()
+	let command = standInSelfArgumentsCommand(target)
+	var processes = StandInProcesses.make()
+	processes.scripted.on(command, status: 1)
+	processes.scripted.on(command, stdout: "the gate was built\n")
+	for reason in ["failed", "gave no arguments"] 'answers'
+		let ran = packageRan(repository, args: ["--target={target}"], host: liveHost(), processes: processes)
+		Expect.equal(ran.refusal(), expected: "1 release: {command} {reason}\n")
+	end 'answers'
+	Expect.equal(standInTree(standInPath(repository.path(), name: "dist")).count(), expected: 0)
+	repository.remove()
+end 'a gate that gives no arguments of a build, or fails, packages nothing'
+
+test 'a cross build that fails, or writes no compiler, packages nothing'
+	let repository = stagingRepository()
+	let target = standInCrossTarball()
+	var processes = packageCrossProcesses(target)
+	// A build that fails over a compiler it wrote, then one that succeeds and writes none.
+	processes.buildStatus = 1
+	processes.buildWrites = ["dist/{target}.build/maxon"]
+	for status in [1, 0] 'builds'
+		let ran = packageRan(repository, args: ["--target={target}"], host: liveHost(), processes: processes)
+		Expect.contains(ran.refusal(), needle: "release: cross-build failed for {target}\n", message: "a build of status {status}")
+		processes.buildStatus = 0
+		processes.buildWrites = StringArray.create(0)
+	end 'builds'
+	Expect.isFalse(standInExists(repository.path(), name: "dist/{packageArchiveName("7.7.7", target: target)}"))
+	repository.remove()
+end 'a cross build that fails, or writes no compiler, packages nothing'
+
+test 'a tree whose HEAD holds no examples packages nothing'
+	let repository = stagingRepository()
+	_ = repository.git(["rm", "--quiet", "-r", "examples"])
+	_ = repository.commit("no examples")
+	// The working tree's examples are no stand-in for HEAD's.
+	repository.write("examples/basic.maxon", text: "uncommitted\n")
+	let host = liveHost()
+	var processes = StandInProcesses.make()
+	let refused = packageRan(repository, args: ["--skip-tests"], host: host, processes: processes).refusal()
+	Expect.contains(refused, needle: "examples")
+	Expect.contains(refused, needle: "release: git archive --format=tar --output=dist/maxon-9.9.9-{host.target}/.head.tar HEAD -- runtime stdlib examples failed\n")
+	Expect.isFalse(standInExists(repository.path(), name: "dist/{packageArchiveName("9.9.9", target: host.target)}"))
+	repository.remove()
+end 'a tree whose HEAD holds no examples packages nothing'
+
+// The text of an INSTALL.md as published releases carry it, by the SHA-256 of each variant for version 1.2.3.
+function packageGuideDigest(name String, executableSuffix String) returns String
+	let target = ReleaseTarget.make(name, executableSuffix: executableSuffix, archiveSuffix: "zip", channels: StringArray.create(0))
+	return Hex.encode(sha256(installGuide("1.2.3", target: target).toByteArray()))
+end 'packageGuideDigest'
+
+test 'INSTALL.md has the text of its target\'s system'
+	Expect.equal(packageGuideDigest("arm64-macos", executableSuffix: ""), expected: "fcb737b19e9c3cf6d695ddff3522d17d6d0300e0703b44e5b3a0a9962b702d2d")
+	Expect.equal(packageGuideDigest("x64-linux", executableSuffix: ""), expected: "1bd663c354e4dd5cbbaa8b589f8873fdb39de7fc88cc60c0a69f16192d1c3262")
+	Expect.equal(packageGuideDigest("x64-windows", executableSuffix: ".exe"), expected: "fd8d97123ca9cd454ce9a53c2f46f752e827984c01bc5480a5cf547d208b3f1b")
+end 'INSTALL.md has the text of its target\'s system'
