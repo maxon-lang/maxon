@@ -1,0 +1,129 @@
+// What the counter's words say and what is made of the counts of runs: every part of the tool that asks the system nothing.
+
+// NoCount is why a run gives no count. The tool then prints no figure at all.
+union NoCount implements Error
+	// noCounterHere is a system with no perf_event_open.
+	noCounterHere
+	// refused is a perf_event_open that failed with errno.
+	refused(errno CInt)
+	neverCounted
+	scaled(running CUint64, enabled CUint64)
+	countedNothing
+	// programFailed is a program that did not exit with 0, so what was counted is no run of it.
+	programFailed(how String)
+	notRun(why String)
+
+	function text() returns String
+		return match self 'why'
+			noCounterHere gives "this system has no perf_event_open: run on x64 or arm64 Linux whose processor gives it a hardware counter"
+			refused(errno) gives "perf_event_open: {refusalText(errno)}"
+			neverCounted gives "the counter never ran, so the program was not counted"
+			scaled(running, enabled) gives "the counter shared the processor's counters and ran {running} of the {enabled} ns it was enabled, so its count is an estimate"
+			countedNothing gives "the counter ran and counted no instruction"
+			programFailed(how) gives "the program {how}"
+			notRun(why) gives why.clone()
+		end 'why'
+	end 'text'
+end 'NoCount'
+
+// The numbers of Linux's errno that perf_event_open answers where it gives no counter.
+let errnoNotPermitted = 1 as CInt
+
+let errnoNoSuchFile = 2 as CInt
+
+let errnoNoAccess = 13 as CInt
+
+let errnoNoSuchDevice = 19 as CInt
+
+let errnoNotImplemented = 38 as CInt
+
+let errnoNotSupported = 95 as CInt
+
+// refusalText says what errno of perf_event_open means for a counter of instructions, and what a machine must have.
+function refusalText(errno CInt) returns String
+	if errno == errnoNoSuchFile or errno == errnoNoSuchDevice or errno == errnoNotSupported 'noCounter'
+		return "there is no hardware counter of instructions (errno {errno}): it needs a processor whose performance counters this system is given, which a virtual machine without a virtual PMU is not"
+	end 'noCounter'
+	if errno == errnoNotPermitted or errno == errnoNoAccess 'refusedUse'
+		return "the system refused the counter (errno {errno}): set /proc/sys/kernel/perf_event_paranoid to 2 or less, and let a sandbox or container allow perf_event_open"
+	end 'refusedUse'
+	if errno == errnoNotImplemented then return "the kernel has no perf_event_open (errno {errno})"
+	return "it failed with errno {errno}"
+end 'refusalText'
+
+// CounterWords is what read gives of a counter whose read_format asks for the two times: the count, the nanoseconds it was
+// enabled and the nanoseconds it counted, which are fewer where it shared a hardware counter with another event.
+type CounterWords
+	export var count as CUint64
+	export var enabled as CUint64
+	export var running as CUint64
+
+	static function of(count CUint64, enabled CUint64, running CUint64) returns Self
+		return Self{count: count, enabled: enabled, running: running}
+	end 'of'
+end 'CounterWords'
+
+// countOf is the count that the words of a counter give, where they give one.
+function countOf(words CounterWords) returns Count throws NoCount
+	if words.running == 0 then throw NoCount.neverCounted
+	if words.running != words.enabled then throw NoCount.scaled(words.running, enabled: words.enabled)
+	if words.count == 0 then throw NoCount.countedNothing
+	return words.count
+end 'countOf'
+
+typealias Counts = Array with Count
+
+let percent = 100.0
+
+// Runs is the counts of the runs of one program, at least one.
+type Runs
+	var program as String
+	var counts as Counts
+
+	static function of(consumes program String, consumes counts Counts) returns Self
+		if counts.isEmpty() then panic("instructions: the runs of {program} are none")
+		return Self{program: program, counts: counts}
+	end 'of'
+
+	function ordered() returns Counts
+		var sorted = counts.clone()
+		sorted.sort()
+		return sorted
+	end 'ordered'
+
+	function lowest() returns Count
+		return try self.ordered().get(0) otherwise panic("instructions: no lowest of no runs")
+	end 'lowest'
+
+	function highest() returns Count
+		return try self.ordered().last() otherwise panic("instructions: no highest of no runs")
+	end 'highest'
+
+	// median is the middle count, or the mean of the two middle ones, rounded down.
+	function median() returns Count
+		let sorted = self.ordered()
+		let below = try (sorted.count() - 1) / 2 otherwise panic("instructions: the middle of no runs")
+		let lower = try sorted.get(below) otherwise panic("instructions: no count at the middle")
+		let upper = try sorted.get(sorted.count() / 2) otherwise panic("instructions: no count above the middle")
+		let half = (try upper - lower otherwise panic("instructions: the middle counts are out of order")) / 2
+		return try lower + half otherwise panic("instructions: a median past its upper count")
+	end 'median'
+
+	// spreadPercent is how far apart the lowest and the highest count are, as a percentage of the median.
+	function spreadPercent() returns FullRangeFloat
+		return (self.highest() as FullRangeFloat - self.lowest() as FullRangeFloat) / self.median() as FullRangeFloat * percent
+	end 'spreadPercent'
+
+	function summary() returns String
+		return "{program}: median {self.median()} instructions of {counts.count()} runs, spread {self.spreadPercent():.4}% ({self.lowest()} to {self.highest()})"
+	end 'summary'
+end 'Runs'
+
+// comparison says how much more or fewer instructions the runs of one program have than those of another, by the medians,
+// with the spread of both.
+function comparison(runs Runs, against Runs) returns String
+	let difference = (runs.median() as FullRangeFloat - against.median() as FullRangeFloat) / against.median() as FullRangeFloat * percent
+	var line = "difference: {"+" if difference > 0.0 else ""}{difference:.4}% of {against.program} (spreads {runs.spreadPercent():.4}% and {against.spreadPercent():.4}%)"
+	if runs.lowest() <= against.highest() and against.lowest() <= runs.highest() then line = "{line}: the runs overlap, so this difference is not told from their spread"
+	return line
+end 'comparison'

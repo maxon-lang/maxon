@@ -1,0 +1,120 @@
+// The count of one run, by Linux's perf_event_open. The counter is attached to a shell that waits, before the shell becomes the
+// program: the program's exec starts it, and every thread and process that the program makes inherits it. The kernel and the
+// hypervisor are left out.
+
+#if os(Linux)
+	#if arch(x64)
+		let perfEventOpenNumber = 298 as CLong
+	#elseif arch(arm64)
+		let perfEventOpenNumber = 241 as CLong
+	#endif
+
+	let cLibrary = "libc.so.6"
+
+	// The first version of struct perf_event_attr, PERF_ATTR_SIZE_VER0, which every kernel with the call takes.
+	let attributesSize = 64 as CUint32
+
+	let hardwareEvent = 0 as CUint32
+
+	let instructionsRetired = 1 as CUint64
+
+	// read_format's PERF_FORMAT_TOTAL_TIME_ENABLED and PERF_FORMAT_TOTAL_TIME_RUNNING.
+	let bothTimes = 3 as CUint64
+
+	// The bits of the flags: disabled, inherit, exclude_kernel, exclude_hv and enable_on_exec.
+	let countedAtExec = 0x1063 as CUint64
+
+	let anyProcessor = -1 as CInt
+
+	let noGroup = -1 as CInt
+
+	let readingBytes = 24 as CSize
+
+	type PerfEventAttributes
+		var kind as CUint32
+		var size as CUint32
+		var config as CUint64
+		var samplePeriod as CUint64
+		var sampleType as CUint64
+		var readFormat as CUint64
+		var flags as CUint64
+		var wakeupEvents as CUint32
+		var breakpointType as CUint32
+		var breakpointAddress as CUint64
+
+		static function userInstructions() returns Self
+			return Self{kind: hardwareEvent, size: attributesSize, config: instructionsRetired, samplePeriod: 0, sampleType: 0, readFormat: bothTimes, flags: countedAtExec, wakeupEvents: 0, breakpointType: 0, breakpointAddress: 0}
+		end 'userInstructions'
+	end 'PerfEventAttributes'
+
+	// The counter is a descriptor of the worker's, which ends with it: each run has a value of its own, closed after its read.
+	foreign type PerfCounter has library cLibrary
+		foreign function syscall(number CLong, attributes PerfEventAttributes, pid CInt, processor CInt, group CInt, flags CUlong) returns CLong
+		foreign function read(descriptor CInt, mutates words CounterWords, bytes CSize) returns CLong
+	end 'PerfCounter'
+
+	// The shell writes its line once it runs, so the counter is attached past its own exec, and waits for the line that says so.
+	let waitingShell = "/bin/sh"
+
+	let waitingScript = "echo; read -r gate && exec \"$0\" \"$@\" </dev/null >/dev/null"
+
+	// countedRun runs program with args once and is its count. Its standard output is discarded and its standard error is this
+	// program's.
+	function countedRun(program String, args StringArray) returns Count throws NoCount
+		var words = StringArray.create(0)
+		words.push("-c")
+		words.push(waitingScript.clone())
+		words.push(program.clone())
+		words.append(args.clone())
+		var child = try StreamingSubprocess.spawnTraceable(Executable.name(waitingShell), arguments: words, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardError: StreamingErrorOutput.inherit) otherwise (error) 'unstarted'
+			throw NoCount.notRun("{waitingShell} did not start: {error.displayReason()}")
+		end 'unstarted'
+		var counter = try PerfCounter.open() otherwise (error) 'unopened'
+			child.release()
+			throw NoCount.notRun("the worker that opens the counter did not start: {error.name}")
+		end 'unopened'
+		let counted = try countChild(counter, child: child) otherwise (refusal) 'refused'
+			counter.close()
+			// A shell that still waits for its line sees the end of its input and exits without becoming the program.
+			child.closeStdin()
+			child.release()
+			throw refusal
+		end 'refused'
+		counter.close()
+		child.release()
+		return counted
+	end 'countedRun'
+
+	function countChild(mutates counter PerfCounter, mutates child StreamingSubprocess) returns Count throws NoCount
+		var output = try child.takeStdout() otherwise panic("instructions: the output of a shell just started is taken")
+		let ready = try output.readLine() otherwise (error) 'unread'
+			throw NoCount.notRun("{waitingShell} did not say it was ready: {error.displayReason()}")
+		end 'unread'
+		match consumes ready 'ready'
+			line(_) then break
+			ended then throw NoCount.notRun("{waitingShell} ended before it was ready")
+		end 'ready'
+		let id = try child.processId() otherwise panic("instructions: a child just started has an id")
+		let pid = try id as CInt otherwise panic("instructions: the id {id} is no pid")
+		let opened = try counter.syscall(perfEventOpenNumber, attributes: PerfEventAttributes.userInstructions(), pid: pid, processor: anyProcessor, group: noGroup, flags: 0) otherwise panic("instructions: perf_event_open was not called")
+		if opened < 0 then throw NoCount.refused(counter.lastError().errno)
+		let descriptor = try opened as CInt otherwise panic("instructions: perf_event_open gave {opened}")
+		try child.writeStdinLine("go") otherwise (error) 'unwritten'
+			throw NoCount.notRun("the waiting shell was not told to go: {error.displayReason()}")
+		end 'unwritten'
+		child.closeStdin()
+		let status = try child.wait() otherwise (error) 'unwaited'
+			throw NoCount.notRun("the program was not waited for: {error.displayReason()}")
+		end 'unwaited'
+		if not status.isSuccess() then throw NoCount.programFailed(status.description())
+		var words = CounterWords.of(0, enabled: 0, running: 0)
+		let got = try counter.read(descriptor, words: words, bytes: readingBytes) otherwise panic("instructions: read was not called")
+		if got != readingBytes as CLong then throw NoCount.notRun("the counter gave {got} of its {readingBytes} bytes, errno {counter.lastError().errno}")
+		return try countOf(words)
+	end 'countChild'
+#else
+	// countedRun is the count of one run, which this system cannot give.
+	function countedRun(program String, args StringArray) returns Count throws NoCount
+		throw NoCount.noCounterHere
+	end 'countedRun'
+#endif

@@ -17,6 +17,12 @@ Work here is compiler work.
 - What CI's workflows run is the program `tools/ci`, not a script here (docs/COMPILER.md, "Continuous integration"), and
   the jobs of a release are the program `tools/release` (docs/RELEASING.md).
 
+## The instruction counter
+
+`instructions/` is a program in Maxon that counts the user-mode instructions a program and its threads retire on x64 and arm64
+Linux (docs/COMPILER.md, "Counting a program's instructions"). The gate builds it, lints it and runs its tests (step
+`instruction counter`).
+
 ## Shell scripts
 
 - Never edit a script while a background job is running it: bash reads a script incrementally by byte

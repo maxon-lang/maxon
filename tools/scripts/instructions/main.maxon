@@ -1,0 +1,134 @@
+// instructions counts the user-mode instructions that a program and its threads retire, on x64 and arm64 Linux:
+//
+//	instructions --runs=<n> [--against=<other program>] <program> [args...]
+//
+// It prints each run's count, the median and the spread. With --against the other program is run beside it with the same
+// arguments, in turn, and the difference of the medians is printed in percent with the spread of both. A program's standard
+// output is discarded and its standard input is empty. Where the system gives no counter, or a count cannot be trusted, it says
+// why, prints no figure of the run and exits with 1; wrong arguments exit with 2.
+
+let exitCounted = 0 as ExitCode
+
+let exitNoCount = 1 as ExitCode
+
+let exitUsage = 2 as ExitCode
+
+let usage = "usage: instructions --runs=<n> [--against=<other program>] <program> [args...]\nA count depends on the environment and the directory that the program runs in: compare counts of one shell alone.\n"
+
+let runsOption = "--runs="
+
+let againstOption = "--against="
+
+let optionMark = "--"
+
+// Request is what the command line asks: the runs of each program, the program with its arguments, and the program that it is
+// compared with.
+type Request
+	var runs as Count
+	var program as String
+	var args as StringArray
+	var against as Option with String
+
+	static function make(runs Count, consumes program String, consumes args StringArray, consumes against Option with String) returns Self
+		return Self{runs: runs, program: program, args: args, against: against}
+	end 'make'
+end 'Request'
+
+// Wrong is a command line that asks for no run.
+union Wrong implements Error
+	arguments(why String)
+
+	function text() returns String
+		return match self 'wrong'
+			arguments(why) gives why.clone()
+		end 'wrong'
+	end 'text'
+end 'Wrong'
+
+// requested reads the words of the command line past the tool's own name. The options come before the program, whose arguments
+// are every word after it.
+function requested(words StringArray) returns Request throws Wrong
+	var runs = 0 as Count
+	var against as Option with String
+	against = Option.none
+	var rest = StringArray.create(0)
+	for word in words 'words'
+		if not rest.isEmpty() or not word.startsWith(optionMark) 'ofProgram'
+			rest.push(word.clone())
+		end 'ofProgram' else if word.startsWith(runsOption) 'runs'
+			let text = try word.cutPrefix(runsOption) otherwise panic("instructions: an option begins with its prefix")
+			runs = try Count.fromDigits(text) otherwise throw Wrong.arguments("{runsOption} takes a number of runs from 1")
+			if runs == 0 then throw Wrong.arguments("{runsOption} takes a number of runs from 1")
+		end 'runs' else if word.startsWith(againstOption) 'against'
+			let other = try word.cutPrefix(againstOption) otherwise panic("instructions: an option begins with its prefix")
+			if other == "" then throw Wrong.arguments("{againstOption} takes a program")
+			against = Option.some(other.clone())
+		end 'against' else 'unknown'
+			throw Wrong.arguments("no option {word}")
+		end 'unknown'
+	end 'words'
+	if runs == 0 then throw Wrong.arguments("{runsOption}<n> is needed")
+	if rest.isEmpty() then throw Wrong.arguments("no program")
+	let program = rest.get(0)
+	var args = StringArray.create(0)
+	for (i, word) in rest.enumerated() 'args'
+		if i > 0 then args.push(word.clone())
+	end 'args'
+	return Request.make(runs, program: program.clone(), args: args, against: against)
+end 'requested'
+
+function main() returns ExitCode
+	let line = CommandLine.args()
+	var words = StringArray.create(0)
+	for (i, word) in line.enumerated() 'words'
+		if i > 0 then words.push(word.clone())
+	end 'words'
+	let request = try requested(words) otherwise (wrong) 'unread'
+		printError("instructions: {wrong.text()}\n{usage}")
+		return exitUsage
+	end 'unread'
+	try measured(request) otherwise (why) 'uncounted'
+		printError("instructions: no count: {why.text()}\n")
+		return exitNoCount
+	end 'uncounted'
+	return exitCounted
+end 'main'
+
+// countOfRun counts one run of program, of the number run from 1, and prints it.
+function countOfRun(program String, args StringArray, run Count) returns Count throws NoCount
+	let count = try countedRun(program, args: args)
+	print("{program}: run {run}: {count} instructions\n")
+	return count
+end 'countOfRun'
+
+// measured runs the program alone, or the two in turn, and prints what the runs come to.
+function measured(request Request) throws NoCount
+	match request.against 'against'
+		some(other) then try measuredPair(request, other: other)
+		none then try measuredAlone(request)
+	end 'against'
+end 'measured'
+
+function measuredAlone(request Request) throws NoCount
+	var counts = Counts.create(0)
+	for run in 1 to request.runs 'runs'
+		counts.push(try countOfRun(request.program, args: request.args, run: run))
+	end 'runs'
+	print("{Runs.of(request.program.clone(), counts: counts).summary()}\n")
+end 'measuredAlone'
+
+// measuredPair runs the two in turn, the first of each pair changing from run to run, so that a drift of the machine falls on
+// both alike.
+function measuredPair(request Request, other String) throws NoCount
+	var counts = Counts.create(0)
+	var others = Counts.create(0)
+	for run in 1 to request.runs 'runs'
+		let programFirst = run mod 2 == 1
+		if programFirst then counts.push(try countOfRun(request.program, args: request.args, run: run))
+		others.push(try countOfRun(other, args: request.args, run: run))
+		if not programFirst then counts.push(try countOfRun(request.program, args: request.args, run: run))
+	end 'runs'
+	let program = Runs.of(request.program.clone(), counts: counts)
+	let against = Runs.of(other.clone(), counts: others)
+	print("{program.summary()}\n{against.summary()}\n{comparison(program, against: against)}\n")
+end 'measuredPair'

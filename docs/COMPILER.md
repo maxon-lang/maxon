@@ -528,7 +528,7 @@ the one walk-up from the project's scratch directory to the checkout.
 tree that a `#if os` branch can sit in, each a directory and the command that compiles it for a target and runs nothing: `maxon-bin`
 (`selftest --compile-only --verify-ir`: x64's allocator once panicked on a file of tests that arm64 compiled), `runtime` (`check
 runtime`), `stdlib` (`check stdlib --tests --codegen --verify-ir`, its files of tests with it), the tools by the names the host's steps use (`tools/gate`, `tools/gen`, `tools/sitesync`, `tools/ci`, `tools/release`,
-`tools/convert`, `tools/fuzzshards`, `tools/wsllauncher`, `tools/benchrun`, `tools/probes`), and every project of tests of its own below
+`tools/convert`, `tools/fuzzshards`, `tools/wsllauncher`, `tools/benchrun`, `tools/probes`, `tools/scripts/instructions`), and every project of tests of its own below
 `tests/` (a directory that holds a project file, `tests/servers` among them, outside `tests/modules/`, whose projects are cases of the
 corpus), which is found and never named, so a new one needs no row. A tool or a project of tests is compiled as `test <dir>
 --compile-only` when it holds a `.maxtest` file and as `check <dir> --codegen --verify-ir` when it holds none. The full gate's
@@ -622,7 +622,7 @@ missing declaration, at its file and line, and every stale entry, at the referen
 ledger. Run `gate dupes` for that step alone. The compiler being checked runs
 `dupescan --json maxon-bin runtime stdlib tools` in the repository's root, and each group it
 finds goes to an area: `convert` (`tools/convert/`), `scripts` (`tools/benchrun/`, `tools/ci/`, `tools/release/`,
-`tools/fuzzshards/`, `tools/sitesync/`, `tools/wsllauncher/`, `tools/probes/`, `tools/stress/`), `backend-opt` (`maxon-bin/backend/`, `maxon-bin/opt/`), `ir-interp` (`maxon-bin/ir/`,
+`tools/fuzzshards/`, `tools/sitesync/`, `tools/wsllauncher/`, `tools/probes/`, `tools/stress/`, `tools/scripts/`), `backend-opt` (`maxon-bin/backend/`, `maxon-bin/opt/`), `ir-interp` (`maxon-bin/ir/`,
 `maxon-bin/interp/`), `check` (`maxon-bin/check/`), `maxon-bin` (the rest of `maxon-bin/`), `stdlib`, `gen` (`tools/gen/`),
 `runtime` and `gate` (`tools/gate/`), the first whose directory holds the place (`areaTable` in `tools/gate/dupes/dupes.maxon`). A
 group whose places are all in one area is that area's; one spanning areas of `maxon-bin/` is `cross-maxon-bin`'s, and any other
@@ -751,7 +751,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | a `.maxtest` file but a manual one, a deleted one too, of a module of `stdlib/` whose directory holds files of tests | `stdlib's tests`, `test stdlib/<module>` for each such module, the library's base (`core`, `_helpers`) as any other; a module whose files declare no test (helpers that its spec tests compile with, as `stdlib/net/tls/`'s) is named and runs none |
 | `stdlib/` | `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all), which meets a branch that only another target compiles |
 | `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of tests | `stdlib's tests compile` (`test stdlib --compile-only`): every module's tests built as one program and none run, so a cycle that the entry, which calls them all, makes among the modules (`E2012`) is met, where no program of one module's tests shows it (CI's `stdlib's tests` builds that program to run it) |
-| a tree of the table of trees (`tools/gate/suites/trees.maxon`: `runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/wsllauncher/`, `tools/benchrun/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/`, `tools/release/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/probes/`, `tools/stress/`) | that tree's `lint <tree>` (`maxon lint`, with `--tests` for a tree that holds files of tests, which no check, build or test runs) |
+| a tree of the table of trees (`tools/gate/suites/trees.maxon`: `runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/wsllauncher/`, `tools/benchrun/`, `tools/scripts/instructions/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/`, `tools/release/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/probes/`, `tools/stress/`) | that tree's `lint <tree>` (`maxon lint`, with `--tests` for a tree that holds files of tests, which no check, build or test runs) |
 | `tests/library/`, `tests/support/` | `lint stdlib`, since its lint judges the library whole against its uses, the tests of the library staged in its modules, with the support files they name, among them (about ten seconds; `maxon lint` in CLI_REFERENCE.md) |
 | a driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`) | `lint driver files` |
 | `tools/stress/`, `tools/probes/` | `stress programs` and `lint tools/stress`: every program of `tools/stress/` built, or linted, as `tools/probes/` stages it, and none run |
@@ -1473,6 +1473,31 @@ written, and a program that the compiler died on is as it was. A spec file takes
 a test that the compiler died on is as it was; `rename` and `rewrite --services` write what the other programs found, in a file
 the two share too.
 
+### Counting a program's instructions
+
+`tools/scripts/instructions/` gives the user-mode instructions that a program and its threads retire, to tell a change of the
+code a program runs that its wall time cannot show:
+
+```
+instructions --runs=<n> [--against=<other program>] <program> [args...]
+```
+
+It prints each run's count, the median of them and their spread (the highest less the lowest, in percent of the median).
+With `--against` the two programs run with the same arguments in turn, and it prints the difference of the medians in
+percent of the other one with both spreads, saying so where the two ranges of runs overlap. A program's standard output is
+discarded, its standard input is empty and it must exit with 0. A count depends on the environment and the directory that the
+program runs in, which its loader and its library read, so compare counts of one shell alone; a Maxon program's moves with its
+hash seed too, so set `MAXON_HASH_SEED` for both sides.
+
+It counts by Linux's `perf_event_open`, on x64 and arm64: the counter starts at the program's `exec`, every thread and
+process that the program makes inherits it, and the kernel and the hypervisor are left out, as in the counter of `gate
+selftime`. The machine must give the system its processor's performance counters, which a virtual machine without a
+virtual PMU (OrbStack's among them) does not, and `/proc/sys/kernel/perf_event_paranoid` must be 2 or less. Where there is
+no counter, on another system, or where a count was scaled because the counter shared the processor's counters, it says why
+and exits with 1 and gives no figure. The gate builds it and runs its tests (step `instruction counter`):
+`maxon-bin/.maxon/maxon build tools/scripts/instructions --output=<path>` builds it by hand, `--target=` for the other
+Linux.
+
 ### Errors
 
 A diagnostic is `error E….: file:line:col: message`, the layout of the current Maxon compiler, and compiling stops at the
@@ -2045,7 +2070,9 @@ without the library. Such a module must compile with the seed, which builds C1 f
 "Use"); so is `tools/fuzzshards/`, which the nightly fuzz workflow runs (see "Continuous integration") and
 the gate builds in the same way (step `nightly fuzz runner`); so is `tools/sitesync/`, which writes the site's generated pages, built by the
 seed (step `site pages`, `gate site`); so is `tools/wsllauncher/`, WSL's launcher of a Linux program,
-which the gate builds (step `WSL launcher`); and so is `tools/benchrun/`, the benchmark runner (`docs/benchmarks.md`), which the gate builds in the same way (step `bench runner`); so is `tools/probes/`, the probes of the scheduler and the allocator and of the library's archives (`tools/probes/README.md`), which the gate builds in the same way, to compile the programs of `tools/stress/` (step `stress programs`) and to try the archives (steps `archive probe` and `fuzz archives`); nothing in `maxon-bin/` depends on them. A module exports only what another module uses.
+which the gate builds (step `WSL launcher`); and so is `tools/benchrun/`, the benchmark runner (`docs/benchmarks.md`), which the gate builds in the same way (step `bench runner`); so is `tools/probes/`, the probes of the scheduler and the allocator and of the library's archives (`tools/probes/README.md`), which the gate builds in the same way, to compile the programs of `tools/stress/` (step `stress programs`) and to try the archives (steps `archive probe` and `fuzz archives`); and so is `tools/scripts/instructions/`, which counts a
+program's instructions ("Counting a program's instructions"), which the gate builds in the same way (step `instruction counter`);
+nothing in `maxon-bin/` depends on them. A module exports only what another module uses.
 
 ### Generated code
 

@@ -1,0 +1,75 @@
+// The reading of the counter's words, the arithmetic of the runs, the command line and what the tool says where it has no count.
+
+function countText(count CUint64, enabled CUint64, running CUint64) returns String
+	let read = try countOf(CounterWords.of(count, enabled: enabled, running: running)) otherwise (why) 'none'
+		return why.text()
+	end 'none'
+	return "{read}"
+end 'countText'
+
+test 'a counter that ran all the time it was enabled gives its count'
+	Expect.equal(countText(123456, enabled: 900, running: 900), expected: "123456")
+end 'a counter that ran all the time it was enabled gives its count'
+
+test 'a count that was scaled for sharing, one that never ran and one of nothing are refused'
+	Expect.equal(countText(123456, enabled: 900, running: 450), expected: "the counter shared the processor's counters and ran 450 of the 900 ns it was enabled, so its count is an estimate")
+	Expect.equal(countText(0, enabled: 900, running: 0), expected: "the counter never ran, so the program was not counted")
+	Expect.equal(countText(0, enabled: 900, running: 900), expected: "the counter ran and counted no instruction")
+end 'a count that was scaled for sharing, one that never ran and one of nothing are refused'
+
+test 'the refusal of a system with no counter says what a machine must have'
+	let none = NoCount.refused(2)
+	Expect.equal(none.text(), expected: "perf_event_open: there is no hardware counter of instructions (errno 2): it needs a processor whose performance counters this system is given, which a virtual machine without a virtual PMU is not")
+	let refused = NoCount.refused(13)
+	Expect.equal(refused.text(), expected: "perf_event_open: the system refused the counter (errno 13): set /proc/sys/kernel/perf_event_paranoid to 2 or less, and let a sandbox or container allow perf_event_open")
+	let missing = NoCount.refused(38)
+	Expect.equal(missing.text(), expected: "perf_event_open: the kernel has no perf_event_open (errno 38)")
+end 'the refusal of a system with no counter says what a machine must have'
+
+function runsOf(counts Counts) returns Runs
+	return Runs.of("p", counts: counts.clone())
+end 'runsOf'
+
+test 'the median of an odd number of runs is the middle one and of an even number the mean of the two middle ones'
+	Expect.equal(runsOf([30, 10, 20]).median(), expected: 20)
+	Expect.equal(runsOf([40, 10, 30, 20]).median(), expected: 25)
+	Expect.equal(runsOf([7]).median(), expected: 7)
+end 'the median of an odd number of runs is the middle one and of an even number the mean of the two middle ones'
+
+test 'the summary gives the median, the number of runs and the spread of the lowest and highest about it'
+	Expect.equal(runsOf([1001, 999, 1000]).summary(), expected: "p: median 1000 instructions of 3 runs, spread 0.2000% (999 to 1001)")
+end 'the summary gives the median, the number of runs and the spread of the lowest and highest about it'
+
+test 'the comparison is the difference of the medians in percent of the other, with both spreads'
+	let program = runsOf([1010, 1010, 1010])
+	let other = runsOf([1000, 1000, 1000])
+	Expect.equal(comparison(program, against: other), expected: "difference: +1.0000% of p (spreads 0.0000% and 0.0000%)")
+	Expect.equal(comparison(other, against: program), expected: "difference: -0.9901% of p (spreads 0.0000% and 0.0000%)")
+	let noisy = runsOf([990, 1000, 1020])
+	Expect.equal(comparison(noisy, against: other), expected: "difference: 0.0000% of p (spreads 3.0000% and 0.0000%): the runs overlap, so this difference is not told from their spread")
+end 'the comparison is the difference of the medians in percent of the other, with both spreads'
+
+function askedOf(words StringArray) returns String
+	let request = try requested(words) otherwise (wrong) 'unread'
+		return wrong.text()
+	end 'unread'
+	let against = match request.against 'against'
+		some(other) gives other.clone()
+		none gives "nothing"
+	end 'against'
+	return "{request.runs} of {request.program} [{request.args.joined(separator: " ")}] against {against}"
+end 'askedOf'
+
+test 'the options come before the program and every word after it is its argument'
+	Expect.equal(askedOf(["--runs=5", "a.out", "--runs=9", "x"]), expected: "5 of a.out [--runs=9 x] against nothing")
+	Expect.equal(askedOf(["--runs=2", "--against=b.out", "a.out"]), expected: "2 of a.out [] against b.out")
+end 'the options come before the program and every word after it is its argument'
+
+test 'a command line with no runs, no program or an unknown option is refused'
+	Expect.equal(askedOf(["a.out"]), expected: "--runs=<n> is needed")
+	Expect.equal(askedOf(["--runs=0", "a.out"]), expected: "--runs= takes a number of runs from 1")
+	Expect.equal(askedOf(["--runs=x", "a.out"]), expected: "--runs= takes a number of runs from 1")
+	Expect.equal(askedOf(["--runs=1"]), expected: "no program")
+	Expect.equal(askedOf(["--against=", "--runs=1", "a.out"]), expected: "--against= takes a program")
+	Expect.equal(askedOf(["--fast", "a.out"]), expected: "no option --fast")
+end 'a command line with no runs, no program or an unknown option is refused'
