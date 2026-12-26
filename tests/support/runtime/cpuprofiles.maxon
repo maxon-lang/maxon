@@ -191,12 +191,44 @@
 	end 'lastSample'
 
 	export function sampleFlags(sample Count) returns Count
-		return __Raw.loadWord(sample, offset: mxcpuSampleFlagsOffset)
+		return sampleWord(sample, offset: mxcpuSampleFlagsOffset)
 	end 'sampleFlags'
 
 	export function sampleFrames(sample Count) returns Count
-		return __Raw.loadWord(sample, offset: mxcpuSampleCountOffset)
+		return sampleWord(sample, offset: mxcpuSampleCountOffset)
 	end 'sampleFrames'
+
+	// sampleWord is a word of a record that has to be a sample's: the count of lost samples lies where a sample has its flags.
+	function sampleWord(sample Count, offset Count) returns Count
+		let tag = __Raw.loadWord(sample, offset: mxcpuRecTagOffset)
+		if tag != mxcpuRecSample then panic("a record of a profile with the tag {tag} is read as a sample")
+		return __Raw.loadWord(sample, offset: offset)
+	end 'sampleWord'
+
+	// sampleKept keeps a copy of the first sample that a test finds wrong, whose address the test's word holds from then on, and noneKept is what
+	// the test says of them: yes, or no and that sample.
+	export function sampleKept(words Count, offset Count, sample Count)
+		if __Raw.loadWord(words, offset: offset) != 0 then return
+		let bytes = __Raw.wrappingSub(recordAfter(sample), right: sample)
+		let kept = keep(bytes)
+		copyBytes(sample, target: kept, count: bytes)
+		__Raw.storeWord(words, offset: offset, value: kept)
+	end 'sampleKept'
+
+	export function noneKept(words Count, offset Count) returns String
+		let sample = __Raw.loadWord(words, offset: offset)
+		return "yes" if sample == 0 else "no, {sampleText(sample)}"
+	end 'noneKept'
+
+	// sampleText is a sample's flags and its places as offsets in the code, innermost first, which `maxon debug --symbolize` names.
+	function sampleText(sample Count) returns String
+		var text = "flags {sampleFlags(sample)}, at"
+		for i in 0 upto sampleFrames(sample) 'frames'
+			let place = sampleFrame(sample, index: i)
+			text = "{text} 0x{__Raw.wrappingSub(place, right: __Raw.codeStartAddress()):x}" if inCode(place) else "{text} outside"
+		end 'frames'
+		return text
+	end 'sampleText'
 
 	export function sampleFrame(sample Count, index Count) returns Count
 		if index >= sampleFrames(sample) then panic("a sample of {sampleFrames(sample)} frames has none at {index}")

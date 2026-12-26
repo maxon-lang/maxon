@@ -71,8 +71,9 @@ as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, which `tools/gat
 `runtime/` and `stdlib/` its archive carries in `.bootstrap/lib-<tag>-<target>/` with a second copy of the seed, and the gate
 again before each run of it (`compilers.librarySeed`), since a rebase can move the pin under a running gate. No binary is committed. The gate itself
 (`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with that second copy of the seed, against the library of the seed's release and never the tree's (as `gate generate` builds `tools/gen/`, `gate site` builds `tools/sitesync/` and the gate and CI's jobs build `tools/ci/`, and every build of `maxon-bin/` by the seed builds C1: docs/COMPILER.md, "Use"), and runs: every command
-of the repository is `.\tools\gate.ps1 <command>`. Nothing in the gate needs Go; Go 1.27 (at `C:\Program Files\Go\bin`, which may
-not be on `PATH` in a fresh shell) builds only the Go side of the benchmarks' comparisons.
+of the repository is `.\tools\gate.ps1 <command>`. No landing needs Go; CI's part `fuzz` does, for `fuzz archives`,
+and sets up the version of `tools/scripts/go-version`. Go 1.27 (at `C:\Program Files\Go\bin`, which may
+not be on `PATH` in a fresh shell) also builds the Go side of the benchmarks' comparisons.
 
 ```powershell
 .\tools\gate.ps1 build

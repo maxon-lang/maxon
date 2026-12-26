@@ -9,7 +9,7 @@
 //
 // On the machine model a timer of the thread's own processor time sends the signal, which counts its steps, one step later in each round, until
 // one comes past the call. No other system's timer is so fine: there a thread of the test's sends SIGPROF without end, and the test goes on
-// until a start and a stop have had one that was a sample.
+// until a start and a stop have had one that was a sample. Its signals may come faster than the handler ends, and then fill the ring in one round.
 // with: runtime/cpuprofiles
 // with: runtime/frames
 // with: runtime/looks
@@ -41,7 +41,7 @@ let testStartsLate = 1 as Count
 
 let testStops = 2 as Count
 
-// The words of the test: the callers of what it does, how many, whether a sample had others, whether one came where no profile runs, and
+// The words of the test: the callers of what it does, how many, the first sample that had others, whether one came where no profile runs, and
 // the timer.
 let testCallersOffset = 0 as Count
 
@@ -80,6 +80,7 @@ end 'main'
 		__Raw.storeWord(words, offset: testCountOffset, value: runningFrames(callersFrame(), into: callers, most: testMost))
 		// The first start gives SIGPROF its handler, without which the first one sent would end the process, and makes the ring of all the others.
 		let profile = ringProfileBegun()
+		testFilled(profile)
 		setProfileRate(schedulerOfThread(), profile: profile, rate: noProfileRate)
 		#if os(Linux)
 			if onModel() then __Raw.storeWord(words, offset: testTimerOffset, value: testTimerMade())
@@ -94,7 +95,7 @@ end 'main'
 		if onModel() then releaseMonitor(schedulerOfThread())
 		if not onModel() then sendersStopped(senders)
 		print("a signal past a stop, or queued in one, is a sample of no profile: {"yes" if __Raw.loadWord(words, offset: testAfterOffset) == 0 else "no"}\n")
-		print("every sample ends with the callers: {"yes" if __Raw.loadWord(words, offset: testStrangeOffset) == 0 else "no"}\n")
+		print("every sample ends with the callers: {noneKept(words, offset: testStrangeOffset)}\n")
 	end 'testChanges'
 
 	// testSwept has the signal come at one step after the other, and is what was wrong. A start has no sample up to the block of the signals and one
@@ -170,17 +171,29 @@ end 'main'
 		return samples
 	end 'testRound'
 
-	// testEmptied has the ring hold its header alone, where no profile runs.
+	// testFilled has a sample find no room in the ring, as one does where the test's thread sends the signal faster than its handler ends. The
+	// profile counts it lost, and a record of the count goes before the next sample that has room.
+	function testFilled(profile Count)
+		publishRecords(profile, written: profileRingBytes)
+		signalOwnThread(profileSignal)
+		if __Raw.loadWord(profile, offset: cpuProfileLostOffset) != 1 then panic("a full ring lost no sample")
+	end 'testFilled'
+
+	// testEmptied has the ring hold its header alone, where no profile runs, and forget the samples that it had no room for: the record of their
+	// count would stand before the first sample of the next round.
 	function testEmptied(profile Count)
+		__Raw.storeWord(profile, offset: cpuProfileLostOffset, value: 0)
 		__Raw.storeWord(profile, offset: cpuProfileTakenOffset, value: 0)
 		publishRecords(profile, written: mxcpuHeaderBytes)
 	end 'testEmptied'
 
-	// testOver is that a signal is no sample once the stop is made, nor one that came in the stop of the profile that starts next.
+	// testOver is that a signal is no sample once the stop is made, nor one that came in the stop of the profile that starts next. A sample that
+	// finds the ring full is counted lost.
 	function testOver(words Count, profile Count)
 		let written = ringWritten(profile)
+		let lost = __Raw.loadWord(profile, offset: cpuProfileLostOffset)
 		signalOwnThread(profileSignal)
-		if ringWritten(profile) != written then __Raw.storeWord(words, offset: testAfterOffset, value: set)
+		if ringWritten(profile) != written or __Raw.loadWord(profile, offset: cpuProfileLostOffset) != lost then __Raw.storeWord(words, offset: testAfterOffset, value: set)
 		if not onModel() then return
 		testEmptied(profile)
 		setProfileRate(schedulerOfThread(), profile: profile, rate: profileRate)
@@ -202,7 +215,7 @@ end 'main'
 			let frames = sampleFrames(at)
 			let called = sampleFlags(at) == 0 and frames > count and samplesCallers(at, index: __Raw.wrappingSub(frames, right: count), wanted: __Raw.loadWord(words, offset: testCallersOffset), count: count)
 			let alone = not onModel() and frames == 1 and sampleFlags(at) == mxcpuSampleSystem
-			if not called and not alone then __Raw.storeWord(words, offset: testStrangeOffset, value: set)
+			if not called and not alone then sampleKept(words, offset: testStrangeOffset, sample: at)
 			at = recordAfter(at)
 		end 'samples'
 	end 'testLooked'

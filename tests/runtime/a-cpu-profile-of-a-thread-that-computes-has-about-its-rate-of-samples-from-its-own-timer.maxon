@@ -30,17 +30,21 @@
 	// Samples past the periods of the computing: the first is due at a random part of one, and other threads of the runtime have their own.
 	let testSlack = 3 as Count
 
-	// testComputes is the function that the samples are to be of, and gives the processor time it took. The call past computeFor keeps
-	// its frame record.
+	// testComputes is the function that the samples are to be of, and gives the processor time it took. It goes on until so many samples are of it,
+	// since another thread of the runtime may have one among them. The call past computeFor keeps its frame record.
 	function testComputes(profile Count) returns Count
 		let start = clockNanosOf(linuxClockThreadCpu)
 		var used = 0 as Count
-		while samplesTaken(profile) < testLeast and used < testMostNanos 'computes'
+		while testThrough(profile) < testLeast and used < testMostNanos 'computes'
 			computeFor(testTurnNanos)
 			used = __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start)
 		end 'computes'
 		return used
 	end 'testComputes'
+
+	function testThrough(profile Count) returns Count
+		return samplesThrough(ringRecords(profile), past: ringPast(profile), code: __Raw.codeAddress("testComputes"))
+	end 'testThrough'
 
 	function testHasTimer() returns bool
 		return __Raw.loadWord(__Raw.threadContext(), offset: contextCpuTimerOffset) != 0
@@ -57,7 +61,7 @@ function main() returns ExitCode
 		reportIs("the process has its itimer while the profile runs", ok: processTimerMicros() != 0)
 		let used = testComputes(profile)
 		let taken = samplesTaken(profile)
-		let through = samplesThrough(ringRecords(profile), past: ringPast(profile), code: __Raw.codeAddress("testComputes"))
+		let through = testThrough(profile)
 		reportIs("about as many samples as the rate and the time say", ok: taken >= testLeast and taken <= __Raw.wrappingAdd(used / testPeriodNanos, right: testSlack))
 		reportIs("nearly all of them of the computing function", ok: through >= testLeast and __Raw.wrappingSub(taken, right: through) <= taken / 10)
 		ringProfileEnded(profile)
