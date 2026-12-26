@@ -91,6 +91,23 @@ test 'safeffi check of a declaration that C may write to agrees on a condition, 
 	checking.discard()
 end 'safeffi check of a declaration that C may write to agrees on a condition, and exits 0'
 
+// The text says the condition once, under `total`. `--json` gives it to each function, and says of the second where it is said.
+test 'safeffi check counts each function that a condition on a record is about, and --json gives it to each'
+	let program = safeffiProgram(["type Row", "\texport var at as ForeignPointer", "end 'Row'", "", "foreign type Totals has library \"total.dll\"", "\tforeign function total(row Row) returns CInt", "\tforeign function total_of_every_row(row Row) returns CInt", "end 'Totals'", ""])
+	let checking = comparedCase("shared", program: program, headers: [harness.TreeFile.make("total.h", content: "struct row \{\n\tlong long at;\n\};\nint total(const struct row *row);\nint total_of_every_row(const struct row *row);\n")])
+	let flags = ["--library=../total.dll", "--header=total.h"]
+	let asks = "agrees if field 1 'at' of 'Row' is an address: ForeignPointer here, long long there (total.h:2)"
+	checking.expect(checking.run(flags), exitCode: 0, stdout: "{ComparedFound}{ComparedAsCl}window.maxon:6:2: 'total' {asks}\n2 agree, 2 of them on a condition\n", stderr: "", what: "`maxon safeffi check` of two functions of one record")
+	let condition = "\{\"kind\":\"isAddress\",\"parameter\":\"row\",\"field\":\"at\",\"text\":\"{asks}\",\"header\":\"total.h\",\"line\":2"
+	let total = "\{\"name\":\"total\",\"file\":\"window.maxon\",\"line\":6,\"col\":2,\"status\":\"found\",\"library\":\"total.dll\",\"headerStatus\":\"agrees\",\"header\":\"total.h\",\"headerLine\":4,\"conditions\":[{condition}\}],\"parameters\":[\{\"name\":\"row\",\"cName\":\"row\"\}]\}"
+	let every = "\{\"name\":\"total_of_every_row\",\"file\":\"window.maxon\",\"line\":7,\"col\":2,\"status\":\"found\",\"library\":\"total.dll\",\"headerStatus\":\"agrees\",\"header\":\"total.h\",\"headerLine\":5,\"conditions\":[{condition},\"saidUnder\":\{\"name\":\"total\",\"file\":\"window.maxon\",\"line\":6,\"col\":2\}\}],\"parameters\":[\{\"name\":\"row\",\"cName\":\"row\"\}]\}"
+	let document = "\{\"target\":\"x64-windows\",\"types\":[\{\"name\":\"Totals\",\"file\":\"window.maxon\",\"line\":5,\"col\":1,\"libraries\":[\{\"name\":\"total.dll\",\"file\":\"../total.dll\"\}],\"functions\":[{total},{every}],\"compared\":true\}],\"headers\":\{\"compiler\":\"cl 19.52.37032\",\"macros\":[],\"cLibrary\":\{\"name\":\"Maxon's own\",\"directories\":[]\},\"files\":[\"total.h\"],\"unused\":[],\"summary\":\"2 agree, 2 of them on a condition\"\}\}\n"
+	var asJson = flags.clone()
+	asJson.push(JsonOutputFlag)
+	checking.expect(checking.run(asJson), exitCode: 0, stdout: document, stderr: "", what: "`maxon safeffi check --json` of two functions of one record")
+	checking.discard()
+end 'safeffi check counts each function that a condition on a record is about, and --json gives it to each'
+
 test 'safeffi check does not compare the type of another library, and names a header that nothing uses'
 	let program = safeffiProgram(["foreign type Totals has library \"total.dll\"", "\tforeign function total(n CInt) returns CInt", "end 'Totals'", "", "foreign type Others has library \"total.dll\"", "\tforeign function total_of_every_row(n CInt) returns CInt", "end 'Others'", ""])
 	let checking = comparedCase("others", program: program, headers: [harness.TreeFile.make("total.h", content: "int total(int n);\n"), harness.TreeFile.make("unused.h", content: "int unused(void);\n")])

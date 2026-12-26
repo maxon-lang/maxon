@@ -52,6 +52,47 @@ test 'an answer has the names of both declarations and where C has its own'
 	table.assertEqStr("{firstAnswer(library, header: "void f(int a);\n").names.count()}", expected: "0", label: "names of parameters that are not as many")
 end 'an answer has the names of both declarations and where C has its own'
 
+// A name of C goes into a field of `--json` by itself, so that it is cut there as it is in the text of a type.
+test 'a name of C that an answer holds by itself is cut where a message cuts it'
+	let long = "n".repeated(400)
+	let whole = "w".repeated(300)
+	let cut = "{"n".repeated(40)}..."
+	let library = "foreign type Lib has library \"libc.so.6\"\n\tforeign function f(first CInt, second CInt)\nend 'Lib'\n"
+	let answer = firstAnswer(library, header: "void f(int {long}, int {whole});\n")
+	table.assertEqStr("{table.itemAt(answer.names, at: 0).there} {table.itemAt(answer.names, at: 1).there}", expected: "{cut} {whole}", label: "the names of parameters")
+	let record = "type Holding\n\tvar x as CInt\nend 'Holding'\n\nforeign type Lib has library \"libc.so.6\"\n\tforeign function f(p Holding)\nend 'Lib'\n"
+	for (header, label) in [("struct holding \{\n\tint x;\n\tint {long};\n\};\nvoid f(const struct holding *p);\n", "a field that C has and the program has not"), ("struct holding \{\n\tint x;\n\tint {long}[];\n\};\nvoid f(const struct holding *p);\n", "an array at the end of a record")] 'fields'
+		let answer = firstAnswer(record, header: header)
+		table.assertEqStr(table.itemAt(answer.findings, at: table.predecessor(answer.findings.count())).field.clone().unwrap(), expected: cut, label: label)
+	end 'fields'
+end 'a name of C that an answer holds by itself is cut where a message cuts it'
+
+// findingsSaid is each finding of each function, with the function whose line says it where that is another.
+function findingsSaid(answers HeaderAnswers) returns String
+	var lines = StringArray.create(0)
+	for held in answers.types 'types'
+		for answer in held.functions 'functions'
+			for finding in answer.findings 'findings'
+				var line = "{answer.declared.name}: {spelledFinding(finding)}"
+				if finding.saidUnder.isSome() 'under'
+					let first = finding.saidUnder.clone().unwrap()
+					line = "{line}, said under {first.name} at {first.at.file}:{first.at.line}"
+				end 'under'
+				lines.push(line)
+			end 'findings'
+		end 'functions'
+	end 'types'
+	return lines.joined(separator: "\n")
+end 'findingsSaid'
+
+test 'a condition on a field of a record is said once, and each function that depends on it has it'
+	let program = "type Holding\n\tvar window as ForeignPointer\nend 'Holding'\n\nforeign type Lib has library \"libc.so.6\"\n\tforeign function first(p Holding)\n\tforeign function second(n CInt, mutates q Holding, r Holding)\n\tforeign function third(p Holding)\nend 'Lib'\n"
+	let header = "struct holding \{\n\tlong window;\n\};\nvoid first(const struct holding *p);\nvoid second(int n, struct holding *q, const struct holding *r);\nvoid third(const struct holding *p);\n"
+	let answers = comparedWith(program, files: [onlyHeader, header.clone()], headers: [onlyHeader], cTarget: linuxTarget)
+	table.assertEqStr(findingsSaid(answers), expected: "first: condition isAddress p window pairs.h:2\nsecond: condition isAddress q window pairs.h:2, said under first at foreign.maxon:6\nthird: condition isAddress p window pairs.h:2, said under first at foreign.maxon:6", label: "the findings")
+	table.assertEqStr(tally(answers), expected: "3 agrees, 0 differs, 0 notDecided, 0 inNoHeader, 3 on a condition, complete", label: "the counts")
+end 'a condition on a field of a record is said once, and each function that depends on it has it'
+
 // tally is how many functions have each status, and what the run comes to.
 function tally(answers HeaderAnswers) returns String
 	var words = StringArray.create(0)

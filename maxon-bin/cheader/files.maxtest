@@ -182,8 +182,33 @@ test 'a header in the root is beside the others there, and not in the working di
 		let got = outcome(readHeaders(HeaderSettings.of(cTarget), headers: ["/a.h"], files: RootFiles.new()))
 		if got != "root" then panic("{cTarget.rawValue}: {got}")
 	end 'targets'
-	for (path, directory) in [("/a.h", "/"), ("\\a.h", "\\"), ("/x/a.h", "/x"), ("C:/a.h", "C:"), ("a.h", "")] 'paths'
+	for (path, directory) in [("/a.h", "/"), ("\\a.h", "\\"), ("/x/a.h", "/x"), ("a.h", "")] 'paths'
 		Expect.equal(directoryOf(path), expected: directory)
 	end 'paths'
-	Expect.equal(headerPath("C:", name: "b.h"), expected: "C:/b.h")
 end 'a header in the root is beside the others there, and not in the working directory'
+
+// A drive is one on Windows alone, where `C:` is its current directory and `C:/` its root.
+#if os(Windows)
+	test 'a header by a path with a drive has beside it what is in that directory of the drive'
+		for (path, directory) in [("C:a.h", "C:"), ("C:/a.h", "C:/"), ("C:\\a.h", "C:\\"), ("C:x/a.h", "C:x"), ("C:/x/a.h", "C:/x")] 'paths'
+			Expect.equal(directoryOf(path), expected: directory)
+		end 'paths'
+		for (directory, path) in [("C:", "C:b.h"), ("C:/", "C:/b.h"), ("C:x", "C:x/b.h")] 'directories'
+			Expect.equal(headerPath(directory, name: "b.h"), expected: path)
+		end 'directories'
+		let files = ["C:b.h", "current", "C:/b.h", "root", "b.h", "elsewhere", "C:a.h", "#include \"b.h\"\n", "C:/a.h", "#include \"b.h\"\n"]
+		for cTarget in CTarget.allCases 'targets'
+			for (header, said) in [("C:a.h", "current"), ("C:/a.h", "root")] 'headers'
+				let got = outcome(readHeaders(HeaderSettings.of(cTarget), headers: [header.clone()], files: MemoryFiles.of(files)))
+				if got != said then panic("{cTarget.rawValue}: {header}: {got}")
+			end 'headers'
+		end 'targets'
+		expectWith("", directories: ["C:"], files: ["main.c", "#include <b.h>\n", "C:b.h", "current", "C:/b.h", "root"], gives: "current")
+	end 'a header by a path with a drive has beside it what is in that directory of the drive'
+#else
+	test 'a colon is a part of a name off Windows, where there is no drive'
+		Expect.equal(directoryOf("C:a.h"), expected: "")
+		Expect.equal(directoryOf("C:/a.h"), expected: "C:")
+		Expect.equal(headerPath("C:", name: "b.h"), expected: "C:/b.h")
+	end 'a colon is a part of a name off Windows, where there is no drive'
+#endif

@@ -175,7 +175,10 @@ extension CParser
 		if known.isSome() 'again'
 			let first = types.typedefAt(known.clone().unwrap()).clone()
 			let answer = self.typedefSameness(first, again: made)
-			if answer == CSameness.same then return
+			if answer == CSameness.same 'one'
+				self.takeWideName(known.clone().unwrap(), again: made.typeId)
+				return
+			end 'one'
 			let what = "is another type at" if answer == CSameness.different else "may be another type at"
 			let unsure = try self.undecidedType(CUndecidedKind.contents, subject: name, why: "{what} {unit.sources.position(first.place).text()}", place: declarator.place)
 			table.setItemAt(types.typedefs, at: known.clone().unwrap() as Count, value: CTypedef.make(name, typeId: unsure, place: first.place, alignment: Option.none))
@@ -187,14 +190,35 @@ extension CParser
 	end 'declareTypedef'
 
 	// typedefSameness is whether a second typedef of a name is the type of the first. One that is the same as C declares functions, and
-	// says more, is another: the first then has not all that the header says.
+	// says more, is another: the first then has not all that the header says. The name of a wide character changes no answer, since
+	// the first takes it (takeWideName).
 	function typedefSameness(mutates self, first CTypedef, again CTypedef) returns CSameness
 		if types.isConst(first.typeId) != types.isConst(again.typeId) or not sameCount(first.alignment, b: again.alignment) then return CSameness.different
 		let answer = types.sameness(first.typeId, b: again.typeId, by: CSameRule.compatible)
 		if answer != CSameness.same then return answer
-		var joining = CJoining.start()
+		var joining = CJoining.ofNumbers()
 		return CSameness.same if self.compositeOf(first.typeId, b: again.typeId, joining: joining) == first.typeId else CSameness.different
 	end 'typedefSameness'
+
+	// takeWideName gives a typedef the wide character that a second typedef of its name, of the type again, writes where the first
+	// writes a number. What it keeps goes through no typedef of the second declaration but the wide character's own, so that no chain
+	// of typedefs grows with a name that is declared again, and it keeps none that goes back to itself.
+	function takeWideName(mutates self, id CTypedefId, again CTypeId)
+		let first = types.typedefAt(id).clone()
+		var joining = CJoining.start()
+		let whole = self.compositeOf(first.typeId, b: again, joining: joining)
+		if whole == first.typeId then return
+		let behind = types.resolved(whole).typeId
+		var form = types.node(behind).form.clone()
+		let named = types.wideTypedefOf(whole)
+		if named.isSome() 'wide'
+			let wide = named.unwrap()
+			if types.passesThrough(wide, sought: id) then return
+			form = CTypeForm.typedef(wide)
+		end 'wide'
+		let kept = self.compositeType(form, qualifiers: self.qualifiersOf(whole).joined(types.node(behind).qualifiers), depth: self.depthOf(whole))
+		table.setItemAt(types.typedefs, at: id as Count, value: CTypedef.make(first.name.clone(), typeId: kept, place: first.place, alignment: first.alignment.clone()))
+	end 'takeWideName'
 
 	function typedefIn(meaning CMeaning) returns Option with CTypedefId
 		return match meaning 'meaning'

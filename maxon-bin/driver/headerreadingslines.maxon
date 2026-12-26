@@ -208,7 +208,9 @@ end 'RecordDifference'
 
 typealias RecordDifferences = Array with RecordDifference
 
-typealias ToldLines = table.StringMap with bool
+typealias ToldLines = table.StringMap with PlacedName
+
+typealias OwnLines = table.StringMap with bool
 
 // HeaderRun is what the functions of a run tell each other, in the order of their declarations.
 type HeaderRun
@@ -217,7 +219,7 @@ type HeaderRun
 	var wideBytes as Count
 	var pointers as PointerUses
 	var differences as RecordDifferences
-	// told are the conditions and the notes about records that a line has said.
+	// told are the conditions and the notes about records that a line has said, each with the function that it was said under.
 	var told as ToldLines
 
 	static function of(from ast.ForeignScope) returns HeaderRun
@@ -240,12 +242,14 @@ type HeaderRun
 		differences.append(reading.differences.clone())
 	end 'learn'
 
-	// isNew is whether no line has said the text yet, which one now does.
-	function isNew(mutates self, text String) returns bool
-		if told.has(text) then return false
-		told.insert(text.clone(), value: true)
-		return true
-	end 'isNew'
+	// firstSaid is the function whose line has said the text, or none where no line has, which one of user now does.
+	function firstSaid(mutates self, text String, user PlacedName) returns Option with PlacedName
+		let first = try (told.get(text)).clone() otherwise 'new'
+			told.insert(text.clone(), value: user.clone())
+			return Option.none
+		end 'new'
+		return Option.some(first)
+	end 'firstSaid'
 end 'HeaderRun'
 
 function firstUse(pointers PointerUses, ty ast.TypeID) returns Option with PointerUse
@@ -341,15 +345,24 @@ type FunctionReading
 	end 'note'
 
 	// printed are the lines that the function gets, in their order: the differences, what is not decided, the conditions where it
-	// agrees, and the notes.
+	// agrees, and the notes. A line about a record is said once in a run. A condition that another function has said is still one
+	// of this function's, which counts it, and a note that was said is not, since it changes no answer.
 	function printed(mutates run HeaderRun) returns HeaderFindings
 		var findings = HeaderFindings.create(0)
+		var own = OwnLines.new()
 		for kind in HeaderFindingKind.allCases 'kinds'
 			if kind == HeaderFindingKind.condition and self.status() != HeaderStatus.agrees then continue 'kinds'
 			for line in lines 'lines'
 				if line.finding.kind != kind then continue 'lines'
-				if line.isOfRecord and not run.isNew(line.toldAs()) then continue 'lines'
-				findings.push(line.finding.clone())
+				var finding = line.finding.clone()
+				if line.isOfRecord 'record'
+					let told = line.toldAs()
+					if own.has(told) then continue 'lines'
+					own.insert(told.clone(), value: true)
+					finding.saidUnder = run.firstSaid(told, user: declared)
+					if finding.saidUnder.isSome() and kind != HeaderFindingKind.condition then continue 'lines'
+				end 'record'
+				findings.push(finding)
 			end 'lines'
 		end 'kinds'
 		return findings

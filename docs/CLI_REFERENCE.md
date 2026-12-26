@@ -524,7 +524,9 @@ arm64 Linux (which stands in for gcc) and Apple clang for macOS, each with the m
 that is nowhere is an error that says so, and so is a question about the C library that they do not answer, unless all that
 depends on it is macros that the headers never use; the error names the `--safeffi-define=` that answers it. A header is a regular file of at
 most 16 MiB: a directory, a named pipe and a device (`CON`, `NUL` and the other device names on Windows) are refused unopened.
-A `#pragma once` closes a file however a path spells it; two hard links to one file are two files to it.
+A `#pragma once` closes a file however a path spells it; two hard links to one file are two files to it. On Windows a drive with
+no separator after it is the drive's current directory, as cl takes it: the headers beside `--header=C:a.h`, and those of
+`--include=C:`, are looked for there.
 
 **The C library's headers** are Maxon's own, which win over any file of the same name, so the answer is the same on every machine,
 unless a directory of `--include=` holds the target's C library (glibc or musl, the UCRT, the macOS SDK's `usr/include`): then its
@@ -544,7 +546,7 @@ itself, and one in a standard header that Maxon brings.
 The line that starts `headers read as` names the compiler, the target, the macros of `--safeffi-define=` and the C library that the answers rest on.
 A header the reader cannot read to its end is refused with its place and message, and nothing is compared. So is one that nests
 deeper, or takes more work, than the reader's bounds. What a message quotes of a header is cut where it is long, with a `?` for each
-control character and each byte that is not UTF-8.
+control character and each byte that is not UTF-8, and so is a name of C that `--json` holds by itself. A cut ends in `...`.
 
 **The answer for a function**, where a given header declares a function of its type, is one of four:
 
@@ -558,8 +560,10 @@ control character and each byte that is not UTF-8.
 A function that agrees may carry a **condition**, a line `agrees if ...` for something that no header says and no declaration
 can put right, which is a question for the library's documentation: whether C writes through a pointer that a declaration
 cannot mark `mutates`, whether a number is an address, whether a `ForeignPointer` is a function of the type the header gives,
-and whether C reaches the flexible array at a record's end. A record whose fields C's record holds under other names, two or
-more of one type, gets a line that lists the pairs of names, which changes no answer: a swap could hide there.
+and whether C reaches the flexible array at a record's end. A condition on a field of a record is said once, under the first
+function that uses the record, and holds for every function that does: the summary counts each of them as agreeing on a
+condition. A record whose fields C's record holds under other names, two or more of one type, gets a line that lists the pairs
+of names, which changes no answer: a swap could hide there.
 
 **What agreement does not say** is what no header shows: how many elements lie behind a pointer and which parameter counts
 them, what a `void *` points at, whether a text ends in a zero, whether a pointer may be null, who frees it or how long C keeps
@@ -577,7 +581,8 @@ and the `directories` that hold it, none for Maxon's own; absent where the readi
 `summary`, or the `refusal` (`file`, `line`, `col`, `message`) of a header that could not be read. A finding has a `text`, and
 where it has them a `kind` (a condition's: `writesNothing`, `isAddress`, `isNoAddress`, `functionType` or `flexibleTail`), a
 `subject` (the record of a note, as `name`, `file`, `line`, `col`), a `parameter`, a `field`, and the `header` and `line` it
-names.
+names. Each function that a condition is about has it in its `conditions`; where the text says it under another function,
+`saidUnder` names that one (`name`, `file`, `line`, `col`).
 
 ### The language server
 

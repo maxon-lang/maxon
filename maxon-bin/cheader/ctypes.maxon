@@ -242,6 +242,13 @@ export enum CWideCharacter
 	char32T = "char32_t"
 end 'CWideCharacter'
 
+function isWideCharacterName(name String) returns bool
+	for character in CWideCharacter.allCases 'characters'
+		if character.rawValue == name then return true
+	end 'characters'
+	return false
+end 'isWideCharacterName'
+
 // CTypes are the types of a unit.
 export type CTypes
 	export let cTarget as CTarget
@@ -336,19 +343,37 @@ export type CTypes
 
 	// wideCharacterOf is the wide character that the header writes the type as, itself or through typedefs of its own, or none.
 	export function wideCharacterOf(id CTypeId) returns Option with CWideCharacter
+		let named = self.wideTypedefOf(id)
+		if not named.isSome() then return Option.none
+		let name = self.typedefAt(named.unwrap()).name.clone()
+		return Option.some(try CWideCharacter.fromRawValue(name) otherwise panic("cheader: a wide character of no name"))
+	end 'wideCharacterOf'
+
+	// wideTypedefOf is the typedef of a wide character that wideCharacterOf finds, or none.
+	function wideTypedefOf(id CTypeId) returns Option with CTypedefId
 		var next = id
 		while true 'typedefs'
 			let typedef = self.typedefOf(next)
 			if not typedef.isSome() then return Option.none
-			let held = self.typedefAt(typedef.unwrap())
-			let found = try CWideCharacter.fromRawValue(held.name) otherwise 'other'
-				next = held.typeId
-				continue 'typedefs'
-			end 'other'
-			return Option.some(found)
+			let named = typedef.unwrap()
+			let held = self.typedefAt(named)
+			if isWideCharacterName(held.name) then return Option.some(named)
+			next = held.typeId
 		end 'typedefs'
 		panic("cheader: a typedef with no type")
-	end 'wideCharacterOf'
+	end 'wideTypedefOf'
+
+	// passesThrough is whether the chain of typedefs that starts at one has the sought one in it.
+	function passesThrough(start CTypedefId, sought CTypedefId) returns bool
+		var next = start
+		while true 'typedefs'
+			if next == sought then return true
+			let behind = self.typedefOf(self.typedefAt(next).typeId)
+			if not behind.isSome() then return false
+			next = behind.unwrap()
+		end 'typedefs'
+		panic("cheader: a typedef with no type")
+	end 'passesThrough'
 
 	export function isVoid(id CTypeId) returns bool
 		return match self.formOf(id) 'form'

@@ -142,6 +142,91 @@ test 'the text of a type names no more than a message shows'
 	declares("int f({"int, ".repeated(297)}int);", gives: "int f({"int, ".repeated(297)}int)")
 end 'the text of a type names no more than a message shows'
 
+// WideTarget is a target with the integer that it gives `wchar_t`, and the one of that width with the other sign.
+type WideTarget
+	var cTarget as CTarget
+	var plain as String
+	var other as String
+
+	static function make(cTarget CTarget, consumes plain String, consumes other String) returns WideTarget
+		return WideTarget{cTarget: cTarget, plain: plain, other: other}
+	end 'make'
+end 'WideTarget'
+
+typealias WideTargets = Array with WideTarget
+
+function wideTargets() returns WideTargets
+	return [WideTarget.make(CTarget.x64Windows, plain: "unsigned short", other: "short"), WideTarget.make(CTarget.x64Linux, plain: "int", other: "unsigned int"), WideTarget.make(CTarget.arm64Linux, plain: "unsigned int", other: "int"), WideTarget.make(CTarget.arm64Macos, plain: "int", other: "unsigned int")]
+end 'wideTargets'
+
+// wideBefore is what the headers of these tests declare before their typedefs.
+function wideBefore(plain String) returns String
+	return "typedef {plain} wchar_t; typedef unsigned int char32_t; enum e \{ONE\};\n"
+end 'wideBefore'
+
+// writtenTypedef is how the typedef `T` of a header is written behind its name, or why it is not decided.
+function writtenTypedef(cTarget CTarget, text String) returns String
+	let d = declaredBy(cTarget, text: text)
+	if d.refusal.isSome() then panic("{cTarget.rawValue}: {started(text)}: {functionsOf(d)}")
+	let found = typedefNamed(d, name: "T")
+	if not found.isSome() then panic("no typedef T in {text}")
+	let id = found.unwrap()
+	let reason = reasonFor(d, why: d.types.undecidedOf(id))
+	return d.types.textOf(id) if reason.isEmpty() else reason
+end 'writtenTypedef'
+
+function expectWritten(cTarget CTarget, text String, gives String)
+	expectToldOn(cTarget, text: text, got: writtenTypedef(cTarget, text: text), gives: gives)
+end 'expectWritten'
+
+// expectSecond expects a typedef of first and then one of second, after before.
+function expectSecond(cTarget CTarget, before String, first String, second String, gives String)
+	expectWritten(cTarget, text: "{before}typedef {first};\ntypedef {second};", gives: gives)
+end 'expectSecond'
+
+function expectEitherOrder(cTarget CTarget, before String, first String, second String, gives String)
+	expectSecond(cTarget, before: before, first: first, second: second, gives: gives)
+	expectSecond(cTarget, before: before, first: second, second: first, gives: gives)
+end 'expectEitherOrder'
+
+test 'typedefs of one name that differ by the name of a wide character are one type, which has that name'
+	for target in wideTargets() 'targets'
+		let plain = target.plain.clone()
+		let before = wideBefore(plain)
+		for (first, second, said) in [("{plain} T", "wchar_t T", "wchar_t"), ("{plain} *T", "wchar_t *T", "wchar_t *"), ("const {plain} *T", "const wchar_t *T", "const wchar_t *"), ("const {plain} T", "const wchar_t T", "const wchar_t"), ("{plain} **T", "wchar_t **T", "wchar_t **"), ("unsigned int *T", "char32_t *T", "char32_t *"), ("void T({plain} *, int)", "void T(wchar_t *, int)", "void (wchar_t *, int)")] 'pairs'
+			expectEitherOrder(target.cTarget, before: before, first: first, second: second, gives: said)
+		end 'pairs'
+		for (first, second, said) in [("void T({plain} *, wchar_t *)", "void T(wchar_t *, {plain} *)", "void (wchar_t *, wchar_t *)"), ("{plain} T", "wchar_t W; typedef W T", "wchar_t"), ("const {plain} T", "wchar_t W; typedef const W T", "const wchar_t"), ("{plain} *T", "wchar_t *P; typedef P T", "wchar_t *"), ("{plain} (*T)[4]", "wchar_t (*T)[]", "wchar_t (*)[4]")] 'made'
+			expectSecond(target.cTarget, before: before, first: first, second: second, gives: said)
+		end 'made'
+	end 'targets'
+end 'typedefs of one name that differ by the name of a wide character are one type, which has that name'
+
+test 'a wide character that is named through the typedef which is declared again is not named in a circle'
+	for target in wideTargets() 'targets'
+		let plain = target.plain.clone()
+		for (text, said) in [("typedef {plain} wchar_t; typedef wchar_t wchar_t; typedef wchar_t T;", "wchar_t"), ("typedef {plain} T; typedef T wchar_t; typedef wchar_t T; void f(T *x);", plain.clone()), ("typedef {plain} T; typedef T W; typedef W wchar_t; typedef wchar_t T; void f(T *x);", plain.clone())] 'circles'
+			expectWritten(target.cTarget, text: text, gives: said)
+		end 'circles'
+	end 'targets'
+end 'a wide character that is named through the typedef which is declared again is not named in a circle'
+
+test 'no other pair of typedefs is one type for the name of a wide character'
+	let another = " ! is another type at main.c:2 (3)"
+	for target in wideTargets() 'targets'
+		let plain = target.plain.clone()
+		let other = target.other.clone()
+		let before = wideBefore(plain)
+		for (first, second) in [("{other} *T", "wchar_t *T"), ("const {plain} *T", "wchar_t *T"), ("{plain} *T", "const wchar_t *T"), ("{plain} **T", "wchar_t *T"), ("{plain} *T", "wchar_t T"), ("long long *T", "wchar_t *T"), ("signed char *T", "wchar_t *T"), ("char16_t *T", "char32_t *T")] 'pairs'
+			expectEitherOrder(target.cTarget, before: "typedef unsigned short char16_t; {before}", first: first, second: second, gives: another)
+		end 'pairs'
+		// The first of each says less than the second, or for an enum more than its integer, as it would with no wide character.
+		for (first, second) in [("void T()", "void T(wchar_t *)"), ("void T()", "void T(wchar_t)"), ("{plain} T[]", "wchar_t T[4]"), ("enum e *T", "wchar_t *T"), ("enum e *T", "char32_t *T")] 'orders'
+			expectSecond(target.cTarget, before: before, first: first, second: second, gives: another)
+		end 'orders'
+	end 'targets'
+end 'no other pair of typedefs is one type for the name of a wide character'
+
 test 'a wide character is the integer that the target gives it, and a declaration that names it counts in either order'
 	for (cTarget, plain, other) in [(CTarget.x64Windows, "unsigned short", "short"), (CTarget.x64Linux, "int", "unsigned int"), (CTarget.arm64Linux, "unsigned int", "int"), (CTarget.arm64Macos, "int", "unsigned int")] 'targets'
 		let before = "typedef {plain} wchar_t; typedef unsigned int char32_t;\n"
