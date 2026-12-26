@@ -1721,6 +1721,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 01:43:48 | e4ba24a8 | A C header is read to its tokens as its target's compiler reads it | 465197 | 8823 | 8001 | 7467 | 21927332 | 1735.7 | 1825.2 | eric-pc x64-windows | Lint +61.3% since f6d02133 | 4558 | 106712 | 1.0 | 2.9 | 1.7 | 32151 | — | 219368871700 (index 93.948969, f5000eda) |
 | 2026-12-26 02:22:01 | 2759ec27 | Two tests of C's callbacks compile and run on the systems without them | 465197 | 8667 | 7659 | 7417 | 21927332 | 1715.0 | 1804.6 | eric-pc x64-windows | Lint +62.0% since f6d02133 | 4587 | 106712 | 1.4 | 2.0 | 0.2 | 32288 | — | 219466557174 (index 94.018177, e4ba24a8) |
 | 2026-12-26 02:42:45 | a8212191 | The release tools are one Maxon program, tools/release | 465197 | 8788 | 7587 | 7407 | 21927332 | 1720.7 | 1805.8 | eric-pc x64-windows | Lint +61.1% since f6d02133 | 4502 | 106712 | 0.6 | 0.4 | 1.2 | 32098 | — | 219879417881 (index 94.026323, 2759ec27) |
+| 2026-12-26 02:55:12 | 9815674b | C calls the functions that a program gives it on arm64 Linux and arm64 macOS too | 465397 | 8853 | 7581 | 7408 | 21935076 | 1716.2 | 1802.0 | eric-pc x64-windows | Lint +61.3% since f6d02133 | 4503 | 106764 | 5.9 | 0.7 | 0.4 | 32162 | — | 219390554707 (index 93.844301, a8212191) |
 
 ## Accepted rises
 
@@ -2601,6 +2602,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 01:43:48 | e4ba24a8 | eric-pc x64-windows | 6 | 49625424 | 10752.8 | 14109 | 1118.8 | 1.998 | 2.28 | 1.86 | — | 32905232 | 2.000 |
 | 2026-12-26 02:22:01 | 2759ec27 | eric-pc x64-windows | 6 | 49625424 | 10752.8 | 14328 | 1118.5 | 1.998 | 1.98 | 1.81 | — | 32905232 | 2.000 |
 | 2026-12-26 02:42:45 | a8212191 | eric-pc x64-windows | 6 | 49625424 | 10752.8 | 14343 | 1121.8 | 1.998 | 1.90 | 1.80 | — | 32905232 | 2.000 |
+| 2026-12-26 02:55:12 | 9815674b | eric-pc x64-windows | 6 | 49630676 | 10753.1 | 14078 | 1113.7 | 1.998 | 1.89 | 1.78 | — | 32905232 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
