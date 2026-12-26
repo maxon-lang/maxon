@@ -1748,6 +1748,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 07:09:53 | 519d2bde | A lost status is no answer about a run's tree | 481068 | 8792 | 7979 | 8052 | 23778980 | 1797.2 | 1887.9 | eric-pc x64-windows | Lint +68.4% since f6d02133 | 5040 | 108956 | 3.8 | 2.4 | 1.7 | 34614 | — | 236078255703 (index 98.073055, 19fd2578) |
 | 2026-12-26 07:13:00 | 944fa58d | A test's tracer on macOS resumes a process only once no thread of it runs | 481068 | 8927 | 8357 | 8091 | 23778980 | 1804.2 | 1886.4 | eric-pc x64-windows | Lint +68.1% since f6d02133 | 4968 | 108956 | 0.7 | 1.2 | 0.8 | 34553 | — | 236005949987 (index 97.943709, 519d2bde) |
 | 2026-12-26 07:23:58 | 182f89da | Deflate finds repeats faster than Go at every effort, and a bench pair says so | 481069 | 8967 | 8038 | 8094 | 23778980 | 1781.7 | 1865.4 | eric-pc x64-windows | Lint +67.2% since f6d02133 | 4952 | 108956 | 1.6 | 2.1 | 1.1 | 34375 | — | 235917050086 (index 97.909260, 944fa58d) |
+| 2026-12-26 07:49:21 | 14336712 | A RunEnd made before a run's deadline is the run's end at every door, and no wait for a reaper is without a bound | 481070 | 8874 | 8158 | 8247 | 23779236 | 1796.3 | 1888.4 | eric-pc x64-windows | Lint +69.0% since f6d02133 | 4963 | 108996 | 3.2 | 2.4 | 0.7 | 34737 | — | 235922225303 (index 97.895540, 182f89da) |
 
 ## Accepted rises
 
@@ -2655,6 +2656,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 07:09:53 | 519d2bde | eric-pc x64-windows | 6 | 50113076 | 10956.5 | 15046 | 1131.7 | 1.998 | 2.50 | 1.90 | — | 32989147 | 2.000 |
 | 2026-12-26 07:13:00 | 944fa58d | eric-pc x64-windows | 6 | 50113076 | 10956.5 | 15109 | 1124.2 | 1.998 | 2.36 | 1.87 | — | 32989147 | 2.000 |
 | 2026-12-26 07:23:58 | 182f89da | eric-pc x64-windows | 6 | 50113455 | 10956.6 | 14593 | 1128.6 | 1.998 | 2.24 | 1.85 | — | 32989526 | 2.000 |
+| 2026-12-26 07:49:21 | 14336712 | eric-pc x64-windows | 6 | 50114760 | 10956.8 | 14656 | 1123.9 | 1.998 | 2.18 | 1.84 | — | 32989530 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
