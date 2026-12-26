@@ -1,0 +1,159 @@
+// The retried fetch and the followed redirect, over scripted answers and a clock that only its pauses move.
+
+type Fetched
+	var outcome as HttpOutcome
+	var pauses as String
+	var errors as String
+	var asked as Count
+
+	static function make(consumes outcome HttpOutcome, pauses String, errors String, asked Count) returns Self
+		return Self{outcome: outcome, pauses: pauses.clone(), errors: errors.clone(), asked: asked}
+	end 'make'
+end 'Fetched'
+
+let assetUrl = "https://example.invalid/asset"
+
+function fetched(mutates http ScriptedHttp) returns Fetched
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	let outcome = fetch(HttpCall.get(assetUrl), http: http, clock: clock, terminal: terminal)
+	return Fetched.make(outcome, pauses: clock.pauses, errors: terminal.errors, asked: http.calls.count())
+end 'fetched'
+
+test 'a 5xx answer is asked again, saying so'
+	var http = ScriptedHttp.make()
+	http.answers(assetUrl, status: 504)
+	http.answers(assetUrl, status: 200, body: "there")
+	let got = fetched(http)
+	Expect.equal(got.outcome.answerText(), expected: "HTTP 200")
+	Expect.equal(got.errors, expected: "release: {assetUrl} answered HTTP 504; attempt 1 of 6, trying again in 1 s\n")
+	Expect.equal(got.pauses, expected: "1000")
+end 'a 5xx answer is asked again, saying so'
+
+test 'six attempts, the pause doubling, and the last answer is given'
+	var http = ScriptedHttp.make()
+	http.answers(assetUrl, status: 500)
+	let got = fetched(http)
+	Expect.equal(got.outcome.answerText(), expected: "HTTP 500")
+	Expect.equal(got.asked, expected: 6)
+	Expect.equal(got.pauses, expected: "1000 2000 4000 8000 16000")
+	Expect.contains(got.errors, needle: "release: {assetUrl} answered HTTP 500; attempt 5 of 6, trying again in 16 s\n")
+end 'six attempts, the pause doubling, and the last answer is given'
+
+test 'a connection that was cut, reset or timed out is asked again'
+	for failure in [TransportFailure.cutShort, TransportFailure.sendFailed, TransportFailure.receiveFailed, TransportFailure.timedOut, TransportFailure.tlsBroken] 'failures'
+		var http = ScriptedHttp.make()
+		http.fails(assetUrl, failure: failure)
+		http.answers(assetUrl)
+		let got = fetched(http)
+		Expect.equal(got.outcome.answerText(), expected: "HTTP 200", message: failure.text())
+		Expect.equal(got.errors, expected: "release: {assetUrl} answered {failure.text()}; attempt 1 of 6, trying again in 1 s\n")
+	end 'failures'
+end 'a connection that was cut, reset or timed out is asked again'
+
+test 'an answer that no attempt can cure is given at once'
+	for status in [200, 302, 404, 429, 499] 'statuses'
+		var http = ScriptedHttp.make()
+		http.answers(assetUrl, status: status as HttpStatusNumber)
+		let got = fetched(http)
+		Expect.equal(got.asked, expected: 1, message: "{status}")
+		Expect.equal(got.errors, expected: "")
+	end 'statuses'
+	for failure in [TransportFailure.connectFailed, TransportFailure.tlsRefused, TransportFailure.invalidUrl, TransportFailure.unsupportedScheme, TransportFailure.tooLarge] 'failures'
+		var http = ScriptedHttp.make()
+		http.fails(assetUrl, failure: failure)
+		Expect.equal(fetched(http).asked, expected: 1, message: failure.text())
+	end 'failures'
+end 'an answer that no attempt can cure is given at once'
+
+function followed(url String, mutates http ScriptedHttp, authorization String = "") returns Followed
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	var call = HttpCall.get(url)
+	if not authorization.isEmpty() then call.setHeader("Authorization", value: authorization)
+	call.setHeader("Accept", value: "text/plain")
+	return followedGet(call, http: http, clock: clock, terminal: terminal)
+end 'followed'
+
+function arrivedText(result Followed) returns String
+	match result 'result'
+		arrived(url, outcome) then return "{url} {outcome.answerText()}"
+		refused(reason) then return "refused: {reason}"
+	end 'result'
+end 'arrivedText'
+
+test 'a redirect is followed, a relative one against the URL that answered'
+	var http = ScriptedHttp.make()
+	http.redirects("https://a.invalid/releases/latest", location: "tag/v1", status: 301)
+	http.redirects("https://a.invalid/releases/tag/v1", location: "https://b.invalid/x", status: 307)
+	http.answers("https://b.invalid/x", status: 503)
+	http.redirects("https://b.invalid/x", location: "/y", status: 303)
+	http.redirects("https://b.invalid/y", location: "z", status: 308)
+	http.answers("https://b.invalid/z", status: 404)
+	let result = followed("https://a.invalid/releases/latest", http: http)
+	Expect.equal(arrivedText(result), expected: "https://b.invalid/z HTTP 404")
+	try http.script.expectAllGiven()
+end 'a redirect is followed, a relative one against the URL that answered'
+
+test 'no credential goes past the host of the call\'s URL, and every other header does'
+	var http = ScriptedHttp.make()
+	http.redirects("https://a.invalid/one", location: "/two")
+	http.redirects("https://a.invalid/two", location: "https://a.invalid:8443/three")
+	http.redirects("https://a.invalid:8443/three", location: "https://b.invalid/four")
+	http.answers("https://b.invalid/four")
+	_ = followed("https://a.invalid/one", http: http, authorization: "Bearer secret")
+	var carried = StringArray.create(0)
+	for call in http.calls 'calls'
+		carried.push("{call.url} {call.headers.has("Authorization")} {call.headers.has("Accept")}")
+	end 'calls'
+	Expect.equal(carried.joined(separator: "\n"), expected: "https://a.invalid/one true true\nhttps://a.invalid/two true true\nhttps://a.invalid:8443/three false true\nhttps://b.invalid/four false true")
+end 'no credential goes past the host of the call\'s URL, and every other header does'
+
+// What following `start` comes to when its one answer redirects to `location`, and `target` answers where it is asked.
+function ledFrom(start String, location String, target String = "") returns String
+	var http = ScriptedHttp.make()
+	http.redirects(start, location: location)
+	if not target.isEmpty() then http.answers(target)
+	return arrivedText(followed(start, http: http))
+end 'ledFrom'
+
+function notHttps(start String, target String) returns String
+	return "refused: {start} redirects to {target}, which is not https"
+end 'notHttps'
+
+test 'a redirect leads to https alone'
+	for target in ["http://a.invalid/plain", "http://127.0.0.1:8000/x", "file:///etc/passwd"] 'targets'
+		Expect.equal(ledFrom("https://a.invalid/", location: target), expected: notHttps("https://a.invalid/", target: target))
+	end 'targets'
+end 'a redirect leads to https alone'
+
+test 'a URL that is http on the loopback may be redirected to http on the loopback, and to no other'
+	let local = "http://127.0.0.1:8000/a"
+	Expect.equal(ledFrom(local, location: "http://localhost:8001/b", target: "http://localhost:8001/b"), expected: "http://localhost:8001/b HTTP 200")
+	Expect.equal(ledFrom(local, location: "http://a.invalid/b"), expected: notHttps(local, target: "http://a.invalid/b"))
+	Expect.equal(ledFrom("http://a.invalid/a", location: "/b"), expected: notHttps("http://a.invalid/a", target: "http://a.invalid/b"))
+end 'a URL that is http on the loopback may be redirected to http on the loopback, and to no other'
+
+test 'five redirects are followed and a sixth is refused'
+	var five = ScriptedHttp.make()
+	for hop in 0 upto 5 'hops'
+		five.redirects("https://a.invalid/{hop}", location: "/{hop + 1}")
+	end 'hops'
+	five.answers("https://a.invalid/5")
+	Expect.equal(arrivedText(followed("https://a.invalid/0", http: five)), expected: "https://a.invalid/5 HTTP 200")
+	var six = ScriptedHttp.make()
+	for hop in 0 upto 6 'hops'
+		six.redirects("https://a.invalid/{hop}", location: "/{hop + 1}")
+	end 'hops'
+	Expect.equal(arrivedText(followed("https://a.invalid/0", http: six)), expected: "refused: https://a.invalid/0 redirected more than 5 times")
+	Expect.equal(six.calls.count(), expected: 6)
+end 'five redirects are followed and a sixth is refused'
+
+test 'a redirect that names no place, and a failed request, end the following'
+	var http = ScriptedHttp.make()
+	http.answers("https://a.invalid/", status: 302)
+	Expect.equal(arrivedText(followed("https://a.invalid/", http: http)), expected: "refused: https://a.invalid/ answered HTTP 302 with no Location")
+	var broken = ScriptedHttp.make()
+	broken.fails("https://a.invalid/", failure: TransportFailure.connectFailed)
+	Expect.equal(arrivedText(followed("https://a.invalid/", http: broken)), expected: "https://a.invalid/ no connection")
+end 'a redirect that names no place, and a failed request, end the following'

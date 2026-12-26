@@ -1,0 +1,107 @@
+// `gh`, scripted: no test starts the real one.
+
+function reasonFrom(mutates gh ScriptedProcesses) returns String
+	match consumes ghReason(gh) 'reason'
+		some(reason) then return reason
+		none then return "it can answer"
+	end 'reason'
+end 'reasonFrom'
+
+test 'gh answers nothing where it is absent or not authenticated, and says which'
+	var absent = ScriptedProcesses.make()
+	absent.onMissing("gh auth status")
+	Expect.equal(reasonFrom(absent), expected: "the GitHub CLI (gh) is not on PATH")
+	var signedOut = ScriptedProcesses.make()
+	signedOut.on("gh auth status", stderr: "You are not logged in\n", status: 1)
+	Expect.equal(reasonFrom(signedOut), expected: "gh is on PATH but not authenticated — run: gh auth login")
+	var hung = ScriptedProcesses.make()
+	hung.onFailure("gh auth status", reason: "timed out")
+	Expect.equal(reasonFrom(hung), expected: "gh is on PATH but not authenticated — run: gh auth login")
+	var signedIn = ScriptedProcesses.make()
+	signedIn.on("gh auth status")
+	Expect.equal(reasonFrom(signedIn), expected: "it can answer")
+end 'gh answers nothing where it is absent or not authenticated, and says which'
+
+function ghFault(path String, mutates gh ScriptedProcesses) returns String
+	_ = try ghGet(path, processes: gh) otherwise (error) 'refused'
+		return error.message()
+	end 'refused'
+	return "it answered"
+end 'ghFault'
+
+test 'a GET is the parsed answer, and a failure carries what gh said'
+	var gh = ScriptedProcesses.make()
+	gh.on("gh api repos/o/r/commits/v1.0.0", stdout: "\{\"sha\":\"abc\",\"files\":null,\"size\":3\}")
+	gh.on("gh api repos/o/r/commits/v2.0.0", stdout: "\{\"message\":\"Not Found\"\}", stderr: "gh: Not Found (HTTP 404)\n", status: 1)
+	gh.on("gh api repos/o/r/html", stdout: "<html>")
+	let doc = try ghGet("repos/o/r/commits/v1.0.0", processes: gh) otherwise (error) 'refused'
+		panic("{error.message()}")
+	end 'refused'
+	Expect.equal(jsonText(doc, node: doc.root, name: "sha").unwrap(), expected: "abc")
+	Expect.equal(jsonNumber(doc, node: doc.root, name: "size").unwrap(), expected: 3)
+	// A member that is absent, null or of another kind is none.
+	Expect.isFalse(jsonMember(doc, node: doc.root, name: "files").isSome())
+	Expect.isFalse(jsonMember(doc, node: doc.root, name: "tree").isSome())
+	Expect.isFalse(jsonText(doc, node: doc.root, name: "size").isSome())
+	Expect.isFalse(jsonNumber(doc, node: doc.root, name: "sha").isSome())
+	Expect.isFalse(jsonElements(doc, node: doc.root).isSome())
+	Expect.equal(ghFault("repos/o/r/commits/v2.0.0", gh: gh), expected: "gh: Not Found (HTTP 404)")
+	Expect.equal(ghFault("repos/o/r/html", gh: gh), expected: "release: gh api repos/o/r/html answered no JSON")
+	var absent = ScriptedProcesses.make()
+	absent.onMissing("gh api repos/o/r")
+	Expect.equal(ghFault("repos/o/r", gh: absent), expected: "release: the GitHub CLI (gh) is not on PATH")
+end 'a GET is the parsed answer, and a failure carries what gh said'
+
+test 'a log is the text gh writes, and a file is asked for as bytes'
+	var gh = ScriptedProcesses.make()
+	gh.on("gh api repos/o/r/actions/jobs/7/logs", stdout: "##[group]x\nDeployment complete\n")
+	gh.on("gh api repos/o/r/contents/a.sh?ref=v1 -H Accept: application/vnd.github.raw", stdout: "#!/bin/sh\n")
+	let log = try ghText("repos/o/r/actions/jobs/7/logs", processes: gh) otherwise (error) 'refused'
+		panic("{error.message()}")
+	end 'refused'
+	let file = try ghFile("repos/o/r/contents/a.sh?ref=v1", processes: gh) otherwise (error) 'refused'
+		panic("{error.message()}")
+	end 'refused'
+	Expect.equal(log, expected: "##[group]x\nDeployment complete\n")
+	Expect.equal(file, expected: "#!/bin/sh\n")
+end 'a log is the text gh writes, and a file is asked for as bytes'
+
+// A page of `count` numbers, as the list itself or as the member of an object.
+function pageOf(count Count, member String = "") returns String
+	var items = StringArray.create(0)
+	for item in 0 upto count 'items'
+		items.push("{item}")
+	end 'items'
+	let list = "[{items.joined(separator: ",")}]"
+	if member.isEmpty() then return list
+	return "\{\"total_count\":{count},\"{member}\":{list}\}"
+end 'pageOf'
+
+function itemsPerPage(path String, member Option with String, mutates gh ScriptedProcesses) returns String
+	let pages = try ghPages(path, member: member, processes: gh) otherwise (error) 'refused'
+		return error.message()
+	end 'refused'
+	var counts = StringArray.create(0)
+	for page in pages 'pages'
+		match consumes pageItems(page, member: member) 'items'
+			some(items) then counts.push("{items.count()}")
+			none then counts.push("none")
+		end 'items'
+	end 'pages'
+	return counts.joined(separator: " ")
+end 'itemsPerPage'
+
+test 'every page of a list is asked, until one is short'
+	var gh = ScriptedProcesses.make()
+	gh.on("gh api repos/o/r/runs?head_sha=abc&per_page=100&page=1", stdout: pageOf(100, member: "workflow_runs"))
+	gh.on("gh api repos/o/r/runs?head_sha=abc&per_page=100&page=2", stdout: pageOf(2, member: "workflow_runs"))
+	gh.on("gh api repos/o/r/tags?per_page=100&page=1", stdout: pageOf(0))
+	let none = Option.none as Option with String
+	Expect.equal(itemsPerPage("repos/o/r/runs?head_sha=abc", member: Option.some("workflow_runs"), gh: gh), expected: "100 2")
+	Expect.equal(itemsPerPage("repos/o/r/tags", member: none, gh: gh), expected: "0")
+	try gh.script.expectAllGiven()
+	var other = ScriptedProcesses.make()
+	other.on("gh api repos/o/r/runs?per_page=100&page=1", stdout: "\{\"message\":\"x\"\}")
+	Expect.equal(itemsPerPage("repos/o/r/runs", member: Option.some("workflow_runs"), gh: other), expected: "release: gh api repos/o/r/runs?per_page=100&page=1 answered no list")
+	Expect.equal(itemsPerPage("repos/o/r/runs", member: none, gh: other), expected: "release: gh api repos/o/r/runs?per_page=100&page=1 answered no list")
+end 'every page of a list is asked, until one is short'

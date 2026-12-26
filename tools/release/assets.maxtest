@@ -1,0 +1,48 @@
+// The targets and asset names, over the repository's own table and over one of a test's own.
+
+// The repository's root as the tests of this directory reach it: they run in their file's directory.
+let repositoryRoot = "../.."
+
+function targetsAt(root String) returns String
+	let targets = try releaseTargets(root) otherwise (error) 'refused'
+		return error.message()
+	end 'refused'
+	var lines = StringArray.create(0)
+	for target in targets 'targets'
+		lines.push("{target.name} '{target.executableSuffix}' {target.archiveName("1.2.3")} [{target.channels.joined(separator: " ")}]")
+	end 'targets'
+	return lines.joined(separator: "\n")
+end 'targetsAt'
+
+// The targets of a repository whose table is the text.
+function targetsOfTable(table String) returns String
+	let root = try Directory.createTemporary("maxon-release-table-*") otherwise panic("no temporary directory")
+	try Directory.createAll(root.join("tools/scripts/targets")) otherwise panic("cannot make the table's directory")
+	try File.writeText(root.join("tools/scripts/targets/targets.tsv"), content: table) otherwise panic("cannot write the table")
+	let got = targetsAt(root.path)
+	_ = Directory.removeTree(root)
+	return got
+end 'targetsOfTable'
+
+test 'the release ships the targets a CI host runs, each as the table names its files'
+	let table = "target\trunner\texecutable\tarchive\tchannels\nb-windows\twin\t.exe\tzip\trelease,install-ps1\na-linux\tubuntu\t-\ttar.gz\t-\nw-wasi\t-\t.wasm\t-\t-\n"
+	Expect.equal(targetsOfTable(table), expected: "b-windows '.exe' maxon-1.2.3-b-windows.zip [release install-ps1]\na-linux '' maxon-1.2.3-a-linux.tar.gz []")
+	Expect.equal(targetsAt(repositoryRoot), expected: "x64-windows '.exe' maxon-1.2.3-x64-windows.zip [release install-ps1]\nx64-linux '' maxon-1.2.3-x64-linux.tar.gz [release homebrew install-sh docker]\narm64-macos '' maxon-1.2.3-arm64-macos.tar.gz [release homebrew install-sh]\narm64-linux '' maxon-1.2.3-arm64-linux.tar.gz [release homebrew install-sh docker]")
+end 'the release ships the targets a CI host runs, each as the table names its files'
+
+test 'a table that names no release target, a target with no archive and no table are refused'
+	Expect.equal(targetsOfTable("target\trunner\texecutable\tarchive\tchannels\nw-wasi\t-\t.wasm\t-\t-\n"), expected: "release: tools/scripts/targets/targets.tsv lists no native target")
+	Expect.equal(targetsOfTable("target\trunner\texecutable\tarchive\tchannels\na-linux\tubuntu\t-\t-\t-\n"), expected: "release: a-linux ships no archive")
+	Expect.equal(targetsOfTable("target\trunner\n"), expected: "release: the table has no `executable` column")
+	Expect.equal(targetsAt("no-such-root"), expected: "release: cannot read tools/scripts/targets/targets.tsv, the table every target is read from")
+end 'a table that names no release target, a target with no archive and no table are refused'
+
+test 'a release attaches every target\'s archive and the checksums'
+	let targets = try releaseTargets(repositoryRoot) otherwise (error) 'refused'
+		panic("{error.message()}")
+	end 'refused'
+	match consumes ReleaseVersion.parse("v0.7.0") 'version'
+		some(version) then Expect.equal(releaseAssetNames(version, targets: targets).joined(separator: " "), expected: "maxon-0.7.0-x64-windows.zip maxon-0.7.0-x64-linux.tar.gz maxon-0.7.0-arm64-macos.tar.gz maxon-0.7.0-arm64-linux.tar.gz SHA256SUMS")
+		none then Expect.fail("v0.7.0 is a version")
+	end 'version'
+end 'a release attaches every target\'s archive and the checksums'

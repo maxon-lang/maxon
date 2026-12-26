@@ -1,0 +1,264 @@
+// The doors' test doubles, and a repository of a test's own: the tests ask nothing of GitHub or of the network outside the
+// loopback, and wait for nothing.
+
+// One answer that a test scripts, for the command or the URL that is its key.
+type ScriptEntry uses Answer
+	var key as String
+	var answer as Answer
+	var given as bool
+
+	static function make(key String, consumes answer Answer) returns Self
+		return Self{key: key.clone(), answer: answer, given: false}
+	end 'make'
+end 'ScriptEntry'
+
+typealias ProcessEntry = ScriptEntry with ProcessOutcome
+
+typealias ProcessEntries = Array with ProcessEntry
+
+typealias HttpEntry = ScriptEntry with HttpOutcome
+
+typealias HttpEntries = Array with HttpEntry
+
+typealias ProcessRequests = Array with ProcessRequest
+
+typealias HttpCalls = Array with HttpCall
+
+// The entry that answers the key: the first of it not yet given, or else the last, which repeats. A key with no entry panics,
+// so that no test goes on past a question it did not expect.
+function entryOf(keys StringArray, given FlagArray, key String) returns ElementIndex
+	var last = Option.none as Option with ElementIndex
+	for at in 0 upto keys.count() 'entries'
+		if keys.get(at) != key then continue 'entries'
+		last = Option.some(at as ElementIndex)
+		if not (try given.get(at) otherwise panic("entryOf: an answer of each key")) then break 'entries'
+	end 'entries'
+	match last 'found'
+		some(at) then return at
+		none then panic("unscripted: {key}")
+	end 'found'
+end 'entryOf'
+
+typealias FlagArray = Array with bool
+
+// The answers scripted for one door.
+type Script uses Answer
+	typealias Answers = Array with Answer
+	var keys as StringArray
+	var answers as Answers
+	var given as FlagArray
+
+	static function make() returns Self
+		return Self{keys: StringArray.create(0), answers: Answers.create(0), given: FlagArray.create(0)}
+	end 'make'
+
+	function add(mutates self, key String, consumes answer Answer)
+		self.keys.push(key.clone())
+		self.answers.push(answer)
+		self.given.push(false)
+	end 'add'
+
+	// The place in `answers` of the key's answer, which is given from now on.
+	function take(mutates self, key String) returns ElementIndex
+		let at = entryOf(self.keys, given: self.given, key: key)
+		try self.given.set(at, value: true) otherwise panic("Script.take: the entry it found")
+		return at
+	end 'take'
+
+	function expectAllGiven() throws TestFailure
+		for at in 0 upto self.keys.count() 'entries'
+			let answered = try self.given.get(at) otherwise panic("Script.expectAllGiven: an answer of each key")
+			if not answered then try Expect.fail("the scripted answer was never asked for: {self.keys.get(at)}")
+		end 'entries'
+	end 'expectAllGiven'
+end 'Script'
+
+typealias ProcessScript = Script with ProcessOutcome
+
+typealias HttpScript = Script with HttpOutcome
+
+// A process door that starts nothing. A command (`ProcessRequest.commandText`) answers with what is scripted for it, in the
+// order scripted where one command has several answers.
+type ScriptedProcesses implements ProcessDoor
+	var script as ProcessScript
+	// Every request made, in order.
+	var requests as ProcessRequests
+
+	static function make() returns Self
+		return Self{script: ProcessScript.make(), requests: ProcessRequests.create(0)}
+	end 'make'
+
+	function on(mutates self, command String, stdout String = "", stderr String = "", status ChildExitStatus = 0)
+		self.script.add(command, answer: ProcessOutcome.ran(ProcessResult.make(status, stdout: stdout, stderr: stderr)))
+	end 'on'
+
+	function onMissing(mutates self, command String)
+		self.script.add(command, answer: ProcessOutcome.notFound(command.clone()))
+	end 'onMissing'
+
+	function onFailure(mutates self, command String, reason String)
+		self.script.add(command, answer: ProcessOutcome.failed(reason.clone()))
+	end 'onFailure'
+
+	function run(mutates self, request ProcessRequest) returns ProcessOutcome
+		self.requests.push(request.clone())
+		let at = self.script.take(request.commandText())
+		return (try self.script.answers.get(at) otherwise panic("ScriptedProcesses.run: the answer it took")).clone()
+	end 'run'
+
+	// The commands run, a line each.
+	function commands() returns String
+		var lines = StringArray.create(0)
+		for request in self.requests 'requests'
+			lines.push(request.commandText())
+		end 'requests'
+		return lines.joined(separator: "\n")
+	end 'commands'
+end 'ScriptedProcesses'
+
+// An HTTP door that opens nothing. A URL answers with what is scripted for it, in the order scripted where one URL has several
+// answers.
+type ScriptedHttp implements HttpDoor
+	var script as HttpScript
+	// Every call made, in order.
+	var calls as HttpCalls
+
+	static function make() returns Self
+		return Self{script: HttpScript.make(), calls: HttpCalls.create(0)}
+	end 'make'
+
+	function answers(mutates self, url String, status HttpStatusNumber = 200, body String = "")
+		self.script.add(url, answer: HttpOutcome.answered(HttpReply.make(status, body: body, headers: HttpHeaders.create())))
+	end 'answers'
+
+	function redirects(mutates self, url String, location String, status HttpStatusNumber = 302)
+		var headers = HttpHeaders.create()
+		try headers.set("Location", value: location) otherwise panic("ScriptedHttp.redirects: no head carries the location")
+		self.script.add(url, answer: HttpOutcome.answered(HttpReply.make(status, body: "", headers: headers)))
+	end 'redirects'
+
+	function fails(mutates self, url String, failure TransportFailure)
+		self.script.add(url, answer: HttpOutcome.failed(failure))
+	end 'fails'
+
+	function send(mutates self, call HttpCall) returns HttpOutcome
+		self.calls.push(call.clone())
+		let at = self.script.take(call.url)
+		return (try self.script.answers.get(at) otherwise panic("ScriptedHttp.send: the answer it took")).clone()
+	end 'send'
+end 'ScriptedHttp'
+
+// A clock that only a pause moves.
+type FixedClock implements ClockDoor
+	var now as InstantMs
+	var seconds as UnixSeconds
+	// Every pause asked for, in milliseconds, a space between two.
+	var pauses as String
+
+	static function make(seconds UnixSeconds = 0) returns Self
+		return Self{now: 0, seconds: seconds, pauses: ""}
+	end 'make'
+
+	function nowMs(mutates self) returns InstantMs
+		return self.now
+	end 'nowMs'
+
+	function unixSeconds(mutates self) returns UnixSeconds
+		return self.seconds
+	end 'unixSeconds'
+
+	function pause(mutates self, milliseconds DurationMs)
+		self.pauses = "{milliseconds}" if self.pauses.isEmpty() else "{self.pauses} {milliseconds}"
+		self.now = try self.now + (milliseconds as InstantMs) otherwise panic("FixedClock.pause: a time past the clock")
+	end 'pause'
+end 'FixedClock'
+
+// A terminal that keeps what is said, each line ended, as the streams would hold it.
+type RecordedTerminal implements Terminal
+	var output as String
+	var errors as String
+
+	static function make() returns Self
+		return Self{output: "", errors: ""}
+	end 'make'
+
+	function say(mutates self, line String)
+		self.output = "{self.output}{line}\n"
+	end 'say'
+
+	function complain(mutates self, line String)
+		self.errors = "{self.errors}{line}\n"
+	end 'complain'
+end 'RecordedTerminal'
+
+// The live process door for git alone: a test of a repository of its own can start no other program.
+type GitProcesses implements ProcessDoor
+	var live as LiveProcesses
+
+	static function make() returns Self
+		return Self{live: LiveProcesses.make()}
+	end 'make'
+
+	function run(mutates self, request ProcessRequest) returns ProcessOutcome
+		if request.program != "git" then panic("GitProcesses: a test started {request.commandText()}")
+		return self.live.run(request)
+	end 'run'
+end 'GitProcesses'
+
+// The options that keep a test's git from the machine's own identity, signing and hooks.
+let testGitOptions = ["-c", "user.name=release test", "-c", "user.email=release@test.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "core.autocrlf=false", "-c", "core.hooksPath=no-hooks"]
+
+// A git repository of a test's own, in a temporary directory that `remove` removes.
+type TestRepository
+	var root as FilePath
+
+	static function make() returns Self
+		let root = try Directory.createTemporary("maxon-release-*") otherwise panic("TestRepository: no temporary directory")
+		var repository = Self{root: root}
+		_ = repository.git(["init", "--quiet"])
+		return repository
+	end 'make'
+
+	function path() returns String
+		return self.root.path.clone()
+	end 'path'
+
+	function write(name String, text String)
+		let at = self.root.join(name)
+		let directory = try at.parent() otherwise panic("{at.path} has no directory")
+		try Directory.createAll(directory) otherwise panic("cannot make {directory.path}")
+		try File.writeText(at, content: text) otherwise panic("cannot write {at.path}")
+	end 'write'
+
+	// What `git <arguments>` writes to standard output.
+	function git(arguments StringArray) returns String
+		var words = testGitOptions.clone()
+		words.append(arguments.clone())
+		var door = LiveProcesses.make()
+		match door.run(ProcessRequest.of("git", arguments: words, directory: self.root.path)) 'ran'
+			ran(result) then return expectedOutput(result, command: arguments.joined(separator: " "))
+			notFound then panic("git is not on PATH")
+			failed(reason) then panic("git cannot be run: {reason}")
+		end 'ran'
+	end 'git'
+
+	// Commits everything as it is under the subject, and gives the commit's short hash.
+	function commit(subject String) returns String
+		_ = self.git(["add", "--all"])
+		_ = self.git(["commit", "--quiet", "--allow-empty", "-m", subject.clone()])
+		return self.git(["log", "-1", "--format=%h"]).trim().clone()
+	end 'commit'
+
+	function tag(name String)
+		_ = self.git(["tag", name.clone()])
+	end 'tag'
+
+	function remove()
+		_ = Directory.removeTree(self.root)
+	end 'remove'
+end 'TestRepository'
+
+function expectedOutput(result ProcessResult, command String) returns String
+	if not result.succeeded() then panic("git {command}: {result.stderr}")
+	return result.stdout.clone()
+end 'expectedOutput'

@@ -1,0 +1,285 @@
+// `release extension`: whether a release publishes the VS Code extension. It answers `skip` (nothing of the extension changed),
+// `publish` (it changed, and its version and CHANGELOG are ready to ship) or refuses, naming every reason and its fix: the
+// marketplace refuses a version it already has, so an extension that changed without a new one would fail a release at its last
+// step. The extension's version is its own calendar version, YEAR.MONTH.PATCH, never the compiler's.
+
+let extensionDirectory = "vscode-extension"
+
+let extensionManifest = "vscode-extension/package.json"
+
+let extensionChangelog = "vscode-extension/CHANGELOG.md"
+
+let revisionFlag = "--at="
+
+let headRevision = "HEAD"
+
+let yearDigits = 4
+
+let lastMonth = 12
+
+let unreleasedTitle = "Unreleased"
+
+let versionField = "version"
+
+let noHeading = "(none)"
+
+enum ExtensionDecision
+	skip = "skip"
+	publish = "publish"
+	refused = "refused"
+end 'ExtensionDecision'
+
+type ExtensionGate
+	var decision as ExtensionDecision
+	// What the gate says of its answer, a line each.
+	var explanation as StringArray
+
+	static function make(decision ExtensionDecision, explanation StringArray) returns Self
+		return Self{decision: decision, explanation: explanation.clone()}
+	end 'make'
+
+	// The explanation as the text that the gate writes to standard error, for a row's detail.
+	function explanationText() returns String
+		var text = ""
+		for line in self.explanation 'lines'
+			text = "{text}{line}\n"
+		end 'lines'
+		return text
+	end 'explanationText'
+end 'ExtensionGate'
+
+union ExtensionError implements Error
+	git(error GitError)
+	notJson(revision String)
+	noVersion(revision String)
+
+	function message() returns String
+		return match self 'error'
+			git(error) gives error.message()
+			notJson(revision) gives "release: {extensionManifest} at {revision} is not JSON"
+			noVersion(revision) gives "release: {extensionManifest} at {revision} declares no version"
+		end 'error'
+	end 'message'
+end 'ExtensionError'
+
+// extensionManifestField is the text of a top-level field of the extension's manifest as committed at the revision, none where
+// the revision has no manifest or the manifest no such text.
+function extensionManifestField(root String, revision String, field String, mutates processes P) uses P returns Option with String throws ExtensionError where P implements ProcessDoor
+	match consumes try fileOfExtension(root, revision: revision, path: extensionManifest, processes: processes) 'manifest'
+		some(text) then return try manifestText(text, revision: revision, field: field)
+		none then return Option.none
+	end 'manifest'
+end 'extensionManifestField'
+
+function manifestText(manifest String, revision String, field String) returns Option with String throws ExtensionError
+	let doc = try Json.parse(manifest) otherwise throw ExtensionError.notJson(revision.clone())
+	let text = try doc.getString(doc.root, key: field) otherwise return Option.none
+	if text.isEmpty() then return Option.none
+	return Option.some(text)
+end 'manifestText'
+
+function fileOfExtension(root String, revision String, path String, mutates processes P) uses P returns Option with String throws ExtensionError where P implements ProcessDoor
+	return try gitFileAt(root, revision: revision, path: path, processes: processes) otherwise (error) 'unread'
+		throw ExtensionError.git(error)
+	end 'unread'
+end 'fileOfExtension'
+
+// The commits of a range that change the extension. Its CHANGELOG is no change to it: the marketplace shows that file and
+// runs none of it, so editing it calls for no new version.
+function extensionCommits(root String, since String, revision String, mutates processes P) uses P returns StringArray throws ExtensionError where P implements ProcessDoor
+	let arguments = ["log", "--format=%h %s", "{since}..{revision}", "--", extensionDirectory.clone(), ":(exclude){extensionChangelog}"]
+	let log = try gitOutput(root, arguments: arguments, processes: processes) otherwise (error) 'unlisted'
+		throw ExtensionError.git(error)
+	end 'unlisted'
+	return log.lines()
+end 'extensionCommits'
+
+// refuse adds a reason against publishing: what is wrong, then the lines of how to fix it.
+function refuse(mutates explanation StringArray, reason String, fix StringArray)
+	explanation.push("release: {reason}")
+	for line in fix 'fix'
+		explanation.push("  {line}")
+	end 'fix'
+end 'refuse'
+
+// extensionGate decides for the release at `revision`, against `previous` or, where none is given, the newest release tag that
+// the revision does not contain: a publishing run is at the release's own tag, against which nothing would have changed. The
+// manifest and the CHANGELOG are read as committed at the revision.
+function extensionGate(root String, revision String, previous Option with String, mutates processes P) uses P returns ExtensionGate throws ExtensionError where P implements ProcessDoor
+	var since = previous.clone()
+	if not since.isSome() 'newest'
+		since = try newestReleaseTag(root, notContaining: Option.some(revision.clone()), processes: processes) otherwise (error) 'untagged'
+			throw ExtensionError.git(error)
+		end 'untagged'
+	end 'newest'
+	match since 'range'
+		some(tag) then return try gateSinceRelease(root, revision: revision, since: tag, processes: processes)
+		none then return try gateOfFirstRelease(root, revision: revision, processes: processes)
+	end 'range'
+end 'extensionGate'
+
+function gateOfFirstRelease(root String, revision String, mutates processes P) uses P returns ExtensionGate throws ExtensionError where P implements ProcessDoor
+	var explanation = ["release: no prior release tag; the first release publishes the extension"]
+	let now = try versionAt(root, revision: revision, processes: processes)
+	let refused = try refuseContents(explanation, root: root, revision: revision, version: now, processes: processes)
+	let decision = ExtensionDecision.refused if refused else ExtensionDecision.publish
+	return ExtensionGate.make(decision, explanation: explanation)
+end 'gateOfFirstRelease'
+
+function gateSinceRelease(root String, revision String, since String, mutates processes P) uses P returns ExtensionGate throws ExtensionError where P implements ProcessDoor
+	var explanation = StringArray.create(0)
+	let changed = try extensionCommits(root, since: since, revision: revision, processes: processes)
+	if changed.count() == 0 'unchanged'
+		explanation.push("release: nothing under {extensionDirectory}/ changed since {since}")
+		return ExtensionGate.make(ExtensionDecision.skip, explanation: explanation)
+	end 'unchanged'
+	let now = try versionAt(root, revision: revision, processes: processes)
+	// A release with no manifest, or none that names a version, had no version that this one could repeat.
+	var was = ""
+	match consumes try extensionManifestField(root, revision: since, field: versionField, processes: processes) 'previous'
+		some(version) then was = version
+		none then break
+	end 'previous'
+	let unbumped = was == now
+	if unbumped then refuseUnbumped(explanation, since: since, version: now, changed: changed)
+	let unready = try refuseContents(explanation, root: root, revision: revision, version: now, processes: processes)
+	if unbumped or unready then return ExtensionGate.make(ExtensionDecision.refused, explanation: explanation)
+	explanation.push("release: {extensionDirectory}/ changed since {since} and the version went {was} -> {now}")
+	return ExtensionGate.make(ExtensionDecision.publish, explanation: explanation)
+end 'gateSinceRelease'
+
+function versionAt(root String, revision String, mutates processes P) uses P returns String throws ExtensionError where P implements ProcessDoor
+	match consumes try extensionManifestField(root, revision: revision, field: versionField, processes: processes) 'version'
+		some(version) then return version
+		none then throw ExtensionError.noVersion(revision.clone())
+	end 'version'
+end 'versionAt'
+
+function refuseUnbumped(mutates explanation StringArray, since String, version String, changed StringArray)
+	var fix = ["vsce refuses to republish an existing version, so this release would publish the compiler and", "then fail to publish the extension. Set \"version\" in {extensionManifest} to this month's", "YEAR.MONTH.0, or bump PATCH if the extension already shipped this month.", "", "Commits touching {extensionDirectory}/:"]
+	for commit in changed 'commits'
+		fix.push("  {commit}")
+	end 'commits'
+	refuse(explanation, reason: "the extension changed since {since} but its version is still {version}.", fix: fix)
+end 'refuseUnbumped'
+
+// Whether what the revision holds cannot be published under the version: the version is no calendar version, or the CHANGELOG
+// is not ready for it. Every reason is added.
+function refuseContents(mutates explanation StringArray, root String, revision String, version String, mutates processes P) uses P returns bool throws ExtensionError where P implements ProcessDoor
+	var refused = false
+	if not isCalendarVersion(version) 'uncalendared'
+		refuse(explanation, reason: "the extension's version {version} is not YEAR.MONTH.PATCH.", fix: ["Set \"version\" in {extensionManifest} to the year and month the release ships and its PATCH, with", "no leading zero in any part (2026.12.0, not 2026.12.00 or 2026.012.0)."])
+		refused = true
+	end 'uncalendared'
+	// The CHANGELOG is the marketplace's page of changes, published inside the extension and never corrected after.
+	var unready = false
+	match consumes try fileOfExtension(root, revision: revision, path: extensionChangelog, processes: processes) 'changelog'
+		some(changelog) then unready = refuseChangelog(explanation, changelog: changelog, version: version)
+		none then unready = refuseNoChangelog(explanation, revision: revision, version: version)
+	end 'changelog'
+	return refused or unready
+end 'refuseContents'
+
+function refuseNoChangelog(mutates explanation StringArray, revision String, version String) returns bool
+	refuse(explanation, reason: "{extensionChangelog} at {revision} does not exist.", fix: ["Write it, with a `## {version}` heading over what this version changes."])
+	return true
+end 'refuseNoChangelog'
+
+// Whether the CHANGELOG is refused for the version: its newest heading must be the version's, with nothing left unreleased.
+function refuseChangelog(mutates explanation StringArray, changelog String, version String) returns bool
+	let lines = changelog.lines()
+	var newest = ""
+	for line in lines 'headings'
+		if line.startsWith(sectionMark) 'heading'
+			newest = (try line.cutPrefix(sectionMark) otherwise panic("refuseChangelog: the mark starts it")).clone()
+			break 'headings'
+		end 'heading'
+	end 'headings'
+	if isUnreleasedHeading("{sectionMark}{newest}") 'unreleased'
+		refuse(explanation, reason: "the newest heading of {extensionChangelog} is `## {unreleasedTitle}`, not `## {version}`.", fix: ["Rename `## {unreleasedTitle}` to `## {version}`."])
+		return true
+	end 'unreleased'
+	if newest != version 'other'
+		let shown = noHeading.clone() if newest.isEmpty() else newest.clone()
+		refuse(explanation, reason: "the newest heading of {extensionChangelog} is `## {shown}`, not `## {version}`.", fix: ["Add `## {version}` above it, over what this version changes."])
+		return true
+	end 'other'
+	for line in lines 'below'
+		if isUnreleasedHeading(line) 'left'
+			refuse(explanation, reason: "{extensionChangelog} still has a `## {unreleasedTitle}` heading below `## {version}`.", fix: ["Move its entries under `## {version}` and delete the heading."])
+			return true
+		end 'left'
+	end 'below'
+	return false
+end 'refuseChangelog'
+
+// YEAR.MONTH.PATCH with no leading zero in any part, and a month that exists.
+function isCalendarVersion(version String) returns bool
+	let parts = version.split(".")
+	if parts.count() != versionPartCount then return false
+	let year = parts.get(0)
+	let month = parts.get(1)
+	let patch = parts.get(2)
+	if year.byteLength() != yearDigits or not isCount(year) or year == "0" then return false
+	if not isCount(month) or month == "0" or month.byteLength() > 2 then return false
+	let monthNumber = try int.fromString(month) otherwise return false
+	return monthNumber <= lastMonth and isCount(patch)
+end 'isCalendarVersion'
+
+// Digits with no leading zero.
+function isCount(text String) returns bool
+	return isMadeOf(text, bytes: decimalDigits) and (text == "0" or not text.startsWith("0"))
+end 'isCount'
+
+union ExtensionRequest
+	decide(revision String, previous Option with String)
+	help
+	refused(message String)
+end 'ExtensionRequest'
+
+function extensionUsage() returns StringArray
+	return ["release extension [{revisionFlag}<rev>] [<tag>]", "    say whether the release at <rev> (default {headRevision}) publishes the VS Code extension: skip or publish.", "    <tag> is the release to compare against (default the newest release tag that <rev> does not contain)"]
+end 'extensionUsage'
+
+function extensionRequest(args StringArray) returns ExtensionRequest
+	var revision = headRevision.clone()
+	var previous = Option.none as Option with String
+	for arg in args 'arguments'
+		if arg.startsWith(revisionFlag) 'at'
+			revision = (try arg.cutPrefix(revisionFlag) otherwise panic("extensionRequest: the flag starts it")).clone()
+		end 'at' else if isHelpFlag(arg) 'help'
+			return ExtensionRequest.help
+		end 'help' else if arg.startsWith("-") 'unknown'
+			return ExtensionRequest.refused("release: unknown argument '{arg}'")
+		end 'unknown' else 'tag'
+			previous = Option.some(arg.clone())
+		end 'tag'
+	end 'arguments'
+	return ExtensionRequest.decide(revision, previous: previous)
+end 'extensionRequest'
+
+function runExtension(args StringArray, root String, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	match extensionRequest(args) 'request'
+		help then return saidUsage(extensionUsage(), terminal: terminal)
+		refused(message) then return refusedArguments(message, terminal: terminal)
+		decide(revision, previous) then return sayGate(root, revision: revision, previous: previous, processes: processes, terminal: terminal)
+	end 'request'
+end 'runExtension'
+
+// The answer on standard output, for a script to read, and what the gate says of it on standard error.
+function sayGate(root String, revision String, previous Option with String, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	let gate = try extensionGate(root, revision: revision, previous: previous, processes: processes) otherwise (error) 'undecided'
+		terminal.complain(error.message())
+		return exitFailed
+	end 'undecided'
+	for line in gate.explanation 'explanation'
+		terminal.complain(line)
+	end 'explanation'
+	if gate.decision == ExtensionDecision.refused then return exitFailed
+	terminal.say(gate.decision.rawValue)
+	return exitOK
+end 'sayGate'
+
+function extensionVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runExtension(args, root: runRoot, processes: doors.processes, terminal: doors.terminal)
+end 'extensionVerb'

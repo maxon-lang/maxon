@@ -1,0 +1,108 @@
+// GitHub, reached through the `gh` program's `api` alone.
+
+let ghProgram = "gh"
+
+let ghRawAccept = "Accept: application/vnd.github.raw"
+
+// The most items GitHub gives a page of a list.
+let ghPageSize = 100
+
+typealias JsonDocs = Array with JsonDoc
+
+union GhError implements Error
+	absent
+	refused(path String, said String)
+	notJson(path String)
+	notAList(path String)
+
+	// What the failure says: gh's own words where it said any.
+	function message() returns String
+		return match self 'error'
+			absent gives "release: the GitHub CLI (gh) is not on PATH"
+			refused(path, said) gives "release: gh api {path} failed" if said.trimEnd().isEmpty() else said.trimEnd().clone()
+			notJson(path) gives "release: gh api {path} answered no JSON"
+			notAList(path) gives "release: gh api {path} answered no list"
+		end 'error'
+	end 'message'
+end 'GhError'
+
+// ghReason is why gh can answer nothing, none where it can. An unauthenticated gh answers every question with an error, which
+// read as an answer would be a verdict about the release.
+function ghReason(mutates processes P) uses P returns Option with String where P implements ProcessDoor
+	match processes.run(ProcessRequest.of(ghProgram, arguments: ["auth", "status"])) 'status'
+		ran(result) then return reasonOfStatus(result.succeeded())
+		notFound then return Option.some("the GitHub CLI (gh) is not on PATH")
+		failed then return reasonOfStatus(false)
+	end 'status'
+end 'ghReason'
+
+function reasonOfStatus(authenticated bool) returns Option with String
+	if authenticated then return Option.none
+	return Option.some("gh is on PATH but not authenticated — run: gh auth login")
+end 'reasonOfStatus'
+
+function ghApi(arguments StringArray, path String, mutates processes P) uses P returns String throws GhError where P implements ProcessDoor
+	var words = ["api", path.clone()]
+	words.append(arguments.clone())
+	match processes.run(ProcessRequest.of(ghProgram, arguments: words)) 'ran'
+		ran(result) then return try ghAnswer(result, path: path)
+		notFound then throw GhError.absent
+		failed(reason) then throw GhError.refused(path.clone(), said: reason.clone())
+	end 'ran'
+end 'ghApi'
+
+function ghAnswer(result ProcessResult, path String) returns String throws GhError
+	if not result.succeeded() then throw GhError.refused(path.clone(), said: result.stderr.clone())
+	return result.stdout.clone()
+end 'ghAnswer'
+
+// ghGet is the answer of a GET of `path`, a path of the REST API such as `repos/o/r/commits/v1.0.0`.
+function ghGet(path String, mutates processes P) uses P returns JsonDoc throws GhError where P implements ProcessDoor
+	let answer = try ghApi(StringArray.create(0), path: path, processes: processes)
+	return try Json.parse(answer) otherwise throw GhError.notJson(path.clone())
+end 'ghGet'
+
+// ghText is the answer as it is written, such as a job's log at `repos/o/r/actions/jobs/<id>/logs`.
+function ghText(path String, mutates processes P) uses P returns String throws GhError where P implements ProcessDoor
+	return try ghApi(StringArray.create(0), path: path, processes: processes)
+end 'ghText'
+
+// ghFile is the bytes of a file of a repository, at `repos/o/r/contents/<file>?ref=<revision>`.
+function ghFile(path String, mutates processes P) uses P returns String throws GhError where P implements ProcessDoor
+	return try ghApi(["-H", ghRawAccept.clone()], path: path, processes: processes)
+end 'ghFile'
+
+// ghPages are the answers of every page of a list. `member` names the member of each answer that holds the page's items, none
+// where the answer is the list itself (`pageItems`).
+function ghPages(path String, member Option with String, mutates processes P) uses P returns JsonDocs throws GhError where P implements ProcessDoor
+	let mark = "&" if path.contains("?") else "?"
+	var pages = JsonDocs.create(0)
+	var page = 1 as Count
+	while true 'pages'
+		let asked = "{path}{mark}per_page={ghPageSize}&page={page}"
+		let answer = try ghGet(asked, processes: processes)
+		var count = 0 as Count
+		match consumes pageItems(answer, member: member) 'items'
+			some(items) then count = items.count()
+			none then throw GhError.notAList(asked)
+		end 'items'
+		pages.push(answer)
+		if count < ghPageSize then return pages
+		page = try page + 1 otherwise panic("ghPages: a page past the most")
+	end 'pages'
+end 'ghPages'
+
+// pageItems are the items of one answer of `ghPages`, none where it holds no list.
+function pageItems(page JsonDoc, member Option with String) returns Option with JsonNodeIdArray
+	match member 'member'
+		some(name) then return memberItems(page, name: name)
+		none then return jsonElements(page, node: page.root)
+	end 'member'
+end 'pageItems'
+
+function memberItems(page JsonDoc, name String) returns Option with JsonNodeIdArray
+	match jsonMember(page, node: page.root, name: name) 'list'
+		some(list) then return jsonElements(page, node: list)
+		none then return Option.none
+	end 'list'
+end 'memberItems'

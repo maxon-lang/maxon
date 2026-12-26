@@ -1,0 +1,95 @@
+// The facts of a release that more than one verb reads.
+
+let releaseRepository = "maxon-lang/maxon"
+
+let siteUrl = "https://maxon.dev"
+
+function releasesUrl() returns String
+	return "https://github.com/{releaseRepository}/releases"
+end 'releasesUrl'
+
+function releaseNotesPageUrl() returns String
+	return "{siteUrl}/docs/release-notes/"
+end 'releaseNotesPageUrl'
+
+// The path on the site, which a page of the site links by; the URL is for what is read elsewhere.
+let installationPath = "/docs/getting-started/installation/"
+
+function installationUrl() returns String
+	return "{siteUrl}{installationPath}"
+end 'installationUrl'
+
+let checksumsAsset = "SHA256SUMS"
+
+let releaseTagPattern = "v[0-9]*"
+
+// What starts the heading of a release, or of what is not yet released, in a change log.
+let sectionMark = "## "
+
+let unreleasedHeading = "## Unreleased"
+
+// isUnreleasedHeading is whether a line of a change log heads what no version owns yet.
+function isUnreleasedHeading(line String) returns bool
+	return line.trimEnd() == unreleasedHeading
+end 'isUnreleasedHeading'
+
+// The workflows that a published release starts, each the name of its file under .github/workflows/ without `.yml`.
+let downstreamWorkflows = ["website", "homebrew", "docker", "vscode-extension", "install-script"]
+
+let versionPartCount = 3
+
+let versionSuffixMark = "-"
+
+let decimalDigits = "0123456789"
+
+let versionSuffixBytes = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz."
+
+// A version as a release names it: X.Y.Z, or X.Y.Z-suffix.
+type ReleaseVersion
+	var number as String
+
+	// parse reads a version with or without a leading `v`, which its tag has; none for a word that is none.
+	static function parse(word String) returns Option with ReleaseVersion
+		let number = try word.cutPrefix("v") otherwise word
+		let pieces = number.split(versionSuffixMark)
+		if pieces.count() > 2 then return Option.none
+		if pieces.count() == 2 'suffixed'
+			let suffix = pieces.get(1)
+			if not isMadeOf(suffix, bytes: versionSuffixBytes) then return Option.none
+		end 'suffixed'
+		let core = try pieces.get(0) otherwise panic("ReleaseVersion.parse: a split gives a piece")
+		let parts = core.split(".")
+		if parts.count() != versionPartCount then return Option.none
+		for part in parts 'parts'
+			if not isMadeOf(part, bytes: decimalDigits) then return Option.none
+		end 'parts'
+		return Option.some(Self{number: number.clone()})
+	end 'parse'
+
+	function tag() returns String
+		return "v{self.number}"
+	end 'tag'
+
+	// The name of the release's post on the site.
+	function postSlug() returns String
+		return "maxon-{self.number.replace(".", with: "-")}"
+	end 'postSlug'
+
+	function postUrl() returns String
+		return "{siteUrl}/blog/{self.postSlug()}/"
+	end 'postUrl'
+end 'ReleaseVersion'
+
+// isMadeOf is whether the text is one byte or more, each of them one of bytes.
+function isMadeOf(text String, bytes String) returns bool
+	if text.isEmpty() then return false
+	let allowed = bytes.toByteArray()
+	for byte in text.toByteArray() 'bytes'
+		if not allowed.contains(byte) then return false
+	end 'bytes'
+	return true
+end 'isMadeOf'
+
+function notAVersionMessage(word String) returns String
+	return "release: \"{word}\" is not a version — pass X.Y.Z, e.g. 0.2.2"
+end 'notAVersionMessage'

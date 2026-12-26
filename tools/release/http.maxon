@@ -1,0 +1,178 @@
+// The HTTP door: every request that a verb sends, it sends through an `HttpDoor`, one request and one answer. A redirect is an
+// answer as any other (`followedGet` follows it).
+
+let userAgentHeader = "User-Agent"
+
+let userAgent = "maxon-release"
+
+// The deadline of a whole exchange, an asset's download included.
+let httpDeadlineMs = 600000 as HttpExchangeDeadlineMs
+
+type HttpCall
+	var method as HttpMethod
+	var url as String
+	var headers as HttpHeaders
+	var body as Option with String
+	var deadline as HttpExchangeDeadlineMs
+
+	static function get(url String) returns Self
+		return Self{method: HttpMethod.get, url: url.clone(), headers: HttpHeaders.create(), body: Option.none, deadline: httpDeadlineMs}
+	end 'get'
+
+	static function post(url String, body String) returns Self
+		return Self{method: HttpMethod.post, url: url.clone(), headers: HttpHeaders.create(), body: Option.some(body.clone()), deadline: httpDeadlineMs}
+	end 'post'
+
+	// The name and the value are the program's own, which a head may carry.
+	function setHeader(mutates self, name String, value String)
+		try self.headers.set(name, value: value) otherwise panic("HttpCall.setHeader: no head carries the field {name}")
+	end 'setHeader'
+end 'HttpCall'
+
+// A whole answer: its body is all that the server said it would send.
+type HttpReply
+	var status as HttpStatusNumber
+	var headers as HttpHeaders
+	var body as String
+
+	static function make(status HttpStatusNumber, body String, headers HttpHeaders) returns Self
+		return Self{status: status, headers: headers.clone(), body: body.clone()}
+	end 'make'
+
+	function header(name String) returns Option with String
+		let value = try self.headers.get(name) otherwise return Option.none
+		return Option.some(value.clone())
+	end 'header'
+end 'HttpReply'
+
+// Why a request has no whole answer.
+enum TransportFailure
+	invalidUrl
+	unsupportedScheme
+	connectFailed
+	sendFailed
+	receiveFailed
+	// The answer ended before its framing did, or is no HTTP response.
+	cutShort
+	timedOut
+	tlsBroken
+	tlsRefused
+	tooLarge
+
+	function text() returns String
+		return match self 'failure'
+			invalidUrl gives "a URL that is not valid"
+			unsupportedScheme gives "a URL whose scheme is not supported"
+			connectFailed gives "no connection"
+			sendFailed gives "a request that could not be sent"
+			receiveFailed gives "an answer that could not be read"
+			cutShort gives "no whole response"
+			timedOut gives "nothing in time"
+			tlsBroken gives "a TLS connection that broke"
+			tlsRefused gives "a TLS session that was refused"
+			tooLarge gives "an answer that is too large"
+		end 'failure'
+	end 'text'
+
+	// Whether another attempt can cure it: a connection that was reset, cut short or timed out.
+	function isTransient() returns bool
+		return match self 'failure'
+			sendFailed or
+			receiveFailed or
+			cutShort or
+			timedOut or
+			tlsBroken gives true
+			invalidUrl or
+			unsupportedScheme or
+			connectFailed or
+			tlsRefused or
+			tooLarge gives false
+		end 'failure'
+	end 'isTransient'
+end 'TransportFailure'
+
+union HttpOutcome
+	answered(reply HttpReply)
+	failed(failure TransportFailure)
+
+	// What a request was answered with, for a message.
+	function answerText() returns String
+		return match self 'outcome'
+			answered(reply) gives "HTTP {reply.status}"
+			failed(failure) gives failure.text()
+		end 'outcome'
+	end 'answerText'
+end 'HttpOutcome'
+
+interface HttpDoor
+	function send(mutates self, call HttpCall) returns HttpOutcome
+end 'HttpDoor'
+
+type LiveHttp implements HttpDoor
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function send(mutates self, call HttpCall) returns HttpOutcome
+		var request = try HttpRequest.create(call.method, url: call.url) otherwise return HttpOutcome.failed(TransportFailure.invalidUrl)
+		try request.setHeader(userAgentHeader, value: userAgent) otherwise panic("LiveHttp.send: no head carries the User-Agent")
+		for name in call.headers.names() 'headers'
+			let value = try call.headers.get(name) otherwise panic("LiveHttp.send: a header the call names")
+			try request.setHeader(name, value: value) otherwise panic("LiveHttp.send: a header the call holds is one a head carries")
+		end 'headers'
+		match call.body 'body'
+			some(text) then request.setBody(text)
+			none then break
+		end 'body'
+		var limits = HttpClientLimits.create()
+		limits.timeoutMs = call.deadline
+		let response = try HttpClient.send(request, limits: limits) otherwise (error) 'unanswered'
+			return HttpOutcome.failed(transportFailureOf(error))
+		end 'unanswered'
+		return HttpOutcome.answered(HttpReply.make(response.statusCode().number(), body: response.body(), headers: response.headers()))
+	end 'send'
+end 'LiveHttp'
+
+function transportFailureOf(error HttpError) returns TransportFailure
+	return match error 'error'
+		invalidUrl gives TransportFailure.invalidUrl
+		unsupportedScheme gives TransportFailure.unsupportedScheme
+		connectFailed gives TransportFailure.connectFailed
+		sendFailed gives TransportFailure.sendFailed
+		recvFailed gives TransportFailure.receiveFailed
+		invalidResponse gives TransportFailure.cutShort
+		timedOut gives TransportFailure.timedOut
+		bodyTooLarge gives TransportFailure.tooLarge
+		tlsFailed(cause) gives tlsFailureOf(cause)
+	end 'error'
+end 'transportFailureOf'
+
+function tlsFailureOf(cause TlsError) returns TransportFailure
+	return match cause 'cause'
+		resolveFailed or
+		connectFailed or
+		timedOut or
+		handshakeTimedOut or
+		sendFailed or
+		recvFailed or
+		connectionClosed or
+		truncated or
+		closed gives TransportFailure.tlsBroken
+		bindFailed or
+		acceptFailed or
+		acceptInterrupted or
+		handshakePending or
+		trustStoreUnavailable or
+		#if bootstrap(true)
+			entropyUnavailable or
+		#endif
+		invalidConfiguration or
+		invalidCertificate or
+		invalidPrivateKey or
+		invalidPem or
+		certificateRejected or
+		protocolError or
+		peerAlert or
+		peerAlertUnrecognised gives TransportFailure.tlsRefused
+	end 'cause'
+end 'tlsFailureOf'
