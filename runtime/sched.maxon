@@ -2764,17 +2764,23 @@ function renewThread(context Count)
 	__Raw.storeRelease(context, offset: contextEndOffset, value: threadEndNone)
 end 'renewThread'
 
-// takeEndedThread is Go's allocm's walk of sched.freem: the context of a thread that has ended and is gone from it, or noThread. One
-// whose thread is still on its way out is passed over (Go's freeMWait).
-function takeEndedThread(scheduler Count) returns Count
-	if __Raw.loadAcquire(scheduler, offset: schedEndedThreadsOffset) == 0 then return noThread
-	lock(scheduler, offset: schedLockOffset)
-	var thread = __Raw.loadWord(scheduler, offset: schedEndedOffset)
+// renewRuntimeThread is renewThread for a new thread of the runtime's own, which runs code (newRuntimeThread).
+function renewRuntimeThread(context Count, code Count)
+	renewThread(context)
+	__Raw.storeWord(context, offset: contextStartCodeOffset, value: code)
+end 'renewRuntimeThread'
+
+// takeEndedThread is Go's allocm's walk of sched.freem: the context of a thread that has ended and is gone from it, or noThread, off the
+// list whose first the word at head of holder holds, under the lock at lockOffset, which it takes. One whose thread is still on its way out
+// is passed over (Go's freeMWait).
+function takeEndedThread(holder Count, lockOffset Count, head Count) returns Count
+	lock(holder, offset: lockOffset)
+	var thread = __Raw.loadWord(holder, offset: head)
 	while thread != noThread and __Raw.loadAcquire(thread, offset: contextEndOffset) != threadEndGone 'leaving'
 		thread = __Raw.loadWord(thread, offset: contextIdleNextOffset)
 	end 'leaving'
-	if thread != noThread then _ = listRemove(scheduler, head: schedEndedOffset, item: thread, link: contextIdleNextOffset)
-	unlock(scheduler, offset: schedLockOffset)
+	if thread != noThread then _ = listRemove(holder, head: head, item: thread, link: contextIdleNextOffset)
+	unlock(holder, offset: lockOffset)
 	return thread
 end 'takeEndedThread'
 
@@ -2782,7 +2788,8 @@ end 'takeEndedThread'
 // new one. A tainted creator hands the start to the template thread; any other starts it itself.
 function newThread(scheduler Count, machine Count, proc Count, spinning bool)
 	#if os(Windows) or os(Linux) or os(macOS)
-		var context = takeEndedThread(scheduler)
+		var context = noThread
+		if __Raw.loadAcquire(scheduler, offset: schedEndedThreadsOffset) != 0 then context = takeEndedThread(scheduler, lockOffset: schedLockOffset, head: schedEndedOffset)
 		if context == noThread 'none'
 			context = newContext()
 			addThread(scheduler, context: context, machine: machine, proc: proc, spinning: spinning)
@@ -2851,9 +2858,15 @@ end 'startTemplateThread'
 			return
 		end 'handed'
 		setGreenClockAside(context)
-		startThread(thread)
+		startThread(thread, bytes: runtimeStackBytes(thread))
 		takeGreenClockBack(context)
 	end 'startRuntimeThread'
+
+	// runtimeStackBytes is the reserve of the stack that a thread is started with here (threadBlockStackBytesOffset).
+	function runtimeStackBytes(thread Count) returns Count
+		let own = __Raw.loadWord(threadBlock(thread), offset: threadBlockStackBytesOffset)
+		return own if own != 0 else stackReserveBytes
+	end 'runtimeStackBytes'
 
 	// templateMain is Go's templateThread: it starts the threads that tainted ones hand it, and sleeps on its note while there is
 	// none. A thread handed to it has counted as running since it was reserved, so no deadlock is found while one waits for it.
@@ -2868,7 +2881,7 @@ end 'startTemplateThread'
 				while thread != noThread 'starts'
 					// Read before the start: the started thread may idle at once, on the list that links by the same word.
 					let next = __Raw.loadWord(thread, offset: contextIdleNextOffset)
-					startThread(thread)
+					startThread(thread, bytes: runtimeStackBytes(thread))
 					thread = next
 				end 'starts'
 				lock(scheduler, offset: schedNewThreadsLockOffset)
@@ -2927,14 +2940,14 @@ function carveLocked(scheduler Count, bytes Count) returns Count
 end 'carveLocked'
 
 #if os(Windows)
-	// startThread starts a thread at once, with the main thread's stack reserve, which CreateThread reserves rather than
+	// startThread starts a thread at once, with a stack reserve, the main thread's where none is given, which CreateThread reserves rather than
 	// commits when told so. The thread's handle is closed: a thread that the monitor may stop makes a handle of its own
 	// (setThreadIdentity).
-	function startThread(context Count)
-		closeHandle(createThread(context, flags: stackSizeIsReservation))
+	function startThread(context Count, bytes Count = stackReserveBytes)
+		closeHandle(createThread(context, bytes: bytes, flags: stackSizeIsReservation))
 	end 'startThread'
 
-	// startRaisedThread starts a thread as startThread does, at THREAD_PRIORITY_HIGHEST, above every other thread of the program,
+	// startRaisedThread starts a thread as startThread does, with the main thread's reserve, at THREAD_PRIORITY_HIGHEST, above every other thread of the program,
 	// as Go's profileLoop raises the thread that suspends and samples the others (os_windows.go). The monitor's thread is the one
 	// started so. Go leaves sysmon at the normal level, since a prologue's stack check stops a spinner without it; here only the
 	// monitor's stop does, and a thread of the normal level that turns ready behind threads that spin at that level waits a quantum
@@ -2942,15 +2955,15 @@ end 'carveLocked'
 	// stops the spinner. The thread is made suspended and raised before its first run, since a new thread that waits for its first
 	// turn is the one a loaded machine starves.
 	function startRaisedThread(context Count)
-		let thread = createThread(context, flags: stackSizeIsReservation or createSuspended)
+		let thread = createThread(context, bytes: stackReserveBytes, flags: stackSizeIsReservation or createSuspended)
 		if dword(__Raw.callImport2("SetThreadPriority", arg1: thread, arg2: threadPriorityHighest)) == 0 then panic("cannot raise a thread's priority")
 		if dword(__Raw.callImport1("ResumeThread", arg1: thread)) == resumeFailed then panic("cannot resume a thread made suspended")
 		closeHandle(thread)
 	end 'startRaisedThread'
 
-	// createThread makes a thread with the main thread's stack reserve and the creation flags given, and is its handle.
-	function createThread(context Count, flags Count) returns Count
-		let thread = __Raw.callImport6("CreateThread", arg1: noThreadAttributes, arg2: stackReserveBytes, arg3: __Raw.threadStartAddress(), arg4: context, arg5: flags, arg6: noThreadId)
+	// createThread makes a thread with a stack reserve and the creation flags given, and is its handle.
+	function createThread(context Count, bytes Count, flags Count) returns Count
+		let thread = __Raw.callImport6("CreateThread", arg1: noThreadAttributes, arg2: bytes, arg3: __Raw.threadStartAddress(), arg4: context, arg5: flags, arg6: noThreadId)
 		if thread == 0 then panic("cannot start a thread")
 		return thread
 	end 'createThread'

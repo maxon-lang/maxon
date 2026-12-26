@@ -116,8 +116,7 @@ search words, and the compiler's name and version, and nothing about the project
   `timeoutSeconds`. A saved spec that has something to act on is a row of the answer and no error.
 - A call that passes its `timeoutSeconds` still answers what it has: the report of a call that had finished, as it is, and the
   rows of an `update` that had replaced a spec and was not done, with the deadline as `stopped`.
-- The server answers other calls while a spec call waits on canra.dev. On macOS and Windows it answers nothing else while the
-  system looks up the name of canra.dev or of the proxy.
+- The server answers other calls while a spec call waits on canra.dev.
 - `spec_add` and `spec_update` write nothing over saved files that changed while the new version downloaded, by another call,
   by `maxon spec` or by hand: the answer says that the spec changed, and to run it again.
 - A search takes at most 1000 bytes of words and answers at most 20 specs. A message quotes at most 80 bytes of an id, a key

@@ -1,0 +1,34 @@
+// SIGQUIT may come to a thread that the runtime did not make, which has no context, in a program that has made a call off the scheduler's
+// threads: the dump says what it does of those without the running thread's context, and is whole. Such a thread is made of the program's own
+// here, by a thread pointer into zeroed memory (arch_prctl). A count of the threads that wait above that of all, as a dump may find the two
+// while they change, is no call.
+// with: runtime/offcalls
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, arm64-linux, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: maxon: SIGQUIT: runtime state
+// expect-stderr: calls off the scheduler's threads: 0 of
+// expect-stderr: , waiting for a thread: 0
+// expect-stderr: stack trace, build
+// expect-stderr: maxon: SIGQUIT: end of runtime state
+
+// arch_prctl on x64, and its code that sets fs.
+let archPrctl = 158 as Count
+
+let archSetFs = 0x1002 as Count
+
+let areaBytes = 65536 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	__Raw.storeWord(offthreads(), offset: offthreadKeptNanosOffset, value: 3600000000000)
+	callsSettled()
+	awaitThreadsIdle()
+	__Raw.storeWord(offthreads(), offset: offthreadIdleCountOffset, value: 2)
+	let process = osProcessId()
+	let area = pagesReserve(areaBytes)
+	_ = __Raw.syscall2(archPrctl, arg1: archSetFs, arg2: __Raw.wrappingAdd(area, right: areaBytes / 2))
+	_ = __Raw.syscall2(linuxSysKill, arg1: process, arg2: dumpSignal)
+	return 0
+end 'main'

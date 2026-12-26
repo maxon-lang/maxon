@@ -186,8 +186,8 @@ ok=4 stuck=false
 
 <!-- test: netpoll-socket.a-connect-to-a-literal-address-enters-no-kernel-bracket -->
 <!-- procs: 1 -->
-**A CONNECT TO A LITERAL ADDRESS ENTERS NO KERNEL BRACKET.** A literal address takes no resolver (`getaddrinfo` would be a
-bracketed blocking call) and a connect on a non-blocking socket either ends at once or is waited for on the poller, and it
+**A CONNECT TO A LITERAL ADDRESS ENTERS NO KERNEL BRACKET.** A literal address takes no resolver, which on Linux reads its
+files in brackets, a connect on a non-blocking socket either ends at once or is waited for on the poller, and it
 reads no clock inside a bracket, so the four `TcpClient.connect("127.0.0.1", ...)` calls between the two readings of
 `Scheduler.counters().syscalls` enter no bracket. A bracketed call is one `__sysmon` may retake the processor out of, and
 a bracket count needs only the call, where a retake needs the monitor to look during it.

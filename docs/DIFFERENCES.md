@@ -2921,8 +2921,8 @@
   the first address's family first, the other's 300 ms later or at once when the first has failed, each address given its share of
   the deadline (at least 2 s, Go's `partialDeadline`), and the first family's first error the dial's. A name with an AAAA record is
   so reached over IPv6, and `TcpListener.bind` takes a name's first IPv4 address, else its first. The deadline of `connect` bounds
-  the resolution on Linux, where maxon's waited as long as a nameserver took, and not a `getaddrinfo` call, which cannot be interrupted
-  in Go's either. The Linux resolver keeps no cache of the two files (Go's lasts 5 s), leaves out an IPv6 address whose zone names an
+  the resolution, where maxon's waited as long as a nameserver took: on macOS and Windows a thread of the runtime's own makes the system's
+  call while the coroutine that asked parks, as Go's `doBlockingWithCtx` does (`runtime/offthread.maxon`). The Linux resolver keeps no cache of the two files (Go's lasts 5 s), leaves out an IPv6 address whose zone names an
   interface (Linux has no `if_nametoindex` in the runtime), follows no CNAME, and always sends the EDNS0 record.
   **A socket's readiness is a message** (`stdlib/net/net/TcpClient.maxon` and `TcpListener.maxon`, "Readiness as a message" in `runtime/eventqueue.maxon`,
   the concurrency plan's E5): `client.notifyReadable(h.post(Conn.Message.readable()))`, `notifyWritable` and a listener's

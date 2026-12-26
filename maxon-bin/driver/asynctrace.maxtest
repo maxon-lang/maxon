@@ -281,6 +281,19 @@ test 'the held schedule keeps the processor for an event that comes late and sto
 	if not stderr.startsWith(heldScheduleTrace) then table.assertEqStr(stderr, expected: heldScheduleTrace, label: "the trace of the held schedule")
 end 'the held schedule keeps the processor for an event that comes late and stops it before a timer that is due already'
 
+// offthreadCallSource is a test of the runtime for one processor whose main has a call made off the scheduler's threads, which lasts lateMicros.
+let offthreadCallSource = "let lateMicros = 30000 as Count\n\nfunction main() returns ExitCode\n\tlet call = offcallNew(__Raw.codeAddress(\"answersLate\"), drop: __Raw.codeAddress(\"answersLate\"), names: __Raw.codeAddress(\"answersLate\"), bytes: 0)\n\tif offthreadCall(call, deadline: eventNoDeadline) != eventReady then panic(\"the call was not answered\")\n\toffcallFree(call)\n\treturn 0\nend 'main'\n\nfunction answersLate(call Count) returns Count\n\tsleepMicros(__Raw.threadContext(), micros: lateMicros)\n\treturn 0\nend 'answersLate'\n"
+
+let offthreadCallName = "offthread-call"
+
+// offthreadCallTrace has no park of the green thread, whether the answer is there as it comes to wait or long after.
+let offthreadCallTrace = "ProcStart p=0\nGoCreate g=1 p=0\nGoStart g=1 p=0\nGoEnd g=1 p=0\n"
+
+test 'the held schedule waits in place for the answer of a call that another thread makes'
+	let stderr = tracedProbeStderr(offthreadCallName, source: offthreadCallSource, environment: ["{ir.maxProcsVariable}=1", "{ir.asyncTraceVariable}={ir.asyncTraceHeld}"])
+	if not stderr.startsWith(offthreadCallTrace) then table.assertEqStr(stderr, expected: offthreadCallTrace, label: "the trace of a call off the scheduler's threads")
+end 'the held schedule waits in place for the answer of a call that another thread makes'
+
 test 'a build without a runtime switch writes no trace and links none of the functions only a switch calls'
 	var plain = TestDirectory.make("async-trace", of: "plain")
 	let exe = tracedBuild(plain, traced: false)

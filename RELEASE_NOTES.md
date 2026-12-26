@@ -1271,6 +1271,9 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- On macOS and Windows the lookup of a host's name held every coroutine of its green thread, and no deadline or cancel ended it:
+  `TcpClient.connect`, `HttpClient` and all that connects by a name waited until the system gave up, past `deadlineMs`. 0.7.0
+  has the fault too.
 - A shift by a count of 2^63 or more, which an unsigned type holds, was made by the count's low bits on x64 and arm64: `1 shl n`
   gave a number where it should fail, and `x shr n` was not 0.
 - An `if` whose body only adds, subtracts, `or`s or `xor`s constants could lose a checked operation whose result went unused,

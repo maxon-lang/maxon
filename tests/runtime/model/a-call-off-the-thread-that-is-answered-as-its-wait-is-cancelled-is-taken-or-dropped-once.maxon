@@ -1,0 +1,87 @@
+// Calls off the scheduler's threads are answered, taken out of their line and left by a cancel or a deadline, all at the same time, by two
+// threads and as many green threads as ask. Whatever the order, each call is taken by the green thread that asked, or dropped by the thread
+// that answered, or never made, one of the three and once, and no record is left over.
+// with: runtime/drains
+// with: runtime/offcalls
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> 48 calls were taken or left, and no more were dropped than were left
+//> 0 records were left over
+// model-harness: processors 1 2 3 4, steps 1373674
+
+let testRounds = 12 as Count
+
+let testAskers = 4 as Count
+
+let testThreads = 2 as Count
+
+// The deadline of one asker of each round, which falls among the answers.
+let testDeadlineNanos = 30000 as Count
+
+// How long a thread waits for the next call, which ends as often before one comes as after.
+let testKeptNanos = 20000 as Count
+
+function main() returns ExitCode
+	__Raw.storeRelease(offthreads(), offset: offthreadBoundOffset, value: testThreads)
+	__Raw.storeWord(offthreads(), offset: offthreadKeptNanosOffset, value: testKeptNanos)
+	let gates = __Raw.frameBuffer(testAskers * wordBytes)
+	let askers = __Raw.frameBuffer(testAskers * wordBytes)
+	var taken = 0 as Count
+	var left = 0 as Count
+	var dropped = 0 as Count
+	var records = 0 as Count
+	for round in 0 upto testRounds 'rounds'
+		for i in 0 upto testAskers 'ask'
+			__Raw.storeWord(gates, offset: i * wordBytes, value: gateNew(testDeadlineNanos if i == 0 else waitsForGood))
+			__Raw.storeWord(askers, offset: i * wordBytes, value: startParty(__Raw.codeAddress("testAsks"), argument: __Raw.loadWord(gates, offset: i * wordBytes)))
+		end 'ask'
+		for i in 0 upto testAskers 'cancel'
+			if (i + round) mod 2 == 0 then cancelFromHere(__Raw.loadWord(askers, offset: i * wordBytes))
+		end 'cancel'
+		for i in 0 upto testAskers 'answers'
+			if greenAwait(__Raw.loadWord(askers, offset: i * wordBytes)) == eventReady 'taken'
+				taken = __Raw.wrappingAdd(taken, right: 1)
+			end 'taken' else 'left'
+				left = __Raw.wrappingAdd(left, right: 1)
+			end 'left'
+		end 'answers'
+		records = __Raw.wrappingAdd(records, right: testRecordsLeft())
+		for i in 0 upto testAskers 'given'
+			let gate = __Raw.loadWord(gates, offset: i * wordBytes)
+			dropped = __Raw.wrappingAdd(dropped, right: gateCount(gate, offset: gateDroppedOffset))
+			gateGiven(gate)
+		end 'given'
+	end 'rounds'
+	if dropped > left then panic("{dropped} answers were dropped, of {left} calls that were left")
+	write(standardOutputStream, text: "{__Raw.wrappingAdd(taken, right: left)} calls were taken or left, and no more were dropped than were left\n")
+	write(standardOutputStream, text: "{records} records were left over\n")
+	return 0
+end 'main'
+
+// testRecordsLeft is how many records of calls are not given back once both threads are done with every call before: each is in a call that
+// the test holds, and those two calls are the only ones.
+function testRecordsLeft() returns Count
+	let first = gateNew(waitsForGood)
+	let second = gateNew(waitsForGood)
+	let one = startParty(__Raw.codeAddress("testAsksHeld"), argument: first)
+	let other = startParty(__Raw.codeAddress("testAsksHeld"), argument: second)
+	callBegun(first)
+	callBegun(second)
+	let records = __Raw.wrappingSub(recordsLeft(), right: testThreads)
+	gateOpened(first)
+	gateOpened(second)
+	if greenAwait(one) != eventReady or greenAwait(other) != eventReady then panic("a call that the test held was not answered")
+	gateGiven(first)
+	gateGiven(second)
+	return records
+end 'testRecordsLeft'
+
+// testAsks asks for a call that ends at once, and testAsksHeld for one that the test lets go.
+function testAsks(g Count) returns Count
+	return asksFor(__Raw.codeAddress("standInAnswers"), gate: greenArgument(g, index: 0))
+end 'testAsks'
+
+function testAsksHeld(g Count) returns Count
+	return asksHeld(greenArgument(g, index: 0))
+end 'testAsksHeld'

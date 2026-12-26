@@ -1556,8 +1556,7 @@ server goes on.
 variables, the same checks and the same files. A request carries the spec's name or the search words, and the compiler's name
 and version, and nothing else about the project; Canra counts downloads. A call's requests wait while the server answers
 other calls. The server answers nothing else while it checks and reads a spec, up to a few seconds for one near the 64 MiB
-limit, and, on macOS and Windows, while the system looks up the name of canra.dev or of the proxy: there a cancel and a
-deadline take effect once the system has answered. Where the tools differ from the command:
+limit. Where the tools differ from the command:
 
 - `path` stands where the command has its working directory: the project's root is found from it upward. A `path` that names
   nothing is refused before any request (`'path' names no file or directory: <path>`), and so is a `query` that holds no word
@@ -1801,7 +1800,9 @@ timer, the length of the global run queue, the count of spinning threads, main's
 returned), a line for each made processor (its status by name, its schedule tick, the thread that holds it, its run queue's
 length, its run next, its live count and its earliest timer), a line for each thread that runs green threads (its number and
 address, the processor it holds, the green thread it runs and that one's status, whether it is idle, spinning or in a blocking
-call, the green thread pinned to it, and `ended` once one has finished pinned to it; a thread that is gone has none), and a line for each event entry in use (its address, its kind, the state of its read
+call, the green thread pinned to it, and `ended` once one has finished pinned to it; a thread that is gone has none), in a program that
+has looked up a host's name by the system's resolver a line of those lookups (`calls off the scheduler's threads: 1 of 500, waiting
+for a thread: 0`: how many threads make them, of how many there may be, and how many lookups wait for one), and a line for each event entry in use (its address, its kind, the state of its read
 and of its write by name, whether it is closing and how many wait on it, and of an entry that waits for a process to end, a
 child's or an open process's, what a look that waits for nothing finds of the process: `running`, `exiting` (macOS: its
 exit has begun and is not done, so it has not ended), `ended <N> ns ago` (Windows,
@@ -1940,7 +1941,8 @@ A green thread that runs on another thread, and was not stopped to be listed, ha
 stop in time, its stack unavailable` in place of its list (`in a call into the system` for `which did not stop in time` where
 it is in a blocking call), one that no thread has yet, or has no more, `changing threads, its stack unavailable`, and one that
 has not started `not started`. A failure on a thread's own stack, outside any green thread, writes those calls
-first, as `runtime stack:`. A deadlock has no such line. The handler of a service shows its own calls, not its sender's. A
+first, as `runtime stack:`. A fault in the system's lookup of a host's name, which a thread of the runtime's makes on macOS and
+Windows, says so before the trace: `the failure is in the system's lookup of a host's name, on a thread of the runtime's own`. A deadlock has no such line. The handler of a service shows its own calls, not its sender's. A
 chunk of a `parallel` loop shows the loop's caller only where the caller ran the chunk; otherwise the caller has a line of
 its own.
 
@@ -2082,7 +2084,7 @@ debug: the text is of build 3f9c21aa04be7710, and app.mxdbg describes build 77d0
 | `MAXON_HEAP_PROFILE_RATE` | Read only by a program built with `--heap-profile`, as it starts, before `main`: the mean number of bytes allocated between two sampled boxes, a decimal number from 1 to 1073741824. At 1 every allocation is sampled and the profile is exact. Unset or empty samples once for each 524288 bytes (`maxon heap run` sets it from `--rate=`); any other value ends the program before `main`, with exit code 1 and a line on standard error that names the variable and its value |
 | `MAXON_SANITIZE` | Read only by a program built with `--sanitize`, as it starts, before `main`: options as `name=value` pairs apart by commas. `frees` is `0` or `1`; at `1` the program writes one line to standard error at each free of a counted box, `sanitizer free: <type or kind>`, and `sanitizer free: String "<text>"` for the bytes of a `String`, which `// expect-free:` lines of a corpus program are compared with. `quarantine` is the bytes of freed boxes that each heap holds, poisoned and unreachable, before the oldest is given back: a decimal number from 0 to 1099511627776 (2^40), default 16777216 (16 MiB); at 0 each box is given back at its free, so neither a write to a freed box nor a read of one that comes after is found. A name that is none of these, or a value that is none of its option's, ends the program before `main` with exit code 1 and a line naming the variable and the value. A program built without `--sanitize` reads nothing |
 | `MAXON_COUNT_PREEMPTS`, `MAXON_COUNT_SLOWED_SENDS` | `on` writes, on standard error once the scheduler is drained, the counts of what preemption did or of the sends that backpressure slowed. For measuring the runtime |
-| `MAXON_ASYNC_TRACE` | Read only by a program built with `--async-trace`, as it starts: `held` holds its schedule, so that on one processor (`MAXON_MAX_PROCS=1`) the host's timing orders no line of its trace. A processor waits for a green thread's network event before it stops, an accept or a receive with no deadline waits without parking, a timer fires only once the processor has stopped, and nothing is preempted. For the spec tests that pin a trace (`<!-- schedule: held -->`), and not for a program that is to run as it will |
+| `MAXON_ASYNC_TRACE` | Read only by a program built with `--async-trace`, as it starts: `held` holds its schedule, so that on one processor (`MAXON_MAX_PROCS=1`) the host's timing orders no line of its trace. A processor waits for a green thread's network event before it stops, an accept or a receive with no deadline waits without parking, and so does the lookup of a host's name by the system's resolver (macOS and Windows), beside which no coroutine of its green thread runs until it has its answer, a timer fires only once the processor has stopped, and nothing is preempted. For the spec tests that pin a trace (`<!-- schedule: held -->`), and not for a program that is to run as it will |
 | `MAXON_TEST_HOLD_REAPER` | Read by a Linux run's reaper from the run's environment: set, the reaper waits once it has said that the child started until the child has ended, before it serves the run. For the runtime's test that a run's reaper holds none of its child's standard streams once the start has returned |
 | `MAXON_TEST_HOLD_CONNECT` | A testing aid, read by a program that runs the scheduler as it starts: `on` leaves every TCP connect unanswered, so only its deadline or a cancel ends it, whatever the peer does. For the spec test of a connect's deadline, since no peer goes unanswered on every target. Any other value, or unset, holds nothing |
 | `MAXON_TEST_HOLD_SEMA_MUTEX` | A testing aid, read by a program that runs the scheduler as it starts on macOS: `on` has each thread that is to sleep in the runtime, for as long as it takes, keep the mutex of its sleep for 2 ms first, spinning. For the profile's test that `MAXON_PROFILE_EXIT_HOLD` holds no thread that has the mutex, since its waker would wait for it for good. Any other value, or unset, holds nothing |

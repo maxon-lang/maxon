@@ -1,0 +1,35 @@
+// A thread that waits for a call off the scheduler's threads may be asked for one as its time passes (offthreadKept): the caller has taken it off
+// the list and has not woken it yet (testHoldOffcallHanded). It makes the call, and only after the wake, which would else be there for its next
+// wait and have it listed twice.
+// with: runtime/offcalls
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> the thread whose time had passed made the call: 1 started
+//> while it is in the call after that: 1 threads, 0 idle, 0 listed, 1 started
+
+let hourNanos = 3600000000000 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	testHoldsChange(scheduler, clear: 0, add: testHoldOffcallHanded)
+	__Raw.storeWord(offthreads(), offset: offthreadKeptNanosOffset, value: 1)
+	callsSettled()
+	awaitThreadsIdle()
+	__Raw.storeWord(offthreads(), offset: offthreadKeptNanosOffset, value: hourNanos)
+	callsSettled()
+	testHoldsChange(scheduler, clear: testHoldOffcallHanded, add: 0)
+	let made = ThreadCounts.now()
+	write(standardOutputStream, text: "the thread whose time had passed made the call: {made.starts} started\n")
+	awaitThreadsIdle()
+	let gate = gateNew(waitsForGood)
+	let party = partyStarted(__Raw.codeAddress("asksHeld"), argument: gate, cancelled: false)
+	callBegun(gate)
+	let now = ThreadCounts.now()
+	write(standardOutputStream, text: "while it is in the call after that: {now.running} threads, {now.idle} idle, {now.listed} listed, {now.starts} started\n")
+	gateOpened(gate)
+	_ = partyAnswered(party, step: "the call that the test held")
+	gateGiven(gate)
+	return 0
+end 'main'

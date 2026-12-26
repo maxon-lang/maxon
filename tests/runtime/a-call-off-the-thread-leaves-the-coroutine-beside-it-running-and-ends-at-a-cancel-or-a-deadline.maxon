@@ -1,0 +1,100 @@
+// A call off the scheduler's threads (offthreadCall) parks the coroutine that asks for it alone: the one beside it on the green thread goes on
+// while the call lasts, ends the wait by a cancel and sees a deadline end it, each with the call still held. The answer that comes after is
+// dropped by the thread, which gives the record back. A coroutine that is cancelled before it asks makes no call.
+// with: runtime/offcalls
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> the coroutine beside the call ran while it was held: true
+//> the call was answered and taken: true
+//> a cancel ended the wait with the call held: true
+//> the late answer was dropped by the thread: true
+//> a deadline ended the wait with the call held: true
+//> a coroutine cancelled before it asked made no call: true
+//> records left: 0
+
+let heldNanos = 100 * nanosPerMilli
+
+function main() returns ExitCode
+	oneThreadAtMost()
+	let started = greenSpawn(__Raw.codeAddress("asksBeside"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+// asksBeside is the green thread whose coroutines ask, itself the one beside them.
+function asksBeside(g Count) returns Count
+	answeredBeside()
+	endedByCancel()
+	endedByDeadline()
+	cancelledFirst()
+	say("records left: {recordsLeft()}\n")
+	return 0
+end 'asksBeside'
+
+function answeredBeside()
+	let gate = gateNew(waitsForGood)
+	let promise = coroutineAsks(gate)
+	callBegun(gate)
+	say("the coroutine beside the call ran while it was held: {gateCount(gate, offset: gateTakenOffset) == 0}\n")
+	gateOpened(gate)
+	say("the call was answered and taken: {asyncAwait(promise) == eventReady and gateCount(gate, offset: gateTakenOffset) == 1}\n")
+	gateGiven(gate)
+end 'answeredBeside'
+
+function endedByCancel()
+	let gate = gateNew(waitsForGood)
+	let promise = coroutineAsks(gate)
+	callBegun(gate)
+	asyncRequestCancel(promise)
+	sayEndedHeld("cancel", ended: asyncAwait(promise) == eventCancelled, gate: gate)
+	letGo(gate)
+	say("the late answer was dropped by the thread: {gateCount(gate, offset: gateDroppedOffset) == 1}\n")
+	gateGiven(gate)
+end 'endedByCancel'
+
+// endedByDeadline counts no dropped answer: a host that gives the thread no time until the deadline has the call taken back unmade.
+function endedByDeadline()
+	let gate = gateNew(heldNanos)
+	sayEndedHeld("deadline", ended: asyncAwait(coroutineAsks(gate)) == eventExpired, gate: gate)
+	letGo(gate)
+	gateGiven(gate)
+end 'endedByDeadline'
+
+function sayEndedHeld(how String, ended bool, gate Count)
+	say("a {how} ended the wait with the call held: {ended and gateShut(gate) and gateCount(gate, offset: gateTakenOffset) == 0}\n")
+end 'sayEndedHeld'
+
+// letGo ends a call that nobody waits for any more, and returns once the thread is done with it.
+function letGo(gate Count)
+	gateOpened(gate)
+	callsSettled()
+end 'letGo'
+
+function cancelledFirst()
+	let gate = gateNew(waitsForGood)
+	let promise = coroutineAsks(gate)
+	asyncRequestCancel(promise)
+	let ended = asyncAwait(promise)
+	callsSettled()
+	let answers = __Raw.wrappingAdd(gateCount(gate, offset: gateTakenOffset), right: gateCount(gate, offset: gateDroppedOffset))
+	say("a coroutine cancelled before it asked made no call: {ended == eventCancelled and answers == 0}\n")
+	gateGiven(gate)
+end 'cancelledFirst'
+
+// coroutineAsks starts a coroutine beside the running one that asks for the call of a gate, and gives its promise.
+function coroutineAsks(gate Count) returns Count
+	let promise = asyncNew(__Raw.codeAddress("askingCoroutine"))
+	greenSetArgument(promise, index: 0, value: gate)
+	asyncStart(promise)
+	return promise
+end 'coroutineAsks'
+
+function askingCoroutine(g Count) returns Count
+	return asksHeld(greenArgument(g, index: 0))
+end 'askingCoroutine'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

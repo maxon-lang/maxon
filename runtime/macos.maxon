@@ -408,6 +408,10 @@
 		return changeSignalMask(macosSigUnblock, set: set)
 	end 'unblockSignals'
 
+	// synchronousSignals is the set of the signals that a thread's own code raises where it stands, Go's _SigUnblock of a throw or a panic
+	// (signal_darwin.go). The kernel ends the process at one that is blocked, with nothing said.
+	let synchronousSignals = ((1 as Count) shl (macosSigill - 1)) or ((1 as Count) shl (macosSigtrap - 1)) or ((1 as Count) shl (macosSigbus - 1)) or ((1 as Count) shl (macosSigfpe - 1)) or ((1 as Count) shl (macosSigsegv - 1))
+
 	// blockEverySignal is Go's sigblock of a thread that ends, whose signals another thread is to take.
 	function blockEverySignal()
 		if not changeSignalMask(macosSigSetMask, set: everySignal) then panic("cannot block the signals of a thread that ends")
@@ -990,18 +994,18 @@
 		end 'cond'
 	end 'newSemaOf'
 
-	// startThread starts a worker's thread at once, with the main thread's stack reserve, which pthread maps and the
+	// startThread starts a worker's thread at once, with a stack reserve, the main thread's where none is given, which pthread maps and the
 	// system commits a page at a time. The thread starts in rt.threadStart with its context. It is made detached, since nothing
 	// joins it (Go's newosproc). The pthread_attr_t and the context beside it, which createWorker reads, live in this frame, so the
 	// monitor thread allocates no heap box when it starts one. A pthread_create refused for want of processes is asked again
 	// (startRetried).
-	function startThread(context Count)
+	function startThread(context Count, bytes Count = stackReserveBytes)
 		let attributes = __Raw.frameBuffer(macosPthreadAttrBytes + wordBytes)
 		__Raw.storeWord(attributes, offset: macosPthreadAttrBytes, value: context)
 		if intResult(__Raw.callImport1("pthread_attr_init", arg1: attributes)) != 0 'attributes'
 			panic("cannot make a worker thread's attributes")
 		end 'attributes'
-		if intResult(__Raw.callImport2("pthread_attr_setstacksize", arg1: attributes, arg2: stackReserveBytes)) != 0 'stack'
+		if intResult(__Raw.callImport2("pthread_attr_setstacksize", arg1: attributes, arg2: bytes)) != 0 'stack'
 			panic("cannot give a worker thread its stack")
 		end 'stack'
 		if intResult(__Raw.callImport2("pthread_attr_setdetachstate", arg1: attributes, arg2: macosPthreadCreateDetached)) != 0 'detached'

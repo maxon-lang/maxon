@@ -1,0 +1,80 @@
+// A thread that has made a call off the scheduler's threads waits for the next one, for a while (offthreadKept): calls that follow each other
+// start one thread. Of more threads than are kept the others end, and once their time has passed all do. What the record says of them agrees
+// throughout. A thread that waits holds up no end of the program: the last one would for an hour.
+// with: runtime/offcalls
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> 6 calls in a row: 1 threads, 1 idle, 1 listed, 1 started
+//> after 6 calls at once: 4 threads, 4 idle, 4 listed, 6 started
+//> 6 more in a row: 4 threads, 4 idle, 4 listed, 6 started
+//> while 4 are in calls: 4 threads, 0 idle, 0 listed, 6 started
+//> after their time: 0 threads, 0 idle, 0 listed, 6 started
+//> a call after that: 1 threads, 1 idle, 1 listed, 7 started
+
+let hourNanos = 3600000000000 as Count
+
+let atOnce = 6 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	keepFor(hourNanos)
+	inARow()
+	say("6 calls in a row")
+	let gates = __Raw.frameBuffer(atOnce * wordBytes)
+	let parties = __Raw.frameBuffer(atOnce * wordBytes)
+	begin(gates, parties: parties, count: atOnce)
+	finish(gates, parties: parties, count: atOnce)
+	awaitThreadsIdle()
+	say("after 6 calls at once")
+	inARow()
+	say("6 more in a row")
+	begin(gates, parties: parties, count: mostKept)
+	say("while 4 are in calls")
+	keepFor(1)
+	finish(gates, parties: parties, count: mostKept)
+	awaitThreadsEnded()
+	say("after their time")
+	keepFor(hourNanos)
+	callsSettled()
+	awaitThreadsIdle()
+	say("a call after that")
+	return 0
+end 'main'
+
+// keepFor has a thread that comes to wait for a call from here on wait so long.
+function keepFor(nanos Count)
+	__Raw.storeWord(offthreads(), offset: offthreadKeptNanosOffset, value: nanos)
+end 'keepFor'
+
+// inARow makes calls that end at once, each once the threads are back from the one before.
+function inARow()
+	for _ in 0 upto atOnce 'calls'
+		callsSettled()
+		awaitThreadsIdle()
+	end 'calls'
+end 'inARow'
+
+// begin has so many threads be in calls that the test holds, and finish lets them go and takes the answers.
+function begin(gates Count, parties Count, count Count)
+	for i in 0 upto count 'calls'
+		let gate = gateNew(waitsForGood)
+		__Raw.storeWord(gates, offset: entriesBytes(i, each: wordBytes), value: gate)
+		__Raw.storeWord(parties, offset: entriesBytes(i, each: wordBytes), value: partyStarted(__Raw.codeAddress("asksHeld"), argument: gate, cancelled: false))
+		callBegun(gate)
+	end 'calls'
+end 'begin'
+
+function finish(gates Count, parties Count, count Count)
+	for i in 0 upto count 'calls'
+		let gate = __Raw.loadWord(gates, offset: entriesBytes(i, each: wordBytes))
+		gateOpened(gate)
+		if partyAnswered(__Raw.loadWord(parties, offset: entriesBytes(i, each: wordBytes)), step: "a call that the test held") != eventReady then panic("a call that the test held was not answered")
+		gateGiven(gate)
+	end 'calls'
+end 'finish'
+
+function say(what String)
+	let now = ThreadCounts.now()
+	write(standardOutputStream, text: "{what}: {now.running} threads, {now.idle} idle, {now.listed} listed, {now.starts} started\n")
+end 'say'

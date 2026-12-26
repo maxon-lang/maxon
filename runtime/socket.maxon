@@ -1050,12 +1050,13 @@ end 'armedWordOf'
 
 	// arrivalHeld is the wait of the held schedule (scheduleHeld) for what a peer has sent a socket, or for its connection: whether the
 	// call finds it there at once is the host's timing alone, so the green thread waits in place, its processor held, until the event is
-	// in the entry's read word, where eventWait takes it as one that came before. A read with a deadline parks, which is what ends it.
+	// in the entry's read word, where eventWait takes it as one that came before. A read with a deadline parks, which is what ends it. A
+	// lookup of the system's resolver waits so for its answer (offthreadCall).
 	function arrivalHeld(entry Count)
 		if __Raw.loadAcquire(entry, offset: eventRead) == eventQueued then return
 		let context = __Raw.threadContext()
 		#if os(Windows)
-			if not pollWant(entry, mode: eventRead) then return
+			if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket and not pollWant(entry, mode: eventRead) then return
 		#endif
 		while __Raw.loadAcquire(entry, offset: eventRead) != eventQueued 'arrives'
 			readiedQueued(schedulerOfThread(), proc: __Raw.loadWord(context, offset: contextProcOffset), list: takeEvents(context, delay: takeEventsForever))
@@ -1120,7 +1121,7 @@ end 'armedWordOf'
 	#if os(Linux)
 		// socketResolve is the system's resolver on macOS and Windows: the library resolves a name on Linux itself
 		// (stdlib/net/net/resolver.maxon).
-		function socketResolve(host Count, errorAddress Count) returns Count
+		function socketResolve(host Count, ms Count, errorAddress Count) returns Count
 			panic("the runtime resolves a host's name on macOS and Windows alone")
 		end 'socketResolve'
 	#endif
@@ -1131,21 +1132,28 @@ end 'armedWordOf'
 
 		// socketResolve is every address that the system's resolver gives a host's name, the bytes of a byte array, as a new byte
 		// array of entries, each a length byte, 4, 16 or 20, and that many bytes of address (storeAddress), in the order the
-		// system gave them; or 0 with the error word set to resolveFailed. It asks for every family and keeps the stream entries,
+		// system gave them; or 0 with the error word set to timedOut, once ms milliseconds (0 for none) have passed, or to resolveFailed,
+		// as a lookup of the library's own fails that a cancel ends. It asks for every family and keeps the stream entries,
 		// as Go's cgoLookupHostIP does (macOS, with cgoAddrInfoFlags) and its lookupIP does on Windows (GetAddrInfoW). The call may
-		// wait on the network, so it is made in the blocking bracket, as Go's resolver calls the system's.
-		function socketResolve(host Count, errorAddress Count) returns Count
-			let name = resolveNameOf(collectionData(host), length: collectionLength(host))
-			let hints = allocUncounted(addrinfoBytes)
+		// wait on the network, so a thread of the runtime's own makes it (offthread.maxon), as Go's cgoLookupIP has doBlockingWithCtx
+		// make it: the name and the hints lie in the call's record, and the answer in memory of the system's resolver.
+		function socketResolve(host Count, ms Count, errorAddress Count) returns Count
+			let length = collectionLength(host)
+			let call = offcallNew(__Raw.codeAddress("lookupMade"), drop: __Raw.codeAddress("lookupDropped"), names: __Raw.codeAddress("lookupNamed"), bytes: __Raw.wrappingAdd(lookupFixedBytes, right: resolveNameBytes(length)))
+			resolverReady()
+			let hints = __Raw.wrappingAdd(call, right: lookupHintsOffset)
 			__Raw.storeWord32(hints, offset: addrinfoFlagsOffset, value: resolveHintFlags)
 			__Raw.storeWord32(hints, offset: addrinfoFamilyOffset, value: afUnspecified)
 			__Raw.storeWord32(hints, offset: addrinfoSocktypeOffset, value: sockStream)
-			var found = 0 as Count
-			enterBlocking()
-			let status = resolveCall(name, hints: hints, found: __Raw.addressOf(found))
-			exitBlocking()
-			freeUncounted(hints)
-			freeUncounted(name)
+			resolveNameStore(collectionData(host), length: length, at: __Raw.wrappingAdd(call, right: lookupNameOffset))
+			let ended = offthreadCall(call, deadline: deadlineAfter(ms))
+			if ended != eventReady 'ended'
+				failWith(errorAddress, errorCase: socketTimedOutCase if ended == eventExpired else socketResolveFailed)
+				return 0
+			end 'ended'
+			let status = __Raw.loadWord(call, offset: lookupStatusOffset)
+			let found = __Raw.loadWord(call, offset: lookupFoundOffset)
+			offcallFree(call)
 			if status != eaiNoError or found == 0 'unresolved'
 				failWith(errorAddress, errorCase: socketResolveFailed)
 				return 0
@@ -1177,6 +1185,35 @@ end 'armedWordOf'
 			succeed(errorAddress)
 			return addresses
 		end 'socketResolve'
+
+		// What the record of a lookup's call holds past its header: what the resolver gave and the address of its list, the hints and the name.
+		let lookupStatusOffset = offcallHeaderBytes
+
+		let lookupFoundOffset = lookupStatusOffset + wordBytes
+
+		let lookupHintsOffset = lookupFoundOffset + wordBytes
+
+		let lookupNameOffset = lookupHintsOffset + addrinfoBytes
+
+		let lookupFixedBytes = lookupNameOffset - offcallHeaderBytes
+
+		// lookupMade is a lookup's call, on a thread of the runtime's own, and lookupDropped gives back the list that nobody takes.
+		function lookupMade(call Count) returns Count
+			let status = resolveCall(__Raw.wrappingAdd(call, right: lookupNameOffset), hints: __Raw.wrappingAdd(call, right: lookupHintsOffset), found: __Raw.wrappingAdd(call, right: lookupFoundOffset))
+			__Raw.storeWord(call, offset: lookupStatusOffset, value: status)
+			return 0
+		end 'lookupMade'
+
+		function lookupDropped(call Count) returns Count
+			let found = __Raw.loadWord(call, offset: lookupFoundOffset)
+			if __Raw.loadWord(call, offset: lookupStatusOffset) == eaiNoError and found != 0 then resolveFree(found)
+			return 0
+		end 'lookupDropped'
+
+		// lookupNamed is what a failure on that thread says that it was in.
+		function lookupNamed(line Count, at Count) returns Count
+			return dumpText(line, at: at, text: "the system's lookup of a host's name")
+		end 'lookupNamed'
 
 		// resolvedKept is whether an entry of getaddrinfo's list is one that the sockets take: a stream entry of IPv4 or IPv6, as Go's
 		// cgoLookupHostIP takes them.

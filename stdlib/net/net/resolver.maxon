@@ -1,10 +1,10 @@
 // The resolver of a host's name, which a host that is no address literal reaches (managedSocket.maxon) through addressesOf, to
 // every address the name has, IPv4 and IPv6. Which resolver answers is Go's choice for a program that links no libc (conf.go,
-// hostLookupOrder): the system's on macOS and Windows (getaddrinfo and GetAddrInfoW, which the runtime calls in the blocking
-// bracket, as Go's resolvers do there, __Builtins.socketResolve), and Go's own on the rest, the pure-Maxon copy of net's DNS
+// hostLookupOrder): the system's on macOS and Windows (getaddrinfo and GetAddrInfoW, which the runtime calls on a thread of its
+// own, as Go's doBlockingWithCtx does, __Builtins.socketResolve), and Go's own on the rest, the pure-Maxon copy of net's DNS
 // client in this directory (dnsconfig, dnsmessage, dnsclient, hosts, nss and addrselect), which is compiled for every system
-// and which lookupWith runs on a configuration that a test hands it. A call of the system's resolver is not bounded by a
-// deadline: it cannot be interrupted, in Go's either.
+// and which lookupWith runs on a configuration that a test hands it. A deadline and a cancel end the wait for either; the system
+// goes on with its own call, whose answer is dropped, as in Go.
 
 // The bytes of the files that are read and of the names that are asked: the line ends, the separators of a field, the comment
 // sign, and the letters, digits and signs of a name.
@@ -113,11 +113,12 @@ end 'goAddresses'
 /// Every address of a name that is no address literal, IPv4 and IPv6, in the order to try them, in the runtime's form: each a
 /// length byte (4 for IPv4, 16 for IPv6, 20 for IPv6 and its scope id) and that many bytes, the most significant first. The
 /// resolver is the system's on macOS and Windows and Go's on the rest (conf.go, hostLookupOrder); Go's, which sorts by RFC 6724
-/// and bounds each exchange by the instant that `deadlineMs` after `started` is (0 for no bound), fails with `timedOut` where that
-/// ended the lookup. The system's resolver is not bounded: a getaddrinfo call cannot be interrupted.
+/// and bounds each exchange. The lookup of either fails with `timedOut` where the instant that `deadlineMs` after `started` is (0 for
+/// no bound) ended it, and with `resolveFailed` where a cancel did.
 function addressesOf(host __ManagedMemory with Byte, started InstantMs, deadlineMs SocketDeadlineMs) returns ByteArray throws __ManagedSocketError
 	#if os(macOS) or os(Windows)
-		return ByteArray.init(try __Builtins.socketResolve(host))
+		let left = try partialDeadlineMs(started, deadlineMs: deadlineMs, remaining: 1)
+		return ByteArray.init(try __Builtins.socketResolve(host, left as Count))
 	#else
 		return try goAddresses(host, started: started, deadlineMs: deadlineMs)
 	#endif

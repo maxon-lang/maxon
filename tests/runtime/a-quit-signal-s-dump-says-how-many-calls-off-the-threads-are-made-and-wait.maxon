@@ -1,0 +1,25 @@
+// The dump that SIGQUIT asks for has a line of the calls that threads of the runtime's own make (offthreadsTold): how many threads there are
+// of how many there may be, and how many calls wait in the line. One call is held here and two wait behind it.
+// with: runtime/offcalls
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: maxon: SIGQUIT: runtime state
+// expect-stderr: calls off the scheduler's threads: 1 of 1, waiting for a thread: 2
+// expect-stderr: stack trace, build
+// expect-stderr: maxon: SIGQUIT: end of runtime state
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	oneThreadAtMost()
+	let gate = gateNew(waitsForGood)
+	_ = partyStarted(__Raw.codeAddress("asksHeld"), argument: gate, cancelled: false)
+	callBegun(gate)
+	for _ in 0 upto 2 'wait'
+		_ = partyStarted(__Raw.codeAddress("asksHeld"), argument: gate, cancelled: false)
+	end 'wait'
+	if failed(signalProcess(osProcessId(), signal: dumpSignal)) then panic("the program could not send itself SIGQUIT")
+	_ = eventWait(eventUserNew(), mode: eventRead, deadline: eventNoDeadline)
+	panic("the program outlived its dump")
+end 'main'

@@ -1,0 +1,375 @@
+// A call of the system's that may wait for long, that nothing can end and that has no event of the event queue, such as a lookup of the
+// system's resolver, made on a thread of the runtime's own, so that the green thread that asks for it parks as in any wait for an event:
+// the other coroutines of its strand go on, and a cancel or a deadline ends its wait at once, while the system goes on with the call and
+// what it answers late is given back. Under the held schedule alone (scheduleHeld, a trace that a test pins) a call with no deadline holds
+// its strand until the answer has come. It is Go's doBlockingWithCtx (net/cgo_unix.go), whose lookupIP on Windows has the same shape
+// (net/lookup_windows.go): there a goroutine makes the call, on the thread that the scheduler leaves it, and sends its answer to a
+// channel of one place that nobody may read any more. Go makes a call whose context cannot be done on the goroutine that asks; here every
+// call goes to a thread, since a green thread is shared by the coroutines of its strand, which Go has no counterpart of.
+//
+// At most offthreadBoundOffset threads make calls at a time (Go's threadLimit). A call past them waits in a line, in the order they came,
+// and a cancel or a deadline takes it out. Go keeps the lookups that wait apart from the threads, in acquireThread's channel; here the line
+// is of the calls, and each thread takes the oldest as it is done with one, so that a green thread parks once for both.
+//
+// A call's record is pages of the system's own (pagesReserve), which hold all that the call reads, so any thread gives it back with no heap
+// of the runtime's. Its owner at each step:
+//
+//   1. The green thread that makes it, until offthreadAsk puts it in the line.
+//   2. In the line: still the green thread. It is taken out under the line's lock, by a thread, which makes the call (3), or by a green
+//      thread whose wait has ended, which has it back and frees it: no thread has seen it.
+//   3. The thread, while it makes the call. The green thread may do one thing with it, as its wait ends without an answer: set its state
+//      (offcallStateOffset), which the thread sets too once it has the answer. The state is set once, and the first of the two decides:
+//        offcallAnswered first: the record and the answer are the green thread's, and the thread touches the record no more. It owes one
+//          signal of the event entry, so a green thread whose wait ended otherwise meanwhile, and finds the answer there, waits for that
+//          signal, which is on its way, before it gives the entry back.
+//        offcallLeft first: the green thread has gone, with its entry, and touches the record no more. The thread gives back what the
+//          answer holds, by the code at offcallDropOffset, and the record.
+//
+// A thread here runs no green thread and holds no processor, calls no allocator of the runtime's and has no heap. The program's end does
+// not wait for it: a call that the system still makes ends with the process.
+//
+// It blocks every signal but the synchronous ones (blockAsynchronousSignals), where a thread of Go's in such a call takes any: a signal would
+// break off a wait of the system's inside the call, which not every library makes again, and its handler may want a processor. A fault of
+// the system's code is still reported, on the signal stack that each thread has (on Windows on what faultStackGuarantee keeps of its own),
+// and the report says which call it was in (offthreadsTold).
+//
+// Its stack has a reserve of offthreadStackBytes, where every other thread of the runtime's has the main thread's, 256 MB, as deep as the
+// compiler's passes recurse: mostOffthreads of those would take 125 GB of address space. Go gives such a thread what the system gives any:
+// 512 KB on macOS (newosproc), and on Windows the image's reserve, which its linker writes as 2 MB, the figure here.
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The process's record of these threads (schedOffthreadOffset), made by the first call: the lock, the oldest call in the line and the
+	// newest, how many threads there are and how many there may be, and the contexts of those that have ended, linked through
+	// contextIdleNextOffset, all under the lock; how many calls' records are not given back yet, which a test of the runtime reads; how many
+	// threads were started, which the tests read, and how many calls are in the line, both under the lock; the address of the code that says all this in a listing (offthreadsTold); and the contexts of the
+	// threads that wait for a call, linked as those that have ended and among those that there are, how many, both under the lock, and for how
+	// long one waits (keptNanos).
+	let offthreadLockOffset = 0 as Count
+
+	let offthreadFirstOffset = 8 as Count
+
+	let offthreadLastOffset = 16 as Count
+
+	let offthreadRunningOffset = 24 as Count
+
+	let offthreadBoundOffset = 32 as Count
+
+	let offthreadEndedOffset = 40 as Count
+
+	let offthreadCallsOffset = 48 as Count
+
+	let offthreadLinedOffset = 56 as Count
+
+	let offthreadToldOffset = 64 as Count
+
+	let offthreadIdleOffset = 72 as Count
+
+	let offthreadIdleCountOffset = 80 as Count
+
+	let offthreadKeptNanosOffset = 88 as Count
+
+	let offthreadStartsOffset = 96 as Count
+
+	let offthreadBytes = 104 as Count
+
+	// A thread that finds no call in the line waits keptNanos for one, where fewer than mostKept others do.
+	let mostKept = 4 as Count
+
+	let keptNanos = 100000000 as Count
+
+	// offthreadStackBytes is the reserve of a thread's stack here: room for the system's resolver and what it loads into the process.
+	let offthreadStackBytes = 2097152 as Count
+
+	// A call's record: its state; the ones before and after it in the line, and whether it is there, set or unset, under the line's lock;
+	// the event entry that its green thread waits on; the address of the code that makes the call, and of the code that gives back what an
+	// answer holds that nobody takes, each called with the record; the address of the code that puts what the call is in a line, called with
+	// the line and the place in it, whose end it gives; how many bytes the record has; and from offcallHeaderBytes on what is the caller's:
+	// what the call reads, and the answer.
+	let offcallStateOffset = 0 as Count
+
+	let offcallPrevOffset = 8 as Count
+
+	let offcallNextOffset = 16 as Count
+
+	let offcallLinedOffset = 24 as Count
+
+	let offcallEntryOffset = 32 as Count
+
+	let offcallCodeOffset = 40 as Count
+
+	let offcallDropOffset = 48 as Count
+
+	let offcallNamesOffset = 56 as Count
+
+	let offcallBytesOffset = 64 as Count
+
+	let offcallHeaderBytes = 72 as Count
+
+	// The states of a call: it is asked for, and its green thread waits; the thread has answered; or the green thread has gone.
+	let offcallAsked = 0 as Count
+
+	let offcallAnswered = 1 as Count
+
+	let offcallLeft = 2 as Count
+
+	let noOffcall = 0 as Count
+
+	// Go's concurrentThreadsLimit (net/rlimit_unix.go, net/lookup_windows.go): the most threads, and how many of the files that the process may
+	// have open are left to the rest of the program.
+	let mostOffthreads = 500 as Count
+
+	let filesLeftToProgram = 30 as Count
+
+	// offcallNew is a call of the code at an address, with bytes of room for what is the caller's, zeroed.
+	function offcallNew(code Count, drop Count, names Count, bytes Count) returns Count
+		let whole = __Raw.wrappingAdd(offcallHeaderBytes, right: bytes)
+		let call = pagesReserve(whole)
+		if call == 0 then runtimeFatal(outOfMemory)
+		__Raw.storeWord(call, offset: offcallCodeOffset, value: code)
+		__Raw.storeWord(call, offset: offcallDropOffset, value: drop)
+		__Raw.storeWord(call, offset: offcallNamesOffset, value: names)
+		__Raw.storeWord(call, offset: offcallBytesOffset, value: whole)
+		_ = __Raw.atomicAdd(offthreads(), offset: offthreadCallsOffset, value: 1)
+		return call
+	end 'offcallNew'
+
+	// offcallFree gives a call's record back, from whichever thread owns it.
+	function offcallFree(call Count)
+		_ = __Raw.atomicAdd(offthreads(), offset: offthreadCallsOffset, value: stepDown)
+		pagesRelease(call, bytes: __Raw.loadWord(call, offset: offcallBytesOffset))
+	end 'offcallFree'
+
+	// offthreadCall has a thread make a call, and parks the running green thread until its answer has come, a deadline (eventNoDeadline for
+	// none) or its coroutine's cancel. With eventReady the record is the caller's, with the answer in it, to give back (offcallFree);
+	// with any other status of a wait it is gone. A wait that is refused before it parks makes no call, as Go's acquireThread fails where the
+	// context is done. An answer that came before the green thread had gone is its answer, whatever ended the wait.
+	function offthreadCall(call Count, deadline Count) returns Count
+		let entry = eventUserNew()
+		var status = eventPrepare(entry, mode: eventRead, deadline: deadline, cancels: true)
+		if status != eventReady 'refused'
+			offcallFree(call)
+			eventUserFree(entry)
+			return status
+		end 'refused'
+		__Raw.storeWord(call, offset: offcallEntryOffset, value: entry)
+		offthreadAsk(call)
+		if deadline == eventNoDeadline and scheduleHeld(schedulerOfThread()) then arrivalHeld(entry)
+		status = eventWait(entry, mode: eventRead, deadline: deadline)
+		if status != eventReady 'ended'
+			endHold(true, hold: testHoldOffcallLeaving)
+			if offcallLeaves(call) 'answered'
+				if eventWaitUncancelled(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("runtime: the signal of an answered call did not come")
+				status = eventReady
+			end 'answered'
+		end 'ended'
+		if status == eventReady and __Raw.loadAcquire(call, offset: offcallStateOffset) != offcallAnswered then panic("runtime: a call was signalled before its answer")
+		eventUserFree(entry)
+		return status
+	end 'offthreadCall'
+
+	// offcallLeaves is what a green thread whose wait has ended does with its call (2 and 3 above), and says whether the answer came first, so
+	// that the record is its own.
+	function offcallLeaves(call Count) returns bool
+		let threads = offthreads()
+		lock(threads, offset: offthreadLockOffset)
+		let lined = __Raw.loadWord(call, offset: offcallLinedOffset) == set
+		if lined then offthreadUnline(threads, call: call)
+		unlock(threads, offset: offthreadLockOffset)
+		if lined 'untaken'
+			offcallFree(call)
+			return false
+		end 'untaken'
+		return not offcallDecided(call, state: offcallLeft)
+	end 'offcallLeaves'
+
+	// offcallDecided is the one step in which each of the two makes the call's state its own, and says whether it was the first. The state is what
+	// the first made it from then on.
+	function offcallDecided(call Count, state Count) returns bool
+		return __Raw.compareExchange(call, offset: offcallStateOffset, expected: offcallAsked, desired: state) == offcallAsked
+	end 'offcallDecided'
+
+	// offthreadAsk puts a call in the line, and wakes a thread that waits for one, or starts one where there may be one more. Either takes the
+	// oldest call and so perhaps another than this one: a call is in the line only while a thread is on its way to it or as many threads as
+	// there may be are in calls.
+	function offthreadAsk(call Count)
+		let threads = offthreads()
+		lock(threads, offset: offthreadLockOffset)
+		__Raw.storeWord(call, offset: offcallPrevOffset, value: __Raw.loadWord(threads, offset: offthreadLastOffset))
+		fifoAppend(threads, head: offthreadFirstOffset, tail: offthreadLastOffset, first: call, last: call, link: offcallNextOffset)
+		__Raw.storeWord(call, offset: offcallLinedOffset, value: set)
+		_ = addShared(threads, offset: offthreadLinedOffset, change: 1)
+		let kept = listPop(threads, head: offthreadIdleOffset, link: contextIdleNextOffset)
+		if kept != noThread then _ = addShared(threads, offset: offthreadIdleCountOffset, change: stepDown)
+		let starts = kept == noThread and __Raw.loadWord(threads, offset: offthreadRunningOffset) < __Raw.loadWord(threads, offset: offthreadBoundOffset)
+		if starts 'starts'
+			_ = addShared(threads, offset: offthreadRunningOffset, change: 1)
+			_ = addWord(threads, offset: offthreadStartsOffset, change: 1)
+		end 'starts'
+		unlock(threads, offset: offthreadLockOffset)
+		let scheduler = schedulerOfThread()
+		if kept != noThread 'wakes'
+			_ = holdAt(scheduler, hold: testHoldOffcallHanded, mark: testOffcallAsked, bits: testOffcallOwed, value: testOffcallOwed, blocking: true)
+			notewakeup(threadBlock(kept), offset: threadBlockParkOffset)
+		end 'wakes'
+		if not starts then return
+		let code = __Raw.codeAddress("offthreadMain")
+		var context = takeEndedThread(threads, lockOffset: offthreadLockOffset, head: offthreadEndedOffset)
+		if context == noThread 'first'
+			context = newRuntimeThread(scheduler, code: code)
+			__Raw.storeWord(threadBlock(context), offset: threadBlockStackBytesOffset, value: offthreadStackBytes)
+		end 'first' else 'again'
+			renewRuntimeThread(context, code: code)
+		end 'again'
+		startRuntimeThread(scheduler, thread: context)
+	end 'offthreadAsk'
+
+	// offthreadUnline takes a call out of the line, wherever it is there, under the line's lock.
+	function offthreadUnline(threads Count, call Count)
+		if __Raw.loadWord(threads, offset: offthreadLastOffset) == call 'last'
+			__Raw.storeWord(threads, offset: offthreadLastOffset, value: __Raw.loadWord(call, offset: offcallPrevOffset))
+		end 'last'
+		dlistRemove(threads, head: offthreadFirstOffset, item: call, prev: offcallPrevOffset, next: offcallNextOffset)
+		__Raw.storeWord(call, offset: offcallLinedOffset, value: unset)
+		_ = addShared(threads, offset: offthreadLinedOffset, change: stepDown)
+	end 'offthreadUnline'
+
+	// offthreadMain is a thread that makes calls: the oldest of the line each time, and once there has been none for a while it ends
+	// (offthreadKept), where Go's M would stop and be kept for good. It blocks the signals first, so that none breaks the call off.
+	function offthreadMain(context Count)
+		#if os(Linux) or os(macOS)
+			blockAsynchronousSignals()
+		#endif
+		#if os(macOS)
+			// The start of the thread placed the guard below a stack of the main thread's reserve (emitArm64MacosWorkerGuard).
+			_ = addWord(context, offset: contextStackGuardOffset, change: stackReserveBytes - offthreadStackBytes)
+		#endif
+		let threads = offthreads()
+		var call = offcallTaken(threads, context: context)
+		while call != noOffcall 'calls'
+			offcallMade(call, block: threadBlock(context))
+			call = offcallTaken(threads, context: context)
+		end 'calls'
+	end 'offthreadMain'
+
+	// offcallTaken takes the oldest call out of the line, once there is one, or gives none where the thread is to end: counted out in the hold
+	// of the lock that found the line empty, so that a call that comes next starts another.
+	function offcallTaken(threads Count, context Count) returns Count
+		lock(threads, offset: offthreadLockOffset)
+		var call = __Raw.loadWord(threads, offset: offthreadFirstOffset)
+		while call == noOffcall and offthreadKept(threads, context: context) 'none'
+			call = __Raw.loadWord(threads, offset: offthreadFirstOffset)
+		end 'none'
+		if call == noOffcall 'ends'
+			_ = addShared(threads, offset: offthreadRunningOffset, change: stepDown)
+			listPush(threads, head: offthreadEndedOffset, item: context, link: contextIdleNextOffset)
+		end 'ends' else 'oldest'
+			offthreadUnline(threads, call: call)
+		end 'oldest'
+		unlock(threads, offset: offthreadLockOffset)
+		if call == noOffcall then testStateChanged(schedulerOf(context))
+		return call
+	end 'offcallTaken'
+
+	// offthreadKept has a thread wait a while for a call that wakes it, and says whether one did: false where the time passed first, or where
+	// enough others wait. The caller holds the line's lock, which is let go meanwhile. The start and the end of a thread cost a call more than the
+	// wake of one that waits, on Windows most, and lookups come in runs. It waits as a thread with no processor does (waitStopped), on the
+	// note of its block, and holds up nothing: a program ends over it.
+	function offthreadKept(threads Count, context Count) returns bool
+		if __Raw.loadWord(threads, offset: offthreadIdleCountOffset) >= mostKept then return false
+		// Read before it can be seen idle, from when on a test may change it for the wait after this one.
+		let nanos = __Raw.loadWord(threads, offset: offthreadKeptNanosOffset)
+		listPush(threads, head: offthreadIdleOffset, item: context, link: contextIdleNextOffset)
+		_ = addShared(threads, offset: offthreadIdleCountOffset, change: 1)
+		unlock(threads, offset: offthreadLockOffset)
+		let scheduler = schedulerOf(context)
+		testStateChanged(scheduler)
+		let block = threadBlock(context)
+		let woken = notetsleep(block, offset: threadBlockParkOffset, nanos: nanos)
+		if not woken then _ = holdAt(scheduler, hold: testHoldOffcallHanded, mark: 0, bits: testOffcallAsked, value: testOffcallAsked, blocking: false)
+		lock(threads, offset: offthreadLockOffset)
+		if not woken 'spent'
+			if listRemove(threads, head: offthreadIdleOffset, item: context, link: contextIdleNextOffset) 'unasked'
+				_ = addShared(threads, offset: offthreadIdleCountOffset, change: stepDown)
+				return false
+			end 'unasked'
+			// A call took it off the list as its time passed: the wake is on its way.
+			unlock(threads, offset: offthreadLockOffset)
+			_ = holdAt(scheduler, hold: testHoldOffcallHanded, mark: testOffcallOwed, bits: 0, value: 0, blocking: false)
+			notesleep(block, offset: threadBlockParkOffset)
+			lock(threads, offset: offthreadLockOffset)
+		end 'spent'
+		noteclear(block, offset: threadBlockParkOffset)
+		return true
+	end 'offthreadKept'
+
+	// offcallMade makes a call and gives its answer to the green thread that waits, or back where that has gone (3 above). The thread's
+	// block names the call for as long as the system's code runs.
+	function offcallMade(call Count, block Count)
+		// Read before the answer is told, from when on the record is the green thread's.
+		let entry = __Raw.loadWord(call, offset: offcallEntryOffset)
+		__Raw.storeWord(block, offset: threadBlockOffcallOffset, value: call)
+		_ = __Raw.callCode1(__Raw.loadWord(call, offset: offcallCodeOffset), arg1: call)
+		__Raw.storeWord(block, offset: threadBlockOffcallOffset, value: noOffcall)
+		if offcallDecided(call, state: offcallAnswered) 'waits'
+			endHold(false, hold: testHoldOffcallAnswered)
+			eventSignal(entry)
+			return
+		end 'waits'
+		__Raw.storeWord(block, offset: threadBlockOffcallOffset, value: call)
+		_ = __Raw.callCode1(__Raw.loadWord(call, offset: offcallDropOffset), arg1: call)
+		__Raw.storeWord(block, offset: threadBlockOffcallOffset, value: noOffcall)
+		offcallFree(call)
+	end 'offcallMade'
+
+	// offthreadsTold writes what a listing of the program's state says of these threads before its trace (dumpTraces): in the dump that
+	// SIGQUIT asks for, how many are in calls of how many may be and how many calls wait in the line; and at a failure of one of them, the
+	// call that it is in. Its line is the listing's, and it reads the words without the lock, which a stopped thread may hold, so that the count of
+	// those that wait may be above the count of all as it finds them. A dump may be written by a thread that the runtime did not make, which has
+	// no context: only a failure's listing asks for the running thread's, which has one (listFatally).
+	function offthreadsTold(line Count, scheduler Count) returns Count
+		if dumpAsked(scheduler) 'dump'
+			let threads = __Raw.loadAcquire(scheduler, offset: schedOffthreadOffset)
+			let running = __Raw.loadAcquire(threads, offset: offthreadRunningOffset)
+			let idle = __Raw.loadAcquire(threads, offset: offthreadIdleCountOffset)
+			var at = dumpDecimal(line, at: dumpText(line, at: 0, text: "calls off the scheduler's threads: "), n: __Raw.wrappingSub(running, right: idle) if running > idle else 0)
+			at = dumpDecimal(line, at: dumpText(line, at: at, text: " of "), n: __Raw.loadAcquire(threads, offset: offthreadBoundOffset))
+			at = dumpDecimal(line, at: dumpText(line, at: at, text: ", waiting for a thread: "), n: __Raw.loadAcquire(threads, offset: offthreadLinedOffset))
+			dumpLine(line, length: at)
+			return 0
+		end 'dump'
+		let call = __Raw.loadWord(threadBlock(__Raw.threadContext()), offset: threadBlockOffcallOffset)
+		if call != noOffcall 'failed'
+			let at = __Raw.callCode2(__Raw.loadWord(call, offset: offcallNamesOffset), arg1: line, arg2: dumpText(line, at: 0, text: "the failure is in "))
+			dumpLine(line, length: dumpText(line, at: at, text: ", on a thread of the runtime's own"))
+		end 'failed'
+		return 0
+	end 'offthreadsTold'
+
+	// offthreads is the process's record of these threads, made by the first call (Go's threadOnce).
+	function offthreads() returns Count
+		let made = __Raw.loadAcquire(schedulerOfThread(), offset: schedOffthreadOffset)
+		if made != 0 then return made
+		let threads = keep(offthreadBytes)
+		__Raw.storeWord(threads, offset: offthreadBoundOffset, value: offthreadLimit())
+		__Raw.storeWord(threads, offset: offthreadKeptNanosOffset, value: keptNanos)
+		__Raw.storeWord(threads, offset: offthreadToldOffset, value: __Raw.codeAddress("offthreadsTold"))
+		return keptOnce(schedOffthreadOffset, made: threads, bytes: offthreadBytes)
+	end 'offthreads'
+
+	// offthreadLimit is Go's concurrentThreadsLimit: mostOffthreads, or on Linux and macOS fewer where the process may have fewer files open,
+	// since a lookup may open one, and macOS's getaddrinfo that can open none says that the name does not exist. At least one, where Go
+	// with a limit of no file at all would wait for good.
+	function offthreadLimit() returns Count
+		#if os(Linux) or os(macOS)
+			let limit = __Raw.frameBuffer(fileLimitBytes)
+			if failed(readFileLimit(limit)) then return mostOffthreads
+			let files = __Raw.loadWord(limit, offset: 0)
+			if files > mostOffthreads then return mostOffthreads
+			if files > filesLeftToProgram then return __Raw.wrappingSub(files, right: filesLeftToProgram)
+			return files if files != 0 else 1
+		#endif
+		#if os(Windows)
+			return mostOffthreads
+		#endif
+	end 'offthreadLimit'
+#endif

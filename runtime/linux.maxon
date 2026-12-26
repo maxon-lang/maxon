@@ -289,6 +289,10 @@
 		return signals
 	end 'signalsBlocked'
 
+	// synchronousSignals is the set of the signals that a thread's own code raises where it stands, Go's _SigUnblock of a throw or a panic
+	// (sigtab_linux_generic.go). The kernel ends the process at one that is blocked, with nothing said.
+	let synchronousSignals = ((1 as Count) shl (linuxSigill - 1)) or ((1 as Count) shl (linuxSigtrap - 1)) or ((1 as Count) shl (linuxSigbus - 1)) or ((1 as Count) shl (linuxSigfpe - 1)) or ((1 as Count) shl (linuxSigsegv - 1))
+
 	// blockEverySignal is Go's sigblock of a thread that ends, whose signals another thread is to take.
 	function blockEverySignal()
 		if not changeSignalMask(linuxSigSetMask, set: everySignal) then panic("cannot block the signals of a thread that ends")
@@ -1313,21 +1317,21 @@
 		end 'writers'
 	end 'closeWriters'
 
-	// startThread starts a worker's thread at once, on a stack of the main thread's reserve that the kernel maps and
+	// startThread starts a worker's thread at once, on a stack of a reserve, the main thread's where none is given, that the kernel maps and
 	// commits a page at a time, its lowest page the guard, whose address the context keeps for the fault handler. The context of a
-	// thread that ended has its stack still, which the new thread starts on. The last bytes of the reserve are the words around the
+	// thread that ended has its stack still, which the new thread starts on, given the same reserve. The last bytes of the reserve are the words around the
 	// thread's fs (rt.threadStart), its context's address among them; every frame record of the thread lies below them, the bound a
 	// walk of its frames keeps to (contextStackRootOffset), as the main thread's.
 	// A clone refused for want of processes is asked again (startRetried).
-	function startThread(context Count)
+	function startThread(context Count, bytes Count = stackReserveBytes)
 		var block = __Raw.loadWord(context, offset: contextStackGuardOffset)
 		if block == noStack 'unmapped'
-			block = mapReserve(stackReserveBytes)
+			block = mapReserve(bytes)
 			if failed(block) then panic("cannot map a worker thread's stack")
 			if failed(guardPage(block, bytes: linuxPageBytes)) then panic("cannot guard a worker thread's stack")
 			__Raw.storeWord(context, offset: contextStackGuardOffset, value: block)
 		end 'unmapped'
-		let top = __Raw.wrappingAdd(block, right: stackReserveBytes - threadWordsBytes)
+		let top = __Raw.wrappingAdd(block, right: __Raw.wrappingSub(bytes, right: threadWordsBytes))
 		__Raw.storeWord(context, offset: contextStackRootOffset, value: top)
 		__Raw.storeWord(top, offset: threadPointerOffset, value: context)
 		startRetried(__Raw.codeAddress("cloneWorker"), argument: top)

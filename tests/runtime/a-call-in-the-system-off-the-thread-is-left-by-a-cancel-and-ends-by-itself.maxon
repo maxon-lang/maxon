@@ -1,0 +1,83 @@
+// A call off the scheduler's threads that is in the system, a read of a pipe that the test holds, stays there after a cancel has ended the
+// wait for it: no signal breaks it off, and it ends as the pipe has something to read, on a thread that then gives everything back.
+// with: runtime/offcalls
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> a cancel ended the wait with the read in the system: true
+//> the read took the byte that came later, and its answer was dropped: true
+//> the thread blocks every signal but the synchronous ones: true
+//> records left: 0
+
+// The words of the pipe's gate past a gate's own: the ends of the pipe, what the read gave, and the signals that its thread blocks.
+let pipeReadOffset = gateBytes
+
+let pipeWriteOffset = gateBytes + wordBytes
+
+let pipeGotOffset = gateBytes + 2 * wordBytes
+
+let pipeBlockedOffset = gateBytes + 3 * wordBytes
+
+let pipeGateBytes = gateBytes + 4 * wordBytes
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	oneThreadAtMost()
+	let gate = pipeGateNew()
+	let party = partyStarted(__Raw.codeAddress("asksReads"), argument: gate, cancelled: false)
+	callBegun(gate)
+	partyCancel(party)
+	let ended = partyAnswered(party, step: "the wait that a cancel is to end")
+	say("a cancel ended the wait with the read in the system: {ended == eventCancelled and __Raw.loadAcquire(gate, offset: pipeGotOffset) == 0}\n")
+	var byte = 1 as Count
+	if sysWrite(__Raw.loadWord(gate, offset: pipeWriteOffset), data: __Raw.addressOf(byte), length: 1) != 1 then panic("the pipe took no byte")
+	callsSettled()
+	say("the read took the byte that came later, and its answer was dropped: {__Raw.loadWord(gate, offset: pipeGotOffset) == 1 and gateCount(gate, offset: gateDroppedOffset) == 1}\n")
+	say("the thread blocks every signal but the synchronous ones: {__Raw.loadWord(gate, offset: pipeBlockedOffset) == signalsWanted()}\n")
+	closeFd(__Raw.loadWord(gate, offset: pipeReadOffset))
+	closeFd(__Raw.loadWord(gate, offset: pipeWriteOffset))
+	gateGiven(gate)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	say("records left: {recordsLeft()}\n")
+	return 0
+end 'main'
+
+// pipeGateNew is a gate with a pipe, whose read end waits as any read of a file does.
+function pipeGateNew() returns Count
+	let gate = gateSized(pipeGateBytes, wait: waitsForGood)
+	if eventChildPipe(__Raw.wrappingAdd(gate, right: pipeReadOffset), childWrites: false) != 0 then panic("cannot make a pipe")
+	__Raw.storeWord(gate, offset: pipeGotOffset, value: 0)
+	return gate
+end 'pipeGateNew'
+
+function asksReads(gate Count) returns Count
+	return asksFor(__Raw.codeAddress("readsPipe"), gate: gate)
+end 'asksReads'
+
+function readsPipe(call Count) returns Count
+	let gate = gateOfCall(call)
+	__Raw.storeWord(gate, offset: pipeBlockedOffset, value: signalsBlocked())
+	eventSignal(__Raw.loadWord(gate, offset: gateBegunOffset))
+	var byte = 0 as Count
+	let got = sysRead(__Raw.loadWord(gate, offset: pipeReadOffset), buffer: __Raw.addressOf(byte), length: 1)
+	__Raw.storeRelease(gate, offset: pipeGotOffset, value: got)
+	return standInAnswers(call)
+end 'readsPipe'
+
+// signalsWanted is every signal but the two that no thread can block and the five that say that the thread's own code failed.
+function signalsWanted() returns Count
+	#if os(Linux)
+		return everySignal xor (signalSetBit(linuxSigkill) or signalSetBit(linuxSigstop) or signalSetBit(linuxSigsegv) or signalSetBit(linuxSigbus) or signalSetBit(linuxSigfpe) or signalSetBit(linuxSigill) or signalSetBit(linuxSigtrap))
+	#endif
+	#if os(macOS)
+		return everySignal xor (signalSetBit(macosSigkill) or signalSetBit(macosSigstop) or signalSetBit(macosSigsegv) or signalSetBit(macosSigbus) or signalSetBit(macosSigfpe) or signalSetBit(macosSigill) or signalSetBit(macosSigtrap))
+	#endif
+	#if os(Windows)
+		return 0
+	#endif
+end 'signalsWanted'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

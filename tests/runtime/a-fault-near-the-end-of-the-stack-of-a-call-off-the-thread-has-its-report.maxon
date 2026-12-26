@@ -1,0 +1,37 @@
+// A fault deep in a call off the scheduler's threads, with less of the thread's stack left than its report takes, is reported all the same:
+// the handler runs on the thread's signal stack. The stack is the small one that such a thread is given.
+// with: runtime/offcalls
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: the stack has 2 MB: true
+// expect-stderr: panic: nil pointer or invalid memory access at rip=0x
+// expect-stderr: the failure is in the call of a test, on a thread of the runtime's own
+
+// What is left of the stack where the call faults, above the guard's page: less than the handler and the listing use, more than one more
+// frame of the descent.
+let leftBytes = 1024 as Count
+
+let statedBytes = 2097152 as Count
+
+function main() returns ExitCode
+	_ = asksFor(__Raw.codeAddress("faultsDeep"), gate: gateNew(waitsForGood))
+	panic("the program outlived the fault of a call")
+end 'main'
+
+function faultsDeep(call Count) returns Count
+	let context = __Raw.threadContext()
+	let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
+	let held = __Raw.wrappingSub(__Raw.loadWord(context, offset: contextStackRootOffset), right: guard)
+	let near = held <= statedBytes + 2 * stackGuardBytes and held >= statedBytes - 2 * stackGuardBytes
+	write(standardErrorStream, text: "the stack has 2 MB: {near}\n")
+	return descends(__Raw.wrappingAdd(guard, right: stackGuardBytes + leftBytes), level: 0)
+end 'faultsDeep'
+
+// descends calls itself until its frame lies below an address, and then writes to no place.
+function descends(until Count, level Count) returns Count
+	var here = level
+	if __Raw.addressOf(here) <= until then __Raw.storeWord(0, offset: 0, value: level)
+	return __Raw.wrappingAdd(descends(until, level: __Raw.wrappingAdd(level, right: 1)), right: here)
+end 'descends'

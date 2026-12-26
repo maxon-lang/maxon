@@ -1,0 +1,184 @@
+// What the tests of a call off the scheduler's threads share (runtime/offthread.maxon): a stand-in for the system's call, which stays in the
+// call until the test lets it go, as a lookup does that no server answers, and a party that asks for it. The gate is the record of one such
+// call, by which the test holds it and is told what became of it.
+// with: runtime/wakes
+// with: runtime/watches
+
+// wasm32-wasi has no threads.
+#if os(Windows) or os(Linux) or os(macOS)
+	// A gate: the note that lets the call go, the user event that says a thread is in the call, how long the party waits in nanoseconds from
+	// its ask on, or waitsForGood, how many
+	// answers the party took and how many nobody took, and the answer that the party found.
+	export let gateNoteOffset = 0 as Count
+
+	export let gateBegunOffset = 8 as Count
+
+	export let gateWaitOffset = 16 as Count
+
+	export let gateTakenOffset = 24 as Count
+
+	export let gateDroppedOffset = 32 as Count
+
+	export let gateAnswerOffset = 40 as Count
+
+	export let gateBytes = 48 as Count
+
+	export let waitsForGood = 0 as Count
+
+	// A stand-in's call: its gate, and its answer, which is the gate's address turned over so that no word of zeroes passes for it.
+	let standInGateOffset = offcallHeaderBytes
+
+	let standInAnswerOffset = offcallHeaderBytes + wordBytes
+
+	let standInBytes = 2 * wordBytes
+
+	export function gateNew(wait Count) returns Count
+		return gateSized(gateBytes, wait: wait)
+	end 'gateNew'
+
+	// gateSized is a gate of so many bytes, whose words past a gate's own are the test's to write.
+	export function gateSized(bytes Count, wait Count) returns Count
+		let gate = alloc(bytes)
+		__Raw.storeWord(gate, offset: gateNoteOffset, value: 0)
+		__Raw.storeWord(gate, offset: gateBegunOffset, value: eventUserNew())
+		__Raw.storeWord(gate, offset: gateWaitOffset, value: wait)
+		__Raw.storeWord(gate, offset: gateTakenOffset, value: 0)
+		__Raw.storeWord(gate, offset: gateDroppedOffset, value: 0)
+		__Raw.storeWord(gate, offset: gateAnswerOffset, value: 0)
+		return gate
+	end 'gateSized'
+
+	export function gateGiven(gate Count)
+		eventUserFree(__Raw.loadWord(gate, offset: gateBegunOffset))
+		free(gate)
+	end 'gateGiven'
+
+	// gateShut is whether the test has not let the call of a gate go: the note's word holds the thread that sleeps on it where the system's
+	// sleep is not a futex.
+	export function gateShut(gate Count) returns bool
+		return __Raw.loadAcquire(gate, offset: gateNoteOffset) != noteWoken
+	end 'gateShut'
+
+	// gateOpened lets the call of a gate end.
+	export function gateOpened(gate Count)
+		notewakeup(gate, offset: gateNoteOffset)
+	end 'gateOpened'
+
+	// callBegun parks until a thread is in the call of a gate.
+	export function callBegun(gate Count)
+		endedByWatchdog(__Raw.loadWord(gate, offset: gateBegunOffset), step: "the call that a thread is to make")
+	end 'callBegun'
+
+	// gateCount is how many answers of a gate's call were taken or were not, by the count's offset.
+	export function gateCount(gate Count, offset Count) returns Count
+		return __Raw.loadAcquire(gate, offset: offset)
+	end 'gateCount'
+
+	// asksHeld is a party's code: it has a thread make the call of a gate, and gives how its wait ended.
+	export function asksHeld(gate Count) returns Count
+		return asksFor(__Raw.codeAddress("standsInCall"), gate: gate)
+	end 'asksHeld'
+
+	// asksFor has a thread run a code that answers as standsInCall does, and gives how the wait ended.
+	export function asksFor(code Count, gate Count) returns Count
+		let call = offcallNew(code, drop: __Raw.codeAddress("standInDropped"), names: __Raw.codeAddress("standInNamed"), bytes: standInBytes)
+		__Raw.storeWord(call, offset: standInGateOffset, value: gate)
+		let wait = __Raw.loadWord(gate, offset: gateWaitOffset)
+		let ended = offthreadCall(call, deadline: eventNoDeadline if wait == waitsForGood else eventDeadline(wait))
+		if ended != eventReady then return ended
+		if __Raw.loadWord(call, offset: standInAnswerOffset) != not gate then panic("the answer of a call off the thread is not the one that the thread gave")
+		_ = __Raw.atomicAdd(gate, offset: gateTakenOffset, value: 1)
+		offcallFree(call)
+		return ended
+	end 'asksFor'
+
+	function standsInCall(call Count) returns Count
+		let gate = gateOfCall(call)
+		eventSignal(__Raw.loadWord(gate, offset: gateBegunOffset))
+		notesleep(gate, offset: gateNoteOffset)
+		return standInAnswers(call)
+	end 'standsInCall'
+
+	export function gateOfCall(call Count) returns Count
+		return __Raw.loadWord(call, offset: standInGateOffset)
+	end 'gateOfCall'
+
+	export function standInAnswers(call Count) returns Count
+		__Raw.storeWord(call, offset: standInAnswerOffset, value: not gateOfCall(call))
+		return 0
+	end 'standInAnswers'
+
+	function standInDropped(call Count) returns Count
+		_ = __Raw.atomicAdd(gateOfCall(call), offset: gateDroppedOffset, value: 1)
+		return 0
+	end 'standInDropped'
+
+	function standInNamed(line Count, at Count) returns Count
+		return dumpText(line, at: at, text: "the call of a test")
+	end 'standInNamed'
+
+	// oneThreadAtMost bounds the threads that make calls to one, so that a call is made only once the thread is done with the one before.
+	export function oneThreadAtMost()
+		__Raw.storeRelease(offthreads(), offset: offthreadBoundOffset, value: 1)
+	end 'oneThreadAtMost'
+
+	// callsSettled parks until the one thread (oneThreadAtMost) is done with every call that was asked for before: it makes one more, which
+	// ends at once, and its turn comes last.
+	export function callsSettled()
+		let gate = gateNew(waitsForGood)
+		if asksFor(__Raw.codeAddress("standInAnswers"), gate: gate) != eventReady then panic("a call that ends at once was not answered")
+		gateGiven(gate)
+	end 'callsSettled'
+
+	// ThreadCounts is what the record of the threads says of them in one hold of its lock: how many there are, how many of them wait for a call
+	// by their count and by their list, and how many were started since the program began. A list that names a thread twice has no end, so no
+	// more of it are counted than threads are kept, and one.
+	export type ThreadCounts
+		export var running as Count
+		export var idle as Count
+		export var listed as Count
+		export var starts as Count
+
+		export static function now() returns Self
+			let threads = offthreads()
+			lock(threads, offset: offthreadLockOffset)
+			var listed = 0 as Count
+			var thread = __Raw.loadWord(threads, offset: offthreadIdleOffset)
+			while thread != noThread and listed <= mostKept 'list'
+				listed = __Raw.wrappingAdd(listed, right: 1)
+				thread = __Raw.loadWord(thread, offset: contextIdleNextOffset)
+			end 'list'
+			let counts = Self{running: __Raw.loadWord(threads, offset: offthreadRunningOffset), idle: __Raw.loadWord(threads, offset: offthreadIdleCountOffset), listed: listed, starts: __Raw.loadWord(threads, offset: offthreadStartsOffset)}
+			unlock(threads, offset: offthreadLockOffset)
+			return counts
+		end 'now'
+	end 'ThreadCounts'
+
+	// awaitThreadsIdle sleeps until every thread there is waits for a call, and awaitThreadsEnded until there is none. The caller has set
+	// testWatch.
+	export function awaitThreadsIdle()
+		watchUntil(__Raw.codeAddress("threadsAreIdle"), argument: offthreads())
+	end 'awaitThreadsIdle'
+
+	function threadsAreIdle(threads Count) returns Count
+		return set if __Raw.loadAcquire(threads, offset: offthreadRunningOffset) <= __Raw.loadAcquire(threads, offset: offthreadIdleCountOffset) else unset
+	end 'threadsAreIdle'
+
+	export function awaitThreadsEnded()
+		watchUntil(__Raw.codeAddress("threadsHaveEnded"), argument: offthreads())
+	end 'awaitThreadsEnded'
+
+	function threadsHaveEnded(threads Count) returns Count
+		return set if __Raw.loadAcquire(threads, offset: offthreadRunningOffset) == 0 else unset
+	end 'threadsHaveEnded'
+
+	// callsInLine is how many calls wait for a thread.
+	export function callsInLine() returns Count
+		return __Raw.loadAcquire(offthreads(), offset: offthreadLinedOffset)
+	end 'callsInLine'
+
+	// recordsLeft is how many calls' records nobody has given back.
+	export function recordsLeft() returns Count
+		return __Raw.loadAcquire(offthreads(), offset: offthreadCallsOffset)
+	end 'recordsLeft'
+#endif

@@ -5823,8 +5823,11 @@ Available on `x64-windows`, `arm64-macos`, `arm64-linux` and `x64-linux`; refuse
 `wasm32-wasi`. Windows and macOS resolve host names through the platform resolver (`GetAddrInfoW` and
 `getaddrinfo`, asked for both address families), which returns every address the name has, in the order the
 system gives them; on Windows a call that fails with `WSATRY_AGAIN` is made again, up to two calls within 5 s.
-A call of the platform resolver is not bounded by a deadline, `deadlineMs` or another: it runs to its end, and a
-deadline that passed meanwhile ends what would follow it. On Windows a non-ASCII host name reaches the
+`deadlineMs` and a cancel end the wait for the platform resolver as they end any other, and the coroutines beside it go on
+meanwhile, on every target. The system does not take its call back: it runs on in a thread of the runtime's until the system
+gives up, and its answer is dropped. At most 500 such calls are made at a time (Go's limit; on macOS 30 fewer than the
+process may have files open, where that is less), and a lookup past them waits its turn, within its own deadline. On Windows a
+non-ASCII host name reaches the
 resolver in its Unicode form, and Windows applies IDNA to it; the other targets hand the name's UTF-8 bytes to
 their resolver as they are.
 
@@ -6437,9 +6440,8 @@ than one `chunked`, `chunked` in HTTP/1.0, a status line that is not HTTP/1.x's,
 
 Every exchange has a deadline: `HttpClientLimits.timeoutMs`, 30000 by default, covers the whole `send`, from the
 first connect, that of a proxy too, to the last body byte, every request of a chain of [redirects](#redirects) included, and throws
-`HttpError.timedOut` when it passes, also where the server never stops sending. One wait is not bounded: on macOS and
-Windows the platform resolver looks a host name up ([TcpClient](#tcpclient)), and a call of it cannot be cut short, so a
-slow lookup holds a `send` past its deadline, which then throws `timedOut`. A response whose body is longer than
+`HttpError.timedOut` when it passes, also where the server never stops sending or a host name's lookup never ends. A response whose
+body is longer than
 `HttpClientLimits.maxBodyBytes` throws `HttpError.bodyTooLarge`, however it is framed; the default is
 `HttpBodyCap.unbounded`.
 
@@ -6795,7 +6797,7 @@ end 'HttpProxyError'
 | Member | Type | Description |
 |--------|------|-------------|
 | `HttpClientLimits.create()` | `HttpClientLimits` | The defaults: `timeoutMs` 30000, `maxBodyBytes` `unbounded`. |
-| `timeoutMs` | `HttpExchangeDeadlineMs` | Milliseconds for the whole `send`, every connect and every request of a chain of redirects included; a lookup of a name on macOS and Windows can outlast it (above). `int(1 to 4294967295)`. |
+| `timeoutMs` | `HttpExchangeDeadlineMs` | Milliseconds for the whole `send`, every connect and every request of a chain of redirects included. `int(1 to 4294967295)`. |
 | `maxBodyBytes` | `HttpBodyCap` | The most that the body of the returned response may hold: `unbounded`, or `atMost(bytes HttpByteCap)`. |
 
 ### HttpRequest

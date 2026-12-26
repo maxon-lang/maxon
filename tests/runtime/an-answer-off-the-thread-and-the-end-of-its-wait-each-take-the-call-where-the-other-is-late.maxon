@@ -1,0 +1,91 @@
+// One word decides whose a call off the scheduler's threads is, between the thread that answers and the green thread that leaves, and each side
+// is held back here until the other has been first. A green thread whose wait a cancel ended and that finds the answer there has it, and gives
+// its event entry back only once the signal that the thread owes has come. A thread whose answer finds the green thread gone drops it.
+// with: runtime/members
+// with: runtime/offcalls
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> the answer came as the cancelled wait had ended: taken true, dropped false
+//> the wait went on for the signal of an answer that was there: true
+//> the answer had come before the cancel: taken true, dropped false
+//> the wait had ended before the answer: taken false, dropped true
+//> records left: 0
+
+function main() returns ExitCode
+	oneThreadAtMost()
+	leavesLate()
+	signalsLate()
+	answersLate()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	say("records left: {recordsLeft()}\n")
+	return 0
+end 'main'
+
+// leavesLate holds the green thread between the end of its wait and its look at the call, and has the call answered meanwhile.
+function leavesLate()
+	let gate = gateNew(waitsForGood)
+	let party = partyInCall(gate, holds: testHoldOffcallLeaving)
+	partyCancel(party)
+	if not awaitHeld(testHoldOffcallLeaving) then panic("the green thread that leaves was never held")
+	gateOpened(gate)
+	callsSettled()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	sayWhose("the answer came as the cancelled wait had ended", party: party, gate: gate, status: eventReady)
+end 'leavesLate'
+
+// signalsLate holds the thread between its answer and its signal, and has the green thread leave meanwhile.
+function signalsLate()
+	let gate = gateNew(waitsForGood)
+	let party = partyInCall(gate, holds: testHoldOffcallAnswered)
+	gateOpened(gate)
+	if not awaitHeld(testHoldOffcallAnswered) then panic("the thread that answers was never held")
+	partyCancel(party)
+	watchUntil(__Raw.codeAddress("waitsForSignal"), argument: __Raw.loadWord(party, offset: partyGreenOffset))
+	say("the wait went on for the signal of an answer that was there: {gateCount(gate, offset: gateTakenOffset) == 0}\n")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	sayWhose("the answer had come before the cancel", party: party, gate: gate, status: eventReady)
+end 'signalsLate'
+
+// answersLate has the call answered only once the green thread has gone.
+function answersLate()
+	let gate = gateNew(waitsForGood)
+	let party = partyInCall(gate, holds: 0)
+	partyCancel(party)
+	let ended = partyAnswered(party, step: "the wait that a cancel ends")
+	if ended != eventCancelled then panic("the wait that a cancel ends ended with the status {ended}")
+	gateOpened(gate)
+	callsSettled()
+	sayTaken("the wait had ended before the answer", gate: gate)
+end 'answersLate'
+
+// partyInCall sets the holds and starts a party that waits for the call of a gate, which a thread is in.
+function partyInCall(gate Count, holds Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	testHoldsChange(scheduler, clear: 0, add: holds)
+	let party = partyStarted(__Raw.codeAddress("asksHeld"), argument: gate, cancelled: false)
+	callBegun(gate)
+	return party
+end 'partyInCall'
+
+// waitsForSignal is whether a green thread is parked in a wait that no cancel ends, a watch's condition.
+function waitsForSignal(g Count) returns Count
+	return set if waitsInPark(g) and waitsThroughCancel(g) else unset
+end 'waitsForSignal'
+
+function sayWhose(what String, party Count, gate Count, status Count)
+	let ended = partyAnswered(party, step: what)
+	if ended != status then panic("{what}: the wait ended with the status {ended}")
+	callsSettled()
+	sayTaken(what, gate: gate)
+end 'sayWhose'
+
+function sayTaken(what String, gate Count)
+	say("{what}: taken {gateCount(gate, offset: gateTakenOffset) == 1}, dropped {gateCount(gate, offset: gateDroppedOffset) == 1}\n")
+	gateGiven(gate)
+end 'sayTaken'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'
