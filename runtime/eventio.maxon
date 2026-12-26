@@ -172,11 +172,9 @@
 			return pollLinux(fd, events: linuxPollIn, block: block, timeout: fieldAt(block, offset: linuxPollFdBytes))
 		end 'pollNow'
 
-		// pipeProbe looks at the read end of a pipe without waiting: the count of the bytes it holds that no read has taken (FIONREAD), or
-		// where it holds none, pipeEnded once no process holds its write end (POLLHUP) and pipeHeld while one does. The poll comes before
-		// the count: a writer that writes and closes between them leaves bytes, which the count gives. Go's internal/poll has no such
-		// look: its Cmd.Wait closes the pipes after WaitDelay whatever holds them, where a run asks the pipe whether a writer lives.
-		function pipeProbe(fd Count) returns Count
+		// isHungUp is whether no process holds the other end of what fd reads, a pipe or a pair of sockets (POLLHUP), a look that takes
+		// nothing.
+		function isHungUp(fd Count) returns bool
 			let block = allocUncounted(pollProbeBytes)
 			var ready = pollNow(fd, block: block)
 			while interrupted(ready) 'again'
@@ -184,7 +182,16 @@
 			end 'again'
 			let hungUp = (__Raw.loadWord16(block, offset: linuxPollFdReventsOffset) and linuxPollHup) != 0
 			freeUncounted(block)
-			if failed(ready) then panic("runtime: the system refused a look at a pipe")
+			if failed(ready) then panic("runtime: the system refused a look at what an fd reads")
+			return hungUp
+		end 'isHungUp'
+
+		// pipeProbe looks at the read end of a pipe without waiting: the count of the bytes it holds that no read has taken (FIONREAD), or
+		// where it holds none, pipeEnded once no process holds its write end (isHungUp) and pipeHeld while one does. The poll comes before
+		// the count: a writer that writes and closes between them leaves bytes, which the count gives. Go's internal/poll has no such
+		// look: its Cmd.Wait closes the pipes after WaitDelay whatever holds them, where a run asks the pipe whether a writer lives.
+		function pipeProbe(fd Count) returns Count
+			let hungUp = isHungUp(fd)
 			var held = 0 as Count
 			if failed(__Raw.syscall3(linuxSysIoctl, arg1: fd, arg2: linuxFionread, arg3: __Raw.addressOf(held))) then panic("runtime: the system refused to say what a pipe holds")
 			return probeAnswer(held and lowHalfMask, writerGone: hungUp)

@@ -714,6 +714,12 @@ release's version as its heading when the release is cut.
   which `ProcessHandle.killTree`, `StreamingSubprocess.endTree` and `endAtDeadline` answered as `survived`. The `osError` of
   a `treeNotEnded` for such a tree is that error too (`os error 5`), where it was 31.
   Fix: add a `refused` arm to a match of a `TreeEnd`; compare a `treeNotEnded`'s code with the error of a refusal.
+- On Linux a run whose deadline comes after its child's exit, before the run's `maxon-reaper` has reported that exit, answers
+  as the exit does (`outputHeld` where a process still holds the output), where 0.7.0 answered a `timeout`; a reaper that
+  reports nothing for five seconds more makes the answer `statusLost`. Where the reaper was ended or stopped from outside
+  and the child has exited, an end of the run's tree answers `treeNotEnded`, since nothing says that the tree has ended,
+  where 0.7.0 answered that it had.
+  Fix: handle `outputHeld`, `statusLost` and `treeNotEnded` beside `timeout` where a run's deadline is handled.
 - On Linux a child is given the open-file limit that its parent started with only while the parent's limit still reads as
   its start raised it, so a limit set since from outside (`prlimit`) is the child's, where 0.7.0 replaced it.
   Fix: a child that needs one limit sets it itself, or is started through a shell that does (`ulimit -S -n`).

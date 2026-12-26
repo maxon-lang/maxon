@@ -2172,7 +2172,7 @@ output `run` collected; `wait` throws empty fields. Whether the status is availa
 depends on whether the child finished dying before the process holding it, such as a debugger's stub, let it go.
 On Linux it is also the answer of a run whose reaper was ended from outside before it relayed the child's status
 (the reaper's report of the child's exit comes first, so the answer never depends on timing), and an end of that run's
-tree then reaches only what descends from the child. It is also the answer of a run whose deadline came after the child's exit while
+tree then reaches only what descends from the child, and is not complete (`treeNotEnded`) where the child has ended before it. It is also the answer of a run whose deadline came after the child's exit while
 the reaper, stopped from outside or starved of its processor, did not relay the status within 5 seconds more.
 
 | Method | Returns | Description |

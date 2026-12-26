@@ -1,0 +1,111 @@
+// A child with a launcher route is a transport, whose run waits at its exit for its tree to end by itself, and ends only what still runs
+// after that. On Linux the run's reaper says when the tree has ended. A reaper that is stopped or was killed says nothing, neither of
+// the tree nor of the child's status, and a status that is lost is no answer about the tree: the run then ends the tree itself. The
+// child, a shell, leaves a process and exits. The end finds that process below a reaper that is stopped, and ends it. Behind one that was
+// killed the process descends from nothing that the run knows, so the end cannot reach it, and says that it is not complete. The test holds
+// the run's settle back until the status is lost, by the lock that the settle takes, and the wait for the status has the short bound
+// (testShortTreeEnd) until then alone, so that no end has less than its own time.
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/ends
+// with: runtime/looks
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> a stopped reaper: the child's status is lost, the end at the exit: made, with 1 named, the process that it left has ended: true
+//> a stopped reaper: an end of the tree after it: the process tree ended
+//> a killed reaper: the child's status is lost, the end at the exit: not complete, the process that it left has ended: false
+//> a killed reaper: an end of the tree after it: the process tree could not be fully ended
+
+let StaysLine = "stays"
+
+let LeavesLine = "leaves"
+
+let LeaverSteps = "\"$0\" await \"$1\" stays & \"$0\" await \"$1\" leaves; exit 7"
+
+// The bound of a look for a state whose absence only the runner's deadline is to end.
+let UnboundedNanos = 600000 * nanosPerMilli
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	trial("a stopped reaper", isKilled: false)
+	trial("a killed reaper", isKilled: true)
+	return 0
+end 'main'
+
+function shell() returns Executable
+	return Executable.path(try FilePath.from("/bin/sh") otherwise panic("the shell has no path"))
+end 'shell'
+
+function trial(name String, isKilled bool)
+	let rendezvous = rendezvousOpen()
+	var child = try StreamingSubprocess.spawn(shell(), arguments: ["-c", LeaverSteps.clone(), ownPath(), portOfRendezvous(rendezvous)]) otherwise panic("the transport did not start")
+	try child.setLauncherRoute(Option.some(LauncherRoute.create(shell(), arguments: ["-c", "exit 0"]))) otherwise panic("the route was refused")
+	let one = memberMet(rendezvous, step: "the first process of the run")
+	let other = memberMet(rendezvous, step: "the second process of the run")
+	let stays = memberThatSaid(StaysLine, one: one, other: other)
+	let leaves = memberThatSaid(LeavesLine, one: one, other: other)
+	let left = opened(memberPid(stays))
+	var slot = 0 as Count
+	let record = childFrom(handleTable(), from: __Raw.addressOf(slot))
+	if record == 0 then panic("the run has no record of its child")
+	let wait = childWait(record)
+	let pid = wordAt(wait, offset: waitPidOffset)
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	let exiting = opened(pid)
+	_ = signalProcess(reaper, signal: stopSignal)
+	_ = lookUntil(UnsignalledState.stoppedNotOurs(reaper), withinNanos: UnboundedNanos)
+	mutexLock(wait, offset: waitSettleLockOffset)
+	memberLetGo(leaves)
+	_ = lookUntil(UnsignalledState.exitOver(exiting), withinNanos: UnboundedNanos)
+	if isKilled 'killed'
+		_ = signalProcess(reaper, signal: killSignal)
+	end 'killed' else 'stopped'
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd)
+		statusAwaited(wait)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	end 'stopped'
+	mutexUnlock(wait, offset: waitSettleLockOffset)
+	childDrop(record)
+	let status = waitText(child)
+	let exitEnd = try child.exitTreeEnd() otherwise panic("the child was released")
+	let hasEnded = lookUntil(UnsignalledState.exitOver(left), withinNanos: 0)
+	print("{name}: {status}, the end at the exit: {exitEndText(exitEnd)}, the process that it left has ended: {hasEnded}\n")
+	print("{name}: an end of the tree after it: {child.endTree().displayReason()}\n")
+	child.release()
+	memberLetGo(stays)
+	_ = lookUntil(UnsignalledState.exitOver(left), withinNanos: UnboundedNanos)
+	if not isKilled then _ = signalProcess(reaper, signal: continueSignal)
+	_ = lookUntil(UnsignalledState.reapedByAnother(pid), withinNanos: UnboundedNanos)
+	_ = lookUntil(UnsignalledState.reapedByAnother(reaper), withinNanos: UnboundedNanos)
+	osProcessClose(left)
+	osProcessClose(exiting)
+	rendezvousClose(rendezvous)
+end 'trial'
+
+function waitText(child StreamingSubprocess) returns String
+	let status = try child.wait() otherwise (e) 'ended'
+		return match e 'error'
+			statusLost gives "the child's status is lost"
+			timeout or
+			treeNotEnded or
+			outputHeld or
+			executableNotFound or
+			foundRelativeToWorkingDirectory or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge gives e.displayReason()
+		end 'error'
+	end 'ended'
+	return status.description()
+end 'waitText'
+
+function exitEndText(exitEnd ExitTreeEnd) returns String
+	return match exitEnd 'end'
+		notAsked gives "not made"
+		ended(left) gives "made, with {left.count()} named"
+		notEnded gives "not complete"
+	end 'end'
+end 'exitEndText'

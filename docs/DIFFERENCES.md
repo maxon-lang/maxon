@@ -2677,7 +2677,8 @@
   subreaper for its runs, and its own waits are unchanged. The reaper exits once the run is released and has no child left, so a
   program that makes many runs keeps no process for a run whose tree is gone. A reaper ended from outside before it relayed the
   child's status makes the run's answer `statusLost`, deterministically (the order of the relay's records decides), and an end of
-  such a run reaches only what descends from the child. A deadline that finds no status asks the child's own pidfd: a child that had
+  such a run reaches only what descends from the child, and is not complete where the child has ended before it, since nothing says then
+  that no process of the tree runs. A deadline that finds no status asks the child's own pidfd: a child that had
   exited by then is the run's exit, whose status the run waits for, five seconds at most, and a reaper that relays none by then (one
   stopped from outside) makes the answer `statusLost` too
   (`tests/runtime/a-run-whose-deadline-comes-before-its-child-s-exit-is-relayed-answers-the-exit.maxon`). One ended after it relayed the status leaves the run's answer as it was,
