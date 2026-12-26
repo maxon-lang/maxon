@@ -1,0 +1,66 @@
+// With MAXON_MOVE_STACKS the last 64 stacks that moves left stay where they were, out of everybody's reach, so that a use of an address
+// into one is a fault. They hold no memory of the system's: a green thread that goes some megabytes deep would otherwise hold 64 times that.
+// with: runtime/foreigners
+// with: runtime/frames
+// with: runtime/members
+// with: runtime/moves
+// model-gap: growth
+// The memory of a process is read where Linux says it.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> the left stacks hold less than two of them: yes
+
+// A frame of testDeep takes a page, and testLevels of them some 4 MiB of a stack of 8.
+let testFrameBytes = 4096 as Count
+
+let testLevels = 1024 as Count
+
+// testMoves is more moves than there are stacks kept.
+let testMoves = 80 as Count
+
+// testMost is less than two of the stacks take.
+let testMost = 0x800000 as Count
+
+function main() returns ExitCode
+	#if os(Linux)
+		_ = onMovingStack(__Raw.codeAddress("testDeep"))
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function testDeep(g Count) returns Count
+		return testDown(testLevels)
+	end 'testDeep'
+
+	// testDown touches a page of the stack at each level, and at the last has the stack move again and again.
+	function testDown(n Count) returns Count
+		let kept = __Raw.frameBuffer(testFrameBytes)
+		__Raw.storeWord(kept, offset: 0, value: n)
+		if n == 0 'deepest'
+			let before = testResident()
+			_ = __Raw.setStackLimit(everyCheck)
+			_ = testAgain(testMoves)
+			stackStands()
+			let after = testResident()
+			print("the left stacks hold less than two of them: {"yes" if after < __Raw.wrappingAdd(before, right: testMost) else "no, {before} bytes before and {after} after"}\n")
+			return 0
+		end 'deepest'
+		let below = testDown(__Raw.wrappingSub(n, right: 1))
+		return __Raw.wrappingAdd(below, right: __Raw.loadWord(kept, offset: 0))
+	end 'testDown'
+
+	// testAgain calls itself, so it keeps its check in every link.
+	function testAgain(n Count) returns Count
+		if n == 0 then return 0
+		return __Raw.wrappingAdd(testAgain(__Raw.wrappingSub(n, right: 1)), right: n)
+	end 'testAgain'
+
+	// testResident is how much memory the process holds: the second number of its statm, in pages.
+	function testResident() returns Count
+		let pages = fileText("/proc/self/statm")
+		// The search counts from 1, so it gives the place after the blank.
+		let from = stringFind(pages, needle: " ", from: 0)
+		let past = __Raw.wrappingSub(stringFind(pages, needle: " ", from: from), right: 1)
+		return entriesBytes(decimalOf(pages.sliceBytes(from, endPos: past)), each: physPageSize())
+	end 'testResident'
+#endif

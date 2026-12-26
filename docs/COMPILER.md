@@ -9556,7 +9556,7 @@ growth, so it doubles the first stack eleven times (`g.stackDoublings`).
   thread goes on to its stop then, from where the dump lists it.
 - **`MAXON_MOVE_STACKS=<n>`** has every limit above every stack pointer, so that each check comes to `rt.moreStack`, and moves the stack at
   every nth of a thread's, whether it has the room or not, as Go's `stackForceMove`. The stack that is left cannot be read or written any
-  more, and stays so until 64 others have been left (`retireStack`), so that a use of an address of it is a fault. The link leaves most checks
+  more and holds no memory, and stays so until 64 others have been left (`retireStack`), so that a use of an address of it is a fault. The link leaves most checks
   out, so `corpus` and `spec-test` take `--move-stacks=<n>`, which builds each program with `--keep-entry-checks` and sets the variable for it
   alone. A green thread that is asked to stop moves no more until the ask has changed a return of it: a signal comes as a system call returns, which
   a move is made of, so one that moved at each call would refuse nearly every ask.
