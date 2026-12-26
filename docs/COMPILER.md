@@ -9394,8 +9394,9 @@ on no such stack: the worker of the library runs them, and calls C from where it
 **The growth of a stack.** `rt.moreStack` has the green thread's stack go over to a larger one (`stackGrown`, `runtime/stacks.maxon`, Go's
 `newstack` and `copystack`) and goes on in the function's body there. The limit of a stack lies 928 bytes above the lowest address that code
 may write (`stackUnderLimitBytes`): the 128 that a function which passed its check may take under the limit, and the 800 of the runtime's
-functions and the hand-written code there. On Windows 4,096 more hold the system's dispatch of an exception. A green thread starts with 2 KiB,
-or 8 KiB on Windows (`firstStackClass`), and each growth at least doubles that, up to 256 MiB (`stackReserveBytes`): a recursion without
+functions and the hand-written code there. On Windows 4,608 more hold the system's dispatch of an exception (`dispatchRoomBytes`),
+some 2,600 bytes with AVX2 and 1,600 more with AVX-512. A green thread starts with 2 KiB,
+or 8 KiB on Windows (`firstStackClass`), of which 2,656 lie above the limit, and each growth at least doubles that, up to 256 MiB (`stackReserveBytes`): a recursion without
 end comes to the limit of the largest, and ends in `panic: stack overflow` there (`stackOverflowed`). The program meets no fault, so the
 debugger keeps a trap at the start of that function, and a stop there is the
 fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/debugger/engine.maxon`). The machine model follows no
