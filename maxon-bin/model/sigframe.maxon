@@ -121,11 +121,14 @@ function storeFpstate(mutates memory Memory, at Count, regs Registers) throws Fa
 	try memory.storeWord(ir.wrapAdd(at, b: xstateBytes()), value: linuxFpXstateMagic2, width: ir.RawWidth.width32)
 end 'storeFpstate'
 
-// storeSiginfo writes the siginfo of a signal: its number, its si_code, and the address of a fault or the process that sent it.
+// storeSiginfo writes the siginfo of a signal: its number, its si_code, and the address of a fault, the process that sent it or
+// the timer whose expiry it is.
 function storeSiginfo(mutates memory Memory, at Count, signal Count, cause SignalCause) throws Fault
 	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoSignoOffset), value: signal, width: ir.RawWidth.width32)
 	match cause 'cause'
 		sent(code) then try storeSentInfo(memory, at: at, code: code)
+		fromKernel then try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoCodeOffset), value: linuxSiKernel, width: ir.RawWidth.width32)
+		timer(id, overrun) then try storeTimerInfo(memory, at: at, id: id, overrun: overrun)
 		fault(code, address) then try storeFaultInfo(memory, at: at, code: code, address: address)
 	end 'cause'
 end 'storeSiginfo'
@@ -134,6 +137,12 @@ function storeSentInfo(mutates memory Memory, at Count, code Count) throws Fault
 	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoCodeOffset), value: code, width: ir.RawWidth.width32)
 	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoPidOffset), value: modelProcessId, width: ir.RawWidth.width32)
 end 'storeSentInfo'
+
+function storeTimerInfo(mutates memory Memory, at Count, id Count, overrun Count) throws Fault
+	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoCodeOffset), value: linuxSiTimer, width: ir.RawWidth.width32)
+	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoTimerIdOffset), value: id and timerIdMask, width: ir.RawWidth.width32)
+	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoOverrunOffset), value: overrun and timerIdMask, width: ir.RawWidth.width32)
+end 'storeTimerInfo'
 
 function storeFaultInfo(mutates memory Memory, at Count, code Count, address Count) throws Fault
 	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoCodeOffset), value: code, width: ir.RawWidth.width32)

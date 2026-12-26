@@ -154,7 +154,7 @@ let contextSwitchOffset = 256 as Count
 let contextHandlerRecordOffset = 544 as Count
 
 // contextBytes is the size of a thread's context.
-let contextBytes = 616 as Count
+let contextBytes = 624 as Count
 
 // systemRecordSpOffset is where a system record holds the stack pointer of the code that made the call, the record's owner flag: set first, cleared last, and 0 while no call holds the record.
 let systemRecordSpOffset = 0 as Count
@@ -588,6 +588,18 @@ let linuxSysTimerfdCreate = 283 as Count
 // linuxSysTimerfdSettime is timerfd_settime(fd, flags, new struct itimerspec, old struct itimerspec): arms a timerfd to the nanosecond and takes back an expiry that nothing has read.
 let linuxSysTimerfdSettime = 286 as Count
 
+// linuxSysSetitimer is setitimer(which, new struct itimerval, old struct itimerval): arms one of the timers of the whole process, whose signal goes to whichever thread takes it, or disarms it with a zero it_value.
+let linuxSysSetitimer = 38 as Count
+
+// linuxSysTimerCreate is timer_create(clock, struct sigevent, timer id): makes a timer of the process, unarmed, that tells each expiry as the sigevent says, and writes its id, 32 bits.
+let linuxSysTimerCreate = 222 as Count
+
+// linuxSysTimerSettime is timer_settime(timer id, flags, new struct itimerspec, old struct itimerspec): arms a timer of timer_create, or disarms it with a zero it_value.
+let linuxSysTimerSettime = 223 as Count
+
+// linuxSysTimerDelete is timer_delete(timer id): ends a timer of timer_create.
+let linuxSysTimerDelete = 226 as Count
+
 // linuxSysPidfdOpen is pidfd_open(pid, flags): an fd that the event queue sees readable once the process has ended, which the kernel has from 5.3, under the same number on every architecture.
 let linuxSysPidfdOpen = 434 as Count
 
@@ -704,6 +716,27 @@ let linuxTfdTimerCancelOnSet = 2 as Count
 
 // linuxItimerspecIntervalOffset is where a struct itimerspec holds it_interval, the timespec of the timer's period, whose zero makes it fire once.
 let linuxItimerspecIntervalOffset = 0 as Count
+
+// linuxSigeventSignoOffset is where a struct sigevent holds sigev_signo, 32 bits, after the 8 bytes of sigev_value.
+let linuxSigeventSignoOffset = 8 as Count
+
+// linuxSigeventNotifyOffset is where a struct sigevent holds sigev_notify, 32 bits.
+let linuxSigeventNotifyOffset = 12 as Count
+
+// linuxSigeventThreadIdOffset is where a struct sigevent holds sigev_notify_thread_id, 32 bits: the thread that SIGEV_THREAD_ID signals.
+let linuxSigeventThreadIdOffset = 16 as Count
+
+// linuxSigevThreadId is SIGEV_THREAD_ID: each expiry sends the signal to one thread of the calling process.
+let linuxSigevThreadId = 4 as Count
+
+// linuxItimerProf is ITIMER_PROF: the setitimer timer that counts the processor time of all the process's threads, in the program and in the kernel, and sends SIGPROF.
+let linuxItimerProf = 2 as Count
+
+// linuxItimervalIntervalOffset is where a struct itimerval holds it_interval, the timeval of the period.
+let linuxItimervalIntervalOffset = 0 as Count
+
+// linuxItimervalValueOffset is where a struct itimerval holds it_value, the timeval of the first expiry, after it_interval's.
+let linuxItimervalValueOffset = 16 as Count
 
 // linuxSigactionHandlerOffset is where a struct sigaction holds the handler.
 let linuxSigactionHandlerOffset = 0 as Count
@@ -1020,8 +1053,17 @@ let linuxSiUser = 0 as Count
 // linuxSiTkill is SI_TKILL, -6 in 32 bits: the si_code of a signal that tgkill sent.
 let linuxSiTkill = 4294967290 as Count
 
-// linuxSiKernel is SI_KERNEL: the si_code of a SIGSEGV the kernel forces where it cannot write a signal's frame.
+// linuxSiKernel is SI_KERNEL: the si_code of a signal the kernel sends of its own accord, such as the SIGPROF of ITIMER_PROF and the SIGSEGV it forces where it cannot write a signal frame.
 let linuxSiKernel = 128 as Count
+
+// linuxSiTimer is SI_TIMER, -2 in 32 bits: the si_code of a signal that a timer of timer_create sent.
+let linuxSiTimer = 4294967294 as Count
+
+// linuxSiginfoTimerIdOffset is where a struct siginfo of a timer's signal holds si_timerid, 32 bits: the timer's id.
+let linuxSiginfoTimerIdOffset = 16 as Count
+
+// linuxSiginfoOverrunOffset is where a struct siginfo of a timer's signal holds si_overrun, 32 bits: the expiries that this signal stands for beside its own.
+let linuxSiginfoOverrunOffset = 20 as Count
 
 // linuxSegvMapErr is SEGV_MAPERR: the si_code of a fault at an address that no mapping holds.
 let linuxSegvMapErr = 1 as Count
@@ -1034,6 +1076,9 @@ let linuxFpeIntegerDivide = 1 as Count
 
 // linuxIllIllegalOperand is ILL_ILLOPN: the si_code of a SIGILL of an undefined instruction, ud2's.
 let linuxIllIllegalOperand = 2 as Count
+
+// linuxTimevalMicrosOffset is where a struct timeval holds tv_usec, after tv_sec, 64 bits.
+let linuxTimevalMicrosOffset = 8 as Count
 
 // linuxAtNull is AT_NULL: the end of the auxiliary vector.
 let linuxAtNull = 0 as Count
@@ -1115,6 +1160,9 @@ let linuxRlimitNofile = 7 as Count
 
 // linuxRlimitCore is RLIMIT_CORE: the largest core file a process may write, none at 0.
 let linuxRlimitCore = 4 as Count
+
+// linuxRlimitSigpending is RLIMIT_SIGPENDING: the most signals queued for the process's user, where each timer of timer_create holds one from its creation on, so that timer_create fails with EAGAIN past it.
+let linuxRlimitSigpending = 11 as Count
 
 // linuxRlimitAs is RLIMIT_AS: the most address space a process may map, a struct rlimit of the soft limit then the hard one, 64 bits each: a mapping that would take the process past the soft limit fails with ENOMEM.
 let linuxRlimitAs = 9 as Count
@@ -1243,6 +1291,10 @@ function linuxSyscallName(number Count) returns Option with String
 		290 gives Option.some("eventfd2")
 		283 gives Option.some("timerfd_create")
 		286 gives Option.some("timerfd_settime")
+		38 gives Option.some("setitimer")
+		222 gives Option.some("timer_create")
+		223 gives Option.some("timer_settime")
+		226 gives Option.some("timer_delete")
 		434 gives Option.some("pidfd_open")
 		424 gives Option.some("pidfd_send_signal")
 		41 gives Option.some("socket")
@@ -1579,6 +1631,7 @@ function contextWordName(word Count) returns Option with String
 		74 gives Option.some("contextMovingOffset")
 		75 gives Option.some("contextMoveChecksOffset")
 		76 gives Option.some("contextAsleepOffset")
+		77 gives Option.some("contextCpuTimerOffset")
 		default gives Option.none
 	end 'word'
 end 'contextWordName'

@@ -380,7 +380,8 @@ const	contextHandlerRecordOffset	68	words	runtime backend model	-	where a thread
 const	contextMovingOffset	74	words	runtime	-	where a thread's context holds how far a move of its green thread's stack is (stackGrown): stackStays, stackCopied while the words are copied and the old stack is still the green thread's, and stackChanges while the records go over to the new one.
 const	contextMoveChecksOffset	75	words	runtime	-	where a thread's context holds how many checks have come to rt.moreStack since a move, where MAXON_MOVE_STACKS has the stacks move at one check of so many.
 const	contextAsleepOffset	76	words	runtime	-	where a thread's context on macOS holds 1 while the thread is in a wait of the runtime's own: a sema's sleep, timed or not, a take of the event queue that waits, the monitor's wait on its timer and sleepMicros's sleep. The thread itself writes it, right before and right after the kernel's call (markAsleep, markAwake), a context that a new thread takes starts unmarked (renewThread), and another thread reads it to leave a sleeper unsignalled.
-const	contextBytes	77	words	runtime backend model	-	the size of a thread's context.
+const	contextCpuTimerOffset	77	words	runtime	-	where a thread's context holds the id plus 1 of its timer of processor time (armThreadCpuTimer), 0 where it has none.
+const	contextBytes	78	words	runtime backend model	-	the size of a thread's context.
 
 # A slot: what the runtime writes or reads a system's handle through (writeSlot, readSlot). The standard streams' slots are
 # g.stdin, g.stdout and g.stderr, which the entry stub defines and stores the handle of in the first word.
@@ -1692,6 +1693,10 @@ const	linuxSysEpollWait	232	plain	runtime model	none	epoll_wait(epoll fd, events
 const	linuxSysEventfd2	290	plain	runtime model	19	eventfd2(initial count, flags): a counter that the event queue sees readable while it is above 0.
 const	linuxSysTimerfdCreate	283	plain	runtime model	85	timerfd_create(clock, flags): a timer that the event queue sees readable once it has expired.
 const	linuxSysTimerfdSettime	286	plain	runtime model	86	timerfd_settime(fd, flags, new struct itimerspec, old struct itimerspec): arms a timerfd to the nanosecond and takes back an expiry that nothing has read.
+const	linuxSysSetitimer	38	plain	runtime model	103	setitimer(which, new struct itimerval, old struct itimerval): arms one of the timers of the whole process, whose signal goes to whichever thread takes it, or disarms it with a zero it_value.
+const	linuxSysTimerCreate	222	plain	runtime model	107	timer_create(clock, struct sigevent, timer id): makes a timer of the process, unarmed, that tells each expiry as the sigevent says, and writes its id, 32 bits.
+const	linuxSysTimerSettime	223	plain	runtime model	110	timer_settime(timer id, flags, new struct itimerspec, old struct itimerspec): arms a timer of timer_create, or disarms it with a zero it_value.
+const	linuxSysTimerDelete	226	plain	runtime model	111	timer_delete(timer id): ends a timer of timer_create.
 const	linuxSysPidfdOpen	434	plain	runtime model	-	pidfd_open(pid, flags): an fd that the event queue sees readable once the process has ended, which the kernel has from 5.3, under the same number on every architecture.
 const	linuxSysPidfdSendSignal	424	plain	runtime model	-	pidfd_send_signal(pidfd, signal, siginfo, flags): a signal to the process that a pidfd names, which is that process alone and never one that took its id after it ended, which the kernel has from 5.1, under the same number on every architecture.
 const	linuxSysSocket	41	plain	runtime model	198	socket(domain, type, protocol).
@@ -1735,7 +1740,17 @@ const	linuxEpollOneshot	0x40000000	plain	model	-	EPOLLONESHOT: an event reported
 const	linuxEfdSemaphore	1	plain	model	-	EFD_SEMAPHORE: an eventfd whose read takes 1 off its count instead of all of it.
 const	linuxTfdTimerAbstime	1	plain	model	-	TFD_TIMER_ABSTIME: a timerfd_settime whose it_value is a time on the timerfd's clock, not a delay from now.
 const	linuxTfdTimerCancelOnSet	2	plain	model	-	TFD_TIMER_CANCEL_ON_SET: a timerfd_settime of an absolute CLOCK_REALTIME timer that a change of the clock cancels.
-const	linuxItimerspecIntervalOffset	0	plain	model	-	where a struct itimerspec holds it_interval, the timespec of the timer's period, whose zero makes it fire once.
+const	linuxItimerspecIntervalOffset	0	plain	runtime model	-	where a struct itimerspec holds it_interval, the timespec of the timer's period, whose zero makes it fire once.
+const	linuxItimerspecBytes	32	plain	runtime	-	the size of a struct itimerspec.
+const	linuxSigeventBytes	64	plain	runtime	-	the size of a struct sigevent, which says how a timer's expiry is told.
+const	linuxSigeventSignoOffset	8	plain	runtime model	-	where a struct sigevent holds sigev_signo, 32 bits, after the 8 bytes of sigev_value.
+const	linuxSigeventNotifyOffset	12	plain	runtime model	-	where a struct sigevent holds sigev_notify, 32 bits.
+const	linuxSigeventThreadIdOffset	16	plain	runtime model	-	where a struct sigevent holds sigev_notify_thread_id, 32 bits: the thread that SIGEV_THREAD_ID signals.
+const	linuxSigevThreadId	4	plain	runtime model	-	SIGEV_THREAD_ID: each expiry sends the signal to one thread of the calling process.
+const	linuxItimerProf	2	plain	runtime model	-	ITIMER_PROF: the setitimer timer that counts the processor time of all the process's threads, in the program and in the kernel, and sends SIGPROF.
+const	linuxItimervalIntervalOffset	0	plain	runtime model	-	where a struct itimerval holds it_interval, the timeval of the period.
+const	linuxItimervalValueOffset	16	plain	runtime model	-	where a struct itimerval holds it_value, the timeval of the first expiry, after it_interval's.
+const	linuxItimervalBytes	32	plain	runtime	-	the size of a struct itimerval.
 const	linuxPollIn	1	plain	runtime	-	POLLIN: the event of a struct pollfd for data to read, which a pidfd has once its process has ended.
 const	linuxPollOut	4	plain	runtime	-	POLLOUT: a struct pollfd's event of room to write.
 const	linuxPollHup	16	plain	runtime	-	POLLHUP: the event of a struct pollfd that the read end of a pipe has once no process holds its write end.
@@ -1816,7 +1831,7 @@ const	linuxX64UcontextFlagsOffset	0	plain	model	-	where an x64 ucontext_t holds 
 const	linuxUcFpXstate	1	plain	model	-	UC_FP_XSTATE: the uc_flags of a frame whose floating-point state is an XSAVE area, which FP_XSTATE_MAGIC1 marks.
 const	linuxX64UcontextStackOffset	16	plain	model	-	where an x64 ucontext_t holds uc_stack, the stack_t of the thread's alternate stack when the signal came.
 const	linuxX64UcontextMaskOffset	296	plain	model	-	where an x64 ucontext_t holds uc_sigmask, the mask that the handler's return restores.
-const	linuxX64UcontextBytes	304	plain	model	-	the size of the x64 kernel's struct ucontext, which x64's rt_sigframe holds after the word of its restorer and before its siginfo.
+const	linuxX64UcontextBytes	304	plain	runtime model	-	the size of the x64 kernel's struct ucontext, which x64's rt_sigframe holds after the word of its restorer and before its siginfo.
 const	linuxX64RedZoneBytes	128	plain	model	-	the bytes below the stack pointer that the red zone of x86-64 keeps, below which a signal's frame goes.
 const	linuxX64FpstateAlignment	64	plain	model	-	the alignment of the floating-point state of a signal's frame, which the frame goes below.
 const	linuxX64FpstateFcwOffset	0	plain	model	-	where an FXSAVE area holds the x87 control word, 16 bits.
@@ -2001,11 +2016,14 @@ const	linuxSignalfdSignoOffset	0	plain	runtime	-	where a struct signalfd_siginfo
 const	linuxSiginfoCodeOffset	8	plain	runtime backend model	-	where a struct siginfo holds si_code, 32 bits: how a child ended (linuxChildExited and the rest).
 const	linuxSiginfoPidOffset	16	plain	runtime model	-	where a struct siginfo holds si_pid, 32 bits: the child a waitid took, 0 where none had ended, and the process that sent a signal by kill or tgkill.
 const	linuxSiginfoStatusOffset	24	plain	runtime	-	where a struct siginfo holds si_status, 32 bits: the exit code, or the signal that ended the child.
-const	linuxSiginfoSignoOffset	0	plain	model	-	where a struct siginfo holds si_signo, 32 bits: the signal.
+const	linuxSiginfoSignoOffset	0	plain	runtime model	-	where a struct siginfo holds si_signo, 32 bits: the signal.
 const	linuxSiginfoAddressOffset	16	plain	backend model	-	where a struct siginfo of a fault holds si_addr, the address the fault was at.
 const	linuxSiUser	0	plain	model	-	SI_USER: the si_code of a signal that kill sent.
 const	linuxSiTkill	0xFFFFFFFA	plain	model	-	SI_TKILL, -6 in 32 bits: the si_code of a signal that tgkill sent.
-const	linuxSiKernel	0x80	plain	model	-	SI_KERNEL: the si_code of a SIGSEGV the kernel forces where it cannot write a signal's frame.
+const	linuxSiKernel	0x80	plain	runtime model	-	SI_KERNEL: the si_code of a signal the kernel sends of its own accord, such as the SIGPROF of ITIMER_PROF and the SIGSEGV it forces where it cannot write a signal frame.
+const	linuxSiTimer	0xFFFFFFFE	plain	runtime model	-	SI_TIMER, -2 in 32 bits: the si_code of a signal that a timer of timer_create sent.
+const	linuxSiginfoTimerIdOffset	16	plain	runtime model	-	where a struct siginfo of a timer's signal holds si_timerid, 32 bits: the timer's id.
+const	linuxSiginfoOverrunOffset	20	plain	model	-	where a struct siginfo of a timer's signal holds si_overrun, 32 bits: the expiries that this signal stands for beside its own.
 const	linuxSegvMapErr	1	plain	model	-	SEGV_MAPERR: the si_code of a fault at an address that no mapping holds.
 const	linuxSegvAccErr	2	plain	model	-	SEGV_ACCERR: the si_code of a fault against the protection of a mapping.
 const	linuxFpeIntegerDivide	1	plain	model	-	FPE_INTDIV: the si_code of a SIGFPE of an integer division by zero.
@@ -2014,7 +2032,7 @@ const	linuxChildExited	1	plain	runtime	-	CLD_EXITED: si_code of a child that exi
 const	linuxChildDumped	3	plain	runtime	-	CLD_DUMPED: si_code of a child that a signal ended with a core dump.
 const	linuxPrSetName	15	plain	runtime	-	PR_SET_NAME: prctl names the calling thread, which ps and /proc/<pid>/comm show.
 const	linuxRusageMaxRssUnitBytes	1024	plain	runtime	-	the bytes in a unit of ru_maxrss.
-const	linuxTimevalMicrosOffset	8	plain	runtime	-	where a struct timeval holds tv_usec, after tv_sec, 64 bits.
+const	linuxTimevalMicrosOffset	8	plain	runtime model	-	where a struct timeval holds tv_usec, after tv_sec, 64 bits.
 
 # ptrace (<linux/ptrace.h>) as a traced start makes its tracer, the same on x64 and arm64.
 const	linuxPtraceCont	7	plain	runtime	-	PTRACE_CONT: a traced thread at a stop runs on, taking the signal the data word names, none for 0.
@@ -2109,6 +2127,7 @@ const	linuxEbadf	9	plain	runtime model	-	EBADF: an fd that is not open.
 const	linuxRlimitNofile	7	plain	runtime model	-	RLIMIT_NOFILE: the limit of the fds a process may have open, a struct rlimit of the soft limit then the hard one, 64 bits each.
 const	linuxRlimitCore	4	plain	runtime model	-	RLIMIT_CORE: the largest core file a process may write, none at 0.
 const	linuxRlimitFsize	1	plain	runtime	-	RLIMIT_FSIZE: the longest a process may make a file, a file of memory too: a call that would make one longer fails with EFBIG and sends the calling thread SIGXFSZ.
+const	linuxRlimitSigpending	11	plain	runtime model	-	RLIMIT_SIGPENDING: the most signals queued for the process's user, where each timer of timer_create holds one from its creation on, so that timer_create fails with EAGAIN past it.
 const	linuxRlimitAs	9	plain	model	-	RLIMIT_AS: the most address space a process may map, a struct rlimit of the soft limit then the hard one, 64 bits each: a mapping that would take the process past the soft limit fails with ENOMEM.
 const	linuxRlimitInfinity	0xFFFFFFFFFFFFFFFF	plain	model	-	RLIM_INFINITY: a limit that is none, which a resource the process has not limited has.
 const	linuxGetrandomNonblock	1	plain	model	-	GRND_NONBLOCK: getrandom's flag that fails rather than waits for the system's entropy.

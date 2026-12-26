@@ -1,0 +1,71 @@
+// SIGPROF as the thread that takes it counts it: the action of SIGPROF is the runtime's handler of the preemption signal, whose code a
+// thread of the test sets (contextSignalCodeOffset) to one that counts the signal in a record of the thread's own, by what sent it.
+// Linux alone has the timers that send it.
+
+#if os(Linux)
+	// A record counts the signals of the timer that the thread's context names, those of any other timer of timer_create, those of
+	// ITIMER_PROF and those of anything else, a word each.
+	export let profOwnTimerOffset = 0 as Count
+
+	export let profOtherTimerOffset = 8 as Count
+
+	export let profItimerOffset = 16 as Count
+
+	export let profOtherSenderOffset = 24 as Count
+
+	export let profRecordBytes = 32 as Count
+
+	// catchProfSignals sets the action of SIGPROF, which would end the process by default, so it comes before any timer is armed.
+	export function catchProfSignals()
+		if not setAction(linuxSigprof, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalSetBit(preemptionSignal)) then panic("the action of SIGPROF was not set")
+	end 'catchProfSignals'
+
+	export function newProfRecord() returns Count
+		let record = keep(profRecordBytes)
+		fillWords(record, bytes: profRecordBytes, word: 0)
+		return record
+	end 'newProfRecord'
+
+	// countProfSignals has the running thread count its SIGPROFs in a record from here on. A thread of the test's takes the record as
+	// its argument or after it has read its argument, since the record goes to the same word of its context.
+	export function countProfSignals(record Count)
+		let context = __Raw.threadContext()
+		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: record)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("profSignal"))
+	end 'countProfSignals'
+
+	export function profSignals(record Count, offset Count) returns Count
+		return __Raw.loadAcquire(record, offset: offset)
+	end 'profSignals'
+
+	// A preemption's signal calls the same code, and goes on to the runtime's.
+	function profSignal(signalContext Count)
+		#if arch(arm64)
+			let info = __Raw.wrappingSub(signalContext, right: linuxArm64SigframeUcontextOffset)
+		#else
+			let info = __Raw.wrappingAdd(signalContext, right: linuxX64UcontextBytes)
+		#endif
+		if __Raw.loadWord32(info, offset: linuxSiginfoSignoOffset) != linuxSigprof 'preemption'
+			preemptSignal(signalContext)
+			return
+		end 'preemption'
+		let context = __Raw.threadContext()
+		let code = __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset)
+		var offset = profOtherSenderOffset
+		if code == linuxSiKernel then offset = profItimerOffset
+		if code == linuxSiTimer 'timer'
+			let timer = __Raw.wrappingAdd(__Raw.loadWord32(info, offset: linuxSiginfoTimerIdOffset), right: 1)
+			offset = profOwnTimerOffset if timer == __Raw.loadWord(context, offset: contextCpuTimerOffset) else profOtherTimerOffset
+		end 'timer'
+		let record = __Raw.loadWord(context, offset: contextTestArgumentOffset)
+		__Raw.storeRelease(record, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: 1))
+	end 'profSignal'
+
+	// computeFor has the running thread compute until it has used a number of nanoseconds more of processor time.
+	export function computeFor(nanos Count)
+		let start = clockNanosOf(linuxClockThreadCpu)
+		while __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start) < nanos 'computes'
+			__Raw.spinPause()
+		end 'computes'
+	end 'computeFor'
+#endif

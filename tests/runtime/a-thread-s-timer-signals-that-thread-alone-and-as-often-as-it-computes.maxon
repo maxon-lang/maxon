@@ -1,0 +1,106 @@
+// A thread's timer of its processor time sends SIGPROF to that thread alone, about as often as the thread computes at the timer's
+// rate, and a thread that sleeps gets next to none: one signal at most, where the random first expiry falls before it sleeps. Each of
+// two threads that compute counts the signals of its own timer and no others, and neither a thread that computes with no timer nor
+// main gets any.
+// with: runtime/threads
+// with: runtime/cputimers
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> longer: about its rate, of its own timer
+//> shorter: about its rate, of its own timer
+//> asleep: next to none
+//> with no timer: none
+//> main: none
+
+#if os(Linux)
+	// A hundred signals a second, one for each 10 ms that a thread computes.
+	let testRate = 100 as Count
+
+	// A thread's words, after its record of signals: how long it computes and how long it sleeps, whether it has a timer, and the word
+	// that it wakes main by.
+	let testComputeOffset = 32 as Count
+
+	let testSleepOffset = 40 as Count
+
+	let testTimedOffset = 48 as Count
+
+	let testDoneOffset = 56 as Count
+
+	let testWordsBytes = 64 as Count
+
+	function testThread(context Count)
+		let words = testThreadArgument(context)
+		countProfSignals(words)
+		if __Raw.loadWord(words, offset: testTimedOffset) != unset 'timed'
+			if not armThreadCpuTimer(testRate) then panic("the thread was refused a timer")
+		end 'timed'
+		let time = __Raw.frameBuffer(linuxTimespecBytes)
+		storeTimespec(time, nanos: __Raw.loadWord(words, offset: testSleepOffset))
+		while failed(sysNanosleep(time, remaining: time)) 'interrupted'
+			__Raw.spinPause()
+		end 'interrupted'
+		computeFor(__Raw.loadWord(words, offset: testComputeOffset))
+		deleteThreadCpuTimer()
+		__Raw.storeRelease(words, offset: testDoneOffset, value: set)
+		futexWake(__Raw.wrappingAdd(words, right: testDoneOffset), sleepers: 1)
+		endTestThread(context)
+	end 'testThread'
+
+	function testStarted(compute Count, sleep Count, timed Count) returns Count
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		__Raw.storeWord(words, offset: testComputeOffset, value: compute)
+		__Raw.storeWord(words, offset: testSleepOffset, value: sleep)
+		__Raw.storeWord(words, offset: testTimedOffset, value: timed)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testThread"), argument: words)
+		return words
+	end 'testStarted'
+
+	function testEnded(words Count)
+		while __Raw.loadAcquire(words, offset: testDoneOffset) == unset 'runs'
+			futexWait(__Raw.wrappingAdd(words, right: testDoneOffset), value: unset)
+		end 'runs'
+	end 'testEnded'
+
+	// testVerdict is what a thread's record says of the signals of its own timer, from least to most of them, and of no other signal.
+	function testVerdict(words Count, least Count, most Count) returns String
+		let own = profSignals(words, offset: profOwnTimerOffset)
+		let others = __Raw.wrappingAdd(profSignals(words, offset: profOtherTimerOffset), right: __Raw.wrappingAdd(profSignals(words, offset: profItimerOffset), right: profSignals(words, offset: profOtherSenderOffset)))
+		if others != 0 then return "{others} signals that its timer did not send, and {own} of its own"
+		if own < least or own > most then return "{own} signals of its own timer"
+		return ""
+	end 'testVerdict'
+
+	function testSaid(who String, verdict String, met String)
+		if streq(verdict, right: "") 'met'
+			print("{who}: {met}\n")
+		end 'met' else 'unmet'
+			print("{who}: {verdict}\n")
+		end 'unmet'
+	end 'testSaid'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+		catchProfSignals()
+		let main = newProfRecord()
+		countProfSignals(main)
+		let longer = testStarted(200000000, sleep: 0, timed: set)
+		let shorter = testStarted(60000000, sleep: 0, timed: set)
+		let asleep = testStarted(0, sleep: 200000000, timed: set)
+		let untimed = testStarted(60000000, sleep: 0, timed: unset)
+		testEnded(longer)
+		testEnded(shorter)
+		testEnded(asleep)
+		testEnded(untimed)
+		testSaid("longer", verdict: testVerdict(longer, least: 10, most: 21), met: "about its rate, of its own timer")
+		testSaid("shorter", verdict: testVerdict(shorter, least: 3, most: 7), met: "about its rate, of its own timer")
+		testSaid("asleep", verdict: testVerdict(asleep, least: 0, most: 1), met: "next to none")
+		testSaid("with no timer", verdict: testVerdict(untimed, least: 0, most: 0), met: "none")
+		testSaid("main", verdict: testVerdict(main, least: 0, most: 0), met: "none")
+	#endif
+	return 0
+end 'main'

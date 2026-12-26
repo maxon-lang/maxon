@@ -1,0 +1,53 @@
+// A thread that the system refuses a timer of its processor time, here by a limit of no queued signals (RLIMIT_SIGPENDING), is told so
+// and has none, and ITIMER_PROF of the process signals it instead, about as often as it computes, until it is stopped.
+// with: runtime/cputimers
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> a timer: refused
+//> the itimer: started
+//> signals while it computes: about its rate, of the itimer
+//> the itimer: stopped
+//> signals after the stop: none
+
+#if os(Linux)
+	let testRate = 100 as Count
+
+	// A struct rlimit is the soft limit and the hard one, 64 bits each.
+	let testRlimitBytes = 16 as Count
+
+	// testRefuseTimers takes the user's room for queued signals away, which timer_create takes one of.
+	function testRefuseTimers()
+		let limit = __Raw.frameBuffer(testRlimitBytes)
+		fillWords(limit, bytes: testRlimitBytes, word: 0)
+		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitSigpending, arg3: limit, arg4: 0)) then panic("the limit of queued signals was not lowered")
+	end 'testRefuseTimers'
+
+	function testSignals(record Count) returns Count
+		return __Raw.wrappingAdd(profSignals(record, offset: profItimerOffset), right: __Raw.wrappingAdd(profSignals(record, offset: profOwnTimerOffset), right: __Raw.wrappingAdd(profSignals(record, offset: profOtherTimerOffset), right: profSignals(record, offset: profOtherSenderOffset))))
+	end 'testSignals'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		catchProfSignals()
+		let record = newProfRecord()
+		countProfSignals(record)
+		testRefuseTimers()
+		let armed = armThreadCpuTimer(testRate)
+		print("a timer: {"refused" if not armed and __Raw.loadWord(__Raw.threadContext(), offset: contextCpuTimerOffset) == 0 else "made"}\n")
+		deleteThreadCpuTimer()
+		print("the itimer: {"started" if setProcessCpuTimer(testRate) else "refused"}\n")
+		computeFor(200000000)
+		let itimer = profSignals(record, offset: profItimerOffset)
+		let others = __Raw.wrappingSub(testSignals(record), right: itimer)
+		print("signals while it computes: {"about its rate, of the itimer" if itimer >= 10 and itimer <= 21 and others == 0 else "{itimer} of the itimer and {others} others"}\n")
+		print("the itimer: {"stopped" if setProcessCpuTimer(0) else "refused"}\n")
+		let stopped = testSignals(record)
+		computeFor(100000000)
+		let after = __Raw.wrappingSub(testSignals(record), right: stopped)
+		print("signals after the stop: {"none" if after == 0 else "{after}"}\n")
+	#endif
+	return 0
+end 'main'

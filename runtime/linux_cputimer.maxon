@@ -1,0 +1,63 @@
+// The timers of processor time that a CPU profile takes its samples from on Linux, as Go sets them: each thread has a timer of its own
+// on its processor clock, whose SIGPROF goes to that thread alone, and ITIMER_PROF, whose SIGPROF goes to any thread of the process,
+// stands beside them for a thread that the system gave none.
+
+#if os(Linux)
+	// armThreadCpuTimer gives the calling thread, in place of any it has, a timer that sends it SIGPROF rate times a second of its own
+	// processor time, as Go's setThreadCPUProfiler (runtime/os_linux.go) does, and says whether it has one now. As in Go the first
+	// expiry is a random part of a period from now, so that threads whose work runs in step are not all sampled in step.
+	//
+	// A refusal of timer_create is no failure, whatever its error, as in Go: EAGAIN where the user's RLIMIT_SIGPENDING or the memory
+	// for the timer's signal is spent, ENOSYS or EPERM from a kernel or a filter without the call. The thread's samples then come
+	// from ITIMER_PROF (setProcessCpuTimer). A refusal of timer_settime or timer_delete of a timer that was made is fatal.
+	function armThreadCpuTimer(rate Count) returns bool
+		deleteThreadCpuTimer()
+		let context = __Raw.threadContext()
+		let event = __Raw.frameBuffer(linuxSigeventBytes)
+		fillWords(event, bytes: linuxSigeventBytes, word: 0)
+		__Raw.storeWord32(event, offset: linuxSigeventSignoOffset, value: linuxSigprof)
+		__Raw.storeWord32(event, offset: linuxSigeventNotifyOffset, value: linuxSigevThreadId)
+		__Raw.storeWord32(event, offset: linuxSigeventThreadIdOffset, value: __Raw.syscall0(linuxSysGettid))
+		let id = __Raw.frameBuffer(wordBytes)
+		if failed(__Raw.syscall3(linuxSysTimerCreate, arg1: linuxClockThreadCpu, arg2: event, arg3: id)) then return false
+		let timer = __Raw.loadWord32(id, offset: 0)
+		let period = try nanosPerSecond / rate otherwise panic("a timer of processor time has a rate above 0")
+		// Go's cheaprandn: a number below period from one of 32 bits, their product's bits above those 32.
+		let scaled = try nextRandom(context) * period otherwise panic("a period fits 32 bits, so its product with 32 bits fits a word")
+		let random = scaled shr randomShift
+		let spec = __Raw.frameBuffer(linuxItimerspecBytes)
+		storeTimespec(__Raw.wrappingAdd(spec, right: linuxItimerspecIntervalOffset), nanos: period)
+		storeTimespec(__Raw.wrappingAdd(spec, right: linuxItimerspecValueOffset), nanos: __Raw.wrappingAdd(random, right: 1))
+		if failed(__Raw.syscall4(linuxSysTimerSettime, arg1: timer, arg2: timerRelative, arg3: spec, arg4: noOldTimerValue)) then panic("cannot arm the timer of a thread's processor time")
+		__Raw.storeWord(context, offset: contextCpuTimerOffset, value: __Raw.wrappingAdd(timer, right: 1))
+		return true
+	end 'armThreadCpuTimer'
+
+	// deleteThreadCpuTimer deletes the calling thread's timer, where it has one. The thread's word is cleared first, as Go clears
+	// profileTimerValid: a signal of the timer that is delivered meanwhile is then not one of the thread's own.
+	function deleteThreadCpuTimer()
+		let context = __Raw.threadContext()
+		let held = __Raw.loadWord(context, offset: contextCpuTimerOffset)
+		if held == 0 then return
+		__Raw.storeWord(context, offset: contextCpuTimerOffset, value: 0)
+		if failed(__Raw.syscall1(linuxSysTimerDelete, arg1: __Raw.wrappingSub(held, right: 1))) then panic("cannot delete the timer of a thread's processor time")
+	end 'deleteThreadCpuTimer'
+
+	// setProcessCpuTimer has ITIMER_PROF send the process SIGPROF rate times a second of the processor time of all its threads, or
+	// with a rate of 0 stops it, and says whether the system took it, which Go's setProcessCPUProfilerTimer (runtime/signal_unix.go)
+	// ignores. The seconds of a period are split off, which Go's does not do: a period of a whole second or more in tv_usec is EINVAL.
+	// The timer outlives an execve and does not pass to a child of fork.
+	function setProcessCpuTimer(rate Count) returns bool
+		let micros = try microsPerSecond / rate otherwise 0
+		let value = __Raw.frameBuffer(linuxItimervalBytes)
+		storeTimeval(__Raw.wrappingAdd(value, right: linuxItimervalIntervalOffset), micros: micros)
+		storeTimeval(__Raw.wrappingAdd(value, right: linuxItimervalValueOffset), micros: micros)
+		return not failed(__Raw.syscall3(linuxSysSetitimer, arg1: linuxItimerProf, arg2: value, arg3: noOldTimerValue))
+	end 'setProcessCpuTimer'
+
+	// storeTimeval writes a span of microseconds at an address as a struct timeval: its whole seconds, then the microseconds left.
+	function storeTimeval(time Count, micros Count)
+		__Raw.storeWord(time, offset: 0, value: micros / microsPerSecond)
+		__Raw.storeWord(time, offset: linuxTimevalMicrosOffset, value: micros mod microsPerSecond)
+	end 'storeTimeval'
+#endif

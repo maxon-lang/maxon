@@ -1,0 +1,48 @@
+// A thread has one timer of its processor time at most: a second arm deletes the first, whose signals then stop, and after a delete
+// the thread gets no more, however long it computes. A delete of a thread with no timer does nothing.
+// with: runtime/cputimers
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> a second timer is made: yes
+//> signals of the second timer: about its rate
+//> signals of another timer: none
+//> signals after the delete: none
+
+#if os(Linux)
+	let testRate = 100 as Count
+
+	let testComputeNanos = 100000000 as Count
+
+	function testArm() returns Count
+		if not armThreadCpuTimer(testRate) then panic("the thread was refused a timer")
+		return __Raw.loadWord(__Raw.threadContext(), offset: contextCpuTimerOffset)
+	end 'testArm'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		catchProfSignals()
+		let record = newProfRecord()
+		countProfSignals(record)
+		deleteThreadCpuTimer()
+		let first = testArm()
+		let second = testArm()
+		print("a second timer is made: {"yes" if second != 0 and first != 0 else "no"}\n")
+		let before = profSignals(record, offset: profOwnTimerOffset)
+		computeFor(testComputeNanos)
+		let own = __Raw.wrappingSub(profSignals(record, offset: profOwnTimerOffset), right: before)
+		print("signals of the second timer: {"about its rate" if own >= 5 and own <= 11 else "{own}"}\n")
+		let other = profSignals(record, offset: profOtherTimerOffset)
+		print("signals of another timer: {"none" if other == 0 else "{other}"}\n")
+		deleteThreadCpuTimer()
+		deleteThreadCpuTimer()
+		let deleted = profSignals(record, offset: profOwnTimerOffset)
+		let others = profSignals(record, offset: profOtherTimerOffset)
+		computeFor(testComputeNanos)
+		let after = __Raw.wrappingAdd(__Raw.wrappingSub(profSignals(record, offset: profOwnTimerOffset), right: deleted), right: __Raw.wrappingSub(profSignals(record, offset: profOtherTimerOffset), right: others))
+		print("signals after the delete: {"none" if after == 0 else "{after}"}\n")
+	#endif
+	return 0
+end 'main'

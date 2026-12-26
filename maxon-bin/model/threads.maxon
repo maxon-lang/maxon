@@ -222,7 +222,9 @@ end 'switchIn'
 // at which step of a routine; the frames of the functions of the IR on its stack; what it does when it runs again; whether it can
 // run; the visible steps it has taken, and those it had taken when its slice began (Machine.ticked); and what the kernel keeps
 // of it: its id, its thread pointer (fs), its mask of blocked signals, its alternate signal stack, the signals pending for it,
-// a bit for each, signal n's at n - 1, of which those kill sent are in userSent, and the step of its own from which they are
+// a bit for each, signal n's at n - 1, of which those kill sent are in userSent and those the kernel sent of its own accord in
+// kernelSent, the ids of the timers whose signals wait for it, the oldest first, with the bits of those signals, the step of its
+// own at which the first of the timers of its processor time expires, and the step of its own from which pending signals are
 // delivered (Scheduler.signalDelay), the wait a signal broke off, whose call it stands at, the signal its step raised, when its
 // wait began among the process's waits (Machine.block), the place its call is made from (Races.place), its nice value, and, while the preemption signal's handler runs for an
 // ask that stood as it was entered (Machine.preemptHandlerEntered), the context of its frame, 0 otherwise.
@@ -241,6 +243,10 @@ type ModelThread
 	var altstack as AltStack
 	var pending as Count
 	var userSent as Count
+	var kernelSent as Count
+	var timerQueue as Words
+	var timerBits as Count
+	var cpuDue as Count
 	var deliversAt as Count
 	var broken as BrokenWait
 	var raised as RaisedSignal
@@ -252,7 +258,7 @@ type ModelThread
 	var askedContext as Count
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0}
+		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -294,10 +300,15 @@ type ModelThread
 		end 'state'
 	end 'waitsOnFutex'
 
+	// allPending is the signals pending for the thread, those of its timers among them.
+	function allPending() returns Count
+		return pending or timerBits
+	end 'allPending'
+
 	// deliverable is the signals pending for the thread or, in shared, for its process, that it does not block and that it takes
 	// at its next point of delivery: its own once it has taken the steps their delay asks.
 	function deliverable(shared Count) returns Count
-		let own = pending if steps >= deliversAt else 0
+		let own = self.allPending() if steps >= deliversAt else 0
 		return (own or shared) and not sigmask
 	end 'deliverable'
 
@@ -350,7 +361,7 @@ type ModelThread
 	// signalPending is whether a signal is pending for the thread or, in shared, for its process, that it does not block, however
 	// long its delay: one that a wait of the thread does not begin with, or that breaks it off, as Linux's TIF_SIGPENDING.
 	function signalPending(shared Count) returns bool
-		return ((pending or shared) and not sigmask) != 0
+		return ((self.allPending() or shared) and not sigmask) != 0
 	end 'signalPending'
 
 	function waitsSignalled(shared Count) returns bool
@@ -634,7 +645,7 @@ extension Machine
 
 	// threadsCall answers the calls that reach the process's threads beyond the calling one, or the scheduler: a thread's start,
 	// a thread's end, which ends the process with the last, the futex, a yield of the processor, the processors, a signal sent
-	// to a thread or to a process, the return from a signal's handler and the nice values.
+	// to a thread or to a process, the return from a signal's handler, the timers of processor time and the nice values.
 	function threadsCall(mutates self, number Count, args Words) returns Option with SyscallOutcome
 		if number == linuxSysKill then return Option.some(self.killCall(args))
 		if number == linuxSysRtSigreturn then return Option.some(self.sigreturnCall())
@@ -644,6 +655,10 @@ extension Machine
 		if number == linuxSysSchedYield then return Option.some(self.yieldCall())
 		if number == linuxSysSchedGetaffinity then return Option.some(affinityCall(memory, args: args, processors: scheduler.processors()))
 		if number == linuxSysTgkill then return Option.some(self.tgkillCall(args))
+		if number == linuxSysTimerCreate then return Option.some(self.timerCreateCall(args))
+		if number == linuxSysTimerSettime then return Option.some(self.timerSettimeCall(args))
+		if number == linuxSysTimerDelete then return Option.some(self.timerDeleteCall(args))
+		if number == linuxSysSetitimer then return Option.some(self.setitimerCall(args))
 		if number == linuxSysGetpriority then return Option.some(self.getpriorityCall(args))
 		if number == linuxSysSetpriority then return Option.some(self.setpriorityCall(args))
 		return Option.none

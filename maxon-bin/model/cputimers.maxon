@@ -1,0 +1,336 @@
+// The timers of processor time that timer_create and setitimer make, as Linux keeps them. A timer of timer_create counts the
+// processor time of the thread that made it, here that thread's steps, and signals the one thread that its sigevent names;
+// ITIMER_PROF counts the process's, here the run's steps, and signals the process. Each is looked at where its clock moves
+// (Machine.stepped), so a thread that waits is charged nothing. An execve deletes the timers of timer_create and a fork's child
+// gets none of either, which the model has nothing to do for: it makes neither call (GapKind.processes).
+
+// noExpiry is the step of an expiry that never comes, a count of steps that no run reaches.
+let noExpiry = 0xFFFFFFFFFFFFFFFF as Count
+
+// queuedSignalLimit is the process's RLIMIT_SIGPENDING as it starts, of which each timer of timer_create holds one.
+let queuedSignalLimit = 32768 as Count
+
+let timerIdMask = 0xffffffff as Count
+
+// stepsOf is the steps of the clock that a span takes, the last one begun counted whole: a timer never expires early.
+function stepsOf(nanos Count) returns Count
+	return ir.wrapAdd(nanos, b: stepNanos - 1) / stepNanos
+end 'stepsOf'
+
+// expiryAfter is the step that is span steps past now, none where span is 0, which disarms.
+function expiryAfter(now Count, span Count) returns Count
+	if span == 0 then return noExpiry
+	return try now + span otherwise noExpiry
+end 'expiryAfter'
+
+// CpuTimer is a timer of timer_create: its id, the thread whose processor time it counts, the thread it signals and the signal;
+// the step of its clock at which it next expires and its period in steps, 0 once; and, while its signal waits to be taken
+// (queued), the step it expired at.
+type CpuTimer
+	var id as Count
+	var clock as ThreadIndex
+	var target as ThreadIndex
+	var signal as Count
+	var due as Count
+	var period as Count
+	var expired as Count
+	var queued as bool
+
+	static function make(id Count, clock ThreadIndex, target ThreadIndex, signal Count) returns CpuTimer
+		return CpuTimer{id: id, clock: clock, target: target, signal: signal, due: noExpiry, period: 0, expired: 0, queued: false}
+	end 'make'
+
+	// arm is timer_settime's new value, after which no signal of an earlier one waits.
+	function arm(mutates self, first Count, every Count)
+		due = first
+		period = every
+		queued = false
+	end 'arm'
+
+	// expire is an expiry whose signal waits to be taken. The timer stands until it is (rearm), as Linux rearms a timer of a
+	// processor clock only as its signal is taken.
+	function expire(mutates self)
+		expired = due
+		due = noExpiry
+		queued = true
+	end 'expire'
+
+	// rearm arms the timer for the first expiry after now of those that follow the one at from, and gives how many went by in
+	// between, which the signal's si_overrun says.
+	function rearm(mutates self, from Count, now Count) returns Count
+		queued = false
+		due = noExpiry
+		if period == 0 then return 0
+		let missed = ir.wrapSub(now, b: from) / period
+		due = ir.wrapAdd(from, b: ir.wrapMul(ir.wrapAdd(missed, b: 1), b: period))
+		return missed
+	end 'rearm'
+
+	// left is the steps until the timer expires, as its clock stands at now: 0 while it is not armed.
+	function left(now Count) returns Count
+		if due == noExpiry then return 0
+		return ir.wrapSub(due, b: now)
+	end 'left'
+end 'CpuTimer'
+
+typealias CpuTimerList = Array with CpuTimer
+
+// CpuTimers are the process's timers of processor time: those of timer_create that are not deleted, the ids given so far, which
+// Linux never gives again, and ITIMER_PROF's next expiry and period, in steps of the run.
+type CpuTimers
+	var list as CpuTimerList
+	var made as Count
+	var profDue as Count
+	var profPeriod as Count
+
+	static function new() returns CpuTimers
+		return CpuTimers{list: CpuTimerList.create(0), made: 0, profDue: noExpiry, profPeriod: 0}
+	end 'new'
+
+	function count() returns Count
+		return list.count()
+	end 'count'
+
+	// create is a new timer's id.
+	function create(mutates self, clock ThreadIndex, target ThreadIndex, signal Count) returns Count
+		let id = made
+		made = table.successor(made)
+		list.push(CpuTimer.make(id, clock: clock, target: target, signal: signal))
+		return id
+	end 'create'
+
+	// timer is the timer at a place, and replace puts it back changed.
+	function timer(at Count) returns borrowed CpuTimer
+		return table.itemAt(list, at: at)
+	end 'timer'
+
+	function replace(mutates self, at Count, consumes timer CpuTimer)
+		table.setItemAt(list, at: at, value: timer)
+	end 'replace'
+
+	// placeOfId is where the timer of an id is in the list, none where no timer has it.
+	function placeOfId(id Count) returns Option with Count
+		for at in 0 upto list.count() 'timers'
+			if table.itemAt(list, at: at).id == id then return Option.some(at as Count)
+		end 'timers'
+		return Option.none
+	end 'placeOfId'
+
+	function placeOfQueued(id Count) returns Count
+		return match consumes self.placeOfId(id) 'place'
+			some(at) gives at
+			none gives panic("model: a signal waits of the timer {id}, which is deleted")
+		end 'place'
+	end 'placeOfQueued'
+
+	// earliest is the step of the thread at clock at which the first of the timers that count its time expires.
+	function earliest(clock ThreadIndex) returns Count
+		var first = noExpiry
+		for at in 0 upto list.count() 'timers'
+			let timer = table.itemAt(list, at: at)
+			if timer.clock == clock and timer.due < first then first = timer.due
+		end 'timers'
+		return first
+	end 'earliest'
+end 'CpuTimers'
+
+extension Machine
+	// timerCreateCall is timer_create(clock, sigevent, id) of the calling thread's processor clock with SIGEV_THREAD_ID, any
+	// other being a gap. The timer is unarmed; past the process's RLIMIT_SIGPENDING it is EAGAIN.
+	function timerCreateCall(mutates self, args Words) returns SyscallOutcome
+		let clock = argumentAt(args, at: 0)
+		let event = argumentAt(args, at: 1)
+		if clock != linuxClockThreadCpu then return gapOf(GapKind.unmodelled, what: "timer_create of the clock {clock}")
+		if event == 0 then return gapOf(GapKind.unmodelled, what: "timer_create with no sigevent")
+		let signal = try memory.loadWord(ir.wrapAdd(event, b: linuxSigeventSignoOffset), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+		let notify = try memory.loadWord(ir.wrapAdd(event, b: linuxSigeventNotifyOffset), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+		let tid = try memory.loadWord(ir.wrapAdd(event, b: linuxSigeventThreadIdOffset), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+		if notify != linuxSigevThreadId then return gapOf(GapKind.unmodelled, what: "timer_create with the notification {notify}")
+		if not target.signalNumbered(signal, linuxSystem: true).isSome() then return failure(linuxEinval)
+		let found = liveThreadOf(thread, slots: threads, current: current, tid: tid)
+		if not found.isSome() then return failure(linuxEinval)
+		if kernel.timers.count() >= table.itemAt(kernel.limits, at: limitsOfQueuedSignals) then return failure(linuxEagain)
+		let id = kernel.timers.create(current, target: found.unwrap(), signal: signal)
+		try memory.storeWord(argumentAt(args, at: 2), value: id and timerIdMask, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'timerCreateCall'
+
+	// timerSettimeCall is timer_settime(id, flags, new, old) of a time relative to now, TIMER_ABSTIME being a gap. A signal of
+	// the timer that waits is taken back, as Linux does from 6.13.
+	function timerSettimeCall(mutates self, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 1)
+		if flags != 0 then return gapOf(GapKind.unmodelled, what: "timer_settime with the flags {flags}")
+		let found = kernel.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
+		let given = argumentAt(args, at: 2)
+		if not found.isSome() or given == 0 then return failure(linuxEinval)
+		let at = found.unwrap()
+		var period = 0 as Count
+		match consumes timespecAt(memory, address: ir.wrapAdd(given, b: linuxItimerspecIntervalOffset)) 'interval'
+			nanos(span) then period = stepsOf(span)
+			refused(outcome) then return outcome
+		end 'interval'
+		var value = 0 as Count
+		match consumes timespecAt(memory, address: ir.wrapAdd(given, b: linuxItimerspecValueOffset)) 'value'
+			nanos(span) then value = stepsOf(span)
+			refused(outcome) then return outcome
+		end 'value'
+		var timer = kernel.timers.timer(at).clone()
+		let now = threadAt(thread, slots: threads, current: current, index: timer.clock).steps
+		let old = argumentAt(args, at: 3)
+		if old != 0 then try memory.storeWords(old, words: itimerspecWords(timer.period, left: timer.left(now))) otherwise return failure(linuxEfault)
+		if timer.queued then self.unqueue(timer.target, id: timer.id)
+		let clock = timer.clock
+		timer.arm(expiryAfter(now, span: value), every: period)
+		kernel.timers.replace(at, timer: timer)
+		self.cpuDueMoved(clock)
+		return SyscallOutcome.returned(0)
+	end 'timerSettimeCall'
+
+	// timerDeleteCall is timer_delete(id), which takes back a signal of the timer that waits, as Linux does from 6.13.
+	function timerDeleteCall(mutates self, args Words) returns SyscallOutcome
+		let found = kernel.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
+		if not found.isSome() then return failure(linuxEinval)
+		let at = found.unwrap()
+		let timer = kernel.timers.timer(at).clone()
+		if timer.queued then self.unqueue(timer.target, id: timer.id)
+		let clock = timer.clock
+		_ = try kernel.timers.list.remove(at) otherwise panic("model: the timer at {at}, which the list does not hold")
+		self.cpuDueMoved(clock)
+		return SyscallOutcome.returned(0)
+	end 'timerDeleteCall'
+
+	// setitimerCall is setitimer(which, new, old) of ITIMER_PROF, the others being gaps. A new struct at 0 disarms it.
+	function setitimerCall(mutates self, args Words) returns SyscallOutcome
+		let which = argumentAt(args, at: 0)
+		if which != linuxItimerProf then return gapOf(GapKind.unmodelled, what: "setitimer of the timer {which}")
+		let given = argumentAt(args, at: 1)
+		var period = 0 as Count
+		var value = 0 as Count
+		if given != 0 'given'
+			match consumes timevalAt(memory, address: ir.wrapAdd(given, b: linuxItimervalIntervalOffset)) 'interval'
+				nanos(span) then period = stepsOf(span)
+				refused(outcome) then return outcome
+			end 'interval'
+			match consumes timevalAt(memory, address: ir.wrapAdd(given, b: linuxItimervalValueOffset)) 'value'
+				nanos(span) then value = stepsOf(span)
+				refused(outcome) then return outcome
+			end 'value'
+		end 'given'
+		let old = argumentAt(args, at: 2)
+		if old != 0 'old'
+			let left = 0 if kernel.timers.profDue == noExpiry else ir.wrapSub(kernel.timers.profDue, b: retired)
+			try memory.storeWords(old, words: itimervalWords(kernel.timers.profPeriod, left: left)) otherwise return failure(linuxEfault)
+		end 'old'
+		kernel.timers.profDue = expiryAfter(retired, span: value)
+		kernel.timers.profPeriod = period
+		return SyscallOutcome.returned(0)
+	end 'setitimerCall'
+
+	// cpuDueMoved makes the thread at clock look for its timers' first expiry again, after one of them changed.
+	function cpuDueMoved(mutates self, clock ThreadIndex)
+		var t = self.takeThread(clock)
+		t.cpuDue = kernel.timers.earliest(clock)
+		self.putThread(clock, given: t)
+	end 'cpuDueMoved'
+
+	// threadTimersExpired expires the timers of the running thread's processor time that its steps have reached.
+	function threadTimersExpired(mutates self)
+		let now = thread.steps
+		for at in 0 upto kernel.timers.count() 'timers'
+			let timer = kernel.timers.timer(at)
+			if timer.clock == current and timer.due <= now then self.timerExpired(at as Count, now: now)
+		end 'timers'
+		self.cpuDueMoved(current)
+	end 'threadTimersExpired'
+
+	// timerExpired is an expiry of the timer at a place: its signal is queued for its thread, beside any pending one of the same
+	// number, as send_sigqueue does with a timer's own entry; dropped where the action drops it and the thread does not block it,
+	// or where the thread has ended; and the end of the process where the action's default ends it.
+	function timerExpired(mutates self, at Count, now Count)
+		var timer = kernel.timers.timer(at).clone()
+		let signal = timer.signal
+		let id = timer.id
+		let to = timer.target
+		let expiry = timer.due
+		let bit = pendingBit(signal)
+		let rule = dispositionOf(signal, action: kernel.action(signal)).atSend()
+		let receiver = threadAt(thread, slots: threads, current: current, index: to)
+		let blocks = (receiver.sigmask and bit) != 0
+		if not receiver.live() or (rule == SendRule.drops and not blocks) 'dropped'
+			_ = timer.rearm(expiry, now: now)
+			kernel.timers.replace(at, timer: timer)
+			return
+		end 'dropped'
+		if rule == SendRule.ends and not blocks 'ends'
+			self.signalled(signal)
+			return
+		end 'ends'
+		timer.expire()
+		kernel.timers.replace(at, timer: timer)
+		var t = self.takeThread(to)
+		self.delayDelivery(t, index: to)
+		t.timerQueue.push(id)
+		t.timerBits = t.timerBits or bit
+		if t.waitsSignalled(sharedPending) then t.breakWait()
+		self.putThread(to, given: t)
+		self.dueMoved()
+	end 'timerExpired'
+
+	// profTimerExpired is an expiry of ITIMER_PROF: SIGPROF, SI_KERNEL, to the process, which the running thread takes where it
+	// does not block it, as Linux's complete_signal picks the thread whose tick found the expiry.
+	function profTimerExpired(mutates self)
+		let signal = target.linuxSignalNumber("SIGPROF")
+		kernel.timers.profDue = expiryAfter(kernel.timers.profDue, span: kernel.timers.profPeriod)
+		var to = Option.some(current)
+		if (thread.sigmask and pendingBit(signal)) != 0 then to = processTarget(thread, slots: threads, current: current, signal: signal)
+		if self.posted(to, checked: current, signal: signal, code: linuxSiKernel) then self.signalled(signal)
+	end 'profTimerExpired'
+
+	// unqueue takes the signal of the timer of an id that waits for the thread at index back.
+	function unqueue(mutates self, index ThreadIndex, id Count)
+		var t = self.takeThread(index)
+		var kept = Words.create(0)
+		var bits = 0 as Count
+		for queued in t.timerQueue 'queued'
+			if queued == id then continue 'queued'
+			kept.push(queued)
+			bits = bits or pendingBit(kernel.timers.timer(kernel.timers.placeOfQueued(queued)).signal)
+		end 'queued'
+		t.timerQueue = kept
+		t.timerBits = bits
+		self.putThread(index, given: t)
+	end 'unqueue'
+
+	// takenTimer is the running thread's taking of the first timer's signal of a number that waits for it, whose timer is
+	// rearmed then.
+	function takenTimer(mutates self, signal Count) returns Taken
+		for id in thread.timerQueue.clone() 'queued'
+			let at = kernel.timers.placeOfQueued(id)
+			var timer = kernel.timers.timer(at).clone()
+			if timer.signal != signal then continue 'queued'
+			let from = timer.expired
+			let clock = timer.clock
+			let now = threadAt(thread, slots: threads, current: current, index: clock).steps
+			let overrun = timer.rearm(from, now: now)
+			kernel.timers.replace(at, timer: timer)
+			self.unqueue(current, id: id)
+			self.cpuDueMoved(clock)
+			return Taken.make(signal, cause: SignalCause.timer(id, overrun: overrun))
+		end 'queued'
+		panic("model: the thread {current} takes the signal {signal}, which nothing queued for it")
+	end 'takenTimer'
+end 'Machine'
+
+// itimerspecWords is a struct itimerspec of a period and of what is left until the next expiry, both in steps.
+function itimerspecWords(period Count, left Count) returns Words
+	let interval = ir.wrapMul(period, b: stepNanos)
+	let value = ir.wrapMul(left, b: stepNanos)
+	return [interval / nanosPerSecond, interval mod nanosPerSecond, value / nanosPerSecond, value mod nanosPerSecond] as Words
+end 'itimerspecWords'
+
+// itimervalWords is itimerspecWords of a struct itimerval, whose parts of a second are microseconds.
+function itimervalWords(period Count, left Count) returns Words
+	let interval = ir.wrapMul(period, b: stepNanos) / nanosPerMicro
+	let value = ir.wrapAdd(ir.wrapMul(left, b: stepNanos), b: nanosPerMicro - 1) / nanosPerMicro
+	return [interval / microsPerSecond, interval mod microsPerSecond, value / microsPerSecond, value mod microsPerSecond] as Words
+end 'itimervalWords'

@@ -24,24 +24,27 @@ let affinityBytes = 8 as Count
 
 let exitStatusMask = 255 as Count
 
-// Where the limits of the files, of the core file and of the address space start among the words of the limits, a soft limit and
-// a hard one each.
+// Where the limits of the files, of the core file, of the address space and of queued signals start among the words of the
+// limits, a soft limit and a hard one each.
 let limitsOfFiles = 0 as Count
 
 let limitsOfCore = 2 as Count
 
 let limitsOfAddressSpace = 4 as Count
 
+let limitsOfQueuedSignals = 6 as Count
+
 // limitsOf is where the limit of a resource starts among the words of the limits, none for a resource the model keeps none of.
 function limitsOf(resource Count) returns Option with Count
 	if resource == linuxRlimitNofile then return Option.some(limitsOfFiles)
 	if resource == linuxRlimitCore then return Option.some(limitsOfCore)
 	if resource == linuxRlimitAs then return Option.some(limitsOfAddressSpace)
+	if resource == linuxRlimitSigpending then return Option.some(limitsOfQueuedSignals)
 	return Option.none
 end 'limitsOf'
 
 // Kernel is the state of the process that the system keeps, which its threads share: what it wrote, what it may read, its fds,
-// the clock, the entropy, the actions it set with rt_sigaction and its limits.
+// the clock, the entropy, the actions it set with rt_sigaction, its limits and its timers of processor time.
 type Kernel
 	var stdout as ByteArray
 	var stderr as ByteArray
@@ -54,9 +57,10 @@ type Kernel
 	var random as interp.Rng
 	var actions as SignalActions
 	var limits as Words
+	var timers as CpuTimers
 
 	static function new(consumes input ByteArray, seed ir.Word) returns Kernel
-		return Kernel{stdout: ByteArray.create(0), stderr: ByteArray.create(0), outputHeld: 0, clock: MachineClock.new(), input: input, inputAt: 0, files: FdTable.new(), random: interp.Rng.stream(seed, lo: randomStream), actions: SignalActions.filled(signalSlots, value: SignalAction.unset()), limits: [fileLimitSoft, fileLimitHard, coreLimitSoft, linuxRlimitInfinity, linuxRlimitInfinity, linuxRlimitInfinity] as Words}
+		return Kernel{stdout: ByteArray.create(0), stderr: ByteArray.create(0), outputHeld: 0, clock: MachineClock.new(), input: input, inputAt: 0, files: FdTable.new(), random: interp.Rng.stream(seed, lo: randomStream), actions: SignalActions.filled(signalSlots, value: SignalAction.unset()), limits: [fileLimitSoft, fileLimitHard, coreLimitSoft, linuxRlimitInfinity, linuxRlimitInfinity, linuxRlimitInfinity, queuedSignalLimit, queuedSignalLimit] as Words, timers: CpuTimers.new()}
 	end 'new'
 
 	// syscall answers a system call of x86-64 Linux that a thread made, by its number and arguments, the ones the program gave,
@@ -86,7 +90,8 @@ type Kernel
 		return Option.none
 	end 'processCall'
 
-	// prlimitCall is prlimit64(pid, resource, new, old) of the open files, the core file and the address space of the process.
+	// prlimitCall is prlimit64(pid, resource, new, old) of the open files, the core file, the address space and the queued
+	// signals of the process.
 	function prlimitCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
 		let pid = argumentAt(args, at: 0)
 		let resource = argumentAt(args, at: 1)

@@ -105,7 +105,8 @@ end 'resultNumber'
 
 // Machine is the model's process: its memory, its kernel, the program's code and image, its threads (threads.maxon) and the
 // scheduler that decides which of them runs with the count of the switch points it was asked at, the frame chains of the
-// stacks that no thread runs on, the signals pending for the process that every thread blocks, the returns held to a stop
+// stacks that no thread runs on, the signals pending for the process that every thread blocks, those of them that the kernel
+// sent of its own accord (sharedKernel), the returns held to a stop
 // (stops.maxon), the layouts of the functions of
 // the IR entered so far, the bytes of the host that the frames of the IR of every thread and parked chain hold (framesHeld),
 // whether the run asks what the runtime owes (probes, probe.maxon), whether the running thread is a probe's, with the steps that it has
@@ -123,6 +124,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var switchPoints as Count
 	var schedule as ScheduleFold
 	var sharedPending as Count
+	var sharedKernel as Count
 	var ending as Ending
 	var retired as Count
 	var limit as Count
@@ -144,7 +146,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		var threads = ThreadSlots.create(0)
 		threads.push(ModelThread.vacant())
 		let main = ModelThread.make(modelProcessId, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, schedule: ScheduleFold.new(), sharedPending: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopsOwed.none(), raceWords: ast.StringList.create(0), carried: Words.create(0)}
+		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, schedule: ScheduleFold.new(), sharedPending: 0, sharedKernel: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopsOwed.none(), raceWords: ast.StringList.create(0), carried: Words.create(0)}
 	end 'make'
 
 	function ended() returns bool
@@ -181,7 +183,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'finish'
 
 	// stepped is the start of a step of the run: the clock moves, past the deadlines it reaches, the running thread has taken
-	// a step more, and a run that has taken its limit of steps ends.
+	// a step more, which the timers of processor time count, and a run that has taken its limit of steps ends.
 	function stepped(mutates self)
 		if probing 'probe'
 			self.probeStepped()
@@ -191,6 +193,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.timeReached()
 		thread.steps = try thread.steps + 1 otherwise panic("model: more steps than a word counts")
 		retired = try retired + 1 otherwise panic("model: more steps than a word counts")
+		if thread.steps >= thread.cpuDue then self.threadTimersExpired()
+		if retired >= kernel.timers.profDue then self.profTimerExpired()
 		if retired > limit then self.found(interp.Oracle.livelock, what: "more than {limit} steps, the last in {self.placeName()}, block {self.placeAt()}")
 		if self.heldBytes() > heldBound then self.gap(GapKind.memory, what: "more than {heldBound} bytes of the host, {memory.heldBytes()} of memory's pages, {framesHeld} of the frames of the IR and {kernel.outputHeld} of the output kept")
 	end 'stepped'

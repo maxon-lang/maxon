@@ -1,0 +1,85 @@
+// The timers of processor time: when they expire, what an expiry that waits to be taken holds, and what its siginfo says.
+
+test 'a span takes whole steps, the last begun counted whole, and a span of none arms nothing'
+	Expect.equal(stepsOf(1), expected: 1)
+	Expect.equal(stepsOf(stepNanos), expected: 1)
+	Expect.equal(stepsOf(stepNanos + 1), expected: 2)
+	Expect.equal(expiryAfter(7, span: 0), expected: noExpiry)
+	Expect.equal(expiryAfter(7, span: 3), expected: 10)
+end 'a span takes whole steps, the last begun counted whole, and a span of none arms nothing'
+
+test 'a timer whose signal is taken is armed for the next of its expiries, and says how many went by'
+	var timer = CpuTimer.make(0, clock: mainThread, target: mainThread, signal: 27)
+	timer.arm(10, every: 10)
+	Expect.equal(timer.left(4), expected: 6)
+	timer.expire()
+	Expect.isTrue(timer.queued)
+	Expect.equal(timer.due, expected: noExpiry)
+	Expect.equal(timer.rearm(10, now: 45), expected: 3)
+	Expect.equal(timer.due, expected: 50)
+	Expect.isFalse(timer.queued)
+	timer.arm(10, every: 0)
+	timer.expire()
+	Expect.equal(timer.rearm(10, now: 45), expected: 0)
+	Expect.equal(timer.due, expected: noExpiry)
+end 'a timer whose signal is taken is armed for the next of its expiries, and says how many went by'
+
+test 'the timers of a thread expire first at the earliest of those that count its time, and no id is given twice'
+	var timers = CpuTimers.new()
+	let first = timers.create(mainThread, target: mainThread, signal: 27)
+	let other = timers.create(1, target: 1, signal: 27)
+	Expect.equal(timers.earliest(mainThread), expected: noExpiry)
+	var armed = timers.timer(0).clone()
+	armed.arm(20, every: 0)
+	timers.replace(0, timer: armed)
+	var others = timers.timer(1).clone()
+	others.arm(5, every: 0)
+	timers.replace(1, timer: others)
+	Expect.equal(timers.earliest(mainThread), expected: 20)
+	_ = try timers.list.remove(0) otherwise panic("the first timer is not there")
+	Expect.isFalse(timers.placeOfId(first).isSome(), message: "a deleted timer's id names one")
+	Expect.isTrue(timers.placeOfId(other).holds(0), message: "the other timer is not found")
+	Expect.equal(timers.create(mainThread, target: mainThread, signal: 27), expected: 2)
+end 'the timers of a thread expire first at the earliest of those that count its time, and no id is given twice'
+
+test 'a timeval of a whole second of microseconds is refused, as a timespec of a whole second of nanoseconds is'
+	Expect.equal(timedText(timevalNanos(2, micros: 5)), expected: "2000005000")
+	Expect.equal(timedText(timevalNanos(0, micros: microsPerSecond)), expected: "refused")
+end 'a timeval of a whole second of microseconds is refused, as a timespec of a whole second of nanoseconds is'
+
+function timedText(consumes timed Timespec) returns String
+	return match consumes timed 'timed'
+		nanos(value) gives "{value}"
+		refused gives "refused"
+	end 'timed'
+end 'timedText'
+
+test 'the words of a timer not yet expired say its period and what is left of it'
+	let spec = itimerspecWords(100000, left: 3)
+	Expect.equal(table.itemAt(spec, at: 1), expected: 10000000)
+	Expect.equal(table.itemAt(spec, at: 3), expected: 300)
+	let value = itimervalWords(100000, left: 3)
+	Expect.equal(table.itemAt(value, at: 1), expected: 10000)
+	Expect.equal(table.itemAt(value, at: 3), expected: 1, message: "part of a microsecond is left")
+end 'the words of a timer not yet expired say its period and what is left of it'
+
+test 'a signal of a timer that waits is pending for its thread as a sent one is'
+	let bit = pendingBit(target.linuxSignalNumber("SIGPROF"))
+	var t = ModelThread.make(modelProcessId, pc: 0, running: Running.irRunning)
+	t.timerBits = bit
+	Expect.equal(t.deliverable(0), expected: bit)
+	Expect.isTrue(t.signalPending(0), message: "a timer's signal is not pending to take")
+	t.sigmask = bit
+	Expect.equal(t.deliverable(0), expected: 0)
+end 'a signal of a timer that waits is pending for its thread as a sent one is'
+
+test 'the siginfo of a timer says its id and overrun, and that of the kernel its own code alone'
+	var memory = mappedMemory(16)
+	let at = framePlace(0x7f0000008000, onstack: false, alt: AltStack.none()).siginfo()
+	try storeSiginfo(memory, at: at, signal: 27, cause: SignalCause.timer(5, overrun: 3)) otherwise panic("the siginfo faulted")
+	Expect.equal(load(memory, address: at + linuxSiginfoCodeOffset, width: ir.RawWidth.width32), expected: linuxSiTimer)
+	Expect.equal(load(memory, address: at + linuxSiginfoTimerIdOffset, width: ir.RawWidth.width32), expected: 5)
+	Expect.equal(load(memory, address: at + linuxSiginfoOverrunOffset, width: ir.RawWidth.width32), expected: 3)
+	try storeSiginfo(memory, at: at, signal: 27, cause: SignalCause.fromKernel) otherwise panic("the siginfo faulted")
+	Expect.equal(load(memory, address: at + linuxSiginfoCodeOffset, width: ir.RawWidth.width32), expected: linuxSiKernel)
+end 'the siginfo of a timer says its id and overrun, and that of the kernel its own code alone'

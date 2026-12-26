@@ -1,0 +1,50 @@
+// A child that a program starts while a timer of its own and ITIMER_PROF run has neither, and SIGPROF is not blocked in it: the
+// program runs itself, and the child, which sets the action of SIGPROF first so that one would be counted, gets none while it computes.
+// with: runtime/cputimers
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> the child got SIGPROF: none
+//> the child's mask: SIGPROF let through
+
+#if os(Linux)
+	let testRate = 100 as Count
+
+	function testChild()
+		catchProfSignals()
+		let record = newProfRecord()
+		countProfSignals(record)
+		computeFor(100000000)
+		var signals = 0 as Count
+		for offset in 0 upto profRecordBytes / wordBytes 'counts'
+			signals = __Raw.wrappingAdd(signals, right: profSignals(record, offset: (offset as Count) * wordBytes))
+		end 'counts'
+		let mask = __Raw.frameBuffer(linuxSignalMaskBytes)
+		if failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: 0, arg3: mask, arg4: linuxSignalMaskBytes)) then panic("the signal mask cannot be read")
+		let blocked = __Raw.loadWord(mask, offset: 0) and signalSetBit(linuxSigprof)
+		write(standardOutputStream, text: "the child got SIGPROF: {"none" if signals == 0 else "{signals}"}\n")
+		write(standardOutputStream, text: "the child's mask: SIGPROF {"let through" if blocked == 0 else "blocked"}\n")
+	end 'testChild'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		let args = CommandLine.args()
+		if args.count() > 1 'child'
+			testChild()
+			return 0
+		end 'child'
+		catchProfSignals()
+		countProfSignals(newProfRecord())
+		if not armThreadCpuTimer(testRate) then panic("the thread was refused a timer")
+		if not setProcessCpuTimer(testRate) then panic("the itimer was refused")
+		computeFor(30000000)
+		let argv = fourTokens(ownPath(), second: "child", third: "of", fourth: "timers")
+		write(standardOutputStream, text: runOutput(runStarted(argv, argc: 4, output: spawnOutputCollect, flags: 0), ms: memberWithinMs))
+	#endif
+	return 0
+end 'main'
