@@ -1,6 +1,6 @@
 # Benchmarks against Go
 
-The comparison covers the sixteen programs of `tests/bench/` ([COMPILER.md](COMPILER.md#tests) says what they are).
+The comparison covers the seventeen programs of `tests/bench/` ([COMPILER.md](COMPILER.md#tests) says what they are).
 `tests/bench/go/<name>/main.go` holds the Go counterpart of each, which does the same work (the same sizes, keys and
 scrambling) and prints the same checksum. Both print the time of each phase of the work as a `<phase> ns <nanoseconds>`
 line, and the time of the whole program last as `work ns <nanoseconds>`; the Go programs share `tests/bench/go/phase` for
@@ -217,6 +217,8 @@ failed build. `--note=<text>` appends rows to the harness's log in `docs/`; a ru
   `compress/flate`'s levels 1, 6 and 9, whose outputs differ in size: each run writes its sizes to standard error, and
   neither the results file nor the report holds them. Both inflate one stream, which each program makes byte for byte
   with a small compressor of its own.
+- `tar-write-and-read`: the two write the same archive, byte for byte. Maxon's `TarReader.readContent` gives each piece of a
+  content in an array of its own, where Go's `Read` fills the caller's one buffer.
 - `string-building`: Go strings are immutable, so the append is a concatenation; `map-operations` uses Go's built-in `map`,
   Maxon's is the library's `Map`.
 

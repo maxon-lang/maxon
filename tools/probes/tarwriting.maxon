@@ -1,0 +1,349 @@
+// The entries that `archives` draws, their writing by `TarWriter`, and what a reading of them has to be.
+
+typealias PlainTarWriter = TarWriter with BytesSink
+
+typealias GzipBytes = GzipWriter with BytesSink
+
+typealias GzipTarWriter = TarWriter with GzipBytes
+
+typealias FailingTarWriter = TarWriter with FailingSink
+
+// An entry to be written and, for a file, its content.
+type MadeEntry
+	var entry as ArchiveEntry
+	var content as ByteArray
+
+	static function make(consumes entry ArchiveEntry, consumes content ByteArray) returns Self
+		return Self{entry: entry, content: content}
+	end 'make'
+end 'MadeEntry'
+
+typealias MadeEntries = Array with MadeEntry
+
+let nameComponents = ["a", "b", "file.txt", "dir", ".hidden", "x y", "é", "日本語", "…", "a\\b", "...", "..x", "NUL", "tab\there", "line\nfeed", ":?*"]
+
+// A component of one byte repeated, to a length about the widths of a header's name and prefix.
+let longComponentLengths = [90 as Count, 99, 100, 101, 154, 155, 156, 260]
+
+let longComponentPercent = 12 as Percent
+
+// Characters of two bytes, of which a cut name field holds half of one.
+let wideComponentWidth = 60 as Count
+
+let componentsMost = 4 as Count
+
+function drawnComponent(mutates random SeededRandom) returns String
+	if chance(random, percent: longComponentPercent) 'long'
+		var out = ""
+		if chance(random, percent: 25) 'wide'
+			for _ in 0 upto wideComponentWidth 'characters'
+				out = "{out}é"
+			end 'characters'
+			return out
+		end 'wide'
+		let length = picked(random, items: longComponentLengths)
+		for _ in 0 upto length 'bytes'
+			out = "{out}n"
+		end 'bytes'
+		return out
+	end 'long'
+	let chosen = picked(random, items: nameComponents)
+	return chosen.clone()
+end 'drawnComponent'
+
+// drawnName is a text of a few components joined by `/`, with no `..` component and no `/` at its start.
+function drawnName(mutates random SeededRandom) returns String
+	var components = [drawnComponent(random)]
+	for _ in 0 upto drawn(random, bound: componentsMost) 'components'
+		components.push(drawnComponent(random))
+	end 'components'
+	return components.joined(separator: "/")
+end 'drawnName'
+
+function archivePathOf(name String) returns ArchivePath
+	return try ArchivePath.from(name) otherwise (e) 'refused'
+		panic("archivePathOf: {name:q} is no path: {e.name}")
+	end 'refused'
+end 'archivePathOf'
+
+// The last second that an octal time field holds.
+let lastOctalSecond = 8589934591
+
+let ordinaryUntil = 2147483647
+
+function drawnSeconds(mutates random SeededRandom) returns UnixSeconds
+	let kind = drawn(random, bound: 8)
+	let near = try drawn(random, bound: 3) as RandomInteger otherwise panic("drawnSeconds: a small number")
+	let seconds = match kind 'time'
+		0 gives random.between(-ordinaryUntil, high: -1)
+		1 gives random.between(lastOctalSecond - 1, high: lastOctalSecond + 2)
+		2 gives (i64.max - near) as RandomInteger
+		3 gives (i64.min + near) as RandomInteger
+		4 gives random.between(i64.min, high: i64.max)
+		default gives random.between(0, high: ordinaryUntil)
+	end 'time'
+	return seconds as UnixSeconds
+end 'drawnSeconds'
+
+let nanosPerSecond = 1000000000 as Count
+
+function drawnNanos(mutates random SeededRandom) returns NanosOfSecond
+	return match drawn(random, bound: 8) 'nanos'
+		0 gives nanosValue(drawn(random, bound: nanosPerSecond))
+		1 gives 500000000
+		default gives 0
+	end 'nanos'
+end 'drawnNanos'
+
+// nanosValue is `value`, which is below a second, as a time's nanoseconds.
+function nanosValue(value Count) returns NanosOfSecond
+	return try value as NanosOfSecond otherwise panic("nanosValue: {value} is a second or more")
+end 'nanosValue'
+
+let permissionValues = 4096 as Count
+
+// permissionBitsValue is `value`, which is below 4096, as a file's permission bits.
+function permissionBitsValue(value Count) returns PermissionBits
+	return try value as PermissionBits otherwise panic("permissionBitsValue: {value} is past twelve bits")
+end 'permissionBitsValue'
+
+function drawnPermissions(mutates random SeededRandom) returns FilePermissions
+	if chance(random, percent: 15) then return FilePermissions.notReported
+	let bits = drawn(random, bound: permissionValues)
+	return FilePermissions.bits(permissionBitsValue(bits))
+end 'drawnPermissions'
+
+let linkTargets = ["a", "../x", "/abs/target", "a/./b", "..", "日本/語", " "]
+
+function drawnTarget(mutates random SeededRandom) returns String
+	if chance(random, percent: 30) then return "../{drawnName(random)}/{drawnName(random)}"
+	let chosen = picked(random, items: linkTargets)
+	return chosen.clone()
+end 'drawnTarget'
+
+let largeContentPercent = 4 as Percent
+
+// Of the entries of an archive: how many at the most.
+let entriesMost = 9 as Count
+
+// A file or a link among them; a device and an empty symbolic link's target are entries that the writer refuses.
+function drawnEntry(mutates random SeededRandom, earlier MadeEntries) returns MadeEntry
+	var name = drawnName(random)
+	var content = ByteArray.create(0)
+	var kind = ArchiveEntryKind.directory
+	match drawn(random, bound: 20) 'kind'
+		0 to 3 then break
+		4 to 5 then kind = ArchiveEntryKind.symbolicLink(drawnTarget(random))
+		6 to 7 then kind = ArchiveEntryKind.hardLink(drawnLinked(random, earlier: earlier))
+		8 then kind = ArchiveEntryKind.special
+		9 then kind = ArchiveEntryKind.symbolicLink("" if chance(random, percent: 50) else "a\0b")
+		default then content = drawnFile(random, large: largeContentPercent)
+	end 'kind'
+	if not content.isEmpty() then kind = ArchiveEntryKind.file(content.count() as FileSize)
+	let permissions = drawnPermissions(random)
+	let modified = Timestamp.create(drawnSeconds(random), nanos: drawnNanos(random))
+	return MadeEntry.make(ArchiveEntry.create(archivePathOf(name), kind: kind, permissions: permissions, modifiedTime: modified), content: content)
+end 'drawnEntry'
+
+// The target of a hard link: an entry drawn before, where there is one, or any name.
+function drawnLinked(mutates random SeededRandom, earlier MadeEntries) returns ArchivePath
+	if earlier.isEmpty() then return archivePathOf(drawnName(random))
+	let linked = picked(random, items: earlier)
+	return linked.entry.path.clone()
+end 'drawnLinked'
+
+function drawnEntries(mutates random SeededRandom) returns MadeEntries
+	var entries = MadeEntries.create(0)
+	for _ in 0 upto drawn(random, bound: entriesMost + 1) 'entries'
+		entries.push(drawnEntry(random, earlier: entries))
+	end 'entries'
+	return entries
+end 'drawnEntries'
+
+// What the writer is to make of an entry: write it, or refuse it as its kind calls for.
+enum Refusal
+	written
+	unsupported
+	unsafePath
+end 'Refusal'
+
+// Whether `target` can be the text of a symbolic link, which the library neither reads nor writes otherwise.
+function isLinkTarget(target String) returns bool
+	return not target.isEmpty() and not target.contains("\0")
+end 'isLinkTarget'
+
+function refusalOf(entry ArchiveEntry) returns Refusal
+	var refusal = Refusal.written
+	match entry.kind 'kind'
+		special then refusal = Refusal.unsupported
+		symbolicLink(target) then refusal = Refusal.written if isLinkTarget(target) else Refusal.unsafePath
+		file or
+		directory or
+		hardLink then break
+	end 'kind'
+	return refusal
+end 'refusalOf'
+
+function refusedAs(fault ArchiveError) returns Refusal
+	return match fault 'fault'
+		unsupported gives Refusal.unsupported
+		unsafePath gives Refusal.unsafePath
+		unread or
+		unwritten or
+		malformed or
+		cutOff or
+		endMissing or
+		checksum or
+		sizeDiffers gives Refusal.written
+	end 'fault'
+end 'refusedAs'
+
+// The longest piece of a content given to one `writeContent`.
+let writtenPieceMost = 3000 as Count
+
+// writeContentOf gives the writer the content in pieces of random sizes, empty ones among them.
+function writeContentOf(mutates writer TarWriter with Sink, content ByteArray, mutates random SeededRandom) uses Sink throws ArchiveError where Sink implements ByteSink
+	var at = 0 as Count
+	while at < content.count() 'pieces'
+		let past = min(sum(at, other: drawn(random, bound: writtenPieceMost)), content.count())
+		try writer.writeContent(piece(content, start: at, past: past))
+		at = past
+	end 'pieces'
+end 'writeContentOf'
+
+// writeEntries writes the entries. Those the writer is to refuse are offered where `offerRefused`, and each must be
+// refused for its reason; the content of a file goes in one piece, or in pieces where `split`.
+function writeEntries(mutates writer TarWriter with Sink, entries MadeEntries, mutates random SeededRandom, split bool, offerRefused bool, mutates faults StringArray) uses Sink throws ArchiveError where Sink implements ByteSink
+	for made in entries 'entries'
+		let refusal = refusalOf(made.entry)
+		if refusal != Refusal.written 'refused'
+			if not offerRefused then continue 'entries'
+			try writer.begin(made.entry) otherwise (e) 'offered'
+				if refusedAs(e) != refusal then faults.push("the writer refused {made.entry.path.text:q} with \"{e.displayReason()}\"")
+				continue 'entries'
+			end 'offered'
+			faults.push("the writer took {made.entry.path.text:q}, which it cannot write")
+			continue 'entries'
+		end 'refused'
+		try writer.begin(made.entry)
+		if split 'pieces'
+			try writeContentOf(writer, content: made.content, random: random)
+		end 'pieces' else 'whole'
+			try writer.writeContent(made.content)
+		end 'whole'
+	end 'entries'
+end 'writeEntries'
+
+// plainTarOf is the tar archive of the entries, written as `writeEntries` says.
+function plainTarOf(entries MadeEntries, mutates random SeededRandom, split bool, mutates faults StringArray) returns ByteArray throws ArchiveError
+	var writer = PlainTarWriter.over(BytesSink.create())
+	try writeEntries(writer, entries: entries, random: random, split: split, offerRefused: split, faults: faults) otherwise (e) 'unwritten'
+		writer.abandon()
+		throw e
+	end 'unwritten'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'plainTarOf'
+
+function gzipTarOf(entries MadeEntries, effort DeflateEffort, mutates random SeededRandom, mutates faults StringArray) returns ByteArray throws ArchiveError
+	var writer = GzipTarWriter.over(GzipBytes.over(BytesSink.create(), effort: effort))
+	try writeEntries(writer, entries: entries, random: random, split: true, offerRefused: false, faults: faults) otherwise (e) 'unwritten'
+		writer.abandon()
+		throw e
+	end 'unwritten'
+	var zipped = try writer.finish()
+	let sink = try zipped.finish() otherwise (e) 'unended'
+		throw ArchiveError.unwritten(e)
+	end 'unended'
+	return sink.finish()
+end 'gzipTarOf'
+
+let writtenRunnableBits = 0o755
+
+let writtenPlainBits = 0o644
+
+let executeBits = 0o111
+
+// The bits that the writer states: 0755 for a directory and for what anyone may execute, else 0644.
+function writtenBitsOf(entry ArchiveEntry) returns PermissionBits
+	if (permissionsOf(entry) and executeBits) != 0 then return writtenRunnableBits
+	return match entry.kind 'kind'
+		directory gives writtenRunnableBits
+		file or
+		symbolicLink or
+		hardLink or
+		special gives writtenPlainBits
+	end 'kind'
+end 'writtenBitsOf'
+
+// What a reading of the written entries has to be.
+function expectedReading(entries MadeEntries) returns ArchiveReading
+	var reading = ArchiveReading.empty()
+	for made in entries 'entries'
+		if refusalOf(made.entry) != Refusal.written then continue 'entries'
+		reading.add(lineOfEntry(made.entry, mode: writtenBitsOf(made.entry)), content: contentText(made.content))
+	end 'entries'
+	return reading
+end 'expectedReading'
+
+let failingWritesMost = 8 as Count
+
+// writerStaysFailed writes the entries to a sink that refuses one of its first writes: the writer throws that failure by
+// every later call, and writes no more.
+function writerStaysFailed(entries MadeEntries, mutates random SeededRandom, mutates faults StringArray)
+	let failAt = drawnSinkWrite(random, most: failingWritesMost)
+	var writer = FailingTarWriter.over(FailingSink.failingAt(failAt))
+	var first = ""
+	for made in entries 'entries'
+		if refusalOf(made.entry) != Refusal.written then continue 'entries'
+		try writer.begin(made.entry) otherwise (e) 'unbegun'
+			holdSameFailure(first, reason: e.displayReason(), faults: faults)
+			first = e.displayReason()
+		end 'unbegun'
+		try writer.writeContent(made.content) otherwise (e) 'unwritten'
+			holdSameFailure(first, reason: e.displayReason(), faults: faults)
+			first = e.displayReason()
+		end 'unwritten'
+	end 'entries'
+	let sink = try writer.finish() otherwise (e) 'unended'
+		holdSameFailure(first, reason: e.displayReason(), faults: faults)
+		return
+	end 'unended'
+	if not first.isEmpty() then faults.push("a writer whose sink had failed finished")
+	sink.abandon()
+end 'writerStaysFailed'
+
+function holdSameFailure(first String, reason String, mutates faults StringArray)
+	if not first.isEmpty() and first != reason then faults.push("after \"{first}\" the writer threw \"{reason}\"")
+end 'holdSameFailure'
+
+let mismatchedSize = 1000 as Count
+
+// wrongSizeStays gives a writer more content than an entry's size, or less: `sizeDiffers`, by every later call too.
+function wrongSizeStays(mutates random SeededRandom, mutates faults StringArray)
+	let size = sum(1, other: drawn(random, bound: mismatchedSize))
+	let entry = ArchiveEntry.create(archivePathOf("sized"), kind: ArchiveEntryKind.file(size as FileSize))
+	var writer = PlainTarWriter.over(BytesSink.create())
+	try writer.begin(entry) otherwise panic("wrongSizeStays: a file of {size} bytes was refused")
+	let over = chance(random, percent: 50)
+	var reason = ""
+	if over 'more'
+		try writer.writeContent(ByteArray.create(sum(size, other: 1))) otherwise (e) 'long'
+			reason = e.displayReason()
+		end 'long'
+	end 'more' else 'less'
+		try writer.writeContent(ByteArray.create(difference(size, part: 1))) otherwise (e) 'short'
+			faults.push("less content than the size was refused: {e.displayReason()}")
+		end 'short'
+		try writer.begin(entry) otherwise (e) 'next'
+			reason = e.displayReason()
+		end 'next'
+	end 'less'
+	if reason.isEmpty() then faults.push("content {"over" if over else "short of"} the size {size} was taken")
+	let sink = try writer.finish() otherwise (e) 'unended'
+		holdSameFailure(reason, reason: e.displayReason(), faults: faults)
+		return
+	end 'unended'
+	faults.push("a writer with content not of its entry's size finished")
+	sink.abandon()
+end 'wrongSizeStays'

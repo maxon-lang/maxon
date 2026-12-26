@@ -1,0 +1,96 @@
+// The tar part of `archives`: drawn entries are written by `TarWriter` and read back, as are archives of the forms it does
+// not write, and both are then read damaged.
+
+let damagedTars = 8 as Count
+
+let twiceDamagedTarPercent = 20 as Percent
+
+let zippedTarPercent = 30 as Percent
+
+let damagedGzipPercent = 50 as Percent
+
+let writerCheckPercent = 20 as Percent
+
+function drawnEffort(mutates random SeededRandom) returns DeflateEffort
+	return picked(random, items: DeflateEffort.allCases)
+end 'drawnEffort'
+
+// tarReadingInPieces reads an archive through a source whose pieces are drawn, taking the content in pieces too.
+function tarReadingInPieces(kind DataFormat, consumes archive ByteArray, mutates random SeededRandom, mutates faults StringArray) returns ArchiveReading
+	var style = ContentStyle.inPieces(random.draw())
+	let chunking = Chunking.drawnOf(random, greedy: false)
+	return tarReadingOf(kind, archive: archive, chunking: chunking, seed: random.draw(), style: style, faults: faults)
+end 'tarReadingInPieces'
+
+// checkSoundTar reads a sound archive in pieces and holds the reading to what was written, which Go then has to give too.
+function checkSoundTar(kind DataFormat, archive ByteArray, expected ArchiveReading, what String, mutates random SeededRandom, mutates run SeedRun)
+	let reading = tarReadingInPieces(kind, archive: archive.clone(), random: random, faults: run.faults)
+	if reading.ending != EndOfReading.whole or not reading.sameContent(expected) then run.faults.push("{what} does not read as written: {reading.against(expected)}")
+	run.tally.count("tars sound")
+	run.batch.add(kind, bytes: archive.clone(), mine: reading, sound: true, what: "{run.label}: {what}")
+end 'checkSoundTar'
+
+function tarReadingOf(kind DataFormat, consumes archive ByteArray, chunking Chunking, seed RandomDraw, mutates style ContentStyle, mutates faults StringArray) returns ArchiveReading
+	return match kind 'kind'
+		tar gives plainReading(archive, chunking: chunking, seed: seed, style: style, faults: faults)
+		tarGzip gives gzipReading(archive, chunking: chunking, seed: seed, style: style, faults: faults)
+		deflate or
+		gzip panic("tarReadingOf: {kind.name} is no tar")
+	end 'kind'
+end 'tarReadingOf'
+
+// A damaged archive, as it is or compressed, reads the same in one piece as in pieces.
+function checkDamagedTar(archive ByteArray, headers Offsets, mutates random SeededRandom, mutates run SeedRun)
+	var bytes = damagedTar(archive, headers: headers, random: random)
+	var at = 0 as Count
+	if chance(random, percent: twiceDamagedTarPercent) then bytes = damagedBytes(bytes, random: random, at: at)
+	var kind = DataFormat.tar
+	if chance(random, percent: zippedTarPercent) 'zipped'
+		kind = DataFormat.tarGzip
+		bytes = Gzip.compress(bytes, effort: drawnEffort(random))
+		if chance(random, percent: damagedGzipPercent) then bytes = damagedBytes(bytes, random: random, at: at)
+	end 'zipped'
+	var whole = ContentStyle.whole()
+	let first = tarReadingOf(kind, archive: bytes.clone(), chunking: Chunking.whole(), seed: 0, style: whole, faults: run.faults)
+	let second = tarReadingInPieces(kind, archive: bytes.clone(), random: random, faults: run.faults)
+	requireSameReading(first, second: second, what: "a damaged {kind.name}", faults: run.faults)
+	run.tally.count("tars damaged: {first.ending.rawValue}")
+	run.batch.add(kind, bytes: bytes, mine: first, sound: false, what: "{run.label}: a damaged {kind.name}")
+end 'checkDamagedTar'
+
+// writtenTar writes drawn entries in every way the writer has, checks the archives and gives the plain one.
+function writtenTar(mutates random SeededRandom, mutates run SeedRun) returns ByteArray throws ArchiveError
+	let entries = drawnEntries(random)
+	let plain = try plainTarOf(entries, random: random, split: false, faults: run.faults)
+	let split = try plainTarOf(entries, random: random, split: true, faults: run.faults)
+	if split != plain then run.faults.push("the same entries with their content in pieces give another archive")
+	let effort = drawnEffort(random)
+	let zipped = try gzipTarOf(entries, effort: effort, random: random, faults: run.faults)
+	if zipped != Gzip.compress(plain, effort: effort) then run.faults.push("a TarWriter over a GzipWriter does not give the gzip file of the archive")
+	let expected = expectedReading(entries)
+	checkSoundTar(DataFormat.tar, archive: plain, expected: expected, what: "a written tar", random: random, run: run)
+	checkSoundTar(DataFormat.tarGzip, archive: zipped, expected: expected, what: "a written tar.gz", random: random, run: run)
+	if chance(random, percent: writerCheckPercent) 'writers'
+		writerStaysFailed(entries, random: random, faults: run.faults)
+		wrongSizeStays(random, faults: run.faults)
+	end 'writers'
+	return plain
+end 'writtenTar'
+
+// fuzzTar is the tar part of one seed.
+function fuzzTar(mutates random SeededRandom, mutates run SeedRun)
+	let plain = try writtenTar(random, run: run) otherwise (e) 'unwritten'
+		run.faults.push("the writer threw \"{e.displayReason()}\"")
+		return
+	end 'unwritten'
+	let made = madeTar(random)
+	checkSoundTar(DataFormat.tar, archive: made.bytes, expected: made.expected, what: "a hand-made tar", random: random, run: run)
+	let headers = headersOf(plain)
+	for _ in 0 upto damagedTars 'damaged'
+		if chance(random, percent: 50) 'writtenOne'
+			checkDamagedTar(plain, headers: headers, random: random, run: run)
+		end 'writtenOne' else 'madeOne'
+			checkDamagedTar(made.bytes, headers: made.headers, random: random, run: run)
+		end 'madeOne'
+	end 'damaged'
+end 'fuzzTar'

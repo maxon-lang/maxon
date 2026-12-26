@@ -1,0 +1,269 @@
+// `archives`: tar, tar.gz, DEFLATE and gzip data made from seeds, written and read back by the library, then read cut and
+// changed. The seeds are shared among processes of this tool, one for each processor, so that a panic, a hang or memory
+// past the bound ends a process and not the run, and names its seed.
+
+let seedFlag = "seed"
+
+let countFlag = "count"
+
+// inProcessSwitch has the seeds run in this process, which is how each process of a run is started.
+let inProcessSwitch = "in-process"
+
+// referenceFlag names the built Go program to a process of a run.
+let referenceFlag = "reference"
+
+let defaultSeed = 1
+
+let defaultSeedCount = 200 as Count
+
+let mostSeeds = 1000000000 as Count
+
+// A process of a run is ended after a fixed time and so much for each of its seeds: the backstop against a hang.
+let childDeadlineBaseMs = 60000 as Count
+
+let childDeadlinePerSeedMs = 1000 as Count
+
+// The most memory that a process of a run may hold.
+let childPeakMost = 268435456 as Count
+
+// The seeds whose cases go to Go together, which bounds what a process holds for it.
+let referenceBatchSeeds = 32 as Count
+
+// The words that begin the lines of a process of a run, for the one that started it.
+let seedWord = "seed"
+
+let faultWord = "fail"
+
+let tallyWord = "tally"
+
+let doneWord = "done"
+
+function archivesUsage() returns StringArray
+	return ["  probes archives [--{seedFlag}={defaultSeed}] [--{countFlag}={defaultSeedCount}] [--{inProcessSwitch}]", "      Make tar, tar.gz, DEFLATE and gzip data from each of --{countFlag} seeds, write it and read it back, then read it cut", "      and changed. A reading ends with entries or a typed error: no panic and no hang, no call of a reader allocates past", "      {callAllowance / 1024} KiB and {allocatedPerByte} bytes for each byte it has been given, and no process holds more than {childPeakMost / bytesPerMebibyte} MiB. Where", "      `go` is on the PATH, Go's readers read the same data: sound data must read the same, and a difference on damaged", "      data is counted by its kind. The seeds run in a process for each processor, or with --{inProcessSwitch} in this one."]
+end 'archivesUsage'
+
+// What one seed is run with: its name in a fault, what it found, and the counts and the cases for Go of all the seeds.
+type SeedRun
+	var label as String
+	var faults as StringArray
+	var tally as Tally
+	var batch as ReferenceBatch
+
+	static function create(consumes reference Option with FilePath) returns Self
+		return Self{label: "", faults: StringArray.create(0), tally: Tally.empty(), batch: ReferenceBatch.create(reference)}
+	end 'create'
+end 'SeedRun'
+
+// The parts of the library that a seed tries, each with random numbers of its own, so that a new one leaves the cases of
+// the others as they were.
+enum ArchiveSubject
+	tar
+	streams
+end 'ArchiveSubject'
+
+function fuzzSeed(seed RandomDraw, mutates run SeedRun)
+	var random = SeededRandom.create(seed)
+	let streams = random.split()
+	for (i, subject) in ArchiveSubject.allCases.enumerated() 'subjects'
+		var own = streams.at(i as ElementIndex)
+		match subject 'subject'
+			tar then fuzzTar(own, run: run)
+			streams then fuzzStreams(own, run: run)
+		end 'subject'
+	end 'subjects'
+end 'fuzzSeed'
+
+// runSeeds is a process of a run: it prints each seed before it tries it, what it found, and at the end its counts.
+function runSeeds(first Count, count Count, consumes reference Option with FilePath) returns ExitCode throws Failure
+	var run = SeedRun.create(reference)
+	var found = false
+	for offset in 0 upto count 'seeds'
+		let seed = sum(first, other: offset)
+		print("{seedWord} {seed}\n")
+		run.label = "seed {seed}"
+		let before = run.faults.count()
+		fuzzSeed(seed as RandomDraw, run: run)
+		for i in before upto run.faults.count() 'own'
+			let fault = run.faults.get(i)
+			run.faults.set(i, value: "seed {seed}: {fault}")
+		end 'own'
+		if sum(offset, other: 1) mod referenceBatchSeeds == 0 or sum(offset, other: 1) == count 'batch'
+			try run.batch.compare("reference-{first}", faults: run.faults, tally: run.tally)
+		end 'batch'
+		for fault in run.faults 'faults'
+			print("{faultWord} {fault.replace("\n", with: " ")}\n")
+			found = true
+		end 'faults'
+		run.faults.clear()
+	end 'seeds'
+	for line in run.tally.lines() 'counts'
+		print("{tallyWord} {line}\n")
+	end 'counts'
+	print("{doneWord}\n")
+	return exitFailed if found else exitPassed
+end 'runSeeds'
+
+function repeatCommand(seed String) returns String
+	return "probes {Verb.archives.rawValue} --{seedFlag}={seed} --{countFlag}=1"
+end 'repeatCommand'
+
+typealias ChildRun = Promise with ChildEnd
+
+typealias ChildRuns = Array with ChildRun
+
+typealias Launches = Array with Launch
+
+function launched(consumes launch Launch) returns ChildEnd
+	return try launch.run() otherwise (e) 'unstarted'
+		return ChildEnd.unfinished(e.text(), stdout: "", stderr: "")
+	end 'unstarted'
+end 'launched'
+
+type Fuzzing implements Probing
+	var root as FilePath
+	var first as Count
+	var count as Count
+
+	static function make(consumes root FilePath, first Count, count Count) returns Self
+		return Self{root: root, first: first, count: count}
+	end 'make'
+
+	function probe(mutates self, mutates work Work) throws Failure
+		let reference = try buildReference(self.root, directory: work.directory)
+		if not reference.isSome() then print("go is not on the PATH: nothing is compared with Go's readers\n")
+		let launches = try self.launches(work, reference: reference)
+		var runs = ChildRuns.create(0)
+		for launch in launches 'starting'
+			runs.push(async launched(launch.clone()))
+		end 'starting'
+		var tally = Tally.empty()
+		for (i, launch) in launches.enumerated() 'reports'
+			let pending = try runs.remove(0) otherwise panic("Fuzzing.probe: a process with no end")
+			try takeChild(await pending, launch: launch, number: i as Count, work: work, tally: tally)
+		end 'reports'
+		for line in tally.lines() 'counts'
+			print("{line}\n")
+		end 'counts'
+		if work.report.allPassed() then work.report.pass("{self.count} seeds from {self.first}: {Verb.archives.rawValue}")
+	end 'probe'
+
+	// The processes of the run, each with its share of the seeds.
+	function launches(work Work, reference Option with FilePath) returns Launches throws Failure
+		let program = try Process.executablePath() otherwise throw fail("the path of this program cannot be read")
+		let jobs = min(Scheduler.machineCpuCount() as Count, self.count)
+		let share = try sum(self.count, other: difference(jobs, part: 1)) / jobs otherwise panic("Fuzzing.launches: no processor")
+		var launches = Launches.create(0)
+		var from = self.first
+		var left = self.count
+		while left > 0 'shares'
+			let own = min(share, left)
+			var arguments = [Verb.archives.rawValue, "--{inProcessSwitch}", "--{seedFlag}={from}", "--{countFlag}={own}"]
+			match reference 'go'
+				some(path) then arguments.push("--{referenceFlag}={path.path}")
+				none then break
+			end 'go'
+			let deadline = sum(childDeadlineBaseMs, other: try own * childDeadlinePerSeedMs otherwise panic("Fuzzing.launches: a deadline past a Count"))
+			var launch = Launch.make(Executable.path(program.clone()), arguments: arguments, deadline: try deadline as WaitDeadlineMs otherwise panic("Fuzzing.launches: no time"))
+			// A process that schedules on one processor tries its seeds one after another, the same however many run.
+			launch.processors = Processors.atMost(1)
+			launch.directory = WorkingDirectory.at(work.directory.clone())
+			launches.push(launch)
+			from = sum(from, other: own)
+			left = difference(left, part: own)
+		end 'shares'
+		return launches
+	end 'launches'
+end 'Fuzzing'
+
+// What a process of a run printed and how it ended.
+type ChildRead
+	var stdout as String
+	var stderr as String
+	var how as String
+	// exited is whether the process ran to an exit, with the most memory it held in bytes.
+	var exited as bool
+	var peak as Count
+
+	static function of(consumes ending ChildEnd) returns Self throws Failure
+		match consumes ending 'ending'
+			finished(output) then return try Self.finished(output)
+			unfinished(reason, stdout, stderr) then return Self{stdout: stdout, stderr: stderr, how: reason, exited: false, peak: 0}
+		end 'ending'
+	end 'of'
+
+	static function finished(output MxCollectedOutput) returns Self throws Failure
+		let peak = try peakOf(output.usage)
+		return Self{stdout: output.stdout.clone(), stderr: output.stderr.clone(), how: endingOf(output.status), exited: true, peak: peak.resident as Count}
+	end 'finished'
+end 'ChildRead'
+
+// takeChild reports what a process of a run found, adds its counts, and names the seed it was at where it did not end as
+// it should.
+function takeChild(consumes ending ChildEnd, launch Launch, number Count, mutates work Work, mutates tally Tally) throws Failure
+	let read = try ChildRead.of(ending)
+	var seed = Option.none as Option with String
+	var done = false
+	var faults = 0 as Count
+	for line in read.stdout.lines() 'lines'
+		if line.startsWith("{seedWord} ") 'at'
+			seed = Option.some(line.sliceBytes(seedWord.byteLength() + 1, endPos: line.byteLength()).clone())
+		end 'at' else if line.startsWith("{faultWord} ") 'fault'
+			faults = sum(faults, other: 1)
+			work.report.fail(line.sliceBytes(faultWord.byteLength() + 1, endPos: line.byteLength()).clone())
+			printRepeat(seed)
+		end 'fault' else if line.startsWith("{tallyWord} ") 'tally'
+			tally.merge(line.sliceBytes(tallyWord.byteLength() + 1, endPos: line.byteLength()).clone())
+		end 'tally' else if line == doneWord 'done'
+			done = true
+		end 'done'
+	end 'lines'
+	if read.peak > childPeakMost then work.report.fail("{launch.commandText()}: held {read.peak / bytesPerMebibyte} MiB, past the bound of {childPeakMost / bytesPerMebibyte}")
+	// A process ends by itself with a status that its faults, or their lack, account for.
+	let expected = endingOf(TerminationStatus.exited((exitFailed if faults > 0 else exitPassed) as ExitInt))
+	if done and read.exited and read.how == expected then return
+	let kept = try work.keepStreams("{Verb.archives.rawValue}-{number}", command: launch.commandText(), stdout: read.stdout, stderr: read.stderr)
+	reportStopped(work, seed: seed, why: "the process did not go on: {read.how}\n{kept}")
+end 'takeChild'
+
+// reportStopped reports a process that did not end as it should, at the seed it got to.
+function reportStopped(mutates work Work, seed Option with String, why String)
+	match seed 'seed'
+		some(at) then work.report.fail("seed {at}: {why}")
+		none then work.report.fail("a process of the run tried no seed: {why}")
+	end 'seed'
+	printRepeat(seed)
+end 'reportStopped'
+
+// printRepeat prints the command that repeats the seed, where a process got to one.
+function printRepeat(seed Option with String)
+	match seed 'seed'
+		some(at) then print("  repeat with: {repeatCommand(at)}\n")
+		none then break
+	end 'seed'
+end 'printRepeat'
+
+// numberFlag is the number that the flag of that name is given, or `fallback`.
+function numberFlag(flags Flags, name String, fallback Count) returns Count throws Failure
+	let text = flags.value(name, fallback: "{fallback}")
+	return try Count.fromDigits(text) otherwise throw refuse("--{name} takes a number, not {text:q}")
+end 'numberFlag'
+
+function archivesCommand(words StringArray) returns ExitCode throws Failure
+	let flags = try parseFlags(words, switches: [inProcessSwitch])
+	try flags.requireOnly([rootFlag, seedFlag, countFlag, inProcessSwitch, referenceFlag])
+	try flags.requireNoArguments()
+	let first = try numberFlag(flags, name: seedFlag, fallback: defaultSeed)
+	let count = try numberFlag(flags, name: countFlag, fallback: defaultSeedCount)
+	if count < 1 or count > mostSeeds then throw refuse("--{countFlag} takes a number of seeds from 1 to {mostSeeds}")
+	if first > u64.max as Count - count then throw refuse("the seeds from {first} run past the largest seed")
+	if flags.has(inProcessSwitch) 'here'
+		var reference = Option.none as Option with FilePath
+		match flags.given(referenceFlag) 'go'
+			some(path) then reference = Option.some(try absolute(path))
+			none then break
+		end 'go'
+		return try runSeeds(first, count: count, reference: reference)
+	end 'here'
+	var fuzzing = Fuzzing.make(try absolute(flags.value(rootFlag, fallback: defaultRoot)), first: first, count: count)
+	return try probed(fuzzing)
+end 'archivesCommand'

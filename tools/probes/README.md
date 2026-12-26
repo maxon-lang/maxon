@@ -1,9 +1,12 @@
 # probes
 
-The probes of the scheduler, the allocator, the debug stream and the layouts of C records: readings that a spec case, run once,
-cannot take. Most verbs build programs of `tools/stress/` with a compiler under test and judge what they do at chosen processor
-counts, many times over or at chosen pacings. People run them. The gate builds and lints the programs and runs none of them (its steps `stress programs` and
-`lint tools/stress`), and runs the tests and the lint of probes itself (`probes' tests` and `lint tools/probes`).
+The probes of the scheduler, the allocator, the debug stream, the layouts of C records and the library's archives and
+compressed streams: readings that a spec case, run once, cannot take. Most verbs build programs of `tools/stress/` with a
+compiler under test and judge what they do at chosen processor counts, many times over or at chosen pacings. People run them.
+The gate builds and lints the programs and runs none of them (its steps `stress programs` and `lint tools/stress`), runs the
+tests and the lint of probes itself (`probes' tests` and `lint tools/probes`), and of the verbs runs `archives` alone: over a
+few hundred seeds in a landing that changes `stdlib/archive/`, `stdlib/compress/` or probes (`archive probe`), and over many
+more in CI's fuzz part (`fuzz archives`).
 
 ```bash
 ./tools/gate.sh program tools/probes
@@ -12,7 +15,7 @@ bin/probes help
 
 The first command builds `bin/probes` (on Windows, `.\tools\gate.ps1 program tools/probes` builds `bin\probes.exe`). `bin/probes help`
 lists every verb with its flags. `--compiler=<file>` names another compiler, such as one built from a parent commit for a reading to
-compare with; it finds `runtime/` and `stdlib/` above its own path.
+compare with; it finds `runtime/` and `stdlib/` above its own path. `archives` takes none: it tries the library it was built with.
 
 ## What each verb proves
 
@@ -37,6 +40,37 @@ compare with; it finds `runtime/` and `stdlib/` above its own path.
   give them, are those of the table of the target beside it. It asks `cl` for Windows, gcc (a program or a container image) and
   clang for Linux on x64, and clang for the two arm64 targets; no program of a target is run. `--write` writes the tables, and
   `--target=` asks one. Where two compilers answer a query differently, both answers stand in the table.
+- **`archives`**: `TarReader`, `TarWriter`, `GzipReader`, `GzipWriter`, `DeflateReader` and `DeflateWriter` give back what was
+  written, and take damaged data for no more than it is. "Archives and compressed streams" below.
+
+## Archives and compressed streams
+
+```bash
+bin/probes archives --seed=1 --count=600
+```
+
+Each seed makes, from `SeededRandom`, and so the same on every host:
+
+- entries of every kind, names up to past what a header holds, and contents of mixed structure, written by `TarWriter` plain and
+  through a `GzipWriter`, in one piece and in pieces, and read back; the writer refuses what it cannot write, a sink that fails
+  stays failed, and content that is not of its entry's size is `sizeDiffers`;
+- an archive of the forms that `TarWriter` does not write, put together block by block: GNU tar's long names, the old format,
+  base-256 numbers, signed checksums, pax records, global records and volume labels;
+- DEFLATE streams and gzip files of the library's writers, at every effort for a short content, written whole and in pieces,
+  and into a sink that fails; DEFLATE streams of an encoder of the probe's own (random codes of up to 15 bits, empty and
+  longest stored blocks) and gzip files of one to a few members with every optional part of a header;
+- damage: cuts, changed, added and removed bytes, and for tar damage aimed at sizes, type flags, numbers, extended headers and
+  the order of blocks, most changed headers with their checksum put right.
+
+Every reading ends with entries or content, or with a typed error that stays; the same bytes read the same however the source
+gives them, in pieces or with timeouts; no call of a reader allocates past 256 KiB and 64 bytes for each byte it has been given;
+no process of the run holds more than 256 MiB, and none hangs past its deadline. Where `go` is on the `PATH`, the verb builds
+`tools/probes/goreference/` and Go's `archive/tar`, `compress/flate` and `compress/gzip` read the same data: sound data must
+read the same, and on damaged data a difference is no fault, but counted and printed by its kind.
+
+The seeds run in a process for each processor. A failure names its seed and the command that repeats it,
+`bin/probes archives --seed=<seed> --count=1`, and `--in-process` runs the seeds in the one process that a debugger or a profiler
+follows.
 
 - **`macros`**: the macros that each system's C libraries define in the headers that `maxon-bin/cheader/include/` brings in their place
   are those of the tables `maxon-bin/cheader/predefined/library.<system>.tsv`, and each library defines every macro that Maxon's header of

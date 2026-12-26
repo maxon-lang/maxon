@@ -1,0 +1,230 @@
+// Damage aimed at the parts of a tar archive that a reader judges: sizes, type flags, numbers, magic, texts, extended
+// headers and the order of the blocks. Most changed headers get the checksum of what they then hold, so that they are
+// read past it.
+
+// headersOf finds the headers of a sound archive by their size fields.
+function headersOf(archive ByteArray) returns Offsets
+	var headers = Offsets.create(0)
+	var at = 0 as Count
+	while sum(at, other: tarBlockLength) <= archive.count() and itemAt(archive, at: at) != 0 'headers'
+		headers.push(at)
+		let size = octalAt(archive, at: sum(at, other: sizeAt))
+		let blocks = sum(size, other: difference(tarBlockLength, part: 1)) / tarBlockLength
+		at = sum(at, other: try (blocks + 1) * tarBlockLength otherwise panic("headersOf: a size of the archive"))
+	end 'headers'
+	return headers
+end 'headersOf'
+
+// The number of the octal digits that the size field at `at` begins with.
+function octalAt(archive ByteArray, at Count) returns Count
+	var value = 0 as Count
+	for i in 0 upto longFieldWidth 'digits'
+		let byte = itemAt(archive, at: sum(at, other: i))
+		if byte < 48 or byte > 55 then break 'digits'
+		value = try value * 8 + (byte - 48) as Count otherwise panic("octalAt: twelve octal digits")
+	end 'digits'
+	return value
+end 'octalAt'
+
+// The kinds of damage aimed at a part of the archive.
+enum AimedDamage
+	size
+	typeFlag
+	number
+	magic
+	text
+	records
+	blocks
+end 'AimedDamage'
+
+let resummedPercent = 85 as Percent
+
+// Fields of texts that do not say what their field should, the last bytes zeros where they are shorter than the field.
+let hostileTexts = [b"../escape", b"/absolute", b"a/../b", b"..", b".", b"./", b"", b"a//b/./c", b"\xff\xfe", b"a\\b", b"c:\\x", b"trailing/", b"//"]
+
+let flagBytes = b"\x0001234567xgLKVSMDNXAEZ9 "
+
+// A size from `about` to `about` + `spread` - 1.
+function nearSize(mutates random SeededRandom, about Count, spread Count) returns SignedNumber
+	let more = drawn(random, bound: spread)
+	return signed(sum(about, other: more))
+end 'nearSize'
+
+// A number below zero, no further than `held` below it.
+function belowZero(mutates random SeededRandom, held Count) returns SignedNumber
+	let far = nearSize(random, about: 1, spread: held)
+	return try -far otherwise panic("belowZero: a size has a negative")
+end 'belowZero'
+
+// drawnSizeField is the twelve bytes of a size field that states much, nothing, or no number.
+function drawnSizeField(mutates random SeededRandom, held Count) returns ByteArray
+	var block = ByteArray.create(longFieldWidth)
+	match drawn(random, bound: 9) 'size'
+		0 then putBytes(block, at: 0, text: b"77777777777")
+		1 then putNumber(block, at: 0, width: longFieldWidth, value: i64.max, form: NumberForm.base256)
+		2 then putNumber(block, at: 0, width: longFieldWidth, value: belowZero(random, held: held), form: NumberForm.base256)
+		3 then putBytes(block, at: 0, text: b"\x80\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff")
+		4 then putNumber(block, at: 0, width: longFieldWidth, value: nearSize(random, about: held, spread: 1025), form: NumberForm.zeroFilled)
+		5 then putNumber(block, at: 0, width: longFieldWidth, value: nearSize(random, about: 0, spread: sum(held, other: 1)), form: NumberForm.zeroFilled)
+		// About the longest extended header that is read.
+		6 then putNumber(block, at: 0, width: longFieldWidth, value: nearSize(random, about: 1048575, spread: 3), form: NumberForm.zeroFilled)
+		7 then putBytes(block, at: 0, text: b"           ")
+		default then block = random.bytes(longFieldWidth as RandomByteCount)
+	end 'size'
+	return block
+end 'drawnSizeField'
+
+// The numeric fields besides the size, with their widths.
+let numberFields = [modeAt, userAt, groupAt, modifiedAt, checksumAt, deviceMajorAt, deviceMinorAt]
+
+function damageNumber(mutates archive ByteArray, header Count, mutates random SeededRandom)
+	let at = picked(random, items: numberFields)
+	let width = longFieldWidth if at == modifiedAt else shortFieldWidth
+	var field = ByteArray.create(width)
+	match drawn(random, bound: 5) 'number'
+		0 then field = random.bytes(width as RandomByteCount)
+		1 then putBytes(field, at: 0, text: piece(b"999999999999", start: 0, past: width))
+		2 then putBytes(field, at: 0, text: piece(b"            ", start: 0, past: width))
+		3 then field = joined(field, start: 0, past: width, between: piece(b"\x80\x7f\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff", start: 0, past: width))
+		default then putBytes(field, at: 0, text: piece(b"777777777777", start: 0, past: width))
+	end 'number'
+	putBytes(archive, at: sum(header, other: at), text: field)
+end 'damageNumber'
+
+// The text fields of a header, with their widths.
+let textFields = [0 as Count, linkAt, prefixAt, userNameAt, groupNameAt]
+
+let textWidths = [tarNameWidth, tarNameWidth, tarPrefixWidth, 32, 32]
+
+function damageText(mutates archive ByteArray, header Count, mutates random SeededRandom)
+	let chosen = drawn(random, bound: textFields.count())
+	let at = try textFields.get(chosen) otherwise panic("damageText: a field past the last")
+	let width = try textWidths.get(chosen) otherwise panic("damageText: a width past the last")
+	var field = ByteArray.create(width)
+	if chance(random, percent: 25) 'full'
+		for i in 0 upto width 'bytes'
+			setItem(field, at: i, value: 47 if i mod 3 == 2 else 97)
+		end 'bytes'
+	end 'full' else 'hostile'
+		let text = picked(random, items: hostileTexts)
+		putBytes(field, at: 0, text: text)
+	end 'hostile'
+	putBytes(archive, at: sum(header, other: at), text: field)
+end 'damageText'
+
+// Records and near-records that a pax header may hold and that no reader may take for more than they are.
+function drawnHostileRecord(mutates random SeededRandom) returns ByteArray
+	return match drawn(random, bound: 20) 'record'
+		0 gives paxRecordOf("GNU.sparse.major", value: b"1")
+		1 gives paxRecordOf("GNU.sparse.name", value: b"hole")
+		2 gives paxRecordOf("GNU.volume.offset", value: b"0")
+		3 gives paxRecordOf("GNU.volume.label", value: b"volume")
+		4 gives paxRecordOf("size", value: b"99999999999999999999")
+		5 gives paxRecordOf("size", value: b"9223372036854775807")
+		6 gives paxRecordOf("size", value: b"-1")
+		7 gives paxRecordOf("size", value: "{drawn(random, bound: 100000)}".toByteArray())
+		8 gives paxRecordOf("mtime", value: b"1e5")
+		9 gives paxRecordOf("mtime", value: b"-.")
+		10 gives paxRecordOf("mtime", value: b"-9223372036854775808.5")
+		11 gives paxRecordOf("uid", value: b"-9223372036854775808")
+		12 gives paxRecordOf("path", value: picked(random, items: hostileTexts))
+		13 gives paxRecordOf("linkpath", value: picked(random, items: hostileTexts))
+		14 gives paxRecordOf("path", value: b"a\x00b")
+		15 gives b"99999999999999999999999 path=x\n".clone()
+		16 gives b"0 path=x\n".clone()
+		17 gives b" path=x\n".clone()
+		18 gives b"6 =x\n\n".clone()
+		default gives paxRecordOf("hdrcharset", value: b"BINARY")
+	end 'record'
+end 'drawnHostileRecord'
+
+let extensionFlags = [paxFlag, globalFlag, longNameFlag, longLinkFlag]
+
+let statedPercent = 85 as Percent
+
+// An extended header with a damaged content before a header of the archive, or in place of the content of one there is.
+function damageRecords(archive ByteArray, header Count, mutates random SeededRandom) returns ByteArray
+	var content = ByteArray.create(0)
+	var flag = picked(random, items: extensionFlags)
+	var start = header
+	var past = header
+	if extensionFlags.contains(itemAt(archive, at: sum(header, other: flagAt))) 'held'
+		flag = itemAt(archive, at: sum(header, other: flagAt))
+		let size = min(octalAt(archive, at: sum(header, other: sizeAt)), difference(difference(archive.count(), part: header), part: tarBlockLength))
+		let contentAt = sum(header, other: tarBlockLength)
+		content = piece(archive, start: contentAt, past: sum(contentAt, other: size))
+		let blocks = sum(size, other: difference(tarBlockLength, part: 1)) / tarBlockLength
+		past = min(try contentAt + blocks * tarBlockLength otherwise panic("damageRecords: a size of the archive"), archive.count())
+	end 'held'
+	if content.isEmpty() or chance(random, percent: 60) 'added'
+		if chance(random, percent: 50) then content.clear()
+		content.append(drawnHostileRecord(random))
+		if chance(random, percent: 30) then content.append(drawnHostileRecord(random))
+	end 'added' else 'changed'
+		var at = 0 as Count
+		content = damagedBytes(content, random: random, at: at)
+	end 'changed'
+	var stated = content.count()
+	if not chance(random, percent: statedPercent) then stated = drawn(random, bound: sum(content.count(), other: 600))
+	var made = headerBlock(Header.of(b"extension", flag: flag, size: stated, magic: MagicForm.ustar))
+	made.append(content)
+	paddedToBlocks(made)
+	return joined(archive, start: start, past: past, between: made)
+end 'damageRecords'
+
+// damageBlocks drops a block, repeats one, swaps two, zeros one, or ends the archive's front part with a part of its own.
+function damageBlocks(archive ByteArray, header Count, mutates random SeededRandom) returns ByteArray
+	let blocks = archive.count() / tarBlockLength
+	let other = try drawn(random, bound: blocks) * tarBlockLength otherwise panic("damageBlocks: a block of the archive")
+	let one = piece(archive, start: header, past: sum(header, other: tarBlockLength))
+	let two = piece(archive, start: other, past: sum(other, other: tarBlockLength))
+	var out = archive.clone()
+	match drawn(random, bound: 5) 'blocks'
+		0 then out = joined(archive, start: header, past: sum(header, other: tarBlockLength), between: ByteArray.create(0))
+		1 then out = joined(archive, start: other, past: other, between: one)
+		2 then out = joined(joined(archive, start: header, past: sum(header, other: tarBlockLength), between: two), start: other, past: sum(other, other: tarBlockLength), between: one)
+		3 then out = joined(archive, start: header, past: sum(header, other: tarBlockLength), between: ByteArray.create(tarBlockLength))
+		default then out = joined(archive, start: other, past: archive.count(), between: piece(archive, start: header, past: archive.count()))
+	end 'blocks'
+	return out
+end 'damageBlocks'
+
+// aimedDamage damages a part of the archive that has a header at each of `headers`, one at least.
+function aimedDamage(archive ByteArray, headers Offsets, mutates random SeededRandom) returns ByteArray
+	let header = picked(random, items: headers)
+	let kind = picked(random, items: AimedDamage.allCases)
+	var out = archive.clone()
+	match kind 'kind'
+		size then putBytes(out, at: sum(header, other: sizeAt), text: drawnSizeField(random, held: archive.count()))
+		typeFlag then setItem(out, at: sum(header, other: flagAt), value: itemAt(flagBytes, at: drawn(random, bound: flagBytes.count())))
+		number then damageNumber(out, header: header, random: random)
+		magic then damageMagic(out, header: header, random: random)
+		text then damageText(out, header: header, random: random)
+		records then return damageRecords(archive, header: header, random: random)
+		blocks then return damageBlocks(archive, header: header, random: random)
+	end 'kind'
+	if chance(random, percent: resummedPercent) then summedBlock(out, start: header, asSigned: false)
+	return out
+end 'aimedDamage'
+
+function damageMagic(mutates archive ByteArray, header Count, mutates random SeededRandom)
+	var magic = b"ustar  \x00".clone()
+	match drawn(random, bound: 4) 'magic'
+		0 then magic = b"ustar\x0000".clone()
+		1 then magic = ByteArray.create(8)
+		2 then magic = random.bytes(8)
+		default then break
+	end 'magic'
+	putBytes(archive, at: sum(header, other: magicAt), text: magic)
+end 'damageMagic'
+
+// damagedTar is an archive damaged once or a few times: aimed at a part of it, or its bytes changed or cut, with the
+// checksum of the block that a changed byte lies in put right in half the runs.
+function damagedTar(archive ByteArray, headers Offsets, mutates random SeededRandom) returns ByteArray
+	if not headers.isEmpty() and chance(random, percent: 60) then return aimedDamage(archive, headers: headers, random: random)
+	var at = 0 as Count
+	var out = damagedBytes(archive, random: random, at: at)
+	let start = at / tarBlockLength * tarBlockLength
+	if chance(random, percent: 50) and sum(start, other: tarBlockLength) <= out.count() then summedBlock(out, start: start, asSigned: false)
+	return out
+end 'damagedTar'

@@ -1,0 +1,226 @@
+// Go's archive/tar, compress/flate and compress/gzip as a second reader of what `archives` reads, where Go is installed. A
+// batch of cases goes to the program of tools/probes/goreference/, whose verdicts are compared with the library's: sound
+// data must read the same, and a difference on damaged data is counted by its kind.
+
+// referenceSource is the Go program, below the checkout.
+let referenceSource = "tools/probes/goreference"
+
+let goBuildDeadlineMs = 600000 as WaitDeadlineMs
+
+let referenceDeadlineMs = 120000 as WaitDeadlineMs
+
+// buildReference builds the Go program into `directory`, or gives none where no `go` is on the PATH.
+function buildReference(root FilePath, directory FilePath) returns Option with FilePath throws Failure
+	let program = directory.join("goreference{executableSuffix()}")
+	var build = Launch.make(Executable.name("go"), arguments: ["build", "-o", program.path.clone(), "."], deadline: goBuildDeadlineMs)
+	build.directory = WorkingDirectory.at(root.join(referenceSource))
+	var config = try build.configuration()
+	let output = try config.run() otherwise (e) 'unstarted'
+		if isMissingExecutable(e) then return Option.none
+		throw fail("go build of {referenceSource}: {e.displayReason()}")
+	end 'unstarted'
+	if exitStatusOf(output.status) != 0 then throw fail("go build of {referenceSource}: {endingOf(output.status)}\n{output.stderr}")
+	return Option.some(program)
+end 'buildReference'
+
+function isMissingExecutable(error MxSubprocessError) returns bool
+	return match error 'error'
+		executableNotFound gives true
+		foundRelativeToWorkingDirectory or
+		spawnFailed or
+		busy or
+		ioFailed or
+		detachRefused or
+		inputTooLarge or
+		timeout or
+		treeNotEnded or
+		statusLost or
+		outputHeld gives false
+	end 'error'
+end 'isMissingExecutable'
+
+type ReferenceCase
+	var kind as DataFormat
+	var bytes as ByteArray
+	var mine as ArchiveReading
+	var sound as bool
+	var what as String
+
+	static function make(kind DataFormat, consumes bytes ByteArray, mine ArchiveReading, sound bool, what String) returns Self
+		return Self{kind: kind, bytes: bytes, mine: mine.clone(), sound: sound, what: what.clone()}
+	end 'make'
+end 'ReferenceCase'
+
+typealias ReferenceCases = Array with ReferenceCase
+
+// The cases that wait for the Go program. Without one, none are kept.
+type ReferenceBatch
+	var program as Option with FilePath
+	var cases as ReferenceCases
+
+	static function create(consumes program Option with FilePath) returns Self
+		return Self{program: program, cases: ReferenceCases.create(0)}
+	end 'create'
+
+	function add(mutates self, kind DataFormat, consumes bytes ByteArray, mine ArchiveReading, sound bool, what String)
+		if not self.program.isSome() then return
+		self.cases.push(ReferenceCase.make(kind, bytes: bytes, mine: mine, sound: sound, what: what))
+	end 'add'
+
+	// compare has Go read the waiting cases, through files of `name` in the working directory, and holds them to what the
+	// library read.
+	function compare(mutates self, name String, mutates faults StringArray, mutates tally Tally) throws Failure
+		if self.cases.isEmpty() then return
+		let built = match self.program 'program'
+			some(path) gives path.clone()
+			none panic("ReferenceBatch.compare: cases were kept for no program")
+		end 'program'
+		let given = try absolute("{name}.in")
+		let verdicts = try absolute("{name}.out")
+		try writeBatch(given, cases: self.cases)
+		let launch = Launch.make(Executable.path(built), arguments: [given.path.clone(), verdicts.path.clone()], deadline: referenceDeadlineMs)
+		match try launch.run() 'ended'
+			finished(output) then try requireSuccess(output, command: launch.commandText())
+			unfinished(reason, _, _) throws fail("{launch.commandText()}: {reason}")
+		end 'ended'
+		let lines = (try readText(verdicts)).lines()
+		var at = 0 as Count
+		for one in self.cases 'cases'
+			let theirs = referenceReading(lines, at: at)
+			holdToReference(one, theirs: theirs, faults: faults, tally: tally)
+		end 'cases'
+		_ = try File.delete(given) otherwise throw fail("cannot delete {given.path}")
+		_ = try File.delete(verdicts) otherwise throw fail("cannot delete {verdicts.path}")
+		self.cases.clear()
+	end 'compare'
+end 'ReferenceBatch'
+
+function requireSuccess(output MxCollectedOutput, command String) throws Failure
+	if exitStatusOf(output.status) != 0 then throw fail("{command}: {endingOf(output.status)}\n{output.stderr}")
+end 'requireSuccess'
+
+// Each case is its length in four bytes, the lowest first, its kind's byte and its bytes.
+function writeBatch(path FilePath, cases ReferenceCases) throws Failure
+	var out = ByteArray.create(0)
+	for one in cases 'cases'
+		appendLittle32(out, value: one.bytes.count())
+		out.push(byteValue(one.kind.rawValue as Count))
+		out.append(one.bytes.clone())
+	end 'cases'
+	try File.writeBinary(path, content: out) otherwise throw fail("cannot write {path.path}")
+end 'writeBatch'
+
+// What Go made of a case: the reading in the library's words, and how it ended.
+type TheirReading
+	var reading as ArchiveReading
+	var ending as String
+
+	static function make(consumes reading ArchiveReading, consumes ending String) returns Self
+		return Self{reading: reading, ending: ending}
+	end 'make'
+end 'TheirReading'
+
+let theirSuccess = "ok"
+
+// referenceReading reads the lines of one case, from `at` to its `end` line.
+function referenceReading(lines StringArray, mutates at Count) returns TheirReading
+	var reading = ArchiveReading.empty()
+	while true 'lines'
+		let line = try lines.get(at) otherwise panic("referenceReading: the Go program gave no end for a case")
+		at = sum(at, other: 1)
+		let words = line.split(" ")
+		let first = try words.get(0) otherwise panic("referenceReading: an empty line")
+		if first == "end" then return TheirReading.make(reading, ending: (try words.get(1) otherwise panic("referenceReading: an end with no word")).clone())
+		if first == "c" 'content'
+			reading.add("stream", content: crcText(countWord(words, at: 1), sum: crcWord(words, at: 2)))
+		end 'content' else 'entry'
+			addTheirEntry(reading, words: words)
+		end 'entry'
+	end 'lines'
+	panic("referenceReading: the loop returns")
+end 'referenceReading'
+
+function textWord(words StringArray, at Count) returns String
+	let word = try words.get(at) otherwise panic("textWord: the Go program's line has no word {at}")
+	return word.clone()
+end 'textWord'
+
+function countWord(words StringArray, at Count) returns Count
+	return try Count.fromDigits(textWord(words, at: at)) otherwise panic("countWord: {textWord(words, at: at)} is no count")
+end 'countWord'
+
+function crcWord(words StringArray, at Count) returns Word32
+	return try countWord(words, at: at) as Word32 otherwise panic("crcWord: a CRC-32 past its bits")
+end 'crcWord'
+
+function bytesWord(words StringArray, at Count) returns ByteArray
+	return try Hex.decode(textWord(words, at: at)) otherwise panic("bytesWord: the Go program's line has no hex at {at}")
+end 'bytesWord'
+
+function signedWord(words StringArray, at Count) returns SignedNumber
+	return try int.fromString(textWord(words, at: at)) otherwise panic("signedWord: {textWord(words, at: at)} is no number")
+end 'signedWord'
+
+// addTheirEntry adds Go's entry as `TarReader` would give it: a name as an ArchivePath, the nine bits of the mode, a global
+// record and a volume label passed over, and `./` too.
+function addTheirEntry(mutates reading ArchiveReading, words StringArray)
+	let flag = countWord(words, at: 1)
+	if flag == globalFlag as Count or flag == volumeFlag as Count then return
+	let name = String.from(bytesWord(words, at: 2))
+	var word = EntryWord.file
+	if flag == directoryFlag as Count then word = EntryWord.directory
+	if flag == symlinkFlag as Count then word = EntryWord.symbolicLink
+	if flag == hardLinkFlag as Count then word = EntryWord.hardLink
+	if flag == charDeviceFlag as Count or flag == blockDeviceFlag as Count or flag == fifoFlag as Count then word = EntryWord.special
+	let path = try ArchivePath.from(name) otherwise (e) 'noPath'
+		if isDirectoryItself(e, word: word, name: name) then return
+		reading.add("{refusedWord} {name:q}", content: passedOver.clone())
+		return
+	end 'noPath'
+	var link = String.from(bytesWord(words, at: 3))
+	if word == EntryWord.hardLink 'hard'
+		let target = try ArchivePath.from(link) otherwise 'refused'
+			reading.add("{refusedWord} {link:q}", content: passedOver.clone())
+			return
+		end 'refused'
+		link = target.text.clone()
+	end 'hard'
+	if word == EntryWord.symbolicLink and not isLinkTarget(link) 'unlinkable'
+		reading.add("{refusedWord} {link:q}", content: passedOver.clone())
+		return
+	end 'unlinkable'
+	if word != EntryWord.hardLink and word != EntryWord.symbolicLink then link = ""
+	let mode = keptBits(countWord(words, at: 4))
+	let size = countWord(words, at: 7) if word == EntryWord.file else 0 as Count
+	let length = countWord(words, at: 8)
+	let content = crcText(length, sum: crcWord(words, at: 9)) if word == EntryWord.file else contentText(ByteArray.create(0))
+	reading.add(entryLine(word, path: path.text, mode: mode, seconds: signedWord(words, at: 5) as UnixSeconds, nanos: nanosValue(countWord(words, at: 6)), size: size, link: link), content: content)
+end 'addTheirEntry'
+
+function isDirectoryItself(why ArchivePathError, word EntryWord, name String) returns bool
+	return match why 'why'
+		empty gives word == EntryWord.directory and not name.isEmpty()
+		absolute or
+		climbs or
+		holdsNul or
+		refusedByHost gives false
+	end 'why'
+end 'isDirectoryItself'
+
+// Sound data must read in Go as the library read it. On damaged data the two are counted as agreeing where both read it
+// to its end with the same entries, or neither did and the entries are the same; every other outcome is counted by its
+// kind.
+function holdToReference(one ReferenceCase, theirs TheirReading, mutates faults StringArray, mutates tally Tally)
+	let same = one.mine.sameContent(theirs.reading)
+	let whole = one.mine.ending == EndOfReading.whole
+	let theirWhole = theirs.ending == theirSuccess
+	if one.sound 'sound'
+		tally.count("sound cases compared with Go")
+		if not same or not whole or not theirWhole then faults.push("{one.what}: Go ({theirs.ending}) reads it otherwise: {one.mine.against(theirs.reading)}")
+		return
+	end 'sound'
+	tally.count("damaged cases compared with Go")
+	if same and whole == theirWhole then return
+	let entries = "the same content" if same else "other content"
+	tally.count("Go differs on damaged {one.kind.name}: {one.mine.ending.rawValue}, Go {theirs.ending}, {entries}")
+end 'holdToReference'

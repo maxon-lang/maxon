@@ -1,0 +1,285 @@
+// The reading of an archive by `TarReader`, as an `ArchiveReading`.
+
+typealias CountedChunks = CountedSource with ChunkedSource
+
+typealias PlainTarReader = TarReader with CountedChunks
+
+typealias GzipOfChunks = GzipReader with ChunkedSource
+
+typealias CountedGzip = CountedSource with GzipOfChunks
+
+typealias GzipTarReader = TarReader with CountedGzip
+
+// The words for what an entry is, in a reading's lines.
+enum EntryWord
+	file = "file"
+	directory = "dir"
+	symbolicLink = "symlink"
+	hardLink = "hardlink"
+	special = "special"
+end 'EntryWord'
+
+// The line that says of an entry whose name the reader refuses.
+let refusedWord = "refused"
+
+// The mode bits that an archive entry keeps: read, write and execute for the owner, the group and others.
+let accessBits = 0o777
+
+// entryLine is what a reading says of an entry: its kind, name, mode, time, size and link target.
+function entryLine(word EntryWord, path String, mode PermissionBits, seconds UnixSeconds, nanos NanosOfSecond, size Count, link String) returns String
+	return "{word.rawValue} {path:q} {mode:o} {seconds} {nanos} {size} {link:q}"
+end 'entryLine'
+
+function permissionsOf(entry ArchiveEntry) returns PermissionBits
+	return match entry.permissions 'permissions'
+		bits(value) gives value
+		notReported panic("permissionsOf: an ArchiveEntry states its bits")
+	end 'permissions'
+end 'permissionsOf'
+
+// lineOfEntry is `entryLine` of an entry of the library, with `mode` for its bits.
+function lineOfEntry(entry ArchiveEntry, mode PermissionBits) returns String
+	let word = match entry.kind 'kind'
+		file gives EntryWord.file
+		directory gives EntryWord.directory
+		symbolicLink gives EntryWord.symbolicLink
+		hardLink gives EntryWord.hardLink
+		special gives EntryWord.special
+	end 'kind'
+	var size = 0 as Count
+	var link = ""
+	match entry.kind 'held'
+		file(fileSize) then size = fileSize as Count
+		symbolicLink(target) then link = target.clone()
+		hardLink(target) then link = target.text.clone()
+		directory or
+		special then break
+	end 'held'
+	return entryLine(word, path: entry.path.text, mode: mode, seconds: entry.modifiedTime.seconds, nanos: entry.modifiedTime.nanos, size: size, link: link)
+end 'lineOfEntry'
+
+// The most content that one `readContent` is asked for, drawn for a reading in pieces.
+let contentMosts = [1 as Count, 2, 3, 511, 512, 513, 4096, 65536]
+
+let wholeContentMost = 65536 as Count
+
+let passedOverPercent = 20 as Percent
+
+// Every entry takes a header block at least, and a reading one call more than it has entries.
+let bytesPerEntry = 512 as Count
+
+// How a reading takes the content: all of it at once, or in pieces of random sizes with some entries passed over.
+type ContentStyle
+	var random as SeededRandom
+	var varied as bool
+
+	static function whole() returns Self
+		return Self{random: SeededRandom.create(0), varied: false}
+	end 'whole'
+
+	static function inPieces(seed RandomDraw) returns Self
+		return Self{random: SeededRandom.create(seed), varied: true}
+	end 'inPieces'
+
+	function passesOver(mutates self) returns bool
+		return self.varied and chance(self.random, percent: passedOverPercent)
+	end 'passesOver'
+
+	// most is what one read asks for: in pieces, one of `choices`.
+	function most(mutates self, choices Array with Count) returns ReadCapacity
+		if not self.varied then return wholeContentMost as ReadCapacity
+		let chosen = picked(self.random, items: choices)
+		return try chosen as ReadCapacity otherwise panic("ContentStyle: a read of nothing")
+	end 'most'
+end 'ContentStyle'
+
+// readingOf reads the archive to its end or to the first fault that stays, and holds the reader to what a fault and an end
+// do afterwards and to the bounds. `below` counts the bytes that a decoder under the reader's source is given, which its
+// allocations may be for too. What breaks a bound is added to `faults`.
+function readingOf(mutates reader TarReader with Source, below Count, mutates style ContentStyle, mutates faults StringArray) uses Source returns ArchiveReading where Source implements ByteSource, Source implements Counting
+	var reading = ArchiveReading.empty()
+	while true 'entries'
+		if reading.entries.count() > reader.source.given() / bytesPerEntry + 1 'runaway'
+			faults.push("the reader gave {reading.entries.count()} entries of {reader.source.given()} bytes")
+			return reading
+		end 'runaway'
+		let before = allocatedSoFar()
+		let found = faults.count()
+		let next = try reader.next() otherwise (e) 'faulted'
+			holdAllocation(before, given: sum(below, other: reader.source.given()), faults: faults)
+			match e 'fault'
+				unsafePath(name) then reading.add("{refusedWord} {name:q}", content: passedOver.clone())
+				unread or
+				unwritten or
+				malformed or
+				cutOff or
+				endMissing or
+				checksum or
+				unsupported or
+				sizeDiffers then break
+			end 'fault'
+			if timedOut(e) or refusesOneEntry(e) then continue 'entries'
+			reading.stop(endOf(e, faults: faults), why: e.displayReason())
+			requireFaultStays(reader, reason: reading.reason, faults: faults)
+			return reading
+		end 'faulted'
+		holdAllocation(before, given: sum(below, other: reader.source.given()), faults: faults)
+		if faults.count() > found then return reading
+		var more = true
+		match consumes next 'next'
+			some(entry) then more = readEntry(reader, entry: entry, below: below, style: style, reading: reading, faults: faults)
+			none then break 'entries'
+		end 'next'
+		if not more then return reading
+	end 'entries'
+	requireEndStays(reader, faults: faults)
+	return reading
+end 'readingOf'
+
+function timedOut(fault ArchiveError) returns bool
+	return match fault 'fault'
+		unread(error) gives isTimeout(error)
+		unwritten or
+		malformed or
+		cutOff or
+		endMissing or
+		checksum or
+		unsupported or
+		unsafePath or
+		sizeDiffers gives false
+	end 'fault'
+end 'timedOut'
+
+function isTimeout(error StreamError) returns bool
+	return match error 'error'
+		timedOut gives true
+		closed or
+		failed or
+		secure or
+		outputHeld or
+		compressed gives false
+	end 'error'
+end 'isTimeout'
+
+// Whether the reader goes on with the entry after the one that `fault` refuses.
+function refusesOneEntry(fault ArchiveError) returns bool
+	return match fault 'fault'
+		unsafePath gives true
+		unread or
+		unwritten or
+		malformed or
+		cutOff or
+		endMissing or
+		checksum or
+		unsupported or
+		sizeDiffers gives false
+	end 'fault'
+end 'refusesOneEntry'
+
+// endOf is the class of a fault that stays. A fault that no reader of tar gives is added to `faults`.
+function endOf(fault ArchiveError, mutates faults StringArray) returns EndOfReading
+	var ending = EndOfReading.malformed
+	match fault 'fault'
+		malformed then break
+		cutOff then ending = EndOfReading.cutOff
+		endMissing then ending = EndOfReading.endMissing
+		unsupported then ending = EndOfReading.unsupported
+		unread(error) then ending = endOfSource(error, faults: faults)
+		unwritten or
+		checksum or
+		unsafePath or
+		sizeDiffers then faults.push("a reader of tar threw {fault.displayReason()}")
+	end 'fault'
+	return ending
+end 'endOf'
+
+function endOfSource(error StreamError, mutates faults StringArray) returns EndOfReading
+	var ending = EndOfReading.compressed
+	match error 'error'
+		compressed(cause) then ending = endOfCompressed(cause)
+		timedOut or
+		closed or
+		failed or
+		secure or
+		outputHeld then faults.push("a source of memory failed: {error.displayReason()}")
+	end 'error'
+	return ending
+end 'endOfSource'
+
+function endOfCompressed(cause CompressionError) returns EndOfReading
+	return match cause 'cause'
+		cutOff gives EndOfReading.cutOff
+		malformed or
+		checksum or
+		sizeDiffers or
+		unsupported or
+		tooLarge gives EndOfReading.compressed
+	end 'cause'
+end 'endOfCompressed'
+
+// Every later `next` throws the fault that stays again.
+function requireFaultStays(mutates reader TarReader with Source, reason String, mutates faults StringArray) uses Source where Source implements ByteSource
+	while true 'again'
+		let next = try reader.next() otherwise (e) 'faulted'
+			if timedOut(e) then continue 'again'
+			holdSameFault(reason, again: e.displayReason(), faults: faults)
+			return
+		end 'faulted'
+		faults.push("after \"{reason}\" the reader gave {"an entry" if next.isSome() else "the end"}")
+		return
+	end 'again'
+end 'requireFaultStays'
+
+// Every `next` after the last entry gives none.
+function requireEndStays(mutates reader TarReader with Source, mutates faults StringArray) uses Source where Source implements ByteSource
+	let next = try reader.next() otherwise (e) 'faulted'
+		faults.push("after the end the reader threw \"{e.displayReason()}\"")
+		return
+	end 'faulted'
+	if next.isSome() then faults.push("after the end the reader gave an entry")
+end 'requireEndStays'
+
+// readEntry adds the entry with its content to the reading, and is whether the reading goes on.
+function readEntry(mutates reader TarReader with Source, entry ArchiveEntry, below Count, mutates style ContentStyle, mutates reading ArchiveReading, mutates faults StringArray) uses Source returns bool where Source implements ByteSource, Source implements Counting
+	let line = lineOfEntry(entry, mode: permissionsOf(entry))
+	if style.passesOver() 'unread'
+		reading.add(line, content: passedOver.clone())
+		return true
+	end 'unread'
+	var crc = Crc32.create()
+	var length = 0 as Count
+	while true 'content'
+		let most = style.most(contentMosts)
+		let before = allocatedSoFar()
+		let found = faults.count()
+		let bytes = try reader.readContent(most) otherwise (e) 'faulted'
+			holdAllocation(before, given: sum(below, other: reader.source.given()), faults: faults)
+			if timedOut(e) then continue 'content'
+			reading.add(line, content: crcText(length, sum: crc.value()))
+			reading.stop(endOf(e, faults: faults), why: e.displayReason())
+			requireFaultStays(reader, reason: reading.reason, faults: faults)
+			return false
+		end 'faulted'
+		holdAllocation(before, given: sum(below, other: reader.source.given()), faults: faults)
+		if bytes.count() > most as Count then faults.push("readContent({most}) gave {bytes.count()} bytes")
+		if bytes.isEmpty() then break 'content'
+		length = sum(length, other: bytes.count())
+		crc.update(bytes)
+		if length > reader.source.given() then faults.push("{length} bytes of content of {reader.source.given()} bytes of archive")
+		if faults.count() > found then return false
+	end 'content'
+	reading.add(line, content: crcText(length, sum: crc.value()))
+	return true
+end 'readEntry'
+
+// plainReading reads the tar `archive`, given in pieces as `chunking` says.
+function plainReading(consumes archive ByteArray, chunking Chunking, seed RandomDraw, mutates style ContentStyle, mutates faults StringArray) returns ArchiveReading
+	var reader = PlainTarReader.over(CountedChunks.over(ChunkedSource.over(archive, chunking: chunking, seed: seed)))
+	return readingOf(reader, below: 0, style: style, faults: faults)
+end 'plainReading'
+
+function gzipReading(consumes archive ByteArray, chunking Chunking, seed RandomDraw, mutates style ContentStyle, mutates faults StringArray) returns ArchiveReading
+	let compressed = archive.count()
+	var reader = GzipTarReader.over(CountedGzip.over(GzipOfChunks.over(ChunkedSource.over(archive, chunking: chunking, seed: seed))))
+	return readingOf(reader, below: compressed, style: style, faults: faults)
+end 'gzipReading'

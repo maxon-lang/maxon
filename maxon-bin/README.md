@@ -9,7 +9,8 @@ every surface the old one had. It is compatible with the old compiler except for
 (`docs/DIFFERENCES.md`). The runtime is Maxon source too (`runtime/`): it is loaded as a module
 of every program, checked, lowered and linked with it. The generators (`tools/gen/`) and the gate (`tools/gate/`) are Maxon programs too;
 the only Go is the Go side of the benchmarks' comparisons (`bench/` and `tests/bench/go/`, each a Go module of its own), which
-nothing but a benchmark run builds.
+nothing but a benchmark run builds, and the second reader of `probes archives` (`tools/probes/goreference/`, a Go module of its
+own), which that verb builds where `go` is on the `PATH`.
 
 The documentation of the compiler is in `docs/`:
 

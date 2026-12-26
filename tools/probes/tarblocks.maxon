@@ -1,0 +1,518 @@
+// Tar archives of the forms that `TarWriter` does not write, put together block by block: GNU tar's long names, the old
+// format, base-256 numbers, signed checksums, pax records, global records and volume labels. Each comes with what a
+// reading of it has to be.
+
+typealias SignedNumber = int(i64.min to i64.max)
+
+typealias NumberBits = bits(64)
+
+let tarBlockLength = 512 as Count
+
+let tarNameWidth = 100 as Count
+
+let tarPrefixWidth = 155 as Count
+
+// Where the fields of a header block start.
+let modeAt = 100 as Count
+
+let userAt = 108 as Count
+
+let groupAt = 116 as Count
+
+let sizeAt = 124 as Count
+
+let modifiedAt = 136 as Count
+
+let checksumAt = 148 as Count
+
+let flagAt = 156 as Count
+
+let linkAt = 157 as Count
+
+let magicAt = 257 as Count
+
+let userNameAt = 265 as Count
+
+let groupNameAt = 297 as Count
+
+let deviceMajorAt = 329 as Count
+
+let deviceMinorAt = 337 as Count
+
+let prefixAt = 345 as Count
+
+let shortFieldWidth = 8 as Count
+
+let longFieldWidth = 12 as Count
+
+let checksumWidth = 8 as Count
+
+let spaceByteValue = 32 as Byte
+
+let signedByteStart = 128 as Byte
+
+// The first byte of a base-256 field, of a number that is not negative and of one below zero.
+let base256Positive = 0x80 as Byte
+
+let base256Negative = 0xFF as Byte
+
+// The greatest number that an octal field of 12 bytes holds.
+let longOctalMost = 8589934591
+
+// How a number field is spelled.
+enum NumberForm
+	zeroFilled
+	spaced
+	base256
+end 'NumberForm'
+
+enum MagicForm
+	ustar
+	gnu
+	old
+end 'MagicForm'
+
+// The values of one header block.
+type Header
+	var name as ByteArray
+	var prefix as ByteArray
+	var link as ByteArray
+	var flag as Byte
+	var magic as MagicForm
+	var mode as SignedNumber
+	var owner as SignedNumber
+	var size as SignedNumber
+	var modified as SignedNumber
+	var numbers as NumberForm
+	var signedSum as bool
+
+	static function of(consumes name ByteArray, flag Byte, size Count, magic MagicForm) returns Self
+		return Self{name: name, prefix: ByteArray.create(0), link: ByteArray.create(0), flag: flag, magic: magic, mode: writtenPlainBits, owner: 0, size: signed(size), modified: 0, numbers: NumberForm.zeroFilled, signedSum: false}
+	end 'of'
+end 'Header'
+
+// putBytes puts `text` into the block from `at`; a text that fills its field has no zero behind it.
+function putBytes(mutates block ByteArray, at Count, text ByteArray)
+	for (i, byte) in text.enumerated() 'bytes'
+		setItem(block, at: sum(at, other: i as Count), value: byte)
+	end 'bytes'
+end 'putBytes'
+
+// signed is a count of bytes or a value of a header as a number of a header.
+function signed(value Count) returns SignedNumber
+	return try value as SignedNumber otherwise panic("signed: {value} is past a header's numbers")
+end 'signed'
+
+// natural is a number of a header that is not below zero, as a count.
+function natural(value SignedNumber) returns Count
+	return try value as Count otherwise panic("natural: {value} is below zero")
+end 'natural'
+
+// putNumber puts `value` into the field of `width` bytes at `at`. A number below zero, or past what the octal digits
+// hold, is written in base-256.
+function putNumber(mutates block ByteArray, at Count, width Count, value SignedNumber, form NumberForm)
+	var spelled = form
+	if value < 0 or (width == longFieldWidth and value > longOctalMost) then spelled = NumberForm.base256
+	// Spaces and a space behind the digits leave one byte less for them.
+	if spelled == NumberForm.spaced and "{value:o}".byteLength() > difference(width, part: 2) then spelled = NumberForm.zeroFilled
+	match spelled 'form'
+		zeroFilled then putBytes(block, at: at, text: paddedOctal(natural(value), width: difference(width, part: 1), filler: "0"))
+		spaced then putBytes(block, at: at, text: paddedOctal(natural(value), width: difference(width, part: 2), filler: " "))
+		base256 then putBase256(block, at: at, width: width, value: value)
+	end 'form'
+	if spelled == NumberForm.spaced then setItem(block, at: sum(at, other: difference(width, part: 2)), value: spaceByteValue)
+end 'putNumber'
+
+function paddedOctal(value Count, width Count, filler String) returns ByteArray
+	var digits = "{value:o}"
+	while digits.byteLength() < width 'fill'
+		digits = "{filler}{digits}"
+	end 'fill'
+	return digits.toByteArray()
+end 'paddedOctal'
+
+// The number's bytes, big-endian, extended to the left by its sign, after a byte that says which sign.
+function putBase256(mutates block ByteArray, at Count, width Count, value SignedNumber)
+	var left = value as NumberBits
+	let fill = base256Negative if value < 0 else 0 as Byte
+	var place = difference(width, part: 1)
+	var taken = 0 as Count
+	while place > 0 'places'
+		setItem(block, at: sum(at, other: place), value: (left and 0xFF) as Byte if taken < 8 else fill)
+		left = left shr 8
+		taken = sum(taken, other: 1)
+		place = difference(place, part: 1)
+	end 'places'
+	setItem(block, at: at, value: base256Negative if value < 0 else base256Positive)
+end 'putBase256'
+
+// summedBlock puts the checksum of the block at `start` into it: the sum of its bytes, the checksum field counted as
+// spaces, as unsigned bytes, or as signed ones where `asSigned` and that sum is not below zero, which no field states.
+function summedBlock(mutates archive ByteArray, start Count, asSigned bool)
+	var total = 0 as SignedNumber
+	var high = 0 as Count
+	for i in 0 upto tarBlockLength 'bytes'
+		var byte = itemAt(archive, at: sum(start, other: i))
+		if i >= checksumAt and i < sum(checksumAt, other: checksumWidth) then byte = spaceByteValue
+		total = try total + byte as SignedNumber otherwise panic("summedBlock: a sum of a block")
+		if byte >= signedByteStart then high = sum(high, other: 1)
+	end 'bytes'
+	// A signed byte of 128 or more is 256 below its unsigned value.
+	let lower = try total - signed(high) * 256 otherwise panic("summedBlock: a sum of a block")
+	var field = paddedOctal(natural(lower if asSigned and lower >= 0 else total), width: 6, filler: "0")
+	field.push(0)
+	field.push(spaceByteValue)
+	putBytes(archive, at: sum(start, other: checksumAt), text: field)
+end 'summedBlock'
+
+function headerBlock(header Header) returns ByteArray
+	var block = ByteArray.create(tarBlockLength)
+	putBytes(block, at: 0, text: header.name)
+	putNumber(block, at: modeAt, width: shortFieldWidth, value: header.mode, form: NumberForm.zeroFilled)
+	putNumber(block, at: userAt, width: shortFieldWidth, value: header.owner, form: header.numbers)
+	putNumber(block, at: groupAt, width: shortFieldWidth, value: header.owner, form: header.numbers)
+	putNumber(block, at: sizeAt, width: longFieldWidth, value: header.size, form: header.numbers)
+	putNumber(block, at: modifiedAt, width: longFieldWidth, value: header.modified, form: header.numbers)
+	setItem(block, at: flagAt, value: header.flag)
+	putBytes(block, at: linkAt, text: header.link)
+	match header.magic 'magic'
+		ustar then putBytes(block, at: magicAt, text: b"ustar\x0000")
+		gnu then putBytes(block, at: magicAt, text: b"ustar  \x00")
+		old then break
+	end 'magic'
+	if header.magic != MagicForm.old 'named'
+		putNumber(block, at: deviceMajorAt, width: shortFieldWidth, value: 0, form: NumberForm.zeroFilled)
+		putNumber(block, at: deviceMinorAt, width: shortFieldWidth, value: 0, form: NumberForm.zeroFilled)
+		putBytes(block, at: userNameAt, text: b"owner")
+		putBytes(block, at: groupNameAt, text: b"group")
+	end 'named'
+	putBytes(block, at: prefixAt, text: header.prefix)
+	summedBlock(block, start: 0, asSigned: header.signedSum)
+	return block
+end 'headerBlock'
+
+// paddedToBlocks fills `archive` with zeros up to a whole number of blocks.
+function paddedToBlocks(mutates archive ByteArray)
+	let past = (sum(archive.count(), other: difference(tarBlockLength, part: 1)) / tarBlockLength) * tarBlockLength
+	archive.resize(past as ElementIndex)
+end 'paddedToBlocks'
+
+// appendBlocks appends a header of `flag` and `content`, padded, and gives where the header starts.
+function appendBlocks(mutates archive ByteArray, header Header, content ByteArray) returns Count
+	let start = archive.count()
+	archive.append(headerBlock(header))
+	archive.append(content.clone())
+	paddedToBlocks(archive)
+	return start
+end 'appendBlocks'
+
+// paxRecordOf is the record that gives `key` the value `value`, whose length counts itself.
+function paxRecordOf(key String, value ByteArray) returns ByteArray
+	var rest = " {key}=".toByteArray()
+	rest.append(value.clone())
+	rest.push(10)
+	var length = sum(rest.count(), other: 1)
+	while sum("{length}".byteLength(), other: rest.count()) != length 'widening'
+		length = sum(length, other: 1)
+	end 'widening'
+	var record = "{length}".toByteArray()
+	record.append(rest)
+	return record
+end 'paxRecordOf'
+
+typealias Offsets = Array with Count
+
+// MadeTar is an archive, where its headers start, and what a reading of it has to be.
+type MadeTar
+	var bytes as ByteArray
+	var headers as Offsets
+	var expected as ArchiveReading
+
+	static function empty() returns Self
+		return Self{bytes: ByteArray.create(0), headers: Offsets.create(0), expected: ArchiveReading.empty()}
+	end 'empty'
+
+	function append(mutates self, header Header, content ByteArray)
+		self.headers.push(appendBlocks(self.bytes, header: header, content: content))
+	end 'append'
+
+	function appendExtension(mutates self, flag Byte, content ByteArray, magic MagicForm)
+		var header = Header.of(b"extension", flag: flag, size: content.count(), magic: magic)
+		header.mode = 0o644
+		self.append(header, content: content)
+	end 'appendExtension'
+end 'MadeTar'
+
+// The type flags.
+let oldFileFlag = 0 as Byte
+
+let fileFlag = 0x30 as Byte
+
+let hardLinkFlag = 0x31 as Byte
+
+let symlinkFlag = 0x32 as Byte
+
+let charDeviceFlag = 0x33 as Byte
+
+let blockDeviceFlag = 0x34 as Byte
+
+let directoryFlag = 0x35 as Byte
+
+let fifoFlag = 0x36 as Byte
+
+let contiguousFlag = 0x37 as Byte
+
+let unknownFlag = 0x5A as Byte
+
+let paxFlag = 0x78 as Byte
+
+let globalFlag = 0x67 as Byte
+
+let longNameFlag = 0x4C as Byte
+
+let longLinkFlag = 0x4B as Byte
+
+let volumeFlag = 0x56 as Byte
+
+// The forms an entry is written in.
+enum TarForm
+	ustar
+	gnu
+	pax
+	old
+end 'TarForm'
+
+// Names for the forms that hold no more than a header's fields do, ASCII and not.
+let shortNames = ["f", "dir/file", "a/b/c/d", "with space", "é.txt", "日本/語", "x\\y"]
+
+function drawnShortName(mutates random SeededRandom) returns String
+	let chosen = picked(random, items: shortNames)
+	return chosen.clone()
+end 'drawnShortName'
+
+// A name of more bytes than a name field holds, of several components, which the ustar format splits.
+function drawnLongName(mutates random SeededRandom) returns String
+	var name = drawnShortName(random)
+	while name.byteLength() <= tarNameWidth 'deeper'
+		name = "{name}/{drawnShortName(random)}-{drawn(random, bound: 1000)}"
+	end 'deeper'
+	return name
+end 'drawnLongName'
+
+// Where a ustar header splits `name`: at its last `/` that leaves a prefix and a name its fields hold.
+function splitName(name ByteArray, mutates header Header) returns bool
+	// The `/` at the end of a directory's name is none to split at.
+	var at = min(difference(name.count(), part: 2), tarPrefixWidth)
+	while at > 0 'slashes'
+		if itemAt(name, at: at) == 47 'slash'
+			if difference(name.count(), part: sum(at, other: 1)) > tarNameWidth then return false
+			header.prefix = piece(name, start: 0, past: at)
+			header.name = piece(name, start: sum(at, other: 1), past: name.count())
+			return true
+		end 'slash'
+		at = difference(at, part: 1)
+	end 'slashes'
+	return false
+end 'splitName'
+
+let formPercentLong = 30 as Percent
+
+let linkedPercent = 40 as Percent
+
+// Of the entries of a hand-made archive: how many at the most.
+let madeEntriesMost = 6 as Count
+
+// appendMadeEntry appends one entry in a drawn form, and what a reading has to give of it.
+function appendMadeEntry(mutates made MadeTar, mutates random SeededRandom)
+	let form = picked(random, items: TarForm.allCases)
+	let magic = match form 'form'
+		ustar or
+		pax gives MagicForm.ustar
+		gnu gives MagicForm.gnu
+		old gives MagicForm.old
+	end 'form'
+	var word = EntryWord.file
+	var flag = fileFlag
+	var content = ByteArray.create(0)
+	var link = ""
+	match drawn(random, bound: 12) 'kind'
+		0 to 1 then word = EntryWord.directory
+		2 then word = EntryWord.symbolicLink
+		3 then word = EntryWord.hardLink
+		4 then word = EntryWord.special
+		default then content = drawnFile(random, large: 2)
+	end 'kind'
+	var name = drawnShortName(random)
+	if form != TarForm.old and chance(random, percent: formPercentLong) then name = drawnLongName(random)
+	match word 'word'
+		file then flag = drawnFileFlag(random, form: form)
+		directory then flag = directoryFlag
+		symbolicLink then flag = symlinkFlag
+		hardLink then flag = hardLinkFlag
+		special then flag = picked(random, items: [charDeviceFlag, blockDeviceFlag, fifoFlag])
+	end 'word'
+	if word == EntryWord.symbolicLink or word == EntryWord.hardLink 'linked'
+		link = drawnShortName(random)
+		if form != TarForm.old and chance(random, percent: linkedPercent) then link = drawnLongName(random)
+	end 'linked'
+	// A directory of the old format is a plain file whose name ends in `/`.
+	let stated = "{name}/" if word == EntryWord.directory else name.clone()
+	if word == EntryWord.directory and form == TarForm.old then flag = oldFileFlag
+	var header = Header.of(stated.toByteArray(), flag: flag, size: content.count(), magic: magic)
+	header.link = link.toByteArray()
+	let mode = drawn(random, bound: 4096)
+	header.mode = signed(mode)
+	header.numbers = picked(random, items: NumberForm.allCases)
+	header.signedSum = chance(random, percent: 15)
+	let modified = drawn(random, bound: 2147483647)
+	header.modified = signed(modified)
+	if header.numbers == NumberForm.base256 and chance(random, percent: 30) then header.modified = random.between(i64.min, high: i64.max) as SignedNumber
+	var seconds = header.modified as UnixSeconds
+	var nanos = 0 as NanosOfSecond
+	var records = ByteArray.create(0)
+	match form 'long'
+		ustar then fitUstar(header, random: random, stated: stated, link: link)
+		old then fitOld(header)
+		gnu then appendGnuNames(made, header: header, stated: stated, link: link, random: random)
+		pax then records = drawnRecords(header, stated: stated, link: link, seconds: seconds, nanos: nanos, random: random)
+	end 'long'
+	if form == TarForm.old or form == TarForm.ustar 'clipped'
+		name = fieldName(header)
+		link = String.from(header.link.clone())
+	end 'clipped'
+	if not records.isEmpty() then made.appendExtension(paxFlag, content: records, magic: MagicForm.ustar)
+	made.append(header, content: content)
+	let size = content.count() if word == EntryWord.file else 0 as Count
+	let path = archivePathOf(name)
+	made.expected.add(entryLine(word, path: path.text, mode: keptBits(natural(header.mode)), seconds: seconds, nanos: nanos, size: size, link: linkText(word, link: link)), content: contentText(content))
+end 'appendMadeEntry'
+
+// The nine bits of a mode that an archive entry keeps.
+function keptBits(mode Count) returns PermissionBits
+	return permissionBitsValue(mode mod (accessBits + 1))
+end 'keptBits'
+
+// What a reading gives of a link's target: a hard link's is an ArchivePath, which a symbolic link's need not be.
+function linkText(word EntryWord, link String) returns String
+	return match word 'word'
+		hardLink gives archivePathOf(link).text.clone()
+		symbolicLink gives link.clone()
+		file or
+		directory or
+		special gives ""
+	end 'word'
+end 'linkText'
+
+function drawnFileFlag(mutates random SeededRandom, form TarForm) returns Byte
+	if form == TarForm.old then return oldFileFlag
+	if chance(random, percent: 8) then return contiguousFlag
+	if chance(random, percent: 8) then return unknownFlag
+	return fileFlag
+end 'drawnFileFlag'
+
+// The name that a header's own fields hold.
+function fieldName(header Header) returns String
+	var name = String.from(header.name.clone())
+	if not header.prefix.isEmpty() then name = "{String.from(header.prefix.clone())}/{name}"
+	return name
+end 'fieldName'
+
+// What is left of a name in a field of `most` bytes: its whole characters.
+function fitted(text ByteArray, most Count) returns ByteArray
+	if text.count() <= most then return text.clone()
+	var past = most
+	while past > 0 and (itemAt(text, at: past) >= 128 and itemAt(text, at: past) < 192) 'character'
+		past = difference(past, part: 1)
+	end 'character'
+	return piece(text, start: 0, past: past)
+end 'fitted'
+
+// A ustar header splits a long name, or cuts one that does not split, its target with it.
+function fitUstar(mutates header Header, mutates random SeededRandom, stated String, link String)
+	let bytes = stated.toByteArray()
+	if bytes.count() > tarNameWidth 'long'
+		if not splitName(bytes, header: header) then header.name = fitted(bytes, most: tarNameWidth)
+	end 'long'
+	header.link = fitted(link.toByteArray(), most: tarNameWidth)
+	if not chance(random, percent: 10) then return
+	let owner = drawn(random, bound: 100000)
+	header.owner = signed(owner)
+end 'fitUstar'
+
+function fitOld(mutates header Header)
+	header.name = fitted(header.name, most: tarNameWidth)
+	header.link = fitted(header.link, most: tarNameWidth)
+end 'fitOld'
+
+// GNU tar puts a long target and a long name, each with a zero at its end, before the header, whose fields then hold as
+// much of them as they can.
+function appendGnuNames(mutates made MadeTar, mutates header Header, stated String, link String, mutates random SeededRandom)
+	let longLink = link.byteLength() > tarNameWidth or (not link.isEmpty() and chance(random, percent: 10))
+	if longLink 'target'
+		var content = link.toByteArray()
+		content.push(0)
+		made.appendExtension(longLinkFlag, content: content, magic: MagicForm.gnu)
+	end 'target'
+	if stated.byteLength() > tarNameWidth or chance(random, percent: 10) 'name'
+		var content = stated.toByteArray()
+		content.push(0)
+		made.appendExtension(longNameFlag, content: content, magic: MagicForm.gnu)
+	end 'name'
+	header.name = fitted(header.name, most: tarNameWidth)
+	header.link = fitted(header.link, most: tarNameWidth)
+end 'appendGnuNames'
+
+// The records of a pax header for what the header's fields do not hold, and for some of what they do.
+function drawnRecords(mutates header Header, stated String, link String, mutates seconds UnixSeconds, mutates nanos NanosOfSecond, mutates random SeededRandom) returns ByteArray
+	var records = ByteArray.create(0)
+	if chance(random, percent: 20) then records.append(paxRecordOf("comment", value: b"of a probe"))
+	if stated.byteLength() > tarNameWidth or chance(random, percent: 25) 'path'
+		records.append(paxRecordOf("path", value: stated.toByteArray()))
+		header.name = fitted(header.name, most: tarNameWidth)
+	end 'path'
+	if link.byteLength() > tarNameWidth or (not link.isEmpty() and chance(random, percent: 25)) 'linkPath'
+		records.append(paxRecordOf("linkpath", value: link.toByteArray()))
+		header.link = fitted(header.link, most: tarNameWidth)
+	end 'linkPath'
+	if chance(random, percent: 30) 'time'
+		seconds = random.between(-ordinaryUntil, high: ordinaryUntil) as UnixSeconds
+		nanos = drawnNanos(random)
+		records.append(paxRecordOf("mtime", value: decimalTime(seconds, nanos: nanos)))
+	end 'time'
+	if header.size > 0 and chance(random, percent: 20) 'size'
+		records.append(paxRecordOf("size", value: "{header.size}".toByteArray()))
+		header.size = 0
+	end 'size'
+	if chance(random, percent: 15) then records.append(paxRecordOf("uid", value: b"3000000000"))
+	if chance(random, percent: 15) then records.append(paxRecordOf("uname", value: b"a name of an owner longer than the thirty-two bytes of its field"))
+	return records
+end 'drawnRecords'
+
+// The decimal seconds of the instant `nanos` past the second `seconds`, which lies below zero where `seconds` does.
+function decimalTime(seconds UnixSeconds, nanos NanosOfSecond) returns ByteArray
+	if nanos == 0 then return "{seconds}".toByteArray()
+	if seconds >= 0 then return "{seconds}.{nanos:09}".toByteArray()
+	let whole = -(seconds + 1)
+	let fraction = nanosPerSecond - nanos as Count
+	return "-{whole}.{fraction:09}".toByteArray()
+end 'decimalTime'
+
+let betweenPercent = 12 as Percent
+
+let junkMost = 2000 as Count
+
+// madeTar is an archive of entries in drawn forms, among them global records and volume labels, with one of the ends that
+// are read.
+function madeTar(mutates random SeededRandom) returns MadeTar
+	var made = MadeTar.empty()
+	for _ in 0 upto sum(1, other: drawn(random, bound: madeEntriesMost)) 'entries'
+		if chance(random, percent: betweenPercent) then made.appendExtension(globalFlag, content: paxRecordOf("comment", value: b"of the archive"), magic: MagicForm.ustar)
+		if chance(random, percent: betweenPercent) then made.append(Header.of(b"label", flag: volumeFlag, size: 0, magic: MagicForm.gnu), content: ByteArray.create(0))
+		appendMadeEntry(made, random: random)
+	end 'entries'
+	let ending = drawn(random, bound: 10)
+	let zeroBlocks = 1 as Count if ending == 0 else 2 as Count
+	made.bytes.resize((sum(made.bytes.count(), other: zeroBlocks * tarBlockLength)) as ElementIndex)
+	if ending == 1 then made.bytes.append(noise(random, least: 0, spread: junkMost))
+	return made
+end 'madeTar'

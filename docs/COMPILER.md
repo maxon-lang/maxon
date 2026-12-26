@@ -13,7 +13,8 @@ every surface the old one had. It is compatible with the old compiler except for
 (`DIFFERENCES.md`). The runtime is Maxon source too (`runtime/`): it is loaded as a module
 of every program, checked, lowered and linked with it. The generators (`tools/gen/`) and the gate (`tools/gate/`) are Maxon programs too;
 the only Go is the Go side of the benchmarks' comparisons (`bench/` and `tests/bench/go/`, each a Go module of its own), which
-nothing but a benchmark run builds.
+nothing but a benchmark run builds, and the second reader of `probes archives` (`tools/probes/goreference/`, a Go module of its
+own), which that verb builds where `go` is on the `PATH`.
 
 ## Use
 
@@ -233,7 +234,7 @@ The parts, and the lanes of the suites that each holds (`laneParts` in `tools/ga
 |---|---|---|
 | `main` | `checks`, `debug-info` | the generators, the compiler's own suites and tests, the debug info, and the proof that the host's seed reproduces itself |
 | `servers` | `servers`, `native-behaviours` | the server tests (`tests/servers/`) and the coverage tests (`tests/coverage/`), and then the behaviours reruns of the corpus on the host, which this part compiles for itself, about a minute |
-| `fuzz` | `fuzz` | the `fuzz` steps, one for each lane of the generator, and on x64 Linux the memcheck of a preempted program |
+| `fuzz` | `fuzz` | the `fuzz` steps, one for each lane of the generator, the long run of `probes archives` over the library's archives and compressed streams (`fuzz archives`), and on x64 Linux the memcheck of a preempted program |
 | `cross1` | `cross`, `library` | the compiles of the corpus and of every unit of the table of every target ("Tests") for the targets the host does not run, but those for the `cross-built-compiler` row's target, and the library carried through code generation for every target; on x64 Linux, every spec test compiled for `x64-windows`; on `arm64-macos` and x64 Linux, the list of digests of builds for other targets (`cross digests`) |
 | `cross2` | `builds` | what is compiled and not run (the examples, the benchmarks, the compiler for arm64, the cache), and the compiles for the `cross-built-compiler` row's target (`compileLane`) |
 | `specs` | `specs` | the spec tests on the host: every test, and the errors-only step that shares no results (`specs unshared`) |
@@ -754,6 +755,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | `tests/library/`, `tests/support/` | `lint stdlib`, since its lint judges the library whole against its uses, the tests of the library staged in its modules, with the support files they name, among them (about ten seconds; `maxon lint` in CLI_REFERENCE.md) |
 | a driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`) | `lint driver files` |
 | `tools/stress/`, `tools/probes/` | `stress programs` and `lint tools/stress`: every program of `tools/stress/` built, or linted, as `tools/probes/` stages it, and none run |
+| `stdlib/archive/`, `stdlib/compress/`, `tools/probes/` | `archive probe`: `tools/probes/`, built by the compiler of the run, tries the library's tar, tar.gz, DEFLATE and gzip over a few hundred seeds (`probes archives`, `tools/probes/README.md`), a few seconds on 4 processors; CI's `fuzz archives` runs many more seeds from the same first one |
 | `.github/workflows/`, `.github/actions/`, `tools/ci/`, `tools/scripts/targets/targets.tsv`, a `.sh` file under `tools/`, the seed pin `tools/scripts/seed-tag` or `tools/gate/seed-build-flags` | `CI workflows`: `tools/ci/` built by the seed, then `bin/ci workflows` |
 | `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`, `vscode-extension/`, `RELEASE_NOTES.md` (the sources of the site's generated reference pages, the pages, and the trees whose paths the documents cite) | `site pages`: `gate site --check` (`tools/sitesync/`, built by the seed), which fails on a page that differs from what its source generates, printing the page and its source, and on a link of any page of the docs that leads to no page or to no heading of its page, printing the file, the line and the link |
 | `vscode-extension/` | `extension types`: `node node_modules/typescript/bin/tsc --noEmit` there (what `npx tsc --noEmit` and the extension's `npm run check-types` run), which fails on any type error of the extension's TypeScript, its tests' included, and prints it |
@@ -782,7 +784,7 @@ runs through `test files`), `real git tests` (likewise), the corpus but the case
 and the unshared spec step and every spec file the change does not touch, the behaviours, `benchmarks compile`, the debug info for any
 other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `stdlib's tests` of every module whose files of
 tests the change does not touch, the generators' tests but for a generator change, `CI tool's tests`, `release tool's tests`, `probes' tests`, the converter, the driver files, `driver tasks`,
-`examples and benchmarks`, `lint support files` but for the changed ones, `compile grows linearly`, the fuzz steps (`fuzz scheduler` among them), the fuzz, bench
+`examples and benchmarks`, `lint support files` but for the changed ones, `compile grows linearly`, the fuzz steps (`fuzz scheduler` and `fuzz archives` among them), the fuzz, bench
 and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, `memcheck of a preempted program`, the cache and
 `cache after a rerun`, `stdlib compiles for <target>` and the chain for a change outside what calls for them, and every
 cross and other-target lane: the compiles of the corpus and of the other units of every target for each other target, and the corpus of each other target but a changed case the host skips. The run prints the steps it chose and the paths or cases that called for each,
@@ -1366,7 +1368,7 @@ CI never runs the full unshared run, which would add about 7, 15 and 14 minutes 
 compiled on a library of their own by the corpus already (`tests/errors`, `tests/run`), so the errors-only step and the corpus cover the class, and the full run guards the two files that decide the reach. The step keeps and replays no results, which are of the shared run. The corpus compiles
 every program on a library of its own already (`tests/errors`, `tests/run`).
 
-`tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, P-256 key agreement and signatures, P-384 signatures, compression and a
+`tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, P-256 key agreement and signatures, P-384 signatures, compression, tar archives and a
 recursive function, each deterministic and ending in the checksum it prints (its `//>` line). The corpus runner leaves
 the directory out, since the programs run long enough to time. Each times its work with `Clock.nowNanos` and prints it last,
 as a `work ns` line. The gate builds `tools/benchrun/` as `bin\benchrun.exe` (`bin/benchrun` on Linux and macOS). To measure a code generator change,
@@ -2042,7 +2044,7 @@ without the library. Such a module must compile with the seed, which builds C1 f
 "Use"); so is `tools/fuzzshards/`, which the nightly fuzz workflow runs (see "Continuous integration") and
 the gate builds in the same way (step `nightly fuzz runner`); so is `tools/sitesync/`, which writes the site's generated pages, built by the
 seed (step `site pages`, `gate site`); so is `tools/wsllauncher/`, WSL's launcher of a Linux program,
-which the gate builds (step `WSL launcher`); and so is `tools/benchrun/`, the benchmark runner (`docs/benchmarks.md`), which the gate builds in the same way (step `bench runner`); so is `tools/probes/`, the probes of the scheduler and the allocator (`tools/probes/README.md`), which the gate builds in the same way (step `stress programs`) to compile the programs of `tools/stress/`; nothing in `maxon-bin/` depends on them. A module exports only what another module uses.
+which the gate builds (step `WSL launcher`); and so is `tools/benchrun/`, the benchmark runner (`docs/benchmarks.md`), which the gate builds in the same way (step `bench runner`); so is `tools/probes/`, the probes of the scheduler and the allocator and of the library's archives (`tools/probes/README.md`), which the gate builds in the same way, to compile the programs of `tools/stress/` (step `stress programs`) and to try the archives (steps `archive probe` and `fuzz archives`); nothing in `maxon-bin/` depends on them. A module exports only what another module uses.
 
 ### Generated code
 

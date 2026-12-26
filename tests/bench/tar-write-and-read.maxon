@@ -1,0 +1,212 @@
+// A tar archive written and read back in memory: one of many small files and one of a few large ones. The program makes
+// its contents, so a batch needs no file, and its Go counterpart writes the same archive byte for byte.
+typealias Word = int(0 to u64.max)
+
+typealias Sizes = Array with Count
+
+typealias MemoryTarWriter = TarWriter with BytesSink
+
+typealias MemoryTarReader = TarReader with BytesSource
+
+let smallFiles = 20000 as Count
+
+// A small file has from 0 bytes to this many, as most sources of a tree do.
+let smallMost = 2048 as Count
+
+let smallDirectories = 100 as Count
+
+let smallPasses = 4 as Count
+
+let largeFiles = 4 as Count
+
+let largeBytes = 16777216 as Count
+
+let largePasses = 3 as Count
+
+// The bytes that the contents of the files are cut from, at a place of each file's own.
+let poolBytes = 33554432 as Count
+
+let poolSeed = 1
+
+let sizeSeed = 2
+
+let chunkBytes = 65536 as ReadCapacity
+
+let modifiedSecond = 1000000000
+
+// A MINSTD generator.
+let drawMultiplier = 48271 as Word
+
+let drawModulus = 2147483647 as Word
+
+type Draws
+	var state as Word
+
+	static function seeded(seed Word) returns Self
+		return Self{state: seed}
+	end 'seeded'
+
+	function below(mutates self, bound Count) returns Count
+		self.state = try (self.state * drawMultiplier) mod drawModulus otherwise panic("a draw overflowed")
+		return try (self.state mod (bound as Word)) as Count otherwise panic("nothing is below 0")
+	end 'below'
+end 'Draws'
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("a sum overflowed")
+end 'plus'
+
+// The names of the files of an archive, where each content starts in the pool and how long it is.
+type Files
+	var names as StringArray
+	var starts as Sizes
+	var sizes as Sizes
+
+	static function small() returns Self
+		var draws = Draws.seeded(sizeSeed as Word)
+		var files = Self{names: StringArray.create(0), starts: Sizes.create(0), sizes: Sizes.create(0)}
+		for i in 0 upto smallFiles 'files'
+			let size = draws.below(smallMost)
+			files.add("src/module-{i mod smallDirectories}/file-{i}.maxon", start: draws.below(poolBytes - smallMost), size: size)
+		end 'files'
+		return files
+	end 'small'
+
+	static function large() returns Self
+		var draws = Draws.seeded(sizeSeed as Word)
+		var files = Self{names: StringArray.create(0), starts: Sizes.create(0), sizes: Sizes.create(0)}
+		for i in 0 upto largeFiles 'files'
+			files.add("data/image-{i}.bin", start: draws.below(poolBytes - largeBytes), size: largeBytes)
+		end 'files'
+		return files
+	end 'large'
+
+	function add(mutates self, consumes name String, start Count, size Count)
+		self.names.push(name)
+		self.starts.push(start)
+		self.sizes.push(size)
+	end 'add'
+end 'Files'
+
+function numberAt(numbers Sizes, index Count) returns Count
+	return try numbers.get(index) otherwise panic("a number past the last")
+end 'numberAt'
+
+function pool() returns ByteArray
+	var draws = Draws.seeded(poolSeed as Word)
+	var out = ByteArray.create(0)
+	for _ in 0 upto poolBytes 'bytes'
+		out.push(try draws.below(256) as Byte otherwise panic("a draw past a byte"))
+	end 'bytes'
+	return out
+end 'pool'
+
+function written(files Files, content ByteArray) returns ByteArray
+	var writer = MemoryTarWriter.over(BytesSink.create())
+	for (i, name) in files.names.enumerated() 'files'
+		let size = numberAt(files.sizes, index: i as Count)
+		let start = numberAt(files.starts, index: i as Count)
+		let path = try ArchivePath.from(name) otherwise panic("a name that is no path")
+		let entry = ArchiveEntry.create(path, kind: ArchiveEntryKind.file(size as FileSize), modifiedTime: Timestamp.fromUnixSeconds(modifiedSecond))
+		try writer.begin(entry) otherwise panic("an entry was refused")
+		try writer.writeContent(try content.slice(start, endIndex: plus(start, b: size)) otherwise panic("a content past the pool")) otherwise panic("a BytesSink refused a write")
+	end 'files'
+	let sink = try writer.finish() otherwise panic("the archive was not ended")
+	return sink.finish()
+end 'written'
+
+// What reading an archive came to: its files, the bytes of their names and contents, and the first and last byte of each
+// content added up.
+type Tally
+	var files as Count
+	var names as Count
+	var bytes as Count
+	var ends as Count
+
+	static function create() returns Self
+		return Self{files: 0, names: 0, bytes: 0, ends: 0}
+	end 'create'
+end 'Tally'
+
+function read(consumes archive ByteArray, mutates tally Tally)
+	var reader = MemoryTarReader.over(BytesSource.over(archive))
+	while true 'entries'
+		let next = try reader.next() otherwise panic("the archive was refused")
+		match consumes next 'next'
+			some(entry) then readFile(reader, entry: entry, tally: tally)
+			none then break 'entries'
+		end 'next'
+	end 'entries'
+end 'read'
+
+function readFile(mutates reader MemoryTarReader, entry ArchiveEntry, mutates tally Tally)
+	tally.files = plus(tally.files, b: 1)
+	tally.names = plus(tally.names, b: entry.path.text.byteLength())
+	var first = true
+	var last = 0 as Count
+	while true 'content'
+		let chunk = try reader.readContent(chunkBytes) otherwise panic("the content was refused")
+		if chunk.isEmpty() then break 'content'
+		if first 'opening'
+			tally.ends = plus(tally.ends, b: chunk.get(0) as Count)
+			first = false
+		end 'opening'
+		last = chunk.get(chunk.count() - 1) as Count
+		tally.bytes = plus(tally.bytes, b: chunk.count())
+	end 'content'
+	tally.ends = plus(tally.ends, b: last)
+end 'readFile'
+
+function lap(phase String, since InstantNanos) returns InstantNanos
+	let now = Clock.nowNanos()
+	let elapsed = try now - since otherwise panic("the clock went backwards")
+	print("{phase} ns {elapsed}\n")
+	return now
+end 'lap'
+
+// One kind of archive, written and read `passes` times, each a phase.
+type Measured
+	var name as String
+	var files as Files
+	var passes as Count
+	var archive as ByteArray
+	var tally as Tally
+
+	static function of(name String, consumes files Files, passes Count) returns Self
+		return Self{name: name.clone(), files: files, passes: passes, archive: ByteArray.create(0), tally: Tally.create()}
+	end 'of'
+
+	function measure(mutates self, content ByteArray, since InstantNanos) returns InstantNanos
+		for _ in 0 upto self.passes 'writes'
+			self.archive = written(self.files, content: content)
+		end 'writes'
+		let between = lap("write-{self.name}", since: since)
+		for _ in 0 upto self.passes 'reads'
+			read(self.archive.clone(), tally: self.tally)
+		end 'reads'
+		return lap("read-{self.name}", since: between)
+	end 'measure'
+
+	function report()
+		var crc = Crc32.create()
+		crc.update(self.archive)
+		print("{self.name}: archive of {self.archive.count()} bytes crc32 {crc.value():08x}, {self.passes} readings of {self.tally.files} files, names {self.tally.names}, content {self.tally.bytes}, ends {self.tally.ends}\n")
+	end 'report'
+end 'Measured'
+
+function main() returns ExitCode
+	let content = pool()
+	var small = Measured.of("small", files: Files.small(), passes: smallPasses)
+	var large = Measured.of("large", files: Files.large(), passes: largePasses)
+	let started = Clock.nowNanos()
+	var since = small.measure(content, since: started)
+	since = large.measure(content, since: since)
+	let elapsed = try since - started otherwise panic("the clock went backwards")
+	print("work ns {elapsed}\n")
+	small.report()
+	large.report()
+	return 0
+end 'main'
+
+//> small: archive of 35766784 bytes crc32 ee39bb53, 4 readings of 80000 files, names 2347560, content 81686476, ends 20348136
+//> large: archive of 67111936 bytes crc32 9605c728, 3 readings of 12 files, names 192, content 201326592, ends 3585

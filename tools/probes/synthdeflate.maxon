@@ -1,0 +1,431 @@
+// DEFLATE streams of an encoder of the probe's own, with what the library's writer never chooses: random complete codes of
+// up to 15 bits, repeats of the code lengths across the two codes' border, no distance code or one, empty stored blocks and
+// gzip headers with every optional part.
+
+typealias Lengths = Array with Count
+
+typealias SmallCount = int(0 to 32)
+
+// The bits of a stream, the first in the lowest bit of its byte.
+type BitSink
+	var bytes as ByteArray
+	var held as Count
+	var count as SmallCount
+
+	static function empty() returns Self
+		return Self{bytes: ByteArray.create(0), held: 0, count: 0}
+	end 'empty'
+
+	// put writes the `width` low bits of `value`, the lowest first.
+	function put(mutates self, value Count, width Count)
+		for i in 0 upto width 'bits'
+			self.held = sum(self.held, other: ((value shr i) mod 2) shl self.count as Count)
+			self.count = try (self.count + 1) as SmallCount otherwise panic("BitSink.put: eight bits to a byte")
+			if self.count == 8 then self.align()
+		end 'bits'
+	end 'put'
+
+	// code writes a Huffman code of `width` bits, the highest first.
+	function code(mutates self, value Count, width Count)
+		var i = width
+		while i > 0 'bits'
+			i = difference(i, part: 1)
+			self.put((value shr i) mod 2, width: 1)
+		end 'bits'
+	end 'code'
+
+	function align(mutates self)
+		if self.count == 0 then return
+		self.bytes.push(byteValue(self.held))
+		self.held = 0
+		self.count = 0
+	end 'align'
+end 'BitSink'
+
+// The code of a symbol and its width, 0 for a symbol that has none.
+type Codes
+	var codes as Lengths
+	var widths as Lengths
+
+	// canonical is the codes that the widths of RFC 1951 3.2.2 give.
+	static function canonical(widths Lengths) returns Self
+		var counts = Lengths.create(17)
+		for width in widths 'widths'
+			if width > 0 then bump(counts, at: width)
+		end 'widths'
+		var next = Lengths.create(17)
+		var code = 0 as Count
+		for width in 1 to 16 'codes'
+			code = try (code + itemAt(counts, at: difference(width as Count, part: 1))) * 2 otherwise panic("Codes: a code of 15 bits")
+			setItem(next, at: width as Count, value: code)
+		end 'codes'
+		var codes = Lengths.create(0)
+		for width in widths 'symbols'
+			codes.push(itemAt(next, at: width))
+			if width > 0 then bump(next, at: width)
+		end 'symbols'
+		return Self{codes: codes, widths: widths.clone()}
+	end 'canonical'
+
+	function write(symbol Count, mutates into BitSink)
+		into.code(itemAt(self.codes, at: symbol), width: itemAt(self.widths, at: symbol))
+	end 'write'
+
+	function has(symbol Count) returns bool
+		return itemAt(self.widths, at: symbol) > 0
+	end 'has'
+end 'Codes'
+
+function bump(mutates numbers Lengths, at Count)
+	setItem(numbers, at: at, value: sum(itemAt(numbers, at: at), other: 1))
+end 'bump'
+
+// The place of the shallowest of the leaves, or of the deepest.
+function extremeLeaf(leaves Lengths, deepest bool) returns Count
+	var found = 0 as Count
+	for (i, depth) in leaves.enumerated() 'leaves'
+		let best = itemAt(leaves, at: found)
+		if (deepest and depth > best) or (not deepest and depth < best) then found = i as Count
+	end 'leaves'
+	return found
+end 'extremeLeaf'
+
+// drawnWidths is a complete code over some of `symbols` symbols, `forced` among them, with widths of `most` bits at the
+// most.
+function drawnWidths(mutates random SeededRandom, symbols Count, most Count, forced Lengths) returns Lengths
+	var leaves = Lengths from [0]
+	let fewest = max(2, forced.count())
+	let wanted = sum(fewest, other: drawn(random, bound: sum(difference(symbols, part: fewest), other: 1)))
+	while leaves.count() < wanted 'splitting'
+		var at = drawn(random, bound: leaves.count())
+		if chance(random, percent: 50) then at = extremeLeaf(leaves, deepest: chance(random, percent: 50))
+		if itemAt(leaves, at: at) >= most then at = extremeLeaf(leaves, deepest: false)
+		let depth = itemAt(leaves, at: at)
+		if depth >= most then break 'splitting'
+		setItem(leaves, at: at, value: sum(depth, other: 1))
+		leaves.push(sum(depth, other: 1))
+	end 'splitting'
+	var others = Lengths.create(0)
+	for symbol in 0 upto symbols 'symbols'
+		if not forced.contains(symbol) then others.push(symbol)
+	end 'symbols'
+	random.shuffle(others)
+	var chosen = forced.clone()
+	for i in 0 upto difference(leaves.count(), part: forced.count()) 'others'
+		chosen.push(itemAt(others, at: i))
+	end 'others'
+	random.shuffle(chosen)
+	var widths = Lengths.create(symbols)
+	for (i, symbol) in chosen.enumerated() 'chosen'
+		setItem(widths, at: symbol, value: itemAt(leaves, at: i as Count))
+	end 'chosen'
+	return widths
+end 'drawnWidths'
+
+let lengthBases = Lengths from [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+
+let lengthExtras = Lengths from [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+
+let distanceBases = Lengths from [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+
+let distanceExtras = Lengths from [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+// The order in which the widths of the code of code widths are written.
+let codeWidthOrder = Lengths from [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+let windowReach = 32768 as Count
+
+let endOfBlock = 256 as Count
+
+let firstLengthSymbol = 257 as Count
+
+// A symbol of the code of code widths, with the bits that follow it.
+type WidthToken
+	var symbol as Count
+	var extra as Count
+	var bits as Count
+
+	static function make(symbol Count, extra Count, bits Count) returns Self
+		return Self{symbol: symbol, extra: extra, bits: bits}
+	end 'make'
+end 'WidthToken'
+
+typealias WidthTokens = Array with WidthToken
+
+let repeatingPercent = 90 as Percent
+
+// The widths of both codes as symbols of the code of code widths, most runs written as repeats.
+function widthTokens(widths Lengths, mutates random SeededRandom) returns WidthTokens
+	var tokens = WidthTokens.create(0)
+	var at = 0 as Count
+	while at < widths.count() 'widths'
+		let width = itemAt(widths, at: at)
+		var run = 1 as Count
+		while sum(at, other: run) < widths.count() and itemAt(widths, at: sum(at, other: run)) == width 'run'
+			run = sum(run, other: 1)
+		end 'run'
+		if width == 0 and run >= 3 and chance(random, percent: repeatingPercent) 'zeros'
+			var zeros = min(run, 138)
+			if chance(random, percent: 20) then zeros = sum(3, other: drawn(random, bound: difference(zeros, part: 2)))
+			if zeros <= 10 'short'
+				tokens.push(WidthToken.make(17, extra: difference(zeros, part: 3), bits: 3))
+			end 'short' else 'long'
+				tokens.push(WidthToken.make(18, extra: difference(zeros, part: 11), bits: 7))
+			end 'long'
+			at = sum(at, other: zeros)
+		end 'zeros' else if at > 0 and run >= 3 and itemAt(widths, at: difference(at, part: 1)) == width and chance(random, percent: repeatingPercent) 'again'
+			let again = min(run, 6)
+			tokens.push(WidthToken.make(16, extra: difference(again, part: 3), bits: 2))
+			at = sum(at, other: again)
+		end 'again' else 'one'
+			tokens.push(WidthToken.make(width, extra: 0, bits: 0))
+			at = sum(at, other: 1)
+		end 'one'
+	end 'widths'
+	return tokens
+end 'widthTokens'
+
+function writeDynamicHeader(mutates random SeededRandom, literal Lengths, distance Lengths, mutates into BitSink)
+	var all = literal.clone()
+	all.append(distance.clone())
+	let tokens = widthTokens(all, random: random)
+	var used = Lengths.create(0)
+	for token in tokens 'used'
+		if not used.contains(token.symbol) then used.push(token.symbol)
+	end 'used'
+	// A code of one symbol is not complete, so a second is forced with it.
+	if used.count() == 1 then used.push(1 if itemAt(used, at: 0) != 1 else 2)
+	var codeWidths = drawnWidths(random, symbols: codeWidthOrder.count(), most: 7, forced: used)
+	while lacksOne(codeWidths, symbols: used) 'again'
+		codeWidths = drawnWidths(random, symbols: codeWidthOrder.count(), most: 7, forced: used)
+	end 'again'
+	var stated = codeWidthOrder.count()
+	while stated > 4 and itemAt(codeWidths, at: itemAt(codeWidthOrder, at: difference(stated, part: 1))) == 0 'trim'
+		stated = difference(stated, part: 1)
+	end 'trim'
+	let more = drawn(random, bound: sum(difference(codeWidthOrder.count(), part: stated), other: 1))
+	stated = sum(stated, other: more)
+	into.put(difference(literal.count(), part: firstLengthSymbol), width: 5)
+	into.put(difference(distance.count(), part: 1), width: 5)
+	into.put(difference(stated, part: 4), width: 4)
+	for i in 0 upto stated 'order'
+		into.put(itemAt(codeWidths, at: itemAt(codeWidthOrder, at: i)), width: 3)
+	end 'order'
+	let code = Codes.canonical(codeWidths)
+	for token in tokens 'tokens'
+		code.write(token.symbol, into: into)
+		into.put(token.extra, width: token.bits)
+	end 'tokens'
+end 'writeDynamicHeader'
+
+function lacksOne(widths Lengths, symbols Lengths) returns bool
+	for symbol in symbols 'symbols'
+		if itemAt(widths, at: symbol) == 0 then return true
+	end 'symbols'
+	return false
+end 'lacksOne'
+
+// The extra bits of a length or a distance: none, all set, or any.
+function drawnExtra(mutates random SeededRandom, bits Count) returns Count
+	let most = try (1 shl bits) as Count otherwise panic("drawnExtra: 13 bits at the most")
+	return match drawn(random, bound: 3) 'extra'
+		0 gives 0 as Count
+		1 gives difference(most, part: 1)
+		default gives drawn(random, bound: most)
+	end 'extra'
+end 'drawnExtra'
+
+let repeatPercent = 50 as Percent
+
+// writeSymbols writes literals and repeats of the codes' symbols, and the end of the block, appending what they stand for
+// to `content`.
+function writeSymbols(mutates random SeededRandom, literal Codes, distance Codes, mutates content ByteArray, mutates into BitSink)
+	var literals = Lengths.create(0)
+	for symbol in 0 upto endOfBlock 'literals'
+		if literal.has(symbol) then literals.push(symbol)
+	end 'literals'
+	var lengths = Lengths.create(0)
+	for symbol in firstLengthSymbol upto min(286, literal.widths.count()) 'lengths'
+		if literal.has(symbol) then lengths.push(symbol)
+	end 'lengths'
+	var distances = Lengths.create(0)
+	for symbol in 0 upto min(distanceBases.count(), distance.widths.count()) 'distances'
+		if distance.has(symbol) then distances.push(symbol)
+	end 'distances'
+	let many = drawn(random, bound: 801)
+	let symbols = picked(random, items: [0 as Count, 1, 5, many])
+	for _ in 0 upto symbols 'symbols'
+		if not lengths.isEmpty() and not distances.isEmpty() and not content.isEmpty() and chance(random, percent: repeatPercent) 'repeat'
+			var far = itemAt(distances, at: drawn(random, bound: distances.count()))
+			let reach = min(content.count(), windowReach)
+			if itemAt(distanceBases, at: far) > reach 'far'
+				var near = Lengths.create(0)
+				for symbol in distances 'near'
+					if itemAt(distanceBases, at: symbol) <= reach then near.push(symbol)
+				end 'near'
+				if near.isEmpty() then continue 'symbols'
+				far = itemAt(near, at: drawn(random, bound: near.count()))
+			end 'far'
+			var farExtra = drawnExtra(random, bits: itemAt(distanceExtras, at: far))
+			if sum(itemAt(distanceBases, at: far), other: farExtra) > content.count() then farExtra = 0
+			let length = itemAt(lengths, at: drawn(random, bound: lengths.count()))
+			let index = difference(length, part: firstLengthSymbol)
+			let lengthExtra = drawnExtra(random, bits: itemAt(lengthExtras, at: index))
+			literal.write(length, into: into)
+			into.put(lengthExtra, width: itemAt(lengthExtras, at: index))
+			distance.write(far, into: into)
+			into.put(farExtra, width: itemAt(distanceExtras, at: far))
+			let back = sum(itemAt(distanceBases, at: far), other: farExtra)
+			for _ in 0 upto sum(itemAt(lengthBases, at: index), other: lengthExtra) 'copy'
+				content.push(itemAt(content, at: difference(content.count(), part: back)))
+			end 'copy'
+		end 'repeat' else if not literals.isEmpty() 'literal'
+			let symbol = itemAt(literals, at: drawn(random, bound: literals.count()))
+			literal.write(symbol, into: into)
+			content.push(byteValue(symbol))
+		end 'literal'
+	end 'symbols'
+	literal.write(endOfBlock, into: into)
+end 'writeSymbols'
+
+let storedSizes = [0 as Count, 0, 1, 7, 8, 9, 300]
+
+let longestStored = 65535 as Count
+
+function writeStored(mutates random SeededRandom, mutates content ByteArray, mutates into BitSink)
+	var size = drawn(random, bound: 2000)
+	if chance(random, percent: 50) then size = picked(random, items: storedSizes)
+	if chance(random, percent: 2) then size = longestStored
+	let data = random.bytes(size as RandomByteCount)
+	into.align()
+	into.put(size, width: 16)
+	into.put(difference(longestStored, part: size), width: 16)
+	into.bytes.append(data.clone())
+	content.append(data)
+end 'writeStored'
+
+// The widths of the fixed codes of RFC 1951 3.2.6.
+function fixedLiteralWidths() returns Lengths
+	var widths = Lengths.create(0)
+	for symbol in 0 upto 288 'symbols'
+		var width = 8 as Count
+		if symbol >= 144 and symbol < 256 then width = 9
+		if symbol >= 256 and symbol < 280 then width = 7
+		widths.push(width)
+	end 'symbols'
+	return widths
+end 'fixedLiteralWidths'
+
+function drawnDistanceWidths(mutates random SeededRandom) returns Lengths
+	let symbols = sum(1, other: drawn(random, bound: distanceBases.count()))
+	let shape = drawn(random, bound: 100)
+	if shape < 25 'sparse'
+		var widths = Lengths.create(symbols)
+		if shape >= 10 then setItem(widths, at: drawn(random, bound: symbols), value: 1)
+		return widths
+	end 'sparse'
+	if symbols < 2 then return Lengths from [1]
+	let most = picked(random, items: [7 as Count, 8, 9, 12, 15])
+	return drawnWidths(random, symbols: symbols, most: most, forced: Lengths.create(0))
+end 'drawnDistanceWidths'
+
+let blocksMost = 8 as Count
+
+enum BlockKind
+	stored
+	fixed
+	dynamic
+end 'BlockKind'
+
+// synthStream is a stream of a few blocks of every kind and what it stands for.
+function synthStream(mutates random SeededRandom, mutates content ByteArray) returns ByteArray
+	var into = BitSink.empty()
+	content = ByteArray.create(0)
+	let blocks = sum(1, other: drawn(random, bound: blocksMost))
+	for block in 0 upto blocks 'blocks'
+		var kind = BlockKind.dynamic
+		let chosen = drawn(random, bound: 6)
+		if chosen == 0 then kind = BlockKind.stored
+		if chosen == 1 then kind = BlockKind.fixed
+		into.put(1 if sum(block, other: 1) == blocks else 0, width: 1)
+		match kind 'kind'
+			stored then into.put(0, width: 2)
+			fixed then into.put(1, width: 2)
+			dynamic then into.put(2, width: 2)
+		end 'kind'
+		match kind 'body'
+			stored then writeStored(random, content: content, into: into)
+			fixed then writeSymbols(random, literal: Codes.canonical(fixedLiteralWidths()), distance: Codes.canonical(Lengths.filled(32, value: 5)), content: content, into: into)
+			dynamic then writeDynamicBlock(random, content: content, into: into)
+		end 'body'
+	end 'blocks'
+	into.align()
+	return into.bytes.clone()
+end 'synthStream'
+
+function writeDynamicBlock(mutates random SeededRandom, mutates content ByteArray, mutates into BitSink)
+	let symbols = sum(firstLengthSymbol, other: drawn(random, bound: 30))
+	let most = picked(random, items: [9 as Count, 10, 11, 12, 15, 15])
+	let literal = drawnWidths(random, symbols: symbols, most: most, forced: Lengths from [endOfBlock])
+	let distance = drawnDistanceWidths(random)
+	writeDynamicHeader(random, literal: literal, distance: distance, into: into)
+	writeSymbols(random, literal: Codes.canonical(literal), distance: Codes.canonical(distance), content: content, into: into)
+end 'writeDynamicBlock'
+
+let gzipMagic = b"\x1f\x8b\x08"
+
+// The flags of a gzip header's optional parts.
+let headerCrcFlag = 2 as Count
+
+let extraFlag = 4 as Count
+
+let nameFlag = 8 as Count
+
+let commentFlag = 16 as Count
+
+// Go reads a name of up to 511 bytes.
+let nameSizes = [0 as Count, 3, 500]
+
+let extraSizes = [0 as Count, 1, 5, 300]
+
+// gzipMember is `body`, a DEFLATE stream of `content`, behind a header of drawn parts and before its trailer.
+function gzipMember(mutates random SeededRandom, body ByteArray, content ByteArray) returns ByteArray
+	var flags = 0 as Count
+	if chance(random, percent: 66) then flags = drawn(random, bound: 32)
+	var out = gzipMagic.clone()
+	out.push(byteValue(flags))
+	out.append(random.bytes(6))
+	if (flags and extraFlag) != 0 'extra'
+		let size = picked(random, items: extraSizes)
+		out.push(byteValue(size mod 256))
+		out.push(byteValue(size / 256))
+		out.append(random.bytes(size as RandomByteCount))
+	end 'extra'
+	if (flags and nameFlag) != 0 'name'
+		let size = picked(random, items: nameSizes)
+		appendRun(out, length: size, value: 110)
+		out.push(0)
+	end 'name'
+	if (flags and commentFlag) != 0 then out.append(b"comment\0")
+	if (flags and headerCrcFlag) != 0 'headerCrc'
+		var headerSum = Crc32.create()
+		headerSum.update(out)
+		let low = headerSum.value() as Count
+		out.push(byteValue(low mod 256))
+		out.push(byteValue((low / 256) mod 256))
+	end 'headerCrc'
+	out.append(body.clone())
+	var sum = Crc32.create()
+	sum.update(content)
+	appendLittle32(out, value: sum.value() as Count)
+	appendLittle32(out, value: content.count() mod 4294967296)
+	return out
+end 'gzipMember'
+
+function appendLittle32(mutates out ByteArray, value Count)
+	var left = value
+	for _ in 0 upto 4 'bytes'
+		out.push(byteValue(left mod 256))
+		left = left / 256
+	end 'bytes'
+end 'appendLittle32'

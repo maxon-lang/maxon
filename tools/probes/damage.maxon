@@ -1,0 +1,43 @@
+// The cuts and changed bytes that `archives` gives a reader, whatever the format.
+
+// The bytes of a stream's start, where its header is.
+let frontBytes = 40 as Count
+
+let inFrontPercent = 30 as Percent
+
+let changedMost = 4 as Count
+
+enum ByteDamage
+	cut
+	flipBit
+	setByte
+	delete
+	insert
+end 'ByteDamage'
+
+// damagedBytes is `data` cut, or with a bit or a byte changed, or with a few bytes gone or added, and where that
+// happened.
+function damagedBytes(data ByteArray, mutates random SeededRandom, mutates at Count) returns ByteArray
+	var out = data.clone()
+	at = 0
+	if data.isEmpty() then return noise(random, least: 0, spread: changedMost)
+	let kind = picked(random, items: ByteDamage.allCases)
+	let reach = min(out.count(), frontBytes) if chance(random, percent: inFrontPercent) else out.count()
+	at = drawn(random, bound: reach)
+	match kind 'kind'
+		cut then out.truncate(at)
+		flipBit then setItem(out, at: at, value: itemAt(out, at: at) xor (try (1 shl drawn(random, bound: 8)) as Byte otherwise panic("damagedBytes: a bit of a byte")))
+		setByte then setItem(out, at: at, value: drawnByte(random))
+		delete then out = joined(out, start: at, past: min(sum(at, other: sum(1, other: drawn(random, bound: changedMost))), out.count()), between: ByteArray.create(0))
+		insert then out = joined(out, start: at, past: at, between: noise(random, least: 1, spread: changedMost))
+	end 'kind'
+	return out
+end 'damagedBytes'
+
+// joined is `data` with the bytes from `start` below `past` replaced by `between`.
+function joined(data ByteArray, start Count, past Count, between ByteArray) returns ByteArray
+	var out = piece(data, start: 0, past: start)
+	out.append(between.clone())
+	out.append(piece(data, start: past, past: data.count()))
+	return out
+end 'joined'

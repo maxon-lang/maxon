@@ -1,0 +1,125 @@
+// What a reading of an archive or a compressed stream came to, and the bounds that every reading is held to.
+
+// The formats of the data that is read, each value the byte that tells the Go program which of its readers takes a case.
+enum DataFormat
+	tar = 0
+	tarGzip = 1
+	deflate = 2
+	gzip = 3
+end 'DataFormat'
+
+// How a reading ended: with the whole content, or with the class of its fault.
+enum EndOfReading
+	whole = "ok"
+	cutOff = "cut off"
+	endMissing = "no end mark"
+	malformed = "malformed"
+	unsupported = "unsupported"
+	compressed = "bad compressed data"
+end 'EndOfReading'
+
+// The content of an entry that a reading passed over.
+let passedOver = "-"
+
+type ArchiveReading
+	// entries say what each entry is, without its content.
+	var entries as StringArray
+	// contents have the length and the CRC-32 of each entry's content, and `-` for content passed over.
+	var contents as StringArray
+	var ending as EndOfReading
+	var reason as String
+
+	static function empty() returns Self
+		return Self{entries: StringArray.create(0), contents: StringArray.create(0), ending: EndOfReading.whole, reason: ""}
+	end 'empty'
+
+	function add(mutates self, consumes entry String, consumes content String)
+		self.entries.push(entry)
+		self.contents.push(content)
+	end 'add'
+
+	function stop(mutates self, how EndOfReading, consumes why String)
+		self.ending = how
+		self.reason = why
+	end 'stop'
+
+	// sameContent is whether the two hold the same entries with the same content, where both read it.
+	function sameContent(other ArchiveReading) returns bool
+		if self.entries.count() != other.entries.count() then return false
+		for i in 0 upto self.entries.count() 'entries'
+			if not self.sameEntry(other, at: i) then return false
+		end 'entries'
+		return true
+	end 'sameContent'
+
+	// sameEntry is whether the two have the same entry at `at`, with the same content where both read it.
+	function sameEntry(other ArchiveReading, at Count) returns bool
+		if at >= self.entries.count() or at >= other.entries.count() then return false
+		let mine = itemAt(self.contents, at: at)
+		let theirs = itemAt(other.contents, at: at)
+		if mine != passedOver and theirs != passedOver and mine != theirs then return false
+		return itemAt(self.entries, at: at) == itemAt(other.entries, at: at)
+	end 'sameEntry'
+
+	// summary says how many entries the reading gave and how it ended.
+	function summary() returns String
+		let how = "{self.ending.rawValue}" if self.reason.isEmpty() else "{self.ending.rawValue} ({self.reason})"
+		return "{self.entries.count()} entries, {how}"
+	end 'summary'
+
+	// against is the `summary` of the two readings and the first entry that they do not share.
+	function against(other ArchiveReading) returns String
+		let both = "{self.summary()}, against {other.summary()}"
+		var at = 0 as Count
+		while at < self.entries.count() or at < other.entries.count() 'entries'
+			if not self.sameEntry(other, at: at) then return "{both}; entry {at}: {self.shownEntry(at)} | {other.shownEntry(at)}"
+			at = sum(at, other: 1)
+		end 'entries'
+		return both
+	end 'against'
+
+	function shownEntry(at Count) returns String
+		if at >= self.entries.count() then return "none"
+		return "{itemAt(self.entries, at: at)} {itemAt(self.contents, at: at)}"
+	end 'shownEntry'
+end 'ArchiveReading'
+
+// requireSameReading holds two readings of the same bytes, however their source gave them, to one outcome.
+function requireSameReading(first ArchiveReading, second ArchiveReading, what String, mutates faults StringArray)
+	if first.ending == second.ending and first.reason == second.reason and first.sameContent(second) then return
+	faults.push("{what}: the same bytes read otherwise in pieces: {first.against(second)}")
+end 'requireSameReading'
+
+// holdSameFault adds a fault where a reader that threw `first` then throws another thing.
+function holdSameFault(first String, again String, mutates faults StringArray)
+	if again != first then faults.push("after \"{first}\" the reader threw \"{again}\"")
+end 'holdSameFault'
+
+// crcText is a content's length and CRC-32, which stand for it in a reading.
+function crcText(length Count, sum Word32) returns String
+	return "{length}:{sum:08x}"
+end 'crcText'
+
+function contentText(content ByteArray) returns String
+	var sum = Crc32.create()
+	sum.update(content)
+	return crcText(content.count(), sum: sum.value())
+end 'contentText'
+
+// What one call of a reader may allocate: a fixed allowance, which takes in a decoder's tables and window, and so many
+// bytes for each byte that the reader has been given. A count that an archive only claims passes neither.
+let callAllowance = 262144 as Count
+
+let allocatedPerByte = 64 as Count
+
+// allocatedSoFar is what this thread has asked the allocator for, which `holdAllocation` counts from.
+function allocatedSoFar() returns Count
+	return HeapStats.threadBytes() as Count
+end 'allocatedSoFar'
+
+// holdAllocation adds a fault where the call that began at `before` allocated more than the bound.
+function holdAllocation(before Count, given Count, mutates faults StringArray)
+	let spent = difference(allocatedSoFar(), part: before)
+	let bound = sum(callAllowance, other: try given * allocatedPerByte otherwise panic("holdAllocation: a bound past a Count"))
+	if spent > bound then faults.push("one call of a reader allocated {spent} bytes after it was given {given}, past the bound of {bound}")
+end 'holdAllocation'

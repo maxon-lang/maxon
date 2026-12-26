@@ -1,0 +1,259 @@
+// What `archives` draws from a seed: choices, and contents of mixed structure whose sizes lie about the formats' edges.
+
+typealias Percent = int(0 to 100)
+
+let percentWhole = 100
+
+let byteValues = 256 as Count
+
+// drawn is a number from 0 below `bound`, which is not 0.
+function drawn(mutates random SeededRandom, bound Count) returns Count
+	return random.below(try bound as RandomBound otherwise panic("drawn: nothing lies below 0")) as Count
+end 'drawn'
+
+function chance(mutates random SeededRandom, percent Percent) returns bool
+	return drawn(random, bound: percentWhole) < percent as Count
+end 'chance'
+
+function drawnByte(mutates random SeededRandom) returns Byte
+	let value = drawn(random, bound: byteValues)
+	return byteValue(value)
+end 'drawnByte'
+
+// byteValue is `value`, which is below 256, as a byte.
+function byteValue(value Count) returns Byte
+	return try value as Byte otherwise panic("byteValue: {value} is past a byte")
+end 'byteValue'
+
+// noise is `least` to `least` + `spread` - 1 random bytes.
+function noise(mutates random SeededRandom, least Count, spread Count) returns ByteArray
+	let count = sum(least, other: drawn(random, bound: spread))
+	return random.bytes(count as RandomByteCount)
+end 'noise'
+
+// sum is a count of bytes or of entries, which no run of the probe can overflow.
+function sum(one Count, other Count) returns Count
+	return try one + other otherwise panic("sum: a count past a Count")
+end 'sum'
+
+// difference is `whole` less `part`, which is no larger.
+function difference(whole Count, part Count) returns Count
+	return try whole - part otherwise panic("difference: {part} is more than {whole}")
+end 'difference'
+
+// piece is the bytes of `content` from `start` below `past`.
+function piece(content ByteArray, start Count, past Count) returns ByteArray
+	return (try content.slice(start, endIndex: past) otherwise panic("piece: {start} to {past} of {content.count()} bytes")).toArray()
+end 'piece'
+
+// itemAt is the item at `at`, which `items` holds.
+function itemAt(items Array with T, at Count) uses T returns borrowed T
+	return try items.get(at) otherwise panic("itemAt: {at} of {items.count()}")
+end 'itemAt'
+
+function setItem(mutates items Array with T, at Count, consumes value T) uses T where T implements Droppable
+	try items.set(at, value: value) otherwise panic("setItem: {at} of {items.count()}")
+end 'setItem'
+
+// picked is one of `items`, which is not empty, each as likely.
+function picked(mutates random SeededRandom, items Array with T) uses T returns borrowed T
+	return try random.choose(items) otherwise panic("picked: there is nothing to pick")
+end 'picked'
+
+// The sizes about which a format or a matcher changes what it does: a header block, a match, a stored block and a window.
+let edgeSizes = [0 as Count, 1, 2, 3, 4, 5, 8, 12, 257, 258, 259, 511, 512, 513, 1023, 1024, 1025, 4096]
+
+let largeSizes = [32767 as Count, 32768, 32769, 65535, 65536, 65537, 98304, 131072]
+
+let edgePercent = 40 as Percent
+
+let shortMost = 3000 as Count
+
+// drawnSize is an edge of the formats, give or take a little, or any short size; in `large` draws of 100 it is about a
+// window or a chunk.
+function drawnSize(mutates random SeededRandom, large Percent) returns Count
+	if chance(random, percent: large) 'large'
+		let edge = picked(random, items: largeSizes)
+		return sum(edge, other: drawn(random, bound: 3))
+	end 'large'
+	if not chance(random, percent: edgePercent) then return drawn(random, bound: shortMost)
+	let edge = picked(random, items: edgeSizes)
+	return sum(edge, other: drawn(random, bound: 2))
+end 'drawnSize'
+
+// drawnFile is a content of a drawn size, about a window or a chunk in `large` draws of 100.
+function drawnFile(mutates random SeededRandom, large Percent) returns ByteArray
+	let size = drawnSize(random, large: large)
+	return drawnContent(random, size: size)
+end 'drawnFile'
+
+// A kind of stretch that a content is made of.
+enum Stretch
+	run
+	nearCopy
+	farCopy
+	words
+	noise
+	fewLetters
+	period
+end 'Stretch'
+
+let contentWords = ["the ", "of ", "and ", "archive", "entry ", "\n", "block", "0123456789", "compress", "window "]
+
+let fewLetterSets = [b"01", b"ACGT", b"0123456789", b"etaoinshrdlu"]
+
+let stretchMosts = [20 as Count, 300, 5000, 70000]
+
+let copiedMost = 3000 as Count
+
+let nearReach = 300 as Count
+
+let farReach = 40000 as Count
+
+// The distances about the window of 32768 bytes, the farthest a repeat reaches.
+let farthestLeast = 32700 as Count
+
+let farthestSpread = 100 as Count
+
+let longestPeriod = 40 as Count
+
+// drawnContent is `size` bytes of stretches of one to a few kinds: runs, copies of what stands near or far behind, words,
+// noise, few letters and short periods.
+function drawnContent(mutates random SeededRandom, size Count) returns ByteArray
+	var kinds = Stretch.allCases.clone()
+	random.shuffle(kinds)
+	kinds.truncate(sum(1, other: drawn(random, bound: kinds.count())))
+	let most = picked(random, items: stretchMosts)
+	var out = ByteArray.create(0)
+	while out.count() < size 'stretches'
+		let kind = picked(random, items: kinds)
+		let length = sum(1, other: drawn(random, bound: most))
+		appendStretch(out, kind: kind, length: min(length, difference(size, part: out.count())), random: random)
+	end 'stretches'
+	return out
+end 'drawnContent'
+
+function appendStretch(mutates out ByteArray, kind Stretch, length Count, mutates random SeededRandom)
+	match kind 'kind'
+		run then appendRun(out, length: length, value: drawnByte(random))
+		nearCopy then appendNearCopy(out, length: min(length, copiedMost), reach: nearReach, random: random)
+		farCopy then appendFarCopy(out, length: min(length, copiedMost), random: random)
+		words then appendWords(out, length: min(length, copiedMost), random: random)
+		noise then out.append(random.bytes(length as RandomByteCount))
+		fewLetters then appendLetters(out, length: min(length, copiedMost), random: random)
+		period then appendPeriods(out, length: length, random: random)
+	end 'kind'
+end 'appendStretch'
+
+function appendRun(mutates out ByteArray, length Count, value Byte)
+	for _ in 0 upto length 'bytes'
+		out.push(value)
+	end 'bytes'
+end 'appendRun'
+
+// appendNearCopy repeats what stands up to `reach` bytes back; a content with no byte yet gets one.
+function appendNearCopy(mutates out ByteArray, length Count, reach Count, mutates random SeededRandom)
+	if out.isEmpty() then out.push(drawnByte(random))
+	let distance = sum(1, other: drawn(random, bound: min(out.count(), reach)))
+	appendCopy(out, distance: distance, length: length)
+end 'appendNearCopy'
+
+// appendFarCopy repeats from far back, half the time from about the farthest distance that a repeat can have.
+function appendFarCopy(mutates out ByteArray, length Count, mutates random SeededRandom)
+	if out.count() < farthestLeast or chance(random, percent: 50) 'anyFar'
+		appendNearCopy(out, length: length, reach: farReach, random: random)
+		return
+	end 'anyFar'
+	let distance = sum(farthestLeast, other: drawn(random, bound: farthestSpread))
+	appendCopy(out, distance: min(distance, out.count()), length: length)
+end 'appendFarCopy'
+
+function appendCopy(mutates out ByteArray, distance Count, length Count)
+	for _ in 0 upto length 'bytes'
+		out.push(itemAt(out, at: difference(out.count(), part: distance)))
+	end 'bytes'
+end 'appendCopy'
+
+function appendWords(mutates out ByteArray, length Count, mutates random SeededRandom)
+	let past = sum(out.count(), other: length)
+	while out.count() < past 'words'
+		let word = picked(random, items: contentWords)
+		out.append(word.toByteArray())
+	end 'words'
+end 'appendWords'
+
+function appendLetters(mutates out ByteArray, length Count, mutates random SeededRandom)
+	let letters = picked(random, items: fewLetterSets)
+	for _ in 0 upto length 'letters'
+		out.push(itemAt(letters, at: drawn(random, bound: letters.count())))
+	end 'letters'
+end 'appendLetters'
+
+function appendPeriods(mutates out ByteArray, length Count, mutates random SeededRandom)
+	let period = noise(random, least: 1, spread: longestPeriod)
+	for i in 0 upto length 'bytes'
+		out.push(itemAt(period, at: try i mod period.count() otherwise panic("appendPeriods: a period has a byte")))
+	end 'bytes'
+end 'appendPeriods'
+
+typealias Tallies = Array with Count
+
+// The periods of the matches of `deepContent` and how often each comes, a Fibonacci series, so that the rarest distances
+// have codes as long as the format allows.
+let deepPeriods = [2 as Count, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129]
+
+let deepTimes = [987 as Count, 610, 377, 233, 144, 89, 55, 34, 21, 13, 8, 5, 3, 2]
+
+let deepLead = 120 as Count
+
+// Where the two repeats of a rare, far distance go, each with the spread of its place.
+let deepNearPlace = 16500 as Count
+
+let deepNearSpread = 7500 as Count
+
+let deepFarPlace = 24760 as Count
+
+let deepFarSpread = 5000 as Count
+
+let deepFarStart = 60 as Count
+
+let deepRepeatShortest = 35 as Count
+
+let deepRepeatSpread = 24 as Count
+
+// deepContent has short periods repeated as often as the series says, and two repeats of bytes far behind, whose distance
+// codes then carry the most extra bits.
+function deepContent(mutates random SeededRandom) returns ByteArray
+	var jobs = Tallies.create(0)
+	for (i, period) in deepPeriods.enumerated() 'periods'
+		let times = try deepTimes.get(i) otherwise panic("deepContent: a period with no count")
+		for _ in 0 upto times 'often'
+			jobs.push(period)
+		end 'often'
+	end 'periods'
+	random.shuffle(jobs)
+	var out = random.bytes(deepLead as RandomByteCount)
+	let near = sum(deepNearPlace, other: drawn(random, bound: deepNearSpread))
+	let far = sum(deepFarPlace, other: drawn(random, bound: deepFarSpread))
+	var repeated = 0 as Count
+	for period in jobs 'jobs'
+		if repeated == 0 and out.count() >= near 'nearRepeat'
+			appendRepeat(out, distance: out.count(), random: random)
+			repeated = 1
+		end 'nearRepeat' else if repeated == 1 and out.count() >= far 'farRepeat'
+			appendRepeat(out, distance: difference(out.count(), part: deepFarStart), random: random)
+			repeated = 2
+		end 'farRepeat'
+		out.append(random.bytes(period as RandomByteCount))
+		for _ in 0 upto sum(8, other: drawn(random, bound: 3)) 'copies'
+			out.push(itemAt(out, at: difference(out.count(), part: period)))
+		end 'copies'
+	end 'jobs'
+	return out
+end 'deepContent'
+
+function appendRepeat(mutates out ByteArray, distance Count, mutates random SeededRandom)
+	out.append(noise(random, least: 0, spread: 3))
+	let length = sum(deepRepeatShortest, other: drawn(random, bound: deepRepeatSpread))
+	appendCopy(out, distance: min(distance, out.count()), length: length)
+end 'appendRepeat'

@@ -1,0 +1,106 @@
+// The sources and the sink that `archives` gives the readers and writers of the library.
+
+let timeoutPercent = 20 as Percent
+
+let shortestPieces = 1 as Count
+
+let pieceMosts = [shortestPieces, 2, 3, 8, 9, 50, 511, 512, 513, 4096, 65536, 1000000]
+
+// What a source does with a read: at most how many bytes it gives, whether it now and then times out instead, and whether
+// it may give more than was asked for.
+type Chunking
+	var most as Count
+	var timesOut as bool
+	var greedy as bool
+
+	// whole gives every read as much as it asks for.
+	static function whole() returns Self
+		return Self{most: u64.max as Count, timesOut: false, greedy: false}
+	end 'whole'
+
+	static function drawnOf(mutates random SeededRandom, greedy bool) returns Self
+		let most = picked(random, items: pieceMosts)
+		return Self{most: most, timesOut: chance(random, percent: 33), greedy: greedy and chance(random, percent: 25)}
+	end 'drawnOf'
+end 'Chunking'
+
+// ChunkedSource gives `content` in pieces of random sizes. A read after one that timed out does not time out.
+type ChunkedSource implements ByteSource
+	var content as ByteArray
+	var position as Count
+	var random as SeededRandom
+	var chunking as Chunking
+	var timedOut as bool
+
+	static function over(consumes content ByteArray, chunking Chunking, seed RandomDraw) returns Self
+		return Self{content: content, position: 0, random: SeededRandom.create(seed), chunking: chunking.clone(), timedOut: false}
+	end 'over'
+
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		if self.chunking.timesOut and not self.timedOut and chance(self.random, percent: timeoutPercent) 'fail'
+			self.timedOut = true
+			throw StreamError.timedOut
+		end 'fail'
+		self.timedOut = false
+		let left = difference(self.content.count(), part: self.position)
+		if left == 0 then return ByteArray.create(0)
+		var length = left
+		if self.chunking.most < u64.max as Count then length = min(sum(1, other: drawn(self.random, bound: self.chunking.most)), left)
+		if not self.chunking.greedy then length = min(length, most as Count)
+		let past = sum(self.position, other: length)
+		let given = piece(self.content, start: self.position, past: past)
+		self.position = past
+		return given
+	end 'readSome'
+end 'ChunkedSource'
+
+// A source that says how many bytes it has given, which bounds what a reader of it may allocate and give back.
+interface Counting
+	function given() returns Count
+end 'Counting'
+
+type CountedSource uses Source implements ByteSource, Counting where Source implements ByteSource
+	var source as Source
+	var passed as Count
+
+	static function over(consumes source Source) returns Self
+		return Self{source: source, passed: 0}
+	end 'over'
+
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		let bytes = try self.source.readSome(most)
+		self.passed = sum(self.passed, other: bytes.count())
+		return bytes
+	end 'readSome'
+
+	function given() returns Count
+		return self.passed
+	end 'given'
+end 'CountedSource'
+
+typealias SinkWrite = int(1 to 100000)
+
+// drawnSinkWrite is which of the first `most` writes a `FailingSink` refuses.
+function drawnSinkWrite(mutates random SeededRandom, most Count) returns SinkWrite
+	let write = sum(1, other: drawn(random, bound: most))
+	return try write as SinkWrite otherwise panic("drawnSinkWrite: {write} is past the writes of a sink")
+end 'drawnSinkWrite'
+
+// FailingSink refuses its `failAt`th write, and panics where it is written to after that, which no writer may do.
+type FailingSink implements ByteSink
+	var writes as Count
+	var failAt as SinkWrite
+
+	static function failingAt(failAt SinkWrite) returns Self
+		return Self{writes: 0, failAt: failAt}
+	end 'failingAt'
+
+	function writeBytes(mutates self, content ArrayView with Byte) throws StreamError
+		self.writes = sum(self.writes, other: 1)
+		if self.writes > self.failAt as Count then panic("a writer wrote {content.count()} bytes to its sink after the sink had failed")
+		if self.writes == self.failAt as Count then throw StreamError.failed("write {self.writes} was refused")
+	end 'writeBytes'
+
+	function abandon(destructs self)
+	end 'abandon'
+end 'FailingSink'

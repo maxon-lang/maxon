@@ -1,0 +1,310 @@
+// The DEFLATE and gzip part of `archives`: streams of the library's writers and of the probe's own encoder are read back
+// through sources of random pieces, then read damaged.
+
+typealias DeflateBytes = DeflateWriter with BytesSink
+
+typealias DeflateFailing = DeflateWriter with FailingSink
+
+typealias GzipOverFailing = GzipWriter with DeflateFailing
+
+typealias InflateChunks = DeflateReader with ChunkedSource
+
+// DEFLATE expands by 1032 at the most, and a damaged stream's fixed codes give a little more than its whole bytes.
+let expansionMost = 1032 as Count
+
+let expansionSlack = 1024 as Count
+
+let streamMosts = [1 as Count, 2, 257, 258, 259, 65535, 65536, i64.max as Count]
+
+// readingOfStream reads a compressed stream of `inputBytes` bytes to its end or its fault, and holds the reader to what
+// they do afterwards and to the bounds.
+function readingOfStream(mutates reader R, inputBytes Count, mutates style ContentStyle, mutates faults StringArray) uses R returns ArchiveReading where R implements ByteSource
+	var reading = ArchiveReading.empty()
+	var content = ByteArray.create(0)
+	let most = try inputBytes * expansionMost + expansionSlack otherwise panic("readingOfStream: a bound past a Count")
+	while true 'reading'
+		let asked = style.most(streamMosts)
+		let before = allocatedSoFar()
+		let found = faults.count()
+		let bytes = try reader.readSome(asked) otherwise (e) 'faulted'
+			holdAllocation(before, given: inputBytes, faults: faults)
+			match e 'fault'
+				timedOut then continue 'reading'
+				compressed(cause) then reading.stop(endOfCompressed(cause), why: e.displayReason())
+				closed or
+				failed or
+				secure or
+				outputHeld then faults.push("a source of memory failed: {e.displayReason()}")
+			end 'fault'
+			requireStreamStays(reader, fault: Option.some(e.displayReason()), faults: faults)
+			break 'reading'
+		end 'faulted'
+		holdAllocation(before, given: inputBytes, faults: faults)
+		if bytes.count() > asked as Count then faults.push("readSome({asked}) gave {bytes.count()} bytes")
+		if bytes.isEmpty() 'ended'
+			requireStreamStays(reader, fault: Option.none, faults: faults)
+			break 'reading'
+		end 'ended'
+		content.append(bytes)
+		if content.count() > most 'runaway'
+			faults.push("{content.count()} bytes of content of {inputBytes} bytes of stream")
+			break 'reading'
+		end 'runaway'
+		if faults.count() > found then break 'reading'
+	end 'reading'
+	reading.add("stream", content: contentText(content))
+	return reading
+end 'readingOfStream'
+
+// Every later read throws the fault again, and after the end every later read gives nothing.
+function requireStreamStays(mutates reader R, fault Option with String, mutates faults StringArray) uses R where R implements ByteSource
+	while true 'again'
+		let bytes = try reader.readSome(16) otherwise (e) 'faulted'
+			if isTimeout(e) then continue 'again'
+			match fault 'first'
+				some(reason) then holdSameFault(reason, again: e.displayReason(), faults: faults)
+				none then faults.push("after the end the reader threw \"{e.displayReason()}\"")
+			end 'first'
+			return
+		end 'faulted'
+		if bytes.isEmpty() and not fault.isSome() then return
+		let after = match fault 'ending'
+			some(reason) gives "\"{reason}\""
+			none gives "the end"
+		end 'ending'
+		faults.push("after {after} the reader gave {bytes.count()} bytes")
+		return
+	end 'again'
+end 'requireStreamStays'
+
+function rawReading(consumes stream ByteArray, chunking Chunking, seed RandomDraw, mutates style ContentStyle, mutates faults StringArray) returns ArchiveReading
+	let length = stream.count()
+	var reader = InflateChunks.over(ChunkedSource.over(stream, chunking: chunking, seed: seed))
+	return readingOfStream(reader, inputBytes: length, style: style, faults: faults)
+end 'rawReading'
+
+function zippedReading(consumes stream ByteArray, chunking Chunking, seed RandomDraw, mutates style ContentStyle, mutates faults StringArray) returns ArchiveReading
+	let length = stream.count()
+	var reader = GzipOfChunks.over(ChunkedSource.over(stream, chunking: chunking, seed: seed))
+	return readingOfStream(reader, inputBytes: length, style: style, faults: faults)
+end 'zippedReading'
+
+function streamReading(format DataFormat, consumes stream ByteArray, chunking Chunking, seed RandomDraw, mutates style ContentStyle, mutates faults StringArray) returns ArchiveReading
+	return match format 'format'
+		deflate gives rawReading(stream, chunking: chunking, seed: seed, style: style, faults: faults)
+		gzip gives zippedReading(stream, chunking: chunking, seed: seed, style: style, faults: faults)
+		tar or
+		tarGzip panic("streamReading: {format.name} is no stream")
+	end 'format'
+end 'streamReading'
+
+// A stream, its container and the content it stands for.
+type MadeStream
+	var format as DataFormat
+	var bytes as ByteArray
+	var content as ByteArray
+
+	static function make(format DataFormat, consumes bytes ByteArray, consumes content ByteArray) returns Self
+		return Self{format: format, bytes: bytes, content: content}
+	end 'make'
+end 'MadeStream'
+
+typealias MadeStreams = Array with MadeStream
+
+// readingInPieces reads a stream through a source whose pieces are drawn, taking the content in pieces too.
+function readingInPieces(format DataFormat, consumes stream ByteArray, mutates random SeededRandom, mutates faults StringArray) returns ArchiveReading
+	var style = ContentStyle.inPieces(random.draw())
+	let chunking = Chunking.drawnOf(random, greedy: true)
+	return streamReading(format, stream: stream, chunking: chunking, seed: random.draw(), style: style, faults: faults)
+end 'readingInPieces'
+
+// checkSound reads a sound stream in pieces and holds the reading to its content, which Go then has to give too.
+function checkSound(made MadeStream, what String, mutates random SeededRandom, mutates run SeedRun)
+	let reading = readingInPieces(made.format, stream: made.bytes.clone(), random: random, faults: run.faults)
+	var expected = ArchiveReading.empty()
+	expected.add("stream", content: contentText(made.content))
+	if reading.ending != EndOfReading.whole or not reading.sameContent(expected) then run.faults.push("{what}: read as {reading.summary()}, for {made.content.count()} bytes of content")
+	run.tally.count("streams sound")
+	run.batch.add(made.format, bytes: made.bytes.clone(), mine: reading, sound: true, what: "{run.label}: {what}")
+end 'checkSound'
+
+let piecesMost = [3 as Count, 300, 70000]
+
+// The stream that a `DeflateWriter` makes of `content`, given in one piece, or in pieces where `split`.
+function deflated(content ByteArray, effort DeflateEffort, mutates random SeededRandom, split bool) returns ByteArray throws StreamError
+	var writer = DeflateBytes.over(BytesSink.create(), effort: effort)
+	var at = 0 as Count
+	let most = picked(random, items: piecesMost)
+	while at < content.count() 'pieces'
+		var past = content.count()
+		if split then past = min(sum(at, other: drawn(random, bound: most)), content.count())
+		try writer.writeBytes(piece(content, start: at, past: past)) otherwise (e) 'unwritten'
+			writer.abandon()
+			throw e
+		end 'unwritten'
+		at = past
+	end 'pieces'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'deflated'
+
+// The sizes under which a content is compressed at every effort, not only a drawn one.
+let everyEffortUnder = 5000 as Count
+
+let largeStreamPercent = 8 as Percent
+
+let deepPercent = 4 as Percent
+
+// writtenStreams checks what the library's writers make of one content, and gives a raw stream and a gzip file of it.
+function writtenStreams(mutates random SeededRandom, mutates run SeedRun) returns MadeStreams
+	var content = ByteArray.create(0)
+	if chance(random, percent: deepPercent) 'deep'
+		content = deepContent(random)
+	end 'deep' else 'mixed'
+		content = drawnFile(random, large: largeStreamPercent)
+	end 'mixed'
+	var efforts = DeflateEffort.allCases.clone()
+	if content.count() >= everyEffortUnder 'one'
+		random.shuffle(efforts)
+		efforts.truncate(1)
+	end 'one'
+	var made = MadeStreams.create(0)
+	for effort in efforts 'efforts'
+		let raw = try deflated(content, effort: effort, random: random, split: false) otherwise panic("writtenStreams: a BytesSink refuses no write")
+		let split = try deflated(content, effort: effort, random: random, split: true) otherwise panic("writtenStreams: a BytesSink refuses no write")
+		if split != raw then run.faults.push("{effort.name}: {content.count()} bytes written in pieces give another stream")
+		let zipped = Gzip.compress(content, effort: effort)
+		checkDecompressed(zipped, content: content, faults: run.faults)
+		let streams = [MadeStream.make(DataFormat.deflate, bytes: raw, content: content.clone()), MadeStream.make(DataFormat.gzip, bytes: zipped, content: content.clone())]
+		for stream in streams 'streams'
+			checkSound(stream, what: "{stream.format.name} at {effort.name}", random: random, run: run)
+			made.push(stream.clone())
+		end 'streams'
+	end 'efforts'
+	return made
+end 'writtenStreams'
+
+// `Gzip.decompress` gives a content of exactly `most` bytes, and throws `tooLarge` for one byte less.
+function checkDecompressed(zipped ByteArray, content ByteArray, mutates faults StringArray)
+	let whole = try Gzip.decompress(zipped, most: content.count()) otherwise (e) 'refused'
+		faults.push("Gzip.decompress of {content.count()} bytes threw {e.displayReason()}")
+		return
+	end 'refused'
+	if whole != content then faults.push("Gzip.decompress of {content.count()} bytes gave {whole.count()} others")
+	if content.isEmpty() then return
+	let less = try Gzip.decompress(zipped, most: difference(content.count(), part: 1)) otherwise (e) 'short'
+		if not isTooLarge(e) then faults.push("Gzip.decompress one byte short of the content threw {e.displayReason()}")
+		return
+	end 'short'
+	faults.push("Gzip.decompress one byte short of the content gave {less.count()} bytes")
+end 'checkDecompressed'
+
+function isTooLarge(fault CompressionError) returns bool
+	return match fault 'fault'
+		tooLarge gives true
+		malformed or
+		cutOff or
+		checksum or
+		sizeDiffers or
+		unsupported gives false
+	end 'fault'
+end 'isTooLarge'
+
+let membersMost = 3 as Count
+
+let memberContentMost = 20000 as Count
+
+let synthPercent = 50 as Percent
+
+// A gzip file of one to a few members, each of a stream of the encoder or of the library's writer.
+function joinedMembers(mutates random SeededRandom, mutates run SeedRun) returns MadeStream
+	var file = ByteArray.create(0)
+	var content = ByteArray.create(0)
+	for _ in 0 upto sum(1, other: drawn(random, bound: membersMost)) 'members'
+		var one = ByteArray.create(0)
+		var body = ByteArray.create(0)
+		if chance(random, percent: synthPercent) 'synth'
+			body = synthStream(random, content: one)
+		end 'synth' else 'written'
+			let size = min(drawnSize(random, large: 0), memberContentMost)
+			one = drawnContent(random, size: size)
+			let effort = picked(random, items: DeflateEffort.allCases)
+			body = try deflated(one, effort: effort, random: random, split: false) otherwise panic("joinedMembers: a BytesSink refuses no write")
+		end 'written'
+		file.append(gzipMember(random, body: body, content: one))
+		content.append(one)
+	end 'members'
+	checkDecompressed(file, content: content, faults: run.faults)
+	return MadeStream.make(DataFormat.gzip, bytes: file, content: content)
+end 'joinedMembers'
+
+let noisePieces = 6 as Count
+
+let noisePieceBytes = 50000 as RandomByteCount
+
+let failingSinkMost = 7 as Count
+
+// writersStayFailed writes a gzip file through a DEFLATE stream into a sink that refuses one of its first writes: every
+// later write throws that failure, and the sink is written to no more.
+function writersStayFailed(mutates random SeededRandom, mutates run SeedRun)
+	let effort = picked(random, items: DeflateEffort.allCases)
+	let failAt = drawnSinkWrite(random, most: failingSinkMost)
+	var writer = GzipOverFailing.over(DeflateFailing.over(FailingSink.failingAt(failAt), effort: effort), effort: effort)
+	var first = ""
+	for _ in 0 upto noisePieces 'pieces'
+		try writer.writeBytes(random.bytes(noisePieceBytes)) otherwise (e) 'unwritten'
+			holdSameFailure(first, reason: e.displayReason(), faults: run.faults)
+			first = e.displayReason()
+		end 'unwritten'
+	end 'pieces'
+	run.tally.count("streams over a failing sink")
+	if chance(random, percent: 30) 'abandoned'
+		writer.abandon()
+		return
+	end 'abandoned'
+	var middle = try writer.finish() otherwise (e) 'outer'
+		holdSameFailure(first, reason: e.displayReason(), faults: run.faults)
+		return
+	end 'outer'
+	let sink = try middle.finish() otherwise (e) 'inner'
+		holdSameFailure(first, reason: e.displayReason(), faults: run.faults)
+		return
+	end 'inner'
+	if not first.isEmpty() then run.faults.push("writers whose sink had failed finished")
+	sink.abandon()
+end 'writersStayFailed'
+
+let failingSinkPercent = 12 as Percent
+
+let damagedStreams = 8 as Count
+
+let twiceDamagedPercent = 30 as Percent
+
+// A damaged stream reads the same in one piece as in pieces.
+function checkDamaged(made MadeStream, mutates random SeededRandom, mutates run SeedRun)
+	var at = 0 as Count
+	var bytes = damagedBytes(made.bytes, random: random, at: at)
+	if chance(random, percent: twiceDamagedPercent) then bytes = damagedBytes(bytes, random: random, at: at)
+	var whole = ContentStyle.whole()
+	let first = streamReading(made.format, stream: bytes.clone(), chunking: Chunking.whole(), seed: 0, style: whole, faults: run.faults)
+	let second = readingInPieces(made.format, stream: bytes.clone(), random: random, faults: run.faults)
+	requireSameReading(first, second: second, what: "a damaged {made.format.name} stream", faults: run.faults)
+	run.tally.count("streams damaged: {first.ending.rawValue}")
+	run.batch.add(made.format, bytes: bytes, mine: first, sound: false, what: "{run.label}: a damaged {made.format.name} stream")
+end 'checkDamaged'
+
+// fuzzStreams is the DEFLATE and gzip part of one seed.
+function fuzzStreams(mutates random SeededRandom, mutates run SeedRun)
+	var made = writtenStreams(random, run: run)
+	var content = ByteArray.create(0)
+	let synthesized = synthStream(random, content: content)
+	made.push(MadeStream.make(DataFormat.deflate, bytes: synthesized, content: content))
+	checkSound(made.last(), what: "a stream of the probe's encoder", random: random, run: run)
+	made.push(joinedMembers(random, run: run))
+	checkSound(made.last(), what: "a gzip file of members", random: random, run: run)
+	if chance(random, percent: failingSinkPercent) then writersStayFailed(random, run: run)
+	for _ in 0 upto damagedStreams 'damaged'
+		let chosen = picked(random, items: made)
+		checkDamaged(chosen, random: random, run: run)
+	end 'damaged'
+end 'fuzzStreams'
