@@ -40,14 +40,17 @@ type CheckedCode
 		u.setSectionStack(stack)
 	end 'plain'
 
-	// lastCall says how often the last call of the function written last runs for each time that the function does.
-	function lastCall(mutates self, chance CallChance)
+	// lastCall says how often the last call of the function written last runs for each time that the function does, and with calls and
+	// trailing how often that many of them do that end trailing calls before its last. The calls of one function are said in their order.
+	function lastCall(mutates self, chance CallChance, calls Count = 1, trailing Count = 0)
 		var last = u.asm.symbolFixups.count()
 		// The function counts in checkBodies after its calls.
 		while u.asm.symbolFixupAt(table.predecessor(last)).symbol == checkBodies 'count'
 			last = table.predecessor(last)
 		end 'count'
-		u.asm.callRuns.push(CallRun.make(table.predecessor(last), endAt: last, chance: chance))
+		let finish = try last - trailing otherwise panic("a function has no {trailing} calls to leave")
+		let first = try finish - calls otherwise panic("a function has no {calls} calls to mark")
+		u.asm.callRuns.push(CallRun.make(first, endAt: finish, chance: chance))
 	end 'lastCall'
 
 	// callsByRegister says that the body of a section of the unit calls code that no symbol names, by moving nothing: the unit says where.
@@ -158,7 +161,7 @@ type CheckedCode
 	// linked is a link of the unit, marked from its first function, with the choice made of it.
 	function linked(checks CheckedFunctions = CheckedFunctions.needed) returns DepthLink
 		var linked = DepthLink.of(u)
-		cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: arch, checks: checks)
+		cutEntryChecks(linked.links, units: linked.units, symbols: linked.symbols, defined: linked.defined, arch: arch, checks: checks)
 		return linked
 	end 'linked'
 end 'CheckedCode'
@@ -486,11 +489,162 @@ test 'a routine without a check that jumps on takes nothing of the stack, and on
 	end 'archs'
 end 'a routine without a check that jumps on takes nothing of the stack, and one that calls has its callee check'
 
+// manyAskers is a program whose twenty askers call shared, too deep for them, which busy calls too, sharedCalls times by calls that repeat.
+// turned writes the askers in the reverse of the order that the root calls them in.
+function manyAskers(arch ast.TargetArch, sharedCalls Count, turned bool) returns CheckedCode
+	var code = CheckedCode.new(arch)
+	let askers = numberedNames("a", count: 20)
+	var rootCalls = askers.clone()
+	rootCalls.push("busy")
+	code.checked(checkRoot, stack: 16, calls: rootCalls)
+	for name in inOrder(askers, turned: turned) 'askers'
+		code.checked(name, stack: 80, calls: ["shared"])
+	end 'askers'
+	code.checked("busy", stack: 16, calls: StringArray.filled(sharedCalls, value: "shared"))
+	if sharedCalls > 0 then code.lastCall(CallChance.repeated, calls: sharedCalls)
+	code.checked("shared", stack: 64, calls: noCalls)
+	code.slowPath(wordBytes)
+	return code
+end 'manyAskers'
+
+function inOrder(names StringArray, turned bool) returns StringArray
+	var left = names.clone()
+	if not turned then return left
+	var ordered = StringArray.create(0)
+	while left.count() > 0 'names'
+		ordered.push(left.pop())
+	end 'names'
+	return ordered
+end 'inOrder'
+
+test 'a check under many askers is kept where they call it, though each runs less than it does'
+	for arch in checkArchs 'archs'
+		expectKept(manyAskers(arch, sharedCalls: 0, turned: false), kept: "shared", label: "twenty askers of one function")
+	end 'archs'
+end 'a check under many askers is kept where they call it, though each runs less than it does'
+
+// The twenty pay 40 for shared, which weighs 29, 37 and 45 where busy calls it 1, 2 and 3 times.
+test 'askers elect a check that costs them less than their own, and keep their own where it costs more'
+	for arch in checkArchs 'archs'
+		for turned in [false, true] 'orders'
+			let askers = inOrder(numberedNames("a", count: 20), turned: turned).joined(separator: " ")
+			for calls in [1, 2, 3] as project.CountList 'busy'
+				expectKept(manyAskers(arch, sharedCalls: calls, turned: turned), kept: askers.clone() if calls == 3 else "shared", label: "a shared function that busy calls {calls} times, turned {turned}")
+			end 'busy'
+		end 'orders'
+	end 'archs'
+end 'askers elect a check that costs them less than their own, and keep their own where it costs more'
+
+// expectKeptOverLeaves writes p and q, which call nothing, and holds code to kept.
+function expectKeptOverLeaves(mutates code CheckedCode, kept String, label String)
+	code.checked("p", stack: 72, calls: noCalls)
+	code.checked("q", stack: 72, calls: noCalls)
+	code.slowPath(wordBytes)
+	expectKept(code, kept: kept, label: label)
+end 'expectKeptOverLeaves'
+
+test 'askers that need two checks elect both or neither'
+	for arch in checkArchs 'archs'
+		let askers = numberedNames("a", count: 20)
+		var rootCalls = askers.clone()
+		rootCalls.push("busy")
+		var both = CheckedCode.new(arch)
+		both.checked(checkRoot, stack: 0, calls: rootCalls)
+		for name in askers 'askers'
+			both.checked(name, stack: 64, calls: ["door"])
+		end 'askers'
+		both.checked("door", stack: 0, calls: ["p", "q"])
+		both.lastCall(CallChance.sometimes, calls: 2)
+		both.checked("busy", stack: 16, calls: ["q"])
+		both.lastCall(CallChance.repeated)
+		expectKeptOverLeaves(both, kept: "p q", label: "two checks that the askers pay for")
+		// q costs more than the askers would bid for it, and without a door no other function serves: p has no check for their sake.
+		var neither = CheckedCode.new(arch)
+		neither.checked(checkRoot, stack: 0, calls: rootCalls)
+		for name in askers 'askers'
+			neither.checked(name, stack: 64, calls: ["p", "q"])
+			neither.lastCall(CallChance.sometimes, calls: 2)
+		end 'askers'
+		neither.checked("busy", stack: 16, calls: StringArray.filled(4, value: "q"))
+		neither.lastCall(CallChance.repeated, calls: 4)
+		expectKeptOverLeaves(neither, kept: askers.joined(separator: " "), label: "two checks of which one costs too much")
+	end 'archs'
+end 'askers that need two checks elect both or neither'
+
+// earlyAsker is a program in which early runs less than shared, which late has keep its check, written in the order of names. A first
+// section takes the address of the root, so that the link keeps all of it whatever the order.
+function earlyAsker(arch ast.TargetArch, names StringArray) returns CheckedCode
+	var code = CheckedCode.new(arch)
+	code.u.beginSection(SectionKind.intrinsic)
+	code.u.defineCode("first")
+	match arch 'address'
+		x64 then code.u.asm.leaSymbol(rax, symbol: checkRoot)
+		arm64 then code.u.asm.arm64Address(target.Arm64Register.x9, symbol: checkRoot)
+		wasm32 then panic("wasm32 has no entry check")
+	end 'address'
+	code.finish()
+	for name in names 'functions'
+		if name == checkRoot 'root'
+			code.checked(checkRoot, stack: 0, calls: ["early", "late", "late"])
+			code.lastCall(CallChance.sometimes, trailing: 2)
+		end 'root' else if name == "early" 'early'
+			code.checked("early", stack: 80, calls: ["shared"])
+		end 'early' else if name == "late" 'late'
+			code.checked("late", stack: 80, calls: ["shared"])
+			code.lastCall(CallChance.sometimes)
+		end 'late' else 'shared'
+			code.checked("shared", stack: 64, calls: noCalls)
+		end 'shared'
+	end 'functions'
+	code.slowPath(wordBytes)
+	return code
+end 'earlyAsker'
+
+test 'a function settled before a check is placed under it goes without its own, in whatever order the sections stand'
+	for arch in checkArchs 'archs'
+		for (at, names) in [[checkRoot, "early", "late", "shared"], ["shared", "late", "early", checkRoot], ["late", checkRoot, "shared", "early"]].enumerated() 'orders'
+			expectKept(earlyAsker(arch, names: names), kept: "shared", label: "an early asker, in the order {at}")
+		end 'orders'
+	end 'archs'
+end 'a function settled before a check is placed under it goes without its own, in whatever order the sections stand'
+
+// firstOfAThread is a program whose twenty askers run seldom and call a door to the function of threadFirsts, which busy calls doorCalls
+// times by calls that repeat.
+function firstOfAThread(arch ast.TargetArch, doorCalls Count) returns CheckedCode
+	let first = table.itemAt(threadFirsts, at: 0)
+	var code = CheckedCode.new(arch)
+	let askers = numberedNames("a", count: 20)
+	var rootCalls = askers.clone()
+	rootCalls.push("busy")
+	code.checked(checkRoot, stack: 0, calls: rootCalls)
+	code.lastCall(CallChance.rarely, calls: 20, trailing: 1)
+	code.lastCall(CallChance.repeated)
+	for name in askers 'askers'
+		code.checked(name, stack: 64, calls: ["door"])
+	end 'askers'
+	code.checked("busy", stack: 16, calls: StringArray.filled(doorCalls, value: "door"))
+	code.lastCall(CallChance.repeated, calls: doorCalls)
+	code.checked("door", stack: 0, calls: [first.clone()])
+	code.lastCall(CallChance.sometimes)
+	code.checked(first, stack: 72, calls: noCalls)
+	code.slowPath(wordBytes)
+	return code
+end 'firstOfAThread'
+
+// Counted by the shape of its calls, the function would cost 33 where busy calls the door twice, more than the 20 that the askers bid.
+test 'a call of a function that a thread runs first of its kind weighs next to nothing'
+	for arch in checkArchs 'archs'
+		for calls in [1, 2] as project.CountList 'busy'
+			expectKept(firstOfAThread(arch, doorCalls: calls), kept: table.itemAt(threadFirsts, at: 0), label: "a thread's first function, whose door busy calls {calls} times")
+		end 'busy'
+	end 'archs'
+end 'a call of a function that a thread runs first of its kind weighs next to nothing'
+
 // expectKeptOf holds a link that puts the function by in place of replaced to the checks it keeps.
 function expectKeptOf(code CheckedCode, replaced String, by String, kept String)
 	var linked = DepthLink.of(code.u)
 	_ = substitute(linked.defined, symbols: linked.symbols, substitutes: [Substitute.make(replaced.clone(), alone: by.clone())] as SubstituteList)
-	cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: code.arch, checks: CheckedFunctions.needed)
+	cutEntryChecks(linked.links, units: linked.units, symbols: linked.symbols, defined: linked.defined, arch: code.arch, checks: CheckedFunctions.needed)
 	table.assertEqStr(keptChecks(linked), expected: kept, label: "{by} in place of {replaced}")
 	proveRoom(linked, arch: code.arch)
 end 'expectKeptOf'

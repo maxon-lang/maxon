@@ -1,6 +1,7 @@
 // A green thread whose stack a test moves by hand. The memory of a stack that moves is a mapping of its own only where MAXON_MOVE_STACKS was set
 // as the green thread started (takeStack), so the test runs on a green thread of its own, and the one that starts it gives up no stack of the
-// other kind while they move: stacks move for the test alone.
+// other kind while they move: stacks move for the test alone, unless the variable has them move for the whole run, which then goes on after the
+// test as it did before.
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// movesDepth is how many calls of movesDescend need more of a stack than any function of a test does.
@@ -10,8 +11,13 @@
 	// stack pointer is above (everyCheck), and gives what it gives.
 	export function onMovingStack(code Count) returns Count
 		if movesDescend(movesDepth) == 0 then panic("a level of the descent is lost")
-		moveStacksReady(schedulerOfThread(), moves: 1)
-		emptyStackCaches(schedulerOfThread())
+		let before = stackMoves(schedulerOfThread())
+		if before == 0 'still'
+			moveStacksReady(schedulerOfThread(), moves: 1)
+			emptyStackCaches(schedulerOfThread())
+		end 'still' else 'moving'
+			__Raw.storeRelease(schedulerOfThread(), offset: schedMoveStacksOffset, value: 1)
+		end 'moving'
 		// The stack of the green thread that calls is of the other kind, and a park would give up what it does not use of it.
 		__Raw.storeWord(greenCurrent(), offset: greenShrinkAtOffset, value: neverShrinks)
 		let g = greenSpawn(__Raw.codeAddress("movesStart"))
@@ -19,7 +25,7 @@
 		greenReady(g)
 		let given = greenAwait(g)
 		// The stack of the green thread that calls is the page heap's, and one that is given up while stacks move is closed as a mapping.
-		__Raw.storeRelease(schedulerOfThread(), offset: schedMoveStacksOffset, value: 0)
+		__Raw.storeRelease(schedulerOfThread(), offset: schedMoveStacksOffset, value: before)
 		return given
 	end 'onMovingStack'
 

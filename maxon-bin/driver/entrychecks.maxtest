@@ -1,0 +1,55 @@
+// The link's choice of the entry checks over linked programs; backend's tests make it over functions written by hand.
+
+// keptCheckBound is above what such a program's runtime keeps by about a hundred, so that the runtime may grow, and under what the program
+// keeps where its types' routines have checks of their own.
+let keptCheckBound = 300 as Count
+
+let stringRowTypes = 200 as Count
+
+// stringRowsSource is a program with the scheduler and types that each hold two Strings, each made in a function of its own, put in an
+// array and read.
+function stringRowsSource() returns String
+	var parts = ["typealias Total = int(0 to u64.max)\n"] as StringArray
+	var calls = ["\nfunction main() returns ExitCode\n\tsleep(1)\n\tvar sum = 0 as Total\n"] as StringArray
+	for i in 0 upto stringRowTypes 'types'
+		parts.push("\ntype Row{i}\n\tvar name as String\n\tvar note as String\n\n\tstatic function make(seed Total) returns Row{i}\n\t\treturn Row{i}\{name: \"row \{seed\}\", note: \"note \{seed\} of {i}\"\}\n\tend 'make'\nend 'Row{i}'\n")
+		parts.push("\ntypealias Rows{i} = Array with Row{i}\n\nfunction use{i}(seed Total) returns Total\n\tvar rows = Rows{i}.create(0)\n\trows.push(Row{i}.make(seed))\n\tvar sum = 0 as Total\n\tfor row in rows 'rows'\n\t\tsum = row.note.count() as Total\n\tend 'rows'\n\treturn sum\nend 'use{i}'\n")
+		calls.push("\tsum = use{i}(sum)\n")
+	end 'types'
+	calls.push("\tprint(\"\{sum\}\\n\")\n\treturn 0\nend 'main'\n")
+	parts.append(calls)
+	return parts.joined(separator: "")
+end 'stringRowsSource'
+
+// functionNameOf is the name of the code that a section of an image is of.
+function functionNameOf(section backend.LinkedSection) returns String
+	return match section.source 'source'
+		irFunction(name, _) gives name.clone()
+		routine(name, _) gives name.clone()
+		intrinsic(name) gives name.clone()
+		data gives panic("a part of data is the code of no function")
+	end 'source'
+end 'functionNameOf'
+
+test 'a program of many types that hold Strings keeps few entry checks, and none on the ways of every allocation'
+	for machine in mappedMachines() 'machines'
+		var kept = StringArray.create(0)
+		for section in linkedImageOf(stringRowsSource(), machine: machine, label: "string-rows").sections() 'sections'
+			if section.body != section.start then kept.push(functionNameOf(section))
+		end 'sections'
+		if kept.count() >= keptCheckBound then panic("{machine.name()}: the link keeps {kept.count()} entry checks, not under {keptCheckBound}, in: {kept.joined(separator: ", ")}")
+		for entry in [ir.Rt.rtFree, ir.Rt.rtAlloc, ir.Rt.rtAllocUnzeroed] as ir.RtList 'doors'
+			if kept.contains(ir.rtSymbol(entry)) then panic("{machine.name()}: {ir.rtSymbol(entry)} keeps its entry check, among the {kept.count()} in: {kept.joined(separator: ", ")}")
+		end 'doors'
+	end 'machines'
+end 'a program of many types that hold Strings keeps few entry checks, and none on the ways of every allocation'
+
+test 'each function that a thread runs first of its kind is a function of a linked program with the scheduler'
+	var functions = StringArray.create(0)
+	for section in linkedImageOf(sleepingMapSource(), machine: ast.Target.linuxX64(), label: "thread-firsts").sections() 'sections'
+		if not isData(section) then functions.push(functionNameOf(section))
+	end 'sections'
+	for name in backend.threadFirsts 'firsts'
+		if not functions.contains(name) then panic("no function {name} is linked, whose calls the link's estimate is to take for seldom")
+	end 'firsts'
+end 'each function that a thread runs first of its kind is a function of a linked program with the scheduler'

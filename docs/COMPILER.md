@@ -9699,11 +9699,19 @@ program's own code, and needs its room there: so a chain of functions without a 
 stop may land in, a check among them. All that is taken under the last check, by the functions of the runtime, which no stop lands in, and by
 hand-written code too, is at most 800 (`handWrittenChainBytes`); a callee that keeps its check counts as the return address and what
 the growth of the stack takes. A function that calls code no symbol names (`Asm.unnamedCalls`: through a register or an import slot) keeps
-its check, so a cycle of calls through a function value or the table of an interface value has one, and each recursion keeps one. Where a
-function does not fit, the check goes to the one that runs least often of it and the functions on the deepest chain under it: the door of
-a lock has none, and its slow way does. How often a function runs is an estimate (`CheckChoice.weigh`), from its callers and from how
-often each call runs for each time that its function does, which a unit says of its calls (`Asm.callRuns`, `chanceIn`): in a loop, on a side
-that a run of the function may pass by, or in a block of a check that fails; a call of a function that never comes back runs once at most. `requireStackRoom` then
+its check, so a cycle of calls through a function value or the table of an interface value has one, and each recursion keeps
+one. Where a function does not fit, the check is weighed over all the functions that would share it (`CheckChoice`): a check
+costs how often its function runs, and its bytes count as one run (`checkSizeRuns`). A first choice goes from the callees to the
+callers, and gives a function that does not fit a check under it on its deepest chain, in the function there that runs least
+often, where that one runs no more often than it does; else it keeps its own. Each function that keeps its own for this reason
+then splits what its check costs over the shared checks that would let it do without, and a shared check is elected where the
+shares that it draws come to what it costs; a function that wants one that draws less takes back all its shares. The choice is
+then made once more with the elected checks, and those that the first choice had placed under another function, kept from the
+start. The elected checks together so cost no more than the checks of the functions that ask for them: the door of a lock has
+none, and its slow way does. How often a function runs is an estimate (`CheckChoice.weigh`), from its callers and from how often
+each call runs for each time that its function does, which a unit says of its calls (`Asm.callRuns`, `chanceIn`): in a loop, on
+a side that a run of the function may pass by, or in a block of a check that fails; a call of a function that never comes back
+runs once at most, and so does the first free of a thread (`threadFirsts`, which names `runtime::freeFirst`). `requireStackRoom` then
 proves the result by a walk of its own, from the callers to the callees: a function that needs room for its whole depth has a
 check that asks for it, a check asks for no less than its function takes, the program's
 code without a check takes at most 128 bytes under the last check, and any other code that may run on a stack that grows 800, which each hand-written section says of

@@ -3342,3 +3342,22 @@ The change is ALL: on every row but one the difference changes sign between sess
 `bench/hash`, `tools/scripts/bench-hash.py --compiler <origin/main's map> --tiers aes`, six sessions, base / change: `set-int-insert` 59.15 / 52.77, 59.01 / 52.74, 59.21 / 53.02, 59.38 / 52.73, 61.30 / 55.19, 62.15 / 54.34 (−10.8%); `set-int-contains` 17.99 / 18.03, 17.52 / 18.02, 17.37 / 17.93, 17.96 / 18.04, 18.51 / 18.76, 18.67 / 18.29 (the difference −0.38 to +0.56, within the noise); `map-string-insert` 109.48 / 94.01, 109.54 / 94.57, 109.21 / 93.69 (−14.1%). `gate selfab --full`, 11 runs each, interleaved: B/A 1.0039 (pairs 0.9726 to 1.0682), within the noise.
 
 The harnesses that force a hash tier through `MAXON_HASH_TIER` (`bench-hash.py`, `bench-maparms.py`) built their programs without `--hash-env`, so every arm ran the best tier whatever it was told: the `software` rows of `bench-hash.py` since the compiler's cutover are the `aes` tier's. Both now build with it.
+
+### Result — 2026-12-26, an entry check in a shared function is weighed over all the functions that would share it
+
+The link gave a function that did not fit a check under it only where one there ran no more often than the function itself, so a callee that many callers share, which runs more often than any one of them, kept none, and each caller kept its own. It now weighs such a check against the sum of what it saves (docs/COMPILER.md, "Entry checks"), and a call of `runtime::freeFirst`, which a thread makes on its first free alone, weighs next to nothing in the estimate.
+
+The sources of `origin/main` at d590637f6d, built for each target by its own compiler (base) and by one with this rule (on arm64-macos, an Apple M3):
+
+| target | kept checks, base to change | bytes of them | in code no stop lands in | rows of the code map | text | file |
+|---|---:|---:|---:|---:|---:|---:|
+| arm64-linux | 30,273 to 20,259 | 737,264 to 496,924 | 4,826 to 550 | 11,478 to 2,996 | −261,888 | −287,542 |
+| arm64-macos | 30,179 to 20,244 | 734,960 to 496,520 | 4,786 to 698 | 11,348 to 3,209 | −258,816 | −297,232 |
+| x64-linux | 21,096 to 20,346 | 397,589 to 384,084 | 997 to 749 | 3,899 to 3,410 | −7,488 | −9,595 |
+| x64-windows | 25,830 to 22,012 | 534,428 to 458,063 | 2,053 to 1,067 | 5,738 to 3,983 | −84,992 | −90,624 |
+
+Hello with a scheduler moves by −768 to +64 bytes of text and the small server of `bench/README.md` by −3,520 to −128 across the four; a program without the scheduler keeps no check and does not change.
+
+A self compile of the base's sources on arm64-macos retires 291.97 G instructions with the change's compiler against 293.73 G with the base's (−0.60%), medians of six runs a side by turns. The link stage takes 787.5 ms against 769.5 (+2.3%), medians of three pairs on a quiet machine.
+
+On arm64-macos with the scheduler linked, a call of `free` of a small box runs 30 instructions where it ran 33, a call of `alloc` 46 as before, and a call of `allocUnzeroed` 37 where it ran 34: the check moved there from `free`. A loop that drops records, one that makes them and one that makes and drops a String that does not fit in its words with a record retire 1.83%, 1.83% and 0.87% fewer instructions in whole (the last by the check of `runtime::concat`), one of boxes past the largest size class 0.03% and one whose boxes services drop on other threads 1.17% fewer. The first three, each in six programs that differ only in runtime code that they link and never run, run the change's side by side with the base's and the base's against itself: `free` is 0.7% (best runs) to 2.1% (medians) quicker, `alloc` within 0.1%, the String and record within 0.3%, against a base that differs from itself by up to 0.6%.
