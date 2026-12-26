@@ -32,6 +32,7 @@ part of the spec, ML-DSA and ML-KEM with their `InvalidKeyUsage`, by the tags th
 
 <!-- test: canra-x509.vectors -->
 <!-- vectors: canra/x509 parts=2 -->
+<!-- covers: stdlib/crypto/x509, stdlib/crypto/x509error -->
 ```maxon
 typealias BlobTexts = Map with (String, String)
 

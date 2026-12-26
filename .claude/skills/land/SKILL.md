@@ -372,6 +372,7 @@ no "landing in 1 minute" message before the push):
 - the gate's **total and its slowest steps**, and the step list when it changed;
 - the counts of the case steps: corpus, specs passed, lost and new;
 - main's last decided CI verdict, and when it is red, what is red and who is fixing it;
+- the `Canra:` line, when the gate named a covered spec;
 - anything that failed once, anything left open.
 
 Gate time is watched: a step more than about 15% over its recent runs on that machine is explained in the report.

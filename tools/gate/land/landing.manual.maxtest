@@ -468,6 +468,31 @@ function expectLandsBehind(path String, text String, ran String)
 	r.remove()
 end 'expectLandsBehind'
 
+// expectCanra has a landing of the checkout read the saved specs that cover its branch, runs no part of it, and fails unless it says
+// the lines and states the trailer so ("" for a landing that states none).
+function expectCanra(r Repos, lines Count, stated String)
+	var l = landing(r, gated: false, failing: "")
+	try l.push.fetch() otherwise panic("no fetch")
+	l.noticeCovered()
+	if l.canraLines.count() != lines then panic("the landing says \"{l.canraLines.joined(separator: "\n")}\"")
+	let said = match l.canra 'canra'
+		some(text) gives text.clone()
+		none gives ""
+	end 'canra'
+	if said != stated then panic("the Landed line would say \"{said}\"")
+end 'expectCanra'
+
+test 'a branch that changes a covered path is told of its spec, with the trailers of its commits, and one that does not is told nothing'
+	let r = branch()
+	commitFile(r.work, path: "specs/a.md", text: "## Tests\n\n<!-- test: a.b -->\n<!-- vectors: canra/x -->\n<!-- covers: stdlib/x -->\n```maxon\n```\n", message: "a case")
+	expectCanra(r, lines: 0, stated: "")
+	commitFile(r.work, path: "stdlib/x/X.maxon", text: "x\n", message: "a change")
+	expectCanra(r, lines: 1, stated: "Canra: not stated")
+	commitFile(r.work, path: "stdlib/x/X.maxon", text: "y\n", message: "another change\n\nCanra: none\n\nCo-Authored-By: A <a@b.c>")
+	expectCanra(r, lines: 1, stated: "Canra: none")
+	r.remove()
+end 'a branch that changes a covered path is told of its spec, with the trailers of its commits, and one that does not is told nothing'
+
 test 'a branch behind main is gated once, on the rebased tip, and lands'
 	expectLandsBehind("maxon-bin/y.maxon", text: "y\n", ran: "focused")
 end 'a branch behind main is gated once, on the rebased tip, and lands'

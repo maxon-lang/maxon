@@ -17,6 +17,7 @@ line names the vectors the library has no call for, and why.
 
 <!-- test: canra-base64.vectors -->
 <!-- vectors: canra/base64 -->
+<!-- covers: stdlib/text/base64 -->
 ```maxon
 type Base64Answers implements SpecAnswers
 	static function create() returns Self

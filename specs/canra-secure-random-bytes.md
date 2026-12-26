@@ -16,6 +16,7 @@ is that spec's text. No vector states a value: each asserts a length, that draws
 
 <!-- test: canra-secure-random-bytes.vectors -->
 <!-- vectors: canra/secure-random-bytes -->
+<!-- covers: stdlib/random/Random.maxon -->
 ```maxon
 type RandomBytesAnswers implements SpecAnswers
 	static function create() returns Self

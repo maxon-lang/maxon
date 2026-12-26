@@ -1,0 +1,71 @@
+function caseWith(comments String) returns String
+	return "# A spec\n\n## Tests\n\n<!-- test: a.b -->\n{comments}```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
+end 'caseWith'
+
+function readFrom(comments String) returns Coverings
+	return try coveringsIn("specs/a.md", text: caseWith(comments)) otherwise (error) 'refused'
+		panic("the lines are refused: {error.text()}")
+	end 'refused'
+end 'readFrom'
+
+function expectRefused(comments String, saying String)
+	_ = try coveringsIn("specs/a.md", text: caseWith(comments)) otherwise (error) 'refused'
+		if not error.text().contains(saying) then panic("the lines are refused otherwise: {error.text()}")
+		return
+	end 'refused'
+	panic("the lines are taken: {comments}")
+end 'expectRefused'
+
+test 'a covers line is read as the paths that its case\'s saved spec covers'
+	let read = readFrom("<!-- vectors: canra/hmac parts=2 -->\n<!-- covers: stdlib/a/Hmac.maxon,  stdlib/b -->\n")
+	if read.count() != 1 then panic("{read.count()} lines are read")
+	let first = read.get(0)
+	if first.spec != "canra/hmac" or first.paths.joined(separator: "|") != "stdlib/a/Hmac.maxon|stdlib/b" then panic("the line is read as {first.spec} over {first.paths.joined(separator: "|")}")
+	if readFrom("").count() != 0 then panic("a case with neither line covers something")
+end 'a covers line is read as the paths that its case\'s saved spec covers'
+
+test 'a vectors line with no covers line is refused with the line to add, and a covers line with no vectors line as one to delete'
+	expectRefused("<!-- vectors: canra/hmac -->\n", saying: "specs/a.md:5: the case runs the vectors of canra/hmac and does not say what they cover: add <!-- covers: <path>, ... --> below its vectors line")
+	expectRefused("<!-- covers: stdlib/a -->\n", saying: "specs/a.md:6: a covers line says what the saved spec of the case's vectors line covers, and the case has none: delete the line")
+end 'a vectors line with no covers line is refused with the line to add, and a covers line with no vectors line as one to delete'
+
+test 'a covered path is spelled as git spells a changed one'
+	for path in ["", "/stdlib/a", "stdlib/a/", "stdlib//a", "./stdlib", "stdlib/../a", "stdlib\\a", "stdlib/a,", "stdlib/a,,stdlib/b"] 'paths'
+		expectRefused("<!-- vectors: canra/hmac -->\n<!-- covers: {path} -->\n", saying: "specs/a.md:7: covers names \"")
+	end 'paths'
+end 'a covered path is spelled as git spells a changed one'
+
+test 'a diff in a covered path has the notice of its spec once, and a diff elsewhere has none'
+	let held = readFrom("<!-- vectors: canra/hmac -->\n<!-- covers: stdlib/a/Hmac.maxon, stdlib/b -->\n")
+	let notice = "covered by canra/hmac (specs/a.md): say Canra: none, awaiting, suggested or published"
+	for changed in [["stdlib/a/Hmac.maxon"], ["docs/x.md", "stdlib/b/c/D.maxon", "stdlib/b/E.maxon"]] 'covered'
+		let said = noticesOf(held, changed: changed).joined(separator: "\n")
+		if said != notice then panic("a diff of {changed.joined(separator: ", ")} has \"{said}\"")
+	end 'covered'
+	let elsewhere = noticesOf(held, changed: ["stdlib/a/Hkdf.maxon", "stdlib/a/Hmac.maxon.md", "stdlib/bc/D.maxon", "specs/a.md"])
+	if elsewhere.count() != 0 then panic("a diff elsewhere has \"{elsewhere.joined(separator: "\n")}\"")
+end 'a diff in a covered path has the notice of its spec once, and a diff elsewhere has none'
+
+test 'a covered path that does not exist is refused by its name'
+	let root = try sys.scratchDirectory("gate-covers-") otherwise panic("no scratch directory")
+	for made in ["specs", "stdlib/a"] 'made'
+		try sys.makeDirectories(sys.inRoot(root, path: made)) otherwise panic("cannot make {made}")
+	end 'made'
+	try sys.writeText(sys.inRoot(root, path: "specs/a.md"), text: caseWith("<!-- vectors: canra/hmac -->\n<!-- covers: stdlib/a, stdlib/gone -->\n")) otherwise panic("cannot write the spec")
+	var said = ""
+	try requireCovers(root) otherwise (error) 'refused'
+		said = error.text().clone()
+	end 'refused'
+	sys.removeTree(root)
+	if said != "specs/a.md:7: covers names stdlib/gone, which does not exist: name the path that holds what canra/hmac covers" then panic("the path is refused as \"{said}\"")
+end 'a covered path that does not exist is refused by its name'
+
+test 'the repository\'s connecting cases name paths that exist'
+	try requireCovers(repositoryRoot) otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	let ecdsa = try coveredNotices(repositoryRoot, changed: ["stdlib/crypto/curves/P256.maxon"]) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	if not ecdsa.contains("covered by canra/ecdsa (specs/canra-ecdsa.md): say Canra: none, awaiting, suggested or published") then panic("a change of the curves has \"{ecdsa.joined(separator: "\n")}\"")
+end 'the repository\'s connecting cases name paths that exist'

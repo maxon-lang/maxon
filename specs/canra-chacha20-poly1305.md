@@ -58,6 +58,7 @@ additional data, nonce or key are one error. A nonce MUST NOT be reused under on
 
 <!-- test: canra-chacha20-poly1305.vectors -->
 <!-- vectors: canra/chacha20-poly1305 -->
+<!-- covers: stdlib/crypto/chacha, stdlib/crypto/poly1305, stdlib/crypto/aead -->
 ```maxon
 type ChaChaAnswers implements SpecAnswers
 	static function create() returns Self

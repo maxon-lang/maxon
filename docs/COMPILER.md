@@ -833,7 +833,7 @@ on this machine reads the work it did and says apart how long it waited. The lin
 for the whole of a step, so no other gate runs beside one (a landing lets it go between its steps, and a timing between its measured runs, where another gate may run). What it cannot keep out is a process that does not take it, a hand-run build or another
 tool, which slows a step and shows in no line. A failing step in any round pushes nothing and ends the command with the step named
 (exit 1), a conflict with main in a file that no tool merges stops it, naming the files (below), and a rebase that stops on no conflict is aborted and tried again (below). On success it prints `Landed: <subject> at <sha>
-(gate <total>, slowest <two steps>; tier none|rebased)`, a line to paste to the coordinator, with the highest tier of any round.
+(gate <total>, slowest <two steps>; tier none|rebased)`, a line to paste to the coordinator, with the highest tier of any round, and, where the branch changes a path that a saved Canra spec covers, `; Canra: <the trailer's value>` or `; Canra: not stated` before its `)`: the landing names those specs before its gate (SPECS.md, "Saved Canra specs").
 The rows of `docs/self-compile-times.md`
 are the follow's to write (below), and a landing writes none. A tip that cannot be read after the push is `an unknown commit (<why>)` there.
 `--squash` makes the branch's commits since its merge base with `origin/main` one commit with the message of `--message-file` (the two go together), after the first fetch and before any rebase or gate;

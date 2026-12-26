@@ -27,6 +27,9 @@ let earlierFlag = "--earlier"
 
 let completesFlag = "--completes="
 
+// canraTrailer is the trailer of a commit that says whether its change belongs to the saved Canra spec that covers it.
+let canraTrailer = "Canra"
+
 // defaultRounds is how many rounds a landing makes unless --rounds says otherwise: a round is lost only to another landing that pushed
 // between its rebase and its push.
 let defaultRounds = 5
@@ -219,6 +222,10 @@ type Landing
 	export var ran as StringArray
 	// landedText is the Landed line, once the landing pushed.
 	export var landedText as Option with String
+	// canra is what the Landed line says of the saved specs that cover what the branch changes, none where none does.
+	var canra as Option with String
+	// canraLines are the lines that the landing printed of those specs.
+	export var canraLines as StringArray
 	// selfCompileLines are the lines that the landing printed of the self compile time.
 	export var selfCompileLines as StringArray
 	// roundLines are the lines of the rounds.
@@ -239,7 +246,7 @@ type Landing
 	static function make(repo Repo, opts Options, consumes checks Checks) returns Landing
 		let clock = WorkClock.start()
 		let began = clock.mark()
-		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, branch: "", push: MainPush.of(repo, what: "landing"), built: "", tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), gated: Option.none, ran: StringArray.create(0), landedText: Option.none, selfCompileLines: StringArray.create(0), roundLines: StringArray.create(0), roundRebase: Rechecked.none, watch: MainWatch.make(), carried: Option.none, firstRound: 1, compared: false, handedOn: Option.none}
+		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, branch: "", push: MainPush.of(repo, what: "landing"), built: "", tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), gated: Option.none, ran: StringArray.create(0), landedText: Option.none, canra: Option.none, canraLines: StringArray.create(0), selfCompileLines: StringArray.create(0), roundLines: StringArray.create(0), roundRebase: Rechecked.none, watch: MainWatch.make(), carried: Option.none, firstRound: 1, compared: false, handedOn: Option.none}
 	end 'make'
 
 	// continuing is the landing that the gate built from a rebased tree goes on with, from the state written for the checkout's
@@ -333,6 +340,7 @@ type Landing
 
 	// gateAndRounds is the landing from its gate of the rebased branch on.
 	function gateAndRounds(mutates self, over GateOver) throws sys.Failure
+		self.noticeCovered()
 		let tip = try repo.tip()
 		let tipName = (try tip.get(0) otherwise panic("land: git log says no tip")).clone()
 		let subject = (try tip.get(1) otherwise panic("land: git log says no tip")).clone()
@@ -354,6 +362,26 @@ type Landing
 		let pushed = try self.inRounds(subject)
 		if pushed then self.finish(subject)
 	end 'gateAndRounds'
+
+	// noticeCovered says which saved specs cover a path that the branch changes, before the gate, while the author can still stop to
+	// state the trailer. It stops no landing, whatever fails.
+	function noticeCovered(mutates self)
+		canraLines = try self.coveredLines() otherwise (error) 'unread'
+			print("NOTE: which saved specs cover the change is not read: {error.text()}\n")
+			return
+		end 'unread'
+		for line in canraLines 'lines'
+			print("{line}\n")
+		end 'lines'
+	end 'noticeCovered'
+
+	// coveredLines are the notices of the specs that cover the branch's own changes, and takes what its commits state of them.
+	function coveredLines(mutates self) returns StringArray throws sys.Failure
+		let base = try repo.mergeBase()
+		let lines = try specs.coveredNotices(repo.dir, changed: try repo.changedPaths(base, to: head))
+		if lines.count() > 0 then canra = Option.some(canraStated(try repo.stated(canraTrailer, range: "{base}..{head}")))
+		return lines
+	end 'coveredLines'
 
 	// takeGated takes the tip as gated under --gated: by the pass recorded for it, or by one that it stands on, once the focused gate
 	// passes over what that leaves to check. Where that builds no compiler, the figure of the pass is the one to compare, before the gate
@@ -620,7 +648,7 @@ type Landing
 	function finish(mutates self, subject String)
 		let sha = self.pushedName()
 		print("{self.landingTime()}\n")
-		let line = landedLine(subject, tipName: sha, part: opts.part, gate: times.landingText(), tier: tier)
+		let line = landedLine(subject, tipName: sha, part: opts.part, gate: times.landingText(), tier: tier, canra: canra)
 		print("{line}\n")
 		landedText = Option.some(line)
 	end 'finish'
@@ -793,6 +821,7 @@ type Landing
 		landedText = next.landedText.clone()
 		selfCompileLines.append(next.selfCompileLines.clone())
 		roundLines.append(next.roundLines.clone())
+		canraLines.append(next.canraLines.clone())
 	end 'adopt'
 
 	function sayGateTestEdits()
@@ -1026,10 +1055,19 @@ union GateOver
 end 'GateOver'
 
 // landedLine is the line that ends a landing that pushed.
-function landedLine(subject String, tipName String, part check.Part, gate String, tier Tier) returns String
+function landedLine(subject String, tipName String, part check.Part, gate String, tier Tier, canra Option with String) returns String
 	let which = "an earlier landing of its task; " if part.isEarlier() else ""
-	return "Landed: {subject} at {tipName} ({which}gate {gate}; tier {tier.name()})"
+	let stated = match canra 'canra'
+		some(text) gives "; {text}"
+		none gives ""
+	end 'canra'
+	return "Landed: {subject} at {tipName} ({which}gate {gate}; tier {tier.name()}{stated})"
 end 'landedLine'
+
+// canraStated is what the Landed line says of the values of the branch's trailers of saved specs.
+function canraStated(values StringArray) returns String
+	return "{canraTrailer}: {"not stated" if values.count() == 0 else values.joined(separator: ", ")}"
+end 'canraStated'
 
 // settled is `gate settled`: it fails where git is in the middle of something in the checkout at root, whose HEAD may then hold a
 // part of a branch.

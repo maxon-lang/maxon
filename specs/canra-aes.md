@@ -16,6 +16,7 @@ category: crypto
 
 <!-- test: canra-aes.vectors -->
 <!-- vectors: canra/aes -->
+<!-- covers: stdlib/crypto/aes, stdlib/crypto/aead -->
 ```maxon
 type AesAnswers implements SpecAnswers
 	static function create() returns Self

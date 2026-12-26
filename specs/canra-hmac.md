@@ -40,6 +40,7 @@ length of 0 gives empty bytes.
 
 <!-- test: canra-hmac.vectors -->
 <!-- vectors: canra/hmac -->
+<!-- covers: stdlib/crypto/sha2/Hmac.maxon, stdlib/crypto/sha2/Hkdf.maxon -->
 ```maxon
 type HmacAnswers implements SpecAnswers
 	static function create() returns Self

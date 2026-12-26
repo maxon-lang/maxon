@@ -16,6 +16,7 @@ is that spec's text.
 
 <!-- test: canra-ed25519.vectors -->
 <!-- vectors: canra/ed25519 -->
+<!-- covers: stdlib/crypto/curves -->
 ```maxon
 type Ed25519Answers implements SpecAnswers
 	static function create() returns Self

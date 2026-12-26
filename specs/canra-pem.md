@@ -16,6 +16,7 @@ spec's text. A decoded block is a record of its label and its bytes.
 
 <!-- test: canra-pem.vectors -->
 <!-- vectors: canra/pem -->
+<!-- covers: stdlib/crypto/pem -->
 ```maxon
 type PemAnswers implements SpecAnswers
 	static function create() returns Self

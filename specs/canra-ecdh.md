@@ -16,6 +16,7 @@ category: crypto
 
 <!-- test: canra-ecdh.vectors -->
 <!-- vectors: canra/ecdh -->
+<!-- covers: stdlib/crypto/curves -->
 ```maxon
 type EcdhAnswers implements SpecAnswers
 	static function create() returns Self

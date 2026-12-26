@@ -17,6 +17,7 @@ which a `Digest` takes one `update` at a time.
 
 <!-- test: canra-sha-2.vectors -->
 <!-- vectors: canra/sha-2 -->
+<!-- covers: stdlib/crypto/sha2/Sha2.maxon -->
 ```maxon
 type Sha2Answers implements SpecAnswers
 	static function create() returns Self

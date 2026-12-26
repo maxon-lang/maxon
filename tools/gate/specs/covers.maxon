@@ -1,0 +1,130 @@
+// What the saved Canra specs cover: a case of specs/ that runs a spec's vectors (`vectors:`, docs/SPECS.md) names in its `covers:`
+// line the files and directories whose behaviour the spec holds. The spec step refuses a line that is missing or stale, and
+// `gate land` reads the lines to say which specs a landing's diff touches.
+
+let vectorsKey = "vectors"
+
+let coversKey = "covers"
+
+let pathSeparator = "/"
+
+// Covering is the `covers:` line of one case: the saved spec that its `vectors:` line names, and the paths, from the repository's root.
+type Covering
+	var spec as String
+	// place is the case's file and the line of its `covers:` line, for a refusal.
+	var place as String
+	var file as String
+	var paths as StringArray
+
+	static function make(spec String, place String, file String, consumes paths StringArray) returns Covering
+		return Covering{spec: spec.clone(), place: place.clone(), file: file.clone(), paths: paths}
+	end 'make'
+
+	// holds is whether the changed path is a covered one or lies below one.
+	function holds(changed String) returns bool
+		for path in paths 'paths'
+			if changed == path or changed.startsWith("{path}{pathSeparator}") then return true
+		end 'paths'
+		return false
+	end 'holds'
+
+	function notice() returns String
+		return "covered by {spec} ({file}): say Canra: none, awaiting, suggested or published"
+	end 'notice'
+end 'Covering'
+
+typealias Coverings = Array with Covering
+
+// isPlainPath is whether the path is spelled as git spells a changed one, which Covering.holds compares it with.
+function isPlainPath(path String) returns bool
+	if path.contains("\\") then return false
+	for part in path.split(pathSeparator) 'parts'
+		if part == "" or part == "." or part == ".." then return false
+	end 'parts'
+	return true
+end 'isPlainPath'
+
+function coveredPaths(value String, place String) returns StringArray throws sys.Failure
+	var paths = StringArray.create(0)
+	for named in value.split(",") 'named'
+		let path = named.trim()
+		if not isPlainPath(path) then throw sys.fail("{place}: {coversKey} names \"{path}\": write each path from the repository's root, with / between its parts and none at its end")
+		paths.push(path.clone())
+	end 'named'
+	return paths
+end 'coveredPaths'
+
+// coveringsIn are the `covers:` lines of the cases of a spec file's text. A case has one exactly when it has a `vectors:` line.
+function coveringsIn(file String, text String) returns Coverings throws sys.Failure
+	var found = Coverings.create(0)
+	for c in MarkdownDocument.scan(text).cases 'cases'
+		var spec = ""
+		var covers = Option.none as Option with String
+		var place = "{file}:{c.marker.line}"
+		for placed in c.comments 'comments'
+			let key = Markdown.commentKey(placed.comment.body)
+			let value = match Markdown.commentValue(placed.comment.body) 'value'
+				some(text) gives text.clone()
+				none gives ""
+			end 'value'
+			if key == vectorsKey 'vectors'
+				spec = (try value.trim().splitOn().get(0) otherwise throw sys.fail("{file}:{placed.line}: {vectorsKey} names no saved spec")).clone()
+			end 'vectors' else if key == coversKey 'covers'
+				covers = Option.some(value.clone())
+				place = "{file}:{placed.line}"
+			end 'covers'
+		end 'comments'
+		if not covers.isSome() 'uncovered'
+			if spec == "" then continue 'cases'
+			throw sys.fail("{place}: the case runs the vectors of {spec} and does not say what they cover: add {Markdown.commentText("{coversKey}: <path>, ...")} below its {vectorsKey} line, with the files or directories whose behaviour the spec holds")
+		end 'uncovered'
+		if spec == "" then throw sys.fail("{place}: a {coversKey} line says what the saved spec of the case's {vectorsKey} line covers, and the case has none: delete the line")
+		found.push(Covering.make(spec, place: place, file: file, paths: try coveredPaths(covers.unwrap(), place: place)))
+	end 'cases'
+	return found
+end 'coveringsIn'
+
+// coverings are the `covers:` lines of the spec files of the repository at root, by file.
+function coverings(root String) returns Coverings throws sys.Failure
+	var found = Coverings.create(0)
+	let directory = sys.inRoot(root, path: specsDirectory)
+	if not Directory.isDirectory(try sys.pathOf(directory)) then return found
+	for name in try sys.sortedNames(directory) 'files'
+		if not name.endsWith(".md") then continue 'files'
+		let file = "{specsDirectory}{pathSeparator}{name}"
+		let text = try sys.readText(sys.inRoot(root, path: file))
+		if not text.contains("{vectorsKey}:") and not text.contains("{coversKey}:") then continue 'files'
+		found.append(try coveringsIn(file, text: text))
+	end 'files'
+	return found
+end 'coverings'
+
+// requireCovers fails unless each case that runs a saved spec's vectors names what they cover, by paths that exist.
+function requireCovers(root String) throws sys.Failure
+	for covering in try coverings(root) 'coverings'
+		for path in covering.paths 'paths'
+			let at = try sys.pathOf(sys.inRoot(root, path: path))
+			if not File.exists(at) and not Directory.isDirectory(at) then throw sys.fail("{covering.place}: {coversKey} names {path}, which does not exist: name the path that holds what {covering.spec} covers")
+		end 'paths'
+	end 'coverings'
+end 'requireCovers'
+
+function noticesOf(held Coverings, changed StringArray) returns StringArray
+	var lines = StringArray.create(0)
+	for covering in held 'coverings'
+		let line = covering.notice()
+		if lines.contains(line) then continue 'coverings'
+		for path in changed 'changed'
+			if not covering.holds(path) then continue 'changed'
+			lines.push(line.clone())
+			break 'changed'
+		end 'changed'
+	end 'coverings'
+	return lines
+end 'noticesOf'
+
+// coveredNotices are the lines that a landing prints of the saved specs that cover one of the changed paths, one for each spec and
+// file.
+export function coveredNotices(root String, changed StringArray) returns StringArray throws sys.Failure
+	return noticesOf(try coverings(root), changed: changed)
+end 'coveredNotices'

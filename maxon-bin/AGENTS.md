@@ -203,6 +203,12 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   that will be run again is a command of the compiler (`maxon-bin/driver`, as `rewrite`, `qualify` and `rename` are) or
   is a command of the gate (`tools/gate/`), or is a Maxon program of its own, as `tools/convert/` is; a one-off goes in the scratch
   directory.
+- **A library behaviour that follows a standard lives in its Canra spec.** Before a feature, search Canra; where there is no
+  spec, write and publish it first. When a fix or an enhancement changes behaviour that a saved spec covers, ask one question:
+  *can the change be written as a vector (function, input, expected answer) that a program in another language would have to give
+  too?* If yes, it belongs to the spec: an enhancement changes the spec first, and a bug that every vector passed adds its
+  reproduction as an awaiting vector in the same commit. If no (an API's shape, speed, memory, sockets, wiping), it is Maxon's
+  own and gets a test of ours. The commit says which in its `Canra:` line. No landing waits for the registry.
 - **Scratch files stay out of the repository**: logs, generated test projects, diffs and notes go in the system temp
   directory or your session's scratch directory.
 - **Commit only when the user asks.** Commit messages describe what changed and why; the first line is a summary.

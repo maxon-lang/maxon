@@ -39,6 +39,7 @@ Every other malformed signature verifies as `false`, never an error.
 
 <!-- test: canra-rsa.vectors -->
 <!-- vectors: canra/rsa parts=4 -->
+<!-- covers: stdlib/crypto/rsa -->
 ```maxon
 type RsaAnswers implements SpecAnswers
 	static function create() returns Self
