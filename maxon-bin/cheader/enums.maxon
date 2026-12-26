@@ -20,7 +20,7 @@ extension CParser
 			self.finishEnum(id, values: values, written: written, effects: effects, place: head.place)
 		end 'values' else 'named'
 			read.isNamedTag = true
-			if written.isSome() then self.writeEnum(id, integer: written.clone().unwrap())
+			if written.isSome() then try self.writeEnum(id, integer: written.clone().unwrap(), place: head.place)
 			let fault = effects.misplaced()
 			if fault.isSome() then self.blameEnum(id, fault: fault.clone().unwrap())
 		end 'named'
@@ -43,7 +43,11 @@ extension CParser
 		return integer
 	end 'readEnumType'
 
-	function writeEnum(mutates self, id CEnumId, integer CInteger)
+	function writeEnum(mutates self, id CEnumId, integer CInteger, place Place) throws Stop
+		if types.enumAt(id).isDefined 'again'
+			if types.enumAt(id).integer != integer then throw Stop.at(place, why: "{types.enumText(id)} is written with two types")
+			return
+		end 'again'
 		var held = types.enumAt(id).clone()
 		held.isDefined = true
 		held.integer = integer
@@ -51,8 +55,8 @@ extension CParser
 	end 'writeEnum'
 
 	function blameEnum(mutates self, id CEnumId, fault CFault)
+		if types.enumAt(id).undecided.isSome() then return
 		var held = types.enumAt(id).clone()
-		if held.undecided.isSome() then return
 		held.undecided = Option.some(self.note(CUndecidedKind.contents, subject: types.enumText(id), why: fault.why, place: fault.place))
 		table.setItemAt(types.enums, at: id as Count, value: held)
 	end 'blameEnum'
@@ -147,7 +151,7 @@ extension CParser
 		let integer = Option.some(before) if isWritten else self.integerFor(least, most: most, isPacked: isPacked)
 		let holds = integer.isSome() and integer.clone().unwrap().holds(least, cTarget: unit.cTarget) and integer.clone().unwrap().holds(most, cTarget: unit.cTarget)
 		if not holds then fault = eitherOf(fault, other: faultAt("has values that no type of C holds, or not the one that it is written with", place: place))
-		if fault.isSome() or (not fits and not isWritten) then self.unsureNames(values, text: types.enumText(id), place: place)
+		if fault.isSome() or (not fits and not isWritten) then self.unsureNames(values, text: shortened(types.enumText(id)), place: place)
 		if fault.isSome() 'undecided'
 			self.blameEnum(id, fault: fault.clone().unwrap())
 			return

@@ -8,6 +8,10 @@ extension Reader implements ConstantNames
 		return spellings
 	end 'texts'
 
+	function spent(mutates self) returns borrowed Effort
+		return effort
+	end 'spent'
+
 	function castAt(mutates self, at Count) returns Option with CastType throws Stop
 		return Option.none
 	end 'castAt'
@@ -105,18 +109,24 @@ function readDefined(mutates r Reader, name CToken) returns CToken throws Stop
 	return operand
 end 'readDefined'
 
-// readHasInclude reads the operand of `__has_include` or its sister into the condition as its answer, which is not known for a header
-// that no directory has where the target's system may have one.
-function readHasInclude(mutates r Reader, name CToken, isNext bool) throws Stop
+// readOperand reads the parentheses after the name of an operator of a condition, and is what stands in them, expanded.
+function readOperand(mutates r Reader, name CToken) returns CTokens throws Stop
 	let text = r.spellings.textOf(name.text)
 	if (try fetch(r, inArguments: false)).kind != CTokenKind.leftParen then throw Stop.at(name.place, why: "a '{text}' with no '(' after it")
 	var tokens = CTokens.create(0)
 	while true 'operand'
 		let token = try nextToken(r)
 		if token.kind == CTokenKind.end then throw Stop.at(name.place, why: "a '{text}(' with no ')'")
-		if token.kind == CTokenKind.rightParen then break 'operand'
+		if token.kind == CTokenKind.rightParen then return tokens
 		tokens.push(token)
 	end 'operand'
+	panic("cheader: an operand with no end")
+end 'readOperand'
+
+// readHasInclude reads the operand of `__has_include` or its sister into the condition as its answer, which is not known for a header
+// that no directory has where the target's system may have one.
+function readHasInclude(mutates r Reader, name CToken, isNext bool) throws Stop
+	let tokens = try readOperand(r, name: name)
 	let first = tokenAt(tokens, at: 0, past: name.place)
 	let isWhole = first.kind == CTokenKind.headerName and tokens.count() == 1
 	let written = r.spellings.textOf(first.text) if isWhole else try madeHeaderName(r, tokens: tokens, place: first.place)
@@ -137,17 +147,12 @@ end 'pushAbsence'
 
 // readQuestion reads the operand of `__has_attribute` or one of its sisters.
 function readQuestion(mutates r Reader, name CToken) returns String throws Stop
-	let text = r.spellings.textOf(name.text)
-	if (try fetch(r, inArguments: false)).kind != CTokenKind.leftParen then throw Stop.at(name.place, why: "a '{text}' with no '(' after it")
-	var asked = ""
-	while true 'operand'
-		let token = try nextToken(r)
-		if token.kind == CTokenKind.end then throw Stop.at(name.place, why: "a '{text}(' with no ')'")
-		if token.kind == CTokenKind.rightParen then break 'operand'
-		if token.kind != CTokenKind.name and token.kind != CTokenKind.colon then throw Stop.at(token.place, why: "a '{text}' of what is no name")
-		asked = "{asked}{r.spellings.textOf(token.text)}"
+	var asked = StringArray.create(0)
+	for token in try readOperand(r, name: name) 'operand'
+		if token.kind != CTokenKind.name and token.kind != CTokenKind.colon then throw Stop.at(token.place, why: "a '{r.spellings.textOf(name.text)}' of what is no name")
+		asked.push(r.spellings.textOf(token.text))
 	end 'operand'
-	return asked
+	return asked.joined(separator: "")
 end 'readQuestion'
 
 // questionAnswer is what the compiler answers, or none where that was not asked.

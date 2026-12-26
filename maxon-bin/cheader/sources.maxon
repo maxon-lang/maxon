@@ -7,17 +7,24 @@ export type HeaderPosition
 	static function make(consumes file String, line Count, column Count) returns HeaderPosition
 		return HeaderPosition{file: file, line: line, column: column}
 	end 'make'
+
+	// text is the file and the line, as a sentence names a place.
+	export function text() returns String
+		return "{file}:{line}"
+	end 'text'
 end 'HeaderPosition'
 
 type Source
 	var path as String
+	// shown is the path as a message has it, which an #include may write with any bytes.
+	var shown as String
 	var identity as String
 	var clean as CleanText
 	// size is how many bytes the file has on disk.
 	var size as Count
 
 	static function make(consumes path String, consumes identity String, consumes clean CleanText, size Count) returns Source
-		return Source{path: path, identity: identity, clean: clean, size: size}
+		return Source{shown: shownText(path, most: mostPathBytes), path: path, identity: identity, clean: clean, size: size}
 	end 'make'
 end 'Source'
 
@@ -44,6 +51,8 @@ typealias Tallies = Array with Count
 
 typealias SourceNumbers = table.IntMap with table.Places
 
+typealias SourcePairs = table.IntMap with bool
+
 typealias SourceSet = Array with bool
 
 typealias ReachedFiles = Array with SourceSet
@@ -60,9 +69,11 @@ type Sources
 	// `#pragma once` closes too.
 	var given as Words32
 	var asked as SourceNumbers
+	// askedPairs are those of asked, each by its pairKey.
+	var askedPairs as SourcePairs
 
 	static function new() returns Sources
-		return Sources{files: SourceList.create(0), entries: Entries.create(0), entered: Tallies.create(0), next: 1, given: Words32.create(0), asked: SourceNumbers.new()}
+		return Sources{files: SourceList.create(0), entries: Entries.create(0), entered: Tallies.create(0), next: 1, given: Words32.create(0), asked: SourceNumbers.new(), askedPairs: SourcePairs.new()}
 	end 'new'
 
 	function add(mutates self, consumes source Source) returns Count
@@ -72,8 +83,10 @@ type Sources
 	end 'add'
 
 	function ask(mutates self, asker Count, source Count)
-		let known = try (asked.get(asker)).clone() otherwise table.Places.create(0)
-		if not known.contains(source) then table.pushPlace(asked, key: asker, place: source)
+		let pair = table.pairKey(asker, value: source)
+		if askedPairs.has(pair) then return
+		askedPairs.insert(pair, value: true)
+		table.pushPlace(asked, key: asker, place: source)
 	end 'ask'
 
 	function enter(mutates self, source Count, includer Place) returns Place
@@ -103,7 +116,7 @@ type Sources
 		let offset = try (place as Count) - (entry.base as Count) otherwise panic("cheader: a place before its file")
 		let line = table.countAtMost(source.clean.lineStarts, at: offset)
 		let start = table.itemAt(source.clean.lineStarts, at: table.predecessor(line))
-		return HeaderPosition.make(source.path.clone(), line: line, column: try offset - start + 1 otherwise panic("cheader: a place before its line"))
+		return HeaderPosition.make(source.shown.clone(), line: line, column: try offset - start + 1 otherwise panic("cheader: a place before its line"))
 	end 'position'
 
 	function sourceOf(place Place) returns Count
@@ -115,7 +128,7 @@ type Sources
 		var inner = place
 		while inner != noPlace 'files'
 			let entry = self.entryOf(inner)
-			paths.push(self.pathOf(entry.source as Count).clone())
+			paths.push(self.sourceAt(entry.source as Count).shown.clone())
 			inner = entry.includer
 		end 'files'
 		return paths
@@ -131,6 +144,12 @@ type Sources
 			firsts.insert(file.identity.clone(), value: first)
 			one.push(first)
 		end 'files'
+		var askedByOne = SourceNumbers.new()
+		for (at, first) in one.enumerated() 'askers'
+			for other in try (asked.get(at as Count)).clone() otherwise table.Places.create(0) 'asked'
+				table.pushPlace(askedByOne, key: first, place: table.itemAt(one, at: other))
+			end 'asked'
+		end 'askers'
 		var all = ReachedFiles.create(0)
 		for header in given 'given'
 			var isReached = SourceSet.create(files.count())
@@ -139,12 +158,9 @@ type Sources
 				let source = waiting.pop()
 				if table.itemAt(isReached, at: source) then continue 'sources'
 				table.setItemAt(isReached, at: source, value: true)
-				for (at, first) in one.enumerated() 'files'
-					if first != source then continue 'files'
-					for other in try (asked.get(at as Count)).clone() otherwise table.Places.create(0) 'asked'
-						waiting.push(table.itemAt(one, at: other))
-					end 'asked'
-				end 'files'
+				for other in try (askedByOne.get(source)).clone() otherwise table.Places.create(0) 'asked'
+					waiting.push(other)
+				end 'asked'
 			end 'sources'
 			var ofEach = SourceSet.create(0)
 			for first in one 'files'

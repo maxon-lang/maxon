@@ -28,9 +28,11 @@ end 'a constant that a declaration gives nothing for is refused by name'
 test 'a token that is no character constant has no character'
 	let unit = readText(CTarget.x64Linux, text: "12")
 	let number = try characterAt(unit.spellings, token: table.itemAt(unit.tokens, at: 0), rules: ConstantRules.constant(CTarget.x64Linux)) otherwise (stop) 'stopped'
-		match stop 'stop'
-			at(place, why) then Expect.equal("{place}: {why}", expected: "{table.itemAt(unit.tokens, at: 0).place}: '12' is no character constant")
+		let fault = match stop 'stop'
+			at or
+			ending gives stop.fault()
 		end 'stop'
+		Expect.equal("{fault.place}: {fault.why}", expected: "{table.itemAt(unit.tokens, at: 0).place}: '12' is no character constant")
 		return
 	end 'stopped'
 	panic("12 is the character {number.value.toString()}")
@@ -48,3 +50,56 @@ test 'every built-in macro of the reader has the answer of the list of the names
 		end 'targets'
 	end 'names'
 end 'every built-in macro of the reader has the answer of the list of the names that compilers hold'
+
+// refusalOfBytes is the message of the refusal of main.c, which has these bytes between two texts, and is of UTF-8 with no control.
+function refusalOfBytes(before String, bytes ByteArray, after String) returns String
+	var whole = before.toByteArray()
+	whole.append(bytes.clone())
+	whole.append(after.toByteArray())
+	var files = MemoryFiles.new()
+	files.held.insert("main.c", value: whole)
+	let unit = readHeaders(HeaderSettings.of(CTarget.x64Linux), headers: ["main.c"], files: files)
+	return unit.refusal.clone().unwrap().describe()
+end 'refusalOfBytes'
+
+test 'what a refusal says of a header is text of UTF-8 with no control character'
+	Expect.equal(refusalOfBytes("#error caf", bytes: [0xE9, 0x20, 0x1B, 0x5B, 0x33, 0x31, 0x6D], after: " end"), expected: "main.c:1:2: #error caf ? ? [ 31m end")
+	Expect.equal(refusalOfBytes("#error \"", bytes: [0x1B, 0x5B, 0x32, 0x4A, 0x07, 0x7F, 0x08], after: "\""), expected: "main.c:1:2: #error \"?[2J???\"")
+	Expect.equal(refusalOfBytes("#error \"caf", bytes: [0xC3, 0xA9], after: "\""), expected: "main.c:1:2: #error \"caf\u00e9\"")
+	// A next line in C1, the ends of a line and what turns the direction of the text, of two and of three bytes.
+	Expect.equal(refusalOfBytes("#error \"", bytes: [0xC2, 0x85, 0xE2, 0x80, 0xA8, 0xE2, 0x80, 0xAE, 0xE2, 0x81, 0xA6, 0xD8, 0x9C], after: "\""), expected: "main.c:1:2: #error \"?????\"")
+	// A surrogate and an overlong slash are no UTF-8, so each of their bytes is hidden.
+	Expect.equal(refusalOfBytes("#error \"", bytes: [0xED, 0xA0, 0x80, 0xC0, 0xAF], after: "\""), expected: "main.c:1:2: #error \"?????\"")
+	Expect.equal(refusalOfBytes("#include \"a", bytes: [0xE9, 0x1B], after: "[1m.h\"\n"), expected: "main.c:1:10: the header \"a??[1m.h\" is not beside the file that includes it and in no directory that --include= gives")
+	Expect.equal(refusalOfBytes("#include <a", bytes: [0xE9, 0x1B], after: "[1m.h>\n"), expected: "main.c:1:10: the header <a??[1m.h> is in no directory that --include= gives")
+end 'what a refusal says of a header is text of UTF-8 with no control character'
+
+test 'a refusal is short however long the token is that it names'
+	let one = refusalOfBytes("#error ", bytes: ByteArray.create(0), after: "a".repeated(300000))
+	Expect.equal(one, expected: "main.c:1:2: #error {"a".repeated(993)}...")
+	// The cut is before a character that does not fit whole.
+	let wide = refusalOfBytes("#error \"", bytes: ByteArray.create(0), after: "{"\u00e9".repeated(300000)}\"")
+	Expect.equal(wide, expected: "main.c:1:2: #error \"{"\u00e9".repeated(496)}...")
+	let path = refusalOfBytes("#include \"", bytes: ByteArray.create(0), after: "{"a".repeated(300000)}\"\n")
+	Expect.equal(path, expected: "main.c:1:10: the header \"{"a".repeated(988)}...")
+end 'a refusal is short however long the token is that it names'
+
+test 'the name of a file is shown as its bytes allow in each place that is given'
+	let name = "a\u001B[1m.h"
+	let unit = readFiles(CTarget.x64Linux, files: ["main.c", "#include \"{name}\"\n", name, "int f(void);\nint g(int"])
+	let d = HeaderDeclarations.of(unit)
+	Expect.equal(d.refusal.clone().unwrap().describe(), expected: "a?[1m.h:2:7: the end of the headers where a list of parameters ends")
+	let place = d.functionAt(d.functionNamed("f").unwrap()).place
+	Expect.equal(d.positionOf(place).text(), expected: "a?[1m.h:1")
+	Expect.equal(d.filesOf(place).joined(separator: " "), expected: "a?[1m.h main.c")
+end 'the name of a file is shown as its bytes allow in each place that is given'
+
+test 'a reason holds no control character and is cut, whatever name it is said of'
+	let label = declaredBy(CTarget.arm64Macos, text: "int f(void) __asm(\"g\u001B[2J\");")
+	Expect.equal(functionsOf(label), expected: "int f(void) = g\u001B[2J ! has the symbol 'g?[2J', which has no leading '_' and which no lookup by name finds (1)")
+	let long = declaredTypes(CTarget.x64Linux, text: "typedef _Atomic int {"T".repeated(5000)}; int f(_Atomic({"T".repeated(5000)}));")
+	Expect.equal(long.types.undecideds.count(), expected: 2)
+	for held in long.types.undecideds 'reasons'
+		if held.subject.byteLength() > 303 or held.why.byteLength() > 303 then panic("{held.subject.byteLength()} and {held.why.byteLength()} bytes")
+	end 'reasons'
+end 'a reason holds no control character and is cut, whatever name it is said of'

@@ -47,15 +47,15 @@ typealias PackActions = Array with PackAction
 type MacroUse
 	// macro is the name of the macro.
 	var macro as SpellingId
-	// place is where the name stands, and use the expansion that wrote it, or 0 where the file did.
-	var place as Place
+	// use is the expansion that wrote the name, or 0 where the file did.
 	var use as UseId
-	// closePlace and closeUse are those of the call's `)`, or of the name where the macro takes no arguments.
+	// place is where the file writes what gave the name: the name itself, or that of the outermost macro which it came from.
+	// closePlace is where the call's `)` stands so, or the name where the macro takes no arguments.
+	var place as Place
 	var closePlace as Place
-	var closeUse as UseId
 
-	static function make(name CToken, close CToken) returns MacroUse
-		return MacroUse{macro: name.text, place: name.place, use: name.use, closePlace: close.place, closeUse: close.use}
+	static function make(name CToken, place Place, closePlace Place) returns MacroUse
+		return MacroUse{macro: name.text, use: name.use, place: place, closePlace: closePlace}
 	end 'make'
 end 'MacroUse'
 
@@ -73,9 +73,10 @@ type HeaderUnit
 	var macroUses as MacroUses
 	var macros as MacroTable
 	var library as GivenLibrary
+	var effort as Effort
 
 	static function of(consumes r Reader, consumes refusal Option with HeaderRefusal) returns HeaderUnit
-		return HeaderUnit{cTarget: r.cTarget, tokens: r.output, packs: r.packs, spellings: r.spellings, sources: r.sources, refusal: refusal, macroUses: r.macroUses, macros: r.macros, library: r.library}
+		return HeaderUnit{effort: r.effort, cTarget: r.cTarget, tokens: r.output, packs: r.packs, spellings: r.spellings, sources: r.sources, refusal: refusal, macroUses: r.macroUses, macros: r.macros, library: r.library}
 	end 'of'
 
 	function textOf(token CToken) returns String
@@ -88,14 +89,7 @@ type HeaderUnit
 
 	// placeInFile is where the file writes what gave a token: the token itself, or the name of the outermost macro it came from.
 	function placeInFile(token CToken) returns Place
-		var place = token.place
-		var use = token.use
-		while use > 0 'uses'
-			let made = table.itemAt(macroUses, at: table.predecessor(use as Count))
-			place = made.place
-			use = made.use
-		end 'uses'
-		return place
+		return token.place if token.use == 0 else table.itemAt(macroUses, at: table.predecessor(token.use as Count)).place
 	end 'placeInFile'
 
 	// macroNamed is where the macro is defined that name stands for at the end of the headers, or none.
@@ -118,9 +112,10 @@ type HeaderUnit
 	end 'refusalAt'
 end 'HeaderUnit'
 
+// refusedAt is the one maker of a HeaderRefusal, so no text of a header leaves the reader in one but as shownText has it.
 function refusedAt(sources Sources, place Place, why String) returns HeaderRefusal
 	let position = sources.position(place)
-	return HeaderRefusal.refused(position.file.clone(), line: position.line, column: position.column, message: why.clone())
+	return HeaderRefusal.refused(position.file.clone(), line: position.line, column: position.column, message: shownText(why, most: mostMessageBytes))
 end 'refusedAt'
 
 // Group is a conditional that is open: an `#if`, `#ifdef` or `#ifndef` whose `#endif` is still to come.
@@ -180,10 +175,11 @@ type Reader
 	// parameterOf is 1 past the number of the parameter that each spelling names in the definition that is read, or 0.
 	var parameterOf as Words32
 	var sources as Sources
-	// found is 1 past the source at each path that was asked for, or 0 for one with no file.
+	// found is the source at each path that was asked for, or none for one with no file.
 	var found as FoundSources
 	var once as SeenIdentities
-	var onceSources as PlaceList
+	// onceSources are the files that a `#pragma once` closes, by their size.
+	var onceSources as SourceNumbers
 	var file as OpenFile
 	var below as OpenFiles
 	var isInFile as bool
@@ -213,7 +209,7 @@ type Reader
 	// arguments holds the tokens of the arguments of the calls that are being expanded, the innermost's last.
 	var arguments as Arguments
 	var argumentTokens as CTokens
-	var nesting as Count
+	var effort as Effort
 	var macroUses as MacroUses
 	var usePlace as Place
 	var tokensOfUse as Count
@@ -229,7 +225,7 @@ type Reader
 
 	static function new(consumes settings HeaderSettings, consumes files HeaderFiles) returns Reader
 		let cTarget = settings.cTarget
-		var r = Reader{cTarget: cTarget, settings: settings, library: GivenLibrary.ownHeaders(false), files: files, spellings: Spellings.new(), macros: MacroTable.new(), undefined: Words32.create(0), parameterOf: Words32.create(0), sources: Sources.new(), found: FoundSources.new(), once: SeenIdentities.new(), onceSources: PlaceList.create(0), file: OpenFile.make(0, base: 0, firstGroup: 0, directory: 0), below: OpenFiles.create(0), isInFile: false, presumedFile: "", presumedBelow: ast.StringList.create(0), groups: Groups.create(0), line: CTokens.create(0), expanded: CTokens.create(0), isInDirective: false, isInCondition: false, condition: CTokens.create(0), unknowns: table.IntMap.new(), unanswered: Option.none, unsettled: table.IntMap.new(), directivePlace: noPlace, lastPlace: noPlace, pool: CTokens.create(0), top: Context.none(), contexts: Contexts.create(0), pendingSpace: false, arguments: Arguments.create(0), argumentTokens: CTokens.create(0), nesting: 0, macroUses: MacroUses.create(0), usePlace: noPlace, tokensOfUse: 0, tokensMade: 0, tokensInAll: 0, includes: 0, bytesRead: 0, counter: 0, isPredefining: false, output: CTokens.create(0), packs: PackActions.create(0), answers: AnswerTable.new()}
+		var r = Reader{cTarget: cTarget, settings: settings, library: GivenLibrary.ownHeaders(false), files: files, spellings: Spellings.new(), macros: MacroTable.new(), undefined: Words32.create(0), parameterOf: Words32.create(0), sources: Sources.new(), found: FoundSources.new(), once: SeenIdentities.new(), onceSources: SourceNumbers.new(), file: OpenFile.make(0, base: 0, firstGroup: 0, directory: 0), below: OpenFiles.create(0), isInFile: false, presumedFile: "", presumedBelow: ast.StringList.create(0), groups: Groups.create(0), line: CTokens.create(0), expanded: CTokens.create(0), isInDirective: false, isInCondition: false, condition: CTokens.create(0), unknowns: table.IntMap.new(), unanswered: Option.none, unsettled: table.IntMap.new(), directivePlace: noPlace, lastPlace: noPlace, pool: CTokens.create(0), top: Context.none(), contexts: Contexts.create(0), pendingSpace: false, arguments: Arguments.create(0), argumentTokens: CTokens.create(0), effort: Effort.none(), macroUses: MacroUses.create(0), usePlace: noPlace, tokensOfUse: 0, tokensMade: 0, tokensInAll: 0, includes: 0, bytesRead: 0, counter: 0, isPredefining: false, output: CTokens.create(0), packs: PackActions.create(0), answers: AnswerTable.new()}
 		for builtIn in BuiltIn.allCases 'builtIns'
 			if not builtIn.isKnownIn(cTarget) then continue 'builtIns'
 			let name = r.spellings.internText(builtIn.rawValue)
@@ -258,10 +254,13 @@ type Reader
 		return try physical - file.shiftedFrom + file.shiftedTo - 1 otherwise panic("cheader: a line before the '#line' that moved it")
 	end 'presumedLine'
 
-	function positionText(place Place) returns String
-		let position = sources.position(place)
-		return "{position.file}:{position.line}"
-	end 'positionText'
+	// use begins an expansion of the macro at name, whose call ends at close.
+	function use(mutates self, name CToken, close CToken) returns UseId
+		let place = name.place if name.use == 0 else self.useAt(name.use).place
+		let closePlace = close.place if close.use == 0 else self.useAt(close.use).closePlace
+		macroUses.push(MacroUse.make(name, place: place, closePlace: closePlace))
+		return try macroUses.count() as UseId otherwise panic("cheader: more macro uses than their bound")
+	end 'use'
 
 	// token makes the token that the file's lexer read last.
 	function token(mutates self) returns CToken
@@ -295,9 +294,11 @@ function readHeaders(consumes settings HeaderSettings, headers ast.StringList, c
 			readHeader(r, path: header)
 		end 'headers'
 	end 'reading' otherwise (stop) 'stopped'
-		let refusal = match stop 'stop'
-			at(place, why) gives refusedAt(r.sources, place: place, why: why)
+		let fault = match stop 'stop'
+			at or
+			ending gives stop.fault()
 		end 'stop'
+		let refusal = refusedAt(r.sources, place: fault.place, why: fault.why)
 		return HeaderUnit.of(r, refusal: Option.some(refusal))
 	end 'stopped'
 	return HeaderUnit.of(r, refusal: Option.none)
@@ -355,17 +356,3 @@ end 'readOpenFile'
 function noTokenText(r Reader, token CToken) returns String
 	return "'{shortened(r.spellings.textOf(token.text))}' is no token of C"
 end 'noTokenText'
-
-// mostShownBytes is how much of a text a message shows.
-let mostShownBytes = 40 as Count
-
-// shortened is text without the bytes that a line of a message cannot show, and cut where it is long.
-function shortened(text String) returns String
-	var out = ByteArray.create(0)
-	for at in 0 upto text.byteLength() 'bytes'
-		if out.count() == mostShownBytes then return "{String.from(out)}..."
-		let b = text.byteAt(at)
-		out.push(b if b >= ' ' and b < 0x7F else 63 as Byte)
-	end 'bytes'
-	return String.from(out)
-end 'shortened'

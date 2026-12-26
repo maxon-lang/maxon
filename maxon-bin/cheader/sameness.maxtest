@@ -3,9 +3,9 @@
 // typedefReason is why a typedef of a header is not decided, or empty.
 function typedefReason(cTarget CTarget, text String, name String) returns String
 	let d = declaredBy(cTarget, text: text)
-	let id = d.typedefNamed(name)
+	let id = typedefNamed(d, name: name)
 	if not id.isSome() then panic("no typedef {name} in {text}")
-	return reasonFor(d, why: d.types.undecidedOf(d.types.typedefAt(id.unwrap()).typeId))
+	return reasonFor(d, why: d.types.undecidedOf(id.unwrap()))
 end 'typedefReason'
 
 function expectTypedef(text String, reason String)
@@ -64,7 +64,7 @@ function typedefChain(name String, levels Count, isFirstOpen bool) returns Strin
 end 'typedefChain'
 
 function typedefType(d HeaderDeclarations, name String) returns CTypeId
-	return d.types.typedefAt(d.typedefNamed(name).unwrap()).typeId
+	return typedefNamed(d, name: name).unwrap()
 end 'typedefType'
 
 test 'two chains of types are compared, joined and written in as many steps as they have levels'
@@ -141,3 +141,13 @@ test 'the text of a type names no more than a message shows'
 	declares("int f({"int, ".repeated(399)}int);", gives: "int f({"int, ".repeated(298)}102 more)")
 	declares("int f({"int, ".repeated(297)}int);", gives: "int f({"int, ".repeated(297)}int)")
 end 'the text of a type names no more than a message shows'
+
+test 'a wide character is the integer that the target gives it, and a declaration that names it counts in either order'
+	for (cTarget, plain, other) in [(CTarget.x64Windows, "unsigned short", "short"), (CTarget.x64Linux, "int", "unsigned int"), (CTarget.arm64Linux, "unsigned int", "int"), (CTarget.arm64Macos, "int", "unsigned int")] 'targets'
+		let before = "typedef {plain} wchar_t; typedef unsigned int char32_t;\n"
+		for (first, second, said) in [("wchar_t", plain.clone(), "void f(const wchar_t *)"), (plain.clone(), "wchar_t", "void f(const wchar_t *)"), ("char32_t", "unsigned int", "void f(const char32_t *)"), ("unsigned int", "char32_t", "void f(const char32_t *)"), ("wchar_t", other.clone(), "void f(const wchar_t *) ! is declared another way at main.c:2: 'void f(const wchar_t *)' (3)")] 'orders'
+			let text = "{before}void f(const {first} *);\nvoid f(const {second} *);"
+			expectToldOn(cTarget, text: text, got: functionsOf(declaredBy(cTarget, text: text)), gives: said)
+		end 'orders'
+	end 'targets'
+end 'a wide character is the integer that the target gives it, and a declaration that names it counts in either order'

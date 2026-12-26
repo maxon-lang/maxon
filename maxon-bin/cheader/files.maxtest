@@ -25,8 +25,8 @@ end 'a file that is no text of one byte a character is refused at the byte'
 
 test 'a byte order mark of UTF-8 is no part of the text, and bytes past ASCII stay in strings and comments'
 	expectBytes("", bytes: [0xEF, 0xBB, 0xBF], after: "#define A 1\nA", gives: "1")
-	expectBytes("#define caf", bytes: [0xC3, 0xA9], after: " 1\nint a;", gives: "refused: main.c:1:12: '??' is no token of C")
-	expectBytes("", bytes: [0xC3, 0xA9], after: "a b", gives: "refused: main.c:1:1: '??' is no token of C")
+	expectBytes("#define caf", bytes: [0xC3, 0xA9], after: " 1\nint a;", gives: "refused: main.c:1:12: '\u00e9' is no token of C")
+	expectBytes("", bytes: [0xC3, 0xA9], after: "a b", gives: "refused: main.c:1:1: '\u00e9' is no token of C")
 	expectBytes("\"caf", bytes: [0xC3, 0xA9], after: "\" // caf\u00e9\nb", gives: "\"caf\u00e9\" b")
 	expectBytes("#define S(x) #x\nS(", bytes: [0xC3, 0xA9], after: ")", gives: "\"\u00e9\"")
 end 'a byte order mark of UTF-8 is no part of the text, and bytes past ASCII stay in strings and comments'
@@ -159,3 +159,31 @@ test 'a token knows its place in its file and the macro use that it came from'
 	let plain = table.itemAt(unit.tokens, at: 5)
 	if placeText(unit, token: plain) != "main.c:4:7" or unit.useOf(plain).isSome() then panic("a plain token stands at {placeText(unit, token: plain)}")
 end 'a token knows its place in its file and the macro use that it came from'
+
+// RootFiles has a header in the root that includes the one beside it, and another of that name in the working directory.
+type RootFiles implements HeaderFiles
+	static function new() returns RootFiles
+		return RootFiles{}
+	end 'new'
+
+	function read(path String, most Count) returns FileAnswer
+		let text = match path 'path'
+			"/a.h" gives "#include \"b.h\"\n"
+			"/b.h" gives "root"
+			"b.h" gives "elsewhere"
+			default gives ""
+		end 'path'
+		return FileAnswer.missing if text.isEmpty() or text.byteLength() > most else FileAnswer.file(text.toByteArray(), identity: path.clone())
+	end 'read'
+end 'RootFiles'
+
+test 'a header in the root is beside the others there, and not in the working directory'
+	for cTarget in CTarget.allCases 'targets'
+		let got = outcome(readHeaders(HeaderSettings.of(cTarget), headers: ["/a.h"], files: RootFiles.new()))
+		if got != "root" then panic("{cTarget.rawValue}: {got}")
+	end 'targets'
+	for (path, directory) in [("/a.h", "/"), ("\\a.h", "\\"), ("/x/a.h", "/x"), ("C:/a.h", "C:"), ("a.h", "")] 'paths'
+		Expect.equal(directoryOf(path), expected: directory)
+	end 'paths'
+	Expect.equal(headerPath("C:", name: "b.h"), expected: "C:/b.h")
+end 'a header in the root is beside the others there, and not in the working directory'

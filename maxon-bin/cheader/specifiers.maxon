@@ -133,7 +133,7 @@ end 'CReadWords'
 extension CParser
 	// addType adds a type of a depth to the unit's.
 	function addType(mutates self, consumes form CTypeForm, qualifiers CQualifiers, depth Count) returns CTypeId throws Stop
-		if depth > mostNesting then throw Stop.at(self.place(), why: "a type more than {mostNesting} types deep")
+		if depth > mostNesting then throw Stop.ending(self.place(), why: "a type more than {mostNesting} types deep")
 		types.nodes.push(CTypeNode.make(form, qualifiers: qualifiers))
 		typeDepths.push(wordOf(depth))
 		return try table.predecessor(types.nodes.count()) as CTypeId otherwise panic("cheader: more types than tokens")
@@ -174,9 +174,13 @@ extension CParser
 
 	// startsType is whether a type name starts at a token.
 	function startsType(at Count) returns bool
-		if self.kindAt(at) != CTokenKind.name then return false
-		return match self.wordAt(at) 'word'
-			other gives self.typedefAt(at).isSome()
+		var first = at
+		while self.wordAt(first) == CWord.ignoredWord or self.wordAt(first) == CWord.attributeWord 'ignored'
+			first = self.pastIgnored(first)
+		end 'ignored'
+		if self.kindAt(first) != CTokenKind.name then return false
+		return match self.wordAt(first) 'word'
+			other gives self.typedefAt(first).isSome()
 			constWord or
 			volatileWord or
 			voidWord or
@@ -202,7 +206,7 @@ extension CParser
 			enumWord or
 			typeofWord gives true
 			ignoredWord or
-			attributeWord gives self.startsType(self.pastIgnored(at))
+			attributeWord gives panic("cheader: a word that is passed over starts a type")
 			typedefWord or
 			externWord or
 			staticWord or
@@ -254,6 +258,7 @@ extension CParser
 	// readSpecifiers reads the words before a declarator. isMember is whether they stand in a record, where `enum e : 3` is a bit
 	// field.
 	function readSpecifiers(mutates self, isMember bool) returns CSpecifiers throws Stop
+		try self.deepen()
 		var read = CSpecifiers.start(self.place())
 		var soFar = CReadWords.none()
 		var goesOn = true
@@ -277,6 +282,7 @@ extension CParser
 		var whole = soFar.typeId.clone().unwrap()
 		if soFar.isAtomic then whole = try self.noMaxonType("_Atomic {types.textOf(whole)}", place: read.place)
 		read.typeId = try self.qualified(whole, more: soFar.qualifiers)
+		unit.effort.rise()
 		return read
 	end 'readSpecifiers'
 
@@ -444,7 +450,11 @@ extension CParser
 		if soFar.hasType() or self.kind() != CTokenKind.name then return false
 		let named = self.typedefAt(cursor)
 		if not named.isSome() then return false
-		soFar.typeId = Option.some(try self.addType(CTypeForm.typedef(named.clone().unwrap()), qualifiers: CQualifiers.none(), depth: table.successor(self.depthOf(types.typedefAt(named.clone().unwrap()).typeId))))
+		let depth = table.successor(self.depthOf(types.typedefAt(named.clone().unwrap()).typeId))
+		// What asks for the type goes through each of the typedefs behind the name.
+		let place = self.place()
+		try unit.effort.take(depth, place: place)
+		soFar.typeId = Option.some(try self.addType(CTypeForm.typedef(named.clone().unwrap()), qualifiers: CQualifiers.none(), depth: depth))
 		return self.pass()
 	end 'takeTypedefName'
 
@@ -489,13 +499,15 @@ extension CParser
 		return meanings.has(self.spellingAt(at))
 	end 'hasMeaning'
 
-	// readTypeOperand reads `(type)` after `_Atomic` or `__typeof__`. An expression there has a type that the reader does not work out.
+	// readTypeOperand reads `(type)` after `_Atomic` or `__typeof__`. Of the expressions there the reader knows the type of a literal.
 	function readTypeOperand(mutates self, place Place, isAtomic bool) returns CTypeId throws Stop
 		let word = self.textAt(cursor)
 		self.step()
 		if self.kind() != CTokenKind.leftParen then try self.refuse("'{word}' has its operand")
 		if not self.startsType(table.successor(cursor)) 'expression'
+			let literal = self.literalIn(cursor)
 			try self.skipGroup()
+			if literal.isSome() and not isAtomic then return try self.addType(CTypeForm.integer(literal.unwrap()), qualifiers: CQualifiers.none(), depth: 0)
 			return try self.undecidedType(CUndecidedKind.contents, subject: "a '{word}'", why: "is of an expression, whose type the reader does not work out", place: place)
 		end 'expression'
 		self.step()
@@ -505,6 +517,14 @@ extension CParser
 		if unit.cTarget.isCl() and self.isAligned(read) then return try self.undecidedType(CUndecidedKind.contents, subject: "a '{word}'", why: "is of {types.textOf(read)}, whose alignment cl drops there", place: place)
 		return read
 	end 'readTypeOperand'
+
+	// literalIn is the type of the literal that is all that the parentheses at a token hold, or none for another expression.
+	function literalIn(open Count) returns Option with CInteger
+		let literal = try self.literalAt(table.successor(open)) otherwise return Option.none
+		if not literal.isSome() then return Option.none
+		let read = literal.unwrap()
+		return Option.some(read.integer) if self.kindAt(read.next) == CTokenKind.rightParen else Option.none
+	end 'literalIn'
 
 	// takesAttribute is whether an attribute stands next: `__attribute__`, `__declspec` or `[[`.
 	function takesAttribute() returns bool
@@ -645,13 +665,9 @@ let mostAlignment = 8192 as Count
 let libraryContents = "holds what is for the C library to say"
 
 function alignTo(mutates all CAttributes, n ast.I128, place Place)
-	if n.hi == 0 and n.lo <= mostAlignment and isPowerOfTwo(n.lo) 'power'
+	if n.hi == 0 and n.lo <= mostAlignment and table.isPowerOfTwo(n.lo) 'power'
 		all.raise(n.lo)
 	end 'power' else 'other'
 		blame(all.fault, why: "has the alignment {n.toString()}, which is no power of two up to {mostAlignment}", place: place)
 	end 'other'
 end 'alignTo'
-
-function isPowerOfTwo(n Count) returns bool
-	return n > 0 and (n and table.predecessor(n)) == 0
-end 'isPowerOfTwo'

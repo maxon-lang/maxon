@@ -6,9 +6,10 @@ type TestNames implements ConstantNames
 	var cTarget as CTarget
 	var spellings as Spellings
 	var tokens as CTokens
+	var effort as Effort
 
 	static function make(cTarget CTarget, unit HeaderUnit) returns TestNames
-		return TestNames{cTarget: cTarget, spellings: unit.spellings.clone(), tokens: unit.tokens.clone()}
+		return TestNames{effort: Effort.none(), cTarget: cTarget, spellings: unit.spellings.clone(), tokens: unit.tokens.clone()}
 	end 'make'
 
 	function tokenAt(at Count) returns CToken
@@ -18,6 +19,10 @@ type TestNames implements ConstantNames
 	function texts() returns borrowed Spellings
 		return spellings
 	end 'texts'
+
+	function spent(mutates self) returns borrowed Effort
+		return effort
+	end 'spent'
 
 	function castAt(mutates self, at Count) returns Option with CastType throws Stop
 		var words = StringArray.create(0)
@@ -79,9 +84,11 @@ function constantText(text String, cTarget CTarget) returns String
 	if unit.refusal.isSome() then return outcome(unit)
 	var names = TestNames.make(cTarget, unit: unit)
 	let answer = try names.constantAt(0, rules: ConstantRules.constant(cTarget)) otherwise (stop) 'stopped'
-		return match stop 'stop'
-			at(place, why) gives "refused: {unit.refusalAt(place, why: why).describe()}"
+		let fault = match stop 'stop'
+			at or
+			ending gives stop.fault()
 		end 'stop'
+		return "refused: {unit.refusalAt(fault.place, why: fault.why).describe()}"
 	end 'stopped'
 	if answer.next < unit.tokens.count() then return "ends before {unit.textOf(table.itemAt(unit.tokens, at: answer.next))}"
 	return "{typeWord(answer.number.integer)} {answer.number.value.toString()}"
@@ -393,3 +400,9 @@ test 'suffixes, characters, casts and operators'
 	constantEverywhere("08", gives: "refused: main.c:1:1: '08' has a suffix that the reader does not know")
 	constantEverywhere("1'000", gives: "refused: main.c:1:1: '1' is no token of C")
 end 'suffixes, characters, casts and operators'
+
+test 'a number of ten with a zero before it and an exponent of either case is no integer'
+	for text in ["09e1", "09E1", "08E+1", "018E1", "1E5", "1e5", "0x1P3", "09.5"] 'numbers'
+		constantEverywhere(text, gives: "refused: main.c:1:1: '{text}' is no integer")
+	end 'numbers'
+end 'a number of ten with a zero before it and an exponent of either case is no integer'

@@ -16,6 +16,57 @@ let mostMadeTokens = 32000000 as Count
 
 let mostTokensOfOneUse = 1000000 as Count
 
-// mostNesting holds each kind of nesting by itself: the conditionals of one file, the macro calls inside the arguments of macro
-// calls, and the parentheses and operators of one constant.
+// mostNesting is how deep the conditionals of a file nest, how deep a type is, and how deep what an Effort counts.
 let mostNesting = 256 as Count
+
+// mostSteps is how much of the headers is gone over again in all: a real one takes less than a hundredth of it.
+let mostSteps = 100000000 as Count
+
+// Nested is what comes back to itself: a part of a header that holds others of its kind, which the reader reads by a call inside a
+// call.
+enum Nested
+	argument
+	condition
+	// declaration is a declarator, the specifiers of a declaration or of the name of a type, and an operator of a constant of C:
+	// each may hold each of the others.
+	declaration
+
+	function tooDeep() returns String
+		return match self 'nested'
+			argument gives "macro calls more than {mostNesting} deep inside the arguments of macros"
+			condition gives "a constant more than {mostNesting} operators and parentheses deep"
+			declaration gives "declarations, types and constants more than {mostNesting} deep inside each other"
+		end 'nested'
+	end 'tooDeep'
+end 'Nested'
+
+// Effort is what a reading has taken so far of its stack and of its work, one for the whole of it: a count that starts again inside
+// another is no bound. Every cycle of calls through the reader takes one deepen.
+type Effort
+	var nesting as Count
+	var steps as Count
+
+	static function none() returns Effort
+		return Effort{nesting: 0, steps: 0}
+	end 'none'
+
+	function deepen(mutates self, nested Nested, place Place) throws Stop
+		if nesting == mostNesting then throw Stop.ending(place, why: nested.tooDeep())
+		nesting = table.successor(nesting)
+	end 'deepen'
+
+	function rise(mutates self)
+		nesting = table.predecessor(nesting)
+	end 'rise'
+
+	// riseTo goes back to a nesting of before, from what a Stop ended.
+	function riseTo(mutates self, before Count)
+		nesting = before
+	end 'riseTo'
+
+	// take counts n steps over what the reading has passed once.
+	function take(mutates self, n Count, place Place) throws Stop
+		steps = target.sum(steps, b: n)
+		if steps > mostSteps then throw Stop.ending(place, why: "headers that take more than {mostSteps} steps to read")
+	end 'take'
+end 'Effort'

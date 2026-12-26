@@ -209,7 +209,7 @@ test 'the bounds of declarations'
 	declares("typedef int T0; {typedefs(254)}T254 f(void);", gives: "T254 f(void)")
 	declares("typedef int T0; {typedefs(255)}T255 f(void);", gives: "refused: main.c:1:4656: a type more than 256 types deep")
 	declares("int {"(".repeated(255)}f{")".repeated(255)}(void);", gives: "int f(void)")
-	declares("int {"(".repeated(256)}f{")".repeated(256)}(void);", gives: "refused: main.c:1:261: declarations more than 256 deep")
+	declares("int {"(".repeated(256)}f{")".repeated(256)}(void);", gives: "refused: main.c:1:261: declarations, types and constants more than 256 deep inside each other")
 	let many = "int,".repeated(1023)
 	if declaredBy(CTarget.x64Linux, text: "int f({many}int);").refusal.isSome() then panic("1024 parameters are refused")
 	declares("int f({many}int,int);", gives: "refused: main.c:1:4103: a function of more than 1024 parameters")
@@ -292,3 +292,59 @@ test 'two functions of one symbol are one, or neither is decided'
 	expectToldOn(CTarget.x64Linux, text: "void f(int);\nvoid k(long long) __asm__(\"f\");\nvoid g(int);", got: functionsOf(declaredBy(CTarget.x64Linux, text: "void f(int);\nvoid k(long long) __asm__(\"f\");\nvoid g(int);")), gives: "void f(int) ! has the symbol 'f', and so has another function at main.c:2: 'void k(long long)' (1)\nvoid k(long long) = f ! has the symbol 'f', and so has another function at main.c:1: 'void f(int)' (2)\nvoid g(int)")
 	expectToldOn(CTarget.x64Linux, text: "void f(int *);\nvoid k(int v[4]) __asm__(\"f\");", got: functionsOf(declaredBy(CTarget.x64Linux, text: "void f(int *);\nvoid k(int v[4]) __asm__(\"f\");")), gives: "void f(int [4])\nvoid k(int [4]) = f")
 end 'two functions of one symbol are one, or neither is decided'
+
+// Each literal with its size in cl and in gcc and clang, none where the compiler does not take its suffix. cl 19.52, gcc 13.5 and
+// clang 21.1.5 gave them.
+let literalSizes = [("1i8", "1", ""), ("1ui8", "1", ""), ("1I8", "1", ""), ("1UI8", "1", ""), ("1i16", "2", ""), ("1ui16", "2", ""), ("1i32", "4", ""), ("1ui32", "4", ""), ("1i64", "8", ""), ("1ui64", "8", ""), ("(1i8)", "1", ""), ("((1ui16))", "2", ""), ("+1i8", "4", ""), ("-1i8", "4", ""), ("~1ui16", "4", ""), ("!1i64", "4", ""), ("+(1i8)", "4", ""), ("(+1i8)", "4", ""), ("- -1i8", "4", ""), ("~!1i64", "4", ""), ("-1i64", "8", ""), ("1", "4", "4"), ("1l", "4", "8"), ("1ll", "8", "8"), ("!1ll", "4", "4"), ("-1ll", "8", "8"), ("(-(1ul))", "4", "8"), ("4294967296", "8", "8"), ("'a'", "4", "4"), ("+'a'", "4", "4"), ("L'a'", "2", "4"), ("+L'a'", "4", "4"), ("u'a'", "2", "2"), ("~u'a'", "4", "4"), ("U'a'", "4", "4"), ("!U'a'", "4", "4")]
+
+// expectLength expects that a constant is n on a target, or has no value where n is empty.
+function expectLength(cTarget CTarget, constant String, n String)
+	let got = functionsOf(declaredBy(cTarget, text: "int f(int a[{constant}]);"))
+	let isRight = got.startsWith("int f(int [?]) ! takes an array, and the length of 'a' is not known: ") if n.isEmpty() else got == "int f(int [{n}])"
+	if not isRight then panic("{cTarget.rawValue}: {constant} is not {n}: {got}")
+end 'expectLength'
+
+test 'the size of a literal is that of its own type, which an operator promotes'
+	for cTarget in CTarget.allCases 'targets'
+		for (literal, cl, others) in literalSizes 'literals'
+			let n = cl.clone() if cTarget.isCl() else others.clone()
+			expectLength(cTarget, constant: "sizeof({literal})", n: n)
+			expectLength(cTarget, constant: "sizeof {literal}", n: n)
+		end 'literals'
+		expectLength(cTarget, constant: "sizeof(1 + 1)", n: "")
+		expectLength(cTarget, constant: "sizeof 1 + 1", n: "5")
+		expectLength(cTarget, constant: "sizeof {"(".repeated(100000)}-1{")".repeated(100000)}", n: "4")
+		expectLength(cTarget, constant: "sizeof {"-~".repeated(50000)}1", n: "4")
+	end 'targets'
+end 'the size of a literal is that of its own type, which an operator promotes'
+
+test 'cl takes no alignment of a literal, and the others take that of its type'
+	for cTarget in CTarget.allCases 'targets'
+		for (literal, _, others) in literalSizes 'literals'
+			expectLength(cTarget, constant: "_Alignof({literal})", n: "" if cTarget.isCl() else others.clone())
+		end 'literals'
+	end 'targets'
+end 'cl takes no alignment of a literal, and the others take that of its type'
+
+test 'the type that a typeof has of a literal'
+	declaresOnWindows("int f(__typeof__(1i8), __typeof__(1ui16) *, __typeof__(-1i8), __typeof__((1i64)));", gives: "int f(char, unsigned short *, int, long long)", elsewhere: "int f(a '__typeof__', a '__typeof__' *, a '__typeof__', a '__typeof__')")
+	declares("int f(__typeof__(1), __typeof__(!1ll), __typeof__(u'a'), __typeof__('a'), __typeof__(1ul), __typeof__(1 + 1));", gives: "int f(int, int, unsigned short, int, unsigned long, a '__typeof__')")
+end 'the type that a typeof has of a literal'
+
+test 'what a constant with no value declared in its parameters is gone after it'
+	declares("typedef int T; int g(int a[sizeof(int (*)(int T, int _Generic))]); T f(T);", gives: "int g(int [?]) ! takes an array, and the length of 'a' is not known: a '_Generic' where a declaration has its type (1)\nT f(T)")
+	declares("typedef int T; extern int a[sizeof(int (*)(int T, int _Generic))];\nenum \{ T \};", gives: "refused: main.c:2:8: 'T' is declared before as something else")
+end 'what a constant with no value declared in its parameters is gone after it'
+
+test 'a pragma pack inside a constant with no value is not done twice'
+	declares("extern int a[sizeof(struct \{ int x;\n#pragma pack(push, 1)\nint _Generic; \})];\nint f(void);\n#pragma pack(pop)\n", gives: "refused: main.c:2:9: a #pragma pack inside a constant whose value the reader does not know")
+end 'a pragma pack inside a constant with no value is not done twice'
+
+test 'an enum is written with one type'
+	for cTarget in [CTarget.x64Linux, CTarget.arm64Linux, CTarget.arm64Macos] 'targets'
+		let twice = "enum E : short; enum E : short; int f(enum E);"
+		expectToldOn(cTarget, text: twice, got: functionsOf(declaredBy(cTarget, text: twice)), gives: "int f(enum E)")
+		let other = "enum E : short;\nenum E : int;"
+		expectToldOn(cTarget, text: other, got: functionsOf(declaredBy(cTarget, text: other)), gives: "refused: main.c:2:6: enum E is written with two types")
+	end 'targets'
+end 'an enum is written with one type'

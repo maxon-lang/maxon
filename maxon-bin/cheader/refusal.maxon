@@ -19,4 +19,56 @@ let noPlace = 0 as Place
 // Stop is a refusal whose place is still to be looked up.
 union Stop implements Error
 	at(place Place, why String)
+	// ending is one that ends the reading wherever it stands, where `at` inside a constant is why the constant has no value.
+	ending(place Place, why String)
+
+	function fault() returns CFault
+		return match self 'stop'
+			at(place, why) gives CFault.make(why.clone(), place: place)
+			ending(place, why) gives CFault.make(why.clone(), place: place)
+		end 'stop'
+	end 'fault'
 end 'Stop'
+
+// mostMessageBytes is how much of a message is shown, and mostPathBytes how much of a file's name: no system has a longer path.
+let mostMessageBytes = 1000 as Count
+
+let mostPathBytes = 4096 as Count
+
+// mostShownBytes is how much of a token a message shows.
+let mostShownBytes = 40 as Count
+
+// shownText is text that a header holds as a line may show it: well-formed UTF-8 with no control character, a `?` in the place of
+// each byte or character that is not, and cut where it is longer than most bytes.
+export function shownText(text String, most Count) returns String
+	var out = ByteArray.create(0)
+	var at = 0 as Count
+	while at < text.byteLength() 'characters'
+		let width = utf8SequenceWidth(text, pos: at as BytePos) as Count
+		let isShown = width > 0 and isShownCharacter(utf8DecodeAt(text, pos: at as BytePos) as Count)
+		if target.sum(out.count(), b: width if isShown else 1) > most then return "{String.from(out)}..."
+		if isShown 'whole'
+			for next in at upto target.sum(at, b: width) 'bytes'
+				out.push(text.byteAt(next))
+			end 'bytes'
+		end 'whole' else 'hidden'
+			out.push('?')
+		end 'hidden'
+		at = target.sum(at, b: max(width, 1))
+	end 'characters'
+	return String.from(out)
+end 'shownText'
+
+// isShownCharacter is whether a character stands for itself on a line: no control, no end of a line, and none that turns the
+// direction of those around it.
+function isShownCharacter(codepoint Count) returns bool
+	let isControl = codepoint < 0x20 or (codepoint >= 0x7F and codepoint < 0xA0)
+	let isLineEnd = codepoint == 0x2028 or codepoint == 0x2029
+	let isTurn = codepoint == 0x061C or codepoint == 0x200E or codepoint == 0x200F or (codepoint >= 0x202A and codepoint <= 0x202E) or (codepoint >= 0x2066 and codepoint <= 0x2069)
+	return not isControl and not isLineEnd and not isTurn
+end 'isShownCharacter'
+
+// shortened is a token, or another part of a message, as a message shows it.
+function shortened(text String) returns String
+	return shownText(text, most: mostShownBytes)
+end 'shortened'

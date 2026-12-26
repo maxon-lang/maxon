@@ -153,3 +153,123 @@ test 'a chain of macros that name each other takes no stack'
 	end 'macros'
 	everywhere("{calls.joined(separator: "")}G0{repeated("()", count: 100000)}", gives: "G100000")
 end 'a chain of macros that name each other takes no stack'
+
+// nests are the ways by which the grammar of declarations comes back to itself: a name, what stands before all levels, what opens a
+// level, what stands inside the last, what closes a level and what stands after all, how many levels are read, the first count that is
+// refused as nested too deep, the column at which that is refused, and whether cl does not have what nests. Each level of a parameter is two types, a function and a pointer
+// to it, so the bound of a type's depth is the first that it reaches.
+let nests = [("typeof", "typedef ", "__typeof__(", "int", ")", " T;", 255, 256, 2825, false), ("typeof of a pointer", "typedef ", "__typeof__(", "int", " *)", " T;", 255, 256, 2825, false), ("_Atomic", "typedef ", "_Atomic(", "int", ")", " T;", 255, 256, 2057, true), ("a declarator", "extern int ", "(", "f", ")", "(void);", 255, 256, 268, false), ("a parameter", "int f(int", " (*)(int", "", ")", ");", 127, 255, 2044, false), ("a parenthesis", "extern int a[", "(", "1", ")", "];", 255, 256, 269, false), ("an operator", "extern int a[", "- ", "-1", "", "];", 254, 255, 524, false), ("a cast", "extern int a[", "(int)", "1", "", "];", 254, 255, 1285, false), ("a choice", "extern int a[", "1 ? 1 : ", "1", "", "];", 255, 256, 2056, false), ("a size in a length", "extern char a[", "sizeof(char[", "1", "])", "];", 255, 256, 3082, false), ("an enum in a value", "enum \{ A = ", "sizeof(enum \{ B = ", "1", "\})", "\};", 255, 256, 4609, false), ("a record in a width", "struct s \{ int a : ", "sizeof(struct \{ int a : ", "1", "; \})", "; \};", 254, 255, 6132, false), ("an assertion in a record", "", "_Static_assert(sizeof(struct \{ int a; ", "", "\}), \"\"); ", "", 255, 256, 9722, false), ("a record in a record", "", "struct \{ ", "int a;", "\} b;", "", 255, 256, 2305, false), ("an offset in an index", "struct s \{ int a[9]; \}; extern int b[1 + ", "__builtin_offsetof(struct s, a[", "0", "])", "];", 255, 256, 7966, false), ("an alignment of an attribute", "extern int a __attribute__((aligned(", "sizeof(struct \{ int a __attribute__((aligned(", "4", "))); \})", ")));", 255, 256, 11528, true), ("an attribute among the specifiers", "extern int a __attribute__((aligned(", "sizeof(__attribute__((aligned(", "4", "))) int)", ")));", 256, 257, 7724, true), ("an _Alignas", "", "_Alignas(sizeof(struct \{ ", "int a;", " \})) int b;", "", 127, 128, 3201, false), ("a type of an enum", "typedef ", "enum e : __typeof__(", "int", ")", " T;", 127, 128, 2569, true)]
+
+let tooDeepText = "declarations, types and constants more than 256 deep inside each other"
+
+test 'whatever way the grammar comes back to itself is counted once and against one bound'
+	for (name, before, opens, inner, closes, after, most, past, column, isGnu) in nests 'nests'
+		for cTarget in CTarget.allCases 'targets'
+			if isGnu and cTarget.isCl() then continue 'targets'
+			let within = HeaderDeclarations.of(readText(cTarget, text: "{before}{opens.repeated(most as Count)}{inner}{closes.repeated(most as Count)}{after}"))
+			if within.refusal.isSome() then panic("{cTarget.rawValue}: {name} {most} deep: {refusalText(within)}")
+			if within.unit.effort.nesting != 0 then panic("{cTarget.rawValue}: {name} leaves {within.unit.effort.nesting} levels open")
+			for depth in [past as Count, 1000 as Count, 20000 as Count] 'past'
+				let deeper = HeaderDeclarations.of(readText(cTarget, text: "{before}{opens.repeated(depth)}{inner}{closes.repeated(depth)}{after}"))
+				if refusalText(deeper) != "main.c:1:{column}: {tooDeepText}" then panic("{cTarget.rawValue}: {name} {depth} deep: {started(refusalText(deeper))}")
+			end 'past'
+		end 'targets'
+	end 'nests'
+end 'whatever way the grammar comes back to itself is counted once and against one bound'
+
+function refusalText(d HeaderDeclarations) returns String
+	return d.refusal.clone().unwrap().describe() if d.refusal.isSome() else ""
+end 'refusalText'
+
+test 'the ways that a header nests by count together'
+	let types = "__typeof__(".repeated(100)
+	let constants = "(".repeated(100)
+	let text = "typedef {types}char[{constants}sizeof({types}int{")".repeated(100)}){")".repeated(100)}]{")".repeated(100)} T;"
+	Expect.equal(refusalText(HeaderDeclarations.of(readText(CTarget.x64Linux, text: text))), expected: "main.c:1:1826: {tooDeepText}")
+end 'the ways that a header nests by count together'
+
+test 'words that change nothing before a type take no stack'
+	for cTarget in [CTarget.x64Linux, CTarget.arm64Linux, CTarget.arm64Macos] 'targets'
+		let got = functionsOf(declaredBy(cTarget, text: "int f(int a[sizeof({"__extension__ ".repeated(300000)}int)]);"))
+		Expect.equal(got, expected: "int f(int [4])")
+	end 'targets'
+end 'words that change nothing before a type take no stack'
+
+// stepsOf is how many steps over what was read once a header takes.
+function stepsOf(cTarget CTarget, text String) returns Count
+	return HeaderDeclarations.of(readText(cTarget, text: text)).unit.effort.steps
+end 'stepsOf'
+
+test 'a reading takes at most a hundred million steps over what it has read'
+	var effort = Effort.none()
+	try effort.take(mostSteps, place: 1) otherwise panic("the last step is refused")
+	try effort.take(1, place: 7) otherwise (stop) 'stopped'
+		let isEnding = match stop 'stop'
+			at gives false
+			ending gives true
+		end 'stop'
+		let fault = stop.fault()
+		Expect.equal("{fault.place}: {fault.why} {isEnding}", expected: "7: headers that take more than 100000000 steps to read true")
+		return
+	end 'stopped'
+	panic("a step past the last is taken")
+end 'a reading takes at most a hundred million steps over what it has read'
+
+test 'a header whose constants are passed over again and again ends at the bound of steps'
+	let deep = "sizeof(struct \{ int b[".repeated(120)
+	let text = "extern int a[{deep}1/0{" + 1".repeated(420000)}{"]; \})".repeated(120)}];"
+	Expect.equal(refusalText(HeaderDeclarations.of(readText(CTarget.x64Linux, text: text))), expected: "main.c:1:58: headers that take more than 100000000 steps to read")
+end 'a header whose constants are passed over again and again ends at the bound of steps'
+
+test 'a member is looked for once in each record, however often cl finds it there'
+	var records = "struct M0 \{ int a; int b; \};"
+	for i in 1 to 40 'records'
+		records = "{records} struct M{i} \{ struct M{i - 1}; struct M{i - 1}; \};"
+	end 'records'
+	let gone = "{records} int f(int a[__builtin_offsetof(struct M40, gone)]);"
+	Expect.equal(functionsOf(declaredBy(CTarget.x64Windows, text: gone)), expected: "int f(int [?]) ! takes an array, and the length of 'a' is not known: an offset of 'gone', which struct M40 does not have (1)")
+	// The two fields of each of the 41 records, and the seven tokens of the constant that has no value.
+	Expect.equal(stepsOf(CTarget.x64Windows, text: gone), expected: 89)
+	let there = "{records} int f(int a[__builtin_offsetof(struct M40, b)]);"
+	Expect.equal(functionsOf(declaredBy(CTarget.x64Windows, text: there)), expected: "int f(int [4])")
+end 'a member is looked for once in each record, however often cl finds it there'
+
+test 'what a constant with no value has inside it is counted for each constant that passes over it'
+	let inner = "extern int a[1/0 + 1 + 1];"
+	Expect.equal(stepsOf(CTarget.x64Linux, text: inner), expected: 7)
+	Expect.equal(stepsOf(CTarget.x64Linux, text: "extern int a[sizeof(struct \{ int b[1/0 + 1 + 1]; \}) + _Generic];"), expected: 27)
+	Expect.equal(stepsOf(CTarget.x64Linux, text: "extern int a[sizeof(struct \{ int b[3]; \}) + 1];"), expected: 0)
+end 'what a constant with no value has inside it is counted for each constant that passes over it'
+
+test 'the paths of a header, a condition of cl and the typedefs behind a name count as steps'
+	Expect.equal(readFiles(CTarget.x64Linux, files: ["main.c", "#include \"abc.h\"\n", "abc.h", ""]).effort.steps, expected: 10)
+	Expect.equal(readText(CTarget.x64Windows, text: "#if 1 ? 2 : (3 ? 4 : 5)\n#endif").effort.steps, expected: 12)
+	Expect.equal(stepsOf(CTarget.x64Linux, text: "typedef int A; typedef A B; typedef B C; C f(C);"), expected: 9)
+end 'the paths of a header, a condition of cl and the typedefs behind a name count as steps'
+
+test 'only a closed file of the same size is held against one that is read, and by its bytes'
+	let same = readFiles(CTarget.x64Linux, files: ["main.c", "#include \"a.h\"\n#include \"b.h\"\n#include \"c.h\"\n", "a.h", "#pragma once\nx\n", "b.h", "#pragma once\ny\n", "c.h", "#pragma once\nlong\n"])
+	Expect.equal(outcome(same), expected: "x y long")
+	// Three times the 3 bytes of the name and those of the path, and the 15 bytes of a.h with one for the comparison.
+	Expect.equal(same.effort.steps, expected: 34)
+end 'only a closed file of the same size is held against one that is read, and by its bytes'
+
+test 'the place of a token of a chain of macros is held and not looked for'
+	var chain = StringArray.create(0)
+	chain.push("#define M0 int x;\n")
+	for i in 1 to 3000 'macros'
+		chain.push("#define M{i} M{i - 1} extern int x{i};\n")
+	end 'macros'
+	let unit = readText(CTarget.x64Linux, text: "{chain.joined(separator: "")}\n  M3000 __LINE__")
+	if unit.refusal.isSome() then panic("{outcome(unit)}")
+	for token in unit.tokens 'tokens'
+		if placeText(unit, token: token) != "main.c:3003:3" and token.use > 0 then panic("a token stands at {placeText(unit, token: token)}")
+	end 'tokens'
+end 'the place of a token of a chain of macros is held and not looked for'
+
+test 'a long name is cut in the text of a type'
+	let name = "T".repeated(5000)
+	let d = declaredBy(CTarget.x64Linux, text: "typedef int {name}; {name} f({name});")
+	let shown = "{"T".repeated(40)}..."
+	Expect.equal(functionsOf(d), expected: "{shown} f({shown})")
+end 'a long name is cut in the text of a type'

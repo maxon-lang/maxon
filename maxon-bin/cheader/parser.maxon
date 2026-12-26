@@ -73,7 +73,6 @@ type CParser
 	var words as Words32
 	// cursor is the token that is read next.
 	var cursor as Count
-	var nesting as Count
 	// scope is how many lists of parameters are open.
 	var scope as Count
 	var meanings as table.IntMap with CMeaning
@@ -93,13 +92,10 @@ type CParser
 	// givenNames are the names of the functions' parameters.
 	var givenNames as CGivenNames
 	var functionIds as CNameIds
-	var typedefIds as CNameIds
-	// isUnknown is whether the last Stop of a constant is a name that nothing declares.
-	var isUnknown as bool
 
 	static function make(consumes unit HeaderUnit) returns CParser
 		let cTarget = unit.cTarget
-		return CParser{types: CTypes.new(cTarget), words: wordsOf(unit.spellings, cTarget: cTarget), unit: unit, cursor: 0, nesting: 0, scope: 0, meanings: table.IntMap.new(), tags: table.IntMap.new(), hiddenNames: HiddenNames.create(0), hiddenTags: HiddenTags.create(0), packing: Option.none, packStack: PushedPacks.create(0), packPlace: noPlace, typeDepths: Words32.create(0), recordDepths: Words32.create(0), required: Words32.create(0), functions: CFunctions.create(0), givenNames: CGivenNames.new(), functionIds: CNameIds.new(), typedefIds: CNameIds.new(), isUnknown: false}
+		return CParser{types: CTypes.new(cTarget), words: wordsOf(unit.spellings, cTarget: cTarget), unit: unit, cursor: 0, scope: 0, meanings: table.IntMap.new(), tags: table.IntMap.new(), hiddenNames: HiddenNames.create(0), hiddenTags: HiddenTags.create(0), packing: Option.none, packStack: PushedPacks.create(0), packPlace: noPlace, typeDepths: Words32.create(0), recordDepths: Words32.create(0), required: Words32.create(0), functions: CFunctions.create(0), givenNames: CGivenNames.new(), functionIds: CNameIds.new()}
 	end 'make'
 
 	function kindAt(at Count) returns CTokenKind
@@ -172,14 +168,11 @@ type CParser
 		return true
 	end 'takes'
 
+	// deepen counts a declarator, or the specifiers before one, that starts at the next token. unit.effort.rise ends it.
 	function deepen(mutates self) throws Stop
-		if nesting == mostNesting then throw Stop.at(self.place(), why: "declarations more than {mostNesting} deep")
-		nesting = table.successor(nesting)
+		let place = self.place()
+		try unit.effort.deepen(Nested.declaration, place: place)
 	end 'deepen'
-
-	function rise(mutates self)
-		nesting = table.predecessor(nesting)
-	end 'rise'
 
 	// skipGroup steps over the tokens from an opening bracket to the one that closes it.
 	function skipGroup(mutates self) throws Stop
@@ -221,30 +214,47 @@ type CParser
 		end 'tokens'
 	end 'skipConstant'
 
-	// note keeps why something is not decided.
+	// note keeps why something is not decided, as a message shows it, since each reason may be a part of others.
 	function note(mutates self, kind CUndecidedKind, subject String, why String, place Place) returns CUndecidedId
-		types.undecideds.push(CUndecided.make(kind, subject: subject.clone(), why: why.clone(), place: place))
+		types.undecideds.push(CUndecided.make(kind, subject: shownText(subject, most: mostReasonBytes), why: shownText(why, most: mostReasonBytes), place: place))
 		return try table.predecessor(types.undecideds.count()) as CUndecidedId otherwise panic("cheader: more reasons than tokens")
 	end 'note'
 
 	// constant reads a constant. It is the reason where the constant has no value, or not the same one in each compiler; a name that
 	// nothing declares ends the reading.
 	function constant(mutates self, subject String) returns CConstant throws Stop
-		isUnknown = false
 		let start = cursor
+		let openScope = scope
+		let firstName = hiddenNames.count()
+		let firstTag = hiddenTags.count()
 		try 'reading'
 			let read = self.constantAt(start, rules: ConstantRules.constant(unit.cTarget))
 			cursor = read.next
 			return CConstant.known(read.number.clone())
 		end 'reading' otherwise (stop) 'stopped'
-			if isUnknown then throw stop
-			cursor = start
-			try self.skipConstant()
-			return match stop 'stop'
-				at(_, why) gives CConstant.unsure(self.note(CUndecidedKind.constant, subject: subject, why: "is not known: {why}", place: self.placeAt(start)))
+			let why = match stop 'stop'
+				at(_, why) gives why.clone()
+				ending throws stop
 			end 'stop'
+			cursor = start
+			scope = openScope
+			self.unhide(firstName, firstTag: firstTag)
+			try self.skipUnread()
+			return CConstant.unsure(self.note(CUndecidedKind.constant, subject: subject, why: "is not known: {why}", place: self.placeAt(start)))
 		end 'stopped'
 	end 'constant'
+
+	// skipUnread steps over a constant that was read as far as a Stop in it. A `#pragma pack` in it may have been done then, and is not
+	// done twice.
+	function skipUnread(mutates self) throws Stop
+		let start = cursor
+		try self.skipConstant()
+		let place = self.placeAt(start)
+		try unit.effort.take(try cursor - start otherwise panic("cheader: a constant that ends before its start"), place: place)
+		for at in start upto cursor 'tokens'
+			if self.kindAt(at) == CTokenKind.pack then throw Stop.ending(self.placeAt(at), why: "a #pragma pack inside a constant whose value the reader does not know")
+		end 'tokens'
+	end 'skipUnread'
 
 	// readPack does a `#pragma pack`.
 	function readPack(mutates self) throws Stop
@@ -301,6 +311,10 @@ extension CParser implements ConstantNames
 		return unit.spellings
 	end 'texts'
 
+	function spent(mutates self) returns borrowed Effort
+		return unit.effort
+	end 'spent'
+
 	// typeInside reads a type name at a token, and leaves the cursor where it was.
 	function typeInside(mutates self, at Count) returns CReadType throws Stop
 		let before = exchange(cursor, value: at)
@@ -350,8 +364,7 @@ extension CParser implements ConstantNames
 		let text = self.textAt(at)
 		let meaning = try meanings.get(self.spellingAt(at)) otherwise 'unknown'
 			if text.startsWith("__builtin_") then throw Stop.at(place, why: "'{shortened(text)}', which the reader has no value for")
-			isUnknown = true
-			throw Stop.at(place, why: self.unknownText(at))
+			throw Stop.ending(place, why: self.unknownText(at))
 		end 'unknown'
 		return match meaning 'meaning'
 			enumerator(number) gives Option.some(NamedValue.make(number.clone(), next: table.successor(at)))
@@ -389,8 +402,11 @@ extension CParser implements ConstantNames
 				none throws Stop.at(place, why: "{self.shownAt(at)} of {types.textOf(read.typeId)}{self.whyUnmeasured(read.typeId)}")
 			end 'measured'
 		end 'type'
-		if not isSize then throw Stop.at(place, why: "{self.shownAt(at)} of what is no type")
-		return try self.sizeOfLiteral(operand, place: place)
+		if not isSize and unit.cTarget.isCl() then throw Stop.at(place, why: "{self.shownAt(at)} of what is no type")
+		return match try self.literalAt(operand) 'literal'
+			some(literal) gives NamedValue.make(CNumber.of(literal.integer.bits(unit.cTarget) / 8, integer: self.sizeType()), next: literal.next)
+			none throws Stop.at(place, why: "{"the size" if isSize else "the alignment"} of an expression")
+		end 'literal'
 	end 'measureAt'
 
 	function whyUnmeasured(id CTypeId) returns String
@@ -400,37 +416,30 @@ extension CParser implements ConstantNames
 		end 'undecided'
 	end 'whyUnmeasured'
 
-	// sizeOfLiteral is `sizeof` of a number or a character, in parentheses or not. The size of another expression is not read.
-	function sizeOfLiteral(mutates self, operand Count, place Place) returns NamedValue throws Stop
-		var at = operand
-		var open = 0 as Count
-		while self.kindAt(at) == CTokenKind.leftParen 'open'
-			at = table.successor(at)
-			open = table.successor(open)
-		end 'open'
-		let token = self.tokenAt(at)
-		var next = table.successor(at)
-		while open > 0 and self.kindAt(next) == CTokenKind.rightParen 'close'
+	// literalAt is the type of the number or the character at a token, in parentheses or not and under any of `+`, `-`, `~` and `!`, or
+	// none where another expression stands there. What stands around the literal is kept in a list and takes no stack.
+	function literalAt(at Count) returns Option with CastType throws Stop
+		var around = CTokenKinds.create(0)
+		var next = at
+		while isAroundLiteral(self.kindAt(next)) 'around'
+			around.push(self.kindAt(next))
 			next = table.successor(next)
-			open = table.predecessor(open)
-		end 'close'
-		let rules = ConstantRules.constant(unit.cTarget)
-		if open > 0 or (token.kind != CTokenKind.number and token.kind != CTokenKind.character) then throw Stop.at(place, why: "the size of an expression")
-		if token.kind == CTokenKind.number 'number'
-			let number = try numberAt(unit.spellings, token: token, rules: rules)
-			return NamedValue.make(CNumber.of(number.integer.bits(unit.cTarget) / 8, integer: self.sizeType()), next: next)
-		end 'number'
-		let text = self.textAt(at)
-		if text.startsWith("u8") then throw Stop.at(place, why: "the size of a character of UTF-8")
-		let bytes = match text.byteAt(0) 'prefix'
-			'L' gives unit.cTarget.wideCharBits() / 8
-			'u' gives 2
-			'\'' or
-			'U' gives 4
-			default panic("cheader: a character with no prefix that C has")
-		end 'prefix'
-		return NamedValue.make(CNumber.of(bytes, integer: self.sizeType()), next: next)
-	end 'sizeOfLiteral'
+		end 'around'
+		let token = self.tokenAt(next)
+		if token.kind != CTokenKind.number and token.kind != CTokenKind.character then return Option.none
+		var integer = try literalType(unit.spellings, token: token, cTarget: unit.cTarget)
+		next = table.successor(next)
+		while not around.isEmpty() 'outward'
+			let kind = around.pop()
+			if kind != CTokenKind.leftParen 'operator'
+				integer = CInteger.signedInt if kind == CTokenKind.bang else integer.promoted()
+				continue 'outward'
+			end 'operator'
+			if self.kindAt(next) != CTokenKind.rightParen then return Option.none
+			next = table.successor(next)
+		end 'outward'
+		return Option.some(CastType.make(integer, next: next))
+	end 'literalAt'
 
 	// offsetAt is the value of `__builtin_offsetof(type, member)` at a token, whose member may be a path: `a.b[2].c`.
 	function offsetAt(mutates self, at Count) returns NamedValue throws Stop
@@ -446,7 +455,9 @@ extension CParser implements ConstantNames
 			let isElement = self.kindAt(next) == CTokenKind.leftBracket
 			next = table.successor(next)
 			if isElement 'element'
+				try unit.effort.deepen(Nested.declaration, place: place)
 				let index = try self.constantAt(next, rules: ConstantRules.constant(unit.cTarget))
+				unit.effort.rise()
 				if index.number.value.isNeg() or self.kindAt(index.next) != CTokenKind.rightBracket then throw Stop.at(place, why: "an offset with an index that is no number of an element")
 				let element = types.elementOf(inner)
 				let size = types.sizeOf(element.clone().unwrap()) if element.isSome() else Option.none as MaybeCount
@@ -470,37 +481,61 @@ extension CParser implements ConstantNames
 	end 'offsetAt'
 
 	// memberNamed is the member of a record, with its offset, looked for in the records with no name of their own too.
-	function memberNamed(id CTypeId, name String, place Place) returns CField throws Stop
-		let record = match types.formOf(id) 'form'
-			record(record) gives record
-			void or
-			integer or
-			float32 or
-			float64 or
-			pointer or
-			array or
-			function or
-			enumeration or
-			typedef or
-			undecided throws Stop.at(place, why: "an offset in {types.textOf(id)}{self.whyUnmeasured(id)}")
-		end 'form'
-		let held = types.recordAt(record)
-		if not held.isDefined or held.undecided.isSome() then throw Stop.at(place, why: "an offset in {types.textOf(id)}{self.whyUnmeasured(id)}")
-		for field in held.fields 'fields'
-			if field.name == name then return field.clone()
-			if not field.name.isEmpty() then continue 'fields'
-			let inner = try self.memberNamed(field.typeId, name: name, place: place) otherwise continue 'fields'
-			return CField.make(name.clone(), typeId: inner.typeId, offset: target.sum(field.offset, b: inner.offset), place: inner.place)
-		end 'fields'
-		if held.tail.isSome() and held.tail.clone().unwrap().name == name then return held.tail.clone().unwrap().clone()
-		throw Stop.at(place, why: "an offset of '{shortened(name)}', which {types.textOf(id)} does not have")
+	function memberNamed(mutates self, id CTypeId, name String, place Place) returns CField throws Stop
+		let record = self.laidOutRecord(id)
+		if not record.isSome() then throw Stop.at(place, why: "an offset in {types.textOf(id)}{self.whyUnmeasured(id)}")
+		var seen = SeenRecords.new()
+		return match try self.memberIn(record.clone().unwrap(), name: name, place: place, seen: seen) 'found'
+			some(field) gives field.clone()
+			none throws Stop.at(place, why: "an offset of '{shortened(name)}', which {types.textOf(id)} does not have")
+		end 'found'
 	end 'memberNamed'
+
+	// laidOutRecord is the record that a type is, where its members have their offsets.
+	function laidOutRecord(id CTypeId) returns MaybeRecord
+		let record = types.recordOf(id)
+		if not record.isSome() then return Option.none
+		let held = types.recordAt(record.clone().unwrap())
+		return record if held.isDefined and not held.undecided.isSome() else Option.none
+	end 'laidOutRecord'
+
+	// memberIn is memberNamed in one record. seen holds the records that were looked through, which cl lets a record hold any number of
+	// times with no name.
+	function memberIn(mutates self, record CRecordId, name String, place Place, mutates seen SeenRecords) returns Option with CField throws Stop
+		if seen.has(record as Count) then return Option.none
+		seen.insert(record as Count, value: true)
+		let count = types.recordAt(record).fields.count()
+		try unit.effort.take(count, place: place)
+		for at in 0 upto count 'fields'
+			let field = table.itemAt(types.recordAt(record).fields, at: at)
+			if field.name == name then return Option.some(field.clone())
+			if not field.name.isEmpty() then continue 'fields'
+			let offset = field.offset
+			let inner = self.laidOutRecord(field.typeId)
+			if not inner.isSome() then continue 'fields'
+			let found = try self.memberIn(inner.clone().unwrap(), name: name, place: place, seen: seen)
+			if not found.isSome() then continue 'fields'
+			let member = found.unwrap()
+			return Option.some(CField.make(name.clone(), typeId: member.typeId, offset: target.sum(offset, b: member.offset), place: member.place))
+		end 'fields'
+		let tail = types.recordAt(record).tail.clone()
+		return tail if tail.isSome() and tail.clone().unwrap().name == name else Option.none
+	end 'memberIn'
 
 	// reasonText is a reason after the name of what it is said of.
 	function reasonText(id CUndecidedId) returns String
 		return undecidedText(types.undecidedAt(id))
 	end 'reasonText'
 end 'CParser'
+
+typealias SeenRecords = table.IntMap with bool
+
+typealias CTokenKinds = Array with CTokenKind
+
+// isAroundLiteral is whether a token may stand before a literal of whose type literalAt knows.
+function isAroundLiteral(kind CTokenKind) returns bool
+	return kind == CTokenKind.leftParen or kind == CTokenKind.plus or kind == CTokenKind.minus or kind == CTokenKind.tilde or kind == CTokenKind.bang
+end 'isAroundLiteral'
 
 // CReadType is a type name, and the token after it.
 type CReadType

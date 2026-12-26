@@ -123,11 +123,6 @@ extension CParser
 		return Option.some(String.from(label))
 	end 'readLabel'
 
-	function positionText(place Place) returns String
-		let position = unit.sources.position(place)
-		return "{position.file}:{position.line}"
-	end 'positionText'
-
 	// checkFree refuses a name of the file that stands for something of another kind.
 	function checkFree(at Count, meaning Option with CMeaning, isKept bool) throws Stop
 		if meaning.isSome() and not isKept then throw Stop.at(self.placeAt(at), why: "'{self.textAt(at)}' is declared before as something else")
@@ -182,14 +177,13 @@ extension CParser
 			let answer = self.typedefSameness(first, again: made)
 			if answer == CSameness.same then return
 			let what = "is another type at" if answer == CSameness.different else "may be another type at"
-			let unsure = try self.undecidedType(CUndecidedKind.contents, subject: name, why: "{what} {self.positionText(first.place)}", place: declarator.place)
+			let unsure = try self.undecidedType(CUndecidedKind.contents, subject: name, why: "{what} {unit.sources.position(first.place).text()}", place: declarator.place)
 			table.setItemAt(types.typedefs, at: known.clone().unwrap() as Count, value: CTypedef.make(name, typeId: unsure, place: first.place, alignment: Option.none))
 			return
 		end 'again'
 		types.typedefs.push(made)
 		let id = try table.predecessor(types.typedefs.count()) as CTypedefId otherwise panic("cheader: more typedefs than tokens")
 		self.declare(self.spellingAt(at), meaning: CMeaning.typedefName(id))
-		typedefIds.insert(name, value: id as Count)
 	end 'declareTypedef'
 
 	// typedefSameness is whether a second typedef of a name is the type of the first. One that is the same as C declares functions, and
@@ -237,8 +231,8 @@ extension CParser
 		if not declarator.modifiers.isEmpty() then return
 		if read.madeRecord.isSome() 'record'
 			let id = read.madeRecord.clone().unwrap()
+			if not types.recordAt(id).tag.isEmpty() or not types.recordAt(id).alias.isEmpty() then return
 			var held = types.recordAt(id).clone()
-			if not held.tag.isEmpty() or not held.alias.isEmpty() then return
 			held.alias = name.clone()
 			self.renameReason(held.undecided, subject: name)
 			self.renameReason(held.byValue, subject: name)
@@ -246,8 +240,8 @@ extension CParser
 		end 'record'
 		if read.madeEnum.isSome() 'enumeration'
 			let id = read.madeEnum.clone().unwrap()
+			if not types.enumAt(id).tag.isEmpty() or not types.enumAt(id).alias.isEmpty() then return
 			var held = types.enumAt(id).clone()
-			if not held.tag.isEmpty() or not held.alias.isEmpty() then return
 			held.alias = name.clone()
 			self.renameReason(held.undecided, subject: name)
 			table.setItemAt(types.enums, at: id as Count, value: held)
@@ -328,12 +322,12 @@ extension CParser
 		let isLater = not types.signatureAt(first.signature).hasPrototype and types.signatureAt(made.signature).hasPrototype
 		var whole = self.composedOf(first, other: made) if isSame else made.clone() if isLater else first.clone()
 		if answer == CSameness.notKnown and not whole.undecided.isSome() 'unknown'
-			let why = "is declared at {self.positionText(first.place)} too, as '{types.declaredText(first.typeId, inner: first.name)}', which may not be the same"
+			let why = "is declared at {unit.sources.position(first.place).text()} too, as '{types.declaredText(first.typeId, inner: first.name)}', which may not be the same"
 			whole.undecided = Option.some(self.note(CUndecidedKind.declaration, subject: first.name, why: why, place: made.place))
 		end 'unknown'
 		if answer == CSameness.different or not isOneSymbol 'other'
 			let what = types.declaredText(first.typeId, inner: first.name) if not isSame else "the symbol '{first.symbol}'"
-			whole.undecided = Option.some(self.note(CUndecidedKind.declaration, subject: first.name, why: "is declared another way at {self.positionText(first.place)}: '{what}'", place: made.place))
+			whole.undecided = Option.some(self.note(CUndecidedKind.declaration, subject: first.name, why: "is declared another way at {unit.sources.position(first.place).text()}: '{what}'", place: made.place))
 		end 'other'
 		whole.symbol = made.symbol.clone() if hasLabel else first.symbol.clone()
 		whole.isFound = made.isFound if hasLabel else first.isFound

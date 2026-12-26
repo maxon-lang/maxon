@@ -85,7 +85,7 @@ function nextToken(mutates r Reader) returns CToken throws Stop
 		if macro.form == MacroForm.builtIn 'builtIn'
 			if macro.builtIn.isValue() then return try valueOf(r, builtIn: macro.builtIn, name: token)
 			let asksForFile = macro.builtIn == BuiltIn.hasInclude or macro.builtIn == BuiltIn.hasIncludeNext
-			if asksForFile and r.nesting > 0 then throw Stop.at(token.place, why: "'{r.spellings.textOf(token.text)}' in an argument of a macro")
+			if asksForFile and r.effort.nesting > 0 then throw Stop.at(token.place, why: "'{r.spellings.textOf(token.text)}' in an argument of a macro")
 			return token
 		end 'builtIn'
 		if macro.disabled 'painted'
@@ -141,8 +141,7 @@ function expand(mutates r Reader, name CToken, handle MacroHandle, consumes macr
 		if not (try takeOpening(r)) then return false
 		close = try readArguments(r, name: name, call: call)
 	end 'function'
-	r.macroUses.push(MacroUse.make(name, close: close))
-	call.use = try r.macroUses.count() as UseId otherwise panic("cheader: more macro uses than their bound")
+	call.use = r.use(name, close: close)
 	try expandArguments(r, call: call)
 	let start = r.pool.count()
 	let items = call.macro.itemCount()
@@ -264,8 +263,7 @@ function expandArgument(mutates r Reader, call Call, index Count) throws Stop
 	if argument.isExpanded then return
 	argument.isExpanded = true
 	argument.expandedStart = r.argumentTokens.count()
-	if r.nesting == mostNesting then throw Stop.at(r.usePlace, why: "macro calls more than {mostNesting} deep inside the arguments of macros")
-	r.nesting = table.successor(r.nesting)
+	try r.effort.deepen(Nested.argument, place: r.usePlace)
 	let start = r.pool.count()
 	try r.count(try argument.finish - argument.start otherwise panic("cheader: an argument that ends before its start"))
 	for at in argument.start upto argument.finish 'tokens'
@@ -282,7 +280,7 @@ function expandArgument(mutates r Reader, call Call, index Count) throws Stop
 	end 'expanded'
 	popContext(r)
 	r.pendingSpace = pending
-	r.nesting = table.predecessor(r.nesting)
+	r.effort.rise()
 	argument.expandedFinish = r.argumentTokens.count()
 	table.setItemAt(r.arguments, at: place, value: argument)
 end 'expandArgument'
@@ -346,9 +344,11 @@ function meet(mutates joint Joint, item BodyItem, isEmpty bool)
 	joint.pastes = item.pastes
 end 'meet'
 
-// writeToken puts a token after what the pool holds, or pastes it to the last where joint says so.
+// writeToken puts a token after what the pool holds, or pastes it to the last where joint says so. A long one counts as the tokens that
+// it is as long as, since whoever reads it goes over its text.
 function writeToken(mutates r Reader, consumes token CToken, mutates joint Joint, call Call) throws Stop
 	var written = token
+	try r.count(r.spellings.lengthOf(written.text) / textUnit)
 	if joint.pastes and not joint.leftIsEmpty 'pasted'
 		let left = try r.pool.pop() otherwise panic("cheader: nothing stands before a '##'")
 		written = try pasted(r, left: left, right: written, call: call)
@@ -380,7 +380,7 @@ function joinOption(mutates r Reader, option BodyItem, start Count, mutates join
 	r.pool.append(rest)
 end 'joinOption'
 
-// textUnit is how many bytes of a string or a pasted name count as a token against the bounds: a macro can double them.
+// textUnit is how many bytes of a token that a macro makes count as another against the bounds.
 let textUnit = 16 as Count
 
 // pasted is the token that left and right make as one text.

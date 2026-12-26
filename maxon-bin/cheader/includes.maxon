@@ -35,6 +35,7 @@ end 'headerNamed'
 // file that includes it, then in the directories in order. isNext starts after the directory that the asking file was found in.
 // Maxon's own header of the name stands where ownPlace says.
 function findHeader(mutates r Reader, header HeaderName, isNext bool, place Place) returns FoundHeader throws Stop
+	try r.effort.take(header.name.byteLength(), place: place)
 	let own = standardSource(r, name: header.name)
 	let stands = ownPlace(r.library, cTarget: r.cTarget, name: header.name)
 	if own.isSome() and stands == OwnPlace.first then return FoundHeader.at(own.unwrap(), directory: 0)
@@ -56,6 +57,7 @@ function findHeader(mutates r Reader, header HeaderName, isNext bool, place Plac
 		let isBeforeOwn = at < besides or stands != OwnPlace.beforeLibrary or not r.library.directories.contains(directory)
 		if own.isSome() and not isBeforeOwn then return FoundHeader.at(own.unwrap(), directory: 0)
 		let path = header.name.clone() if isAbsolute(header.name, cTarget: r.cTarget) else headerPath(directory, name: header.name)
+		try r.effort.take(path.byteLength(), place: place)
 		match try sourceAt(r, path: path, place: place) 'answer'
 			found(source) then return FoundHeader.at(source, directory: 0 if at < besides else target.sum(first, b: table.successor(at - besides)))
 			missing then continue 'directories'
@@ -114,10 +116,11 @@ function countBytes(mutates r Reader, n Count, place Place) throws Stop
 	if r.bytesRead > mostBytes then throw Stop.at(place, why: "more than {mostBytes} bytes of headers in all")
 end 'countBytes'
 
+// directoryOf is a path without the name of its file: a root with its separator, which `/a.h` is in, and any other without.
 function directoryOf(path String) returns String
 	for back in 1 to path.byteLength() 'bytes'
 		let at = path.byteLength() - back
-		if path.byteAt(at) == '/' or path.byteAt(at) == '\\' then return path.sliceBytes(0, endPos: at).clone()
+		if path.byteAt(at) == '/' or path.byteAt(at) == '\\' then return path.sliceBytes(0, endPos: max(at, 1)).clone()
 	end 'bytes'
 	return ""
 end 'directoryOf'
@@ -136,7 +139,9 @@ function includeSource(mutates r Reader, source Count, directory Count, place Pl
 	end 'given'
 	if r.once.has(r.sources.sourceAt(source).identity) then return
 	if r.cTarget.isGcc() or r.cTarget == CTarget.arm64Linux 'content'
-		for other in r.onceSources 'others'
+		let size = r.sources.sourceAt(source).size
+		for other in try (r.onceSources.get(size)).clone() otherwise table.Places.create(0) 'others'
+			try r.effort.take(target.sum(size, b: 1), place: place)
 			if r.sources.haveOneText(other, b: source) then throw Stop.at(place, why: "'{r.sources.pathOf(source)}' has the text of '{r.sources.pathOf(other)}', which a #pragma once closes: gcc takes the two for one file")
 		end 'others'
 	end 'content'

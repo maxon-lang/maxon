@@ -203,8 +203,38 @@ type Suffix
 	end 'make'
 end 'Suffix'
 
+// IntegerLiteral is a number as it is written, with its own type, which is narrower than any promoted one for cl's `1i8`.
+type IntegerLiteral
+	var value as Count
+	var integer as CInteger
+	var isUnsigned as bool
+
+	static function make(value Count, integer CInteger, suffix Suffix) returns IntegerLiteral
+		return IntegerLiteral{value: value, integer: integer, isUnsigned: suffix.isUnsigned}
+	end 'make'
+end 'IntegerLiteral'
+
+// literalType is the type of a number or a character as it stands, with no operator.
+function literalType(spellings Spellings, token CToken, cTarget CTarget) returns CInteger throws Stop
+	if token.kind == CTokenKind.number then return (try integerLiteral(spellings, token: token, cTarget: cTarget)).integer
+	return match spellings.textOf(token.text).byteAt(0) 'prefix'
+		'\'' gives CInteger.signedInt
+		'L' gives wideType(cTarget)
+		'u' gives CInteger.unsignedShort
+		'U' gives CInteger.unsignedInt
+		default panic("cheader: a character with no prefix that C has")
+	end 'prefix'
+end 'literalType'
+
 // numberAt is the value of a token that is a number.
 function numberAt(spellings Spellings, token CToken, rules ConstantRules) returns CNumber throws Stop
+	let read = try integerLiteral(spellings, token: token, cTarget: rules.cTarget)
+	if not rules.isCondition then return CNumber.converted(ast.I128.fromCount(read.value), integer: read.integer, cTarget: rules.cTarget)
+	let isUnsigned = not read.integer.isSigned(rules.cTarget) if rules.cTarget.isCl() else read.isUnsigned or read.value > mostSigned
+	return CNumber.of(read.value, integer: CInteger.unsignedLongLong if isUnsigned else CInteger.signedLongLong)
+end 'numberAt'
+
+function integerLiteral(spellings Spellings, token CToken, cTarget CTarget) returns IntegerLiteral throws Stop
 	let text = spellings.textOf(token.text)
 	let shown = shortened(text)
 	if token.kind != CTokenKind.number then throw Stop.at(token.place, why: "'{shown}' is no number")
@@ -228,18 +258,15 @@ function numberAt(spellings Spellings, token CToken, rules ConstantRules) return
 	let rest = text.sliceBytes(at, endPos: text.byteLength()).clone()
 	if isFloatRest(rest, base: base) then throw Stop.at(token.place, why: "'{shown}' is no integer")
 	if at == firstDigit then throw Stop.at(token.place, why: "'{shown}' is no number of C")
-	let suffix = match suffixOf(rest, cTarget: rules.cTarget) 'suffix'
+	let suffix = match suffixOf(rest, cTarget: cTarget) 'suffix'
 		some(found) gives found.clone()
 		none throws Stop.at(token.place, why: "'{shown}' has a suffix that the reader does not know")
 	end 'suffix'
-	let found = match typeOf(value, isDecimal: base == 10, suffix: suffix, cTarget: rules.cTarget) 'integer'
-		some(integer) gives integer
+	return match typeOf(value, isDecimal: base == 10, suffix: suffix, cTarget: cTarget) 'integer'
+		some(integer) gives IntegerLiteral.make(value, integer: integer, suffix: suffix)
 		none throws Stop.at(token.place, why: "'{shown}' has no type that holds it, or not the same one in each compiler")
 	end 'integer'
-	if not rules.isCondition then return CNumber.converted(ast.I128.fromCount(value), integer: found, cTarget: rules.cTarget)
-	let isUnsigned = not found.isSigned(rules.cTarget) if rules.cTarget.isCl() else suffix.isUnsigned or value > mostSigned
-	return CNumber.of(value, integer: CInteger.unsignedLongLong if isUnsigned else CInteger.signedLongLong)
-end 'numberAt'
+end 'integerLiteral'
 
 let mostSigned = 9223372036854775807 as Count
 
@@ -256,9 +283,10 @@ end 'digitOf'
 // isFloatRest is whether what stands after a number's digits makes it a floating one.
 function isFloatRest(rest String, base Count) returns bool
 	if rest.contains(".") then return true
-	let first = rest.byteAt(0) if not rest.isEmpty() else 0 as Byte
-	if base == 16 then return first == 'p' or first == 'P'
-	return base != 2 and (first == 'e' or first == 'E' or (base == 8 and first >= '8' and first <= '9' and rest.contains("e")))
+	let lower = rest.toLower()
+	if base == 16 then return lower.startsWith("p")
+	// `09e1` is a number of ten: its digits end at the first that no octal one has.
+	return base != 2 and (lower.startsWith("e") or (base == 8 and lower.contains("e") and (lower.startsWith("8") or lower.startsWith("9"))))
 end 'isFloatRest'
 
 // suffixOf is what a suffix says, or none for one that the target's compiler does not take.
@@ -301,7 +329,7 @@ function typeOf(value Count, isDecimal bool, suffix Suffix, cTarget CTarget) ret
 		none then types = wideFrom(CInteger.signedInt)
 		long then types = wideFrom(CInteger.signedLong)
 		longLong then types = wideFrom(CInteger.signedLongLong)
-		bits8 then types = CIntegers from [CInteger.signedChar, CInteger.unsignedChar]
+		bits8 then types = CIntegers from [CInteger.plainChar, CInteger.unsignedChar]
 		bits16 then types = CIntegers from [CInteger.signedShort, CInteger.unsignedShort]
 		bits32 then types = CIntegers from [CInteger.signedInt, CInteger.unsignedInt]
 		bits64 then types = CIntegers from [CInteger.signedLongLong, CInteger.unsignedLongLong]

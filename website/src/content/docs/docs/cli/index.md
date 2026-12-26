@@ -543,7 +543,9 @@ the later one, as the compilers take it with a warning. Two such definitions are
 itself, and one in a standard header that Maxon brings.
 
 The line that starts `headers read as` names the compiler, the target, the defines and the C library that the answers rest on.
-A header the reader cannot read to its end is refused with its place and message, and nothing is compared.
+A header the reader cannot read to its end is refused with its place and message, and nothing is compared. So is one that nests
+deeper, or takes more work, than the reader's bounds. What a message quotes of a header is cut where it is long, with a `?` for each
+control character and each byte that is not UTF-8.
 
 **The answer for a function**, where a given header declares a function of its type, is one of four:
 

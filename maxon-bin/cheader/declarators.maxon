@@ -111,7 +111,7 @@ extension CParser
 		while not pointers.isEmpty() 'reversed'
 			read.modifiers.push(pointers.pop())
 		end 'reversed'
-		self.rise()
+		unit.effort.rise()
 		return read
 	end 'readDeclarator'
 
@@ -144,14 +144,12 @@ extension CParser
 			read.effects.join(try self.readBracketAttributes(CAttributePlace.afterName))
 		end 'name' else if self.kind() == CTokenKind.leftParen and not self.opensParameters(naming) 'group'
 			self.step()
-			let inner = try self.readDeclarator(naming)
+			var inner = try self.readDeclarator(naming)
 			try self.expect(CTokenKind.rightParen, wanted: "a declarator ends")
 			read.nameAt = inner.nameAt.clone()
 			read.place = inner.place
 			read.effects.join(inner.effects)
-			for modifier in inner.modifiers 'modifiers'
-				read.modifiers.push(modifier.clone())
-			end 'modifiers'
+			read.modifiers = exchange(inner.modifiers, value: CModifiers.create(0))
 		end 'group' else if naming == CNaming.named 'none'
 			try self.refuse("a declaration has its name")
 		end 'none'
@@ -226,7 +224,6 @@ extension CParser
 	function readParameters(mutates self) returns CParameterList throws Stop
 		var list = CParameterList.start(self.place())
 		self.step()
-		try self.deepen()
 		let firstName = hiddenNames.count()
 		let firstTag = hiddenTags.count()
 		scope = table.successor(scope)
@@ -242,7 +239,6 @@ extension CParser
 		end 'types'
 		scope = table.predecessor(scope)
 		self.unhide(firstName, firstTag: firstTag)
-		self.rise()
 		try self.expect(CTokenKind.rightParen, wanted: "a list of parameters ends")
 		return list
 	end 'readParameters'
@@ -270,7 +266,7 @@ extension CParser
 				list.isVariadic = true
 				return
 			end 'variadic'
-			if list.parameters.count() == mostParameters then throw Stop.at(self.place(), why: "a function of more than {mostParameters} parameters")
+			if list.parameters.count() == mostParameters then throw Stop.ending(self.place(), why: "a function of more than {mostParameters} parameters")
 			try self.readParameter(list)
 			if not self.takes(CTokenKind.comma) then return
 		end 'parameters'

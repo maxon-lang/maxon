@@ -1,4 +1,4 @@
-// CastType is a type in parentheses, and the token after its `)`.
+// CastType is the integer type of a cast or of a literal, and the token after it.
 type CastType
 	var integer as CInteger
 	var next as Count
@@ -23,6 +23,8 @@ interface ConstantNames
 	// tokenAt is token at, or one of kind end past the last.
 	function tokenAt(at Count) returns CToken
 	function texts() returns borrowed Spellings
+	// spent is the reading's, which the constant is a part of.
+	function spent(mutates self) returns borrowed Effort
 	// castAt is the integer type whose name starts at token at, after a `(`, or none where no type does. A type that is no integer
 	// is a Stop.
 	function castAt(mutates self, at Count) returns Option with CastType throws Stop
@@ -44,28 +46,27 @@ end 'Constant'
 // ConstantLevel is where in a constant an operand stands.
 type ConstantLevel implements Cloneable
 	let rules as ConstantRules
-	let nesting as Count
 	// isUnevaluated is whether an operator leaves the operand out, in which nothing is refused for its value.
 	let isUnevaluated as bool
 	// isSkipped is whether that is an `&&` or an `||`, whose own value does not depend on the operand's type.
 	let isSkipped as bool
 
 	static function start(consumes rules ConstantRules) returns ConstantLevel
-		return ConstantLevel{rules: rules, nesting: 0, isUnevaluated: false, isSkipped: false}
+		return ConstantLevel{rules: rules, isUnevaluated: false, isSkipped: false}
 	end 'start'
 
-	function deeper(place Place) returns ConstantLevel throws Stop
-		if nesting == mostNesting then throw Stop.at(place, why: "a constant more than {mostNesting} operators and parentheses deep")
-		return ConstantLevel{rules: rules.clone(), nesting: table.successor(nesting), isUnevaluated: isUnevaluated, isSkipped: isSkipped}
-	end 'deeper'
+	// nested is what an operator of the constant, or a parenthesis, is counted as.
+	function nested() returns Nested
+		return Nested.condition if rules.isCondition else Nested.declaration
+	end 'nested'
 
 	// leavingOut is the level of an operand that is left out where isLeftOut holds.
 	function leavingOut(isLeftOut bool) returns ConstantLevel
-		return ConstantLevel{rules: rules.clone(), nesting: nesting, isUnevaluated: isUnevaluated or isLeftOut, isSkipped: isSkipped}
+		return ConstantLevel{rules: rules.clone(), isUnevaluated: isUnevaluated or isLeftOut, isSkipped: isSkipped}
 	end 'leavingOut'
 
 	function skipping(isLeftOut bool) returns ConstantLevel
-		return ConstantLevel{rules: rules.clone(), nesting: nesting, isUnevaluated: isUnevaluated or isLeftOut, isSkipped: isSkipped or isLeftOut}
+		return ConstantLevel{rules: rules.clone(), isUnevaluated: isUnevaluated or isLeftOut, isSkipped: isSkipped or isLeftOut}
 	end 'skipping'
 
 	// valued is exact as a value of type: an unsigned one wraps, and a signed one that does not hold it is no constant.
@@ -89,24 +90,30 @@ end 'ConstantLevel'
 extension ConstantNames
 	// constantAt reads the constant expression that starts at token at, up to the token that is no part of it: a conditional
 	// expression, in which no comma and no assignment stands. What has no value, or not the same one in each compiler, is a Stop at
-	// its place.
+	// its place, after which the reading may go on, as deep as it was.
 	function constantAt(mutates self, at Count, consumes rules ConstantRules) returns Constant throws Stop
-		return try self.choiceAt(at, level: ConstantLevel.start(rules))
+		let before = self.spent().nesting
+		return try self.choiceAt(at, level: ConstantLevel.start(rules)) otherwise (stop) 'stopped'
+			self.spent().riseTo(before)
+			throw stop
+		end 'stopped'
 	end 'constantAt'
 
 	function choiceAt(mutates self, at Count, consumes level ConstantLevel) returns Constant throws Stop
 		let condition = try self.binaryAt(at, above: 0, level: level.clone())
 		let question = self.tokenAt(condition.next)
 		if question.kind != CTokenKind.question then return condition
-		let deeper = try level.deeper(question.place)
+		try self.spent().deepen(level.nested(), place: question.place)
 		let takesSecond = not condition.number.isZero()
 		let secondAt = table.successor(condition.next)
-		let second = try self.choiceAt(secondAt, level: deeper.leavingOut(not takesSecond))
+		let second = try self.choiceAt(secondAt, level: level.leavingOut(not takesSecond))
 		let colon = self.tokenAt(second.next)
 		if colon.kind != CTokenKind.colon then throw Stop.at(colon.place, why: "a '?' with no ':'")
-		let third = try self.choiceAt(table.successor(second.next), level: deeper.leavingOut(takesSecond))
+		let third = try self.choiceAt(table.successor(second.next), level: level.leavingOut(takesSecond))
+		self.spent().rise()
 		let integer = second.number.integer.joined(third.number.integer, cTarget: level.rules.cTarget)
 		if level.rules.isClCondition() 'cl'
+			try self.spent().take(try third.next - secondAt otherwise panic("cheader: a '?' that ends before its start"), place: question.place)
 			if self.holdsQuestion(secondAt, until: third.next) then throw Stop.at(question.place, why: "a '?' inside another with no parentheses, which cl reads otherwise")
 			if second.number.integer != third.number.integer then throw Stop.at(question.place, why: "a '?' of a signed and an unsigned number, which cl does not convert")
 		end 'cl'
@@ -166,20 +173,23 @@ extension ConstantNames
 			let shown = "the end of the constant" if kind == CTokenKind.end else "'{shortened(self.texts().textOf(token.text))}'"
 			throw Stop.at(token.place, why: "{shown} where a constant has an operand")
 		end 'other'
-		let deeper = try level.deeper(token.place)
+		try self.spent().deepen(level.nested(), place: token.place)
 		if isOperator 'operator'
-			let operand = try self.unaryAt(next, level: deeper)
+			let operand = try self.unaryAt(next, level: level.clone())
+			self.spent().rise()
 			return Constant.make(try negated(level, kind: kind, operand: operand.number, place: token.place), next: operand.next)
 		end 'operator'
 		if not level.rules.isCondition 'constant'
 			let found = try self.castAt(next)
 			if found.isSome() 'cast'
 				let cast = found.unwrap()
-				let operand = try self.unaryAt(cast.next, level: deeper)
+				let operand = try self.unaryAt(cast.next, level: level.clone())
+				self.spent().rise()
 				return Constant.make(CNumber.converted(operand.number.value, integer: cast.integer, cTarget: level.rules.cTarget), next: operand.next)
 			end 'cast'
 		end 'constant'
-		let inner = try self.choiceAt(next, level: deeper)
+		let inner = try self.choiceAt(next, level: level.clone())
+		self.spent().rise()
 		if self.tokenAt(inner.next).kind != CTokenKind.rightParen then throw Stop.at(token.place, why: "a '(' in a constant with no ')' where its value ends")
 		return Constant.make(inner.number.clone(), next: table.successor(inner.next))
 	end 'unaryAt'
@@ -235,7 +245,48 @@ function calculated(c ConstantLevel, kind CTokenKind, left CNumber, right CNumbe
 		star gives try c.valued(ast.mulWide(a, b: b), integer: integer, place: place)
 		slash gives try c.valued(ast.quoTrunc(a, b: b), integer: integer, place: place)
 		percent gives try remainder(c, a: a, b: b, integer: integer, place: place)
-		default panic("cheader: an operator that no level has")
+		name or
+		number or
+		character or
+		string or
+		leftBracket or
+		rightBracket or
+		leftParen or
+		rightParen or
+		leftBrace or
+		rightBrace or
+		dot or
+		arrow or
+		plusPlus or
+		minusMinus or
+		tilde or
+		bang or
+		shiftLeft or
+		shiftRight or
+		ampersandAmpersand or
+		barBar or
+		question or
+		colon or
+		semicolon or
+		ellipsis or
+		equal or
+		starEqual or
+		slashEqual or
+		percentEqual or
+		plusEqual or
+		minusEqual or
+		shiftLeftEqual or
+		shiftRightEqual or
+		ampersandEqual or
+		caretEqual or
+		barEqual or
+		comma or
+		hashMark or
+		hashHash or
+		pack or
+		headerName or
+		stray or
+		end gives panic("cheader: a token that calculates nothing of two operands")
 	end 'operator'
 end 'calculated'
 
