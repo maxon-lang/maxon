@@ -1,0 +1,228 @@
+let cpuTextBase = 0x400000 as Count
+
+let cpuRuntimePc = 0x400004 as Count
+
+let cpuLeafBodyPc = 0x40002C as Count
+
+let cpuWorkBodyPc = 0x400044 as Count
+
+let cpuWorkInlinedPc = 0x40004C as Count
+
+let cpuWorkReturnPc = 0x400046 as Count
+
+let cpuMainReturnPc = 0x400068 as Count
+
+function cpuTestSidecar() returns mxdbg.MxdbgReader
+	var w = mxdbg.MxdbgWriter.create()
+	w.addFunction("runtime::spin", displayName: "rt.spin", origin: mxdbg.MxdbgOrigin.runtime, codeStart: 0, codeEnd: 32, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	w.addFunction("app::leaf", displayName: "leaf", origin: mxdbg.MxdbgOrigin.authored, codeStart: 32, codeEnd: 64, prologueOffset: 8, frameSize: 0, paramCount: 0)
+	w.addFunction("app::work", displayName: "work", origin: mxdbg.MxdbgOrigin.authored, codeStart: 64, codeEnd: 96, prologueOffset: 4, frameSize: 0, paramCount: 0)
+	w.addFunction("app::main", displayName: "main", origin: mxdbg.MxdbgOrigin.authored, codeStart: 96, codeEnd: 128, prologueOffset: 4, frameSize: 0, paramCount: 0)
+	w.addInlineSite("inlinedHot", parent: mxdbg.MxdbgNoInlineSite, callFileId: mxdbg.MxdbgNoSourceFile, callLine: 0, callColumn: 0, origin: mxdbg.MxdbgOrigin.authored)
+	w.addInlineRange(72, codeEnd: 88, site: 0)
+	return readSidecar(w, targetTriple: "x64-linux")
+end 'cpuTestSidecar'
+
+function cpuSample(frames Array with Count, truncated bool = false, system bool = false, external bool = false) returns mxdbg.MxcpuSample
+	return mxdbg.MxcpuSample.make(truncated, system: system, external: external, frames: frames.clone() as mxdbg.MxcpuFrames)
+end 'cpuSample'
+
+function standardCpuSamples() returns mxdbg.MxcpuSamples
+	var samples = mxdbg.MxcpuSamples.create(0)
+	// Inline expansion inside work -> inlinedHot called from main
+	samples.push(cpuSample([cpuWorkInlinedPc, cpuMainReturnPc]))
+	// Two identical stacks main;work;leaf merge into one row of 2 samples
+	samples.push(cpuSample([cpuLeafBodyPc, cpuWorkReturnPc, cpuMainReturnPc]))
+	samples.push(cpuSample([cpuLeafBodyPc, cpuWorkReturnPc, cpuMainReturnPc]))
+	// Distinct stack main;leaf
+	samples.push(cpuSample([cpuLeafBodyPc, cpuMainReturnPc]))
+	return samples
+end 'standardCpuSamples'
+
+function cpuDataOf(consumes samples mxdbg.MxcpuSamples, rate Count = 100, textBase Count = cpuTextBase, wallTime bool = false, status mxdbg.MxcpuStatus = mxdbg.MxcpuStatus.completed, durationNanos Count = 250000000, cut bool = false, lostSamples Count = 0) returns mxdbg.MxcpuData
+	return mxdbg.MxcpuData.make([0, 0, 0, 0, 0, 0, 0, 0] as ByteArray, rate: rate, textBase: textBase, wallTime: wallTime, status: status, durationNanos: durationNanos, cut: cut, lostSamples: lostSamples, samples: samples)
+end 'cpuDataOf'
+
+function mustCpuReport(reader mxdbg.MxdbgReader, data mxdbg.MxcpuData, minPercent ProfileShare = 0.0) returns ProfileReport
+	return try cpuReportOf(reader, data: data, executable: "app.exe", minPercent: minPercent) otherwise (e) 'err'
+		panic("cpuReportOf failed unexpectedly: {e.text()}")
+	end 'err'
+end 'mustCpuReport'
+
+function appendWord(mutates buf ByteArray, value Count)
+	let at = buf.count()
+	for _ in 0 upto wordBytes 'zeros'
+		buf.push(0)
+	end 'zeros'
+	putWord(buf, at: at, value: value)
+end 'appendWord'
+
+test 'cpu profile report renders exact text, json and folded output with inline expansion'
+	let reader = cpuTestSidecar()
+	let layout = mxdbg.MxcpuLayout.own()
+	let image = cpuDataOf(standardCpuSamples()).image(layout)
+	let parsed = try mxdbg.MxcpuData.parse(image, layout: layout) otherwise (e) 'err'
+		panic("parse failed: {e.text()}")
+	end 'err'
+	let report = mustCpuReport(reader, data: parsed)
+	let wantText = "profile: app.exe\nsamples: 4 at 100 Hz over 0.25s\nunsymbolized: 0 samples (0.0%)\nruntime: 0 samples (0.0%) in the runtime's own code, chiefly its scheduler and its monitor, which wake, park and watch the program's tasks: it grows with how often they sleep or wait. The tables list its rows\nstacks: 0 truncated, 0 unreadable\n\n=== hot functions (self time) ===\n 75.0%        3  leaf\n 25.0%        1  inlinedHot\n  0.0%        0  main\n  0.0%        0  work\n  (0 functions below 0% not shown)\n\n=== call tree ===\n100.0%        4  main\n 75.0%        3    work\n 50.0%        2      leaf\n 25.0%        1      inlinedHot\n 25.0%        1    leaf\n  (0 nodes below 0% not shown)\n\n=== stacks ===\n  one row per sampled call stack, named by its outermost frame\n 50.0%        2  main\n 25.0%        1  main\n 25.0%        1  main\n  (0 stacks below 0% not shown)\n"
+	expectText("cpu text report", got: report.text(), want: wantText)
+	expectText("cpu folded report", got: report.folded(), want: "main;leaf 1\nmain;work;inlinedHot 1\nmain;work;leaf 2\n")
+	let wantJson = "\{\"exe\":\"app.exe\",\"runCompleted\":true,\"rateHz\":100,\"durationSeconds\":0.25,\"lostSamples\":0,\"wallTime\":false,\"samples\":4,\"captures\":4,\"samplesUnsymbolized\":0,\"samplesInRuntime\":0,\"runtimeCode\":\"chiefly the runtime's scheduler and its monitor\",\"stacksUnreadable\":0,\"stacksTruncated\":0,\"columns\":[\{\"name\":\"samples\",\"unit\":\"count\"\}],\"functions\":[\{\"name\":\"leaf\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"inlinedHot\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"main\",\"selfSamples\":0,\"totalSamples\":4\},\{\"name\":\"work\",\"selfSamples\":0,\"totalSamples\":3\}],\"tree\":[\{\"path\":\"main\",\"function\":\"main\",\"samples\":4,\"selfSamples\":0\},\{\"path\":\"main;leaf\",\"function\":\"leaf\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"main;work\",\"function\":\"work\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;work;inlinedHot\",\"function\":\"inlinedHot\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"main;work;leaf\",\"function\":\"leaf\",\"samples\":2,\"selfSamples\":2\}],\"stacks\":[\{\"root\":\"main\",\"samples\":2\},\{\"root\":\"main\",\"samples\":1\},\{\"root\":\"main\",\"samples\":1\}]\}"
+	expectText("cpu json report", got: report.json(), want: wantJson)
+end 'cpu profile report renders exact text, json and folded output with inline expansion'
+
+test 'cut cpu profile file renders PARTIAL banner, runCompleted false and keeps whole samples before cut'
+	let reader = cpuTestSidecar()
+	let layout = mxdbg.MxcpuLayout.own()
+	var samples = mxdbg.MxcpuSamples.create(0)
+	samples.push(cpuSample([cpuWorkBodyPc, cpuMainReturnPc]))
+	samples.push(cpuSample([cpuLeafBodyPc, cpuMainReturnPc]))
+	let full = cpuDataOf(samples).image(layout)
+	// Slice one byte off the end record so the file is cut after the two whole samples
+	var cutImage = ByteArray.create(0)
+	let cutLen = try full.count() - 1 otherwise panic("empty cpu profile image")
+	for i in 0 upto cutLen 'copy'
+		cutImage.push(full.get(i))
+	end 'copy'
+	let parsed = try mxdbg.MxcpuData.parse(cutImage, layout: layout) otherwise (e) 'err'
+		panic("cut parse failed: {e.text()}")
+	end 'err'
+	if not parsed.cut then panic("expected cut == true")
+	let report = mustCpuReport(reader, data: parsed)
+	expectIn("PARTIAL banner", text: report.text(), part: "PARTIAL: the profile file was cut off before its end record")
+	expectIn("runCompleted false", text: report.json(), part: "\"runCompleted\":false,")
+	expectText("kept samples folded", got: report.folded(), want: "main;leaf 1\nmain;work 1\n")
+end 'cut cpu profile file renders PARTIAL banner, runCompleted false and keeps whole samples before cut'
+
+test 'every byte flipped in a cpu profile file never panics through parse and report rendering'
+	let reader = cpuTestSidecar()
+	let layout = mxdbg.MxcpuLayout.own()
+	var samples = standardCpuSamples()
+	samples.push(cpuSample([0x7FFF0001], system: true))
+	samples.push(cpuSample([0x7FFF0002], external: true))
+	let good = cpuDataOf(samples, wallTime: true, lostSamples: 3).image(layout)
+	for i in 0 upto good.count() 'flips'
+		var mutated = good.clone()
+		let flipped = (mutated.get(i) xor 0xFF) as Byte
+		try mutated.set(i, value: flipped) otherwise panic("flip: index out of range")
+		let parsed = try mxdbg.MxcpuData.parse(mutated, layout: layout) otherwise 'refused'
+			continue 'flips'
+		end 'refused'
+		let report = try cpuReportOf(reader, data: parsed, executable: "app.exe", minPercent: 0.0) otherwise 'wrongBuild'
+			continue 'flips'
+		end 'wrongBuild'
+		let t = report.text()
+		let j = report.json()
+		let f = report.folded()
+		if t.isEmpty() or j.isEmpty() or f.byteLength() == u64.max then panic("flip {i}: invalid report rendering")
+	end 'flips'
+end 'every byte flipped in a cpu profile file never panics through parse and report rendering'
+
+test 'overflow stress test with two u64.max lost records, u64.max duration and pc below textBase never traps'
+	let reader = cpuTestSidecar()
+	let layout = mxdbg.MxcpuLayout.own()
+	// Start from a valid cut header so buildId matches the sidecar, then append raw sample, lost, and end records.
+	var raw = cpuDataOf(mxdbg.MxcpuSamples.create(0), cut: true).image(layout)
+	// Sample with pc < textBase
+	appendWord(raw, value: 1)
+	appendWord(raw, value: 0)
+	appendWord(raw, value: 1)
+	appendWord(raw, value: 0x100)
+	// Real in-text sample
+	appendWord(raw, value: 1)
+	appendWord(raw, value: 0)
+	appendWord(raw, value: 1)
+	appendWord(raw, value: cpuWorkBodyPc)
+	// Two lost records each carrying u64.max
+	appendWord(raw, value: 2)
+	appendWord(raw, value: u64.max)
+	appendWord(raw, value: 2)
+	appendWord(raw, value: u64.max)
+	// End record with durationNanos = u64.max
+	appendWord(raw, value: 3)
+	appendWord(raw, value: 0)
+	appendWord(raw, value: u64.max)
+	let parsed = try mxdbg.MxcpuData.parse(raw, layout: layout) otherwise (e) 'err'
+		panic("stress parse failed: {e.text()}")
+	end 'err'
+	let report = mustCpuReport(reader, data: parsed)
+	let text = report.text()
+	let json = report.json()
+	let folded = report.folded()
+	expectIn("saturated lost line", text: text, part: "lost: {u64.max} samples dropped")
+	expectIn("max duration formatted", text: text, part: "over 18446744073.71s\n")
+	expectIn("pc below textBase formatted as external", text: folded, part: "[external code 0x100] 1\n")
+	expectIn("lost samples row in folded", text: folded, part: "[lost samples] {u64.max}\n")
+	expectIn("json holds saturated total", text: json, part: "\"samples\":{u64.max},")
+end 'overflow stress test with two u64.max lost records, u64.max duration and pc below textBase never traps'
+
+test 'cpu profile from another build is refused naming the executable'
+	let reader = cpuTestSidecar()
+	let other = mxdbg.MxcpuData.make("other-id".toByteArray(), rate: 100, textBase: cpuTextBase, wallTime: false, status: mxdbg.MxcpuStatus.completed, durationNanos: 1000000, cut: false, lostSamples: 0, samples: mxdbg.MxcpuSamples.create(0))
+	let report = try cpuReportOf(reader, data: other, executable: "myprog.exe", minPercent: 0.0) otherwise (e) 'refused'
+		table.assertEqStr(e.text(), expected: "the CPU profile was not written by myprog.exe", label: "wrong build error")
+		return
+	end 'refused'
+	panic("expected CpuProfileError.wrongBuild for mismatched build ID, got {report.text()}")
+end 'cpu profile from another build is refused naming the executable'
+
+test 'zero-sample cpu profile renders cleanly'
+	let reader = cpuTestSidecar()
+	let report = mustCpuReport(reader, data: cpuDataOf(mxdbg.MxcpuSamples.create(0), durationNanos: 0))
+	expectIn("zero samples header", text: report.text(), part: "samples: 0 at 100 Hz over 0s\n")
+	expectText("zero samples folded", got: report.folded(), want: "")
+	expectIn("zero samples json", text: report.json(), part: "\"samples\":0,\"captures\":0,")
+end 'zero-sample cpu profile renders cleanly'
+
+test 'lost samples add a lost header line and a [lost samples] row'
+	let reader = cpuTestSidecar()
+	var samples = mxdbg.MxcpuSamples.create(0)
+	samples.push(cpuSample([cpuWorkBodyPc, cpuMainReturnPc]))
+	let report = mustCpuReport(reader, data: cpuDataOf(samples, lostSamples: 3))
+	expectIn("lost header", text: report.text(), part: "lost: 3 samples dropped while the profile buffer was full\n")
+	expectIn("lost row in folded", text: report.folded(), part: "[lost samples] 3\n")
+	expectIn("lost count in json", text: report.json(), part: "\"lostSamples\":3,")
+end 'lost samples add a lost header line and a [lost samples] row'
+
+test 'truncated flag alone marks a stack truncated; an unflagged 64-frame stack is whole'
+	let reader = cpuTestSidecar()
+	let fullDepth = 64 as Count
+	var samples = mxdbg.MxcpuSamples.create(0)
+	// Flagged truncated with 2 frames
+	samples.push(cpuSample([cpuLeafBodyPc, cpuWorkReturnPc], truncated: true))
+	// Unflagged 64-frame stack is whole, not truncated
+	var deep = mxdbg.MxcpuFrames.create(0)
+	deep.push(cpuLeafBodyPc)
+	for _ in 1 upto fullDepth 'fill'
+		deep.push(cpuWorkReturnPc)
+	end 'fill'
+	samples.push(mxdbg.MxcpuSample.make(false, system: false, external: false, frames: deep))
+	let report = mustCpuReport(reader, data: cpuDataOf(samples))
+	expectIn("stacksTruncated in text", text: report.text(), part: "stacks: 1 truncated, 0 unreadable\n")
+	expectIn("stacksTruncated in json", text: report.json(), part: "\"stacksTruncated\":1,")
+	expectIn("truncated outermost frame in folded", text: report.folded(), part: "[truncated];work;leaf 1\n")
+end 'truncated flag alone marks a stack truncated; an unflagged 64-frame stack is whole'
+
+test 'system, external and runtime samples render their synthetic and runtime frames'
+	let reader = cpuTestSidecar()
+	var samples = mxdbg.MxcpuSamples.create(0)
+	samples.push(cpuSample([0x7FF80010], system: true))
+	samples.push(cpuSample([0x7FF80020], external: true))
+	samples.push(cpuSample([cpuRuntimePc]))
+	let report = mustCpuReport(reader, data: cpuDataOf(samples))
+	expectText("system external runtime folded", got: report.folded(), want: "[external code 0x7ff80020] 1\n[system 0x7ff80010] 1\nrt.spin 1\n")
+	expectIn("unsymbolized counts synthetic leaves", text: report.text(), part: "unsymbolized: 2 samples (66.7%)\n")
+	expectIn("runtime share", text: report.text(), part: "runtime: 1 samples (33.3%)")
+end 'system, external and runtime samples render their synthetic and runtime frames'
+
+test 'wallTime header note and aborted status render in text and json'
+	let reader = cpuTestSidecar()
+	var samples = mxdbg.MxcpuSamples.create(0)
+	samples.push(cpuSample([cpuWorkBodyPc, cpuMainReturnPc]))
+	let report = mustCpuReport(reader, data: cpuDataOf(samples, wallTime: true, status: mxdbg.MxcpuStatus.aborted))
+	expectIn("wall time note", text: report.text(), part: "wall time: samples follow wall time, so the total is time wanted, not CPU time used\n")
+	expectIn("aborted PARTIAL banner", text: report.text(), part: "PARTIAL: the program ended by a panic or a fault before its exit door — this profile describes the part that ran\n")
+	expectIn("wallTime json", text: report.json(), part: "\"wallTime\":true,")
+	expectIn("aborted runCompleted json", text: report.json(), part: "\"runCompleted\":false,")
+end 'wallTime header note and aborted status render in text and json'

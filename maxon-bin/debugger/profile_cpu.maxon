@@ -1,0 +1,122 @@
+// The report of a self-sampled CPU profile: the records of a `.mxcpu` file, named from the program's sidecar (with inline
+// expansion), merged and charged to ProfileReport (profile_report.maxon).
+
+union CpuProfileError implements Error
+	wrongBuild(executable String)
+
+	function text() returns String
+		return match self 'reason'
+			wrongBuild(executable) gives "the CPU profile was not written by {executable}"
+		end 'reason'
+	end 'text'
+end 'CpuProfileError'
+
+// textOffsetOf converts a raw PC into a .text offset without underflow; return addresses step back by one byte to the call.
+function textOffsetOf(pc Count, textBase Count, top bool) returns Option with Count
+	if pc < textBase then return Option.none
+	let raw = pc - textBase
+	if top then return Option.some(raw)
+	if raw == 0 then return Option.none
+	return Option.some(table.predecessor(raw))
+end 'textOffsetOf'
+
+function textFunctionAt(reader mxdbg.MxdbgReader, pc Count, textBase Count, top bool) returns Option with Count
+	return match consumes textOffsetOf(pc, textBase: textBase, top: top) 'offset'
+		some(at) gives reader.functionAt(at)
+		none gives Option.none
+	end 'offset'
+end 'textFunctionAt'
+
+function resolvePhysicalFrames(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames) returns ProfileFrames
+	var allInText = true
+	for frame in physical 'check'
+		if not textFunctionAt(reader, pc: frame.pc, textBase: textBase, top: frame.top).isSome() 'outside'
+			allInText = false
+			break 'check'
+		end 'outside'
+	end 'check'
+	if allInText then return namedLogicalFrames(reader, textBase: textBase, physical: physical)
+	var frames = ProfileFrames.create(0)
+	var at = physical.count()
+	while at > 0 'outermostFirst'
+		at = table.predecessor(at)
+		let frame = table.itemAt(physical, at: at)
+		if textFunctionAt(reader, pc: frame.pc, textBase: textBase, top: frame.top).isSome() 'inText'
+			var single = PhysicalFrames.create(0)
+			single.push(frame.clone())
+			for logical in namedLogicalFrames(reader, textBase: textBase, physical: single) 'logical'
+				frames.push(logical.clone())
+			end 'logical'
+		end 'inText' else 'external'
+			frames.push(ProfileFrame.externalCode(frame.pc))
+		end 'external'
+	end 'outermostFirst'
+	return frames
+end 'resolvePhysicalFrames'
+
+function cpuSampleFrames(reader mxdbg.MxdbgReader, sample mxdbg.MxcpuSample, textBase Count) returns ProfileFrames
+	var frames = ProfileFrames.create(0)
+	if sample.truncated then frames.push(ProfileFrame.truncated())
+	if sample.frames.isEmpty() 'empty'
+		frames.push(ProfileFrame.unnamedText())
+		return frames
+	end 'empty'
+	let leafPc = table.itemAt(sample.frames, at: 0)
+	if sample.system 'system'
+		frames.push(ProfileFrame.systemPc(leafPc))
+		return frames
+	end 'system'
+	if sample.external 'external'
+		frames.push(ProfileFrame.externalCode(leafPc))
+		return frames
+	end 'external'
+	var physical = PhysicalFrames.create(0)
+	physical.push(PhysicalFrame.make(leafPc, sp: 0, fp: 0, link: Option.none, top: true))
+	for at in 1 upto sample.frames.count() 'rest'
+		physical.push(PhysicalFrame.make(table.itemAt(sample.frames, at: at), sp: 0, fp: 0, link: Option.none, top: false))
+	end 'rest'
+	for frame in resolvePhysicalFrames(reader, textBase: textBase, physical: physical) 'resolved'
+		frames.push(frame.clone())
+	end 'resolved'
+	return frames
+end 'cpuSampleFrames'
+
+function cpuEndingOf(data mxdbg.MxcpuData) returns ProfileEnding
+	if data.cut then return ProfileEnding.cutOff
+	return match data.status 'status'
+		completed gives ProfileEnding.exited(Option.none)
+		aborted gives ProfileEnding.aborted(Option.none)
+	end 'status'
+end 'cpuEndingOf'
+
+// cpuReportOf builds the ProfileReport of a .mxcpu file against the build's sidecar, refusing a file from another build.
+function cpuReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxcpuData, executable String, minPercent ProfileShare) returns ProfileReport throws CpuProfileError
+	if not data.isOf(reader) then throw CpuProfileError.wrongBuild(executable.clone())
+	var stacks = MergedStacks.new()
+	var counts = ProfileCounts.create(0)
+	for sample in data.samples 'samples'
+		let at = stacks.intern(cpuSampleFrames(reader, sample: sample, textBase: data.textBase), truncated: sample.truncated)
+		if at == counts.count() 'first'
+			counts.push(1)
+		end 'first' else 'merged'
+			table.setItemAt(counts, at: at, value: mxdbg.saturatingSum(table.itemAt(counts, at: at), plus: 1))
+		end 'merged'
+	end 'samples'
+	var accumulator = ProfileAccumulator.cpu()
+	for at in 0 upto stacks.rows.count() 'stacks'
+		let row = table.itemAt(stacks.rows, at: at)
+		let count = table.itemAt(counts, at: at)
+		var values = ProfileCounts.create(0)
+		values.push(count)
+		var charged = ChargedStack.make(row.frames.clone(), values: values, identity: StackIdentity.bucket(at), truncated: row.truncated)
+		charged.sharedOver(count, carrying: 1)
+		accumulator.add(charged)
+	end 'stacks'
+	if data.lostSamples > 0 'lost'
+		var values = ProfileCounts.create(0)
+		values.push(data.lostSamples)
+		accumulator.add(ChargedStack.lost(values))
+	end 'lost'
+	let run = ProfileRun.make(executable.clone(), ending: cpuEndingOf(data), kind: ProfileRunKind.cpuFile(data.rate, durationNanos: data.durationNanos, lostSamples: data.lostSamples, wallTime: data.wallTime), minPercent: minPercent)
+	return accumulator.finish(run)
+end 'cpuReportOf'

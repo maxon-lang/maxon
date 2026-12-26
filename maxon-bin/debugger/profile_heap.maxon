@@ -51,57 +51,7 @@ function heapStackFrames(reader mxdbg.MxdbgReader, callers mxdbg.MxheapFrames) r
 	return frames
 end 'heapStackFrames'
 
-// stackKey tells the stacks of two buckets that trim to one apart from every other: their frames' names, outermost first, and
-// whether the walk stopped short of the outermost.
-function stackKey(frames ProfileFrames, truncated bool) returns String
-	var key = ByteArray.create(0)
-	key.append("{truncated}".toByteArray())
-	for frame in frames 'frames'
-		key.append(pathSeparator.toByteArray())
-		key.append(frame.name.toByteArray())
-	end 'frames'
-	return String.from(key)
-end 'stackKey'
-
-// HeapStack is the figures of the buckets that trim to one stack.
-type HeapStack
-	var frames as ProfileFrames
-	var truncated as bool
-	var objects as Count
-	var bytes as Count
-
-	static function make(consumes frames ProfileFrames, truncated bool, sample HeapSample) returns HeapStack
-		return HeapStack{frames: frames, truncated: truncated, objects: sample.objects, bytes: sample.bytes}
-	end 'make'
-end 'HeapStack'
-
-typealias HeapStackRows = Array with HeapStack
-
-// HeapStacks is the stacks of a profile in the order the file's buckets first reached them. Allocated, in-use, peak and exit
-// figures are all sums, so charging the merged stack is exact.
-type HeapStacks
-	var rowOf as table.StringMap with Count
-	var rows as HeapStackRows
-
-	static function new() returns HeapStacks
-		return HeapStacks{rowOf: table.StringMap.new(), rows: HeapStackRows.create(0)}
-	end 'new'
-
-	function add(mutates self, consumes frames ProfileFrames, truncated bool, sample HeapSample)
-		let key = stackKey(frames, truncated: truncated)
-		var slot as Count
-		if rowOf.find(key, slot: slot) 'merged'
-			let at = rowOf.valueAt(slot)
-			var row = table.itemAt(rows, at: at).clone()
-			row.objects = sum(row.objects, plus: sample.objects)
-			row.bytes = sum(row.bytes, plus: sample.bytes)
-			table.setItemAt(rows, at: at, value: row)
-		end 'merged' else 'first'
-			rowOf.insert(key.clone(), value: rows.count())
-			rows.push(HeapStack.make(frames, truncated: truncated, sample: sample))
-		end 'first'
-	end 'add'
-end 'HeapStacks'
+typealias HeapSampleRows = Array with HeapSample
 
 // heapStackFault is why a bucket of the data cannot be named from the sidecar, none where every frame of every bucket is a return
 // address into a function of the debug info: the frames of a file of another build, or a damaged one, would otherwise name other
@@ -122,19 +72,27 @@ end 'heapStackFault'
 // objects beside them. exitCode is the program's, where this run watched it. Only the `allocated` view is checked against the
 // bytes the heap itself counted: the other views count boxes that were live at an instant, which it does not.
 export function heapReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxheapData, view HeapView, executable String, exitCode Option with Count, minPercent ProfileShare) returns ProfileReport
-	var stacks = HeapStacks.new()
+	var stacks = MergedStacks.new()
+	var figures = HeapSampleRows.create(0)
 	for bucket in data.buckets 'buckets'
 		let held = viewSampleOf(bucket, view: view)
 		let sample = scaleHeapSample(held.objects, bytes: held.bytes, rate: data.rate)
 		if sample.bytes == 0 then continue 'buckets'
-		stacks.add(heapStackFrames(reader, callers: bucket.frames), truncated: bucket.truncated, sample: sample)
+		let at = stacks.intern(heapStackFrames(reader, callers: bucket.frames), truncated: bucket.truncated)
+		if at == figures.count() 'first'
+			figures.push(sample)
+		end 'first' else 'merged'
+			let prev = table.itemAt(figures, at: at)
+			table.setItemAt(figures, at: at, value: HeapSample.make(sum(prev.objects, plus: sample.objects), bytes: sum(prev.bytes, plus: sample.bytes)))
+		end 'merged'
 	end 'buckets'
 	var accumulator = ProfileAccumulator.heap()
 	for at in 0 upto stacks.rows.count() 'stacks'
 		let row = table.itemAt(stacks.rows, at: at)
+		let fig = table.itemAt(figures, at: at)
 		var values = ProfileCounts.create(0)
-		values.push(row.bytes)
-		values.push(row.objects)
+		values.push(fig.bytes)
+		values.push(fig.objects)
 		accumulator.add(ChargedStack.make(row.frames.clone(), values: values, identity: StackIdentity.bucket(at), truncated: row.truncated))
 	end 'stacks'
 	var selfCheck = Option.none as Option with Count

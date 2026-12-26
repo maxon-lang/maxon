@@ -25,6 +25,10 @@ let unreadableStackName = "[unreadable stack]"
 
 let noCaptureName = "[no capture]"
 
+let lostSamplesName = "[lost samples]"
+
+let truncatedStackName = "[truncated]"
+
 // heaviestShareDivisor bounds what one capture may carry, this fraction of the samples: a thread caught seldom beside what it
 // ran has heavy captures, and a heavier one would decide a share by where that single reading fell.
 let heaviestShareDivisor = 20 as Count
@@ -64,8 +68,8 @@ type CaptureEvidence
 	end 'nothing'
 
 	function add(mutates self, other CaptureEvidence)
-		samples = sum(samples, plus: other.samples)
-		captures = sum(captures, plus: other.captures)
+		samples = mxdbg.saturatingSum(samples, plus: other.samples)
+		captures = mxdbg.saturatingSum(captures, plus: other.captures)
 		if other.heaviest > heaviest then heaviest = other.heaviest
 	end 'add'
 end 'CaptureEvidence'
@@ -125,8 +129,6 @@ let millisInSecond = 1000 as Count
 
 let nanosPerSecond = 1000000000 as Count
 
-let halfFraction = 2 as Count
-
 let secondsDecimals = 3 as Count
 
 let zeroPercentText = "0.0%"
@@ -147,6 +149,8 @@ let percentLegend = "share"
 let busiestRuntimeCode = "scheduler and its monitor"
 
 let cpuStacksNote = "one row per stack that ran — an OS thread's or a green thread's — named by its outermost frame"
+
+let cpuFileStacksNote = "one row per sampled call stack, named by its outermost frame"
 
 let heapStacksNote = "one row per sampled allocation stack, named by its outermost frame"
 
@@ -218,6 +222,22 @@ export type ProfileFrame
 		return ProfileFrame{name: noCaptureName, runtime: false}
 	end 'noCapture'
 
+	static function lostSamples() returns ProfileFrame
+		return ProfileFrame{name: lostSamplesName, runtime: false}
+	end 'lostSamples'
+
+	static function truncated() returns ProfileFrame
+		return ProfileFrame{name: truncatedStackName, runtime: false}
+	end 'truncated'
+
+	static function systemPc(pc Count) returns ProfileFrame
+		return ProfileFrame{name: "[system {hexWord(pc)}]", runtime: false}
+	end 'systemPc'
+
+	static function externalCode(pc Count) returns ProfileFrame
+		return ProfileFrame{name: "[external code {hexWord(pc)}]", runtime: false}
+	end 'externalCode'
+
 	function synthetic() returns bool
 		return isSyntheticFrame(name)
 	end 'synthetic'
@@ -236,6 +256,8 @@ union StackIdentity
 	bucket(index Count)
 	// uncaptured is every thread's samples that no capture found, one row for them all.
 	uncaptured
+	// lost is samples dropped while the profile buffer was full, one row for them all.
+	lost
 
 	function key() returns String
 		return match self 'identity'
@@ -243,6 +265,7 @@ union StackIdentity
 			thread(id) gives "thread {id}, unwalked"
 			bucket(index) gives "bucket {index}"
 			uncaptured gives "no capture"
+			lost gives "lost samples"
 		end 'identity'
 	end 'key'
 end 'StackIdentity'
@@ -287,6 +310,15 @@ type ChargedStack
 		return charged
 	end 'uncaptured'
 
+	// lost is the charge of samples dropped while the profile buffer was full.
+	static function lost(consumes values ProfileCounts) returns ChargedStack
+		var frames = ProfileFrames.create(0)
+		frames.push(ProfileFrame.lostSamples())
+		var charged = ChargedStack.make(frames, values: values, identity: StackIdentity.lost, truncated: false)
+		charged.sharedOver(0, carrying: 0)
+		return charged
+	end 'lost'
+
 	function sharedOver(mutates self, taken Count, carrying Count)
 		captures = taken
 		heaviest = carrying
@@ -314,7 +346,7 @@ type ProcessorWaits
 	// line is the report's line on them, of a run that took the captures.
 	function line(captures Count) returns String
 		return match waited 'waited'
-			some(count) gives "waiting: {count} of {sum(count, plus: captures)} looks at a thread that was ready to run found it waiting for a processor, and took no capture. {self.advice()}\n"
+			some(count) gives "waiting: {count} of {mxdbg.saturatingSum(count, plus: captures)} looks at a thread that was ready to run found it waiting for a processor, and took no capture. {self.advice()}\n"
 			none gives ""
 		end 'waited'
 	end 'line'
@@ -340,6 +372,8 @@ union ProfileRunKind
 	// cpu is a run sampled at requestedRateHz: the ticks the loop woke, the time from its first wake to its last, and the CPU the
 	// system billed the program, where it gave a figure; how late the ticks woke; and the looks that found a thread waiting for a processor.
 	cpu(requestedRateHz Count, ticks Count, durationNanos Count, billedNanos Option with Count, late LatenessQuantiles, waits ProcessorWaits)
+	// cpuFile is a self-sampled CPU profile read from a .mxcpu file.
+	cpuFile(rateHz Count, durationNanos Count, lostSamples Count, wallTime bool)
 	// heap is one view of the allocations, sampled every `rate` bytes on average; estimated is whether the figures are scaled from
 	// samples. selfCheck is the bytes the heap itself counted as allocated, for the one view that can be compared with it.
 	heap(view HeapView, rate Count, estimated bool, selfCheck Option with Count)
@@ -348,6 +382,7 @@ union ProfileRunKind
 	function words(weight String) returns KindWords
 		return match self 'kind'
 			cpu gives KindWords.make(cpuProfileTitle, functions: cpuFunctionsTitle, stacksNote: cpuStacksNote)
+			cpuFile gives KindWords.make(cpuProfileTitle, functions: cpuFunctionsTitle, stacksNote: cpuFileStacksNote)
 			heap gives KindWords.make(heapProfileTitle, functions: "hot functions (self {weight})", stacksNote: heapStacksNote)
 		end 'kind'
 	end 'words'
@@ -373,12 +408,14 @@ end 'heapRunKind'
 union ProfileEnding
 	// exited is a program that ended by itself, its code none where the report watched no run of it.
 	exited(code Option with Count)
-	// aborted is a heap profile's program that a panic or a fault ended before its exit door.
+	// aborted is a program that a panic or a fault ended before its exit door.
 	aborted(code Option with Count)
 	// atCaptures is a program the profile ended once it rested on its goal of captures.
 	atCaptures(goal ProfileCaptureGoal)
 	// stillRunning is a program whose end the profile had not seen when its deadline passed.
 	stillRunning
+	// cutOff is a profile file that ended before its end record was written.
+	cutOff
 end 'ProfileEnding'
 
 // ProfileRun is what the run itself says, apart from the stacks it charged.
@@ -493,14 +530,14 @@ type ProfileAccumulator
 		let weight = weightOf(stack.values)
 		if weight == 0 then panic("profile: a charged stack with no weight")
 		added = table.successor(added)
-		captures = sum(captures, plus: stack.captures)
+		captures = mxdbg.saturatingSum(captures, plus: stack.captures)
 		if stack.heaviest > heaviest then heaviest = stack.heaviest
 		addValues(totals, row: 0, values: stack.values)
-		if stack.truncated then truncated = sum(truncated, plus: stack.captures)
-		if stack.unreadable then unreadable = sum(unreadable, plus: stack.captures)
-		if runtimeOnly(stack.frames) then inRuntime = sum(inRuntime, plus: weight)
+		if stack.truncated then truncated = mxdbg.saturatingSum(truncated, plus: stack.captures)
+		if stack.unreadable then unreadable = mxdbg.saturatingSum(unreadable, plus: stack.captures)
+		if runtimeOnly(stack.frames) then inRuntime = mxdbg.saturatingSum(inRuntime, plus: weight)
 		let leaf = table.itemAt(stack.frames, at: table.predecessor(frameCount))
-		if leaf.synthetic() then unsymbolized = sum(unsymbolized, plus: weight)
+		if leaf.synthetic() then unsymbolized = mxdbg.saturatingSum(unsymbolized, plus: weight)
 		var parent = Option.none as Option with Count
 		for at in 0 upto frameCount 'frames'
 			let frame = table.itemAt(stack.frames, at: at)
@@ -640,6 +677,7 @@ export type ProfileReport
 	function evidence() returns ProfileEvidence
 		return match run.kind 'kind'
 			cpu gives evidenceOf(captures, heaviest: heaviest, samples: self.weight(), goal: commandline.fewestProfileCaptures)
+			cpuFile or
 			heap gives ProfileEvidence.enough
 		end 'kind'
 	end 'evidence'
@@ -661,7 +699,8 @@ export type ProfileReport
 	function sparseAdvice(advice String) returns String
 		return match run.kind 'kind'
 			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "" if waits.oneProcessor else ". {advice}"
-			heap gives panic("profile: a heap report has no advice on its captures")
+			cpuFile or
+			heap gives panic("profile: only a sampled run has advice on its captures")
 		end 'kind'
 	end 'sparseAdvice'
 
@@ -679,6 +718,7 @@ export type ProfileReport
 	function measuredLines() returns String
 		return match run.kind 'kind'
 			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "samples: {self.weight()} from {captures} captures, the heaviest of {heaviest}, at {achievedRateHz(ticks, durationNanos: durationNanos)} Hz over {secondsText(durationNanos)}s (requested {requestedRateHz} Hz)\n{billedLine(billedNanos)}{late.line()}{waits.line(captures)}"
+			cpuFile(rateHz, durationNanos, lostSamples, wallTime) gives cpuFileMeasuredLines(self.weight(), rateHz: rateHz, durationNanos: durationNanos, lostSamples: lostSamples, wallTime: wallTime)
 			heap(view, rate, estimated, selfCheck) gives "view: {view.name} ({heapViewMeaning(view)})\n{rateLine(rate, estimated: estimated)}total: {self.totalsText()} from {captures} sampled stacks\n{self.selfCheckLine(selfCheck, estimated: estimated)}"
 		end 'kind'
 	end 'measuredLines'
@@ -708,7 +748,8 @@ export type ProfileReport
 			exited(code) gives targetExit(code, before: targetExitLead, after: "\n")
 			aborted(code) gives targetExit(code, before: targetExitLead, after: "\n")
 			atCaptures(goal) gives "ended at {goal} captures: the profile ended the program, as {commandline.capturesFlagPrefix} asks, so this profile describes the part that ran\n"
-			stillRunning gives ""
+			stillRunning or
+			cutOff gives ""
 		end 'ending'
 	end 'endingLine'
 
@@ -716,15 +757,17 @@ export type ProfileReport
 		return match run.ending 'ending'
 			exited or
 			atCaptures gives ""
-			aborted gives "PARTIAL: the program ended by a panic or a fault before its exit door — this profile describes the heap up to there\n"
+			aborted gives abortedPartialLine(run.kind)
 			stillRunning gives "PARTIAL: the program was still running when sampling stopped — this profile describes the part that ran\n"
+			cutOff gives "PARTIAL: the profile file was cut off before its end record — this profile describes the samples written before it ended\n"
 		end 'ending'
 	end 'partialLine'
 
 	function runtimeLine() returns String
 		let share = "{inRuntime} {self.weightName()} ({percentText(inRuntime, total: self.weight())})"
 		return match run.kind 'kind'
-			cpu gives "runtime: {share} in the runtime's own code, chiefly its {busiestRuntimeCode}, which wake, park and watch the program's tasks: it grows with how often they sleep or wait. The tables list its rows\n"
+			cpu or
+			cpuFile gives "runtime: {share} in the runtime's own code, chiefly its {busiestRuntimeCode}, which wake, park and watch the program's tasks: it grows with how often they sleep or wait. The tables list its rows\n"
 			heap gives "runtime: {share} allocated by the runtime's own code, whose rows the tables list\n"
 		end 'kind'
 	end 'runtimeLine'
@@ -867,13 +910,15 @@ export type ProfileReport
 			exited(code) gives "{targetExit(code, before: targetExitKey, after: ",")}\"runCompleted\":true,"
 			aborted(code) gives "{targetExit(code, before: targetExitKey, after: ",")}\"runCompleted\":false,"
 			atCaptures(goal) gives "\"endedAtCaptures\":{goal},\"runCompleted\":false,"
-			stillRunning gives "\"runCompleted\":false,"
+			stillRunning or
+			cutOff gives "\"runCompleted\":false,"
 		end 'ending'
 	end 'endingJson'
 
 	function runtimeCodeJson() returns String
 		return match run.kind 'kind'
-			cpu gives "\"runtimeCode\":\"chiefly the runtime's {busiestRuntimeCode}\","
+			cpu or
+			cpuFile gives "\"runtimeCode\":\"chiefly the runtime's {busiestRuntimeCode}\","
 			heap gives ""
 		end 'kind'
 	end 'runtimeCodeJson'
@@ -881,6 +926,7 @@ export type ProfileReport
 	function heaviestJson() returns String
 		return match run.kind 'kind'
 			cpu gives "\"heaviestCapture\":{heaviest},"
+			cpuFile or
 			heap gives ""
 		end 'kind'
 	end 'heaviestJson'
@@ -889,6 +935,7 @@ export type ProfileReport
 	function kindJson() returns String
 		return match run.kind 'kind'
 			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "\"achievedRateHz\":{achievedRateHz(ticks, durationNanos: durationNanos)},\"requestedRateHz\":{requestedRateHz},\"ticks\":{ticks},\"durationSeconds\":{secondsText(durationNanos)},\"billedCpuSeconds\":{billedJson(billedNanos)},{late.json()}{waits.json()}"
+			cpuFile(rateHz, durationNanos, lostSamples, wallTime) gives "\"rateHz\":{rateHz},\"durationSeconds\":{secondsText(durationNanos)},\"lostSamples\":{lostSamples},\"wallTime\":{wallTime},"
 			heap(view, rate, estimated, selfCheck) gives "\"view\":\"{view.name}\",\"rate\":{rate},\"estimated\":{estimated},{self.selfCheckJson(selfCheck)}"
 		end 'kind'
 	end 'kindJson'
@@ -980,8 +1027,50 @@ function weightOf(values ProfileCounts) returns Count
 end 'weightOf'
 
 function addTo(mutates column ProfileCounts, at Count, by Count)
-	table.setItemAt(column, at: at, value: sum(table.itemAt(column, at: at), plus: by))
+	table.setItemAt(column, at: at, value: mxdbg.saturatingSum(table.itemAt(column, at: at), plus: by))
 end 'addTo'
+
+// stackKey tells two merged stacks apart: their frames' names, outermost first, and whether the walk stopped short.
+function stackKey(frames ProfileFrames, truncated bool) returns String
+	var key = ByteArray.create(0)
+	key.append("{truncated}".toByteArray())
+	for frame in frames 'frames'
+		key.append(pathSeparator.toByteArray())
+		key.append(frame.name.toByteArray())
+	end 'frames'
+	return String.from(key)
+end 'stackKey'
+
+type MergedStack
+	var frames as ProfileFrames
+	var truncated as bool
+
+	static function make(consumes frames ProfileFrames, truncated bool) returns MergedStack
+		return MergedStack{frames: frames, truncated: truncated}
+	end 'make'
+end 'MergedStack'
+
+typealias MergedStackRows = Array with MergedStack
+
+// MergedStacks maps distinct (frames, truncated) stacks to dense row numbers in the order first seen.
+type MergedStacks
+	var rowOf as table.StringMap with Count
+	var rows as MergedStackRows
+
+	static function new() returns MergedStacks
+		return MergedStacks{rowOf: table.StringMap.new(), rows: MergedStackRows.create(0)}
+	end 'new'
+
+	function intern(mutates self, consumes frames ProfileFrames, truncated bool) returns Count
+		let key = stackKey(frames, truncated: truncated)
+		var slot as Count
+		if rowOf.find(key, slot: slot) then return rowOf.valueAt(slot)
+		let at = rows.count()
+		rowOf.insert(key.clone(), value: at)
+		rows.push(MergedStack.make(frames, truncated: truncated))
+		return at
+	end 'intern'
+end 'MergedStacks'
 
 function sum(a Count, plus Count) returns Count
 	return try a + plus otherwise panic("profile: a count of samples passes a word")
@@ -1040,13 +1129,29 @@ function wholeText(share ProfileShare) returns String
 	return (try spelled.cutSuffix(wholeFractionSuffix) otherwise spelled).clone()
 end 'wholeText'
 
-// roundedQuotient is numerator over denominator, a half rounded up.
+// roundedQuotient is numerator over denominator, a half rounded up, without multiplying numerator past a word.
 function roundedQuotient(numerator Count, denominator Count) returns Count
-	let doubled = try numerator * halfFraction otherwise panic("profile: a count passes a word when its share is taken")
-	let raised = try doubled + denominator otherwise panic("profile: a count passes a word when its share is taken")
-	let both = try denominator * halfFraction otherwise panic("profile: a count passes a word when its share is taken")
-	return try raised / both otherwise panic("profile: a share over nothing")
+	let quotient = try numerator / denominator otherwise panic("profile: a share over nothing")
+	let remainder = try numerator mod denominator otherwise panic("profile: a share over nothing")
+	let needed = try denominator - remainder otherwise panic("profile: a remainder past its divisor")
+	if remainder >= needed then return mxdbg.saturatingSum(quotient, plus: 1)
+	return quotient
 end 'roundedQuotient'
+
+function cpuFileMeasuredLines(samples Count, rateHz Count, durationNanos Count, lostSamples Count, wallTime bool) returns String
+	var out = "samples: {samples} at {rateHz} Hz over {secondsText(durationNanos)}s\n"
+	if lostSamples > 0 then out = "{out}lost: {lostSamples} samples dropped while the profile buffer was full\n"
+	if wallTime then out = "{out}wall time: samples follow wall time, so the total is time wanted, not CPU time used\n"
+	return out
+end 'cpuFileMeasuredLines'
+
+function abortedPartialLine(kind ProfileRunKind) returns String
+	return match kind 'kind'
+		heap gives "PARTIAL: the program ended by a panic or a fault before its exit door — this profile describes the heap up to there\n"
+		cpu or
+		cpuFile gives "PARTIAL: the program ended by a panic or a fault before its exit door — this profile describes the part that ran\n"
+	end 'kind'
+end 'abortedPartialLine'
 
 // achievedRateHz is the rate the loop woke at, which every share was measured over, rounded to whole hertz. It is not the
 // samples per second, which rise with the threads that run at once.
@@ -1075,8 +1180,16 @@ end 'rateLine'
 // percentText is part of total as a percentage to a tenth, rounded.
 function percentText(part Count, total Count) returns String
 	if total == 0 then return zeroPercentText
-	let scaled = try part * tenthsPerHundredPercent otherwise panic("profile: a count of samples passes a word when its share is taken")
-	let tenths = roundedQuotient(scaled, denominator: total)
+	var tenths = 0 as Count
+	if part <= u64.max / tenthsPerHundredPercent 'exact'
+		let scaled = try part * tenthsPerHundredPercent otherwise panic("profile: a count of samples passes a word when its share is taken")
+		tenths = roundedQuotient(scaled, denominator: total)
+	end 'exact' else if part >= total 'whole'
+		tenths = tenthsPerHundredPercent
+	end 'whole' else 'wide'
+		let scaled = ((part as FullRangeFloat) * (tenthsPerHundredPercent as FullRangeFloat)) / (total as FullRangeFloat) + 0.5
+		tenths = try trunc(scaled) as Count otherwise tenthsPerHundredPercent
+	end 'wide'
 	return "{tenths / tenthsPerPercent}.{tenths mod tenthsPerPercent}%"
 end 'percentText'
 

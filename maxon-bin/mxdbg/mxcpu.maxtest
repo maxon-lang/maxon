@@ -1,0 +1,200 @@
+function appendQword(mutates buf ByteArray, value Count)
+	let at = buf.count()
+	writeZeros(buf, n: MxcpuWordBytes)
+	patchQword(buf, offset: at, value: value)
+end 'appendQword'
+
+function cpuProfileOf(consumes buildId ByteArray) returns MxcpuData
+	var samples = MxcpuSamples.create(0)
+	samples.push(MxcpuSample.make(false, system: false, external: false, frames: [0x40, 0x1234] as MxcpuFrames))
+	samples.push(MxcpuSample.make(true, system: true, external: false, frames: [0xFFFFFFFF0] as MxcpuFrames))
+	return MxcpuData.make(buildId, rate: 100, textBase: 0x140001000, wallTime: true, status: MxcpuStatus.completed, durationNanos: 123456789, cut: false, lostSamples: 7, samples: samples)
+end 'cpuProfileOf'
+
+function mxcpuOf(image ByteArray) returns MxcpuData
+	return try MxcpuData.parse(image, layout: MxcpuLayout.own()) otherwise (e) 'refused'
+		panic("the .mxcpu file was refused: {e.text()}")
+	end 'refused'
+end 'mxcpuOf'
+
+function sameSample(a MxcpuSample, b MxcpuSample) returns bool
+	return a.truncated == b.truncated and a.system == b.system and a.external == b.external and sameFrames(a.frames, b: b.frames)
+end 'sameSample'
+
+function requireCpuRefusal(image ByteArray, expected String, what String)
+	let data = try MxcpuData.parse(image, layout: MxcpuLayout.own()) otherwise (e) 'refused'
+		if e.text() != expected then panic("{what}: got '{e.text()}', expected '{expected}'")
+		return
+	end 'refused'
+	panic("{what}: a .mxcpu file the reader cannot vouch for was read, with {data.samples.count()} samples")
+end 'requireCpuRefusal'
+
+function requireCpuPatchRefused(good ByteArray, offset Count, value Count, expected String, what String)
+	var patched = good.clone()
+	patchQword(patched, offset: offset, value: value)
+	requireCpuRefusal(patched, expected: expected, what: what)
+end 'requireCpuPatchRefused'
+
+test 'mxcpu parses literal hand-written words for header, sample, lost and end'
+	var raw = ByteArray.create(0)
+	// Header: magic, version, buildId, rate, textBase, flags
+	appendQword(raw, value: 0x5043584D)
+	appendQword(raw, value: 1)
+	appendQword(raw, value: 0x0102030405060708)
+	appendQword(raw, value: 250)
+	appendQword(raw, value: 0x400000)
+	appendQword(raw, value: 1)
+	// Sample record: tag=1, flags=1 (truncated), frameCount=2, pc0, pc1
+	appendQword(raw, value: 1)
+	appendQword(raw, value: 1)
+	appendQword(raw, value: 2)
+	appendQword(raw, value: 0x401000)
+	appendQword(raw, value: 0x402000)
+	// Lost record: tag=2, count=19
+	appendQword(raw, value: 2)
+	appendQword(raw, value: 19)
+	// End record: tag=3, status=1 (aborted), durationNanos=987654321
+	appendQword(raw, value: 3)
+	appendQword(raw, value: 1)
+	appendQword(raw, value: 987654321)
+	let data = mxcpuOf(raw)
+	let expectedBuildId = [1, 2, 3, 4, 5, 6, 7, 8] as ByteArray
+	if not sameBytes(data.buildId, other: expectedBuildId) then panic("buildId mismatch")
+	if data.rate != 250 then panic("rate mismatch")
+	if data.textBase != 0x400000 then panic("textBase mismatch")
+	if not data.wallTime then panic("wallTime mismatch")
+	if data.status != MxcpuStatus.aborted then panic("status mismatch")
+	if data.durationNanos != 987654321 then panic("durationNanos mismatch")
+	if data.cut then panic("expected cut == false")
+	if data.lostSamples != 19 then panic("lostSamples mismatch")
+	if data.samples.count() != 1 then panic("sample count mismatch")
+	let s = data.samples.get(0)
+	if not s.truncated or s.system or s.external then panic("sample flags mismatch")
+	if s.frames.count() != 2 or s.frames.get(0) != 0x401000 or s.frames.get(1) != 0x402000 then panic("sample frames mismatch")
+end
+
+test 'mxcpu round-trips through image and sidecar contract layout'
+	let r = contractReaderOf(buildIdOf(3))
+	let layout = match consumes MxcpuLayout.read(r) 'layout'
+		some(l) gives l
+		none gives panic("a sidecar with the contract has no .mxcpu layout")
+	end 'layout'
+	let written = cpuProfileOf(buildIdOf(3))
+	let read = try MxcpuData.parse(written.image(layout), layout: layout) otherwise (e) 'refused'
+		panic("the .mxcpu file was refused by its sidecar's layout: {e.text()}")
+	end 'refused'
+	if not sameBytes(read.buildId, other: buildIdOf(3)) then panic("buildId")
+	if read.rate != written.rate or read.textBase != written.textBase or read.wallTime != written.wallTime then panic("header")
+	if read.status != written.status or read.durationNanos != written.durationNanos or read.cut != written.cut or read.lostSamples != written.lostSamples then panic("summary")
+	if read.samples.count() != written.samples.count() then panic("sample count")
+	for i in 0 upto written.samples.count() 'samples'
+		if not sameSample(read.samples.get(i), b: written.samples.get(i)) then panic("sample {i}")
+	end 'samples'
+	if not read.isOf(r) then panic("profile is not joined to its own build")
+	if cpuProfileOf(buildIdOf(4)).isOf(r) then panic("profile of another build is joined")
+	if MxcpuLayout.read(bareReaderOf(buildIdOf(3))).isSome() then panic("a sidecar without the contract gave a layout")
+end
+
+test 'mxcpu cut at every byte refuses under header and keeps whole records at or past header'
+	let layout = MxcpuLayout.own()
+	let written = cpuProfileOf(buildIdOf(5))
+	let good = written.image(layout)
+	let sample0End = sumOf(layout.headerBytes, b: sampleFrameOffset(layout, index: 2))
+	let sample1End = sumOf(sample0End, b: sampleFrameOffset(layout, index: 1))
+	let lostEnd = sumOf(sample1End, b: layout.lostBytes)
+	for cutLen in 0 upto good.count() 'cuts'
+		var slice = ByteArray.create(0)
+		for j in 0 upto cutLen 'copy'
+			slice.push(good.get(j))
+		end 'copy'
+		if cutLen < layout.headerBytes 'short'
+			requireCpuRefusal(slice, expected: "not a .mxcpu file (bad magic)", what: "cut at {cutLen}")
+		end 'short' else 'partial'
+			let data = try MxcpuData.parse(slice, layout: layout) otherwise (e) 'refused'
+				panic("cut at {cutLen} was refused: {e.text()}")
+			end 'refused'
+			if not data.cut then panic("cut at {cutLen} did not set cut=true")
+			let expectSamples = 2 as Count if cutLen >= sample1End else (1 as Count if cutLen >= sample0End else 0 as Count)
+			let expectLost = 7 as Count if cutLen >= lostEnd else 0 as Count
+			if data.samples.count() != expectSamples then panic("cut at {cutLen}: got {data.samples.count()} samples, expected {expectSamples}")
+			if data.lostSamples != expectLost then panic("cut at {cutLen}: got {data.lostSamples} lost, expected {expectLost}")
+		end 'partial'
+	end 'cuts'
+end
+
+test 'mxcpu every byte flipped never panics and named errors are refused'
+	let layout = MxcpuLayout.own()
+	let good = cpuProfileOf(buildIdOf(6)).image(layout)
+	for i in 0 upto good.count() 'flips'
+		var mutated = good.clone()
+		let flipped = (mutated.get(i) xor 0xFF) as Byte
+		try mutated.set(i, value: flipped) otherwise panic("flip: index out of range")
+		let parsed = try MxcpuData.parse(mutated, layout: layout) otherwise 'ignored'
+			continue 'flips'
+		end 'ignored'
+		if parsed.rate < layout.minRate or parsed.rate > layout.maxRate then panic("flip {i}: parsed invalid rate")
+	end 'flips'
+	// Named error checks
+	requireCpuPatchRefused(good, offset: layout.magicAt, value: 0x1234, expected: "not a .mxcpu file (bad magic)", what: "bad magic")
+	requireCpuPatchRefused(good, offset: layout.versionAt, value: 99, expected: ".mxcpu format version 99 is not the build's", what: "bad version")
+	requireCpuPatchRefused(good, offset: layout.rateAt, value: 0, expected: ".mxcpu sampling rate 0 is out of range", what: "rate 0")
+	requireCpuPatchRefused(good, offset: layout.rateAt, value: 1001, expected: ".mxcpu sampling rate 1001 is out of range", what: "rate > 1000")
+	requireCpuPatchRefused(good, offset: layout.flagsAt, value: 2, expected: ".mxcpu holds reserved header flags 2", what: "reserved header flags")
+	let sample0At = layout.headerBytes
+	let sample1At = sumOf(sample0At, b: sampleFrameOffset(layout, index: 2))
+	let lostAt = sumOf(sample1At, b: sampleFrameOffset(layout, index: 1))
+	let endAt = sumOf(lostAt, b: layout.lostBytes)
+	requireCpuPatchRefused(good, offset: sumOf(sample0At, b: layout.recTagAt), value: 9, expected: ".mxcpu holds unknown record tag 9", what: "unknown record tag")
+	requireCpuPatchRefused(good, offset: sumOf(sample0At, b: layout.sampleFlagsAt), value: 8, expected: ".mxcpu holds reserved sample flags 8", what: "reserved sample flags")
+	requireCpuPatchRefused(good, offset: sumOf(sample0At, b: layout.sampleFlagsAt), value: layout.sampleSystem or layout.sampleExternal, expected: ".mxcpu sample sets both system and external flags", what: "system and external together")
+	requireCpuPatchRefused(good, offset: sumOf(sample0At, b: layout.sampleFlagsAt), value: layout.sampleSystem, expected: ".mxcpu system or external sample holds 2 frames, expected 1", what: "system with 2 frames")
+	requireCpuPatchRefused(good, offset: sumOf(sample0At, b: layout.sampleFlagsAt), value: layout.sampleExternal, expected: ".mxcpu system or external sample holds 2 frames, expected 1", what: "external with 2 frames")
+	requireCpuPatchRefused(good, offset: sumOf(sample0At, b: layout.sampleCountAt), value: 0, expected: ".mxcpu sample holds 0 frames", what: "frameCount 0")
+	requireCpuPatchRefused(good, offset: sumOf(sample0At, b: layout.sampleCountAt), value: 65, expected: ".mxcpu sample holds 65 frames", what: "frameCount 65")
+	requireCpuPatchRefused(good, offset: sumOf(sample0At, b: layout.sampleCountAt), value: u64.max, expected: ".mxcpu sample holds {u64.max} frames", what: "frameCount u64.max")
+	requireCpuPatchRefused(good, offset: sumOf(lostAt, b: layout.lostCountAt), value: 0, expected: ".mxcpu lost record holds count 0", what: "lost count 0")
+	requireCpuPatchRefused(good, offset: sumOf(endAt, b: layout.endStatusAt), value: 7, expected: ".mxcpu holds the status 7, which is no run's end", what: "unknown end status")
+end
+
+test 'mxcpu saturates lostSamples on overflow without trapping'
+	var raw = ByteArray.create(0)
+	appendQword(raw, value: 0x5043584D)
+	appendQword(raw, value: 1)
+	appendQword(raw, value: 0)
+	appendQword(raw, value: 100)
+	appendQword(raw, value: 0)
+	appendQword(raw, value: 0)
+	appendQword(raw, value: 2)
+	appendQword(raw, value: u64.max)
+	appendQword(raw, value: 2)
+	appendQword(raw, value: u64.max)
+	appendQword(raw, value: 3)
+	appendQword(raw, value: 0)
+	appendQword(raw, value: 10)
+	let data = mxcpuOf(raw)
+	if data.lostSamples != u64.max then panic("expected lostSamples to saturate at u64.max, got {data.lostSamples}")
+end
+
+test 'mxcpu refuses trailing bytes after end including second end, sample after end and partial bytes'
+	let layout = MxcpuLayout.own()
+	let good = cpuProfileOf(buildIdOf(7)).image(layout)
+	let used = good.count()
+	var secondEnd = good.clone()
+	appendQword(secondEnd, value: layout.recEnd)
+	appendQword(secondEnd, value: layout.completed)
+	appendQword(secondEnd, value: 1)
+	requireCpuRefusal(secondEnd, expected: ".mxcpu holds {secondEnd.count()} bytes, past the {used} its records take", what: "second end after end")
+	var sampleAfterEnd = good.clone()
+	appendQword(sampleAfterEnd, value: layout.recSample)
+	appendQword(sampleAfterEnd, value: 0)
+	appendQword(sampleAfterEnd, value: 1)
+	appendQword(sampleAfterEnd, value: 0x100)
+	requireCpuRefusal(sampleAfterEnd, expected: ".mxcpu holds {sampleAfterEnd.count()} bytes, past the {used} its records take", what: "sample after end")
+	var partial = good.clone()
+	partial.push(0)
+	requireCpuRefusal(partial, expected: ".mxcpu holds {partial.count()} bytes, past the {used} its records take", what: "partial byte after end")
+end
+
+test 'the cpu profile of an executable is beside it'
+	if mxcpuPathOf("bin/prog.exe") != "bin/prog.exe.mxcpu" then panic("the .mxcpu path")
+end

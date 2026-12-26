@@ -1,0 +1,260 @@
+// The `.mxcpu` file that a CPU profile writes in one forward pass with no backpatching: a header, then zero or more tagged
+// records (sample, lost, end), every field a little-endian 64-bit word. Its layout is rows of the ABI table that go to the
+// runtime and to every sidecar, so a reader takes it from the sidecar of the build that wrote the file (MxcpuLayout).
+
+let MxcpuDataExtension = ".mxcpu"
+
+function mxcpuPathOf(path String) returns String
+	return "{path}{MxcpuDataExtension}"
+end 'mxcpuPathOf'
+
+export type MxcpuLayout
+	var magic as Count
+	var version as Count
+	var magicAt as Count
+	var versionAt as Count
+	var buildIdAt as Count
+	var rateAt as Count
+	var textBaseAt as Count
+	var flagsAt as Count
+	var headerBytes as Count
+	var minRate as Count
+	var maxRate as Count
+	var flagWallTime as Count
+	var recTagAt as Count
+	var recSample as Count
+	var recLost as Count
+	var recEnd as Count
+	var sampleFlagsAt as Count
+	var sampleCountAt as Count
+	var sampleFramesAt as Count
+	var sampleTruncated as Count
+	var sampleSystem as Count
+	var sampleExternal as Count
+	var mostFrames as Count
+	var lostCountAt as Count
+	var lostBytes as Count
+	var endStatusAt as Count
+	var endDurationAt as Count
+	var endBytes as Count
+	var completed as Count
+	var aborted as Count
+
+	export static function read(reader MxdbgReader) returns Option with MxcpuLayout
+		return MxcpuLayout.of(contractFiguresOf(reader))
+	end 'read'
+
+	export static function own() returns MxcpuLayout
+		return match consumes MxcpuLayout.of(contractFigures()) 'layout'
+			some(layout) gives layout
+			none gives panic("mxcpu: the contract lacks a figure of the .mxcpu layout")
+		end 'layout'
+	end 'own'
+
+	static function of(consumes figures MxdbgContractFigures) returns Option with MxcpuLayout
+		var f = FigureLookup.make(figures)
+		let layout = MxcpuLayout{magic: f.take(MxcpuMagicFigureName), version: f.take(MxcpuVersionFigureName), magicAt: f.take(MxcpuMagicOffsetFigureName), versionAt: f.take(MxcpuVersionOffsetFigureName), buildIdAt: f.take(MxcpuBuildIdOffsetFigureName), rateAt: f.take(MxcpuRateOffsetFigureName), textBaseAt: f.take(MxcpuTextBaseOffsetFigureName), flagsAt: f.take(MxcpuFlagsOffsetFigureName), headerBytes: f.take(MxcpuHeaderBytesFigureName), minRate: f.take(MxcpuMinRateFigureName), maxRate: f.take(MxcpuMaxRateFigureName), flagWallTime: f.take(MxcpuFlagWallTimeFigureName), recTagAt: f.take(MxcpuRecTagOffsetFigureName), recSample: f.take(MxcpuRecSampleFigureName), recLost: f.take(MxcpuRecLostFigureName), recEnd: f.take(MxcpuRecEndFigureName), sampleFlagsAt: f.take(MxcpuSampleFlagsOffsetFigureName), sampleCountAt: f.take(MxcpuSampleCountOffsetFigureName), sampleFramesAt: f.take(MxcpuSampleFramesOffsetFigureName), sampleTruncated: f.take(MxcpuSampleTruncatedFigureName), sampleSystem: f.take(MxcpuSampleSystemFigureName), sampleExternal: f.take(MxcpuSampleExternalFigureName), mostFrames: f.take(MxcpuMostFramesFigureName), lostCountAt: f.take(MxcpuLostCountOffsetFigureName), lostBytes: f.take(MxcpuLostBytesFigureName), endStatusAt: f.take(MxcpuEndStatusOffsetFigureName), endDurationAt: f.take(MxcpuEndDurationOffsetFigureName), endBytes: f.take(MxcpuEndBytesFigureName), completed: f.take(MxcpuStatusCompletedFigureName), aborted: f.take(MxcpuStatusAbortedFigureName)}
+		if f.lacks then return Option.none
+		return Option.some(layout)
+	end 'of'
+
+	function header() returns ProfileHeaderLayout
+		return ProfileHeaderLayout.make(headerBytes, magicAt: magicAt, magic: magic, versionAt: versionAt, version: version, buildIdAt: buildIdAt, rateAt: rateAt)
+	end 'header'
+end 'MxcpuLayout'
+
+let MxcpuWordBytes = 8 as Count
+
+export enum MxcpuStatus
+	completed
+	aborted
+end 'MxcpuStatus'
+
+export typealias MxcpuFrames = Array with Count
+
+export type MxcpuSample
+	export var truncated as bool
+	export var system as bool
+	export var external as bool
+	export var frames as MxcpuFrames
+
+	export static function make(truncated bool, system bool, external bool, consumes frames MxcpuFrames) returns MxcpuSample
+		return MxcpuSample{truncated: truncated, system: system, external: external, frames: frames}
+	end 'make'
+end 'MxcpuSample'
+
+export typealias MxcpuSamples = Array with MxcpuSample
+
+export union MxcpuReadError implements Error
+	notCpuProfile
+	unsupportedVersion(version Count)
+	invalidRate(rate Count)
+	unknownFlags(word Count)
+	unknownRecord(tag Count)
+	unknownSampleFlags(word Count)
+	conflictingSampleFlags
+	unwalkedSampleFrames(count Count)
+	invalidFrameCount(count Count)
+	invalidLostCount(count Count)
+	unknownStatus(word Count)
+	trailing(used Count, held Count)
+
+	export function text() returns String
+		return match self 'reason'
+			notCpuProfile gives "not a {MxcpuDataExtension} file (bad magic)"
+			unsupportedVersion(version) gives "{MxcpuDataExtension} format version {version} is not the build's"
+			invalidRate(rate) gives "{MxcpuDataExtension} sampling rate {rate} is out of range"
+			unknownFlags(word) gives "{MxcpuDataExtension} holds reserved header flags {word}"
+			unknownRecord(tag) gives "{MxcpuDataExtension} holds unknown record tag {tag}"
+			unknownSampleFlags(word) gives "{MxcpuDataExtension} holds reserved sample flags {word}"
+			conflictingSampleFlags gives "{MxcpuDataExtension} sample sets both system and external flags"
+			unwalkedSampleFrames(count) gives "{MxcpuDataExtension} system or external sample holds {count} frames, expected 1"
+			invalidFrameCount(count) gives "{MxcpuDataExtension} sample holds {count} frames"
+			invalidLostCount(count) gives "{MxcpuDataExtension} lost record holds count {count}"
+			unknownStatus(word) gives "{MxcpuDataExtension} holds the status {word}, which is no run's end"
+			trailing(used, held) gives "{MxcpuDataExtension} holds {held} bytes, past the {used} its records take"
+		end 'reason'
+	end 'text'
+end 'MxcpuReadError'
+
+export type MxcpuData
+	export var buildId as ByteArray
+	export var rate as Count
+	export var textBase as Count
+	export var wallTime as bool
+	export var status as MxcpuStatus
+	export var durationNanos as Count
+	export var cut as bool
+	export var lostSamples as Count
+	export var samples as MxcpuSamples
+
+	export static function make(consumes buildId ByteArray, rate Count, textBase Count, wallTime bool, status MxcpuStatus, durationNanos Count, cut bool, lostSamples Count, consumes samples MxcpuSamples) returns MxcpuData
+		return MxcpuData{buildId: buildId, rate: rate, textBase: textBase, wallTime: wallTime, status: status, durationNanos: durationNanos, cut: cut, lostSamples: lostSamples, samples: samples}
+	end 'make'
+
+	export static function parse(image ByteArray, layout MxcpuLayout) returns MxcpuData throws MxcpuReadError
+		let total = image.count()
+		if total < layout.headerBytes or readQword(image, offset: layout.magicAt) != layout.magic then throw MxcpuReadError.notCpuProfile
+		let version = readQword(image, offset: layout.versionAt)
+		if version != layout.version then throw MxcpuReadError.unsupportedVersion(version)
+		let rate = readQword(image, offset: layout.rateAt)
+		if rate < layout.minRate or rate > layout.maxRate then throw MxcpuReadError.invalidRate(rate)
+		let headerFlags = readQword(image, offset: layout.flagsAt)
+		if (headerFlags and layout.flagWallTime) != headerFlags then throw MxcpuReadError.unknownFlags(headerFlags)
+		let textBase = readQword(image, offset: layout.textBaseAt)
+		let allowedSampleFlags = layout.sampleTruncated or layout.sampleSystem or layout.sampleExternal
+		var samples = MxcpuSamples.create(0)
+		var lostSamples = 0 as Count
+		var status = MxcpuStatus.aborted
+		var durationNanos = 0 as Count
+		var sawEnd = false
+		var at = layout.headerBytes
+		while at < total 'records'
+			if not wordFits(total, at: at, offset: layout.recTagAt) then break 'records'
+			let tag = readQword(image, offset: sumOf(at, b: layout.recTagAt))
+			if tag == layout.recSample 'sample'
+				if not wordFits(total, at: at, offset: layout.sampleFlagsAt) then break 'records'
+				let sflags = readQword(image, offset: sumOf(at, b: layout.sampleFlagsAt))
+				if (sflags and allowedSampleFlags) != sflags then throw MxcpuReadError.unknownSampleFlags(sflags)
+				let isSystem = (sflags and layout.sampleSystem) != 0
+				let isExternal = (sflags and layout.sampleExternal) != 0
+				if isSystem and isExternal then throw MxcpuReadError.conflictingSampleFlags
+				if not wordFits(total, at: at, offset: layout.sampleCountAt) then break 'records'
+				let frameCount = readQword(image, offset: sumOf(at, b: layout.sampleCountAt))
+				if frameCount == 0 or frameCount > layout.mostFrames then throw MxcpuReadError.invalidFrameCount(frameCount)
+				if (isSystem or isExternal) and frameCount != 1 then throw MxcpuReadError.unwalkedSampleFrames(frameCount)
+				let finish = sumOf(at, b: sampleFrameOffset(layout, index: frameCount))
+				if finish > total then break 'records'
+				samples.push(sampleAt(image, at: at, flags: sflags, frameCount: frameCount, layout: layout))
+				at = finish
+			end 'sample' else if tag == layout.recLost 'lost'
+				if not wordFits(total, at: at, offset: layout.lostCountAt) then break 'records'
+				let count = readQword(image, offset: sumOf(at, b: layout.lostCountAt))
+				if count == 0 then throw MxcpuReadError.invalidLostCount(count)
+				let finish = sumOf(at, b: layout.lostBytes)
+				if finish > total then break 'records'
+				lostSamples = saturatingSum(lostSamples, plus: count)
+				at = finish
+			end 'lost' else if tag == layout.recEnd 'endRec'
+				if not wordFits(total, at: at, offset: layout.endStatusAt) then break 'records'
+				let endStatus = try endStatusOf(readQword(image, offset: sumOf(at, b: layout.endStatusAt)), layout: layout)
+				let finish = sumOf(at, b: layout.endBytes)
+				if finish > total then break 'records'
+				if finish != total then throw MxcpuReadError.trailing(finish, held: total)
+				status = endStatus
+				durationNanos = readQword(image, offset: sumOf(at, b: layout.endDurationAt))
+				sawEnd = true
+				at = finish
+			end 'endRec' else 'unknown'
+				throw MxcpuReadError.unknownRecord(tag)
+			end 'unknown'
+		end 'records'
+		return MxcpuData{buildId: readBuildId(image, offset: layout.buildIdAt), rate: rate, textBase: textBase, wallTime: (headerFlags and layout.flagWallTime) != 0, status: status, durationNanos: durationNanos, cut: not sawEnd, lostSamples: lostSamples, samples: samples}
+	end 'parse'
+
+	export function image(layout MxcpuLayout) returns ByteArray
+		var out = profileHeader(layout.header(), buildId: buildId, rate: rate)
+		patchQword(out, offset: layout.textBaseAt, value: textBase)
+		patchQword(out, offset: layout.flagsAt, value: layout.flagWallTime if wallTime else 0)
+		for sample in samples 'samples'
+			let at = out.count()
+			writeZeros(out, n: sampleFrameOffset(layout, index: sample.frames.count()))
+			patchQword(out, offset: sumOf(at, b: layout.recTagAt), value: layout.recSample)
+			var sflags = 0 as Count
+			if sample.truncated then sflags = sflags or layout.sampleTruncated
+			if sample.system then sflags = sflags or layout.sampleSystem
+			if sample.external then sflags = sflags or layout.sampleExternal
+			patchQword(out, offset: sumOf(at, b: layout.sampleFlagsAt), value: sflags)
+			patchQword(out, offset: sumOf(at, b: layout.sampleCountAt), value: sample.frames.count())
+			patchQwordList(out, at: sumOf(at, b: layout.sampleFramesAt), words: sample.frames)
+		end 'samples'
+		if lostSamples > 0 'lost'
+			let at = out.count()
+			writeZeros(out, n: layout.lostBytes)
+			patchQword(out, offset: sumOf(at, b: layout.recTagAt), value: layout.recLost)
+			patchQword(out, offset: sumOf(at, b: layout.lostCountAt), value: lostSamples)
+		end 'lost'
+		if not cut 'endRec'
+			let at = out.count()
+			writeZeros(out, n: layout.endBytes)
+			patchQword(out, offset: sumOf(at, b: layout.recTagAt), value: layout.recEnd)
+			let statusWord = match status 'st'
+				completed gives layout.completed
+				aborted gives layout.aborted
+			end 'st'
+			patchQword(out, offset: sumOf(at, b: layout.endStatusAt), value: statusWord)
+			patchQword(out, offset: sumOf(at, b: layout.endDurationAt), value: durationNanos)
+		end 'endRec'
+		return out
+	end 'image'
+
+	export function isOf(reader MxdbgReader) returns bool
+		return reader.buildIdMatches(buildId)
+	end 'isOf'
+end 'MxcpuData'
+
+function wordFits(total Count, at Count, offset Count) returns bool
+	return sumOf(sumOf(at, b: offset), b: MxcpuWordBytes) <= total
+end 'wordFits'
+
+export function saturatingSum(a Count, plus Count) returns Count
+	return try a + plus otherwise u64.max
+end 'saturatingSum'
+
+function endStatusOf(word Count, layout MxcpuLayout) returns MxcpuStatus throws MxcpuReadError
+	if word == layout.completed then return MxcpuStatus.completed
+	if word == layout.aborted then return MxcpuStatus.aborted
+	throw MxcpuReadError.unknownStatus(word)
+end 'endStatusOf'
+
+function sampleAt(image ByteArray, at Count, flags Count, frameCount Count, layout MxcpuLayout) returns MxcpuSample
+	var frames = MxcpuFrames.create(0)
+	for i in 0 upto frameCount 'frames'
+		frames.push(readQword(image, offset: sumOf(at, b: sampleFrameOffset(layout, index: i))))
+	end 'frames'
+	return MxcpuSample.make((flags and layout.sampleTruncated) != 0, system: (flags and layout.sampleSystem) != 0, external: (flags and layout.sampleExternal) != 0, frames: frames)
+end 'sampleAt'
+
+function sampleFrameOffset(layout MxcpuLayout, index Count) returns Count
+	return sumOf(layout.sampleFramesAt, b: try index * MxcpuWordBytes otherwise panic("mxcpu: a frame past memory"))
+end 'sampleFrameOffset'

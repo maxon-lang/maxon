@@ -39,12 +39,30 @@ function requirePatchRefused(good ByteArray, offset Count, value Count, says Str
 	requireRefusal(patched, says: says, what: what)
 end 'requirePatchRefused'
 
+function sameFrames(a Array with Count, b Array with Count) returns bool
+	if a.count() != b.count() then return false
+	for i in 0 upto a.count() 'frames'
+		if a.get(i) != b.get(i) then return false
+	end 'frames'
+	return true
+end 'sameFrames'
+
+function contractReaderOf(consumes buildId ByteArray) returns MxdbgReader
+	var w = writerOfMain()
+	for f in contractFigures() 'figures'
+		w.addLayoutFigure(f.name, figure: f.figure)
+	end 'figures'
+	return readerOf(w.build(buildId, targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test"))
+end 'contractReaderOf'
+
+function bareReaderOf(consumes buildId ByteArray) returns MxdbgReader
+	var plain = writerOfMain()
+	return readerOf(plain.build(buildId, targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test"))
+end 'bareReaderOf'
+
 // sameBucket is whether two buckets hold the same key and figures.
 function sameBucket(a MxheapBucket, b MxheapBucket) returns bool
-	if a.size != b.size or a.truncated != b.truncated or a.frames.count() != b.frames.count() then return false
-	for i in 0 upto a.frames.count() 'frames'
-		if a.frames.get(i) != b.frames.get(i) then return false
-	end 'frames'
+	if a.size != b.size or a.truncated != b.truncated or not sameFrames(a.frames, b: b.frames) then return false
 	return a.allocatedObjects == b.allocatedObjects and a.allocatedBytes == b.allocatedBytes and a.peakObjects == b.peakObjects and a.peakBytes == b.peakBytes and a.exitObjects == b.exitObjects and a.exitBytes == b.exitBytes
 end 'sameBucket'
 
@@ -61,11 +79,7 @@ test 'a heap profile round-trips from the image the runtime writes to the reader
 end
 
 test 'a heap profile is joined only to the sidecar of the build that wrote it'
-	var w = writerOfMain()
-	for f in contractFigures() 'figures'
-		w.addLayoutFigure(f.name, figure: f.figure)
-	end 'figures'
-	let r = readerOf(w.build(buildIdOf(3), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test"))
+	let r = contractReaderOf(buildIdOf(3))
 	let layout = match consumes MxheapLayout.read(r) 'layout'
 		some(l) gives l
 		none gives panic("a sidecar with the contract has no .mxheap layout")
@@ -75,9 +89,7 @@ test 'a heap profile is joined only to the sidecar of the build that wrote it'
 	end 'refused'
 	if not read.isOf(r) then panic("the profile is not joined to its own build")
 	if heapProfileOf(buildIdOf(4)).isOf(r) then panic("a profile of another build is joined")
-	var plain = writerOfMain()
-	let bare = readerOf(plain.build(buildIdOf(3), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test"))
-	if MxheapLayout.read(bare).isSome() then panic("a sidecar without the contract gave a layout")
+	if MxheapLayout.read(bareReaderOf(buildIdOf(3))).isSome() then panic("a sidecar without the contract gave a layout")
 end
 
 test 'a damaged heap profile is refused whole'

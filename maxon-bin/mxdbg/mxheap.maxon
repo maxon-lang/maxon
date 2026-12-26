@@ -42,11 +42,7 @@ export type MxheapLayout
 
 	// read is the layout of the files of the build whose sidecar reader reads, none for a sidecar that lacks a figure of it.
 	export static function read(reader MxdbgReader) returns Option with MxheapLayout
-		var figures = MxdbgContractFigures.create(0)
-		for i in 0 upto reader.figureCount() 'figures'
-			figures.push(MxdbgContractFigure.make(reader.nameOf(reader.figures, i: i), figure: reader.figureAt(reader.figures, i: i, field: MxdbgLayoutFigure)))
-		end 'figures'
-		return MxheapLayout.of(figures)
+		return MxheapLayout.of(contractFiguresOf(reader))
 	end 'read'
 
 	// own is the layout of the files of a build by this compiler.
@@ -63,10 +59,23 @@ export type MxheapLayout
 		if f.lacks then return Option.none
 		return Option.some(layout)
 	end 'of'
+
+	function header() returns ProfileHeaderLayout
+		return ProfileHeaderLayout.make(headerBytes, magicAt: magicAt, magic: magic, versionAt: versionAt, version: version, buildIdAt: buildIdAt, rateAt: rateAt)
+	end 'header'
 end 'MxheapLayout'
 
 // MxheapWordBytes is the size of every field of a .mxheap file.
 let MxheapWordBytes = 8 as Count
+
+// contractFiguresOf is every layout figure the sidecar reader holds.
+function contractFiguresOf(reader MxdbgReader) returns MxdbgContractFigures
+	var figures = MxdbgContractFigures.create(0)
+	for i in 0 upto reader.figureCount() 'figures'
+		figures.push(MxdbgContractFigure.make(reader.nameOf(reader.figures, i: i), figure: reader.figureAt(reader.figures, i: i, field: MxdbgLayoutFigure)))
+	end 'figures'
+	return figures
+end 'contractFiguresOf'
 
 // FigureLookup takes figures of a contract by name, noting the first name it lacks.
 type FigureLookup
@@ -186,13 +195,8 @@ export type MxheapData
 
 	// image is the file the runtime of a build of the layout writes of the run.
 	export function image(layout MxheapLayout) returns ByteArray
-		var out = ByteArray.create(0)
-		writeZeros(out, n: layout.headerBytes)
-		patchQword(out, offset: layout.magicAt, value: layout.magic)
-		patchQword(out, offset: layout.versionAt, value: layout.version)
-		stampBuildId(out, at: layout.buildIdAt, buildId: buildId)
+		var out = profileHeader(layout.header(), buildId: buildId, rate: rate)
 		patchQword(out, offset: layout.statusAt, value: layout.aborted if status == MxheapStatus.aborted else layout.completed)
-		patchQword(out, offset: layout.rateAt, value: rate)
 		patchQword(out, offset: layout.allocationsAt, value: allocations)
 		patchQword(out, offset: layout.freesAt, value: frees)
 		patchQword(out, offset: layout.bytesAt, value: bytes)
@@ -209,9 +213,7 @@ export type MxheapData
 			patchQword(out, offset: sumOf(at, b: layout.peakBytesAt), value: bucket.peakBytes)
 			patchQword(out, offset: sumOf(at, b: layout.exitObjectsAt), value: bucket.exitObjects)
 			patchQword(out, offset: sumOf(at, b: layout.exitBytesAt), value: bucket.exitBytes)
-			for i in 0 upto bucket.frames.count() 'frames'
-				patchQword(out, offset: sumOf(at, b: frameOffset(layout, index: i)), value: bucket.frames.get(i))
-			end 'frames'
+			patchQwordList(out, at: sumOf(at, b: layout.framesAt), words: bucket.frames)
 		end 'buckets'
 		return out
 	end 'image'
@@ -243,3 +245,33 @@ end 'bucketAt'
 function frameOffset(layout MxheapLayout, index Count) returns Count
 	return sumOf(layout.framesAt, b: try index * MxheapWordBytes otherwise panic("mxheap: a frame past memory"))
 end 'frameOffset'
+
+type ProfileHeaderLayout
+	var headerBytes as Count
+	var magicAt as Count
+	var magic as Count
+	var versionAt as Count
+	var version as Count
+	var buildIdAt as Count
+	var rateAt as Count
+
+	static function make(headerBytes Count, magicAt Count, magic Count, versionAt Count, version Count, buildIdAt Count, rateAt Count) returns ProfileHeaderLayout
+		return ProfileHeaderLayout{headerBytes: headerBytes, magicAt: magicAt, magic: magic, versionAt: versionAt, version: version, buildIdAt: buildIdAt, rateAt: rateAt}
+	end 'make'
+end 'ProfileHeaderLayout'
+
+function profileHeader(layout ProfileHeaderLayout, buildId ByteArray, rate Count) returns ByteArray
+	var out = ByteArray.create(0)
+	writeZeros(out, n: layout.headerBytes)
+	patchQword(out, offset: layout.magicAt, value: layout.magic)
+	patchQword(out, offset: layout.versionAt, value: layout.version)
+	stampBuildId(out, at: layout.buildIdAt, buildId: buildId)
+	patchQword(out, offset: layout.rateAt, value: rate)
+	return out
+end 'profileHeader'
+
+function patchQwordList(mutates out ByteArray, at Count, words Array with Count)
+	for i in 0 upto words.count() 'words'
+		patchQword(out, offset: sumOf(at, b: try i * MxheapWordBytes otherwise panic("mxdbg: a word past memory")), value: words.get(i))
+	end 'words'
+end 'patchQwordList'
