@@ -22,15 +22,165 @@
 		export let unused6 as CUint64
 	end 'ChildInfo'
 
+	// CLD_EXITED, CLD_KILLED and CLD_DUMPED.
 	let codeExited = 1 as CInt
+
+	let codeKilled = 2 as CInt
+
+	let codeDumped = 3 as CInt
 
 	let tracerLibrary = "/usr/lib/libSystem.B.dylib"
 
-	// RestWait waits for a process that the system says is stopped to come to rest, no thread of it running or in a wait that no signal
-	// breaks, and is whether it has. XNU tells of a stop at a trace before the stopping thread waits to be resumed, and of a stop by a
-	// signal before the process is suspended, and loses a resume sent in between: the process never runs again. Every wait of that
-	// thread's on its way is one that no signal breaks.
+	// RestWait waits for a process that the system says is stopped to come to rest, as restedNow looks, and is whether it has. XNU tells
+	// of a stop at a trace before the stopping thread waits to be resumed, and of a stop by a signal before the process is suspended, and
+	// loses a resume sent in between: the process never runs again. Every wait of that thread's on its way is one that no signal breaks.
 	export typealias RestWait = function(Pid) returns bool
+
+	// The words that proc_pidinfo writes: the ids of a process's threads, or the record of one thread or of the process.
+	typealias PidWords = Array with CUint64
+
+	// What proc_pidinfo tells of a process, asked by a worker of its own, since a look may come while the tracer is in a call.
+	foreign type ProcessTable has library tracerLibrary
+		foreign function proc_pidinfo(process CInt, flavor CInt, argument CUint64, mutates words PidWords, size CInt) returns CInt
+	end 'ProcessTable'
+
+	// PROC_PIDLISTTHREADS, PROC_PIDTHREADINFO and PROC_PIDT_SHORTBSDINFO, whose argument 1 has it tell of a zombie too.
+	let listThreadsFlavor = 6 as CInt
+
+	let threadInfoFlavor = 5 as CInt
+
+	let shortInfoFlavor = 13 as CInt
+
+	let includeZombies = 1 as CUint64
+
+	// The words of PidWords and the bytes of each, the bytes of a struct proc_threadinfo and of a struct proc_bsdshortinfo, and the
+	// words of those where a thread's times and its run state are, and the process's p_stat, the last two in one half of a word.
+	let pidWordCount = 64
+
+	let pidWordBytes = 8
+
+	let threadInfoBytes = 112 as CInt
+
+	let shortInfoBytes = 64 as CInt
+
+	let userTimeWord = 0
+
+	let systemTimeWord = 1
+
+	let runStateWord = 3
+
+	let processStatusWord = 1
+
+	let lowHalf = 0xFFFFFFFF as CUint64
+
+	let halfBits = 32
+
+	// TH_STATE_RUNNING and TH_STATE_UNINTERRUPTIBLE.
+	let threadRuns = 1 as CUint64
+
+	let threadWaitsUnbroken = 4 as CUint64
+
+	// SeenThread is a thread as one look found it, or one that ended between the list and the look at it.
+	union SeenThread
+		told(id CUint64, runState CUint64, userNanos CUint64, systemNanos CUint64)
+		untold(id CUint64, errno CInt)
+
+		// A thread that has never run is in a wait that no signal breaks for as long as its process is stopped, XNU starting it only at
+		// the resume, and no resume is lost to it.
+		export function atRest() returns bool
+			return match self 'seen'
+				told(_, runState, userNanos, systemNanos) gives runState != threadRuns and (runState != threadWaitsUnbroken or (userNanos == 0 and systemNanos == 0))
+				untold gives false
+			end 'seen'
+		end 'atRest'
+
+		export function described() returns String
+			return match self 'seen'
+				told(id, runState, userNanos, systemNanos) gives "thread {id}: run state {runState}, user {userNanos} ns, system {systemNanos} ns"
+				untold(id, errno) gives "thread {id}: not told, errno {errno}"
+			end 'seen'
+		end 'described'
+	end 'SeenThread'
+
+	typealias SeenThreads = Array with SeenThread
+
+	// SeenProcess is a process as one look found it: its p_stat, what the listing of its threads gave, in bytes, the errno of a listing
+	// that gave none, and the threads.
+	type SeenProcess
+		export var status as CUint64
+		export var listed as CInt
+		export var errno as CInt
+		export var threads as SeenThreads
+
+		static function unseen() returns Self
+			return Self{status: 0, listed: 0, errno: 0, threads: SeenThreads.create(0)}
+		end 'unseen'
+	end 'SeenProcess'
+
+	function zeroedWords() returns PidWords
+		var words = PidWords.create(0)
+		for _ in 0 upto pidWordCount 'words'
+			words.push(0)
+		end 'words'
+		return words
+	end 'zeroedWords'
+
+	function wordOf(words PidWords, at ElementIndex) returns CUint64
+		return try words.get(at) otherwise panic("proc_pidinfo's words have no word {at}")
+	end 'wordOf'
+
+	// The bytes that a look was given, errno saying why when they are none.
+	function toldOf(mutates table ProcessTable, pid Pid, flavor CInt, argument CUint64, mutates words PidWords, size CInt) returns CInt
+		return try table.proc_pidinfo(numberOf(pid), flavor: flavor, argument: argument, words: words, size: size) otherwise (e) 'failed'
+			panic("the look at the process failed: {callText(e)}")
+		end 'failed'
+	end 'toldOf'
+
+	function seenProcess(pid Pid) returns SeenProcess
+		var table = try ProcessTable.open() otherwise (e) 'unopened'
+			panic("the look at the process did not start: {openText(e)}")
+		end 'unopened'
+		var words = zeroedWords()
+		var seen = SeenProcess.unseen()
+		let bytes = (pidWordCount * pidWordBytes) as CInt
+		let told = toldOf(table, pid: pid, flavor: shortInfoFlavor, argument: includeZombies, words: words, size: shortInfoBytes)
+		if told == shortInfoBytes then seen.status = wordOf(words, at: processStatusWord) shr halfBits
+		seen.listed = toldOf(table, pid: pid, flavor: listThreadsFlavor, argument: 0, words: words, size: bytes)
+		if seen.listed <= 0 then seen.errno = table.lastError().errno
+		if seen.listed >= bytes then panic("the process {pid} has more threads than a look holds")
+		var info = zeroedWords()
+		for at in 0 upto seen.listed / pidWordBytes 'threads'
+			let id = wordOf(words, at: at)
+			let got = toldOf(table, pid: pid, flavor: threadInfoFlavor, argument: id, words: info, size: threadInfoBytes)
+			if got == threadInfoBytes 'told'
+				seen.threads.push(SeenThread.told(id, runState: wordOf(info, at: runStateWord) and lowHalf, userNanos: wordOf(info, at: userTimeWord), systemNanos: wordOf(info, at: systemTimeWord)))
+			end 'told' else 'untold'
+				seen.threads.push(SeenThread.untold(id, errno: table.lastError().errno))
+			end 'untold'
+		end 'threads'
+		table.close()
+		return seen
+	end 'seenProcess'
+
+	// restedNow is whether every thread of a process is at rest, of a process that has threads.
+	export function restedNow(pid Pid) returns bool
+		let process = seenProcess(pid)
+		if process.listed <= 0 then return false
+		for thread in process.threads 'threads'
+			if not thread.atRest() then return false
+		end 'threads'
+		return true
+	end 'restedNow'
+
+	// seenText is what a look at a process sees, for a report of one that did not come to rest.
+	function seenText(pid Pid) returns String
+		let process = seenProcess(pid)
+		var text = "p_stat {process.status}, proc_pidinfo listed {process.listed} bytes of threads, errno {process.errno}"
+		for thread in process.threads 'threads'
+			text = "{text}; {thread.described()}"
+		end 'threads'
+		return text
+	end 'seenText'
 
 	export foreign type Tracer has library tracerLibrary
 		var rested as RestWait
@@ -73,7 +223,7 @@
 
 	function cameToRest(tracer Tracer, pid Pid)
 		let rested = tracer.rested
-		if not rested(pid) then panic("the stopped process {pid} has not come to rest")
+		if not rested(pid) then panic("the stopped process {pid} has not come to rest: {seenText(pid)}")
 	end 'cameToRest'
 
 	// asked has the tracer resume, by a request of ptrace, a process that stands at a stop of its trace.
@@ -96,6 +246,7 @@
 	function stoppedByAttach(mutates tracer Tracer, pid Pid)
 		let answer = try tracer.ptrace(attachRequest, process: numberOf(pid), address: 0, data: 0) otherwise -1
 		if answer != 0 then panic("ptrace refused the attach")
+		if not stoppedBy(tracer, pid: pid).isSome() then panic("the process {pid} ended before the attach stopped it")
 		taken(tracer, pid: pid)
 	end 'stoppedByAttach'
 
@@ -140,7 +291,7 @@
 			panic("the tracer's wait for the child failed: {callText(e)}")
 		end 'failed'
 		if answer != 0 then panic("the tracer's wait for the child failed")
-		if info.code == codeExited then return Option.none
+		if info.code == codeExited or info.code == codeKilled or info.code == codeDumped then return Option.none
 		return Option.some(info.status)
 	end 'stoppedBy'
 #endif

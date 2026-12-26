@@ -4,6 +4,8 @@
 // attaches, passes the child's signals on and leaves the child's end in the system until it is told to take it. The child is this
 // program, which writes its id to a FIFO, reads its word from another and exits with 7. An open of a FIFO that an attach breaks off
 // can wait for ever on macOS, so both ends of the word's are open before the child says its id, and none is opened after that.
+// An attach or a stop may come as the child makes a thread, which is then not started before the process goes on, and waits unbroken
+// until then. The last line holds such a thread on purpose, in a worker of C's that makes one by thread_create with no resume.
 // with: foreigners
 // with: macos_tracer
 // with: looks
@@ -21,6 +23,7 @@
 //> an attached run that is ended as by its deadline, whose child's end the tracer keeps: timeout
 //> its child is reaped once the tracer has taken the end: true
 //> a child that was released while its tracer kept its end is reaped once that has taken it: true
+//> a process with a thread that was made and not started, let go, goes on: true
 
 // The permissions of a FIFO: read and written by its owner.
 let ownerOnly = 0x180 as CUint32
@@ -81,6 +84,15 @@ function childMain(said String, go String) returns ExitCode
 	return childExitCode
 end 'childMain'
 
+#if os(macOS)
+	// C's own calls of Mach, in a worker whose process the tracer lets go.
+	foreign type MachThreads has library "/usr/lib/libSystem.B.dylib"
+		foreign function task_self_trap() returns CUint32
+		foreign function thread_create(task CUint32, sets thread CUint32) returns CInt
+		foreign function getpid() returns CInt
+	end 'MachThreads'
+#endif
+
 // Beside does on a green thread of its own what goes on while main is in another call.
 service Beside has stopPolicy Drain
 	static function create() returns Self
@@ -111,7 +123,7 @@ end 'endedKept'
 
 // rested is this test's wait for a stopped child to come to rest, which the tracer makes before it resumes the child.
 function rested(pid Pid) returns bool
-	return lookUntil(UnsignalledState.threadsAtRest(pid), withinMs: restWithinMs)
+	return lookUntil(UnsignalledState.stoppedAtRest(pid, look: restedNow), withinMs: restWithinMs)
 end 'rested'
 
 // letGo has the tracer attach to the child and let it go, and tells it to go on once it stands stopped.
@@ -234,6 +246,22 @@ function released(mutates tracer Tracer, own FilePath, directory FilePath)
 	fifos.removed()
 end 'released'
 
+// processOf is the id of the worker, which only a process that goes on answers.
+function processOf(mutates threads MachThreads) returns CInt
+	return try threads.getpid() otherwise panic("the worker did not answer")
+end 'processOf'
+
+function unstartedThreadLetGo(mutates tracer Tracer)
+	var threads = try MachThreads.open() otherwise panic("the worker did not start")
+	let task = try threads.task_self_trap() otherwise panic("the worker has no task")
+	var thread as CUint32
+	if (try threads.thread_create(task, thread: thread) otherwise -1) != 0 then panic("no thread was made")
+	let id = processOf(threads)
+	letGo(tracer, pid: try id as Pid otherwise panic("the worker has no id"))
+	print("a process with a thread that was made and not started, let go, goes on: {processOf(threads) == id}\n")
+	threads.close()
+end 'unstartedThreadLetGo'
+
 function main() returns ExitCode
 	let arguments = CommandLine.args()
 	if arguments.count() > 2 then return childMain(arguments.get(1), go: arguments.get(2))
@@ -246,6 +274,7 @@ function main() returns ExitCode
 	attachedRun(tracer, own: own, directory: directory)
 	attachedDeadline(tracer, own: own, directory: directory)
 	released(tracer, own: own, directory: directory)
+	unstartedThreadLetGo(tracer)
 	tracer.close()
 	try Directory.delete(directory) otherwise panic("the temporary directory was not removed")
 	return 0
