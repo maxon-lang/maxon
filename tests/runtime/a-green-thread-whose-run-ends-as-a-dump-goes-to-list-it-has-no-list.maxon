@@ -4,6 +4,9 @@
 //
 // Two green threads run on threads of their own as the world is frozen, which the freeze misses, since nothing asks them to stop. Each is
 // readied as it runs and held for the list, and then parks or ends. The dump's own two steps are the test's here, with that end between them.
+//
+// The test freezes the world as the fatal door does, whose list is written by the thread that failed. The claim of SIGQUIT's dump would not
+// do: on Windows it is the monitor's alone, which writes the dump and ends the program as soon as it finds that claim.
 // with: runtime/watches
 // unsupported-targets: wasm32-wasi
 //> a park that meets its ready as the dump holds it: changing threads
@@ -31,8 +34,10 @@ function testEnds(scheduler Count, both bool)
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
 	let parks = testRunning(set)
 	let ends = testRunning(unset) if both else noGreen
+	// Before the thread's context is read, since its wait may move main. The test then ends the program with no thread suspended.
+	takeExitClaim(__Raw.threadContext())
 	let context = __Raw.threadContext()
-	__Raw.storeRelease(scheduler, offset: schedDumpOffset, value: context or set)
+	__Raw.storeRelease(scheduler, offset: schedDumpOffset, value: context)
 	freezeWorld(scheduler, writer: context)
 	testEnded(scheduler, g: parks, status: greenRunnable, name: "a park that meets its ready")
 	if both then testEnded(scheduler, g: ends, status: greenDead, name: "an end")
