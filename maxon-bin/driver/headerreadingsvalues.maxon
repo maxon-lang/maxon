@@ -153,7 +153,7 @@ end 'numberAdvice'
 function compareAddress(mutates r FunctionReading, types cheader.CTypes, id cheader.CTypeId, place ReadingPlace)
 	match addressFit(types, id: id) 'fit'
 		fits then return
-		asks(condition) then askOfValue(r, types: types, condition: condition, place: place, typeId: id)
+		asks(conditions) then askOfValues(r, types: types, conditions: conditions, place: place, typeId: id)
 		differs(reason) then r.differ(place, reason: reason)
 		undecided then panic("driver: a type that is not known is compared with an address")
 	end 'fit'
@@ -218,6 +218,13 @@ function askWhetherWritten(mutates r FunctionReading, types cheader.CTypes, mayC
 	askOfValue(r, types: types, condition: HeaderCondition.writesNothing, place: place, typeId: typeId, advice: whereWritten if mayChange else "")
 end 'askWhetherWritten'
 
+// askOfValues adds each condition on which an address at place is C's value of the type typeId.
+function askOfValues(mutates r FunctionReading, types cheader.CTypes, conditions HeaderConditions, place ReadingPlace, typeId cheader.CTypeId)
+	for condition in conditions 'each'
+		askOfValue(r, types: types, condition: condition, place: place, typeId: typeId)
+	end 'each'
+end 'askOfValues'
+
 // valueAdvice is why the address of a value is not C's type id, which is no pointer.
 function valueAdvice(types cheader.CTypes, here CrossingValue, id cheader.CTypeId, place ReadingPlace) returns String
 	if here.isRecord 'record'
@@ -255,6 +262,8 @@ end 'compareElements'
 // TextAt is what a type of C is to a text of the program's.
 union TextAt
 	characters(isConst bool)
+	// byteNumbers is `signed char *` and `unsigned char *`, which no header says are text.
+	byteNumbers(isConst bool)
 	// bytes is `void *`.
 	bytes(isConst bool)
 	other
@@ -269,7 +278,8 @@ function textAt(types cheader.CTypes, run HeaderRun, id cheader.CTypeId, wide bo
 	if why.isSome() then return TextAt.undecided(why.unwrap())
 	let isConst = types.isConst(to)
 	if types.isVoid(to) then return TextAt.bytes(isConst)
-	return TextAt.characters(isConst) if isCharacter(types, run: run, id: to, wide: wide) else TextAt.other
+	if not isCharacter(types, run: run, id: to, wide: wide) then return TextAt.other
+	return TextAt.byteNumbers(isConst) if not wide and isByteNumber(types, id: to) else TextAt.characters(isConst)
 end 'textAt'
 
 function isCharacter(types cheader.CTypes, run HeaderRun, id cheader.CTypeId, wide bool) returns bool
@@ -292,6 +302,23 @@ function isCharacter(types cheader.CTypes, run HeaderRun, id cheader.CTypeId, wi
 	end 'form'
 end 'isCharacter'
 
+// isByteNumber is whether an 8-bit character type is one that has a sign of its own, as plain `char` has not.
+function isByteNumber(types cheader.CTypes, id cheader.CTypeId) returns bool
+	return match types.formOf(id) 'form'
+		integer(integer) gives integer == cheader.CInteger.signedChar or integer == cheader.CInteger.unsignedChar
+		void or
+		float32 or
+		float64 or
+		pointer or
+		array or
+		function or
+		record or
+		enumeration or
+		typedef or
+		undecided gives false
+	end 'form'
+end 'isByteNumber'
+
 function hasScalar(types cheader.CTypes, id cheader.CTypeId, cType ast.CType) returns bool
 	return match types.scalarOf(id) 'scalar'
 		some(held) gives held == cType
@@ -304,11 +331,18 @@ function compareText(mutates r FunctionReading, run HeaderRun, d cheader.HeaderD
 	let advice = "; where it does, write 'mutates' and an Array with {unit}"
 	match textAt(d.types, run: run, id: id, wide: wide) 'text'
 		characters(isConst) then compareCharacters(r, types: d.types, isConst: isConst, id: id, advice: advice, place: place)
+		byteNumbers(isConst) then compareByteNumbers(r, types: d.types, isConst: isConst, id: id, advice: advice, place: place)
 		bytes(isConst) then compareUntyped(r, types: d.types, isConst: isConst, id: id, advice: advice, place: place)
 		other then r.differ(place, reason: "")
 		undecided(why) then undecideType(r, d: d, place: place, why: why, isWhole: false)
 	end 'text'
 end 'compareText'
+
+// compareByteNumbers compares a text with bytes of a sign, which are text on a condition.
+function compareByteNumbers(mutates r FunctionReading, types cheader.CTypes, isConst bool, id cheader.CTypeId, advice String, place ReadingPlace)
+	askOfValue(r, types: types, condition: HeaderCondition.isText, place: place, typeId: id)
+	compareCharacters(r, types: types, isConst: isConst, id: id, advice: advice, place: place)
+end 'compareByteNumbers'
 
 function compareCharacters(mutates r FunctionReading, types cheader.CTypes, isConst bool, id cheader.CTypeId, advice String, place ReadingPlace)
 	if isConst or place.isForeignResult() then return

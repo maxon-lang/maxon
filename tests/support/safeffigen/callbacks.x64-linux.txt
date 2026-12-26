@@ -1,7 +1,25 @@
 // callbacks.h as liblib.so gives it on x64-linux, written by `maxon safeffi generate`.
 //
-// DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that the comment
-// above it gives. The file does not compile before.
+// DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that its line in
+// the comment above it gives, which `|` separates. The file does not compile before.
+//
+// What a choice means, where `T` stands for a type:
+// - `T`: one, lent for the call
+// - `Option with T`: the same, or null
+// - `mutates T`: one that C reads and writes
+// - `sets T`: one that C writes
+// - `Array with T`: many that C reads
+// - `mutates Array with T`: many that C writes, of the size that C may write
+// - `String`: a text, lent for the call
+// - a result that is a `foreign pointer`: yours to end
+// - a result `Option with` a `foreign pointer`: yours to end, or null
+// - a result of a function type: what your function gives C
+// - `ForeignPointer`: an address and no more, and nothing ends it for you
+// - a function type of this file: C calls it during this call only
+// - `ForeignPointer` for a function: C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`
+// - `<record>`: a `type` of yours
+// - `<record of T>`: a `type` of yours with one field of `T`
+// - `<foreign pointer>`: a `foreign pointer` of yours
 
 let libLibrary = "liblib.so"
 
@@ -13,19 +31,26 @@ type point
 	var y as CInt
 end 'point'
 
-// int (*visit)(void *user, int count, const char *name, db *d)  user: `ForeignPointer` (an address), a record of yours (a copy C lends) or `Option with` a record of yours (the same, or null)?
+// int (*visit)(void *user, int count, const char *name, db *d)
+// user: ForeignPointer | <record> | Option with <record>
 typealias visit = function(mutates Lib, DecidePointer, CInt, String, db) returns CInt
 
 // void done(void)
 typealias done = function(mutates Lib)
 
-// int (*compare)(const int *a, const int *b) of sort  a: `ForeignPointer` (an address) or a record of yours with one `CInt` field (a copy C lends)?  b: `ForeignPointer` (an address) or a record of yours with one `CInt` field (a copy C lends)?
+// int (*compare)(const int *a, const int *b) of sort
+// a: ForeignPointer | <record of CInt>
+// b: ForeignPointer | <record of CInt>
 typealias sort_compare = function(mutates Lib, DecidePointer, DecidePointer) returns CInt
 
-// void (*)(point *at, char *text, unsigned char *raw) of moved  at: `point` (a copy C lends), `Option with point` (the same, or null) or `ForeignPointer` (an address)?  text: `String` (a text C lends), `Option with String` (the same, or null) or `ForeignPointer` (an address)?  raw: `ForeignPointer` (an address) or a record of yours with one `CUint8` field (a copy C lends)?
+// void (*)(point *at, char *text, unsigned char *raw) of moved
+// at: point | Option with point | ForeignPointer
+// text: String | Option with String | ForeignPointer
+// raw: ForeignPointer | <record of CUint8> | String | Option with String
 typealias moved_parameter1 = function(mutates Lib, DecidePointer, DecidePointer, DecidePointer)
 
-// db *(*make)(void) of hooked  the result: `db` (yours to end), `Option with db` (the same, or null) or `ForeignPointer` (another object's, which you never end)?
+// db *(*make)(void) of hooked
+// the result: db | Option with db | ForeignPointer
 typealias hooked_make = function(mutates Lib) returns DecideOwner
 
 // point (*where)(void) of hooked
@@ -38,20 +63,33 @@ typealias hooked_label = function(mutates Lib) returns ForeignPointer
 typealias hooked_memory = function(mutates Lib, CInt) returns ForeignPointer
 
 foreign type Lib has library libLibrary
-	// void walk(db *d, visit each, void *user);  each: `visit` (C calls it during this call only) or `ForeignPointer` (C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`)?  user: `ForeignPointer` (an address C gave, or null), `mutates Array with CUint8` (a buffer C fills, of the size it may write), `Array with CUint8` (bytes C reads), a record of yours (C reads it), `mutates` a record of yours (C changes it), `sets` a record of yours (C writes it) or a `foreign pointer` of yours (C gave it)?
+	// void walk(db *d, visit each, void *user);
+	// each: visit | ForeignPointer
+	// user: ForeignPointer | mutates Array with CUint8 | Array with CUint8 | <record> | mutates <record> | sets <record> |
+	//   <foreign pointer>
 	foreign function walk(d db, each DecideCallback, user DecideType)
-	// void again(db *d, visit each);  each: `visit` (C calls it during this call only) or `ForeignPointer` (C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`)?
+	// void again(db *d, visit each);
+	// each: visit | ForeignPointer
 	foreign function again(d db, each DecideCallback)
-	// void sort(int *base, int (*compare)(const int *a, const int *b));  base: `mutates CInt` (one, read and written), `sets CInt` (one, written), `mutates Array with CInt` (many C fills, of the size it may write) or `Array with CInt` (many C reads)?  compare: `sort_compare` (C calls it during this call only) or `ForeignPointer` (C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`)?
+	// void sort(int *base, int (*compare)(const int *a, const int *b));
+	// base: mutates CInt | sets CInt | mutates Array with CInt | Array with CInt
+	// compare: sort_compare | ForeignPointer
 	foreign function sort(base DecidePointer, compare DecideCallback)
-	// void moved(void (*)(point *at, char *text, unsigned char *raw), done finish);  parameter1: `moved_parameter1` (C calls it during this call only) or `ForeignPointer` (C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`)?  finish: `done` (C calls it during this call only) or `ForeignPointer` (C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`)?
+	// void moved(void (*)(point *at, char *text, unsigned char *raw), done finish);
+	// parameter1: moved_parameter1 | ForeignPointer
+	// finish: done | ForeignPointer
 	foreign function moved(parameter1 DecideCallback, finish DecideCallback)
-	// void hooked(db *(*make)(void), point (*where)(void), char *(*label)(void), void *(*memory)(int size));  make: `hooked_make` (C calls it during this call only) or `ForeignPointer` (C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`)?  where: `hooked_where` (C calls it during this call only) or `ForeignPointer` (C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`)?  label: `hooked_label` (C calls it during this call only) or `ForeignPointer` (C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`)?  memory: `hooked_memory` (C calls it during this call only) or `ForeignPointer` (C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`)?
+	// void hooked(db *(*make)(void), point (*where)(void), char *(*label)(void), void *(*memory)(int size));
+	// make: hooked_make | ForeignPointer
+	// where: hooked_where | ForeignPointer
+	// label: hooked_label | ForeignPointer
+	// memory: hooked_memory | ForeignPointer
 	foreign function hooked(make DecideCallback, where DecideCallback, label DecideCallback, memory DecideCallback)
 	// void printing(printer p);
 	foreign function printing(p ForeignPointer)
 	// void valued(void (*take)(point p));
 	foreign function valued(take ForeignPointer)
-	// visit previous(void);  the result: `ForeignPointer` (an address), a `foreign pointer` of yours (yours to end) or `Option with` a `foreign pointer` of yours (the same, or null)?
+	// visit previous(void);
+	// the result: ForeignPointer | <foreign pointer> | Option with <foreign pointer>
 	foreign function previous() returns DecideOwner
 end 'Lib'

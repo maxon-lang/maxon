@@ -23,4 +23,6 @@ wchar_t *wide_of(db *d);
 db *open_db(void);
 point *first(db *d);
 void *user(db *d);
+const unsigned char *column_text(db *d);
+signed char *signed_text(db *d);
 point origin(void);

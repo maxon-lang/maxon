@@ -10,29 +10,47 @@ let commentMarkBytes = 4 as Count
 // mostLineBytes is where a list of names in a comment goes on to the next line.
 let mostLineBytes = 120 as Count
 
+// mostCommentColumns is where the choices of a part go on to the next line, a tab counting tabColumns.
+let mostCommentColumns = 130 as Count
+
+let tabColumns = 4 as Count
+
 // commentLine is a comment of one line.
 function commentLine(text String) returns String
 	return "// {cheader.shownText(text, most: mostCommentBytes)}"
 end 'commentLine'
 
-// listLines are comment lines that say names after heading, as many as they take.
-function listLines(heading String, names StringArray) returns StringArray
+// foldedLines are comment lines that say lead and then items, each but the last with separator after it, as many lines as hold them
+// within most bytes. No item is broken.
+function foldedLines(lead String, items StringArray, separator String, most Count) returns StringArray
 	var lines = StringArray.create(0)
-	var line = "- {heading}: "
+	var line = lead.clone()
 	var isFirst = true
-	for (at, name) in names.enumerated() 'names'
-		let item = name.clone() if table.successor(at as Count) == names.count() else "{name},"
-		if not isFirst and target.sum(target.sum(line.byteLength(), b: item.byteLength()), b: commentMarkBytes) > mostLineBytes 'full'
+	for (at, name) in items.enumerated() 'items'
+		let item = name.clone() if table.successor(at as Count) == items.count() else "{name}{separator}"
+		if not isFirst and target.sum(target.sum(line.byteLength(), b: item.byteLength()), b: commentMarkBytes) > most 'full'
 			lines.push(commentLine(line))
 			line = "  "
 			isFirst = true
 		end 'full'
 		line = "{line}{item}" if isFirst else "{line} {item}"
 		isFirst = false
-	end 'names'
+	end 'items'
 	lines.push(commentLine(line))
 	return lines
+end 'foldedLines'
+
+// listLines are comment lines that say names after heading.
+function listLines(heading String, names StringArray) returns StringArray
+	return foldedLines("- {heading}: ", items: names, separator: ",", most: mostLineBytes)
 end 'listLines'
+
+// choiceLines are comment lines that say what a part's choices are, after an indent of so many tabs.
+function choiceLines(part String, choices StringArray, tabs Count) returns StringArray
+	let indent = target.product(tabs, b: tabColumns)
+	let most = try mostCommentColumns - indent otherwise panic("safeffigen: a comment indented past its last column")
+	return foldedLines("{part}: ", items: choices, separator: " |", most: most)
+end 'choiceLines'
 
 // literalText is the literal of a string.
 function literalText(text String) returns String

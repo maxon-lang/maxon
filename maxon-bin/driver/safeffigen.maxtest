@@ -10,12 +10,16 @@ let absentPrefix = "absent"
 let yoursName = "yours"
 
 function listingOf(files StringArray, header String, cTarget cheader.CTarget) returns cheader.HeaderWithMacros
-	let listing = cheader.readWithMacros(cheader.HeaderSettings.of(cTarget), headers: ast.StringList from [header.clone()], files: HeldFiles.of(files))
+	return listingFrom(HeldFiles.of(files), header: header, settings: cheader.HeaderSettings.of(cTarget))
+end 'listingOf'
+
+function listingFrom(consumes files cheader.HeaderFiles, header String, consumes settings cheader.HeaderSettings) returns cheader.HeaderWithMacros
+	let listing = cheader.readWithMacros(settings, headers: ast.StringList from [header.clone()], files: files)
 	match listing.declarations.refusal 'refusal'
 		some(refusal) then panic("the header is not read: {refusal.describe()}")
 		none then return listing
 	end 'refusal'
-end 'listingOf'
+end 'listingFrom'
 
 function libraryNamed(cTarget cheader.CTarget) returns String
 	return match cTarget 'cTarget'
@@ -295,6 +299,23 @@ function notesText(notes safeffigen.ForeignNotes) returns String
 	return lines.joined()
 end 'notesText'
 
+// Which header defines `va_list`, and as what, is the reading's: MSVC's is `char *`, which a text would be given for.
+test 'a function that takes a `va_list` is left out, whatever the header makes of it'
+	let file = generatedText("held.h", text: "typedef char *va_list;\ntypedef va_list arguments;\nvoid say(const char *format, va_list a);\nvoid tell(arguments a);\nvoid hear(void (*logger)(va_list a));\n", cTarget: cheader.CTarget.x64Windows)
+	try Expect.contains(notesText(file.leftOuts), needle: "say: takes a `va_list`, which C alone makes\n")
+	try Expect.contains(notesText(file.leftOuts), needle: "tell: takes a `va_list`, which C alone makes\n")
+	try Expect.contains(file.text, needle: "foreign function hear(logger ForeignPointer)")
+end 'a function that takes a `va_list` is left out, whatever the header makes of it'
+
+test 'one assumption is worded alike whatever the type and the name, so that it is one group'
+	let file = generatedText("held.h", text: "#include <time.h>\n#include <locale.h>\ntypedef struct one_state one;\nvoid use_one(one *held);\nvoid use_time(struct tm *held);\nvoid use_locale(struct lconv *held);\nvoid first(int pair[2]);\nvoid second(int other[2]);\n", cTarget: cheader.CTarget.x64Windows)
+	var groups = safeffigen.NoteGroups.new()
+	for note in file.assumptions 'assumptions'
+		if note.subject.isSome() then groups.add(note.text, member: note.sentence())
+	end 'assumptions'
+	try Expect.equal(groups.groups.count(), expected: 3, message: notesText(file.assumptions))
+end 'one assumption is worded alike whatever the type and the name, so that it is one group'
+
 test 'the assumptions and the marks stand in the order of the file'
 	let file = generatedText("noted.h", text: headerFixture("noted.h"), cTarget: cheader.CTarget.x64Windows)
 	expectLines(notesText(file.assumptions), expected: headerFixture("noted.assumptions.txt"), label: "the assumptions")
@@ -381,3 +402,77 @@ test 'the macros that a header was read with stand in the head'
 	let head = "// one.h as lib.dll gives it on x64-windows, written by `maxon safeffi generate`.\n//\n// Read with `--safeffi-define=LIB_API=`.\n// Read with `--safeffi-define=MODE=2`.\n\n"
 	if not file.text.startsWith(head) then panic("the head is another one:\n{file.text}")
 end 'the macros that a header was read with stand in the head'
+
+// generatedWith is generatedText over several files, the header of which may ask for those in directories.
+function generatedWith(files StringArray, header String, directories StringArray, cTarget cheader.CTarget) returns safeffigen.ForeignFile
+	return writtenFrom(HeldFiles.of(files), header: header, directories: directories, cTarget: cTarget)
+end 'generatedWith'
+
+function writtenFrom(consumes files cheader.HeaderFiles, header String, directories StringArray, cTarget cheader.CTarget) returns safeffigen.ForeignFile
+	var settings = cheader.HeaderSettings.of(cTarget)
+	for directory in directories 'directories'
+		settings.directories.push(directory.clone())
+	end 'directories'
+	let listing = listingFrom(files, header: header, settings: settings)
+	let library = libraryOf(exportsOf(listing.declarations), cTarget: cTarget)
+	let name = header.split("/")
+	let request = safeffigen.GenerationRequest.make((try name.last() otherwise panic("a header with no name")).clone(), libraryFile: libraryNamed(cTarget), typeName: generatedType.clone())
+	return writtenBy(safeffigen.generate(listing, library: library, request: request, bare: bareProject(cTarget)))
+end 'writtenFrom'
+
+function expectLacks(text String, unexpected StringArray)
+	for part in unexpected 'lacked'
+		if text.contains(part) then panic("the text holds {part}\n{text}")
+	end 'lacked'
+end 'expectLacks'
+
+test 'constants and left-outs come from the given headers and those beside or below them, and other headers give the types alone'
+	let main = "#include \"beside.h\"\n#include \"deep/below.h\"\n#include \"../ownish/next.h\"\n#include <away.h>\n#define MAIN 1\nint use(away a, colour c);\n"
+	let away = "typedef unsigned away;\ntypedef enum colour \{ RED \} colour;\nenum shade \{ DARK \};\nenum \{ AWAY_BIT = 8 \};\n#define AWAY 5\n#define AWAY_CALL(x) x\nstruct stranger \{ int x; \};\ntypedef long span;\nint far_call(int a);\n"
+	let files = ["own/main.h", main, "own/beside.h", "#define BESIDE 2\nenum \{ BESIDE_BIT = 4 \};\n", "own/deep/below.h", "#define BELOW 3\n", "own/../ownish/next.h", "#define NEXT 4\n#define NEXT_CALL(x) x\nstruct unread \{ int x; \};\n", "far/away.h", away]
+	let file = generatedWith(files, header: "own/main.h", directories: ["far"], cTarget: cheader.CTarget.x64Windows)
+	let expected = "// main.h as lib.dll gives it on x64-windows, written by `maxon safeffi generate`.\n\nlet libLibrary = \"lib.dll\"\n\nlet BESIDE = 2 as CInt\n\nlet BESIDE_BIT = 4 as CInt\n\nlet BELOW = 3 as CInt\n\ntypealias away = int(0 to u32.max) implements CUint\n\ntypealias colour = int(i32.min to i32.max) implements CInt\n\nlet RED = 0 as colour\n\nlet MAIN = 1 as CInt\n\nforeign type Lib has library libLibrary\n\t// int far_call(int a);\n\tforeign function far_call(a CInt) returns CInt\n\t// int use(away a, colour c);\n\tforeign function use(a away, c colour) returns CInt\nend 'Lib'\n"
+	expectLines(file.text, expected: expected, label: "the constants of a library of several folders")
+	try Expect.equal(notesText(file.leftOuts), expected: "")
+end 'constants and left-outs come from the given headers and those beside or below them, and other headers give the types alone'
+
+test 'a folder below a given header is known by what it is, however it is spelled'
+	// `RootedFiles` gives each relative path the name under `/root/`, as a disk gives the full name of a file.
+	let files = ["include/lib/main.h", "#include <lib/part.h>\nint f(int a);\n", "/root/include/lib/part.h", "#define PART 2\n"]
+	let file = writtenFrom(RootedFiles.of(files), header: "include/lib/main.h", directories: ["/root/include"], cTarget: cheader.CTarget.x64Linux)
+	try Expect.contains(file.text, needle: "let PART = 2 as CInt\n")
+	let cased = ["own/main.h", "#include <cased.h>\nint f(int a);\n", "OWN/cased.h", "#define CASED 1\n"]
+	let other = generatedWith(cased, header: "own/main.h", directories: ["OWN"], cTarget: cheader.CTarget.x64Windows)
+	#if os(Windows)
+		try Expect.contains(other.text, needle: "let CASED = 1 as CInt\n")
+	#else
+		expectLacks(other.text, unexpected: ["CASED"])
+	#endif
+end 'a folder below a given header is known by what it is, however it is spelled'
+
+test 'a folder below a given header is the library\'s own inside a folder of the C library too'
+	let files = ["sys/gnu-versions.h", "", "sys/curl/curl.h", "#include \"multi.h\"\n#include <other.h>\nint easy(int a);\n", "sys/curl/multi.h", "#define MULTI 1\nint multi(int a);\n", "sys/other.h", "#define OTHER 2\nint other_call(int a);\n"]
+	let file = generatedWith(files, header: "sys/curl/curl.h", directories: ["sys"], cTarget: cheader.CTarget.x64Linux)
+	try Expect.contains(file.text, needle: "let MULTI = 1 as CInt\n")
+	try Expect.contains(file.text, needle: "foreign function multi(a CInt)")
+	try Expect.contains(file.text, needle: "foreign function easy(a CInt)")
+	expectLacks(file.text, unexpected: ["OTHER", "other_call"])
+end 'a folder below a given header is the library\'s own inside a folder of the C library too'
+
+// RootedFiles are files of a test whose full names are under `/root/`, whichever way a path spells them.
+type RootedFiles implements cheader.HeaderFiles
+	var held as HeldFiles
+
+	static function of(files StringArray) returns RootedFiles
+		return RootedFiles{held: HeldFiles.of(files)}
+	end 'of'
+
+	function read(path String, most Count) returns cheader.FileAnswer
+		return match held.read(path, most: most) 'answer'
+			file(bytes, _) gives cheader.FileAnswer.file(bytes.clone(), identity: path.clone() if path.startsWith("/") else "/root/{path}")
+			missing gives cheader.FileAnswer.missing
+			tooLarge gives cheader.FileAnswer.tooLarge
+			unreadable(why) gives cheader.FileAnswer.unreadable(why.clone())
+		end 'answer'
+	end 'read'
+end 'RootedFiles'

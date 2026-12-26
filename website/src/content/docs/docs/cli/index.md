@@ -831,8 +831,9 @@ are declared after its `)`, is refused by name too.
 A function that agrees may carry a **condition**, a line `agrees if ...` for something that no header says, which is a
 question for the library's documentation: whether C writes through a pointer that the header lets it write through and
 that the declaration lends for C to read (where it does, the line names the word to write), whether a number is an
-address, whether a `ForeignPointer` is a function of the type the header gives, and whether C reaches the flexible array
-at a record's end. A condition on a field of a record is said once, under the first function that uses the record, and
+address, whether a `ForeignPointer` is a function of the type the header gives, whether C reaches the flexible array at a
+record's end, and whether the bytes of a `signed char` or an `unsigned char` text that a `String` takes or gives are text in
+UTF-8. A condition on a field of a record is said once, under the first function that uses the record, and
 holds for every function that does: the summary counts each of them as agreeing on a condition. A record whose fields
 C's record holds under other names, two or more of one type, gets a line that lists the pairs of names, which changes no
 answer: a swap could hide there.
@@ -851,7 +852,7 @@ With `--header=`, `--json` adds, for each type, `compared`; for each function of
 of each; and a top-level `headers` object with the `compiler`, the `macros` of `--safeffi-define=`, the `cLibrary` (its `name`,
 the `directories` that hold it, none for Maxon's own, and the libraries that those were `measured` on; absent where the reading ended before it was chosen), the `files` read, and `unused` headers and
 `summary`, or the `refusal` (`file`, `line`, `col`, `message`) of a header that could not be read. A finding has a `text`, and
-where it has them a `kind` (a condition's: `writesNothing`, `isAddress`, `isNoAddress`, `functionType` or `flexibleTail`), a
+where it has them a `kind` (a condition's: `writesNothing`, `isAddress`, `isNoAddress`, `functionType`, `flexibleTail` or `isText`), a
 `subject` (the record of a note, as `name`, `file`, `line`, `col`), a `parameter`, a `field`, and the `header` and `line` it
 names. Each function that a condition is about has it in its `conditions`; where the text says it under another function,
 `saidUnder` names that one (`name`, `file`, `line`, `col`).
@@ -882,8 +883,13 @@ The header here declares `int total(char *names);`, the variadic `int total_of_e
 ```text
 // total.h as total.dll gives it on x64-windows, written by `maxon safeffi generate`.
 //
-// DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that the comment
-// above it gives. The file does not compile before.
+// DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that its line in
+// the comment above it gives, which `|` separates. The file does not compile before.
+//
+// What a choice means, where `T` stands for a type:
+// - `mutates T`: one that C reads and writes
+// - `mutates Array with T`: many that C writes, of the size that C may write
+// - `String`: a text, lent for the call
 //
 // Left out:
 // - is variadic: total_of_every_row
@@ -892,7 +898,8 @@ The header here declares `int total(char *names);`, the variadic `int total_of_e
 let totalLibrary = "total.dll"
 
 foreign type Total has library totalLibrary
-	// int total(char *names);  names: `String` (a text C only reads), `mutates Array with CInt8` (a buffer C fills, of the size it may write) or `mutates CInt8` (one character)?
+	// int total(char *names);
+	// names: String | mutates Array with CInt8 | mutates CInt8
 	foreign function total(names DecidePointer) returns CInt
 end 'Total'
 ```
@@ -909,19 +916,25 @@ end 'Total'
 | `--target=<arch>-<os>` | write the declarations for this target instead of the host's |
 
 The header is taken as `--header=` of `check` takes one, and read as `check` reads it ([Comparing with C
-Headers](#comparing-with-c-headers)). The functions that are declared are those of the header and of what it includes that
-is not the C library's. The library is read by its file: a DLL, an import library, which names the DLL it stands for, an
-ELF shared object or a Mach-O dynamic library or `.tbd`; a static library is refused, since `has library` cannot name one
-yet (E3931). The declarations are of one target, which the file's first comment names, and they are the same whatever host
-writes them.
+Headers](#comparing-with-c-headers)). The functions that are declared are those of the header and of what it includes
+that is not the C library's. The constants, the enumerations that no function names and the left-out macros and types
+are those of the header and of the headers in its directory or below it; a header found elsewhere, through `--include=`,
+gives only the types that the functions use. The library is read by its file: a DLL, an import library, which names the
+DLL it stands for, an ELF shared object or a Mach-O dynamic library or `.tbd`; a static library is refused, since `has
+library` cannot name one yet (E3931). The declarations are of one target, which the file's first comment names, and they
+are the same whatever host writes them.
 
-Where the header does not settle a reading and a wrong one would run and be wrong, the file holds a **mark** in the place of
-a type, `DecidePointer`, `DecideOwner`, `DecideCallback` or `DecideType`, which names no type: replace each by one of the
-choices that the comment above its function gives, and until then the file does not compile. A reading that the header does
-not settle and that fails safely is taken and said as an **assumption**. What cannot be written is **left out**, with its
-reason, in the file's first comment and in the report. Standard output says what was written, each place to decide by its
-function and parameter, each assumption and each reason once with what it is of, and last the notes on the whole file, such
-as that the aliases of C's typedefs have their C types' whole range.
+Where the header does not settle a reading and a wrong one would run and be wrong, the file holds a **mark** in the
+place of a type, `DecidePointer`, `DecideOwner`, `DecideCallback` or `DecideType`, which names no type: replace each by
+one of its choices, and until then the file does not compile. The comment above a declaration is its C prototype and
+then one line for each parameter or result that has a mark, `names: String | mutates Array with CInt8 | mutates CInt8`,
+and the file's first comment says what each form means. Bytes that C gives a sign, `signed char` and `unsigned char`,
+may be text: where the header does not settle them, `String` is among the choices, and `safeffi check` answers `agrees
+if the bytes are text in UTF-8` for it. A reading that the header does not settle and that fails safely is taken and
+said as an **assumption**. What cannot be written is **left out**, with its reason, in the file's first comment and in
+the report; a function that takes a `va_list` is one, since only C makes one. Standard output says what was written,
+each place to decide by its function and parameter, each assumption and each reason once with what it is of, and last
+the notes on the whole file, such as that the aliases of C's typedefs have their C types' whole range.
 
 **A file at `--output=` is never rewritten.** The directory that holds it is checked with the header as `safeffi check`
 checks it: its report is printed, or the errors of the program where it does not compile, as with marks that still stand

@@ -197,37 +197,6 @@ function missingReport(line GenerationLine, header String, wanted StringArray, d
 	return "`{line.typeName}` does not declare {counted(missing.count(), one: "function", many: "functions")} of {header}:\n{memberLines(missing)}"
 end 'missingReport'
 
-// NoteGroup is a heading of the report and what stands under it.
-type NoteGroup
-	let heading as String
-	var members as StringArray
-
-	static function of(heading String) returns Self
-		return Self{heading: heading.clone(), members: StringArray.create(0)}
-	end 'of'
-end 'NoteGroup'
-
-typealias NoteGroupList = Array with NoteGroup
-
-// NoteGroups are the headings in the order they were first met.
-type NoteGroups
-	var groups as NoteGroupList
-	var places as table.StringMap with Count
-
-	static function new() returns Self
-		return Self{groups: NoteGroupList.create(0), places: table.StringMap.new() as table.StringMap with Count}
-	end 'new'
-
-	function add(mutates self, heading String, member String)
-		if not places.has(heading) 'new'
-			places.insert(heading.clone(), value: groups.count())
-			groups.push(NoteGroup.of(heading))
-		end 'new'
-		let at = places.getOr(heading, fallback: 0)
-		(try groups.get(at) otherwise panic("driver: a heading past the last one")).members.push(member.clone())
-	end 'add'
-end 'NoteGroups'
-
 // subjectOf is what a note is of, which each note of a declaration has.
 function subjectOf(note safeffigen.ForeignNote) returns String
 	if not note.subject.isSome() then panic("driver: a mark or a left out declaration with no subject")
@@ -244,7 +213,7 @@ function memberLines(names StringArray) returns String
 	return commandline.wrappedLines(items, first: memberIndent, indent: memberIndent).joined(separator: "")
 end 'memberLines'
 
-function headedLines(groups NoteGroups) returns String
+function headedLines(groups safeffigen.NoteGroups) returns String
 	var lines = StringArray.create(0)
 	for group in groups.groups 'groups'
 		lines.push("- {group.heading}\n{memberLines(group.members)}")
@@ -257,7 +226,7 @@ end 'headedLines'
 function writtenReport(file safeffigen.ForeignFile, line GenerationLine, header String) returns String
 	var report = "wrote {line.output}: `{line.typeName}`, {counted(file.functions.count(), one: "function", many: "functions")} of {header} for {line.cTarget.rawValue}\n"
 	if not file.marks.isEmpty() 'marks'
-		var marked = NoteGroups.new()
+		var marked = safeffigen.NoteGroups.new()
 		for note in file.marks 'notes'
 			if not note.part.isSome() then panic("driver: a mark that stands at no parameter, field or result")
 			marked.add(subjectOf(note), member: note.part.clone().unwrap())
@@ -267,7 +236,7 @@ function writtenReport(file safeffigen.ForeignFile, line GenerationLine, header 
 			report = "{report}- {group.heading}: {group.members.joined(separator: ", ")}\n"
 		end 'functions'
 	end 'marks'
-	var assumed = NoteGroups.new()
+	var assumed = safeffigen.NoteGroups.new()
 	var closing = ""
 	for note in file.assumptions 'assumptions'
 		if not note.subject.isSome() 'file'
@@ -278,7 +247,7 @@ function writtenReport(file safeffigen.ForeignFile, line GenerationLine, header 
 		assumed.add(note.text, member: "{subjectOf(note)}{part}")
 	end 'assumptions'
 	if not assumed.groups.isEmpty() then report = "{report}assumptions:\n{headedLines(assumed)}"
-	var leftOut = NoteGroups.new()
+	var leftOut = safeffigen.NoteGroups.new()
 	for note in file.leftOuts 'leftOuts'
 		leftOut.add(note.text, member: subjectOf(note))
 	end 'leftOuts'

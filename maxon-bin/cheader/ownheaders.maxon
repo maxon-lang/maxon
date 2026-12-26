@@ -1,5 +1,6 @@
 // The user's own headers are those that a reading was given and those that they reach which are not of the C library. What they
-// declare is listed in the order in which the reading comes to it.
+// declare is listed in the order in which the reading comes to it. Those that a reading was given, and those that stand beside or
+// below one of them, are the library's that the reading is of; the others are read for the types that it names.
 
 export typealias CRecordIds = Array with CRecordId
 
@@ -38,8 +39,9 @@ end 'CPlacedItem'
 typealias CPlacedItems = Array with CPlacedItem
 
 extension Sources
-	// isUsers is whether a place is in a header of the user's. A header that the reading was given is one wherever it stands, and
-	// another is one where it stands in none of the directories that hold the C library.
+	// isUsers is whether a place is in a header of the user's. A header that the reading was given is one wherever it stands. Another
+	// is one unless it stands in a directory that holds the C library, and then only below the directory of a given header that is
+	// itself below that one.
 	function isUsers(place Place, library GivenLibrary) returns bool
 		if place == noPlace then return false
 		let at = self.sourceOf(place)
@@ -47,10 +49,33 @@ extension Sources
 		if source.origin != SourceOrigin.file then return false
 		if given.contains(wordOf(at)) then return true
 		for directory in library.directories 'directories'
-			if source.path.startsWith(headerPath(directory, name: "")) then return false
+			if isBelow(source.path, directory: directory) and not self.isByGivenBelow(at, above: directory) then return false
 		end 'directories'
 		return true
 	end 'isUsers'
+
+	// isByGiven is whether a place is in a header of the user's that was given, or that stands beside or below a given one.
+	function isByGiven(place Place, library GivenLibrary) returns bool
+		if not self.isUsers(place, library: library) then return false
+		let at = self.sourceOf(place)
+		if given.contains(wordOf(at)) then return true
+		let source = self.sourceAt(at)
+		for word in given 'given'
+			let header = self.sourceAt(word as Count)
+			if isBelow(source.path, directory: directoryOf(header.path)) or isBelow(source.identity, directory: directoryOf(header.identity)) then return true
+		end 'given'
+		return false
+	end 'isByGiven'
+
+	// isByGivenBelow is whether a source stands below the directory of a given header which is itself below the directory above.
+	function isByGivenBelow(source Count, above String) returns bool
+		let path = self.sourceAt(source).path.clone()
+		for word in given 'given'
+			let directory = directoryOf(self.sourceAt(word as Count).path)
+			if isBelow(directory, directory: above) and not isBelow(above, directory: directory) and isBelow(path, directory: directory) then return true
+		end 'given'
+		return false
+	end 'isByGivenBelow'
 
 	function chainOf(place Place) returns Tallies
 		var inward = Tallies.create(0)
@@ -101,3 +126,14 @@ function chainOrder(a Tallies, b Tallies) returns Ordering
 	end 'places'
 	return table.countOrder(a.count(), b: b.count())
 end 'chainOrder'
+
+// isBelow is whether path is directory or stands below it, by the names that make each up and not by their text, so that `a/b` holds
+// nothing of `a/bc`. The names are compared as the host's files are, and an empty directory is the current one.
+function isBelow(path String, directory String) returns bool
+	let held = try FilePath.from(path) otherwise return false
+	let holder = try FilePath.from("." if directory.isEmpty() else directory.clone()) otherwise return false
+	let above = holder.normalize()
+	let below = held.normalize()
+	if above.path != "." then return below.isInside(above)
+	return below.isRelative() and below.path != ".." and not below.path.startsWith("..{FilePath.separator()}")
+end 'isBelow'

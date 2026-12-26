@@ -1278,6 +1278,8 @@ release's version as its heading when the release is cut.
   proportion to the digits. `float.fromString` also read a wrong value where many digits and a large exponent cancel
   (`0.`, 1,500,000 zeros and `1e1500001` read as 0, not 1), and refused a number of more than 2,000,000 digits as
   `invalidFormat`.
+- `FilePath.isInside` and `FilePath.startsWith` answered `false` of every path under a root, `/` and on Windows `C:\`, since
+  the root ends in the separator that they looked for after it. A program needs no change.
 
 ## 0.7.0 — 2026-12-23
 

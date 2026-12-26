@@ -96,11 +96,13 @@ type CValueBytes
 	end 'of'
 end 'CValueBytes'
 
+typealias HeaderConditions = Array with HeaderCondition
+
 // PartFit is whether a part of the program's is one of C's.
 union PartFit
 	fits
-	// asks is that it is on a condition.
-	asks(condition HeaderCondition)
+	// asks is that it is, on each of the conditions.
+	asks(conditions HeaderConditions)
 	differs(reason String)
 	undecided(why cheader.CUndecidedId)
 end 'PartFit'
@@ -151,13 +153,14 @@ end 'partFit'
 
 function addressFit(types cheader.CTypes, id cheader.CTypeId) returns PartFit
 	let pointee = types.pointedAt(id)
-	if pointee.isSome() then return PartFit.asks(HeaderCondition.functionType) if types.isFunction(pointee.unwrap()) else PartFit.fits
-	return PartFit.asks(HeaderCondition.isAddress) if isWord(types, id: id) else PartFit.differs("")
+	if pointee.isSome() then return PartFit.asks([HeaderCondition.functionType]) if types.isFunction(pointee.unwrap()) else PartFit.fits
+	return PartFit.asks([HeaderCondition.isAddress]) if isWord(types, id: id) else PartFit.differs("")
 end 'addressFit'
 
 function textFieldFit(types cheader.CTypes, run HeaderRun, id cheader.CTypeId, wide bool, isGivenByC bool) returns PartFit
 	return match textAt(types, run: run, id: id, wide: wide) 'text'
 		characters(isConst) gives textLent(isConst)
+		byteNumbers(isConst) gives bytesLent(isConst)
 		bytes(isConst) gives PartFit.differs(unknownText) if isGivenByC else textLent(isConst)
 		other gives PartFit.differs("")
 		undecided(why) gives PartFit.undecided(why)
@@ -165,8 +168,15 @@ function textFieldFit(types cheader.CTypes, run HeaderRun, id cheader.CTypeId, w
 end 'textFieldFit'
 
 function textLent(isConst bool) returns PartFit
-	return PartFit.fits if isConst else PartFit.asks(HeaderCondition.writesNothing)
+	return PartFit.fits if isConst else PartFit.asks([HeaderCondition.writesNothing])
 end 'textLent'
+
+// bytesLent is textLent where no header says that the bytes are text.
+function bytesLent(isConst bool) returns PartFit
+	var conditions = [HeaderCondition.isText]
+	if not isConst then conditions.push(HeaderCondition.writesNothing)
+	return PartFit.asks(conditions)
+end 'bytesLent'
 
 let unknownText = "C does not say that a text is there; write a ForeignPointer"
 
@@ -417,7 +427,7 @@ function compareForms(mutates r FunctionReading, run HeaderRun, d cheader.Header
 	end 'form'
 	match partFit(d.types, run: run, here: here, id: typeId, isArray: there.isArray, isGivenByC: walk.place.isGivenByC) 'fit'
 		fits then break
-		asks(condition) then askOfPart(r, d: d, walk: walk, condition: condition, typeId: typeId)
+		asks(conditions) then askOfPart(r, d: d, walk: walk, conditions: conditions, typeId: typeId)
 		differs(reason) then return differsHere(r, d: d, walk: walk, reason: reason)
 		undecided(why) then undecideType(r, d: d, place: walk.place, why: why, isWhole: false)
 	end 'fit'
@@ -483,8 +493,14 @@ function undecideUnion(mutates r FunctionReading, d cheader.HeaderDeclarations, 
 	r.undecide("{walk.place.onlyHere()}, and {what}{fix}", parameter: walk.place.parameter, at: positionAt(r, d: d, place: there.place))
 end 'undecideUnion'
 
-// askOfPart adds the condition on which the next part of the program's is C's of the type typeId.
-function askOfPart(mutates r FunctionReading, d cheader.HeaderDeclarations, mutates walk BytesWalk, condition HeaderCondition, typeId cheader.CTypeId)
+// askOfPart adds each condition on which the next part of the program's is C's of the type typeId.
+function askOfPart(mutates r FunctionReading, d cheader.HeaderDeclarations, mutates walk BytesWalk, conditions HeaderConditions, typeId cheader.CTypeId)
+	for condition in conditions 'each'
+		askOfPartCondition(r, d: d, walk: walk, condition: condition, typeId: typeId)
+	end 'each'
+end 'askOfPart'
+
+function askOfPartCondition(mutates r FunctionReading, d cheader.HeaderDeclarations, mutates walk BytesWalk, condition HeaderCondition, typeId cheader.CTypeId)
 	let here = table.itemAt(walk.here.parts, at: walk.h).clone()
 	let there = table.itemAt(walk.there.parts, at: walk.t).clone()
 	if not walk.isNew(here.path, subject: "{condition.name} {there.text(d.types)}") then return
@@ -499,12 +515,16 @@ function askOfPart(mutates r FunctionReading, d cheader.HeaderDeclarations, muta
 		isAddress gives "{field} is an address: {here.text} here, {there.text(d.types)} there"
 		functionType gives "the function {place.giver()} {field} has the type {codeText(d.types, id: typeId)}"
 		writesNothing gives "{place.untouched()} {field}: {here.text} here, {there.text(d.types)} there"
+		isText gives "{textAsked} {field}: {here.text} here, {there.text(d.types)} there"
 		isNoAddress or
 		flexibleTail gives panic("driver: a part of a value agrees on the condition {condition.name}")
 	end 'condition'
 	r.depend(condition, asks: asks, place: place, at: position)
 	r.ofField(here.path, at: position)
-end 'askOfPart'
+end 'askOfPartCondition'
+
+// textAsked opens the condition isText, before the place that it is asked of.
+let textAsked = "the bytes are text in UTF-8 at"
 
 // askOfValue adds the condition on which an address at place is C's value of the type typeId.
 function askOfValue(mutates r FunctionReading, types cheader.CTypes, condition HeaderCondition, place ReadingPlace, typeId cheader.CTypeId, advice String = "")
@@ -514,6 +534,7 @@ function askOfValue(mutates r FunctionReading, types cheader.CTypes, condition H
 		functionType gives "the function {place.giver()} {place.asked} has the type {codeText(types, id: typeId)}"
 		isNoAddress gives "{place.asked} is never an address: {place.sides()}"
 		writesNothing gives "{place.untouched()} {place.asked}: {place.sides()}{advice}"
+		isText gives "{textAsked} {place.asked}: {place.sides()}"
 		flexibleTail gives panic("driver: a value that is no record has no tail")
 	end 'condition'
 	r.depend(condition, asks: asks, place: place, at: own)

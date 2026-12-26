@@ -54,6 +54,36 @@ end 'ForeignNote'
 
 export typealias ForeignNotes = Array with ForeignNote
 
+export type NoteGroup
+	export let heading as String
+	export var members as StringArray
+
+	static function of(heading String) returns NoteGroup
+		return NoteGroup{heading: heading.clone(), members: StringArray.create(0)}
+	end 'of'
+end 'NoteGroup'
+
+export typealias NoteGroupList = Array with NoteGroup
+
+// NoteGroups are what notes share, such as their sentence, each once with those that share it, in the order first met.
+export type NoteGroups
+	export var groups as NoteGroupList
+	var places as table.StringMap with Count
+
+	export static function new() returns NoteGroups
+		return NoteGroups{groups: NoteGroupList.create(0), places: table.StringMap.new() as table.StringMap with Count}
+	end 'new'
+
+	export function add(mutates self, heading String, member String)
+		if not places.has(heading) 'new'
+			places.insert(heading.clone(), value: groups.count())
+			groups.push(NoteGroup.of(heading))
+		end 'new'
+		let at = places.getOr(heading, fallback: 0)
+		(try groups.get(at) otherwise panic("safeffigen: a group past the last one")).members.push(member.clone())
+	end 'add'
+end 'NoteGroups'
+
 export type ForeignFunction
 	export let name as String
 	export var parameters as ForeignParts
@@ -93,14 +123,14 @@ export type ForeignPart
 		return ForeignPart{name: "", convention: ast.Convention.convLet, typeText: mark.rawValue.clone(), mark: Option.some(mark), choices: choices, assumption: assumption}
 	end 'marked'
 
-	// question asks which of the choices it is, where the part has a mark.
-	function question() returns String
-		var shown = StringArray.create(0)
+	// choiceTexts are the choices as a comment and a note write them.
+	function choiceTexts() returns StringArray
+		var texts = StringArray.create(0)
 		for choice in choices 'choices'
-			shown.push(choice.shown())
+			texts.push(choice.shown())
 		end 'choices'
-		return "{joinedChoices(shown)}?"
-	end 'question'
+		return texts
+	end 'choiceTexts'
 
 	// parameterText is the part as a parameter.
 	export function parameterText() returns String
@@ -125,34 +155,101 @@ export union OwnDeclaration
 	// recordOf is a record with one field of the type.
 	recordOf(fieldType String)
 	foreignPointer
+
+	// form is how a choice names the declaration, or none where it names none of the user's.
+	function form() returns Option with OwnForm
+		return match self 'own'
+			none gives Option.none
+			record gives Option.some(OwnForm.record)
+			recordOf gives Option.some(OwnForm.recordOf)
+			foreignPointer gives Option.some(OwnForm.foreignPointer)
+		end 'own'
+	end 'form'
 end 'OwnDeclaration'
+
+// ChoiceForm is what a choice passes or takes. Its text is what the head of the file says that it means, once for the forms that the
+// file uses, in this order.
+export enum ChoiceForm
+	one = "`T`: one, lent for the call"
+	oneOrNull = "`Option with T`: the same, or null"
+	changed = "`mutates T`: one that C reads and writes"
+	written = "`sets T`: one that C writes"
+	writtenOrNull = "`sets Option with T`: one that C writes, or null"
+	many = "`Array with T`: many that C reads"
+	filled = "`mutates Array with T`: many that C writes, of the size that C may write"
+	text = "`String`: a text, lent for the call"
+	wideText = "`WideText`: a text of `wchar_t`, lent for the call"
+	keptText = "a result `String`: a text that C keeps, copied for you"
+	keptTextOrNull = "a result `Option with String`: the same, or null"
+	owned = "a result that is a `foreign pointer`: yours to end"
+	ownedOrNull = "a result `Option with` a `foreign pointer`: yours to end, or null"
+	given = "a result of a function type: what your function gives C"
+	address = "`ForeignPointer`: an address and no more, and nothing ends it for you"
+	calledNow = "a function type of this file: C calls it during this call only"
+	keptFunction = "`ForeignPointer` for a function: C keeps it, or it may be null: `keep(f).pointer()` or `ForeignPointer.none`"
+
+	// convention is the word that the choice is written with.
+	function convention() returns ast.Convention
+		return match self 'form'
+			changed or
+			filled gives ast.Convention.convMutates
+			written or
+			writtenOrNull gives ast.Convention.convSets
+			one or
+			oneOrNull or
+			many or
+			text or
+			wideText or
+			keptText or
+			keptTextOrNull or
+			owned or
+			ownedOrNull or
+			given or
+			address or
+			calledNow or
+			keptFunction gives ast.Convention.convLet
+		end 'form'
+	end 'convention'
+end 'ChoiceForm'
+
+// OwnForm is a choice's word for a declaration of the user's, with what the head of the file says of it.
+enum OwnForm
+	record = "`<record>`: a `type` of yours"
+	recordOf = "`<record of T>`: a `type` of yours with one field of `T`"
+	foreignPointer = "`<foreign pointer>`: a `foreign pointer` of yours"
+
+	// shownAs is the word for the declaration, a record of a type saying which.
+	function shownAs(own OwnDeclaration) returns String
+		return match own 'own'
+			none gives panic("safeffigen: a choice with no declaration of the user's has no word for one")
+			record gives "<record>"
+			recordOf(fieldType) gives "<record of {fieldType}>"
+			foreignPointer gives "<foreign pointer>"
+		end 'own'
+	end 'shownAs'
+end 'OwnForm'
 
 // ForeignChoice is what may stand in place of a mark. typeText lacks the name of the user's own declaration, which ends it.
 export type ForeignChoice
+	export let form as ChoiceForm
 	export let convention as ast.Convention
 	export let typeText as String
 	export let own as OwnDeclaration
-	let meaning as String
 
-	static function of(convention ast.Convention, consumes typeText String, meaning String) returns ForeignChoice
-		return ForeignChoice{convention: convention, typeText: typeText, own: OwnDeclaration.none, meaning: meaning.clone()}
+	static function of(form ChoiceForm, consumes typeText String) returns ForeignChoice
+		return ForeignChoice{form: form, convention: form.convention(), typeText: typeText, own: OwnDeclaration.none}
 	end 'of'
 
-	static function yours(convention ast.Convention, consumes typeText String, consumes own OwnDeclaration, meaning String) returns ForeignChoice
-		return ForeignChoice{convention: convention, typeText: typeText, own: own, meaning: meaning.clone()}
+	static function yours(form ChoiceForm, consumes typeText String, consumes own OwnDeclaration) returns ForeignChoice
+		return ForeignChoice{form: form, convention: form.convention(), typeText: typeText, own: own}
 	end 'yours'
 
 	function shown() returns String
 		let words = "{conventionWord(convention)}{typeText}".trim().clone()
-		let quoted = "" if words.isEmpty() else "`{words}`"
-		let named = match own 'own'
-			none gives ""
-			record gives "a record of yours"
-			recordOf(fieldType) gives "a record of yours with one `{fieldType}` field"
-			foreignPointer gives "a `foreign pointer` of yours"
-		end 'own'
-		let space = " " if not quoted.isEmpty() and not named.isEmpty() else ""
-		return "{quoted}{space}{named} ({meaning})"
+		let ownForm = own.form()
+		if not ownForm.isSome() then return words
+		let named = ownForm.unwrap().shownAs(own)
+		return named if words.isEmpty() else "{words} {named}"
 	end 'shown'
 end 'ForeignChoice'
 
@@ -161,12 +258,3 @@ export typealias ForeignChoices = Array with ForeignChoice
 function conventionWord(convention ast.Convention) returns String
 	return "" if convention == ast.Convention.convLet else "{convention.keyword()} "
 end 'conventionWord'
-
-// joinedChoices are the parts of a question: `a, b or c`.
-function joinedChoices(parts StringArray) returns String
-	let last = (try parts.last() otherwise panic("safeffigen: a question with no choice")).clone()
-	if parts.count() == 1 then return last
-	var before = parts.clone()
-	before.truncate(table.predecessor(parts.count()))
-	return "{before.joined(separator: ", ")} or {last}"
-end 'joinedChoices'

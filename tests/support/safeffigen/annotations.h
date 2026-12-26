@@ -29,3 +29,5 @@ const char *_Nonnull name(void) __attribute__((returns_nonnull));
 _Ret_z_ char *made(void);
 db *_Nullable find(void);
 db *_Nonnull root(void);
+_Ret_maybenull_ const unsigned char *raw_title(void);
+const unsigned char *_Nonnull raw_name(void);
