@@ -1739,6 +1739,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 05:39:37 | 43561ca7 | A C header is read within one bound of depth and one of work, and its text is fit to print | 473090 | 8842 | 7627 | 7477 | 22436516 | 1764.2 | 1853.6 | eric-pc x64-windows | Lint +64.6% since f6d02133 | 4567 | 107800 | 0.7 | 1.7 | 1.6 | 33308 | — | 223448185377 (index 94.236722, 033dfd5e) |
 | 2026-12-26 05:57:58 | 601485a4 | The byte sink of a file is a type of its own, FileSink | 473090 | 8794 | 7695 | 7515 | 22436516 | 1746.4 | 1832.4 | eric-pc x64-windows | Lint +63.6% since f6d02133 | 4585 | 107813 | 2.5 | 2.0 | 1.2 | 33117 | — | 223061136764 (index 94.095593, 43561ca7) |
 | 2026-12-26 06:14:57 | 830a3317 | A run's deadline on Linux asks the child's pidfd before it says that the child still ran | 473090 | 8792 | 7960 | 7480 | 22437028 | 1743.6 | 1832.6 | eric-pc x64-windows | Lint +64.6% since f6d02133 | 4573 | 107865 | 5.4 | 1.7 | 0.3 | 33309 | — | 223047846499 (index 94.061791, 601485a4) |
+| 2026-12-26 06:18:24 | e2315a1c | A test of a run's deadline judges an attempt only where it has seen the run's processes before that deadline (#1066) | 473090 | 9164 | 7771 | 7522 | 22437028 | 1764.9 | 1855.9 | eric-pc x64-windows | Lint +65.5% since f6d02133 | 4580 | 107865 | 0.3 | 0.7 | 1.5 | 33493 | — | 223046053389 (index 94.159176, 830a3317) |
 
 ## Accepted rises
 
@@ -2637,6 +2638,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 05:39:37 | 43561ca7 | eric-pc x64-windows | 6 | 49728470 | 10759.0 | 14078 | 1119.1 | 1.998 | 2.20 | 1.84 | — | 32991076 | 2.000 |
 | 2026-12-26 05:57:58 | 601485a4 | eric-pc x64-windows | 6 | 49728529 | 10759.0 | 14265 | 1114.9 | 1.998 | 2.47 | 1.84 | — | 32991135 | 2.000 |
 | 2026-12-26 06:14:57 | 830a3317 | eric-pc x64-windows | 6 | 49729654 | 10759.3 | 14234 | 1118.9 | 1.998 | 2.19 | 1.86 | — | 32991151 | 2.000 |
+| 2026-12-26 06:18:24 | e2315a1c | eric-pc x64-windows | 6 | 49729654 | 10759.3 | 14390 | 1117.7 | 1.998 | 2.02 | 1.83 | — | 32991151 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
