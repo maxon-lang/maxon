@@ -1726,6 +1726,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 03:24:36 | 6014ff3a | safeffi check compares each foreign function with a C header, for the target's compiler | 471913 | 8791 | 7611 | 7413 | 22387940 | 1740.8 | 1827.7 | eric-pc x64-windows | Lint +65.2% since f6d02133 | 4644 | 106885 | 0.4 | 1.8 | 0.5 | 33313 | — | 222254671960 (index 94.050557, 48dcbc6a) |
 | 2026-12-26 03:59:18 | 17a81bd4 | runtimedoors lists the drop of the line that says why a foreign worker refused to go on | 471913 | 8775 | 7637 | 7634 | 22387940 | 1733.5 | 1825.3 | eric-pc x64-windows | Lint +63.3% since f6d02133 | 4584 | 106885 | 10.8 | 1.6 | 0.3 | 32941 | — | 222040642819 (index 94.050946, 6014ff3a) |
 | 2026-12-26 04:12:31 | 60f2e796 | safeffi check reads the C library's own headers where --include= gives them | 472106 | 8858 | 7807 | 7569 | 22399588 | 1732.1 | 1828.6 | eric-pc x64-windows | Lint +65.3% since f6d02133 | 4573 | 106885 | 1.7 | 1.8 | 1.6 | 33339 | — | 222448648766 (index 94.119745, 17a81bd4) |
+| 2026-12-26 04:14:00 | 8ecdcba0 | The tests of C's callbacks find a loaded library whose directory was reached by a link | 472106 | 8799 | 8018 | 7518 | 22399588 | 1734.1 | 1825.3 | eric-pc x64-windows | Lint +64.4% since f6d02133 | 4556 | 106885 | 2.3 | 0.8 | 1.0 | 33168 | — | 222236106760 (index 94.045895, 60f2e796) |
 
 ## Accepted rises
 
@@ -2611,6 +2612,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 03:24:36 | 6014ff3a | eric-pc x64-windows | 6 | 49633072 | 10753.5 | 14015 | 1116.5 | 1.998 | 2.07 | 1.83 | — | 32905292 | 2.000 |
 | 2026-12-26 03:59:18 | 17a81bd4 | eric-pc x64-windows | 6 | 49633072 | 10753.5 | 14390 | 1117.6 | 1.998 | 2.26 | 1.89 | — | 32905292 | 2.000 |
 | 2026-12-26 04:12:31 | 60f2e796 | eric-pc x64-windows | 6 | 49633072 | 10753.5 | 14015 | 1120.4 | 1.998 | 2.04 | 1.82 | — | 32905292 | 2.000 |
+| 2026-12-26 04:14:00 | 8ecdcba0 | eric-pc x64-windows | 6 | 49633072 | 10753.5 | 14390 | 1117.4 | 1.998 | 1.99 | 1.83 | — | 32905292 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
