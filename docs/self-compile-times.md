@@ -1811,6 +1811,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 17:52:56 | d0132046 | CPU profile cases test on every processor count, and their pipes are one support file's | 493183 | 8956 | 8233 | 8461 | 24715812 | 1872.0 | 1960.2 | eric-pc x64-windows | Lint +104.2% since 2ae42ed1 | 4900 | 116680 | 3.9 | 2.0 | 0.9 | 43381 | — | 241819729539 (index 98.059026, fb5eecb4) |
 | 2026-12-26 17:55:47 | 9eed7e95 | ZipReader and ZipWriter read and write zip archives | 493183 | 9608 | 8359 | 8262 | 24715812 | 1858.1 | 1953.6 | eric-pc x64-windows | Lint +105.9% since 2ae42ed1 | 4972 | 116680 | 4.9 | 1.4 | 1.1 | 43743 | — | 241787851962 (index 98.104190, d0132046) |
 | 2026-12-26 17:59:56 | e5c1c212 | A test that holds something of its thread's stays on that thread, and the case of a profile's start and stop sends the signal that it needs | 493183 | 9067 | 8348 | 8485 | 24715812 | 1859.9 | 1956.2 | eric-pc x64-windows | Lint +105.7% since 2ae42ed1 | 4897 | 116680 | 3.4 | 2.8 | 1.2 | 43700 | — | 242224917254 (index 98.093818, 9eed7e95) |
+| 2026-12-26 18:06:14 | d22c0ea8 | A name that starts with __ is no part of the library's surface, and no editor offers it to a program | 493242 | 8960 | 8244 | 8174 | 24717860 | 1859.0 | 1954.8 | eric-pc x64-windows | Lint +105.2% since 2ae42ed1 | 5003 | 116680 | 5.4 | 2.6 | 0.2 | 43608 | — | 241761096700 (index 97.986130, e5c1c212) |
 
 ## Accepted rises
 
@@ -2781,6 +2782,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 17:52:56 | d0132046 | eric-pc x64-windows | 6 | 50646095 | 10949.2 | 14796 | 1134.1 | 1.998 | 1.64 | 1.70 | — | 33256724 | 2.000 |
 | 2026-12-26 17:55:47 | 9eed7e95 | eric-pc x64-windows | 6 | 50666004 | 10951.5 | 15562 | 1122.7 | 1.998 | 1.82 | 1.75 | — | 33274989 | 2.000 |
 | 2026-12-26 17:59:56 | e5c1c212 | eric-pc x64-windows | 6 | 50666004 | 10951.5 | 14640 | 1131.3 | 1.998 | 2.06 | 1.80 | — | 33274989 | 2.000 |
+| 2026-12-26 18:06:14 | d22c0ea8 | eric-pc x64-windows | 6 | 50666004 | 10951.5 | 14656 | 1136.1 | 1.998 | 2.16 | 1.82 | — | 33274989 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
