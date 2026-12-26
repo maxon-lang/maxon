@@ -1827,6 +1827,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 19:47:08 | d7cdfa1b | A value of a type whose name starts with __ keeps its plain members in the editor | 493734 | 8995 | 8221 | 8197 | 24753892 | 1864.0 | 1956.5 | eric-pc x64-windows | Lint +15.1% since d386001d | 4924 | 116814 | 5.1 | 1.3 | 0.4 | 24489 | — | 242340927079 (index 97.296812, dc4f35fa) |
 | 2026-12-26 19:47:40 | e2542f3d | A target or a task is not run inside itself | 493872 | 9070 | 9290 | 8479 | 24761892 | 1860.6 | 1953.9 | eric-pc x64-windows | Lint +15.9% since 96e129da | 4976 | 116814 | 3.6 | 1.8 | 1.4 | 24653 | — | 242009046154 (index 97.224464, d7cdfa1b) |
 | 2026-12-26 19:53:34 | 8d5c7d3d | A landing that changes code covered by a Canra spec says so | 493880 | 9137 | 8958 | 8348 | 24762148 | 1864.9 | 1961.3 | eric-pc x64-windows | Lint +15.1% since 96e129da | 4957 | 116814 | 5.0 | 1.5 | 0.7 | 24492 | — | 242340947403 (index 97.226357, e2542f3d) |
+| 2026-12-26 19:55:31 | f2fdf06d | `safeffi check` compares the constants, and `generate` over a file with nothing to put right exits 0 | 494396 | 8996 | 8278 | 8624 | 24791652 | 1868.0 | 1960.5 | eric-pc x64-windows | Lint +21.8% since 96e129da | 5022 | 116814 | 3.9 | 1.3 | 0.8 | 25947 | — | 242717155653 (index 97.352772, 8d5c7d3d) |
 
 ## Accepted rises
 
@@ -2813,6 +2814,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 19:47:08 | d7cdfa1b | eric-pc x64-windows | 6 | 50668012 | 10951.9 | 14796 | 1134.3 | 1.998 | 2.11 | 1.82 | — | 33276266 | 2.000 |
 | 2026-12-26 19:47:40 | e2542f3d | eric-pc x64-windows | 6 | 50668012 | 10951.9 | 14718 | 1134.9 | 1.998 | 2.18 | 1.83 | — | 33276266 | 2.000 |
 | 2026-12-26 19:53:34 | 8d5c7d3d | eric-pc x64-windows | 6 | 50668012 | 10951.9 | 14718 | 1125.5 | 1.998 | 2.04 | 1.78 | — | 33276266 | 2.000 |
+| 2026-12-26 19:55:31 | f2fdf06d | eric-pc x64-windows | 6 | 50668012 | 10951.9 | 15187 | 1132.9 | 1.998 | 2.25 | 1.86 | — | 33276266 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
