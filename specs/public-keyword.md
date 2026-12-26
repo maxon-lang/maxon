@@ -291,6 +291,7 @@ function describeParse(e JsonError) returns String
 		invalidNumber gives "invalidNumber"
 		invalidSurrogate gives "invalidSurrogate"
 		trailingContent gives "trailingContent"
+		nestedTooDeeply gives "nestedTooDeeply"
 	end 'kind'
 end 'describeParse'
 
@@ -301,6 +302,7 @@ function describeAccess(e JsonAccessError) returns String
 		notArray gives "notArray"
 		missingKey gives "missingKey"
 		outOfBounds gives "outOfBounds"
+		outOfRange gives "outOfRange"
 	end 'kind'
 end 'describeAccess'
 

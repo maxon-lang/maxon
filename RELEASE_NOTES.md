@@ -771,6 +771,32 @@ release's version as its heading when the release is cut.
   once the whitespace at its ends is trimmed, where a user name, a fragment, a path or a query could hold a line break.
   Fix: percent-encode the byte, as `%0A` for a line feed.
 
+#### JSON
+
+- `Json.parse` throws `JsonError.nestedTooDeeply` for arrays and objects nested more than 512 deep, counted together,
+  where 0.7.0 read any depth and could end the program with `panic: stack overflow`. A `match` that names every case of a
+  `JsonError` is `E2026`.
+  Fix: add a `nestedTooDeeply` arm. No setting raises the limit, so whatever writes a deeper document has to flatten it.
+
+- `JsonDoc.getInt` throws `JsonAccessError.outOfRange` for a number past `int(i64.min to i64.max)`, where 0.7.0 gave
+  `i64.min`. A `match` that names every case of a `JsonAccessError` is `E2026`.
+  Fix: add an `outOfRange` arm, and read a number that can be that large from `numberText`.
+
+- `JsonDoc.getInt` reads the digits a number was written with: 9007199254740993 and 9223372036854775807 are themselves,
+  where 0.7.0 gave 9007199254740992 and `i64.min`, and 2.9999999999999999999 is 2, where it gave 3.
+  Fix: none, unless the float's reading was wanted, which is `trunc(doc.get(id).numberValue)`.
+
+- `Json.stringify` and `Json.stringifyPrettyNode` write a parsed number that had no fraction and no exponent with its own
+  digits: 18446744073709551615 stays as it is, where 0.7.0 wrote 18446744073709552000.0.
+  Fix: expect the digits of the source. To write the float, put `JsonNode.numberNode(node.numberValue)` in the node's
+  place.
+
+- The `stringValue` of a parsed number node holds the number's text, where it was empty.
+  Fix: `match` on a node's `kind` before reading `stringValue`.
+
+- `JsonDoc` has `numberText`, so a program's extension of `JsonDoc` that declares a member of that name is `E3006`.
+  Fix: give the extension's member another name, or remove it and call the type's own.
+
 #### Streams
 
 - `StreamError` has a case `compressed(error)`, for compressed data that cannot be decompressed, and since it is thrown by

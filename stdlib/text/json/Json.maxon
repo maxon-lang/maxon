@@ -18,6 +18,12 @@ public typealias JsonInt = int(i64.min to i64.max)
 
 public typealias JsonFloat = float(f64.min to f64.max)
 
+// Where the point of a number's digits stands: after that many of them, before them all where it is negative.
+typealias DecimalPlace = int(i64.min to i64.max)
+
+// The arrays and objects that enclose a value.
+typealias EnclosingContainers = int(0 to u64.max)
+
 // Nesting depth while rendering. Every level is a live frame of a recursive walk over a tree whose
 // nodes live in one arena, so the depth cannot exceed the node count — a signed machine word.
 public typealias IndentDepth = int(0 to u64.max)
@@ -30,6 +36,7 @@ public enum JsonError implements Error
 	invalidNumber
 	invalidSurrogate
 	trailingContent
+	nestedTooDeeply
 end 'JsonError'
 
 /// Errors emitted by typed accessors.
@@ -39,6 +46,7 @@ public enum JsonAccessError implements Error
 	missingKey
 	wrongType
 	outOfBounds
+	outOfRange
 end 'JsonAccessError'
 
 // =============================================================================
@@ -61,7 +69,7 @@ end 'JsonKind'
 /// `kind`; consult one field per kind:
 ///   jsonNull        → nothing
 ///   jsonBool        → boolValue
-///   jsonNumber      → numberValue
+///   jsonNumber      → numberValue, and stringValue for the text it was read from (`JsonDoc.numberText`)
 ///   jsonString      → stringValue
 ///   jsonArray       → children
 ///   jsonObject      → keys parallel to children
@@ -88,6 +96,10 @@ public type JsonNode
 	public static function numberNode(value JsonFloat) returns JsonNode
 		return Self{kind: JsonKind.jsonNumber, numberValue: value}
 	end 'numberNode'
+
+	static function readNumberNode(consumes text String, value JsonFloat) returns JsonNode
+		return Self{kind: JsonKind.jsonNumber, numberValue: value, stringValue: text}
+	end 'readNumberNode'
 
 	public static function stringNode(consumes value String) returns JsonNode
 		return Self{kind: JsonKind.jsonString, stringValue: value}
@@ -163,7 +175,7 @@ public type JsonDoc
 		let childId = try getChild(parent, key: key)
 		let child = get(childId)
 		match child.kind 'k'
-			jsonNumber then return trunc(child.numberValue)
+			jsonNumber then return try wholePartOfNumber(child)
 			default throws JsonAccessError.wrongType
 		end 'k'
 	end 'getInt'
@@ -176,6 +188,17 @@ public type JsonDoc
 			default throws JsonAccessError.wrongType
 		end 'k'
 	end 'getBool'
+
+	/// A number as text, `wrongType` for another kind of node: the digits it was parsed from, or, for a node built by
+	/// `JsonNode.numberNode` or given another `numberValue`, what `stringify` writes.
+	public function numberText(id JsonNodeId) returns String throws JsonAccessError
+		let node = get(id)
+		if node.kind != JsonKind.jsonNumber then throw JsonAccessError.wrongType
+		if holdsSourceText(node) then return node.stringValue.clone()
+		var out = ByteArray.create(0)
+		writeNumber(node.numberValue, out: out)
+		return String.from(out)
+	end 'numberText'
 
 	/// Array length. Throws if the node isn't an array.
 	public function arrayLength(id JsonNodeId) returns Count throws JsonAccessError
@@ -211,7 +234,7 @@ public type Json
 		let doc = JsonDoc.create()
 		var parser = JsonParser.create(text.toByteArray(), doc: doc)
 		parser.skipWhitespace()
-		let rootId = try parser.parseValue()
+		let rootId = try parser.parseValue(0)
 		parser.skipWhitespace()
 		if not parser.atEnd() then throw JsonError.trailingContent
 		parser.commitRoot(rootId)
@@ -321,11 +344,11 @@ type JsonParser
 		try advance()
 	end 'expect'
 
-	function parseValue(mutates self) returns JsonNodeId throws JsonError
+	function parseValue(mutates self, enclosing EnclosingContainers) returns JsonNodeId throws JsonError
 		skipWhitespace()
 		let b = try peek()
-		if b == JsonByte.lBrace then return try parseObject()
-		if b == JsonByte.lBracket then return try parseArray()
+		if b == JsonByte.lBrace then return try parseObject(enclosing)
+		if b == JsonByte.lBracket then return try parseArray(enclosing)
 		if b == JsonByte.quote 'quote'
 			let s = try parseString()
 			return doc.add(JsonNode.stringNode(s))
@@ -342,10 +365,7 @@ type JsonParser
 			try matchLiteral(nullLiteral)
 			return doc.add(JsonNode.nullNode())
 		end 'null_'
-		if b == JsonByte.minus or isDigit(b) 'number'
-			let n = try parseNumber()
-			return doc.add(JsonNode.numberNode(n))
-		end 'number'
+		if b == JsonByte.minus or isDigit(b) then return try parseNumber()
 		throw JsonError.unexpectedChar
 	end 'parseValue'
 
@@ -359,7 +379,8 @@ type JsonParser
 
 	// listOpened reads the byte that opens an array or an object and the whitespace after it, and closes the list where
 	// it is empty.
-	function listOpened(mutates self, open JsonByte, close JsonByte) returns JsonListStep throws JsonError
+	function listOpened(mutates self, open JsonByte, close JsonByte, enclosing EnclosingContainers) returns JsonListStep throws JsonError
+		if enclosing == maximumNestingDepth then throw JsonError.nestedTooDeeply
 		try expect(open)
 		skipWhitespace()
 		if (try peek()) != close then return JsonListStep.more
@@ -383,25 +404,27 @@ type JsonParser
 		return JsonListStep.closed
 	end 'afterElement'
 
-	function parseArray(mutates self) returns JsonNodeId throws JsonError
+	function parseArray(mutates self, enclosing EnclosingContainers) returns JsonNodeId throws JsonError
 		var children = JsonNodeIdArray.create(0)
-		var step = try listOpened(JsonByte.lBracket, close: JsonByte.rBracket)
+		var step = try listOpened(JsonByte.lBracket, close: JsonByte.rBracket, enclosing: enclosing)
+		let inside = try enclosing + 1 otherwise panic("JsonParser.parseArray: an open list is within the nesting limit")
 		while step == JsonListStep.more 'elements'
-			children.push(try parseValue())
+			children.push(try parseValue(inside))
 			step = try afterElement(JsonByte.rBracket)
 		end 'elements'
 		return doc.add(JsonNode.arrayNode(children))
 	end 'parseArray'
 
-	function parseObject(mutates self) returns JsonNodeId throws JsonError
+	function parseObject(mutates self, enclosing EnclosingContainers) returns JsonNodeId throws JsonError
 		var keys = StringArray.create(0)
 		var children = JsonNodeIdArray.create(0)
-		var step = try listOpened(JsonByte.lBrace, close: JsonByte.rBrace)
+		var step = try listOpened(JsonByte.lBrace, close: JsonByte.rBrace, enclosing: enclosing)
+		let inside = try enclosing + 1 otherwise panic("JsonParser.parseObject: an open list is within the nesting limit")
 		while step == JsonListStep.more 'members'
 			let key = try parseString()
 			skipWhitespace()
 			try expect(JsonByte.colon)
-			let valueId = try parseValue()
+			let valueId = try parseValue(inside)
 			keys.push(key)
 			children.push(valueId)
 			step = try afterElement(JsonByte.rBrace)
@@ -511,8 +534,16 @@ type JsonParser
 		return try pos - start otherwise panic("JsonParser.digitRun: pos only moves forward")
 	end 'digitRun'
 
-	function parseNumber(mutates self) returns JsonFloat throws JsonError
+	function parseNumber(mutates self) returns JsonNodeId throws JsonError
 		let start = pos
+		try skipNumber()
+		let text = String.from(try bytes.slice(start, endIndex: pos) otherwise panic("JsonParser.parseNumber: the number just read is inside the text"))
+		let value = try float.fromString(text) otherwise throw JsonError.invalidNumber
+		return doc.add(JsonNode.readNumberNode(text, value: value as JsonFloat))
+	end 'parseNumber'
+
+	// skipNumber moves past one number of RFC 8259's grammar.
+	function skipNumber(mutates self) throws JsonError
 		if (try peek()) == JsonByte.minus then try advance()
 		let firstDigit = try peek()
 		if not isDigit(firstDigit) then throw JsonError.invalidNumber
@@ -535,8 +566,7 @@ type JsonParser
 				if (try digitRun()) == 0 then throw JsonError.invalidNumber
 			end 'e'
 		end 'maybeExp'
-		return try numberFromBytes(bytes, start: start, endPos: pos)
-	end 'parseNumber'
+	end 'skipNumber'
 end 'JsonParser'
 
 enum JsonListStep
@@ -552,11 +582,81 @@ function isDigit(b Byte) returns bool
 	return b >= JsonByte.digitZero and b <= JsonByte.digitNine
 end 'isDigit'
 
-function numberFromBytes(bytes ByteArray, start BytePos, endPos BytePos) returns JsonFloat throws JsonError
-	let slice = try bytes.slice(start, endIndex: endPos) otherwise throw JsonError.invalidNumber
-	let value = try float.fromString(String.from(slice)) otherwise throw JsonError.invalidNumber
-	return value as JsonFloat
-end 'numberFromBytes'
+function isJsonNumber(text String) returns bool
+	var parser = JsonParser.create(text.toByteArray(), doc: JsonDoc.create())
+	try parser.skipNumber() otherwise return false
+	return parser.atEnd()
+end 'isJsonNumber'
+
+// Whether a number node's `stringValue` is still the text of its `numberValue`. A program can assign either field, and the
+// value then wins.
+function holdsSourceText(node JsonNode) returns bool
+	if not isJsonNumber(node.stringValue) then return false
+	let read = try float.fromString(node.stringValue) otherwise return false
+	let value = node.numberValue as FullRangeFloat
+	return read == node.numberValue and math.Math.hasNegativeSignBit(read as FullRangeFloat) == math.Math.hasNegativeSignBit(value)
+end 'holdsSourceText'
+
+function wholePartOfNumber(node JsonNode) returns JsonInt throws JsonAccessError
+	if holdsSourceText(node) then return try wholePartOfText(node.stringValue)
+	let value = node.numberValue
+	// Stated as what is inside the range, so that a NaN is outside it.
+	if value >= lowestWholeWord and value < pastWholeWords then return trunc(value)
+	throw JsonAccessError.outOfRange
+end 'wholePartOfNumber'
+
+// The whole part of a number of JSON's grammar, truncated toward zero, read from its digits with no float on the way.
+function wholePartOfText(number String) returns JsonInt throws JsonAccessError
+	let length = number.byteLength()
+	var significant = ByteArray.create(0)
+	var point = 0 as DecimalPlace
+	var pastPoint = false
+	var at = 0 as Count
+	while at < length 'mantissa'
+		let b = number.byteAt(at)
+		if b == JsonByte.lowerE or b == JsonByte.upperE then break 'mantissa'
+		if b == JsonByte.decimalPoint 'dot'
+			pastPoint = true
+		end 'dot' else if isDigit(b) 'digit'
+			if significant.count() == 0 and b == JsonByte.digitZero 'leadingZero'
+				if pastPoint then point = try point - 1 otherwise panic("wholePartOfText: a number's digits fit a word")
+			end 'leadingZero' else 'counted'
+				significant.push(b)
+				if not pastPoint then point = try point + 1 otherwise panic("wholePartOfText: a number's digits fit a word")
+			end 'counted'
+		end 'digit'
+		at = at + 1
+	end 'mantissa'
+	if significant.count() == 0 then return 0
+	let farthest = length as DecimalPlace + mostWholeDigits
+	point = try point + exponentAt(number, marker: at, cap: farthest) otherwise panic("wholePartOfText: a capped exponent fits a word")
+	if point <= 0 then return 0
+	if point > mostWholeDigits then throw JsonAccessError.outOfRange
+	var whole = ByteArray.create(0)
+	if number.byteAt(0) == JsonByte.minus then whole.push(JsonByte.minus)
+	for place in 0 upto point as ElementIndex 'places'
+		whole.push(try significant.get(place) otherwise JsonByte.digitZero)
+	end 'places'
+	return try JsonInt.fromString(String.from(whole)) otherwise throw JsonAccessError.outOfRange
+end 'wholePartOfText'
+
+// The exponent written from the `e` at `marker`, 0 where the number ends before it. Its magnitude stops growing past
+// `cap`, which is far enough that no digit of the number can bring the point back.
+function exponentAt(number String, marker Count, cap DecimalPlace) returns DecimalPlace
+	let length = number.byteLength()
+	if marker == length then return 0
+	var at = try marker + 1 otherwise panic("exponentAt: a marker inside a text")
+	let sign = number.byteAt(at)
+	if sign == JsonByte.minus or sign == JsonByte.plus then at = try at + 1 otherwise panic("exponentAt: a sign inside a text")
+	var magnitude = 0 as DecimalPlace
+	while at < length and magnitude <= cap 'digits'
+		let digit = number.byteAt(at) - JsonByte.digitZero
+		magnitude = try magnitude * decimalBase + digit otherwise panic("exponentAt: a capped exponent fits a word")
+		at = at + 1
+	end 'digits'
+	if sign != JsonByte.minus then return magnitude
+	return try 0 - magnitude otherwise panic("exponentAt: a capped exponent fits a word")
+end 'exponentAt'
 
 function hexDigit(b Byte) returns JsonInt throws JsonError
 	match urlsyntax.urlHexDigitOf(b) 'reading'
@@ -618,6 +718,23 @@ let unicodeEscapeDigits = 4
 
 let hexBase = 16
 
+let decimalBase = 10
+
+// The most containers a document nests. The parser recurses once per level, as every walk of what it read does, and the
+// bound keeps both inside the stack of a green thread and of wasm32-wasi.
+let maximumNestingDepth = 512 as EnclosingContainers
+
+// The digits of i64.max.
+let mostWholeDigits = 19 as DecimalPlace
+
+// The floats that bound `JsonInt`: -2^63, which it holds, and 2^63, the first past it.
+let lowestWholeWord = -9223372036854775808.0
+
+let pastWholeWords = 9223372036854775808.0
+
+// From this magnitude, 2^53, a float no longer holds every whole number.
+let firstInexactWhole = 9007199254740992.0
+
 // =============================================================================
 // Stringify
 // =============================================================================
@@ -632,7 +749,7 @@ function writeNode(doc JsonDoc, id JsonNodeId, layout JsonLayout, depth IndentDe
 	match node.kind 'k'
 		jsonNull then writeText(out, text: nullLiteral)
 		jsonBool then writeBool(node.boolValue, out: out)
-		jsonNumber then writeNumber(node.numberValue, out: out)
+		jsonNumber then writeNumberNode(node, out: out)
 		jsonString then writeJsonString(node.stringValue, out: out)
 		jsonArray or
 		jsonObject then writeContainer(doc, node: node, layout: layout, depth: depth, out: out)
@@ -743,6 +860,22 @@ function writeUnicodeEscape(value Byte, mutates out ByteArray)
 	hex.Hex.appendDigits(value as hex.HexDigitsValue, count: unicodeEscapeDigits, into: out)
 end 'writeUnicodeEscape'
 
+// A whole number that was read is written from its own digits where its float may have lost some; any other number is
+// written from its value.
+function writeNumberNode(node JsonNode, mutates out ByteArray)
+	let value = node.numberValue
+	if (value >= firstInexactWhole or value <= -firstInexactWhole) and holdsSourceText(node) and isWholeText(node.stringValue) 'digits'
+		writeText(out, text: node.stringValue)
+		return
+	end 'digits'
+	writeNumber(value, out: out)
+end 'writeNumberNode'
+
+// Whether a number of JSON's grammar is written with neither a fraction nor an exponent.
+function isWholeText(number String) returns bool
+	return not (number.contains(".") or number.contains("e") or number.contains("E"))
+end 'isWholeText'
+
 function writeNumber(n JsonFloat, mutates out ByteArray)
 	// n - n is a NaN, unequal to itself, exactly where n is a NaN or an infinity. RFC 8259 has no encoding for either, so
 	// both are written as `null`.
@@ -751,9 +884,7 @@ function writeNumber(n JsonFloat, mutates out ByteArray)
 		writeText(out, text: nullLiteral)
 		return
 	end 'nonFinite'
-	let intMax = 9223372036854775807.0
-	let intMin = -9223372036854775808.0
-	if n >= intMin and n <= intMax 'intRange'
+	if n >= lowestWholeWord and n < pastWholeWords 'intRange'
 		let asInt = trunc(n)
 		let backToFloat = asInt as JsonFloat
 		if backToFloat == n 'isInt'

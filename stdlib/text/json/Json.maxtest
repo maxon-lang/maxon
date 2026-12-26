@@ -1,0 +1,224 @@
+typealias UnsignedWord = int(0 to u64.max)
+
+typealias NestingCount = int(0 to 1000)
+
+// parsedMember is a document whose root is an object with the member `n`, spelled as `number`.
+function parsedMember(number String) returns JsonDoc
+	return try Json.parse("\{\"n\":{number}\}") otherwise panic("Json.maxtest: `{number}` did not parse")
+end 'parsedMember'
+
+function memberOf(doc JsonDoc) returns JsonNodeId
+	return try doc.getChild(doc.root, key: "n") otherwise panic("Json.maxtest: the document has no `n`")
+end 'memberOf'
+
+// wholeRead is what `getInt` answers for the member `n`, or the name of the error it throws.
+function wholeRead(doc JsonDoc) returns String
+	let value = try doc.getInt(doc.root, key: "n") otherwise (e) 'refused'
+		return "{e}"
+	end 'refused'
+	return "{value}"
+end 'wholeRead'
+
+function numberTextAt(doc JsonDoc, id JsonNodeId) returns String
+	let text = try doc.numberText(id) otherwise (e) 'refused'
+		return "{e}"
+	end 'refused'
+	return text.clone()
+end 'numberTextAt'
+
+function expectWhole(number String, reads String) throws testing.TestFailure
+	try testing.Expect.equal(wholeRead(parsedMember(number)), expected: reads, message: "getInt of `{number}`")
+end 'expectWhole'
+
+// expectKept holds that a whole number is read, named and written back with every digit.
+function expectKept(number String) throws testing.TestFailure
+	let doc = parsedMember(number)
+	try testing.Expect.equal(wholeRead(doc), expected: number, message: "getInt of `{number}`")
+	try testing.Expect.equal(numberTextAt(doc, id: memberOf(doc)), expected: number, message: "numberText of `{number}`")
+	try testing.Expect.equal(Json.stringify(doc), expected: "\{\"n\":{number}\}", message: "stringify of `{number}`")
+end 'expectKept'
+
+test 'getInt, numberText and stringify keep a whole number past the whole numbers a float holds'
+	try expectKept("9007199254740993")
+	try expectKept("-9007199254740993")
+end 'getInt, numberText and stringify keep a whole number past the whole numbers a float holds'
+
+test 'getInt reads both ends of i64'
+	try expectKept("9223372036854775807")
+	try expectKept("-9223372036854775808")
+end 'getInt reads both ends of i64'
+
+test 'getInt refuses a number one past either end of i64'
+	try expectWhole("9223372036854775808", reads: "outOfRange")
+	try expectWhole("-9223372036854775809", reads: "outOfRange")
+	try expectWhole("9.223372036854775808e18", reads: "outOfRange")
+	try expectWhole("1e19", reads: "outOfRange")
+end 'getInt refuses a number one past either end of i64'
+
+test 'numberText gives u64.max, which reads as an unsigned integer and is written back'
+	let text = "18446744073709551615"
+	let doc = parsedMember(text)
+	let named = numberTextAt(doc, id: memberOf(doc))
+	try testing.Expect.equal(named, expected: text)
+	let unsigned = try UnsignedWord.fromString(named) otherwise panic("Json.maxtest: u64.max is an unsigned word")
+	try testing.Expect.isTrue(unsigned == u64.max)
+	try testing.Expect.equal(wholeRead(doc), expected: "outOfRange")
+	try testing.Expect.equal(Json.stringify(doc), expected: "\{\"n\":{text}\}")
+end 'numberText gives u64.max, which reads as an unsigned integer and is written back'
+
+test 'getInt moves the point by the exponent'
+	try expectWhole("1e3", reads: "1000")
+	try expectWhole("1E+3", reads: "1000")
+	try expectWhole("1.5e1", reads: "15")
+	try expectWhole("-1.5e1", reads: "-15")
+	try expectWhole("9007199254740993e0", reads: "9007199254740993")
+	try expectWhole("900719925474099.3e1", reads: "9007199254740993")
+	try expectWhole("9.223372036854775807e18", reads: "9223372036854775807")
+	try expectWhole("0.000000000000000000001e21", reads: "1")
+	try expectWhole("1000000000000000000000e-20", reads: "10")
+end 'getInt moves the point by the exponent'
+
+test 'getInt truncates the digits toward zero'
+	try expectWhole("2.5", reads: "2")
+	try expectWhole("-2.5", reads: "-2")
+	try expectWhole("9007199254740993.000", reads: "9007199254740993")
+	try expectWhole("2.9999999999999999999", reads: "2")
+	try expectWhole("-0", reads: "0")
+	try expectWhole("-0.9", reads: "0")
+	try expectWhole("12e-3", reads: "0")
+end 'getInt truncates the digits toward zero'
+
+test 'getInt answers by any exponent, however long'
+	try expectWhole("1e300", reads: "outOfRange")
+	try expectWhole("-1e300", reads: "outOfRange")
+	try expectWhole("1e-99999999999999999999", reads: "0")
+	try expectWhole("0e99999999999999999999", reads: "0")
+	var zeros = "0."
+	for _ in 0 upto 400 'zeros'
+		zeros = "{zeros}0"
+	end 'zeros'
+	try expectWhole("{zeros}5e401", reads: "5")
+end 'getInt answers by any exponent, however long'
+
+test 'stringify writes a parsed plain whole number digit for digit and other numbers from their value'
+	let doc = try Json.parse("[18446744073709551615,-9223372036854775809,100000000000000000000000,9007199254740992,-0,1e3,2.5,1.5e1,9007199254740993.000,9007199254740993e0]") otherwise panic("Json.maxtest: the array did not parse")
+	let written = "[18446744073709551615,-9223372036854775809,100000000000000000000000,9007199254740992,-0,1000,2.5,15,9007199254740992,9007199254740992]"
+	try testing.Expect.equal(Json.stringify(doc), expected: written)
+	let again = try Json.parse(Json.stringify(doc)) otherwise panic("Json.maxtest: what stringify wrote did not parse")
+	try testing.Expect.equal(Json.stringify(again), expected: written)
+	let pretty = try Json.parse("\{\"n\":18446744073709551615\}") otherwise panic("Json.maxtest: the object did not parse")
+	try testing.Expect.equal(Json.stringifyPrettyNode(pretty, root: pretty.root), expected: "\{\n  \"n\": 18446744073709551615\n\}")
+end 'stringify writes a parsed plain whole number digit for digit and other numbers from their value'
+
+test 'numberText gives the digits a number was parsed from'
+	for text in ["1e3", "1.50", "-0", "9007199254740993.000", "1.5e1"] 'texts'
+		let doc = parsedMember(text)
+		try testing.Expect.equal(numberTextAt(doc, id: memberOf(doc)), expected: text)
+	end 'texts'
+end 'numberText gives the digits a number was parsed from'
+
+test 'numberText of a built number is what stringify writes'
+	for value in [0.0 as JsonFloat, -0.0, 1.5, 1000.0, 9007199254740992.0, 1.0e300] 'values'
+		var doc = JsonDoc.create()
+		let id = doc.add(JsonNode.numberNode(value))
+		doc.root = id
+		try testing.Expect.equal(numberTextAt(doc, id: doc.root), expected: Json.stringify(doc))
+	end 'values'
+end 'numberText of a built number is what stringify writes'
+
+// assigned is the document of the member `number` with `value` assigned to its `numberValue`.
+function assigned(number String, value JsonFloat) returns JsonDoc
+	var doc = parsedMember(number)
+	let id = memberOf(doc)
+	var node = doc.get(id).clone()
+	node.numberValue = value
+	try doc.nodes.set(id, value: node) otherwise panic("Json.maxtest: the member is in the arena")
+	return doc
+end 'assigned'
+
+function expectAssigned(number String, value JsonFloat, written String, reads String) throws testing.TestFailure
+	let doc = assigned(number, value: value)
+	try testing.Expect.equal(Json.stringify(doc), expected: "\{\"n\":{written}\}", message: "stringify of `{number}` after an assignment")
+	try testing.Expect.equal(numberTextAt(doc, id: memberOf(doc)), expected: written, message: "numberText of `{number}` after an assignment")
+	try testing.Expect.equal(wholeRead(doc), expected: reads, message: "getInt of `{number}` after an assignment")
+end 'expectAssigned'
+
+test 'an assigned numberValue wins over the parsed text'
+	try expectAssigned("9007199254740993", value: 5.0, written: "5", reads: "5")
+	try expectAssigned("9007199254740993", value: 9007199254740994.0, written: "9007199254740994", reads: "9007199254740994")
+	try expectAssigned("1e3", value: -2.5, written: "-2.5", reads: "-2")
+	try expectAssigned("0", value: -0.0, written: "-0", reads: "0")
+	try expectAssigned("-0", value: 0.0, written: "0", reads: "0")
+	try expectAssigned("7", value: -9223372036854775808.0, written: "-9223372036854775808", reads: "-9223372036854775808")
+	let past = assigned("7", value: 9223372036854775808.0)
+	try testing.Expect.equal(wholeRead(past), expected: "outOfRange")
+end 'an assigned numberValue wins over the parsed text'
+
+// `float.fromString` reads `_` between digits and JSON has none, so such a text set by a program is never written.
+test 'a stringValue that is no JSON number is not the text of a number node'
+	var doc = JsonDoc.create()
+	var node = JsonNode.numberNode(9007199254740992.0)
+	node.stringValue = "9_007_199_254_740_992"
+	let id = doc.add(node)
+	doc.root = id
+	try testing.Expect.equal(Json.stringify(doc), expected: "9007199254740992")
+	try testing.Expect.equal(numberTextAt(doc, id: id), expected: "9007199254740992")
+end 'a stringValue that is no JSON number is not the text of a number node'
+
+test 'numberText is wrongType for a node that is no number'
+	let doc = parsedMember("\"1\"")
+	try testing.Expect.equal(numberTextAt(doc, id: memberOf(doc)), expected: "wrongType")
+	try testing.Expect.equal(numberTextAt(doc, id: doc.root), expected: "wrongType")
+end 'numberText is wrongType for a node that is no number'
+
+// nestedText is `count` containers one inside the next around a `1`, the one at each level taken in turn from `opens`.
+function nestedText(count NestingCount, opens StringArray, closes StringArray) returns String
+	var text = "1"
+	for level in 0 upto count 'levels'
+		let kind = try level as Count mod opens.count() otherwise panic("Json.maxtest: a kind of container to nest")
+		let open = try opens.get(kind) otherwise panic("Json.maxtest: a kind of container")
+		let close = try closes.get(kind) otherwise panic("Json.maxtest: a kind of container")
+		text = "{open}{text}{close}"
+	end 'levels'
+	return text
+end 'nestedText'
+
+function parseVerdict(text String) returns String
+	let doc = try Json.parse(text) otherwise (e) 'refused'
+		return "{e}"
+	end 'refused'
+	return "parsed {doc.rootKind()}"
+end 'parseVerdict'
+
+function expectLimit(opens StringArray, closes StringArray) throws testing.TestFailure
+	let deepest = nestedText(512, opens: opens, closes: closes)
+	let doc = try Json.parse(deepest) otherwise panic("Json.maxtest: 512 containers were refused")
+	try testing.Expect.equal(Json.stringify(doc), expected: deepest)
+	try testing.Expect.equal(parseVerdict(nestedText(513, opens: opens, closes: closes)), expected: "nestedTooDeeply")
+end 'expectLimit'
+
+test 'arrays nest 512 deep and no deeper'
+	try expectLimit(["["], closes: ["]"])
+end 'arrays nest 512 deep and no deeper'
+
+test 'objects nest 512 deep and no deeper'
+	try expectLimit(["\{\"k\":"], closes: ["\}"])
+end 'objects nest 512 deep and no deeper'
+
+test 'arrays and objects count together toward the nesting limit'
+	try expectLimit(["[", "\{\"k\":"], closes: ["]", "\}"])
+end 'arrays and objects count together toward the nesting limit'
+
+test 'an empty container counts toward the nesting limit, and siblings do not'
+	var deepest = "[]"
+	for _ in 0 upto 511 'levels'
+		deepest = "[{deepest}]"
+	end 'levels'
+	try testing.Expect.equal(parseVerdict(deepest), expected: "parsed jsonArray")
+	try testing.Expect.equal(parseVerdict("[{deepest}]"), expected: "nestedTooDeeply")
+	var siblings = "[1]"
+	for _ in 0 upto 600 'count'
+		siblings = "{siblings},[1]"
+	end 'count'
+	try testing.Expect.equal(parseVerdict("[{siblings}]"), expected: "parsed jsonArray")
+end 'an empty container counts toward the nesting limit, and siblings do not'

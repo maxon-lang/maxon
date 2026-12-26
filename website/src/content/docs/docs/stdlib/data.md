@@ -15,8 +15,8 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Json.parse(text String)` | `JsonDoc` | `JsonError` | Parse a document; `doc.root` is the top-level value. A number reads as the float nearest its decimal value; one too large for a float is `invalidNumber`, and one too small reads as zero. |
-| `Json.stringify(doc JsonDoc)` | `String` | — | Compact output of the tree at `doc.root`. NaN and infinities are written as `null`. |
+| `Json.parse(text String)` | `JsonDoc` | `JsonError` | Parse a document; `doc.root` is the top-level value. A number reads as the float nearest its decimal value and keeps its text (`numberText`); one too large for a float is `invalidNumber`, and one too small reads as zero. Arrays and objects nest at most 512 deep, counted together, and one more is `nestedTooDeeply`. |
+| `Json.stringify(doc JsonDoc)` | `String` | — | Compact output of the tree at `doc.root`. NaN and infinities are written as `null`. A number parsed without a fraction or an exponent is written with the digits it had; any other is written from its `numberValue`. |
 | `Json.stringifyPrettyNode(doc JsonDoc, root JsonNodeId)` | `String` | — | Indented output (two spaces per level) of the subtree at `root`. |
 | `Json.quote(text String)` | `String` | — | `text` as one quoted JSON string value, with `"`, `\` and control characters escaped. |
 | `Json.appendQuoted(text String, mutates into ByteArray)` | — | — | `Json.quote(text)` written after the bytes of `into`, with no `String` made. |
@@ -34,8 +34,9 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 | `getChild(parent JsonNodeId, key String)` | `JsonNodeId` | `JsonAccessError` | An object member's id: `notObject` or `missingKey`. |
 | `hasChild(parent JsonNodeId, key String)` | `bool` | — | Whether `parent` is an object holding `key`; `false` for any other kind of node. |
 | `getString(parent, key:)` | `String` | `JsonAccessError` | A string member; `wrongType` for another kind. |
-| `getInt(parent, key:)` | `int(i64.min to i64.max)` | `JsonAccessError` | A number member, truncated toward zero. |
+| `getInt(parent, key:)` | `int(i64.min to i64.max)` | `JsonAccessError` | A number member, truncated toward zero. It is read from the digits the number was parsed from, so every whole number of the range is exact; one past the range is `outOfRange`. |
 | `getBool(parent, key:)` | `bool` | `JsonAccessError` | A boolean member. |
+| `numberText(id JsonNodeId)` | `String` | `JsonAccessError` | A number node as text: the text it was parsed from, or, for a built node or one given another `numberValue`, what `stringify` writes. `wrongType` for another kind; an id outside the arena panics. Read a whole number past `getInt`'s range from it (`int(0 to u64.max)`'s `fromString`). |
 | `arrayLength(id JsonNodeId)` | `Count` | `JsonAccessError` | `notArray` for another kind. |
 | `arrayAt(id JsonNodeId, index)` | `JsonNodeId` | `JsonAccessError` | `outOfBounds` past the end. |
 
@@ -45,8 +46,8 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 |--------|-------------|
 | `kind` | `JsonKind` |
 | `boolValue` | Set for `jsonBool` |
-| `numberValue` | Set for `jsonNumber` (a `JsonFloat`) |
-| `stringValue` | Set for `jsonString` |
+| `numberValue` | Set for `jsonNumber` (a `JsonFloat`). Assigning a different number drops the parsed text: the new value is the node's number |
+| `stringValue` | Set for `jsonString`; on a parsed `jsonNumber` it holds the number's text |
 | `children` | `JsonNodeIdArray`, for `jsonArray` and `jsonObject` |
 | `keys` | `StringArray`, parallel to `children`, for `jsonObject` |
 | `JsonNode.nullNode()` | A `null` |
@@ -83,6 +84,7 @@ enum JsonError implements Error
 	invalidNumber
 	invalidSurrogate
 	trailingContent
+	nestedTooDeeply
 end 'JsonError'
 ```
 
@@ -97,6 +99,7 @@ enum JsonAccessError implements Error
 	missingKey
 	wrongType
 	outOfBounds
+	outOfRange
 end 'JsonAccessError'
 ```
 

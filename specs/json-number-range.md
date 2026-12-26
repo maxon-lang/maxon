@@ -17,6 +17,11 @@ mantissa stays zero under any exponent.
 An exponent too long to count is not allowed to wrap around: `1e99999999999999999999` and
 `1e18446744073709551616` are both out of range, and neither reads as a small number.
 
+A number also keeps the text it was parsed from, which `JsonDoc.numberText` gives. `JsonDoc.getInt` reads a whole
+number from those digits rather than from the float, truncated toward zero, and throws `JsonAccessError.outOfRange` for
+one that a signed word cannot hold. `Json.stringify` writes a whole number that had no fraction and no exponent with the
+digits it had.
+
 ## Tests
 
 <!-- test: json-number-range.an-exponent-past-the-float-range-is-refused -->
@@ -99,6 +104,56 @@ a plus sign on the exponent: true
 a negative fraction: true
 one past the largest float: refused
 far past the largest float: refused
+```
+```exitcode
+0
+```
+
+<!-- test: json-number-range.a-whole-number-is-read-and-written-with-every-digit -->
+```maxon
+function show(number String)
+	let doc = try Json.parse("\{\"n\":{number}\}") otherwise panic("a number")
+	let id = try doc.getChild(doc.root, key: "n") otherwise panic("the document has `n`")
+	let text = try doc.numberText(id) otherwise panic("`n` is a number")
+	print("{text} -> {Json.stringify(doc)} ")
+	let whole = try doc.getInt(doc.root, key: "n") otherwise (e) 'refused'
+		print("{e}\n")
+		return
+	end 'refused'
+	print("{whole}\n")
+end 'show'
+
+function main() returns ExitCode
+	show("9007199254740993")
+	show("9223372036854775807")
+	show("-9223372036854775808")
+	show("9223372036854775808")
+	show("-9223372036854775809")
+	show("18446744073709551615")
+	show("1e3")
+	show("9007199254740993.000")
+	show("1.5e1")
+	show("2.5")
+	show("-0")
+	show("1e19")
+	show("1e-99999999999999999999")
+	return 0
+end 'main'
+```
+```stdout
+9007199254740993 -> {"n":9007199254740993} 9007199254740993
+9223372036854775807 -> {"n":9223372036854775807} 9223372036854775807
+-9223372036854775808 -> {"n":-9223372036854775808} -9223372036854775808
+9223372036854775808 -> {"n":9223372036854775808} outOfRange
+-9223372036854775809 -> {"n":-9223372036854775809} outOfRange
+18446744073709551615 -> {"n":18446744073709551615} outOfRange
+1e3 -> {"n":1000} 1000
+9007199254740993.000 -> {"n":9007199254740992} 9007199254740993
+1.5e1 -> {"n":15} 15
+2.5 -> {"n":2.5} 2
+-0 -> {"n":-0} 0
+1e19 -> {"n":10000000000000000000.0} outOfRange
+1e-99999999999999999999 -> {"n":0} 0
 ```
 ```exitcode
 0
