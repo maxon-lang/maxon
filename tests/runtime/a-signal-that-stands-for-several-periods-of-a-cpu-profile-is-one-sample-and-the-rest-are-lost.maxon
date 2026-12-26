@@ -1,0 +1,52 @@
+// Linux sends one signal for all the periods of a thread's timer that go by before the thread takes it: where the kernel looks at the thread's
+// clock late, or, as here, where the thread lets the signal wait. It is one sample, of the place where the thread takes it, and the periods
+// beside it are lost samples, whose record stands before it. So the sample and the lost ones are what was due by the thread's processor time.
+// Main's thread alone has a timer, so every record is of it.
+// with: runtime/cpuprofiles
+// with: runtime/cputimers
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> no sample while the signal waits: yes
+//> the lost ones stand before the sample: yes
+//> they and the sample are the periods that went by, give or take one: yes
+
+#if os(Linux)
+	let testPeriodNanos = 10000000 as Count
+
+	// testNanos is the processor time that main's thread uses while its signal waits.
+	let testNanos = 100000000 as Count
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		// The thread's clock is the one that its timer counts.
+		_ = schedPin()
+		let profile = ringProfileBegun()
+		let blocked = everySignalBlocked()
+		let start = clockNanosOf(linuxClockThreadCpu)
+		if not ownTimerMade(profileRate) then panic("the thread was refused a timer")
+		computeFor(testNanos)
+		let waits = ringWritten(profile) == mxcpuHeaderBytes
+		if not changeSignalMask(signalMaskBecomes, set: blocked) then panic("the thread's signals were not let through")
+		let used = __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start)
+		ownTimerDeleted()
+		reportIs("no sample while the signal waits", ok: waits)
+		let first = ringRecords(profile)
+		let past = ringPast(profile)
+		let lostFirst = first < past and __Raw.loadWord(first, offset: mxcpuRecTagOffset) == mxcpuRecLost
+		reportIs("the lost ones stand before the sample", ok: lostFirst and __Raw.loadWord(recordAfter(first), offset: mxcpuRecTagOffset) == mxcpuRecSample)
+		// The first is due at a random part of a period, and the clock is read a moment after the thread has taken the signal.
+		let due = used / testPeriodNanos
+		let told = __Raw.wrappingAdd(__Raw.loadWord(first, offset: mxcpuLostCountOffset), right: 1) if lostFirst else recordsOf(first, past: past, tag: mxcpuRecSample)
+		let whole = __Raw.wrappingAdd(told, right: 1) >= due and told <= __Raw.wrappingAdd(due, right: 1)
+		reportIs("they and the sample are the periods that went by, give or take one", ok: whole)
+		if not whole then print("{told} samples and lost ones, where {used} ns of periods of {testPeriodNanos} ns went by\n")
+		ringProfileEnded(profile)
+		_ = schedUnpin()
+	#endif
+	return 0
+end 'main'

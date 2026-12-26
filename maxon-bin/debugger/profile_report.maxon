@@ -256,7 +256,7 @@ union StackIdentity
 	bucket(index Count)
 	// uncaptured is every thread's samples that no capture found, one row for them all.
 	uncaptured
-	// lost is samples dropped while the profile buffer was full, one row for them all.
+	// lost is the samples that were due and not taken, one row for them all.
 	lost
 
 	function key() returns String
@@ -268,6 +268,17 @@ union StackIdentity
 			lost gives "lost samples"
 		end 'identity'
 	end 'key'
+
+	// taken is whether the charge is of samples that were taken.
+	function taken() returns bool
+		return match self 'identity'
+			walked or
+			thread or
+			bucket or
+			uncaptured gives true
+			lost gives false
+		end 'identity'
+	end 'taken'
 end 'StackIdentity'
 
 // ChargedStack is one charge of a logical stack: a thread's captures of it, a thread's samples that no capture found, or one
@@ -310,7 +321,7 @@ type ChargedStack
 		return charged
 	end 'uncaptured'
 
-	// lost is the charge of samples dropped while the profile buffer was full.
+	// lost is the charge of the samples that were due and not taken.
 	static function lost(consumes values ProfileCounts) returns ChargedStack
 		var frames = ProfileFrames.create(0)
 		frames.push(ProfileFrame.lostSamples())
@@ -537,7 +548,7 @@ type ProfileAccumulator
 		if stack.unreadable then unreadable = mxdbg.saturatingSum(unreadable, plus: stack.captures)
 		if runtimeOnly(stack.frames) then inRuntime = mxdbg.saturatingSum(inRuntime, plus: weight)
 		let leaf = table.itemAt(stack.frames, at: table.predecessor(frameCount))
-		if leaf.synthetic() then unsymbolized = mxdbg.saturatingSum(unsymbolized, plus: weight)
+		if leaf.synthetic() and stack.identity.taken() then unsymbolized = mxdbg.saturatingSum(unsymbolized, plus: weight)
 		var parent = Option.none as Option with Count
 		for at in 0 upto frameCount 'frames'
 			let frame = table.itemAt(stack.frames, at: at)
@@ -667,6 +678,16 @@ export type ProfileReport
 		return weightOf(totals)
 	end 'weight'
 
+	// takenTotal is a column's total. The weight of a profile file has its lost samples too, of which the rows and the shares are; its total is
+	// of the samples taken alone, a capture each.
+	function takenTotal(column Count) returns Count
+		return match run.kind 'kind'
+			cpuFile gives captures
+			cpu or
+			heap gives table.itemAt(totals, at: column)
+		end 'kind'
+	end 'takenTotal'
+
 	// weightName is the name of the weight column, the noun of the lines that count in it.
 	function weightName() returns String
 		return table.itemAt(columns, at: weightColumn).name.clone()
@@ -718,7 +739,7 @@ export type ProfileReport
 	function measuredLines() returns String
 		return match run.kind 'kind'
 			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "samples: {self.weight()} from {captures} captures, the heaviest of {heaviest}, at {achievedRateHz(ticks, durationNanos: durationNanos)} Hz over {secondsText(durationNanos)}s (requested {requestedRateHz} Hz)\n{billedLine(billedNanos)}{late.line()}{waits.line(captures)}"
-			cpuFile(rateHz, durationNanos, lostSamples, wallTime) gives cpuFileMeasuredLines(self.weight(), rateHz: rateHz, durationNanos: durationNanos, lostSamples: lostSamples, wallTime: wallTime)
+			cpuFile(rateHz, durationNanos, lostSamples, wallTime) gives cpuFileMeasuredLines(captures, rateHz: rateHz, durationNanos: durationNanos, lostSamples: lostSamples, wallTime: wallTime)
 			heap(view, rate, estimated, selfCheck) gives "view: {view.name} ({heapViewMeaning(view)})\n{rateLine(rate, estimated: estimated)}total: {self.totalsText()} from {captures} sampled stacks\n{self.selfCheckLine(selfCheck, estimated: estimated)}"
 		end 'kind'
 	end 'measuredLines'
@@ -876,7 +897,7 @@ export type ProfileReport
 	export function json() returns String
 		var out = "\{\"exe\":{Json.quote(run.executable)},{self.endingJson()}{self.kindJson()}"
 		for column in 0 upto columns.count() 'totals'
-			out = "{out}\"{table.itemAt(columns, at: column).name}\":{table.itemAt(totals, at: column)},"
+			out = "{out}\"{table.itemAt(columns, at: column).name}\":{self.takenTotal(column)},"
 		end 'totals'
 		out = "{out}\"captures\":{captures},{self.heaviestJson()}\"{self.weightName()}Unsymbolized\":{unsymbolized},\"{self.weightName()}InRuntime\":{inRuntime},{self.runtimeCodeJson()}"
 		out = "{out}\"stacksUnreadable\":{stacksUnreadable},\"stacksTruncated\":{stacksTruncated},"
@@ -1140,7 +1161,7 @@ end 'roundedQuotient'
 
 function cpuFileMeasuredLines(samples Count, rateHz Count, durationNanos Count, lostSamples Count, wallTime bool) returns String
 	var out = "samples: {samples} at {rateHz} Hz over {secondsText(durationNanos)}s\n"
-	if lostSamples > 0 then out = "{out}lost: {lostSamples} samples dropped while the profile buffer was full\n"
+	if lostSamples > 0 then out = "{out}lost: {lostSamples} samples that were due and not taken: the system looked at the thread's clock too late, or the profile's buffer was full\n"
 	if wallTime then out = "{out}wall time: samples follow wall time, so the total is time wanted, not CPU time used\n"
 	return out
 end 'cpuFileMeasuredLines'

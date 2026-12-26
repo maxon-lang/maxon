@@ -1,8 +1,8 @@
 // A CPU profile of a thread that computes on Linux takes its samples from the thread's timer of its processor time, about as many as the
 // rate and the time it computes say. ITIMER_PROF runs beside it for a thread that has no timer, and its signals are no samples of a thread
 // that has one, which would be counted twice. The stop takes both away. A kernel that finds several periods past sends one signal, which is
-// one sample, as in Go, so the thread computes until it has its samples, which are never more than the periods. That bounds the rate from above
-// alone; the timer's period, which the system tells, is the rate's exactly.
+// one sample, and says how many it stands for, which the profile counts as lost: the samples of the thread's function and those lost with them are what its processor time
+// says, no fewer and no more. The others' are not counted: a thread that a virtual machine holds up as it wakes has lost ones too.
 // with: runtime/cpuprofiles
 // with: runtime/cputimers
 // with: runtime/looks
@@ -13,7 +13,7 @@
 //> the thread has a timer while the profile runs: yes
 //> its period is the rate's: yes
 //> the process has its itimer while the profile runs: yes
-//> about as many samples as the rate and the time say: yes
+//> its samples and the lost ones are as many as the rate and the time say: yes
 //> nearly all of them of the computing function: yes
 //> the thread has no timer after the stop: yes
 //> the process has no itimer after the stop: yes
@@ -29,7 +29,8 @@
 
 	let testPeriodNanos = 10000000 as Count
 
-	// Samples past the periods of the computing: the first is due at a random part of one, and other threads of the runtime have their own.
+	// testSlack is how far the samples and the periods of the computing may be apart: the first is due at a random part of one, and the kernel's tick, a
+	// period at the longest, is yet to find the last.
 	let testSlack = 3 as Count
 
 	// testComputes is the function that the samples are to be of, and gives the processor time it took. It goes on until so many samples are of it,
@@ -65,7 +66,11 @@ function main() returns ExitCode
 		let used = testComputes(profile)
 		let taken = samplesTaken(profile)
 		let through = testThrough(profile)
-		reportIs("about as many samples as the rate and the time say", ok: taken >= testLeast and taken <= __Raw.wrappingAdd(used / testPeriodNanos, right: testSlack))
+		let told = __Raw.wrappingAdd(through, right: lostThrough(ringRecords(profile), past: ringPast(profile), code: __Raw.codeAddress("testComputes")))
+		let due = used / testPeriodNanos
+		let whole = __Raw.wrappingAdd(told, right: testSlack) >= due and told <= __Raw.wrappingAdd(due, right: testSlack)
+		reportIs("its samples and the lost ones are as many as the rate and the time say", ok: whole)
+		if not whole then print("{through} samples, {told} with the lost, in {due} periods\n")
 		reportIs("nearly all of them of the computing function", ok: through >= testLeast and __Raw.wrappingSub(taken, right: through) <= taken / 10)
 		ringProfileEnded(profile)
 		reportIs("the thread has no timer after the stop", ok: not testHasTimer())

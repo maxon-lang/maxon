@@ -3,6 +3,9 @@
 // a second time by ITIMER_PROF. The thread's word says which timer it has, by its id. A signal that comes of the thread's new timer before the
 // start of a profile has written the id is no sample, nor is one of a timer that a start made while the thread made its own, nor that of an
 // earlier profile's, which Linux before 6.13 delivers after its deletion, though the thread has a timer again.
+//
+// A signal of the thread's own timer says how many further periods it stands for, which are lost samples. One of any other sender is not asked, whatever
+// lies in that place, where a process's signal has the sender's user: here each signal has the same number there.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/signals
@@ -10,27 +13,38 @@
 // with: runtime/threads
 // with: runtime/watches
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
-//> with no timer: a timer's signal 0, another timer's 0, the itimer's 1, a process's 1
-//> with a timer: a timer's signal 1, another timer's 0, the itimer's 0, a process's 1
+//> with no timer: a timer's signal 0, another timer's 0, the itimer's 1, a process's 1, a thread's 1
+//> with a timer: a timer's signal 1 and 1000 lost, another timer's 0, the itimer's 0, a process's 1, a thread's 1
 
 #if os(Linux)
 	// testTimer is the id of the thread's timer, where it has one, of which none is made, so that none signals the thread.
 	let testTimer = 7 as Count
 
-	// testSamplesBy is how many samples a signal of a sender of the si_code, and of the timer where it is one, is.
-	function testSamplesBy(profile Count, registers Count, code Count, timer Count) returns Count
-		stoppedBy(registers, code: code, timer: timer)
+	let testOverrun = 1000 as Count
+
+	// The si_code of a signal of kill, and of one of tgkill, as pthread_kill sends it: -6 in 32 bits.
+	let testProcess = 0 as Count
+
+	let testThread = 0xFFFFFFFA as Count
+
+	// testSamplesBy is how many samples a signal of a sender of the si_code, and of the timer where it is one, is, and how many it adds to the lost.
+	function testSamplesBy(profile Count, registers Count, code Count, timer Count) returns String
+		stoppedBy(registers, code: code, timer: timer, overrun: testOverrun)
 		let before = samplesTaken(profile)
+		let lostBefore = samplesLostOf(profile)
 		_ = profileSignalled(registers)
-		return __Raw.wrappingSub(samplesTaken(profile), right: before)
+		let samples = __Raw.wrappingSub(samplesTaken(profile), right: before)
+		let lost = __Raw.wrappingSub(samplesLostOf(profile), right: lostBefore)
+		return "{samples}" if lost == 0 else "{samples} and {lost} lost"
 	end 'testSamplesBy'
 
 	function testSay(profile Count, registers Count, name String)
 		let timer = testSamplesBy(profile, registers: registers, code: linuxSiTimer, timer: testTimer)
 		let other = testSamplesBy(profile, registers: registers, code: linuxSiTimer, timer: testTimer - 1)
 		let itimer = testSamplesBy(profile, registers: registers, code: linuxSiKernel, timer: 0)
-		let process = testSamplesBy(profile, registers: registers, code: 0, timer: 0)
-		print("{name}: a timer's signal {timer}, another timer's {other}, the itimer's {itimer}, a process's {process}\n")
+		let process = testSamplesBy(profile, registers: registers, code: testProcess, timer: 0)
+		let thread = testSamplesBy(profile, registers: registers, code: testThread, timer: 0)
+		print("{name}: a timer's signal {timer}, another timer's {other}, the itimer's {itimer}, a process's {process}, a thread's {thread}\n")
 	end 'testSay'
 
 	function testStopped()

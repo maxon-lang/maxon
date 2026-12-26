@@ -10430,19 +10430,21 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   period for each sample that it took (`settleUse`). It is signalled once they are owed a period and the system says that it runs, so a call that waits
   is never broken off. The system's word that it runs does not do alone: it holds from the wake that makes a thread ready, before it has a processor, so
   a thread that reads a pipe was said to run for twice as long as it ran. What is owed stops at ten periods, so that no run of samples
-  tells of a call that is over. A thread that had used nothing since the last question is not asked about for 10 ms while it stands in that call; its time
+  tells of a call that is over; the whole periods past them are lost samples. A thread that had used nothing since the last question is not asked about for 10 ms while it stands in that call; its time
   is still owed.
 - **A thread in no call, on macOS,** is signalled at each tick without a question, and its handler judges by the time
   that the signal took (`tickCounts`). A thread that has a processor takes it within 0.3 ms, but for a few; one that is ready takes it once it has a processor again,
   milliseconds later, and that is no sample. So on a Mac with more work than processors the total is about the time used, as on Linux.
 - **What the ticker costs.** With 16 threads that compute or stand in reads, it takes up to 1% of one processor at the usual 100 samples a
-  second, and up to 4.3% at 1000. An idle thread costs it a look at the thread's word: a thousand of them, with nothing else to look at,
-  take up to 1.6% at 100 samples a second and up to 3.8% at 1000.
+  second, and up to 4.3% at 1000. An idle thread costs it a look at the thread's word, some 30
+  instructions: a thousand of them, with nothing else to look at, take 3 to 4% of a performance core at its full clock at 1000 samples a second,
+  and under 1% at 100. A tick does the same work wherever it runs, so the share is as large as the core is slow: up to twice that where macOS
+  clocks a performance core low, as it does on a machine with little to do, and four times that or more on an efficiency core.
 - **A thread that ends beside the ticker.** The ticker holds a thread (`contextTickHoldOffset`) while it reads the mark, asks and signals, and
   passes over one that it finds held. A thread takes its mark away, takes the hold and gives it back before it ends, so whichever of the two had the hold
   first, no signal and no question goes to a pthread that has ended. A start or a stop that goes over the threads meanwhile takes no hold and
   gives no mark to a thread that has none. The thread waits for two calls of the ticker's at most, which wait for
-  nothing, and the ticker never waits for a thread. A system that refuses the ticker one of the calls ends the program, since it would be
+  nothing, and for the ticker's turn at the profile's spin word, and the ticker never waits for a thread. A system that refuses the ticker one of the calls ends the program, since it would be
   such a pthread.
 - **The last signal of a ticker.** A stop does not wait for the ticker, so a signal of its may come once the next profile has given the thread its
   mark. Each signal carries the time at which the ticker looked at the thread, and one from before the profile began is no sample (`tickCounts`).
@@ -10456,8 +10458,20 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   registers, the code map, its own thread's context and stack, allocates nothing, and keeps `errno`. The one thing it waits for is the
   spin word, whose holder has every signal blocked, takes no lock and makes no call that waits: no thread that is stopped ever holds it.
 - **The ring** has 1 MiB. The handlers write under the spin word, and one store with release order (`publishRecords`) publishes a record whole;
-  the writer reads up to it with acquire order and no lock, and moves the other end alone. A sample that finds no room is counted, and a record
+  the writer reads up to it with acquire order and no lock, and moves the other end alone. A sample that finds no room is lost, and a record
   of how many were lost goes in before the next that does.
+- **Lost samples** are those that were due and not taken, whatever the reason, in one count (`samplesLost`): the ring was full, or the system told of several
+  periods at once. Linux looks at a thread's timer at its own tick, and sends one signal for all the periods that have gone by. That is one
+  sample, as in Go, and the further periods, which the signal of the thread's own timer has in `si_overrun` and which Go ignores, are lost: the time went by, but
+  nobody saw where, so no sample is charged with it. On macOS they are the periods past the ten that a thread's calls may be owed. The report's `samples:` are those
+  taken, and `lost:` stands beside them; the shares are of both, and the row `[lost samples]` is the part that has no place. The count is what the program knows of, and
+  no upper bound. Not told are the periods of a thread that the system refused a timer, since `ITIMER_PROF` gives no count; a tick that macOS's ticker left out because it was
+  late; and what a thread on macOS is still owed as the profile stops.
+- **Work in step with the period is misjudged.** The samples of a thread are a fixed period apart on every system, so where a program repeats itself in that
+  period, a whole part of it or a few times it, as a frame or a poll of 10 ms does at 100 samples a second, each sample falls on the same places: a function's share can be far
+  off, nothing or all in place of a fifth, while the total is right and no sample is lost.
+- **Work between many short waits is misjudged on Linux.** The kernel looks at a thread's clock at its own tick, so work that many very short waits break off is counted low, and the work
+  beside it high: about 10 points high beside reads of a pipe at 100 samples a second, against the thread's own clock, and the same by a bare timer of the kernel's with no profile.
 - **The writer** is on no list of the threads that run green threads, so the deadlock check, the exit and the dump's freeze do not know it. It writes
   every 100 ms and when the stop asks, blocks SIGPROF and SIGXFSZ, and ends with the profile, whose next start uses its record again once the
   thread is gone, as it does the ticker's, for which the stop does not wait. A write that fails ends the profile: the marks go, the file is

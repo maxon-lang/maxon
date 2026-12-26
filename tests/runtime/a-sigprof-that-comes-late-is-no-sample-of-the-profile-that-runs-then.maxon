@@ -2,22 +2,24 @@
 // signal another at will. Which profile it counts for is by the marks: the thread's own word names the profile that it is sampled for, and only
 // where that is the one that runs is the signal a sample. So a thread that is not born to the profiles yet, one that a stop has not reached,
 // one that the next start has not reached, and one that has left the profiles take the signal with no sample. The rings are of the same
-// rate, which so tells nothing.
+// rate, which so tells nothing. Nor does such a signal add to the lost samples, however many periods it stands for: on Linux one of the thread's own
+// timer says how many, and here one that stands for five comes beside each. macOS has no such number.
 //
 // One thread of the test's does what main asks of it, each time on a word: it signals itself, joins the profiles, leaves them, or puts the
 // first profile's mark back in its word, as a thread has it that a stop or a start has yet to reach.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/signals
+// with: runtime/stops
 // with: runtime/threads
 // with: runtime/watches
 // unsupported-targets: x64-windows, wasm32-wasi
-//> a thread that is not born yet: 0 samples
+//> a thread that is not born yet: 0 samples, 0 lost
 //> one that is: 1 samples
 //> a thread that the stop has not reached: no word of the profile changed
-//> a thread that the next start, of the same rate, has not reached: 0 samples
+//> a thread that the next start, of the same rate, has not reached: 0 samples, 0 lost
 //> once it has: 1 samples
-//> once the thread has left the profiles: 0 samples
+//> once the thread has left the profiles: 0 samples, 0 lost
 //> main's thread, which began the profile: 1 samples
 
 // The words of the thread that main asks: the first profile's mark, what it is to do, how many asks it has done, and the note of an ask.
@@ -41,6 +43,14 @@ let testKeepsMark = 4 as Count
 
 let testEnds = 5 as Count
 
+let testMisses = 6 as Count
+
+// testOverrun is how many periods the signal of testMisses stands for beside its own.
+let testOverrun = 4 as Count
+
+// testTimer is the id of a timer that nobody made, which the thread's word names meanwhile.
+let testTimer = 7 as Count
+
 function main() returns ExitCode
 	#if os(Linux) or os(macOS)
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt or testWatch)
@@ -57,7 +67,7 @@ end 'main'
 		awaitCount(words, offset: testDoneOffset, count: 1)
 		let profile = ringProfileBegun()
 		__Raw.storeWord(words, offset: testMarkOffset, value: __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset))
-		print("a thread that is not born yet: {testTaken(profile, words: words)} samples\n")
+		print("a thread that is not born yet: {testLateTaken(profile, words: words)}\n")
 		testAsk(words, ask: testJoins)
 		print("one that is: {testTaken(profile, words: words)} samples\n")
 		ringProfileEnded(profile)
@@ -65,15 +75,16 @@ end 'main'
 		let written = ringWritten(profile)
 		let lost = __Raw.loadWord(profile, offset: cpuProfileLostOffset)
 		testAsk(words, ask: testSignals)
+		testAsk(words, ask: testMisses)
 		let same = written == ringWritten(profile) and lost == __Raw.loadWord(profile, offset: cpuProfileLostOffset)
 		print("a thread that the stop has not reached: {"no word" if same else "a word"} of the profile changed\n")
 		_ = ringProfileBegun()
 		testAsk(words, ask: testKeepsMark)
-		print("a thread that the next start, of the same rate, has not reached: {testTaken(profile, words: words)} samples\n")
+		print("a thread that the next start, of the same rate, has not reached: {testLateTaken(profile, words: words)}\n")
 		everyThreadMeets(scheduler)
 		print("once it has: {testTaken(profile, words: words)} samples\n")
 		testAsk(words, ask: testLeaves)
-		print("once the thread has left the profiles: {testTaken(profile, words: words)} samples\n")
+		print("once the thread has left the profiles: {testLateTaken(profile, words: words)}\n")
 		let before = samplesTaken(profile)
 		signalOwnThread(profileSignal)
 		print("main's thread, which began the profile: {__Raw.wrappingSub(samplesTaken(profile), right: before)} samples\n")
@@ -87,6 +98,29 @@ end 'main'
 		testAsk(words, ask: testSignals)
 		return __Raw.wrappingSub(samplesTaken(profile), right: before)
 	end 'testTaken'
+
+	// testLateTaken is what a signal of each kind that the thread takes comes to.
+	function testLateTaken(profile Count, words Count) returns String
+		let lost = samplesLostOf(profile)
+		let before = samplesTaken(profile)
+		testAsk(words, ask: testSignals)
+		testAsk(words, ask: testMisses)
+		return "{__Raw.wrappingSub(samplesTaken(profile), right: before)} samples, {__Raw.wrappingSub(samplesLostOf(profile), right: lost)} lost"
+	end 'testLateTaken'
+
+	// testMissed has the running thread take a signal of its own timer that stands for further periods.
+	function testMissed(context Count)
+		#if os(Linux)
+			let word = __Raw.loadAcquire(context, offset: contextCpuTimerOffset)
+			__Raw.storeRelease(context, offset: contextCpuTimerOffset, value: word or shiftedUp(testTimer + 1, bits: cpuTimerShift))
+			let registers = stoppedWith(__Raw.codeAddress("testAsked"), stackPointer: 0, framePointer: 0, link: 0)
+			stoppedBy(registers, code: linuxSiTimer, timer: testTimer, overrun: testOverrun)
+			_ = profileSignalled(registers)
+			__Raw.storeRelease(context, offset: contextCpuTimerOffset, value: word)
+		#else
+			signalOwnThread(profileSignal)
+		#endif
+	end 'testMissed'
 
 	// testAsk has the thread do something once, and sleeps until it has.
 	function testAsk(words Count, ask Count)
@@ -106,6 +140,7 @@ end 'main'
 			noteclear(words, offset: testNoteOffset)
 			ask = __Raw.loadWord(words, offset: testAskOffset)
 			if ask == testSignals then signalOwnThread(profileSignal)
+			if ask == testMisses then testMissed(context)
 			if ask == testJoins then joinProfiles(context, scheduler: schedulerOf(context))
 			if ask == testLeaves then leaveProfiles(context, scheduler: schedulerOf(context))
 			if ask == testKeepsMark then __Raw.storeRelease(context, offset: contextProfileMarkOffset, value: __Raw.loadWord(words, offset: testMarkOffset))

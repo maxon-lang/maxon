@@ -119,11 +119,20 @@
 	// Of a timer's signals (SI_TIMER) those of the thread's own timer alone count, where Go takes any while the thread has one: another thread
 	// makes and deletes them here, so one may come of a timer that is not in the word yet, that lost to another's (giveCpuTimer), or, on
 	// Linux before 6.13, that was deleted with an earlier profile.
-	function profileSignalCounts(context Count, signalContext Count) returns bool
+	//
+	// missed is how many further periods a signal of the thread's own timer stands for: the kernel looks at the thread's clock at its own tick, and
+	// sends one signal for the periods that went by until the thread takes it. Go ignores that count. No other signal has it: one of kill holds
+	// the sender's user in the same place.
+	function profileSignalCounts(context Count, signalContext Count, sets missed Count) returns bool
+		missed = 0
 		let info = signalInfoAddress(signalContext)
 		let code = __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset)
 		let timer = cpuTimerIn(__Raw.loadAcquire(context, offset: contextCpuTimerOffset))
-		if code == linuxSiTimer then return timer == __Raw.wrappingAdd(__Raw.loadWord32(info, offset: linuxSiginfoTimerIdOffset), right: 1)
+		if code == linuxSiTimer 'timer'
+			if timer != __Raw.wrappingAdd(__Raw.loadWord32(info, offset: linuxSiginfoTimerIdOffset), right: 1) then return false
+			missed = __Raw.loadWord32(info, offset: linuxSiginfoOverrunOffset)
+			return true
+		end 'timer'
 		return code != linuxSiKernel or timer == 0
 	end 'profileSignalCounts'
 

@@ -33,7 +33,7 @@
 
 	let cpuProfileTakenOffset = 40 as Count
 
-	// cpuProfileLostOffset is how many samples found no room since the last record of lost ones.
+	// cpuProfileLostOffset is how many samples were due and not taken since the last record of lost ones (samplesLost).
 	let cpuProfileLostOffset = 48 as Count
 
 	let cpuProfileRingOffset = 56 as Count
@@ -359,27 +359,40 @@
 			if not tickCounts(context, sent: sent, mark: mark) then return 0
 		#endif
 		#if os(Linux)
-			if not profileSignalCounts(context, signalContext: signalContext) and not testHeld(schedulerOf(context), bits: testHoldAnyProfileSource) then return 0
+			var missed as Count
+			if not profileSignalCounts(context, signalContext: signalContext, missed: missed) and not testHeld(schedulerOf(context), bits: testHoldAnyProfileSource) then return 0
+		#else
+			// What macOS lets go by is counted by the ticker (settleUse).
+			let missed = 0 as Count
 		#endif
 		let error = systemError()
-		takeSample(context, registers: signalContext)
+		takeSample(context, registers: signalContext, missed: missed)
 		if testHeld(schedulerOf(context), bits: testFailSampleCall) then _ = sysClose(noFd)
 		systemErrorIs(error)
 		return 0
 	end 'profileSignalled'
 
 	// takeSample walks the stack before it takes the spin word, so that the word is held for the copy alone. The two marks decide whether the
-	// sample is one: a thread that a stop has not reached yet, or a start, has another than the profile's.
-	function takeSample(context Count, registers Count)
+	// sample is one: a thread that a stop has not reached yet, or a start, has another than the profile's. missed is how many further periods the
+	// signal stands for. They are lost samples, not a weight of this one: the time went by, and nobody saw where. Go's sigprof ignores them.
+	function takeSample(context Count, registers Count, missed Count)
 		let scheduler = schedulerOf(context)
 		let profile = __Raw.loadAcquire(scheduler, offset: schedProfileOffset)
 		let frames = __Raw.frameBuffer(mostFramesBytes)
 		var count as Count
 		let flags = sampleStack(context, registers: registers, into: frames, count: count)
 		lockSamples(profile)
-		if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == __Raw.loadAcquire(context, offset: contextProfileMarkOffset) then addSample(scheduler, profile: profile, flags: flags, frames: frames, count: count)
+		if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == __Raw.loadAcquire(context, offset: contextProfileMarkOffset) 'sampled'
+			samplesLost(profile, count: missed)
+			addSample(scheduler, profile: profile, flags: flags, frames: frames, count: count)
+		end 'sampled'
 		unlockSamples(profile)
 	end 'takeSample'
+
+	// samplesLost counts samples that were due and not taken, whatever the reason. The spin word is held.
+	function samplesLost(profile Count, count Count)
+		__Raw.storeWord(profile, offset: cpuProfileLostOffset, value: __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileLostOffset), right: count))
+	end 'samplesLost'
 
 	// addSample writes a sample to the ring, after a record of the samples lost before it where there are any, or counts it lost where the
 	// ring has no room for both: Go's cpuProfile.add and profBuf.write. The spin word is held.
@@ -395,7 +408,7 @@
 		let room = __Raw.wrappingSub(profileRingBytes, right: __Raw.wrappingSub(written, right: __Raw.loadAcquire(profile, offset: cpuProfileTakenOffset)))
 		let bytes = __Raw.wrappingAdd(mxcpuSampleFramesOffset, right: frameWordsBytes(count))
 		if __Raw.wrappingAdd(bytes, right: mxcpuLostBytes if lost != 0 else 0) > room 'full'
-			__Raw.storeWord(profile, offset: cpuProfileLostOffset, value: __Raw.wrappingAdd(lost, right: 1))
+			samplesLost(profile, count: 1)
 			return
 		end 'full'
 		var at = written
