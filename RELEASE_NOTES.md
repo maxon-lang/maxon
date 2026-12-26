@@ -92,6 +92,9 @@ release's version as its heading when the release is cut.
   `@workers n` on the line above the loop, and the interface `OverloadPolicy` is `BacklogPolicy`. The language has no `@`
   form.
   Fix: run `maxon rewrite --clauses <path>`, which writes the clauses and the new name, then `maxon fmt`.
+- A name that starts with `__` is refused (`E2051`) also where a `for`, a pattern, the `(name)` of an `otherwise` or of a
+  conditional `try`'s `else`, or a `let` or `var` of a tuple assignment declares it. 0.7.0 accepted it there.
+  Fix: give the name no leading `__`.
 
 #### Arithmetic and types
 
@@ -917,6 +920,11 @@ release's version as its heading when the release is cut.
 - Neither the sweep of `BesideSweep.byWriter` nor `endedBesideFiles` takes the `aside` file of an ended process while no file
   is at its target: it may be the only copy of what was there.
   Fix: where that copy is not wanted, delete it, or write the target, after which the next sweep removes it.
+- `besideOf` names a file `maxon.tmp-<space>-<pid>-<role>-<nanoseconds>-<tag>` in the target's directory, where the tag is a
+  digest of the target's name, in place of `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`: a name is no longer for a longer
+  target, so a file of any name can be replaced.
+  Fix: take the path from `besideOf(...).path(role)`, and ask `namesBesideFile` whether a path is such a file, rather than
+  building the name from the target's.
 - On Linux `FilePath.resolvedPhysically()` needs no `/proc`. It walks the path itself and follows up to 255 links, where
   0.7.0 followed 40. A relative path in a removed working directory throws `notFound`, where 0.7.0 gave a path ending
   ` (deleted)`, and one below a directory that the process may not search throws `accessDenied`.
@@ -1394,8 +1402,13 @@ release's version as its heading when the release is cut.
   proportion to the digits. `float.fromString` also read a wrong value where many digits and a large exponent cancel
   (`0.`, 1,500,000 zeros and `1e1500001` read as 0, not 1), and refused a number of more than 2,000,000 digits as
   `invalidFormat`.
-- `FilePath.isInside` and `FilePath.startsWith` answered `false` of every path under a root, `/` and on Windows `C:\`, since
-  the root ends in the separator that they looked for after it. A program needs no change.
+- `FilePath.isInside` and `FilePath.startsWith` answered `false` of what lies under a prefix that ends in a separator, as
+  `/`, `C:\` and `/foo/` do, and of the directory itself: they looked for a second separator after the one there. The
+  separators that end the prefix are now no part of the directory that it names. `FilePath.relativeTo` reads its base in
+  the same way, so `C:` relative to `C:\`, and the empty path relative to `/`, throw `FilePathError.noParent`, where they
+  gave the empty path.
+  Fix: a program that relies on `false` for a prefix that ends in a separator compares the two paths'
+  `comparisonSpelling()`.
 
 ## 0.7.0 — 2026-12-23
 

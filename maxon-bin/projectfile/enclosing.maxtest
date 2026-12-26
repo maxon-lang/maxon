@@ -1,0 +1,47 @@
+typealias Segments = Array with SharedSegment
+
+// filesOfRunIn is the files of a run whose runner is in an empty directory of this process, named for what.
+function filesOfRunIn(what String) returns RunnerFiles
+	let directory = FilePath.init(try ast.temporaryPath("maxon-enclosing-test-{what}-{Process.id()}") otherwise panic("enclosing test: no scratch path for {what}"))
+	_ = project.removeAfterRun(directory)
+	try Directory.createAll(directory) otherwise panic("enclosing test: cannot make {directory.path}")
+	return RunnerFiles.beside(directory.join("{scratch.runnerPrefix}{what}").path)
+end 'filesOfRunIn'
+
+// takenName holds the name of the run of files at its try numbered attempt, as another segment of this process would.
+function takenName(files RunnerFiles, attempt WitnessTry) returns SharedSegment
+	let name = files.witnessName(attempt)
+	return try SharedSegment.publish(name, bytes: witnessBytes) otherwise panic("enclosing test: {name} could not be published")
+end 'takenName'
+
+test 'a run whose first name is taken publishes its segment under the next, which its mark then holds'
+	let files = filesOfRunIn("taken")
+	let other = takenName(files, attempt: 0)
+	let published = try publishedWitness(files) otherwise panic("enclosing test: {files.mark} is not written")
+	match consumes published 'published'
+		some(segment) then Expect.equal(segment.segmentName(), expected: files.witnessName(1))
+		none then panic("enclosing test: the run has no segment beside {other.segmentName()}")
+	end 'published'
+	let marked = try File.readText(pathOf(files.mark)) otherwise panic("enclosing test: {files.mark} is not read")
+	Expect.equal(marked, expected: "{files.witnessName(1)}\n")
+	Expect.equal(other.segmentName(), expected: files.witnessName(0))
+end 'a run whose first name is taken publishes its segment under the next, which its mark then holds'
+
+test 'a run that is refused every name has no segment, and its mark alone tells that it goes on'
+	let files = filesOfRunIn("refused")
+	var taken = Segments.create(0)
+	for attempt in 0 upto witnessNames 'names'
+		taken.push(takenName(files, attempt: attempt))
+	end 'names'
+	let published = try publishedWitness(files) otherwise panic("enclosing test: {files.mark} is not written")
+	Expect.isFalse(published.isSome(), message: "a run that was refused every name has a segment")
+	Expect.equal(taken.count(), expected: witnessNames as Count)
+	let run = EnclosingRun.read("key{fieldSeparator}{noWitness}{fieldSeparator}{files.mark}").unwrap()
+	var held = match consumes try FileLock.tryAcquire(pathOf(files.mark), kind: FileLockKind.exclusive) otherwise panic("enclosing test: {files.mark} is not locked") 'marked'
+		acquired(lock) gives lock
+		heldByAnother panic("enclosing test: another holds {files.mark}")
+	end 'marked'
+	Expect.isTrue(run.goesOn(), message: "a run whose mark is locked does not go on")
+	try held.release() otherwise panic("enclosing test: {files.mark} is not unlocked")
+	Expect.isFalse(run.goesOn(), message: "a run whose mark is unlocked goes on")
+end 'a run that is refused every name has no segment, and its mark alone tells that it goes on'

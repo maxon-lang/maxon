@@ -125,6 +125,15 @@ function siteOutputs(root FilePath, site RepositorySite, mutates problems Proble
 	return outputs
 end 'siteOutputs'
 
+// replaceWhole writes text to the file at path in one rename, so that a page with hand-written text is whole or as it was.
+function replaceWhole(path FilePath, text String) throws FileReplaceError
+	#if bootstrap(true)
+		try File.replace(path, content: text.toByteArray(), guarantee: FileGuarantee.atomic)
+	#else
+		try File.replace(path, content: text.toByteArray(), guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter)
+	#endif
+end 'replaceWhole'
+
 // syncSite writes the outputs that differ from what their sources make of them, or with check only names them. Every
 // problem is gathered before the first write, and with one nothing is written.
 function syncSite(root FilePath, sources SourceSpecs, check bool) returns RunReport
@@ -144,7 +153,7 @@ function syncSite(root FilePath, sources SourceSpecs, check bool) returns RunRep
 		if check 'named'
 			written = "{written}  DRIFTED      {output.label}  (source: {output.from})\n"
 		end 'named' else 'rewritten'
-			try File.writeText(output.path, content: output.next) otherwise return RunReport.make(exitFailed, written: written, errors: "sitesync: {output.path.path}: cannot be written\n")
+			try replaceWhole(output.path, text: output.next) otherwise return RunReport.make(exitFailed, written: written, errors: "sitesync: {output.path.path}: cannot be written\n")
 			written = "{written}  rewrote      {output.label}  (from {output.from})\n"
 		end 'rewritten'
 	end 'outputs'

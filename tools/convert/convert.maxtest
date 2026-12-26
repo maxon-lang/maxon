@@ -515,6 +515,33 @@ test 'the files of a directory are found under the names they were joined from, 
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("not a path"))
 end 'the files of a directory are found under the names they were joined from, with or without a separator ending it'
 
+// secondName gives the file at path the name other too.
+function secondName(path String, other String)
+	#if os(Windows)
+		let program = "fsutil"
+		let arguments = ["hardlink", "create", other.clone(), path.clone()]
+	#else
+		let program = "ln"
+		let arguments = [path.clone(), other.clone()]
+	#endif
+	let made = try MxSubprocess.run(Executable.name(program.clone()), arguments: arguments, deadline: 30000) otherwise panic("cannot run {program}")
+	if not made.succeeded() then panic("{program} failed: {made.stdout}{made.stderr}")
+end 'secondName'
+
+test 'a file converted in place is replaced whole, so that another name of it keeps the earlier text'
+	let dir = testDirectory("convert-whole-")
+	let source = FilePath.joinedSpelling(dir, name: "held.maxon")
+	let other = FilePath.joinedSpelling(dir, name: "other.maxon")
+	let earlier = "typealias Held = Slot with int\n"
+	writeTestFile(source, text: earlier)
+	secondName(source, other: other)
+	let code = runMain(["--write", source.clone()])
+	if code != exitOK then panic("the conversion in place ended with {code}")
+	expectText(readFileText(source), want: "typealias Held = Cell with int\n", what: "the converted file")
+	expectText(readFileText(other), want: earlier, what: "the other name of the file")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("not a path"))
+end 'a file converted in place is replaced whole, so that another name of it keeps the earlier text'
+
 test 'a backslash is a separator of a path only where the system says so'
 	let file = "base/a\\b.maxon"
 	#if os(Windows)

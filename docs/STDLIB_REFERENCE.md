@@ -1919,13 +1919,14 @@ end 'FileGuarantee'
 
 Use a stable, trusted parent directory on a local file system that supports atomic rename. Replacement changes
 only the final directory entry. A final symbolic link is itself replaced. Its referent and other hard links
-to the old file stay intact. A directory cannot be replaced. The new file has its own owner and access control
-list. Windows uses the directory's inherited permissions and can refuse replacement of a read-only file or
+to the old file stay intact. A directory cannot be replaced. The new file has its own owner and group, those of a
+file that the process creates there, and neither the old file's POSIX access list nor its extended attributes.
+On Windows it has its own owner and access control list. Windows uses the directory's inherited permissions and can refuse replacement of a read-only file or
 a file held open without delete sharing. On Unix, directory permissions can allow replacement of a read-only file.
 The compiler reports `E3104` for `File.replace` on `wasm32-wasi`.
 
 The temporary file is the `written` file beside the target that [`besideOf`](#pid-space) names,
-`<path>.tmp-<space>-<pid>-new-<nanoseconds>`. Creation is exclusive, and a name that is taken is followed by one
+`maxon.tmp-<space>-<pid>-new-<nanoseconds>-<tag>`, which is no longer for a longer target. Creation is exclusive, and a name that is taken is followed by one
 of a later reading of the clock, up to 10,000 names. The name must fit the file system's limits. On Unix the
 temporary file is private while written (mode 0600 subject to the umask). Before the rename it takes the old
 file's read, write and execute bits, with set-user-ID, set-group-ID and sticky bits cleared. For a missing target
@@ -5039,7 +5040,7 @@ either.
 | `ownerState(name String, prefix String)` | `OwnerState` | — | What this process knows of the process that made `name`, an entry of `prefix` with or without a tail: `unjudged` for an entry of another space, or one named otherwise, which `ownerHasEnded` does not tell apart from one whose process runs. |
 | `sweepEndedEntries(parent FilePath, mutates problems StringArray, removal EndedRemoval = ...)` | — | — | Removes, with `removal`, every entry of `parent`, under whatever prefix, that names a process of this pid space which has ended, and adds a sentence to `problems` for each it could not remove and where `parent` cannot be listed. It is for a parent that ended processes of its own, in a directory none of whose entries is to outlive the process it names. |
 | `segmentName(serial SegmentSerial)` | `String` | — | The name of this process's shared-memory segment of `serial`, `md<space>-<pid>-<serial>`, at most 31 bytes, for `SharedSegment.publish`. |
-| `besideOf(target FilePath, sweep BesideSweep)` | `Beside` | — | This process's files beside `target`, `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`. With `BesideSweep.byWriter` it first lists the target's directory once and removes the files beside `target` that ended processes of this space left, all but an `aside` while no file is at `target` ([`BesideSweep`](#besidesweep)). |
+| `besideOf(target FilePath, sweep BesideSweep)` | `Beside` | — | This process's files beside `target`, each in its directory and named `maxon.tmp-<space>-<pid>-<role>-<nanoseconds>-<tag>`, where `<tag>` is a digest of the target's name. With `BesideSweep.byWriter` it first lists the target's directory once and removes the files beside `target` that ended processes of this space left, all but an `aside` while no file is at `target` ([`BesideSweep`](#besidesweep)). |
 | `endedBesideFiles(paths StringArray)` | `StringArray` | — | The paths among `paths`, in their order, of files beside a target whose process, of this pid space, has ended, all but an `aside` while no file is at its target ([`BesideSweep`](#besidesweep)): what the owner of a directory whose writers say `BesideSweep.byDirectoryOwner` removes. |
 | `namesBesideFile(path String)` | `bool` | — | Whether `path` names a file beside a target, made by `besideOf` in a process of any pid space. |
 | `replaceWhole(path FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep)` | — | `ReplaceError` | Write `bytes` to a new file beside `path` and rename it over `path`. If the system refuses the rename, as Windows can for a running executable, the old file may move aside first. Readers can find `path` absent during that move. If restoring the old file fails, `stranded` names it. A name beside `path` that is taken, for the new file or for the old one, is followed by another, up to 10,000 names. Use `File.replace` for atomic visibility. |

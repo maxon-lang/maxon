@@ -5,8 +5,9 @@
 // `<prefix><space>-<pid>`, optionally followed by `-<tail>`, and is made in this module alone (ownEntryAfterSweep, segmentName,
 // besideOf, entryNameOf), so no maker spells one that the judge (PidSpace.ownerEnded) cannot read.
 
-// spaceTagDigits is how many leading hexadecimal digits of the SHA-256 of a pid space's name tag the space.
-let spaceTagDigits = 12 as Count
+// tagDigits is how many leading hexadecimal digits of the SHA-256 of a text tag it in a name (tagOf): a pid space, or the
+// name of a target.
+let tagDigits = 12 as Count
 
 // spaceNameSeparator joins the host's system and Process.namespace in the text a space's tag is the digest of.
 let spaceNameSeparator = "\n"
@@ -51,7 +52,7 @@ type EntryName
 	static function read(name String, prefix String) returns core.Option with EntryName
 		let rest = try name.cutPrefix(prefix) otherwise return core.Option.none
 		let spaceEnd = separatorFrom(rest, at: 0)
-		if spaceEnd != spaceTagDigits or spaceEnd == rest.byteLength() then return core.Option.none
+		if spaceEnd != tagDigits or spaceEnd == rest.byteLength() then return core.Option.none
 		let ownerStart = spaceEnd + 1
 		let ownerEnd = separatorFrom(rest, at: ownerStart)
 		let owner = try Process.idFromName(rest.sliceBytes(ownerStart, endPos: ownerEnd)) otherwise return core.Option.none
@@ -73,6 +74,11 @@ function separatorFrom(text String, at Count) returns Count
 	return found
 end 'separatorFrom'
 
+// tagOf is the tag of text in a name, the leading digits of its SHA-256.
+function tagOf(text String) returns String
+	return hex.Hex.encode(sha2.sha256(text.toByteArray())).sliceBytes(0, endPos: tagDigits).clone()
+end 'tagOf'
+
 // PidSpace is a pid space, by its tag: the leading digits of the SHA-256 of a system's word and a Process.namespace, which tells
 // apart two spaces that run at once on one kernel or one machine. A host that names no space gives its process a tag that every
 // such host of its system shares, so that process judges no entry, as its id would say nothing of the entry's owner.
@@ -85,8 +91,7 @@ type PidSpace
 	end 'own'
 
 	static function of(system String, namespace String) returns PidSpace
-		let digits = hex.Hex.encode(sha2.sha256("{system}{spaceNameSeparator}{namespace}".toByteArray()))
-		return PidSpace{tag: digits.sliceBytes(0, endPos: spaceTagDigits).clone(), judges: not namespace.isEmpty()}
+		return PidSpace{tag: tagOf("{system}{spaceNameSeparator}{namespace}"), judges: not namespace.isEmpty()}
 	end 'of'
 
 	// tagged is the space of tag, which reads the owners of its names and judges none of them.
@@ -226,10 +231,24 @@ public function segmentName(serial SegmentSerial) returns String
 	return "{PidSpace.own().entryName(segmentPrefix)}{ownerSeparator}{serial}"
 end 'segmentName'
 
-// besideMark follows a target's file name in the name of every file a process makes beside the target (besideOf): the two are
-// the prefix by which one listing of the target's directory finds them, and the last mark in a name is where a trim of a cache,
-// which knows no target, finds that prefix (besidePrefixOf).
+// Every file a process makes beside a target (besideOf) is named `<besideStem><besideMark><space>-<pid>-<role>-<stamp>-<tag>`:
+// nothing of the target's name, which the tag stands for, so that it fits the directory's limit on the length of a name
+// whatever the target is called. A listing of the directory finds them by the owner and the tag, and the last mark in a name
+// is where a trim of a cache, which knows no target, finds the prefix (besidePrefixOf).
+let besideStem = "maxon"
+
 let besideMark = ".tmp-"
+
+// The fields of the name of a file beside a target after its prefix, split at ownerSeparator.
+let roleField = 2 as Count
+
+let targetField = 4 as Count
+
+// tagOfTarget is the tag of a target's name in the names of its files, one for every spelling of the name that the system reads
+// as one.
+function tagOfTarget(name String) returns String
+	return tagOf(filepath.FilePath.canonicalForCompare(name))
+end 'tagOfTarget'
 
 /// What a process's file beside its target holds: the new bytes of a whole write, which a rename puts at the target (`written`),
 /// or the file that was at the target, moved aside for that rename (`aside`). An `aside` file is empty where its writer ended
@@ -266,14 +285,15 @@ let besideAttempts = 10000 as Count
 public type Beside
 	var head as String
 	var stamp as String
+	var target as String
 
-	static function make(consumes head String, consumes stamp String) returns Beside
-		return Beside{head: head, stamp: stamp}
+	static function make(consumes head String, consumes stamp String, consumes target String) returns Beside
+		return Beside{head: head, stamp: stamp, target: target}
 	end 'make'
 
 	/// This process's file of `role` beside the target.
 	public function path(role BesideRole) returns filepath.FilePath
-		return besideFile("{head}{ownerSeparator}{roleWord(role)}{ownerSeparator}{stamp}")
+		return besideFile("{head}{ownerSeparator}{roleWord(role)}{ownerSeparator}{stamp}{ownerSeparator}{target}")
 	end 'path'
 
 	// The empty file a replacement makes beside its written file to read the mode of a new file. Its name starts with the
@@ -287,11 +307,12 @@ function besideFile(name String) returns filepath.FilePath
 	return try filepath.FilePath.from(name) otherwise panic("pidspace: {name}, a file beside a target, is not a path")
 end 'besideFile'
 
-/// The one door to the files of this process beside `target`: `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`. The clock's
-/// nanoseconds tell apart the writes of one process that start in other ticks of the clock. Where `sweep` is `byWriter`, it first
-/// removes the files of the target that processes of this pid space which have ended left beside it, all but an `aside` while no
-/// file is at the target (`BesideSweep`): one listing of the target's directory, filtered by the target's name. A file the sweep
-/// cannot remove stays for the next write's sweep.
+/// The one door to the files of this process beside `target`, each in the target's directory and named
+/// `maxon.tmp-<space>-<pid>-<role>-<nanoseconds>-<tag>`, where the tag is a digest of the target's name, so that a name is no
+/// longer for a longer target. The clock's nanoseconds tell apart the writes of one process that start in other ticks of the
+/// clock. Where `sweep` is `byWriter`, it first removes the files of the target that processes of this pid space which have
+/// ended left beside it, all but an `aside` while no file is at the target (`BesideSweep`): one listing of the target's
+/// directory, filtered by the tag. A file the sweep cannot remove stays for the next write's sweep.
 public function besideOf(target filepath.FilePath, sweep BesideSweep) returns Beside
 	match sweep 'sweep'
 		byWriter then sweepBeside(target)
@@ -306,38 +327,88 @@ function besideAttempt(target filepath.FilePath, sweep BesideSweep, attempt Coun
 	return besideOf(target, sweep: sweep if attempt == 0 else BesideSweep.byDirectoryOwner)
 end 'besideAttempt'
 
-// besideNamed is the names beside target of the process of space whose id is pid, of one write by stamp. Each name adds a
-// suffix to the target's text, which keeps even a drive-relative name beside its target.
+// besideNamed is the names beside target of the process of space whose id is pid, of one write by stamp. Each is the target's
+// text up to its name, which keeps even a drive-relative target's files beside it, followed by a name of its own.
 function besideNamed(target filepath.FilePath, space PidSpace, pid Pid, consumes stamp String) returns Beside
-	return Beside.make("{target.path}{space.entryNameOf(besideMark, pid: pid)}", stamp: stamp)
+	let name = target.filename()
+	let directoryEnd = try target.path.byteLength() - name.byteLength() otherwise panic("pidspace: a name is longer than its path {target.path}")
+	let directory = target.path.sliceBytes(0, endPos: directoryEnd)
+	return Beside.make("{directory}{space.entryNameOf("{besideStem}{besideMark}", pid: pid)}", stamp: stamp, target: tagOfTarget(name))
 end 'besideNamed'
 
+// The directory that holds file, the working directory for a bare name, none where that cannot be told.
+function directoryHolding(file filepath.FilePath) returns core.Option with filepath.FilePath
+	return core.Option.some(try file.parent() otherwise (try Directory.currentPath() otherwise return core.Option.none))
+end 'directoryHolding'
+
 function sweepBeside(target filepath.FilePath)
-	let directory = try target.parent() otherwise (try Directory.currentPath() otherwise return)
+	var directory as filepath.FilePath
+	match consumes directoryHolding(target) 'holding'
+		some(found) then directory = found
+		none then return
+	end 'holding'
+	let space = PidSpace.own()
+	let tag = tagOfTarget(target.filename())
 	var unremoved = StringArray.create(0)
-	sweptEnded(directory, prefix: "{target.filename()}{besideMark}", removal: removedUnlessOnlyCopy, problems: unremoved)
+	for entry in listedForSweep(directory, problems: unremoved) 'entries'
+		let name = entry.filename()
+		if space.ownerEnded(name, prefix: "{besideStem}{besideMark}") and carriesTag(name, tag: tag) then removeLeft(entry, removal: removedUnlessOnlyCopy, problems: unremoved)
+	end 'entries'
 end 'sweepBeside'
+
+// The fields of name after its last mark's prefix, none where it holds no mark.
+function besideFields(name String) returns StringArray
+	return match consumes besidePrefixOf(name) 'prefix'
+		some(found) gives (try name.cutPrefix(found) otherwise panic("pidspace: {name} does not start with its own prefix {found}")).split(ownerSeparator)
+		none gives StringArray.create(0)
+	end 'prefix'
+end 'besideFields'
+
+// The tag of the target that the name of a file beside one carries, none for a name that carries none.
+function targetTagOf(name String) returns core.Option with String
+	let fields = besideFields(name)
+	if fields.count() <= targetField then return core.Option.none
+	let tag = fields.get(targetField)
+	return core.Option.some((try tag.cutSuffix(modeProbeSuffix) otherwise tag.clone()).clone())
+end 'targetTagOf'
 
 function removedUnlessOnlyCopy(left filepath.FilePath) returns filepath.FilePathArray
 	if mayBeOnlyCopy(left) then return filepath.FilePathArray.create(0)
 	return Directory.removeTree(left)
 end 'removedUnlessOnlyCopy'
 
+// Whether name, a file beside a target, is one of the target whose tag is given.
+function carriesTag(name String, tag String) returns bool
+	return match consumes targetTagOf(name) 'tagged'
+		some(found) gives found == tag
+		none gives false
+	end 'tagged'
+end 'carriesTag'
+
 // Whether `left`, a file beside a target, may hold the only copy of what was there: an `aside` while no file is at the target,
 // as a writer that ended between its move aside and its rename in leaves. No sweep removes it. Nor is it put back, since it may
-// be the empty claim of a move that never came.
+// be the empty claim of a move that never came. The target is the file of the directory whose name the aside's tag is of; an
+// aside that names none, and one whose directory cannot be listed, are kept.
 function mayBeOnlyCopy(left filepath.FilePath) returns bool
-	var head as String
-	match consumes besidePrefixOf(left.path) 'head'
-		some(found) then head = found
-		none then panic("pidspace: {left.path} is no file beside a target")
-	end 'head'
-	let tagged = try left.path.cutPrefix(head) otherwise panic("pidspace: {left.path} does not start with its own head {head}")
-	let parts = tagged.split(ownerSeparator)
-	if parts.count() < 3 then return false
-	if parts.get(2) != roleWord(BesideRole.aside) then return false
-	let target = try head.cutSuffix(besideMark) otherwise panic("pidspace: {head} does not end with {besideMark}")
-	return not holdsFile(besideFile(target.clone()))
+	let name = left.filename()
+	let fields = besideFields(name)
+	if fields.count() <= roleField then return false
+	if fields.get(roleField) != roleWord(BesideRole.aside) then return false
+	var tag as String
+	match consumes targetTagOf(name) 'tagged'
+		some(found) then tag = found
+		none then return true
+	end 'tagged'
+	var directory as filepath.FilePath
+	match consumes directoryHolding(left) 'holding'
+		some(found) then directory = found
+		none then return true
+	end 'holding'
+	let entries = try Directory.list(directory) otherwise return true
+	for entry in entries 'entries'
+		if tagOfTarget(entry.filename()) == tag and holdsFile(entry.clone()) then return false
+	end 'entries'
+	return true
 end 'mayBeOnlyCopy'
 
 /// The paths among `paths`, in their order, of files beside a target (`besideOf`) whose process, of this pid space, has ended,
@@ -370,8 +441,8 @@ public function namesBesideFile(path String) returns bool
 		none then return false
 	end 'prefix'
 	let tagged = try name.cutPrefix(prefix) otherwise panic("pidspace: {name} does not start with its own prefix {prefix}")
-	if tagged.byteLength() < spaceTagDigits then return false
-	let named = PidSpace.tagged(tagged.sliceBytes(0, endPos: spaceTagDigits).clone())
+	if tagged.byteLength() < tagDigits then return false
+	let named = PidSpace.tagged(tagged.sliceBytes(0, endPos: tagDigits).clone())
 	return named.ownerOf(name, prefix: prefix).isSome()
 end 'namesBesideFile'
 

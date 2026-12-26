@@ -75,10 +75,11 @@ further project; and the spec file for `fix` over one. A source that cannot be r
 **A file is rewritten whole or left as it was.** Those commands, and `spec-test --record-passed` for `specs/passed.txt`,
 write a file's new text to a file beside it and rename that over it, so a write that fails, or a command that is stopped,
 leaves the old text or the new and never part of one. A command that is stopped while it writes can leave that file beside
-the source, `<source>.tmp-…`; the next write of the source removes it. The file written is the one the path names
+the source, named `maxon.tmp-…` whatever the source is called; the next write of the source removes it. The file written is the one the path names
 physically: a symbolic link stays a link and its target is written, and a file keeps the case of its name. On Linux and
-macOS the permissions are kept. The new file belongs to the user who ran the command, and another hard link to the old
-file keeps the old text. On Windows it takes the access rules of its directory and none of the old file's attributes. A
+macOS the permissions are kept. The new file belongs to the user who ran the command, so that a command run as another
+user, as with `sudo`, leaves the source owned by that one; its POSIX access list and extended attributes are not carried
+over. Another hard link to the old file keeps the old text. On Windows it takes the access rules of its directory and none of the old file's attributes. A
 read-only file is refused, as is a file whose directory takes no new one. Windows refuses to replace a file that another
 program holds open: the command waits up to two seconds for it, then says so.
 
@@ -2369,6 +2370,11 @@ delegations is refused by its depth (see [Delegating to another directory](#dele
 
 The compiler tells the program of the runs it is part of in `MAXON_ENCLOSING_RUNS`, and the program's children inherit it. A
 program that starts `maxon` with an environment that leaves the variable out starts it outside every run.
+
+A run counts for as long as the compiler that started it runs the program, also where a cleaner of temporary files has deleted
+what that compiler wrote for it. A value of the variable that outlives its runs, in a shell or in a program that a target left
+running, refuses nothing. Where the system gives no shared memory, as in a sandbox with no `/dev/shm`, a run counts while its
+mark, a locked file in the temporary directory, is there.
 
 #### Building again with the written program
 

@@ -718,12 +718,10 @@ export function runnerPath(request RunRequest, extension String, mutates swept S
 	for manifest in request.basis.projectFiles 'chain'
 		hasher.addText(project.absolutePath(manifest))
 	end 'chain'
-	let runner = ownEntryAfterSweep(try ast.temporaryFolderPath(), prefix: runnerPrefix, problems: swept, tail: Option.some("{hasher.digest().hex()}-{request.depth}-{request.entry}{extension}"))
+	let runner = ownEntryAfterSweep(try ast.temporaryFolderPath(), prefix: scratch.runnerPrefix, problems: swept, tail: Option.some("{hasher.digest().hex()}-{request.depth}-{request.entry}{extension}"), removal: scratch.removedRunnerAtOnce)
 	try ast.makeTemporaryFolder()
 	return runner.path.clone()
 end 'runnerPath'
-
-let runnerPrefix = "maxon-runner-"
 
 // unbuiltRunner is the step after a run whose program could not be compiled, refused with the compile's diagnostics.
 export function unbuiltRunner(request RunRequest, consumes diagnostics diag.ErrorList) returns Step
@@ -783,6 +781,9 @@ function runManifestProgram(request RunRequest, files RunnerFiles, streams Progr
 		some(stale) then return ProgramRun.notRun(Refusal.saying(withLeftBehind(stale, path: files.program)))
 		none then break
 	end 'stale'
+	let witness = try publishedWitness(files) otherwise (e) 'unwritten'
+		return notRunWithout(Refusal.saying(withLeftBehind("error: cannot write {files.mark}: {ast.writeRefusal(e)}\n", path: files.mark)), files: files)
+	end 'unwritten'
 	let marked = try FileLock.tryAcquire(pathOf(files.mark), kind: FileLockKind.exclusive) otherwise (e) 'unmarked'
 		return notRunWithout(Refusal.saying(withLeftBehind("error: cannot lock {files.mark}: {ast.writeRefusal(e)}\n", path: files.mark)), files: files)
 	end 'unmarked'
@@ -790,7 +791,7 @@ function runManifestProgram(request RunRequest, files RunnerFiles, streams Progr
 		acquired(lock) gives lock
 		heldByAnother panic("manifest: another run holds the mark {files.mark}, which this run named")
 	end 'marked'
-	let ran = runRunner(request, files: files, streams: streams)
+	let ran = runWitnessed(request, files: files, published: witness, streams: streams)
 	try held.release() otherwise ignore
 	let stuck = leftBehind(files.mark)
 	if stuck.isSome() then return notRunWithout(Refusal.saying(stuck.unwrap()), files: files)
@@ -873,12 +874,12 @@ function leftBehind(path String) returns Option with String
 end 'leftBehind'
 
 // runRunner runs the program of a run with its arguments, with its standard streams where streams says.
-function runRunner(request RunRequest, files RunnerFiles, streams ProgramStreams) returns ProgramExit
+function runRunner(request RunRequest, files RunnerFiles, witness String, streams ProgramStreams) returns ProgramExit
 	let compiler = try Process.executablePath() otherwise return ProgramExit.refused(Refusal.saying("{forwardSpeaker}: {checkout.imageGoneText}\n"))
 	var overrides = EnvMap.create()
 	overrides.upsert(buildDescriptionVariable.clone(), value: files.description.clone())
 	overrides.upsert(compilerVariable.clone(), value: compiler.path)
-	overrides.upsert(enclosingRunsVariable.clone(), value: enclosingRunsWithin(request, mark: files.mark))
+	overrides.upsert(enclosingRunsVariable.clone(), value: enclosingRunsWithin(request, witness: witness, mark: files.mark))
 	return runProgram(files.program, arguments: request.arguments, overrides: overrides, directory: workingDirectoryOf(request.base), streams: streams, speaker: forwardSpeaker)
 end 'runRunner'
 

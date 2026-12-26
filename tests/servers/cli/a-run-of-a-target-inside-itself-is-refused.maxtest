@@ -5,11 +5,14 @@ let JournalVariable = "RUNS_JOURNAL"
 
 let AskedVariable = "RUNS_ASKED"
 
+// The temporary area of the case, which holds the compiler's temporary files.
+let AreaVariable = "RUNS_AREA"
+
 let EnclosingRunsVariable = "MAXON_ENCLOSING_RUNS"
 
 let JournalName = "journal.txt"
 
-let RunnerHelpers = "let MostRuns = 3 as Count\n\nlet PastTheBound = 99 as ExitCode\n\nlet InnerFailed = 5 as ExitCode\n\nfunction variable(name String) returns String\n\treturn try Process.environmentVariable(name) otherwise \"\"\nend 'variable'\n\nfunction pathNamed(text String) returns FilePath\n\treturn try FilePath.from(text) otherwise panic(\"'\{text\}' is no path\")\nend 'pathNamed'\n\nfunction noted(name String)\n\tlet journal = pathNamed(variable(\"RUNS_JOURNAL\"))\n\tlet before = try File.readText(journal) otherwise \"\"\n\tlet lines = before.split(\"\\n\").count()\n\tif lines > MostRuns then Process.exit(PastTheBound)\n\ttry File.writeText(journal, content: \"\{before\}\{name\}\\n\") otherwise panic(\"the journal is not written\")\nend 'noted'\n\nfunction asked(directory String, words StringArray) returns ExitCode\n\tvar command = Configuration.create(Executable.path(pathNamed(variable(\"MAXON_COMPILER\"))), deadline: 50000, workingDirectory: WorkingDirectory.at(pathNamed(directory)))\n\tcommand.arguments = words.clone()\n\tlet ran = try command.run() otherwise (e) 'unrun'\n\t\tpanic(\"the compiler did not run: \{e.displayReason()\}\")\n\tend 'unrun'\n\tprint(ran.stdout)\n\tprintError(ran.stderr)\n\treturn 0 if ran.succeeded() else InnerFailed\nend 'asked'\n"
+let RunnerHelpers = "let MostRuns = 3 as Count\n\nlet PastTheBound = 99 as ExitCode\n\nlet InnerFailed = 5 as ExitCode\n\nfunction variable(name String) returns String\n\treturn try Process.environmentVariable(name) otherwise \"\"\nend 'variable'\n\nfunction pathNamed(text String) returns FilePath\n\treturn try FilePath.from(text) otherwise panic(\"'\{text\}' is no path\")\nend 'pathNamed'\n\nfunction noted(name String)\n\tlet journal = pathNamed(variable(\"RUNS_JOURNAL\"))\n\tlet before = try File.readText(journal) otherwise \"\"\n\tlet lines = before.split(\"\\n\").count()\n\tif lines > MostRuns then Process.exit(PastTheBound)\n\ttry File.writeText(journal, content: \"\{before\}\{name\}\\n\") otherwise panic(\"the journal is not written\")\nend 'noted'\n\nfunction asked(directory String, words StringArray, marks String = \"\") returns ExitCode\n\tvar command = Configuration.create(Executable.path(pathNamed(variable(\"MAXON_COMPILER\"))), deadline: 50000, workingDirectory: WorkingDirectory.at(pathNamed(directory)))\n\tcommand.arguments = words.clone()\n\tif marks != \"\" 'under'\n\t\tvar under = EnvMap.create()\n\t\tunder.upsert(\"MAXON_ENCLOSING_RUNS\", value: marks.clone())\n\t\tcommand.environment = Environment.inheritUpdating(under)\n\tend 'under'\n\tlet ran = try command.run() otherwise (e) 'unrun'\n\t\tpanic(\"the compiler did not run: \{e.displayReason()\}\")\n\tend 'unrun'\n\tprint(ran.stdout)\n\tprintError(ran.stderr)\n\treturn 0 if ran.succeeded() else InnerFailed\nend 'asked'\n\nfunction unmarked()\n\tlet temporary = pathNamed(variable(\"RUNS_AREA\")).join(\"maxon-tmp\")\n\tlet entries = try Directory.list(temporary) otherwise panic(\"the temporary files cannot be listed\")\n\tvar deleted = false\n\tfor entry in entries 'entries'\n\t\tif not entry.filename().endsWith(\".run\") then continue 'entries'\n\t\ttry File.delete(entry) otherwise panic(\"a mark is not deleted\")\n\t\tdeleted = true\n\tend 'entries'\n\tif not deleted then panic(\"no mark was there to delete\")\nend 'unmarked'\n"
 
 let RunnerReport = "Compiled the build runner (app.maxproj)\n"
 
@@ -50,6 +53,7 @@ function runJournaled(staged harness.CommandCase, directory String, arguments St
 	var overrides = EnvMap.create()
 	overrides.upsert(JournalVariable, value: "{journalOf(staged).path}")
 	overrides.upsert(AskedVariable, value: value.clone())
+	overrides.upsert(AreaVariable, value: "{staged.temporaryArea.path}")
 	overrides.upsert(EnclosingRunsVariable, value: marks.clone())
 	return harness.spawnCompiler(arguments, staged: staged.tree.join(directory), environment: staged.environmentWith(overrides))
 end 'runJournaled'
@@ -61,6 +65,21 @@ end 'expectJournal'
 function expectSucceeded(ran MxCollectedOutput, what String) throws TestFailure
 	try Expect.isTrue(ran.succeeded(), message: "{what} {ran.status.description()}. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
 end 'expectSucceeded'
+
+// markTextOf is the path of the mark as a line of the variable spells it, which ends the line.
+function markTextOf(line String) returns String
+	let words = line.split(" ")
+	for at in 1 upto words.count() 'words'
+		var rest = ""
+		for k in at upto words.count() 'rest'
+			let word = words.get(k)
+			rest = word.clone() if k == at else "{rest} {word}"
+		end 'rest'
+		let path = try FilePath.from(rest) otherwise continue 'words'
+		if path.isAbsolute() then return rest
+	end 'words'
+	panic("'{line}' names no mark")
+end 'markTextOf'
 
 let EveryCommandCaseDirName = "cli-run-of-a-target-inside-itself-every-command"
 
@@ -169,10 +188,14 @@ test 'a mark that a run which has ended left in the environment refuses nothing,
 	let mark = harness.fileText(kept)
 	try Expect.isTrue(mark.contains(" "), message: "the target's program was given no mark of its run, but '{mark}'.")
 	let key = (try mark.split(" ").get(0) otherwise panic("a text splits into one part at least")).clone()
-	let markFile = harness.spelledPath(mark.sliceBytes(key.byteLength() + 1, endPos: mark.byteLength()))
+	let markText = markTextOf(mark)
+	let markFile = harness.spelledPath(markText)
 	try Expect.isFalse(File.exists(markFile), message: "the run that ended left its mark at {markFile.path}.")
-	harness.writeStagedFile(markFile, content: "")
-	for stale in [mark.clone(), "no mark", "{key} ", "{key} {staged.tree.join(harness.StagedProgramFileName).path}", "{mark}\n{mark}"] 'stale'
+	// A killed compiler's mark, at a path that no sweep of the temporary files takes away.
+	let planted = staged.root.join("maxon-runner-planted.run")
+	harness.writeStagedFile(planted, content: "a compiler that was killed wrote this\n")
+	let left = mark.replace(markText, with: "{planted.path}")
+	for stale in [mark.clone(), left.clone(), "no mark", "{key} ", "{key} {staged.tree.join(harness.StagedProgramFileName).path}", "{left}\n{left}"] 'stale'
 		let what = "`maxon build` with {EnclosingRunsVariable} left at '{stale}'"
 		let ran = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName], value: "{kept.path}", marks: stale)
 		try expectJournal(staged, runs: "build\n", what: what)
@@ -180,6 +203,12 @@ test 'a mark that a run which has ended left in the environment refuses nothing,
 		let given = harness.fileText(kept)
 		try Expect.isFalse(given.contains("\n"), message: "{what} handed the mark of the ended run on to the target: {given}")
 	end 'stale'
+	try Expect.isTrue(File.exists(planted), message: "a run removed the mark that a killed compiler left at {planted.path}.")
+	// An empty mark is one that the judge's own open made, since a compiler writes into its mark before it locks it.
+	harness.writeStagedFile(planted, content: "")
+	let empty = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName], value: "{kept.path}", marks: left)
+	try expectSucceeded(empty, what: "`maxon build` under a mark that is an empty file")
+	try Expect.isFalse(File.exists(planted), message: "the empty file at {planted.path} stayed.")
 	staged.discard()
 end 'a mark that a run which has ended left in the environment refuses nothing, though its file is there, nor does a value that is no mark'
 
@@ -211,3 +240,48 @@ test 'a task that runs itself with the same words is refused, and one that runs 
 	try expectSucceeded(ends, what: "`maxon run fewer word`")
 	staged.discard()
 end 'a task that runs itself with the same words is refused, and one that runs itself with other words runs'
+
+let UnmarkedCaseDirName = "cli-run-of-a-target-inside-itself-with-its-mark-deleted"
+
+test 'a run whose mark is deleted while its compiler runs on is still refused inside itself'
+	let target = "\nexport function build() returns ExitCode\n\tnoted(\"build\")\n\tunmarked()\n\tlet code = asked(\".\", words: [\"build\"])\n\tif code != 0 then return code\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+	let staged = harness.CommandCase.stagedIn(UnmarkedCaseDirName, files: projectIn("", targets: target))
+	let ran = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName])
+	try expectJournal(staged, runs: "build\n", what: "`maxon build` of a target that deletes its mark")
+	try Expect.equal(harness.normalizedOutput(ran.stderr, staged: staged.tree), expected: "{refusalOf(harness.StagedProjectFileName, target: "build")}{OuterEnd}", message: "`maxon build` of a target that deletes its mark wrote another standard error.")
+	staged.discard()
+end 'a run whose mark is deleted while its compiler runs on is still refused inside itself'
+
+let UnmarkedTaskCaseDirName = "cli-run-of-a-task-inside-itself-with-its-mark-deleted"
+
+test 'a task whose mark is deleted while its compiler runs on is still refused inside itself'
+	let again = "\nexport function again() returns ExitCode\n\tnoted(\"again\")\n\tunmarked()\n\treturn asked(\".\", words: [\"run\", \"again\"])\nend 'again'\n"
+	let staged = harness.stagedTasks(UnmarkedTaskCaseDirName, source: "{RunnerHelpers}{again}")
+	let ran = runJournaled(staged, directory: "", arguments: [harness.RunCommandName, "again"])
+	try expectJournal(staged, runs: "again\n", what: "`maxon run again` of a task that deletes its mark")
+	try Expect.contains(ran.stderr, needle: "the task `again` started this command, which would run `again` with the same words again without end.", message: "`maxon run again` was not refused.")
+	staged.discard()
+end 'a task whose mark is deleted while its compiler runs on is still refused inside itself'
+
+let UnwitnessedCaseDirName = "cli-run-of-a-target-inside-itself-with-no-segment"
+
+test 'a run that is told of with no segment is still refused inside itself, by its mark'
+	let target = "\nexport function build() returns ExitCode\n\tnoted(\"build\")\n\tlet told = variable(\"{EnclosingRunsVariable}\")\n\tlet witness = (try told.split(\" \").get(1) otherwise panic(\"no witness is told of\")).clone()\n\tlet code = asked(\".\", words: [\"build\"], marks: told.replace(witness, with: \"-\"))\n\tif code != 0 then return code\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+	let staged = harness.CommandCase.stagedIn(UnwitnessedCaseDirName, files: projectIn("", targets: target))
+	let ran = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName])
+	try expectJournal(staged, runs: "build\n", what: "`maxon build` of a target that tells of its run with no segment")
+	try Expect.equal(harness.normalizedOutput(ran.stderr, staged: staged.tree), expected: "{refusalOf(harness.StagedProjectFileName, target: "build")}{OuterEnd}", message: "`maxon build` under a run with no segment wrote another standard error.")
+	staged.discard()
+end 'a run that is told of with no segment is still refused inside itself, by its mark'
+
+let EndedInOneCompilerCaseDirName = "cli-run-of-a-target-under-the-mark-of-an-ended-run-of-a-compiler-that-runs-on"
+
+test 'a mark that an ended run left refuses nothing while the compiler that ran it runs on'
+	let first = "\nexport function first() returns ExitCode\n\tnoted(\"first\")\n\ttry File.writeText(pathNamed(variable(\"RUNS_ASKED\")), content: variable(\"MAXON_ENCLOSING_RUNS\")) otherwise panic(\"the mark is not kept\")\n\tBuild.build(\".\", output: \"one\")\n\treturn 0\nend 'first'\n"
+	let second = "\nexport function second() returns ExitCode\n\tnoted(\"second\")\n\tlet kept = try File.readText(pathNamed(variable(\"RUNS_ASKED\"))) otherwise panic(\"no mark is kept\")\n\tlet code = asked(\".\", words: [\"build\", \"first\"], marks: kept)\n\tif code != 0 then return code\n\tBuild.build(\".\", output: \"two\")\n\treturn 0\nend 'second'\n"
+	let staged = harness.CommandCase.stagedIn(EndedInOneCompilerCaseDirName, files: projectIn("", targets: "{first}{second}"))
+	let ran = runJournaled(staged, directory: "", arguments: [harness.CheckCommandName, "."], value: "{staged.root.join(KeptName).path}")
+	try expectJournal(staged, runs: "first\nsecond\nfirst\n", what: "`maxon check .`")
+	try expectSucceeded(ran, what: "`maxon check .`")
+	staged.discard()
+end 'a mark that an ended run left refuses nothing while the compiler that ran it runs on'

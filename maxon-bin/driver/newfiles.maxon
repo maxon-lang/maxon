@@ -11,16 +11,17 @@ end 'NewFile'
 
 typealias NewFiles = Array with NewFile
 
+// How many names beside its path one new file is tried under before they are all taken.
+let newFileNames = 64 as Count
+
 // writeNewFiles makes each of files: each is written whole beside its path and only then moved there, by a move that replaces
 // nothing. Where one fails, what this call made is removed, so that none of files is left.
 function writeNewFiles(files NewFiles) throws ast.OutputRefusal
 	var staged = FilePathArray.create(0)
 	for file in files 'write'
-		let temporary = besideOf(file.path.clone(), sweep: BesideSweep.byWriter).path(BesideRole.written)
-		try File.createText(temporary.clone(), content: file.text) otherwise (e) 'unwritten'
+		staged.push(try stagedBesidePath(file) otherwise (e) 'unwritten'
 			throw unmade(file.path, reason: ast.writeRefusal(e), made: staged)
-		end 'unwritten'
-		staged.push(temporary)
+		end 'unwritten')
 	end 'write'
 	var placed = FilePathArray.create(0)
 	for (at, file) in files.enumerated() 'place'
@@ -36,6 +37,21 @@ function writeNewFiles(files NewFiles) throws ast.OutputRefusal
 		placed.push(file.path.clone())
 	end 'place'
 end 'writeNewFiles'
+
+// stagedBesidePath is a file made beside file's path, holding its text, under the first of the names there that is free.
+function stagedBesidePath(file NewFile) returns FilePath throws FileWriteError
+	var sweep = BesideSweep.byWriter
+	for _ in 0 upto newFileNames 'names'
+		let temporary = besideOf(file.path.clone(), sweep: sweep).path(BesideRole.written)
+		sweep = BesideSweep.byDirectoryOwner
+		try File.createText(temporary.clone(), content: file.text) otherwise (e) 'unwritten'
+			if e == FileWriteError.alreadyExists then continue 'names'
+			throw e
+		end 'unwritten'
+		return temporary
+	end 'names'
+	throw FileWriteError.alreadyExists
+end 'stagedBesidePath'
 
 // unmade removes made and is the refusal of path for reason, which names what could not be removed.
 function unmade(path FilePath, reason String, made FilePathArray) returns ast.OutputRefusal

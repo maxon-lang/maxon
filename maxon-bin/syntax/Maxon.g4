@@ -457,7 +457,8 @@ tupleAssignStmt
     ;
 
 assignTarget
-    : (isLet='let' | isVar='var')? name=(Name | '_')
+    : (isLet='let' | isVar='var') name=(Name | '_'){declares}
+    | name=(Name | '_')
     ;
 
 discardStmt
@@ -523,7 +524,7 @@ ifTryStmt
       ( hasElse='else'
         ( else+=ifTryStmt
         | else+=ifStmt
-        | ('(' errName=Name ')')? elseLabel=Label else=block elseCloser=blockEnd elseEnd=endLabel?
+        | ('(' errName=Name{declares} ')')? elseLabel=Label else=block elseCloser=blockEnd elseEnd=endLabel?
         )
       )?
     ;
@@ -553,7 +554,7 @@ whileStmt
 // may say `has workers n` before its label, which a plain for may not. `for mutates x in xs` lends each
 // element of an array the function may change to the variable to change, where a plain for lends it read-only.
 forStmt
-    : (isParallel='parallel' | 'for' isMutates='mutates'?) (var=(Name | 'from' | 'to' | '_') | '(' vars+=bindName (',' vars+=bindName)+ ')') 'in' from=expr ((inclusive='to' | 'upto') to=expr)? ({atLoopHas}? settings+=loopSetting)? label=Label
+    : (isParallel='parallel' | 'for' isMutates='mutates'?) (var=(Name | 'from' | 'to' | '_'){declares} | '(' vars+=bindName (',' vars+=bindName)+ ')') 'in' from=expr ((inclusive='to' | 'upto') to=expr)? ({atLoopHas}? settings+=loopSetting)? label=Label
       body=block
       closer=blockEnd end=endLabel?
     ;
@@ -570,7 +571,7 @@ tryStmt
     : 'try' label=Label
       body=block
       closer=blockEnd end=endLabel?
-      ( hasOtherwise='otherwise' ('(' binding=(Name | 'from' | 'to') ')')?
+      ( hasOtherwise='otherwise' ('(' binding=(Name | 'from' | 'to'){declares} ')')?
         ( handlerLabel=Label
           handler=block
           handlerCloser=blockEnd handlerEnd=endLabel?
@@ -590,7 +591,7 @@ terminalPanic builds ExprStmt
 
 // A try expression's block handler: its error is named by the parenthesized name before the label, which parses as the expression of `value`.
 handlerBlock
-    : label=Label
+    : label=Label{declaresHandled}
       body=block
       closer=blockEnd end=endLabel?
     ;
@@ -656,8 +657,8 @@ pattern
 
 // A name that an arm binds a payload to; _ binds none. `mutates name` lends the payload to the name to change, in place.
 patternBinding
-    : isMutates='mutates' name=(Name | 'from' | 'to')
-    | name=(Name | 'from' | 'to' | '_')
+    : isMutates='mutates' name=(Name | 'from' | 'to'){declares}
+    | name=(Name | 'from' | 'to' | '_'){declares}
     ;
 
 /** a literal pattern */

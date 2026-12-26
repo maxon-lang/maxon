@@ -270,6 +270,11 @@ delegations is refused by its depth (see [Delegating to another directory](#dele
 The compiler tells the program of the runs it is part of in `MAXON_ENCLOSING_RUNS`, and the program's children inherit it. A
 program that starts `maxon` with an environment that leaves the variable out starts it outside every run.
 
+A run counts for as long as the compiler that started it runs the program, also where a cleaner of temporary files has deleted
+what that compiler wrote for it. A value of the variable that outlives its runs, in a shell or in a program that a target left
+running, refuses nothing. Where the system gives no shared memory, as in a sandbox with no `/dev/shm`, a run counts while its
+mark, a locked file in the temporary directory, is there.
+
 ### Building again with the written program
 
 A build that states `rebuild_with_output` (`Build.build(…, rebuildWithOutput: true)`) is repeated by

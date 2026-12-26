@@ -1,67 +1,159 @@
 // The runs of targets and tasks that this process is part of. The program of a target may run the compiler, and a compiler that then
 // runs the target again would do so without end, so each program is told of the runs it is part of, and a run inside itself is
-// refused (refusedAgain). A run goes on for as long as the compiler that started it holds the lock of its mark, a file beside its
-// runner, which the system gives up with the process: a value that outlived its runs, in a user's shell or in a program that a
-// target left running, names no lock that is held and refuses nothing.
+// refused (refusedAgain). A run goes on for as long as the compiler that started it holds the run's witness, a shared-memory
+// segment that no cleaner of temporary files removes, or the lock of its mark, a file beside its runner, which alone holds
+// where the system gives no segment. Neither outlives the compiler as a witness: the system takes the lock with the process, and
+// a segment that a POSIX system keeps after a killed one has an owner that ended, until a sweep removes it with the mark that
+// names it. So a value that outlived its runs, in a user's shell or in a program that a target left running, refuses nothing.
 
-// The variable that tells a program of the runs it is part of, the outermost first: one line for each, the run's key and the
-// path of its mark.
+// The variable that tells a program of the runs it is part of, the outermost first: one line for each, the run's key, its
+// witness and the path of its mark.
 let enclosingRunsVariable = "MAXON_ENCLOSING_RUNS"
 
 let enclosingRunEnd = "\n"
 
-let keySeparator = " "
+let fieldSeparator = " "
 
-let markSuffix = ".run"
+// A witness is the name of a segment, the word that the segment holds while the run goes on and the identity of the compiler.
+let witnessSeparator = ":"
+
+// The witness of a run that the system gave no segment.
+let noWitness = "-"
+
+let witnessFields = 3 as Count
+
+let witnessBytes = 8
+
+// The segments of one process are told apart by serial alone. The debug stream of a session or a monitor takes 0, a spec run
+// gives a traced test its place in the run, and runs of targets and tasks take those from firstRunSegmentSerial on. A program
+// is another process, whose segments carry its own id and meet none of these.
+let firstRunSegmentSerial = 50000
+
+let runSegmentSerials = 50000
+
+// The step of the clock that stamps a run, below which two stamps would pick one serial.
+let stampStepNanos = 100
+
+// How many names a run tries for its segment. The system refuses a name that is taken as it refuses where it gives no segment,
+// so the tries are bounded.
+typealias WitnessTry = int(0 to 100)
+
+let witnessNames = 16 as WitnessTry
 
 // RunnerFiles are the files of one run of the program of a target or a task: the program, the description of its build, which is
-// there from the program's description until it is read back, and the run's mark, there while the run goes on.
+// there from the program's description until it is read back, and the run's mark, there while the run goes on, with the stamp
+// that the run's segment holds.
 export type RunnerFiles
 	export var program as String
 	export var description as String
 	export var mark as String
+	export var stamp as SegmentWord
 
-	// beside is the files of a run of the program at runner, whose mark no other run ever had, so that nothing left over from
-	// an earlier run of one long process, the language server's, names it.
+	// beside is the files of a run of the program at runner, whose mark and stamp no other run ever had, so that nothing left
+	// over from an earlier run of one long process, the language server's, names it.
 	export static function beside(runner String) returns RunnerFiles
-		return RunnerFiles{program: runner.clone(), description: "{runner}{buildDescriptionSuffix}", mark: "{runner}-{Clock.nowNanos()}{markSuffix}"}
+		let nanos = Clock.nowNanos()
+		let stamp = try nanos as SegmentWord otherwise panic("projectfile: the clock's reading {nanos} is more than a segment's word holds")
+		return RunnerFiles{program: runner.clone(), description: "{runner}{buildDescriptionSuffix}", mark: "{runner}-{stamp}{scratch.runMarkSuffix}", stamp: stamp}
 	end 'beside'
+
+	// witnessName is the name of the run's segment at its try numbered attempt.
+	function witnessName(attempt WitnessTry) returns String
+		let ticks = try (stamp / stampStepNanos) as Count otherwise panic("projectfile: a run's stamp {stamp} is no reading of the clock")
+		let place = ((ticks mod runSegmentSerials) + (attempt as Count)) mod runSegmentSerials
+		return segmentName((firstRunSegmentSerial + place) as SegmentSerial)
+	end 'witnessName'
 end 'RunnerFiles'
 
-// EnclosingRun is a run that a program is part of: its key (runKeyOf) and the path of its mark.
+// EnclosingRun is a run that a program is part of: its key (runKeyOf), its witness and the path of its mark.
 type EnclosingRun
 	var key as String
+	var witness as String
 	var mark as String
 
-	static function of(request RunRequest, mark String) returns EnclosingRun
-		return EnclosingRun{key: runKeyOf(request.manifest, entry: request.entry, arguments: request.arguments), mark: mark.clone()}
+	static function of(request RunRequest, witness String, mark String) returns EnclosingRun
+		return EnclosingRun{key: runKeyOf(request.manifest, entry: request.entry, arguments: request.arguments), witness: witness.clone(), mark: mark.clone()}
 	end 'of'
 
 	static function read(line String) returns Option with EnclosingRun
-		let words = line.split(keySeparator)
-		let key = try words.first() otherwise return Option.none
-		if words.count() == 1 then return Option.none
-		return Option.some(EnclosingRun{key: key.clone(), mark: line.sliceBytes(key.byteLength() + keySeparator.byteLength(), endPos: line.byteLength()).clone()})
+		let words = line.split(fieldSeparator)
+		if words.count() < 3 then return Option.none
+		let key = words.get(0)
+		let witness = words.get(1)
+		let markAt = try key.byteLength() + witness.byteLength() + 2 * fieldSeparator.byteLength() otherwise panic("projectfile: the fields of {line} are longer than it")
+		return Option.some(EnclosingRun{key: key.clone(), witness: witness.clone(), mark: line.sliceBytes(markAt, endPos: line.byteLength()).clone()})
 	end 'read'
 
 	function line() returns String
-		return "{key}{keySeparator}{mark}"
+		return "{key}{fieldSeparator}{witness}{fieldSeparator}{mark}"
 	end 'line'
 
-	// goesOn is whether a compiler still holds the mark. Only a path named as a mark that is there is opened, since the open of a
-	// lock makes the file it names.
+	// goesOn is whether a compiler still holds the run's witness or its mark.
 	function goesOn() returns bool
-		let name = ast.lastComponent(mark)
-		if not name.startsWith(runnerPrefix) or not name.endsWith(markSuffix) then return false
-		let path = try FilePath.from(mark) otherwise return false
-		if not File.exists(path) then return false
-		match consumes (try FileLock.tryAcquire(path, kind: FileLockKind.shared) otherwise return false) 'held'
-			heldByAnother then return true
-			acquired(lock) then try lock.release() otherwise ignore
-		end 'held'
-		return false
+		return witnessHeld(witness) or markHeld(mark)
 	end 'goesOn'
 end 'EnclosingRun'
+
+// witnessHeld is whether the segment that witness names holds the run's stamp and the compiler that published it runs: a
+// segment that a killed compiler left, which a POSIX system keeps, witnesses nothing.
+function witnessHeld(witness String) returns bool
+	let parts = witness.split(witnessSeparator)
+	if parts.count() != witnessFields then return false
+	let stamp = try SegmentWord.fromString(parts.get(1)) otherwise return false
+	let owner = try ProcessIdentity.fromString(parts.get(2)) otherwise return false
+	let ended = try owner.hasEnded() otherwise return false
+	if ended then return false
+	let segment = try SharedSegment.create(parts.get(0), bytes: witnessBytes) otherwise return false
+	return (try segment.readWord(0) otherwise panic("projectfile: a run's segment holds a word")) == stamp
+end 'witnessHeld'
+
+// markHeld is whether a compiler holds the lock of mark. Only a path named as a mark that is there is opened, since the open of
+// a lock makes the file it names; and since a compiler writes into its mark before it locks it, an empty one that no compiler
+// holds is one that such an open made as its compiler deleted the mark, and is deleted.
+function markHeld(mark String) returns bool
+	let name = ast.lastComponent(mark)
+	if not name.startsWith(scratch.runnerPrefix) or not name.endsWith(scratch.runMarkSuffix) then return false
+	let path = try FilePath.from(mark) otherwise return false
+	if not File.exists(path) then return false
+	match consumes (try FileLock.tryAcquire(path, kind: FileLockKind.shared) otherwise return false) 'held'
+		heldByAnother then return true
+		acquired(lock) then try lock.release() otherwise ignore
+	end 'held'
+	let info = try File.info(path) otherwise return false
+	if info.size == 0 then try File.delete(path) otherwise ignore
+	return false
+end 'markHeld'
+
+// publishedWitness publishes the run's segment under the first of its names that the system gives. Each name is written into the
+// mark before it is published, so that a compiler killed at any moment leaves no segment that no mark names. It is none where
+// every name is refused, and the mark alone then tells that the run goes on.
+function publishedWitness(files RunnerFiles) returns Option with SharedSegment throws FileWriteError
+	for attempt in 0 upto witnessNames 'names'
+		let name = files.witnessName(attempt)
+		try File.writeText(pathOf(files.mark), content: "{name}\n")
+		let segment = try SharedSegment.publish(name, bytes: witnessBytes) otherwise continue 'names'
+		return Option.some(segment)
+	end 'names'
+	return Option.none
+end 'publishedWitness'
+
+// runWitnessed runs the program of the run while published, its segment where the system gave one, holds the run's stamp. The
+// segment is dropped on return, so that its name is gone before the mark that leads to it.
+function runWitnessed(request RunRequest, files RunnerFiles, consumes published Option with SharedSegment, streams ProgramStreams) returns ProgramExit
+	var segment as SharedSegment
+	match consumes published 'published'
+		some(held) then segment = held
+		none then return runRunner(request, files: files, witness: noWitness, streams: streams)
+	end 'published'
+	var own = try Process.open(Process.id()) otherwise return runRunner(request, files: files, witness: noWitness, streams: streams)
+	let owner = own.identity()
+	own.close()
+	try segment.writeWord(0, value: files.stamp) otherwise panic("projectfile: a run's segment holds a word")
+	let ran = runRunner(request, files: files, witness: "{segment.segmentName()}{witnessSeparator}{files.stamp}{witnessSeparator}{owner}", streams: streams)
+	// A judge may keep the section past the drop of its publisher, so the run's end is written into it.
+	try segment.writeWord(0, value: 0) otherwise panic("projectfile: a run's segment holds a word")
+	return ran
+end 'runWitnessed'
 
 typealias EnclosingRuns = Array with EnclosingRun
 
@@ -78,13 +170,13 @@ function enclosingRuns() returns EnclosingRuns
 	return runs
 end 'enclosingRuns'
 
-// enclosingRunsWithin is the value of enclosingRunsVariable for the program of request, whose mark is held.
-function enclosingRunsWithin(request RunRequest, mark String) returns String
+// enclosingRunsWithin is the value of enclosingRunsVariable for the program of request, whose witness and mark are held.
+function enclosingRunsWithin(request RunRequest, witness String, mark String) returns String
 	var text = ""
 	for run in enclosingRuns() 'runs'
 		text = "{text}{run.line()}{enclosingRunEnd}"
 	end 'runs'
-	return "{text}{EnclosingRun.of(request, mark: mark).line()}"
+	return "{text}{EnclosingRun.of(request, witness: witness, mark: mark).line()}"
 end 'enclosingRunsWithin'
 
 // runKeyOf is what tells the run of the target or task entry of manifest with arguments from every other: a digest of the place of

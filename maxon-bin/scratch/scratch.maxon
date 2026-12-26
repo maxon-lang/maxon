@@ -3,6 +3,15 @@
 
 let pathSeparator = ", "
 
+// The program of a run of a target or a task is named from runnerPrefix, and the run's mark beside it, which ends in runMarkSuffix,
+// holds the name of the shared-memory segment that witnesses the run (projectfile.publishedWitness), with a line feed after it.
+export let runnerPrefix = "maxon-runner-"
+
+export let runMarkSuffix = ".run"
+
+// What stands around a process's id in a name of the library's pidspace, `<prefix><space>-<pid>-<tail>`.
+let ownerSeparator = "-"
+
 typealias Registration = stdlib.Reply with bool
 
 typealias Registrations = Array with Registration
@@ -532,11 +541,46 @@ end 'HeldExit'
 
 typealias PendingExit = Option with HeldExit
 
+// markedWitness is the segment that path names where it is a run's mark, only where that is a segment of the process that the mark
+// is of, so that no mark costs another process its segment.
+function markedWitness(path FilePath) returns Option with String
+	let name = path.filename()
+	if not name.endsWith(runMarkSuffix) then return Option.none
+	let named = try name.cutPrefix(runnerPrefix) otherwise return Option.none
+	let fields = named.split(ownerSeparator)
+	if fields.count() < 2 then return Option.none
+	let marked = try File.readText(path) otherwise return Option.none
+	let segment = try marked.cutSuffix("\n") otherwise return Option.none
+	if not segment.contains("{fields.get(0)}{ownerSeparator}{fields.get(1)}{ownerSeparator}") then return Option.none
+	return Option.some(segment.clone())
+end 'markedWitness'
+
+// withdrawWitness withdraws the segment that the run's mark at path names, which a POSIX system keeps after its compiler ends.
+// It goes before the mark, which alone leads to it, so that a removal cut short never leaves the segment without the mark.
+function withdrawWitness(path FilePath)
+	match consumes markedWitness(path) 'marked'
+		some(segment) then try SharedSegment.withdraw(segment) otherwise ignore
+		none then return
+	end 'marked'
+end 'withdrawWitness'
+
+// removedRunnerAtOnce is the removal of an entry that the sweep of the runners of ended processes finds.
+export function removedRunnerAtOnce(entry FilePath) returns FilePathArray
+	withdrawWitness(entry)
+	return Directory.removeTree(entry)
+end 'removedRunnerAtOnce'
+
+function removedEndedAtOrder(entry FilePath) returns FilePathArray
+	withdrawWitness(entry)
+	return project.removeAtOrder(entry)
+end 'removedEndedAtOrder'
+
 // removedEvery removes every path of paths, at an order's exit where ordered, and is the entries that stayed.
 function removedEvery(consumes paths StringArray, ordered bool) returns StringArray
 	var stuck = StringArray.create(0)
 	for path in paths 'paths'
 		let at = FilePath.init(path)
+		withdrawWitness(at)
 		for entry in project.removeAtOrder(at) if ordered else project.removeAfterRun(at) 'stuck'
 			stuck.push(entry.path.clone())
 		end 'stuck'
@@ -589,7 +633,7 @@ end 'writingBegun'
 export function removeEndedScratches()
 	let area = try ast.temporaryFolderPath() otherwise return
 	var stuck = StringArray.create(0)
-	sweepEndedEntries(area, problems: stuck, removal: project.removeAtOrder)
+	sweepEndedEntries(area, problems: stuck, removal: removedEndedAtOrder)
 	for problem in stuck 'stuck'
 		printError("{commandline.programName}: {problem}\n")
 	end 'stuck'

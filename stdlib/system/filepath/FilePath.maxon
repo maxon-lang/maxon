@@ -198,16 +198,33 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 		let written = fromSlash(name)
 		if base.isEmpty() then return written
 		let rootLength = rootLengthOf(base)
-		var baseEnd = base.byteLength() as BytePos
-		while baseEnd > rootLength 'trailingSeparators'
-			let last = baseEnd - 1
-			if not isSeparator(base.byteAtOrPanic(last as Count)) then break 'trailingSeparators'
-			baseEnd = last
-		end 'trailingSeparators'
+		let baseEnd = endBeforeSeparators(base, floor: rootLength)
 		let kept = urlsyntax.urlByteRange(base, from: 0, until: baseEnd)
 		if baseEnd == rootLength and nameFollowsRoot(base, rootLength: rootLength) then return "{kept}{written}"
 		return "{kept}{pathSeparator}{written}"
 	end 'joinedSpelling'
+
+	// endBeforeSeparators is where `spelling` ends once the separators that end it are dropped, none of its first `floor` bytes.
+	static function endBeforeSeparators(spelling String, floor BytePos) returns BytePos
+		var kept = spelling.byteLength() as BytePos
+		while kept > floor 'trailingSeparators'
+			let last = kept - 1
+			if not isSeparator(spelling.byteAtOrPanic(last as Count)) then break 'trailingSeparators'
+			kept = last
+		end 'trailingSeparators'
+		return kept
+	end 'endBeforeSeparators'
+
+	// directoryLength is how many leading bytes of a directory's `spelling` name it: all but the separators that end it, where
+	// what is left still names it. A root of separators alone keeps them, and `C:\` one, since `C:` is another directory.
+	static function directoryLength(spelling String) returns BytePos
+		let kept = endBeforeSeparators(spelling, floor: 0)
+		if kept == 0 then return rootLengthOf(spelling)
+		#if os(Windows)
+			if kept == DrivePrefixLength and hasDriveRoot(spelling) then return DrivePrefixLength + PathSeparatorByteLength
+		#endif
+		return kept
+	end 'directoryLength'
 
 	/// Whether a name joins directly onto the `rootLength` bytes that open `base`: a root that ends in a separator, and on
 	/// Windows a drive-relative `C:`, whose names are the drive's own. Any other root, a network share or a device volume
@@ -482,30 +499,13 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 	///   - base="/proj/",  self="/proj/main.maxon"          -> "main.maxon"
 	///   - base="/proj",   self="/other/x.maxon"            -> throws noParent
 	public function relativeTo(base FilePath) returns FilePath throws FilePathError
-		// Normalize away any trailing separator on `base` so callers that pass
-		// a directory with a trailing slash don't trip `startsWith`'s
-		// component-boundary check (which expects a separator AFTER the prefix
-		// in `self`, not as the last byte of `prefix`).
-		let basePath = base.path.clone()
-		let baseLen = basePath.byteLength()
-		var trimmedBase = FilePath{path: basePath.clone()}
-		if baseLen > 0 'maybeTrim'
-			let baseBytes = basePath.addressableBytes()
-			if isSeparator(basePath.byteAtOrPanic(baseLen - 1)) 'trailingSep'
-				let trimmedManaged = try baseBytes.slice(0, baseLen - 1) otherwise 'trimErr'
-					panic("FilePath.relativeTo: trim slice — baseLen > 0 guaranteed")
-				end 'trimErr'
-				trimmedBase = FilePath{path: String.init(trimmedManaged)}
-			end 'trailingSep'
-		end 'maybeTrim'
-		if not startsWith(trimmedBase) then throw FilePathError.noParent
-		let trimmedLen = trimmedBase.path.byteLength()
+		if not startsWith(base) then throw FilePathError.noParent
+		var start = directoryLength(base.path) as Count
 		let selfLen = path.byteLength()
-		if trimmedLen == selfLen then return FilePath{path: ""}
-		// startsWith guarantees the byte at trimmedLen is a separator. Skip it.
-		var start = trimmedLen
+		if start == selfLen then return FilePath{path: ""}
+		// The separator between the directory and what is under it, which a root already holds.
 		let selfBytes = path.addressableBytes()
-		if isSeparator(path.byteAtOrPanic(start)) then start = start + 1
+		if isSeparator(path.byteAtOrPanic(start)) then start = try start + 1 otherwise panic("FilePath.relativeTo: start < selfLen, so one past it fits")
 		if start >= selfLen then return FilePath{path: ""}
 		let relManaged = try selfBytes.slice(start, selfLen) otherwise 'sliceErr'
 			panic("FilePath.relativeTo: slice — start < selfLen guaranteed")
@@ -515,10 +515,12 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 
 	/// Check whether this path starts with the given directory prefix.
 	/// Compares full path components, so "/foo/bar" starts with "/foo" but not "/fo", and compares
-	/// them as `equals` does: case-insensitively on Windows.
+	/// them as `equals` does: case-insensitively on Windows. The separators that end the prefix are
+	/// no part of the directory it names: "/foo" starts with "/foo/".
 	public function startsWith(prefix FilePath) returns bool
 		let selfStr = comparisonSpelling()
-		let prefixStr = prefix.comparisonSpelling()
+		let spelled = prefix.comparisonSpelling()
+		let prefixStr = urlsyntax.urlByteRange(spelled, from: 0, until: directoryLength(spelled))
 		if not selfStr.startsWith(prefixStr) then return false
 		let prefixLen = prefixStr.byteLength()
 		let selfLen = selfStr.byteLength()
