@@ -1,0 +1,89 @@
+let JudgedTasksCaseDirName = "lsp-tasks-judged"
+
+let JudgedTasksPin = "v0.0.1"
+
+// The tested compiler would refuse either text, so an answer without the stand-in's words is the wrong compiler's.
+let JudgedTasksText = "alpha"
+
+let JudgedTasksChangedText = "beta"
+
+let JudgedTasksUntrustedNote = "the release this checkout pins checks its file of tasks once the workspace is trusted"
+
+let JudgedTasksUnheldNote = "v0.0.1, the release that checks this file, is not in the checkout yet: `maxon run` fetches it"
+
+function judgedTasksUri(caseDir FilePath) returns String
+	return fileUriOf(relayCheckout(caseDir).join("maxon.maxtasks"))
+end 'judgedTasksUri'
+
+// installPinnedRelease stages the fake slot compiler as the release the checkout pins.
+function installPinnedRelease(caseDir FilePath)
+	let release = harness.stagingDir("{relayCheckout(caseDir).join(FilePath.fromSlash(".bootstrap/release/lib-{JudgedTasksPin}-{harness.hostTarget()}")).path}")
+	let compiler = harness.executableIn(release, stem: "maxon")
+	harness.writeStagedBytes(compiler, content: relayFakeImage(caseDir), mode: FilePermission.executable)
+	harness.writeStagedFile(release.join("{compiler.filename()}.tag"), content: "{JudgedTasksPin} {harness.hostTarget()}\n")
+	harness.writeStagedFile(release.join("generation"), content: "7")
+end 'installPinnedRelease'
+
+function stagedJudgedTasks(caseDirName String) returns FilePath
+	let caseDir = stagedRelayCase(caseDirName)
+	harness.writeStagedFile(harness.stagingDir("{relayCheckout(caseDir).join(FilePath.fromSlash("tools/scripts")).path}").join("release-tag"), content: "{JudgedTasksPin}\n")
+	return caseDir
+end 'stagedJudgedTasks'
+
+test 'a checkouts file of tasks is checked and answered by the release the checkout pins, from the time the workspace is trusted'
+	let caseDir = stagedJudgedTasks(JudgedTasksCaseDirName)
+	installPinnedRelease(caseDir)
+	let slot = installRealCompilerAsRelaySlot(caseDir)
+	var client = LspClient.start(slot, routing: SessionRouting.routedOnInitialize)
+	if let shown = try judgedTasksShown(client, caseDir: caseDir) 'served'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(shown.0, expected: JudgedTasksUntrustedNote, message: "an untrusted session did not say why it checks nothing.")
+		try Expect.equal(shown.1, expected: "generation 7 saw: {JudgedTasksText}", message: "the trusted session did not give the document to the release.")
+		try Expect.equal(shown.2, expected: "generation 7 saw: {JudgedTasksChangedText}", message: "the release was not given the change.")
+	end 'served' else (e) 'failed'
+		abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'a checkouts file of tasks is checked and answered by the release the checkout pins, from the time the workspace is trusted'
+
+function judgedTasksShown(mutates client LspClient, caseDir FilePath) returns (String, String, String) throws LspClientError
+	let uri = judgedTasksUri(caseDir)
+	_ = try client.initializeAtRootWithTrust(relayCheckout(caseDir), trusted: false)
+	try client.initialized()
+	try client.openDocument(uri, content: JudgedTasksText)
+	let untrusted = relayFirstMessage(try client.awaitPublishedDiagnostics(uri))
+	try client.grantWorkspaceTrust()
+	let trusted = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 7, text: JudgedTasksText))
+	try client.changeDocument(uri, content: JudgedTasksChangedText, version: 2)
+	let changed = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 7, text: JudgedTasksChangedText))
+	_ = try client.documentSymbols(uri)
+	try client.shutdown()
+	try client.exit()
+	_ = try client.waitForExit()
+	return (untrusted, trusted, changed)
+end 'judgedTasksShown'
+
+test 'a checkouts file of tasks says that the release it pins is not in the checkout yet'
+	let caseDir = stagedJudgedTasks("lsp-tasks-unheld")
+	let slot = installRealCompilerAsRelaySlot(caseDir)
+	var client = LspClient.start(slot, routing: SessionRouting.routedOnInitialize)
+	if let shown = try unheldTasksShown(client, caseDir: caseDir) 'served'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(shown, expected: JudgedTasksUnheldNote, message: "the session did not say which release is missing.")
+	end 'served' else (e) 'failed'
+		abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'a checkouts file of tasks says that the release it pins is not in the checkout yet'
+
+function unheldTasksShown(mutates client LspClient, caseDir FilePath) returns String throws LspClientError
+	let uri = judgedTasksUri(caseDir)
+	_ = try client.initializeAtRoot(relayCheckout(caseDir))
+	try client.initialized()
+	try client.openDocument(uri, content: JudgedTasksText)
+	let shown = relayFirstMessage(try client.awaitPublishedDiagnostics(uri))
+	try client.shutdown()
+	try client.exit()
+	_ = try client.waitForExit()
+	return shown
+end 'unheldTasksShown'

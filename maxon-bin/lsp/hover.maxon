@@ -118,7 +118,8 @@ function capturedFlowLines(p ast.Project, module Count, referent Referent, at Co
 		type or
 		field or
 		caseOf or
-		view then return ""
+		view or
+		builtin then return ""
 	end 'referent'
 	let tree = share(p.moduleAt(module).tree)
 	let typing = p.typingAt(module)
@@ -184,7 +185,8 @@ function declaredSignature(p ast.Project, referent Referent, place Place) return
 		type or
 		field or
 		caseOf gives written
-		view panic("declaredSignature: a view of the built-in table has no place")
+		view or
+		builtin panic("declaredSignature: a name of the compiler's own tables has no place")
 	end 'referent'
 end 'declaredSignature'
 
@@ -203,10 +205,24 @@ function tableHover(p ast.Project, referent Referent) returns String
 		field(owner, index) gives codeOf(memberSignature(p, owner: owner, index: index, field: true))
 		caseOf(owner, index) gives codeOf(memberSignature(p, owner: owner, index: index, field: false))
 		view(_, index, viewed) gives codeOf(viewSignature(p, index: index, viewed: viewed))
+		builtin(ordinal) gives codeOf(builtinSignature(p, ordinal: ordinal))
 		declaration panic("tableHover: a declaration of the tree has a place")
 		local(module, local) gives codeOf(localSignature(p, entry: p.typingAt(moduleIndex(module)).localAt(local as Count), written: ""))
 	end 'referent'
 end 'tableHover'
+
+// builtinSignature is the declaration at ordinal of the compiler's own table as a source would write it: a typealias with what it
+// stands for, or a type by its name.
+function builtinSignature(p ast.Project, ordinal ast.DeclOrdinal) returns String
+	let decl = p.stdlib.declAt(ordinal as Count)
+	let name = qualifiedName(p, name: decl.name(), declaredIn: diag.stdlibID)
+	if decl.kind() != ast.DeclKind.aliasDecl then return "type {name}"
+	let t = match p.stdlib.tables.declType(ordinal) 'declared'
+		some(found) gives found
+		none panic("builtinSignature: a typealias of the built-in table stands for no type")
+	end 'declared'
+	return "typealias {name} = {ast.aliasedSpelling(ast.TypeSlot.none(), reads: p.types, t: t, ref: ast.DeclRef.make(diag.stdlibID, ordinal: ordinal))}"
+end 'builtinSignature'
 
 // functionSignature is the signature of a function as the tables give it.
 function functionSignature(p ast.Project, entry ast.FuncEntry) returns String
@@ -279,7 +295,8 @@ function roleOf(p ast.Project, referent Referent) returns String
 		declaration or
 		function or
 		type or
-		caseOf gives ""
+		caseOf or
+		builtin gives ""
 	end 'referent'
 end 'roleOf'
 
@@ -369,7 +386,8 @@ function factsOf(p ast.Project, referent Referent) returns String
 		type or
 		field or
 		caseOf or
-		view gives ""
+		view or
+		builtin gives ""
 	end 'referent'
 end 'factsOf'
 

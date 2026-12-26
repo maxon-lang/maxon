@@ -99,6 +99,7 @@ export function serve(consumes compiler Compiler, relayed bool) returns ExitCode
 	let code = served(session, methods: methods, input: input.handle, relayed: relayed)
 	// Every way a session ends comes here: its checks message the record until stopWork has taken in their ends, so the record
 	// is asked to stop only after it.
+	endJudges(session)
 	session.stopWork()
 	session.sources.dropEmpty()
 	records.requestStop()
@@ -131,6 +132,7 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 			resolved(ident, ending) then session.runEnded(ident, ending: ending)
 			generated(id, answer) then answerGenerated(id, answer: answer)
 			quiet(ident, gated) then session.questionsLapsed(ident, gated: gated)
+			judge(arrival) then judgeRead(session, arrival: arrival)
 		end 'event'
 		if ending.isSome() then return ending.unwrap()
 		if session.exited then break 'events'
@@ -182,6 +184,15 @@ end 'cancelledText'
 // readArrived handles what a read of the client gave: a frame, after which the next is asked for unless the frame ended the
 // session, or the end of the client's stream, which ends the session with its exit code.
 function readArrived(mutates session Session, consumes read jsonrpc.ClientRead, methods SessionMethods, input jsonrpc.ClientInput.handle) returns Option with ExitCode
+	let judged = match read 'read'
+		message(body) gives takesTaskFileFrame(session, body: body)
+		ended or
+		broken gives false
+	end 'read'
+	if judged 'judged'
+		session.listen(input)
+		return Option.none
+	end 'judged'
 	let endedCode = exitCodeOf(session.shutdownRequested)
 	let ending = methods.take(session, read: read, framing: jsonrpc.Framing.contentLength, endedCode: endedCode, lead: commandLead())
 	if not ending.isSome() then session.listen(input)
@@ -217,8 +228,7 @@ end 'routeOfFirst'
 
 function relayedSession(mutates session Session, methods SessionMethods, input jsonrpc.ClientInput.handle, slot FilePath, initializeBody String) returns ExitCode
 	let inProcessAnswer = answerFrame(session, methods: methods, body: initializeBody)
-	let childArguments = [commandline.lspCommandName, commandline.relayedFlag]
-	return match consumes relaySession(input, route: session.route, slot: slot, initializeBody: initializeBody, inProcessAnswer: inProcessAnswer, childArguments: childArguments) 'end'
+	return match consumes relaySession(input, route: session.route, slot: slot, initializeBody: initializeBody, inProcessAnswer: inProcessAnswer, childArguments: relayedArguments()) 'end'
 		ended(shutdownRequested) gives exitCodeOf(shutdownRequested)
 		broken(detail) gives jsonrpc.brokenSession(commandLead(), detail: detail)
 	end 'end'
@@ -444,17 +454,18 @@ end 'ProjectRunEnd'
 
 // SessionEvent is what the session waits for: the client's next frame, or the end of a check of the project ident, or the end
 // of the run ident of a project file, or the answer of the generate request id, or the end of the time that the last question
-// answered from the project ident keeps it (quietEvent).
+// answered from the project ident keeps it (quietEvent), or what a read of a judge of a file of tasks gave (judgeEvent).
 union SessionEvent
 	client(read jsonrpc.ClientRead)
 	checkEnded(ident ProjectIdent, ending CheckEnd)
 	resolved(ident ProjectIdent, ending ProjectRunEnd)
 	generated(id jsonrpc.RequestId, answer IrAnswer)
 	quiet(ident ProjectIdent, gated bool)
+	judge(arrival RelayArrival)
 end 'SessionEvent'
 
 // EventSource is what an event awaited comes from, by the place of its promise among the session's events; each
-// but the client's and a quiet time's holds the request that stops its work, which takeEvent ends. A quiet time does no work, and
+// but the client's, a quiet time's and a judge's holds the request that stops its work, which takeEvent ends. A quiet time does no work, and
 // is cancelled where it is not awaited (Session.endQuiet).
 union EventSource
 	client
@@ -462,6 +473,7 @@ union EventSource
 	run(stop projectfile.StopRequest.owner)
 	generate(stop projectfile.StopRequest.owner)
 	quiet(ident ProjectIdent)
+	judge
 end 'EventSource'
 
 // endSource ends the request that stops the work of an event no longer awaited, where it has one.
@@ -471,7 +483,8 @@ function endSource(consumes source EventSource)
 		run(stop) then stop.stop()
 		generate(stop) then stop.stop()
 		client or
-		quiet then return
+		quiet or
+		judge then return
 	end 'source'
 end 'endSource'
 
@@ -628,9 +641,12 @@ type Session
 	// speculations are the completions whose speculative checks run, each answered when its check ends.
 	var speculations as Speculations
 	var gates as project.WorkGates
+	// taskFiles are the open documents that a release judges, and judges the servers of those releases whose output has not ended.
+	var taskFiles as TaskFiles
+	var judges as RelayChildren
 
 	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle, consumes gates project.WorkGates) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, symbolWarning: Option.none, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0), gates: gates}
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, symbolWarning: Option.none, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0), gates: gates, taskFiles: TaskFiles.create(0), judges: RelayChildren.create(0)}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -1428,7 +1444,8 @@ type Session
 				client or
 				check or
 				run or
-				generate gives false
+				generate or
+				judge gives false
 			end 'source'
 			if not isQuiet then continue 'sources'
 			endSource(try sources.remove(at) otherwise panic("Session.endQuiet: the source was just found"))
@@ -1835,7 +1852,8 @@ type Session
 			resolved(ident, ending) then self.runEnded(ident, ending: ending)
 			generated(id, answer) then answerGenerated(id, answer: answer)
 			client or
-			quiet panic("Session.takeIn: only a check, a run or a generate is taken in")
+			quiet or
+			judge panic("Session.takeIn: only a check, a run or a generate is taken in")
 		end 'event'
 	end 'takeIn'
 
@@ -1907,7 +1925,8 @@ type Session
 				client or
 				check or
 				run or
-				quiet then continue 'sources'
+				quiet or
+				judge then continue 'sources'
 			end 'source'
 		end 'sources'
 	end 'askGeneratesToStop'
@@ -2382,12 +2401,14 @@ function noticeFilesChanged(mutates session Session, call jsonrpc.Call)
 	for at in 0 upto session.projects.count() 'projects'
 		session.projects.get(at).supersede()
 	end 'projects'
+	rejudgeTaskFiles(session)
 end 'noticeFilesChanged'
 
 // noticeTrust takes the workspace's trust the client states, which an unstated one grants as `initialize` does.
 function noticeTrust(mutates session Session, call jsonrpc.Call)
 	session.trusted = try call.doc.getBool(call.params, key: TrustedKey) otherwise true
 	session.forgetProjects()
+	rejudgeTaskFiles(session)
 end 'noticeTrust'
 
 // noticeCancelled ends the wait of the request the client no longer wants an answer to.

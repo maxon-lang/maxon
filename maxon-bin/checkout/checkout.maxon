@@ -72,15 +72,16 @@ let stagedLibraryPrefix = "lib-"
 // releaseTagPrefix is what the tag of a release has before its version.
 let releaseTagPrefix = "v"
 
-// PinnedRelease is the release a checkout pins for its file of tasks: its tag, the file the fetch scripts are given as the output,
+// PinnedRelease is the release that the checkout at root pins for its file of tasks: its tag, the file the fetch scripts are given as the output,
 // relative to the checkout, and its compiler, which they stage beside the release's own library.
 export type PinnedRelease
+	export let root as FilePath
 	export let tag as String
 	export let output as String
 	export let compiler as FilePath
 
-	static function make(consumes tag String, consumes output String, consumes compiler FilePath) returns PinnedRelease
-		return PinnedRelease{tag: tag, output: output, compiler: compiler}
+	static function make(consumes root FilePath, consumes tag String, consumes output String, consumes compiler FilePath) returns PinnedRelease
+		return PinnedRelease{root: root, tag: tag, output: output, compiler: compiler}
 	end 'make'
 
 	// isHeld is whether the checkout holds the compiler, which the scripts put in place whole with its record.
@@ -92,21 +93,39 @@ export type PinnedRelease
 	end 'isHeld'
 
 	// isRunning is whether the running image, of the given version, is this release, wherever it is installed.
-	export function isRunning(version String) returns bool
+	function isRunning(version String) returns bool
 		return tag == "{releaseTagPrefix}{version}" or isRunningImage(compiler)
 	end 'isRunning'
 end 'PinnedRelease'
 
 // pinnedReleaseOf is the release that the checkout at root pins, none where root is no checkout or pins none.
-export function pinnedReleaseOf(root FilePath) returns Option with PinnedRelease
+function pinnedReleaseOf(root FilePath) returns Option with PinnedRelease
 	if not isCheckout(root) then return Option.none
 	let pin = root.join(FilePath.fromSlash(releasePinPath))
 	let text = try File.readText(pin) otherwise return Option.none
 	let tag = text.trim().clone()
 	if tag.isEmpty() then return Option.none
 	let staging = root.join(FilePath.fromSlash(releaseSlotDirectory)).join("{stagedLibraryPrefix}{tag}-{ast.Target.host().name()}")
-	return Option.some(PinnedRelease.make(tag, output: "{releaseSlotDirectory}/{imageFileName()}", compiler: staging.join(imageFileName())))
+	return Option.some(PinnedRelease.make(root.clone(), tag: tag, output: "{releaseSlotDirectory}/{imageFileName()}", compiler: staging.join(imageFileName())))
 end 'pinnedReleaseOf'
+
+// runnerOfTasks is the release that runs the file of tasks of the checkout at root, whichever compiler was asked: the one the checkout
+// pins. It is none where root is no checkout or pins none, and where the running compiler, of the given version, is that release.
+export function runnerOfTasks(root FilePath, version String) returns Option with PinnedRelease
+	let pinned = pinnedReleaseOf(root)
+	if not pinned.isSome() then return Option.none
+	let release = pinned.unwrap()
+	return Option.none if release.isRunning(version) else Option.some(release)
+end 'runnerOfTasks'
+
+// releaseOfTasks is the release that judges the file at path as it runs it (runnerOfTasks), none for a file that is no checkout's own
+// file of tasks.
+export function releaseOfTasks(path String, version String) returns Option with PinnedRelease
+	if not path.endsWith(project.taskFileExtension) then return Option.none
+	let file = try FilePath.from(project.absolutePath(path)) otherwise return Option.none
+	let root = try file.parent() otherwise return Option.none
+	return runnerOfTasks(root, version: version)
+end 'releaseOfTasks'
 
 function isRunningImage(slot FilePath) returns bool
 	// An image with no path left is in no slot.

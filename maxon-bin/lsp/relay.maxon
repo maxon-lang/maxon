@@ -194,6 +194,11 @@ function arrivalAfter(pauseMs DurationMs, consumes arrival RelayArrival) returns
 	return arrival
 end 'arrivalAfter'
 
+// relayedArguments are the words of a server that answers for itself, whichever checkout its client's root is.
+function relayedArguments() returns StringArray
+	return [commandline.lspCommandName, commandline.relayedFlag]
+end 'relayedArguments'
+
 function idKey(id jsonrpc.RequestId) returns String
 	return match id 'id'
 		number(value) gives "{NumberIdLead}{value}"
@@ -293,6 +298,13 @@ function statedVersion(doc JsonDoc, item JsonNodeId) returns DocumentVersion
 	let version = try doc.getInt(item, key: VersionKey) otherwise return DocumentVersion.none
 	return DocumentVersion.some(version)
 end 'statedVersion'
+
+// openedDocumentOf is the document that a didOpen notification opens as named.
+function openedDocumentOf(doc JsonDoc, named NamedDocument) returns RelayDocument throws JsonAccessError
+	let languageId = try doc.getString(named.item, key: LanguageIdKey)
+	let text = try doc.getString(named.item, key: TextKey)
+	return RelayDocument.make(named.uri.clone(), languageId: languageId, text: text, version: statedVersion(doc, item: named.item))
+end 'openedDocumentOf'
 
 type RelayDocument
 	var uri as String
@@ -625,9 +637,7 @@ type Relay
 	end 'rememberDocument'
 
 	function rememberOpened(mutates self, doc JsonDoc, named NamedDocument) throws JsonAccessError
-		let languageId = try doc.getString(named.item, key: LanguageIdKey)
-		let text = try doc.getString(named.item, key: TextKey)
-		let document = RelayDocument.make(named.uri.clone(), languageId: languageId, text: text, version: statedVersion(doc, item: named.item))
+		let document = try openedDocumentOf(doc, named: named)
 		for mutates held in self.documents 'eachDocument'
 			if sameDocument(held.uri, b: document.uri) 'reopened'
 				held = document

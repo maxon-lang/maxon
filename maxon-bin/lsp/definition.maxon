@@ -16,7 +16,7 @@ end 'Place'
 
 // Referent is what a name of a document stands for, as the check resolved it: a declaration the tree holds by its node, a
 // local of a function, or a function, a type, a field or a case of a type that the tables hold, or a view of the built-in
-// table (index into ast.Builtins.views) read on a value of owner as a value of viewed.
+// table (index into ast.Builtins.views) read on a value of owner as a value of viewed, or a type that the compiler itself declares.
 union Referent
 	declaration(module diag.ModuleID, node ast.NodeID)
 	local(module diag.ModuleID, local ast.LocalID)
@@ -25,6 +25,7 @@ union Referent
 	field(owner ast.TypeID, index Count)
 	caseOf(owner ast.TypeID, index Count)
 	view(owner ast.TypeID, index Count, viewed ast.TypeID)
+	builtin(ordinal ast.DeclOrdinal)
 
 	function isCase() returns bool
 		return match self 'referent'
@@ -35,6 +36,7 @@ union Referent
 			type(_) gives false
 			field(_, _) gives false
 			view(_, _, _) gives false
+			builtin(_) gives false
 		end 'referent'
 	end 'isCase'
 end 'Referent'
@@ -513,10 +515,10 @@ function resolvedReferent(p ast.Project, resolution ast.Resolution, key Count) r
 	return Option.none
 end 'resolvedReferent'
 
-// declRefReferent is the declaration that a reference of the resolve names, which a declaration of the compiler's own has
-// no node of.
+// declRefReferent is the declaration that a reference of the resolve names: by its place in the compiler's own table where the
+// compiler declares it, which has no node.
 function declRefReferent(p ast.Project, ref ast.DeclRef) returns Option with Referent
-	if ref.module == diag.stdlibID then return Option.none
+	if ref.module == diag.stdlibID then return Option.some(Referent.builtin(ref.ordinal))
 	let m = moduleOf(p, id: ref.module)
 	let ordinal = ref.ordinal as Count
 	if ordinal >= m.decls.count() then return Option.none
@@ -562,7 +564,8 @@ function placeOf(p ast.Project, referent Referent) returns Option with Place
 		type(t) gives typePlace(p, t: t)
 		field(owner, index) gives memberPlace(p, owner: owner, index: index, field: true)
 		caseOf(owner, index) gives memberPlace(p, owner: owner, index: index, field: false)
-		view gives Option.none
+		view or
+		builtin gives Option.none
 	end 'referent'
 end 'placeOf'
 

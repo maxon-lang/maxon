@@ -14,21 +14,45 @@ function stagedRelease(staged harness.CommandCase) returns FilePath
 	return staged.tree.join(FilePath.fromSlash(".bootstrap/release/lib-{PinnedTag}-{harness.hostTarget()}"))
 end 'stagedRelease'
 
-test 'run in a checkout that pins a release hands its words to that release and compiles nothing of the checkout'
+// stagedPinnedCheckout is a checkout that pins the stand-in, whose files no compiler compiles.
+function stagedPinnedCheckout(caseDirName String) returns harness.CommandCase throws TestFailure
 	let files = [harness.TreeFile.make("maxon.maxtasks", content: UncompilableSource), harness.TreeFile.make("stdlib/core/Core.maxon", content: UncompilableSource), harness.TreeFile.make("runtime/start.maxon", content: UncompilableSource), harness.TreeFile.make("maxon-bin/main.maxon", content: UncompilableSource), harness.TreeFile.make("tools/scripts/release-tag", content: "{PinnedTag}\n")]
-	let staged = harness.CommandCase.stagedIn(PinnedTasksCaseDirName, files: files)
+	let staged = harness.CommandCase.stagedIn(caseDirName, files: files)
 	let source = staged.root.join("standin.maxon")
 	harness.writeStagedFile(source, content: StandInRelease)
 	let compiler = harness.executableIn(harness.stagingDir("{stagedRelease(staged).path}"), stem: "maxon")
 	let built = harness.spawnCompiler(["build", "{source.path}", "--output={compiler.path}"], staged: staged.root, environment: staged.environment())
 	try Expect.isTrue(built.succeeded(), message: "the stand-in release did not build: {built.stderr}")
 	harness.writeStagedFile(spelledRecord(compiler), content: "{PinnedTag} {harness.hostTarget()}\n")
-	let ran = staged.run([harness.RunCommandName, "build", "--", "--word"])
-	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "run\nbuild\n--\n--word\n", message: "the release was not given the command's words. The command wrote to stderr: {ran.stderr}")
+	return staged
+end 'stagedPinnedCheckout'
+
+function requireHandedOver(staged harness.CommandCase, words StringArray) throws TestFailure
+	let ran = staged.run(words)
+	var given = ""
+	for word in words 'words'
+		given = "{given}{word}\n"
+	end 'words'
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: given, message: "the release was not given the command's words. The command wrote to stderr: {ran.stderr}")
 	try Expect.equal(ran.stderr, expected: "", message: "the command spoke beside the release")
 	try Expect.isTrue(ran.status.exitCode().holds(PinnedReleaseExitCode), message: "the command did not end with the release's exit code")
+end 'requireHandedOver'
+
+test 'run in a checkout that pins a release hands its words to that release and compiles nothing of the checkout'
+	let staged = try stagedPinnedCheckout(PinnedTasksCaseDirName)
+	try requireHandedOver(staged, words: [harness.RunCommandName, "build", "--", "--word"])
 	staged.discard()
 end 'run in a checkout that pins a release hands its words to that release and compiles nothing of the checkout'
+
+test 'check, lint and fix of the file of tasks of a checkout that pins a release hand their words to that release'
+	let staged = try stagedPinnedCheckout("cli-the-file-of-tasks-of-a-checkout-is-judged-by-the-release-it-pins")
+	try requireHandedOver(staged, words: ["check", "maxon.maxtasks"])
+	try requireHandedOver(staged, words: ["lint", "maxon.maxtasks"])
+	try requireHandedOver(staged, words: ["fix", "--check", "maxon.maxtasks"])
+	let beside = staged.run(["fix", "maxon.maxtasks", "standin.maxon"])
+	try Expect.contains(beside.stderr, needle: "maxon.maxtasks is written for {PinnedTag}", message: "a file of tasks beside another path was not refused by name")
+	staged.discard()
+end 'check, lint and fix of the file of tasks of a checkout that pins a release hand their words to that release'
 
 function spelledRecord(compiler FilePath) returns FilePath
 	return try FilePath.from("{compiler.path}.tag") otherwise panic("{compiler.path} refuses a suffix")

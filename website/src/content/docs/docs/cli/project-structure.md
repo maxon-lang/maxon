@@ -199,6 +199,11 @@ At the root of a checkout of the Maxon repository, `maxon run` runs the reposito
 `tools/scripts/release-tag` names, fetched once into `.bootstrap/release/`, so that `maxon run build` builds the compiler whichever
 `maxon` runs it.
 
+The same release judges that file, since it is written against that release's library: `maxon check`, `maxon lint` and `maxon fix`
+of it hand their words to the release, from any directory, and refuse it beside another path. In an editor, a trusted session starts
+the release's own language server for the document and passes on its diagnostics and its answers. Where the workspace is
+untrusted, or `.bootstrap/release/` does not hold the release yet, the document has one notice that says so instead.
+
 ### Several targets
 
 ```maxon
