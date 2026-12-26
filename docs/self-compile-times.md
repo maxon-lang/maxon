@@ -1829,6 +1829,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 19:53:34 | 8d5c7d3d | A landing that changes code covered by a Canra spec says so | 493880 | 9137 | 8958 | 8348 | 24762148 | 1864.9 | 1961.3 | eric-pc x64-windows | Lint +15.1% since 96e129da | 4957 | 116814 | 5.0 | 1.5 | 0.7 | 24492 | — | 242340947403 (index 97.226357, e2542f3d) |
 | 2026-12-26 19:55:31 | f2fdf06d | `safeffi check` compares the constants, and `generate` over a file with nothing to put right exits 0 | 494396 | 8996 | 8278 | 8624 | 24791652 | 1868.0 | 1960.5 | eric-pc x64-windows | Lint +21.8% since 96e129da | 5022 | 116814 | 3.9 | 1.3 | 0.8 | 25947 | — | 242717155653 (index 97.352772, 8d5c7d3d) |
 | 2026-12-26 20:02:02 | 1bab2118 | The TLS specs run from their Canra vectors | 494397 | 8919 | 8382 | 8449 | 24791908 | 1859.9 | 1956.2 | eric-pc x64-windows | busy machine | 5189 | 116799 | 3.7 | 4.0 | 0.2 | 24543 | — | 242788041229 (index 97.168687, f2fdf06d) |
+| 2026-12-26 20:04:26 | 0ba0793a | A read that leaves two loops stays behind the check of its index | 494533 | 9180 | 8405 | 8401 | 24797604 | 1862.3 | 1958.5 | eric-pc x64-windows | Lint +16.4% since 96e129da | 5114 | 116806 | 1.1 | 1.8 | 0.7 | 24803 | — | 242312488058 (index 97.257068, f2fdf06d) |
 
 ## Accepted rises
 
@@ -2817,6 +2818,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 19:53:34 | 8d5c7d3d | eric-pc x64-windows | 6 | 50668012 | 10951.9 | 14718 | 1125.5 | 1.998 | 2.04 | 1.78 | — | 33276266 | 2.000 |
 | 2026-12-26 19:55:31 | f2fdf06d | eric-pc x64-windows | 6 | 50668012 | 10951.9 | 15187 | 1132.9 | 1.998 | 2.25 | 1.86 | — | 33276266 | 2.000 |
 | 2026-12-26 20:02:02 | 1bab2118 | eric-pc x64-windows | 6 | 50668018 | 10951.9 | 14796 | 1138.3 | 1.998 | 2.28 | 1.82 | — | 33276272 | 2.000 |
+| 2026-12-26 20:04:26 | 0ba0793a | eric-pc x64-windows | 6 | 50668800 | 10952.0 | 15421 | 1130.8 | 1.998 | 2.26 | 1.86 | — | 33276272 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
