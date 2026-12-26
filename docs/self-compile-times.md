@@ -1776,6 +1776,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 11:25:03 | 49dcedd0 | File.delete removes a link of any kind, and Directory.delete refuses one | 484732 | 8934 | 8245 | 7983 | 23925604 | 1819.0 | 1905.5 | eric-pc x64-windows | Lint +68.6% since 2ae42ed1 | 4840 | 111397 | 4.9 | 3.3 | 0.3 | 35009 | — | 234874961549 (index 97.386230, b4f56ce2) |
 | 2026-12-26 11:27:04 | 164c16d3 | A field line of an HTTP request or response costs no allocation | 484732 | 8983 | 8202 | 8343 | 23925732 | 1816.1 | 1905.3 | eric-pc x64-windows | Lint +66.4% since 2ae42ed1 | 4903 | 111375 | 1.4 | 0.7 | 1.2 | 34555 | — | 234655856887 (index 97.434553, 49dcedd0) |
 | 2026-12-26 11:35:10 | 5cc2b1a8 | A run's wait takes no end of a child that the sampler holds | 484732 | 8947 | 8290 | 8193 | 23925732 | 1817.4 | 1909.2 | eric-pc x64-windows | Lint +67.6% since 2ae42ed1 | 4834 | 111403 | 2.1 | 1.2 | 0.3 | 34806 | — | 234625449903 (index 97.504305, 164c16d3) |
+| 2026-12-26 11:44:24 | 96db23e9 | The probe `archives` fuzzes tar, gzip and deflate, and the gate runs it | 484732 | 8926 | 8028 | 7959 | 23925732 | 1819.8 | 1908.3 | eric-pc x64-windows | Lint +66.3% since 2ae42ed1 | 4901 | 111403 | 1.5 | 2.2 | 0.5 | 34534 | — | 234707983928 (index 97.547142, 5cc2b1a8) |
 
 ## Accepted rises
 
@@ -2711,6 +2712,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 11:25:03 | 49dcedd0 | eric-pc x64-windows | 6 | 50294500 | 10912.8 | 14640 | 1133.3 | 1.998 | 2.28 | 1.86 | — | 33027655 | 2.000 |
 | 2026-12-26 11:27:04 | 164c16d3 | eric-pc x64-windows | 6 | 50294479 | 10912.8 | 14406 | 1123.8 | 1.998 | 1.91 | 1.76 | — | 33027634 | 2.000 |
 | 2026-12-26 11:35:10 | 5cc2b1a8 | eric-pc x64-windows | 6 | 50295198 | 10912.8 | 14500 | 1132.2 | 1.998 | 2.33 | 1.85 | — | 33027642 | 2.000 |
+| 2026-12-26 11:44:24 | 96db23e9 | eric-pc x64-windows | 6 | 50295198 | 10912.8 | 14625 | 1137.2 | 1.998 | 1.99 | 1.78 | — | 33027642 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
