@@ -1806,6 +1806,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 17:00:07 | dc258a49 | The tests of a stack that is copied hold the program at the move, and no late preemption signal acts again | 492059 | 9036 | 8196 | 8133 | 24521124 | 1853.7 | 1946.8 | eric-pc x64-windows | Lint +106.3% since 2ae42ed1 | 4898 | 116002 | 2.0 | 1.3 | 0.1 | 43712 | — | 241299378795 (index 98.281374, f1b5ba79) |
 | 2026-12-26 17:06:02 | b28c3ba2 | A CPU profile on macOS takes its samples from a ticker that signals the threads that use a processor | 492424 | 9024 | 8541 | 8456 | 24684836 | 1874.4 | 1965.7 | eric-pc x64-windows | Lint +105.3% since 2ae42ed1 | 4976 | 116344 | 4.7 | 0.6 | 1.2 | 43542 | — | 241474951528 (index 98.156186, dc258a49) |
 | 2026-12-26 17:26:49 | 0bc56ae2 | `safeffi generate` writes short choice lines, offers `String` for bytes, and takes the library's own constants | 492652 | 9435 | 8449 | 8338 | 24694180 | 1858.6 | 1951.0 | eric-pc x64-windows | Lint +105.6% since 2ae42ed1 | 4925 | 116345 | 3.2 | 0.8 | 2.4 | 43633 | — | 241893572212 (index 98.297205, b28c3ba2) |
+| 2026-12-26 17:37:42 | cd138a5d | A CPU profile says how many samples were due and not taken | 492671 | 9624 | 8506 | 8195 | 24694308 | 1864.3 | 1958.7 | eric-pc x64-windows | Lint +105.5% since 2ae42ed1 | 4939 | 116378 | 0.6 | 2.2 | 1.0 | 43601 | — | 241537593165 (index 98.149914, 0bc56ae2) |
 
 ## Accepted rises
 
@@ -2771,6 +2772,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 17:00:07 | dc258a49 | eric-pc x64-windows | 6 | 50613136 | 10946.2 | 14718 | 1131.0 | 1.998 | 2.18 | 1.83 | — | 33256808 | 2.000 |
 | 2026-12-26 17:06:02 | b28c3ba2 | eric-pc x64-windows | 6 | 50615989 | 10946.6 | 14875 | 1131.3 | 1.998 | 2.38 | 1.87 | — | 33256860 | 2.000 |
 | 2026-12-26 17:26:49 | 0bc56ae2 | eric-pc x64-windows | 6 | 50615995 | 10946.6 | 14625 | 1132.3 | 1.998 | 2.25 | 1.84 | — | 33256866 | 2.000 |
+| 2026-12-26 17:37:42 | cd138a5d | eric-pc x64-windows | 6 | 50616009 | 10946.6 | 14828 | 1130.2 | 1.998 | 2.10 | 1.78 | — | 33256866 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
