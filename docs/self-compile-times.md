@@ -1766,6 +1766,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 10:12:02 | a61b30a1 | Store exact copies of the 14 published Canra specs and check them in the gate | 483249 | 8931 | 7956 | 7951 | 23857764 | 1789.7 | 1876.3 | eric-pc x64-windows | Lint +241.1% since ad119e4c | 4848 | 110195 | 4.6 | 1.1 | 1.2 | 70539 | — | 234873134499 (index 97.484713, 140b5dac) |
 | 2026-12-26 10:18:26 | 2ae42ed1 | The lint reads a library module that a later target settled as moved | 483252 | 9653 | 8455 | 8240 | 23857828 | 1802.1 | 1895.9 | eric-pc x64-windows | Lint +248.0% | 4952 | 110199 | 5.7 | 3.0 | 0.8 | 71950 | — | 235238791880 (index 97.632800, a61b30a1) |
 | 2026-12-26 10:22:32 | f3209bc1 | A symbolic link is made and a directory is held open on x64 Windows | 483341 | 9034 | 8304 | 8041 | 23862052 | 1806.4 | 1898.2 | eric-pc x64-windows | Lint +68.9% since 2ae42ed1 | 4832 | 111005 | 5.0 | 1.2 | 1.4 | 34968 | — | 235301781066 (index 97.536481, 2ae42ed1) |
+| 2026-12-26 10:28:22 | 1faf454d | Describe the single Maxon Plan board and its four statuses in contributing docs | 483341 | 8891 | 8468 | 8025 | 23862052 | 1803.3 | 1898.3 | eric-pc x64-windows | Lint +68.4% since 2ae42ed1 | 4921 | 111005 | 8.6 | 1.6 | 1.0 | 34880 | — | 235174703324 (index 97.586843, f3209bc1) |
 
 ## Accepted rises
 
@@ -2691,6 +2692,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 10:12:02 | a61b30a1 | eric-pc x64-windows | 6 | 50173980 | 10962.5 | 14781 | 1121.3 | 1.998 | 1.85 | 1.76 | — | 32994330 | 2.000 |
 | 2026-12-26 10:18:26 | 2ae42ed1 | eric-pc x64-windows | 6 | 50173980 | 10962.5 | 15109 | 1132.1 | 1.998 | 2.21 | 1.86 | — | 32994330 | 2.000 |
 | 2026-12-26 10:22:32 | f3209bc1 | eric-pc x64-windows | 6 | 50296622 | 10974.0 | 14750 | 1134.4 | 1.998 | 2.33 | 1.85 | — | 32994330 | 2.000 |
+| 2026-12-26 10:28:22 | 1faf454d | eric-pc x64-windows | 6 | 50296622 | 10974.0 | 14765 | 1124.0 | 1.998 | 2.28 | 1.82 | — | 32994330 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
