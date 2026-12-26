@@ -1,0 +1,192 @@
+// `release publish`: the GitHub release of everything in dist/. The version is read from the compiler inside this host's own
+// archive, and the tag, the names of the archives and the release notes entry must all agree with it.
+
+// The notes of a release that nobody wrote, written anew by every publication.
+let defaultNotesName = "NOTES.md"
+
+// Notes that a person wrote for one version replace the whole body; the version in the name keeps them from a later release.
+let handNotesStart = "NOTES-"
+
+let handNotesEnd = ".md"
+
+let checksumIndent = "  "
+
+let releaseDeadlineMs = 1800000 as WaitDeadlineMs
+
+union PublishRequest
+	help
+	refused(message String)
+	publish(tag String, dryRun bool)
+end 'PublishRequest'
+
+function publishUsage() returns StringArray
+	return ["release publish <vX.Y.Z> [{dryRunFlag}]", "    create the GitHub release from the archives in {distDirectory}/; with {dryRunFlag}, check and write everything and upload nothing"]
+end 'publishUsage'
+
+function publishRequest(args StringArray) returns PublishRequest
+	var tag = Option.none as Option with String
+	var dryRun = false
+	for arg in args 'arguments'
+		if arg == dryRunFlag 'dry'
+			dryRun = true
+		end 'dry' else if isHelpFlag(arg) 'help'
+			return PublishRequest.help
+		end 'help' else if arg.startsWith(tagMark) 'tag'
+			tag = Option.some(arg.clone())
+		end 'tag' else 'unknown'
+			return PublishRequest.refused(unknownWordMessage(arg))
+		end 'unknown'
+	end 'arguments'
+	match tag 'given'
+		some(named) then return PublishRequest.publish(named.clone(), dryRun: dryRun)
+		none then return PublishRequest.refused("release: publish needs a version, e.g. v0.1.0")
+	end 'given'
+end 'publishRequest'
+
+function runPublish(args StringArray, root String, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	match publishRequest(args) 'request'
+		help then return saidUsage(publishUsage(), terminal: terminal)
+		refused(message) then return refusedArguments(message, terminal: terminal)
+		publish(tag, dryRun) then return published(root, tag: tag, dryRun: dryRun, host: host, processes: processes, terminal: terminal)
+	end 'request'
+end 'runPublish'
+
+function published(root String, tag String, dryRun bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	try publishRelease(root, tag: tag, dryRun: dryRun, host: host, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		terminal.complain(refusal.message())
+		return exitFailed
+	end 'refused'
+	return exitOK
+end 'published'
+
+function publishRelease(root String, tag String, dryRun bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	let targets = try releaseTargetsOrRefuse(root)
+	let dist = try atRoot(root, name: distDirectory)
+	var names = StringArray.create(0)
+	if Directory.exists(dist) then names = try archivesIn(dist, targets: targets)
+	if names.count() == 0 then throw Refusal.because("release: no archives in {distDirectory} — run release package first")
+	let version = try versionOfHostArchive(root, tag: tag, names: names, targets: targets, host: host, processes: processes, terminal: terminal)
+	if tag != "{tagMark}{version}" then throw Refusal.because("release: the tag says {tag} and the compiler says {version}.\n  Build from a release/X.Y.Z branch or a vX.Y.Z tag and rebuild, or tag the version that was built.")
+	try requireWholeRelease(names, version: version, tag: tag, targets: targets)
+	let checksums = try writeChecksums(dist, names: names)
+	terminal.say("release: checksums")
+	for line in checksums.lines() 'checksums'
+		terminal.say("{checksumIndent}{line}")
+	end 'checksums'
+	// A release with no entry does not ship: the post and the release notes page that the notes link to are built from it.
+	_ = try releaseNotesSection(root, version: version) otherwise (error) 'unwritten'
+		throw Refusal.because(error.message())
+	end 'unwritten'
+	let notes = try releaseNotesBody(root, version: version, names: names, terminal: terminal)
+	if dryRun 'dry'
+		terminal.say("release: {dryRunFlag}; would create {tag} with the assets above")
+		return
+	end 'dry'
+	try createRelease(root, tag: tag, version: version, notes: notes, names: names, processes: processes, terminal: terminal)
+	terminal.say("release: published {tag}")
+end 'publishRelease'
+
+// The archive of this host's own target that the version is read from: the one named for the tag's version where it is there,
+// so that an archive of an earlier release beside it is refused by name and not read.
+function hostArchiveName(tag String, names StringArray, target ReleaseTarget) returns String throws Refusal
+	let number = try tag.cutPrefix(tagMark) otherwise panic("hostArchiveName: a tag starts with its mark")
+	let expected = target.archiveName(number)
+	if names.contains(expected) then return expected
+	for name in names 'names'
+		if target.versionOfArchive(name).isSome() then return name.clone()
+	end 'names'
+	throw Refusal.because("release: no {target.name} archive in {distDirectory}/ to read the version from")
+end 'hostArchiveName'
+
+function versionOfHostArchive(root String, tag String, names StringArray, targets ReleaseTargets, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns String throws Refusal where P implements ProcessDoor, T implements Terminal
+	let target = try hostReleaseTarget(targets, host: host)
+	let name = try hostArchiveName(tag, names: names, target: target)
+	let work = try temporaryDirectory("maxon-release-publish-*")
+	let version = try versionInArchive(root, name: name, work: work, target: target, host: host, processes: processes, terminal: terminal) otherwise (refusal) 'unread'
+		try removeDirectory(work)
+		throw refusal
+	end 'unread'
+	try removeDirectory(work)
+	return version
+end 'versionOfHostArchive'
+
+function versionInArchive(root String, name String, work FilePath, target ReleaseTarget, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns String throws Refusal where P implements ProcessDoor, T implements Terminal
+	let archive = "{distDirectory}/{name}"
+	try unpackArchive(archive, into: work.path, host: host, root: root, processes: processes, terminal: terminal)
+	let stem = try name.cutSuffix(".{target.archiveSuffix}") otherwise panic("versionInArchive: a host's archive ends with its suffix")
+	let binary = work.join(stem).join("{compilerName}{target.executableSuffix}")
+	if not isRegularFile(binary) then throw Refusal.because("release: no {compilerName} binary inside {archive}")
+	return try reportedVersion(binary.path, root: root, processes: processes, terminal: terminal)
+end 'versionInArchive'
+
+// A release is every release target's archive of one version, and nothing else: the Homebrew formula, the installers and the
+// Docker image each take one target's archive by its name.
+function requireWholeRelease(names StringArray, version String, tag String, targets ReleaseTargets) throws Refusal
+	var expected = StringArray.create(0)
+	var problems = StringArray.create(0)
+	for target in targets 'expected'
+		expected.push(target.archiveName(version))
+	end 'expected'
+	for name in names 'names'
+		if not expected.contains(name) then problems.push("release: {distDirectory}/{name} is not an archive of {version} — remove it before publishing {tag}")
+	end 'names'
+	for target in targets 'targets'
+		let archive = target.archiveName(version)
+		if not names.contains(archive) then problems.push("release: {distDirectory}/ has no archive for {target.name}: {archive} is missing — package {target.name} and collect it first")
+	end 'targets'
+	if problems.count() > 0 then throw Refusal.because(problems.joined(separator: "\n"))
+end 'requireWholeRelease'
+
+// releaseNotesBody is the file that the release takes its notes from, as a path from the repository's root.
+function releaseNotesBody(root String, version String, names StringArray, mutates terminal T) uses T returns String throws Refusal where T implements Terminal
+	let written = "{distDirectory}/{handNotesStart}{version}{handNotesEnd}"
+	if File.exists(try atRoot(root, name: written)) 'hand'
+		terminal.say("release: using the notes in {written}")
+		return written
+	end 'hand'
+	let notes = "{distDirectory}/{defaultNotesName}"
+	terminal.say("release: writing default notes to {notes}")
+	try writeFile(try atRoot(root, name: notes), text: try defaultNotes(root, version: version, names: names))
+	return notes
+end 'releaseNotesBody'
+
+// The notes link to maxon.dev rather than copying it: the release notes and the installation page change between releases, and
+// notes once published never do.
+function defaultNotes(root String, version String, names StringArray) returns String throws Refusal
+	var postUrl = ""
+	match consumes ReleaseVersion.parse(version) 'version'
+		some(parsed) then postUrl = parsed.postUrl()
+		none then throw Refusal.because(notAVersionMessage(version))
+	end 'version'
+	var lines = ["- [What's new in Maxon {version}]({postUrl})", "- [Release notes]({releaseNotesPageUrl()}), every release", "- [Installation]({installationUrl()})", "", "## Assets", ""]
+	for name in names 'assets'
+		if File.exists(try atRoot(root, name: "{distDirectory}/{name}{untestedSuffix}")) 'untested'
+			lines.push("- `{name}` ⚠ cross-built: the test suite was not run on its platform")
+			continue 'assets'
+		end 'untested'
+		lines.push("- `{name}`")
+	end 'assets'
+	lines.append(["", "`{checksumsAsset}` is published beside the archives. The archives are not signed, so the checksum is what", "tells you a file is the one that was built."])
+	return endedLines(lines)
+end 'defaultNotes'
+
+// --verify-tag refuses a tag that the repository on GitHub does not hold, which gh would otherwise make at the default
+// branch's head.
+function createRelease(root String, tag String, version String, notes String, names StringArray, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	var words = ["release", "create", tag.clone(), ghRepositoryFlag.clone(), releaseRepository.clone(), "--verify-tag", "--title", "Maxon {version}", "--notes-file", notes.clone()]
+	for name in names 'assets'
+		words.push("{distDirectory}/{name}")
+	end 'assets'
+	words.push("{distDirectory}/{checksumsAsset}")
+	var request = ProcessRequest.of(ghProgram, arguments: words, directory: root)
+	request.deadline = releaseDeadlineMs
+	let outcome = processes.run(request)
+	if programMissing(outcome) then throw Refusal.because("release: publishing needs the GitHub CLI (gh)")
+	let created = try completedRun(outcome, command: request.commandText(), terminal: terminal)
+	let said = created.stdout.trimEnd()
+	if not said.isEmpty() then terminal.say(said.clone())
+end 'createRelease'
+
+function publishVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runPublish(args, root: runRoot, host: liveHost(), processes: doors.processes, terminal: doors.terminal)
+end 'publishVerb'

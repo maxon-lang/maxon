@@ -1,0 +1,102 @@
+// The live HTTP door, against a server of the test's own on the loopback that answers with the bytes it is given.
+
+let loopback = "127.0.0.1"
+
+// The longest a test's server waits for its client.
+let serverWaitMs = 20000
+
+let serverReadBytes = 65536
+
+// Sends the call, in a coroutine of its own while the test serves it.
+function sendLive(consumes call HttpCall) returns HttpOutcome
+	var http = LiveHttp.make()
+	return http.send(call)
+end 'sendLive'
+
+// Answers one connection with the text and closes it, and gives the request it read.
+function answerOnce(mutates server TcpListener, answer String) returns String
+	try server.setAcceptDeadline(serverWaitMs) otherwise panic("answerOnce: no deadline")
+	var connection = try server.accept() otherwise panic("answerOnce: nobody called")
+	try connection.setReadDeadline(serverWaitMs) otherwise panic("answerOnce: no deadline")
+	let asked = try connection.readSome(serverReadBytes) otherwise panic("answerOnce: no request")
+	_ = try connection.send(answer) otherwise panic("answerOnce: no answer")
+	try connection.close() otherwise ignore
+	return String.from(asked)
+end 'answerOnce'
+
+type Served
+	var outcome as HttpOutcome
+	var request as String
+
+	static function make(consumes outcome HttpOutcome, request String) returns Self
+		return Self{outcome: outcome, request: request.clone()}
+	end 'make'
+end 'Served'
+
+// The call, its URL a path below a server that answers with the text.
+function served(call HttpCall, path String, answer String) returns Served
+	var listener = try TcpListener.bind(loopback, port: 0) otherwise panic("served: no listener on the loopback")
+	var sent = call.clone()
+	sent.url = "http://{loopback}:{listener.port()}{path}"
+	let client = async sendLive(sent)
+	let request = answerOnce(listener, answer: answer)
+	let outcome = await client
+	try listener.close() otherwise ignore
+	return Served.make(outcome, request: request)
+end 'served'
+
+function replyOf(outcome HttpOutcome) returns HttpReply
+	match outcome 'outcome'
+		answered(reply) then return reply.clone()
+		failed(failure) then panic("no answer: {failure.text()}")
+	end 'outcome'
+end 'replyOf'
+
+function failureOf(outcome HttpOutcome) returns String
+	match outcome 'outcome'
+		answered(reply) then return "answered {reply.status} with {reply.body}"
+		failed(failure) then return failure.text()
+	end 'outcome'
+end 'failureOf'
+
+test 'an answer gives its status, headers and body, and a redirect is an answer'
+	let reply = replyOf(served(HttpCall.get("-"), path: "/a", answer: "HTTP/1.1 302 Found\r\nLocation: /b\r\nContent-Length: 5\r\n\r\nmoved").outcome)
+	Expect.equal(reply.status, expected: 302)
+	Expect.equal(reply.body, expected: "moved")
+	Expect.equal(reply.header("location").unwrap(), expected: "/b")
+	Expect.isFalse(reply.header("ETag").isSome())
+end 'an answer gives its status, headers and body, and a redirect is an answer'
+
+test 'a request carries its method, headers, body and the program\'s name'
+	var call = HttpCall.post("-", body: "\{\"a\":1\}")
+	call.setHeader("Content-Type", value: "application/json")
+	let exchange = served(call, path: "/query", answer: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+	Expect.startsWith(exchange.request, needle: "POST /query HTTP/1.1\r\n")
+	Expect.contains(exchange.request.toLower(), needle: "content-type: application/json\r\n")
+	Expect.contains(exchange.request.toLower(), needle: "user-agent: maxon-release\r\n")
+	Expect.endsWith(exchange.request, needle: "\r\n\r\n\{\"a\":1\}")
+	Expect.equal(replyOf(exchange.outcome).status, expected: 200)
+end 'a request carries its method, headers, body and the program\'s name'
+
+test 'a body cut off before its length is a failure, never a 200'
+	let cut = served(HttpCall.get("-"), path: "/", answer: "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf")
+	Expect.equal(failureOf(cut.outcome), expected: "no whole response")
+end 'a body cut off before its length is a failure, never a 200'
+
+test 'a chunked body cut off before its last chunk is a failure'
+	let cut = served(HttpCall.get("-"), path: "/", answer: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n")
+	Expect.equal(failureOf(cut.outcome), expected: "no whole response")
+end 'a chunked body cut off before its last chunk is a failure'
+
+test 'a connection that closes with no answer is a failure'
+	Expect.equal(failureOf(served(HttpCall.get("-"), path: "/", answer: "").outcome), expected: "no whole response")
+end 'a connection that closes with no answer is a failure'
+
+test 'no server, and no URL, are each a named failure'
+	var listener = try TcpListener.bind(loopback, port: 0) otherwise panic("no listener")
+	let port = listener.port()
+	try listener.close() otherwise panic("the listener does not close")
+	var http = LiveHttp.make()
+	Expect.equal(failureOf(http.send(HttpCall.get("http://{loopback}:{port}/"))), expected: "no connection")
+	Expect.equal(failureOf(http.send(HttpCall.get("not a url"))), expected: "a URL that is not valid")
+end 'no server, and no URL, are each a named failure'

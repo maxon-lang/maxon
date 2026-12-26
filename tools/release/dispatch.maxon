@@ -1,0 +1,60 @@
+// `release dispatch`: starts at a release's tag each workflow that a published release updates, which reads its version and
+// its tree there. No workflow starts by itself at the publication of a release, since a seed is published as one too.
+
+function dispatchUsage() returns StringArray
+	return ["release dispatch <vX.Y.Z>", "    start at the tag each workflow that a published release updates: {downstreamWorkflows.joined(separator: ", ")}"]
+end 'dispatchUsage'
+
+function runDispatch(args StringArray, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	match oneWord(args) 'asked'
+		help then return saidUsage(dispatchUsage(), terminal: terminal)
+		refused(message) then return refusedArguments(message, terminal: terminal)
+		nothing then return refusedArguments("release: pass the release's tag, e.g. release dispatch v0.2.2", terminal: terminal)
+		word(tag) then return dispatchAt(tag, processes: processes, terminal: terminal)
+	end 'asked'
+end 'runDispatch'
+
+function dispatchAt(tag String, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	if not ReleaseVersion.ofTag(tag).isSome() then return refusedArguments("release: \"{tag}\" is not a version tag — pass vX.Y.Z, e.g. v0.2.2", terminal: terminal)
+	return startDownstream(tag, processes: processes, terminal: terminal)
+end 'dispatchAt'
+
+// A workflow that does not start keeps no other from starting.
+function startDownstream(tag String, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	var status = exitOK
+	for workflow in downstreamWorkflows 'workflows'
+		let file = "{workflow}.yml"
+		let outcome = processes.run(ProcessRequest.of(ghProgram, arguments: ["workflow", "run", file.clone(), ghRepositoryFlag.clone(), releaseRepository.clone(), "--ref", tag.clone()]))
+		if not saidStarted(outcome, file: file, tag: tag, terminal: terminal) then status = exitFailed
+	end 'workflows'
+	return status
+end 'startDownstream'
+
+// Says what came of starting one workflow, gh's own words included, and whether it started.
+function saidStarted(outcome ProcessOutcome, file String, tag String, mutates terminal T) uses T returns bool where T implements Terminal
+	match outcome 'outcome'
+		ran(result) then return saidStartResult(result, file: file, tag: tag, terminal: terminal)
+		notFound then return saidNotStarted(GhError.absent.message(), file: file, tag: tag, terminal: terminal)
+		failed(reason) then return saidNotStarted("release: {reason}", file: file, tag: tag, terminal: terminal)
+	end 'outcome'
+end 'saidStarted'
+
+function saidStartResult(result ProcessResult, file String, tag String, mutates terminal T) uses T returns bool where T implements Terminal
+	let said = result.stdout.trimEnd()
+	if not said.isEmpty() then terminal.say(said)
+	let complained = result.stderr.trimEnd()
+	if not result.succeeded() then return saidNotStarted(complained, file: file, tag: tag, terminal: terminal)
+	if not complained.isEmpty() then terminal.complain(complained)
+	terminal.say("release: started {file} at {tag}")
+	return true
+end 'saidStartResult'
+
+function saidNotStarted(why String, file String, tag String, mutates terminal T) uses T returns bool where T implements Terminal
+	if not why.isEmpty() then terminal.complain(why)
+	terminal.complain("release: {file} was not started at {tag}")
+	return false
+end 'saidNotStarted'
+
+function dispatchVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runDispatch(args, processes: doors.processes, terminal: doors.terminal)
+end 'dispatchVerb'

@@ -1,0 +1,41 @@
+// The verb table: what a command line asks for, and what every verb's row holds.
+
+function askedText(words StringArray) returns String
+	match asked(words) 'asked'
+		help then return "help"
+		nothing then return "nothing"
+		unknown(word) then return "unknown {word}"
+		verb(name) then return "verb {name}"
+	end 'asked'
+end 'askedText'
+
+test 'the first word names a verb or asks for help'
+	Expect.equal(askedText(StringArray.create(0)), expected: "nothing")
+	for word in ["help", "-h", "--help"] 'words'
+		Expect.equal(askedText([word.clone(), "notes"]), expected: "help", message: word)
+	end 'words'
+	Expect.equal(askedText(["publissh"]), expected: "unknown publissh")
+	for verb in verbs() 'verbs'
+		Expect.equal(askedText([verb.name.clone(), "--help"]), expected: "verb {verb.name}")
+	end 'verbs'
+	Expect.equal(wordsFrom(["a", "b", "c"], first: 1).joined(separator: " "), expected: "b c")
+end 'the first word names a verb or asks for help'
+
+test 'the usage names every verb once, with its own lines'
+	let usage = usageText()
+	var seen = StringArray.create(0)
+	for verb in verbs() 'verbs'
+		if seen.contains(verb.name) then panic("two verbs are {verb.name}")
+		seen.push(verb.name.clone())
+		Expect.contains(usage, needle: "  release {verb.name} ")
+	end 'verbs'
+	Expect.startsWith(usage, needle: "usage: release <verb> [arguments]\n")
+end 'the usage names every verb once, with its own lines'
+
+test 'a usage asked for goes to standard output, and a refused command line to standard error with status 2'
+	var terminal = RecordedTerminal.make()
+	Expect.equal(saidUsage(["one", "two"], terminal: terminal), expected: 0)
+	Expect.equal(refusedArguments(unknownArgumentMessage("--x"), terminal: terminal), expected: 2)
+	Expect.equal(terminal.output, expected: "one\ntwo\n")
+	Expect.equal(terminal.errors, expected: "release: unknown argument '--x' (see --help)\n")
+end 'a usage asked for goes to standard output, and a refused command line to standard error with status 2'

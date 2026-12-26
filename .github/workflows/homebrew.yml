@@ -1,6 +1,6 @@
 # Update the Homebrew tap when a release is published — started by `release.yml`'s `publish` job, or
-# by hand. A change to the generator or this file runs everything but the push, against the latest
-# release.
+# by hand. A change to the generator (`release formula` of `tools/release`) or this file runs
+# everything but the push, against the latest release.
 #
 # ⭐ THE FORMULA IS GENERATED FROM THE PUBLISHED ASSETS, NOT FROM THE TREE. It carries the SHA256 of
 # the archives people will actually download, so it is computed from the files the release serves,
@@ -24,7 +24,7 @@ on:
         required: false
   push:
     branches: [main]
-    paths: &homebrew-inputs ['tools/installer/homebrew/**', '.github/workflows/homebrew.yml', 'tools/scripts/targets/targets.tsv', 'tools/ci/**', '.github/actions/seed-tool/**', 'tools/scripts/seed-tag', 'tools/scripts/lib/host-binaries.sh']
+    paths: &homebrew-inputs ['tools/release/**', '.github/workflows/homebrew.yml', 'tools/scripts/targets/targets.tsv', 'tools/ci/**', '.github/actions/seed-tool/**', 'tools/scripts/seed-tag', 'tools/scripts/lib/host-binaries.sh']
   pull_request:
     paths: *homebrew-inputs
 
@@ -46,6 +46,9 @@ jobs:
       - uses: ./.github/actions/seed-tool
         with:
           source: tools/ci
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/release
 
       - name: Work out the version
         id: v
@@ -67,20 +70,24 @@ jobs:
       # The generator reads the archives out of dist/, exactly as it does locally — one implementation
       # of "how a formula is built", not a second copy living in this file.
       - name: Fetch the archives and check them against the release's SHA256SUMS
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p dist
           . tools/scripts/lib/host-binaries.sh
           targets="$(bin/ci targets list target channels=homebrew)"
           for target in $targets; do
-            archive="$(maxon_archive_file "${{ steps.v.outputs.version }}" "$target")"
-            ./tools/scripts/fetch-release-asset.sh "v${{ steps.v.outputs.version }}" "$archive" dist
+            archive="$(maxon_archive_file "$VERSION" "$target")"
+            bin/release asset "v$VERSION" "$archive" dist
           done
-          ./tools/scripts/fetch-release-asset.sh "v${{ steps.v.outputs.version }}" SHA256SUMS dist
+          bin/release asset "v$VERSION" SHA256SUMS dist
           cd dist && sha256sum -c --ignore-missing SHA256SUMS
 
       - name: Generate the formula
-        run: ./tools/installer/homebrew/generate.sh "${{ steps.v.outputs.version }}"
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: bin/release formula "$VERSION"
 
       - uses: actions/upload-artifact@v6
         with:

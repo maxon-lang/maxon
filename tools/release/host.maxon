@@ -1,0 +1,108 @@
+// The host that the program runs on: the target it packages natively, and where its tools are.
+
+let windowsTargetSuffix = "-windows"
+
+let windowsExecutableSuffix = ".exe"
+
+let windowsRootVariable = "SYSTEMROOT"
+
+let hostPathVariable = "PATH"
+
+let windowsPathSeparator = ";"
+
+// The compiler that the gate's builds leave, which a release's package is made with.
+let builtCompilerDirectory = "maxon-bin/.maxon"
+
+let compilerName = "maxon"
+
+// A gate command may wait behind every other gate of the machine for its lock: a backstop against a hang alone.
+let gateDeadlineMs = 7200000 as WaitDeadlineMs
+
+type ReleaseHost
+	var target as String
+	// Windows' own directory, none where the host names none.
+	var systemRoot as Option with String
+	// The directories of PATH, in order, where a Windows host looks for a tar.
+	var searchPath as StringArray
+
+	static function make(target String, consumes systemRoot Option with String, searchPath StringArray) returns Self
+		return Self{target: target.clone(), systemRoot: systemRoot, searchPath: searchPath.clone()}
+	end 'make'
+
+	function isWindows() returns bool
+		return self.target.endsWith(windowsTargetSuffix)
+	end 'isWindows'
+
+	function executableSuffix() returns String
+		return windowsExecutableSuffix.clone() if self.isWindows() else ""
+	end 'executableSuffix'
+
+	// The compiler that the tree's build makes, from the repository's root.
+	function compilerProgram() returns String
+		return "./{builtCompilerDirectory}/{compilerName}{self.executableSuffix()}"
+	end 'compilerProgram'
+
+	// The gate with the arguments, started at `root` as the host starts it.
+	function gateRequest(arguments StringArray, root String) returns ProcessRequest
+		var program = "./tools/gate.sh"
+		var words = StringArray.create(0)
+		if self.isWindows() 'windows'
+			program = "powershell.exe"
+			words = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/gate.ps1"]
+		end 'windows'
+		words.append(arguments.clone())
+		var request = ProcessRequest.of(program, arguments: words, directory: root)
+		request.deadline = gateDeadlineMs
+		return request
+	end 'gateRequest'
+end 'ReleaseHost'
+
+function hostTargetName() returns String
+	#if os(Windows)
+		#if arch(x64)
+			return "x64-windows"
+		#endif
+		#if arch(arm64)
+			return "arm64-windows"
+		#endif
+	#endif
+	#if os(Linux)
+		#if arch(x64)
+			return "x64-linux"
+		#endif
+		#if arch(arm64)
+			return "arm64-linux"
+		#endif
+	#endif
+	#if os(macOS)
+		#if arch(x64)
+			return "x64-macos"
+		#endif
+		#if arch(arm64)
+			return "arm64-macos"
+		#endif
+	#endif
+	#if os(Wasi)
+		return "wasm32-wasi"
+	#endif
+end 'hostTargetName'
+
+function environmentOption(name String) returns Option with String
+	let value = try Process.environmentVariable(name) otherwise return Option.none
+	return nonEmptyText(value)
+end 'environmentOption'
+
+// The directories of a Windows host's PATH, none where it has no PATH.
+function searchPathEntries() returns StringArray
+	match environmentOption(hostPathVariable) 'path'
+		some(path) then return path.split(windowsPathSeparator)
+		none then return StringArray.create(0)
+	end 'path'
+end 'searchPathEntries'
+
+function liveHost() returns ReleaseHost
+	let target = hostTargetName()
+	var searchPath = StringArray.create(0)
+	if target.endsWith(windowsTargetSuffix) then searchPath = searchPathEntries()
+	return ReleaseHost.make(target, systemRoot: environmentOption(windowsRootVariable), searchPath: searchPath)
+end 'liveHost'

@@ -1,0 +1,160 @@
+// A verb that cannot go on throws a `Refusal`, which holds what it says before it gives up. Here too are the steps that verbs
+// take on the file system and through programs that must succeed.
+
+union Refusal implements Error
+	because(why String)
+
+	function message() returns String
+		return match self 'refusal'
+			because(why) gives why.clone()
+		end 'refusal'
+	end 'message'
+end 'Refusal'
+
+// requiredRun runs a program that the verb cannot go on without, and says what it wrote to its standard error.
+function requiredRun(request ProcessRequest, mutates processes P, mutates terminal T) uses P, T returns ProcessResult throws Refusal where P implements ProcessDoor, T implements Terminal
+	return try completedRun(processes.run(request), command: request.commandText(), terminal: terminal)
+end 'requiredRun'
+
+function completedRun(outcome ProcessOutcome, command String, mutates terminal T) uses T returns ProcessResult throws Refusal where T implements Terminal
+	return try succeededRun(try ranResult(outcome, command: command), command: command, terminal: terminal)
+end 'completedRun'
+
+// The result of a program that ran to an end, whatever its status.
+function ranResult(outcome ProcessOutcome, command String) returns ProcessResult throws Refusal
+	match outcome 'ran'
+		ran(result) then return result.clone()
+		notFound(program) then throw Refusal.because("release: {program} is not on PATH")
+		failed(reason) then throw Refusal.because("release: {command} failed: {reason}")
+	end 'ran'
+end 'ranResult'
+
+function succeededRun(result ProcessResult, command String, mutates terminal T) uses T returns ProcessResult throws Refusal where T implements Terminal
+	sayWritten(result.stderr, terminal: terminal)
+	if not result.succeeded() then throw Refusal.because("release: {command} failed")
+	return result.clone()
+end 'succeededRun'
+
+function sayWritten(stream String, mutates terminal T) uses T where T implements Terminal
+	let said = stream.trimEnd()
+	if not said.isEmpty() then terminal.complain(said.clone())
+end 'sayWritten'
+
+function programMissing(outcome ProcessOutcome) returns bool
+	return match outcome 'outcome'
+		notFound gives true
+		ran or
+		failed gives false
+	end 'outcome'
+end 'programMissing'
+
+// atRoot is the path as named from the directory the verb runs for: a relative one lies under it.
+function atRoot(root String, name String) returns FilePath throws Refusal
+	let base = try FilePath.from(root) otherwise throw Refusal.because("release: '{root}' is no path")
+	let path = try FilePath.from(name) otherwise throw Refusal.because("release: '{name}' is no path")
+	return path.anchoredAt(base)
+end 'atRoot'
+
+function releaseTargetsOrRefuse(root String) returns ReleaseTargets throws Refusal
+	return try releaseTargets(root) otherwise (error) 'unread'
+		throw Refusal.because(error.message())
+	end 'unread'
+end 'releaseTargetsOrRefuse'
+
+function makeDirectory(path FilePath) throws Refusal
+	try Directory.createAll(path) otherwise throw Refusal.because("release: cannot make the directory {path.path}")
+end 'makeDirectory'
+
+function temporaryDirectory(pattern String) returns FilePath throws Refusal
+	return try Directory.createTemporary(pattern) otherwise throw Refusal.because("release: cannot make a temporary directory")
+end 'temporaryDirectory'
+
+function removeDirectory(path FilePath) throws Refusal
+	let kept = Directory.removeTree(path, waitForBusy: Directory.afterRunWait)
+	if kept.count() == 0 then return
+	let first = kept.first()
+	throw Refusal.because("release: cannot remove {first.path}")
+end 'removeDirectory'
+
+function removeFile(path FilePath) throws Refusal
+	if not File.exists(path) then return
+	try File.delete(path) otherwise throw Refusal.because("release: cannot remove {path.path}")
+end 'removeFile'
+
+// `shown` is the file as the message names it.
+function cannotReadMessage(shown String) returns String
+	return "release: cannot read {shown}"
+end 'cannotReadMessage'
+
+function cannotWriteMessage(shown String) returns String
+	return "release: cannot write {shown}"
+end 'cannotWriteMessage'
+
+// writeFile writes the file whole: beside its place under another name and renamed into it, so that a reader finds the old
+// file or the new one, and a failure leaves no part of the new one.
+function writeFile(path FilePath, text String) throws Refusal
+	#if bootstrap(true)
+		try File.replace(path, content: text.toByteArray(), guarantee: FileGuarantee.atomic) otherwise throw Refusal.because(cannotWriteMessage(path.path))
+	#else
+		try File.replace(path, content: text.toByteArray(), guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter) otherwise throw Refusal.because(cannotWriteMessage(path.path))
+	#endif
+end 'writeFile'
+
+// Where the file of that name goes in the directory, which is made, with its parents, where it is not there.
+function pathInMadeDirectory(directory String, name String) returns FilePath throws Refusal
+	let made = try FilePath.from(directory) otherwise throw Refusal.because("release: '{directory}' is no path")
+	try makeDirectory(made)
+	return try FilePath.from(FilePath.joinedSpelling(directory, name: name)) otherwise throw Refusal.because("release: '{name}' is no path")
+end 'pathInMadeDirectory'
+
+function readFile(path FilePath) returns String throws Refusal
+	return try File.readText(path) otherwise throw Refusal.because(cannotReadMessage(path.path))
+end 'readFile'
+
+function readBytes(path FilePath) returns ByteArray throws Refusal
+	return try File.readBinary(path) otherwise throw Refusal.because(cannotReadMessage(path.path))
+end 'readBytes'
+
+function copyFile(from FilePath, to FilePath, mode FilePermission) throws Refusal
+	let bytes = try readBytes(from)
+	try File.writeBinary(to, content: bytes, mode: mode) otherwise throw Refusal.because(cannotWriteMessage(to.path))
+end 'copyFile'
+
+// The permission that a copy of the file takes, so that an executable stays one.
+function permissionOf(path FilePath) returns FilePermission throws Refusal
+	let mode = try File.mode(path) otherwise throw Refusal.because(cannotReadMessage(path.path))
+	return FilePermission.executable if mode.isExecutableByOwner() else FilePermission.normal
+end 'permissionOf'
+
+function isRegularFile(path FilePath) returns bool
+	let mode = try File.mode(path) otherwise return false
+	return mode.kind == FileKind.regular
+end 'isRegularFile'
+
+// entriesOf are the directory's entries in the order of their names.
+function entriesOf(path FilePath) returns FilePathArray throws Refusal
+	let listed = try Directory.list(path) otherwise throw Refusal.because("release: cannot list {path.path}")
+	var names = StringArray.create(0)
+	for entry in listed 'listed'
+		names.push(entry.filename())
+	end 'listed'
+	names.sort()
+	var entries = FilePathArray.create(0)
+	for name in names 'names'
+		entries.push(path.join(name.clone()))
+	end 'names'
+	return entries
+end 'entriesOf'
+
+// copyTree copies a directory and everything below it.
+function copyTree(from FilePath, to FilePath) throws Refusal
+	try makeDirectory(to)
+	for entry in try entriesOf(from) 'entries'
+		let target = to.join(entry.filename())
+		if Directory.isDirectory(entry) 'below'
+			try copyTree(entry, to: target)
+			continue 'entries'
+		end 'below'
+		try copyFile(entry, to: target, mode: try permissionOf(entry))
+	end 'entries'
+end 'copyTree'

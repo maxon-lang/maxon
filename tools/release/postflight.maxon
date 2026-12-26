@@ -1,0 +1,725 @@
+// `release postflight <X.Y.Z>`: what a published release shows, read and never changed. A green workflow run is no evidence of
+// what users get: a job that `needs:` a failed one is skipped while its run succeeds, and a step without its credential says so
+// and exits 0. So each row reads the thing itself: the release's assets, the redirect an installer follows, the bytes the site
+// serves, the version each registry answers and the deploy's own output. Every row is asked, whatever the ones before it said.
+
+let postflightHttpOk = 200 as HttpStatusNumber
+
+// `maxon upgrade` of every shipped compiler asks the site for each by this name.
+let postflightInstallers = [shellInstaller, powershellInstaller]
+
+let postflightWebsiteWorkflow = "website"
+
+let postflightDeployJob = "deploy"
+
+let postflightDeployStep = "Deploy to Cloudflare Pages"
+
+let postflightDeployedMark = "Deployment complete"
+
+// The runner writes a step's `::notice::` to the log in this spelling.
+let postflightNoCredentialMark = "##[notice]no CLOUDFLARE_API_TOKEN"
+
+let postflightGroupStart = "##[group]"
+
+let postflightGroupEnd = "##[endgroup]"
+
+// A publication starts each downstream workflow by a dispatch at the tag. A run that a push started at the same commit, or a
+// dispatch on a branch, stands for none of them.
+let postflightDispatchEvent = "workflow_dispatch"
+
+let postflightCompletedStatus = "completed"
+
+let postflightSuccessConclusion = "success"
+
+let postflightSkippedConclusion = "skipped"
+
+let postflightNoConclusion = "null"
+
+let postflightRunsMember = "workflow_runs"
+
+let postflightJobsMember = "jobs"
+
+let postflightAssetsRow = "release-assets"
+
+let postflightLatestRow = "latest-redirect"
+
+let postflightBlogRow = "blog-post"
+
+let postflightNotesRow = "release-notes-page"
+
+let postflightDeployedRow = "website-deployed"
+
+let postflightPublisherField = "publisher"
+
+let postflightNameField = "name"
+
+let postflightMarketplaceUrl = "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery"
+
+let postflightMarketplaceAccept = "application/json;api-version=3.0-preview.1"
+
+// The gallery's filter on `<publisher>.<name>`, and its flags IncludeVersions | IncludeLatestVersionOnly, which make the one
+// version it lists the one it serves.
+let postflightMarketplaceFilterByName = 7
+
+let postflightMarketplaceFlags = 513
+
+let postflightOpenVsxUrl = "https://open-vsx.org/api"
+
+enum PostflightRegistry
+	marketplace = "extension-marketplace"
+	openvsx = "extension-openvsx"
+end 'PostflightRegistry'
+
+let postflightRegistries = [PostflightRegistry.marketplace, PostflightRegistry.openvsx]
+
+typealias GitHubId = int(0 to i64.max)
+
+// Where the tag's workflow runs are asked for.
+union PostflightRuns
+	unanswerable(reason String)
+	at(commit String)
+end 'PostflightRuns'
+
+type PostflightRun
+	var id as GitHubId
+	var status as String
+	// None while the run has not finished.
+	var conclusion as Option with String
+	var url as String
+
+	static function make(id GitHubId, status String, consumes conclusion Option with String, url String) returns Self
+		return Self{id: id, status: status.clone(), conclusion: conclusion, url: url.clone()}
+	end 'make'
+end 'PostflightRun'
+
+type PostflightJob
+	var id as GitHubId
+	// None while the job has not finished.
+	var conclusion as Option with String
+
+	static function make(id GitHubId, consumes conclusion Option with String) returns Self
+		return Self{id: id, conclusion: conclusion}
+	end 'make'
+end 'PostflightJob'
+
+// What a request for a page or a registry's answer came to. Only a whole answer with status 200 is served.
+union PostflightAnswer
+	served(body String)
+	// The status, or what kept the answer from arriving, and what else there is to say of it.
+	unserved(status String, detail String)
+end 'PostflightAnswer'
+
+// What the rows of the two registries are about.
+union PostflightExtension
+	skipped(reason String)
+	failed(reason String, detail String)
+	published(version String, publisher String, name String)
+end 'PostflightExtension'
+
+function postflightUsage() returns StringArray
+	return ["release postflight <X.Y.Z>", "    check what the published release shows: its assets, the site, the extension's registries and the workflows.", "    A FAIL exits {exitFailed}; a SKIPPED check tested nothing and is not a pass"]
+end 'postflightUsage'
+
+function runPostflight(args StringArray, root String, mutates processes P, mutates http H, mutates clock C, mutates terminal T) uses P, H, C, T returns ExitCode where P implements ProcessDoor, H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let noFlag = Option.none as Option with String
+	match versionLine(args, flag: noFlag, missing: "release: pass the published version, e.g. release postflight 0.2.2") 'request'
+		help then return saidUsage(postflightUsage(), terminal: terminal)
+		refused(message) then return refusedArguments(message, terminal: terminal)
+		about(version, _) then return postflightReport(version, root: root, processes: processes, http: http, clock: clock, terminal: terminal)
+	end 'request'
+end 'runPostflight'
+
+function postflightVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runPostflight(args, root: runRoot, processes: doors.processes, http: doors.http, clock: doors.clock, terminal: doors.terminal)
+end 'postflightVerb'
+
+function postflightReport(version ReleaseVersion, root String, mutates processes P, mutates http H, mutates clock C, mutates terminal T) uses P, H, C, T returns ExitCode where P implements ProcessDoor, H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let targets = try releaseTargetsOrRefuse(root) otherwise (refusal) 'untargeted'
+		terminal.complain(refusal.message())
+		return exitFailed
+	end 'untargeted'
+	let tag = version.tag()
+	let ghUnavailable = ghReason(processes)
+	let localCommit = postflightLocalCommit(root, tag: tag, processes: processes)
+	let runs = postflightRunsAt(tag, localCommit: localCommit, ghUnavailable: ghUnavailable, processes: processes)
+	terminal.say("release: {tag}\n")
+	var report = Report.make()
+	let assets = postflightAssets(version, targets: targets, ghUnavailable: ghUnavailable, processes: processes)
+	report.add(assets, terminal: terminal)
+	let latest = postflightLatest(tag, http: http, clock: clock, terminal: terminal)
+	report.add(latest, terminal: terminal)
+	let post = postflightBlogPost(version, http: http, clock: clock, terminal: terminal)
+	report.add(post, terminal: terminal)
+	let notes = postflightNotesPage(version, http: http, clock: clock, terminal: terminal)
+	report.add(notes, terminal: terminal)
+	for name in postflightInstallers 'installers'
+		let installer = postflightInstaller(name, root: root, tag: tag, ghUnavailable: ghUnavailable, processes: processes, http: http, clock: clock, terminal: terminal)
+		report.add(installer, terminal: terminal)
+	end 'installers'
+	let shipped = postflightExtensionAt(tag, root: root, localCommit: localCommit, processes: processes)
+	let lastRegistry = try postflightRegistries.last() otherwise panic("postflightReport: there are registries")
+	for registry in postflightRegistries 'registries'
+		let row = postflightExtensionRow(registry, shipped: shipped, tag: tag, showsDetail: registry == lastRegistry, http: http, clock: clock, terminal: terminal)
+		report.add(row, terminal: terminal)
+	end 'registries'
+	let deployed = postflightDeployed(tag, runs: runs, processes: processes)
+	report.add(deployed, terminal: terminal)
+	for workflow in downstreamWorkflows 'workflows'
+		let ran = postflightWorkflow(workflow, tag: tag, runs: runs, processes: processes)
+		report.add(ran, terminal: terminal)
+	end 'workflows'
+	return report.summary(terminal)
+end 'postflightReport'
+
+// The tag's commit as this repository has it, none where it has no such tag.
+function postflightLocalCommit(root String, tag String, mutates processes P) uses P returns Option with String where P implements ProcessDoor
+	let arguments = ["rev-parse", "-q", "--verify", "refs/tags/{tag}^\{commit\}"]
+	let commit = try gitOutput(root, arguments: arguments, processes: processes) otherwise return Option.none
+	return Option.some(commit.trim().clone())
+end 'postflightLocalCommit'
+
+// The downstream runs are found by the tag's commit, which this repository names offline and GitHub where the tag was not
+// fetched.
+function postflightRunsAt(tag String, localCommit Option with String, ghUnavailable Option with String, mutates processes P) uses P returns PostflightRuns where P implements ProcessDoor
+	match ghUnavailable 'gh'
+		some(reason) then return PostflightRuns.unanswerable(reason.clone())
+		none then break
+	end 'gh'
+	match localCommit 'local'
+		some(commit) then return PostflightRuns.at(commit.clone())
+		none then return postflightCommitOnGitHub(tag, processes: processes)
+	end 'local'
+end 'postflightRunsAt'
+
+function postflightCommitOnGitHub(tag String, mutates processes P) uses P returns PostflightRuns where P implements ProcessDoor
+	let unresolved = "{tag} does not resolve to a commit here — run: git fetch origin --tags"
+	let answer = try ghGet("repos/{releaseRepository}/commits/{tag}", processes: processes) otherwise return PostflightRuns.unanswerable(unresolved)
+	match jsonText(answer, node: answer.root, name: "sha") 'sha'
+		some(commit) then return PostflightRuns.at(commit.clone())
+		none then return PostflightRuns.unanswerable(unresolved)
+	end 'sha'
+end 'postflightCommitOnGitHub'
+
+// Both installers download one archive and SHA256SUMS and verify one against the other, so a missing checksum file fails every
+// install and a missing archive fails a platform's. An asset that nobody expects is one that nothing downstream reads.
+function postflightAssets(version ReleaseVersion, targets ReleaseTargets, ghUnavailable Option with String, mutates processes P) uses P returns Row where P implements ProcessDoor
+	match ghUnavailable 'gh'
+		some(reason) then return Row.skip(postflightAssetsRow, reason: reason.clone())
+		none then break
+	end 'gh'
+	let tag = version.tag()
+	let path = "repos/{releaseRepository}/releases/tags/{tag}"
+	let release = try ghGet(path, processes: processes) otherwise (error) 'unread'
+		return postflightUnreadRelease(tag, said: error.message())
+	end 'unread'
+	match consumes postflightAssetNames(release) 'attached'
+		some(attached) then return postflightAttached(tag, attached: attached, expected: releaseAssetNames(version, targets: targets))
+		none then return postflightUnreadRelease(tag, said: GhError.notAList(path).message())
+	end 'attached'
+end 'postflightAssets'
+
+function postflightUnreadRelease(tag String, said String) returns Row
+	var row = Row.fail(postflightAssetsRow, reason: "gh cannot read a release {tag}")
+	row.detail(said)
+	return row
+end 'postflightUnreadRelease'
+
+// The names of the release's assets, none where the answer is no release with a name for each.
+function postflightAssetNames(release JsonDoc) returns Option with StringArray
+	match consumes pageItems(release, member: Option.some("assets")) 'listed'
+		some(assets) then return postflightNamesOf(release, nodes: assets)
+		none then return Option.none
+	end 'listed'
+end 'postflightAssetNames'
+
+function postflightNamesOf(release JsonDoc, nodes JsonNodeIdArray) returns Option with StringArray
+	var names = StringArray.create(0)
+	for node in nodes 'assets'
+		match jsonText(release, node: node, name: "name") 'name'
+			some(name) then names.push(name.clone())
+			none then return Option.none
+		end 'name'
+	end 'assets'
+	return Option.some(names)
+end 'postflightNamesOf'
+
+function postflightAttached(tag String, attached StringArray, expected StringArray) returns Row
+	var missing = ""
+	for name in expected 'expected'
+		if not attached.contains(name) then missing = "{missing} {name}"
+	end 'expected'
+	if not missing.isEmpty() then return Row.fail(postflightAssetsRow, reason: "{tag} is missing:{missing}")
+	var unexpected = ""
+	for name in attached 'attached'
+		if not expected.contains(name) then unexpected = "{unexpected} {name}"
+	end 'attached'
+	if not unexpected.isEmpty() then return Row.fail(postflightAssetsRow, reason: "{tag} carries assets nothing downstream reads:{unexpected}")
+	return Row.pass(postflightAssetsRow, reason: "every target's archive and {checksumsAsset} are attached")
+end 'postflightAttached'
+
+// Both one-line installers take the version that `releases/latest` redirects to, so a release that did not become the latest
+// is one that nobody installs.
+function postflightLatest(tag String, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns Row where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let call = HttpCall.get("{releasesUrl()}/latest")
+	match followedGet(call, http: http, clock: clock, terminal: terminal) 'followed'
+		arrived(url, outcome) then return postflightLanded(tag, url: url, outcome: outcome)
+		refused(reason) then return postflightNoLatest("a redirect that is not followed", detail: reason)
+	end 'followed'
+end 'postflightLatest'
+
+function postflightLanded(tag String, url String, outcome HttpOutcome) returns Row
+	match postflightAnswerOf(outcome) 'answer'
+		served then return postflightLatestIs(tag, url: url)
+		unserved then return postflightNoLatest(outcome.answerText(), detail: "")
+	end 'answer'
+end 'postflightLanded'
+
+function postflightLatestIs(tag String, url String) returns Row
+	if url == releasePageUrl(tag) then return Row.pass(postflightLatestRow, reason: "releases/latest resolves to {tag}")
+	return Row.fail(postflightLatestRow, reason: "releases/latest resolves to {url}, not {tag} — the installers take that one")
+end 'postflightLatestIs'
+
+function postflightNoLatest(answer String, detail String) returns Row
+	var row = Row.fail(postflightLatestRow, reason: "releases/latest answered {answer}, so it names no release")
+	row.detail(detail)
+	return row
+end 'postflightNoLatest'
+
+function postflightAnswerOf(outcome HttpOutcome) returns PostflightAnswer
+	match outcome 'outcome'
+		answered(reply) then return postflightReplyAnswer(reply)
+		failed(failure) then return PostflightAnswer.unserved(failure.text(), detail: "")
+	end 'outcome'
+end 'postflightAnswerOf'
+
+function postflightReplyAnswer(reply HttpReply) returns PostflightAnswer
+	if reply.status == postflightHttpOk then return PostflightAnswer.served(reply.body.clone())
+	return PostflightAnswer.unserved("{reply.status}", detail: "")
+end 'postflightReplyAnswer'
+
+// A GET follows its redirects. A POST is a registry's query, which only reads, so it is tried again as a GET is.
+function postflightExchange(call HttpCall, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns PostflightAnswer where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	if call.method != HttpMethod.get then return postflightAnswerOf(fetch(call, http: http, clock: clock, terminal: terminal))
+	match followedGet(call, http: http, clock: clock, terminal: terminal) 'followed'
+		arrived(_, outcome) then return postflightAnswerOf(outcome)
+		refused(reason) then return PostflightAnswer.unserved("a redirect that is not followed", detail: reason.clone())
+	end 'followed'
+end 'postflightExchange'
+
+function postflightUnserved(name String, reason String, detail String) returns Row
+	var row = Row.fail(name, reason: reason)
+	row.detail(detail)
+	return row
+end 'postflightUnserved'
+
+// The published notes link to this post by name, and notes published once are not corrected by a later deploy.
+function postflightBlogPost(version ReleaseVersion, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns Row where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let url = version.postUrl()
+	match postflightExchange(HttpCall.get(url), http: http, clock: clock, terminal: terminal) 'answer'
+		served then return Row.pass(postflightBlogRow, reason: url)
+		unserved(status, detail) then return postflightUnserved(postflightBlogRow, reason: "{url} returns {status} — the release notes link to it", detail: detail)
+	end 'answer'
+end 'postflightBlogPost'
+
+// The page carries every release, so this release's number on it says that the deploy built from the tag.
+function postflightNotesPage(version ReleaseVersion, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns Row where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let url = releaseNotesPageUrl()
+	match postflightExchange(HttpCall.get(url), http: http, clock: clock, terminal: terminal) 'answer'
+		served(body) then return postflightNamed(version.number, url: url, body: body)
+		unserved(status, detail) then return postflightUnserved(postflightNotesRow, reason: "{url} returns {status}", detail: detail)
+	end 'answer'
+end 'postflightNotesPage'
+
+function postflightNamed(number String, url String, body String) returns Row
+	if postflightNames(body, number: number) then return Row.pass(postflightNotesRow, reason: "{url} names {number}")
+	return Row.fail(postflightNotesRow, reason: "{url} is served but does not name {number} — it was built before the tag")
+end 'postflightNamed'
+
+// Whether the text names the version itself: an occurrence of the number that is no part of a longer one, as `0.2.2` is of
+// `0.2.20`, `10.2.2` and `0.2.2-rc1`.
+function postflightNames(text String, number String) returns bool
+	let bytes = text.toByteArray()
+	let pieces = text.split(number)
+	var start = 0 as Count
+	for piece in pieces 'pieces'
+		start = try start + piece.byteLength() otherwise panic("postflightNames: a place past the text")
+		let past = try start + number.byteLength() otherwise panic("postflightNames: a place past the text")
+		// No occurrence follows the last piece.
+		if past > bytes.count() then break 'pieces'
+		if not postflightGoesOnBefore(bytes, start: start) and not postflightGoesOnAfter(bytes, past: past) then return true
+		start = past
+	end 'pieces'
+	return false
+end 'postflightNames'
+
+// A digit, or a digit and a dot, ahead of the place.
+function postflightGoesOnBefore(bytes ByteArray, start Count) returns bool
+	if start == 0 then return false
+	let digits = decimalDigits.toByteArray()
+	let previous = try bytes.get(start - 1) otherwise panic("postflightGoesOnBefore: a place inside the text")
+	if digits.contains(previous) then return true
+	if start == 1 or not ".".toByteArray().contains(previous) then return false
+	let beforeDot = try bytes.get(start - 2) otherwise panic("postflightGoesOnBefore: a place inside the text")
+	return digits.contains(beforeDot)
+end 'postflightGoesOnBefore'
+
+// A digit or a letter at the place, or a dot or a hyphen and then one.
+function postflightGoesOnAfter(bytes ByteArray, past Count) returns bool
+	if past >= bytes.count() then return false
+	let next = bytes.get(past)
+	if postflightIsOfAWord(next) then return true
+	if not ".-".toByteArray().contains(next) or past + 1 >= bytes.count() then return false
+	let afterMark = bytes.get(past + 1)
+	return postflightIsOfAWord(afterMark)
+end 'postflightGoesOnAfter'
+
+function postflightIsOfAWord(byte Byte) returns bool
+	return versionSuffixBytes.toByteArray().contains(byte) and not ".".toByteArray().contains(byte)
+end 'postflightIsOfAWord'
+
+// `maxon upgrade` of every shipped compiler fetches the served installers as it runs, so a stale one breaks upgrading, and
+// without a sign: it still installs the release before.
+function postflightInstaller(name String, root String, tag String, ghUnavailable Option with String, mutates processes P, mutates http H, mutates clock C, mutates terminal T) uses P, H, C, T returns Row where P implements ProcessDoor, H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let row = "served-{name}"
+	let path = publicFile(name)
+	var copy = ""
+	match consumes postflightTaggedFile(path, root: root, tag: tag, ghUnavailable: ghUnavailable, processes: processes) 'copy'
+		some(text) then copy = text
+		none then return Row.skip(row, reason: "no copy of {path} at {tag} here — run: git fetch origin --tags")
+	end 'copy'
+	let url = "{siteUrl}/{name}"
+	match postflightExchange(HttpCall.get(url), http: http, clock: clock, terminal: terminal) 'answer'
+		served(body) then return postflightCompared(row, url: url, path: path, tag: tag, same: body == copy)
+		unserved(status, detail) then return postflightUnserved(row, reason: "{url} returns {status}", detail: detail)
+	end 'answer'
+end 'postflightInstaller'
+
+// The file as committed at the tag, from this repository or else from GitHub; none where neither has it.
+function postflightTaggedFile(path String, root String, tag String, ghUnavailable Option with String, mutates processes P) uses P returns Option with String where P implements ProcessDoor
+	match consumes postflightLocalFile(path, root: root, tag: tag, processes: processes) 'local'
+		some(text) then return Option.some(text)
+		none then break
+	end 'local'
+	if ghUnavailable.isSome() then return Option.none
+	let text = try ghFile("repos/{releaseRepository}/contents/{path}?ref={tag}", processes: processes) otherwise return Option.none
+	return Option.some(text)
+end 'postflightTaggedFile'
+
+function postflightLocalFile(path String, root String, tag String, mutates processes P) uses P returns Option with String where P implements ProcessDoor
+	let file = try gitFileAt(root, revision: tag, path: path, processes: processes) otherwise return Option.none
+	return file
+end 'postflightLocalFile'
+
+function postflightCompared(row String, url String, path String, tag String, same bool) returns Row
+	if same then return Row.pass(row, reason: "{url} is the copy at {tag}, byte for byte")
+	var differs = Row.fail(row, reason: "{url} differs from {path} at {tag} — the deploy did not reach the site")
+	differs.note("Every shipped compiler's `maxon upgrade` fetches this file at run time.")
+	return differs
+end 'postflightCompared'
+
+// The gate at the tag says whether the release publishes the extension, and the tag's manifest says under which version.
+function postflightExtensionAt(tag String, root String, localCommit Option with String, mutates processes P) uses P returns PostflightExtension where P implements ProcessDoor
+	if not localCommit.isSome() then return PostflightExtension.skipped("no tag {tag} here to ask the extension gate at — run: git fetch origin --tags")
+	let refusal = "the extension gate refuses {tag}, so it cannot have published the extension it changed"
+	let newest = Option.none as Option with String
+	let gate = try extensionGate(root, revision: tag, previous: newest, processes: processes) otherwise (error) 'undecided'
+		return PostflightExtension.failed(refusal, detail: error.message())
+	end 'undecided'
+	match gate.decision 'decision'
+		skip then return PostflightExtension.skipped("the gate at {tag} answers '{gate.decision.rawValue}': this release publishes no extension")
+		refused then return PostflightExtension.failed(refusal, detail: gate.explanationText())
+		publish then return postflightManifest(root, tag: tag, processes: processes)
+	end 'decision'
+end 'postflightExtensionAt'
+
+function postflightManifest(root String, tag String, mutates processes P) uses P returns PostflightExtension where P implements ProcessDoor
+	var values = StringArray.create(0)
+	for field in [versionField, postflightPublisherField, postflightNameField] 'fields'
+		let value = try extensionManifestField(root, revision: tag, field: field, processes: processes) otherwise (error) 'unread'
+			return PostflightExtension.failed(error.message(), detail: "")
+		end 'unread'
+		match value 'named'
+			some(text) then values.push(text.clone())
+			none then return PostflightExtension.failed("{extensionManifest} at {tag} declares no {field}", detail: "")
+		end 'named'
+	end 'fields'
+	let version = try values.get(0) otherwise panic("postflightManifest: a value for each field")
+	let publisher = try values.get(1) otherwise panic("postflightManifest: a value for each field")
+	let name = try values.get(2) otherwise panic("postflightManifest: a value for each field")
+	return PostflightExtension.published(version.clone(), publisher: publisher.clone(), name: name.clone())
+end 'postflightManifest'
+
+// What each registry answers is what users install. The two rows of a refused gate share one detail, shown under the last.
+function postflightExtensionRow(registry PostflightRegistry, shipped PostflightExtension, tag String, showsDetail bool, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns Row where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	match shipped 'shipped'
+		skipped(reason) then return Row.skip(registry.rawValue, reason: reason.clone())
+		failed(reason, detail) then return postflightUnpublished(registry, reason: reason, detail: detail, showsDetail: showsDetail)
+		published(version, publisher, name) then return postflightServedBy(registry, version: version, publisher: publisher, name: name, tag: tag, http: http, clock: clock, terminal: terminal)
+	end 'shipped'
+end 'postflightExtensionRow'
+
+function postflightUnpublished(registry PostflightRegistry, reason String, detail String, showsDetail bool) returns Row
+	var row = Row.fail(registry.rawValue, reason: reason)
+	if showsDetail then row.detail(detail)
+	return row
+end 'postflightUnpublished'
+
+function postflightQuery(registry PostflightRegistry, publisher String, name String) returns HttpCall
+	match registry 'registry'
+		marketplace then return postflightMarketplaceQuery("{publisher}.{name}")
+		openvsx then return HttpCall.get("{postflightOpenVsxUrl}/{publisher}/{name}")
+	end 'registry'
+end 'postflightQuery'
+
+function postflightMarketplaceQuery(id String) returns HttpCall
+	let body = "\{\"filters\":[\{\"criteria\":[\{\"filterType\":{postflightMarketplaceFilterByName},\"value\":{Json.quote(id)}\}]\}],\"flags\":{postflightMarketplaceFlags}\}"
+	var call = HttpCall.post(postflightMarketplaceUrl, body: body)
+	call.setHeader("Content-Type", value: "application/json")
+	call.setHeader("Accept", value: postflightMarketplaceAccept)
+	return call
+end 'postflightMarketplaceQuery'
+
+function postflightServedBy(registry PostflightRegistry, version String, publisher String, name String, tag String, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns Row where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let call = postflightQuery(registry, publisher: publisher, name: name)
+	let url = call.url.clone()
+	match postflightExchange(call, http: http, clock: clock, terminal: terminal) 'answer'
+		served(body) then return postflightVersionRow(registry, version: version, id: "{publisher}.{name}", url: url, body: body, tag: tag)
+		unserved(status, detail) then return postflightUnserved(registry.rawValue, reason: "{url} returns {status}", detail: detail)
+	end 'answer'
+end 'postflightServedBy'
+
+function postflightVersionRow(registry PostflightRegistry, version String, id String, url String, body String, tag String) returns Row
+	match consumes postflightServedVersion(registry, body: body) 'served'
+		some(served) then return postflightVersionIs(registry, version: version, id: id, served: served, tag: tag)
+		none then return Row.fail(registry.rawValue, reason: "{url} serves no version of {id}")
+	end 'served'
+end 'postflightVersionRow'
+
+function postflightVersionIs(registry PostflightRegistry, version String, id String, served String, tag String) returns Row
+	if served == version then return Row.pass(registry.rawValue, reason: "serves {id} {version}, the manifest's at {tag}")
+	return Row.fail(registry.rawValue, reason: "serves {id} {served}, not {version} — the manifest's at {tag}")
+end 'postflightVersionIs'
+
+// The version that a registry's answer says it serves, none where the answer names none.
+function postflightServedVersion(registry PostflightRegistry, body String) returns Option with String
+	let answer = try Json.parse(body) otherwise return Option.none
+	var version = Option.none as Option with String
+	match registry 'registry'
+		marketplace then version = postflightGalleryVersion(answer)
+		openvsx then version = jsonText(answer, node: answer.root, name: "version")
+	end 'registry'
+	match version 'named'
+		some(text) then return nonEmptyText(text)
+		none then return Option.none
+	end 'named'
+end 'postflightServedVersion'
+
+// The first version of the first extension of the first result of the gallery's answer.
+function postflightGalleryVersion(answer JsonDoc) returns Option with String
+	var node = answer.root
+	for list in ["results", "extensions", "versions"] 'lists'
+		match postflightFirstOf(answer, node: node, name: list) 'first'
+			some(element) then node = element
+			none then return Option.none
+		end 'first'
+	end 'lists'
+	return jsonText(answer, node: node, name: "version")
+end 'postflightGalleryVersion'
+
+// The first element of the node's member of that name, none where there is no such element.
+function postflightFirstOf(doc JsonDoc, node JsonNodeId, name String) returns Option with JsonNodeId
+	match jsonMember(doc, node: node, name: name) 'list'
+		some(list) then return postflightFirstElement(doc, node: list)
+		none then return Option.none
+	end 'list'
+end 'postflightFirstOf'
+
+function postflightFirstElement(doc JsonDoc, node JsonNodeId) returns Option with JsonNodeId
+	let first = try doc.arrayAt(node, index: 0) otherwise return Option.none
+	return Option.some(first)
+end 'postflightFirstElement'
+
+// The items of a page that `ghPages` gave, which holds a list.
+function postflightItems(page JsonDoc, member String) returns JsonNodeIdArray
+	match consumes pageItems(page, member: Option.some(member.clone())) 'items'
+		some(items) then return items
+		none then panic("postflightItems: a page of ghPages holds a list")
+	end 'items'
+end 'postflightItems'
+
+// The newest run of the workflow that a dispatch started at the tag, none where there is none. GitHub lists runs newest first.
+function postflightTaggedRun(workflow String, tag String, commit String, mutates processes P) uses P returns Option with PostflightRun throws GhError where P implements ProcessDoor
+	let path = "repos/{releaseRepository}/actions/workflows/{workflow}.yml/runs?head_sha={commit}"
+	let pages = try ghPages(path, member: Option.some(postflightRunsMember), processes: processes)
+	for page in pages 'pages'
+		for node in postflightItems(page, member: postflightRunsMember) 'runs'
+			if postflightDispatchedAt(page, node: node, tag: tag) then return Option.some(try postflightRun(page, node: node, path: path))
+		end 'runs'
+	end 'pages'
+	return Option.none
+end 'postflightTaggedRun'
+
+function postflightDispatchedAt(page JsonDoc, node JsonNodeId, tag String) returns bool
+	return postflightMemberIs(page, node: node, name: "event", value: postflightDispatchEvent) and postflightMemberIs(page, node: node, name: "head_branch", value: tag)
+end 'postflightDispatchedAt'
+
+function postflightMemberIs(doc JsonDoc, node JsonNodeId, name String, value String) returns bool
+	match jsonText(doc, node: node, name: name) 'text'
+		some(text) then return text == value
+		none then return false
+	end 'text'
+end 'postflightMemberIs'
+
+function postflightRun(page JsonDoc, node JsonNodeId, path String) returns PostflightRun throws GhError
+	let id = try postflightId(page, node: node, path: path)
+	let status = try postflightText(page, node: node, name: "status", path: path)
+	let url = try postflightText(page, node: node, name: "html_url", path: path)
+	return PostflightRun.make(id, status: status, conclusion: jsonText(page, node: node, name: "conclusion"), url: url)
+end 'postflightRun'
+
+function postflightId(doc JsonDoc, node JsonNodeId, path String) returns GitHubId throws GhError
+	match jsonNumber(doc, node: node, name: "id") 'id'
+		some(number) then return try number as GitHubId otherwise throw postflightShort(path, member: "id")
+		none then throw postflightShort(path, member: "id")
+	end 'id'
+end 'postflightId'
+
+function postflightText(doc JsonDoc, node JsonNodeId, name String, path String) returns String throws GhError
+	match jsonText(doc, node: node, name: name) 'text'
+		some(text) then return text.clone()
+		none then throw postflightShort(path, member: name)
+	end 'text'
+end 'postflightText'
+
+function postflightShort(path String, member String) returns GhError
+	return GhError.refused(path.clone(), said: "release: gh api {path} answered an entry with no {member}")
+end 'postflightShort'
+
+// The job that deploys, of the run's latest attempt; none where the run lists no such job.
+function postflightDeployJobOf(run GitHubId, mutates processes P) uses P returns Option with PostflightJob throws GhError where P implements ProcessDoor
+	let path = "repos/{releaseRepository}/actions/runs/{run}/jobs"
+	let pages = try ghPages(path, member: Option.some(postflightJobsMember), processes: processes)
+	for page in pages 'pages'
+		for node in postflightItems(page, member: postflightJobsMember) 'jobs'
+			if not postflightMemberIs(page, node: node, name: "name", value: postflightDeployJob) then continue 'jobs'
+			let id = try postflightId(page, node: node, path: path)
+			return Option.some(PostflightJob.make(id, conclusion: jsonText(page, node: node, name: "conclusion")))
+		end 'jobs'
+	end 'pages'
+	return Option.none
+end 'postflightDeployJobOf'
+
+// The deploy job's conclusion is not read for success: it is skipped where the build failed, and its step exits 0 having
+// deployed nothing where a credential is missing. The step's own output is the one record of the deployment.
+function postflightDeployed(tag String, runs PostflightRuns, mutates processes P) uses P returns Row where P implements ProcessDoor
+	match runs 'runs'
+		unanswerable(reason) then return Row.skip(postflightDeployedRow, reason: reason.clone())
+		at(commit) then return postflightDeployedAt(tag, commit: commit, processes: processes)
+	end 'runs'
+end 'postflightDeployed'
+
+function postflightDeployedAt(tag String, commit String, mutates processes P) uses P returns Row where P implements ProcessDoor
+	let found = try postflightTaggedRun(postflightWebsiteWorkflow, tag: tag, commit: commit, processes: processes) otherwise (error) 'unlisted'
+		return postflightUnlisted(postflightDeployedRow, workflow: postflightWebsiteWorkflow, tag: tag, said: error.message())
+	end 'unlisted'
+	match consumes found 'run'
+		some(run) then return postflightDeployOf(run, tag: tag, processes: processes)
+		none then return Row.fail(postflightDeployedRow, reason: "no {postflightWebsiteWorkflow} run at {tag} — publish starts it, so a missing run means it never did")
+	end 'run'
+end 'postflightDeployedAt'
+
+function postflightUnlisted(row String, workflow String, tag String, said String) returns Row
+	var failed = Row.fail(row, reason: "gh could not list {workflow} runs at {tag}")
+	failed.detail(said)
+	return failed
+end 'postflightUnlisted'
+
+function postflightDeployOf(run PostflightRun, tag String, mutates processes P) uses P returns Row where P implements ProcessDoor
+	let job = try postflightDeployJobOf(run.id, processes: processes) otherwise (error) 'unlisted'
+		var failed = Row.fail(postflightDeployedRow, reason: "gh could not list the jobs of the {postflightWebsiteWorkflow} run at {tag} — {run.url}")
+		failed.detail(error.message())
+		return failed
+	end 'unlisted'
+	match consumes job 'job'
+		some(deploy) then return postflightDeployJobRow(deploy, url: run.url, processes: processes)
+		none then return postflightNoDeployJob(run, tag: tag)
+	end 'job'
+end 'postflightDeployOf'
+
+// A job that waits for the build is not listed until the build is done, so only a finished run that lacks it has none.
+function postflightNoDeployJob(run PostflightRun, tag String) returns Row
+	if run.status != postflightCompletedStatus then return postflightUnfinishedDeploy(run.url)
+	return Row.fail(postflightDeployedRow, reason: "the {postflightWebsiteWorkflow} run at {tag} has no {postflightDeployJob} job — {run.url}")
+end 'postflightNoDeployJob'
+
+function postflightUnfinishedDeploy(url String) returns Row
+	return Row.skip(postflightDeployedRow, reason: "{postflightDeployJob} has not finished — {url}")
+end 'postflightUnfinishedDeploy'
+
+function postflightDeployJobRow(job PostflightJob, url String, mutates processes P) uses P returns Row where P implements ProcessDoor
+	match job.conclusion 'conclusion'
+		some(word) then return postflightConcludedDeploy(word, job: job.id, url: url, processes: processes)
+		none then return postflightUnfinishedDeploy(url)
+	end 'conclusion'
+end 'postflightDeployJobRow'
+
+function postflightConcludedDeploy(conclusion String, job GitHubId, url String, mutates processes P) uses P returns Row where P implements ProcessDoor
+	if conclusion == postflightSkippedConclusion then return Row.fail(postflightDeployedRow, reason: "{postflightDeployJob} SKIPPED — its build failed, so nothing was deployed — {url}")
+	let log = try ghText("repos/{releaseRepository}/actions/jobs/{job}/logs", processes: processes) otherwise (error) 'gone'
+		var unread = Row.skip(postflightDeployedRow, reason: "the run's logs are gone, so the deploy step's own output cannot be read — {url}")
+		unread.detail(error.message())
+		return unread
+	end 'gone'
+	return postflightLogRow(log, url: url)
+end 'postflightConcludedDeploy'
+
+function postflightLogRow(log String, url String) returns Row
+	let output = postflightOutputOf(log)
+	if output.contains(postflightDeployedMark) then return Row.pass(postflightDeployedRow, reason: "{postflightDeployStep} reported '{postflightDeployedMark}'")
+	if output.contains(postflightNoCredentialMark) then return Row.fail(postflightDeployedRow, reason: "{postflightDeployStep} found no Cloudflare credential and deployed nothing — {url}")
+	return Row.fail(postflightDeployedRow, reason: "{postflightDeployStep} never reported '{postflightDeployedMark}' — {url}")
+end 'postflightLogRow'
+
+// What the job's steps wrote. A log also holds each script that the runner echoes, between `##[group]` and `##[endgroup]`,
+// the text of the notices that the script might write included. The log names no job step, so the whole job is read.
+function postflightOutputOf(log String) returns String
+	var written = StringArray.create(0)
+	var echoed = false
+	for line in log.split("\n") 'lines'
+		if line.contains(postflightGroupStart) then echoed = true
+		if not echoed then written.push(line.clone())
+		if line.contains(postflightGroupEnd) then echoed = false
+	end 'lines'
+	return written.joined(separator: "\n")
+end 'postflightOutputOf'
+
+// `publish` dispatches each downstream workflow at the tag and nothing else starts them there, so a run that is missing is a
+// release that the workflow still does not describe.
+function postflightWorkflow(workflow String, tag String, runs PostflightRuns, mutates processes P) uses P returns Row where P implements ProcessDoor
+	let row = "workflow-{workflow}"
+	match runs 'runs'
+		unanswerable(reason) then return Row.skip(row, reason: reason.clone())
+		at(commit) then return postflightWorkflowAt(row, workflow: workflow, tag: tag, commit: commit, processes: processes)
+	end 'runs'
+end 'postflightWorkflow'
+
+function postflightWorkflowAt(row String, workflow String, tag String, commit String, mutates processes P) uses P returns Row where P implements ProcessDoor
+	let found = try postflightTaggedRun(workflow, tag: tag, commit: commit, processes: processes) otherwise (error) 'unlisted'
+		return postflightUnlisted(row, workflow: workflow, tag: tag, said: error.message())
+	end 'unlisted'
+	match consumes found 'run'
+		some(run) then return postflightRunRow(row, run: run, tag: tag)
+		none then return Row.fail(row, reason: "MISSING — no {workflow} run at {tag}; publish dispatches it, so it never started")
+	end 'run'
+end 'postflightWorkflowAt'
+
+function postflightRunRow(row String, run PostflightRun, tag String) returns Row
+	if run.status != postflightCompletedStatus then return Row.skip(row, reason: "still {run.status} — {run.url}")
+	var conclusion = postflightNoConclusion.clone()
+	match run.conclusion 'conclusion'
+		some(word) then conclusion = word.clone()
+		none then break
+	end 'conclusion'
+	if conclusion == postflightSuccessConclusion then return Row.pass(row, reason: "ran at {tag} and succeeded")
+	return Row.fail(row, reason: "{conclusion} — {run.url}")
+end 'postflightRunRow'

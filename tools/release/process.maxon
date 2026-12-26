@@ -1,0 +1,120 @@
+// The process door: every program that a verb starts, it starts through a `ProcessDoor`.
+
+typealias ChildExitStatus = int(0 to u32.max)
+
+// A shell reports a child that a signal ended as this past the signal's number.
+let signalStatusBase = 128
+
+let processDeadlineMs = 600000 as WaitDeadlineMs
+
+// The library's limit of a collected stream that keeps all it reads.
+let keepAllOutput = 0 as ByteLimit
+
+let pathSeparator = "/"
+
+type ProcessRequest
+	// A name is looked for on PATH; a path, which holds a `/`, is relative to the directory.
+	var program as String
+	var arguments as StringArray
+	var directory as String
+	// Variables set over the ones the child inherits.
+	var environment as EnvMap
+	// The child's standard input, which is empty where there is none.
+	var input as Option with String
+	// The file that takes the child's standard output in place of `ProcessResult.stdout`.
+	var outputFile as Option with String
+	var deadline as WaitDeadlineMs
+
+	static function of(program String, arguments StringArray, directory String = ".") returns Self
+		return Self{program: program.clone(), arguments: arguments.clone(), directory: directory.clone(), environment: EnvMap.create(), input: Option.none, outputFile: Option.none, deadline: processDeadlineMs}
+	end 'of'
+
+	// commandText is the program and its arguments on one line, as a message names them.
+	function commandText() returns String
+		var words = StringArray.create(0)
+		words.push(self.program.clone())
+		words.append(self.arguments.clone())
+		return words.joined(separator: " ")
+	end 'commandText'
+end 'ProcessRequest'
+
+type ProcessResult
+	var status as ChildExitStatus
+	var stdout as String
+	var stderr as String
+
+	static function make(status ChildExitStatus, stdout String, stderr String) returns Self
+		return Self{status: status, stdout: stdout.clone(), stderr: stderr.clone()}
+	end 'make'
+
+	function succeeded() returns bool
+		return self.status == 0
+	end 'succeeded'
+end 'ProcessResult'
+
+union ProcessOutcome
+	ran(result ProcessResult)
+	// No program of the name is there to start.
+	notFound(program String)
+	// The program was not started, or did not run to an end.
+	failed(reason String)
+end 'ProcessOutcome'
+
+interface ProcessDoor
+	function run(mutates self, request ProcessRequest) returns ProcessOutcome
+end 'ProcessDoor'
+
+type LiveProcesses implements ProcessDoor
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function run(mutates self, request ProcessRequest) returns ProcessOutcome
+		let program = request.program.clone()
+		var executable = Executable.name(program.clone())
+		if program.contains(pathSeparator) 'spelled'
+			let path = try FilePath.from(program) otherwise return ProcessOutcome.failed("'{program}' is no path")
+			executable = Executable.path(path)
+		end 'spelled'
+		let directory = try FilePath.from(request.directory) otherwise return ProcessOutcome.failed("'{request.directory}' is no path")
+		var config = Configuration.create(executable, deadline: request.deadline, workingDirectory: WorkingDirectory.at(directory))
+		config.arguments = request.arguments.clone()
+		if request.environment.count() > 0 then config.environment = Environment.inheritUpdating(request.environment.clone())
+		match request.input 'input'
+			some(text) then config.standardInput = InputSource.bytes(text.clone())
+			none then config.standardInput = InputSource.none
+		end 'input'
+		match request.outputFile 'output'
+			some(name) then config.standardOutput = OutputDestination.file(try FilePath.from(name) otherwise return ProcessOutcome.failed("'{name}' is no path"))
+			none then config.standardOutput = OutputDestination.collect(keepAllOutput)
+		end 'output'
+		config.standardError = OutputDestination.collect(keepAllOutput)
+		let out = try config.run() otherwise (failure) 'unrun'
+			return unrunOutcome(failure, program: program)
+		end 'unrun'
+		let status = match out.status 'status'
+			exited(code) gives code as Count
+			signalled(signal) gives signalStatusBase + (signal as Count)
+		end 'status'
+		let kept = try status as ChildExitStatus otherwise panic("LiveProcesses.run: the exit status {status} is past the system's")
+		return ProcessOutcome.ran(ProcessResult.make(kept, stdout: out.stdout, stderr: out.stderr))
+	end 'run'
+end 'LiveProcesses'
+
+function unrunOutcome(failure MxSubprocessError, program String) returns ProcessOutcome
+	return match failure 'failure'
+		executableNotFound gives ProcessOutcome.notFound(program.clone())
+		#if not bootstrap(true)
+			foundRelativeToWorkingDirectory or
+		#endif
+		spawnFailed or
+		busy or
+		ioFailed or
+		timeout or
+		treeNotEnded or
+		detachRefused or
+		inputTooLarge or
+		statusLost or
+		outputHeld gives ProcessOutcome.failed(failure.displayReason())
+	end 'failure'
+end 'unrunOutcome'

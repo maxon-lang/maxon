@@ -1,0 +1,50 @@
+// What the verbs ask git, through the process door. `root` is the directory git runs in, the repository's root.
+
+union GitError implements Error
+	absent
+	failed(command String, said String)
+
+	// What the failure says: git's own words where it said any.
+	function message() returns String
+		return match self 'error'
+			absent gives "release: git is not on PATH"
+			failed(command, said) gives "release: {command} failed" if said.trimEnd().isEmpty() else said.trimEnd().clone()
+		end 'error'
+	end 'message'
+end 'GitError'
+
+// gitOutput is what `git <arguments>` writes to its standard output.
+function gitOutput(root String, arguments StringArray, mutates processes P) uses P returns String throws GitError where P implements ProcessDoor
+	let request = ProcessRequest.of("git", arguments: arguments, directory: root)
+	match processes.run(request) 'ran'
+		ran(result) then return try gitAnswer(result, command: request.commandText())
+		notFound then throw GitError.absent
+		failed(reason) then throw GitError.failed(request.commandText(), said: reason.clone())
+	end 'ran'
+end 'gitOutput'
+
+function gitAnswer(result ProcessResult, command String) returns String throws GitError
+	if not result.succeeded() then throw GitError.failed(command.clone(), said: result.stderr.clone())
+	return result.stdout.clone()
+end 'gitAnswer'
+
+// newestReleaseTag is the release tag of the highest version, none where there is no release tag. With `notContaining`, a tag
+// whose commit is that revision or descends from it does not count.
+function newestReleaseTag(root String, notContaining Option with String, mutates processes P) uses P returns Option with String throws GitError where P implements ProcessDoor
+	var arguments = ["tag", "--list", releaseTagPattern.clone()]
+	match notContaining 'excluded'
+		some(revision) then arguments.append(["--no-contains", revision.clone()])
+		none then break
+	end 'excluded'
+	arguments.push("--sort=-v:refname")
+	let tags = (try gitOutput(root, arguments: arguments, processes: processes)).lines()
+	let newest = try tags.first() otherwise return Option.none
+	return Option.some(newest.clone())
+end 'newestReleaseTag'
+
+// gitFileAt is the file at `path` as committed at the revision, none where the revision has no such file.
+function gitFileAt(root String, revision String, path String, mutates processes P) uses P returns Option with String throws GitError where P implements ProcessDoor
+	let listed = try gitOutput(root, arguments: ["ls-tree", "--name-only", revision.clone(), "--", path.clone()], processes: processes)
+	if listed.isEmpty() then return Option.none
+	return Option.some(try gitOutput(root, arguments: ["show", "{revision}:{path}"], processes: processes))
+end 'gitFileAt'

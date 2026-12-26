@@ -1,0 +1,71 @@
+// `release asset`: one asset of a published release, read from its public URL, `<base>/<tag>/<asset>`, with no sign-in and no
+// credential, into a directory. MAXON_DOWNLOAD_BASE names another base than the repository's releases, as it does for the
+// installers, which has to be https or on the loopback. Nothing is checked against SHA256SUMS here.
+
+let assetBaseVariable = "MAXON_DOWNLOAD_BASE"
+
+let assetArgumentCount = 3
+
+let assetStatusFound = 200 as HttpStatusNumber
+
+let assetStatusAbsent = 404 as HttpStatusNumber
+
+function assetDownloadUrl(base Option with String, tag String, asset String) returns String
+	match base 'base'
+		some(named) then return "{try named.cutSuffix(pathSeparator) otherwise named}/{tag}/{asset}"
+		none then return releaseDownloadUrl(tag, asset: asset)
+	end 'base'
+end 'assetDownloadUrl'
+
+function assetDownloaded(url String, tag String, asset String, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns String throws Refusal where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	match followedGet(HttpCall.get(url), http: http, clock: clock, terminal: terminal) 'followed'
+		arrived(_, outcome) then return try assetBody(outcome, url: url, tag: tag, asset: asset)
+		refused(reason) then throw unreadAsset(url, answer: reason)
+	end 'followed'
+end 'assetDownloaded'
+
+function unreadAsset(url String, answer String) returns Refusal
+	return Refusal.because("release: cannot read {url} ({answer})")
+end 'unreadAsset'
+
+function assetBody(outcome HttpOutcome, url String, tag String, asset String) returns String throws Refusal
+	match outcome 'outcome'
+		answered(reply) then return try assetReplyBody(reply, url: url, tag: tag, asset: asset)
+		failed(failure) then throw unreadAsset(url, answer: failure.text())
+	end 'outcome'
+end 'assetBody'
+
+function assetReplyBody(reply HttpReply, url String, tag String, asset String) returns String throws Refusal
+	if reply.status == assetStatusAbsent then throw Refusal.because("release: {tag} publishes no {asset} (not found: {url})")
+	if reply.status != assetStatusFound then throw unreadAsset(url, answer: "HTTP {reply.status}")
+	return reply.body.clone()
+end 'assetReplyBody'
+
+function assetFetch(tag String, asset String, directory String, base Option with String, mutates http H, mutates clock C, mutates terminal T) uses H, C, T throws Refusal where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let destination = try pathInMadeDirectory(directory, name: asset)
+	let body = try assetDownloaded(assetDownloadUrl(base, tag: tag, asset: asset), tag: tag, asset: asset, http: http, clock: clock, terminal: terminal)
+	try writeFile(destination, text: body)
+end 'assetFetch'
+
+function assetUsage() returns StringArray
+	return ["release asset <tag> <name> <directory>", "    download that asset of the release into the directory, which is made where it is not there; {assetBaseVariable}", "    names another base than the repository's releases, https or on the loopback"]
+end 'assetUsage'
+
+function runAsset(args StringArray, base Option with String, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns ExitCode where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	if args.count() == 1 'helpAsked'
+		if isHelpFlag(args.first()) then return saidUsage(assetUsage(), terminal: terminal)
+	end 'helpAsked'
+	if args.count() != assetArgumentCount then return refusedArguments("release: usage: release asset TAG ASSET DIRECTORY", terminal: terminal)
+	let tag = args.get(0)
+	let asset = args.get(1)
+	let directory = args.get(2)
+	try assetFetch(tag, asset: asset, directory: directory, base: base, http: http, clock: clock, terminal: terminal) otherwise (error) 'unfetched'
+		terminal.complain(error.message())
+		return exitFailed
+	end 'unfetched'
+	return exitOK
+end 'runAsset'
+
+function assetVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runAsset(args, base: environmentOption(assetBaseVariable), http: doors.http, clock: doors.clock, terminal: doors.terminal)
+end 'assetVerb'

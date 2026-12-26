@@ -1,0 +1,138 @@
+// A download: a request that another attempt can cure (a 5xx answer, or a connection that was reset, cut short or timed out)
+// is sent again, and a redirect is followed only where it may lead.
+
+typealias AttemptCount = int(1 to 6)
+
+let mostAttempts = 6 as AttemptCount
+
+let firstRetryPauseMs = 1000 as DurationMs
+
+let retryPauseFactor = 2
+
+let msPerSecond = 1000
+
+let serverErrorFirst = 500
+
+let serverErrorLast = 599
+
+// fetch sends the call, and sends it again while another attempt can cure its answer, saying so. It gives the last answer,
+// whatever its status.
+function fetch(call HttpCall, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns HttpOutcome where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	var attempt = 1 as AttemptCount
+	var pause = firstRetryPauseMs
+	while true 'attempts'
+		let outcome = http.send(call)
+		if attempt == mostAttempts or not isCurable(outcome) then return outcome
+		terminal.complain("release: {call.url} answered {outcome.answerText()}; attempt {attempt} of {mostAttempts}, trying again in {pause / msPerSecond} s")
+		clock.pause(pause)
+		pause = try pause * retryPauseFactor otherwise panic("fetch: a pause past the attempts")
+		attempt = attempt + 1
+	end 'attempts'
+end 'fetch'
+
+function isCurable(outcome HttpOutcome) returns bool
+	return match outcome 'outcome'
+		answered(reply) gives reply.status >= serverErrorFirst and reply.status <= serverErrorLast
+		failed(failure) gives failure.isTransient()
+	end 'outcome'
+end 'isCurable'
+
+let mostRedirects = 5
+
+let redirectStatuses = [301 as HttpStatusNumber, 302, 303, 307, 308]
+
+let locationHeader = "Location"
+
+// The headers that go to the host they were written for and to no other.
+let credentialHeaders = ["Authorization", "Proxy-Authorization", "Cookie"]
+
+let loopbackHosts = ["127.0.0.1", "localhost", "::1"]
+
+let httpsScheme = "https"
+
+let httpScheme = "http"
+
+let httpsPort = 443
+
+let httpPort = 80
+
+union Followed
+	// The outcome of the last request, of `url`, which is no redirect.
+	arrived(url String, outcome HttpOutcome)
+	// A redirect that is not followed, and why.
+	refused(reason String)
+end 'Followed'
+
+// followedGet is `fetch` of a GET, following its redirects. The call's own URL and each redirect is https (or, where the call's
+// own is http on the loopback, http on the loopback), at most mostRedirects of them, and with no credential past the host of the call's URL.
+function followedGet(call HttpCall, mutates http H, mutates clock C, mutates terminal T) uses H, C, T returns Followed where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	if call.method != HttpMethod.get then panic("followedGet: only a GET is followed")
+	let origin = try URL.parse(call.url) otherwise return Followed.refused("'{call.url}' is no URL")
+	if not mayLead(origin, target: origin) then return Followed.refused("{call.url} is not https")
+	var next = call.clone()
+	var redirects = 0 as Count
+	while true 'hops'
+		let outcome = fetch(next, http: http, clock: clock, terminal: terminal)
+		var location = ""
+		match redirectOf(outcome, url: next.url) 'redirect'
+			none then return Followed.arrived(next.url.clone(), outcome: outcome.clone())
+			to(value) then location = value.clone()
+			nowhere(reason) then return Followed.refused(reason.clone())
+		end 'redirect'
+		if redirects == mostRedirects then return Followed.refused("{call.url} redirected more than {mostRedirects} times")
+		redirects = try redirects + 1 otherwise panic("followedGet: a redirect past the most")
+		let base = try URL.parse(next.url) otherwise panic("followedGet: a URL that was asked is one")
+		let target = try URL.resolve(base, reference: location) otherwise return Followed.refused("{next.url} redirects to '{location}', which is no URL")
+		if not mayLead(origin, target: target) then return Followed.refused("{next.url} redirects to {target.toString()}, which is not https")
+		next.url = target.toString()
+		if authorityOf(target) != authorityOf(origin) then dropCredentials(next)
+	end 'hops'
+end 'followedGet'
+
+union Redirect
+	// The answer is final.
+	none
+	to(location String)
+	// A redirect that names no place to go.
+	nowhere(reason String)
+end 'Redirect'
+
+function redirectOf(outcome HttpOutcome, url String) returns Redirect
+	match outcome 'outcome'
+		answered(reply) then return redirectOfReply(reply, url: url)
+		failed then return Redirect.none
+	end 'outcome'
+end 'redirectOf'
+
+function redirectOfReply(reply HttpReply, url String) returns Redirect
+	if not redirectStatuses.contains(reply.status) then return Redirect.none
+	match reply.header(locationHeader) 'location'
+		some(value) then return Redirect.to(value.clone())
+		none then return Redirect.nowhere("{url} answered HTTP {reply.status} with no Location")
+	end 'location'
+end 'redirectOfReply'
+
+function dropCredentials(mutates call HttpCall)
+	for name in credentialHeaders 'credentials'
+		_ = call.headers.remove(name)
+	end 'credentials'
+end 'dropCredentials'
+
+function mayLead(origin URL, target URL) returns bool
+	let scheme = target.scheme.toLower()
+	if scheme == httpsScheme then return authorityOf(target) != ""
+	return scheme == httpScheme and isLoopbackHttp(origin) and isLoopbackHttp(target)
+end 'mayLead'
+
+function isLoopbackHttp(url URL) returns bool
+	let host = try url.host() otherwise return false
+	return url.scheme.toLower() == httpScheme and loopbackHosts.contains(host.toLower())
+end 'isLoopbackHttp'
+
+// The host and port that a request of the URL goes to, and no text for a URL with no authority.
+function authorityOf(url URL) returns String
+	let host = try url.authorityHost() otherwise return ""
+	let usual = httpsPort if url.scheme.toLower() == httpsScheme else httpPort
+	let port = try url.port() as Count otherwise usual
+	return "{host.toLower()}:{port}"
+end 'authorityOf'

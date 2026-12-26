@@ -1,0 +1,115 @@
+// The rows of a verb that checks: each check gives a Row, PASS, FAIL or SKIPPED, and a Report prints and counts them. A check
+// that did not run is SKIPPED, is counted and is named again in the summary; only a FAIL decides the exit status.
+
+enum RowOutcome
+	passed = "PASS"
+	failed = "FAIL"
+	skipped = "SKIPPED"
+end 'RowOutcome'
+
+let outcomeWidth = 8
+
+let rowNameWidth = 25
+
+// Under the reason's column, so that what a tool wrote reads as part of its row.
+let rowIndent = "         "
+
+type Row
+	var outcome as RowOutcome
+	var name as String
+	var reason as String
+	// The lines under the row, indented.
+	var below as StringArray
+
+	static function pass(name String, reason String) returns Self
+		return Self{outcome: RowOutcome.passed, name: name.clone(), reason: reason.clone(), below: StringArray.create(0)}
+	end 'pass'
+
+	static function fail(name String, reason String) returns Self
+		return Self{outcome: RowOutcome.failed, name: name.clone(), reason: reason.clone(), below: StringArray.create(0)}
+	end 'fail'
+
+	static function skip(name String, reason String) returns Self
+		return Self{outcome: RowOutcome.skipped, name: name.clone(), reason: reason.clone(), below: StringArray.create(0)}
+	end 'skip'
+
+	// A reason too long for one line.
+	function note(mutates self, line String)
+		self.below.push("{rowIndent}{line}")
+	end 'note'
+
+	// What a tool wrote, each of its lines under the row.
+	function detail(mutates self, text String)
+		if text.isEmpty() then return
+		var lines = text.split("\n")
+		if text.endsWith("\n") then _ = try lines.pop() otherwise panic("Row.detail: a text that ends a line has a piece after it")
+		for line in lines 'lines'
+			self.note(line)
+		end 'lines'
+	end 'detail'
+
+	function line() returns String
+		return "{padded(self.outcome.rawValue, width: outcomeWidth)} {padded(self.name, width: rowNameWidth)} {self.reason}"
+	end 'line'
+end 'Row'
+
+// The lines as one text, each ended by a line feed.
+function endedLines(lines StringArray) returns String
+	if lines.count() == 0 then return ""
+	return "{lines.joined(separator: "\n")}\n"
+end 'endedLines'
+
+// padded is text with spaces after it up to width bytes, as printf's %-<width>s writes it.
+function padded(text String, width Count) returns String
+	if text.byteLength() >= width then return text.clone()
+	return "{text}{" ".repeated(width - text.byteLength())}"
+end 'padded'
+
+type Report
+	var passes as Count
+	var failures as Count
+	var skips as Count
+	// The names, each after a space.
+	var failedNames as String
+	var skippedNames as String
+
+	static function make() returns Self
+		return Self{passes: 0, failures: 0, skips: 0, failedNames: "", skippedNames: ""}
+	end 'make'
+
+	function add(mutates self, row Row, mutates terminal T) uses T where T implements Terminal
+		match row.outcome 'outcome'
+			passed then self.passes = oneMore(self.passes)
+			failed then self.countFailure(row.name)
+			skipped then self.countSkip(row.name)
+		end 'outcome'
+		terminal.say(row.line())
+		for line in row.below 'below'
+			terminal.say(line)
+		end 'below'
+	end 'add'
+
+	function countFailure(mutates self, name String)
+		self.failures = oneMore(self.failures)
+		self.failedNames = "{self.failedNames} {name}"
+	end 'countFailure'
+
+	function countSkip(mutates self, name String)
+		self.skips = oneMore(self.skips)
+		self.skippedNames = "{self.skippedNames} {name}"
+	end 'countSkip'
+
+	// summary says what the rows came to, and gives the verb's exit status.
+	function summary(mutates terminal T) uses T returns ExitCode where T implements Terminal
+		terminal.say("")
+		terminal.say("release: {self.passes} passed, {self.failures} failed, {self.skips} skipped")
+		if self.skips > 0 then terminal.say("release: SKIPPED tested nothing and is not a pass —{self.skippedNames}")
+		if self.failures == 0 then return exitOK
+		terminal.complain("release: FAILED —{self.failedNames}")
+		return exitFailed
+	end 'summary'
+end 'Report'
+
+function oneMore(count Count) returns Count
+	return try count + 1 otherwise panic("oneMore: a count past the most")
+end 'oneMore'

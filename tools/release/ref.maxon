@@ -1,0 +1,67 @@
+// `release ref`: what a run of the release workflow does at the git ref it was started on. A `vX.Y.Z` tag publishes, a
+// `release/X.Y.Z` branch is a rehearsal that builds and tests, and any other ref is refused: a compiler built there says that
+// its version is `dev`.
+
+let refTagPrefix = "refs/tags/"
+
+let refReleaseBranchPrefix = "refs/heads/release/"
+
+union RefKind
+	releaseTag
+	releaseBranch
+	neither
+end 'RefKind'
+
+function refKind(name String) returns RefKind
+	if isReleaseTagRef(name) then return RefKind.releaseTag
+	if isReleaseBranchRef(name) then return RefKind.releaseBranch
+	return RefKind.neither
+end 'refKind'
+
+function isReleaseTagRef(name String) returns bool
+	let tag = try name.cutPrefix(refTagPrefix) otherwise return false
+	return ReleaseVersion.ofTag(tag).isSome()
+end 'isReleaseTagRef'
+
+// A release branch names its version without the mark of a tag.
+function isReleaseBranchRef(name String) returns bool
+	let version = try name.cutPrefix(refReleaseBranchPrefix) otherwise return false
+	return not version.startsWith(tagMark) and ReleaseVersion.parse(version).isSome()
+end 'isReleaseBranchRef'
+
+function refUsage() returns StringArray
+	return ["release ref <git ref>", "    say on standard output whether a run at the ref publishes: publish=yes for a vX.Y.Z tag, publish=no for a", "    release/X.Y.Z branch; any other ref is refused"]
+end 'refUsage'
+
+function runRef(args StringArray, mutates terminal T) uses T returns ExitCode where T implements Terminal
+	match oneWord(args) 'asked'
+		help then return saidUsage(refUsage(), terminal: terminal)
+		refused(message) then return refusedArguments(message, terminal: terminal)
+		nothing then return refusedArguments("release: pass the git ref, e.g. release ref refs/tags/v0.2.2", terminal: terminal)
+		word(name) then return judgeRef(name, terminal: terminal)
+	end 'asked'
+end 'runRef'
+
+function judgeRef(name String, mutates terminal T) uses T returns ExitCode where T implements Terminal
+	match refKind(name) 'kind'
+		releaseTag then return sayPublish("yes", explanation: "{name} is a release tag: building and publishing.", terminal: terminal)
+		releaseBranch then return sayPublish("no", explanation: "{name} is a release branch: building and testing, publishing nothing.", terminal: terminal)
+		neither then return refuseRef(name, terminal: terminal)
+	end 'kind'
+end 'judgeRef'
+
+// Standard output holds the answer alone, which the workflow appends to the file of its step's outputs.
+function sayPublish(answer String, explanation String, mutates terminal T) uses T returns ExitCode where T implements Terminal
+	terminal.say("publish={answer}")
+	terminal.complain(explanation)
+	return exitOK
+end 'sayPublish'
+
+function refuseRef(name String, mutates terminal T) uses T returns ExitCode where T implements Terminal
+	terminal.complain("::error title=Not a release ref::{name} is neither a vX.Y.Z tag nor a release/X.Y.Z branch. A compiler built here reports its version as 'dev', so there is nothing to release. Cut a release/X.Y.Z branch or push a vX.Y.Z tag.")
+	return exitFailed
+end 'refuseRef'
+
+function refVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runRef(args, terminal: doors.terminal)
+end 'refVerb'

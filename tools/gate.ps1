@@ -3,7 +3,8 @@
 # bin\gate.exe when the content of what that build reads (the files of tools/gate/, that runtime/ and stdlib/, and the seed) is not what
 # bin\gate.exe.fingerprint says it was, unless bin\gate.exe runs above
 # it (MAXON_RUNNING_GATE, the list of gates that every gate gives what it starts), then runs it in the repository's root with the arguments, a path in
-# them taken from where it was started (MAXON_LAUNCH_DIR). It holds no step of the gate: those are tools/gate/'s.
+# them taken from where it was started (MAXON_LAUNCH_DIR). Standard output is the gate's alone, which a caller may read: what the launcher
+# itself says goes to standard error. It holds no step of the gate: those are tools/gate/'s.
 
 # Before the first cmdlet, which loads its module from this path: PowerShell 7 gives a Windows PowerShell its own module path back
 # only when it starts it itself, so one started by a program under PowerShell 7 would find that edition's modules first.
@@ -108,10 +109,10 @@ function Update-GateBinary {
 		$env:MAXON_RUN_CACHE_ROOT = 'off'
 		try { $build = Invoke-Native (Join-Path $root $seed) (@('build', 'tools/gate') + $seedFlags + "--output=$gate") -Capture } finally { $env:MAXON_RUN_CACHE_ROOT = $cacheRoot }
 		if ($build.ExitCode -ne 0) {
-			foreach ($line in $build.Output) { "$line" }
+			foreach ($line in $build.Output) { [Console]::Error.WriteLine("$line") }
 			$seedTag = "$(& "$PSScriptRoot\scripts\fetch-seed.ps1" -PrintRecord -Output $seed)".Trim()
 			if (-not $seedTag) { $seedTag = 'none' }
-			"tools/gate.ps1: $seed build tools/gate failed (exit $($build.ExitCode), seed $seedTag)"
+			[Console]::Error.WriteLine("tools/gate.ps1: $seed build tools/gate failed (exit $($build.ExitCode), seed $seedTag)")
 			exit 1
 		}
 		$inputs = Get-GateInputs
@@ -165,15 +166,16 @@ function Get-LaunchWords($bound) {
 }
 
 # The seed is the release tools/scripts/seed-tag pins, checked and fetched from its public URL by PowerShell alone: a machine that builds the
-# tree has no bash, no Git for Windows and no gh to need.
-& "$PSScriptRoot\scripts\fetch-seed.ps1" -IfStale
-if ($LASTEXITCODE -ne 0) { "tools/gate.ps1: tools/scripts/fetch-seed.ps1 failed (exit $LASTEXITCODE)"; exit 1 }
+# tree has no bash, no Git for Windows and no gh to need. What the fetch says of itself, on the host (stream 6) or as a warning (stream 3),
+# would otherwise be on this process's standard output.
+& "$PSScriptRoot\scripts\fetch-seed.ps1" -IfStale 3>&1 6>&1 | ForEach-Object { [Console]::Error.WriteLine("$_") }
+if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine("tools/gate.ps1: tools/scripts/fetch-seed.ps1 failed (exit $LASTEXITCODE)"); exit 1 }
 # The copy of the seed that tools/scripts/fetch-seed.ps1 stages beside its release's library builds the gate, never the slot's seed, which
 # compiles against the tree's: the generators must write the tree's generated files from its tables whatever the tree's runtime reads.
 $library = ".bootstrap\lib-$(([IO.File]::ReadAllText((Join-Path $root 'tools\scripts\seed-tag'))).Trim())-x64-windows"
 $seed = "$library\maxon.exe"
 if (-not (Test-Path -LiteralPath (Join-Path $root $seed))) {
-	"tools/gate.ps1: the pinned seed carries no runtime/ and stdlib/ ($library holds only its record), and tools/gate/ is built against no other library: renew the seed, .\tools\seed.ps1 (./tools/seed.sh on Linux and macOS)"
+	[Console]::Error.WriteLine("tools/gate.ps1: the pinned seed carries no runtime/ and stdlib/ ($library holds only its record), and tools/gate/ is built against no other library: renew the seed, .\tools\seed.ps1 (./tools/seed.sh on Linux and macOS)")
 	exit 1
 }
 $env:MAXON_LAUNCH_DIR = (Get-Location).ProviderPath

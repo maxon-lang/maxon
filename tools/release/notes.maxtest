@@ -1,0 +1,146 @@
+// `release notes`: every check of it, red where what it checks is broken.
+
+// The verb run in `root`, with git the one program it can start.
+function notesIn(root String, args StringArray) returns VerbResult
+	var processes = GitProcesses.make()
+	var terminal = RecordedTerminal.make()
+	let status = runNotes(args, root: root, processes: processes, terminal: terminal)
+	return VerbResult.of(status, terminal: terminal)
+end 'notesIn'
+
+// The verb run over a RELEASE_NOTES.md that holds the text.
+function notesOver(text String, args StringArray) returns VerbResult
+	let repository = TestRepository.make()
+	repository.write("RELEASE_NOTES.md", text: text)
+	let run = notesIn(repository.path(), args: args)
+	repository.remove()
+	return run
+end 'notesOver'
+
+// What the verb says of the version's section of a RELEASE_NOTES.md that holds the text.
+function expectAsked(text String, version String, output String, errors String, status ExitCode) throws TestFailure
+	let run = notesOver(text, args: ["--section={version}"])
+	try Expect.equal(run.errors, expected: errors)
+	try Expect.equal(run.output, expected: output)
+	try Expect.equal(run.status, expected: status)
+end 'expectAsked'
+
+function expectSection(text String, version String, entry String) throws TestFailure
+	try expectAsked(text, version: version, output: entry, errors: "", status: 0)
+end 'expectSection'
+
+function expectRefused(text String, version String, errors String) throws TestFailure
+	try expectAsked(text, version: version, output: "", errors: errors, status: 1)
+end 'expectRefused'
+
+function noEntryMessage(version String) returns String
+	return "release: RELEASE_NOTES.md has no entry for {version} — write one before releasing\n  `release notes --commits-since` lists what has landed since the last release.\n"
+end 'noEntryMessage'
+
+function unreleasedMessage(version String) returns String
+	return "release: RELEASE_NOTES.md still has '## Unreleased' — rename it to '## {version} — YYYY-MM-DD' before releasing\n"
+end 'unreleasedMessage'
+
+test 'the section is what is under the heading, up to the next release, without the blank lines at its ends'
+	let text = "# Release notes\n\n## 0.7.0 — 2026-12-23\n\n\n### Breaking\n\n- one\n\n- two\n\n\n## 0.6.0 — 2026-12-05\n\n- older\n"
+	try expectSection(text, version: "0.7.0", entry: "### Breaking\n\n- one\n\n- two\n")
+	try expectSection(text, version: "0.6.0", entry: "- older\n")
+end 'the section is what is under the heading, up to the next release, without the blank lines at its ends'
+
+test 'a heading of the version alone heads its entry'
+	try expectSection("## 1.2.3\n\n- it\n\n## 1.2.2\n- before\n", version: "1.2.3", entry: "- it\n")
+	try expectSection("## 1.2.3 \r\n\r\n- it\r\n", version: "1.2.3", entry: "- it\r\n")
+end 'a heading of the version alone heads its entry'
+
+test 'a version whose heading is another one that starts the same has no entry'
+	try expectRefused("## 0.7.10 — 2026-12-23\n\n- ten\n", version: "0.7.1", errors: noEntryMessage("0.7.1"))
+end 'a version whose heading is another one that starts the same has no entry'
+
+test 'a version with no heading, or nothing under it, has no entry'
+	try expectRefused("## 0.6.0 — 2026-12-05\n- older\n", version: "0.7.0", errors: noEntryMessage("0.7.0"))
+	try expectRefused("## 0.7.0 — 2026-12-23\n\n  \n\n## 0.6.0 — 2026-12-05\n- older\n", version: "0.7.0", errors: noEntryMessage("0.7.0"))
+end 'a version with no heading, or nothing under it, has no entry'
+
+test 'a file that still holds Unreleased is refused, whatever follows the heading on its line'
+	let entry = "## 0.7.0 — 2026-12-23\n- it\n"
+	try expectRefused("## Unreleased\n- soon\n\n{entry}", version: "0.7.0", errors: unreleasedMessage("0.7.0"))
+	try expectRefused("## Unreleased \n- soon\n\n{entry}", version: "0.7.0", errors: unreleasedMessage("0.7.0"))
+	try expectRefused("## Unreleased\r\n- soon\r\n\r\n{entry}", version: "0.7.0", errors: unreleasedMessage("0.7.0"))
+	try expectRefused("{entry}\n## Unreleased\t\n", version: "0.7.0", errors: unreleasedMessage("0.7.0"))
+end 'a file that still holds Unreleased is refused, whatever follows the heading on its line'
+
+test 'a repository with no RELEASE_NOTES.md is refused'
+	let repository = TestRepository.make()
+	let run = notesIn(repository.path(), args: ["--section=0.7.0"])
+	repository.remove()
+	Expect.equal(run.errors, expected: "release: RELEASE_NOTES.md does not exist\n")
+	Expect.equal(run.status, expected: 1)
+end 'a repository with no RELEASE_NOTES.md is refused'
+
+test 'an unknown argument and a command line with no mode are usage errors'
+	let unknown = notesIn(".", args: ["--sections=0.7.0"])
+	Expect.equal(unknown.errors, expected: "release: unknown argument '--sections=0.7.0' (see --help)\n")
+	Expect.equal(unknown.status, expected: 2)
+	let none = notesIn(".", args: ["v0.6.0"])
+	Expect.equal(none.errors, expected: "release: pass --section=<X.Y.Z> or --commits-since (see --help)\n")
+	Expect.equal(none.status, expected: 2)
+end 'an unknown argument and a command line with no mode are usage errors'
+
+test 'notes says its usage when asked'
+	let run = notesIn(".", args: ["--help"])
+	Expect.startsWith(run.output, needle: "release notes --section=<X.Y.Z>\n")
+	Expect.equal(run.status, expected: 0)
+end 'notes says its usage when asked'
+
+test 'the commits since the newest release are those after its tag, by version and not by name'
+	let repository = TestRepository.make()
+	_ = repository.commit("first")
+	repository.tag("v0.9.0")
+	_ = repository.commit("second")
+	repository.tag("v0.10.0")
+	let third = repository.commit("third thing")
+	let fourth = repository.commit("fourth thing")
+	let newest = notesIn(repository.path(), args: ["--commits-since"])
+	let since = notesIn(repository.path(), args: ["--commits-since", "v0.9.0"])
+	let empty = notesIn(repository.path(), args: ["--commits-since", ""])
+	repository.remove()
+	Expect.equal(newest.errors, expected: "release: 2 commit(s) since v0.10.0\n\n")
+	Expect.equal(newest.output, expected: "  {fourth}  fourth thing\n  {third}  third thing\n")
+	Expect.equal(newest.status, expected: 0)
+	Expect.equal(empty.errors, expected: newest.errors)
+	Expect.equal(empty.output, expected: newest.output)
+	Expect.startsWith(since.errors, needle: "release: 3 commit(s) since v0.9.0\n")
+	Expect.contains(since.output, needle: "  third thing\n")
+end 'the commits since the newest release are those after its tag, by version and not by name'
+
+test 'with no release tag every commit is listed'
+	let repository = TestRepository.make()
+	let first = repository.commit("first")
+	repository.tag("seed-1")
+	let second = repository.commit("second")
+	let run = notesIn(repository.path(), args: ["--commits-since"])
+	repository.remove()
+	Expect.equal(run.errors, expected: "release: no release tag yet — every commit is in the first release\n")
+	Expect.equal(run.output, expected: "  {second}  second\n  {first}  first\n")
+	Expect.equal(run.status, expected: 0)
+end 'with no release tag every commit is listed'
+
+test 'a tag that git does not have fails with git\'s words'
+	let repository = TestRepository.make()
+	_ = repository.commit("first")
+	let run = notesIn(repository.path(), args: ["--commits-since", "v9.9.9"])
+	repository.remove()
+	Expect.contains(run.errors, needle: "v9.9.9..HEAD")
+	Expect.equal(run.output, expected: "")
+	Expect.equal(run.status, expected: 1)
+end 'a tag that git does not have fails with git\'s words'
+
+test 'another verb reads an entry without the verb'
+	let repository = TestRepository.make()
+	repository.write("RELEASE_NOTES.md", text: "## 0.7.0 — 2026-12-23\n\n- it\n")
+	let entry = try releaseNotesSection(repository.path(), version: "0.7.0") otherwise (error) 'refused'
+		panic("{error.message()}")
+	end 'refused'
+	repository.remove()
+	Expect.equal(entry, expected: "- it")
+end 'another verb reads an entry without the verb'

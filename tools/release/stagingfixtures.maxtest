@@ -1,0 +1,228 @@
+// What the tests of packaging and publishing stand on: a door that runs the host's packing programs for real and stands in for
+// every other, and a repository that holds what an archive is made of. No test can start the gate or gh.
+
+// The programs that a test runs for real.
+let standInPackingPrograms = ["git", "tar", "tar.exe", "gzip", "gzip.exe", "bsdtar", "zip", "unzip"]
+
+let standInCompilers = ["maxon", "maxon.exe"]
+
+// A file that stands for a program writing it.
+type StandInFile
+	var command as String
+	var path as String
+	var text as String
+
+	static function make(command String, path String, text String) returns Self
+		return Self{command: command.clone(), path: path.clone(), text: text.clone()}
+	end 'make'
+end 'StandInFile'
+
+typealias StandInFiles = Array with StandInFile
+
+type StandInProcesses implements ProcessDoor
+	var live as LiveProcesses
+	// Every program but the packing ones and the compiler.
+	var scripted as ScriptedProcesses
+	// What a compiler answers to `version` and to `build`, and the files that a build writes in its directory.
+	var versionSaid as String
+	var buildStatus as ChildExitStatus
+	var buildWrites as StringArray
+	// Why the compiler's `build` does not run to an end, none where it does.
+	var buildLost as Option with String
+	// What the compiler's `upgrade --dry-run` says, `{root}` standing for the directory above its own.
+	var upgradeSaid as String
+	var upgradeStatus as ChildExitStatus
+	// Packing programs that the host does not have.
+	var missing as StringArray
+	// Whether the host's tar takes no --mode, as a bsdtar does not.
+	var tarWithoutMode as bool
+	// What the host's tar answers to --version, none where it answers for itself.
+	var tarSaid as Option with String
+	var files as StandInFiles
+	var requests as ProcessRequests
+
+	static function make() returns Self
+		return Self{live: LiveProcesses.make(), scripted: ScriptedProcesses.make(), versionSaid: "maxon 9.9.9 (abc1234 2026-01-01) (any-host)\n", buildStatus: 0, buildWrites: StringArray.create(0), buildLost: Option.none, upgradeSaid: "", upgradeStatus: 0, missing: StringArray.create(0), tarWithoutMode: false, tarSaid: Option.none, files: StandInFiles.create(0), requests: ProcessRequests.create(0)}
+	end 'make'
+
+	function writes(mutates self, command String, path String, text String)
+		self.files.push(StandInFile.make(command, path: path, text: text))
+	end 'writes'
+
+	function run(mutates self, request ProcessRequest) returns ProcessOutcome
+		self.requests.push(request.clone())
+		let name = standInProgramName(request.program)
+		if standInPackingPrograms.contains(name) then return self.packing(request, name: name)
+		let first = try request.arguments.get(0) otherwise ""
+		if standInCompilers.contains(name) then return self.compiler(request, verb: first)
+		for file in self.files 'files'
+			if file.command == request.commandText() then standInWrite(request.directory, path: file.path, text: file.text)
+		end 'files'
+		return self.scripted.run(request)
+	end 'run'
+
+	function packing(mutates self, request ProcessRequest, name String) returns ProcessOutcome
+		if self.missing.contains(name) then return ProcessOutcome.notFound(name.clone())
+		if self.tarWithoutMode and request.arguments.contains("--mode=0755") then return ProcessOutcome.ran(ProcessResult.make(1, stdout: "", stderr: "tar: Option --mode=0755 is not supported\n"))
+		if name != "tar" or not request.arguments.contains("--version") then return self.live.run(request)
+		match self.tarSaid 'tarSaid'
+			some(version) then return standInAnswer(version, status: 0)
+			none then return self.live.run(request)
+		end 'tarSaid'
+	end 'packing'
+
+	function compiler(mutates self, request ProcessRequest, verb String) returns ProcessOutcome
+		if verb == "version" then return standInAnswer(self.versionSaid, status: 0)
+		if verb == "upgrade" 'upgrade'
+			let root = standInRootAbove(request.program)
+			return standInAnswer(self.upgradeSaid.replace("\{root\}", with: root), status: self.upgradeStatus)
+		end 'upgrade'
+		if verb != "build" then panic("StandInProcesses: a test started {request.commandText()}")
+		match self.buildLost 'lost'
+			some(reason) then return ProcessOutcome.failed(reason.clone())
+			none then break
+		end 'lost'
+		for path in self.buildWrites 'outputs'
+			standInWrite(request.directory, path: path, text: "built compiler")
+		end 'outputs'
+		return standInAnswer("", status: self.buildStatus)
+	end 'compiler'
+
+	function commands() returns String
+		return commandLines(self.requests)
+	end 'commands'
+end 'StandInProcesses'
+
+function standInAnswer(stdout String, status ChildExitStatus) returns ProcessOutcome
+	let stderr = "" if status == 0 else "the program's own words\n"
+	return ProcessOutcome.ran(ProcessResult.make(status, stdout: stdout, stderr: stderr))
+end 'standInAnswer'
+
+function standInProgramName(program String) returns String
+	let path = try FilePath.from(program) otherwise return program.clone()
+	return path.filename()
+end 'standInProgramName'
+
+// The directory above the one that holds the program.
+function standInRootAbove(program String) returns String
+	let path = try FilePath.from(program) otherwise panic("standInRootAbove: a program is a path")
+	let bin = try path.parent() otherwise panic("standInRootAbove: a program in no directory")
+	let root = try bin.parent() otherwise panic("standInRootAbove: a directory at the root")
+	return root.path.clone()
+end 'standInRootAbove'
+
+// Writes an executable file, as a build does.
+function standInWrite(directory String, path String, text String)
+	writeTestFile(standInPath(directory, name: path), text: text, mode: FilePermission.executable)
+end 'standInWrite'
+
+function standInPath(root String, name String) returns FilePath
+	return try atRoot(root, name: name) otherwise panic("standInPath: {name}")
+end 'standInPath'
+
+function standInExists(root String, name String) returns bool
+	return File.exists(standInPath(root, name: name))
+end 'standInExists'
+
+function standInRead(root String, name String) returns String
+	return try File.readText(standInPath(root, name: name)) otherwise panic("cannot read {name}")
+end 'standInRead'
+
+let stagingTable = "tools/scripts/targets/targets.tsv"
+
+// The repository's own table of targets, written into a root of a test's own.
+function writeRepositoryTable(root String)
+	standInWrite(root, path: stagingTable, text: standInRead(repositoryRoot, name: stagingTable))
+end 'writeRepositoryTable'
+
+// A committed tree that holds what an archive is made of, and a built compiler that is not committed.
+function stagingRepository() returns TestRepository
+	let repository = TestRepository.make()
+	writeRepositoryTable(repository.path())
+	repository.write("runtime/runtime.maxon", text: "runtime source\n")
+	repository.write("stdlib/core/core.maxon", text: "library source\n")
+	repository.write("examples/basic.maxon", text: "example\n")
+	repository.write("examples/multifile/math/vector.maxon", text: "nested example\n")
+	repository.write("docs/WRITING_MAXON_CODE.md", text: "[guide](GUIDE.md) and [more](more/notes.md#part)\n")
+	repository.write("docs/GUIDE.md", text: "the guide\n")
+	repository.write("docs/more/notes.md", text: "back to [the rules](../WRITING_MAXON_CODE.md)\n")
+	repository.write("docs/unlinked.md", text: "linked by nothing\n")
+	repository.write("LICENSE-MIT", text: "mit\n")
+	repository.write("LICENSE-APACHE", text: "apache\n")
+	repository.write("README.md", text: "readme\n")
+	repository.write(".gitignore", text: "*.ignored\n")
+	_ = repository.commit("a tree to package")
+	for name in ["maxon-bin/.maxon/maxon", "maxon-bin/.maxon/maxon.exe"] 'compilers'
+		standInWrite(repository.path(), path: name, text: "the built compiler")
+	end 'compilers'
+	return repository
+end 'stagingRepository'
+
+// Every file below the directory, by its path from it, in order.
+function standInTree(directory FilePath) returns StringArray
+	var files = StringArray.create(0)
+	standInCollect(directory, from: "", into: files)
+	files.sort()
+	return files
+end 'standInTree'
+
+function standInCollect(directory FilePath, from String, mutates into StringArray)
+	let entries = try Directory.list(directory) otherwise panic("cannot list {directory.path}")
+	for entry in entries 'entries'
+		let name = "{from}{entry.filename()}"
+		if Directory.isDirectory(entry) 'below'
+			standInCollect(entry, from: "{name}/", into: into)
+			continue 'entries'
+		end 'below'
+		into.push(name)
+	end 'entries'
+end 'standInCollect'
+
+// Unpacks the archive of the repository's dist/ with the host's own tools and gives where.
+function standInUnpacked(root String, archive String) returns FilePath
+	let into = testDirectory("unpacked")
+	var processes = StandInProcesses.make()
+	var terminal = RecordedTerminal.make()
+	try unpackArchive("dist/{archive}", into: into.path, host: liveHost(), root: root, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		panic("{refusal.message()} {terminal.errors}")
+	end 'refused'
+	return into
+end 'standInUnpacked'
+
+// Whether the tarball's listing gives the entry an executable mode.
+function standInExecutableInTar(root String, archive String, member String) returns bool
+	var processes = StandInProcesses.make()
+	var terminal = RecordedTerminal.make()
+	let dist = standInPath(root, name: "dist").path.clone()
+	let tar = try tarTool(liveHost(), root: root, processes: processes) otherwise (refusal) 'untooled'
+		panic("no tar: {refusal.message()}")
+	end 'untooled'
+	let listing = try requiredRun(tar.request(tar.program, arguments: ["-tvzf", archive.clone()], directory: dist, host: liveHost()), processes: processes, terminal: terminal) otherwise (refusal) 'unlisted'
+		panic("cannot list {archive}: {refusal.message()} {terminal.errors}")
+	end 'unlisted'
+	for line in listing.stdout.lines() 'lines'
+		if line.trimEnd().endsWith(" {member}") then return line.startsWith("-rwx")
+	end 'lines'
+	panic("{archive} holds no {member}")
+end 'standInExecutableInTar'
+
+// A release target that this host does not run, shipped as a tarball.
+function standInCrossTarball() returns String
+	return "x64-linux" if liveHost().target == "arm64-linux" else "arm64-linux"
+end 'standInCrossTarball'
+
+// What `gate selfargs` prints for a cross build to the target, telling it the version where one is given.
+function standInSelfArguments(target String, version Option with String) returns String
+	var define = ""
+	match version 'version'
+		some(number) then define = "--define=commandline.compilerVersion={number}\n"
+		none then break
+	end 'version'
+	return "build\n--hash-env\nmaxon-bin\n{define}--target={target}\n--output=dist/{target}.build/maxon\n"
+end 'standInSelfArguments'
+
+function standInSelfArgumentsCommand(target String) returns String
+	let host = liveHost()
+	let output = "dist/{target}.build/maxon{".exe" if target.endsWith("-windows") else ""}"
+	return host.gateRequest(["selfargs", host.compilerProgram(), output, "--target={target}"], root: ".").commandText()
+end 'standInSelfArgumentsCommand'

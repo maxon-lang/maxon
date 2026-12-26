@@ -1,0 +1,136 @@
+// The release program: a verb for each job of a release, named by the first word. It runs in the repository's root.
+//
+// A verb starts no program, sends no request and reads no time but through its doors (`ProcessDoor`, `HttpDoor`, `ClockDoor`),
+// which only `main` makes real, and says what it says through a `Terminal`.
+
+let exitOK = 0 as ExitCode
+
+let exitFailed = 1 as ExitCode
+
+let exitUsage = 2 as ExitCode
+
+// runRoot is the repository's root as the program names it: the directory it runs in.
+let runRoot = "."
+
+let helpCommand = "help"
+
+let helpFlags = ["-h", "--help"]
+
+type LiveDoors
+	var processes as LiveProcesses
+	var http as LiveHttp
+	var clock as LiveClock
+	var terminal as LiveTerminal
+
+	static function make() returns Self
+		return Self{processes: LiveProcesses.make(), http: LiveHttp.make(), clock: LiveClock.make(), terminal: LiveTerminal.make()}
+	end 'make'
+end 'LiveDoors'
+
+// A verb's words are those after its name.
+typealias VerbRun = function(StringArray, mutates LiveDoors) returns ExitCode
+
+type Verb
+	var name as String
+	var usage as StringArray
+	var run as VerbRun
+
+	static function make(name String, usage StringArray, consumes run VerbRun) returns Self
+		return Self{name: name.clone(), usage: usage.clone(), run: run}
+	end 'make'
+end 'Verb'
+
+typealias Verbs = Array with Verb
+
+function verbs() returns Verbs
+	var all = Verbs.create(0)
+	all.push(Verb.make("notes", usage: notesUsage(), run: notesVerb))
+	all.push(Verb.make("extension", usage: extensionUsage(), run: extensionVerb))
+	all.push(Verb.make("preflight", usage: preflightUsage(), run: preflightVerb))
+	all.push(Verb.make("postflight", usage: postflightUsage(), run: postflightVerb))
+	all.push(Verb.make("announce", usage: announceUsage(), run: announceVerb))
+	all.push(Verb.make("asset", usage: assetUsage(), run: assetVerb))
+	all.push(Verb.make("formula", usage: formulaUsage(), run: formulaVerb))
+	all.push(Verb.make("ref", usage: refUsage(), run: refVerb))
+	all.push(Verb.make("dispatch", usage: dispatchUsage(), run: dispatchVerb))
+	all.push(Verb.make("package", usage: packageUsage(), run: packageVerb))
+	all.push(Verb.make("collect", usage: collectUsage(), run: collectVerb))
+	all.push(Verb.make("publish", usage: publishUsage(), run: publishVerb))
+	all.push(Verb.make("probe-upgrade", usage: probeUsage(), run: probeUpgradeVerb))
+	return all
+end 'verbs'
+
+function isHelpFlag(word String) returns bool
+	return helpFlags.contains(word)
+end 'isHelpFlag'
+
+// What a verb asked for its usage does.
+function saidUsage(usage StringArray, mutates terminal T) uses T returns ExitCode where T implements Terminal
+	terminal.say(usage.joined(separator: "\n"))
+	return exitOK
+end 'saidUsage'
+
+// What a verb does with a command line that it does not take.
+function refusedArguments(message String, mutates terminal T) uses T returns ExitCode where T implements Terminal
+	terminal.complain(message)
+	return exitUsage
+end 'refusedArguments'
+
+function usageText() returns String
+	var lines = ["usage: release <verb> [arguments]", ""]
+	for verb in verbs() 'verbs'
+		for line in verb.usage 'usage'
+			lines.push("  {line}")
+		end 'usage'
+	end 'verbs'
+	lines.push("")
+	lines.push("Exit status: {exitOK} the verb did its work and no check failed, {exitFailed} a check failed or the verb could not go on, {exitUsage} a command line that the program does not take.")
+	return lines.joined(separator: "\n")
+end 'usageText'
+
+// What the first word of a command line asks for.
+union Asked
+	help
+	nothing
+	unknown(word String)
+	verb(name String)
+end 'Asked'
+
+function asked(words StringArray) returns Asked
+	let word = try words.first() otherwise return Asked.nothing
+	if word == helpCommand or isHelpFlag(word) then return Asked.help
+	for verb in verbs() 'verbs'
+		if verb.name == word then return Asked.verb(word.clone())
+	end 'verbs'
+	return Asked.unknown(word.clone())
+end 'asked'
+
+// wordsFrom are the words from the one at first on: none where there are no more.
+function wordsFrom(words StringArray, first Count) returns StringArray
+	var from = StringArray.create(0)
+	for (i, word) in words.enumerated() 'words'
+		if i >= first then from.push(word.clone())
+	end 'words'
+	return from
+end 'wordsFrom'
+
+function main() returns ExitCode
+	let words = wordsFrom(CommandLine.args(), first: 1)
+	var doors = LiveDoors.make()
+	match asked(words) 'asked'
+		help then return saidUsage([usageText()], terminal: doors.terminal)
+		nothing then return refusedArguments(usageText(), terminal: doors.terminal)
+		unknown(word) then return refusedArguments("release: no verb {word}\n{usageText()}", terminal: doors.terminal)
+		verb(name) then return runVerb(name, words: wordsFrom(words, first: 1), doors: doors)
+	end 'asked'
+end 'main'
+
+function runVerb(name String, words StringArray, mutates doors LiveDoors) returns ExitCode
+	for verb in verbs() 'verbs'
+		if verb.name == name 'named'
+			let run = verb.run
+			return run(words, doors)
+		end 'named'
+	end 'verbs'
+	panic("runVerb: the verb {name} is in the table that named it")
+end 'runVerb'

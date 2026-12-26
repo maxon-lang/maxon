@@ -1,0 +1,46 @@
+// The rows and the summary, byte for byte.
+
+test 'a row is its outcome, its name and its reason in columns, with what belongs to it under the reason'
+	var report = Report.make()
+	var terminal = RecordedTerminal.make()
+	report.add(Row.pass("worktree-clean", reason: "nothing uncommitted"), terminal: terminal)
+	var failed = Row.fail("release-notes-entry", reason: "RELEASE_NOTES.md has no entry for 1.0.0")
+	failed.detail("release: one\n\n  two\n")
+	failed.detail("")
+	failed.note("a note")
+	failed.detail("unended")
+	report.add(failed, terminal: terminal)
+	report.add(Row.skip("a-name-that-is-longer-than-its-column", reason: "no tool"), terminal: terminal)
+	Expect.equal(terminal.output, expected: "PASS     worktree-clean            nothing uncommitted\nFAIL     release-notes-entry       RELEASE_NOTES.md has no entry for 1.0.0\n         release: one\n         \n           two\n         a note\n         unended\nSKIPPED  a-name-that-is-longer-than-its-column no tool\n")
+	Expect.equal(terminal.errors, expected: "")
+end 'a row is its outcome, its name and its reason in columns, with what belongs to it under the reason'
+
+function summaryOf(rows Rows, mutates terminal RecordedTerminal) returns ExitCode
+	var report = Report.make()
+	var shown = RecordedTerminal.make()
+	for row in rows 'rows'
+		report.add(row, terminal: shown)
+	end 'rows'
+	return report.summary(terminal)
+end 'summaryOf'
+
+typealias Rows = Array with Row
+
+test 'the summary counts the rows and names the skipped and the failed, and a failure is the status'
+	var terminal = RecordedTerminal.make()
+	let status = summaryOf([Row.pass("a", reason: "r"), Row.skip("b", reason: "r"), Row.fail("c", reason: "r"), Row.skip("d", reason: "r"), Row.fail("e", reason: "r")], terminal: terminal)
+	Expect.equal(terminal.output, expected: "\nrelease: 1 passed, 2 failed, 2 skipped\nrelease: SKIPPED tested nothing and is not a pass — b d\n")
+	Expect.equal(terminal.errors, expected: "release: FAILED — c e\n")
+	Expect.equal(status, expected: 1)
+end 'the summary counts the rows and names the skipped and the failed, and a failure is the status'
+
+test 'a skip alone is no failure'
+	var terminal = RecordedTerminal.make()
+	let status = summaryOf([Row.skip("b", reason: "r")], terminal: terminal)
+	Expect.equal(terminal.output, expected: "\nrelease: 0 passed, 0 failed, 1 skipped\nrelease: SKIPPED tested nothing and is not a pass — b\n")
+	Expect.equal(terminal.errors, expected: "")
+	Expect.equal(status, expected: 0)
+	var clean = RecordedTerminal.make()
+	_ = summaryOf([Row.pass("a", reason: "r")], terminal: clean)
+	Expect.equal(clean.output, expected: "\nrelease: 1 passed, 0 failed, 0 skipped\n")
+end 'a skip alone is no failure'

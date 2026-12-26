@@ -1,0 +1,255 @@
+// `release asset`: every check of it, over scripted answers, and the live door against a server of the test's own on the
+// loopback.
+
+let assetTestTag = "v0.7.0"
+
+let assetTestName = "maxon-0.7.0-x64-linux.tar.gz"
+
+let assetTestUrl = "https://github.com/maxon-lang/maxon/releases/download/v0.7.0/maxon-0.7.0-x64-linux.tar.gz"
+
+let assetTestBody = "the\u0000asset\r\n"
+
+// The names of what the directory holds, sorted, a space between two.
+function assetListing(directory FilePath) returns String
+	let entries = try Directory.list(directory) otherwise panic("cannot list {directory.path}")
+	var names = StringArray.create(0)
+	for entry in entries 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	return names.joined(separator: " ")
+end 'assetListing'
+
+function assetRun(mutates web ScriptedHttp, args StringArray, base Option with String) returns VerbResult
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	let status = runAsset(args, base: base, http: web, clock: clock, terminal: terminal)
+	return VerbResult.of(status, terminal: terminal)
+end 'assetRun'
+
+// One run into the directory from the repository's releases.
+function assetFrom(mutates web ScriptedHttp, directory String) returns VerbResult
+	let none = Option.none as Option with String
+	return assetRun(web, args: [assetTestTag, assetTestName, directory.clone()], base: none)
+end 'assetFrom'
+
+// The run is refused with the message, and leaves nothing in the directory.
+function expectAssetRefused(mutates web ScriptedHttp, errors String) throws TestFailure
+	let directory = testDirectory("asset")
+	let run = assetFrom(web, directory: directory.path)
+	try run.expect(1, stdout: "", stderr: errors)
+	try Expect.equal(assetListing(directory), expected: "")
+	_ = Directory.removeTree(directory)
+end 'expectAssetRefused'
+
+test 'the asset is written whole into the directory, which is made, and nothing is said'
+	var web = ScriptedHttp.make()
+	web.answers(assetTestUrl, body: assetTestBody)
+	let directory = testDirectory("asset")
+	let into = directory.join("dist").join("made")
+	let run = assetFrom(web, directory: into.path)
+	try run.expect(0, stdout: "", stderr: "")
+	Expect.equal(assetListing(into), expected: assetTestName)
+	Expect.equal(standInRead(into.path, name: assetTestName), expected: assetTestBody)
+	_ = Directory.removeTree(directory)
+end 'the asset is written whole into the directory, which is made, and nothing is said'
+
+test 'the command line is a tag, an asset and a directory'
+	let usage = "release: usage: release asset TAG ASSET DIRECTORY\n"
+	let none = Option.none as Option with String
+	for args in [StringArray.create(0), ["v1"], ["v1", "a"], ["v1", "a", "d", "e"]] 'wrong'
+		var web = ScriptedHttp.make()
+		let run = assetRun(web, args: args.clone(), base: none)
+		try run.expect(2, stdout: "", stderr: usage)
+		Expect.equal(web.calls.count(), expected: 0)
+	end 'wrong'
+	var web = ScriptedHttp.make()
+	let help = assetRun(web, args: ["--help"], base: none)
+	Expect.equal(help.status, expected: 0)
+	Expect.startsWith(help.output, needle: "release asset <tag> <name> <directory>\n")
+end 'the command line is a tag, an asset and a directory'
+
+test 'a release that publishes no such asset is refused with its URL'
+	var web = ScriptedHttp.make()
+	web.answers(assetTestUrl, status: 404, body: "Not Found")
+	try expectAssetRefused(web, errors: "release: v0.7.0 publishes no maxon-0.7.0-x64-linux.tar.gz (not found: {assetTestUrl})\n")
+	Expect.equal(web.calls.count(), expected: 1)
+end 'a release that publishes no such asset is refused with its URL'
+
+test 'any other answer and a failed transfer are refused, naming the URL and the answer'
+	var forbidden = ScriptedHttp.make()
+	forbidden.answers(assetTestUrl, status: 403)
+	try expectAssetRefused(forbidden, errors: "release: cannot read {assetTestUrl} (HTTP 403)\n")
+	var partial = ScriptedHttp.make()
+	partial.answers(assetTestUrl, status: 206, body: "half")
+	try expectAssetRefused(partial, errors: "release: cannot read {assetTestUrl} (HTTP 206)\n")
+	var closed = ScriptedHttp.make()
+	closed.fails(assetTestUrl, failure: TransportFailure.connectFailed)
+	try expectAssetRefused(closed, errors: "release: cannot read {assetTestUrl} (no connection)\n")
+	var cut = ScriptedHttp.make()
+	cut.fails(assetTestUrl, failure: TransportFailure.cutShort)
+	let directory = testDirectory("asset")
+	let run = assetFrom(cut, directory: directory.path)
+	Expect.endsWith(run.errors, needle: "release: cannot read {assetTestUrl} (no whole response)\n")
+	Expect.equal(cut.calls.count(), expected: 6)
+	Expect.equal(assetListing(directory), expected: "")
+	_ = Directory.removeTree(directory)
+end 'any other answer and a failed transfer are refused, naming the URL and the answer'
+
+test 'a failed download leaves an earlier file of the name as it was'
+	var web = ScriptedHttp.make()
+	web.answers(assetTestUrl, status: 404)
+	let directory = testDirectory("asset")
+	try File.writeText(directory.join(assetTestName), content: "earlier") otherwise panic("cannot write")
+	Expect.equal(assetFrom(web, directory: directory.path).status, expected: 1)
+	Expect.equal(standInRead(directory.path, name: assetTestName), expected: "earlier")
+	Expect.equal(assetListing(directory), expected: assetTestName)
+	_ = Directory.removeTree(directory)
+end 'a failed download leaves an earlier file of the name as it was'
+
+test 'a file that cannot be put in place leaves no part of itself'
+	var web = ScriptedHttp.make()
+	web.answers(assetTestUrl, body: assetTestBody)
+	let directory = testDirectory("asset")
+	try Directory.createAll(directory.join(assetTestName).join("in-the-way")) otherwise panic("cannot make")
+	let run = assetFrom(web, directory: directory.path)
+	try run.expect(1, stdout: "", stderr: "release: cannot write {directory.join(assetTestName).path}\n")
+	Expect.equal(assetListing(directory), expected: assetTestName)
+	_ = Directory.removeTree(directory)
+end 'a file that cannot be put in place leaves no part of itself'
+
+test 'a directory that cannot be made is refused before anything is asked'
+	var web = ScriptedHttp.make()
+	let directory = testDirectory("asset")
+	try File.writeText(directory.join("file"), content: "") otherwise panic("cannot write")
+	let into = directory.join("file").join("below")
+	let run = assetFrom(web, directory: into.path)
+	try run.expect(1, stdout: "", stderr: "release: cannot make the directory {into.path}\n")
+	Expect.equal(web.calls.count(), expected: 0)
+	_ = Directory.removeTree(directory)
+end 'a directory that cannot be made is refused before anything is asked'
+
+test 'the base the environment names takes the repository\'s place, with or without its slash'
+	let mirror = "http://127.0.0.1:1/mirror"
+	for base in [mirror.clone(), "{mirror}/"] 'bases'
+		var web = ScriptedHttp.make()
+		web.answers("{mirror}/v0.7.0/SHA256SUMS", body: "sums")
+		let directory = testDirectory("asset")
+		let run = assetRun(web, args: [assetTestTag, "SHA256SUMS", directory.path.clone()], base: Option.some(base.clone()))
+		Expect.equal(run.status, expected: 0, message: base)
+		Expect.equal(standInRead(directory.path, name: "SHA256SUMS"), expected: "sums")
+		_ = Directory.removeTree(directory)
+	end 'bases'
+end 'the base the environment names takes the repository\'s place, with or without its slash'
+
+function setBaseVariable(value String)
+	try Process.setEnvironmentVariable(assetBaseVariable, value: value) otherwise panic("the variable is not set")
+end 'setBaseVariable'
+
+test 'the base is read from MAXON_DOWNLOAD_BASE, where it is set and not empty'
+	let before = environmentOption(assetBaseVariable)
+	setBaseVariable("http://localhost:2")
+	Expect.equal(environmentOption(assetBaseVariable).unwrap(), expected: "http://localhost:2")
+	setBaseVariable("")
+	Expect.isFalse(environmentOption(assetBaseVariable).isSome())
+	try Process.removeEnvironmentVariable(assetBaseVariable) otherwise panic("the variable is not removed")
+	Expect.isFalse(environmentOption(assetBaseVariable).isSome())
+	if before.isSome() then setBaseVariable(before.unwrap())
+end 'the base is read from MAXON_DOWNLOAD_BASE, where it is set and not empty'
+
+test 'a redirect is followed to https, and no credential goes with any request'
+	var web = ScriptedHttp.make()
+	web.redirects(assetTestUrl, location: "https://objects.example.invalid/one")
+	web.answers("https://objects.example.invalid/one", body: assetTestBody)
+	let directory = testDirectory("asset")
+	Expect.equal(assetFrom(web, directory: directory.path).status, expected: 0)
+	Expect.equal(standInRead(directory.path, name: assetTestName), expected: assetTestBody)
+	for call in web.calls 'calls'
+		for header in credentialHeaders 'headers'
+			Expect.isFalse(call.headers.names().contains(header.toLower()) or call.headers.names().contains(header), message: header)
+		end 'headers'
+	end 'calls'
+	_ = Directory.removeTree(directory)
+end 'a redirect is followed to https, and no credential goes with any request'
+
+test 'a redirect off https is refused, as is one that never ends'
+	var plain = ScriptedHttp.make()
+	plain.redirects(assetTestUrl, location: "http://objects.example.invalid/one")
+	try expectAssetRefused(plain, errors: "release: cannot read {assetTestUrl} ({assetTestUrl} redirects to http://objects.example.invalid/one, which is not https)\n")
+	var circle = ScriptedHttp.make()
+	circle.redirects(assetTestUrl, location: assetTestUrl)
+	try expectAssetRefused(circle, errors: "release: cannot read {assetTestUrl} ({assetTestUrl} redirected more than 5 times)\n")
+end 'a redirect off https is refused, as is one that never ends'
+
+// The verb over the live door, in a coroutine of its own while the test serves it.
+function assetRunLive(args StringArray, base String) returns VerbResult
+	var http = LiveHttp.make()
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	let status = runAsset(args, base: Option.some(base.clone()), http: http, clock: clock, terminal: terminal)
+	return VerbResult.of(status, terminal: terminal)
+end 'assetRunLive'
+
+function assetResponse(status String, headers String, body String) returns String
+	return "HTTP/1.1 {status}\r\n{headers}Content-Length: {body.byteLength()}\r\nConnection: close\r\n\r\n{body}"
+end 'assetResponse'
+
+type AssetExchange
+	var run as VerbResult
+	// The head of each request, in the order they came.
+	var requests as StringArray
+	var base as String
+
+	static function make(consumes run VerbResult, requests StringArray, base String) returns Self
+		return Self{run: run, requests: requests.clone(), base: base.clone()}
+	end 'make'
+end 'AssetExchange'
+
+// The verb run into the directory while a server of the test's own answers each request with the next of the answers.
+function assetServed(tag String, asset String, directory String, answers StringArray) returns AssetExchange
+	var listener = try TcpListener.bind(loopback, port: 0) otherwise panic("no listener on the loopback")
+	let base = "http://{loopback}:{listener.port()}"
+	let client = async assetRunLive([tag.clone(), asset.clone(), directory.clone()], base: base.clone())
+	var requests = StringArray.create(0)
+	for answer in answers 'answers'
+		requests.push(answerOnce(listener, answer: answer))
+	end 'answers'
+	let run = await client
+	try listener.close() otherwise ignore
+	return AssetExchange.make(run, requests: requests, base: base)
+end 'assetServed'
+
+test 'a gateway timeout of a release host is asked again once, and the asset arrives'
+	let directory = testDirectory("asset")
+	let served = assetServed("seed-1", asset: "extra-asset.txt", directory: directory.path, answers: [assetResponse("504 Gateway Timeout", headers: "", body: ""), assetResponse("200 OK", headers: "", body: "the asset\n")])
+	try served.run.expect(0, stdout: "", stderr: "release: {served.base}/seed-1/extra-asset.txt answered HTTP 504; attempt 1 of 6, trying again in 1 s\n")
+	Expect.equal(served.requests.count(), expected: 2)
+	for request in served.requests 'requests'
+		Expect.startsWith(request, needle: "GET /seed-1/extra-asset.txt HTTP/1.1\r\n")
+	end 'requests'
+	Expect.equal(standInRead(directory.path, name: "extra-asset.txt"), expected: "the asset\n")
+	Expect.equal(assetListing(directory), expected: "extra-asset.txt")
+	_ = Directory.removeTree(directory)
+end 'a gateway timeout of a release host is asked again once, and the asset arrives'
+
+test 'a loopback host\'s redirect is followed over the live door'
+	let directory = testDirectory("asset")
+	let served = assetServed("v1", asset: "a", directory: directory.path, answers: [assetResponse("302 Found", headers: "Location: /elsewhere/a\r\n", body: ""), assetResponse("200 OK", headers: "", body: "followed")])
+	try served.run.expect(0, stdout: "", stderr: "")
+	Expect.startsWith(try served.requests.last() otherwise panic("a request"), needle: "GET /elsewhere/a HTTP/1.1\r\n")
+	Expect.equal(standInRead(directory.path, name: "a"), expected: "followed")
+	_ = Directory.removeTree(directory)
+end 'a loopback host\'s redirect is followed over the live door'
+
+test 'a body that the live door finds cut short is asked for again and leaves nothing'
+	let directory = testDirectory("asset")
+	var answers = StringArray.create(0)
+	for _ in 0 upto (mostAttempts as Count) 'attempts'
+		answers.push("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhalf")
+	end 'attempts'
+	let served = assetServed("v1", asset: "b", directory: directory.path, answers: answers)
+	Expect.equal(served.run.status, expected: 1)
+	Expect.endsWith(served.run.errors, needle: "release: cannot read {served.base}/v1/b (no whole response)\n")
+	Expect.equal(assetListing(directory), expected: "")
+	_ = Directory.removeTree(directory)
+end 'a body that the live door finds cut short is asked for again and leaves nothing'

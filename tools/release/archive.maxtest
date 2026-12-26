@@ -1,0 +1,296 @@
+// Packing and unpacking: real archives by the host's own tools, the choice of tool for each system, and the checksums.
+
+let archiveGnuTar = "tar (GNU tar) 1.35\n"
+
+// A root whose dist/payload/ holds a compiler of the mode and a nested file.
+function archiveRoot(compiler FilePermission) returns FilePath
+	let root = testDirectory("archive")
+	writeTestFile(root.join("dist/payload/maxon"), text: "binary\n", mode: compiler)
+	writeTestFile(root.join("dist/payload/sub/data.txt"), text: "nested data\n")
+	return root
+end 'archiveRoot'
+
+// What making the archive says when it is refused, or "" when it is made.
+function archiveRefusal(root FilePath, suffix String, host ReleaseHost, mutates processes P) uses P returns String where P implements ProcessDoor
+	var terminal = RecordedTerminal.make()
+	try makeArchive("dist", stem: "payload", suffix: suffix, host: host, root: root.path, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		return refusal.message()
+	end 'refused'
+	return ""
+end 'archiveRefusal'
+
+function archiveUnpackRefusal(root FilePath, archive String, host ReleaseHost, mutates processes P) uses P returns String where P implements ProcessDoor
+	var terminal = RecordedTerminal.make()
+	try unpackArchive(archive, into: "out", host: host, root: root.path, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		return refusal.message()
+	end 'refused'
+	return ""
+end 'archiveUnpackRefusal'
+
+// Packs a zip on a Linux host by exactly the scripted programs.
+function archiveZipPacked(root FilePath, mutates processes ScriptedProcesses)
+	var terminal = RecordedTerminal.make()
+	try makeArchive("dist", stem: "payload", suffix: "zip", host: hostOf(linuxTarget), root: root.path, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		panic("refused: {refusal.message()} {terminal.errors}")
+	end 'refused'
+	try processes.script.expectAllGiven() otherwise panic("not every program was run: {processes.commands()}")
+end 'archiveZipPacked'
+
+// The tar that a host picks, as `program setsMode`, asked of scripted programs.
+function archiveTarPicked(host ReleaseHost, mutates processes ScriptedProcesses) returns String
+	let tar = try tarTool(host, root: ".", processes: processes) otherwise (refusal) 'refused'
+		return refusal.message()
+	end 'refused'
+	return "{tar.program} {tar.gzip} {tar.setsMode}"
+end 'archiveTarPicked'
+
+function archiveChecksumRefusal(root FilePath) returns String
+	_ = try writeChecksums(root, names: StringArray.create(0)) otherwise (refusal) 'none'
+		return refusal.message()
+	end 'none'
+	return ""
+end 'archiveChecksumRefusal'
+
+function archiveWindowsHost(consumes systemRoot Option with String, searchPath StringArray) returns ReleaseHost
+	return ReleaseHost.make(windowsTarget, systemRoot: systemRoot, searchPath: searchPath)
+end 'archiveWindowsHost'
+
+// A directory that holds a file of each name.
+function archiveDirectoryOf(names StringArray) returns FilePath
+	let root = testDirectory("tools")
+	for name in names 'names'
+		writeTestFile(root.join(name.clone()), text: "")
+	end 'names'
+	return root
+end 'archiveDirectoryOf'
+
+test 'a zip and a tarball hold the directory with its nested files, and unpack to them'
+	let host = liveHost()
+	for suffix in ["zip", "tar.gz"] 'formats'
+		let root = archiveRoot(FilePermission.executable)
+		var processes = StandInProcesses.make()
+		Expect.equal(archiveRefusal(root, suffix: suffix, host: host, processes: processes), expected: "", message: suffix)
+		Expect.equal(archiveUnpackRefusal(root, archive: "dist/payload.{suffix}", host: host, processes: processes), expected: "", message: suffix)
+		let out = root.join("out")
+		Expect.equal(standInTree(out).joined(separator: " "), expected: "payload/maxon payload/sub/data.txt", message: suffix)
+		Expect.equal(standInRead(out.path, name: "payload/sub/data.txt").trim(), expected: "nested data")
+		Expect.equal(standInRead(out.path, name: "payload/maxon").trim(), expected: "binary")
+		_ = Directory.removeTree(root)
+	end 'formats'
+end 'a zip and a tarball hold the directory with its nested files, and unpack to them'
+
+test 'a tarball ships the compiler executable, which is read back from the finished archive'
+	let root = archiveRoot(FilePermission.executable)
+	var processes = StandInProcesses.make()
+	Expect.equal(archiveRefusal(root, suffix: "tar.gz", host: liveHost(), processes: processes), expected: "")
+	Expect.isTrue(standInExecutableInTar(root.path, archive: "payload.tar.gz", member: "payload/maxon"))
+	Expect.contains(processes.commands(), needle: " -tvzf payload.tar.gz")
+	_ = Directory.removeTree(root)
+end 'a tarball ships the compiler executable, which is read back from the finished archive'
+
+test 'a tarball whose compiler is not executable is refused'
+	let root = archiveRoot(FilePermission.normal)
+	var processes = StandInProcesses.make()
+	processes.tarWithoutMode = true
+	Expect.startsWith(archiveRefusal(root, suffix: "tar.gz", host: liveHost(), processes: processes), needle: "release: dist/payload.tar.gz ships maxon as NOT EXECUTABLE — -rw-")
+	_ = Directory.removeTree(root)
+end 'a tarball whose compiler is not executable is refused'
+
+test 'a tarball that holds no compiler is refused'
+	let root = archiveRoot(FilePermission.executable)
+	try File.delete(root.join("dist/payload/maxon")) otherwise panic("cannot delete the compiler")
+	var processes = StandInProcesses.make()
+	processes.tarWithoutMode = true
+	Expect.equal(archiveRefusal(root, suffix: "tar.gz", host: liveHost(), processes: processes), expected: "release: dist/payload.tar.gz contains no maxon binary")
+	_ = Directory.removeTree(root)
+end 'a tarball that holds no compiler is refused'
+
+test 'an archive of a suffix that nothing packs is refused'
+	let root = archiveRoot(FilePermission.executable)
+	var processes = StandInProcesses.make()
+	Expect.equal(archiveRefusal(root, suffix: "tar.bz2", host: liveHost(), processes: processes), expected: "release: no packer writes dist/payload.tar.bz2")
+	_ = Directory.removeTree(root)
+end 'an archive of a suffix that nothing packs is refused'
+
+test 'a Windows host packs a zip with its own bsdtar, and is refused without it'
+	let root = archiveRoot(FilePermission.executable)
+	var processes = StandInProcesses.make()
+	let none = Option.none as Option with String
+	Expect.equal(archiveRefusal(root, suffix: "zip", host: archiveWindowsHost(none, searchPath: StringArray.create(0)), processes: processes), expected: "release: SYSTEMROOT is unset, so System32/tar.exe cannot be found")
+	let empty = archiveDirectoryOf(StringArray.create(0))
+	let missing = FilePath.joinedSpelling(empty.path, name: "System32/tar.exe")
+	Expect.equal(archiveRefusal(root, suffix: "zip", host: archiveWindowsHost(Option.some(empty.path.clone()), searchPath: StringArray.create(0)), processes: processes), expected: "release: no {missing}, the bsdtar Windows 10 1803 and later ship, which packs and unpacks every archive here")
+	let windows = archiveDirectoryOf(["System32/tar.exe"])
+	let systemTar = FilePath.joinedSpelling(windows.path, name: "System32/tar.exe")
+	var scripted = ScriptedProcesses.make()
+	scripted.on("{systemTar} -a -c -f payload.zip payload")
+	var terminal = RecordedTerminal.make()
+	try makeArchive("dist", stem: "payload", suffix: "zip", host: archiveWindowsHost(Option.some(windows.path.clone()), searchPath: StringArray.create(0)), root: root.path, processes: scripted, terminal: terminal) otherwise (refusal) 'refused'
+		panic("refused: {refusal.message()} {terminal.errors}")
+	end 'refused'
+	let packed = try scripted.requests.get(0) otherwise panic("nothing ran")
+	Expect.equal(packed.directory, expected: root.join("dist").path)
+	_ = Directory.removeTree(root)
+	_ = Directory.removeTree(empty)
+	_ = Directory.removeTree(windows)
+end 'a Windows host packs a zip with its own bsdtar, and is refused without it'
+
+test 'a host that is not Windows packs a zip with a bsdtar where it has one, and with zip where it has none'
+	let root = archiveRoot(FilePermission.executable)
+	var named = ScriptedProcesses.make()
+	named.on("bsdtar --version")
+	named.on("bsdtar -a -c -f payload.zip payload")
+	var plain = ScriptedProcesses.make()
+	plain.onMissing("bsdtar --version")
+	plain.on("tar --version", stdout: "bsdtar 3.5.3 - libarchive 3.5.3\n")
+	plain.on("tar -a -c -f payload.zip payload")
+	var zipper = ScriptedProcesses.make()
+	zipper.onMissing("bsdtar --version")
+	zipper.on("tar --version", stdout: archiveGnuTar)
+	zipper.on("zip -qr payload.zip payload")
+	archiveZipPacked(root, processes: named)
+	archiveZipPacked(root, processes: plain)
+	archiveZipPacked(root, processes: zipper)
+	var none = StandInProcesses.make()
+	none.missing = ["bsdtar", "zip"]
+	// The tar of macOS and of Windows is a bsdtar, which packs and unpacks a zip.
+	none.tarSaid = Option.some(archiveGnuTar.clone())
+	Expect.equal(archiveRefusal(root, suffix: "zip", host: hostOf(linuxTarget), processes: none), expected: "release: nothing here writes dist/payload.zip — install bsdtar (libarchive-tools) or zip")
+	_ = Directory.removeTree(root)
+end 'a host that is not Windows packs a zip with a bsdtar where it has one, and with zip where it has none'
+
+test 'an archive that nothing unpacks is refused'
+	let root = archiveRoot(FilePermission.executable)
+	var processes = StandInProcesses.make()
+	Expect.equal(archiveUnpackRefusal(root, archive: "dist/payload.rar", host: liveHost(), processes: processes), expected: "release: no unpacker reads dist/payload.rar")
+	processes.missing = ["bsdtar", "unzip"]
+	processes.tarSaid = Option.some(archiveGnuTar.clone())
+	Expect.equal(archiveUnpackRefusal(root, archive: "dist/payload.zip", host: hostOf(linuxTarget), processes: processes), expected: "release: nothing here reads dist/payload.zip — install bsdtar (libarchive-tools) or unzip")
+	_ = Directory.removeTree(root)
+end 'an archive that nothing unpacks is refused'
+
+// The status that a program gives which fails and writes nothing.
+let archiveSilentStatus = 12 as ChildExitStatus
+
+// A door on which a Linux host has no bsdtar.
+function archiveWithoutBsdtar() returns ScriptedProcesses
+	var processes = ScriptedProcesses.make()
+	processes.onMissing("bsdtar --version")
+	processes.on("tar --version", stdout: "tar (GNU tar) 1.35\n")
+	return processes
+end 'archiveWithoutBsdtar'
+
+function archiveSilentRefusal(command String) returns String
+	return "release: {command} failed with exit status {archiveSilentStatus}"
+end 'archiveSilentRefusal'
+
+// Packing is refused by the name of the command, which alone fails.
+function archiveExpectSilentPack(suffix String, command String, mutates processes ScriptedProcesses) throws TestFailure
+	let root = archiveRoot(FilePermission.executable)
+	processes.on(command, status: archiveSilentStatus)
+	try Expect.equal(archiveRefusal(root, suffix: suffix, host: hostOf(linuxTarget), processes: processes), expected: archiveSilentRefusal(command))
+	try processes.script.expectAllGiven()
+	_ = Directory.removeTree(root)
+end 'archiveExpectSilentPack'
+
+function archiveExpectSilentUnpack(archive String, command String, mutates processes ScriptedProcesses) throws TestFailure
+	let root = archiveRoot(FilePermission.executable)
+	processes.on(command, status: archiveSilentStatus)
+	try Expect.equal(archiveUnpackRefusal(root, archive: archive, host: hostOf(linuxTarget), processes: processes), expected: archiveSilentRefusal(command))
+	try processes.script.expectAllGiven()
+	_ = Directory.removeTree(root)
+end 'archiveExpectSilentUnpack'
+
+test 'a packing or unpacking program that fails in silence is named with its exit status'
+	var bsdtar = ScriptedProcesses.make()
+	bsdtar.on("bsdtar --version")
+	try archiveExpectSilentPack("zip", command: "bsdtar -a -c -f payload.zip payload", processes: bsdtar)
+	var zipper = archiveWithoutBsdtar()
+	try archiveExpectSilentPack("zip", command: "zip -qr payload.zip payload", processes: zipper)
+	// Each step of a tarball, those before it succeeding.
+	let steps = ["tar -cf payload.tar --mode=0755 payload/maxon", "tar -rf payload.tar --exclude=payload/maxon payload", "gzip -f payload.tar", "tar -tvzf payload.tar.gz"]
+	for (failing, step) in steps.enumerated() 'steps'
+		var processes = ScriptedProcesses.make()
+		processes.on("tar -cf probe.tar --mode=0755 f")
+		for (at, before) in steps.enumerated() 'before'
+			if at < failing then processes.on(before.clone())
+		end 'before'
+		try archiveExpectSilentPack("tar.gz", command: step.clone(), processes: processes)
+	end 'steps'
+	var unpacker = ScriptedProcesses.make()
+	unpacker.on("bsdtar --version")
+	try archiveExpectSilentUnpack("dist/payload.zip", command: "bsdtar -xf dist/payload.zip -C out", processes: unpacker)
+	var unzipper = archiveWithoutBsdtar()
+	try archiveExpectSilentUnpack("dist/payload.zip", command: "unzip -q -o dist/payload.zip -d out", processes: unzipper)
+	var untarrer = archiveWithoutBsdtar()
+	try archiveExpectSilentUnpack("dist/payload.tar.gz", command: "tar -xf dist/payload.tar.gz -C out", processes: untarrer)
+end 'a packing or unpacking program that fails in silence is named with its exit status'
+
+test 'what a packing program wrote to both streams is said when it fails'
+	let root = archiveRoot(FilePermission.executable)
+	var processes = archiveWithoutBsdtar()
+	processes.on("zip -qr payload.zip payload", stdout: "zip error: Nothing to do!\n", stderr: "zip warning: name not matched\n", status: archiveSilentStatus)
+	var terminal = RecordedTerminal.make()
+	var refused = ""
+	try makeArchive("dist", stem: "payload", suffix: "zip", host: hostOf(linuxTarget), root: root.path, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		refused = refusal.message()
+	end 'refused'
+	Expect.equal(refused, expected: archiveSilentRefusal("zip -qr payload.zip payload"))
+	Expect.equal(terminal.errors, expected: "zip error: Nothing to do!\nzip warning: name not matched\n")
+	_ = Directory.removeTree(root)
+end 'what a packing program wrote to both streams is said when it fails'
+
+test 'a Windows host takes for a tarball the first tar of PATH that takes a mode, and then Git\'s own'
+	let tools = archiveDirectoryOf(["system/tar.exe", "gnu/tar.exe", "Git/usr/bin/tar.exe", "Git/mingw64/libexec/git-core/git"])
+	let system = FilePath.joinedSpelling(tools.path, name: "system")
+	let gnu = FilePath.joinedSpelling(tools.path, name: "gnu")
+	let none = Option.none as Option with String
+	let systemTar = FilePath.joinedSpelling(system, name: "tar.exe")
+	let gnuTar = FilePath.joinedSpelling(gnu, name: "tar.exe")
+	var onPath = ScriptedProcesses.make()
+	onPath.on("{systemTar} -cf probe.tar --mode=0755 f", status: 1)
+	onPath.on("{gnuTar} -cf probe.tar --mode=0755 f")
+	Expect.equal(archiveTarPicked(archiveWindowsHost(none.clone(), searchPath: ["", FilePath.joinedSpelling(tools.path, name: "absent"), system.clone(), gnu]), processes: onPath), expected: "{gnuTar} gzip true")
+	let gitBin = tools.join("Git").join("usr/bin").path.clone()
+	let gitTar = FilePath.joinedSpelling(gitBin, name: "tar.exe")
+	var beside = ScriptedProcesses.make()
+	beside.on("{systemTar} -cf probe.tar --mode=0755 f", status: 1)
+	beside.on("git --exec-path", stdout: "{FilePath.joinedSpelling(tools.path, name: "Git/mingw64/libexec/git-core")}\n")
+	beside.on("{gitTar} -cf probe.tar --mode=0755 f")
+	let host = archiveWindowsHost(none.clone(), searchPath: [system.clone()])
+	Expect.equal(archiveTarPicked(host, processes: beside), expected: "{gitTar} {FilePath.joinedSpelling(gitBin, name: "gzip.exe")} true")
+	// Git's tar is off PATH, so its own directory is put there for it to find its gzip.
+	let tar = try tarTool(host, root: ".", processes: beside) otherwise (refusal) 'untooled'
+		panic("no tar: {refusal.message()}")
+	end 'untooled'
+	let request = tar.request(tar.program, arguments: StringArray.create(0), directory: ".", host: host)
+	Expect.equal(try request.environment.get("PATH") otherwise "", expected: "{gitBin};{system}")
+	_ = Directory.removeTree(tools)
+end 'a Windows host takes for a tarball the first tar of PATH that takes a mode, and then Git\'s own'
+
+test 'a host that is not Windows takes the tar of PATH, and states modes only where it takes them'
+	var gnu = ScriptedProcesses.make()
+	gnu.on("tar -cf probe.tar --mode=0755 f")
+	Expect.equal(archiveTarPicked(hostOf(linuxTarget), processes: gnu), expected: "tar gzip true")
+	var bsd = ScriptedProcesses.make()
+	bsd.on("tar -cf probe.tar --mode=0755 f", status: 1)
+	Expect.equal(archiveTarPicked(hostOf(linuxTarget), processes: bsd), expected: "tar gzip false")
+end 'a host that is not Windows takes the tar of PATH, and states modes only where it takes them'
+
+test 'the checksums list each file by the SHA-256 of its bytes, in the order of the names'
+	let root = archiveDirectoryOf(["b", "a"])
+	try File.writeText(root.join("b"), content: "abc") otherwise panic("cannot write")
+	let text = try writeChecksums(root, names: ["b", "a"]) otherwise panic("no checksums")
+	Expect.equal(text, expected: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  a\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  b\n")
+	Expect.equal(standInRead(root.path, name: "SHA256SUMS").trimEnd(), expected: text.trimEnd())
+	Expect.equal(archiveChecksumRefusal(root), expected: "release: no files to checksum")
+	_ = Directory.removeTree(root)
+end 'the checksums list each file by the SHA-256 of its bytes, in the order of the names'
+
+test 'the archives of a directory are the files of a suffix that a target ships, in the order of their names'
+	let root = archiveDirectoryOf(["b.zip", "a.tar.gz", "Z.zip", "c.tar.gz.untested", "NOTES.md", "d.zip/inner"])
+	let targets = try releaseTargets(repositoryRoot) otherwise panic("no targets")
+	let names = try archivesIn(root, targets: targets) otherwise panic("cannot list")
+	Expect.equal(names.joined(separator: " "), expected: "Z.zip a.tar.gz b.zip")
+	_ = Directory.removeTree(root)
+end 'the archives of a directory are the files of a suffix that a target ships, in the order of their names'

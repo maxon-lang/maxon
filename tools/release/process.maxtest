@@ -1,0 +1,99 @@
+// The live process door, over git, which every host of the tests has.
+
+function liveRun(request ProcessRequest) returns ProcessOutcome
+	var processes = LiveProcesses.make()
+	return processes.run(request)
+end 'liveRun'
+
+function exitedOf(request ProcessRequest) returns ProcessResult
+	match liveRun(request) 'ran'
+		ran(result) then return result.clone()
+		notFound(program) then panic("not found: {program}")
+		failed(reason) then panic("failed: {reason}")
+	end 'ran'
+end 'exitedOf'
+
+test 'standard output, standard error and the exit status are told apart'
+	let ok = exitedOf(ProcessRequest.of("git", arguments: ["version"]))
+	Expect.startsWith(ok.stdout, needle: "git version ")
+	Expect.equal(ok.stderr, expected: "")
+	Expect.isTrue(ok.succeeded())
+	let refused = exitedOf(ProcessRequest.of("git", arguments: ["no-such-command"]))
+	Expect.equal(refused.stdout, expected: "")
+	Expect.contains(refused.stderr, needle: "no-such-command")
+	Expect.equal(refused.status, expected: 1)
+	Expect.isFalse(refused.succeeded())
+end 'standard output, standard error and the exit status are told apart'
+
+test 'a program that is not there is its own outcome, and no exit status'
+	match liveRun(ProcessRequest.of("maxon-release-no-such-program", arguments: StringArray.create(0))) 'ran'
+		notFound(program) then Expect.equal(program, expected: "maxon-release-no-such-program")
+		ran(result) then Expect.fail("it ran: {result.status}")
+		failed(reason) then Expect.fail("it failed: {reason}")
+	end 'ran'
+end 'a program that is not there is its own outcome, and no exit status'
+
+test 'a directory that is not there is a failure, and no missing program'
+	match liveRun(ProcessRequest.of("git", arguments: ["version"], directory: "no-such-directory")) 'ran'
+		failed then break
+		ran(result) then Expect.fail("it ran: {result.status}")
+		notFound(program) then Expect.fail("{program} was said to be missing")
+	end 'ran'
+end 'a directory that is not there is a failure, and no missing program'
+
+test 'a program named by a path is looked for from the directory of the request'
+	let root = testDirectory("process")
+	match liveRun(ProcessRequest.of("./no-such-program", arguments: StringArray.create(0), directory: root.path)) 'ran'
+		notFound(program) then Expect.equal(program, expected: "./no-such-program")
+		ran(result) then Expect.fail("it ran: {result.status}")
+		failed(reason) then Expect.fail("it failed: {reason}")
+	end 'ran'
+	_ = Directory.removeTree(root)
+end 'a program named by a path is looked for from the directory of the request'
+
+test 'the child has the directory, the input and the variables of the request'
+	let root = testDirectory("process")
+	try Directory.createAll(root.join("below")) otherwise panic("cannot make a directory")
+	var door = LiveProcesses.make()
+	_ = door.run(ProcessRequest.of("git", arguments: ["init", "--quiet"], directory: root.path))
+	let prefix = exitedOf(ProcessRequest.of("git", arguments: ["rev-parse", "--show-prefix"], directory: root.join("below").path))
+	var hashed = ProcessRequest.of("git", arguments: ["hash-object", "--stdin"], directory: root.path)
+	hashed.input = Option.some("hello\n")
+	let hash = exitedOf(hashed)
+	var named = ProcessRequest.of("git", arguments: ["var", "GIT_AUTHOR_IDENT"], directory: root.path)
+	named.environment.upsert("GIT_AUTHOR_NAME", value: "Set By The Request")
+	named.environment.upsert("GIT_AUTHOR_EMAIL", value: "set@test.invalid")
+	let identity = exitedOf(named)
+	_ = Directory.removeTree(root)
+	Expect.equal(prefix.stdout, expected: "below/\n")
+	// The blob id of `hello` and a line feed.
+	Expect.equal(hash.stdout, expected: "ce013625030ba8dba906f756967f9e9ca394464a\n")
+	Expect.startsWith(identity.stdout, needle: "Set By The Request <set@test.invalid> ")
+end 'the child has the directory, the input and the variables of the request'
+
+test 'standard output goes to a file where the request names one'
+	let root = testDirectory("process")
+	let file = root.join("out.log")
+	var request = ProcessRequest.of("git", arguments: ["version"])
+	request.outputFile = Option.some(file.path.clone())
+	let result = exitedOf(request)
+	let written = try File.readText(file) otherwise panic("no file")
+	_ = Directory.removeTree(root)
+	Expect.equal(result.stdout, expected: "")
+	Expect.startsWith(written, needle: "git version ")
+end 'standard output goes to a file where the request names one'
+
+test 'a child that does not end by its deadline is a failure'
+	// An alias that waits far past the deadline, which ends it.
+	var request = ProcessRequest.of("git", arguments: ["-c", "alias.hang=!sleep 60", "hang"])
+	request.deadline = 500 as WaitDeadlineMs
+	match liveRun(request) 'ran'
+		failed(reason) then Expect.contains(reason, needle: "timed out")
+		ran(result) then Expect.fail("it ran to its end: {result.status}")
+		notFound then Expect.fail("git was not found")
+	end 'ran'
+end 'a child that does not end by its deadline is a failure'
+
+test 'the command of a request is its program and arguments on one line'
+	Expect.equal(ProcessRequest.of("gh", arguments: ["api", "repos/o/r"]).commandText(), expected: "gh api repos/o/r")
+end 'the command of a request is its program and arguments on one line'

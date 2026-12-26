@@ -10,10 +10,15 @@ whole picture — the seed and `gate land`, the version in the binary, the platf
 scripts, the package managers, the verification afterwards. This file is the ORDER of operations
 and the checks, and it links out for every "why".
 
-⛔ **THE TAG IS THE STEP THAT PUBLISHES.** `release.yml`'s `guard` refuses a tag with no release notes
-entry or an unbumped extension before any runner starts, its `ci` job fails a commit whose CI verdict
-(the commit status `ci/main-verdict`) is not green (that run is the suite proof; the package jobs pass `--skip-tests`), and `publish` runs
-only after all four targets have built — so a failed target publishes nothing.
+Every step of the process that a program does is a verb of the release program, `tools/release`: build it on the
+branch (§1) and run `bin/release <verb>` (`bin\release.exe` on Windows) at the repository's root; `bin/release help`
+lists the verbs.
+
+⛔ **THE TAG IS THE STEP THAT PUBLISHES.** `release.yml`'s `guard` stops a tag with no release notes entry, an
+unbumped extension or a `tools/release` that does not build before any target is built; its `ci` job fails a commit
+whose CI verdict (the commit status `ci/main-verdict`) is not green (that run is the suite proof; the package jobs
+pass `--skip-tests`); and `publish` runs only after all four targets have built — so a failed target publishes
+nothing.
 
 ## 0 · No rehearsal unless the user asks for one
 
@@ -40,10 +45,16 @@ git checkout -b release/X.Y.Z
 `maxon-bin/.maxon/maxon` with the version arguments of `gate selfargs`. The version comes from the ref at BUILD time, so a
 compiler built before the branch existed still reports `dev`, and §3b's `compiler-version` check refuses it.
 
+Then build the release program, and build it again after a change to `tools/release`:
+
+```bash
+./tools/gate.sh program tools/release     # .\tools\gate.ps1 program tools/release
+```
+
 ## 2 · Write the release notes entry, by hand
 
 ```bash
-tools/scripts/release-notes.sh --commits-since
+bin/release notes --commits-since
 ```
 
 ⭐ **THAT LISTING IS REFERENCE MATERIAL, NOT A DRAFT.** A commit subject is written for someone
@@ -59,11 +70,11 @@ workflow — a removed or renamed spelling, command, flag, file name, syntax or 
 that is now refused or behaves differently — is a `- ` bullet under `### Breaking changes`, followed by
 an indented `Fix: …` line: concrete, short, and checked against the documentation as it stands. Read
 `--commits-since` for any such change no commit recorded. `./tools/gate.sh generate` fails on a
-breaking change without a `Fix:` line, and `tools/scripts/release-notes.sh --section` refuses a file that still
+breaking change without a `Fix:` line, and `bin/release notes --section=X.Y.Z` refuses a file that still
 has `## Unreleased`. The compiler reports these entries to a project an older release last built (`build`, `test`, the
 language server and `maxon breaking-changes`), so a vague fix fails that project's author.
 
-⛔ **THE VS CODE EXTENSION SHIPS UNDER ITS OWN VERSION, SET HERE.** Run `tools/scripts/extension-release-gate.sh`.
+⛔ **THE VS CODE EXTENSION SHIPS UNDER ITS OWN VERSION, SET HERE.** Run `bin/release extension`.
 `skip` means nothing under `vscode-extension/` but its CHANGELOG changed, and there is nothing to do. Otherwise set
 `"version"` in `vscode-extension/package.json` to the year and month the release ships, `YEAR.MONTH.0` (PATCH one past
 the last if a version already shipped that month; no leading zeros) with `npm version <version> --no-git-tag-version`
@@ -85,7 +96,7 @@ fails on when it is stale.
 ## 3 · Write the website's release material
 
 ```bash
-tools/scripts/announce.sh X.Y.Z
+bin/release announce X.Y.Z
 ```
 
 Three files under `website/` — the announcement post, the release notes page, and the `RELEASE_VERSION`
@@ -106,13 +117,17 @@ git add -A && git commit -m 'release notes: X.Y.Z'
 ## 3b · Preflight — the checks the tag would otherwise apply
 
 ```bash
-tools/scripts/release-preflight.sh X.Y.Z
+bin/release preflight X.Y.Z
 ```
 
-⛔ **RUN IT, AND RUN IT AFTER THE REBUILD AND THE COMMIT.** Every check here also runs at the tag, where a
-failure costs a re-tag or a release whose links 404. It reads the worktree (`worktree-clean` fails on
-anything uncommitted), the copied docs, the extension gate, the release notes entry, shellcheck, CI at this
-commit, and the built binary's version. A fix made after it is committed and the preflight run again.
+⛔ **RUN IT, AND RUN IT AFTER THE REBUILD AND THE COMMIT.** What it asks is asked again at the tag, where a
+failure costs a re-tag or a release whose links 404 — all but `worktree-clean`, which nothing at the tag runs.
+It publishes, commits and tags nothing, but its website and CI rows build programs into `bin/`; a file that
+keeps its output goes outside the tree, or `worktree-clean` fails on it.
+
+It reads the worktree (`worktree-clean` fails on anything uncommitted), the copied docs, the extension gate, the
+release notes entry, shellcheck, CI at this commit, and the built binary's version. A fix made after it is
+committed and the preflight run again.
 
 ⚠ **SKIPPED IS NOT PASSED.** The summary names every skip; read them rather than the exit code alone.
 
@@ -143,7 +158,7 @@ and both still report success. (The VS Code extension fails loudly on one instea
 **Then verify what actually shipped**, which is not the same question as whether the jobs are green:
 
 ```bash
-tools/scripts/release-postflight.sh X.Y.Z
+bin/release postflight X.Y.Z
 ```
 
 ⛔⛔ **DO NOT MERGE BACK UNTIL THIS IS CLEAN.** §6 commits the release's release notes, website material
@@ -194,7 +209,7 @@ then green before it goes on: the tagged run is a battery, not an acceptance. Th
   retry changed, or the retry publishes the compiler and then fails on the extension. The gate cannot see a spent
   version; it refuses only a newest heading that is not the manifest's.
 - **The release notes entry** gains what the fix changed, and its heading takes the retry's date.
-- **The website material**: `announce.sh` refuses an existing post, so remove
+- **The website material**: `release announce` refuses an existing post, so remove
   `website/src/content/docs/blog/maxon-X-Y-Z.md` and run §3 again.
 
 **5. Then §1's rebuild, §3b's preflight, §4's tag and §5's watch**, exactly as the first time. §6 has not

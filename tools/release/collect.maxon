@@ -1,0 +1,88 @@
+// `release collect`: the archives of every package lane, gathered into dist/ from the directory that they were downloaded
+// into, one directory for each lane.
+
+let hiddenStart = "."
+
+union CollectRequest
+	help
+	refused(message String)
+	collect(staged String)
+end 'CollectRequest'
+
+function collectUsage() returns StringArray
+	return ["release collect <staged>", "    copy every archive of the lanes in <staged>, with its {untestedSuffix} mark, into {distDirectory}/"]
+end 'collectUsage'
+
+function collectRequest(args StringArray) returns CollectRequest
+	var staged = Option.none as Option with String
+	for arg in args 'arguments'
+		if isHelpFlag(arg) 'help'
+			return CollectRequest.help
+		end 'help' else if arg.startsWith("-") or staged.isSome() 'unknown'
+			return CollectRequest.refused(unknownWordMessage(arg))
+		end 'unknown' else 'directory'
+			staged = Option.some(arg.clone())
+		end 'directory'
+	end 'arguments'
+	match staged 'given'
+		some(directory) then return CollectRequest.collect(directory.clone())
+		none then return CollectRequest.refused("release: collect needs the directory that the lanes were downloaded into")
+	end 'given'
+end 'collectRequest'
+
+function runCollect(args StringArray, root String, mutates terminal T) uses T returns ExitCode where T implements Terminal
+	match collectRequest(args) 'request'
+		help then return saidUsage(collectUsage(), terminal: terminal)
+		refused(message) then return refusedArguments(message, terminal: terminal)
+		collect(staged) then return collected(root, staged: staged, terminal: terminal)
+	end 'request'
+end 'runCollect'
+
+function collected(root String, staged String, mutates terminal T) uses T returns ExitCode where T implements Terminal
+	try collectLanes(root, staged: staged, terminal: terminal) otherwise (refusal) 'refused'
+		terminal.complain(refusal.message())
+		return exitFailed
+	end 'refused'
+	return exitOK
+end 'collected'
+
+function collectLanes(root String, staged String, mutates terminal T) uses T throws Refusal where T implements Terminal
+	let targets = try releaseTargetsOrRefuse(root)
+	let directory = try atRoot(root, name: staged)
+	var lanes = FilePathArray.create(0)
+	if Directory.exists(directory) 'there'
+		for entry in try entriesOf(directory) 'entries'
+			if Directory.isDirectory(entry) and not entry.filename().startsWith(hiddenStart) then lanes.push(entry.clone())
+		end 'entries'
+	end 'there'
+	if lanes.count() == 0 then throw Refusal.because("release: {staged} holds no lane to collect from")
+	let dist = try atRoot(root, name: distDirectory)
+	try makeDirectory(dist)
+	for lane in lanes 'lanes'
+		for name in try archivesIn(lane, targets: targets) 'archives'
+			try copyFile(lane.join(name.clone()), to: dist.join(name.clone()), mode: FilePermission.normal)
+		end 'archives'
+	end 'lanes'
+	try collectMarks(directory, into: dist)
+	terminal.say("release: {distDirectory}/ holds")
+	for entry in try entriesOf(dist) 'held'
+		let info = try File.info(entry) otherwise throw Refusal.because("release: cannot read {entry.path}")
+		terminal.say("  {info.size} {entry.filename()}")
+	end 'held'
+end 'collectLanes'
+
+// Every mark below the directory, however deep a lane was downloaded.
+function collectMarks(from FilePath, into FilePath) throws Refusal
+	for entry in try entriesOf(from) 'entries'
+		if Directory.isDirectory(entry) 'below'
+			try collectMarks(entry, into: into)
+			continue 'entries'
+		end 'below'
+		if not entry.filename().endsWith(untestedSuffix) then continue 'entries'
+		try copyFile(entry, to: into.join(entry.filename()), mode: FilePermission.normal)
+	end 'entries'
+end 'collectMarks'
+
+function collectVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runCollect(args, root: runRoot, terminal: doors.terminal)
+end 'collectVerb'

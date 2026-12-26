@@ -45,7 +45,7 @@ match the release's `SHA256SUMS`.
 
 ### Renewing the seed — `tools/seed.ps1` and `tools/seed.sh`
 
-The seed is renewed only when `maxon-bin/`, `tools/gate/`, `tools/gen/` or `tools/sitesync/` is to use a language feature the seed does not compile
+The seed is renewed only when `maxon-bin/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/` or `tools/release/` is to use a language feature the seed does not compile
 or a library API its release's library does not have (`maxon-bin/AGENTS.md`, "Building and testing"): land the feature written
 without using it, then renew, and commit the new pin as that section says. `runtime/` and `stdlib/` never wait for a renewal. `.\tools\seed.ps1` on Windows, with Git for Windows' `bash`, and `./tools/seed.sh` on Linux and macOS are the freeze and the
 publish in one command, the same four steps with the same arguments, each needing an authenticated `gh`:
@@ -90,8 +90,8 @@ machine set aside for it, times the newest commit on `main` each time it is free
 
 Nothing writes the version down. The gate's builds of the compiler (`gate selfargs`) derive it from git and pass it as
 `--define`, the way go's `-ldflags -X` does — a tag `vX.Y.Z` or a branch `release/X.Y.Z` gives the number, and anything else
-is `dev`. The arguments also carry `--hash-env`; `build-from-seed.sh` and `release.sh` ask the gate for them, so every build
-of the compiler is made the same way.
+is `dev`. The arguments also carry `--hash-env`; `build-from-seed.sh` and, for a target it cross-builds, `release package`
+ask the gate for them, so every build of the compiler is made the same way.
 
 What ships is whatever the **built compiler reports**:
 
@@ -102,18 +102,19 @@ What ships is whatever the **built compiler reports**:
 The shape is rustc's: the release number, then the commit and day it was built from. The last two are
 what make a bug report about "0.1.1" answerable when there have been forty builds of 0.1.1.
 
-`release.sh` reads it from there and from nowhere else, and `--publish` refuses when the tag
-disagrees with it. That single check is what keeps the archives and the Homebrew formula from naming
-different releases — a binary built before a version bump reports the old one, and asking the
-artifact is the only way to notice.
+`release package` names an archive by it (a cross-built one, which cannot be run here, by the version its build is
+told), and `release publish` asks the compiler inside this host's archive in `dist/` and refuses a tag that
+disagrees, or an archive of another version beside it. That is what keeps the archives and the Homebrew formula from
+naming different releases — a binary built before a version bump reports the old one, and asking the artifact is
+the only way to notice.
 
 ⇒ **Cut a `release/X.Y.Z` branch or tag `vX.Y.Z`, then rebuild (`.\tools\gate.ps1 build`, `./tools/gate.sh build`, or
 `tools/scripts/build-from-seed.sh`), then package.** The number follows the ref, so there is no file to forget to edit — but
 packaging without the rebuild still publishes whatever the binary already said.
 
-`release.yml`'s **`guard` job refuses any other ref before a runner starts**, because the two checks
-that would otherwise catch it are both late: a compiler built on `main` reports `dev` and is refused
-by `--publish` only after four runners have each built it. A `release/X.Y.Z` branch
+`release.yml`'s **`guard` job refuses any other ref before a target is built** (`release ref`), because
+the check that would otherwise catch it is late: a compiler built on `main` reports `dev` and is refused
+by `release publish` only after four runners have each built it. A `release/X.Y.Z` branch
 **builds but publishes nothing** — that is what rehearsing a release is — and only a
 `vX.Y.Z` tag publishes, since a branch has no tag and could only invent a version.
 
@@ -122,19 +123,60 @@ the programs it builds in one build; nothing in a release needs a second self-co
 
 ---
 
-## The pipeline
+## The release program
 
-`tools/scripts/release.sh` is two halves because they run in different places.
-
-### `--package` — one target, on a machine of its own architecture
+Every part of a release that a program does is a verb of `tools/release`, one Maxon program. A person builds it and
+runs it at the repository's root:
 
 ```bash
-tools/scripts/release.sh --package                      # this host's target
-tools/scripts/release.sh --package --target=arm64-linux # cross-build another
+./tools/gate.sh program tools/release      # .\tools\gate.ps1 program tools/release
+bin/release help                           # bin\release.exe help
 ```
 
-It builds, **runs the whole suite** (unless `--skip-tests`, which `release.yml` passes: see below), stages `maxon` + `stdlib/` + `runtime/` + `examples/` + `docs/` (the agent rules and every document they link, transitively) + both
-licences + a generated INSTALL.md, and archives the result into `dist/`.
+| Verb | Does | Run by |
+|---|---|---|
+| `ref <git ref>` | says whether a run at the ref publishes, and refuses a ref that is no release | `release.yml` |
+| `notes` | prints a release's entry of `RELEASE_NOTES.md`, or the commits since a tag | `release.yml`, a person |
+| `extension` | says whether a release publishes the VS Code extension | `release.yml`, `vscode-extension.yml`, a person |
+| `package` | packages one target into `dist/` | `release.yml`, a person |
+| `probe-upgrade` | holds `maxon upgrade --dry-run` of the compiler about to ship to recognising a script install | `release.yml` |
+| `collect <staged>` | gathers every package job's archives into `dist/` | `release.yml` |
+| `publish <tag>` | creates the GitHub release | `release.yml`, a person |
+| `dispatch <tag>` | starts the workflows that follow a release | `release.yml`, a person |
+| `asset <tag> <name> <directory>` | downloads one asset of a published release | `homebrew.yml`, `install-script.yml` |
+| `formula [<X.Y.Z>]` | writes the Homebrew formula | `homebrew.yml`, a person |
+| `announce <X.Y.Z>` | writes the website's release material | a person |
+| `preflight <X.Y.Z>` | asks before the tag what the release is asked at it | a person |
+| `postflight <X.Y.Z>` | asks what a published release actually serves | a person |
+
+A workflow builds it with the action `.github/actions/seed-tool`, as it builds `tools/ci`: **the pinned seed
+compiles it, never a compiler of the commit being released.** `guard` runs it before any compiler of the tag
+exists, and it judges the compiler that ships, which a compiler cannot do for itself. It therefore uses only what
+the seed's release library has, and the gate builds it with the seed, so a change the seed cannot build is refused
+before it reaches a tag.
+
+⛔ **A tag at which `tools/release` does not build publishes nothing.** `guard` fails, every job that builds or
+publishes needs it, and the retry is that of any failed release (4b). A `release/X.Y.Z` branch builds it in the
+same job, so a rehearsal shows the break before there is a tag.
+
+---
+
+## The pipeline
+
+Packaging and publishing are two verbs because they run in different places.
+
+### `release package` — one target, on a machine of its own architecture
+
+```bash
+bin/release package                       # this host's target
+bin/release package --target=arm64-linux  # cross-build another
+```
+
+It takes the built compiler (`maxon-bin/.maxon/maxon`), **runs the whole suite** with it (unless `--skip-tests`, which
+`release.yml` passes: see below), stages `maxon` + `stdlib/` + `runtime/` + `examples/` + `docs/` (the agent rules and
+every document they link, transitively) + both licences + `README.md` + a generated INSTALL.md, and archives the
+result into `dist/`. `stdlib/`, `runtime/` and `examples/` are taken as `HEAD` holds them, so nothing git ignores
+is shipped.
 
 ⛔ **`stdlib/` AND `runtime/` BOTH SHIP, AS SIBLINGS OF THE BINARY.** The compiler resolves `stdlib/` by
 walking up from its own executable and reaches `runtime/` beside it, so an archive carrying one without
@@ -142,38 +184,46 @@ the other installs a compiler that cannot compile anything.
 
 - ⛔ **A cross-built archive is not a tested one.** `--target=` cannot run the suite for a machine it
   is not, and says so on stderr; it leaves a `<archive>.untested` marker beside the archive, and
-  `--publish` flags that archive in the release notes' asset list. Use it for a target you
+  `release publish` flags that archive in the release notes' asset list. Use it for a target you
   have no hardware for, never as a shortcut past a runner you do have.
 - ⭐ **CI'S GREEN VERDICT ON THE TAGGED COMMIT IS THE PROOF THE SUITES PASSED.** `release.yml`'s `ci` job runs
   `bin/ci green` (`tools/ci`, built by the seed) on the tag's commit and fails the release unless CI's verdict on that exact sha, the
   commit status `ci/main-verdict` (`docs/COMPILER.md`, "Continuous integration"), is `success`; it waits (up to 75
   minutes) for a run still going and for a `pending` verdict, whose lanes that got no runner are being re-run, and a
   missing or red verdict fails with the commit named, as does an undecided one no re-run will follow (`error`: re-run
-  the failed jobs or push again). The package jobs then run `release.sh --package --skip-tests`,
-  which is why packaging takes about a minute and not ten to twenty-five. Run without `--skip-tests` the
-  script still runs the suites, which is what a local run wants.
+  the failed jobs or push again). The package jobs then run `release package --skip-tests`,
+  which is why packaging takes about a minute and not ten to twenty-five. Run without `--skip-tests` it
+  runs the suites, which is what a local run wants.
 - ⛔ **A FIX PUSHED TO `release/X.Y.Z` NEEDS GREEN CI BEFORE (OR WHILE) IT IS TAGGED.** `ci.yml` runs on
   pushes to `release/**`, so pushing the branch starts it; tagging at once is fine, since `ci` waits for it.
   A commit CI never ran (for example a `main` commit a batched run skipped) has no verdict to find: dispatch
   a run with `gh workflow run ci.yml --ref <branch>` and tag when its verdict is green.
 
-### `--publish` — once, anywhere, over what the first half left
+### `release publish` — once, anywhere, over what the package jobs left
+
+`release.yml`'s `publish` job first runs `release collect staged`, which gathers every package job's archive and
+`.untested` marker into `dist/`.
 
 ```bash
-tools/scripts/release.sh --publish v0.1.0 --dry-run   # assemble, verify, upload nothing
-tools/scripts/release.sh --publish v0.1.0
+bin/release publish v0.1.0 --dry-run   # check and write everything, upload nothing
+bin/release publish v0.1.0
 ```
 
-It writes `SHA256SUMS`, writes `dist/NOTES.md` if nobody else did, checks the tag against the
-binary, and creates the GitHub release. A `dist/NOTES.md` you wrote by hand wins — the generated one
-is a floor, not a template to fight.
+It takes every archive in `dist/` and refuses unless they are one for each release target and nothing else, all of
+the tag's version, which the compiler inside this host's own archive must report; refuses a version with no release
+notes entry; writes `SHA256SUMS`; and creates the GitHub release with `gh release create --verify-tag`, so a tag that
+GitHub does not hold is refused rather than made. It publishes to `maxon-lang/maxon`, and `release dispatch` starts
+the workflows there, whatever repository the checkout's remotes name; a fork's run of `release.yml` builds, and
+publishes nothing.
 
 ⭐ **The generated notes link to maxon.dev rather than copying it**: the release's announcement post,
 the release notes page, and the installation page, then the asset list and a line about `SHA256SUMS`. The
 release notes and the install instructions each live in one place, and notes published once cannot follow
-the installation page as it changes. `release.yml` starts `website.yml` right after the release, so the links go
+the installation page as it changes. A `dist/NOTES-<X.Y.Z>.md` you wrote by hand for that version is used in their
+place; where there is none, every publication writes them to `dist/NOTES.md` anew, a `--dry-run` included, so an edit to
+that file is lost — they are a floor, not a template to fight. `release.yml` starts `website.yml` right after the release, so the links go
 live within minutes. **A release published from a machine starts none of the workflows that follow a release**: run
-`gh workflow run <name>.yml --ref vX.Y.Z` for each name of `ReleaseDownstreamWorkflows` in `tools/scripts/lib/release-checks.sh`.
+`bin/release dispatch vX.Y.Z`, which starts each of them at the tag.
 
 ---
 
@@ -235,21 +285,22 @@ The installers take the new target from the release itself, whose `SHA256SUMS` l
   records the mode it finds on disk, and Windows has no POSIX mode to find — `chmod +x` in Git Bash
   changes nothing a native `tar` can see. Symptom when this lapses: `bash: ./maxon: Permission denied`
   on Linux and macOS, from an archive that looks perfectly normal.
-  ⚠ `--mode` is GNU tar's and **macOS ships bsdtar, which refuses it**, so `make_tar` PROBES for the
-  flag rather than inferring it from the platform, and falls back to a plain tar where `chmod +x` is
-  real. `require_executable_in_tar` then reads the mode back out of the listing and fails the package
-  if it is not executable — this bit has shipped wrong twice and neither build nor upload noticed.
+  ⚠ `--mode` is GNU tar's and **macOS ships bsdtar, which refuses it**, so the packers — `release package`'s,
+  and the seed's in `tools/scripts/lib/archive.sh` — PROBE for the flag rather than inferring it from the
+  platform, and fall back to a plain tar where `chmod +x` is real. Each then reads the mode back out of the
+  listing and fails the package if it is not executable — this bit has shipped wrong twice and neither build
+  nor upload noticed.
 - ⛔ **On Windows every archive is unpacked, and every `.zip` written, by Windows' own bsdtar**,
-  `System32\tar.exe`, named by its full path (`host_bsdtar` in `tools/scripts/lib/archive.sh`). Git for
+  `System32\tar.exe`, named by its full path, by the release program and the scripts alike. Git for
   Windows need not ship `unzip` or `xz` (the CI image's ships neither) and never ships `zip`, and the
   `tar` its bash finds first is GNU tar, which reads no zip. PowerShell's `Compress-Archive` is no
   substitute: it writes backslashes as path separators, which extract as files with literal
   backslashes in their names everywhere but Windows. Elsewhere a bsdtar does the same where the host
   has one (macOS's `tar`), and a host without one needs `zip` and `unzip` only for a `.zip`.
-  `tools/scripts/test-archive.sh`, which CI runs on all three hosts, holds it.
-- ⚠ **`maxon.mxdbg` is not a release asset.** Only a cross-build creates one — a native package copies
-  an already-built compiler — so this defect hides on whichever target you happen to build natively.
-  `package_one` sweeps the stage.
+  `tools/scripts/test-archive.sh`, which CI runs on all three hosts, holds the scripts to it, and the tests of
+  `tools/release` hold the release program.
+- ⚠ **`maxon.mxdbg` is not a release asset.** A cross-build writes one beside its output, so `release package`
+  builds outside the stage and copies the compiler alone into it.
 
 ---
 
@@ -296,9 +347,9 @@ rebuilds.
 
 | | |
 |---|---|
-| **Homebrew** | `tools/installer/homebrew/generate.sh` → `dist/homebrew/maxon.rb`, for the targets whose `channels` cell in `tools/scripts/targets/targets.tsv` holds `homebrew`. `homebrew.yml` installs and `brew test`s it on each of them before committing it to `maxon-lang/homebrew-tap` as `Formula/maxon.rb`. ⛔ Installs as `maxon-lang/tap/maxon` and cannot be shortened: bare `maxon` is Maxon Computer's **cask**. |
+| **Homebrew** | `release formula` → `dist/homebrew/maxon.rb`, for the targets whose `channels` cell in `tools/scripts/targets/targets.tsv` holds `homebrew`. `homebrew.yml` installs and `brew test`s it on each of them before committing it to `maxon-lang/homebrew-tap` as `Formula/maxon.rb`. ⛔ Installs as `maxon-lang/tap/maxon` and cannot be shortened: bare `maxon` is Maxon Computer's **cask**. |
 | **Docker** | `tools/installer/docker/Dockerfile`, built by `docker.yml` from the release's own archives into `ghcr.io/maxon-lang/maxon` — `debian` (the default) and `distroless` variants, for each target whose `channels` cell holds `docker`, on the platform its `docker` column names, each built on its own runner and tested before anything is pushed. Tags `X.Y.Z` and `X.Y` (plus `X` from 1.0), with `-distroless` for the second variant; `latest` and `distroless` move only when the version is the newest release. ⚠ GHCR creates the package private: make it public once, in the organisation's package settings. |
-| **VS Code** | `vscode-extension/`, published to the Marketplace and Open VSX from the same `.vsix`. Its version is a calendar version, `YEAR.MONTH.PATCH` (`2026.9.0`), independent of the compiler's so the two are never confused: a release takes the month it ships in, a second that month bumps PATCH, no leading zeros. `tools/scripts/extension-release-gate.sh` decides whether a release publishes it (see **The VS Code extension's version** below). |
+| **VS Code** | `vscode-extension/`, published to the Marketplace and Open VSX from the same `.vsix`. Its version is a calendar version, `YEAR.MONTH.PATCH` (`2026.9.0`), independent of the compiler's so the two are never confused: a release takes the month it ships in, a second that month bumps PATCH, no leading zeros. `release extension` decides whether a release publishes it (see **The VS Code extension's version** below). |
 
 ---
 
@@ -344,8 +395,7 @@ and every breaking change with its fix into `maxon-bin/driver/releases_gen.maxon
 them on its project file, and `maxon breaking-changes` lists them (CLI_REFERENCE.md, "Breaking changes since the last build"). It refuses, as
 `RELEASE_NOTES.md:<line>: <what>`, a release heading that is malformed, out of order or named twice, and a
 breaking change that is empty, has no `Fix:` line or two, or is followed by a line that is neither its
-continuation, a blank line nor a heading, so the gate's `generators` step fails on a malformed entry. `tools/scripts/release-notes.sh
---section=<version>` refuses a version the file has no heading for.
+continuation, a blank line nor a heading, so the gate's `generators` step fails on a malformed entry.
 
 **`## Unreleased` holds the source breaks of the release being prepared: Maxon code that compiled with the
 previous release and does not compile or behaves differently with this one.** The change that causes one adds
@@ -364,23 +414,23 @@ compiling the program it says breaks with the latest release's compiler, run fro
 that it reads the `stdlib/` and `runtime/` it shipped with, and again with the tree's compiler.
 
 ```bash
-tools/scripts/release-notes.sh --commits-since
+bin/release notes --commits-since
 ```
 
 lists what has landed since the last release. ⚠ **It is reference material, not a draft** — read it to
 write the entry; do not paste it into one.
 
-**One file, rendered on the site.** `announce.sh` puts the matching section in the maxon.dev post and in
+**One file, rendered on the site.** `release announce` puts the matching section in the maxon.dev post and in
 the site's `/docs/release-notes/` page, and the GitHub release notes link to both. The words therefore
 exist once and cannot come to disagree about what shipped.
 
 ⛔ **A release with no entry does not ship, and neither does one still holding `## Unreleased`.**
-`tools/scripts/release-notes.sh --section=<version>` refuses a version the file has no heading for and a file
-that still has the `## Unreleased` heading. `release.yml`'s `guard` asks before any runner starts, and
-`release.sh --publish` asks again at the last moment — an authored file's failure mode is that nobody
+`release notes --section=<version>` refuses a version the file has no heading for and a file
+that still has the `## Unreleased` heading. `release.yml`'s `guard` asks before any target is built, and
+`release publish` asks again at the last moment — an authored file's failure mode is that nobody
 wrote it.
 
-⚠ **A hand-written `dist/NOTES.md` replaces the whole body**, the links to the site included.
+⚠ **A hand-written `dist/NOTES-<X.Y.Z>.md` replaces the whole body**, the links to the site included.
 
 ⚠ **The VS Code extension keeps its own `vscode-extension/CHANGELOG.md`**, also hand-written, on its
 own version line. The marketplace renders it as a tab.
@@ -392,7 +442,7 @@ A change to the extension adds its lines under the CHANGELOG's `## Unreleased` h
 month it ships, and renames `## Unreleased` to that version (step 2 below). So no feature commit bumps the
 version, and no version is published without its CHANGELOG entry.
 
-`tools/scripts/extension-release-gate.sh` decides, for the release at `HEAD` (`--at=<rev>` for another) against
+`release extension` decides, for the release at `HEAD` (`--at=<rev>` for another) against
 the newest release tag that revision does not contain, reading the manifest and the CHANGELOG as committed:
 
 - `skip` — nothing under `vscode-extension/` but its CHANGELOG changed. The ordinary case; nothing is published.
@@ -400,7 +450,7 @@ the newest release tag that revision does not contain, reading the manifest and 
   part, the CHANGELOG's newest `## ` heading is that version, and no `## Unreleased` heading remains.
 - exit 1 — it changed and any of those does not hold. Every reason is named at once, with its fix.
 
-`release-preflight.sh` asks it before the tag, `release.yml`'s `guard` before any runner starts, and
+`release preflight` asks it before the tag, `release.yml`'s `guard` before any target is built, and
 `vscode-extension.yml` decides with it whether to publish. ⚠ It compares against the previous release tag only,
 so it cannot see a version a failed attempt already published (4b).
 
@@ -419,7 +469,7 @@ release until someone adds a secret teaches people to ignore red marks.
 | `OVSX_PAT` | secret of the environment `extension-publish` | `vscode-extension.yml`, its Open VSX publish | ⛔ Likewise — VSCodium, Cursor and Windsurf install from Open VSX. |
 
 ⛔ **The extension's credentials are the exception, and only in the case that has already been
-decided.** `tools/scripts/extension-release-gate.sh` answers `skip` when nothing under `vscode-extension/`
+decided.** `release extension` answers `skip` when nothing under `vscode-extension/`
 changed, and those steps do not run at all — which is the ordinary case. When it answers `publish`,
 a missing credential is a silent failure of something the gate just asserted: a registry would stay on
 an old version of an extension whose install flow points at a release that has moved on. Every one
@@ -460,19 +510,26 @@ compiler built on `release/X.Y.Z` already reports `X.Y.Z`, so everything can be 
 version before anything is public. On such a branch `release.yml` builds all four targets, after CI's
 run of the branch tip is green, and **publishes nothing**.
 
+Once the branch is cut, rebuild the compiler and build the release program:
+
+```bash
+./tools/gate.sh build                     # .\tools\gate.ps1 build
+./tools/gate.sh program tools/release     # .\tools\gate.ps1 program tools/release
+```
+
 ⚠ **Pushing the branch does not start it** — `release.yml` triggers on `v*` tags and
 `workflow_dispatch` only. Rehearse with `gh workflow run release.yml --ref release/X.Y.Z`.
 
 ### 2. Write the release notes entry
 
 ```bash
-tools/scripts/release-notes.sh --commits-since
+bin/release notes --commits-since
 ```
 
 Read what landed and write the `## 0.1.1` section by hand — what a user would want to know, not what
 each commit did. See **The release notes** above: rename `## Unreleased` to `## 0.1.1 — YYYY-MM-DD`, whose breaking changes are already in place, and add the other subsections. Then run `./tools/gate.sh generate` and `./tools/gate.sh site` and commit what they regenerate with the entry.
 
-When `tools/scripts/extension-release-gate.sh` does not answer `skip`, the extension ships with this release: set
+When `release extension` does not answer `skip`, the extension ships with this release: set
 `vscode-extension/package.json`'s `"version"` to this month's `YEAR.MONTH.0` (PATCH one past the last if a version
 already shipped this month), by `npm version <version> --no-git-tag-version` run in `vscode-extension/`, which sets
 `package-lock.json` too, and rename its CHANGELOG's `## Unreleased` to that version (**The VS Code extension's
@@ -481,7 +538,7 @@ version** above), until the gate answers `publish`.
 ### 3. Write the website's release material
 
 ```bash
-tools/scripts/announce.sh 0.1.1
+bin/release announce 0.1.1
 ```
 
 It writes three files under `website/` — the announcement post, the release notes page, and the
@@ -495,16 +552,20 @@ git add -A && git commit -m 'release notes: 0.1.1'
 ### 3b. Run the preflight
 
 ```bash
-tools/scripts/release-preflight.sh X.Y.Z
+bin/release preflight X.Y.Z
 ```
 
-⭐ **EVERY CHECK IT RUNS ALSO RUNS AT THE TAG, WHERE FAILING IS EXPENSIVE.** `guard` refuses a tag
-whose release notes entry or extension version is missing, and `website.yml`'s `deploy` is gated on its
-own build: a page that has drifted from `docs/` fails that build, `deploy` SKIPS, and the run still
-reports success — leaving the release notes pointing at a post the site never received. Asking here
-costs seconds and moves all of it before the tag exists.
+⭐ **WHAT IT ASKS IS ASKED AGAIN AT THE TAG, WHERE FAILING IS EXPENSIVE**, but for one row. `guard` refuses a
+tag whose release notes entry or extension version is missing, and `website.yml`'s `deploy` needs its
+`build`: a page that has drifted from `docs/` fails that build, `deploy` is skipped and the run is red — with
+the release already published and its notes pointing at a post the site never received. Asking here costs
+seconds and moves all of it before the tag exists. ⛔ **Nothing at the tag runs `worktree-clean`:** the tag
+carries the committed tree, so an uncommitted change is left out of the release without a word.
 
-⚠ **A SKIPPED CHECK IS NOT A PASS** and the script says so: shellcheck absent, `gh` unauthenticated,
+It publishes, commits and tags nothing. Its website and CI rows build programs into `bin/`, which git
+ignores; a file that keeps its output goes outside the tree, or `worktree-clean` fails on it.
+
+⚠ **A SKIPPED CHECK IS NOT A PASS** and the preflight says so: shellcheck absent, `gh` unauthenticated,
 no CI run yet. Read the skips before deciding the list is clean.
 
 ⛔ Run it AFTER the rebuild and the commit — `compiler-version` reads the built binary, whose number
@@ -542,7 +603,7 @@ is a failed release's retry, below, which lifts it for a single push.
 ### 4b. If the release fails — delete the tag, fix the branch, tag again
 
 A release has failed when `release.yml` is red, any of the five workflows it starts is red, or
-`tools/scripts/release-postflight.sh` is not clean. It is retried **at the same version** (user ruling): the
+`release postflight` is not clean. It is retried **at the same version** (user ruling): the
 release and its tag are deleted, the fix goes on `release/X.Y.Z`, and the branch is tagged again. The
 release skill's §5b carries the commands; this is why each is shaped as it is.
 
@@ -558,7 +619,7 @@ release skill's §5b carries the commands; this is why each is shaped as it is.
 - ⛔ **The ruleset is lifted for the one deletion and restored at once**, then read back: `active`, with
   `update`, `deletion` and `non_fast_forward`.
 - ⛔ **An extension version the failed attempt published is spent.** `vsce` and `ovsx` refuse to republish
-  it, but `extension-release-gate.sh` compares only against the previous release tag and still answers
+  it, but `release extension` compares only against the previous release tag and still answers
   `publish` — so `guard` passes and the retry fails at its last step, after the compiler is out. Its PATCH
   is bumped on the branch, under a CHANGELOG heading of its own above the spent one, since the gate refuses a
   newest heading that is not the manifest's version.
@@ -566,7 +627,7 @@ release skill's §5b carries the commands; this is why each is shaped as it is.
   and `docker.yml` re-pushes `X.Y.Z`, `X.Y` and `latest`, but an archive someone already downloaded no
   longer matches the new `SHA256SUMS`.
 - **The release notes entry and the website material follow the fix**: the entry gains what changed and takes
-  the retry's date, and `announce.sh`, which refuses to overwrite a post, runs once the old one is removed.
+  the retry's date, and `release announce`, which refuses to overwrite a post, runs once the old one is removed.
 - **Then the rebuild, the preflight and the tag, exactly as the first time.** The merge back has not run —
   it waits for a clean postflight — so `main` holds nothing of the failed attempt.
 
@@ -585,7 +646,7 @@ else
 fi
 ```
 
-⛔ **Only once `tools/scripts/release-postflight.sh` is clean.** This commits the release's entry in the release notes,
+⛔ **Only once `release postflight` is clean.** This commits the release's entry in the release notes,
 website material and extension version to `main`; merged ahead of a retry, `main` keeps a spent
 extension version and a superseded entry, and the next release trips on them.
 
@@ -600,7 +661,7 @@ The release notes entry, the website material and any fixes made while preparing
 without this they exist only at a tag nobody builds from again. The TAG is what is merged rather than
 the branch, because the tag is exactly what shipped.
 
-⚠ **Merge, never rebase.** A merge keeps the tag an ancestor of `main`, so `release-notes.sh
+⚠ **Merge, never rebase.** A merge keeps the tag an ancestor of `main`, so `release notes
 --commits-since` starts after it. Rebased copies carry other ids, and the next release's listing would
 offer this one's changes again as new. If `main` has moved since the branch was cut, build the merge and
 run the suite before pushing it — it combines runtime work nobody has tested together.
@@ -615,7 +676,7 @@ the same seed the commit before it did. Freeze a new seed only when the tree nee
 ## Verifying a release, after it is published
 
 ```bash
-tools/scripts/release-postflight.sh X.Y.Z
+bin/release postflight X.Y.Z
 ```
 
 ⛔⛔ **A GREEN WORKFLOW IS NOT EVIDENCE THAT ANYTHING SHIPPED.** This asks the artifacts instead: the
@@ -624,15 +685,14 @@ both installers resolve), the announcement post and release notes page answer 20
 `install.sh` and `install.ps1` are byte-identical to this tag's copies — `maxon upgrade` fetches
 those at run time, so a stale one breaks upgrading from every shipped compiler — the website run's
 `deploy` job did not skip and its step logged `Deployment complete`, and every downstream workflow
-ran — the list `tools/scripts/lib/release-checks.sh` holds, which `release.yml`'s `publish` job also reads
-to start them. A MISSING downstream run is a failure, not an absence: nothing but `publish` starts them for a release.
+ran — the list that `release dispatch` starts them from. A MISSING downstream run is a failure, not an absence: nothing but `publish` starts them for a release, and only a run that was dispatched at the tag counts.
 
-When the extension gate at the tag (`extension-release-gate.sh --at=vX.Y.Z`) answers `publish`, it also asks the
+When the extension gate at the tag (`release extension --at=vX.Y.Z`) answers `publish`, it also asks the
 Marketplace's gallery API and Open VSX's REST API which version of `maxon-lang.maxon-lsp-client` each serves, and
 fails on one that does not serve the tag's manifest version; otherwise it names the gate's answer as the skip. It
-needs `jq`.
+reads GitHub with `gh`, signed in.
 
-Then, by hand, the things no script can judge:
+Then, by hand, the things no program can judge:
 
 Re-download from the release page — not the local `dist/` copy, which is the thing under test:
 

@@ -1,0 +1,99 @@
+// The targets a release ships and what it attaches for them, from the one table of targets.
+
+let executableColumn = "executable"
+
+let archiveColumn = "archive"
+
+let channelsColumn = "channels"
+
+type ReleaseTarget
+	var name as String
+	// The suffix of an executable of the target, its dot included, or no text.
+	var executableSuffix as String
+	var archiveSuffix as String
+	// The ways the target's release is distributed, as the table lists them.
+	var channels as StringArray
+
+	static function make(name String, executableSuffix String, archiveSuffix String, channels StringArray) returns Self
+		return Self{name: name.clone(), executableSuffix: executableSuffix.clone(), archiveSuffix: archiveSuffix.clone(), channels: channels.clone()}
+	end 'make'
+
+	// The name of the directory that the target's archive holds, the archive's own name without its suffix. `version` is what
+	// the packaged compiler says it is, which a local build gives as no release's number.
+	function archiveStem(version String) returns String
+		return "{compilerName}-{version}-{self.name}"
+	end 'archiveStem'
+
+	function archiveName(version String) returns String
+		return "{self.archiveStem(version)}.{self.archiveSuffix}"
+	end 'archiveName'
+
+	// The version that the name of an archive of this target carries, none where the name is no such archive's.
+	function versionOfArchive(fileName String) returns Option with String
+		let named = try fileName.cutPrefix("{compilerName}-") otherwise return Option.none
+		let version = try named.cutSuffix("-{self.name}.{self.archiveSuffix}") otherwise return Option.none
+		if version.isEmpty() then return Option.none
+		return Option.some(version.clone())
+	end 'versionOfArchive'
+end 'ReleaseTarget'
+
+typealias ReleaseTargets = Array with ReleaseTarget
+
+union TargetsError implements Error
+	table(error TableError)
+	noneNative
+	noArchive(target String)
+
+	function message() returns String
+		return match self 'error'
+			table(error) gives "release: {error.text()}"
+			noneNative gives "release: {tablePath} lists no native target"
+			noArchive(target) gives "release: {target} ships no archive"
+		end 'error'
+	end 'message'
+end 'TargetsError'
+
+function readTargetTable(root String) returns TargetTable throws TargetsError
+	return try TargetTable.read(root) otherwise (error) 'unread'
+		throw TargetsError.table(error)
+	end 'unread'
+end 'readTargetTable'
+
+// releaseTargets are the targets a release is packaged for, those a CI host runs, in the table's order. `root` is the
+// repository's root.
+function releaseTargets(root String) returns ReleaseTargets throws TargetsError
+	let table = try readTargetTable(root)
+	let selectors = [nativeSelector]
+	let rows = try table.cells("{targetColumn},{executableColumn},{archiveColumn},{channelsColumn}", selectors: selectors) otherwise (error) 'unlisted'
+		match error 'why'
+			noRow then throw TargetsError.noneNative
+			unreadable or
+			empty or
+			width or
+			column or
+			selector then throw TargetsError.table(error)
+		end 'why'
+	end 'unlisted'
+	var targets = ReleaseTargets.create(0)
+	for row in rows 'rows'
+		let cells = row.split(cellSeparator)
+		let name = try cells.get(0) otherwise panic("releaseTargets: a row has the cells asked for")
+		let executable = try cells.get(1) otherwise panic("releaseTargets: a row has the cells asked for")
+		let archive = try cells.get(2) otherwise panic("releaseTargets: a row has the cells asked for")
+		let channels = try cells.get(3) otherwise panic("releaseTargets: a row has the cells asked for")
+		if archive == noValue then throw TargetsError.noArchive(name.clone())
+		let suffix = "" if executable == noValue else executable.clone()
+		targets.push(ReleaseTarget.make(name, executableSuffix: suffix, archiveSuffix: archive, channels: itemsOf(channels)))
+	end 'rows'
+	return targets
+end 'releaseTargets'
+
+// releaseAssetNames are what a release of the version attaches: every target's archive and the checksums, and nothing else.
+function releaseAssetNames(version ReleaseVersion, targets ReleaseTargets) returns StringArray
+	var names = StringArray.create(0)
+	for target in targets 'targets'
+		names.push(target.archiveName(version.number))
+	end 'targets'
+	names.push(checksumsAsset.clone())
+	return names
+end 'releaseAssetNames'

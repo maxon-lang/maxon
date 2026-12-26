@@ -194,7 +194,7 @@ This is the one map of where the site's documentation comes from.
 | Language server behaviour | `docs/CLI_REFERENCE.md`, Commands › The language server (the requests and messages), and `website/src/content/docs/docs/cli/editor.md`, which is written by hand (how a file's project is found and a project file run) |
 | VS Code behaviour | `website/src/content/docs/docs/cli/editor.md` (the extension's page), and `vscode-extension/README.md` and `vscode-extension/CHANGELOG.md` |
 | MCP server behaviour (a tool, an argument, an answer, the framing) | `docs/CLI_REFERENCE.md`, Commands › The MCP server, and `website/src/content/docs/docs/cli/mcp-server.md`, which is written by hand |
-| A change that breaks an existing project, script or workflow | `RELEASE_NOTES.md`: an entry under `## Unreleased` › `### Breaking changes`, with the `Fix:` line that follows it. `tools/scripts/announce.sh` writes the site's release notes page from the same file when a release is cut |
+| A change that breaks an existing project, script or workflow | `RELEASE_NOTES.md`: an entry under `## Unreleased` › `### Breaking changes`, with the `Fix:` line that follows it. `release announce` (`tools/release`) writes the site's release notes page from the same file when a release is cut |
 | The install scripts | `public/install.sh` / `public/install.ps1`, and the pages listed under [Install and build instructions](#install-and-build-instructions-follow-the-scripts-and-the-repository) |
 | The syntax grammar | `vscode-extension/syntaxes/maxon.tmLanguage.json`, which the site reads in place and which is generated from the syntax in `maxon-bin/syntax/` (the site has no copy) |
 | How the compiler is built, gated and landed | `website/src/content/docs/docs/cli/compiler-development.md`, from `docs/COMPILER.md`, `docs/RELEASING.md` and `CONTRIBUTING.md` |
@@ -202,7 +202,7 @@ This is the one map of where the site's documentation comes from.
 | A snippet of the home page | `website/src/snippets/*.maxon` |
 
 The `getting-started/`, `contributing` and `about` pages are written for this site
-and have no upstream source. The `release-notes` page is written from `RELEASE_NOTES.md` by `tools/scripts/announce.sh` when a release is cut.
+and have no upstream source. The `release-notes` page is written from `RELEASE_NOTES.md` by `release announce` (`tools/release`) when a release is cut.
 
 When writing a source:
 
@@ -280,7 +280,7 @@ page and `installation.mdx` both render from), `getting-started/installation.mdx
 
 ⛔ **Release posts and GitHub release notes link to the installation page and carry no install
 commands.** Both are published once and never revised, and the commands change between releases.
-`tools/scripts/announce.sh` and `tools/scripts/release.sh` write them that way.
+`release announce` and `release publish` (`tools/release`) write them that way.
 
 ⚠ **The compiler prints the install commands too.** `maxon upgrade` gives this host's one-liner when it
 refuses an install it does not manage, from `maxon-bin/Upgrade/UpgradeCommand.maxon`. Change it on the

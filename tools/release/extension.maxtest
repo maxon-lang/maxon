@@ -1,0 +1,213 @@
+// `release extension`: every check of it, over a repository of its own with a release tag.
+
+function extensionIn(repository TestRepository, args StringArray) returns VerbResult
+	var processes = GitProcesses.make()
+	var terminal = RecordedTerminal.make()
+	let status = runExtension(args, root: repository.path(), processes: processes, terminal: terminal)
+	return VerbResult.of(status, terminal: terminal)
+end 'extensionIn'
+
+function manifestOf(version String) returns String
+	return "\{\"name\":\"maxon\",\"publisher\":\"maxon-lang\",\"version\":\"{version}\"\}\n"
+end 'manifestOf'
+
+function writeExtension(repository TestRepository, version String, changelog String)
+	repository.write("vscode-extension/package.json", text: manifestOf(version))
+	repository.write("vscode-extension/CHANGELOG.md", text: changelog)
+end 'writeExtension'
+
+// A repository whose release v0.1.0 ships the extension at 2026.1.0.
+function releasedRepository() returns TestRepository
+	let repository = TestRepository.make()
+	writeExtension(repository, version: "2026.1.0", changelog: "## 2026.1.0\n\n- first\n")
+	_ = repository.commit("release")
+	repository.tag("v0.1.0")
+	return repository
+end 'releasedRepository'
+
+// Commits a change of the extension, its manifest and CHANGELOG as given, and gives the commit's short hash.
+function changeExtension(repository TestRepository, version String, changelog String) returns String
+	writeExtension(repository, version: version, changelog: changelog)
+	repository.write("vscode-extension/src/extension.ts", text: "// {version}\n")
+	return repository.commit("change the extension")
+end 'changeExtension'
+
+function expectAnswer(repository TestRepository, args StringArray, output String, errors String, status ExitCode) throws TestFailure
+	let run = extensionIn(repository, args: args)
+	try Expect.equal(run.errors, expected: errors)
+	try Expect.equal(run.output, expected: output)
+	try Expect.equal(run.status, expected: status)
+end 'expectAnswer'
+
+// The answer for a change to the released extension that leaves the manifest and the CHANGELOG as given.
+function expectChange(version String, changelog String, output String, errors String, status ExitCode) throws TestFailure
+	let repository = releasedRepository()
+	_ = changeExtension(repository, version: version, changelog: changelog)
+	try expectAnswer(repository, args: StringArray.create(0), output: output, errors: errors, status: status)
+	repository.remove()
+end 'expectChange'
+
+test 'nothing changed but the CHANGELOG since the release, so there is nothing to publish'
+	let repository = releasedRepository()
+	repository.write("vscode-extension/CHANGELOG.md", text: "## 2026.1.0\n\n- first, reworded\n")
+	repository.write("README.md", text: "other\n")
+	_ = repository.commit("words")
+	try expectAnswer(repository, args: StringArray.create(0), output: "skip\n", errors: "release: nothing under vscode-extension/ changed since v0.1.0\n", status: 0)
+	repository.remove()
+end 'nothing changed but the CHANGELOG since the release, so there is nothing to publish'
+
+test 'a change with a new version and its heading is published'
+	try expectChange("2026.2.0", changelog: "# Changes\n\n## 2026.2.0\r\n\r\n- second\r\n\r\n## 2026.1.0\r\n", output: "publish\n", errors: "release: vscode-extension/ changed since v0.1.0 and the version went 2026.1.0 -> 2026.2.0\n", status: 0)
+end 'a change with a new version and its heading is published'
+
+test 'a change that keeps its version is refused, naming its commits'
+	let repository = releasedRepository()
+	let commit = changeExtension(repository, version: "2026.1.0", changelog: "## 2026.1.0\n\n- first\n")
+	try expectAnswer(repository, args: StringArray.create(0), output: "", errors: "release: the extension changed since v0.1.0 but its version is still 2026.1.0.\n  vsce refuses to republish an existing version, so this release would publish the compiler and\n  then fail to publish the extension. Set \"version\" in vscode-extension/package.json to this month's\n  YEAR.MONTH.0, or bump PATCH if the extension already shipped this month.\n  \n  Commits touching vscode-extension/:\n    {commit} change the extension\n", status: 1)
+	repository.remove()
+end 'a change that keeps its version is refused, naming its commits'
+
+function notCalendarMessage(version String) returns String
+	return "release: the extension's version {version} is not YEAR.MONTH.PATCH.\n  Set \"version\" in vscode-extension/package.json to the year and month the release ships and its PATCH, with\n  no leading zero in any part (2026.12.0, not 2026.12.00 or 2026.012.0).\n"
+end 'notCalendarMessage'
+
+test 'a version that is not YEAR.MONTH.PATCH is refused'
+	for version in ["2026.13.0", "2026.0.0", "2026.02.0", "2026.2.00", "0.2.0", "2026.2", "2026.2.0.1"] 'versions'
+		try expectChange(version, changelog: "## {version}\n", output: "", errors: notCalendarMessage(version), status: 1)
+	end 'versions'
+	for version in ["2026.10.0", "2026.12.17"] 'calendar'
+		Expect.isTrue(isCalendarVersion(version), message: version)
+	end 'calendar'
+end 'a version that is not YEAR.MONTH.PATCH is refused'
+
+test 'a CHANGELOG that the revision does not have is refused'
+	let repository = releasedRepository()
+	_ = changeExtension(repository, version: "2026.2.0", changelog: "## 2026.2.0\n")
+	_ = repository.git(["rm", "--quiet", "vscode-extension/CHANGELOG.md"])
+	_ = repository.commit("drop the changelog")
+	// An uncommitted one counts for nothing.
+	repository.write("vscode-extension/CHANGELOG.md", text: "## 2026.2.0\n")
+	try expectAnswer(repository, args: StringArray.create(0), output: "", errors: "release: vscode-extension/CHANGELOG.md at HEAD does not exist.\n  Write it, with a `## 2026.2.0` heading over what this version changes.\n", status: 1)
+	repository.remove()
+end 'a CHANGELOG that the revision does not have is refused'
+
+test 'a CHANGELOG whose newest heading is Unreleased is refused'
+	for heading in ["## Unreleased", "## Unreleased "] 'headings'
+		try expectChange("2026.2.0", changelog: "{heading}\n- soon\n## 2026.2.0\n", output: "", errors: "release: the newest heading of vscode-extension/CHANGELOG.md is `## Unreleased`, not `## 2026.2.0`.\n  Rename `## Unreleased` to `## 2026.2.0`.\n", status: 1)
+	end 'headings'
+end 'a CHANGELOG whose newest heading is Unreleased is refused'
+
+test 'a CHANGELOG whose newest heading is another, or that has none, is refused'
+	try expectChange("2026.2.0", changelog: "## 2026.1.0\n", output: "", errors: "release: the newest heading of vscode-extension/CHANGELOG.md is `## 2026.1.0`, not `## 2026.2.0`.\n  Add `## 2026.2.0` above it, over what this version changes.\n", status: 1)
+	try expectChange("2026.2.0", changelog: "# Changes\n", output: "", errors: "release: the newest heading of vscode-extension/CHANGELOG.md is `## (none)`, not `## 2026.2.0`.\n  Add `## 2026.2.0` above it, over what this version changes.\n", status: 1)
+end 'a CHANGELOG whose newest heading is another, or that has none, is refused'
+
+test 'an Unreleased heading below the version\'s is refused'
+	try expectChange("2026.2.0", changelog: "## 2026.2.0\n- it\n\n## Unreleased\n- left\n", output: "", errors: "release: vscode-extension/CHANGELOG.md still has a `## Unreleased` heading below `## 2026.2.0`.\n  Move its entries under `## 2026.2.0` and delete the heading.\n", status: 1)
+end 'an Unreleased heading below the version\'s is refused'
+
+test 'every reason is named at once'
+	try expectChange("one", changelog: "## Unreleased\n", output: "", errors: "{notCalendarMessage("one")}release: the newest heading of vscode-extension/CHANGELOG.md is `## Unreleased`, not `## one`.\n  Rename `## Unreleased` to `## one`.\n", status: 1)
+end 'every reason is named at once'
+
+// The answer for a release that commits the manifest as given.
+function expectManifestRefused(manifest String, errors String) throws TestFailure
+	let repository = releasedRepository()
+	repository.write("vscode-extension/package.json", text: manifest)
+	_ = repository.commit("break the manifest")
+	try expectAnswer(repository, args: StringArray.create(0), output: "", errors: errors, status: 1)
+	repository.remove()
+end 'expectManifestRefused'
+
+test 'a manifest with no version is refused'
+	for manifest in ["\{\"name\":\"maxon\"\}", "\{\"version\":null\}", "\{\"version\":\"\"\}", "\{\"version\":7\}"] 'manifests'
+		try expectManifestRefused(manifest, errors: "release: vscode-extension/package.json at HEAD declares no version\n")
+	end 'manifests'
+end 'a manifest with no version is refused'
+
+test 'a manifest that is no JSON is refused'
+	try expectManifestRefused("\{", errors: "release: vscode-extension/package.json at HEAD is not JSON\n")
+end 'a manifest that is no JSON is refused'
+
+test 'the first release publishes the extension, and is held to its version and CHANGELOG'
+	let repository = TestRepository.make()
+	writeExtension(repository, version: "2026.1.0", changelog: "## 2026.1.0\n")
+	_ = repository.commit("first")
+	try expectAnswer(repository, args: StringArray.create(0), output: "publish\n", errors: "release: no prior release tag; the first release publishes the extension\n", status: 0)
+	repository.write("vscode-extension/CHANGELOG.md", text: "## Unreleased\n")
+	_ = repository.commit("unready")
+	let run = extensionIn(repository, args: StringArray.create(0))
+	repository.remove()
+	Expect.contains(run.errors, needle: "is `## Unreleased`")
+	Expect.equal(run.output, expected: "")
+	Expect.equal(run.status, expected: 1)
+end 'the first release publishes the extension, and is held to its version and CHANGELOG'
+
+test 'at a release\'s own tag the release before it is the one compared against'
+	let repository = releasedRepository()
+	_ = changeExtension(repository, version: "2026.2.0", changelog: "## 2026.2.0\n")
+	repository.tag("v0.2.0")
+	// A later commit, which the decision at the tag does not read.
+	_ = changeExtension(repository, version: "2026.3.0", changelog: "## Unreleased\n")
+	try expectAnswer(repository, args: ["--at=v0.2.0"], output: "publish\n", errors: "release: vscode-extension/ changed since v0.1.0 and the version went 2026.1.0 -> 2026.2.0\n", status: 0)
+	try expectAnswer(repository, args: ["--at=v0.2.0", "v0.2.0"], output: "skip\n", errors: "release: nothing under vscode-extension/ changed since v0.2.0\n", status: 0)
+	repository.remove()
+end 'at a release\'s own tag the release before it is the one compared against'
+
+test 'a release before the extension had a manifest has no version to repeat'
+	let repository = TestRepository.make()
+	_ = repository.commit("no extension")
+	repository.tag("v0.1.0")
+	_ = changeExtension(repository, version: "2026.2.0", changelog: "## 2026.2.0\n")
+	try expectAnswer(repository, args: StringArray.create(0), output: "publish\n", errors: "release: vscode-extension/ changed since v0.1.0 and the version went  -> 2026.2.0\n", status: 0)
+	repository.remove()
+end 'a release before the extension had a manifest has no version to repeat'
+
+test 'a revision that git does not have fails with git\'s words'
+	let repository = releasedRepository()
+	let run = extensionIn(repository, args: ["--at=nowhere"])
+	repository.remove()
+	Expect.contains(run.errors, needle: "nowhere")
+	Expect.equal(run.output, expected: "")
+	Expect.equal(run.status, expected: 1)
+end 'a revision that git does not have fails with git\'s words'
+
+test 'an empty tag names no release, so the newest is compared against'
+	let repository = releasedRepository()
+	let hash = changeExtension(repository, version: "2026.1.0", changelog: "## 2026.1.0\n")
+	let run = extensionIn(repository, args: [""])
+	repository.remove()
+	Expect.equal(run.status, expected: 1)
+	Expect.equal(run.output, expected: "")
+	Expect.contains(run.errors, needle: "release: the extension changed since v0.1.0 but its version is still 2026.1.0.\n")
+	Expect.contains(run.errors, needle: hash)
+end 'an empty tag names no release, so the newest is compared against'
+
+test 'an unknown argument is a usage error'
+	let repository = TestRepository.make()
+	try expectAnswer(repository, args: ["--since=v0.1.0"], output: "", errors: "release: unknown argument '--since=v0.1.0'\n", status: 2)
+	let help = extensionIn(repository, args: ["-h"])
+	repository.remove()
+	Expect.startsWith(help.output, needle: "release extension [--at=<rev>] [<tag>]\n")
+	Expect.equal(help.status, expected: 0)
+end 'an unknown argument is a usage error'
+
+test 'another verb reads the answer, its explanation and the manifest without the verb'
+	let repository = releasedRepository()
+	_ = changeExtension(repository, version: "2026.2.0", changelog: "## 2026.2.0\n")
+	var processes = GitProcesses.make()
+	let gate = try extensionGate(repository.path(), revision: "HEAD", previous: Option.none as Option with String, processes: processes) otherwise (error) 'undecided'
+		panic("{error.message()}")
+	end 'undecided'
+	let publisher = try extensionManifestField(repository.path(), revision: "v0.1.0", field: "publisher", processes: processes) otherwise (error) 'unread'
+		panic("{error.message()}")
+	end 'unread'
+	let absent = try extensionManifestField(repository.path(), revision: "v0.1.0", field: "engines", processes: processes) otherwise (error) 'unread'
+		panic("{error.message()}")
+	end 'unread'
+	repository.remove()
+	Expect.equal(gate.decision.rawValue, expected: "publish")
+	Expect.equal(gate.explanationText(), expected: "release: vscode-extension/ changed since v0.1.0 and the version went 2026.1.0 -> 2026.2.0\n")
+	Expect.equal(publisher.unwrap(), expected: "maxon-lang")
+	Expect.isFalse(absent.isSome())
+end 'another verb reads the answer, its explanation and the manifest without the verb'

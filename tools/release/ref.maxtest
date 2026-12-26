@@ -1,0 +1,42 @@
+// `release ref`: a release's tag publishes, a release's branch rehearses, and every other ref is refused.
+
+function refRun(args StringArray) returns VerbResult
+	var terminal = RecordedTerminal.make()
+	let status = runRef(args, terminal: terminal)
+	return VerbResult.of(status, terminal: terminal)
+end 'refRun'
+
+// What the release workflow's step appends to its outputs, and what it shows.
+function expectJudged(name String, output String, explanation String) throws TestFailure
+	let run = refRun([name.clone()])
+	try run.expect(0, stdout: "{output}\n", stderr: "{explanation}\n")
+end 'expectJudged'
+
+test 'a version tag publishes, a prerelease tag too'
+	try expectJudged("refs/tags/v0.7.0", output: "publish=yes", explanation: "refs/tags/v0.7.0 is a release tag: building and publishing.")
+	try expectJudged("refs/tags/v1.2.3-rc.1", output: "publish=yes", explanation: "refs/tags/v1.2.3-rc.1 is a release tag: building and publishing.")
+end 'a version tag publishes, a prerelease tag too'
+
+test 'a release branch builds and publishes nothing, a prerelease branch too'
+	try expectJudged("refs/heads/release/0.7.0", output: "publish=no", explanation: "refs/heads/release/0.7.0 is a release branch: building and testing, publishing nothing.")
+	try expectJudged("refs/heads/release/1.2.3-rc.1", output: "publish=no", explanation: "refs/heads/release/1.2.3-rc.1 is a release branch: building and testing, publishing nothing.")
+end 'a release branch builds and publishes nothing, a prerelease branch too'
+
+test 'a ref that is neither is refused with the workflow command that marks the run, and nothing on standard output'
+	let refused = ["refs/heads/main", "refs/heads/release/v1.2.3", "refs/heads/release/1.2", "refs/heads/release/1.2.3/more", "refs/tags/vfoo", "refs/tags/v1.2", "refs/tags/v1.2.3.4", "refs/tags/1.2.3", "refs/tags/vv1.2.3", "refs/tags/v1.2.3-", "refs/tags/v1.2.3-rc-1", "refs/pull/7/merge", "v1.2.3", "release/1.2.3"]
+	for name in refused 'refs'
+		let run = refRun([name.clone()])
+		try run.expect(1, stdout: "", stderr: "::error title=Not a release ref::{name} is neither a vX.Y.Z tag nor a release/X.Y.Z branch. A compiler built here reports its version as 'dev', so there is nothing to release. Cut a release/X.Y.Z branch or push a vX.Y.Z tag.\n")
+	end 'refs'
+end 'a ref that is neither is refused with the workflow command that marks the run, and nothing on standard output'
+
+test 'the command line is one ref, or a request for help'
+	let none = refRun(StringArray.create(0))
+	Expect.equal(none.status, expected: 2)
+	Expect.equal(none.errors, expected: "release: pass the git ref, e.g. release ref refs/tags/v0.2.2\n")
+	Expect.equal(refRun(["refs/tags/v1.0.0", "extra"]).errors, expected: "release: unknown argument 'extra' (see --help)\n")
+	Expect.equal(refRun(["--quiet"]).errors, expected: "release: unknown argument '--quiet' (see --help)\n")
+	let help = refRun(["--help"])
+	Expect.equal(help.status, expected: 0)
+	Expect.startsWith(help.output, needle: "release ref <git ref>\n")
+end 'the command line is one ref, or a request for help'

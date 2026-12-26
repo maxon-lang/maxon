@@ -3,15 +3,15 @@
 # ⭐⭐ EVERY TARGET IS BUILT ON THE ARCHITECTURE IT SHIPS FOR, AND ITS SUITES HAVE RUN THERE: in CI, on the
 # tagged commit. The `ci` job below refuses a commit whose CI verdict is not green, so the package
 # jobs do not run the suites a second time (ten to twenty-five minutes each for the same answer). Cross-compiling
-# from one host and marking three lanes SKIP produces four archives and one tested compiler; CI's lanes run
-# natively, so this produces four tested compilers. The one thing worse than not testing arm64 is believing you did.
+# the other targets from one host would ship compilers that nothing has run.
+#
+# The work of the jobs is the program `tools/release`, which each job that needs it builds with the pinned seed, so
+# that no check of a release waits for, or trusts, a compiler of the commit it judges. Where the program does not
+# build, `guard` fails and nothing is published.
 #
 # ⚠ THE SEED IS THE PINNED SEED RELEASE. Maxon compiles Maxon, so each runner needs a compiler before it
 # can build one, and it takes the `seed-*` pre-release that `tools/scripts/seed-tag` names, for its own target.
 # A release does not change it: the seed moves only when a commit moves the pin.
-#
-# `gh` is used here and nowhere else. It is preinstalled on every GitHub runner with a token already
-# in the environment — a CI convenience, not a dependency this project asks a contributor to install.
 
 name: release
 
@@ -24,60 +24,40 @@ permissions:
   contents: write
 
 jobs:
-  # ⛔ A RELEASE IS IDENTIFIED BY THE REF, AND THIS IS WHERE THAT IS ENFORCED. `project.maxon` derives
-  # the version from git — a `vX.Y.Z` tag or a `release/X.Y.Z` branch, anything else `dev` — and
-  # `release.sh --publish` refuses a tag that disagrees with what the binary reports. Both checks are
-  # right and both are LATE: they fire after four runners have spent twenty minutes each building and
-  # suite-testing a compiler that was never going to be publishable, and the second one fires after
-  # the packaging it invalidates.
-  #
-  # ⚠ THE HOLE IT CLOSES IS `workflow_dispatch`, which can be aimed at ANY ref — `main` included.
-  # The tag trigger is only `v*`, which `vfoo` also matches, so a push is not self-validating either.
+  # ⛔ A RELEASE IS IDENTIFIED BY THE REF, AND THIS IS WHERE THAT IS ENFORCED, before four runners spend twenty
+  # minutes each on a compiler that could never be published. `workflow_dispatch` can be aimed at any ref, `main`
+  # included, and the tag filter `v*` matches `vfoo`.
   guard:
     runs-on: ubuntu-latest
     outputs:
       publish: ${{ steps.ref.outputs.publish }}
     steps:
-      # ⭐ A RELEASE BRANCH BUILDS BUT DOES NOT PUBLISH. It is where a release is rehearsed — four
-      # targets built and their suites run — and there is no tag to name the result, so publishing from
-      # one could only invent a version. The tag is what turns a rehearsal into a release.
-      - name: Refuse a ref that is not a release
-        id: ref
-        run: |
-          set -euo pipefail
-          ref='${{ github.ref }}'
-          if printf '%s' "$ref" | grep -Eq '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
-            echo "publish=yes" >> "$GITHUB_OUTPUT"
-            echo "$ref is a release tag: building and publishing."
-          elif printf '%s' "$ref" | grep -Eq '^refs/heads/release/[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
-            echo "publish=no" >> "$GITHUB_OUTPUT"
-            echo "$ref is a release branch: building and testing, publishing nothing."
-          else
-            echo "::error title=Not a release ref::$ref is neither a vX.Y.Z tag nor a release/X.Y.Z branch. A compiler built here reports its version as 'dev', so there is nothing to release. Cut a release/X.Y.Z branch or push a vX.Y.Z tag."
-            exit 1
-          fi
-
+      # The extension's check compares against the previous release's tag.
       - uses: actions/checkout@v5
-        if: steps.ref.outputs.publish == 'yes'
         with:
           fetch-depth: 0
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/release
 
-      # ⭐⭐ **A RELEASE NOBODY WROTE AN ENTRY FOR MUST NOT SHIP.** `RELEASE_NOTES.md` is written by hand,
-      # so its failure mode is not rot but absence — and the maxon.dev post and the site's release notes
-      # page, which the GitHub release notes link to, are read out of it. Asking here means the answer arrives
-      # before four runners spend twenty minutes each, which is the same reason the ref check above is in
-      # this job. `release.sh --publish` asks again at the last moment.
+      # ⭐ A RELEASE BRANCH BUILDS BUT DOES NOT PUBLISH. It is where a release is rehearsed, and there is no tag to
+      # name the result. The tag is what turns a rehearsal into a release.
+      - name: Refuse a ref that is not a release
+        id: ref
+        run: bin/release ref "$GITHUB_REF" >> "$GITHUB_OUTPUT"
+
+      # ⭐⭐ **A RELEASE NOBODY WROTE AN ENTRY FOR MUST NOT SHIP.** The maxon.dev post and the site's release notes
+      # page, which the GitHub release links to, are read out of `RELEASE_NOTES.md`. `publish` asks again.
       - name: The release notes have an entry for this release
         if: steps.ref.outputs.publish == 'yes'
-        run: ./tools/scripts/release-notes.sh --section="${GITHUB_REF_NAME#v}" >/dev/null
+        run: bin/release notes --section="${GITHUB_REF_NAME#v}" >/dev/null
 
       # ⛔ **AN EXTENSION THAT CHANGED WITHOUT ITS VERSION BEING BUMPED FAILS AT THE LAST STEP OF A
       # RELEASE** — `vsce` refuses to republish a version, and by then the compiler is published and the
-      # tag is public. Asking here means the answer arrives before anything is uploaded. Nothing
-      # changing under `vscode-extension/` is the ordinary case and passes.
+      # tag is public.
       - name: The extension can be published if it needs to be
         if: steps.ref.outputs.publish == 'yes'
-        run: ./tools/scripts/extension-release-gate.sh >/dev/null
+        run: bin/release extension >/dev/null
 
   # ⛔ **THE PACKAGE JOBS SKIP THE SUITES BECAUSE THIS JOB PROVES CI RAN THEM.** A tag on a commit CI never
   # ran (a `release/X.Y.Z` fix pushed before `ci.yml` ran there, or a `main` commit a batched run skipped) or
@@ -143,11 +123,6 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.targets.outputs.release) }}
     runs-on: ${{ matrix.runner }}
-    # ⚠ EVERY MATRIX LEG ANSWERS THE SAME QUESTION ("is there a release to seed from?"), so which leg
-    # writes this is immaterial. The downstream jobs read it rather than re-asking, which keeps one
-    # answer for the whole run.
-    outputs:
-      seeded: ${{ steps.seed.outputs.seeded }}
     defaults:
       run:
         shell: bash
@@ -157,61 +132,29 @@ jobs:
         run: git config --system core.longpaths true
       - uses: actions/checkout@v5
 
-      # The seed's slot holds the binary alone; `tools/scripts/fetch-seed.sh` says why and is the one place that fetches it.
+      # Naming the target refuses a runner that is not of the row's architecture.
       - name: Seed from the pinned seed release
-        id: seed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # ⛔ IN A FORK, A PINNED SEED THE FORK HAS NOT PUBLISHED SKIPS WITH A NOTICE rather than going red: the
-          # run cannot build anything, and no contributor can fix that from the fork. In maxon-lang/maxon a
-          # missing seed fails, because there a green skip would hide a pin nobody published. A seed release that exists
-          # but serves no archive for this target, or one whose archive does not match its SHA256SUMS,
-          # still fails inside the script.
-          allow_none=""; [ "${{ github.repository }}" = "maxon-lang/maxon" ] || allow_none="--allow-none"
-          ./tools/scripts/fetch-seed.sh ${{ matrix.target }} $allow_none
-          . tools/scripts/lib/seed.sh
-          if seed_is_current "$(maxon_downloaded_path)" "$(seed_pinned_tag release.yml)" "${{ matrix.target }}"; then
-            echo "seeded=yes" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::the pinned seed release is not published in this repository"
-            echo "seeded=no" >> "$GITHUB_OUTPUT"
-          fi
+        run: ./tools/scripts/fetch-seed.sh --if-stale ${{ matrix.target }}
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/release
 
-      # The seed builds `C1` and `C1` builds `C2`: one build would run the suite on the seed's runtime.
+      # The seed builds `C1` and `C1` builds `C2`: one build would ship the seed's runtime.
       - name: Build
-        if: steps.seed.outputs.seeded == 'yes'
         run: ./tools/scripts/build-from-seed.sh
 
       # The suites are not run here: the `ci` job proved CI's green run of this very commit, on this
       # architecture. What stays is what only packaging can check: the archive's layout and the `upgrade`
       # probe below, which runs the packaged compiler.
       - name: Package
-        if: steps.seed.outputs.seeded == 'yes'
-        run: ./tools/scripts/release.sh --package --skip-tests
+        run: bin/release package --skip-tests
 
       # ⭐ THE ONE PLACE `maxon upgrade`'s SUCCESS PATH RUNS BEFORE A RELEASE: `tests/cli` spawns `dev`
-      # builds, and this is the versioned compiler about to ship, laid out as the install script lays it
-      # out — `stdlib/` and `runtime/` beside `bin/`, which is where the compiler's walk finds them. A dry
-      # run, so nothing is downloaded; it must name the probe's own root and the script.
+      # builds, and this is the versioned compiler about to ship.
       - name: maxon upgrade --dry-run recognises a script install
-        if: steps.seed.outputs.seeded == 'yes'
-        run: |
-          set -euo pipefail
-          probe="$RUNNER_TEMP/upgrade-probe"
-          mkdir -p "$probe/bin"
-          cp maxon-bin/.maxon/maxon* "$probe/bin/"
-          rm -f "$probe"/bin/*.mxdbg "$probe"/bin/*.previous*
-          cp -R stdlib "$probe/stdlib"
-          cp -R runtime "$probe/runtime"
-          out="$("$probe/bin/maxon" upgrade --dry-run)"
-          echo "$out"
-          case "$out" in *"install root: "*"upgrade-probe"*) ;; *) echo "::error::the dry run did not name the probe's root"; exit 1 ;; esac
-          case "$out" in *"maxon.dev/install"*) ;; *) echo "::error::the dry run did not name the install script"; exit 1 ;; esac
+        run: bin/release probe-upgrade
 
       - uses: actions/upload-artifact@v6
-        if: steps.seed.outputs.seeded == 'yes'
         with:
           name: maxon-${{ matrix.target }}
           path: dist/*
@@ -222,8 +165,9 @@ jobs:
   publish:
     needs: [guard, package]
     # ⛔ THE TAG IS THE ONLY THING THAT PUBLISHES. A release-branch run has reached this point having
-    # built and tested everything, which is the whole point of rehearsing one — and stops here.
-    if: needs.package.outputs.seeded == 'yes' && needs.guard.outputs.publish == 'yes'
+    # built and tested everything, which is the whole point of rehearsing one — and stops here. So does a fork's run:
+    # `tools/release` publishes to maxon-lang/maxon alone, which a fork's token cannot write.
+    if: needs.guard.outputs.publish == 'yes' && github.repository == 'maxon-lang/maxon'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -233,73 +177,32 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/release
 
       - uses: actions/download-artifact@v7
         with:
           path: staged
 
       - name: Collect the archives
-        run: |
-          set -euo pipefail
-          . tools/scripts/lib/archive.sh
-          mkdir -p dist
-          for lane in staged/*/; do
-            archives_in "$lane" | while IFS= read -r archive; do
-              cp "$archive" dist/
-            done
-          done
-          find staged -type f -name '*.untested' -exec cp {} dist/ \;
-          ls -la dist/
+        run: bin/release collect staged
 
-      # ⭐⭐ **THE VERSION IS READ OFF A COMPILER, SO THIS JOB HAS TO HAVE ONE.** `release.sh` asks the
-      # binary what version it is (`maxon version`) and refuses a tag that disagrees — so a publish
-      # that was simply TOLD the version would delete the one check the whole scheme rests on.
-      #
-      # ⛔ **IT MUST BE THIS RELEASE'S OWN COMPILER, NOT THE SEED.** `package` seeds from
-      # the pinned seed release because it needs something that can BUILD; this job needs something
-      # that can ANSWER, and the seed answers with its own number — which
-      # `release.sh` would then correctly refuse. This runner's own archive sitting in `dist/` was built
-      # from this very tag, so the compiler inside it is the one whose word is being taken.
-      #
-      # ⚠ The glob avoids naming a version this step has no business knowing, and the binary lands
-      # under `maxon-bin/` rather than in `dist/`, which the checksum sweep walks.
-      - name: Seed the compiler from this release's own archive
-        run: |
-          set -euo pipefail
-          . tools/scripts/lib/archive.sh
-          host_target="$(maxon_host_target)"
-          archive_ext="$(maxon_target_archive_ext "$host_target")"
-          archive="$(find dist -maxdepth 1 -type f -name "maxon-*-$host_target.$archive_ext" | head -n1)"
-          [ -n "$archive" ] || { echo "::error::no $host_target archive in dist/ to read the version from"; exit 1; }
-          work="$(mktemp -d)"
-          unpack_archive "$archive" "$work"
-          binary="$(find "$work" -type f -name maxon | head -n1)"
-          [ -n "$binary" ] || { echo "::error::no maxon binary inside $archive"; exit 1; }
-          mkdir -p maxon-bin/.maxon
-          cp "$binary" maxon-bin/.maxon/maxon
-          chmod +x maxon-bin/.maxon/maxon
-          echo "seeded $(./maxon-bin/.maxon/maxon version)"
-
-      # ⛔ THE TAG AND THE BINARIES MUST NAME ONE VERSION. `release.sh --publish` refuses when the tag
-      # disagrees with what the compiler reports, which is the check that keeps the archives, the
-      # Homebrew formula and the install page from naming different releases.
+      # ⛔ THE TAG AND THE BINARIES MUST NAME ONE VERSION, so that the archives, the Homebrew formula and the install
+      # page cannot name different releases. `publish` asks the compiler inside this runner's own archive, which was
+      # built from this tag, and never the seed, which would answer with its own number.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./tools/scripts/release.sh --publish "${GITHUB_REF_NAME}"
+        run: bin/release publish "$GITHUB_REF_NAME"
 
       # ⛔ **NOTHING ELSE STARTS THEM FOR A VERSION.** No workflow starts at the publication of a release, since
       # the publication of a seed is one too (`bin/ci workflows`). So this job starts them, at the tag, which
-      # is where each reads its version and its tree. The list is the one `release-postflight.sh` checks.
+      # is where each reads its version and its tree.
       - name: Start what a published release updates
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          . tools/scripts/lib/release-checks.sh
-          for workflow in $ReleaseDownstreamWorkflows; do
-            gh workflow run "$workflow.yml" --ref "$GITHUB_REF_NAME"
-          done
+        run: bin/release dispatch "$GITHUB_REF_NAME"
 
   verdict:
     if: always()

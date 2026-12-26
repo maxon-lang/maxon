@@ -3,9 +3,8 @@
 #
 # `make_tar` and `make_zip` take the archive to write and a staged directory whose basename becomes the
 # archive's single top-level entry, and `make_tar` requires that directory to hold the executable as
-# `maxon`. Sourced by `tools/scripts/release.sh` (the release archives) and `tools/scripts/freeze-seed.sh` (the
-# seed archives), so the two cannot disagree about the executable bit or the zip separators, and by
-# `tools/scripts/fetch-seed.sh` and `tools/scripts/fetch-vendor.sh`, which unpack.
+# `maxon`. Sourced by `tools/scripts/freeze-seed.sh` (the seed archives), and by `tools/scripts/fetch-seed.sh` and
+# `tools/scripts/fetch-vendor.sh`, which unpack. `tools/release` packs the release archives.
 
 . tools/scripts/lib/host-binaries.sh
 . tools/scripts/lib/system-temp.sh
