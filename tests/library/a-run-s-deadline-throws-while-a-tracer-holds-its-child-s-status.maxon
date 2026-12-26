@@ -7,6 +7,7 @@
 // with: rendezvous
 // with: runs
 // with: attempts
+// with: library/held_children
 // The deadline of an attached run holds where a tracer holds the child's status. The child, a shell, says its id to the test, by this
 // program run again, and waits on a FIFO that nothing writes. This program, its tracer through the sampler, holds its one thread
 // stopped, so the end that the run's deadline makes leaves the status with this program, and the run throws `timeout` while the
@@ -14,8 +15,8 @@
 // holds too: the run ends its writing of it at the deadline. Each child is reaped once its tracer has let it go. The runs go side by
 // side, and attempts give them a deadline that comes after this program holds both children. A hold that fails before the deadline fails
 // the test.
-//> Subprocess.run: timeout, uncollected true, reaped once let go true
-//> a run with input: timeout, uncollected true, reaped once let go true
+//> Subprocess.run: timeout, its status uncollected, reaped once let go true
+//> a run with input: timeout, its status uncollected, reaped once let go true
 
 // The name of a run's error that its deadline gives.
 let TimeoutName = "timeout"
@@ -91,27 +92,6 @@ end 'bothRuns'
 function endedByItsDeadline(ended Ended, deadlineMs WaitDeadlineMs) returns bool
 	return EndsOfTheDeadline.contains(ended.name) and ended.afterMs >= deadlineMs as DurationMs
 end 'endedByItsDeadline'
-
-function heldByUs(mutates sampled SampledProcess, pid Pid) returns bool
-	for thread in sampled.threads() 'threads'
-		if thread.id != pid as SampledThreadId then continue 'threads'
-		let found = try sampled.hold(thread) otherwise return false
-		return match found 'found'
-			held(_) gives true
-			threadGone or
-			uninterruptible or
-			unreadable gives false
-		end 'found'
-	end 'threads'
-	return false
-end 'heldByUs'
-
-function uncollected(pid Pid) returns bool
-	var handle = try Process.open(pid) otherwise return false
-	let ended = try handle.hasEnded() otherwise false
-	handle.close()
-	return ended
-end 'uncollected'
 
 function reapedOnceLetGo(pid Pid) returns bool
 	return lookUntil(UnsignalledState.reapedByAnother(pid), withinMs: HangBoundMs as DurationMs)
@@ -233,11 +213,11 @@ function main() returns ExitCode
 	let (ended, children, _) = HeldStatusRuns.judged(function(deadlineMs) gives begun(me, never: waitedOn, deadlineMs: deadlineMs))
 	let firstPid = children.firstPid
 	let secondPid = children.secondPid
-	let firstUncollected = uncollected(firstPid)
-	let secondUncollected = uncollected(secondPid)
+	let firstStatus = statusSaid(firstPid)
+	let secondStatus = statusSaid(secondPid)
 	children.release()
-	print("Subprocess.run: {ended}, uncollected {firstUncollected}, reaped once let go {reapedOnceLetGo(firstPid)}\n")
-	print("a run with input: {ended}, uncollected {secondUncollected}, reaped once let go {reapedOnceLetGo(secondPid)}\n")
+	print("Subprocess.run: {ended}, its status {firstStatus}, reaped once let go {reapedOnceLetGo(firstPid)}\n")
+	print("a run with input: {ended}, its status {secondStatus}, reaped once let go {reapedOnceLetGo(secondPid)}\n")
 	try File.delete(never) otherwise panic("never was not removed")
 	try Directory.delete(directory) otherwise panic("the temporary directory was not removed")
 	return 0

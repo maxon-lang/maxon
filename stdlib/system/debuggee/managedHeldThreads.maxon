@@ -48,14 +48,25 @@ public type __ManagedHeldThreads is noncopyable
 	end 'holdsOwned'
 
 	/// Take over the hold of `thread`, which the caller stopped and the table does not hold: false where the table cannot take
-	/// a reference of its own to it, a thread that has ended.
+	/// a reference of its own to it, a thread that has ended. On Linux the caller's hold is a trace's seize, and a wait for the run of
+	/// the thread's process that found the trace may still take the thread's end: a hold that is no trace's is made by `seize`.
 	public function add(thread RegisterWord) returns bool
 		return __Builtins.profileHeldAdd(self.base(), thread, holdKindNumber(HoldKind.thread)) != 0
 	end 'add'
 
+	/// Seize `thread`, which the table does not hold, for the calling OS thread and hold it until its `resume`, the release or the
+	/// drop: false where the system refuses the seize. The caller has it stop. Its reports are no `ProcessTrace`'s and no wait's for
+	/// the run of its process. Linux only.
+	public function seize(thread RegisterWord) returns bool
+		#if os(Linux)
+			return __Builtins.profileHeldAdd(self.base(), thread, HeldTableSeizes) != 0
+		#else
+			panic("__ManagedHeldThreads.seize: a thread is seized only on Linux")
+		#endif
+	end 'seize'
+
 	/// Suspend `thread` and hold it so until its `resume`, the release or the drop; a thread the table holds already stays
-	/// held as it is. False where the thread has ended. Windows and macOS: on Linux a thread is stopped by the caller's seize,
-	/// which `add` takes over.
+	/// held as it is. False where the thread has ended. Windows and macOS: on Linux the table holds a thread by a trace (`seize`).
 	public function suspend(thread RegisterWord) returns bool
 		return self.suspended(thread, kind: HoldKind.thread)
 	end 'suspend'
@@ -142,6 +153,11 @@ export let HeldTableUnpinned = 0 as RegisterWord
 	let HeldTableOwned = 1 as RegisterWord
 #endif
 
+#if os(Linux)
+	// HeldTableSeizes stands in place of a kind of hold (holdKindNumber) for a thread that the table seizes itself.
+	let HeldTableSeizes = 3 as RegisterWord
+#endif
+
 // HoldKind is what a hold of the table suspends: a thread, or on macOS a whole task.
 enum HoldKind
 	thread
@@ -170,7 +186,7 @@ function systemSuspend(held RegisterWord, kind HoldKind) returns bool
 			task gives machHeld(held, hold: MachHold.taskSuspend)
 		end 'kind'
 	#else
-		panic("a {kind.name} was suspended on a system whose holds are the caller's seize, which `add` takes over")
+		panic("a {kind.name} was suspended on a system whose holds are a trace's seize")
 	#endif
 end 'systemSuspend'
 
@@ -186,6 +202,6 @@ function systemResume(held RegisterWord, kind HoldKind) returns bool
 			task gives machHeld(held, hold: MachHold.taskResume)
 		end 'kind'
 	#else
-		panic("a {kind.name} was resumed on a system whose holds are the caller's seize, which `add` takes over")
+		panic("a {kind.name} was resumed on a system whose holds are a trace's seize")
 	#endif
 end 'systemResume'

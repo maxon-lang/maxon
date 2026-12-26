@@ -665,7 +665,11 @@
 	// traceSeized is a PTRACE_SEIZE of a thread by the calling OS thread, with options, 0 or -errno. The thread's record is made first, so that
 	// no report of it finds none, and takes the place of what the hub kept of an id that was another's before. The kernel is asked without
 	// the hub's lock: a seize can wait for an execve of the process, which waits for the ends of its other threads to be taken.
-	function traceSeized(tid Count, options Count) returns Count
+	//
+	// With held the thread is the sampler's from its record on (traceHeld), and never a trace's: a wait for the run that took it for a trace's
+	// would start the taker, and a taker that comes to the kernel once the thread has ended takes the end that the sampler holds back. No wait
+	// for a run has a report of such a thread to look for, so none is woken.
+	function traceSeized(tid Count, options Count, held bool) returns Count
 		let hub = traceHubMade()
 		lock(hub, offset: traceLockOffset)
 		let traced = traceesLeft(linuxIdPid, id: tid)
@@ -673,8 +677,9 @@
 			let leads = traceIsThreadOf(tid, tid: tid)
 			if leads then traceProcessForgotten(hub, process: tid, which: TraceForgets.all)
 			traceThreadsForgotten(hub, id: tid, which: TraceForgets.ofThread)
-			if leads then _ = traceProcessNew(hub, process: tid)
-			_ = traceThreadNew(hub, tid: tid, process: traceFollower(hub, tid: tid), tracer: __Raw.syscall0(linuxSysGettid))
+			if leads and not held then _ = traceProcessNew(hub, process: tid)
+			let record = traceThreadNew(hub, tid: tid, process: 0 if held else traceFollower(hub, tid: tid), tracer: __Raw.syscall0(linuxSysGettid))
+			if held then __Raw.storeWord(record, offset: traceThreadHeldOffset, value: set)
 		end 'fresh'
 		unlock(hub, offset: traceLockOffset)
 		let seized = __Raw.syscall4(linuxSysPtrace, arg1: linuxPtraceSeize, arg2: tid, arg3: 0, arg4: options)
@@ -684,7 +689,7 @@
 			traceThreadsForgotten(hub, id: tid, which: TraceForgets.ofThread)
 			unlock(hub, offset: traceLockOffset)
 		end 'refused'
-		if not failed(seized) and not traced then runWaitsTraced(tid)
+		if not failed(seized) and not traced and not held then runWaitsTraced(tid)
 		return seized
 	end 'traceSeized'
 
@@ -810,8 +815,9 @@
 		unlock(hub, offset: traceLockOffset)
 	end 'traceClosed'
 
-	// traceHeld marks a thread that the sampler holds, whose reports are no trace's, and traceHeldGone ends the mark once the sampler has let
-	// the thread go, or found that it has gone.
+	// traceHeld marks a thread that the sampler takes over from a trace, whose reports are no trace's from then on, and traceHeldGone ends the
+	// mark once the sampler has let the thread go, or found that it has gone. A thread that the sampler seizes itself has the mark from
+	// before its seize (traceSeized): a wait that found it a trace's before the mark may still take its end.
 	function traceHeld(tid Count)
 		let hub = traceHubMade()
 		lock(hub, offset: traceLockOffset)

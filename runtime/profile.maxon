@@ -352,7 +352,7 @@ end 'profileWriteWord'
 			var answered = 0 as Count
 			let hub = traceHub()
 			if a0 == linuxPtraceSeize 'seize'
-				answered = traceSeized(a1, options: a3)
+				answered = traceSeized(a1, options: a3, held: false)
 			end 'seize' else if hub != noTraceHub and (a0 == linuxPtraceCont or a0 == linuxPtraceSingleStep or a0 == linuxPtraceDetach) 'letGo'
 				answered = traceLetGo(hub, request: a0, tid: a1, address: a2, data: a3, unread: false)
 			end 'letGo' else 'other'
@@ -868,6 +868,10 @@ end 'profileWriteWord'
 
 	let heldKindOwnedThread = 2 as Count
 
+	// What a caller of profileHeldAdd on Linux gives in place of heldKindThread for a thread that the table is to seize itself (the library's
+	// HeldTableSeizes).
+	let heldKindSeized = 3 as Count
+
 	// No held table on Windows is given a MachinePin token (pins are Linux-only), so a1 == heldTableOwnedPin marks a
 	// caller-owned-handle table without colliding with any pin token.
 	let heldTableOwnedPin = 1 as Count
@@ -933,13 +937,15 @@ end 'profileWriteWord'
 	// profileHeldAdd is __Builtins.profileHeldAdd(table, thread, kindOrTid): the table takes over a hold of the kind the caller made,
 	// of a thread or on macOS a task, and gives 1, or gives 0 where it cannot take a reference of its own to it (a Mach thread
 	// or task that has ended, a Windows handle that names no thread) and holds nothing more. In an owned-handle Windows table,
-	// a2 is the thread id and a1 is the caller-owned handle, avoiding GetThreadId and DuplicateHandle.
+	// a2 is the thread id and a1 is the caller-owned handle, avoiding GetThreadId and DuplicateHandle. On Linux heldKindSeized has the
+	// table make the hold itself, by a seize whose refusal is the 0.
 	function profileHeldAdd(a0 Count, a1 Count, a2 Count) returns Count
 		let owned = heldIsOwned(a0)
 		let key = a2 if owned else heldKeyOf(a1)
 		if key == heldNoKey then return 0
 		if heldHolds(a0, key: key) then panic("a held table was given a thread it holds")
-		let kind = heldKindOwnedThread if owned else a2
+		let seizes = heldSeizes(a2)
+		let kind = heldKindOwnedThread if owned else heldKindThread if seizes else a2
 		if not owned then heldRequireKind(kind)
 		let count = heldCount(a0)
 		if heldEntryOffset(__Raw.wrappingAdd(count, right: 1)) > heldTableBytes then panic("a held table holds as many threads as its pages")
@@ -947,7 +953,7 @@ end 'profileWriteWord'
 		if owned 'ownedHandle'
 			__Raw.storeWord(entry, offset: heldOwnOffset, value: a1)
 		end 'ownedHandle' else 'duplicatedHandle'
-			if not heldReferenced(entry, thread: a1) then return 0
+			if not heldReferenced(entry, thread: a1, seizes: seizes) then return 0
 		end 'duplicatedHandle'
 		__Raw.storeWord(entry, offset: heldKeyOffset, value: key)
 		__Raw.storeWord(entry, offset: heldOwedOffset, value: heldOwedUnread)
@@ -955,6 +961,15 @@ end 'profileWriteWord'
 		__Raw.storeWord(a0, offset: heldCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 		return 1
 	end 'profileHeldAdd'
+
+	// heldSeizes is whether a caller's kind asks for a hold that the table makes itself (heldKindSeized), which heldRequireKind refuses off Linux.
+	function heldSeizes(kind Count) returns bool
+		#if os(Linux)
+			return kind == heldKindSeized
+		#else
+			return false
+		#endif
+	end 'heldSeizes'
 
 	// heldRequireKind refuses a kind of hold the system does not make: a task is held whole only through Mach.
 	function heldRequireKind(kind Count)
@@ -1021,8 +1036,9 @@ end 'profileWriteWord'
 		if table != 0 then profileHeldRelease(table)
 	end 'heldDrop'
 
-	// heldReferenced writes the table's own reference to a thread into its entry, and says whether it could take one.
-	function heldReferenced(entry Count, thread Count) returns bool
+	// heldReferenced writes the table's own reference to a thread into its entry, and says whether it could take one. On Linux the reference
+	// is the trace, which the table makes itself where seizes.
+	function heldReferenced(entry Count, thread Count, seizes bool) returns bool
 		#if os(Windows)
 			let process = __Raw.callImport0("GetCurrentProcess")
 			var own = 0 as Count
@@ -1038,6 +1054,7 @@ end 'profileWriteWord'
 		#endif
 		#if os(Linux)
 			__Raw.storeWord(entry, offset: heldOwnOffset, value: thread)
+			if seizes then return not failed(traceSeized(thread, options: 0, held: true))
 			traceHeld(thread)
 			return true
 		#endif

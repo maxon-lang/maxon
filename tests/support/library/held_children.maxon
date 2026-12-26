@@ -1,0 +1,32 @@
+// tier: stdlib/system/sampler
+// The child of a run whose one thread the test holds stopped through the sampler, so that the end of the run leaves the child's status with
+// the test.
+
+#if os(Linux)
+	// heldByUs is whether the sampler holds the first thread of the process.
+	export function heldByUs(mutates sampled SampledProcess, pid Pid) returns bool
+		for thread in sampled.threads() 'threads'
+			if thread.id != pid as SampledThreadId then continue 'threads'
+			let found = try sampled.hold(thread) otherwise return false
+			return match found 'found'
+				held(_) gives true
+				threadGone or
+				uninterruptible or
+				unreadable gives false
+			end 'found'
+		end 'threads'
+		return false
+	end 'heldByUs'
+
+	// statusSaid is what became of the status of a child whose run has thrown its end. One look tells, since the run throws only once its end
+	// has found the child ended: a child that still runs is the run's fault, and a wait here would hide it.
+	export function statusSaid(pid Pid) returns String
+		var handle = try Process.open(pid) otherwise (e) 'unopened'
+			if e == ProcessError.notFound then return "collected"
+			panic("the child {pid} cannot be opened: {e}")
+		end 'unopened'
+		let ended = try handle.hasEnded() otherwise panic("the child {pid} cannot be asked whether it has ended")
+		handle.close()
+		return "uncollected" if ended else "none, since it still runs"
+	end 'statusSaid'
+#endif

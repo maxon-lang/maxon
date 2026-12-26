@@ -1,0 +1,61 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: library/held_children
+// A wait for a run asks the kernel for the reports of its child's threads where a trace of this program has seized one, and takes the end
+// of the child with them, so that the run's reaper reaps it. A thread that the sampler holds is no trace's from its seize on: a wait for the
+// run goes on beside every open and hold of the sampler's and asks the kernel nothing, since a wait that it had started would take the
+// end of a child that is killed while the sampler holds it.
+//> every hold found the thread true
+//> the wait for the run asked the kernel for no report true
+//> the run gave its child's end: ended by signal 9 (SIGKILL)
+
+let rounds = 200 as Count
+
+// Runner has the wait for the run on a green thread of its own, so that main can hold its child meanwhile.
+service Runner has stopPolicy Drain
+	var child as StreamingSubprocess
+
+	static function create(consumes child StreamingSubprocess) returns Self
+		return Self{child: child}
+	end 'create'
+
+	export function ended(mutates self) returns String
+		let status = try self.child.wait() otherwise panic("the wait for the child failed")
+		self.child.release()
+		return status.description()
+	end 'ended'
+end 'Runner'
+
+function shellPath() returns FilePath
+	return try FilePath.from("/bin/sh") otherwise panic("the shell's path is none")
+end 'shellPath'
+
+// heldOnce is whether a sampler of its own holds the first thread of a process, which it lets go again.
+function heldOnce(pid Pid) returns bool
+	var sampled = try SampledProcess.open(pid) otherwise panic("the child cannot be sampled")
+	let held = heldByUs(sampled, pid: pid)
+	sampled.close()
+	return held
+end 'heldOnce'
+
+function main() returns ExitCode
+	var child = try StreamingSubprocess.spawn(Executable.path(shellPath()), arguments: ["-c", "read line"]) otherwise panic("the child did not start")
+	let pid = try child.processId() otherwise panic("the child has no id")
+	var killed = try child.openProcess() otherwise panic("the child cannot be opened")
+	let runner = spawn Runner.create(child)
+	let run = try runner.ended() otherwise panic("the runner stopped")
+	var every = true
+	for _ in 0 upto rounds 'rounds'
+		every = heldOnce(pid) and every
+	end 'rounds'
+	print("every hold found the thread {every}\n")
+	let asked = ProcessTrace.waitCounts().made
+	print("the wait for the run asked the kernel for no report {asked == 0}{"" if asked == 0 else ", but {asked} times"}\n")
+	try killed.kill() otherwise panic("the child was not killed")
+	killed.close()
+	print("the run gave its child's end: {await run}\n")
+	runner.stop()
+	return 0
+end 'main'
