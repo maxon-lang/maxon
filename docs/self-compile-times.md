@@ -1798,6 +1798,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 15:28:31 | 88bce6fa | The runtime tells a junction from a volume mounted in a folder | 487336 | 9041 | 8086 | 8102 | 24186724 | 1819.4 | 1913.7 | eric-pc x64-windows | Lint +105.9% since 2ae42ed1 | 4898 | 112723 | 4.6 | 2.9 | 0.5 | 43049 | — | 236783503744 (index 98.423575, 7f17d57f) |
 | 2026-12-26 15:32:47 | 2c6468d4 | Two cases of saved specs hold on Windows and in the check of working directories | 487336 | 8952 | 8124 | 8368 | 24186724 | 1825.0 | 1915.9 | eric-pc x64-windows | Lint +106.1% since 2ae42ed1 | 4914 | 112723 | 4.2 | 1.7 | 0.5 | 43094 | — | 236820915044 (index 98.485620, 88bce6fa) |
 | 2026-12-26 15:35:34 | 0528883c | The C reader gives what a generator writes declarations from, and refuses C++ and K&R definitions by name | 488296 | 9033 | 8111 | 8177 | 24207908 | 1829.9 | 1918.1 | eric-pc x64-windows | Lint +107.1% since 2ae42ed1 | 4932 | 112723 | 4.2 | 0.4 | 1.6 | 43367 | — | 236911111475 (index 98.509003, 2c6468d4) |
+| 2026-12-26 15:47:20 | 014deffe | The text of a link on Windows is made with no String of its own in a variable | 488322 | 9085 | 8382 | 8356 | 24208932 | 1826.2 | 1919.7 | eric-pc x64-windows | Lint +104.7% since 2ae42ed1 | 4866 | 112872 | 3.5 | 1.6 | 0.4 | 42889 | — | 236946100302 (index 98.736318, 0528883c) |
 
 ## Accepted rises
 
@@ -2755,6 +2756,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 15:28:31 | 88bce6fa | eric-pc x64-windows | 6 | 50609536 | 10944.8 | 14625 | 1134.5 | 1.998 | 2.05 | 1.80 | — | 33255671 | 2.000 |
 | 2026-12-26 15:32:47 | 2c6468d4 | eric-pc x64-windows | 6 | 50609536 | 10944.8 | 15156 | 1139.2 | 1.998 | 2.69 | 1.89 | — | 33255671 | 2.000 |
 | 2026-12-26 15:35:34 | 0528883c | eric-pc x64-windows | 6 | 50609536 | 10944.8 | 14734 | 1134.0 | 1.998 | 2.34 | 1.86 | — | 33255671 | 2.000 |
+| 2026-12-26 15:47:20 | 014deffe | eric-pc x64-windows | 6 | 50611939 | 10946.0 | 14609 | 1136.4 | 1.998 | 2.15 | 1.83 | — | 33255671 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
