@@ -1838,6 +1838,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 20:37:16 | a7f06cb6 | The range of a right shift is known from its count | 494841 | 8998 | 8202 | 8170 | 24810404 | 1871.9 | 1963.9 | eric-pc x64-windows | Lint +15.1% since 96e129da | 5007 | 116806 | 4.5 | 3.5 | 1.2 | 24530 | — | 242452668251 (index 97.176713, per 1000 lines) |
 | 2026-12-26 20:47:04 | 8e228cf5 | `safeffi generate` over declarations that are there adds what they lack | 495816 | 8963 | 8157 | 8478 | 24860452 | 1868.5 | 1961.4 | eric-pc x64-windows | Lint +16.0% since 96e129da | 4980 | 116806 | 3.0 | 1.5 | 0.7 | 24771 | — | 242930704905 (index 97.193322, a7f06cb6) |
 | 2026-12-26 21:04:48 | 10275a5d | Reading an X.509 certificate with a SHA-1 or unlisted algorithm is an explicit opt-in | 495819 | 8987 | 8412 | 8261 | 24861092 | 1867.0 | 1960.7 | eric-pc x64-windows | Lint +15.7% since 96e129da | 4965 | 116853 | 4.3 | 1.2 | 0.3 | 24705 | — | 243004836471 (index 97.145284, 8e228cf5) |
+| 2026-12-26 21:06:09 | a4de82da | Escape program text in maxon debug, DAP, and MCP displays with :q | 495830 | 8944 | 8347 | 8419 | 24861604 | 1881.4 | 1971.1 | eric-pc x64-windows | Lint +15.6% since 96e129da | 4985 | 116853 | 2.0 | 1.1 | 0.4 | 24685 | — | 242898227004 (index 97.052956, 10275a5d) |
 
 ## Accepted rises
 
@@ -2835,6 +2836,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 20:37:16 | a7f06cb6 | eric-pc x64-windows | 6 | 50667206 | 10952.7 | 14937 | 1131.6 | 1.998 | 2.19 | 1.82 | — | 33276086 | 2.000 |
 | 2026-12-26 20:47:04 | 8e228cf5 | eric-pc x64-windows | 6 | 50667206 | 10952.7 | 15125 | 1135.3 | 1.998 | 2.20 | 1.85 | — | 33276086 | 2.000 |
 | 2026-12-26 21:04:48 | 10275a5d | eric-pc x64-windows | 6 | 50667752 | 10952.7 | 14859 | 1131.0 | 1.998 | 2.21 | 1.82 | — | 33276632 | 2.000 |
+| 2026-12-26 21:06:09 | a4de82da | eric-pc x64-windows | 6 | 50667752 | 10952.7 | 15062 | 1127.6 | 1.998 | 1.68 | 1.73 | — | 33276632 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
