@@ -50,12 +50,40 @@ type HomeCode
 		return mirAdd(code.fn, left: r, right: word)
 	end 'indexed'
 
+	// splitTo goes to the block target with an argument where the word is 0, and else to the block other with none.
+	function splitTo(mutates self, target MBlockID, arg MReg, other MBlockID)
+		mirCmpImm(code.fn, value: word, imm: 0)
+		mirBranch(code.fn, cond: MCond.equal, target: target, args: MRegList from [arg])
+		mirJump(code.fn, target: other, args: MRegList.create(0))
+	end 'splitTo'
+
+	// enter goes to a block with an argument and starts it, and gives the parameter there.
+	function enter(mutates self, target MBlockID, with MReg) returns MReg
+		mirJump(code.fn, target: target, args: MRegList from [with])
+		code.fn.writeBlock(target)
+		return code.fn.addParam(RegClass.gpr)
+	end 'enter'
+
+	// readPastCall reads memory after a call at the address that r holds before it.
+	function readPastCall(mutates self, r MReg) returns MReg
+		self.pass(word)
+		return self.loaded(r, disp: 0)
+	end 'readPastCall'
+
 	// settle gives the objects their homes, in the function as it is written.
 	function settle(mutates self)
 		var homes = FrameHomes.new()
 		var moves = MirMoves.new()
 		settleHomes(homes, fn: code.fn, moves: moves, objects: objects.clone())
 	end 'settle'
+
+	// chosen are the homes that the walk chooses for the function, which is not written over.
+	function chosen(mutates self) returns FrameHomes
+		code.fn.endBlock()
+		var homes = FrameHomes.new()
+		homes.choose(code.fn, objects: objects.clone())
+		return homes
+	end 'chosen'
 
 	// homes ends the case with the return of a value and gives the home of each object, the nth of the frame first, and the faults
 	// of the allocated code.
@@ -119,6 +147,8 @@ let returnsAddressOption = "settles-a-returned-address"
 
 let missesAccessOption = "settles-a-missed-access"
 
+let unsettledWalkOption = "looks-at-the-uses-of-an-unsettled-walk"
+
 test 'a function that returns the address of an object of its own is refused, since neither home outlives it'
 	if startedWith(returnsAddressOption) 'child'
 		var c = HomeCode.make(ast.TargetArch.x64, count: 2)
@@ -144,6 +174,21 @@ test 'an access from the frame pointer to an object that lies in the area is ref
 	end 'child'
 	expectPanicOfSecondRun(missesAccessOption, expected: "reaches the frame -16 from its pointer, where no object that stays lies")
 end 'an access from the frame pointer to an object that lies in the area is refused once the homes are settled'
+
+test 'a look at the uses that still changes what the walk knows ends the compile'
+	if startedWith(unsettledWalkOption) 'child'
+		var c = HomeCode.make(ast.TargetArch.x64, count: 2)
+		let at = c.addressOf(1)
+		let copied = mirGpr(c.code.fn)
+		c.code.fn.emit(newCopy(copied, src: at))
+		mirReturn(c.code.fn, value: c.word)
+		var homes = c.chosen()
+		homes.facts.give(copied, address: Option.none)
+		homes.lookAtUses(c.code.fn)
+		return
+	end 'child'
+	expectPanicOfSecondRun(unsettledWalkOption, expected: "the walk for its homes ended before it was settled")
+end 'a look at the uses that still changes what the walk knows ends the compile'
 
 // distanceHeld holds over a call how far one object lies from another, whose address it passes on.
 function distanceHeld(arch ast.TargetArch) returns String
@@ -222,18 +267,14 @@ function joinedOnes(arch ast.TargetArch) returns String
 	mirBranch(c.code.fn, cond: MCond.equal, target: other, args: MRegList.create(0))
 	mirJump(c.code.fn, target: join, args: MRegList from [first])
 	c.code.fn.writeBlock(other)
-	mirJump(c.code.fn, target: join, args: MRegList from [second])
-	c.code.fn.writeBlock(join)
-	let at = c.code.fn.addParam(RegClass.gpr)
+	let at = c.enter(join, with: second)
 	c.pass(at)
 	return c.homes(c.word)
 end 'joinedOnes'
 
 // enterLoop begins a loop whose block is given an address, first the one that it is entered with, and stores a word there.
 function enterLoop(mutates c HomeCode, head MBlockID, first MReg) returns MReg
-	mirJump(c.code.fn, target: head, args: MRegList from [first])
-	c.code.fn.writeBlock(head)
-	let at = c.code.fn.addParam(RegClass.gpr)
+	let at = c.enter(head, with: first)
 	c.code.store(at, disp: 0, src: c.word)
 	return at
 end 'enterLoop'
@@ -300,16 +341,11 @@ function joinedWithLater(arch ast.TargetArch) returns String
 	mirJump(c.code.fn, target: late, args: MRegList.create(0))
 	c.code.fn.writeBlock(start)
 	let word = c.code.fn.newVReg(RegClass.gpr)
-	mirCmpImm(c.code.fn, value: c.word, imm: 0)
-	mirBranch(c.code.fn, cond: MCond.equal, target: join, args: MRegList from [word])
-	mirJump(c.code.fn, target: other, args: MRegList.create(0))
+	c.splitTo(join, arg: word, other: other)
 	c.code.fn.writeBlock(other)
 	let at = c.addressOf(1)
-	mirJump(c.code.fn, target: join, args: MRegList from [at])
-	c.code.fn.writeBlock(join)
-	let given = c.code.fn.addParam(RegClass.gpr)
-	c.pass(c.word)
-	let read = c.loaded(given, disp: 0)
+	let given = c.enter(join, with: at)
+	let read = c.readPastCall(given)
 	mirReturn(c.code.fn, value: read)
 	c.code.fn.writeBlock(late)
 	c.code.load(word, base: c.memory, disp: 0)
@@ -418,3 +454,114 @@ test 'the frame keeps the words up to the last object that stays, and one for th
 	expectText(c.homes(c.word), expected: "frame, area, frame, frame, area")
 	if c.code.fn.fixedSlots != 5 or c.code.fn.areaBytes != 16 then panic("{c.code.fn.fixedSlots} words of the frame and {c.code.fn.areaBytes} bytes of the area")
 end 'the frame keeps the words up to the last object that stays, and one for the area'
+
+typealias MBlockIDs = Array with MBlockID
+
+function addBlocks(mutates fn MirFunction, count Count) returns MBlockIDs
+	var blocks = MBlockIDs.create(0)
+	for _ in 0 upto count 'blocks'
+		blocks.push(fn.addBlock())
+	end 'blocks'
+	return blocks
+end 'addBlocks'
+
+// movedOnLate writes a loop whose block is given the address of an object, first at its start and then, by way of the parameters of passes
+// blocks, further on. Moves blocks between make of what the loop is given one address of another, each past the one before it. The layout
+// has all of them before the loop's block, the last to run first, so that a round of a walk in its order takes what one of them says
+// to the next alone. It gives the last of the addresses.
+function movedOnLate(mutates c HomeCode, moves Count, passes Count) returns MReg
+	let first = c.addressOf(0)
+	let moving = addBlocks(c.code.fn, count: moves)
+	let passing = addBlocks(c.code.fn, count: passes)
+	let head = c.code.fn.addBlock()
+	let after = c.code.fn.addBlock()
+	let none = MRegList.create(0)
+	mirJump(c.code.fn, target: head, args: MRegList from [first])
+	var target = head
+	for i in 0 upto passes 'passing'
+		c.code.fn.writeBlock(table.itemAt(passing, at: i))
+		let given = c.code.fn.addParam(RegClass.gpr)
+		if i == 0 'back'
+			mirCmpImm(c.code.fn, value: c.word, imm: 0)
+			mirBranch(c.code.fn, cond: MCond.notEqual, target: after, args: none)
+		end 'back'
+		mirJump(c.code.fn, target: target, args: MRegList from [given])
+		target = table.itemAt(passing, at: i)
+	end 'passing'
+	let start = c.code.fn.newVReg(RegClass.gpr)
+	var made = c.code.fn.newVReg(RegClass.gpr)
+	let last = made
+	var args = MRegList from [start]
+	for i in 0 upto moves 'moving'
+		c.code.fn.writeBlock(table.itemAt(moving, at: i))
+		let from = start if table.successor(i) == moves else c.code.fn.newVReg(RegClass.gpr)
+		c.code.offset(made, src: from, disp: 8)
+		if i == 0 then c.code.store(made, disp: 0, src: c.word)
+		mirJump(c.code.fn, target: target, args: args)
+		target = table.itemAt(moving, at: i)
+		args = none.clone()
+		made = from
+	end 'moving'
+	c.code.fn.writeBlock(head)
+	let at = c.code.fn.addParam(RegClass.gpr)
+	c.code.offset(start, src: at, disp: 8)
+	mirJump(c.code.fn, target: target, args: args)
+	c.code.fn.writeBlock(after)
+	mirReturn(c.code.fn, value: c.word)
+	return last
+end 'movedOnLate'
+
+test 'an address that a loop moves on has no known place in blocks that the layout has against the order of the flow'
+	var found = ""
+	for moves in 1 upto 6 'moves'
+		for passes in 1 upto 8 'passes'
+			var c = HomeCode.make(ast.TargetArch.x64, count: 2)
+			let last = movedOnLate(c, moves: moves, passes: passes)
+			let homes = c.chosen()
+			if homes.addressIn(last).isSome() then found = "{found} {moves}/{passes}"
+		end 'passes'
+	end 'moves'
+	expectText(found, expected: "")
+end 'an address that a loop moves on has no known place in blocks that the layout has against the order of the flow'
+
+// readBeforeJoin passes to a block a word and, in a block that the layout has later, an address, and has between the two a block that
+// comes after the join and passes on what it was given.
+function readBeforeJoin(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let user = c.code.fn.addBlock()
+	let other = c.code.fn.addBlock()
+	let join = c.code.fn.addBlock()
+	c.splitTo(join, arg: c.word, other: other)
+	let given = c.code.fn.newVReg(RegClass.gpr)
+	c.code.fn.writeBlock(user)
+	c.pass(given)
+	mirReturn(c.code.fn, value: c.word)
+	c.code.fn.writeBlock(other)
+	let at = c.addressOf(1)
+	mirJump(c.code.fn, target: join, args: MRegList from [at])
+	c.code.fn.writeBlock(join)
+	c.code.fn.addBlockParam(given)
+	mirJump(c.code.fn, target: user, args: MRegList.create(0))
+	return c.settled()
+end 'readBeforeJoin'
+
+test 'an address is seen in a block that the layout has before the join that gives it'
+	expectFaults("read before the join", given: readBeforeJoin, expected: "frame, area")
+end 'an address is seen in a block that the layout has before the join that gives it'
+
+// wordOrAddress passes to a block a word or the address of an object, and reads what the block is given after a call.
+function wordOrAddress(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let at = c.addressOf(1)
+	let other = c.code.fn.addBlock()
+	let join = c.code.fn.addBlock()
+	c.splitTo(join, arg: c.memory, other: other)
+	c.code.fn.writeBlock(other)
+	let given = c.enter(join, with: at)
+	let read = c.readPastCall(given)
+	return c.homes(read)
+end 'wordOrAddress'
+
+test 'what may be an address or a word that is none is not made again as the address'
+	expectFaults("a word or an address", given: wordOrAddress, expected: "frame, area")
+end 'what may be an address or a word that is none is not made again as the address'
