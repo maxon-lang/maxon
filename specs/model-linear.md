@@ -27862,6 +27862,1263 @@ end 'main'
 error E3919: specs/model-linear/error.a-break-out-of-a-drain-before-its-element-is-ended-names-the-element-with-the-rest.maxon:21:16: a walk of 'ps.drain()' that ends early, by a 'break', a 'return' or a failure, drops the element 'p' holds and the elements it has not reached, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
+<!-- test: fields-drained-one-after-another-need-no-drop-empty -->
+An array that a drain left empty holds nothing while the fields beside it are drained in turn, in any order, so the
+destructor's end drops three empty arrays.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function done(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+
+	function doneBack(destructs self)
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+	end 'doneBack'
+
+	function doneBare(destructs self)
+		for r in a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'doneBare'
+end 'Three'
+
+function main() returns ExitCode
+	Three.create().done()
+	Three.create().doneBack()
+	Three.create().doneBare()
+	return 0
+end 'main'
+```
+```stdout
+fin 1
+fin 2
+fin 3
+fin 3
+fin 2
+fin 1
+fin 1
+fin 2
+fin 3
+```
+```exitcode
+0
+```
+
+<!-- test: a-drained-field-stays-empty-while-the-fields-beside-it-are-used -->
+A push to a field beside the drained one, a read, an assignment and a `mutates` argument of it use that field alone.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function done(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		self.b.push(Resp.create(4))
+		add(self.b, code: 5)
+		self.tally = 7
+		print("{self.b.count()} {self.tally}\n")
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		self.b = of(6)
+		for r in self.b.drain() 'again'
+			r.fin()
+		end 'again'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+end 'Three'
+
+function add(mutates into Resps, code Digit)
+	into.push(Resp.create(code))
+end 'add'
+
+function main() returns ExitCode
+	Three.create().done()
+	return 0
+end 'main'
+```
+```stdout
+fin 1
+3 7
+fin 2
+fin 4
+fin 5
+fin 6
+fin 3
+```
+```exitcode
+0
+```
+
+<!-- test: a-drained-field-stays-empty-while-the-fields-beside-it-are-moved-out-or-exchanged -->
+A field beside the drained one is ended with `dropEmpty()`, moved out and assigned again, or emptied by an `exchange`.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+function finAll(consumes all Resps)
+	var rest = all
+	for r in rest.drain() 'rest'
+		r.fin()
+	end 'rest'
+end 'finAll'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function done(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		self.b.dropEmpty()
+		finAll(self.c)
+		self.c = of(8)
+		finAll(exchange(self.c, value: of(9)))
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+end 'Three'
+
+function main() returns ExitCode
+	Three.create().done()
+	return 0
+end 'main'
+```
+```stdout
+fin 1
+fin 2
+fin 3
+fin 8
+fin 9
+```
+```exitcode
+0
+```
+
+<!-- test: a-drained-field-stays-empty-through-loops-branches-and-tries-over-the-fields-beside-it -->
+A `while` that takes values with `pop()`, a `break` and a `continue`, a branch, a `try` with a handler, one that leaves and a
+closure that changes a field use none of the arrays drained before them.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+enum Odd implements Error
+	odd
+end 'Odd'
+
+typealias Act = function() mutates captures
+
+function run(mutates act Act)
+	act()
+end 'run'
+
+function risky(n Digit) returns Digit throws Odd
+	if n > 50 then throw Odd.odd
+	return n
+end 'risky'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function done(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		run(function() gives self.b.push(Resp.create(4)))
+		while self.b.count() > 0 'taken'
+			let r = self.b.pop()
+			r.fin()
+		end 'taken'
+		self.b.dropEmpty()
+		for n in 0 upto 5 'counted'
+			if n == 1 then continue 'counted'
+			if n == 3 then break 'counted'
+			self.tally = n
+		end 'counted'
+		if self.tally > 1 then self.tally = 60
+		let n = try risky(self.tally) otherwise 9
+		print("{n} {self.tally}\n")
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+		let m = try risky(self.tally) otherwise return
+		print("{m}\n")
+	end 'done'
+end 'Three'
+
+function main() returns ExitCode
+	Three.create().done()
+	return 0
+end 'main'
+```
+```stdout
+fin 1
+fin 4
+fin 2
+9 60
+fin 3
+```
+```exitcode
+0
+```
+
+<!-- test: fields-of-a-field-and-locals-drained-beside-each-other-need-no-drop-empty -->
+The fields of a field, a field beside it, two locals and the fields of a third are each a place of their own.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+end 'Three'
+
+type Nest
+	var inner as Three
+	var beside as Resps
+
+	static function create() returns Self
+		return Self{inner: Three.create(), beside: of(4)}
+	end 'create'
+
+	function done(destructs self)
+		for r in self.inner.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in self.beside.drain() 'beside'
+			r.fin()
+		end 'beside'
+		self.inner.tally = 1
+		for r in self.inner.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in self.inner.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+end 'Nest'
+
+function main() returns ExitCode
+	Nest.create().done()
+	var x = of(5)
+	var y = of(6)
+	var three = Three.create()
+	for r in x.drain() 'x'
+		r.fin()
+	end 'x'
+	for r in three.a.drain() 'a'
+		r.fin()
+	end 'a'
+	for r in y.drain() 'y'
+		r.fin()
+	end 'y'
+	for r in three.c.drain() 'c'
+		r.fin()
+	end 'c'
+	for r in three.b.drain() 'b'
+		r.fin()
+	end 'b'
+	return 0
+end 'main'
+```
+```stdout
+fin 2
+fin 4
+fin 1
+fin 3
+fin 5
+fin 1
+fin 6
+fin 3
+fin 2
+```
+```exitcode
+0
+```
+
+<!-- test: an-array-drained-on-one-path-and-moved-out-on-the-other-holds-nothing-where-they-meet -->
+One path drains the array and the other moves it out, a field or a local, so neither path has a value left to drop.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+function finAll(consumes all Resps)
+	var rest = all
+	for r in rest.drain() 'rest'
+		r.fin()
+	end 'rest'
+end 'finAll'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function done(destructs self)
+		if self.tally == 0 'zero'
+			for r in self.a.drain() 'a'
+				r.fin()
+			end 'a'
+		end 'zero' else 'other'
+			finAll(self.a)
+		end 'other'
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+end 'Three'
+
+function main() returns ExitCode
+	Three.create().done()
+	var x = of(4)
+	if x.count() == 0 'none'
+		for r in x.drain() 'x'
+			r.fin()
+		end 'x'
+	end 'none' else 'some'
+		finAll(x)
+	end 'some'
+	return 0
+end 'main'
+```
+```stdout
+fin 1
+fin 2
+fin 3
+fin 4
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-drained-field-filled-again-in-the-drain-of-another-is-still-to-be-ended -->
+The body of the second drain gives the first field a value, by a push or by a call, which the destructor's end would drop.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function done(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in self.b.drain() 'b'
+			r.fin()
+			self.a.push(Resp.create(4))
+		end 'b'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+
+	function doneByCall(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in self.b.drain() 'b'
+			r.fin()
+			add(self.a)
+		end 'b'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'doneByCall'
+end 'Three'
+
+function add(mutates into Resps)
+	into.push(Resp.create(5))
+end 'add'
+
+function main() returns ExitCode
+	Three.create().done()
+	Three.create().doneByCall()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-drained-field-filled-again-in-the-drain-of-another-is-still-to-be-ended.maxon:34:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.a-drained-field-filled-again-in-the-drain-of-another-is-still-to-be-ended.maxon:47:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+```
+
+<!-- test: error.a-drained-field-assigned-a-new-array-is-still-to-be-ended -->
+An assignment to the drained field, by its bare name too, and where another field was moved out before it, gives it a value.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+function finAll(consumes all Resps)
+	var rest = all
+	for r in rest.drain() 'rest'
+		r.fin()
+	end 'rest'
+end 'finAll'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function done(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		self.a = of(4)
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+
+	function doneBare(destructs self)
+		for r in a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in b.drain() 'b'
+			r.fin()
+		end 'b'
+		a = of(4)
+		for r in c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'doneBare'
+
+	function doneMoved(destructs self)
+		finAll(self.c)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		self.a = of(4)
+	end 'doneMoved'
+
+	function doneMovedBare(destructs self)
+		finAll(c)
+		for r in a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in b.drain() 'b'
+			r.fin()
+		end 'b'
+		a = of(4)
+	end 'doneMovedBare'
+end 'Three'
+
+function main() returns ExitCode
+	Three.create().done()
+	Three.create().doneBare()
+	Three.create().doneMoved()
+	Three.create().doneMovedBare()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-drained-field-assigned-a-new-array-is-still-to-be-ended.maxon:41:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.a-drained-field-assigned-a-new-array-is-still-to-be-ended.maxon:54:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.a-drained-field-assigned-a-new-array-is-still-to-be-ended.maxon:67:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.a-drained-field-assigned-a-new-array-is-still-to-be-ended.maxon:78:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+```
+
+<!-- test: error.a-second-assignment-to-a-drained-field-drops-what-the-first-gave -->
+The first assignment replaces an empty array and the second one that holds a value.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function done(destructs self)
+		for r in a.drain() 'a'
+			r.fin()
+		end 'a'
+		a = of(4)
+		a = of(5)
+		for r in a.drain() 'again'
+			r.fin()
+		end 'again'
+		for r in b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+end 'Three'
+
+function main() returns ExitCode
+	Three.create().done()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-second-assignment-to-a-drained-field-drops-what-the-first-gave.maxon:39:3: this assignment drops the value that 'a' holds, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+```
+
+<!-- test: error.a-drain-of-another-field-left-by-a-break-drops-what-it-has-not-reached -->
+The first field stays empty, and the second drain, left by a `break`, drops the values still in the second.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function done(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in self.b.drain() 'b'
+			r.fin()
+			if self.tally == 0 then break 'b'
+		end 'b'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+end 'Three'
+
+function main() returns ExitCode
+	Three.create().done()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-drain-of-another-field-left-by-a-break-drops-what-it-has-not-reached.maxon:40:28: a walk of 'self.b.drain()' that ends early, by a 'break', a 'return' or a failure, drops the elements it has not reached, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+```
+
+<!-- test: error.a-drained-field-is-still-to-be-ended-once-the-whole-record-was-given-to-be-changed -->
+A method that `mutates self`, called by its bare name too, and a function given the record as `mutates` may fill any field.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function refill(mutates self)
+		self.a.push(Resp.create(4))
+	end 'refill'
+
+	function done(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		self.refill()
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+
+	function doneBare(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		refill()
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'doneBare'
+end 'Three'
+
+type Loose
+	export var a as Resps
+	export var b as Resps
+
+	static function create() returns Self
+		return Self{a: of(5), b: of(6)}
+	end 'create'
+end 'Loose'
+
+function refilled(mutates loose Loose)
+	loose.a.push(Resp.create(7))
+end 'refilled'
+
+function main() returns ExitCode
+	Three.create().done()
+	Three.create().doneBare()
+	var loose = Loose.create()
+	for r in loose.a.drain() 'a'
+		r.fin()
+	end 'a'
+	refilled(loose)
+	for r in loose.b.drain() 'b'
+		r.fin()
+	end 'b'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-drained-field-is-still-to-be-ended-once-the-whole-record-was-given-to-be-changed.maxon:38:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.a-drained-field-is-still-to-be-ended-once-the-whole-record-was-given-to-be-changed.maxon:51:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.a-drained-field-is-still-to-be-ended-once-the-whole-record-was-given-to-be-changed.maxon:89:2: 'loose.a' still holds its value at this 'return', which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+```
+
+<!-- test: error.a-drained-field-is-still-to-be-ended-once-a-place-in-it-was-lent-to-be-changed -->
+`first` lends the field to be changed, and what is pushed through the lend is in the field.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function first(mutates self) returns borrowed Resps
+		return self.a
+	end 'first'
+
+	function done(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		self.first().push(Resp.create(4))
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+end 'Three'
+
+function main() returns ExitCode
+	Three.create().done()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-drained-field-is-still-to-be-ended-once-a-place-in-it-was-lent-to-be-changed.maxon:38:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+```
+
+<!-- test: error.a-drained-array-that-a-closure-may-fill-is-still-to-be-ended -->
+The closure that a call runs between the drains pushes to the drained array, a field or a local.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+typealias Act = function() mutates captures
+
+function run(mutates act Act)
+	act()
+end 'run'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function done(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		run(function() gives self.a.push(Resp.create(4)))
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+end 'Three'
+
+function main() returns ExitCode
+	Three.create().done()
+	var x = of(5)
+	var y = of(6)
+	for r in x.drain() 'x'
+		r.fin()
+	end 'x'
+	run(function() gives x.push(Resp.create(7)))
+	for r in y.drain() 'y'
+		r.fin()
+	end 'y'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-drained-array-that-a-closure-may-fill-is-still-to-be-ended.maxon:40:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.a-drained-array-that-a-closure-may-fill-is-still-to-be-ended.maxon:65:2: 'x' still holds its value at this 'return', which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+```
+
+<!-- test: error.a-drained-field-filled-again-on-one-path-is-still-to-be-ended -->
+A branch, a loop that may run no pass, and a handler of a failure each fill the drained field on one path only.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+enum Odd implements Error
+	odd
+end 'Odd'
+
+function risky(n Digit) throws Odd
+	if n > 50 then throw Odd.odd
+end 'risky'
+
+type Three
+	export var a as Resps
+	export var b as Resps
+	export var c as Resps
+	export var tally as Digit
+
+	static function create() returns Self
+		return Self{a: of(1), b: of(2), c: of(3), tally: 0}
+	end 'create'
+
+	function done(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		if self.tally > 5 then self.a.push(Resp.create(4))
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'done'
+
+	function doneLoop(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for n in 0 upto self.tally 'n'
+			self.a.push(Resp.create(n))
+		end 'n'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+	end 'doneLoop'
+
+	function doneHandler(destructs self)
+		for r in self.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in self.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in self.c.drain() 'c'
+			r.fin()
+		end 'c'
+		try risky(self.tally) otherwise 'failed'
+			self.a.push(Resp.create(4))
+		end 'failed'
+	end 'doneHandler'
+end 'Three'
+
+function main() returns ExitCode
+	Three.create().done()
+	Three.create().doneLoop()
+	Three.create().doneHandler()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-drained-field-filled-again-on-one-path-is-still-to-be-ended.maxon:42:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.a-drained-field-filled-again-on-one-path-is-still-to-be-ended.maxon:55:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.a-drained-field-filled-again-on-one-path-is-still-to-be-ended.maxon:70:11: 'self.a' still holds its value when its scope ends, which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+```
+
+<!-- test: error.a-record-whose-arrays-were-all-drained-is-still-ended-by-its-destructor -->
+Drains take a record's values and not the record, so one whose type has a destructor is ended by a call of it: a local, a field
+of a local and a local given another value.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+function finAll(consumes all Resps)
+	var rest = all
+	for r in rest.drain() 'rest'
+		r.fin()
+	end 'rest'
+end 'finAll'
+
+type Book
+	export var pages as Resps
+
+	static function create() returns Self
+		return Self{pages: of(1)}
+	end 'create'
+
+	function shut(destructs self)
+		print("shut\n")
+		finAll(self.pages)
+	end 'shut'
+end 'Book'
+
+type Shelf
+	export var book as Book
+	export var loose as Resps
+
+	static function create() returns Self
+		return Self{book: Book.create(), loose: of(2)}
+	end 'create'
+end 'Shelf'
+
+function main() returns ExitCode
+	var book = Book.create()
+	for r in book.pages.drain() 'pages'
+		r.fin()
+	end 'pages'
+	var shelf = Shelf.create()
+	for r in shelf.loose.drain() 'loose'
+		r.fin()
+	end 'loose'
+	for r in shelf.book.pages.drain() 'inner'
+		r.fin()
+	end 'inner'
+	var other = Book.create()
+	for r in other.pages.drain() 'others'
+		r.fin()
+	end 'others'
+	other = Book.create()
+	other.shut()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-record-whose-arrays-were-all-drained-is-still-ended-by-its-destructor.maxon:69:2: this assignment drops the value that 'other' holds, but 'Book' cannot be dropped ('Book' has a destructor); a 'Book' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/error.a-record-whose-arrays-were-all-drained-is-still-ended-by-its-destructor.maxon:71:2: 'book' still holds its value at this 'return', which drops it, but 'Book' cannot be dropped ('Book' has a destructor); a 'Book' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/error.a-record-whose-arrays-were-all-drained-is-still-ended-by-its-destructor.maxon:71:2: 'shelf.book' still holds its value at this 'return', which drops it, but 'Book' cannot be dropped ('Book' has a destructor); a 'Book' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+```
+
 <!-- test: a-method-an-extension-adds-to-the-owner-is-called-on-it -->
 An extension of the service owner adds `pong`, which reads the owner without ending its service.
 

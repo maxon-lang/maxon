@@ -3073,9 +3073,12 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   cannot be dropped (owners of services, promises, values with destructors, values holding one) are walked out so: each
   pass owns its element as a local of the body does, and ends it or moves it on (`E3919` otherwise), and once a walk has
   run to its end the array holds nothing, so dropping it, at its scope's end, an assignment or the end of what holds it
-  as a field, drops nothing, until the array is used again (a push, a read, a call that is given it: a function that is
-  given it `mutates` may fill it, so walk it out where it is dropped). This, not `dropEmpty()`, is how such an array
-  ends with no test at run time. A slot of it is refilled by `exchange` of the element, which drops nothing and gives
+  as a field, drops nothing, until the array is used again (a push, a read, a call that is given it or what holds it:
+  a function that is given it `mutates` may fill it, so walk it out where it is dropped). A use of what lies beside
+  it, another field of the same record or another variable, is no use of it, so the fields of one record are walked
+  out one after another, in any order. A record with a destructor is ended by a call of one also where walks left all
+  its arrays empty (`E3919`). This, not `dropEmpty()`, is how such an array ends with no test at run time. A slot of
+  it is refilled by `exchange` of the element, which drops nothing and gives
   the old value to be ended, where `set` would drop it (`E3919`); a slot that may hold nothing is a union with an
   empty case (`empty`, `open(conn Conn.owner)`), exchanged out and in. `drain()` is a form of the `for`,
   as `enumerated()` is, over an `Array` alone (`E3005` otherwise). The array must be a place the function may change, a

@@ -1,0 +1,313 @@
+// The cases of the ownership generator (ownership.maxon) in which arrays of values that cannot be dropped, the fields of one
+// record or locals beside each other, are each left empty, by a drain or by a move, and one of them may be given a value in
+// between. An array that holds nothing needs no end, whatever is done to the arrays beside it, so such a case is accepted
+// where none holds a value at its end.
+
+// DrainedShape is where the arrays of a case are.
+enum DrainedShape
+	ofSelf = "fields of 'self' in a destructor"
+	bare = "fields by their bare names in a destructor"
+	nested = "fields of a field of 'self' and a field beside it"
+	ofLocal = "fields of a local"
+	locals = "locals"
+	unended = "fields of a local with a destructor"
+end 'DrainedShape'
+
+// DrainedFill is what the case does to one of them beside the drains.
+enum DrainedFill
+	none = "none given a value"
+	pushed = "one pushed to"
+	passed = "one passed 'mutates'"
+	assigned = "one assigned"
+	exchanged = "one exchanged for another that holds a value"
+	whole = "one filled by a method of what holds it"
+	left = "one left by a break out of its drain"
+end 'DrainedFill'
+
+// DrainedSpot is where the case does it.
+enum DrainedSpot
+	after = "after a drain"
+	inWalk = "in the body of a later drain"
+	untaken = "in a branch never taken"
+end 'DrainedSpot'
+
+// DrainedEmptying is how an array comes to hold nothing.
+enum DrainedEmptying
+	walked = "drained"
+	ended = "drained and ended with 'dropEmpty()'"
+	moved = "moved out"
+end 'DrainedEmptying'
+
+typealias DrainedEmptyings = Array with DrainedEmptying
+
+// drainedArrays is how many arrays a case has.
+let drainedArrays = 3 as Count
+
+// drainedFields are the names of the arrays, and of the fields that hold them.
+let drainedFields = ["a", "b", "c"]
+
+type DrainedCase
+	var shape as DrainedShape
+	var fill as DrainedFill
+	var spot as DrainedSpot
+	// order are the arrays, by their indexes, as they are emptied, and emptyings how the one at each place of it is.
+	var order as project.CountList
+	var emptyings as DrainedEmptyings
+	// before is how many are emptied when the fill comes, and target the place in order of the array that it is done to.
+	var before as Count
+	var target as Count
+	// forgets is whether the local with a destructor is not ended by a call of it.
+	var forgets as bool
+	var helper as String
+
+	static function draw(mutates rng Rand, helper String) returns DrainedCase
+		let shape = chosen(rng, from: DrainedShape.allCases)
+		let fill = chosen(rng, from: DrainedFill.allCases)
+		var emptyings = DrainedEmptyings.create(0)
+		for _ in 0 upto drainedArrays 'emptyings'
+			emptyings.push(chosen(rng, from: DrainedEmptying.allCases))
+		end 'emptyings'
+		let before = rng.atLeast(1, extra: drainedArrays - 1)
+		var c = DrainedCase{shape: shape, fill: fill, spot: chosen(rng, from: DrainedSpot.allCases), order: rng.shuffled(drainedArrays), emptyings: emptyings, before: before, target: rng.pick(drainedArrays), forgets: shape == DrainedShape.unended and rng.chance(halfTheTime), helper: helper.clone()}
+		c.settle()
+		return c
+	end 'draw'
+
+	// settle turns what was drawn into a case whose only refusal can be of an array, or of the local, that holds a value at its
+	// end: nothing uses an array that was moved out, or one while its drain runs.
+	function settle(mutates self)
+		// Only its own destructors take a value apart.
+		if shape == DrainedShape.unended or fill == DrainedFill.whole then self.walkEach()
+		if shape == DrainedShape.locals and fill == DrainedFill.whole then fill = DrainedFill.passed
+		if fill == DrainedFill.whole and spot == DrainedSpot.inWalk then spot = DrainedSpot.after
+		if fill == DrainedFill.left then self.walkAt(target)
+		if spot == DrainedSpot.inWalk 'inWalk'
+			self.walkAt(before)
+			if target == before then target = 0
+			// The next pass would assign over what the one before gave.
+			if fill == DrainedFill.assigned then fill = DrainedFill.pushed
+		end 'inWalk'
+		if target >= before 'full'
+			// An assignment over an array that is not empty yet would drop what it holds.
+			if fill == DrainedFill.assigned then fill = DrainedFill.pushed
+			return
+		end 'full'
+		if spot != DrainedSpot.after and fill != DrainedFill.none then self.walkAt(target)
+		let gone = self.emptyingAt(target) != DrainedEmptying.walked
+		if gone and fill != DrainedFill.none then fill = DrainedFill.assigned
+	end 'settle'
+
+	function walkEach(mutates self)
+		for at in 0 upto drainedArrays 'each'
+			self.walkAt(at)
+		end 'each'
+	end 'walkEach'
+
+	function walkAt(mutates self, at Count)
+		try emptyings.set(at, value: DrainedEmptying.walked) otherwise panic("fuzz: an emptying past the case's")
+	end 'walkAt'
+
+	function emptyingAt(at Count) returns DrainedEmptying
+		return try emptyings.get(at) otherwise panic("fuzz: an emptying past the case's")
+	end 'emptyingAt'
+
+	function fieldAt(at Count) returns String
+		let index = try order.get(at) otherwise panic("fuzz: an array past the case's")
+		return (try drainedFields.get(index) otherwise panic("fuzz: a field past the case's")).clone()
+	end 'fieldAt'
+
+	// inInner is whether the field is one of the record that the nested shape holds in a field.
+	function inInner(field String) returns bool
+		return shape == DrainedShape.nested and field != "c"
+	end 'inInner'
+
+	// holderOf is what holds the array named field, or empty for a name that stands alone.
+	function holderOf(field String) returns String
+		return match shape 'shape'
+			ofSelf gives kwSelf.clone()
+			nested gives "{kwSelf}.inner" if self.inInner(field) else kwSelf.clone()
+			ofLocal or
+			unended gives "t"
+			bare or
+			locals gives ""
+		end 'shape'
+	end 'holderOf'
+
+	function placeAt(at Count) returns String
+		let field = self.fieldAt(at)
+		let holder = self.holderOf(field)
+		return field if holder == "" else "{holder}.{field}"
+	end 'placeAt'
+
+	// refills is whether the fill gives a value to an array that was emptied before it, which nothing empties again.
+	function refills() returns bool
+		return fill != DrainedFill.none and fill != DrainedFill.left and target < before
+	end 'refills'
+
+	// mayRefill are the places in the order of the arrays, emptied before the fill, that it may give a value as far as the rule
+	// tells: a method may fill any array of what it changes.
+	function mayRefill() returns project.CountList
+		var out = project.CountList.create(0)
+		if fill != DrainedFill.whole 'one'
+			if self.refills() then out.push(target)
+			return out
+		end 'one'
+		let ofInner = self.inInner(self.fieldAt(target))
+		for at in 0 upto before 'emptied'
+			if not ofInner or self.inInner(self.fieldAt(at)) then out.push(at)
+		end 'emptied'
+		return out
+	end 'mayRefill'
+
+	// drained are the lines of a drain of the array at the place at of the order, whose body then runs also.
+	function drained(at Count, label String, also StringList) returns StringList
+		return labelled("{kwFor} held {kwIn} {self.placeAt(at)}.drain()", label: label, body: joined([printed("held.commit()")], after: also))
+	end 'drained'
+
+	// filled is the statement that gives the target a value, or none.
+	function filled() returns StringList
+		let place = self.placeAt(target)
+		return match fill 'fill'
+			none or
+			left gives StringList.create(0)
+			pushed gives ["{place}.push(Txn.make(pick))"]
+			passed gives ["{helper}Fill({place}, pick: pick)"]
+			assigned gives ["{place} = {helper}One(pick)"]
+			exchanged gives ["{helper}End(exchange({place}, value: {helper}One(pick)))"]
+			whole gives ["{self.fillCall()}"]
+		end 'fill'
+	end 'filled'
+
+	// fillCall is the call of the method that fills the target.
+	function fillCall() returns String
+		let holder = self.holderOf(self.fieldAt(target))
+		return "fill(pick)" if holder == "" else "{holder}.fill(pick)"
+	end 'fillCall'
+
+	// steps are the lines that empty each array, with the fill in between, and where calm the end of what it gave.
+	function steps(calm bool) returns StringList
+		var out = StringList.create(0)
+		for at in 0 upto drainedArrays 'arrays'
+			var also = StringList.create(0)
+			if at == before 'fill'
+				match spot 'spot'
+					after then out.append(self.filled())
+					inWalk then also = self.filled()
+					untaken then out.append(untaken(self.filled()))
+				end 'spot'
+			end 'fill'
+			let label = "gone{at}"
+			if fill == DrainedFill.left and at == target and not calm then also.push("{kwIf} pick > neverBelow {kwThen} {kwBreak} '{label}'")
+			match self.emptyingAt(at) 'emptying'
+				walked then out.append(self.drained(at, label: label, also: also))
+				ended then out.append(joined(self.drained(at, label: label, also: also), after: ["{self.placeAt(at)}.dropEmpty()"]))
+				moved then out.push("{helper}End({self.placeAt(at)})")
+			end 'emptying'
+		end 'arrays'
+		if calm 'again'
+			for at in self.mayRefill() 'refilled'
+				out.append(self.drained(at, label: "again{at}", also: StringList.create(0)))
+			end 'refilled'
+		end 'again'
+		return out
+	end 'steps'
+
+	// record declares the type name, whose fields are the arrays named and those that more declares, and a method that fills the
+	// target where it is one of them.
+	function record(name String, fields StringList, more StringList, given String, methods StringList) returns StringList
+		let array = "{helper}Txns"
+		var body = more.clone()
+		var values = given.clone()
+		for field in fields 'fields'
+			body.push("{kwExport} {kwVar} {field} {kwAs} {array}")
+			values = "{values}{"" if values == "" else ", "}{field}: {helper}One(pick)"
+		end 'fields'
+		body.push("")
+		body.append(block("{kwStatic} {kwFunction} make(pick Tag) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced(values)}"]))
+		let field = self.fieldAt(target)
+		if fill == DrainedFill.whole and fields.contains(field) 'fills'
+			body.push("")
+			body.append(block("{kwFunction} fill({kwMutates} {kwSelf}, pick Tag)", label: "fill", body: ["{field}.push(Txn.make(pick))"]))
+		end 'fills'
+		if methods.count() > 0 'methods'
+			body.push("")
+			body.append(methods.clone())
+		end 'methods'
+		return block("{kwType} {name}", label: name, body: body)
+	end 'record'
+
+	function destructor(body StringList) returns StringList
+		return block("{kwFunction} done({kwDestructs} {kwSelf}, pick Tag)", label: "done", body: body)
+	end 'destructor'
+
+	function helpers(calm bool) returns Blocks
+		let array = "{helper}Txns"
+		var out = [["{kwTypealias} {array} = Array {kwWith} Txn"]]
+		out.push(block("{kwFunction} {helper}One(pick Tag) {kwReturns} {array}", label: "{helper}One", body: ["{kwVar} made = {array}.create(0)", "made.push(Txn.make(pick))", "{kwReturn} made"]))
+		out.push(block("{kwFunction} {helper}Fill({kwMutates} into {array}, pick Tag)", label: "{helper}Fill", body: ["into.push(Txn.make(pick))"]))
+		out.push(block("{kwFunction} {helper}End({kwConsumes} all {array})", label: "{helper}End", body: joined(["{kwVar} rest = all"], after: labelled("{kwFor} held {kwIn} rest.drain()", label: "rest", body: [printed("held.commit()")]))))
+		out.append(self.records(calm))
+		return out
+	end 'helpers'
+
+	// records are the declarations of the types that hold the arrays.
+	function records(calm bool) returns Blocks
+		let none = StringList.create(0)
+		let crate = "{helper}Crate"
+		return match shape 'shape'
+			ofSelf or
+			bare gives [self.record(crate, fields: drainedFields, more: none, given: "", methods: self.destructor(self.steps(calm)))]
+			nested gives [self.record("{helper}Inner", fields: ["a", "b"], more: none, given: "", methods: none), self.record(crate, fields: ["c"], more: ["{kwExport} {kwVar} inner {kwAs} {helper}Inner"], given: "inner: {helper}Inner.make(pick)", methods: self.destructor(self.steps(calm)))]
+			ofLocal gives [self.record(crate, fields: drainedFields, more: none, given: "", methods: none)]
+			unended gives [self.record(crate, fields: drainedFields, more: none, given: "", methods: self.destructor(self.endingEach()))]
+			locals gives Blocks.create(0)
+		end 'shape'
+	end 'records'
+
+	// endingEach is the body of a destructor that ends what the arrays hold.
+	function endingEach() returns StringList
+		var out = StringList.create(0)
+		for field in drainedFields 'fields'
+			out.push("{helper}End({field})")
+		end 'fields'
+		out.push(printed("pick"))
+		return out
+	end 'endingEach'
+
+	function lines(calm bool) returns StringList
+		let made = "{helper}Crate.make(pick)"
+		return match shape 'shape'
+			ofSelf or
+			bare or
+			nested gives ["{kwLet} t = {made}", "t.done(pick)"]
+			ofLocal gives joined(["{kwVar} t = {made}"], after: self.steps(calm))
+			unended gives joined(joined(["{kwVar} t = {made}"], after: self.steps(calm)), after: onlyIf(calm or not forgets, line: "t.done(pick)"))
+			locals gives joined(["{kwVar} a = {helper}One(pick)", "{kwVar} b = {helper}One(pick)", "{kwVar} c = {helper}One(pick)"], after: self.steps(calm))
+		end 'shape'
+	end 'lines'
+
+	function text() returns String
+		var ways = StringList.create(0)
+		for way in emptyings 'ways'
+			ways.push(way.rawValue.clone())
+		end 'ways'
+		let filling = "{fill.rawValue}{"" if fill == DrainedFill.none or fill == DrainedFill.left else ", {"empty" if target < before else "not yet empty"}, {spot.rawValue}"}"
+		return "{shape.rawValue}, {ways.joined(separator: ", then ")}, {filling}{", its destructor not called" if forgets else ""}"
+	end 'text'
+end 'DrainedCase'
+
+// fieldsDrainedCase empties three arrays of Txns beside each other, and may give one of them a value in between: E3919 where one that
+// was emptied before holds it at the end, or where a drain may end early, or where a local whose arrays are all empty is not ended by
+// its destructor. Where that comes to pass in the run, the value is lost. Calmed, what is given is drained too, no drain ends early,
+// and the destructor is called. A destructor called ends what its record holds, so a value given to it before is no fault.
+function fieldsDrainedCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let c = DrainedCase.draw(rng, helper: helper)
+	var out = CaseText.make(c.lines(calm), facts: c.text())
+	out.helpers = c.helpers(calm)
+	let ends = c.shape != DrainedShape.unended
+	let ruled = (ends and c.mayRefill().count() > 0) or c.fill == DrainedFill.left or c.forgets
+	out.judged(ruled, broken: c.forgets or (ends and c.refills() and c.spot != DrainedSpot.untaken), code: diag.errNotDroppable, shown: [ir.lostValueViolation])
+	if ruled then out.stage = RefusalStage.drop
+	return out
+end 'fieldsDrainedCase'

@@ -350,6 +350,10 @@ release's version as its heading when the release is cut.
   (`E2013`). 0.7.0 compiled it in a method that it built no code for, one that is generic or belongs to a generic type and
   that nothing calls.
   Fix: pass a field of `self` or call a method on it, or delete the method where nothing calls it.
+- A value lost after a `drain()` is refused (`E3919`), where 0.7.0 dropped it without its destructor: one in an array that a
+  drain left empty and that a method then assigned by the field's bare name (`items = more`), or assigned after another
+  field was moved out, and a record with a destructor whose arrays were drained and that no destructor ended.
+  Fix: drain the array again after it is given a value, and call one of the record's destructors.
 
 #### Loops, iterators and views
 

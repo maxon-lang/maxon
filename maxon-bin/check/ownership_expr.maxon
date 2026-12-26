@@ -1679,18 +1679,20 @@ function borrowRepair(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	return copied if beside and not o.parallels.isEmpty() else "{copied}; or {after}"
 end 'borrowRepair'
 
-// requireReadable refuses a use of a place that overlaps one that refuses it (requireOpen). The object of a member that names a
-// place is a part of that place, which is the use, so only the place as a whole is looked at.
-function requireReadable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState)
-	let whole = o.closedPart == e
-	o.closedPart = placeObject(ms.tree(), e: e)
-	if whole then return
+// usedAt is the place that the name, the member or the 'self' at e uses, or none where that is no use of its own: the object of a
+// member that names a place is a part of that place, which is the use, so only the place as a whole is looked at.
+function usedAt(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns AccessPath
+	let part = o.usedPart == e
+	o.usedPart = placeObject(ms.tree(), e: e)
+	if part then return AccessPath.none()
 	let path = usedPlace(o, p: p, ms: ms, e: e)
-	if not path.isPlace() 'computed'
-		// A member that names no place, such as the name of a union's case, reads its object.
-		o.closedPart = 0 as ast.NodeID
-		return
-	end 'computed'
+	// A member that names no place, such as the name of a union's case, reads its object.
+	if not path.isPlace() then o.usedPart = 0 as ast.NodeID
+	return path
+end 'usedAt'
+
+// requireReadable refuses the use at e of the place path where it overlaps one that refuses it (requireOpen).
+function requireReadable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, e ast.NodeID, s OwnState)
 	requireOpen(o, p: p, ms: ms, path: path, e: e, s: s)
 	noteParallelRead(o, p: p, ms: ms, path: path, e: e)
 end 'requireReadable'
@@ -1786,12 +1788,12 @@ end 'eval'
 function visitExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let k = ms.tree().kindOf(e)
 	let isPlace = k == ast.NodeKind.nameExpr or k == ast.NodeKind.selfExpr or k == ast.NodeKind.memberExpr
-	if isPlace and (o.closed > 0 or o.mutableHeld or s.lends.count() > 0 or not o.parallels.isEmpty()) then requireReadable(o, p: p, ms: ms, e: e, s: s)
-	if s.emptied.count() > 0 and isPlace 'used'
-		let path = pathOf(o, p: p, ms: ms, e: e)
-		return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: unemptied(s, path: path))
-	end 'used'
-	return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: s)
+	let refuses = o.closed > 0 or o.mutableHeld or s.lends.count() > 0 or not o.parallels.isEmpty()
+	if not isPlace or not (refuses or s.emptied.count() > 0) then return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: s)
+	let used = usedAt(o, p: p, ms: ms, e: e)
+	if not used.isPlace() then return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: s)
+	if refuses then requireReadable(o, p: p, ms: ms, path: used, e: e, s: s)
+	return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: unemptied(s, path: used))
 end 'visitExprOwn'
 
 function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, k ast.NodeKind, consumes s OwnState) returns OwnState
@@ -2446,7 +2448,7 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 				out = consume(o, p: p, ms: ms, e: ref, dest: OwnDest.of(OwnDestKind.destClosure), s: out)
 			end 'owned'
 		end 'moved' else 'borrowed'
-			o.closedPart = ref
+			o.usedPart = ref
 			out = expr(o, p: p, ms: ms, e: ref, s: out)
 		end 'borrowed'
 	end 'captures'
@@ -2455,6 +2457,11 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	let captures = settledCaptures(o, closure: e, info: info)
 	for capture in captures 'apart'
 		if capture.conv == ast.Convention.convConsumes then continue 'apart'
+		if out.emptied.count() > 0 'emptied'
+			for place in reachedPlaces(o, p: p, ms: ms, closure: e, capture: capture) 'reached'
+				out = unemptied(out, path: place.path)
+			end 'reached'
+		end 'emptied'
 		if capturesToChange(capture) and not mayCaptureToChange(o, p: p, ms: ms, ref: capture.refNode, s: out) then continue 'apart'
 		requireCaptureApart(o, p: p, ms: ms, closure: e, capture: capture, s: out)
 	end 'apart'

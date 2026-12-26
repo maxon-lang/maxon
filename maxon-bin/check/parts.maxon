@@ -13,6 +13,16 @@ type OwnMove
 		return OwnMove{fields: fields, ty: ty, site: site, dest: dest}
 	end 'make'
 
+	// emptied is a field that a drain left empty, which the local keeps, as a move: a drop finds nothing there.
+	static function emptied(consumes fields PathSteps) returns OwnMove
+		return OwnMove.make(fields, ty: ast.noType, site: 0 as diag.U32, dest: OwnDest.of(OwnDestKind.destVariable))
+	end 'emptied'
+
+	// isEmptied is whether the move is one of emptied, which takes nothing apart.
+	function isEmptied() returns bool
+		return ty == ast.noType
+	end 'isEmptied'
+
 	// covers is whether the move takes the place named by fields, or a place that contains it.
 	function covers(other PathSteps) returns bool
 		if fields.count() > other.count() then return false
@@ -206,16 +216,17 @@ function assignPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 			return Option.some(s.clone())
 		end 'untouched'
 	end 'kept'
-	if kept.count() == 0 then return Option.some(without(s.clone(), l: path.root))
+	if kept.count() == 0 then return Option.some(whole(s.clone(), l: path.root))
 	return Option.some(withFact(s.clone(), fact: OwnFact.partly(path.root, site: fact.site, moves: kept)))
 end 'assignPart'
 
 // requireRemainder is the drop of what a value of type ty keeps when the moves have taken their fields out of it: each
 // field that is left must be droppable, and a field that is partly gone is judged by what is left of it. moves are the
 // moves inside the value, each reaching the field at depth. A value that nothing was taken from is dropped as a whole,
-// except the self of a destructor, which ends by dropping its fields, so those are judged one by one.
+// except the self of a destructor, which ends by dropping its fields, so those are judged one by one. So is one with a destructor
+// whose fields drains left empty: it is still to be ended by a call of one.
 function requireRemainder(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, ty ast.TypeID, depth Count, moves OwnMoves, name String, kind OwnDropKind, destroys bool)
-	if moves.count() == 0 and not destroys 'whole'
+	if not destroys and (moves.count() == 0 or (not anyTaken(moves) and ast.hasDestructor(ms.types, reads: p.types, t: ty))) 'whole'
 		requireDroppable(o, p: p, ms: ms, site: site, t: ty, d: OwnDrop.make(kind, name: name.clone()))
 		return
 	end 'whole'
@@ -252,6 +263,14 @@ function requireRemainder(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	panic("ownership: '{ast.typeName(ms.types, reads: p.types, t: ty)}' has no fields to move out of")
 end 'requireRemainder'
 
+// anyTaken is whether one of moves took its field out, where the others are fields that drains left empty.
+function anyTaken(moves OwnMoves) returns bool
+	for move in moves 'moves'
+		if not move.isEmptied() then return true
+	end 'moves'
+	return false
+end 'anyTaken'
+
 // requireCaseDroppable is the drop of the payloads of the case caseIndex of the union u that named binds to no local, each
 // named in the message after prefix, the text of what holds it.
 function requireCaseDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, u ast.TypeID, caseIndex Count, named ast.LocalIDList, kind OwnDropKind, prefix String)
@@ -274,10 +293,16 @@ function requireHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		promiseDropped(o, p: p, ms: ms, site: site, t: ty, holder: ob.local, name: name, d: OwnDrop.make(kind, name: name.clone()), s: s)
 		return
 	end 'promise'
-	var gone = emptiedMoves(s, l: ob.local)
-	if s.hasPartial(ob.local) then gone.append(s.factOf(ob.local).moves.clone())
+	let gone = nothingLeftIn(s, l: ob.local)
 	requireRemainder(o, p: p, ms: ms, site: site, ty: ty, depth: 0 as Count, moves: gone, name: name, kind: kind, destroys: ob.destroys)
 end 'requireHeld'
+
+// nothingLeftIn are the fields of the local l that hold nothing to drop in the state s, moved out or left empty by a drain, as moves.
+function nothingLeftIn(s OwnState, l ast.LocalID) returns OwnMoves
+	var out = emptiedMoves(s, l: l)
+	if s.hasPartial(l) then out.append(s.factOf(l).moves.clone())
+	return out
+end 'nothingLeftIn'
 
 // heldAtExit is whether the local l still holds what an exit with the state s drops, and an assignment to it: a value that is
 // not emptied and is held whole or in part, on some path where only some have spent it (OwnFact.maybe).
@@ -294,33 +319,25 @@ function lostOnOnePath(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let fact = lost.factOf(ob.local)
 	if fact.isRefusedCapture() then return
 	let hasOther = other.has(ob.local)
+	if other.isEmptied(AccessPath.at(ob.local)) or (hasOther and not other.hasPartial(ob.local)) then return
+	let gone = nothingLeftIn(other, l: ob.local)
 	let name = o.c.typing.localAt(ob.local as Count).name.clone()
 	let ty = o.c.typing.localAt(ob.local as Count).ty
 	if fact.isPartial() 'partly'
 		for i in 0 upto fact.moves.count() 'each'
+			if coveredBy(gone, m: fact.moves.get(i)) then continue 'each'
 			var inside = OwnMoves.create(0)
-			if hasOther 'other'
-				let otherFact = other.factOf(ob.local)
-				if not otherFact.isPartial() or coveredBy(otherFact.moves, m: fact.moves.get(i)) then continue 'each'
-				for j in 0 upto otherFact.moves.count() 'within'
-					if fact.moves.get(i).covers(otherFact.moves.get(j).fields) then inside.push(otherFact.moves.get(j).clone())
-				end 'within'
-			end 'other'
+			for j in 0 upto gone.count() 'within'
+				if fact.moves.get(i).covers(gone.get(j).fields) then inside.push(gone.get(j).clone())
+			end 'within'
 			let m = fact.moves.get(i).clone()
 			requireRemainder(o, p: p, ms: ms, site: m.site, ty: m.ty, depth: m.fields.count(), moves: inside, name: moveText(o, p: p, ms: ms, m: m, root: ob.local), kind: OwnDropKind.dropOtherPath, destroys: false)
 		end 'each'
 		return
 	end 'partly'
-	if hasOther 'other'
-		if other.hasPartial(ob.local) 'partly'
-			let otherFact = other.factOf(ob.local)
-			requireRemainder(o, p: p, ms: ms, site: fact.site, ty: ty, depth: 0 as Count, moves: otherFact.moves, name: name, kind: OwnDropKind.dropOtherPath, destroys: ob.destroys)
-		end 'partly'
+	if ob.destroys or gone.count() > 0 'inParts'
+		requireRemainder(o, p: p, ms: ms, site: fact.site, ty: ty, depth: 0 as Count, moves: gone, name: name, kind: OwnDropKind.dropOtherPath, destroys: ob.destroys)
 		return
-	end 'other'
-	if ob.destroys 'destroys'
-		requireRemainder(o, p: p, ms: ms, site: fact.site, ty: ty, depth: 0 as Count, moves: OwnMoves.create(0), name: name, kind: OwnDropKind.dropOtherPath, destroys: true)
-		return
-	end 'destroys'
+	end 'inParts'
 	disagreeWhole(o, p: p, ms: ms, ob: ob, fact: fact)
 end 'lostOnOnePath'

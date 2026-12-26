@@ -575,8 +575,7 @@ function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 				requireHeld(o, p: p, ms: ms, site: site, ob: OwnObliged.make(name.local, site: 0 as diag.U32, destroys: false), s: out, kind: OwnDropKind.dropOverwrite)
 				if o.errs.count() == said then refuseLentReassigned(o, p: p, ms: ms, local: name.local, site: site)
 			end 'live'
-			let cleared = unemptied(out, path: AccessPath.at(name.local))
-			return afterTransfer(o, local: name.local, e: value, s: cleared)
+			return afterTransfer(o, local: name.local, e: value, s: out)
 		end 'local'
 		if name.kind == ast.NameKind.nameSelfField 'selfField'
 			let out = consumeInto(o, p: p, ms: ms, target: target, value: value, dest: OwnDest.make(OwnDestKind.destField, name: targetName), s: s)
@@ -619,14 +618,15 @@ end 'assignTo'
 function assignField(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, holder ast.NodeID, path AccessPath, writeSite diag.U32, site diag.U32, consumes s OwnState) returns OwnState
 	requireWritableUnlent(o, p: p, ms: ms, writeSite: writeSite, site: site, place: target, path: path, change: ChangeKind.rebinding, s: s)
 	match consumes assignPart(o, p: p, ms: ms, st: st, target: target, path: path, s: s) 'part'
-		some(next) then return next
+		some(next) then return unemptied(next, path: path)
 		none then break
 	end 'part'
 	requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: s)
-	if holder == 0 then return readSelf(o, p: p, ms: ms, node: target, s: s)
+	let assigned = unemptied(s, path: path)
+	if holder == 0 then return readSelf(o, p: p, ms: ms, node: target, s: assigned)
 	// The assignment uses the field alone, which was judged as the change of it, and not the whole that holds it.
-	o.closedPart = holder
-	return eval(o, p: p, ms: ms, e: holder, s: s)
+	o.usedPart = holder
+	return eval(o, p: p, ms: ms, e: holder, s: assigned)
 end 'assignField'
 
 // requireOverwriteDroppable is the drop of the value a field or an element holds when an assignment replaces it.
