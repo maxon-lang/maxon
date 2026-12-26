@@ -1716,6 +1716,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 00:50:31 | a328411c | The profile's exit hold holds no thread on macOS that has the mutex its waker takes | 461088 | 8744 | 7473 | 7425 | 21916580 | 1701.3 | 1790.8 | eric-pc x64-windows | Lint +62.9% since f6d02133 | 4484 | 106617 | 2.2 | 0.9 | 0.4 | 32232 | — | 217707543404 (index 93.962725, 1e2d86d4) |
 | 2026-12-26 00:58:47 | fbcfe3b5 | A stop of a green thread needs 512 bytes of its stack, not 2,048 | 461169 | 8612 | 7502 | 7368 | 21918948 | 1721.4 | 1812.4 | eric-pc x64-windows | Lint +62.1% since f6d02133 | 4595 | 106712 | 2.8 | 1.8 | 1.2 | 32079 | — | 218143301299 (index 94.121619, per 1000 lines) |
 | 2026-12-26 01:12:24 | 1ff6b357 | A corpus run on the machine model depends on the program, the seed and the plan alone | 461221 | 8578 | 8236 | 7462 | 21917220 | 1719.6 | 1812.4 | eric-pc x64-windows | Lint +61.6% since f6d02133 | 4539 | 106712 | 3.0 | 1.2 | 1.8 | 31987 | — | 218058923115 (index 94.035949, fbcfe3b5) |
+| 2026-12-26 01:20:22 | 01e9ca2f | The debugger and the profiler know a frame by its stack and its distance from the stack's high end | 461413 | 8704 | 7612 | 7407 | 21927332 | 1699.4 | 1792.3 | eric-pc x64-windows | Lint +61.6% since f6d02133 | 4506 | 106712 | 2.0 | 1.1 | 2.2 | 31997 | — | 217994463144 (index 94.006320, 1ff6b357) |
 
 ## Accepted rises
 
@@ -2591,6 +2592,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 00:50:31 | a328411c | eric-pc x64-windows | 6 | 49617278 | 10751.9 | 14390 | 1110.4 | 1.998 | 2.16 | 1.86 | — | 32905224 | 2.000 |
 | 2026-12-26 00:58:47 | fbcfe3b5 | eric-pc x64-windows | 6 | 49625402 | 10752.8 | 14015 | 1128.1 | 1.998 | 2.02 | 1.79 | — | 32905224 | 2.000 |
 | 2026-12-26 01:12:24 | 1ff6b357 | eric-pc x64-windows | 6 | 49625416 | 10752.8 | 13953 | 1122.4 | 1.998 | 2.07 | 1.80 | — | 32905232 | 2.000 |
+| 2026-12-26 01:20:22 | 01e9ca2f | eric-pc x64-windows | 6 | 49625424 | 10752.8 | 14312 | 1122.0 | 1.998 | 1.95 | 1.77 | — | 32905232 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
