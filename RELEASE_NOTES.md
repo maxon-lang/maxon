@@ -854,6 +854,15 @@ release's version as its heading when the release is cut.
 - `HttpClient` throws `HttpError.invalidResponse` for a head or a trailer section of more than 100 field lines, and for interim
   responses and a head of more than 64 KiB together.
   Fix: have the server send fewer or shorter headers.
+- `HttpClient` follows a redirect, a 301, 302, 303, 307 or 308 with a `Location`, where it returned the 3xx: `send`, `get`,
+  `post`, `put` and `delete` give the answer of the request that the redirect asks for, and throw
+  `HttpError.redirectRefused` for one that leads from `https` to `http`, one whose `Location` is no `http` or `https` URL,
+  and one past 10 redirects.
+  Fix: where the 3xx itself is wanted, make an `HttpRequest` and pass `redirects: HttpRedirects.returned` to
+  `HttpClient.send`.
+- `HttpError` has the case `redirectRefused(reason, location)`, and `StatusCode` the cases `seeOther`, `temporaryRedirect`
+  and `permanentRedirect`, so 303, 307 and 308 are no longer `other`.
+  Fix: add the cases to a `match` that names every one (E2026), and match those three statuses by name.
 - `HttpServer` answers 414 where a request line is longer than `ServerConfig.maxRequestLineBytes`, which was a 431, and 501 for a
   method of more than 34 bytes and for a transfer coding it does not know before a last `chunked`, which were each a 400.
   `parseRequestHead` refuses with the same statuses.

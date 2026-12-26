@@ -126,12 +126,21 @@ type LiveHttp implements HttpDoor
 		end 'body'
 		var limits = HttpClientLimits.create()
 		limits.timeoutMs = call.deadline
-		let response = try HttpClient.send(request, limits: limits) otherwise (error) 'unanswered'
+		let response = try sentOnce(request, limits: limits) otherwise (error) 'unanswered'
 			return HttpOutcome.failed(transportFailureOf(error))
 		end 'unanswered'
 		return HttpOutcome.answered(HttpReply.make(response.statusCode().number(), body: response.body(), headers: response.headers()))
 	end 'send'
 end 'LiveHttp'
+
+// A redirect is the answer: the client's own following would pass `followedGet`'s rules of where one may lead.
+function sentOnce(request HttpRequest, limits HttpClientLimits) returns HttpResponse throws HttpError
+	#if bootstrap(true)
+		return try HttpClient.send(request, limits: limits)
+	#else
+		return try HttpClient.send(request, limits: limits, redirects: HttpRedirects.returned)
+	#endif
+end 'sentOnce'
 
 function transportFailureOf(error HttpError) returns TransportFailure
 	return match error 'error'
@@ -144,6 +153,9 @@ function transportFailureOf(error HttpError) returns TransportFailure
 		timedOut gives TransportFailure.timedOut
 		bodyTooLarge gives TransportFailure.tooLarge
 		tlsFailed(cause) gives tlsFailureOf(cause)
+		#if bootstrap(false)
+			redirectRefused gives panic("transportFailureOf: sentOnce has every redirect returned")
+		#endif
 	end 'error'
 end 'transportFailureOf'
 

@@ -18,11 +18,13 @@ HTTP/1.1 client for making HTTP requests over TCP connections.
 - `HttpHeaders` — a head's fields by name, without regard to case; `set` refuses a name or a value that would end its line
 - `HttpMethod` — enum of HTTP methods (get, post, put, delete, head, patch)
 - `HttpError` — error union for HTTP operations: `invalidUrl`, `connectFailed`, `sendFailed`, `recvFailed`,
-  `invalidResponse`, `unsupportedScheme`, `timedOut`, `bodyTooLarge`, and `tlsFailed(error TlsError)` for a TLS
-  failure, which carries the `TlsError`
+  `invalidResponse`, `unsupportedScheme`, `timedOut`, `bodyTooLarge`, `tlsFailed(error TlsError)` for a TLS
+  failure, which carries the `TlsError`, and `redirectRefused(reason, location)` for a redirect that is not followed
 - `StatusCode` — union of named status codes plus `other(code HttpStatusNumber)`; `number()` gives the code
-- `HttpClientLimits` — `timeoutMs` bounds the whole exchange, connect included (default 30000);
-  `maxBodyBytes` caps the response body (default `HttpBodyCap.unbounded`)
+- `HttpClientLimits` — `timeoutMs` bounds the whole `send`, connect and redirects included (default 30000);
+  `maxBodyBytes` caps the body of the response returned (default `HttpBodyCap.unbounded`)
+- `HttpRedirects` — `followed(atMost)`, the default with 10, or `returned`; a followed redirect that leaves the first
+  request's origin takes no credentials with it
 
 **Quick usage:**
 
@@ -49,7 +51,7 @@ end 'postData'
 
 **HTTPS:** an `https` URL is fetched over TLS (`specs/http-tls.md`): port 443 unless the URL names one, the URL's host
 as the server name and the name the certificate must match, ALPN `http/1.1`, the system roots unless
-`HttpClient.send(request, limits:, tls:)` is given its own `TlsClientOptions`.
+`HttpClient.send(request, limits:, tls:, redirects:)` is given its own `TlsClientOptions`.
 
 **Limitations:**
 - A URL whose scheme is neither `http` nor `https` throws `HttpError.unsupportedScheme` before any connection is
@@ -57,7 +59,7 @@ as the server name and the name the certificate must match, ALPN `http/1.1`, the
 - A request is sent with `Connection: close` unless the caller sets `Connection`; a response is read to its
   `Content-Length`, through its chunked framing, or to the close when it declares neither. A `101 Switching
   Protocols` is refused (`invalidResponse`)
-- No redirect following (returns 3xx as-is)
+- A redirect to `http` from `https` is not followed
 - No streaming — entire response buffered in memory
 
 ## Tests
@@ -97,6 +99,7 @@ function exitOf(url String) returns ExitCode
 			timedOut gives 8
 			bodyTooLarge gives 9
 			tlsFailed gives 10
+			redirectRefused gives 11
 		end 'why'
 	end 'refused'
 	print("answered with a body of {response.body().byteLength()} bytes\n")
@@ -430,8 +433,11 @@ function successor(code StatusCode) returns StatusCode
 		accepted gives StatusCode.noContent
 		noContent gives StatusCode.movedPermanently
 		movedPermanently gives StatusCode.found
-		found gives StatusCode.notModified
-		notModified gives StatusCode.badRequest
+		found gives StatusCode.seeOther
+		seeOther gives StatusCode.notModified
+		notModified gives StatusCode.temporaryRedirect
+		temporaryRedirect gives StatusCode.permanentRedirect
+		permanentRedirect gives StatusCode.badRequest
 		badRequest gives StatusCode.unauthorized
 		unauthorized gives StatusCode.forbidden
 		forbidden gives StatusCode.notFound
@@ -470,7 +476,714 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-24 named statuses round-trip
+27 named statuses round-trip
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.a-chain-of-redirects-is-followed -->
+<!-- procs: 1 -->
+**A REDIRECT IS FOLLOWED, AND THE ANSWER SAYS WHICH URL GAVE IT.** The `301` makes a `GET` without its body of the
+`POST`, the `307` keeps what it is given, and each request has a connection of its own. The body of a redirect that
+is followed is not the response's.
+```maxon
+let RequestBytes = 4096
+
+typealias ReplyCount = int(0 to 100)
+
+// answer serves a connection for each request, each with the next of `replies`, until one asks for /end.
+function answer(mutates listener TcpListener, replies StringArray) returns String
+	var seen = ""
+	var next = 0 as ReplyCount
+	while true 'eachRequest'
+		var conn = try listener.accept() otherwise return "{seen}accept-failed\n"
+		let bytes = try conn.readSome(RequestBytes) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			return "{seen}recv-failed\n"
+		end 'connEnded'
+		let request = String.from(bytes)
+		let lines = request.split("\r\n")
+		let line = try lines.get(0) otherwise panic("a split gives a part")
+		let ends = line.startsWith("GET /end ")
+		var reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+		if not ends 'listed'
+			seen = "{seen}{line} body={request.endsWith("hello")}\n"
+			reply = (try replies.get(next as ElementIndex) otherwise "HTTP/1.1 500 Unexpected\r\nContent-Length: 0\r\n\r\n").clone()
+			next = try next + 1 otherwise panic("more requests than the case makes")
+		end 'listed'
+		_ = try conn.send(reply) otherwise 'unsent'
+			try conn.close() otherwise ignore
+			return "{seen}send-failed\n"
+		end 'unsent'
+		try conn.close() otherwise ignore
+		if ends then break 'eachRequest'
+	end 'eachRequest'
+	return seen
+end 'answer'
+
+function outcomeOf(request HttpRequest, port NetworkPort) returns String
+	let response = try HttpClient.send(request) otherwise (e) 'failed'
+		return "failed {e.name}"
+	end 'failed'
+	let answeredBy = match response.url() 'answered'
+		some(from) gives from.toString()
+		none gives "no url"
+	end 'answered'
+	return "{response.statusCode().number()} [{response.body()}] url-ok={answeredBy == "http://127.0.0.1:{port}/c?q=1"}"
+end 'outcomeOf'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let port = listener.port()
+	var request = try HttpRequest.create(HttpMethod.post, url: "http://127.0.0.1:{port}/a") otherwise panic("a request")
+	request.setBody("hello")
+	let peer = async answer(listener, replies: ["HTTP/1.1 301 Moved Permanently\r\nLocation: /b\r\nContent-Length: 6\r\n\r\nunread", "HTTP/1.1 307 Temporary Redirect\r\nLocation: c?q=1\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone"])
+	let outcome = outcomeOf(request, port: port)
+	_ = try HttpClient.get("http://127.0.0.1:{port}/end") otherwise panic("the peer takes the last request")
+	print("{await peer}{outcome}\n")
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+POST /a HTTP/1.1 body=true
+GET /b HTTP/1.1 body=false
+GET /c?q=1 HTTP/1.1 body=false
+200 [done] url-ok=true
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.a-redirect-past-the-limit-is-refused -->
+<!-- procs: 1 -->
+**THE LIMIT COUNTS THE REDIRECTS FOLLOWED, SO A CHAIN THAT NEVER ENDS MAKES ONE REQUEST MORE THAN IT.** The peer
+redirects every request to itself until the program asks for `/end`: `followed(3)` makes 4 requests and the default 11,
+and either ends in `redirectRefused(tooMany)`. It carries the `Location` as it came, never the URL that it resolves to,
+which here holds the user name and password of the request's URL.
+```maxon
+typealias RequestCount = int(0 to 100)
+
+let RequestBytes = 4096
+
+function redirectEveryRequest(mutates listener TcpListener) returns RequestCount
+	var requests = 0 as RequestCount
+	while true 'eachRequest'
+		var conn = try listener.accept() otherwise break 'eachRequest'
+		let bytes = try conn.readSome(RequestBytes) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			break 'eachRequest'
+		end 'connEnded'
+		let ends = String.from(bytes).startsWith("GET /end ")
+		if not ends then requests = try requests + 1 otherwise panic("a chain that the limit did not end")
+		let reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n" if ends else "HTTP/1.1 302 Found\r\nLocation: /again\r\nContent-Length: 0\r\n\r\n"
+		_ = try conn.send(reply) otherwise 'unsent'
+			try conn.close() otherwise ignore
+			break 'eachRequest'
+		end 'unsent'
+		try conn.close() otherwise ignore
+		if ends then break 'eachRequest'
+	end 'eachRequest'
+	return requests
+end 'redirectEveryRequest'
+
+function sent(request HttpRequest, byDefault bool, redirects HttpRedirects) returns HttpResponse throws HttpError
+	if byDefault then return try HttpClient.send(request)
+	return try HttpClient.send(request, redirects: redirects)
+end 'sent'
+
+function outcomeOf(request HttpRequest, byDefault bool, redirects HttpRedirects) returns String
+	let response = try sent(request, byDefault: byDefault, redirects: redirects) otherwise (e) 'refused'
+		return match e 'why'
+			redirectRefused(reason, location) gives "{reason.name} [{location}]"
+			invalidUrl or
+			connectFailed or
+			sendFailed or
+			recvFailed or
+			invalidResponse or
+			unsupportedScheme or
+			timedOut or
+			bodyTooLarge or
+			tlsFailed gives e.name
+		end 'why'
+	end 'refused'
+	return "answered {response.statusCode().number()}"
+end 'outcomeOf'
+
+// chaseOn sends one request into the endless chain: with `send`'s own redirects where `byDefault`, else with `redirects`.
+function chaseOn(byDefault bool, redirects HttpRedirects) returns String
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return "bind-failed"
+	let outcome = chase(listener, byDefault: byDefault, redirects: redirects)
+	try listener.close() otherwise ignore
+	return outcome
+end 'chaseOn'
+
+function chase(mutates listener TcpListener, byDefault bool, redirects HttpRedirects) returns String
+	let port = listener.port()
+	let request = try HttpRequest.create(HttpMethod.get, url: "http://user:secret@127.0.0.1:{port}/") otherwise panic("a request")
+	let peer = async redirectEveryRequest(listener)
+	let outcome = outcomeOf(request, byDefault: byDefault, redirects: redirects)
+	_ = try HttpClient.get("http://127.0.0.1:{port}/end") otherwise panic("the peer takes the last request")
+	return "{outcome} requests={await peer}"
+end 'chase'
+
+function main() returns ExitCode
+	print("followed(3): {chaseOn(false, redirects: HttpRedirects.followed(3))}\n")
+	print("default: {chaseOn(true, redirects: HttpRedirects.returned)}\n")
+	print("returned: {chaseOn(false, redirects: HttpRedirects.returned)}\n")
+	return 0
+end 'main'
+```
+```stdout
+followed(3): tooMany [/again] requests=4
+default: tooMany [/again] requests=11
+returned: answered 302 requests=1
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.credentials-do-not-follow-a-redirect-to-another-port -->
+<!-- procs: 1 -->
+**ANOTHER PORT IS ANOTHER ORIGIN, AND WHAT A REDIRECT THERE DROPPED STAYS DROPPED BACK AT THE FIRST.** The first
+server redirects to the second and the second back: `Authorization` and `Cookie` reach the first request alone, and
+a field the client knows nothing of reaches all three. A request is sent with the default redirects.
+```maxon
+let RequestBytes = 4096
+
+function seenIn(request String) returns String
+	var seen = ""
+	for line in request.split("\r\n") 'eachLine'
+		if line.startsWith("GET ") 'requestLine'
+			seen = line.clone()
+		end 'requestLine'
+		if line.startsWith("Authorization:") or line.startsWith("Cookie:") or line.startsWith("X-Demo:") 'aWatchedField'
+			seen = "{seen} [{line}]"
+		end 'aWatchedField'
+	end 'eachLine'
+	return seen
+end 'seenIn'
+
+typealias ReplyCount = int(0 to 100)
+
+// answer serves a connection for each request, each with the next of `replies`, until one asks for /end.
+function answer(mutates listener TcpListener, replies StringArray) returns String
+	var seen = ""
+	var next = 0 as ReplyCount
+	while true 'eachRequest'
+		var conn = try listener.accept() otherwise return "{seen}accept-failed\n"
+		let bytes = try conn.readSome(RequestBytes) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			return "{seen}recv-failed\n"
+		end 'connEnded'
+		let line = seenIn(String.from(bytes))
+		let ends = line.startsWith("GET /end ")
+		var reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+		if not ends 'listed'
+			seen = "{seen}{line}\n"
+			reply = (try replies.get(next as ElementIndex) otherwise "HTTP/1.1 500 Unexpected\r\nContent-Length: 0\r\n\r\n").clone()
+			next = try next + 1 otherwise panic("more requests than the case makes")
+		end 'listed'
+		_ = try conn.send(reply) otherwise 'unsent'
+			try conn.close() otherwise ignore
+			return "{seen}send-failed\n"
+		end 'unsent'
+		try conn.close() otherwise ignore
+		if ends then break 'eachRequest'
+	end 'eachRequest'
+	return seen
+end 'answer'
+
+function redirectTo(location String) returns String
+	return "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
+end 'redirectTo'
+
+function outcomeOf(request HttpRequest) returns String
+	let response = try HttpClient.send(request) otherwise (e) 'failed'
+		return "failed {e.name}"
+	end 'failed'
+	return "{response.statusCode().number()} [{response.body()}]"
+end 'outcomeOf'
+
+function endPeer(port NetworkPort)
+	_ = try HttpClient.get("http://127.0.0.1:{port}/end") otherwise panic("the peer takes the last request")
+end 'endPeer'
+
+function exchange(mutates first TcpListener, mutates second TcpListener)
+	let firstPort = first.port()
+	let secondPort = second.port()
+	var request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{firstPort}/a") otherwise panic("a request")
+	try request.setHeader("Authorization", value: "Bearer t") otherwise panic("a field")
+	try request.setHeader("Cookie", value: "s=1") otherwise panic("a field")
+	try request.setHeader("X-Demo", value: "kept") otherwise panic("a field")
+	let atFirst = async answer(first, replies: [redirectTo("http://127.0.0.1:{secondPort}/b"), "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone"])
+	let atSecond = async answer(second, replies: [redirectTo("http://127.0.0.1:{firstPort}/c")])
+	let outcome = outcomeOf(request)
+	endPeer(firstPort)
+	endPeer(secondPort)
+	print("first:\n{await atFirst}second:\n{await atSecond}{outcome}\n")
+end 'exchange'
+
+function main() returns ExitCode
+	var first = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener")
+	var second = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener")
+	exchange(first, second: second)
+	try first.close() otherwise ignore
+	try second.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+first:
+GET /a HTTP/1.1 [Authorization: Bearer t] [Cookie: s=1] [X-Demo: kept]
+GET /c HTTP/1.1 [X-Demo: kept]
+second:
+GET /b HTTP/1.1 [X-Demo: kept]
+200 [done]
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.each-redirect-status-makes-its-own-request -->
+<!-- procs: 1 -->
+**THE STATUS SAYS WHAT THE NEXT REQUEST KEEPS.** Every request is sent with a body and a `Content-Type`, and each line
+reads what the origin got from `get`, `head`, `post`, `put` and `delete` in turn. `301` and `302` make a `GET` of a
+`POST` alone, `303` of every method but `HEAD`, each without the body and its `Content-Type`; `307` and `308` change
+nothing.
+```maxon
+let Echoed = HttpFieldName from "X-Echo"
+
+let Methods = [HttpMethod.get, HttpMethod.head, HttpMethod.post, HttpMethod.put, HttpMethod.delete]
+
+type OriginHandler implements HttpHandler
+	static function create() returns OriginHandler
+		return OriginHandler{}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		var fields = HttpFields.create()
+		let target = live.request.target()
+		if target == "/echo" 'echo'
+			let contentType = match live.request.field(HttpFieldName.contentType) 'type'
+				found(value) gives value.clone()
+				absent gives "-"
+			end 'type'
+			let echo = try HttpFieldValue.of("{live.request.method.name}({String.from(live.requestBody)},{contentType})") otherwise return live.fail(StatusCode.internalServerError)
+			try fields.add(Echoed, value: echo) otherwise return live.fail(StatusCode.internalServerError)
+			return live.respond(HttpAnswer.create(StatusCode.ok, fields: fields, body: ""))
+		end 'echo'
+		try fields.add(HttpFieldName.location, value: HttpFieldValue from "/echo") otherwise return live.fail(StatusCode.internalServerError)
+		return live.respond(HttpAnswer.create(statusFor(target), fields: fields, body: ""))
+	end 'handle'
+end 'OriginHandler'
+
+function statusFor(target String) returns StatusCode
+	if target == "/301" then return StatusCode.movedPermanently
+	if target == "/302" then return StatusCode.found
+	if target == "/303" then return StatusCode.seeOther
+	if target == "/307" then return StatusCode.temporaryRedirect
+	if target == "/308" then return StatusCode.permanentRedirect
+	return StatusCode.notFound
+end 'statusFor'
+
+function echoOf(method HttpMethod, url String) returns String
+	var request = try HttpRequest.create(method, url: url) otherwise panic("a request")
+	try request.setHeader("Content-Type", value: "text/plain") otherwise panic("a field")
+	request.setBody("hi")
+	let response = try HttpClient.send(request) otherwise (e) 'failed'
+		return "failed-{e.name}"
+	end 'failed'
+	return try response.header("X-Echo") otherwise "no-echo-{response.statusCode().number()}"
+end 'echoOf'
+
+function originOver(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(OriginHandler.create()))
+end 'originOver'
+
+function main() returns ExitCode
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
+	let port = server.port()
+	let origin = originOver(server)
+	for status in ["301", "302", "303", "307", "308"] 'eachStatus'
+		var line = "{status}:"
+		for method in Methods 'eachMethod'
+			line = "{line} {echoOf(method, url: "http://127.0.0.1:{port}/{status}")}"
+		end 'eachMethod'
+		print("{line}\n")
+	end 'eachStatus'
+	origin.stop(1000)
+	return 0
+end 'main'
+```
+```stdout
+301: get(hi,text/plain) head(hi,text/plain) get(,-) put(hi,text/plain) delete(hi,text/plain)
+302: get(hi,text/plain) head(hi,text/plain) get(,-) put(hi,text/plain) delete(hi,text/plain)
+303: get(,-) head(,-) get(,-) get(,-) get(,-)
+307: get(hi,text/plain) head(hi,text/plain) post(hi,text/plain) put(hi,text/plain) delete(hi,text/plain)
+308: get(hi,text/plain) head(hi,text/plain) post(hi,text/plain) put(hi,text/plain) delete(hi,text/plain)
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.a-redirect-that-is-not-followed-is-the-response -->
+<!-- procs: 1 -->
+**WHAT IS NO REDIRECT TO FOLLOW IS THE RESPONSE, AS IT CAME.** A `300` or a `304` with a `Location`, a `302` without
+one or with an empty one, and under `returned` any redirect: each `send` makes one request, gives the answer's status,
+body and `Location`, and `url()` is the URL that was asked. A response that a program made has no URL.
+```maxon
+let RequestBytes = 4096
+
+typealias ReplyCount = int(0 to 100)
+
+// answer serves a connection for each request, each with the next of `replies`, until one asks for /end.
+function answer(mutates listener TcpListener, replies StringArray) returns ReplyCount
+	var next = 0 as ReplyCount
+	while true 'eachRequest'
+		var conn = try listener.accept() otherwise break 'eachRequest'
+		let bytes = try conn.readSome(RequestBytes) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			break 'eachRequest'
+		end 'connEnded'
+		let ends = String.from(bytes).startsWith("GET /end ")
+		var reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+		if not ends 'listed'
+			reply = (try replies.get(next as ElementIndex) otherwise "HTTP/1.1 500 Unexpected\r\nContent-Length: 0\r\n\r\n").clone()
+			next = try next + 1 otherwise panic("more requests than the case makes")
+		end 'listed'
+		_ = try conn.send(reply) otherwise 'unsent'
+			try conn.close() otherwise ignore
+			break 'eachRequest'
+		end 'unsent'
+		try conn.close() otherwise ignore
+		if ends then break 'eachRequest'
+	end 'eachRequest'
+	return next
+end 'answer'
+
+function outcomeOf(url String, redirects HttpRedirects) returns String
+	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise panic("a request")
+	let response = try HttpClient.send(request, redirects: redirects) otherwise (e) 'failed'
+		return "failed {e.name}"
+	end 'failed'
+	let location = try response.header("Location") otherwise "-"
+	let asked = match response.url() 'answered'
+		some(from) gives from.toString() == url
+		none gives false
+	end 'answered'
+	return "{response.statusCode().number()} [{response.body()}] location=[{location}] asked-url={asked}"
+end 'outcomeOf'
+
+function exchange(mutates listener TcpListener)
+	let port = listener.port()
+	let url = "http://127.0.0.1:{port}/a"
+	let peer = async answer(listener, replies: ["HTTP/1.1 300 Multiple Choices\r\nLocation: /b\r\nContent-Length: 4\r\n\r\nmany", "HTTP/1.1 304 Not Modified\r\nLocation: /b\r\n\r\n", "HTTP/1.1 302 Found\r\nContent-Length: 4\r\n\r\nnone", "HTTP/1.1 302 Found\r\nLocation: \r\nContent-Length: 5\r\n\r\nempty", "HTTP/1.1 302 Found\r\nLocation: /b\r\nContent-Length: 5\r\n\r\nmoved"])
+	let followed = HttpRedirects.followed(10)
+	print("{outcomeOf(url, redirects: followed)}\n{outcomeOf(url, redirects: followed)}\n{outcomeOf(url, redirects: followed)}\n{outcomeOf(url, redirects: followed)}\n")
+	print("returned: {outcomeOf(url, redirects: HttpRedirects.returned)}\n")
+	_ = try HttpClient.get("http://127.0.0.1:{port}/end") otherwise panic("the peer takes the last request")
+	print("requests={await peer}\n")
+end 'exchange'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	exchange(listener)
+	try listener.close() otherwise ignore
+	let made = HttpResponse.create(StatusCode.found, reasonPhrase: "", responseHeaders: HttpHeaders.create(), responseBody: "")
+	match made.url() 'made'
+		some(from) then print("made: {from.toString()}\n")
+		none then print("made: no url\n")
+	end 'made'
+	return 0
+end 'main'
+```
+```stdout
+300 [many] location=[/b] asked-url=true
+304 [] location=[/b] asked-url=true
+302 [none] location=[-] asked-url=true
+302 [empty] location=[] asked-url=true
+returned: 302 [moved] location=[/b] asked-url=true
+requests=5
+made: no url
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.a-location-that-names-a-host-replaces-the-callers -->
+<!-- procs: 1 -->
+**A `Host` THE CALLER SET GOES ON ONLY WHERE `Location` NAMES NO HOST.** Behind a relative `Location` the credentials and
+the `Host` are all kept. One that spells the first server's own host and port keeps the credentials and takes that
+authority as its `Host`. A `//` one that leads to another port takes neither.
+```maxon
+let RequestBytes = 4096
+
+typealias ReplyCount = int(0 to 100)
+
+function seenIn(request String) returns String
+	var seen = ""
+	for line in request.split("\r\n") 'eachLine'
+		if line.startsWith("GET ") 'requestLine'
+			seen = line.clone()
+		end 'requestLine'
+		if line.startsWith("Host:") or line.startsWith("Authorization:") or line.startsWith("Cookie:") 'aWatchedField'
+			seen = "{seen} [{line}]"
+		end 'aWatchedField'
+	end 'eachLine'
+	return seen
+end 'seenIn'
+
+// answer serves a connection for each request, each with the next of `replies`, until one asks for /end.
+function answer(mutates listener TcpListener, replies StringArray) returns String
+	var seen = ""
+	var next = 0 as ReplyCount
+	while true 'eachRequest'
+		var conn = try listener.accept() otherwise return "{seen}accept-failed\n"
+		let bytes = try conn.readSome(RequestBytes) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			return "{seen}recv-failed\n"
+		end 'connEnded'
+		let line = seenIn(String.from(bytes))
+		let ends = line.startsWith("GET /end ")
+		var reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+		if not ends 'listed'
+			seen = "{seen}{line}\n"
+			reply = (try replies.get(next as ElementIndex) otherwise "HTTP/1.1 500 Unexpected\r\nContent-Length: 0\r\n\r\n").clone()
+			next = try next + 1 otherwise panic("more requests than the case makes")
+		end 'listed'
+		_ = try conn.send(reply) otherwise 'unsent'
+			try conn.close() otherwise ignore
+			return "{seen}send-failed\n"
+		end 'unsent'
+		try conn.close() otherwise ignore
+		if ends then break 'eachRequest'
+	end 'eachRequest'
+	return seen
+end 'answer'
+
+function redirectTo(location String) returns String
+	return "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
+end 'redirectTo'
+
+function fetch(url String)
+	var request = try HttpRequest.create(HttpMethod.get, url: url) otherwise panic("a request")
+	try request.setHeader("Host", value: "demo.test") otherwise panic("a field")
+	try request.setHeader("Authorization", value: "Bearer t") otherwise panic("a field")
+	try request.setHeader("Cookie", value: "s=1") otherwise panic("a field")
+	_ = try HttpClient.send(request) otherwise (e) 'failed'
+		print("failed {e.name}\n")
+		return
+	end 'failed'
+end 'fetch'
+
+function endPeer(port NetworkPort)
+	_ = try HttpClient.get("http://127.0.0.1:{port}/end") otherwise panic("the peer takes the last request")
+end 'endPeer'
+
+function exchange(mutates first TcpListener, mutates second TcpListener)
+	let firstPort = first.port()
+	let secondPort = second.port()
+	let done = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+	let atFirst = async answer(first, replies: [redirectTo("/next"), done.clone(), redirectTo("http://127.0.0.1:{firstPort}/next"), done.clone(), redirectTo("//127.0.0.1:{secondPort}/next")])
+	let atSecond = async answer(second, replies: [done.clone()])
+	for _ in 0 upto 3 'eachLocation'
+		fetch("http://127.0.0.1:{firstPort}/a")
+	end 'eachLocation'
+	endPeer(firstPort)
+	endPeer(secondPort)
+	let seen = "first:\n{await atFirst}second:\n{await atSecond}"
+	print(seen.replace("127.0.0.1:{firstPort}", with: "first").replace("127.0.0.1:{secondPort}", with: "second"))
+end 'exchange'
+
+function main() returns ExitCode
+	var first = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener")
+	var second = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener")
+	exchange(first, second: second)
+	try first.close() otherwise ignore
+	try second.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+first:
+GET /a HTTP/1.1 [Host: demo.test] [Authorization: Bearer t] [Cookie: s=1]
+GET /next HTTP/1.1 [Host: demo.test] [Authorization: Bearer t] [Cookie: s=1]
+GET /a HTTP/1.1 [Host: demo.test] [Authorization: Bearer t] [Cookie: s=1]
+GET /next HTTP/1.1 [Host: first] [Authorization: Bearer t] [Cookie: s=1]
+GET /a HTTP/1.1 [Host: demo.test] [Authorization: Bearer t] [Cookie: s=1]
+second:
+GET /next HTTP/1.1 [Host: second]
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.a-location-is-encoded-or-refused -->
+<!-- procs: 1 -->
+**A SPACE OR A BYTE THAT IS NOT ASCII IN A `Location`'S PATH IS PERCENT-ENCODED, AND ONE THAT IS NO URL FOR A REQUEST
+IS REFUSED.** A fragment that `Location` lacks is taken from the URL before. Two lines, a bad percent escape and a
+scheme other than `http` and `https` are `redirectRefused`, which carries the `Location` as it came.
+```maxon
+let RequestBytes = 4096
+
+typealias ReplyCount = int(0 to 100)
+
+// answer serves a connection for each request, each with the next of `replies`, until one asks for /end.
+function answer(mutates listener TcpListener, replies StringArray) returns String
+	var seen = ""
+	var next = 0 as ReplyCount
+	while true 'eachRequest'
+		var conn = try listener.accept() otherwise return "{seen} accept-failed"
+		let bytes = try conn.readSome(RequestBytes) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			return "{seen} recv-failed"
+		end 'connEnded'
+		let request = String.from(bytes)
+		let line = (try request.split("\r\n").get(0) otherwise panic("a split gives a part")).clone()
+		let ends = line.startsWith("GET /end ")
+		var reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+		if not ends 'listed'
+			seen = "{seen} <{line}>"
+			reply = (try replies.get(next as ElementIndex) otherwise "HTTP/1.1 500 Unexpected\r\nContent-Length: 0\r\n\r\n").clone()
+			next = try next + 1 otherwise panic("more requests than the case makes")
+		end 'listed'
+		_ = try conn.send(reply) otherwise 'unsent'
+			try conn.close() otherwise ignore
+			return "{seen} send-failed"
+		end 'unsent'
+		try conn.close() otherwise ignore
+		if ends then break 'eachRequest'
+	end 'eachRequest'
+	return seen
+end 'answer'
+
+function outcomeOf(url String) returns String
+	let response = try HttpClient.get(url) otherwise (e) 'refused'
+		return match e 'why'
+			redirectRefused(reason, location) gives "{reason.name} [{location}]"
+			invalidUrl or
+			connectFailed or
+			sendFailed or
+			recvFailed or
+			invalidResponse or
+			unsupportedScheme or
+			timedOut or
+			bodyTooLarge or
+			tlsFailed gives e.name
+		end 'why'
+	end 'refused'
+	return match response.url() 'answered'
+		some(from) gives "{response.statusCode().number()} {from.toString()}"
+		none gives "no url"
+	end 'answered'
+end 'outcomeOf'
+
+// fetchThrough prints what comes of a redirect whose `Location` lines are `locations`, and the requests that were made.
+function fetchThrough(mutates listener TcpListener, label String, locations String)
+	let port = listener.port()
+	let peer = async answer(listener, replies: ["HTTP/1.1 302 Found\r\n{locations}Content-Length: 0\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"])
+	let outcome = outcomeOf("http://127.0.0.1:{port}/a#top")
+	_ = try HttpClient.get("http://127.0.0.1:{port}/end") otherwise panic("the peer takes the last request")
+	print("{label}:{await peer} {outcome.replace("127.0.0.1:{port}", with: "peer")}\n")
+end 'fetchThrough'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	fetchThrough(listener, label: "space", locations: "Location: /b c\r\n")
+	fetchThrough(listener, label: "not-ascii", locations: "Location: /\u00E9\r\n")
+	fetchThrough(listener, label: "own-fragment", locations: "Location: /b#own\r\n")
+	fetchThrough(listener, label: "two-lines", locations: "Location: /b\r\nLocation: /c\r\n")
+	fetchThrough(listener, label: "bad-escape", locations: "Location: /%zz\r\n")
+	fetchThrough(listener, label: "ftp", locations: "Location: ftp://127.0.0.1/b\r\n")
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+space: <GET /a HTTP/1.1> <GET /b%20c HTTP/1.1> 200 http://peer/b%20c#top
+not-ascii: <GET /a HTTP/1.1> <GET /%C3%A9 HTTP/1.1> 200 http://peer/%C3%A9#top
+own-fragment: <GET /a HTTP/1.1> <GET /b HTTP/1.1> 200 http://peer/b#own
+two-lines: <GET /a HTTP/1.1> invalidLocation [/b, /c]
+bad-escape: <GET /a HTTP/1.1> invalidLocation [/%zz]
+ftp: <GET /a HTTP/1.1> unsupportedScheme [ftp://127.0.0.1/b]
+```
+```exitcode
+0
+```
+
+<!-- test: http-client.the-deadline-covers-every-request-of-a-chain -->
+<!-- procs: 1 -->
+**`timeoutMs` IS ONE DEADLINE FOR THE WHOLE CHAIN, NOT ONE FOR EACH REQUEST.** The peer holds every request for less
+than the deadline, two of them for more, and only ever answers with another redirect, so `send` ends in `timedOut`
+however slow the machine is. A deadline for each request would let the chain run on to its limit of 2, and
+end in `redirectRefused(tooMany)`.
+```maxon
+let RequestBytes = 4096
+
+let HeldMs = 700
+
+let ClientLimitMs = 1200
+
+function holdEveryRequest(mutates listener TcpListener)
+	while true 'eachRequest'
+		var conn = try listener.accept() otherwise break 'eachRequest'
+		let bytes = try conn.readSome(RequestBytes) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			break 'eachRequest'
+		end 'connEnded'
+		if String.from(bytes).startsWith("GET /end ") 'last'
+			_ = try conn.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") otherwise 'unsent'
+				try conn.close() otherwise ignore
+				break 'eachRequest'
+			end 'unsent'
+			try conn.close() otherwise ignore
+			break 'eachRequest'
+		end 'last'
+		sleep(HeldMs)
+		// The client may have left by now, which is what the case is about.
+		_ = try conn.send("HTTP/1.1 302 Found\r\nLocation: /again\r\nContent-Length: 0\r\n\r\n") otherwise 'left'
+			try conn.close() otherwise ignore
+			continue 'eachRequest'
+		end 'left'
+		try conn.close() otherwise ignore
+	end 'eachRequest'
+end 'holdEveryRequest'
+
+function outcomeOf(request HttpRequest) returns String
+	var limits = HttpClientLimits.create()
+	limits.timeoutMs = ClientLimitMs
+	let response = try HttpClient.send(request, limits: limits, redirects: HttpRedirects.followed(2)) otherwise (e) 'failed'
+		return e.name
+	end 'failed'
+	return "answered {response.statusCode().number()}"
+end 'outcomeOf'
+
+function exchange(mutates listener TcpListener)
+	let port = listener.port()
+	let request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{port}/") otherwise panic("a request")
+	let peer = async holdEveryRequest(listener)
+	let outcome = outcomeOf(request)
+	_ = try HttpClient.get("http://127.0.0.1:{port}/end") otherwise panic("the peer takes the last request")
+	await peer
+	print("{outcome}\n")
+end 'exchange'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	exchange(listener)
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+timedOut
 ```
 ```exitcode
 0

@@ -2432,6 +2432,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or

@@ -1,4 +1,17 @@
 // The transport, over exchanges from a fixture: the requests it sends, what it tries again, its pages and its refusals.
+// The live door alone is run against a server of the test's own on the loopback.
+
+// The longest a test's server waits for its client.
+let serverWaitMs = 20000
+
+function postLive(url String) returns String
+	var http = LiveHttp.make()
+	let request = try HttpRequest.create(HttpMethod.post, url: url) otherwise panic("postLive: {url} is no URL")
+	let response = try http.send(request) otherwise (error) 'failed'
+		return httpErrorText(error)
+	end 'failed'
+	return "answered {response.statusCode().number()}"
+end 'postLive'
 
 // What one exchange comes to.
 union ScriptedExchange
@@ -153,6 +166,20 @@ function posted(mutates github ScriptedGitHub) returns String
 		return fault.message()
 	end 'failed'
 end 'posted'
+
+test 'a redirect of a write is its answer, and no request follows it'
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("no listener on the loopback")
+	try listener.setAcceptDeadline(serverWaitMs) otherwise panic("no deadline")
+	let client = async postLive("http://127.0.0.1:{listener.port()}/a")
+	var connection = try listener.accept() otherwise panic("nobody called")
+	try connection.setReadDeadline(serverWaitMs) otherwise panic("no deadline")
+	_ = try connection.readSome(65536) otherwise panic("no request")
+	_ = try connection.send("HTTP/1.1 301 Moved Permanently\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n") otherwise panic("no answer")
+	try connection.close() otherwise ignore
+	// A request that followed the redirect finds no listener.
+	try listener.close() otherwise ignore
+	Expect.equal(await client, expected: "answered 301")
+end 'a redirect of a write is its answer, and no request follows it'
 
 test 'a write is sent once'
 	var made = scripted([answer(201, body: "\{\"id\":1\}")])

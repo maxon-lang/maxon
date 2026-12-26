@@ -7,6 +7,8 @@
 /// HTTP/1.1 client for making HTTP and HTTPS requests.
 /// @category Network
 /// HTTP client errors. `tlsFailed` carries the `TlsError` of a handshake or a TLS session that failed.
+/// `redirectRefused` says why a redirect was not followed, and carries the `Location` as the server sent it, which is the
+/// server's text and may hold anything a field's value may.
 public union HttpError implements Error
 	invalidUrl
 	connectFailed
@@ -17,6 +19,7 @@ public union HttpError implements Error
 	timedOut
 	bodyTooLarge
 	tlsFailed(error tlserror.TlsError)
+	redirectRefused(reason HttpRedirectRefusal, location String)
 end 'HttpError'
 
 /// HTTP request methods
@@ -108,9 +111,13 @@ public type HttpRequest
 		let parsed = try url.URL.parse(url) otherwise 'badUrl'
 			throw HttpError.invalidUrl
 		end 'badUrl'
-		let target = try HttpRequestTarget.of(parsed)
-		return HttpRequest{httpMethod: method, requestUrl: parsed, target: target, requestHeaders: HttpHeaders.create(), requestBody: ""}
+		return try HttpRequest.addressed(method, address: parsed, headers: HttpHeaders.create(), body: "")
 	end 'create'
+
+	static function addressed(method HttpMethod, consumes address url.URL, consumes headers HttpHeaders, consumes body String) returns HttpRequest throws HttpError
+		let target = try HttpRequestTarget.of(address)
+		return HttpRequest{httpMethod: method, requestUrl: address, target: target, requestHeaders: headers, requestBody: body}
+	end 'addressed'
 
 	/// Set a request header, as `HttpHeaders.set` does.
 	public function setHeader(mutates self, name String, value String) throws HttpFieldError
@@ -150,7 +157,10 @@ public union StatusCode
 	noContent
 	movedPermanently
 	found
+	seeOther
 	notModified
+	temporaryRedirect
+	permanentRedirect
 	badRequest
 	unauthorized
 	forbidden
@@ -178,7 +188,10 @@ public union StatusCode
 			noContent gives 204
 			movedPermanently gives 301
 			found gives 302
+			seeOther gives 303
 			notModified gives 304
+			temporaryRedirect gives 307
+			permanentRedirect gives 308
 			badRequest gives 400
 			unauthorized gives 401
 			forbidden gives 403
@@ -210,7 +223,10 @@ public function statusCodeOf(number HttpStatusNumber) returns StatusCode
 		204 gives StatusCode.noContent
 		301 gives StatusCode.movedPermanently
 		302 gives StatusCode.found
+		303 gives StatusCode.seeOther
 		304 gives StatusCode.notModified
+		307 gives StatusCode.temporaryRedirect
+		308 gives StatusCode.permanentRedirect
 		400 gives StatusCode.badRequest
 		401 gives StatusCode.unauthorized
 		403 gives StatusCode.forbidden
@@ -230,8 +246,8 @@ public function statusCodeOf(number HttpStatusNumber) returns StatusCode
 		505 gives StatusCode.httpVersionNotSupported
 		203 or
 		205 upto 301 or
-		303 or
-		305 upto 400 or
+		305 upto 307 or
+		309 upto 400 or
 		402 or
 		406 to 407 or
 		412 or
@@ -254,7 +270,10 @@ public function reasonPhraseOf(code StatusCode) returns String
 		noContent gives "No Content"
 		movedPermanently gives "Moved Permanently"
 		found gives "Found"
+		seeOther gives "See Other"
 		notModified gives "Not Modified"
+		temporaryRedirect gives "Temporary Redirect"
+		permanentRedirect gives "Permanent Redirect"
 		badRequest gives "Bad Request"
 		unauthorized gives "Unauthorized"
 		forbidden gives "Forbidden"
@@ -281,14 +300,21 @@ public type HttpResponse
 	export var reasonPhrase as String
 	export var responseHeaders as HttpHeaders
 	export var responseBody as String
+	var answeredBy as core.Option with url.URL
 
 	public static function create(code StatusCode, reasonPhrase String, responseHeaders HttpHeaders, responseBody String) returns HttpResponse
-		return HttpResponse{code: code.clone(), reasonPhrase: reasonPhrase.clone(), responseHeaders: responseHeaders.clone(), responseBody: responseBody.clone()}
+		return HttpResponse{code: code.clone(), reasonPhrase: reasonPhrase.clone(), responseHeaders: responseHeaders.clone(), responseBody: responseBody.clone(), answeredBy: core.Option.none}
 	end 'create'
 
 	public function statusCode() returns StatusCode
 		return code.clone()
 	end 'statusCode'
+
+	/// The URL that answered: that of the request `HttpClient` sent last, which after a redirect is not the one the program
+	/// asked for. None for a response that a program made.
+	public function url() returns core.Option with url.URL
+		return answeredBy.clone()
+	end 'url'
 
 	public function reason() returns String
 		return reasonPhrase.clone()
@@ -333,31 +359,24 @@ end 'HttpClientLimits'
 
 /// Stateless HTTP/1.1 client. All methods are static.
 /// A response body is framed by a chunked `Transfer-Encoding` or by `Content-Length`, never both, and is otherwise read until
-/// the server closes the connection; over TLS that close must be a close_notify. A redirect is returned, not followed.
+/// the server closes the connection; over TLS that close must be a close_notify.
 public type HttpClient
-	/// Send an HTTP request and return the response. Throws `timedOut` past `limits.timeoutMs` and
-	/// `bodyTooLarge` past `limits.maxBodyBytes`. An https URL is fetched over TLS under `tls`, and
-	/// a failure of its handshake or session is `tlsFailed`.
-	public static function send(request HttpRequest, limits HttpClientLimits = HttpClientLimits.create(), tls tls.TlsClientOptions = tls.TlsClientOptions.create()) returns HttpResponse throws HttpError
+	/// Send an HTTP request and return the response. `redirects` says what a redirect gets: `followed`, the default with 10,
+	/// makes the request its `Location` asks for and returns the answer to that; `returned` returns the redirect itself.
+	/// Throws `timedOut` past `limits.timeoutMs`, which covers every request of a chain, and `bodyTooLarge` where the
+	/// body of the response returned is longer than `limits.maxBodyBytes`; the body of a redirect that is followed is not
+	/// read. An https URL is fetched over TLS under `tls`, and a failure of its handshake or session is `tlsFailed`; a
+	/// redirect to another origin takes neither the client certificate nor the server name of `tls`. A redirect that is
+	/// not followed throws `redirectRefused`.
+	public static function send(request HttpRequest, limits HttpClientLimits = HttpClientLimits.create(), tls tls.TlsClientOptions = tls.TlsClientOptions.create(), redirects HttpRedirects = HttpRedirects.followed(DefaultRedirectLimit)) returns HttpResponse throws HttpError
 		let start = Clock.nowMs()
-		let target = try httpConnectTargetOf(request.url())
-		let rawRequest = httpBuildRequest(request, target: target)
-		let connectBudgetMs = try remainingBudget(start, timeoutMs: limits.timeoutMs)
-		let client = try net.TcpClient.connect(target.host, port: target.port, deadlineMs: connectBudgetMs) otherwise (cause) 'connFail'
-			throw HttpError.timedOut if cause == net.NetworkError.timedOut else HttpError.connectFailed
-		end 'connFail'
-		var transport = try transportOver(client, target: target, tls: tls, start: start, timeoutMs: limits.timeoutMs)
-		try boundByTheDeadline(transport, start: start, timeoutMs: limits.timeoutMs) otherwise (cause) 'spent'
-			transport.close()
-			throw cause
-		end 'spent'
-		var inbound = stream.StreamReader.over(transport)
-		let response = try exchangeOver(inbound, request: request, rawRequest: rawRequest, limits: limits) otherwise (cause) 'failed'
-			inbound.source.close()
-			throw cause
-		end 'failed'
-		inbound.source.close()
-		return response
+		var chain = try HttpRedirectChain.from(request, tls: tls, redirects: redirects)
+		while true 'eachRequest'
+			match consumes try httpHop(chain, start: start, limits: limits) 'hop'
+				answered(response) then return response
+				redirected(next, leavesOrigin) then chain.advance(next, leavesOrigin: leavesOrigin)
+			end 'hop'
+		end 'eachRequest'
 	end 'send'
 
 	/// Perform an HTTP GET request.
@@ -465,11 +484,46 @@ function secureTransportOver(consumes client net.TcpClient, target HttpConnectTa
 	return HttpTransport.secure(stream)
 end 'secureTransportOver'
 
-function exchangeOver(mutates inbound HttpTransportReader, request HttpRequest, rawRequest String, limits HttpClientLimits) returns HttpResponse throws HttpError
+// What one request of a send gave: the response, or the request its redirect asks for.
+union HttpHop
+	answered(response HttpResponse)
+	redirected(next HttpRequest, leavesOrigin bool)
+end 'HttpHop'
+
+// The chain's next request, over a connection of its own, which is closed whatever comes of it.
+function httpHop(chain HttpRedirectChain, start InstantMs, limits HttpClientLimits) returns HttpHop throws HttpError
+	let target = try httpConnectTargetOf(chain.request.requestUrl)
+	let rawRequest = httpBuildRequest(chain.request, target: target)
+	let connectBudgetMs = try remainingBudget(start, timeoutMs: limits.timeoutMs)
+	let client = try net.TcpClient.connect(target.host, port: target.port, deadlineMs: connectBudgetMs) otherwise (cause) 'connFail'
+		throw HttpError.timedOut if cause == net.NetworkError.timedOut else HttpError.connectFailed
+	end 'connFail'
+	var transport = try transportOver(client, target: target, tls: chain.tls, start: start, timeoutMs: limits.timeoutMs)
+	try boundByTheDeadline(transport, start: start, timeoutMs: limits.timeoutMs) otherwise (cause) 'spent'
+		transport.close()
+		throw cause
+	end 'spent'
+	var inbound = stream.StreamReader.over(transport)
+	let hop = try exchangeOver(inbound, rawRequest: rawRequest, chain: chain, limits: limits) otherwise (cause) 'failed'
+		inbound.source.close()
+		throw cause
+	end 'failed'
+	inbound.source.close()
+	return hop
+end 'httpHop'
+
+// The head is read apart from the body, which stays unread where the redirect is followed.
+function exchangeOver(mutates inbound HttpTransportReader, rawRequest String, chain HttpRedirectChain, limits HttpClientLimits) returns HttpHop throws HttpError
 	try inbound.source.send(rawRequest) otherwise (cause) 'sendFail'
 		throw clientWriteFault(cause)
 	end 'sendFail'
-	return try receiveResponse(inbound, method: request.method(), cap: limits.maxBodyBytes)
+	let (response, facts) = try receiveHead(inbound)
+	let framing = try httpResponseFramingOf(response, facts: facts, method: chain.request.httpMethod)
+	match consumes httpRedirectStepOf(chain, head: response) 'step'
+		stop then return HttpHop.answered(try withFramedBody(inbound, response: response, framing: framing, cap: limits.maxBodyBytes, from: chain.request.requestUrl))
+		follow(next, leavesOrigin) then return HttpHop.redirected(next, leavesOrigin: leavesOrigin)
+		refuse(reason, location) then throw HttpError.redirectRefused(reason, location: location)
+	end 'step'
 end 'exchangeOver'
 
 function remainingBudget(start InstantMs, timeoutMs HttpExchangeDeadlineMs) returns net.SocketDeadlineMs throws HttpError
@@ -493,19 +547,20 @@ function exceedsCap(cap HttpBodyCap, bodyBytes BytePos) returns bool
 	end 'which'
 end 'exceedsCap'
 
-function receiveResponse(mutates inbound HttpTransportReader, method HttpMethod, cap HttpBodyCap) returns HttpResponse throws HttpError
+// The head of the final response and what its fields say of its body, the interim ones skipped.
+function receiveHead(mutates inbound HttpTransportReader) returns (HttpResponse, FieldFacts) throws HttpError
 	// The cap is of all the heads together, so the interim ones a peer sends first buy it no more.
 	var headBytesLeft = MaxResponseHeadBytes as BytePos
 	for _ in 0 to MostInterimResponses 'eachHead'
 		let head = try readResponseHead(inbound, cap: headBytesLeft)
 		headBytesLeft = try headBytesLeft - head.byteLength() otherwise panic("receiveResponse: a head read within the cap")
-		match try httpResponseStatusOf(head) 'status'
-			final(response, facts) then return try withFramedBody(inbound, response: response, facts: facts, method: method, cap: cap)
+		match consumes try httpResponseStatusOf(head) 'status'
+			final(response, facts) then return (response, facts)
 			interim then continue
 		end 'status'
 	end 'eachHead'
 	throw HttpError.invalidResponse
-end 'receiveResponse'
+end 'receiveHead'
 
 function readResponseHead(mutates inbound HttpTransportReader, cap BytePos) returns String throws HttpError
 	let read = try httpReadHead(inbound, cap: cap as stream.LineCap) otherwise (cause) 'readFailed'
@@ -529,14 +584,16 @@ function clientTextOf(read stream.LineRead) returns String throws HttpError
 	end 'read'
 end 'clientTextOf'
 
-function withFramedBody(mutates inbound HttpTransportReader, response HttpResponse, facts FieldFacts, method HttpMethod, cap HttpBodyCap) returns HttpResponse throws HttpError
-	let body = match try httpResponseFramingOf(response, facts: facts, method: method) 'framing'
+function withFramedBody(mutates inbound HttpTransportReader, consumes response HttpResponse, framing HttpResponseFraming, cap HttpBodyCap, from url.URL) returns HttpResponse throws HttpError
+	var whole = response
+	whole.responseBody = match framing 'framing'
 		bodiless gives ""
 		declared(length) gives try readCappedDeclaredBody(inbound, length: length, cap: cap)
 		chunked gives try readChunkedBody(inbound, cap: cap)
 		closeDelimited gives try readUntilClosed(inbound, cap: cap)
 	end 'framing'
-	return HttpResponse.create(response.statusCode(), reasonPhrase: response.reason(), responseHeaders: response.headers(), responseBody: body)
+	whole.answeredBy = core.Option.some(from.clone())
+	return whole
 end 'withFramedBody'
 
 function readDeclaredBody(mutates inbound HttpTransportReader, length BytePos) returns String throws HttpError

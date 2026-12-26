@@ -19,8 +19,10 @@ certificate chain is verified against the system roots unless the caller passes 
 the TLS versions, the verification time. The options' ALPN list is replaced by `http/1.1`. A failed handshake or a TLS
 failure after it is `HttpError.tlsFailed(error)`, which carries the `TlsError` (a rejected chain is
 `certificateRejected(reason)`, an alert is `protocolError` or `peerAlert`). A handshake that outlasts
-`HttpClientLimits.timeoutMs` is `HttpError.timedOut`. A response is not followed across a redirect, and a request is
-sent with `Connection: close`, over `https` as over `http`.
+`HttpClientLimits.timeoutMs` is `HttpError.timedOut`. A redirect from `http` to `https` is followed, under the same
+options; one from `https` to `http` is `HttpError.redirectRefused(insecure)`; and one to another origin takes neither
+the client certificate nor the server name of the options. A request is sent with `Connection: close`, over `https` as
+over `http`.
 
 **The server.** `HttpServer.bindTls(host, port:, options:)` takes `TlsServerOptions` (the identity, the TLS versions, client
 authentication) and offers the ALPN protocol `http/1.1`. The handshake of each connection runs when its request is
@@ -93,6 +95,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or
@@ -272,6 +275,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or
@@ -466,6 +470,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or
@@ -625,6 +630,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or
@@ -814,6 +820,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or
@@ -994,6 +1001,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or
@@ -1244,6 +1252,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or
@@ -1566,7 +1575,7 @@ after a client's fatal alert: the server ended the connection, then 200 [served]
 
 <!-- test: http-tls.a-redirect-to-https-is-returned-as-is -->
 <!-- procs: 1 -->
-`HttpClient` does not follow redirects, so a plain server's `301` to the TLS server's URL is returned as the response, with its `Location`; fetching that location is a second request that gets the TLS server's answer.
+With `redirects: HttpRedirects.returned`, a plain server's `301` to the TLS server's URL is returned as the response, with its `Location`; fetching that location is a second request that gets the TLS server's answer.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
@@ -1620,6 +1629,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or
@@ -1757,7 +1767,8 @@ function exchangeOver(consumes secure HttpServer, consumes plain HttpServer) ret
 	let securePeer = serving(secure)
 	let location = "https://localhost:{securePort}/moved"
 	let plainPeer = redirecting(plain, location: location)
-	let redirect = try HttpClient.get("http://127.0.0.1:{plainPort}/") otherwise 'refused3x192'
+	let asked = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{plainPort}/") otherwise panic("a request")
+	let redirect = try HttpClient.send(asked, redirects: HttpRedirects.returned) otherwise 'refused3x192'
 		plainPeer.stop(1000)
 		securePeer.stop(1000)
 		return 3
@@ -1773,6 +1784,473 @@ end 'exchangeOver'
 ```stdout
 plain server: 301 location matches=true body=0 bytes
 the location, fetched: 200 connection=close [get https://localhost/moved?- body=0 tls13 alpn=http/1.1 peers=0]
+```
+```exitcode
+0
+```
+
+<!-- test: http-tls.a-redirect-is-followed-to-https-and-refused-from-it -->
+<!-- procs: 1 -->
+A plain server's `301` to the TLS server is followed under the options that the request was sent with, and `url()` is the `https` URL that answered. The TLS server's `301` to a plain listener is `redirectRefused(insecure)`, and the listener's first connection is the one that the program makes to it afterwards.
+```maxon
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 'letter'
+		return symbol - 0x57
+	end 'letter'
+	return try symbol - 0x30 otherwise panic("out of range")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function describe(error TlsError) returns String
+	return match error 'error'
+		certificateRejected(reason) gives "certificateRejected({reason.name})"
+		protocolError(alert) gives "protocolError({alert.name})"
+		peerAlert(alert) gives "peerAlert({alert.name})"
+		peerAlertUnrecognised(code) gives "peerAlertUnrecognised({code})"
+		resolveFailed or
+		connectFailed or
+		bindFailed or
+		acceptFailed or
+		acceptInterrupted or
+		timedOut or
+		handshakeTimedOut or
+		sendFailed or
+		recvFailed or
+		connectionClosed or
+		truncated or
+		closed or
+		handshakePending or
+		trustStoreUnavailable or
+		invalidConfiguration or
+		invalidCertificate or
+		invalidPrivateKey or
+		invalidPem gives error.name
+	end 'error'
+end 'describe'
+
+function describeHttp(error HttpError) returns String
+	return match error 'error'
+		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
+		invalidUrl or
+		connectFailed or
+		sendFailed or
+		recvFailed or
+		invalidResponse or
+		unsupportedScheme or
+		timedOut or
+		bodyTooLarge gives error.name
+	end 'error'
+end 'describeHttp'
+
+function alpnName(protocol TlsApplicationProtocol) returns String
+	return match protocol 'protocol'
+		negotiated(name) gives name.clone()
+		unnegotiated gives "none"
+	end 'protocol'
+end 'alpnName'
+
+function describeSecurity(security HttpConnectionSecurity) returns String
+	return match security 'security'
+		plaintext gives "plaintext"
+		tls(protocol, _, alpn, chain) gives "{protocol.name} alpn={alpnName(alpn)} peers={chain.count()}"
+	end 'security'
+end 'describeSecurity'
+
+function identityOf(chainHex String, keyHex String) returns TlsIdentity
+	return try TlsIdentity.fromDer(ByteArrays from [fromHex(chainHex)], key: fromHex(keyHex)) otherwise panic("the case's identity was refused")
+end 'identityOf'
+
+function serverOptions() returns TlsServerOptions
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	options.setVerificationTime(verificationTime)
+	return options
+end 'serverOptions'
+
+function clientOptions() returns TlsClientOptions
+	var options = TlsClientOptions.create()
+	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
+	options.setVerificationTime(verificationTime)
+	return options
+end 'clientOptions'
+
+let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
+let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
+let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
+let verificationTime = 1767225600
+
+type EchoHandler implements HttpHandler
+	static function create() returns EchoHandler
+		return EchoHandler{}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let security = live.security()
+		let summary = try describeRequest(live.request, body: live.requestBody, security: security) otherwise return live.fail(StatusCode.badRequest)
+		return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
+	end 'handle'
+end 'EchoHandler'
+
+function describeRequest(request RequestHead, body ByteArray, security HttpConnectionSecurity) returns String throws URLError
+	let scheme = match security 'scheme'
+		plaintext gives "http"
+		tls(_, _, _, _) gives "https"
+	end 'scheme'
+	let authority = match request.field(HttpFieldName.host) 'authority'
+		found(value) gives value.clone()
+		absent gives "-"
+	end 'authority'
+	let target = request.target()
+	let absolute = target.startsWith("https://") or target.startsWith("http://")
+	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
+	if address.scheme != scheme then throw URLError.invalidScheme
+	let query = try address.query() otherwise "-"
+	let host = try address.host() otherwise "-"
+	return "{request.method.name} {address.scheme}://{host}{address.path}?{query} body={body.count()} {describeSecurity(security)}"
+end 'describeRequest'
+
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(EchoHandler.create()))
+end 'serving'
+
+type RedirectHandler implements HttpHandler
+	let location as String
+
+	static function create(location String) returns RedirectHandler
+		return RedirectHandler{location: location.clone()}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var fields = HttpFields.create()
+		let value = try HttpFieldValue.of(self.location) otherwise return exchange.fail(StatusCode.internalServerError)
+		try fields.add(HttpFieldName.location, value: value) otherwise return exchange.fail(StatusCode.internalServerError)
+		return exchange.respond(HttpAnswer.create(StatusCode.movedPermanently, fields: fields, body: ""))
+	end 'handle'
+end 'RedirectHandler'
+
+function redirecting(consumes server HttpServer, location String) returns HttpServing
+	return server.serve(freeze(RedirectHandler.create(location)))
+end 'redirecting'
+
+function firstLineOf(request String) returns String
+	return (try request.split("\r\n").get(0) otherwise panic("a split gives a part")).clone()
+end 'firstLineOf'
+
+// linesSeen is the request line of every connection, up to the one that asks for /marker.
+function linesSeen(mutates listener TcpListener) returns String
+	var seen = ""
+	while true 'eachRequest'
+		var conn = try listener.accept() otherwise return "{seen}accept-failed"
+		let bytes = try conn.readSome(4096) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			return "{seen}recv-failed"
+		end 'connEnded'
+		let line = firstLineOf(String.from(bytes))
+		seen = "{seen}<{line}>"
+		_ = try conn.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") otherwise 'unsent'
+			try conn.close() otherwise ignore
+			return "{seen}send-failed"
+		end 'unsent'
+		try conn.close() otherwise ignore
+		if line.startsWith("GET /marker ") then break 'eachRequest'
+	end 'eachRequest'
+	return seen
+end 'linesSeen'
+
+function followedToHttps(plainPort NetworkPort, location String) returns String
+	let request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{plainPort}/") otherwise return "bad-url"
+	let response = try HttpClient.send(request, tls: clientOptions()) otherwise (error) 'failed'
+		return "error {describeHttp(error)}"
+	end 'failed'
+	let answered = match response.url() 'answered'
+		some(from) gives from.toString() == location
+		none gives false
+	end 'answered'
+	return "{response.statusCode().number()} [{response.body()}] url-is-the-location={answered}"
+end 'followedToHttps'
+
+function refusedFromHttps(securePort NetworkPort, location String) returns String
+	let request = try HttpRequest.create(HttpMethod.get, url: "https://localhost:{securePort}/") otherwise return "bad-url"
+	let response = try HttpClient.send(request, tls: clientOptions()) otherwise (error) 'refused'
+		return match error 'why'
+			redirectRefused(reason, sent) gives "{reason.name} location-as-sent={sent == location}"
+			invalidUrl or
+			connectFailed or
+			sendFailed or
+			recvFailed or
+			invalidResponse or
+			unsupportedScheme or
+			timedOut or
+			bodyTooLarge or
+			tlsFailed gives describeHttp(error)
+		end 'why'
+	end 'refused'
+	return "answered {response.statusCode().number()}"
+end 'refusedFromHttps'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	upgrade()
+	downgrade(listener)
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+
+function upgrade()
+	let secure = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise panic("a TLS server")
+	let securePort = secure.port()
+	let securePeer = serving(secure)
+	let location = "https://localhost:{securePort}/moved"
+	let plain = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server")
+	let plainPort = plain.port()
+	let plainPeer = redirecting(plain, location: location)
+	print("http to https: {followedToHttps(plainPort, location: location)}\n")
+	plainPeer.stop(1000)
+	securePeer.stop(1000)
+end 'upgrade'
+
+function downgrade(mutates listener TcpListener)
+	let plainPort = listener.port()
+	let location = "http://127.0.0.1:{plainPort}/away"
+	let secure = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise panic("a TLS server")
+	let securePort = secure.port()
+	let securePeer = redirecting(secure, location: location)
+	let plainPeer = async linesSeen(listener)
+	print("https to http: {refusedFromHttps(securePort, location: location)}\n")
+	_ = try HttpClient.get("http://127.0.0.1:{plainPort}/marker") otherwise panic("the listener takes the last request")
+	print("the plain server saw: {await plainPeer}\n")
+	securePeer.stop(1000)
+end 'downgrade'
+```
+```stdout
+http to https: 200 [get https://localhost/moved?- body=0 tls13 alpn=http/1.1 peers=0] url-is-the-location=true
+https to http: insecure location-as-sent=true
+the plain server saw: <GET /marker HTTP/1.1>
+```
+```exitcode
+0
+```
+
+<!-- test: http-tls.a-redirect-to-another-port-takes-no-client-certificate -->
+<!-- procs: 1 -->
+Both servers ask for a client certificate. The first sees the client's and redirects, saying in `Location` how many certificates it saw: to its own origin, where the client presents it again, and to the other server's port, another origin, where the client presents none.
+```maxon
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 'letter'
+		return symbol - 0x57
+	end 'letter'
+	return try symbol - 0x30 otherwise panic("out of range")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function describe(error TlsError) returns String
+	return match error 'error'
+		certificateRejected(reason) gives "certificateRejected({reason.name})"
+		protocolError(alert) gives "protocolError({alert.name})"
+		peerAlert(alert) gives "peerAlert({alert.name})"
+		peerAlertUnrecognised(code) gives "peerAlertUnrecognised({code})"
+		resolveFailed or
+		connectFailed or
+		bindFailed or
+		acceptFailed or
+		acceptInterrupted or
+		timedOut or
+		handshakeTimedOut or
+		sendFailed or
+		recvFailed or
+		connectionClosed or
+		truncated or
+		closed or
+		handshakePending or
+		trustStoreUnavailable or
+		invalidConfiguration or
+		invalidCertificate or
+		invalidPrivateKey or
+		invalidPem gives error.name
+	end 'error'
+end 'describe'
+
+function describeHttp(error HttpError) returns String
+	return match error 'error'
+		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
+		invalidUrl or
+		connectFailed or
+		sendFailed or
+		recvFailed or
+		invalidResponse or
+		unsupportedScheme or
+		timedOut or
+		bodyTooLarge gives error.name
+	end 'error'
+end 'describeHttp'
+
+function identityOf(chainHex String, keyHex String) returns TlsIdentity
+	return try TlsIdentity.fromDer(ByteArrays from [fromHex(chainHex)], key: fromHex(keyHex)) otherwise panic("the case's identity was refused")
+end 'identityOf'
+
+function serverOptions() returns TlsServerOptions
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	options.setVerificationTime(verificationTime)
+	return options
+end 'serverOptions'
+
+function clientOptions() returns TlsClientOptions
+	var options = TlsClientOptions.create()
+	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
+	options.setVerificationTime(verificationTime)
+	return options
+end 'clientOptions'
+
+let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
+let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
+let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
+let verificationTime = 1767225600
+
+let clientRootHex = "3082017e30820124a003020102020164300a06082a8648ce3d04030230163114301206035504030c0b436c69656e7420526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30163114301206035504030c0b436c69656e7420526f6f743059301306072a8648ce3d020106082a8648ce3d0301070342000440dc1caaaee821a08a60dcb74b34befd018659bdb88f3c7b77e9884ebfb821dd99d3cb7909555d3f0ef6f05a87ec68cff0756403703002efe4607c9b92f86252a3633061300f0603551d130101ff040530030101ff301f0603551d23041830168014b403e63e7c1c8a1890af5fb031868a5afe1d8376301d0603551d0e04160414b403e63e7c1c8a1890af5fb031868a5afe1d8376300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502202b34aae7b62e533d12661be590a736eee7cd71c02124401b1d03f88e0455fa3b022100a9e9fee45aa249f83c6b148e6f1fab78dbfccea918ebcdedf797ec772e634bed"
+
+let clientLeafHex = "3082016b30820111a00302010202016e300a06082a8648ce3d04030230163114301206035504030c0b436c69656e7420526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a3010310e300c06035504030c05616c6963653059301306072a8648ce3d020106082a8648ce3d0301070342000445ed538d789570081e327a105a4f0b3a8c146e68fa5b4fa852c5f006f1294b0ccfb91515422cdd61c2e34f354d7ff50528a1e80aad5b4ea3b0f2c6d4fed662d6a3563054300c0603551d130101ff04023000301f0603551d23041830168014b403e63e7c1c8a1890af5fb031868a5afe1d8376300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070302300a06082a8648ce3d04030203480030450221009a640c79afa46ecd65e2ce7f2f960e2c3963a7a3e1383c34ae3958623f1f1c5002207775c241b743bde620aed311c3c7d90a60587c23e70d1aae306966873f7e7d91"
+
+let clientKeyHex = "3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420fd7e8e00621840dac0226ea921c19c18e46a79d944d6a3308b3f64cf009d82da"
+
+function toHex(bytes ByteArray) returns String
+	var text = ""
+	for byte in bytes 'eachByte'
+		text = "{text}{byte:02x}"
+	end 'eachByte'
+	return text
+end 'toHex'
+
+function clientWithCertificate() returns TlsClientOptions
+	var options = clientOptions()
+	options.setIdentity(identityOf(clientLeafHex, keyHex: clientKeyHex))
+	return options
+end 'clientWithCertificate'
+
+function chainSummary(chain ByteArrays) returns String
+	let leaf = try chain.first() otherwise 'anonymous'
+		return "no client certificate"
+	end 'anonymous'
+	return "{chain.count()} certificate, leaf is alice={toHex(leaf) == clientLeafHex}"
+end 'chainSummary'
+
+type CertificateHandler implements HttpHandler
+	let elsewhere as String
+
+	static function create(elsewhere String) returns CertificateHandler
+		return CertificateHandler{elsewhere: elsewhere.clone()}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let security = live.security()
+		let summary = match security 'summary'
+			plaintext gives "plaintext"
+			tls(_, _, _, chain) gives chainSummary(chain)
+		end 'summary'
+		let seen = match security 'seen'
+			plaintext gives 0
+			tls(_, _, _, chain) gives chain.count()
+		end 'seen'
+		let target = live.request.target()
+		if target.startsWith("/who") then return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
+		let to = "{self.elsewhere.clone() if target == "/away" else ""}/who?saw={seen}"
+		var fields = HttpFields.create()
+		let value = try HttpFieldValue.of(to) otherwise return live.fail(StatusCode.internalServerError)
+		try fields.add(HttpFieldName.location, value: value) otherwise return live.fail(StatusCode.internalServerError)
+		return live.respond(HttpAnswer.create(StatusCode.found, fields: fields, body: ""))
+	end 'handle'
+end 'CertificateHandler'
+
+function servingCertificates(consumes server HttpServer, elsewhere String) returns HttpServing
+	return server.serve(freeze(CertificateHandler.create(elsewhere)))
+end 'servingCertificates'
+
+function fetch(url String) returns String
+	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "bad-url"
+	let response = try HttpClient.send(request, tls: clientWithCertificate()) otherwise (error) 'failed'
+		return "error {describeHttp(error)}"
+	end 'failed'
+	let query = match response.url() 'answered'
+		some(from) gives try from.query() otherwise "-"
+		none gives "no url"
+	end 'answered'
+	return "{response.statusCode().number()} {query} [{response.body()}]"
+end 'fetch'
+
+function askingOptions() returns TlsServerOptions
+	var options = serverOptions()
+	try options.requestClientCertificates(RootCertificates from [fromHex(clientRootHex)]) otherwise panic("the case's root was refused")
+	return options
+end 'askingOptions'
+
+function main() returns ExitCode
+	let other = try HttpServer.bindTls("127.0.0.1", port: 0, options: askingOptions()) otherwise return 1
+	let otherPort = other.port()
+	let otherPeer = servingCertificates(other, elsewhere: "")
+	let origin = try HttpServer.bindTls("127.0.0.1", port: 0, options: askingOptions()) otherwise 'otherEnded'
+		otherPeer.stop(1000)
+		return 2
+	end 'otherEnded'
+	let port = origin.port()
+	let originPeer = servingCertificates(origin, elsewhere: "https://localhost:{otherPort}")
+	print("the same origin: {fetch("https://localhost:{port}/here")}\n")
+	print("another port: {fetch("https://localhost:{port}/away")}\n")
+	originPeer.stop(1000)
+	otherPeer.stop(1000)
+	return 0
+end 'main'
+```
+```stdout
+the same origin: 200 saw=1 [1 certificate, leaf is alice=true]
+another port: 200 saw=1 [no client certificate]
 ```
 ```exitcode
 0
@@ -1834,6 +2312,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or
@@ -2317,6 +2796,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or
@@ -2553,6 +3033,7 @@ end 'describe'
 function describeHttp(error HttpError) returns String
 	return match error 'error'
 		tlsFailed(cause) gives "tlsFailed({describe(cause)})"
+		redirectRefused(reason, _) gives "redirectRefused({reason.name})"
 		invalidUrl or
 		connectFailed or
 		sendFailed or
