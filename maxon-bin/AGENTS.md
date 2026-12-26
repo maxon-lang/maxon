@@ -209,6 +209,15 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   too?* If yes, it belongs to the spec: an enhancement changes the spec first, and a bug that every vector passed adds its
   reproduction as an awaiting vector in the same commit. If no (an API's shape, speed, memory, sockets, wiping), it is Maxon's
   own and gets a test of ours. The commit says which in its `Canra:` line. No landing waits for the registry.
+- **What the work teaches goes back to the spec**, though no vector can state it: what the text left to guess, a way to be
+  unsafe that passes every vector, a technique that made a measured difference in speed or memory. `docs/CANRA_SPECS.md`, "Give back what
+  the spec did not tell you", says what each must hold. It is drafted in the report of the work, and filed on the spec's page once the
+  user agrees, since it is public; a maintainer of the spec publishes it. `Canra: suggested` says that it is filed. A
+  flaw of `stdlib/` that can be exploited goes the way of `SECURITY.md` first, and to Canra once the fix is released.
+- **What `stdlib/` holds.** A module belongs there when it needs the compiler or the runtime, or when a module that does
+  depends on it. Any other is a Canra spec that a program implements for itself, only the part it needs. One that is
+  there now stays until its spec has vectors and checks that prove an implementation, and after that only where a trial shows
+  that writing the slice one program needs costs too much or gives a worse result. Common use alone is no reason.
 - **Scratch files stay out of the repository**: logs, generated test projects, diffs and notes go in the system temp
   directory or your session's scratch directory.
 - **Commit only when the user asks.** Commit messages describe what changed and why; the first line is a summary.

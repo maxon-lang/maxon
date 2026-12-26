@@ -306,6 +306,15 @@ it to every changed file, do not restate it.** The three that get missed:
   by READING. Never ask for it to be RUN**: the arm64 lanes are remote and run only in CI, so
   "unverified on arm64" is never a review finding and never blocks the change.
 
+**A change to `stdlib/` is held to its Canra spec** (`maxon-bin/AGENTS.md`, "Working in this repository"). Each of these is a finding:
+
+- a new module that the rule on what `stdlib/` holds does not admit;
+- behaviour of a standard that no saved spec covers, with no spec written for it;
+- a fix that could be a vector and adds no awaiting one;
+- a `Canra:` line that is missing where a `covers:` line names a changed path, or that says `none` of a change a vector could state;
+- a new `leaveOut` or `dispute` whose reason hides a defect of ours;
+- a security or performance change whose lesson holds in any language, with no suggestion for the spec drafted.
+
 **DOCUMENTATION IS A FINDING, NOT A SUGGESTION** (`AGENTS.md`'s Documentation section). The author writes
 the docs with the change, so the diff you read holds them:
 

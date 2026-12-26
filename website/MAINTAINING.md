@@ -99,7 +99,7 @@ page under `cli/`, `language/`, `stdlib/`, `spec/` and `best-practices/`, and th
 
 - `docs/CLI_REFERENCE.md`, `docs/LANGUAGE_REFERENCE.md` and `docs/STDLIB_REFERENCE.md` are **split at
   their `## ` headings** by the section map (`syncedSources` in `tools/sitesync/sources.maxon`), several pages each.
-- `docs/BNF_SYNTAX.md`, `docs/WRITING_MAXON_CODE.md`, `docs/BEST_PRACTICES.md`, `docs/PHILOSOPHY.md` and `docs/INSPIRATIONS.md` are one page each.
+- `docs/BNF_SYNTAX.md`, `docs/WRITING_MAXON_CODE.md`, `docs/BEST_PRACTICES.md`, `docs/CANRA_SPECS.md`, `docs/PHILOSOPHY.md` and `docs/INSPIRATIONS.md` are one page each.
 - `docs/BUILTINS_gen.md` supplies `stdlib/builtins.md`. Edit the function rows in `maxon-bin/ast/builtins_*.tsv`
   and run `gate generate` before syncing the pages.
 - `cli/error-codes.md` is built from `maxon-bin/diag/codes.tsv` and `messages.tsv`, grouped under the stage bands the header of

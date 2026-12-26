@@ -1,11 +1,17 @@
-// `init`, maxon's (maxon-bin/Init/InitCommand.maxon): a new project of a directory, its project file and its main.maxon. Both
-// files are checked before either is written, so that a directory that holds one of them is left as it was.
+// `init`, maxon's (maxon-bin/Init/InitCommand.maxon): a new project of a directory, its project file, its main.maxon and
+// its AGENTS.md. The first two are checked before anything is written, so that a directory that holds one of them is left as it
+// was. An AGENTS.md that is there is its author's and stays, and the project is made beside it.
 
 let mainSourceFileName = "main.maxon"
 
 let initManifestSource = "export function build() returns ExitCode\n\tBuild.build(\".\")\n\treturn 0\nend 'build'\n"
 
 let initEntrySource = "function main() returns ExitCode\n\tprint(\"Hello, world!\\n\")\n\treturn 0\nend 'main'\n"
+
+let agentRulesFileName = "AGENTS.md"
+
+// The file is committed with the project, so it names no place of this machine.
+let initAgentRules = "# Instructions for agents\n\nThis project is written in Maxon. Read these before you write or change its code:\n\n- `WRITING_MAXON_CODE.md`, the rules of the language: <https://maxon.dev/docs/best-practices/writing-maxon-code/>\n- `CANRA_SPECS.md`, where a function comes from: <https://maxon.dev/docs/best-practices/canra-specs/>\n\nA Maxon install holds both in `docs/`, beside `stdlib/`: by default `~/.maxon/docs/`, on Windows\n`%USERPROFILE%\\.maxon\\docs\\`.\n\nFor each function the program needs, use the standard library first, then a [Canra](https://canra.dev) spec\n(`maxon spec search`, `maxon spec add`), only the part the program needs and tested with the spec's vectors, and only then a\ndesign of your own. Offer back what the spec did not tell you, on security and performance above all.\n\nBefore you hand code back, run `maxon build`, `maxon lint --tests`, `maxon fmt --check .` and, where the\nproject has tests, `maxon test`.\n"
 
 // initCommand is `init [<directory>]`: the project of the directory, the working directory when none is named, named after it.
 export function initCommand(words Array with String) returns ExitCode
@@ -48,7 +54,13 @@ export function initCommand(words Array with String) returns ExitCode
 		if refusal == FileWriteError.alreadyExists and not project.deleteFile(manifest) then printError("error: {manifest} was written and could not be removed\n")
 		return refuseUncreated(entry, refusal: refusal)
 	end 'entry'
-	print("{manifest}\n{entry}\n\nBuild it with `{commandline.programName} {commandline.buildCommandName}` in {root}.\n")
+	let rules = FilePath.joinedSpelling(root, name: agentRulesFileName)
+	var written = "{manifest}\n{entry}\n{rules}\n"
+	try createFile(rules, content: initAgentRules) otherwise (refusal) 'rules'
+		if refusal != FileWriteError.alreadyExists then return refuseUncreated(rules, refusal: refusal)
+		written = "{manifest}\n{entry}\n\n{rules} was there already and is left as it is.\n"
+	end 'rules'
+	print("{written}\nBuild it with `{commandline.programName} {commandline.buildCommandName}` in {root}.\n")
 	return 0
 end 'initCommand'
 

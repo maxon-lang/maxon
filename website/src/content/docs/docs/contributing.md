@@ -60,6 +60,14 @@ welcome. A bug fix goes straight to a pull request. A new feature or a change of
 agreed before you invest the work. [Compiler Development](/docs/cli/compiler-development/) explains
 the seed, the gate and how a change lands.
 
+The standard library holds what needs the compiler or the runtime. Library behaviour that follows a standard is
+stated by a [Canra](https://canra.dev) spec, whose test vectors the library runs: search there before you propose a
+module. A fix that a program in another language would need too adds its test vector to the pull request, and its
+commit message says so in a `Canra:` line. Advice that helps any implementation, on security and performance above all,
+is welcome as a suggestion on the spec's page; report a flaw that can be exploited
+[privately](https://github.com/maxon-lang/maxon/security/advisories/new) first. [`maxon-bin/AGENTS.md`](https://github.com/maxon-lang/maxon/blob/main/maxon-bin/AGENTS.md)
+has the rule.
+
 ### Improve the docs and examples
 
 Documentation and examples are some of the highest-leverage contributions, because a language

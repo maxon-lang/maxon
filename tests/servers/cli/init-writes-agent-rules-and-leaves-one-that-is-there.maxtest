@@ -1,0 +1,34 @@
+let InitRulesCaseDirName = "cli-init-writes-agent-rules-and-leaves-one-that-is-there"
+
+let AgentRulesFileName = "AGENTS.md"
+
+// The documents the rules send an agent to, each in `docs/` of an install.
+let AgentRulesDocuments = ["WRITING_MAXON_CODE.md", "CANRA_SPECS.md"]
+
+let OwnAgentRules = "# My own rules\n"
+
+let KeptRulesReport = "<TREE>/tree.maxproj\n<TREE>/main.maxon\n\n<TREE>/AGENTS.md was there already and is left as it is.\n\nBuild it with `maxon build` in <TREE>.\n"
+
+test 'init writes an AGENTS.md that names each guide of an install'
+	let staged = harness.CommandCase.stagedIn("{InitRulesCaseDirName}-new", files: harness.TreeFileArray.create(0))
+	let ran = staged.run(["init", "."])
+	Expect.isTrue(ran.succeeded(), message: "`maxon init .` wrote to standard error: {ran.stderr}")
+	let rules = harness.fileText(staged.tree.join(AgentRulesFileName))
+	for document in AgentRulesDocuments 'documents'
+		Expect.contains(rules, needle: "`{document}`")
+		Expect.isFalse(harness.checkoutDocumentText("docs/{document}").isEmpty(), message: "docs/{document} is empty")
+	end 'documents'
+	staged.discard()
+end 'init writes an AGENTS.md that names each guide of an install'
+
+test 'init beside an AGENTS.md makes the project, says the file stays and leaves it as it is'
+	let own = harness.TreeFile.make(AgentRulesFileName, content: OwnAgentRules)
+	let staged = harness.CommandCase.stagedIn("{InitRulesCaseDirName}-kept", files: [own.clone()])
+	let ran = staged.run(["init", "."])
+	Expect.equal(ran.stderr, expected: "")
+	Expect.equal(harness.normalizedOutput(ran.stdout, staged: staged.tree), expected: KeptRulesReport)
+	Expect.equal(harness.fileText(staged.tree.join(AgentRulesFileName)), expected: OwnAgentRules)
+	Expect.isTrue(File.exists(staged.tree.join("tree.maxproj")), message: "no project file was written")
+	Expect.isTrue(File.exists(staged.tree.join("main.maxon")), message: "no main.maxon was written")
+	staged.discard()
+end 'init beside an AGENTS.md makes the project, says the file stays and leaves it as it is'
