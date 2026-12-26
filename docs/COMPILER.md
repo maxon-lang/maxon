@@ -9293,10 +9293,10 @@ not grow. The size is for whoever moves the stack or asks for its bounds ("The g
   main context in use, which has no limit, with the thread's areas on the stack that C began on; on arm64 it sets x28, and on macOS and
   Windows the entry has the record in use before the role begins.
 - **An entry from C** (`foreignslots_x64.maxon`, `foreignslots_arm64.maxon`) begins with `emitX64EnterFromC` and ends with `emitX64LeaveToC`
-  (`green.maxon`), before and after any compiled code: it has a record of its own at the stack pointer that C called on, with no limit and 512
+  (`green.maxon`), before and after any compiled code: it has a record of its own at the stack pointer that C called on, with no limit and 768
   bytes of area (`entryAreaBytes`), and gives both words back as it found them. So it does not ask on which thread or stack C calls, whether another
   such entry is under way below it, or whether a signal came in the middle of a take. C may call on a small stack, as a
-  signal's of 8 KiB, with data of its own below it: so the block is no more than the code under an entry takes of it, and an entry touches nothing
+  signal's of 8 KiB, with data of its own below it: so the block is little more than the code under an entry takes of it, and an entry touches nothing
   below what it uses. Where the thread has a context the area grows by the system's mappings, with the thread's own area in use
   meanwhile (`isEntryArea`), and the entry gives the last block back (`endEntryArea`). On a thread without one the link holds what such an
   entry runs to the first block.
