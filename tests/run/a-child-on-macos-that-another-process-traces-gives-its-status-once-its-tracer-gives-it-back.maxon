@@ -35,6 +35,8 @@ let reapedWithinMs = 10000 as DurationMs
 
 let stoppedWithinMs = 10000 as DurationMs
 
+let restWithinMs = 10000 as DurationMs
+
 // Fifos are the two of one child: it says its id in one, and ends once it has read its word from the other.
 type Fifos
 	export let said as FilePath
@@ -107,6 +109,11 @@ function endedKept(mutates tracer Tracer, pid Pid, consumes word FileWriter)
 	endKept(tracer, pid: pid)
 end 'endedKept'
 
+// rested is this test's wait for a stopped child to come to rest, which the tracer makes before it resumes the child.
+function rested(pid Pid) returns bool
+	return lookUntil(UnsignalledState.threadsAtRest(pid), withinMs: restWithinMs)
+end 'rested'
+
 // letGo has the tracer attach to the child and let it go, and tells it to go on once it stands stopped.
 function letGo(mutates tracer Tracer, pid Pid)
 	detachedToAStop(tracer, pid: pid)
@@ -156,7 +163,7 @@ end 'streamingKept'
 
 function streamingTracerEnds(mutates tracer Tracer, own FilePath, directory FilePath)
 	let fifos = Fifos.made(tracer, directory: directory, name: "tracer-ends")
-	var other = openedTracer()
+	var other = openedTracer(rested)
 	var child = started(own, fifos: fifos)
 	let word = fifos.word()
 	let pid = fifos.childId()
@@ -232,7 +239,7 @@ function main() returns ExitCode
 	if arguments.count() > 2 then return childMain(arguments.get(1), go: arguments.get(2))
 	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
 	let directory = try Directory.createTemporary("traced-*") otherwise panic("no temporary directory")
-	var tracer = openedTracer()
+	var tracer = openedTracer(rested)
 	streamingKept(tracer, own: own, directory: directory)
 	streamingTracerEnds(tracer, own: own, directory: directory)
 	streamingLetGo(tracer, own: own, directory: directory)

@@ -15,6 +15,25 @@ let awaitedMs = 50 as Count
 
 let reapedNanos = 10000000000 as Count
 
+let restNanos = 10000000000 as Count
+
+// The flavors of proc_pidinfo that list the threads of a process and tell of one, the room of the list here and of a struct
+// proc_threadinfo, where that holds the thread's run state, and the states of a thread that runs and of one in a wait that no signal
+// breaks.
+let listThreadsFlavor = 6 as Count
+
+let threadInfoFlavor = 5 as Count
+
+let threadListBytes = 512 as Count
+
+let threadInfoBytes = 112 as Count
+
+let runStateOffset = 24 as Count
+
+let threadRuns = 1 as Count
+
+let threadWaitsUnbroken = 4 as Count
+
 // reapedWithin is whether the zombie of a process leaves the system's table within a time: no event tells that a parent has reaped one.
 function reapedWithin(pid Count, nanos Count) returns bool
 	return lookedUntil(__Raw.codeAddress("goneLooked"), subject: pid, deadline: __Raw.wrappingAdd(monotonicNanos(), right: nanos), greenThread: true)
@@ -24,8 +43,29 @@ function goneLooked(pid Count) returns Count
 	return unset if kinfoOf(pid, info: __Raw.frameBuffer(kinfoProcBytes)) else set
 end 'goneLooked'
 
+// rested waits for a stopped process to come to rest, which the tracer does before it resumes it.
+function rested(pid Pid) returns bool
+	return lookedUntil(__Raw.codeAddress("restLooked"), subject: pid as Count, deadline: __Raw.wrappingAdd(monotonicNanos(), right: restNanos), greenThread: true)
+end 'rested'
+
+function restLooked(pid Count) returns Count
+	let threads = __Raw.frameBuffer(threadListBytes)
+	let listed = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: listThreadsFlavor, arg3: 0, arg4: threads, arg5: threadListBytes))
+	if listed <= 0 or listed >= threadListBytes then panic("the threads of the stopped process are not listed")
+	let info = __Raw.frameBuffer(threadInfoBytes)
+	var at = 0 as Count
+	while at < listed 'threads'
+		let told = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: threadInfoFlavor, arg3: __Raw.loadWord(threads, offset: at), arg4: info, arg5: threadInfoBytes))
+		if told != threadInfoBytes then return unset
+		let state = __Raw.loadWord32(info, offset: runStateOffset)
+		if state == threadRuns or state == threadWaitsUnbroken then return unset
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'threads'
+	return set
+end 'restLooked'
+
 function main() returns ExitCode
-	var tracer = openedTracer()
+	var tracer = openedTracer(rested)
 	let worker = foreignOpen()
 	done(worker, status: foreignBegin(worker, arguments: 0, places: 0), step: "the start")
 	let pid = try wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitChildOffset) as Pid otherwise panic("the worker has no id")

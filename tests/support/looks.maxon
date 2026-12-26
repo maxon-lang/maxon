@@ -12,6 +12,11 @@ let UninterruptibleLetter = "D"
 
 let EndedLetter = "Z"
 
+// The letters that ps gives a thread of macOS that runs, and one in a wait that no signal breaks.
+let RunningThreadLetter = "R"
+
+let UnbrokenWaitThreadLetter = "U"
+
 let TracedStopLetter = "t"
 
 export typealias LookedThread = int(1 to u32.max)
@@ -21,6 +26,8 @@ export union UnsignalledState
 	stoppedNotOurs(pid Pid)
 	// The same, of a process that may end instead.
 	stoppedOrEnded(pid Pid)
+	// No thread of a macOS process runs or is in a wait that no signal breaks: a thread that comes to wait tells nobody.
+	threadsAtRest(pid Pid)
 	// An ended process is waited for by its parent or by the runtime: an id that leaves the table of processes is told to nobody.
 	reapedByAnother(pid Pid)
 	// A thread of a process has come into an uninterruptible wait, where no stop reaches it.
@@ -53,6 +60,7 @@ function hasCome(state UnsignalledState) returns bool
 	return match state 'state'
 		stoppedNotOurs(pid) gives stateOf(pid).startsWith(StoppedLetter)
 		stoppedOrEnded(pid) gives isStoppedOrEnded(stateOf(pid))
+		threadsAtRest(pid) gives noThreadRuns(pid)
 		reapedByAnother(pid) gives stateOf(pid).isEmpty()
 		threadUnreachable(pid, thread) gives stateOfThread(pid, thread: thread).startsWith(UninterruptibleLetter)
 		heldByTrace(pid) gives aThreadIsHeld(pid)
@@ -64,6 +72,32 @@ end 'hasCome'
 function isStoppedOrEnded(state String) returns bool
 	return state.isEmpty() or state.startsWith(StoppedLetter) or state.startsWith(EndedLetter)
 end 'isStoppedOrEnded'
+
+// noThreadRuns is whether ps lists the process's threads and says of none that it runs or is in a wait that no signal breaks, which
+// only macOS's ps is asked.
+function noThreadRuns(pid Pid) returns bool
+	#if os(macOS)
+		// The first line heads the columns. The first thread's line begins with the process's user and terminal, the others' with its id.
+		let lines = psSaid(["-M", "-p", "{pid}"]).split("\n")
+		var threads = 0 as LookedThreads
+		for line in lines 'threads'
+			var words = StringArray.create(0)
+			for word in line.split(" ") 'words'
+				if not word.trim().isEmpty() then words.push(word.trim().clone())
+			end 'words'
+			if words.isEmpty() or words.contains("STAT") then continue 'threads'
+			let first = words.get(0)
+			let state = try words.get(2 if first == "{pid}" else 4) otherwise panic("a thread's line of ps has no state: {line}")
+			if state.startsWith(RunningThreadLetter) or state.startsWith(UnbrokenWaitThreadLetter) then return false
+			threads = try threads + 1 otherwise panic("more threads than a program has")
+		end 'threads'
+		return threads > 0
+	#else
+		panic("the threads of {pid} have no state here")
+	#endif
+end 'noThreadRuns'
+
+typealias LookedThreads = int(0 to u32.max)
 
 typealias WaitingThreads = int(0 to u32.max)
 
@@ -128,13 +162,17 @@ end 'aThreadIsHeld'
 #if os(macOS)
 	let PsDeadlineMs = 60000
 
-	// stateOf is what ps says of a process's state, empty where there is no such process.
-	export function stateOf(pid Pid) returns String
+	function psSaid(arguments StringArray) returns String
 		let ps = try FilePath.from("/bin/ps") otherwise panic("/bin/ps is no path")
-		let said = try Subprocess.run(Executable.path(ps), arguments: ["-o", "stat=", "-p", "{pid}"], deadline: PsDeadlineMs) otherwise (e) 'unrun'
+		let said = try Subprocess.run(Executable.path(ps), arguments: arguments.clone(), deadline: PsDeadlineMs) otherwise (e) 'unrun'
 			panic("ps did not run: {e}")
 		end 'unrun'
 		return said.stdout.trim().clone()
+	end 'psSaid'
+
+	// stateOf is what ps says of a process's state, empty where there is no such process.
+	export function stateOf(pid Pid) returns String
+		return psSaid(["-o", "stat=", "-p", "{pid}"])
 	end 'stateOf'
 
 	function stateOfThread(pid Pid, thread LookedThread) returns String

@@ -26,7 +26,14 @@
 
 	let tracerLibrary = "/usr/lib/libSystem.B.dylib"
 
+	// RestWait waits for a process that the system says is stopped to come to rest, no thread of it running or in a wait that no signal
+	// breaks, and is whether it has. XNU tells of a stop at a trace before the stopping thread waits to be resumed, and of a stop by a
+	// signal before the process is suspended, and loses a resume sent in between: the process never runs again. Every wait of that
+	// thread's on its way is one that no signal breaks.
+	export typealias RestWait = function(Pid) returns bool
+
 	export foreign type Tracer has library tracerLibrary
+		var rested as RestWait
 		foreign function ptrace(request CInt, process CInt, address CSize, data CInt) returns CInt
 		foreign function waitpid(process CInt, sets status CInt, options CInt) returns CInt
 		foreign function waitid(kind CInt, id CUint32, sets info ChildInfo, options CInt) returns CInt
@@ -54,8 +61,8 @@
 	let endsAndStopsLeft = 0x2C as CInt
 
 	// openedTracer is a tracer, whose process is a child of this program too.
-	export function openedTracer() returns Tracer
-		return try Tracer.open() otherwise (e) 'unopened'
+	export function openedTracer(consumes rested RestWait) returns Tracer
+		return try Tracer.open(rested) otherwise (e) 'unopened'
 			panic("the tracer did not start: {openText(e)}")
 		end 'unopened'
 	end 'openedTracer'
@@ -64,7 +71,14 @@
 		return try pid as CInt otherwise panic("the id is no number of C's")
 	end 'numberOf'
 
+	function cameToRest(tracer Tracer, pid Pid)
+		let rested = tracer.rested
+		if not rested(pid) then panic("the stopped process {pid} has not come to rest")
+	end 'cameToRest'
+
+	// asked has the tracer resume, by a request of ptrace, a process that stands at a stop of its trace.
 	function asked(mutates tracer Tracer, request CInt, pid Pid, signal CInt)
+		cameToRest(tracer, pid: pid)
 		let answer = try tracer.ptrace(request, process: numberOf(pid), address: whereItStopped, data: signal) otherwise (e) 'failed'
 			panic("the tracer's call failed: {callText(e)}")
 		end 'failed'
@@ -109,8 +123,9 @@
 		asked(tracer, request: detachRequest, pid: pid, signal: 0)
 	end 'detachedToAStop'
 
-	// goOn has a stopped process go on. One sent before the process stands stopped is lost, and the process stays stopped.
+	// goOn has a process go on that the system says is stopped by a signal.
 	export function goOn(mutates tracer Tracer, pid Pid)
+		cameToRest(tracer, pid: pid)
 		sent(tracer, pid: pid, signal: goOnSignal)
 	end 'goOn'
 
