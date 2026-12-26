@@ -22,7 +22,7 @@
 //> cancelled with a value open: 4
 //> cancelled before it began: 0
 //> held by a service: 4
-//> handles, views and children left behind by 180 workers: none, 0, 0
+//> handles, views and children left behind by 9 workers: none, 0, 0
 //> a process that the system refuses: as due, 0 views, 0 children
 
 #if os(Windows) or os(Linux) or os(macOS)
@@ -74,9 +74,6 @@
 			return try c._strdup("a text")
 		end 'duplicated'
 
-		// What the runtime may open of its own meanwhile, as another thread's: a worker that kept one handle a round would keep more.
-		let handlesOfTheRuntime = 12 as Count
-
 		// What a region of a file's view is by a MEMORY_BASIC_INFORMATION's Type, and where that says it.
 		let regionTypeOffset = 40 as Count
 
@@ -85,6 +82,41 @@
 		let regionMapped = 0x40000 as Count
 
 		let queriedAndWaitedFor = processQueryLimited or processSynchronize
+
+		// NtQueryInformationProcess's ProcessHandleInformation, whose answer is the number of the handles, a reserved word and then an
+		// entry for each, with its value, the index of its type and its attributes, of which OBJ_INHERIT says that a child inherits it.
+		let processHandleInformation = 51
+
+		let handleListingBytes = 0x40000
+
+		let listingEntriesOffset = 16 as Count
+
+		let listingEntryBytes = 40 as Count
+
+		let entryTypeOffset = 28 as Count
+
+		let entryAttributesOffset = 32 as Count
+
+		let handleInherited = 2 as Count
+
+		// NtQueryInformationThread's ThreadBasicInformation, whose CLIENT_ID names the process of the thread.
+		let threadBasicInformation = 0
+
+		let threadBasicBytes = 48
+
+		let threadProcessOffset = 16
+
+		// NtQueryObject's ObjectTypeInformation, which begins with the UNICODE_STRING of the type's name.
+		let objectTypeInformation = 2
+
+		let objectTypeBytes = 1024
+
+		let typeNameOffset = 8
+
+		// More types of object than Windows has.
+		let handleTypes = 256 as Count
+
+		let sampleSectionBytes = 4096
 	#else
 		#if os(macOS)
 			let cLibrary = "/usr/lib/libSystem.B.dylib"
@@ -139,10 +171,9 @@
 	// More bytes than any memory has room for.
 	let everything = 0x7FFFFFFFFFFF
 
-	let rounds = 20 as Count
-
-	// The workers of one round: each way but the two opens that have no worker by their end counts one, and those had one too.
-	let workersOfARound = 9 as Count
+	// The workers that are counted: each way but the two opens that have no worker by their end counts one, and those had one too.
+	// The counts are exact, so each way once shows one handle, view or child that it keeps.
+	let workersCounted = 9 as Count
 
 	function closed() returns String
 		var c = try Crt.open() otherwise (e) 'failed'
@@ -262,7 +293,8 @@
 		return length
 	end 'served'
 
-	// waysShown takes each way once and says how it went, and manyRounds takes again those that have a worker.
+	// waysShown takes each way once and says how it went, and takenAgain, between two counts, those that have a worker: what the
+	// first taking of a way makes for good is in both counts.
 	function waysShown()
 		print("closed: {closed()}\n")
 		print("crashed: {said(crashed(), due: badAddressDue)}\n")
@@ -277,19 +309,17 @@
 		print("held by a service: {served()}\n")
 	end 'waysShown'
 
-	function manyRounds()
-		for _ in 0 upto rounds 'rounds'
-			_ = closed()
-			_ = crashed()
-			_ = noLibrary()
-			_ = noFunction()
-			_ = lengthOf("a\0b")
-			_ = lengthOf("fifth")
-			_ = withPlaces()
-			_ = cancelled(true)
-			_ = served()
-		end 'rounds'
-	end 'manyRounds'
+	function takenAgain()
+		_ = closed()
+		_ = crashed()
+		_ = noLibrary()
+		_ = noFunction()
+		_ = lengthOf("a\0b")
+		_ = lengthOf("fifth")
+		_ = withPlaces()
+		_ = cancelled(true)
+		_ = served()
+	end 'takenAgain'
 
 	function refusedOpen() returns String
 		var c = try Crt.open() otherwise (e) 'refused'
@@ -300,11 +330,175 @@
 	end 'refusedOpen'
 
 	#if os(Windows)
-		function handlesOpen() returns Count
-			var count = 0 as Count
-			if dword(__Raw.callImport2("GetProcessHandleCount", arg1: currentProcess, arg2: __Raw.addressOf(count))) == 0 then panic("the handles of the test were not counted")
-			return count
-		end 'handlesOpen'
+		// handlesHeld is a new count of the test's handles by the index of their type, which the caller frees. Every handle counts
+		// but three kinds that the runtime opens of its own meanwhile: the handle that each of its threads keeps of itself, the
+		// event that one sleeps on, which no child inherits, and the timer that one makes for a sleep. A worker's thread and
+		// events are told apart from them: the thread that serves is of the worker's process, and its events are made to be
+		// inherited. It has no timer.
+		function handlesHeld() returns Count
+			let event = newEvent()
+			let thread = ownThreadHandle()
+			let timer = sleepTimer()
+			let listed = handleListing()
+			let eventType = typeListed(listed, handle: event)
+			let threadType = typeListed(listed, handle: thread)
+			let timerType = typeListed(listed, handle: timer)
+			let held = allocUncounted(entriesBytes(handleTypes, each: wordBytes))
+			for slot in 0 upto handleTypes 'cleared'
+				__Raw.storeWord(held, offset: entriesBytes(slot, each: wordBytes), value: 0)
+			end 'cleared'
+			for at in 0 upto wordAt(listed, offset: 0) 'handles'
+				let entry = listingEntry(listed, index: at)
+				let kind = dword(__Raw.loadWord32(entry, offset: entryTypeOffset))
+				let inherited = (dword(__Raw.loadWord32(entry, offset: entryAttributesOffset)) and handleInherited) != 0
+				if kind == timerType or (kind == eventType and not inherited) then continue 'handles'
+				if kind == threadType and processOfThread(wordAt(entry, offset: 0)) == osProcessId() then continue 'handles'
+				let slot = entriesBytes(kind, each: wordBytes)
+				__Raw.storeWord(held, offset: slot, value: __Raw.wrappingAdd(wordAt(held, offset: slot), right: 1))
+			end 'handles'
+			freeUncounted(listed)
+			closeHandle(timer)
+			closeHandle(thread)
+			closeHandle(event)
+			return held
+		end 'handlesHeld'
+
+		// sleepTimer is a timer as a thread of the runtime's makes one for a sleep.
+		function sleepTimer() returns Count
+			let timer = highResolutionTimer(schedulerOfThread())
+			if timer == 0 then panic("the system makes no timer of high resolution")
+			return timer
+		end 'sleepTimer'
+
+		// handleListing is a new listing of the handles of the test, which the caller frees.
+		function handleListing() returns Count
+			let listed = allocUncounted(handleListingBytes)
+			let status = dword(__Raw.callHost5(ntdllFunction("NtQueryInformationProcess"), arg1: currentProcess, arg2: processHandleInformation, arg3: listed, arg4: handleListingBytes, arg5: 0))
+			if not ntSuccess(status) then panic("the handles of the test were not listed: status {status}")
+			return listed
+		end 'handleListing'
+
+		function listingEntry(listed Count, index Count) returns Count
+			return __Raw.wrappingAdd(listed, right: __Raw.wrappingAdd(listingEntriesOffset, right: entriesBytes(index, each: listingEntryBytes)))
+		end 'listingEntry'
+
+		function typeListed(listed Count, handle Count) returns Count
+			for at in 0 upto wordAt(listed, offset: 0) 'handles'
+				let entry = listingEntry(listed, index: at)
+				if wordAt(entry, offset: 0) == handle then return dword(__Raw.loadWord32(entry, offset: entryTypeOffset))
+			end 'handles'
+			panic("a handle of the test is in no listing of its handles")
+		end 'typeListed'
+
+		function processOfThread(thread Count) returns Count
+			let told = __Raw.frameBuffer(threadBasicBytes)
+			let status = dword(__Raw.callHost5(ntdllFunction("NtQueryInformationThread"), arg1: thread, arg2: threadBasicInformation, arg3: told, arg4: threadBasicBytes, arg5: 0))
+			if not ntSuccess(status) then panic("the process of a thread was not told: status {status}")
+			return wordAt(told, offset: threadProcessOffset)
+		end 'processOfThread'
+
+		// handlesSince is "none" where as many handles of each type are counted as before, and else how many more or fewer there
+		// are of each type that differs.
+		function handlesSince(before Count) returns String
+			let held = handlesHeld()
+			var told = ""
+			for kind in 0 upto handleTypes 'types'
+				let was = wordAt(before, offset: entriesBytes(kind, each: wordBytes))
+				let now = wordAt(held, offset: entriesBytes(kind, each: wordBytes))
+				if now == was then continue 'types'
+				let change = "+{__Raw.wrappingSub(now, right: was)}" if now > was else "-{__Raw.wrappingSub(was, right: now)}"
+				told = "{told}{change} {typeName(kind)};"
+			end 'types'
+			freeUncounted(held)
+			return "none" if streq(told, right: "") else told.clone()
+		end 'handlesSince'
+
+		// typeName is Windows's name of the type of an index, where the test still has a handle of it.
+		function typeName(kind Count) returns String
+			let listed = handleListing()
+			let told = allocUncounted(objectTypeBytes)
+			var name = "of type {kind}"
+			for at in 0 upto wordAt(listed, offset: 0) 'handles'
+				let entry = listingEntry(listed, index: at)
+				if dword(__Raw.loadWord32(entry, offset: entryTypeOffset)) != kind then continue 'handles'
+				let status = dword(__Raw.callHost5(ntdllFunction("NtQueryObject"), arg1: wordAt(entry, offset: 0), arg2: objectTypeInformation, arg3: told, arg4: objectTypeBytes, arg5: 0))
+				if not ntSuccess(status) then continue 'handles'
+				name = stringOfUnits(wordAt(told, offset: typeNameOffset), units: __Raw.loadWord16(told, offset: 0) / wideUnitBytes)
+				break 'handles'
+			end 'handles'
+			freeUncounted(told)
+			freeUncounted(listed)
+			return name
+		end 'typeName'
+
+		// countProved holds the count to what it says: one handle of each kind that a worker's record holds raises it by that one,
+		// one of each kind that is left out raises nothing, and closing them all lowers it again. The thread of another process is
+		// that of a child which is made and never run.
+		function countProved()
+			let before = handlesHeld()
+			let section = __Raw.callImport6("CreateFileMappingW", arg1: invalidHandle, arg2: noSecurity, arg3: pageReadWrite, arg4: 0, arg5: sampleSectionBytes, arg6: noName)
+			let security = inheritableSecurity()
+			let event = __Raw.callImport4("CreateEventW", arg1: security, arg2: autoReset, arg3: startsUnset, arg4: noEventName)
+			freeUncounted(security)
+			let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+			var process as Count
+			var thread as Count
+			childMade(process, thread: thread)
+			let ownEvent = newEvent()
+			let ownThread = ownThreadHandle()
+			let ownTimer = sleepTimer()
+			let held = handlesHeld()
+			let listed = handleListing()
+			let sectionType = typeListed(listed, handle: section)
+			let eventType = typeListed(listed, handle: event)
+			let jobType = typeListed(listed, handle: job)
+			let processType = typeListed(listed, handle: process)
+			let threadType = typeListed(listed, handle: thread)
+			freeUncounted(listed)
+			for kind in 0 upto handleTypes 'types'
+				let sampled = kind == sectionType or kind == eventType or kind == jobType or kind == processType or kind == threadType
+				let slot = entriesBytes(kind, each: wordBytes)
+				let rose = __Raw.wrappingSub(wordAt(held, offset: slot), right: wordAt(before, offset: slot))
+				if rose != (1 if sampled else 0) then panic("the count of handles does not see what it counts: {handlesSince(before)}")
+			end 'types'
+			freeUncounted(held)
+			_ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: killedExitCode)
+			if dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: foreignForcedMillis)) != waitObjectSignalled then panic("the test's child did not end")
+			closeHandle(thread)
+			closeHandle(process)
+			closeHandle(job)
+			closeHandle(event)
+			closeHandle(section)
+			closeHandle(ownTimer)
+			closeHandle(ownThread)
+			closeHandle(ownEvent)
+			let left = handlesSince(before)
+			if not streq(left, right: "none") then panic("the count of handles does not fall as they are closed: {left}")
+			freeUncounted(before)
+		end 'countProved'
+
+		// childMade makes a child of the test's own image that is never run, and gives the handles of its process and of its thread.
+		function childMade(sets process Count, sets thread Count)
+			var length = 0 as Count
+			let image = executableText(__Raw.addressOf(length))
+			if image == noBox then panic("the test's image has no path")
+			let application = widePathOfBytes(image, length: length)
+			let command = widePathOfBytes(image, length: length)
+			freeUncounted(image)
+			let startup = allocUncounted(startupBytes)
+			for stream in 0 upto standardStreams 'streams'
+				__Raw.storeWord(startup, offset: __Raw.wrappingAdd(startupInputOffset, right: stream * wordBytes), value: inheritedHandle(stream as StandardStream))
+			end 'streams'
+			let made = allocUncounted(processBytes)
+			var noHandles = 0 as Count
+			let refused = createChild(application, command: command, startup: startup, process: made, flags: extendedStartupInfoPresent or createSuspended, directory: noCurrentDirectory, environment: noEnvironment, job: noJob, handles: __Raw.addressOf(noHandles), handleCount: 0)
+			if refused != 0 then panic("the test's child was not made: os error {refused}")
+			process = wordAt(made, offset: processHandleOffset)
+			thread = wordAt(made, offset: processThreadOffset)
+			freeUncounted(made)
+			freeUncounted(startup)
+			freeStartTexts(application, command: command)
+		end 'childMade'
 
 		// viewsMapped is how many views the process has of sections as long as a worker's, by a walk over its whole address space.
 		function viewsMapped() returns Count
@@ -368,12 +562,13 @@
 		function harness() returns ExitCode
 			let job = joinJob()
 			waysShown()
-			let handles = handlesOpen()
+			countProved()
+			let handles = handlesHeld()
 			let views = viewsMapped()
-			manyRounds()
-			let after = handlesOpen()
-			let shown = "none" if after < __Raw.wrappingAdd(handles, right: handlesOfTheRuntime) else "{after} from {handles}"
-			print("handles, views and children left behind by {rounds * workersOfARound} workers: {shown}, {__Raw.wrappingSub(viewsMapped(), right: views)}, {workersLeft(job)}\n")
+			takenAgain()
+			let shown = handlesSince(handles)
+			freeUncounted(handles)
+			print("handles, views and children left behind by {workersCounted} workers: {shown}, {__Raw.wrappingSub(viewsMapped(), right: views)}, {workersLeft(job)}\n")
 			joinJobOfOne()
 			print("a process that the system refuses: {refusedOpen()}, {viewsMapped()} views, {workersLeft(job)} children\n")
 			return 0
@@ -412,10 +607,10 @@
 			leaveNoCore()
 			waysShown()
 			let before = heldSettled(0)
-			manyRounds()
+			takenAgain()
 			let after = heldSettled(before.children)
 			let shown = "none" if after.descriptors == before.descriptors else "{after.descriptors} from {before.descriptors}"
-			print("handles, views and children left behind by {rounds * workersOfARound} workers: {shown}, {__Raw.wrappingSub(after.sections, right: before.sections)}, {__Raw.wrappingSub(after.children, right: before.children)}\n")
+			print("handles, views and children left behind by {workersCounted} workers: {shown}, {__Raw.wrappingSub(after.sections, right: before.sections)}, {__Raw.wrappingSub(after.children, right: before.children)}\n")
 			let refused = refusedByTheSystem()
 			let left = heldSettled(before.children)
 			print("a process that the system refuses: {refused}, {__Raw.wrappingSub(left.sections, right: before.sections)} views, {__Raw.wrappingSub(left.children, right: before.children)} children\n")
