@@ -330,14 +330,7 @@ trap 'stop_release_host; temp_remove_all' EXIT
 
 forbidden_tag="seed-2026-01-04-dddddddddddd"
 archive_a="$(maxon_archive_file "$tag_a" "$host_target")"
-printf 'the asset\n' > "$mirror/$tag_a/extra-asset.txt"
-start_release_host bash "$mirror" --once "$tag_a/$ChecksumsAsset=504" --once "$tag_a/$archive_a=504" --once "$tag_a/extra-asset.txt=504" --always "$forbidden_tag/$ChecksumsAsset=403"
-
-# The workflows' downloads of a release's assets go through the same door.
-MAXON_DOWNLOAD_BASE="$release_url" bash tools/scripts/fetch-release-asset.sh "$tag_a" extra-asset.txt "$work/asset-out" > "$work/asset.log" 2>&1 || fail "fetch-release-asset.sh must retry a 504: $(cat "$work/asset.log")"
-assert_file_contains "$work/asset-out/extra-asset.txt" "the asset" "an asset downloaded past a gateway timeout"
-assert_eq "$(release_requests 504)" 1 "the gateway timeouts of the asset"
-: > "$release_log"
+start_release_host bash "$mirror" --once "$tag_a/$ChecksumsAsset=504" --once "$tag_a/$archive_a=504" --always "$forbidden_tag/$ChecksumsAsset=403"
 
 retry_slot="$work/retry/maxon$exe_ext"
 retry_rc=0

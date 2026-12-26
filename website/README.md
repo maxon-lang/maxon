@@ -69,7 +69,7 @@ generated or not, against the pages and headings the site has; after `npm run bu
 `./tools/gate.sh site --built website/dist` checks the heading ids of the built pages.
 
 The programs the marketing pages and the tour show are read from the repository's `examples/` and `src/snippets/`, and the `getting-started/`, `contributing` and `about` pages are
-written for this site; the `release-notes` page is written from `RELEASE_NOTES.md` by `tools/scripts/announce.sh` when a release is cut.
+written for this site; the `release-notes` page is written from `RELEASE_NOTES.md` by `release announce` (`tools/release`) when a release is cut.
 
 [MAINTAINING.md](MAINTAINING.md#content-sync--the-reference-pages-are-generated) has the source map (what
 changed → which file to edit), the sync's rules, and the link forms a source uses.

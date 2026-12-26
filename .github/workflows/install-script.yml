@@ -15,7 +15,7 @@ name: install-script
 on:
   push:
     branches: [main]
-    paths: &installer-inputs ['website/public/install.sh', 'website/public/install.ps1', 'website/public/_headers', '.github/workflows/install-script.yml', 'tools/scripts/targets/targets.tsv', 'tools/ci/**', '.github/actions/seed-tool/**', 'tools/scripts/seed-tag']
+    paths: &installer-inputs ['website/public/install.sh', 'website/public/install.ps1', 'website/public/_headers', '.github/workflows/install-script.yml', 'tools/scripts/targets/targets.tsv', 'tools/ci/**', 'tools/release/**', '.github/actions/seed-tool/**', 'tools/scripts/seed-tag']
   pull_request:
     paths: *installer-inputs
   workflow_dispatch:
@@ -118,7 +118,7 @@ jobs:
           printf '%s\n' "${tag#v}"
         }
         release_download() {
-          "$GITHUB_WORKSPACE/tools/scripts/fetch-release-asset.sh" "v$2" "$3" "$1"
+          "$GITHUB_WORKSPACE/bin/release" asset "v$2" "$3" "$1"
         }
         release_download_asset() {
           asset="maxon-$2-$3.$4"
@@ -153,6 +153,9 @@ jobs:
         }
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/release
 
       - name: Install, as `curl | sh` would
         run: |
@@ -564,9 +567,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'gh could not read the latest release' }
           $tag.TrimStart('v')
         }
-        function Save-ReleaseFile([string]$Dir, [string]$Version, [string]$Pattern) {
-          . "$env:GITHUB_WORKSPACE\tools\scripts\lib\download.ps1"
-          if (-not (Get-ReleaseAsset 'install-script.yml' "v$Version" $Pattern (Join-Path $Dir $Pattern))) { throw "v$Version publishes no $Pattern" }
+        function Save-ReleaseFile([string]$Dir, [string]$Version, [string]$Name) {
+          & "$env:GITHUB_WORKSPACE\bin\release.exe" asset "v$Version" $Name $Dir
+          if ($LASTEXITCODE -ne 0) { throw "could not download $Name of v$Version" }
         }
         function Save-ReleaseAsset([string]$Dir, [string]$Version, [string]$Target, [string]$Archive) {
           $asset = "maxon-$Version-$Target.$Archive"
@@ -604,6 +607,9 @@ jobs:
     # resets it before it ends.
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/release
 
       # An entry the install must neither expand nor lose, in a value it must not flatten to REG_SZ.
       - name: Seed the user PATH with an expandable entry

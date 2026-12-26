@@ -5,7 +5,7 @@ Work here is compiler work.
 ## The table of targets
 
 - `targets/targets.tsv` has one reader in Maxon, `tools/gen/targets`, which `gate generate` copies into
-  `tools/gate/hosts` and `tools/ci`: the gate reads the table in-process, and a workflow that needs a target, a
+  `tools/gate/hosts`, `tools/ci` and `tools/release`: the gate reads the table in-process, and a workflow that needs a target, a
   runner or a role asks `bin/ci targets list COLUMN [selector...]` or `bin/ci targets json`. No workflow spells a
   target or a runner but `runs-on:` followed by the `services` row's runner (the repository-fact test in
   `tests/servers/cli`).
@@ -14,7 +14,8 @@ Work here is compiler work.
   sources it asks its functions and parses no row itself.
 - The options and selectors of `ci targets` are held by the tests of `tools/ci` (`matrix.maxtest`), and the reader's
   by those of `tools/gen/targets`. A new option or selector gets a case there.
-- What CI's workflows run is the program `tools/ci`, not a script here (docs/COMPILER.md, "Continuous integration").
+- What CI's workflows run is the program `tools/ci`, not a script here (docs/COMPILER.md, "Continuous integration"), and
+  the jobs of a release are the program `tools/release` (docs/RELEASING.md).
 
 ## Shell scripts
 
