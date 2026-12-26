@@ -109,7 +109,7 @@ droppable, `where T implements Droppable`.
 
 ## Opening and Closing
 
-The compiler supplies five members of every foreign type:
+The compiler supplies six members of every foreign type:
 
 | Member | What it does |
 |--------|--------------|
@@ -117,12 +117,32 @@ The compiler supplies five members of every foreign type:
 | `value.close()` | ends the worker |
 | `value.lastError()` | gives what [C's last error](#the-last-error-of-c) was |
 | `value.keep(f)` and `value.release(kept)` | keep a [function that C calls later](#kept-functions), and let it go |
+| `value.missingFunctions()` | gives the names of the declared functions that no library of the type has |
 
 The parameters of `open` are the type's fields, in order, and a field with a default may be left out. Only `open` makes a
 value: `Name{...}` and `Self{...}` are **E3936**. A field cannot hold a value that must be ended (**E3935**).
 
 `open` looks up each foreign function that the program can reach, so a missing one fails there and not at its first
 call. A function that nothing can call is not looked up.
+
+`value.missingFunctions()` looks up every foreign function that the type declares, also one that nothing calls, and gives
+an `Array with String` of the names that no library of the type has, in the order of their declarations. It is empty where
+the libraries have them all. A declaration that a test calls nowhere is checked so against the library that is installed:
+
+```maxon
+foreign type Crt has library "ucrtbase.dll"
+	foreign function abs(n CInt) returns CInt
+	foreign function abz(n CInt) returns CInt
+end 'Crt'
+
+function main() returns ExitCode
+	var crt = try Crt.open() otherwise panic("no worker")
+	let missing = try crt.missingFunctions() otherwise panic("the worker ended")
+	print("{missing.joined(", ")}\n") // abz
+	crt.close()
+	return 0
+end 'main'
+```
 
 A foreign value is **linear**: it is moved, never copied, and `close` is how it ends. A value that is still open where its
 owner ends is **E3919**. `close` is its only destructor: a method that takes `destructs self` is **E3920**. `close` cannot
@@ -837,7 +857,7 @@ is that of the fiber on which C returned. On Linux and macOS a stack that C swit
 
 ## Errors of a Call
 
-Every foreign function can fail with `ForeignError`, so a call without `try` is **E3057**, and so can `keep` and `release`. `open`
+Every foreign function can fail with `ForeignError`, so a call without `try` is **E3057**, and so can `keep`, `release` and `missingFunctions`. `open`
 fails with `ForeignOpenError`. `close` and `lastError` cannot fail.
 
 | `ForeignError` | When |
@@ -1182,8 +1202,8 @@ process and back, as does each call that C makes of the program, and `open` star
 
 ## Names That Collide
 
-The compiler supplies `open`, `close`, `lastError`, `keep` and `release`, so no member of a foreign type has one of these names
-(**E3006**).
+The compiler supplies `open`, `close`, `lastError`, `keep`, `release` and `missingFunctions`, so no member of a foreign type has one of
+these names (**E3006**).
 A C function of such a name is called through a C function of your own with another name, in a library of your own:
 
 ```c

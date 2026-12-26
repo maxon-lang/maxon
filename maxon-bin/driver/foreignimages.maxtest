@@ -229,6 +229,67 @@ test 'a macOS program that opens no foreign library links nothing of the worker,
 	requireWorkerParts(plain, symbols: macosWorkerSymbols, names: StringArray.create(0), present: false, of: "a macOS image that opens none")
 end 'a macOS program that opens no foreign library links nothing of the worker, and one that opens one links its role'
 
+// tableSource declares C functions that nothing calls among those that it calls. Where asks is true it asks one of two instances of a
+// foreign type for the functions that its library lacks, and never the other type.
+function tableSource(asks bool) returns String
+	let asked = "\tlet missing = try one.missingFunctions() otherwise panic(\"failed\")\n\tprint(\"\{missing.count()\}\\n\")\n" if asks else ""
+	return "typealias Tag = int(0 to 9)\n\nforeign type Crt uses Label has library \"ucrtbase.dll\"\n\tvar label as Label\n\tforeign function mx_zebra(n CInt) returns CInt\n\tforeign function abs(n CInt) returns CInt\n\tforeign function mx_aardvark(text String) returns CInt\n\tforeign function labs(n CLong) returns CLong\nend 'Crt'\n\nforeign type Alone has library \"ucrtbase.dll\"\n\tforeign function mx_never(n CInt) returns CInt\n\tforeign function atoi(text String) returns CInt\nend 'Alone'\n\nfunction main() returns ExitCode\n\tvar one = try Crt.open(\"one\") otherwise panic(\"failed\")\n\tvar two = try Crt.open(2 as Tag) otherwise panic(\"failed\")\n\tvar alone = try Alone.open() otherwise panic(\"failed\")\n\tlet n = try one.abs(-1) otherwise 0\n\tlet m = try alone.atoi(\"3\") otherwise 0\n\tprint(\"\{n\} \{m\}\\n\")\n{asked}\tone.close()\n\ttwo.close()\n\talone.close()\n\treturn 0\nend 'main'\n"
+end 'tableSource'
+
+// The words of a row of the table of foreign functions, by the foreignRow rows of abi.tsv.
+let tableRowWords = 7 as Count
+
+// foreignRows are the rows of the table of foreign functions of an image, each as its type, its index, its name and whether the open looks it
+// up. The table is found by its texts, which start with the names of the first row's type and function.
+function foreignRows(image ByteArray, firstOwner String, firstName String, rows Count, of String) returns String
+	let head = wordsOffset(target.sum(1, b: target.product(rows, b: tableRowWords)))
+	let first = "{firstOwner}{firstName}"
+	let texts = first.toByteArray()
+	var found = 0 as Count
+	var lines = StringArray.create(0)
+	for start in 0 upto image.count() 'places'
+		let at = target.sum(start, b: head)
+		if target.sum(at, b: texts.count()) > image.count() then break 'places'
+		if wordAtOffset(image, at: start) != rows or bytesText(image, at: at, length: texts.count()) != first then continue 'places'
+		found = target.sum(found, b: 1)
+		for row in 0 upto rows 'rows'
+			let words = target.sum(start, b: wordsOffset(target.sum(1, b: target.product(row, b: tableRowWords))))
+			let index = wordAtOffset(image, at: target.sum(words, b: wordsOffset(4)))
+			let reached = wordAtOffset(image, at: target.sum(words, b: wordsOffset(6)))
+			lines.push("{tableText(image, table: start, at: words)} {index} {tableText(image, table: start, at: target.sum(words, b: wordsOffset(2)))} {reached}")
+		end 'rows'
+	end 'places'
+	if found != 1 then panic("foreign images: {of} has {found} tables of {rows} foreign functions")
+	return lines.joined("\n")
+end 'foreignRows'
+
+function wordsOffset(count Count) returns Count
+	return target.product(count, b: 8)
+end 'wordsOffset'
+
+function wordAtOffset(image ByteArray, at Count) returns Count
+	return target.readLittle(image, at: at, width: 8)
+end 'wordAtOffset'
+
+// tableText is the text of which the two words at an offset say where it is in the table and its length.
+function tableText(image ByteArray, table Count, at Count) returns String
+	return bytesText(image, at: target.sum(table, b: wordAtOffset(image, at: at)), length: wordAtOffset(image, at: target.sum(at, b: wordsOffset(1))))
+end 'tableText'
+
+function bytesText(image ByteArray, at Count, length Count) returns String
+	return String.from((try image.slice(at, endIndex: target.sum(at, b: length)) otherwise panic("foreign images: a text past the image")).toArray())
+end 'bytesText'
+
+test 'the table of foreign functions has a row for each that the program can call, and for each other one of a type that is asked for what is missing'
+	for platform in ast.foreignTargets() 'platforms'
+		let linked = linkedImagesOf(["asking", "silent"], sources: [tableSource(true), tableSource(false)], platform: platform)
+		let asking = foreignRows((try linked.get(0) otherwise panic("foreign images: no asking image")).bytes, firstOwner: "(export::Crt with Label).open", firstName: "mx_zebra", rows: 5, of: "the program for {platform.name()} that asks")
+		table.assertEqStr(asking, expected: "(export::Crt with Label).open 0 mx_zebra 0\n(export::Crt with Label).open 1 abs 1\n(export::Crt with Label).open 2 mx_aardvark 0\n(export::Crt with Label).open 3 labs 0\nexport::Alone.open 1 atoi 1", label: "the rows for {platform.name()} of a program that asks")
+		let silent = foreignRows((try linked.get(1) otherwise panic("foreign images: no silent image")).bytes, firstOwner: "(export::Crt with Label).open", firstName: "abs", rows: 2, of: "the program for {platform.name()} that asks nothing")
+		table.assertEqStr(silent, expected: "(export::Crt with Label).open 1 abs 1\nexport::Alone.open 1 atoi 1", label: "the rows for {platform.name()} of a program that asks nothing")
+	end 'platforms'
+end 'the table of foreign functions has a row for each that the program can call, and for each other one of a type that is asked for what is missing'
+
 test 'two instances of a generic foreign type share one copy of each C function and one stub for each signature'
 	let images = linkedImagesOf(["sharing"], sources: [sharingImageSource])
 	let linked = try images.get(0) otherwise panic("foreign images: no sharing image")

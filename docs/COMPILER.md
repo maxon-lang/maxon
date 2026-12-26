@@ -6220,10 +6220,10 @@ use after free.
 ### Foreign types
 
 No source writes the members of a `foreign type`: `lowerForeignMember` (`maxon-bin/ir/foreign.maxon`) makes the code of `open`, of
-`close`, of `lastError` and of each C function, and dispatches on `ast.ForeignMember`. The value is a record of the type's fields with one
-word more before them (`foreignWordsOffset`): the worker that `rt.foreign.open` gave. A C function names no type parameter, so it
-and `lastError` have none either: the declaring module lowers each once, every instance of a generic foreign type calls that one copy,
-and the link has one row for it in the table of C functions. `open` and `close` are lowered at each instance, whose fields they store
+`close`, of `lastError`, of `missingFunctions` and of each C function, and dispatches on `ast.ForeignMember`. The value is a record of the type's fields with one
+word more before them (`foreignWordsOffset`): the worker that `rt.foreign.open` gave. A C function names no type parameter, so it,
+`lastError` and `missingFunctions` have none either: the declaring module lowers each once, every instance of a generic foreign type calls that one copy,
+and the link has at most one row for a C function in its table of them. `open` and `close` are lowered at each instance, whose fields they store
 and drop. The box of a `foreign pointer` holds two words and no field: the number of the worker that gave the pointer, and C's address. The word map of a box has these words as
 opaque, and the debugger does not name them.
 
@@ -6277,11 +6277,13 @@ array has another length by then stops there (`rt.foreign.lengthKept`). A NaN an
 
 `open` starts the worker, has it load the libraries of the type's clause in their order, and has it look up the type's C functions
 that the program can reach. Which those are is the link's to say. The code of a C function carries a row, `ForeignFunctionRow`, in
-its unit (`CodeUnit.foreignFunctions`), and the link writes the rows of the functions whose own code is live as the table
+its unit (`CodeUnit.foreignFunctions`), and the link writes the rows of the functions whose own code is live, and every row of a type
+whose `missingFunctions` is live, as the table
 `g.foreignFunctions`, last in the read-only data (`ForeignFunctionTable`, laid out by the `foreignRow` rows of `abi.tsv`): the type's key, which is the link name of its `open`, the
-function's index in its type, its C name, and where its stub is. A function that is called, that is taken as a value, or that an
-interface's table names is live; one that is only declared has no row, so a library without it opens. The inliner makes no copy of such
-a function's code (`IrFunction.linkReplaced`), since the link would not see the function in the copy.
+function's index in its type, its C name, where its stub is, and whether the function's own code is live. `open` passes over a row whose
+function is not, and `missingFunctions` looks up every one. A function that is called, that is taken as a value, or that an
+interface's table names is live; one that is only declared is not, so a library without it opens. The inliner makes no copy of the code of such
+a function or of `missingFunctions` (`IrFunction.linkReplaced`), since the link would not see the function in the copy.
 
 A program that declares a foreign type, or a test of the runtime that calls `rt.foreign.open`, is linked with three things more
 (`RuntimeOptions.servesForeign`): the entry's branch into `rt.serveForeign`, with the worker's console handler on Windows and its signal

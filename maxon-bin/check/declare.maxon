@@ -1,39 +1,16 @@
-// A SuppliedMember is a member that the compiler gives a type, which no declaration of the type or extension of it may
-// give it again: a name written after the type's reaches the supplied one before any declared one.
-export enum SuppliedMember
-	deepCopy
-	caseByName
-	caseByRawValue
-	caseList
-	caseNameList
-end 'SuppliedMember'
-
-// suppliedMember is the member that the compiler gives a type of the kind under the name, or none: clone for every type,
-// fromName and allCaseNames for every enum and union, and fromRawValue and allCases for every enum.
-export function suppliedMember(kind ast.TypeKind, name String) returns Option with SuppliedMember
-	if name == ast.cloneMethod then return Option.some(SuppliedMember.deepCopy)
-	let isEnum = kind == ast.TypeKind.enumTy
-	let hasCases = isEnum or kind == ast.TypeKind.unionTy
-	if name == fromNameMethod and hasCases then return Option.some(SuppliedMember.caseByName)
-	if name == fromRawValueMethod and isEnum then return Option.some(SuppliedMember.caseByRawValue)
-	if name == allCasesMember and isEnum then return Option.some(SuppliedMember.caseList)
-	if name == allCaseNamesMember and hasCases then return Option.some(SuppliedMember.caseNameList)
-	return Option.none
-end 'suppliedMember'
-
 // refusesCaseName refuses, at off, a case of an enum or a union under a name that the compiler reads from the type (E3006),
 // and is whether it did. A union's cases are also those of the enum its 'unionCases' names, so a union's case takes no
 // name that an enum's does not, nor that one.
 function refusesCaseName(c Checker, declared ast.DeclaredMember, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
 	if declared != ast.DeclaredMember.enumCase and name == ast.unionCasesMember 'companion'
-		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{ast.unionCasesMember}' is built in for every union; name the {ast.declaredNoun(declared)} something else", errs: errs)
+		refuseTaken(c, taken: ast.TakenName.companion, foreign: ast.ForeignKind.ordinary, declared: declared, name: name, off: off, errs: errs)
 		return true
 	end 'companion'
-	let supplied = suppliedMember(ast.TypeKind.enumTy, name: name)
+	let supplied = ast.suppliedMember(ast.TypeKind.enumTy, name: name)
 	if not supplied.isSome() then return false
 	let member = supplied.unwrap()
 	// A value's copy is read from the value, never from the type.
-	if member == SuppliedMember.deepCopy then return false
+	if member == ast.SuppliedMember.deepCopy then return false
 	refuseSupplied(c, member: member, declared: declared, off: off, errs: errs)
 	return true
 end 'refusesCaseName'
@@ -45,37 +22,39 @@ end 'methodKind'
 // refusesSupplied refuses, at off, a member that a declaration gives the type t under the name of one the compiler gives it,
 // and is whether it did.
 function refusesSupplied(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, declared ast.DeclaredMember, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
-	let kind = kindOfType(p, ms: ms, t: t)
-	if kind == ast.TypeKind.unionTy and name == ast.unionCasesMember 'companion'
-		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{ast.unionCasesMember}' is built in for every union; name the {ast.declaredNoun(declared)} something else", errs: errs)
-		return true
-	end 'companion'
 	let foreign = ast.foreignKindOf(p, ms: ms, t: t)
-	if ast.suppliesForeign(foreign, name: name) 'foreign'
-		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{name}' is supplied by the compiler for every {foreign.noun()}; name the {ast.declaredNoun(declared)} something else", errs: errs)
-		return true
-	end 'foreign'
-	let throughType = declared == ast.DeclaredMember.staticFunction or declared == ast.DeclaredMember.staticLet or declared == ast.DeclaredMember.typeAlias
-	if throughType and ast.isServiceType(ms.types, reads: p.types, t: t) 'service'
-		let member = ast.serviceMemberWord(name, ofMessage: false)
-		// The request union yields its name to a declaration in the body. Extensions meet it in nestedSite.
-		if member.isSome() and member.unwrap() != ast.ServiceMember.request 'reserved'
-			let owner = ast.originOf(ms.types, reads: p.types, t: t)
-			let qualified = ast.nestedAliasName(nameOfType(p, ms: ms, t: owner), name: name)
-			let message = diag.duplicateMember(ast.declaredNoun(declared), name: name, qualified: qualified, taken: "a type the compiler declares for the service")
-			checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: message, errs: errs)
-			return true
-		end 'reserved'
-	end 'service'
-	match consumes suppliedMember(kind, name: name) 'supplied'
-		some(member) then refuseSupplied(c, member: member, declared: declared, off: off, errs: errs)
-		none then return false
-	end 'supplied'
+	match consumes ast.takenName(kindOfType(p, ms: ms, t: t), foreign: foreign, name: name) 'taken'
+		some(taken) then refuseTaken(c, taken: taken, foreign: foreign, declared: declared, name: name, off: off, errs: errs)
+		none then return refusesServiceMember(c, p: p, ms: ms, t: t, declared: declared, name: name, off: off, errs: errs)
+	end 'taken'
 	return true
 end 'refusesSupplied'
 
+function refuseTaken(c Checker, taken ast.TakenName, foreign ast.ForeignKind, declared ast.DeclaredMember, name String, off diag.U32, mutates errs diag.ErrorList)
+	match taken 'taken'
+		companion then checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{ast.unionCasesMember}' is built in for every union; name the {ast.declaredNoun(declared)} something else", errs: errs)
+		ofForeign then checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{name}' is supplied by the compiler for every {foreign.noun()}; name the {ast.declaredNoun(declared)} something else", errs: errs)
+		ofEvery(member) then refuseSupplied(c, member: member, declared: declared, off: off, errs: errs)
+	end 'taken'
+end 'refuseTaken'
+
+// refusesServiceMember refuses, at off, a member reached through the service type t under the name of a type that the compiler
+// declares for the service, and is whether it did.
+function refusesServiceMember(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, declared ast.DeclaredMember, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
+	let throughType = declared == ast.DeclaredMember.staticFunction or declared == ast.DeclaredMember.staticLet or declared == ast.DeclaredMember.typeAlias
+	if not throughType or not ast.isServiceType(ms.types, reads: p.types, t: t) then return false
+	let member = ast.serviceMemberWord(name, ofMessage: false)
+	// The request union yields its name to a declaration in the body. Extensions meet it in nestedSite.
+	if not member.isSome() or member.unwrap() == ast.ServiceMember.request then return false
+	let owner = ast.originOf(ms.types, reads: p.types, t: t)
+	let qualified = ast.nestedAliasName(nameOfType(p, ms: ms, t: owner), name: name)
+	let message = diag.duplicateMember(ast.declaredNoun(declared), name: name, qualified: qualified, taken: "a type the compiler declares for the service")
+	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: message, errs: errs)
+	return true
+end 'refusesServiceMember'
+
 // refuseSupplied refuses, at off, a declaration of the member that the compiler supplies (E3006).
-function refuseSupplied(c Checker, member SuppliedMember, declared ast.DeclaredMember, off diag.U32, mutates errs diag.ErrorList)
+function refuseSupplied(c Checker, member ast.SuppliedMember, declared ast.DeclaredMember, off diag.U32, mutates errs diag.ErrorList)
 	let enumOnly = match declared 'd'
 		method or
 		staticFunction or
@@ -99,13 +78,13 @@ function refuseSupplied(c Checker, member SuppliedMember, declared ast.DeclaredM
 	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{suppliedName(member)}' is built in for {owners}; name the {ast.declaredNoun(declared)} something else", errs: errs)
 end 'refuseSupplied'
 
-function suppliedName(member SuppliedMember) returns String
+function suppliedName(member ast.SuppliedMember) returns String
 	return match member 'm'
 		deepCopy gives ast.cloneMethod
-		caseByName gives fromNameMethod
-		caseByRawValue gives fromRawValueMethod
-		caseList gives allCasesMember
-		caseNameList gives allCaseNamesMember
+		caseByName gives ast.fromNameMethod
+		caseByRawValue gives ast.fromRawValueMethod
+		caseList gives ast.allCasesMember
+		caseNameList gives ast.allCaseNamesMember
 	end 'm'
 end 'suppliedName'
 
@@ -866,7 +845,7 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
 	if m.name == ast.cloneMethod 'clone'
 		if not requiresBuiltinClone(c, p: p, ms: ms, it: it, m: m) 'other'
-			refuseSupplied(c, member: SuppliedMember.deepCopy, declared: ast.DeclaredMember.method, off: off, errs: errs)
+			refuseSupplied(c, member: ast.SuppliedMember.deepCopy, declared: ast.DeclaredMember.method, off: off, errs: errs)
 			return
 		end 'other'
 		// The built-in clone() of a Copyable type is the method, so the interface asks its conformers to be Copyable.

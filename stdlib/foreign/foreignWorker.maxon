@@ -31,7 +31,7 @@
 		/// the worker.
 		public static function lookedUp(worker Count, owner String) throws ForeignOpenError
 			for row in 0 upto __Builtins.foreignFunctions() 'functions'
-				let status = statusOf(__Builtins.foreignLookUp(worker, owner, row))
+				let status = statusOf(__Builtins.foreignLookUp(worker, owner, row, 0))
 				if status == WorkerStatus.done then continue 'functions'
 				let failure = openFailure(status, detail: __Builtins.foreignDetail(worker), missing: ForeignOpenError.symbolNotFound(__Builtins.foreignResultText(worker)), during: "while it looked up a function")
 				__Builtins.foreignClose(worker)
@@ -103,6 +103,24 @@
 		public static function pointerOfAnother(cName String) returns ForeignError
 			return ForeignError.pointerOfAnother(cName.clone())
 		end 'pointerOfAnother'
+
+		/// The names of the C functions that the foreign type `owner` declares and none of its libraries has, in the order of
+		/// their declarations, for the member `cName`. The worker goes on.
+		public static function missing(worker Count, owner String, cName String) returns StringArray throws ForeignError
+			var names = StringArray.create(0)
+			for row in 0 upto __Builtins.foreignFunctions() 'functions'
+				let status = __Builtins.foreignLookUp(worker, owner, row, 1)
+				let answer = statusOf(status)
+				if answer == WorkerStatus.notFound 'absent'
+					names.push(__Builtins.foreignResultText(worker))
+					continue 'functions'
+				end 'absent'
+				// The library called the program back while no call of C's ran.
+				if answer == WorkerStatus.notStarted then throw ForeignError.protocolBroken
+				try held(worker, status: status, cName: cName)
+			end 'functions'
+			return names
+		end 'missing'
 
 		/// What the last call left.
 		public static function lastCall(worker Count) returns ForeignLastError

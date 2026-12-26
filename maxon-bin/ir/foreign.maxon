@@ -5,15 +5,17 @@
 typealias OwnedSlots = Array with Index
 
 // ForeignFunctionRow is a C function of a foreign type as the link's table names it (backend, ForeignFunctionTable): the type's key
-// (foreignTypeKey), the function's index in the type, by which a call names it to the worker, and what its stub passes.
+// (foreignTypeKey), the function's index in the type, by which a call names it to the worker, and what its stub passes. lister is the
+// link name of the type's `missingFunctions`, whose live code asks for every C function of the type.
 export type ForeignFunctionRow
 	export var owner as String
+	export var lister as String
 	export var index as Count
 	export var name as String
 	export var signature as ast.ForeignSignature
 
-	export static function make(consumes owner String, index Count, consumes name String, consumes signature ast.ForeignSignature) returns ForeignFunctionRow
-		return ForeignFunctionRow{owner: owner, index: index, name: name, signature: signature}
+	export static function make(consumes owner String, consumes lister String, index Count, consumes name String, consumes signature ast.ForeignSignature) returns ForeignFunctionRow
+		return ForeignFunctionRow{owner: owner, lister: lister, index: index, name: name, signature: signature}
 	end 'make'
 end 'ForeignFunctionRow'
 
@@ -22,14 +24,19 @@ export function foreignFunctionRow(p ast.Project, mutates ms ast.ModuleState, fn
 	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isCFunction() then return Option.none
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let owner = foreignTypeKey(p, ms: ms, t: entry.ownerTy)
-	return Option.some(ForeignFunctionRow.make(owner, index: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn), name: entry.name.clone(), signature: ast.foreignSignature(p, ms: ms, f: fn, reads: targetReads)))
+	let lister = memberLinkName(p, ms: ms, t: entry.ownerTy, member: ast.ForeignMember.missingFunctions)
+	return Option.some(ForeignFunctionRow.make(owner, lister: lister, index: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn), name: entry.name.clone(), signature: ast.foreignSignature(p, ms: ms, f: fn, reads: targetReads)))
 end 'foreignFunctionRow'
 
 // foreignTypeKey names the foreign type t among the program's: the link name of its `open`, which no other type's has.
 function foreignTypeKey(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns String
-	let open = methodNamed(p, ms: ms, t: t, name: ast.ForeignMember.open.name)
-	return ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: open)
+	return memberLinkName(p, ms: ms, t: t, member: ast.ForeignMember.open)
 end 'foreignTypeKey'
+
+// memberLinkName is the link name of the supplied member of the foreign type t, as the type declares it.
+function memberLinkName(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, member ast.ForeignMember) returns String
+	return ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: methodNamed(p, ms: ms, t: t, name: member.name))
+end 'memberLinkName'
 
 // foreignFunctionIndex is the place of fn among the C functions of the foreign type t.
 function foreignFunctionIndex(p ast.Project, ms ast.ModuleState, t ast.TypeID, fn ast.FuncID) returns Count
@@ -59,13 +66,14 @@ function lowerForeignMember(p ast.Project, mutates ms ast.ModuleState, fn ast.Fu
 		open then lowerForeignOpen(l, p: p, ms: ms, fn: fn)
 		close then lowerForeignClose(l, p: p, ms: ms, fn: fn)
 		lastError then lowerForeignLastError(l, p: p, ms: ms, fn: fn)
+		missingFunctions then lowerForeignMissing(l, p: p, ms: ms, fn: fn)
 		abandon then lowerForeignAbandon(l, p: p, ms: ms, fn: fn)
 		pointer then lowerForeignAddress(l, p: p, ms: ms, fn: fn)
 		equality then lowerForeignEquality(l, p: p, ms: ms, fn: fn)
 	end 'member'
 	var f = finishLeft(l, p: p, ms: ms, fn: fn, instances: instances)
-	// The link looks up the C functions whose own code is live: a copy of the code elsewhere would hide one from it.
-	f.linkReplaced = member == ast.ForeignMember.cFunction
+	// The link asks whether the own code of a C function and of `missingFunctions` is live: a copy of it elsewhere would hide one from it.
+	f.linkReplaced = member == ast.ForeignMember.cFunction or member == ast.ForeignMember.missingFunctions
 	return f
 end 'lowerForeignMember'
 
@@ -146,6 +154,17 @@ function lowerForeignLastError(mutates l Lowerer, p ast.Project, mutates ms ast.
 	let last = workerCall(l, p: p, ms: ms, name: "lastCall", args: argsOf1(worker))
 	leaveGiving(l, p: p, ms: ms, v: last, t: entry.retTy)
 end 'lowerForeignLastError'
+
+function lowerForeignMissing(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
+	// A function that C calls may ask, while the request of the call that C runs in still has its blocks: the look ups are of another.
+	enterForeign(l, worker: worker)
+	let key = strReg(l, value: foreignTypeKey(p, ms: ms, t: entry.ownerTy))
+	let name = strReg(l, value: entry.name)
+	let names = workerCall(l, p: p, ms: ms, name: "missing", args: argsOf3(worker, b: key, c: name))
+	leaveGiving(l, p: p, ms: ms, v: names, t: entry.retTy)
+end 'lowerForeignMissing'
 
 // workerOfSelf is the word of the worker of the receiver of the member entry, which the caller keeps.
 function workerOfSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg

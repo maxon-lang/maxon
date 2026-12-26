@@ -1445,7 +1445,8 @@ A `foreign type Name has library "<name>"` declares the functions of a C library
 so after writing or changing one, run `maxon safeffi check <path> --header=<header.h> --include=<dir>` with the library's
 header, once for each `--target=` that the program is built for. It finds a name that the library does not have, and each
 parameter, result, field and function type that differs from the header. Change the declarations until nothing differs, and
-read each `agrees if` line against the library's documentation.
+read each `agrees if` line against the library's documentation. In the project's tests, expect `value.missingFunctions()` to be
+empty: it looks up every declared function, also one that nothing calls, in the library that is installed.
 
 ### Closures
 

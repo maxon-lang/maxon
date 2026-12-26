@@ -1,15 +1,3 @@
-// fromRawValue is maxon's lookup of the case that writes a raw value: `Color.fromRawValue(raw)` throws `noSuchRawValue` when
-// none does. It is a member of every enum whose cases write integers, floats, strings or characters, or none. An enum whose
-// cases write records or functions, and every union, has none.
-// The call is a static call of a function that only this call has, which lowers to a search of the cases (ir/enumlookup.maxon).
-let fromRawValueMethod = "fromRawValue"
-
-// fromName is maxon's lookup of a case by its name: `Color.fromName(name)` throws `noSuchCaseName` when no case of that name
-// carries no payload. It is a member of every enum and every union. A literal
-// name is looked up where it is written: one that names no case is refused there, and one that names a case with a payload
-// builds it from the arguments after the name.
-let fromNameMethod = "fromName"
-
 // callEnumFromName types `Type.fromName(name)`, whose one argument is a String. A literal names its case where it is written,
 // as in maxon: one that names no case is E3034 at the member, and one that names a case with a payload takes the payload as
 // the arguments after the name, in the order the case declares it, and is that case's constructor.
@@ -64,7 +52,7 @@ function fromNameOfCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			_ = noteRead(c, p: p, ms: ms, parts: parts, e: ordered.get(k), t: t, from: from, slot: k)
 		end 'each'
 	end 'generic' else 'plain'
-		let callee = "{nameOfType(p, ms: ms, t: nt)}.{fromNameMethod}"
+		let callee = "{nameOfType(p, ms: ms, t: nt)}.{ast.fromNameMethod}"
 		let specs = payloadSpecs(p, ms: ms, ut: nt, caseIndex: caseIndex, owner: constructedBrand(p, ms: ms, call: call))
 		let arguments = Arguments.payloads(closingOffset(c, p: p, ms: ms, call: call))
 		_ = bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: false, arguments: arguments, errs: errs)
@@ -78,12 +66,12 @@ function fromNameLookup(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	var nt = named
 	if ast.typeEntry(ms.types, reads: p.types, t: named).typeParams.count() > 0 'inferred'
 		let head = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
-		nt = instantiateInferred(c, p: p, ms: ms, node: call, head: head, ut: named, member: fromNameMethod, errs: errs)
+		nt = instantiateInferred(c, p: p, ms: ms, node: call, head: head, ut: named, member: ast.fromNameMethod, errs: errs)
 		if nt == ast.noType then return ast.noType
 	end 'inferred'
-	let info = lookupCall(c, p: p, ms: ms, call: call, nt: nt, name: fromNameMethod, given: p.builtins.stringTy, intrinsic: ast.Intrinsic.intrEnumFromName)
+	let info = lookupCall(c, p: p, ms: ms, call: call, nt: nt, name: ast.fromNameMethod, given: p.builtins.stringTy, intrinsic: ast.Intrinsic.intrEnumFromName)
 	let lookup = info.fn
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{fromNameMethod}", info: info, names: ParamNames.declared(lookup), argsChecked: false, sends: false, errs: errs) then return ast.noType
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{ast.fromNameMethod}", info: info, names: ParamNames.declared(lookup), argsChecked: false, sends: false, errs: errs) then return ast.noType
 	return nt
 end 'fromNameLookup'
 
@@ -98,7 +86,7 @@ end 'hasRawLookup'
 // (member) lacks of want, the requirement's signature there: a lookup meets it exactly when it takes one value the lookup
 // takes, by 'let', and gives a 'Self' it owns, throwing __EnumLookupError, and a list of the cases, which is read and never
 // called, meets none. No declaration may replace either, so anything else is a mismatch.
-function requireSuppliedLookup(p ast.Project, ms ast.ModuleState, own ast.TypeID, member SuppliedMember, want ast.RequirementAt, wantResult ast.ResultConv, sigName String, ifaceName String, mutates lacks Shortfall)
+function requireSuppliedLookup(p ast.Project, ms ast.ModuleState, own ast.TypeID, member ast.SuppliedMember, want ast.RequirementAt, wantResult ast.ResultConv, sigName String, ifaceName String, mutates lacks Shortfall)
 	if suppliedLookupMeets(p, ms: ms, own: own, member: member, want: want, wantResult: wantResult) then return
 	let owners = caseOwners(member)
 	let builtIn = match member 'm'
@@ -112,7 +100,7 @@ function requireSuppliedLookup(p ast.Project, ms ast.ModuleState, own ast.TypeID
 end 'requireSuppliedLookup'
 
 // caseOwners names the types that the compiler gives the member of the cases.
-function caseOwners(member SuppliedMember) returns String
+function caseOwners(member ast.SuppliedMember) returns String
 	return match member 'm'
 		deepCopy gives panic("'{ast.cloneMethod}' is no member of the cases")
 		caseByName or
@@ -122,7 +110,7 @@ function caseOwners(member SuppliedMember) returns String
 	end 'm'
 end 'caseOwners'
 
-function suppliedLookupMeets(p ast.Project, ms ast.ModuleState, own ast.TypeID, member SuppliedMember, want ast.RequirementAt, wantResult ast.ResultConv) returns bool
+function suppliedLookupMeets(p ast.Project, ms ast.ModuleState, own ast.TypeID, member ast.SuppliedMember, want ast.RequirementAt, wantResult ast.ResultConv) returns bool
 	if want.specs.count() != 1 or want.result != own or want.thrown != p.builtins.enumLookupErrorTy or wantResult != ast.ResultConv.resultOwned then return false
 	if want.specs.get(0).conv != ast.Convention.convLet then return false
 	let taken = want.specs.get(0).ty
@@ -144,7 +132,7 @@ function callEnumFromRawValue(mutates c Checker, p ast.Project, mutates ms ast.M
 	var specs = ast.ParamSpecList.create(0)
 	specs.push(ast.ParamSpec.make(FormParam.placed.paramName(), ty: ast.noType, conv: ast.Convention.convLet))
 	var ordered as ast.NodeIDList
-	if not orderArgs(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{fromRawValueMethod}", names: ParamNames.single(FormParam.placed), specs: specs, ordered: ordered, errs: errs) then return ast.noType
+	if not orderArgs(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{ast.fromRawValueMethod}", names: ParamNames.single(FormParam.placed), specs: specs, ordered: ordered, errs: errs) then return ast.noType
 	var result = ast.noType
 	for arg in ordered 'argument'
 		result = typeRawValueArgument(c, p: p, ms: ms, call: call, nt: nt, arg: arg, ordered: ordered, errs: errs)
@@ -166,7 +154,7 @@ function typeRawValueArgument(mutates c Checker, p ast.Project, mutates ms ast.M
 	if not requireConstantNamesCase(c, p: p, ms: ms, call: call, nt: nt, kind: kind, given: given, errs: errs) 'namesNoCase'
 		return ast.noType
 	end 'namesNoCase'
-	var info = lookupCall(c, p: p, ms: ms, call: call, nt: nt, name: fromRawValueMethod, given: given, intrinsic: ast.Intrinsic.intrEnumFromRawValue)
+	var info = lookupCall(c, p: p, ms: ms, call: call, nt: nt, name: ast.fromRawValueMethod, given: given, intrinsic: ast.Intrinsic.intrEnumFromRawValue)
 	info.ordered = ordered.clone()
 	c.typing.calls.insert(call as Count, value: freeze(info))
 	noteStoredReads(c, p: p, ms: ms, site: call)
@@ -239,11 +227,11 @@ function refuseFromRawValue(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		let raw = ast.rawTypeOf(p, ms: ms, t: orig)
 		if raw == ast.noType then return failRawUntyped(c, p: p, ms: ms, e: call, t: nt, errs: errs)
 		if typeHasKind(p, ms: ms, t: raw, kind: ast.TypeKind.funcTy) 'functions'
-			failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "'{fromRawValueMethod}' on enum '{nameOfType(p, ms: ms, t: nt)}', whose raw values are functions: a function is no literal that a case could be looked up by", errs: errs)
+			failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "'{ast.fromRawValueMethod}' on enum '{nameOfType(p, ms: ms, t: nt)}', whose raw values are functions: a function is no literal that a case could be looked up by", errs: errs)
 			return ast.noType
 		end 'functions'
 	end 'valued'
 	let head = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
-	reportUnknownCase(c, p: p, ms: ms, t: nt, off: offsetOf(c, p: p, ms: ms, node: head), caseName: fromRawValueMethod, errs: errs)
+	reportUnknownCase(c, p: p, ms: ms, t: nt, off: offsetOf(c, p: p, ms: ms, node: head), caseName: ast.fromRawValueMethod, errs: errs)
 	return ast.noType
 end 'refuseFromRawValue'

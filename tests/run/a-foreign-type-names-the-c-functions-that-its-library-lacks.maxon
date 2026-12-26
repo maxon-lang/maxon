@@ -1,0 +1,245 @@
+// missingFunctions names every C function that a foreign type declares and none of its libraries has, in the order of their declarations,
+// whether or not the program calls one, while the open looks up only what the program can call. It changes nothing of the value, may be asked
+// while C runs a function of the program, and fails as a call does once the worker has died.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> declared and called by nothing: mx_zebra mx_aardvark
+//> asked again: mx_zebra mx_aardvark
+//> a call after it: 4, after 3 with errno 0
+//> nothing is missing: 0
+//> no function at all: 0
+//> a called function that is missing: symbolNotFound(mx_called)
+//> a type that is not asked: 5
+//> of an instance: mx_generic one
+//> of another: mx_generic 2
+//> through an interface: mx_required
+//> while C sorts: 1 2 3, each time mx_nested: true
+//> C ended the worker: exited(7)
+//> asked of it: ended
+//> asked first after a kill: the end that a kill gives
+//> asked again: ended
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+
+	let libraries = ["ucrtbase.dll", "kernel32.dll"]
+
+	// What a worker that another process killed ended with: on Windows the code that the kill gave it, elsewhere the signal.
+	let killedEnd = "exited(1)"
+#else
+	#if os(macOS)
+		let library = "/usr/lib/libSystem.B.dylib"
+	#else
+		let library = "libc.so.6"
+	#endif
+
+	let libraries = [library]
+
+	let killedEnd = "crashed(9)"
+#endif
+
+typealias Tally = int(0 to 1000)
+
+typealias CIntArray = Array with CInt
+
+typealias Names = Array with String
+
+foreign type Listed has library library
+	foreign function mx_zebra(n CInt) returns CInt
+	foreign function abs(n CInt) returns CInt
+	foreign function mx_aardvark(text String) returns CInt
+	foreign function labs(n CLong) returns CLong
+end 'Listed'
+
+foreign type Whole has library libraries
+	foreign function abs(n CInt) returns CInt
+	#if os(Windows)
+		foreign function GetCurrentProcessId() returns CUint32
+	#else
+		foreign function getpid() returns CInt
+	#endif
+	foreign function exit(code CInt)
+end 'Whole'
+
+foreign type Empty has library library
+end 'Empty'
+
+foreign type Called has library library
+	foreign function mx_uncalled(n CInt) returns CInt
+	foreign function mx_called(n CInt) returns CInt
+end 'Called'
+
+foreign type Unasked has library library
+	foreign function mx_unasked(n CInt) returns CInt
+	foreign function abs(n CInt) returns CInt
+end 'Unasked'
+
+foreign type Generic uses Label has library library
+	export var label as Label
+	foreign function mx_generic(n CInt) returns CInt
+	foreign function abs(n CInt) returns CInt
+end 'Generic'
+
+interface Lists
+	function missingFunctions(mutates self) returns Names throws ForeignError
+end 'Lists'
+
+foreign type Required has library library
+	foreign function mx_required(n CInt) returns CInt
+end 'Required'
+
+extension Required implements Lists
+end 'Required'
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Sorting, Cell, Cell) returns CInt
+
+foreign type Sorting has library library
+	export var alike as bool
+	foreign function mx_nested(n CInt) returns CInt
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+end 'Sorting'
+
+// asked is what missingFunctions gives, in one line.
+function asked(mutates c T) uses T returns String where T implements Lists
+	let names = try c.missingFunctions() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return names.joined(" ")
+end 'asked'
+
+function listed()
+	var c = try Listed.open() otherwise (e) 'failed'
+		panic("the open of what lacks only functions that nothing calls: {openText(e)}")
+	end 'failed'
+	let before = try c.abs(-3) otherwise panic("abs failed")
+	let first = try c.missingFunctions() otherwise panic("not asked")
+	let errno = c.lastError().errno
+	print("declared and called by nothing: {first.joined(" ")}\n")
+	let second = try c.missingFunctions() otherwise panic("not asked again")
+	print("asked again: {second.joined(" ")}\n")
+	let after = try c.abs(-4) otherwise panic("abs failed")
+	print("a call after it: {after}, after {before} with errno {errno}\n")
+	c.close()
+end 'listed'
+
+function whole()
+	var c = try Whole.open() otherwise panic("a worker did not start")
+	print("nothing is missing: {wholeAsked(c)}\n")
+	c.close()
+	var none = try Empty.open() otherwise panic("a worker did not start")
+	let nothing = try none.missingFunctions() otherwise panic("not asked")
+	print("no function at all: {nothing.count()}\n")
+	none.close()
+end 'whole'
+
+function called() returns String
+	var c = try Called.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let names = try c.missingFunctions() otherwise panic("unreached")
+	let n = try c.mx_called(1) otherwise 0
+	c.close()
+	return "opened, {names.count()} {n}"
+end 'called'
+
+function unasked()
+	var c = try Unasked.open() otherwise panic("a worker did not start")
+	let n = try c.abs(-5) otherwise 0
+	print("a type that is not asked: {n}\n")
+	c.close()
+end 'unasked'
+
+function missingOf(mutates c Generic with Label) uses Label returns String where Label implements Droppable
+	let names = try c.missingFunctions() otherwise panic("not asked")
+	return names.joined(" ")
+end 'missingOf'
+
+function instances()
+	var one = try Generic.open("one") otherwise panic("a worker did not start")
+	print("of an instance: {missingOf(one)} {one.label}\n")
+	one.close()
+	var two = try Generic.open(2 as Tally) otherwise panic("a worker did not start")
+	print("of another: {missingOf(two)} {two.label}\n")
+	two.close()
+end 'instances'
+
+function required()
+	var c = try Required.open() otherwise panic("a worker did not start")
+	print("through an interface: {asked(c)}\n")
+	c.close()
+end 'required'
+
+function asking(mutates c Sorting, a Cell, b Cell) returns CInt
+	let names = try c.missingFunctions() otherwise Names.create(0)
+	if names.joined(" ") != "mx_nested" then c.alike = false
+	if a.value < b.value then return -1
+	return 1 if a.value > b.value else 0
+end 'asking'
+
+function sorting()
+	var c = try Sorting.open(true) otherwise panic("a worker did not start")
+	var values = [3, 1, 2] as CIntArray
+	try c.qsort(values, count: 3, width: 4, compare: asking) otherwise (e) 'failed'
+		panic("the sort: {callText(e)}")
+	end 'failed'
+	print("while C sorts: {values.joined(" ")}, each time mx_nested: {c.alike}\n")
+	c.close()
+end 'sorting'
+
+function wholeAsked(mutates c Whole) returns String
+	let names = try c.missingFunctions() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{names.count()}"
+end 'wholeAsked'
+
+function ended()
+	var c = try Whole.open() otherwise panic("a worker did not start")
+	try c.exit(7) otherwise (e) 'failed'
+		print("C ended the worker: {callText(e)}\n")
+	end 'failed'
+	print("asked of it: {wholeAsked(c)}\n")
+	c.close()
+end 'ended'
+
+let boundMs = 30000 as WaitDeadlineMs
+
+// killed ends the worker of a value from outside and waits until it has ended.
+function killed(mutates c Whole)
+	#if os(Windows)
+		let id = try c.GetCurrentProcessId() otherwise panic("the worker has no id")
+	#else
+		let id = try c.getpid() otherwise panic("the worker has no id")
+	#endif
+	let pid = try Pid.fromString("{id}") otherwise panic("the worker's id is none: {id}")
+	var worker = try Process.open(pid) otherwise panic("the worker does not run")
+	try worker.kill() otherwise panic("the worker was not killed")
+	_ = try worker.waitExit(WaitDeadline.within(boundMs)) otherwise panic("the worker cannot be waited for")
+	worker.close()
+end 'killed'
+
+function askedAfterKill()
+	var c = try Whole.open() otherwise panic("a worker did not start")
+	killed(c)
+	print("asked first after a kill: {asExpected(wholeAsked(c), expected: killedEnd, word: "the end that a kill gives")}\n")
+	print("asked again: {wholeAsked(c)}\n")
+	c.close()
+end 'askedAfterKill'
+
+function main() returns ExitCode
+	listed()
+	whole()
+	print("a called function that is missing: {called()}\n")
+	unasked()
+	instances()
+	required()
+	sorting()
+	ended()
+	askedAfterKill()
+	return 0
+end 'main'

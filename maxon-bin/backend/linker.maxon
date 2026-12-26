@@ -1721,24 +1721,26 @@ type WaitNameTable
 end 'WaitNameTable'
 
 // ForeignTableRow is a row of ForeignFunctionTable: which of its texts are the names of the type and of the function, the
-// function's index in its type, and where its stub is in the image's code.
+// function's index in its type, where its stub is in the image's code, and whether live code can call the function.
 type ForeignTableRow
 	var owner as Count
 	var name as Count
 	var index as Count
 	var stub as Count
+	var isReached as bool
 
-	static function make(owner Count, name Count, index Count, stub Count) returns ForeignTableRow
-		return ForeignTableRow{owner: owner, name: name, index: index, stub: stub}
+	static function make(owner Count, name Count, index Count, stub Count, isReached bool) returns ForeignTableRow
+		return ForeignTableRow{owner: owner, name: name, index: index, stub: stub, isReached: isReached}
 	end 'make'
 end 'ForeignTableRow'
 
 typealias ForeignTableRows = Array with ForeignTableRow
 
-// ForeignFunctionTable is the table of the C functions that the program can call (g.foreignFunctions): a row for each foreign
-// function that the units define (CodeUnit.foreignFunctions) and whose code the link keeps, so that the open of a foreign type
-// looks up no function that nothing calls. It is laid out as WaitNameTable is, last in the read-only data, and only where live
-// code names it, so that a program without a foreign type has none.
+// ForeignFunctionTable is the table of the C functions of the program's foreign types (g.foreignFunctions). Of the foreign functions that the
+// units define (CodeUnit.foreignFunctions) it has a row for each whose code the link keeps, which the open of its type looks up, and,
+// where the link keeps the code of a type's `missingFunctions`, for every other one of that type too, which that alone looks up. The rows
+// of a type stand together, in the order that it declares the functions. It is laid out as WaitNameTable is, last in the
+// read-only data, and only where live code names it, so that a program without a foreign type has none.
 type ForeignFunctionTable
 	var wanted as bool
 	var rows as ForeignTableRows
@@ -1752,15 +1754,17 @@ type ForeignFunctionTable
 		var stub = codeOffset(links, t: stubs.clone().unwrap()) if stubs.isSome() else 0
 		for u in 0 upto units.count() 'units'
 			for foreigner in units.at(u).foreignFunctions 'functions'
-				if keptCodeOffset(links, symbols: symbols, defined: defined, symbol: foreigner.symbol, unit: u).isSome() 'kept'
+				let isReached = keptCodeOffset(links, symbols: symbols, defined: defined, symbol: foreigner.symbol, unit: u).isSome()
+				if isReached or liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreigner.row.lister).isSome() 'listed'
 					if not stubs.isSome() then panic("link: the program has a foreign function and no table of the stubs")
 					let owner = made.texts.add(foreigner.row.owner)
 					let name = made.texts.add(foreigner.row.name)
-					made.rows.push(ForeignTableRow.make(owner, name: name, index: foreigner.row.index, stub: stub))
-				end 'kept'
+					made.rows.push(ForeignTableRow.make(owner, name: name, index: foreigner.row.index, stub: stub, isReached: isReached))
+				end 'listed'
 				stub = addCounts(stub, b: foreignStubEntryBytes)
 			end 'functions'
 		end 'units'
+		made.rows.sortBy(function(a ForeignTableRow, b ForeignTableRow) gives table.countOrderAfter(table.countOrder(a.owner, b: b.owner), a: a.index, b: b.index))
 		return made
 	end 'of'
 
@@ -1782,6 +1786,7 @@ type ForeignFunctionTable
 			texts.writeInRow(data, row: row, offset: foreignRowNameOffset, lengthOffset: foreignRowNameLengthOffset, index: foreigner.name)
 			writeRowWord(data, row: row, offset: foreignRowIndexOffset, value: foreigner.index)
 			writeRowWord(data, row: row, offset: foreignRowStubOffset, value: belowTable(target.sum(image.textRva, b: foreigner.stub), table: tableRva))
+			writeRowWord(data, row: row, offset: foreignRowReachedOffset, value: 1 if foreigner.isReached else 0)
 			row = try row + foreignRowBytes otherwise panic("link: data past memory")
 		end 'rows'
 	end 'write'

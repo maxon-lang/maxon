@@ -11,14 +11,24 @@ function refusesForeignTarget(mutates c Checker, p ast.Project, ms ast.ModuleSta
 	return true
 end 'refusesForeignTarget'
 
-// supplyForeignEnd gives the foreign type tid its `close`, which ends its worker and is its destructor, its `lastError`, and its
-// `keep` and `release`. They stand before the other types' declarations ask what a value of it lacks.
+// supplyForeignEnd gives the foreign type tid its `close`, which ends its worker and is its destructor, its `lastError`, its
+// `keep` and `release`, and its `missingFunctions`. They stand before the other types' declarations ask what a value of it lacks.
 function supplyForeignEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
 	supplyForeignDestructor(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.close, waits: true, declared: declared)
 	supplyForeignReader(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.lastError, gives: ast.foreignLastErrorName, declared: declared)
 	supplyForeignKeeper(c, p: p, ms: ms, td: td, tid: tid, keeps: true, declared: declared)
 	supplyForeignKeeper(c, p: p, ms: ms, td: td, tid: tid, keeps: false, declared: declared)
+	supplyForeignMissing(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
 end 'supplyForeignEnd'
+
+// supplyForeignMissing gives the foreign type tid its `missingFunctions(mutates self) returns Array with String throws ForeignError`. It has no
+// type parameter, as no C function has: every instance calls the one function, whose code being live is what the link reads
+// (backend, ForeignFunctionTable).
+function supplyForeignMissing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
+	let names = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: p.builtins.stringTy)
+	let entry = foreignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.missingFunctions, ret: names)
+	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: entry, waits: true, declared: declared)
+end 'supplyForeignMissing'
 
 // supplyForeignKeeper gives the foreign type tid its `keep(consumes f F) uses F returns Kept with F throws ForeignError`, or,
 // where keeps is false, its `release(consumes kept Kept with F) uses F throws ForeignError`.
@@ -27,13 +37,11 @@ function supplyForeignKeeper(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let kept = keptType(p, ms: ms, callback: callback)
 	let takes = callback if keeps else kept
 	let member = ast.ForeignMember.keep if keeps else ast.ForeignMember.release
-	var entry = foreignMethod(c, p: p, ms: ms, td: td, tid: tid, member: member, ret: kept if keeps else p.builtins.voidTy)
-	entry.selfConv = ast.Convention.convMutates
+	var entry = foreignRequest(c, p: p, ms: ms, td: td, tid: tid, member: member, ret: kept if keeps else p.builtins.voidTy)
 	entry.generics = ownerGenerics(p, ms: ms, nt: tid)
 	entry.generics.push(callback)
 	entry.paramTypes.push(takes)
 	entry.addParam(ast.ParamSpec.make((keptFunctionParam if keeps else keptValueParam).clone(), ty: takes, conv: ast.Convention.convConsumes))
-	entry.errTy = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignErrorName)
 	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: entry, waits: false, declared: declared)
 end 'supplyForeignKeeper'
 
@@ -80,6 +88,14 @@ function supplyForeignReader(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let entry = foreignMethod(c, p: p, ms: ms, td: td, tid: tid, member: member, ret: ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: gives))
 	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: entry, waits: false, declared: declared)
 end 'supplyForeignReader'
+
+// foreignRequest is the entry of the supplied member of tid that changes a value, gives a ret and fails with ForeignError.
+function foreignRequest(c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, member ast.ForeignMember, ret ast.TypeID) returns ast.FuncEntry
+	var entry = foreignMethod(c, p: p, ms: ms, td: td, tid: tid, member: member, ret: ret)
+	entry.selfConv = ast.Convention.convMutates
+	entry.errTy = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignErrorName)
+	return entry
+end 'foreignRequest'
 
 // foreignMethod is the entry of the supplied member of tid that a value lends itself to and that gives a ret.
 function foreignMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, member ast.ForeignMember, ret ast.TypeID) returns ast.FuncEntry

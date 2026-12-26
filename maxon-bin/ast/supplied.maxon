@@ -1,0 +1,61 @@
+// The members that the compiler gives a type, whose names no member that is declared for it may take.
+
+// fromRawValue is maxon's lookup of the case that writes a raw value: `Color.fromRawValue(raw)` throws `noSuchRawValue` when
+// none does. It is a member of every enum whose cases write integers, floats, strings or characters, or none. An enum whose
+// cases write records or functions, and every union, has none.
+// The call is a static call of a function that only this call has, which lowers to a search of the cases (ir/enumlookup.maxon).
+export let fromRawValueMethod = "fromRawValue"
+
+// fromName is maxon's lookup of a case by its name: `Color.fromName(name)` throws `noSuchCaseName` when no case of that name
+// carries no payload. It is a member of every enum and every union. A literal
+// name is looked up where it is written: one that names no case is refused there, and one that names a case with a payload
+// builds it from the arguments after the name.
+export let fromNameMethod = "fromName"
+
+// The members that give every case of an enum, or every name of the cases of an enum or a union, in the order they are
+// declared.
+export let allCasesMember = "allCases"
+
+export let allCaseNamesMember = "allCaseNames"
+
+// A SuppliedMember is a member that the compiler gives a type, which no declaration of the type or extension of it may
+// give it again: a name written after the type's reaches the supplied one before any declared one.
+export enum SuppliedMember
+	deepCopy
+	caseByName
+	caseByRawValue
+	caseList
+	caseNameList
+end 'SuppliedMember'
+
+// suppliedMember is the member that the compiler gives a type of the kind under the name, or none: clone for every type,
+// fromName and allCaseNames for every enum and union, and fromRawValue and allCases for every enum.
+export function suppliedMember(kind TypeKind, name String) returns Option with SuppliedMember
+	if name == cloneMethod then return Option.some(SuppliedMember.deepCopy)
+	let isEnum = kind == TypeKind.enumTy
+	let hasCases = isEnum or kind == TypeKind.unionTy
+	if name == fromNameMethod and hasCases then return Option.some(SuppliedMember.caseByName)
+	if name == fromRawValueMethod and isEnum then return Option.some(SuppliedMember.caseByRawValue)
+	if name == allCasesMember and isEnum then return Option.some(SuppliedMember.caseList)
+	if name == allCaseNamesMember and hasCases then return Option.some(SuppliedMember.caseNameList)
+	return Option.none
+end 'suppliedMember'
+
+// TakenName is why no member that is declared for a type may take a name: the compiler gives the type a member of it.
+export union TakenName
+	// companion is the enum of the cases of a union, which is a type.
+	companion
+	ofForeign
+	ofEvery(member SuppliedMember)
+end 'TakenName'
+
+// takenName is why no member of a type of the kinds may be named so, or none where the compiler takes the name from none: what
+// writes a declaration asks it as the check of one does.
+export function takenName(kind TypeKind, foreign ForeignKind, name String) returns Option with TakenName
+	if kind == TypeKind.unionTy and name == unionCasesMember then return Option.some(TakenName.companion)
+	if suppliesForeign(foreign, name: name) then return Option.some(TakenName.ofForeign)
+	return match suppliedMember(kind, name: name) 'supplied'
+		some(member) gives Option.some(TakenName.ofEvery(member))
+		none gives Option.none
+	end 'supplied'
+end 'takenName'
